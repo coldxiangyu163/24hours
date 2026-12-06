@@ -61,10 +61,10 @@ interface TypographyRowProps {
 }
 
 const fontSizeButtonClass =
-  'inline-flex h-full w-8 shrink-0 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-40';
+  'focus-ring-inset inline-flex h-full w-8 shrink-0 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40';
 
 const typographyResetButtonClass =
-  'inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md px-2 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 pointer-coarse:min-h-11';
+  'focus-ring inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md px-2 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] pointer-coarse:min-h-11';
 
 function TypographyRow({
   kind,
@@ -428,7 +428,7 @@ export function GeneralSection() {
     'inline-flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 dark:bg-[var(--bg-app)]';
 
   const getSegmentClass = (active: boolean) =>
-    `inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-3 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
+    `focus-ring-inset inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-3 text-xs font-medium transition ${
       active
         ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
         : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -634,21 +634,26 @@ export function GeneralSection() {
             </div>
             <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap">
               {terminalLineHeight !== DEFAULT_TERMINAL_LINE_HEIGHT && (
-                <button
-                  type="button"
-                  data-testid="terminal-line-height-reset"
-                  onClick={() => {
-                    (terminalLineHeight <= MIN_TERMINAL_LINE_HEIGHT
-                      ? lineHeightIncreaseRef
-                      : lineHeightDecreaseRef
-                    ).current?.focus();
-                    resetTerminalLineHeight();
-                  }}
-                  aria-label={t('settings.general.resetTerminalLineHeight')}
-                  className={`order-2 @[40rem]:order-1 ${typographyResetButtonClass}`}
+                <div
+                  data-testid="terminal-line-height-resets"
+                  className="order-2 flex w-full shrink-0 items-center justify-end @[40rem]:order-1 @[40rem]:w-auto"
                 >
-                  {t('settings.general.resetLineHeight')}
-                </button>
+                  <button
+                    type="button"
+                    data-testid="terminal-line-height-reset"
+                    onClick={() => {
+                      (terminalLineHeight <= MIN_TERMINAL_LINE_HEIGHT
+                        ? lineHeightIncreaseRef
+                        : lineHeightDecreaseRef
+                      ).current?.focus();
+                      resetTerminalLineHeight();
+                    }}
+                    aria-label={t('settings.general.resetTerminalLineHeight')}
+                    className={typographyResetButtonClass}
+                  >
+                    {t('settings.general.resetLineHeight')}
+                  </button>
+                </div>
               )}
               <div
                 role="group"
@@ -703,18 +708,23 @@ export function GeneralSection() {
             </div>
             <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap">
               {terminalFontWeight !== DEFAULT_TERMINAL_FONT_WEIGHT && (
-                <button
-                  type="button"
-                  data-testid="terminal-font-weight-reset"
-                  onClick={() => {
-                    fontWeightAutoRef.current?.focus({ preventScroll: true });
-                    resetTerminalFontWeight();
-                  }}
-                  aria-label={t('settings.general.resetTerminalFontWeight')}
-                  className={`order-2 @[40rem]:order-1 ${typographyResetButtonClass}`}
+                <div
+                  data-testid="terminal-font-weight-resets"
+                  className="order-2 flex w-full shrink-0 items-center justify-end @[40rem]:order-1 @[40rem]:w-auto"
                 >
-                  {t('settings.general.resetLineHeight')}
-                </button>
+                  <button
+                    type="button"
+                    data-testid="terminal-font-weight-reset"
+                    onClick={() => {
+                      fontWeightAutoRef.current?.focus({ preventScroll: true });
+                      resetTerminalFontWeight();
+                    }}
+                    aria-label={t('settings.general.resetTerminalFontWeight')}
+                    className={typographyResetButtonClass}
+                  >
+                    {t('settings.general.resetLineHeight')}
+                  </button>
+                </div>
               )}
               <div
                 className={`order-1 @[40rem]:order-2 ${segmentedTrackClass}`}
@@ -760,18 +770,23 @@ export function GeneralSection() {
             </div>
             <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap">
               {terminalMinContrast !== DEFAULT_TERMINAL_MIN_CONTRAST && (
-                <button
-                  type="button"
-                  data-testid="terminal-min-contrast-reset"
-                  onClick={() => {
-                    minContrastOffRef.current?.focus({ preventScroll: true });
-                    resetTerminalMinContrast();
-                  }}
-                  aria-label={t('settings.general.resetTerminalMinContrast')}
-                  className={`order-2 @[40rem]:order-1 ${typographyResetButtonClass}`}
+                <div
+                  data-testid="terminal-min-contrast-resets"
+                  className="order-2 flex w-full shrink-0 items-center justify-end @[40rem]:order-1 @[40rem]:w-auto"
                 >
-                  {t('settings.general.resetLineHeight')}
-                </button>
+                  <button
+                    type="button"
+                    data-testid="terminal-min-contrast-reset"
+                    onClick={() => {
+                      minContrastOffRef.current?.focus({ preventScroll: true });
+                      resetTerminalMinContrast();
+                    }}
+                    aria-label={t('settings.general.resetTerminalMinContrast')}
+                    className={typographyResetButtonClass}
+                  >
+                    {t('settings.general.resetLineHeight')}
+                  </button>
+                </div>
               )}
               <div
                 className={`order-1 @[40rem]:order-2 ${segmentedTrackClass}`}

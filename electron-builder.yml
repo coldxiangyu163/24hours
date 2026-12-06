@@ -100,6 +100,10 @@ extraResources:
     to: cli/skills/24hours
     filter:
       - '**/*'
+  - from: packages/renderer/public/licenses
+    to: licenses
+    filter:
+      - '**/*'
   - from: build
     to: build
     filter:
