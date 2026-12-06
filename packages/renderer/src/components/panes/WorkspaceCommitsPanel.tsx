@@ -129,6 +129,8 @@ function WorkspaceCommitsScope({
   const mountedRef = useRef(true);
   const isViewVisibleRef = useRef(isViewVisible);
   isViewVisibleRef.current = isViewVisible;
+  const loadedKeyRef = useRef<string | null>(null);
+  const dirtyWhileHiddenRef = useRef(false);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const commitsRef = useRef(commits);
@@ -322,28 +324,51 @@ function WorkspaceCommitsScope({
   }, [loadCommits, workspaceId]);
   scheduleAutoRefreshRef.current = scheduleAutoRefresh;
 
-  useEffect(() => {
-    if (isViewVisible) {
-      void loadCommits(scope, { append: false, skip: 0 });
-    } else {
-      clearAutoRefreshTimer();
-      pendingAutoRefreshRef.current = false;
-    }
-  }, [clearAutoRefreshTimer, isViewVisible, loadCommits, scope]);
+  const loadKey = `${workspaceId}:${paneId ?? ''}:${scope}`;
 
   useEffect(() => {
-    if (!isViewVisible || !workspaceId) return;
-    const unsubscribe = wsClient.onEvent((event) => {
-      if (isCompanionRefreshEvent(event, workspaceId)) {
-        scheduleAutoRefresh();
+    if (!isViewVisible) {
+      if (autoRefreshTimerRef.current !== null || pendingAutoRefreshRef.current) {
+        dirtyWhileHiddenRef.current = true;
       }
+      clearAutoRefreshTimer();
+      pendingAutoRefreshRef.current = false;
+      return;
+    }
+
+    if (loadedKeyRef.current !== loadKey) {
+      loadedKeyRef.current = loadKey;
+      dirtyWhileHiddenRef.current = false;
+      void loadCommits(scope, { append: false, skip: 0 });
+      return;
+    }
+
+    if (dirtyWhileHiddenRef.current) {
+      dirtyWhileHiddenRef.current = false;
+      if (selectedCommitRef.current !== null || listAbortRef.current !== null) {
+        pendingAutoRefreshRef.current = true;
+      } else {
+        void loadCommits(scope, { append: false, skip: 0, silent: true });
+      }
+    }
+  }, [clearAutoRefreshTimer, isViewVisible, loadCommits, loadKey, scope]);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    const unsubscribe = wsClient.onEvent((event) => {
+      if (!isCompanionRefreshEvent(event, workspaceId)) return;
+      if (!isViewVisibleRef.current) {
+        dirtyWhileHiddenRef.current = true;
+        return;
+      }
+      scheduleAutoRefresh();
     });
     return () => {
       unsubscribe();
       clearAutoRefreshTimer();
       pendingAutoRefreshRef.current = false;
     };
-  }, [clearAutoRefreshTimer, isViewVisible, scheduleAutoRefresh, workspaceId]);
+  }, [clearAutoRefreshTimer, scheduleAutoRefresh, workspaceId]);
 
   const loadCommitDetail = useCallback(
     async (commit: WorkspaceGitCommitSummary) => {

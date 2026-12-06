@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import type {
-  PaneConfig,
-  PaneRuntimeState,
-  WorkspaceConfig,
-  WorkspaceSnapshotResponse,
+import {
+  DEFAULT_GIT_COMMITS_LIMIT,
+  type PaneConfig,
+  type PaneRuntimeState,
+  type WorkspaceConfig,
+  type WorkspaceGitCommitSummary,
+  type WorkspaceSnapshotResponse,
 } from '@24hours/shared';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
@@ -14,6 +16,7 @@ import { App } from '../src/App';
 import { apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
 import { PanesView } from '../src/components/panes/PanesView';
+import { WorkspaceCommitsPanel } from '../src/components/panes/WorkspaceCommitsPanel';
 import {
   TerminalView,
   clearPersistedTerminalScrollCache,
@@ -1414,5 +1417,140 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('preserves paginated commits across isViewVisible hide/show without WS changes and silently refreshes on return when dirty while hidden', async () => {
+    const makeCommit = (idx: number): WorkspaceGitCommitSummary => ({
+      sha: `sha-${String(idx).padStart(4, '0')}`,
+      shortSha: `s${String(idx).padStart(4, '0')}`,
+      subject: `Commit #${idx}`,
+      body: '',
+      authorName: 'Dev',
+      authorEmail: 'dev@example.com',
+      authoredAt: '2026-01-01T00:00:00.000Z',
+      parents: [],
+      isMerge: false,
+    });
+    const page1 = Array.from({ length: DEFAULT_GIT_COMMITS_LIMIT }, (_, i) => makeCommit(i + 1));
+    const page2 = Array.from({ length: 10 }, (_, i) =>
+      makeCommit(DEFAULT_GIT_COMMITS_LIMIT + i + 1),
+    );
+
+    const commitsSpy = vi
+      .spyOn(apiClient, 'getWorkspaceGitCommits')
+      .mockImplementation(async (workspaceId, opts) => {
+        const skip = opts?.skip ?? 0;
+        if (skip === 0) {
+          return {
+            workspaceId,
+            paneId: opts?.paneId,
+            branch: 'main',
+            defaultBranch: 'main',
+            headSha: 'head-stable-1',
+            scope: opts?.scope ?? 'head',
+            hasMore: true,
+            commits: page1,
+          };
+        }
+        return {
+          workspaceId,
+          paneId: opts?.paneId,
+          branch: 'main',
+          defaultBranch: 'main',
+          headSha: 'head-stable-1',
+          scope: opts?.scope ?? 'head',
+          hasMore: false,
+          commits: page2,
+        };
+      });
+
+    const listeners = new Set<
+      (event: Parameters<ReturnType<typeof useAppStore.getState>['handleWsEvent']>[0]) => void
+    >();
+    vi.spyOn(wsClient, 'onEvent').mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    });
+
+    const renderPanel = (isViewVisible: boolean) =>
+      createElement(WorkspaceCommitsPanel, {
+        workspaceId: 'ws-commits',
+        defaultBranch: 'main',
+        paneId: 'p-dev',
+        paneName: 'Dev',
+        contextPath: '/repo/ws-commits',
+        isViewVisible,
+      });
+
+    // 1. Initial visible mount loads page 1 (30 commits)
+    await act(async () => {
+      root.render(renderPanel(true));
+      await Promise.resolve();
+    });
+    expect(commitsSpy).toHaveBeenCalledTimes(1);
+    expect(host.querySelectorAll('[data-testid^="commit-item-"]').length).toBe(
+      DEFAULT_GIT_COMMITS_LIMIT,
+    );
+
+    // 2. Click "Load more" -> loads page 2 -> 40 commits rendered
+    const loadMoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="commits-load-more"]')!;
+    expect(loadMoreBtn).not.toBeNull();
+    await act(async () => {
+      loadMoreBtn.click();
+      await Promise.resolve();
+    });
+    expect(commitsSpy).toHaveBeenCalledTimes(2);
+    expect(host.querySelectorAll('[data-testid^="commit-item-"]').length).toBe(
+      DEFAULT_GIT_COMMITS_LIMIT + 10,
+    );
+
+    // 3. Hide -> Show with NO WS events: ZERO extra requests, all 40 paginated commits preserved!
+    commitsSpy.mockClear();
+    await act(async () => {
+      root.render(renderPanel(false));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      root.render(renderPanel(true));
+      await Promise.resolve();
+    });
+    expect(commitsSpy).not.toHaveBeenCalled();
+    expect(host.querySelectorAll('[data-testid^="commit-item-"]').length).toBe(
+      DEFAULT_GIT_COMMITS_LIMIT + 10,
+    );
+
+    // 4. Hide + receive WS refresh event while hidden: ZERO requests while hidden!
+    await act(async () => {
+      root.render(renderPanel(false));
+      await Promise.resolve();
+    });
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          type: 'board:updated',
+          workspaceId: 'ws-commits',
+          taskId: 't-1',
+          action: 'updated',
+          ts: '2026-01-01T00:09:00.000Z',
+        });
+      }
+    });
+    expect(commitsSpy).not.toHaveBeenCalled();
+
+    // 5. Return to visible: triggers ONE silent refresh (no spinner reset, keeps all 40 commits when HEAD unchanged!)
+    await act(async () => {
+      root.render(renderPanel(true));
+      await Promise.resolve();
+    });
+    expect(commitsSpy).toHaveBeenCalledTimes(1);
+    expect(commitsSpy).toHaveBeenLastCalledWith(
+      'ws-commits',
+      expect.objectContaining({ skip: 0, scope: 'head' }),
+    );
+    expect(host.querySelectorAll('[data-testid^="commit-item-"]').length).toBe(
+      DEFAULT_GIT_COMMITS_LIMIT + 10,
+    );
   });
 });
