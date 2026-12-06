@@ -152,6 +152,10 @@ function matchesDoneSourceFilter(source: TaskSource, filter: DoneSourceFilter): 
   return source === filter;
 }
 
+function collapseSingleLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
 export function formatEscalationAlertDisplay(
   alert: Pick<Alert, 'title' | 'message'>,
   locale: Locale,
@@ -182,10 +186,10 @@ export function formatEscalationAlertDisplay(
 
   if (message) {
     const manualMatch = message.match(
-      /^Task\s+was\s+manually\s+escalated\s+to\s+Advisor\s*(?:\([^)]*\))?\s*:\s*(.*)$/i,
+      /^Task\s+was\s+manually\s+escalated\s+to\s+Advisor\s*(?:\([^)]*\))?\s*:\s*(.*)$/is,
     );
     if (manualMatch) {
-      const rest = manualMatch[1]?.trim() ?? '';
+      const rest = collapseSingleLine(manualMatch[1] ?? '');
       if (rest) {
         message = rest;
       } else if (locale === 'zh-CN') {
@@ -193,7 +197,7 @@ export function formatEscalationAlertDisplay(
       }
     } else if (locale === 'zh-CN') {
       const autoMatch = message.match(
-        /^Task\s+reached\s+(\d+\/\d+)\s+review\s+rounds\s+and\s+was\s+automatically\s+escalated\s+to\s+Advisor\s*\(([^)]+)\)\.?$/i,
+        /^Task\s+reached\s+(\d+\/\d+)\s+review\s+rounds\s+and\s+was\s+automatically\s+escalated\s+to\s+Advisor\s*\(([^)]+)\)\.?$/is,
       );
       if (autoMatch) {
         message = t('board.alerts.autoEscalatedSummary', {
@@ -201,16 +205,20 @@ export function formatEscalationAlertDisplay(
           advisor: autoMatch[2]!,
         });
       } else {
-        const roundMatch = message.match(/^Round\s+(\d+\/\d+)\s*\([^)]+\)\s*:\s*(.*)$/i);
+        const roundMatch = message.match(/^Round\s+(\d+\/\d+)\s*\([^)]+\)\s*:\s*(.*)$/is);
         if (roundMatch) {
-          const rest = roundMatch[2]?.trim() ?? '';
+          const rest = collapseSingleLine(roundMatch[2] ?? '');
           message = rest ? `R${roundMatch[1]} · ${rest}` : `R${roundMatch[1]}`;
         }
       }
     }
   }
 
-  return { title, message, fullTooltip };
+  return {
+    title: collapseSingleLine(title),
+    message: collapseSingleLine(message),
+    fullTooltip,
+  };
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -1813,7 +1821,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           isDoneDropTarget
             ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/45 ring-1 ring-inset ring-[var(--accent-border)]'
             : 'border-[var(--border-subtle)]/75 bg-[var(--bg-rail)]/55'
-        } ${doneExpanded ? 'max-h-[24rem] lg:@[46rem]:max-h-[48%]' : ''}`}
+        } ${doneExpanded ? 'max-h-[min(42%,22rem)]' : ''}`}
       >
         <button
           type="button"

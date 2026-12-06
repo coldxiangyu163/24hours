@@ -1825,6 +1825,35 @@ describe('Task #93 board phase-2 polish (5 refinements)', () => {
     expect(zhAuto.message).toContain('3/3');
     expect(zhAuto.message).not.toContain('Task reached');
 
+    // Multiline manual escalation & review-round alerts strip English prefixes across newlines
+    // and collapse banner preview to a single clean line while preserving raw multiline tooltip
+    const multilineManual = formatEscalationAlertDisplay(
+      {
+        title: `Escalated to Advisor: ${escalatedReview.title}`,
+        message: `Task was manually escalated to Advisor (Advisor): Review B (Task #91 R2)\nSHA ${sha40}\n已登记 approved`,
+      },
+      'zh-CN',
+      (k, p) => translate('zh-CN', k, p),
+    );
+    expect(multilineManual.title).toBe(escalatedReview.title);
+    expect(multilineManual.message).toBe(`Review B (Task #91 R2) SHA ${sha40} 已登记 approved`);
+    expect(multilineManual.message).not.toContain('Task was manually escalated');
+    expect(multilineManual.message).not.toContain('\n');
+    expect(multilineManual.fullTooltip).toContain('\n');
+
+    const multilineRound = formatEscalationAlertDisplay(
+      {
+        title: `Review escalated to Advisor: ${escalatedReview.title}`,
+        message: 'Round 2/3 (escalated): 首行评审发现\n次行补充说明',
+      },
+      'zh-CN',
+      (k, p) => translate('zh-CN', k, p),
+    );
+    expect(multilineRound.title).toBe(escalatedReview.title);
+    expect(multilineRound.message).toBe('R2/3 · 首行评审发现 次行补充说明');
+    expect(multilineRound.message).not.toContain('Round 2/3');
+    expect(multilineRound.fullTooltip).toContain('首行评审发现\n次行补充说明');
+
     // 3) Escalated card purification: neutral conclusion color, low-saturation working pills,
     //    softened Ask Advisor while Advisor is working, and suppressed irrelevant Dev jump
     const escCard = byId(`task-card-${escalatedReview.id}`);
@@ -1919,11 +1948,11 @@ describe('Task #93 board phase-2 polish (5 refinements)', () => {
     await act(() => doneBar.dispatchEvent(dropDone));
     expect(updateTaskSpy).toHaveBeenCalledWith(escalatedReview.id, { status: 'done' });
 
-    // Expanding global Done bar preserves height constraints and shows done cards + source filters
+    // Expanding global Done bar preserves proportional height constraints and shows done cards + source filters
     await click('toggle-done-column');
     expect(doneBar.dataset.collapsed).toBe('false');
-    expect(doneBar.className).toContain('max-h-[24rem]');
-    expect(doneBar.className).toContain('lg:@[46rem]:max-h-[48%]');
+    expect(doneBar.className).toContain('max-h-[min(42%,22rem)]');
+    expect(doneBar.className).not.toContain('max-h-[24rem]');
     expect(byId('done-source-all')).toBeTruthy();
     expect(doneBar.textContent).toContain(mergedDone.title);
   });

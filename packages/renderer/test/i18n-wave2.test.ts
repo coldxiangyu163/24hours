@@ -793,6 +793,11 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).toContain('data-testid="task-jump-pane-t-ready"');
     // Unfiltered empty columns stay clean whitespace (no redundant "暂无任务" / "No tasks" copy)
     expect(html).not.toContain('暂无任务');
+
+    // No leftover English column/toolbar labels
+    expect(html).not.toContain('>New Task<');
+    expect(html).not.toContain('>Ready to Merge<');
+    expect(html).not.toContain('>In Progress<');
     expect(html).not.toContain('>No tasks<');
 
     // TaskDetailDrawer sticky header includes persistent terminal jump button

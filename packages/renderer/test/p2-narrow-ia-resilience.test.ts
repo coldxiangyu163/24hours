@@ -358,7 +358,7 @@ describe('P2 narrow-viewport IA and error resilience', () => {
     expect(updateTaskSpy).toHaveBeenCalledWith(readyTask.id, { status: 'inbox' });
   });
 
-  it('2b) BoardView gives expanded Done section concrete max-h-[24rem] when Ready column is empty on narrow viewports while keeping desktop lg:@[46rem]:max-h-[48%]', async () => {
+  it('2b) BoardView caps expanded global Done bar proportionally with max-h-[min(42%,22rem)] so active lanes stay usable on short/large-font viewports', async () => {
     const ws = makeWorkspace('ws-done-narrow', 'Done Narrow WS', '/home/tester/done-narrow');
     const doneTask = makeTask(ws.id, 'task-done-1', 'Completed release verification', 'done');
 
@@ -392,8 +392,8 @@ describe('P2 narrow-viewport IA and error resilience', () => {
 
     expect(doneCol.dataset.collapsed).toBe('false');
     const tokens = doneCol.className.split(/\s+/);
-    expect(tokens).toContain('max-h-[24rem]');
-    expect(tokens).toContain('lg:@[46rem]:max-h-[48%]');
+    expect(tokens).toContain('max-h-[min(42%,22rem)]');
+    expect(tokens).not.toContain('max-h-[24rem]');
     expect(tokens).not.toContain('max-h-[48%]');
     expect(doneCol.textContent).toContain(doneTask.title);
   });
