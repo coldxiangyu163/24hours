@@ -33,13 +33,14 @@ import {
 } from 'lucide-react';
 import {
   shouldEscalateReview,
+  type Alert,
   type Task,
   type TaskAttachment,
   type TaskPriority,
   type TaskSource,
   type TaskStatus,
 } from '@24hours/shared';
-import { useI18n, type TranslationKey } from '../../i18n';
+import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { useAppStore, type BoardSourceFilter, type BoardStatusFilter } from '../../store/appStore';
 import { orderPanesByWorkspace } from '../../utils/attention';
 import { computeMorningBriefingStats } from '../../utils/briefing';
@@ -149,6 +150,75 @@ function matchesDoneSourceFilter(source: TaskSource, filter: DoneSourceFilter): 
   if (filter === 'all') return true;
   if (filter === 'agent') return source === 'agent' || source === 'webhook';
   return source === filter;
+}
+
+function collapseSingleLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+export function formatEscalationAlertDisplay(
+  alert: Pick<Alert, 'title' | 'message'>,
+  locale: Locale,
+  t: (key: TranslationKey, params?: TranslationParams) => string,
+): {
+  title: string;
+  message: string;
+  fullTooltip: string;
+} {
+  const rawTitle = alert.title.trim();
+  const rawMessage = alert.message?.trim() ?? '';
+  const fullTooltip = rawMessage ? `${rawTitle} — ${rawMessage}` : rawTitle;
+
+  let title = rawTitle;
+  let message = rawMessage;
+
+  if (locale === 'zh-CN') {
+    const strippedTitle = rawTitle
+      .replace(
+        /^(?:Review\s+escalated\s+to\s+Advisor|Escalated\s+to\s+Advisor|Review\s+cap\s+reached)\s*:\s*/i,
+        '',
+      )
+      .trim();
+    if (strippedTitle) {
+      title = strippedTitle;
+    }
+  }
+
+  if (message) {
+    const manualMatch = message.match(
+      /^Task\s+was\s+manually\s+escalated\s+to\s+Advisor\s*(?:\([^)]*\))?\s*:\s*(.*)$/is,
+    );
+    if (manualMatch) {
+      const rest = collapseSingleLine(manualMatch[1] ?? '');
+      if (rest) {
+        message = rest;
+      } else if (locale === 'zh-CN') {
+        message = t('board.alerts.manualEscalatedFallback');
+      }
+    } else if (locale === 'zh-CN') {
+      const autoMatch = message.match(
+        /^Task\s+reached\s+(\d+\/\d+)\s+review\s+rounds\s+and\s+was\s+automatically\s+escalated\s+to\s+Advisor\s*\(([^)]+)\)\.?$/is,
+      );
+      if (autoMatch) {
+        message = t('board.alerts.autoEscalatedSummary', {
+          round: autoMatch[1]!,
+          advisor: autoMatch[2]!,
+        });
+      } else {
+        const roundMatch = message.match(/^Round\s+(\d+\/\d+)\s*\([^)]+\)\s*:\s*(.*)$/is);
+        if (roundMatch) {
+          const rest = collapseSingleLine(roundMatch[2] ?? '');
+          message = rest ? `R${roundMatch[1]} · ${rest}` : `R${roundMatch[1]}`;
+        }
+      }
+    }
+  }
+
+  return {
+    title: collapseSingleLine(title),
+    message: collapseSingleLine(message),
+    fullTooltip,
+  };
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -465,11 +535,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     (p) => p.status === 'waiting_input',
   );
   const boardEscalatedTasks = boardAttention.escalatedTasks;
-  const hasBoardAttentionChips =
-    boardReadyTasks.length > 0 ||
-    boardBlockedPanes.length > 0 ||
-    boardWaitingPanes.length > 0 ||
-    boardEscalatedTasks.length > 0;
 
   const workspacePanesSorted = [...activeWorkspace.panes].sort((a, b) => a.order - b.order);
   const effectiveAssigneeFilter =
@@ -522,7 +587,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     (item) => !item.archived && item.status !== 'done' && matchesTaskFilters(item),
   );
 
-  // Done & Archived collapsible section at the bottom of the 4th (Ready) column
+  // Global Done & Archived collapsible bar at the bottom of the board
   const allDoneAndArchivedTasks = tasks
     .filter((item) => (item.status === 'done' || item.archived) && matchesTaskFilters(item))
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
@@ -547,6 +612,19 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       !task.archived,
     ),
   );
+
+  // Avoid double red banners & conflicting counts: hide toolbar escalated chip while unread
+  // escalation banner is visible; keep it quietly as fallback once all escalation alerts are acked.
+  const showEscalatedAttentionChip =
+    boardEscalatedTasks.length > 0 && unackedEscalations.length === 0;
+  const hasBoardAttentionChips =
+    boardReadyTasks.length > 0 ||
+    boardBlockedPanes.length > 0 ||
+    boardWaitingPanes.length > 0 ||
+    showEscalatedAttentionChip;
+  const primaryEscalationDisplay = unackedEscalations[0]
+    ? formatEscalationAlertDisplay(unackedEscalations[0], locale, t)
+    : null;
 
   const quickUploading = quickLocalUploadCount > 0 || quickStripUploading;
   const isQuickUploadingSync = () => quickDraft.uploadingCount > 0 || quickDraft.stripUploading;
@@ -772,7 +850,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     <div
       data-testid="board-view"
       inert={Boolean(visibleTaskActionDialog || batchSeedLines)}
-      className="@container flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--bg-app)]"
+      className="@container flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-x-hidden bg-[var(--bg-app)]"
     >
       <div
         data-testid="board-toolbar"
@@ -789,7 +867,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         onDrop={(e) => {
           void handleQuickDrop(e);
         }}
-        className={`relative flex shrink-0 flex-wrap items-start justify-between gap-x-3 gap-y-1.5 border-b border-[var(--border-subtle)]/75 px-3 py-1.5 transition-colors sm:px-4 @[34rem]:items-center ${
+        className={`relative flex w-full min-w-0 shrink-0 flex-wrap items-start justify-between gap-x-3 gap-y-1.5 overflow-x-clip border-b border-[var(--border-subtle)]/75 px-3 py-1.5 transition-colors sm:px-4 @[34rem]:items-center ${
           quickDragOver ? 'bg-[var(--accent-soft)]/35' : 'bg-[var(--bg-app)]'
         }`}
       >
@@ -1016,7 +1094,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 </span>
               </button>
             )}
-            {boardEscalatedTasks.length > 0 && (
+            {showEscalatedAttentionChip && (
               <button
                 type="button"
                 data-testid="board-attention-escalated"
@@ -1024,7 +1102,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 title={t('briefing.inspectEscalatedTitle', {
                   title: boardEscalatedTasks[0]!.title,
                 })}
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-rose-500/12 px-1.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-rose-500/20 bg-rose-500/[0.08] px-1.5 text-[0.65625rem] font-medium text-rose-700/90 transition hover:bg-rose-500/[0.14] dark:border-rose-400/20 dark:bg-rose-400/[0.08] dark:text-rose-300/90 dark:hover:bg-rose-400/[0.15]"
               >
                 <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span className="tabular-nums">
@@ -1402,45 +1480,54 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       </div>
 
       {/* Task escalation strip */}
-      {unackedEscalations.length > 0 && (
+      {unackedEscalations.length > 0 && primaryEscalationDisplay && (
         <div
           data-testid="board-alerts-banner"
-          className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-rose-500/20 bg-rose-500/[0.06] px-3 py-1 text-xs sm:px-4"
+          className="flex min-h-8.5 w-full min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 overflow-x-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-3 py-1 text-xs sm:px-4"
         >
-          <div className="flex min-w-0 flex-[1_1_14rem] items-center gap-2 text-rose-700 dark:text-rose-300">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-500" />
-            <span className="tabular-nums shrink-0 font-medium">
+          <div className="flex min-w-0 flex-[1_1_12rem] items-center gap-2 overflow-hidden">
+            <AlertTriangle
+              className="h-3.5 w-3.5 shrink-0 text-rose-500/85 dark:text-rose-400/85"
+              aria-hidden="true"
+            />
+            <span
+              data-testid="board-alerts-count"
+              className="tabular-nums shrink-0 rounded bg-rose-500/[0.09] px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-700/90 dark:bg-rose-400/[0.10] dark:text-rose-300/90"
+            >
               {t('board.alerts.escalatedCount', { count: unackedEscalations.length })}
             </span>
-            <span aria-hidden="true" className="text-rose-500/40">
-              ·
-            </span>
-            <span className="truncate text-[var(--text-secondary)]">
-              <strong className="font-medium text-rose-700 dark:text-rose-300">
-                {unackedEscalations[0].title}
+            <span
+              data-testid="board-alerts-summary"
+              title={primaryEscalationDisplay.fullTooltip}
+              className="block min-w-0 flex-1 truncate text-[var(--text-secondary)]"
+            >
+              <strong className="font-medium text-[var(--text-primary)]">
+                {primaryEscalationDisplay.title}
               </strong>
-              {unackedEscalations[0].message ? ` — ${unackedEscalations[0].message}` : ''}
+              {primaryEscalationDisplay.message ? ` · ${primaryEscalationDisplay.message}` : ''}
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {unackedEscalations[0].taskId && (
               <button
                 type="button"
+                data-testid="board-alerts-inspect"
                 onClick={() => {
                   setScrollToMergeGate(false);
                   setSelectedTaskId(unackedEscalations[0].taskId!);
                 }}
-                className="rounded px-2 py-0.5 text-[0.6875rem] font-medium text-rose-700 transition hover:bg-rose-500/[0.12] dark:text-rose-300"
+                className="focus-ring cursor-pointer rounded px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 {t('board.alerts.inspect')}
               </button>
             )}
             <button
               type="button"
+              data-testid="board-alerts-ack"
               onClick={() => void ackAlert(unackedEscalations[0].id)}
-              className="inline-flex items-center gap-1 rounded border border-rose-500/25 px-2 py-0.5 text-[0.6875rem] font-medium text-rose-700 transition hover:bg-rose-500/[0.10] dark:text-rose-300"
+              className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-elevated)]/65 px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
             >
-              <Check className="h-3 w-3" />
+              <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{t('board.alerts.ack')}</span>
             </button>
           </div>
@@ -1450,7 +1537,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       {/* Kanban architectural lanes (frameless on desktop so TaskCard is the sole elevated surface) */}
       <div
         data-testid="kanban-board"
-        className="grid min-h-0 flex-1 grid-cols-1 auto-rows-max content-start gap-3 overflow-y-auto px-3 py-2.5 sm:px-4 sm:py-3 md:@[26rem]:grid-cols-2 md:@[26rem]:content-stretch md:@[26rem]:gap-x-3 md:@[26rem]:gap-y-4 lg:@[46rem]:grid-cols-4 lg:@[46rem]:auto-rows-auto lg:@[46rem]:gap-0 lg:@[46rem]:overflow-hidden lg:@[46rem]:px-[14px] lg:@[46rem]:py-3"
+        className="grid min-h-0 w-full min-w-0 flex-1 grid-cols-1 auto-rows-max content-start gap-3 overflow-x-hidden overflow-y-auto px-3 py-2.5 sm:px-4 sm:py-3 md:@[26rem]:grid-cols-2 md:@[26rem]:content-stretch md:@[26rem]:gap-x-3 md:@[26rem]:gap-y-4 lg:@[46rem]:grid-cols-4 lg:@[46rem]:auto-rows-auto lg:@[46rem]:gap-0 lg:@[46rem]:overflow-hidden lg:@[46rem]:px-[14px] lg:@[46rem]:py-3"
       >
         {ACTIVE_COLUMNS.map((col, colIndex) => {
           const ColIcon = col.icon;
@@ -1461,7 +1548,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
 
           const isInboxCol = col.id === 'inbox';
-          const isReadyCol = col.id === 'ready';
           const primaryInboxTasks = isInboxCol
             ? colTasks.filter((item) => item.source !== 'patrol')
             : colTasks;
@@ -1553,18 +1639,20 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 )}
 
                 {primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0 ? (
-                  <div
-                    data-testid={`kanban-col-empty-${col.id}`}
-                    className={`flex items-center rounded-[10px] border border-dashed px-3.5 py-2.5 text-[0.71875rem] transition-colors ${
-                      isDropTarget
-                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/30 text-[var(--accent-fg)]'
-                        : 'border-[var(--border-subtle)]/55 text-[var(--text-faint)]/65'
-                    }`}
-                  >
-                    {isDropTarget
-                      ? t('board.col.dropToMove', { title: colTitle })
-                      : t(hasActiveFilter ? 'board.filter.noMatches' : 'board.col.empty')}
-                  </div>
+                  isDropTarget || hasActiveFilter ? (
+                    <div
+                      data-testid={`kanban-col-empty-${col.id}`}
+                      className={`flex items-center rounded-[10px] border border-dashed px-3.5 py-2.5 text-[0.71875rem] transition-colors ${
+                        isDropTarget
+                          ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/30 text-[var(--accent-fg)]'
+                          : 'border-[var(--border-subtle)]/55 text-[var(--text-faint)]/65'
+                      }`}
+                    >
+                      {isDropTarget
+                        ? t('board.col.dropToMove', { title: colTitle })
+                        : t('board.filter.noMatches')}
+                    </div>
+                  ) : null
                 ) : (
                   <>
                     {primaryInboxTasks.map((task) => (
@@ -1703,140 +1791,140 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   </>
                 )}
               </div>
-
-              {/* 4th Column (Ready) Bottom Collapsible Done & Archived Dropzone Section */}
-              {isReadyCol && (
-                <div
-                  data-testid="kanban-col-done"
-                  data-collapsed={doneExpanded ? 'false' : 'true'}
-                  data-drop-active={isDoneDropTarget ? 'true' : 'false'}
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    e.dataTransfer.dropEffect = 'move';
-                    if (dragOverCol !== 'done') setDragOverCol('done');
-                  }}
-                  onDragLeave={(e) => {
-                    e.stopPropagation();
-                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                      setDragOverCol((cur) => (cur === 'done' ? null : cur));
-                    }
-                  }}
-                  onDrop={(e) => {
-                    e.stopPropagation();
-                    handleDropOnColumn(e, 'done');
-                  }}
-                  className={`mt-1 flex shrink-0 flex-col border-t transition-colors ${
-                    isDoneDropTarget
-                      ? 'rounded-lg border-[var(--accent-border)] bg-[var(--accent-soft)]/50 ring-1 ring-inset ring-[var(--accent-border)]'
-                      : 'border-[var(--border-subtle)]/65 bg-transparent'
-                  } ${doneExpanded ? 'max-h-[24rem] lg:@[46rem]:max-h-[48%]' : ''}`}
-                >
-                  <button
-                    type="button"
-                    ref={doneToggleRef}
-                    data-testid="toggle-done-column"
-                    onClick={() => setDoneExpanded((v) => !v)}
-                    aria-expanded={doneExpanded}
-                    className="flex h-8 w-full shrink-0 cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 text-left transition hover:bg-[var(--bg-hover)]/45"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <CircleCheckBig
-                        aria-hidden="true"
-                        strokeWidth={1.75}
-                        className="h-3.5 w-3.5 shrink-0 text-emerald-600/65 dark:text-emerald-400/65"
-                      />
-                      <span className="truncate text-[0.71875rem] font-medium text-[var(--text-secondary)]">
-                        {isDoneDropTarget
-                          ? t('board.doneSection.dropHint')
-                          : t('board.doneSection.title')}
-                      </span>
-                      <span
-                        className={`font-mono-code tabular-nums text-[0.6875rem] ${
-                          visibleDoneAndArchivedTasks.length > 0
-                            ? 'text-[var(--text-muted)]'
-                            : 'text-[var(--text-faint)]/65'
-                        }`}
-                      >
-                        {visibleDoneAndArchivedTasks.length}
-                      </span>
-                    </div>
-                    {doneExpanded ? (
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                    ) : (
-                      <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                    )}
-                  </button>
-
-                  {doneExpanded && (
-                    <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-[var(--border-subtle)]/70">
-                      {/* Source Filter Chips */}
-                      <div className="flex shrink-0 flex-wrap items-center gap-1 px-2 py-1.5">
-                        {DONE_SOURCE_OPTIONS.map((opt) => {
-                          const active = doneSourceFilter === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              data-testid={`done-source-${opt.id}`}
-                              aria-pressed={active}
-                              onClick={() => setDoneSourceFilter(opt.id)}
-                              className={`rounded px-1.5 py-0.5 text-[0.625rem] font-medium transition ${
-                                active
-                                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)]'
-                                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                              }`}
-                            >
-                              {t(opt.labelKey)}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto px-2 pb-2">
-                        {visibleDoneAndArchivedTasks.length === 0 ? (
-                          <div className="py-3 text-center text-[0.6875rem] text-[var(--text-faint)]">
-                            {t(hasActiveFilter || doneSourceFilter !== 'all' ? 'board.filter.noMatches' : 'board.doneSection.empty')}
-                          </div>
-                        ) : (
-                          visibleDoneAndArchivedTasks.map((task) => (
-                            <TaskCard
-                              key={task.id}
-                              task={task}
-                              taskActions={taskActions}
-                              workspaceId={activeWorkspace.id}
-                              defaultBranch={activeWorkspace.defaultBranch}
-                              reviewMode={activeWorkspace.reviewMode}
-                              activeReviewRequestRound={latestReviewRequestRoundByTaskId.get(task.id)}
-                              panes={activeWorkspace.panes}
-                              paneRuntimes={panes}
-                              paneStatusSince={paneStatusSince}
-                              nowMs={nowMs}
-                              isSelected={selectedTaskId === task.id}
-                              isDragging={draggingTaskId === task.id}
-                              hasDevPane={Boolean(devPane)}
-                              hasReviewPane={Boolean(reviewPane)}
-                              onClick={() => {
-                                setScrollToMergeGate(false);
-                                setSelectedTaskId(task.id);
-                              }}
-                              onDragStart={(id) => setDraggingTaskId(id)}
-                              onDragEnd={() => {
-                                setDraggingTaskId(null);
-                                setDragOverCol(null);
-                              }}
-                              onJumpToPane={jumpToPane}
-                            />
-                          ))
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
             </section>
           );
         })}
+      </div>
+
+      {/* Global Full-Width Collapsible Done & Archived Bar */}
+      <div
+        data-testid="kanban-col-done"
+        data-collapsed={doneExpanded ? 'false' : 'true'}
+        data-drop-active={isDoneDropTarget ? 'true' : 'false'}
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+          if (dragOverCol !== 'done') setDragOverCol('done');
+        }}
+        onDragLeave={(e) => {
+          e.stopPropagation();
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setDragOverCol((cur) => (cur === 'done' ? null : cur));
+          }
+        }}
+        onDrop={(e) => {
+          e.stopPropagation();
+          handleDropOnColumn(e, 'done');
+        }}
+        className={`flex w-full min-w-0 shrink-0 flex-col overflow-x-hidden border-t transition-colors ${
+          isDoneDropTarget
+            ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/45 ring-1 ring-inset ring-[var(--accent-border)]'
+            : 'border-[var(--border-subtle)]/75 bg-[var(--bg-rail)]/55'
+        } ${doneExpanded ? 'max-h-[min(42%,22rem)]' : ''}`}
+      >
+        <button
+          type="button"
+          ref={doneToggleRef}
+          data-testid="toggle-done-column"
+          onClick={() => setDoneExpanded((v) => !v)}
+          aria-expanded={doneExpanded}
+          className="focus-ring flex h-8.5 w-full min-w-0 shrink-0 cursor-pointer items-center justify-between gap-2 px-3 text-left transition hover:bg-[var(--bg-hover)]/45 sm:px-4"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <CircleCheckBig
+              aria-hidden="true"
+              strokeWidth={1.75}
+              className="h-3.5 w-3.5 shrink-0 text-emerald-600/70 dark:text-emerald-400/70"
+            />
+            <span className="truncate text-[0.71875rem] font-medium text-[var(--text-secondary)]">
+              {isDoneDropTarget
+                ? t('board.doneSection.dropHint')
+                : t('board.doneSection.title')}
+            </span>
+            <span
+              className={`font-mono-code tabular-nums shrink-0 text-[0.6875rem] ${
+                visibleDoneAndArchivedTasks.length > 0
+                  ? 'text-[var(--text-muted)]'
+                  : 'text-[var(--text-faint)]/65'
+              }`}
+            >
+              {visibleDoneAndArchivedTasks.length}
+            </span>
+          </div>
+          {doneExpanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+          ) : (
+            <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+          )}
+        </button>
+
+        {doneExpanded && (
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-t border-[var(--border-subtle)]/65 bg-[var(--bg-app)]/70">
+            {/* Source Filter Chips */}
+            <div className="flex shrink-0 flex-wrap items-center gap-1 px-3 py-1.5 sm:px-4">
+              {DONE_SOURCE_OPTIONS.map((opt) => {
+                const active = doneSourceFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`done-source-${opt.id}`}
+                    aria-pressed={active}
+                    onClick={() => setDoneSourceFilter(opt.id)}
+                    className={`focus-ring cursor-pointer rounded px-2 py-0.5 text-[0.65625rem] font-medium transition ${
+                      active
+                        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)]'
+                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {t(opt.labelKey)}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-2.5 sm:px-4">
+              {visibleDoneAndArchivedTasks.length === 0 ? (
+                <div className="py-3 text-center text-[0.6875rem] text-[var(--text-faint)]">
+                  {t(hasActiveFilter || doneSourceFilter !== 'all' ? 'board.filter.noMatches' : 'board.doneSection.empty')}
+                </div>
+              ) : (
+                <div className="grid auto-rows-max grid-cols-1 gap-2 md:@[26rem]:grid-cols-2 lg:@[46rem]:grid-cols-3 xl:@[68rem]:grid-cols-4">
+                  {visibleDoneAndArchivedTasks.map((task) => (
+                    <TaskCard
+                      key={task.id}
+                      task={task}
+                      taskActions={taskActions}
+                      workspaceId={activeWorkspace.id}
+                      defaultBranch={activeWorkspace.defaultBranch}
+                      reviewMode={activeWorkspace.reviewMode}
+                      activeReviewRequestRound={latestReviewRequestRoundByTaskId.get(task.id)}
+                      panes={activeWorkspace.panes}
+                      paneRuntimes={panes}
+                      paneStatusSince={paneStatusSince}
+                      nowMs={nowMs}
+                      isSelected={selectedTaskId === task.id}
+                      isDragging={draggingTaskId === task.id}
+                      hasDevPane={Boolean(devPane)}
+                      hasReviewPane={Boolean(reviewPane)}
+                      onClick={() => {
+                        setScrollToMergeGate(false);
+                        setSelectedTaskId(task.id);
+                      }}
+                      onDragStart={(id) => setDraggingTaskId(id)}
+                      onDragEnd={() => {
+                        setDraggingTaskId(null);
+                        setDragOverCol(null);
+                      }}
+                      onJumpToPane={jumpToPane}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {selectedTask && (

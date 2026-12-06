@@ -205,6 +205,9 @@ export function isDuplicateTaskDescription(title: string, description: string): 
 }
 
 export function shouldShowTaskJumpButton(opts: {
+  taskStatus?: Task['status'];
+  escalated?: boolean;
+  assignedPane?: PaneConfig | null;
   targetPane: PaneConfig | null;
   jumpButtonLabel: string | null;
   hasJumpHandler: boolean;
@@ -214,6 +217,9 @@ export function shouldShowTaskJumpButton(opts: {
   showQuickAdvisor: boolean;
 }): boolean {
   const {
+    taskStatus,
+    escalated = false,
+    assignedPane = null,
     targetPane,
     jumpButtonLabel,
     hasJumpHandler,
@@ -223,7 +229,13 @@ export function shouldShowTaskJumpButton(opts: {
     showQuickAdvisor,
   } = opts;
   if (!targetPane || !jumpButtonLabel || !hasJumpHandler) return false;
-  if (liveRuntimes.some((rt) => rt.paneId === targetPane.id)) return false;
+  // Suppress trailing jump button whenever any live clickable runtime pill is already shown.
+  if (liveRuntimes.length > 0) return false;
+  // In review or escalated state, hide stale Dev-role jump buttons while keeping unassigned
+  // terminal entrypoints and relevant role links intact.
+  if ((taskStatus === 'review' || escalated) && assignedPane?.role === 'dev') {
+    return false;
+  }
   if (showQuickDispatch && dispatchTargetName && targetPane.name === dispatchTargetName) {
     return false;
   }
@@ -501,6 +513,11 @@ export function TaskCard({
   const targetPane = resolveTaskTargetPane(task, panes);
   const effectiveNowMs = nowMs ?? Date.now();
   const liveRuntimes = resolveTaskLiveRuntimes(task, panes, paneRuntimes);
+  const advisorWorking = liveRuntimes.some(
+    (rt) =>
+      rt.status === 'working' &&
+      (rt.role === 'advisor' || panes.find((p) => p.id === rt.paneId)?.role === 'advisor'),
+  );
   const escalated = isTaskEscalated(task);
   const isReady = task.status === 'ready';
   const isReview = task.status === 'review';
@@ -677,6 +694,9 @@ export function TaskCard({
   const showJumpButton =
     !isConfirmingInlineMerge &&
     shouldShowTaskJumpButton({
+      taskStatus: task.status,
+      escalated,
+      assignedPane,
       targetPane,
       jumpButtonLabel,
       hasJumpHandler: Boolean(onJumpToPane),
@@ -778,14 +798,12 @@ export function TaskCard({
         {trimmedConclusion ? (
           <p
             data-testid="task-card-conclusion"
-            className={`line-clamp-2 break-words [overflow-wrap:anywhere] text-[0.75rem] leading-[1.6] ${
-              escalated ? 'text-rose-700 dark:text-rose-300' : 'text-[var(--text-secondary)]'
-            }`}
+            className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[0.75rem] leading-[1.6] text-[var(--text-secondary)]"
           >
             {escalated && (
               <AlertTriangle
                 aria-hidden="true"
-                className="mr-1 inline-block h-3 w-3 align-[-2px] text-rose-500"
+                className="mr-1 inline-block h-3 w-3 align-[-2px] text-rose-500/75 dark:text-rose-400/75"
               />
             )}
             {!escalated && isReady && (
@@ -838,12 +856,12 @@ export function TaskCard({
                       : t('board.card.paneRuntimeTitle', { name: rt.name, status: statusText });
                     const pillToneClass =
                       rt.status === 'blocked'
-                        ? 'bg-rose-500/[0.11] text-rose-700 ring-1 ring-inset ring-rose-500/22 dark:bg-rose-400/[0.10] dark:text-rose-300 dark:ring-rose-400/22'
+                        ? 'bg-rose-500/[0.09] text-rose-700/90 ring-1 ring-inset ring-rose-500/20 dark:bg-rose-400/[0.09] dark:text-rose-300/90 dark:ring-rose-400/20'
                         : rt.status === 'waiting_input'
-                          ? 'bg-amber-500/[0.11] text-amber-800 ring-1 ring-inset ring-amber-500/22 dark:bg-amber-400/[0.10] dark:text-amber-300 dark:ring-amber-400/22'
+                          ? 'bg-amber-500/[0.08] text-amber-800/90 ring-1 ring-inset ring-amber-500/18 dark:bg-amber-400/[0.08] dark:text-amber-300/90 dark:ring-amber-400/18'
                           : rt.status === 'exited'
-                            ? 'bg-[var(--bg-elevated)]/80 text-[var(--text-muted)] ring-1 ring-inset ring-[var(--border-subtle)]'
-                            : 'bg-emerald-500/[0.10] text-emerald-700 ring-1 ring-inset ring-emerald-500/20 dark:bg-emerald-400/[0.10] dark:text-emerald-300 dark:ring-emerald-400/20';
+                            ? 'bg-[var(--bg-elevated)]/55 text-[var(--text-muted)] ring-1 ring-inset ring-[var(--border-subtle)]'
+                            : 'bg-[var(--bg-elevated)]/70 text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-subtle)] hover:bg-[var(--bg-hover)]/80 hover:text-[var(--text-primary)]';
 
                     const content = (
                       <>
@@ -893,7 +911,7 @@ export function TaskCard({
               )}
 
               {escalated ? (
-                <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded-md bg-rose-500/[0.10] px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-700 ring-1 ring-inset ring-rose-500/20 dark:bg-rose-400/[0.11] dark:text-rose-300 dark:ring-rose-400/22">
+                <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded-md bg-rose-500/[0.08] px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-700/90 ring-1 ring-inset ring-rose-500/18 dark:bg-rose-400/[0.09] dark:text-rose-300/90 dark:ring-rose-400/18">
                   <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                   <span>
                     {t('board.card.escalatedRound', {
@@ -1001,14 +1019,28 @@ export function TaskCard({
                   <button
                     type="button"
                     data-testid={`task-quick-advisor-${task.id}`}
-                    title={t('board.card.askAdvisorTitle')}
+                    data-advisor-working={advisorWorking ? 'true' : 'false'}
+                    title={
+                      advisorWorking
+                        ? t('board.card.askAdvisorWorkingTitle')
+                        : t('board.card.askAdvisorTitle')
+                    }
                     onClick={(e) => {
                       e.stopPropagation();
                       onQuickAdvisor?.(task);
                     }}
-                    className="inline-flex h-6.5 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 text-left text-[0.71875rem] font-medium text-rose-700 transition-[background-color,border-color,color] hover:border-rose-500/45 hover:bg-rose-500/18 dark:border-rose-400/30 dark:bg-rose-400/12 dark:text-rose-300 dark:hover:bg-rose-400/20 forced-colors:border-[ButtonText]"
+                    className={
+                      advisorWorking
+                        ? routineGhostCtaClass
+                        : 'inline-flex h-6.5 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-rose-500/25 bg-rose-500/[0.08] px-2.5 text-left text-[0.71875rem] font-medium text-rose-700 transition-[background-color,border-color,color] hover:border-rose-500/40 hover:bg-rose-500/[0.14] dark:border-rose-400/25 dark:bg-rose-400/[0.09] dark:text-rose-300 dark:hover:bg-rose-400/[0.16] forced-colors:border-[ButtonText]'
+                    }
                   >
-                    <Compass className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <Compass
+                      className={`h-3 w-3 shrink-0 ${
+                        advisorWorking ? 'text-[var(--text-muted)]' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
                     <span className="truncate">{t('board.card.askAdvisor')}</span>
                   </button>
                 )}

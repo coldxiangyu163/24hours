@@ -59,6 +59,8 @@ export const BOARD_EN = {
   'board.alerts.escalatedCount': '{count} escalated',
   'board.alerts.inspect': 'Inspect',
   'board.alerts.ack': 'Ack',
+  'board.alerts.manualEscalatedFallback': 'Manually escalated to Advisor',
+  'board.alerts.autoEscalatedSummary': 'Reached {round} review rounds — auto-escalated to {advisor}',
 
   // BoardView columns
   'board.col.inbox.subtitle': 'Awaiting pickup or triage',
@@ -96,6 +98,7 @@ export const BOARD_EN = {
   'board.card.recordVerdictTitle': 'Open task drawer to record a review verdict',
   'board.card.askAdvisor': 'Ask Advisor',
   'board.card.askAdvisorTitle': 'Open task drawer to consult the Advisor pane',
+  'board.card.askAdvisorWorkingTitle': 'Advisor is currently working — open task drawer to send follow-up guidance',
   'board.card.mergeGate': 'Merge Gate',
   'board.card.jumpPaneTitle': 'Jump to {name} terminal',
   'board.card.openTerminalShort': 'Terminal',
