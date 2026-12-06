@@ -26,7 +26,13 @@ import type {
 import { apiClient } from '../../api/client';
 import { wsClient } from '../../api/ws';
 import { useI18n } from '../../i18n';
-import { useAppStore } from '../../store/appStore';
+import {
+  selectWorkspaceConfig,
+  selectWorkspacePanes,
+  selectWorkspaceTasks,
+  selectWorkspaceViewField,
+  useAppStore,
+} from '../../store/appStore';
 import { shortSha } from '../../utils/format';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { MergeGateCard } from '../board/MergeGateCard';
@@ -120,16 +126,24 @@ const CHANGES_REVIEW_TABS = [
 const HEADER_ACTION_CLASS = 'focus-ring inline-flex size-6 items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:min-h-[44px] max-lg:min-w-[44px]';
 
 export interface ChangesCompanionDrawerProps {
+  workspaceId?: string;
   isViewVisible?: boolean;
 }
 
-export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanionDrawerProps) {
+export function ChangesCompanionDrawer({
+  workspaceId: propWorkspaceId,
+  isViewVisible = true,
+}: ChangesCompanionDrawerProps) {
   const { t } = useI18n();
-  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
-  const panes = useAppStore((s) => s.panes);
-  const tasks = useAppStore((s) => s.tasks);
-  const focusedPaneId = useAppStore((s) => s.focusedPaneId);
-  const activeTab = useAppStore((s) => s.companionDrawerTab);
+  const activeWorkspace = useAppStore((s) => selectWorkspaceConfig(s, propWorkspaceId));
+  const panes = useAppStore((s) => selectWorkspacePanes(s, propWorkspaceId));
+  const tasks = useAppStore((s) => selectWorkspaceTasks(s, propWorkspaceId));
+  const focusedPaneId = useAppStore((s) =>
+    selectWorkspaceViewField(s, 'focusedPaneId', propWorkspaceId),
+  );
+  const activeTab = useAppStore((s) =>
+    selectWorkspaceViewField(s, 'companionDrawerTab', propWorkspaceId),
+  );
   const openCompanionDrawer = useAppStore((s) => s.openCompanionDrawer);
   const setChangesDrawerOpen = useAppStore((s) => s.setChangesDrawerOpen);
   const setActiveView = useAppStore((s) => s.setActiveView);
@@ -444,16 +458,16 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
   scheduleAutoRefreshRef.current = scheduleAutoRefresh;
 
   useEffect(() => {
-    if (activeTab === 'changes') {
+    if (isViewVisible && activeTab === 'changes') {
       void loadChanges();
     } else {
       clearAutoRefreshTimer();
       pendingAutoRefreshRef.current = false;
     }
-  }, [activeTab, clearAutoRefreshTimer, loadChanges]);
+  }, [activeTab, clearAutoRefreshTimer, isViewVisible, loadChanges]);
 
   useEffect(() => {
-    if (activeTab !== 'changes' || !workspaceId) return;
+    if (!isViewVisible || activeTab !== 'changes' || !workspaceId) return;
     const unsubscribe = wsClient.onEvent((event) => {
       if (isCompanionRefreshEvent(event, workspaceId)) {
         scheduleAutoRefresh();
@@ -464,7 +478,7 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
       clearAutoRefreshTimer();
       pendingAutoRefreshRef.current = false;
     };
-  }, [activeTab, clearAutoRefreshTimer, scheduleAutoRefresh, workspaceId]);
+  }, [activeTab, clearAutoRefreshTimer, isViewVisible, scheduleAutoRefresh, workspaceId]);
 
   const isFilesMode = activeTab === 'files';
 
@@ -652,7 +666,7 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
   return (
     <aside
       ref={asideRef}
-      id="changes-companion-drawer"
+      id={isViewVisible ? 'changes-companion-drawer' : undefined}
       data-testid="changes-companion-drawer"
       data-drawer-mode={isFilesMode ? 'files' : 'changes'}
       data-overlay={isOverlayViewport ? 'true' : 'false'}
@@ -910,6 +924,7 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
                 paneId={paneId}
                 paneName={focusedConfig?.name}
                 contextPath={contextPath}
+                isViewVisible={isViewVisible}
               />
             </div>
           ) : (
@@ -918,13 +933,13 @@ export function ChangesCompanionDrawer({ isViewVisible = true }: ChangesCompanio
                 <>
                   <div data-testid="changes-gate-context" className={COMPANION_SUBHEADER_STRIP_CLASS}>
                     <label
-                      htmlFor="companion-gate-task-select"
+                      htmlFor={isViewVisible ? 'companion-gate-task-select' : undefined}
                       className="shrink-0 font-medium text-[var(--text-muted)]"
                     >
                       {t('panes.changes.selectTaskLabel')}
                     </label>
                     <select
-                      id="companion-gate-task-select"
+                      id={isViewVisible ? 'companion-gate-task-select' : undefined}
                       data-testid="companion-gate-task-select"
                       value={selectedTask.id}
                       onChange={(event) => setTaskChoice({ paneId, taskId: event.target.value })}

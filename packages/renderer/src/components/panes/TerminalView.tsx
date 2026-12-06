@@ -17,9 +17,11 @@ import { useI18n } from '../../i18n';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
   DEFAULT_TERMINAL_RENDERER,
+  selectPaneRuntimeFromState,
   useAppStore,
   type TerminalRendererMode,
 } from '../../store/appStore';
+import { webglContextPool } from './webglPool';
 import { getSearchDecorations, getThemePreset } from '../../theme/presets';
 import { copyToClipboard } from '../../utils/format';
 import {
@@ -366,6 +368,7 @@ export interface ShouldAttachWebglContext {
   isPaneVisible: boolean;
   isDocumentVisible: boolean;
   webglUnsupported: boolean;
+  streamingPaused?: boolean;
   rendererMode?: TerminalRendererMode;
   platform?: RendererPlatform;
   devicePixelRatio?: number;
@@ -377,8 +380,13 @@ function readDevicePixelRatio(): number {
   return typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
 }
 
-export function shouldAttachWebgl(ctx: ShouldAttachWebglContext): boolean {
-  if (!ctx.isPaneVisible || !ctx.isDocumentVisible || ctx.webglUnsupported) {
+export function shouldRetainWebgl(
+  ctx: Pick<
+    ShouldAttachWebglContext,
+    'webglUnsupported' | 'streamingPaused' | 'rendererMode' | 'platform' | 'devicePixelRatio'
+  >,
+): boolean {
+  if (ctx.webglUnsupported || ctx.streamingPaused) {
     return false;
   }
 
@@ -402,6 +410,13 @@ export function shouldAttachWebgl(ctx: ShouldAttachWebglContext): boolean {
   return true;
 }
 
+export function shouldAttachWebgl(ctx: ShouldAttachWebglContext): boolean {
+  if (!ctx.isPaneVisible || !ctx.isDocumentVisible) {
+    return false;
+  }
+  return shouldRetainWebgl(ctx);
+}
+
 function isMacPlatform(): boolean {
   return isMacShortcutPlatform();
 }
@@ -411,8 +426,32 @@ function readDocumentVisible(): boolean {
   return !document.hidden;
 }
 
+/**
+ * Rebuilds only this terminal's WebGL glyph vertex model without wiping the
+ * process-global shared `TextureAtlas` cached across terminals by `@xterm/addon-webgl`.
+ */
+function rebuildLocalWebglGlyphModel(term: Terminal): void {
+  try {
+    const core = (
+      term as unknown as { _core?: { _renderService?: { clear?: () => void } } }
+    )._core;
+    core?._renderService?.clear?.();
+    if (term.rows > 0) {
+      term.refresh(0, term.rows - 1);
+    }
+  } catch {
+    // ignore dispose races
+  }
+}
+
+function clearTerminalTextureAtlas(term: Terminal, sourcePaneId: string): void {
+  term.clearTextureAtlas?.();
+  webglContextPool.notifyTextureAtlasCleared(sourcePaneId);
+}
+
 export interface TerminalViewProps {
   paneId: string;
+  workspaceId?: string;
   isFocused: boolean;
   isPaneVisible?: boolean;
   layoutKey?: string;
@@ -427,6 +466,7 @@ export interface TerminalViewProps {
 
 export function TerminalView({
   paneId,
+  workspaceId,
   isFocused,
   isPaneVisible = true,
   layoutKey,
@@ -442,15 +482,20 @@ export function TerminalView({
   const termRef = useRef<Terminal | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const webglAddonRef = useRef<WebglAddon | null>(null);
+  const webglEvictRef = useRef<(() => void) | null>(null);
   const webglUnsupportedRef = useRef<boolean>(false);
   const webglAttachPendingRef = useRef<boolean>(false);
+  const webglChangedSinceHideRef = useRef<boolean>(false);
+  const sharedAtlasInvalidatedRef = useRef<boolean>(false);
+  const workspaceIdRef = useRef<string | undefined>(workspaceId);
+  workspaceIdRef.current = workspaceId;
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scheduleFitRef = useRef<((settleLayout?: boolean) => void) | null>(null);
   const fitWithFreshMetricsRef = useRef<(() => void) | null>(null);
   const resolvedTerminalFontCssRef = useRef<string>(DEFAULT_TERMINAL_FONT_FAMILY);
   const cancelPendingResizeRef = useRef<(() => void) | null>(null);
   const pauseForHideRef = useRef<(() => void) | null>(null);
-  const restoreSavedScrollRef = useRef<((finalize?: boolean) => void) | null>(null);
+  const restoreSavedScrollRef = useRef<((finalize?: boolean, forceViewportSync?: boolean) => void) | null>(null);
   const stopStreamingRef = useRef<(() => void) | null>(null);
   const isLayoutDraggingRef = useRef<boolean>(isLayoutDragging);
   const lastSizeRef = useRef<PtySize | null>(null);
@@ -484,6 +529,7 @@ export function TerminalView({
 
   const [isFileDragOver, setIsFileDragOver] = useState<boolean>(false);
   const [isReplaying, setIsReplaying] = useState<boolean>(false);
+  const [webglRetryNonce, setWebglRetryNonce] = useState<number>(0);
 
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
@@ -495,23 +541,33 @@ export function TerminalView({
     paneId,
     seq: explicitPaneFocus?.seq ?? 0,
   });
-  const panePid = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.pid ?? null);
+  const panePid = useAppStore(
+    (s) => selectPaneRuntimeFromState(s, paneId, workspaceId)?.pid ?? null,
+  );
   const panePidRef = useRef<{ paneId: string; pid: number | null }>({ paneId, pid: panePid });
   if (panePidRef.current.paneId !== paneId) {
     panePidRef.current = { paneId, pid: panePid };
   } else if (panePid !== null) {
     panePidRef.current.pid = panePid;
   }
-  const paneStatus = useAppStore((s) => s.panes.find((pane) => pane.paneId === paneId)?.status ?? null);
+  const paneStatus = useAppStore(
+    (s) => selectPaneRuntimeFromState(s, paneId, workspaceId)?.status ?? null,
+  );
   const paneRunning = paneStatus !== null && paneStatus !== 'exited';
   const paneRunningRef = useRef<boolean>(paneRunning);
   paneRunningRef.current = paneRunning;
   const previousPaneRef = useRef<{ pid: number | null; status: string | null; running: boolean } | null>(null);
 
   const [isDocumentVisible, setIsDocumentVisible] = useState<boolean>(readDocumentVisible);
+  const [isStreamingPaused, setIsStreamingPaused] = useState<boolean>(() => wsClient.isPtyStreamingPaused());
   const [devicePixelRatio, setDevicePixelRatio] = useState<number>(readDevicePixelRatio);
   const effectivelyVisible = isPaneVisible && isDocumentVisible;
   const effectivelyVisibleRef = useRef<boolean>(effectivelyVisible);
+
+  useEffect(() => {
+    setIsStreamingPaused(wsClient.isPtyStreamingPaused());
+    return wsClient.onPtyStreamingPaused(setIsStreamingPaused);
+  }, []);
 
   useEffect(() => {
     mountedPaneIdRef.current = paneId;
@@ -774,7 +830,7 @@ export function TerminalView({
         return true;
       }
     };
-    const initialPane = initialState.panes.find((pane) => pane.paneId === paneId);
+    const initialPane = selectPaneRuntimeFromState(initialState, paneId, workspaceIdRef.current);
     const initialPid = initialPane?.pid ?? null;
     const initialStatus = initialPane?.status ?? null;
     panePidRef.current = { paneId, pid: initialPid };
@@ -948,14 +1004,14 @@ export function TerminalView({
         // ignore buffer inspection errors during dispose
       }
     };
-    const restoreSavedScroll = (finalize = false) => {
+    const restoreSavedScroll = (finalize = false, forceViewportSync = finalize) => {
       if (cancelled || !effectivelyVisibleRef.current || replayParsing || pendingReplayScrollRestore) {
         return;
       }
       if (!needsScrollRestore) return;
       restoringVisibilityScroll = true;
       try {
-        applySavedScrollPosition(finalize, false);
+        applySavedScrollPosition(forceViewportSync, false);
       } finally {
         restoringVisibilityScroll = false;
         if (finalize) {
@@ -1119,7 +1175,7 @@ export function TerminalView({
       enqueueResize(target.cols, target.rows);
     };
     const applyAuthoritativeFromStore = (state: ReturnType<typeof useAppStore.getState>) => {
-      const pane = state.panes.find((entry) => entry.paneId === paneId);
+      const pane = selectPaneRuntimeFromState(state, paneId, workspaceIdRef.current);
       if (pane) {
         const nextPid = pane.pid ?? null;
         const isExited = pane.status === 'exited';
@@ -1166,7 +1222,8 @@ export function TerminalView({
           term.options.fontFamily = term.options.fontFamily === currentFontCss
             ? `${currentFontCss} `
             : currentFontCss;
-          term.clearTextureAtlas?.();
+          sharedAtlasInvalidatedRef.current = false;
+          clearTerminalTextureAtlas(term, paneId);
         }
         const size = fitAddon.proposeDimensions();
         if (!size || !Number.isInteger(size.cols) || !Number.isInteger(size.rows)) return;
@@ -1268,6 +1325,7 @@ export function TerminalView({
     };
     let waitForLayout = false;
     let needsVisibilityRestore = false;
+    let boxCollapsedWhileHidden = false;
     let firstFitDeadline: number | null = null;
     let firstFitSample: { size: PtySize; since: number } | null = null;
     const fitFrame = (now: number) => {
@@ -1300,6 +1358,18 @@ export function TerminalView({
             !lastSize ||
             size.cols !== lastSize.cols ||
             size.rows !== lastSize.rows;
+          const sameAsTerm = term.cols === size.cols && term.rows === size.rows;
+          const sameAsAuth = !authSize || (authSize.cols === size.cols && authSize.rows === size.rows);
+          const sharedAtlasInvalidated = sharedAtlasInvalidatedRef.current;
+          const isSilentVisibilityReturn =
+            needsVisibilityRestore &&
+            !sizeChanged &&
+            !didRefreshMetrics &&
+            sameAsTerm &&
+            sameAsAuth &&
+            !boxCollapsedWhileHidden &&
+            !webglChangedSinceHideRef.current &&
+            !sharedAtlasInvalidated;
           if (sizeChanged) {
             pendingClaimRef.current = false;
             // A failed send still updates the WS cache, even if the next fit returns to the last sent size.
@@ -1311,15 +1381,32 @@ export function TerminalView({
             }
             if (needsVisibilityRestore) {
               needsVisibilityRestore = false;
-              if (!didRefreshMetrics) term.refresh(0, term.rows - 1);
+              if (sharedAtlasInvalidated) {
+                sharedAtlasInvalidatedRef.current = false;
+                rebuildLocalWebglGlyphModel(term);
+              } else if (!didRefreshMetrics) {
+                term.refresh(0, term.rows - 1);
+              }
             }
           } else if (needsVisibilityRestore) {
             needsVisibilityRestore = false;
             wsClient.setPaneVisibility(paneId, true, { size });
-            if (!didRefreshMetrics) term.refresh(0, term.rows - 1);
+            if (sharedAtlasInvalidated) {
+              sharedAtlasInvalidatedRef.current = false;
+              rebuildLocalWebglGlyphModel(term);
+            } else if (!isSilentVisibilityReturn && !didRefreshMetrics) {
+              term.refresh(0, term.rows - 1);
+            }
+          } else if (sharedAtlasInvalidated) {
+            sharedAtlasInvalidatedRef.current = false;
+            rebuildLocalWebglGlyphModel(term);
           }
           if (needsScrollRestore && !pendingReplayScrollRestore) {
-            restoreSavedScroll(true);
+            restoreSavedScroll(true, boxCollapsedWhileHidden);
+          }
+          if (!needsVisibilityRestore) {
+            boxCollapsedWhileHidden = false;
+            webglChangedSinceHideRef.current = false;
           }
         }
         const completedReplay = replay;
@@ -1343,7 +1430,17 @@ export function TerminalView({
       if (!firstFitSample || size.cols !== firstFitSample.size.cols || size.rows !== firstFitSample.size.rows) {
         firstFitSample = { size, since: now };
       }
-      if (now < firstFitDeadline && now - firstFitSample.since < FIRST_FIT_STABLE_MS) {
+      const authForColdReady = authoritativeSizeRef.current;
+      const matchesAuthoritative = Boolean(
+        authForColdReady &&
+        size.cols === authForColdReady.cols &&
+        size.rows === authForColdReady.rows,
+      );
+      if (
+        !matchesAuthoritative &&
+        now < firstFitDeadline &&
+        now - firstFitSample.since < FIRST_FIT_STABLE_MS
+      ) {
         scheduleFit();
         return;
       }
@@ -1386,6 +1483,8 @@ export function TerminalView({
     };
     const pauseForHide = () => {
       captureVisibleScrollState(true);
+      boxCollapsedWhileHidden = !container.offsetWidth || !container.offsetHeight;
+      webglChangedSinceHideRef.current = false;
       if (pendingRaf !== null) window.cancelAnimationFrame(pendingRaf);
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       clearWindowClaimTimer();
@@ -1447,7 +1546,11 @@ export function TerminalView({
     };
     fitWithFreshMetricsRef.current = fitWithFreshMetrics;
     const fonts = document.fonts;
-    void fonts?.ready.then(fitWithFreshMetrics);
+    // Skip redundant fonts.ready metric/atlas churn when fonts are already loaded so
+    // newly mounted terminals do not wipe @xterm/addon-webgl's shared TextureAtlas.
+    if (fonts && fonts.status !== 'loaded') {
+      void fonts.ready.then(fitWithFreshMetrics);
+    }
     fonts?.addEventListener?.('loadingdone', fitWithFreshMetrics);
 
     let dprQuery: MediaQueryList | undefined;
@@ -1616,7 +1719,14 @@ export function TerminalView({
     container.addEventListener('scroll', onContainerScroll, { passive: true });
 
     const observer = new ResizeObserver(() => {
-      if (cancelled || !effectivelyVisibleRef.current || isLayoutDraggingRef.current) return;
+      if (cancelled) return;
+      if (!effectivelyVisibleRef.current) {
+        if (!container.offsetWidth || !container.offsetHeight) {
+          boxCollapsedWhileHidden = true;
+        }
+        return;
+      }
+      if (isLayoutDraggingRef.current) return;
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         resizeTimer = null;
@@ -1666,6 +1776,8 @@ export function TerminalView({
       } catch {
         // ignore
       }
+      webglContextPool.release(paneId, webglEvictRef.current ?? undefined);
+      webglEvictRef.current = null;
       try {
         webglAddonRef.current?.dispose();
       } catch {
@@ -1678,9 +1790,11 @@ export function TerminalView({
     };
   }, [paneId, openSearch]);
 
-  // Attach WebGL renderer & cursor blink ONLY while both the pane and window are visible.
-  // Releasing WebGL when hidden frees GPU/renderer memory and prevents hitting Chromium's
-  // per-page WebGL context ceiling across multi-tab / multi-pane workspaces.
+  // Manage WebGL renderer via a bounded LRU pool (MAX_ACTIVE_WEBGL_CONTEXTS = 8):
+  // Brief tab/view/workspace/window switches keep resident GPU contexts alive for 0ms flicker-free
+  // return (and zero Windows HiDPI glyph rescaling churn); WebGL is only disposed on LRU eviction
+  // over capacity, explicit DOM mode switch, low-DPI Windows auto fallback, context loss, streaming
+  // pause, or component unmount.
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
@@ -1695,10 +1809,14 @@ export function TerminalView({
     };
 
     const detachWebgl = (triggerFit: boolean) => {
+      webglContextPool.release(paneId, webglEvictRef.current ?? undefined);
+      webglEvictRef.current = null;
       const active = webglAddonRef.current;
       syncWin32WebglGlyphRescaling(false);
       if (!active) return;
       webglAddonRef.current = null;
+      webglChangedSinceHideRef.current = true;
+      sharedAtlasInvalidatedRef.current = false;
       try {
         active.dispose();
       } catch {
@@ -1714,15 +1832,14 @@ export function TerminalView({
       }
     };
 
-    if (
-      !shouldAttachWebgl({
-        isPaneVisible,
-        isDocumentVisible,
-        webglUnsupported: webglUnsupportedRef.current,
-        rendererMode: terminalRenderer,
-        devicePixelRatio,
-      })
-    ) {
+    const canRetain = shouldRetainWebgl({
+      webglUnsupported: webglUnsupportedRef.current,
+      streamingPaused: isStreamingPaused,
+      rendererMode: terminalRenderer,
+      devicePixelRatio,
+    });
+
+    if (!canRetain) {
       webglAttachPendingRef.current = false;
       detachWebgl(true);
       return;
@@ -1730,14 +1847,36 @@ export function TerminalView({
 
     if (webglAddonRef.current) {
       webglAttachPendingRef.current = false;
+      webglContextPool.touch(paneId, effectivelyVisible);
       syncWin32WebglGlyphRescaling(true);
       return;
     }
 
+    if (
+      !shouldAttachWebgl({
+        isPaneVisible,
+        isDocumentVisible,
+        webglUnsupported: webglUnsupportedRef.current,
+        streamingPaused: isStreamingPaused,
+        rendererMode: terminalRenderer,
+        devicePixelRatio,
+      })
+    ) {
+      webglAttachPendingRef.current = false;
+      return;
+    }
+
     let cancelled = false;
+    let unsubscribeSlotAvailable: (() => void) | null = null;
     webglAttachPendingRef.current = true;
     const rafId = window.requestAnimationFrame(() => {
-      if (cancelled || termRef.current !== term || webglAddonRef.current) {
+      if (
+        cancelled ||
+        termRef.current !== term ||
+        webglAddonRef.current ||
+        !effectivelyVisibleRef.current ||
+        wsClient.isPtyStreamingPaused()
+      ) {
         webglAttachPendingRef.current = false;
         return;
       }
@@ -1747,12 +1886,85 @@ export function TerminalView({
         return;
       }
 
+      let attachedAddon: WebglAddon | null = null;
+      const evictFromPool = () => {
+        if (!attachedAddon || webglAddonRef.current !== attachedAddon) return;
+        const target = attachedAddon;
+        attachedAddon = null;
+        webglAddonRef.current = null;
+        if (webglEvictRef.current === evictFromPool) {
+          webglEvictRef.current = null;
+        }
+        webglChangedSinceHideRef.current = true;
+        sharedAtlasInvalidatedRef.current = false;
+        if (termRef.current === term) {
+          syncWin32WebglGlyphRescaling(false);
+        }
+        try {
+          target.dispose();
+        } catch {
+          // ignore dispose races
+        }
+      };
+
+      const acquired = webglContextPool.acquire(paneId, {
+        visible: effectivelyVisibleRef.current,
+        evict: evictFromPool,
+        onAtlasInvalidated: () => {
+          if (termRef.current !== term || !webglAddonRef.current) return;
+          if (effectivelyVisibleRef.current) {
+            sharedAtlasInvalidatedRef.current = false;
+            rebuildLocalWebglGlyphModel(term);
+          } else {
+            sharedAtlasInvalidatedRef.current = true;
+          }
+        },
+      });
+      if (!acquired) {
+        // All pool slots are currently occupied by visible panes: stay on DOM cleanly without
+        // thrashing, and subscribe for automatic WebGL promotion once a slot frees or hides.
+        webglAttachPendingRef.current = false;
+        syncWin32WebglGlyphRescaling(false);
+        scheduleFitRef.current?.();
+        if (!cancelled) {
+          unsubscribeSlotAvailable = webglContextPool.onSlotAvailable(() => {
+            if (
+              cancelled ||
+              termRef.current !== term ||
+              webglAddonRef.current ||
+              !effectivelyVisibleRef.current ||
+              wsClient.isPtyStreamingPaused() ||
+              !webglContextPool.hasEvictableOrFreeSlot()
+            ) {
+              return;
+            }
+            unsubscribeSlotAvailable?.();
+            unsubscribeSlotAvailable = null;
+            setWebglRetryNonce((prev) => prev + 1);
+          });
+        }
+        return;
+      }
+
       try {
         const addon = new WebglAddon();
+        attachedAddon = addon;
+        addon.onRemoveTextureAtlasCanvas?.(() => {
+          if (webglAddonRef.current !== addon || termRef.current !== term) return;
+          if (!effectivelyVisibleRef.current) {
+            sharedAtlasInvalidatedRef.current = true;
+          }
+        });
         addon.onContextLoss(() => {
           if (webglAddonRef.current !== addon) return;
+          webglContextPool.release(paneId, evictFromPool);
+          if (webglEvictRef.current === evictFromPool) {
+            webglEvictRef.current = null;
+          }
           webglAddonRef.current = null;
           webglAttachPendingRef.current = false;
+          webglChangedSinceHideRef.current = true;
+          sharedAtlasInvalidatedRef.current = false;
           syncWin32WebglGlyphRescaling(false);
           try {
             addon.dispose();
@@ -1763,11 +1975,18 @@ export function TerminalView({
         });
         term.loadAddon(addon);
         webglAddonRef.current = addon;
+        webglEvictRef.current = evictFromPool;
         webglAttachPendingRef.current = false;
+        webglChangedSinceHideRef.current = true;
+        sharedAtlasInvalidatedRef.current = false;
         syncWin32WebglGlyphRescaling(true);
         scheduleFitRef.current?.();
       } catch {
         // Silent DOM/Canvas fallback (critical for headless Chromium or GPU-less environments)
+        webglContextPool.release(paneId, evictFromPool);
+        if (webglEvictRef.current === evictFromPool) {
+          webglEvictRef.current = null;
+        }
         webglUnsupportedRef.current = true;
         webglAddonRef.current = null;
         webglAttachPendingRef.current = false;
@@ -1780,14 +1999,18 @@ export function TerminalView({
       cancelled = true;
       webglAttachPendingRef.current = false;
       window.cancelAnimationFrame(rafId);
+      unsubscribeSlotAvailable?.();
+      unsubscribeSlotAvailable = null;
     };
   }, [
     paneId,
     isPaneVisible,
     isDocumentVisible,
     effectivelyVisible,
+    isStreamingPaused,
     terminalRenderer,
     devicePixelRatio,
+    webglRetryNonce,
   ]);
 
   const refreshSearchDecorations = useEffectEvent((term: Terminal) => {
@@ -1813,7 +2036,8 @@ export function TerminalView({
     if (term.options.fontWeight !== fontWeight || term.options.fontWeightBold !== fontWeightBold) {
       term.options.fontWeight = fontWeight;
       term.options.fontWeightBold = fontWeightBold;
-      term.clearTextureAtlas?.();
+      sharedAtlasInvalidatedRef.current = false;
+      clearTerminalTextureAtlas(term, paneId);
     }
   }, [themePreset]);
 
@@ -1842,7 +2066,8 @@ export function TerminalView({
     if (term.options.fontFamily?.trim() === nextFontCss) return;
 
     term.options.fontFamily = nextFontCss;
-    term.clearTextureAtlas?.();
+    sharedAtlasInvalidatedRef.current = false;
+    clearTerminalTextureAtlas(term, paneId);
     fitWithFreshMetricsRef.current?.();
     if (term.rows > 0) {
       term.refresh(0, term.rows - 1);
@@ -1865,7 +2090,8 @@ export function TerminalView({
         if (cancelled) return;
         const activeTerm = termRef.current;
         if (!activeTerm || resolvedTerminalFontCssRef.current !== nextFontCss) return;
-        activeTerm.clearTextureAtlas?.();
+        sharedAtlasInvalidatedRef.current = false;
+        clearTerminalTextureAtlas(activeTerm, paneId);
         fitWithFreshMetricsRef.current?.();
         if (activeTerm.rows > 0) {
           activeTerm.refresh(0, activeTerm.rows - 1);

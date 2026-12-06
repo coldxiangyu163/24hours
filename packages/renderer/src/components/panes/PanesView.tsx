@@ -10,7 +10,13 @@ import {
 import { Plus } from 'lucide-react';
 import { DEFAULT_DRAFT_WAIT_MS } from '@24hours/shared';
 import { useI18n } from '../../i18n';
-import { DEFAULT_TERMINAL_FONT_SIZE, useAppStore } from '../../store/appStore';
+import {
+  DEFAULT_TERMINAL_FONT_SIZE,
+  selectWorkspaceConfig,
+  selectWorkspacePanes,
+  selectWorkspaceViewField,
+  useAppStore,
+} from '../../store/appStore';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { ChangesCompanionDrawer } from './ChangesCompanionDrawer';
 import { hasPaneStatusDetail, PaneCard } from './PaneCard';
@@ -34,10 +40,12 @@ import {
   saveWorkspaceSplitRatios,
   updateDividerRatio,
   type LayoutSplitRatios,
+  type PaneRect,
   type SplitDividerSpec,
 } from './splitLayout';
 
 export interface PanesViewProps {
+  workspaceId?: string;
   isVisible?: boolean;
 }
 
@@ -58,16 +66,26 @@ function useViewportMatch(query: string): boolean {
   return matches;
 }
 
-export function PanesView({ isVisible = true }: PanesViewProps) {
+export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: PanesViewProps) {
   const { t } = useI18n();
-  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
-  const panes = useAppStore((s) => s.panes);
+  const activeWorkspace = useAppStore((s) => selectWorkspaceConfig(s, propWorkspaceId));
+  const panes = useAppStore((s) => selectWorkspacePanes(s, propWorkspaceId));
   const paneLayout = useAppStore((s) => s.paneLayout);
-  const focusedPaneId = useAppStore((s) => s.focusedPaneId);
-  const maximizedPaneId = useAppStore((s) => s.maximizedPaneId);
-  const activeWorkspaceTabId = useAppStore((s) => s.activeWorkspaceTabId);
-  const splitComparePaneId = useAppStore((s) => s.splitComparePaneId);
-  const changesDrawerOpen = useAppStore((s) => s.changesDrawerOpen);
+  const focusedPaneId = useAppStore((s) =>
+    selectWorkspaceViewField(s, 'focusedPaneId', propWorkspaceId),
+  );
+  const maximizedPaneId = useAppStore((s) =>
+    selectWorkspaceViewField(s, 'maximizedPaneId', propWorkspaceId),
+  );
+  const activeWorkspaceTabId = useAppStore((s) =>
+    selectWorkspaceViewField(s, 'activeWorkspaceTabId', propWorkspaceId),
+  );
+  const splitComparePaneId = useAppStore((s) =>
+    selectWorkspaceViewField(s, 'splitComparePaneId', propWorkspaceId),
+  );
+  const changesDrawerOpen = useAppStore((s) =>
+    selectWorkspaceViewField(s, 'changesDrawerOpen', propWorkspaceId),
+  );
   const sidebarResizing = useAppStore((s) => s.sidebarResizing);
   const workspaceTabOrder = useAppStore((s) => s.workspaceTabOrder);
   const focusPane = useAppStore((s) => s.focusPane);
@@ -83,7 +101,15 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageHeight, setStageHeight] = useState(0);
 
-  const workspaceId = activeWorkspace?.id ?? '';
+  const workspaceId = propWorkspaceId ?? activeWorkspace?.id ?? '';
+  const lastRectsRef = useRef<Record<string, PaneRect>>({});
+  const lastCompactMultiRef = useRef<Record<string, boolean>>({});
+  const lastRectsWorkspaceRef = useRef<string>(workspaceId);
+  if (lastRectsWorkspaceRef.current !== workspaceId) {
+    lastRectsWorkspaceRef.current = workspaceId;
+    lastRectsRef.current = {};
+    lastCompactMultiRef.current = {};
+  }
   const [ratios, setRatios] = useState<LayoutSplitRatios>(() =>
     workspaceId ? loadWorkspaceSplitRatios(workspaceId) : cloneDefaultSplitRatios(),
   );
@@ -116,7 +142,10 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
     setStageHeight(Math.max(0, viewport.getBoundingClientRect().height - padding));
 
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) => setStageHeight(entry.contentRect.height));
+    const observer = new ResizeObserver(([entry]) => {
+      const nextHeight = entry.contentRect.height;
+      if (nextHeight > 0) setStageHeight(nextHeight);
+    });
     observer.observe(viewport);
     return () => observer.disconnect();
   }, [hasStage]);
@@ -178,6 +207,28 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
       }),
     [visiblePaneIds, effectiveLayout, ratios, validMaximizedPaneId, verticalMetrics],
   );
+  const fallbackTabGeometry = useMemo(() => {
+    const rects: Record<string, PaneRect> = {};
+    const compactMulti: Record<string, boolean> = {};
+    for (const tab of workspaceTabs) {
+      const tabLayout = resolveEffectiveTabLayout(tab.paneIds.length, paneLayout);
+      const layout = computePaneLayout({
+        paneIds: tab.paneIds,
+        layout: tabLayout,
+        ratios,
+        maximizedPaneId: null,
+        verticalMetrics,
+      });
+      const isMulti = tab.paneIds.length > 1;
+      for (const id of tab.paneIds) {
+        if (layout.rects[id]) {
+          rects[id] = layout.rects[id];
+        }
+        compactMulti[id] = isMulti;
+      }
+    }
+    return { rects, compactMulti };
+  }, [workspaceTabs, paneLayout, ratios, verticalMetrics]);
   const minimumStageHeight = getMinimumStageHeight(computedLayout, minimumPaneHeight);
 
   const isOverlayDrawerActive = isVisible && changesDrawerOpen && isDrawerOverlay;
@@ -232,30 +283,40 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
     const focusTerminal = (paneId: string | null): boolean => {
       const stage = stageViewportRef.current;
       if (!stage) return false;
-      const targetId = paneId ?? focusedPaneId ?? visiblePaneIds[0] ?? null;
+      const preferredId = paneId ?? focusedPaneId ?? visiblePaneIds[0] ?? null;
+      const targetId =
+        preferredId && visiblePaneIds.includes(preferredId)
+          ? preferredId
+          : (visiblePaneIds[0] ?? null);
       if (targetId) {
-        const slot = stage.querySelector<HTMLElement>(`[data-testid="pane-slot-${targetId}"]`);
-        const xtermInput = slot?.querySelector<HTMLTextAreaElement>('textarea.xterm-helper-textarea');
-        if (xtermInput) {
-          xtermInput.focus({ preventScroll: true });
-          return true;
-        }
-        const terminalHost = slot?.querySelector<HTMLElement>(
-          `[data-testid="terminal-pane-${targetId}"]`,
+        const slot = stage.querySelector<HTMLElement>(
+          `[data-testid="pane-slot-${targetId}"][data-slot-visible="true"]`,
         );
-        if (terminalHost && terminalHost.tabIndex >= 0) {
-          terminalHost.focus({ preventScroll: true });
-          return true;
-        }
-        const slotFallback = slot?.querySelector<HTMLElement>(
-          'button:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        );
-        if (slotFallback) {
-          slotFallback.focus({ preventScroll: true });
-          return true;
+        if (slot && !slot.hasAttribute('inert') && slot.getAttribute('aria-hidden') !== 'true') {
+          const xtermInput = slot.querySelector<HTMLTextAreaElement>('textarea.xterm-helper-textarea');
+          if (xtermInput) {
+            xtermInput.focus({ preventScroll: true });
+            return true;
+          }
+          const terminalHost = slot.querySelector<HTMLElement>(
+            `[data-testid="terminal-pane-${targetId}"]`,
+          );
+          if (terminalHost && terminalHost.tabIndex >= 0) {
+            terminalHost.focus({ preventScroll: true });
+            return true;
+          }
+          const slotFallback = slot.querySelector<HTMLElement>(
+            'button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          );
+          if (slotFallback) {
+            slotFallback.focus({ preventScroll: true });
+            return true;
+          }
         }
       }
-      const anyXterm = stage.querySelector<HTMLTextAreaElement>('textarea.xterm-helper-textarea');
+      const anyXterm = stage.querySelector<HTMLTextAreaElement>(
+        '[data-slot-visible="true"] textarea.xterm-helper-textarea',
+      );
       if (anyXterm) {
         anyXterm.focus({ preventScroll: true });
         return true;
@@ -370,6 +431,17 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   const visiblePaneCount = Object.keys(computedLayout.rects).length;
   const isMultiPaneVisible = visiblePaneCount > 1;
   const isFlushSinglePane = !isCompactViewport && !isMultiPaneVisible && hasStage;
+  const activePaneIdSet = new Set(allPaneIds);
+  for (const id of Object.keys(lastRectsRef.current)) {
+    if (!activePaneIdSet.has(id)) {
+      delete lastRectsRef.current[id];
+      delete lastCompactMultiRef.current[id];
+    }
+  }
+  for (const [id, rect] of Object.entries(computedLayout.rects)) {
+    lastRectsRef.current[id] = rect;
+    lastCompactMultiRef.current[id] = isMultiPaneVisible;
+  }
   const tabHasMultiplePanes =
     Boolean(activeTab && activeTab.paneIds.length > 1) ||
     Boolean(activeTab && activeTab.paneIds.length === 1 && splitComparePaneId);
@@ -445,7 +517,12 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
   };
 
   return (
-    <div data-testid="panes-view" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div
+      data-testid="panes-view"
+      data-workspace-id={workspaceId}
+      data-stage-visible={isVisible ? 'true' : 'false'}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
       <div className="relative isolate flex min-h-0 flex-1 flex-row overflow-hidden">
       <div
         ref={stageViewportRef}
@@ -482,53 +559,81 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
             data-testid="panes-stage"
             className={`${
               isCompactViewport
-                ? 'flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overflow-x-hidden'
-                : 'relative min-h-0 flex-1 overflow-hidden'
+                ? 'relative isolate flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overflow-x-hidden'
+                : 'relative isolate min-h-0 flex-1 overflow-hidden'
             } ${isLayoutDragging ? 'select-none' : ''}`}
             style={isCompactViewport ? undefined : { minHeight: minimumStageHeight }}
           >
             {/* Flat list: EVERY workspace pane stays mounted at the exact same parent & depth */}
             {orderedConfigs.map((cfg) => {
-              const rect = computedLayout.rects[cfg.id];
-              const paneVisible = isVisible && Boolean(rect);
+              const visibleRect = computedLayout.rects[cfg.id];
+              const isSlotVisible = Boolean(visibleRect);
+              const paneVisible = isVisible && isSlotVisible;
               const isSingleOrMax = Boolean(validMaximizedPaneId) || visiblePaneCount <= 1;
               const isCompareCompanion =
                 Boolean(splitComparePaneId) &&
                 splitComparePaneId === cfg.id &&
                 activeTab?.paneIds.length === 1;
+              const preservedRect =
+                visibleRect ??
+                lastRectsRef.current[cfg.id] ??
+                fallbackTabGeometry.rects[cfg.id] ?? { left: 0, top: 0, width: 100, height: 100 };
+              const preservedCompactMulti =
+                lastCompactMultiRef.current[cfg.id] ??
+                fallbackTabGeometry.compactMulti[cfg.id] ??
+                false;
 
               return (
                 <div
                   key={cfg.id}
                   data-testid={`pane-slot-${cfg.id}`}
+                  data-slot-visible={isSlotVisible ? 'true' : 'false'}
+                  inert={!isSlotVisible}
+                  aria-hidden={!isSlotVisible ? true : undefined}
                   className={
-                    !rect
-                      ? 'hidden'
-                      : isCompactViewport
+                    isCompactViewport
+                      ? isSlotVisible
                         ? isSingleOrMax
-                          ? 'flex min-h-0 w-full flex-1 flex-col'
-                          : 'flex w-full shrink-0 flex-col'
-                        : `absolute box-border flex flex-col ${isFlushSinglePane ? 'p-0' : 'p-0.5'} ${
-                            isLayoutDragging ? 'pointer-events-none' : ''
-                          }`
+                          ? 'relative z-0 flex min-h-0 w-full flex-1 flex-col'
+                          : 'relative z-0 flex w-full shrink-0 flex-col'
+                        : 'absolute box-border flex flex-col'
+                      : `absolute box-border flex flex-col ${isSlotVisible ? 'z-0' : ''} ${
+                          isFlushSinglePane ? 'p-0' : 'p-0.5'
+                        } ${isSlotVisible && isLayoutDragging ? 'pointer-events-none' : ''}`.trim()
                   }
                   style={
-                    !rect
-                      ? undefined
-                      : isCompactViewport
+                    isCompactViewport
+                      ? isSlotVisible
                         ? isSingleOrMax
                           ? { minHeight: minimumPaneHeight }
                           : { height: '320px', minHeight: '280px' }
                         : {
-                            left: `${rect.left}%`,
-                            top: `${rect.top}%`,
-                            width: `${rect.width}%`,
-                            height: `${rect.height}%`,
+                            left: 0,
+                            top: 0,
+                            width: '100%',
+                            height: preservedCompactMulti ? 'min(320px, 100%)' : '100%',
+                            visibility: 'hidden',
+                            pointerEvents: 'none',
+                            zIndex: -1,
                           }
+                      : {
+                          left: `${preservedRect.left}%`,
+                          top: `${preservedRect.top}%`,
+                          width: `${preservedRect.width}%`,
+                          height: `${preservedRect.height}%`,
+                          ...(!isSlotVisible
+                            ? {
+                                visibility: 'hidden' as const,
+                                pointerEvents: 'none' as const,
+                                zIndex: -1,
+                              }
+                            : {}),
+                        }
                   }
                 >
                   <PaneCard
                     config={cfg}
+                    workspaceId={workspaceId}
                     runtime={runtimeMap.get(cfg.id)}
                     workspaceRepoPath={activeWorkspace.repoPath}
                     draftWaitMs={draftWaitMs}
@@ -545,7 +650,9 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
                     layoutKey={layoutSignature}
                     committedResizeSeq={committedResizeSeq}
                     isLayoutDragging={isLayoutDragging}
-                    onFocus={() => focusPane(cfg.id, false)}
+                    onFocus={() => {
+                      if (isVisible) focusPane(cfg.id, false);
+                    }}
                   />
                 </div>
               );
@@ -629,11 +736,17 @@ export function PanesView({ isVisible = true }: PanesViewProps) {
           </div>
         )}
       </div>
-      {changesDrawerOpen && <ChangesCompanionDrawer key={workspaceId} isViewVisible={isVisible} />}
+      {changesDrawerOpen && (
+        <ChangesCompanionDrawer
+          key={workspaceId}
+          workspaceId={workspaceId}
+          isViewVisible={isVisible}
+        />
+      )}
       </div>
 
       {/* 28px Context Status Bar + Focus-Synced On-Demand Command Dock */}
-      <QuickHandoffBar />
+      <QuickHandoffBar workspaceId={workspaceId} isViewVisible={isVisible} />
     </div>
   );
 }

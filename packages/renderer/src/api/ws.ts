@@ -16,6 +16,7 @@ export interface PtySize {
 type PtyDataListener = (data: string, seq: number, isReplay: boolean, replaySize?: Partial<PtySize>) => void;
 type ServerEventListener = (event: WsServerEvent) => void;
 type ConnectionStatusListener = (status: WsConnectionStatus) => void;
+type PtyStreamingPausedListener = (paused: boolean) => void;
 
 const MAX_PANE_CACHE_BYTES = 256 * 1024;
 
@@ -133,6 +134,7 @@ export class DaemonWsClient {
   private ptyStreamingPaused = false;
   private eventListeners = new Set<ServerEventListener>();
   private statusListeners = new Set<ConnectionStatusListener>();
+  private ptyStreamingPausedListeners = new Set<PtyStreamingPausedListener>();
 
   getStatus(): WsConnectionStatus {
     return this.status;
@@ -168,12 +170,25 @@ export class DaemonWsClient {
           this.send({ type: 'pty:unsubscribe', paneId });
         }
       }
+      for (const listener of this.ptyStreamingPausedListeners) {
+        listener(true);
+      }
       return;
     }
 
     for (const paneId of this.ptyListeners.keys()) {
       this.subscribePty(paneId);
     }
+    for (const listener of this.ptyStreamingPausedListeners) {
+      listener(false);
+    }
+  }
+
+  onPtyStreamingPaused(listener: PtyStreamingPausedListener): () => void {
+    this.ptyStreamingPausedListeners.add(listener);
+    return () => {
+      this.ptyStreamingPausedListeners.delete(listener);
+    };
   }
 
   onStatus(listener: ConnectionStatusListener): () => void {

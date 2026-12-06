@@ -42,6 +42,7 @@ export interface WorkspaceCommitsPanelProps {
   paneId?: string;
   paneName?: string;
   contextPath: string;
+  isViewVisible?: boolean;
 }
 
 function isAbortError(err: unknown): boolean {
@@ -88,6 +89,7 @@ function WorkspaceCommitsScope({
   defaultBranch,
   paneId,
   paneName,
+  isViewVisible = true,
 }: WorkspaceCommitsPanelProps) {
   const { locale, t } = useI18n();
 
@@ -125,6 +127,10 @@ function WorkspaceCommitsScope({
   const fileSeqRef = useRef(new Map<string, number>());
 
   const mountedRef = useRef(true);
+  const isViewVisibleRef = useRef(isViewVisible);
+  isViewVisibleRef.current = isViewVisible;
+  const loadedKeyRef = useRef<string | null>(null);
+  const dirtyWhileHiddenRef = useRef(false);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const commitsRef = useRef(commits);
@@ -295,7 +301,7 @@ function WorkspaceCommitsScope({
   );
 
   const scheduleAutoRefresh = useCallback(() => {
-    if (!mountedRef.current || !workspaceId) return;
+    if (!mountedRef.current || !isViewVisibleRef.current || !workspaceId) return;
     if (selectedCommitRef.current !== null || listAbortRef.current !== null) {
       pendingAutoRefreshRef.current = true;
       return;
@@ -308,7 +314,7 @@ function WorkspaceCommitsScope({
     );
     autoRefreshTimerRef.current = setTimeout(() => {
       autoRefreshTimerRef.current = null;
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || !isViewVisibleRef.current) return;
       if (selectedCommitRef.current !== null || listAbortRef.current !== null) {
         pendingAutoRefreshRef.current = true;
         return;
@@ -318,16 +324,44 @@ function WorkspaceCommitsScope({
   }, [loadCommits, workspaceId]);
   scheduleAutoRefreshRef.current = scheduleAutoRefresh;
 
+  const loadKey = `${workspaceId}:${paneId ?? ''}:${scope}`;
+
   useEffect(() => {
-    void loadCommits(scope, { append: false, skip: 0 });
-  }, [loadCommits, scope]);
+    if (!isViewVisible) {
+      if (autoRefreshTimerRef.current !== null || pendingAutoRefreshRef.current) {
+        dirtyWhileHiddenRef.current = true;
+      }
+      clearAutoRefreshTimer();
+      pendingAutoRefreshRef.current = false;
+      return;
+    }
+
+    if (loadedKeyRef.current !== loadKey) {
+      loadedKeyRef.current = loadKey;
+      dirtyWhileHiddenRef.current = false;
+      void loadCommits(scope, { append: false, skip: 0 });
+      return;
+    }
+
+    if (dirtyWhileHiddenRef.current) {
+      dirtyWhileHiddenRef.current = false;
+      if (selectedCommitRef.current !== null || listAbortRef.current !== null) {
+        pendingAutoRefreshRef.current = true;
+      } else {
+        void loadCommits(scope, { append: false, skip: 0, silent: true });
+      }
+    }
+  }, [clearAutoRefreshTimer, isViewVisible, loadCommits, loadKey, scope]);
 
   useEffect(() => {
     if (!workspaceId) return;
     const unsubscribe = wsClient.onEvent((event) => {
-      if (isCompanionRefreshEvent(event, workspaceId)) {
-        scheduleAutoRefresh();
+      if (!isCompanionRefreshEvent(event, workspaceId)) return;
+      if (!isViewVisibleRef.current) {
+        dirtyWhileHiddenRef.current = true;
+        return;
       }
+      scheduleAutoRefresh();
     });
     return () => {
       unsubscribe();
