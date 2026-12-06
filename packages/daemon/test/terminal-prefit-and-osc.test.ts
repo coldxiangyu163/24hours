@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -575,11 +575,11 @@ describe('Task #102: Offscreen pre-fit arbitration, TerminalMirror cache & serve
     triggerOscQuery();
     expect(session.pendingProtocolReplies).toEqual([expectedReply]);
 
-    // Human keystroke activates Draft Shield -> synchronously aborts submitTimer AND flushes pending reply!
+    // Human keystroke activates Draft Shield -> writes human keystroke FIRST, then flushes pending reply!
     daemon.ptyManager.writeInput(paneId, 'h', true);
     expect(session.submitTimer).toBeUndefined();
     expect(session.pendingProtocolReplies).toEqual([]);
-    expect(writeSpy.mock.calls.map(([c]) => String(c))).toContain(expectedReply);
+    expect(writeSpy.mock.calls.map(([c]) => String(c))).toEqual(['draft-aborted', 'h', expectedReply]);
 
     // 4. Synchronous abort via blocked status (failBlockedPendingDeliveries) flushes buffered reply immediately
     writeSpy.mockClear();
@@ -649,6 +649,317 @@ describe('Task #102: Offscreen pre-fit arbitration, TerminalMirror cache & serve
     );
 
     writeSpy.mockRestore();
+    } finally {
+      try {
+        client.ws.close();
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  it('writes human Enter strictly before flushing deferred OSC replies when Draft Shield aborts a pending submit', async () => {
+    const repoDir = mkdtempSync(join(tmpdir(), '24h-osc-human-enter-repo-'));
+    const dataDir = mkdtempSync(join(tmpdir(), '24h-osc-human-enter-data-'));
+    tempDirs.push(repoDir, dataDir);
+
+    const isWindows = process.platform === 'win32';
+    const hasBash = !isWindows && existsSync('/bin/bash');
+    const outFile = join(dataDir, 'human-enter-result.txt');
+    const launcher = join(dataDir, isWindows ? 'enter-probe.cmd' : 'enter-probe');
+    const probeFile = join(dataDir, 'enter-probe.mjs');
+    if (hasBash) {
+      writeFileSync(launcher, '#!/bin/sh\nexec /bin/bash --norc --noprofile -i\n', { mode: 0o755 });
+    } else {
+      writeFileSync(
+        probeFile,
+        `
+        process.stdin.setRawMode?.(true);
+        process.stdin.setEncoding('utf8');
+        process.stdout.write('FALLBACK_READY\\n');
+        `,
+        'utf8',
+      );
+      writeFileSync(
+        launcher,
+        isWindows
+          ? '@echo off\r\n:args\r\nif not "%~3"=="" (\r\n  shift\r\n  goto args\r\n)\r\n"%~1" "%~2"\r\n'
+          : '#!/bin/sh\nwhile [ "$#" -gt 2 ]; do shift; done\nexec "$1" "$2"\n',
+        { mode: 0o755 },
+      );
+    }
+
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      dbPath: ':memory:',
+      dataDir,
+      enablePatrolScheduler: false,
+      enableAdvisorWatchdog: false,
+      enableAutoStartPanes: false,
+    });
+    daemons.push(daemon);
+
+    const workspace = daemon.store.createWorkspace({
+      name: 'OscHumanEnterWS',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+      autoStartPanes: false,
+      draftWaitMs: 5_000,
+      panes: [
+        {
+          name: 'Dev',
+          role: 'custom',
+          adapterId: 'omp',
+          command: launcher,
+          args: hasBash ? [] : [process.execPath, probeFile],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const paneId = workspace.panes[0]!.id;
+
+    const client = await connectWs(daemon);
+    try {
+      client.send({
+        type: 'client:display',
+        fg: '#d2d4d9',
+        bg: '#17191d',
+        cursor: '#d2d4d9',
+        cellWidth: 9,
+        cellHeight: 18,
+      });
+      client.send({ type: 'pty:resize', paneId, cols: 100, rows: 30, active: true });
+      client.send({ type: 'pty:subscribe', paneId, includeBuffer: false });
+      await client.flush();
+
+      daemon.ptyManager.startPane(workspace.id, paneId);
+      if (hasBash) {
+        await vi.waitFor(
+          () => expect(dataEvents(client.events).map((e) => e.data).join('').length).toBeGreaterThan(0),
+          { interval: 10, timeout: 5_000 },
+        );
+        await new Promise((r) => setTimeout(r, 150));
+      } else {
+        await vi.waitFor(
+          () => expect(dataEvents(client.events).map((e) => e.data).join('')).toContain('FALLBACK_READY'),
+          { interval: 10, timeout: 5_000 },
+        );
+      }
+
+      const internalSessions = (
+        daemon.ptyManager as unknown as {
+          sessions: Map<
+            string,
+            {
+              ptyProcess?: { write: (data: string) => void };
+              pendingProtocolReplies: string[];
+              submitTimer?: NodeJS.Timeout;
+            }
+          >;
+        }
+      ).sessions;
+      const session = internalSessions.get(paneId)!;
+      const writeSpy = vi.spyOn(session.ptyProcess!, 'write');
+      const expectedReply = '\x1b]11;rgb:1717/1919/1d1d\x07';
+      const cmdText = hasBash
+        ? `printf '%s' HUMAN_ENTER_CLEAN > ${JSON.stringify(outFile)}`
+        : 'result';
+
+      daemon.ptyManager.sendAutomatedMessage({
+        workspaceId: workspace.id,
+        paneId,
+        handoffId: 'hof_human_enter_order',
+        text: cmdText,
+        submit: true,
+        respectDraftShield: true,
+        allowWhenBlocked: true,
+        waitForIdle: false,
+        queueIfStopped: false,
+        onUpdate: () => {},
+      });
+      expect(session.submitTimer).toBeDefined();
+
+      // Queue an OSC 11 reply while waiting for submitTimer
+      (
+        daemon.ptyManager as unknown as {
+          respondToTerminalQueries: (s: unknown, chunk: string) => void;
+        }
+      ).respondToTerminalQueries(session, '\x1b]11;?\x07');
+      expect(session.pendingProtocolReplies).toEqual([expectedReply]);
+
+      // Human presses Enter -> aborts automated submit via Draft Shield, MUST write '\r' BEFORE flushing expectedReply!
+      daemon.ptyManager.writeInput(paneId, '\r', true);
+      expect(session.submitTimer).toBeUndefined();
+      expect(session.pendingProtocolReplies).toEqual([]);
+      expect(writeSpy.mock.calls.map(([c]) => String(c))).toEqual([cmdText, '\r', expectedReply]);
+
+      if (hasBash) {
+        await vi.waitFor(
+          () => {
+            expect(existsSync(outFile)).toBe(true);
+            expect(readFileSync(outFile, 'utf8')).toBe('HUMAN_ENTER_CLEAN');
+          },
+          { interval: 15, timeout: 3_000 },
+        );
+      }
+      writeSpy.mockRestore();
+    } finally {
+      try {
+        client.ws.close();
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  it('flushes deferred OSC replies immediately when reporting working clears an activeInputCleanup timer', async () => {
+    const repoDir = mkdtempSync(join(tmpdir(), '24h-osc-cleanup-working-repo-'));
+    const dataDir = mkdtempSync(join(tmpdir(), '24h-osc-cleanup-working-data-'));
+    tempDirs.push(repoDir, dataDir);
+
+    const probeFile = join(dataDir, 'cleanup-working-probe.mjs');
+    writeFileSync(
+      probeFile,
+      `
+      process.stdin.setRawMode?.(true);
+      process.stdin.setEncoding('utf8');
+      process.stdin.on('data', () => {});
+      process.stdout.write('CLEANUP_WORKING_READY\\n');
+      `,
+      'utf8',
+    );
+    const isWindows = process.platform === 'win32';
+    const launcher = join(dataDir, isWindows ? 'cw-probe.cmd' : 'cw-probe');
+    writeFileSync(
+      launcher,
+      isWindows
+        ? '@echo off\r\n:args\r\nif not "%~3"=="" (\r\n  shift\r\n  goto args\r\n)\r\n"%~1" "%~2"\r\n'
+        : '#!/bin/sh\nwhile [ "$#" -gt 2 ]; do shift; done\nexec "$1" "$2"\n',
+      { mode: 0o755 },
+    );
+
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      dbPath: ':memory:',
+      dataDir,
+      enablePatrolScheduler: false,
+      enableAdvisorWatchdog: false,
+      enableAutoStartPanes: false,
+    });
+    daemons.push(daemon);
+
+    const workspace = daemon.store.createWorkspace({
+      name: 'OscCleanupWorkingWS',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+      autoStartPanes: false,
+      draftWaitMs: 5_000,
+      panes: [
+        {
+          name: 'Dev',
+          role: 'custom',
+          adapterId: 'omp',
+          command: launcher,
+          args: [process.execPath, probeFile],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const paneId = workspace.panes[0]!.id;
+
+    const client = await connectWs(daemon);
+    try {
+      client.send({
+        type: 'client:display',
+        fg: '#d2d4d9',
+        bg: '#17191d',
+        cursor: '#d2d4d9',
+        cellWidth: 9,
+        cellHeight: 18,
+      });
+      client.send({ type: 'pty:resize', paneId, cols: 100, rows: 30, active: true });
+      client.send({ type: 'pty:subscribe', paneId, includeBuffer: false });
+      await client.flush();
+
+      daemon.ptyManager.startPane(workspace.id, paneId);
+      await vi.waitFor(
+        () =>
+          expect(dataEvents(client.events).map((e) => e.data).join('')).toContain(
+            'CLEANUP_WORKING_READY',
+          ),
+        { interval: 10, timeout: 5_000 },
+      );
+
+      const internalSessions = (
+        daemon.ptyManager as unknown as {
+          sessions: Map<
+            string,
+            {
+              ptyProcess?: { write: (data: string) => void };
+              pendingProtocolReplies: string[];
+              submitTimer?: NodeJS.Timeout;
+              activeInputCleanup?: unknown;
+            }
+          >;
+        }
+      ).sessions;
+      const session = internalSessions.get(paneId)!;
+      const writeSpy = vi.spyOn(session.ptyProcess!, 'write');
+      const expectedReply = '\x1b]11;rgb:1717/1919/1d1d\x07';
+
+      daemon.ptyManager.reportStatus(workspace.id, paneId, 'idle', 'manual');
+      daemon.ptyManager.sendAutomatedMessage({
+        workspaceId: workspace.id,
+        paneId,
+        taskId: 'task_abort_to_working',
+        handoffId: 'hof_abort_to_working',
+        text: 'cancelled-before-working',
+        submit: true,
+        respectDraftShield: false,
+        allowWhenBlocked: true,
+        waitForIdle: false,
+        queueIfStopped: false,
+        onUpdate: () => {},
+      });
+      expect(session.submitTimer).toBeDefined();
+
+      // Cancel in-flight task -> enters activeInputCleanup (Ctrl+C pre-delay)
+      daemon.ptyManager.cancelDeliveriesForTask(
+        workspace.id,
+        'task_abort_to_working',
+        'Deleted task',
+      );
+      expect(session.submitTimer).toBeUndefined();
+      expect(session.activeInputCleanup).toBeDefined();
+
+      // OSC 11 query arrives during activeInputCleanup -> deferred
+      (
+        daemon.ptyManager as unknown as {
+          respondToTerminalQueries: (s: unknown, chunk: string) => void;
+        }
+      ).respondToTerminalQueries(session, '\x1b]11;?\x07');
+      expect(session.pendingProtocolReplies).toEqual([expectedReply]);
+
+      // Pane reports `working` before cleanup timer expires -> clears cleanup AND flushes reply immediately!
+      daemon.ptyManager.reportStatus(workspace.id, paneId, 'working', 'osc', 'active');
+      expect(session.activeInputCleanup).toBeUndefined();
+      expect(session.pendingProtocolReplies).toEqual([]);
+      expect(writeSpy.mock.calls.map(([c]) => String(c))).toEqual([
+        'cancelled-before-working',
+        expectedReply,
+      ]);
+
+      writeSpy.mockRestore();
     } finally {
       try {
         client.ws.close();
