@@ -219,6 +219,7 @@ describe('P2 narrow-viewport IA and error resilience', () => {
       ),
     ).toEqual([
       'settings-tab-mobile-general',
+      'settings-tab-mobile-shortcuts',
       'settings-tab-mobile-workspaces',
     ]);
     const mobileToolsToggle = byTestId('settings-mobile-tools-toggle');
@@ -231,6 +232,7 @@ describe('P2 narrow-viewport IA and error resilience', () => {
       ),
     ).toEqual([
       'settings-tab-mobile-general',
+      'settings-tab-mobile-shortcuts',
       'settings-tab-mobile-workspaces',
       'settings-tab-mobile-adapters',
       'settings-tab-mobile-daemon',

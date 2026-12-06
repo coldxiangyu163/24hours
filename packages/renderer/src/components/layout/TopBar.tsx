@@ -17,10 +17,17 @@ import {
   Ungroup,
   X,
 } from 'lucide-react';
-import { DEFAULT_DRAFT_WAIT_MS, type PaneRole, type PaneStatus } from '@24hours/shared';
+import {
+  DEFAULT_DRAFT_WAIT_MS,
+  getEffectiveShortcutLabel,
+  type CustomizableShortcutId,
+  type PaneRole,
+  type PaneStatus,
+} from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { PANE_STATUS_META } from '../../utils/format';
+import { detectRendererPlatform } from '../../utils/platform';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -34,10 +41,16 @@ import {
 const MOBILE_ACTION_CLASS = 'max-md:min-h-[44px] max-md:min-w-[44px] max-md:justify-center';
 const MENU_PANEL_CLASS =
   'absolute right-[calc(var(--win-titlebar-overlay-right,0px)+0.5rem)] top-full z-50 mt-1.5 max-w-[calc(100vw-var(--win-titlebar-overlay-right,0px)-1rem)] overflow-y-auto overscroll-y-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl';
-const COMPANION_TOGGLES = [
-  { tab: 'changes', label: 'topbar.changes', title: 'topbar.changesTitle', icon: FileDiff, shortcut: 'D' },
-  { tab: 'files', label: 'topbar.files', title: 'topbar.filesTitle', icon: FolderOpen, shortcut: 'E' },
-] as const;
+const COMPANION_TOGGLES: ReadonlyArray<{
+  tab: 'changes' | 'files';
+  label: TranslationKey;
+  title: TranslationKey;
+  icon: typeof FileDiff;
+  shortcutId: CustomizableShortcutId;
+}> = [
+  { tab: 'changes', label: 'topbar.changes', title: 'topbar.changesTitle', icon: FileDiff, shortcutId: 'toggle_changes_drawer' },
+  { tab: 'files', label: 'topbar.files', title: 'topbar.filesTitle', icon: FolderOpen, shortcutId: 'toggle_files_drawer' },
+];
 
 interface TopBarProps {
   onQuickNewTask: () => void;
@@ -287,10 +300,10 @@ export function TopBar({
     [tasks],
   );
 
-  const isMac =
-    typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
-  const modKey = isMac ? '⌘K' : 'Ctrl+K';
-  const shiftModKey = isMac ? '⇧⌘' : 'Ctrl+Shift+';
+  const shortcutOverrides = useAppStore((s) => s.shortcutOverrides);
+  const platform = detectRendererPlatform();
+  const paletteShortcut = getEffectiveShortcutLabel('command_palette', platform, shortcutOverrides);
+  const newTaskShortcut = getEffectiveShortcutLabel('new_task', platform, shortcutOverrides);
   const activeDrawerEntry =
     activeView === 'panes' && changesDrawerOpen
       ? companionDrawerTab === 'files'
@@ -829,7 +842,9 @@ export function TopBar({
           />
         )}
 
-        {activeWorkspace && activeView === 'panes' && COMPANION_TOGGLES.map(({ tab, label, title, icon: Icon, shortcut }) => (
+        {activeWorkspace && activeView === 'panes' && COMPANION_TOGGLES.map(({ tab, label, title, icon: Icon, shortcutId }) => {
+          const shortcutLabel = getEffectiveShortcutLabel(shortcutId, platform, shortcutOverrides);
+          return (
           <button
             key={tab}
             type="button"
@@ -838,7 +853,7 @@ export function TopBar({
             aria-pressed={activeDrawerEntry === tab}
             aria-controls={activeView === 'panes' && changesDrawerOpen ? 'changes-companion-drawer' : undefined}
             onClick={() => toggleCompanionDrawer(tab)}
-            title={t(title, { shortcut: `${shiftModKey}${shortcut}` })}
+            title={shortcutLabel ? t(title, { shortcut: shortcutLabel }) : t(label)}
             className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${MOBILE_ACTION_CLASS} ${
               activeDrawerEntry === tab
                 ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)] ring-1 ring-inset ring-[var(--accent-border)]'
@@ -848,7 +863,8 @@ export function TopBar({
             <Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden xl:inline">{t(label)}</span>
           </button>
-        ))}
+          );
+        })}
 
         {activeWorkspace && activeView === 'panes' && (
           <span
@@ -861,15 +877,21 @@ export function TopBar({
           type="button"
           data-testid="command-palette-trigger"
           onClick={onOpenCommandPalette}
-          title={t('topbar.commandPaletteTitle', { shortcut: modKey })}
+          title={
+            paletteShortcut
+              ? t('topbar.commandPaletteTitle', { shortcut: paletteShortcut })
+              : t('topbar.openCommandPalette')
+          }
           aria-label={t('topbar.openCommandPalette')}
           className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:bg-[var(--bg-app)]/70 md:ring-1 md:ring-inset md:ring-[var(--border-subtle)] md:hover:bg-[var(--bg-surface)] md:hover:ring-[var(--border-default)] ${MOBILE_ACTION_CLASS}`}
         >
           <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           <span className="hidden lg:@[32rem]:inline">{t('topbar.commands')}</span>
-          <kbd className="font-mono-code hidden rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)] md:@[26rem]:inline-block">
-            {modKey}
-          </kbd>
+          {paletteShortcut && (
+            <kbd className="font-mono-code hidden rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)] md:@[26rem]:inline-block">
+              {paletteShortcut}
+            </kbd>
+          )}
         </button>
 
         {activeWorkspace ? (
@@ -878,7 +900,7 @@ export function TopBar({
             data-testid="topbar-new-task"
             data-emphasis={isPrimaryNewTaskView ? 'primary' : 'secondary'}
             onClick={onQuickNewTask}
-            title={t('topbar.newTaskTitle')}
+            title={newTaskShortcut ? `${t('topbar.newTaskTitle')} (${newTaskShortcut})` : t('topbar.newTaskTitle')}
             className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition max-md:min-h-[36px] max-md:min-w-[36px] sm:pl-2 sm:pr-2.5 ${
               isPrimaryNewTaskView
                 ? 'bg-[var(--accent)] text-white shadow-[var(--shadow-accent-btn)] hover:brightness-110'

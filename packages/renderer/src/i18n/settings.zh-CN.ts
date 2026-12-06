@@ -8,6 +8,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.group.toolsAndConnections': '工具与连接',
   'settings.group.workspace': '工作区',
   'settings.tab.general': '通用',
+  'settings.tab.shortcuts': '快捷键',
   'settings.tab.workspaces': '工作区管理',
   'settings.tab.adapters': '本地 CLI',
   'settings.tab.daemon': '服务与远程',
@@ -153,6 +154,42 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.general.summaryTraySuspendOn': '托盘休眠：开启',
   'settings.general.summaryTraySuspendOff': '托盘休眠：关闭',
   'settings.general.summaryTraySuspendPaused': '托盘休眠：已暂停',
+
+  // Shortcuts section
+  'settings.shortcuts.subtitle':
+    '点击右侧键帽即可录制新的全局快捷键；终端 PTY 控制键与系统保留键受保护。',
+  'settings.shortcuts.searchPlaceholder': '按命令名或按键筛选快捷键…',
+  'settings.shortcuts.clearSearch': '清空筛选',
+  'settings.shortcuts.resetAll': '恢复全部默认',
+  'settings.shortcuts.resetItem': '恢复默认',
+  'settings.shortcuts.resetItemAria': '将“{name}”的快捷键恢复为默认',
+  'settings.shortcuts.pressKeys': '按下组合键…',
+  'settings.shortcuts.recordingHint': '按下组合键立即生效 · Esc 取消 · Backspace 清空绑定',
+  'settings.shortcuts.cancelRecording': '取消',
+  'settings.shortcuts.clearBinding': '清空',
+  'settings.shortcuts.editAria': '编辑“{name}”的快捷键（当前：{shortcut}）',
+  'settings.shortcuts.recordingAria': '正在录制“{name}”的快捷键：按下组合键生效，Esc 取消，Backspace 清空绑定。',
+  'settings.shortcuts.group.views': '视图与导航',
+  'settings.shortcuts.group.create': '新建',
+  'settings.shortcuts.group.workspace': '工作台与字号',
+  'settings.shortcuts.group.fixed': '终端与桌面固定快捷键',
+  'settings.shortcuts.emptyTitle': '未找到匹配“{query}”的快捷键',
+  'settings.shortcuts.emptyReset': '重置筛选',
+  'settings.shortcuts.conflictMessage': '{shortcut} 已分配给“{command}”。',
+  'settings.shortcuts.conflictReplace': '替换绑定',
+  'settings.shortcuts.conflictCancel': '取消',
+  'settings.shortcuts.errorMissingModifier':
+    '请配合主修饰键（{mod}）使用，不能绑定单键以免干扰文本与终端输入。',
+  'settings.shortcuts.errorCtrlOnMac':
+    '在 macOS 上 Ctrl 组合键保留给终端 PTY 控制，请使用 ⌘ 组合键。',
+  'settings.shortcuts.errorTerminalConflict':
+    '该组合键为终端 PTY 控制键（如单 Ctrl+字母），请搭配 Shift 或 Alt 使用。',
+  'settings.shortcuts.errorSystemReserved':
+    '该组合键为系统或浏览器保留快捷键，不能重新绑定。',
+  'settings.shortcuts.errorFixedShortcut':
+    '该组合键已固定用于“{command}”，不能覆盖。',
+  'settings.shortcuts.errorUnsupportedKey':
+    '不支持将该按键设为全局快捷键，请使用字母、数字、标点或 F1–F10 配合修饰键。',
 
   // Policy & Merge section
   'settings.policy.subtitle': '配置“{name}”的 Worktree 隔离、合并权限、校验命令与循环防护。',

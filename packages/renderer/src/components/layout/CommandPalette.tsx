@@ -26,11 +26,18 @@ import {
   Type,
   X,
 } from 'lucide-react';
-import type { PaneRole, PaneStatus, TaskStatus } from '@24hours/shared';
+import {
+  getEffectiveShortcutLabel,
+  type CustomizableShortcutId,
+  type PaneRole,
+  type PaneStatus,
+  type TaskStatus,
+} from '@24hours/shared';
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
 import { getTaskStatusLabel, PANE_STATUS_META } from '../../utils/format';
+import { detectRendererPlatform } from '../../utils/platform';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
 import { CliBrandIcon } from '../common/CliBrandIcon';
@@ -338,6 +345,7 @@ export function CommandPalette({
   const resetUiFontSize = useAppStore((s) => s.resetUiFontSize);
   const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
   const setShortcutsModalOpen = useAppStore((s) => s.setShortcutsModalOpen);
+  const shortcutOverrides = useAppStore((s) => s.shortcutOverrides);
 
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -346,8 +354,8 @@ export function CommandPalette({
   const imeComposingRef = useRef(false);
   const listboxId = useId();
 
-  const isMac =
-    typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
+  const platform = detectRendererPlatform();
+  const isMac = platform === 'darwin';
   const modKey = isMac ? '⌘' : 'Ctrl+';
 
   const items = useMemo<PaletteItem[]>(() => {
@@ -358,7 +366,8 @@ export function CommandPalette({
     const jumpCategory = t('palette.category.jumpToPane');
     const paneControlsCategory = t('palette.category.paneControls');
     const switchWorkspaceCategory = t('palette.category.switchWorkspace');
-    const shiftModKey = isMac ? '⇧⌘' : 'Ctrl+Shift+';
+    const shortcutFor = (id: CustomizableShortcutId) =>
+      getEffectiveShortcutLabel(id, platform, shortcutOverrides);
     const unseenCompletedSet = new Set(unseenCompletedPaneIds);
 
     const result: PaletteItem[] = [
@@ -371,7 +380,7 @@ export function CommandPalette({
               subtitle: t('palette.jumpNextAttentionSubtitle'),
               keywords:
                 'jump next attention urgent blocked waiting input ready merge escalated unseen done 跳转 介入 阻塞 待输入 待合并 升级 未读 完成',
-              shortcut: `${shiftModKey}A`,
+              shortcut: shortcutFor('jump_next_attention'),
               icon: AlertTriangle,
               run: () => {
                 jumpToNextAttentionItem();
@@ -384,6 +393,7 @@ export function CommandPalette({
               title: t('nav.panes'),
               subtitle: t('palette.viewPanesSubtitle'),
               keywords: 'live panes terminal shell view 实时终端 终端 视图',
+              shortcut: shortcutFor('live_panes'),
               icon: Terminal,
               run: () => setActiveView('panes'),
             } satisfies PaletteItem,
@@ -393,6 +403,7 @@ export function CommandPalette({
               title: t('palette.viewBoardTitle'),
               subtitle: t('palette.viewBoardSubtitle'),
               keywords: 'tasks board columns kanban 任务 看板 合并',
+              shortcut: shortcutFor('kanban_board'),
               icon: Kanban,
               run: () => setActiveView('board'),
             } satisfies PaletteItem,
@@ -402,6 +413,7 @@ export function CommandPalette({
               title: t('nav.patrols'),
               subtitle: t('palette.viewPatrolsSubtitle'),
               keywords: 'patrols triggers cron monitors 巡检 触发器 监控',
+              shortcut: shortcutFor('patrols_view'),
               icon: Radar,
               run: () => setActiveView('patrols'),
             } satisfies PaletteItem,
@@ -413,7 +425,7 @@ export function CommandPalette({
         title: t('nav.settings'),
         subtitle: t('palette.viewSettingsSubtitle'),
         keywords: 'settings preferences config runtimes 设置 环境 配置',
-        shortcut: `${modKey},`,
+        shortcut: shortcutFor('settings'),
         icon: Settings,
         run: () => setActiveView('settings'),
       },
@@ -428,6 +440,7 @@ export function CommandPalette({
           title: t('palette.newTask'),
           subtitle: activeWorkspace.name,
           keywords: 'new task add ticket issue card 新建 任务',
+          shortcut: shortcutFor('new_task'),
           icon: Plus,
           run: () => onNewTask(),
         },
@@ -437,6 +450,7 @@ export function CommandPalette({
           title: t('palette.newPatrol'),
           subtitle: activeWorkspace.name,
           keywords: 'new patrol add watchdog monitor trigger 新建 巡检 监控',
+          shortcut: shortcutFor('new_patrol'),
           icon: Plus,
           run: () => onNewPatrol(),
         },
@@ -449,6 +463,7 @@ export function CommandPalette({
       title: t('shell.newWorkspace'),
       subtitle: t('palette.newWorkspaceSubtitle'),
       keywords: 'create repo project workspace 新建 工作区 仓库',
+      shortcut: shortcutFor('new_workspace'),
       icon: Plus,
       run: () => setNewWorkspaceModalOpen(true),
     });
@@ -461,7 +476,7 @@ export function CommandPalette({
         title: t('palette.toggleChangesDrawer'),
         subtitle: t('palette.toggleChangesDrawerSubtitle'),
         keywords: 'diff changes git merge gate companion drawer 变更 差异 伴读 合并',
-        shortcut: `${shiftModKey}D`,
+        shortcut: shortcutFor('toggle_changes_drawer'),
         icon: FileDiff,
         run: () => toggleCompanionDrawer('changes'),
       });
@@ -471,7 +486,7 @@ export function CommandPalette({
         title: t('palette.toggleFilesDrawer'),
         subtitle: t('palette.toggleFilesDrawerSubtitle'),
         keywords: 'file files explorer folder tree browse preview 文件 浏览 目录 预览 文件树 文件管理器',
-        shortcut: `${shiftModKey}E`,
+        shortcut: shortcutFor('toggle_files_drawer'),
         icon: FolderOpen,
         run: () => toggleCompanionDrawer('files'),
       });
@@ -481,6 +496,7 @@ export function CommandPalette({
         title: t('palette.openCommitsDrawer'),
         subtitle: t('palette.openCommitsDrawerSubtitle'),
         keywords: 'git commit commits history log diff sha 提交 提交记录 历史 日志 变更记录',
+        shortcut: shortcutFor('open_commits_drawer'),
         icon: GitCommitHorizontal,
         run: () => openCompanionDrawer('commits'),
       });
@@ -490,7 +506,7 @@ export function CommandPalette({
         title: t('palette.togglePaneZoom'),
         subtitle: t('palette.togglePaneZoomSubtitle'),
         keywords: 'zoom maximize focus compare split 放大 独享 聚焦 对照',
-        shortcut: `${shiftModKey}Z`,
+        shortcut: shortcutFor('toggle_pane_zoom'),
         icon: Maximize2,
         run: () => {
           if (splitComparePaneId) {
@@ -522,7 +538,7 @@ export function CommandPalette({
         title: t('palette.toggleSidebar'),
         subtitle: t('palette.toggleSidebarSubtitle'),
         keywords: 'sidebar rail collapse expand workspaces agents 侧边栏 收起 展开',
-        shortcut: `${shiftModKey}B`,
+        shortcut: shortcutFor('toggle_sidebar'),
         icon: PanelLeft,
         run: () => toggleRailCollapsed(),
       },
@@ -558,6 +574,7 @@ export function CommandPalette({
         category: layoutCategory,
         title: t('palette.uiFontIncrease'),
         keywords: 'increase interface font size larger app text zoom ui 放大界面字号 增大 字体',
+        shortcut: shortcutFor('ui_font_increase'),
         icon: Type,
         run: () => adjustUiFontSize(1),
       },
@@ -566,6 +583,7 @@ export function CommandPalette({
         category: layoutCategory,
         title: t('palette.uiFontDecrease'),
         keywords: 'decrease interface font size smaller app text zoom ui 缩小界面字号 减小 字体',
+        shortcut: shortcutFor('ui_font_decrease'),
         icon: Type,
         run: () => adjustUiFontSize(-1),
       },
@@ -574,6 +592,7 @@ export function CommandPalette({
         category: layoutCategory,
         title: t('palette.uiFontReset', { size: DEFAULT_UI_FONT_SIZE }),
         keywords: 'reset interface font size default app text ui 重置界面字号 恢复 默认 字体',
+        shortcut: shortcutFor('ui_font_reset'),
         icon: Type,
         run: () => resetUiFontSize(),
       },
@@ -785,8 +804,9 @@ export function CommandPalette({
     unseenCompletedPaneIds,
     theme,
     locale,
-    isMac,
+    platform,
     modKey,
+    shortcutOverrides,
     focusedPaneId,
     maximizedPaneId,
     splitComparePaneId,

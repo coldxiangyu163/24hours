@@ -5,12 +5,14 @@ import {
   Cpu,
   FolderGit2,
   Globe,
+  Keyboard,
   Radar,
   Shield,
   SlidersHorizontal,
   Users,
   Wrench,
 } from 'lucide-react';
+import { countCustomizedShortcuts } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore, type SettingsTabId } from '../../store/appStore';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
@@ -18,6 +20,7 @@ import { AdaptersSection } from './AdaptersSection';
 import { DaemonConnectionSection } from './DaemonConnectionSection';
 import { GeneralSection } from './GeneralSection';
 import { GuardrailsSection } from './GuardrailsSection';
+import { ShortcutsSection } from './ShortcutsSection';
 import { SquadSection } from './SquadSection';
 import { WorkspacesSection } from './WorkspacesSection';
 
@@ -34,6 +37,7 @@ interface NavItem {
 
 const HASH_TO_TAB: Record<string, SettingsTabId> = {
   'settings-general': 'general',
+  'settings-shortcuts': 'shortcuts',
   'settings-workspaces': 'workspaces',
   'settings-adapters': 'adapters',
   'settings-daemon': 'daemon',
@@ -49,6 +53,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   const adapters = useAppStore((s) => s.adapters);
   const health = useAppStore((s) => s.health);
   const wsStatus = useAppStore((s) => s.wsStatus);
+  const shortcutOverrides = useAppStore((s) => s.shortcutOverrides);
   const storeSettingsTab = useAppStore((s) => s.settingsTab);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const setActiveView = useAppStore((s) => s.setActiveView);
@@ -105,6 +110,12 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
         icon: SlidersHorizontal,
       },
       {
+        id: 'shortcuts',
+        label: t('settings.tab.shortcuts'),
+        group: 'app',
+        icon: Keyboard,
+      },
+      {
         id: 'workspaces',
         label: t('settings.tab.workspaces'),
         group: 'app',
@@ -157,6 +168,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   const activeToolsItem = toolsNavItems.find((item) => item.id === activeTab) ?? null;
 
   const detectedCount = adapters.filter((a) => a.detected).length;
+  const customizedShortcutCount = countCustomizedShortcuts(shortcutOverrides);
   const paneCount = activeWorkspace?.panes.length ?? 0;
   const verifyCount = activeWorkspace?.verifyCommands.length ?? 0;
   const isOnline = Boolean(health?.ok);
@@ -194,6 +206,13 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
   };
 
   const renderBadge = (id: SettingsTabId) => {
+    if (id === 'shortcuts' && customizedShortcutCount > 0) {
+      return (
+        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]">
+          {customizedShortcutCount}
+        </span>
+      );
+    }
     if (id === 'workspaces') {
       return (
         <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]">
@@ -528,6 +547,7 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
       >
         <div className="w-full px-5 py-5 sm:px-6 sm:py-5">
           {activeTab === 'general' && <GeneralSection />}
+          {activeTab === 'shortcuts' && <ShortcutsSection />}
           {activeTab === 'workspaces' && <WorkspacesSection />}
           {activeTab === 'adapters' && <AdaptersSection />}
           {activeTab === 'daemon' && <DaemonConnectionSection />}
