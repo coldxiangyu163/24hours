@@ -306,7 +306,7 @@ export function PaneCard({
         flush
           ? 'rounded-none border-0'
           : isFocused && showFocusAccent
-            ? 'rounded-lg border border-[var(--accent-fg)]/60 forced-colors:border-2 forced-colors:border-[Highlight]'
+            ? 'rounded-lg border border-[var(--accent-fg)]/60 forced-colors:border-[Highlight] forced-colors:outline forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]'
             : 'rounded-lg border border-[var(--border-subtle)]/65 forced-colors:border-[CanvasText]'
       }`}
     >

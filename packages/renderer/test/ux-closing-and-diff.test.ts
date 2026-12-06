@@ -856,6 +856,10 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(unfocusedCard.classList.contains('border-[var(--border-subtle)]/65')).toBe(true);
       expect(focusedCard.classList.contains('border-[var(--accent-fg)]/60')).toBe(true);
       expect(focusedCard.className).toContain('forced-colors:border-[Highlight]');
+      expect(focusedCard.className).toContain('forced-colors:outline-2');
+      expect(focusedCard.className).toContain('forced-colors:-outline-offset-2');
+      expect(focusedCard.className).toContain('forced-colors:outline-[Highlight]');
+      expect(focusedCard.className).not.toContain('forced-colors:border-2');
       expect(unfocusedCard.className).toContain('forced-colors:border-[CanvasText]');
       expect(byId(`pane-name-${paneDev.id}`).classList.contains('text-[var(--text-secondary)]')).toBe(true);
       expect(byId('pane-name-pane-focused').classList.contains('text-[var(--text-primary)]')).toBe(true);
