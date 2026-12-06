@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { X } from 'lucide-react';
+import { SlidersHorizontal, X } from 'lucide-react';
 import {
   APP_NAME,
   APP_VERSION,
@@ -7,6 +7,7 @@ import {
   getSharedShortcutDefinitions,
   resolveShortcutPlatform,
   type ShortcutActionId,
+  type ShortcutOverrides,
   type ShortcutPlatform,
   type ShortcutSectionId,
 } from '@24hours/shared';
@@ -39,18 +40,27 @@ const SECTION_TITLE_KEYS: Record<ShortcutSectionId, TranslationKey> = {
 
 const ACTION_LABEL_KEYS: Record<ShortcutActionId, TranslationKey> = {
   command_palette: 'palette.title',
-  kanban_board: 'shortcuts.kanbanBoard',
   jump_next_attention: 'shortcuts.jumpNextAttention',
+  live_panes: 'nav.panes',
+  kanban_board: 'shortcuts.kanbanBoard',
+  patrols_view: 'nav.patrols',
+  settings: 'nav.settings',
+  toggle_sidebar: 'shortcuts.toggleSidebar',
+  new_task: 'palette.newTask',
+  new_patrol: 'palette.newPatrol',
+  new_workspace: 'shortcuts.newWorkspace',
   switch_top_tab: 'shortcuts.switchTopTab',
   prev_next_tab: 'shortcuts.prevNextTab',
   switch_workspace: 'shortcuts.switchWorkspace',
-  toggle_sidebar: 'shortcuts.toggleSidebar',
-  settings: 'nav.settings',
   toggle_pane_zoom: 'shortcuts.togglePaneZoom',
   toggle_changes_drawer: 'shortcuts.toggleChangesDrawer',
   toggle_files_drawer: 'shortcuts.toggleFilesDrawer',
+  open_commits_drawer: 'palette.openCommitsDrawer',
   search_scrollback: 'shortcuts.searchScrollback',
   terminal_font_size: 'shortcuts.terminalFontSize',
+  ui_font_increase: 'palette.uiFontIncrease',
+  ui_font_decrease: 'palette.uiFontDecrease',
+  ui_font_reset: 'shortcuts.uiFontReset',
   copy_paste: 'shortcuts.copyPaste',
   send_sigint: 'shortcuts.sendSigint',
   quit_app: 'shortcuts.quitApp',
@@ -86,12 +96,13 @@ export function buildShortcutSections(options: {
   isElectron?: boolean;
   locale?: Locale;
   topBarTabs?: readonly string[];
+  overrides?: ShortcutOverrides;
 }): ShortcutSection[] {
-  const { locale = 'en', isElectron = true, topBarTabs } = options;
+  const { locale = 'en', isElectron = true, topBarTabs, overrides } = options;
   const platform: ShortcutPlatform =
     options.platform ?? (options.isMac ? 'darwin' : 'linux');
   const runtime = isElectron ? 'electron' : 'browser';
-  const definitions = getSharedShortcutDefinitions({ platform, runtime });
+  const definitions = getSharedShortcutDefinitions({ platform, runtime, overrides });
 
   return definitions.map((section) => ({
     id: section.id,
@@ -148,6 +159,8 @@ export function ShortcutsAboutModal({
   const { locale, t } = useI18n();
   const storeOpen = useAppStore((s) => s.shortcutsModalOpen);
   const setStoreOpen = useAppStore((s) => s.setShortcutsModalOpen);
+  const openSettingsTab = useAppStore((s) => s.openSettingsTab);
+  const shortcutOverrides = useAppStore((s) => s.shortcutOverrides);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const workspaceTabOrder = useAppStore((s) => s.workspaceTabOrder);
   const open = openProp ?? storeOpen;
@@ -202,6 +215,7 @@ export function ShortcutsAboutModal({
     isElectron,
     locale,
     topBarTabs,
+    overrides: shortcutOverrides,
   });
 
   return (
@@ -273,16 +287,22 @@ export function ShortcutsAboutModal({
                     )}
                   </div>
                   <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1">
-                    {row.keys.map((combo, idx) => (
-                      <span key={combo} className="inline-flex items-center gap-1">
-                        {idx > 0 && (
-                          <span className="text-[0.625rem] text-[var(--text-faint)]">/</span>
-                        )}
-                        <kbd className="font-mono-code rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.65625rem] font-medium leading-none text-[var(--text-primary)]">
-                          {combo}
-                        </kbd>
+                    {row.keys.length === 0 ? (
+                      <span className="rounded border border-dashed border-[var(--border-subtle)] px-1.5 py-0.5 text-[0.65625rem] leading-none text-[var(--text-faint)]">
+                        {t('shortcuts.unbound')}
                       </span>
-                    ))}
+                    ) : (
+                      row.keys.map((combo, idx) => (
+                        <span key={combo} className="inline-flex items-center gap-1">
+                          {idx > 0 && (
+                            <span className="text-[0.625rem] text-[var(--text-faint)]">/</span>
+                          )}
+                          <kbd className="font-mono-code rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.65625rem] font-medium leading-none text-[var(--text-primary)]">
+                            {combo}
+                          </kbd>
+                        </span>
+                      ))
+                    )}
                   </div>
                 </div>
               ))}
@@ -292,16 +312,30 @@ export function ShortcutsAboutModal({
       </div>
 
       {/* Footer */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-4 py-2 text-[0.6875rem] text-[var(--text-muted)]">
-        <span data-testid="shortcuts-footer-note" className="min-w-0 wrap-anywhere">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-4 py-2 text-[0.6875rem] text-[var(--text-muted)]">
+        <span data-testid="shortcuts-footer-note" className="min-w-0 flex-1 wrap-anywhere">
           {isElectron ? t('shortcuts.footerElectron') : t('shortcuts.footerBrowser')}
         </span>
-        <span className="inline-flex shrink-0 items-center gap-1">
-          <kbd className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
-            Esc
-          </kbd>
-          <span>{t('common.close')}</span>
-        </span>
+        <div className="ml-auto flex shrink-0 items-center gap-3">
+          <button
+            type="button"
+            data-testid="shortcuts-customize-button"
+            onClick={() => {
+              close();
+              openSettingsTab('shortcuts');
+            }}
+            className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:bg-[var(--bg-hover)] hover:underline"
+          >
+            <SlidersHorizontal className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{t('shortcuts.customize')}</span>
+          </button>
+          <span className="inline-flex shrink-0 items-center gap-1">
+            <kbd className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
+              Esc
+            </kbd>
+            <span>{t('common.close')}</span>
+          </span>
+        </div>
       </div>
     </ModalShell>
   );

@@ -11,6 +11,7 @@ import {
   MAX_PTY_ROWS,
   MIN_PTY_DIMENSION,
   isValidPtySize,
+  type ShortcutOverrides,
 } from '@24hours/shared';
 import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
@@ -77,12 +78,13 @@ export type TerminalKeyEventDecision =
 export function decideTerminalKeyEvent(
   event: ShortcutKeyEventLike,
   isMac: boolean,
+  overrides?: ShortcutOverrides,
 ): TerminalKeyEventDecision {
   if (isImeComposingEvent(event)) {
     return 'passthrough';
   }
 
-  if (resolveGlobalAppShortcut(event, isMac) !== null) {
+  if (resolveGlobalAppShortcut(event, isMac, overrides) !== null) {
     return 'delegate-global';
   }
 
@@ -1612,7 +1614,11 @@ export function TerminalView({
     // Cross-platform terminal keyboard shortcuts
     const isMac = isMacPlatform();
     term.attachCustomKeyEventHandler((event) => {
-      const decision = decideTerminalKeyEvent(event, isMac);
+      const decision = decideTerminalKeyEvent(
+        event,
+        isMac,
+        useAppStore.getState().shortcutOverrides,
+      );
       if (decision === 'passthrough') {
         return true;
       }

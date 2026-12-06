@@ -109,14 +109,20 @@ describe.each(scenarios)('interface font controls in $locale', (copy) => {
     });
     const input = find<HTMLInputElement>('command-palette-input');
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    const expectedShortcuts: Record<string, string> = {
+      increase: 'Ctrl+Alt+=',
+      decrease: 'Ctrl+Alt+-',
+      reset: 'Ctrl+Alt+0',
+    };
     for (const { id, query, title, size } of copy.commands) {
       act(() => {
         setValue.call(input, query);
         input.dispatchEvent(new Event('input', { bubbles: true }));
       });
       const command = find<HTMLButtonElement>(`command-item-layout-ui-font-${id}`);
-      expect(command.textContent).toBe(title);
-      expect(command.querySelector('kbd')).toBeNull();
+      const kbd = command.querySelector('kbd');
+      expect(kbd?.textContent).toBe(expectedShortcuts[id]);
+      expect(command.textContent).toBe(`${title}${expectedShortcuts[id]}`);
       act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
       expect(useAppStore.getState()).toMatchObject({ uiFontSize: size, terminalFontSize: 16 });
       expect(document.documentElement.dataset.uiFontSize).toBe(String(size));

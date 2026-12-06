@@ -43,6 +43,8 @@ import { hasDesktopMachinesBridge } from './utils/machines';
 import {
   isEditableInputTarget,
   isImeComposingEvent,
+  isMacShortcutPlatform,
+  isShortcutRecordingActive,
   resolveGlobalAppShortcut,
   type GlobalAppShortcutAction,
 } from './utils/shortcuts';
@@ -253,14 +255,18 @@ export function App() {
   // Global Cmd/Ctrl+1..4, Cmd/Ctrl+, navigation shortcuts and Cmd/Ctrl+K Command Palette
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isImeComposingEvent(e)) return;
+      if (isImeComposingEvent(e) || isShortcutRecordingActive()) return;
 
       if (e.key === 'Escape' && mobileNavOpen && !e.defaultPrevented && !hasOpenOverlay()) {
         closeNavigationDialog();
         return;
       }
 
-      const action = resolveGlobalAppShortcut(e);
+      const action = resolveGlobalAppShortcut(
+        e,
+        isMacShortcutPlatform(),
+        useAppStore.getState().shortcutOverrides,
+      );
       if (!action) return;
 
       if (action === 'toggle-palette') {
@@ -287,6 +293,12 @@ export function App() {
         isEditableInputTarget(e.target) &&
         (action === 'toggle-zoom' ||
           action === 'toggle-board' ||
+          action === 'panes' ||
+          action === 'patrols' ||
+          action === 'new-task' ||
+          action === 'new-patrol' ||
+          action === 'new-workspace' ||
+          action === 'open-commits' ||
           action === 'prev-tab' ||
           action === 'next-tab' ||
           (typeof action === 'object' && action.type === 'select-workspace'))
@@ -298,8 +310,48 @@ export function App() {
         setActiveView(useAppStore.getState().activeView === 'board' ? 'panes' : 'board');
         return;
       }
+      if (action === 'panes' || action === 'patrols') {
+        if (useAppStore.getState().activeWorkspace) {
+          setActiveView(action);
+        }
+        return;
+      }
+      if (action === 'new-task') {
+        const st = useAppStore.getState();
+        if (st.activeWorkspace && st.activeWorkspace.id === st.activeWorkspaceId) {
+          setNewTaskModalOpen(true);
+        }
+        return;
+      }
+      if (action === 'new-patrol') {
+        if (useAppStore.getState().activeWorkspace) {
+          setNewPatrolModalOpen(true);
+        }
+        return;
+      }
+      if (action === 'new-workspace') {
+        useAppStore.getState().setNewWorkspaceModalOpen(true);
+        return;
+      }
+      if (action === 'ui-font-increase') {
+        useAppStore.getState().adjustUiFontSize(1);
+        return;
+      }
+      if (action === 'ui-font-decrease') {
+        useAppStore.getState().adjustUiFontSize(-1);
+        return;
+      }
+      if (action === 'ui-font-reset') {
+        useAppStore.getState().resetUiFontSize();
+        return;
+      }
       if (action === 'toggle-sidebar') {
         useAppStore.getState().toggleRailCollapsed();
+        return;
+      }
+      if (action === 'open-commits') {
+        const st = useAppStore.getState();
+        if (st.activeWorkspace) st.openCompanionDrawer('commits');
         return;
       }
       if (action === 'toggle-changes' || action === 'toggle-files') {

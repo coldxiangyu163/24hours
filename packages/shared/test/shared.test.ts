@@ -1997,6 +1997,135 @@ describe('@24hours/shared contracts', () => {
     });
     expect(dialogEn.detail).toContain('Ctrl+1–9');
     expect(dialogEn.detail).toContain('Current top bar order: Ctrl+1 Main · Ctrl+2 Review · Ctrl+3 Kanban');
-    expect(dialogEn.detail).not.toContain('24h Patrols');
+    const topOrderLine = dialogEn.detail
+      .split('\n')
+      .find((line) => line.includes('Current top bar order:'));
+    expect(topOrderLine).toBeDefined();
+    expect(topOrderLine).not.toContain('24h Patrols');
+    // Newly completed default global shortcuts appear in the single-source dialog
+    expect(dialogEn.detail).toContain('Ctrl+Shift+L');
+    expect(dialogEn.detail).toContain('Ctrl+Shift+P');
+    expect(dialogEn.detail).toContain('Ctrl+Shift+N');
+    expect(dialogEn.detail).toContain('Ctrl+Shift+M');
+    expect(dialogEn.detail).toContain('Ctrl+Shift+O');
+    expect(dialogEn.detail).toContain('Ctrl+Shift+G');
+    expect(dialogEn.detail).toContain('Ctrl+Alt+=');
+    expect(dialogEn.detail).toContain('Ctrl+Alt+-');
+    expect(dialogEn.detail).toContain('Ctrl+Alt+0');
+  });
+
+  it('validates, formats, detects conflicts, and normalizes customizable shortcuts across darwin/linux/win32', async () => {
+    const {
+      CUSTOMIZABLE_SHORTCUT_IDS,
+      DEFAULT_CUSTOMIZABLE_SHORTCUTS,
+      findShortcutConflict,
+      formatShortcutBinding,
+      getShortcutBindingKey,
+      normalizeShortcutOverrides,
+      validateShortcutBinding,
+    } = await import('../src/shortcuts.js');
+
+    // All 17 default bindings are unique and pass safety validation on all 3 platforms
+    const seenDefaultKeys = new Set<string>();
+    for (const id of CUSTOMIZABLE_SHORTCUT_IDS) {
+      const binding = DEFAULT_CUSTOMIZABLE_SHORTCUTS[id];
+      const sig = getShortcutBindingKey(binding);
+      expect(seenDefaultKeys.has(sig)).toBe(false);
+      seenDefaultKeys.add(sig);
+      for (const platform of ['darwin', 'linux', 'win32'] as const) {
+        expect(validateShortcutBinding(binding, platform).ok).toBe(true);
+      }
+    }
+
+    // Three-platform formatting parity
+    expect(formatShortcutBinding({ code: 'KeyN', mod: true, shift: true }, 'darwin')).toBe('⇧⌘N');
+    expect(formatShortcutBinding({ code: 'KeyN', mod: true, shift: true }, 'linux')).toBe('Ctrl+Shift+N');
+    expect(formatShortcutBinding({ code: 'KeyN', mod: true, shift: true }, 'win32')).toBe('Ctrl+Shift+N');
+    expect(formatShortcutBinding({ code: 'Equal', mod: true, alt: true }, 'darwin')).toBe('⌥⌘=');
+    expect(formatShortcutBinding({ code: 'Equal', mod: true, alt: true }, 'linux')).toBe('Ctrl+Alt+=');
+    expect(formatShortcutBinding({ code: 'Digit0', mod: true, alt: true }, 'win32')).toBe('Ctrl+Alt+0');
+
+    // Safety validation blocks bare keys, single Ctrl+letter PTY keys, fixed terminal/tab keys, and reserved OS/browser keys
+    expect(validateShortcutBinding({ code: 'KeyA', mod: false }, 'linux')).toEqual({
+      ok: false,
+      reason: 'missing_modifier',
+    });
+    expect(validateShortcutBinding({ code: 'KeyA', mod: false, shift: true }, 'linux')).toEqual({
+      ok: false,
+      reason: 'missing_modifier',
+    });
+    expect(validateShortcutBinding({ code: 'KeyC', mod: true }, 'linux')).toEqual({
+      ok: false,
+      reason: 'terminal_conflict',
+    });
+    expect(validateShortcutBinding({ code: 'KeyL', mod: true }, 'win32')).toEqual({
+      ok: false,
+      reason: 'terminal_conflict',
+    });
+    expect(validateShortcutBinding({ code: 'KeyR', mod: true }, 'linux')).toEqual({
+      ok: false,
+      reason: 'terminal_conflict',
+    });
+    expect(validateShortcutBinding({ code: 'KeyC', mod: true }, 'darwin')).toEqual({
+      ok: false,
+      reason: 'fixed_shortcut',
+      conflictFixedId: 'copy_paste',
+    });
+    expect(validateShortcutBinding({ code: 'KeyC', mod: true, shift: true }, 'linux')).toEqual({
+      ok: false,
+      reason: 'fixed_shortcut',
+      conflictFixedId: 'copy_paste',
+    });
+    expect(validateShortcutBinding({ code: 'KeyT', mod: true, shift: true }, 'linux')).toEqual({
+      ok: false,
+      reason: 'system_reserved',
+    });
+    expect(validateShortcutBinding({ code: 'KeyI', mod: true, shift: true }, 'linux')).toEqual({
+      ok: false,
+      reason: 'fixed_shortcut',
+      conflictFixedId: 'toggle_devtools',
+    });
+    expect(validateShortcutBinding({ code: 'Equal', mod: true }, 'linux')).toEqual({
+      ok: false,
+      reason: 'fixed_shortcut',
+      conflictFixedId: 'terminal_font_size',
+    });
+    expect(validateShortcutBinding({ code: 'Equal', mod: true, shift: true }, 'linux')).toEqual({
+      ok: false,
+      reason: 'fixed_shortcut',
+      conflictFixedId: 'terminal_font_size',
+    });
+    expect(validateShortcutBinding({ code: 'Digit1', mod: true }, 'linux')).toEqual({
+      ok: false,
+      reason: 'fixed_shortcut',
+      conflictFixedId: 'switch_top_tab',
+    });
+    expect(validateShortcutBinding({ code: 'Space', mod: true }, 'linux')).toEqual({
+      ok: false,
+      reason: 'unsupported_key',
+    });
+
+    // Conflict detection & override sanitization
+    expect(findShortcutConflict('new_task', { code: 'KeyD', mod: true, shift: true })).toBe(
+      'toggle_changes_drawer',
+    );
+    expect(
+      findShortcutConflict('new_task', { code: 'KeyD', mod: true, shift: true }, {
+        toggle_changes_drawer: null,
+      }),
+    ).toBeNull();
+
+    const sanitized = normalizeShortcutOverrides({
+      new_task: { code: 'KeyJ', mod: true, shift: true },
+      new_patrol: null,
+      live_panes: { code: 'KeyC', mod: true }, // unsafe PTY key -> stripped
+      kanban_board: { code: 'KeyK', mod: true, shift: true }, // redundant default -> stripped
+      new_workspace: { code: 'KeyJ', mod: true, shift: true }, // duplicate with earlier new_task -> stripped
+      unknown_cmd: { code: 'KeyU', mod: true, shift: true }, // unknown -> stripped
+    });
+    expect(sanitized).toEqual({
+      new_task: { code: 'KeyJ', mod: true, shift: true },
+      new_patrol: null,
+    });
   });
 });

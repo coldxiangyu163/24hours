@@ -6,6 +6,7 @@ export const SETTINGS_EN = {
   'settings.group.toolsAndConnections': 'Tools & connections',
   'settings.group.workspace': 'Workspace',
   'settings.tab.general': 'General',
+  'settings.tab.shortcuts': 'Shortcuts',
   'settings.tab.workspaces': 'Workspaces',
   'settings.tab.adapters': 'Agent CLIs',
   'settings.tab.daemon': 'Daemon & Remote',
@@ -159,6 +160,42 @@ export const SETTINGS_EN = {
   'settings.general.summaryTraySuspendOn': 'Tray sleep: On',
   'settings.general.summaryTraySuspendOff': 'Tray sleep: Off',
   'settings.general.summaryTraySuspendPaused': 'Tray sleep: Paused',
+
+  // Shortcuts section
+  'settings.shortcuts.subtitle':
+    'Click any shortcut keycap to rebind. Terminal PTY control keys and reserved system shortcuts stay protected.',
+  'settings.shortcuts.searchPlaceholder': 'Filter shortcuts by command or key…',
+  'settings.shortcuts.clearSearch': 'Clear filter',
+  'settings.shortcuts.resetAll': 'Reset all to defaults',
+  'settings.shortcuts.resetItem': 'Reset',
+  'settings.shortcuts.resetItemAria': 'Reset shortcut for {name} to default',
+  'settings.shortcuts.pressKeys': 'Press shortcut…',
+  'settings.shortcuts.recordingHint': 'Press a key combination · Esc to cancel · Backspace to clear',
+  'settings.shortcuts.cancelRecording': 'Cancel',
+  'settings.shortcuts.clearBinding': 'Clear',
+  'settings.shortcuts.editAria': 'Edit shortcut for {name} (current: {shortcut})',
+  'settings.shortcuts.recordingAria': 'Recording shortcut for {name}. Press a key combination, Esc to cancel, or Backspace to clear.',
+  'settings.shortcuts.group.views': 'Views & Navigation',
+  'settings.shortcuts.group.create': 'Create',
+  'settings.shortcuts.group.workspace': 'Workspace & Typography',
+  'settings.shortcuts.group.fixed': 'Terminal & Desktop Fixed Shortcuts',
+  'settings.shortcuts.emptyTitle': 'No shortcuts match “{query}”',
+  'settings.shortcuts.emptyReset': 'Reset filter',
+  'settings.shortcuts.conflictMessage': '{shortcut} is already assigned to “{command}”.',
+  'settings.shortcuts.conflictReplace': 'Replace',
+  'settings.shortcuts.conflictCancel': 'Cancel',
+  'settings.shortcuts.errorMissingModifier':
+    'Include the primary modifier ({mod}) so normal typing and terminal input are never interrupted.',
+  'settings.shortcuts.errorCtrlOnMac':
+    'Ctrl chords are reserved for terminal PTYs on macOS. Use ⌘ instead.',
+  'settings.shortcuts.errorTerminalConflict':
+    'Reserved for terminal PTY control keys (such as Ctrl+C/D/Z/L/R). Combine with Shift or Alt instead.',
+  'settings.shortcuts.errorSystemReserved':
+    'Reserved by the browser or desktop window manager and cannot be reassigned.',
+  'settings.shortcuts.errorFixedShortcut':
+    'Reserved for fixed shortcut “{command}” and cannot be overwritten.',
+  'settings.shortcuts.errorUnsupportedKey':
+    'This key cannot be used as a global shortcut. Use a letter, number, punctuation key, or F1–F10 with a modifier.',
 
   // Policy & Merge section
   'settings.policy.subtitle':

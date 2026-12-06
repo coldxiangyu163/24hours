@@ -5,7 +5,11 @@ import {
   DEFAULT_DAEMON_URL,
   DEFAULT_PTY_COLS,
   DEFAULT_PTY_ROWS,
+  DEFAULT_CUSTOMIZABLE_SHORTCUTS,
   SQUAD_TEMPLATES,
+  areShortcutBindingsEqual,
+  findShortcutConflict,
+  validateShortcutBinding,
   type AdapterId,
   type Alert,
   type CreateHandoffRequest,
@@ -13,6 +17,7 @@ import {
   type CreatePatrolRequest,
   type CreateTaskRequest,
   type CreateWorkspaceRequest,
+  type CustomizableShortcutId,
   type DaemonHealth,
   type GetAdapterModelsResponse,
   type HandoffEvent,
@@ -23,6 +28,8 @@ import {
   type PatrolRun,
   type RecordReviewRequest,
   type SendPaneMessageRequest,
+  type ShortcutBinding,
+  type ShortcutOverrides,
   type SquadTemplate,
   type Task,
   type TransferTaskRequest,
@@ -101,12 +108,17 @@ import {
   hasDesktopMachinesBridge,
   resolveEffectiveActiveMachine,
 } from '../utils/machines';
+import {
+  loadShortcutOverrides,
+  saveShortcutOverrides,
+} from '../utils/shortcuts';
 
 export type ThemeMode = ThemeAppearance;
 export type PaneLayoutMode = 'autopilot' | 'split3' | 'split2' | 'grid';
 export type CompanionDrawerTab = 'changes' | 'files' | 'commits' | 'gate';
 export type SettingsTabId =
   | 'general'
+  | 'shortcuts'
   | 'workspaces'
   | 'adapters'
   | 'daemon'
@@ -542,6 +554,7 @@ export interface AppState {
   editingMachine: MachineProfile | null;
   alertsPopoverOpen: boolean;
   shortcutsModalOpen: boolean;
+  shortcutOverrides: ShortcutOverrides;
   toasts: ToastItem[];
 
   // Connection & Catalog
@@ -651,6 +664,14 @@ export interface AppState {
   closeAddMachineModal: () => void;
   setAlertsPopoverOpen: (open: boolean) => void;
   setShortcutsModalOpen: (open: boolean) => void;
+  setShortcutBinding: (id: CustomizableShortcutId, binding: ShortcutBinding | null) => void;
+  replaceShortcutBinding: (
+    id: CustomizableShortcutId,
+    binding: ShortcutBinding,
+    conflictId: CustomizableShortcutId,
+  ) => void;
+  resetShortcutBinding: (id: CustomizableShortcutId) => void;
+  resetAllShortcuts: () => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
   handleNotificationTarget: (target: NotificationTarget) => Promise<void>;
@@ -2245,6 +2266,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   editingMachine: null,
   alertsPopoverOpen: false,
   shortcutsModalOpen: false,
+  shortcutOverrides: loadShortcutOverrides(),
   toasts: [],
 
   daemonUrl: initialDaemonUrl,
@@ -2924,6 +2946,52 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeAddMachineModal: () => set({ addMachineModalOpen: false, editingMachine: null }),
   setAlertsPopoverOpen: (alertsPopoverOpen) => set({ alertsPopoverOpen }),
   setShortcutsModalOpen: (shortcutsModalOpen) => set({ shortcutsModalOpen }),
+  setShortcutBinding: (id, binding) => {
+    const next: ShortcutOverrides = { ...get().shortcutOverrides };
+    if (binding === null) {
+      next[id] = null;
+    } else {
+      const validated = validateShortcutBinding(binding, 'linux');
+      if (!validated.ok) return;
+      if (areShortcutBindingsEqual(validated.binding, DEFAULT_CUSTOMIZABLE_SHORTCUTS[id])) {
+        delete next[id];
+      } else {
+        next[id] = validated.binding;
+      }
+    }
+    saveShortcutOverrides(next);
+    set({ shortcutOverrides: next });
+  },
+  replaceShortcutBinding: (id, binding, conflictId) => {
+    const validated = validateShortcutBinding(binding, 'linux');
+    if (!validated.ok) return;
+    const next: ShortcutOverrides = { ...get().shortcutOverrides };
+    if (conflictId !== id) {
+      next[conflictId] = null;
+    }
+    if (areShortcutBindingsEqual(validated.binding, DEFAULT_CUSTOMIZABLE_SHORTCUTS[id])) {
+      delete next[id];
+    } else {
+      next[id] = validated.binding;
+    }
+    saveShortcutOverrides(next);
+    set({ shortcutOverrides: next });
+  },
+  resetShortcutBinding: (id) => {
+    const next: ShortcutOverrides = { ...get().shortcutOverrides };
+    const defaultBinding = DEFAULT_CUSTOMIZABLE_SHORTCUTS[id];
+    const conflictId = findShortcutConflict(id, defaultBinding, next);
+    if (conflictId) {
+      next[conflictId] = null;
+    }
+    delete next[id];
+    saveShortcutOverrides(next);
+    set({ shortcutOverrides: next });
+  },
+  resetAllShortcuts: () => {
+    saveShortcutOverrides({});
+    set({ shortcutOverrides: {} });
+  },
 
   pushToast: (toast) => {
     const now = Date.now();

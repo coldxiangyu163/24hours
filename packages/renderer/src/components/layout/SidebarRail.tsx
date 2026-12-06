@@ -25,6 +25,7 @@ import {
 import {
   APP_NAME,
   APP_VERSION,
+  getEffectiveShortcutLabel,
   type PaneRuntimeState,
   type PaneStatus,
   type Task,
@@ -633,8 +634,9 @@ export function SidebarRail({
           : t('settings.daemon.wsDisconnected'),
   });
 
-  const isMac = detectRendererPlatform() === 'darwin';
-  const modKey = isMac ? '⌘' : 'Ctrl+';
+  const shortcutOverrides = useAppStore((s) => s.shortcutOverrides);
+  const platform = detectRendererPlatform();
+  const settingsShortcut = getEffectiveShortcutLabel('settings', platform, shortcutOverrides);
 
   // Track Windows RTL windowControlsOverlay left-side placement live when geometry changes
   const isWindowsDesktop = isWindowsElectronDesktop(
@@ -1869,7 +1871,7 @@ export function SidebarRail({
                     setActiveView('settings');
                     closeDrawer();
                   }}
-                  title={`${t('nav.settings')} (${modKey},)`}
+                  title={settingsShortcut ? `${t('nav.settings')} (${settingsShortcut})` : t('nav.settings')}
                   className={`${SIDEBAR_FOOTER_COLLAPSED_CLASS} ${
                     activeView === 'settings'
                       ? SIDEBAR_FOOTER_ACTIVE_SURFACE
@@ -1913,7 +1915,7 @@ export function SidebarRail({
                       setActiveView('settings');
                       closeDrawer();
                     }}
-                    title={`${t('nav.settings')} (${modKey},)`}
+                    title={settingsShortcut ? `${t('nav.settings')} (${settingsShortcut})` : t('nav.settings')}
                     className={`group focus-ring-inset relative flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-between rounded-md py-1 pl-2 pr-0.5 text-xs font-medium transition-colors md:min-h-[30px] md:pointer-coarse:min-h-[44px] ${
                       activeView === 'settings'
                         ? SIDEBAR_FOOTER_ACTIVE_SURFACE
@@ -1931,13 +1933,15 @@ export function SidebarRail({
                       />
                       <span className="text-left leading-tight wrap-anywhere">{t('nav.settings')}</span>
                     </div>
-                    <span
-                      aria-hidden="true"
-                      data-testid="nav-settings-shortcut"
-                      className="font-mono-code tabular-nums shrink-0 text-[0.59375rem] font-normal tracking-[-0.02em] text-[var(--text-faint)]/75 transition-opacity pointer-fine:max-w-0 pointer-fine:overflow-hidden pointer-fine:opacity-0 pointer-fine:group-hover:ml-0.5 pointer-fine:group-hover:max-w-14 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-visible:ml-0.5 pointer-fine:group-focus-visible:max-w-14 pointer-fine:group-focus-visible:opacity-100 pointer-coarse:hidden"
-                    >
-                      {modKey},
-                    </span>
+                    {settingsShortcut && (
+                      <span
+                        aria-hidden="true"
+                        data-testid="nav-settings-shortcut"
+                        className="font-mono-code tabular-nums shrink-0 text-[0.59375rem] font-normal tracking-[-0.02em] text-[var(--text-faint)]/75 transition-opacity pointer-fine:max-w-0 pointer-fine:overflow-hidden pointer-fine:opacity-0 pointer-fine:group-hover:ml-0.5 pointer-fine:group-hover:max-w-20 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-visible:ml-0.5 pointer-fine:group-focus-visible:max-w-20 pointer-fine:group-focus-visible:opacity-100 pointer-coarse:hidden"
+                      >
+                        {settingsShortcut}
+                      </span>
+                    )}
                   </button>
 
                   <SidebarThemeMenu key="sidebar-theme-menu" />
