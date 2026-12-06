@@ -745,13 +745,12 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     const html = renderToStaticMarkup(createElement(BoardView, { newTaskModalOpen: false }));
 
     expect(html).toContain('data-testid="board-view"');
-    expect(html).toContain('data-testid="board-quick-create-input"');
-    expect(html).toContain('输入新任务…');
+    expect(html).not.toContain('data-testid="board-quick-create-input"');
+    expect(html).not.toContain('data-testid="board-quick-create-group"');
     expect(html).toContain('data-testid="board-filter-trigger"');
     expect(html).toContain('>筛选<');
     expect(html).toContain('data-testid="board-toolbar"');
     expect(html).not.toContain('flex-[1_1_28rem]');
-    expect(html).toContain('flex-[1_1_10rem]');
     expect(html).toContain('@[40rem]:flex-nowrap');
     expect(html).not.toContain('data-testid="new-task-button"');
     expect(html).not.toContain('>详细<');

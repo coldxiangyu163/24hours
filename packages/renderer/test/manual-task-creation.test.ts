@@ -146,7 +146,6 @@ const queueOnly = () => byId<HTMLButtonElement>('create-task-queue-only');
 const cancel = () => byId<HTMLButtonElement>('create-task-cancel');
 const moreOptionsToggle = () => byId<HTMLButtonElement>('new-task-more-options-toggle');
 const destination = () => byId<HTMLSelectElement>('new-task-workspace-select');
-const quick = () => byId<HTMLInputElement>('board-quick-create-input');
 const route = (name: 'none' | 'advisor' | 'dev') => byId<HTMLInputElement>(`new-task-route-${name}`);
 const namedInput = (key: TranslationKey) => get<HTMLInputElement>(`input[aria-label="${translate('en', key)}"]`);
 
@@ -160,25 +159,6 @@ function expectAccentAction(button: HTMLButtonElement) {
   expect(classes).toEqual(expect.arrayContaining(['bg-[var(--accent)]', 'text-white', 'enabled:hover:brightness-110']));
   expect(classes).not.toContain('dark:bg-[var(--accent)]');
   expect(classes).not.toContain('text-[var(--bg-surface)]');
-}
-
-function expectPendingQuickAction(button: HTMLButtonElement, label: string) {
-  expect(button.disabled).toBe(true);
-  expect(button.getAttribute('aria-busy')).toBe('true');
-  expect(get('span[aria-hidden="false"]', button).textContent).toBe(label);
-  expect(button.querySelector('svg.lucide-loader-circle[aria-hidden="true"]')?.classList.contains('motion-reduce:animate-none')).toBe(true);
-  expect(button.classList.contains('cursor-wait')).toBe(true);
-  expect(button.classList.contains('disabled:opacity-50')).toBe(false);
-}
-
-function expectLockedQuickAction(button: HTMLButtonElement, label: string) {
-  expect(button.disabled).toBe(true);
-  expect(button.getAttribute('aria-busy')).toBe('false');
-  expect(get('span[aria-hidden="false"]', button).textContent).toBe(label);
-  expect(button.querySelector('svg.lucide-loader-circle')).toBeNull();
-  expect([...button.classList]).toEqual(expect.arrayContaining([
-    'cursor-not-allowed', 'bg-[var(--bg-elevated)]', 'text-[var(--text-secondary)]',
-  ]));
 }
 
 function click(control: HTMLElement) {
@@ -688,188 +668,31 @@ describe('NewTaskModal', () => {
   });
 });
 
-describe('BoardView quick create', () => {
-  it.each(['click', 'Enter'])('shows busy feedback on queue only and saves without a handoff via %s', async (method) => {
-    const create = Promise.withResolvers<TaskResponse>();
-    vi.mocked(apiClient.createTask).mockReturnValueOnce(create.promise);
-    await fill(quick(), '  Quick task  ');
-    const queueButton = byId<HTMLButtonElement>('board-quick-create-submit');
-    const dispatchButton = byId<HTMLButtonElement>('board-quick-create-dispatch');
-    if (method === 'click') await click(queueButton);
-    else await enter(quick());
-
-    expectPendingQuickAction(queueButton, translate('en', 'board.newTaskModal.creating'));
-    expect([...queueButton.classList]).toEqual(expect.arrayContaining(['bg-[var(--bg-surface)]', 'text-[var(--text-primary)]']));
-    expectLockedQuickAction(dispatchButton, translate('en', 'board.quickCreate.dispatchTo', { name: 'advisor' }));
-    expect(dispatchButton.querySelector('svg.lucide-send')).not.toBeNull();
-    await click(queueButton);
-    await click(dispatchButton);
-    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
-      title: 'Quick task', source: 'manual', status: 'inbox',
-    }));
-    await act(() => create.resolve({ task: makeTask(workspace.id, { title: 'Quick task' }) }));
-    expect(handoffTask).not.toHaveBeenCalled();
-    expect(quick().value).toBe('');
-  });
-
-  it('queues a modified Enter when the workspace has no intake pane', async () => {
-    await act(() => activate(makeWorkspace(workspace.id, [])));
-    await fill(quick(), 'Queue only');
-    expect(container.querySelector('[data-testid="board-quick-create-dispatch"]')).toBeNull();
-    await enter(quick(), { ctrlKey: true });
-    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
-      title: 'Queue only', source: 'manual', status: 'inbox',
-    }));
-    expect(handoffTask).not.toHaveBeenCalled();
-    expect(quick().value).toBe('');
-  });
-
-  it.each([
-    { roles: ['dev', 'advisor'], target: 'advisor', shortcut: null },
-    { roles: ['dev', 'advisor'], target: 'advisor', shortcut: { ctrlKey: true } },
-    { roles: ['dev'], target: 'dev', shortcut: { metaKey: true } },
-  ] satisfies Array<{ roles: PaneRole[]; target: PaneRole; shortcut: KeyboardEventInit | null }>)
-  ('dispatches to $target with the intake panes $roles and shortcut $shortcut', async ({ roles, target, shortcut }) => {
-    await act(() => activate(makeWorkspace(workspace.id, roles)));
-    await fill(quick(), '  Dispatch me  ');
-    expectAccentAction(byId<HTMLButtonElement>('board-quick-create-dispatch'));
-    if (shortcut) await enter(quick(), shortcut);
-    else await click(byId('board-quick-create-dispatch'));
-    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
-      title: 'Dispatch me', source: 'manual',
-    }));
-    expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
-      toPaneId: `${workspace.id}-${target}`, kind: 'assign', respectDraftShield: true,
-    }), workspace.id);
-    expect(quick().value).toBe('');
-  });
-
-  it.each(['en', 'zh-CN'] as const)('shows busy feedback and preserves the draft on failed create in %s', async (locale) => {
-    await act(() => useAppStore.setState({ locale }));
-    const create = Promise.withResolvers<TaskResponse>();
-    vi.mocked(apiClient.createTask).mockReturnValueOnce(create.promise);
-    handoffTask.mockRejectedValueOnce(new Error('Dispatch failed'));
-    await fill(quick(), '  Preserve this  ');
-    await click(byId('board-quick-create-attach'));
-    const pending = byId<HTMLButtonElement>('board-quick-create-dispatch');
-    const queueButton = byId<HTMLButtonElement>('board-quick-create-submit');
-    await click(pending);
-    expectPendingQuickAction(pending, translate(locale, 'board.newTaskModal.creating'));
-    expectAccentAction(pending);
-    expect(pending.querySelector('svg.lucide-send')).toBeNull();
-    expectLockedQuickAction(queueButton, translate(locale, 'board.quickCreate.add'));
-    await click(queueButton);
-    await click(pending);
-    expect(apiClient.createTask).toHaveBeenCalledTimes(1);
-    await act(() => create.reject(new Error('Create failed')));
-    expect(quick().value).toBe('  Preserve this  ');
-    expect(byId('board-quick-create-attachments-row').textContent).toContain(attachment.name);
-    expect(handoffTask).not.toHaveBeenCalled();
-
-    const retry = byId<HTMLButtonElement>('board-quick-create-dispatch');
-    expect(retry.disabled).toBe(false);
-    expect(get('span[aria-hidden="false"]', retry).textContent).toBe(translate(locale, 'board.quickCreate.dispatchTo', { name: 'advisor' }));
-    expect(retry.querySelector('svg.lucide-send')).not.toBeNull();
-    await click(retry);
-    expect(apiClient.createTask).toHaveBeenCalledTimes(2);
-    expect(apiClient.createTask).toHaveBeenLastCalledWith(workspace.id, expect.objectContaining({
-      title: 'Preserve this', source: 'manual', attachments: [attachment],
-    }));
-    expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
-      toPaneId: `${workspace.id}-advisor`, attachments: [attachment],
-    }), workspace.id);
-    expect(quick().value).toBe('');
+describe('BoardView toolbar and filtering', () => {
+  it('omits the redundant inline quick-create widget while keeping the slim filter toolbar and "/" shortcut', async () => {
+    expect(byId('board-toolbar')).toBeTruthy();
+    expect(container.querySelector('[data-testid="board-quick-create-input"]')).toBeNull();
+    expect(container.querySelector('[data-testid="board-quick-create-group"]')).toBeNull();
+    expect(container.querySelector('[data-testid="board-quick-create-box"]')).toBeNull();
+    expect(container.querySelector('[data-testid="board-quick-create-attach"]')).toBeNull();
     expect(container.querySelector('[data-testid="board-quick-create-attachments-row"]')).toBeNull();
-    expect(useAppStore.getState().tasks).toHaveLength(1);
+
+    // Pressing '/' opens the compact filter popover anchored to the left trigger
+    await act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }));
+    });
+    const popover = byId('board-filter-popover');
+    expect(popover).toBeTruthy();
+    expect(popover.className).toContain('@[22rem]:left-0');
+    expect(popover.className).toContain('@[22rem]:w-80');
   });
 
-  it('resets the quick draft on a workspace switch and dispatches the old task to its original pane', async () => {
-    const original = Promise.withResolvers<TaskResponse>();
-    const current = Promise.withResolvers<TaskResponse>();
-    vi.mocked(apiClient.createTask).mockReturnValueOnce(original.promise).mockReturnValueOnce(current.promise);
-    await fill(quick(), 'Queue for Advisor');
-    await click(byId('board-quick-create-attach'));
-    expect(byId('board-quick-create-attachments-row').textContent).toContain(attachment.name);
-    await enter(quick(), { ctrlKey: true });
-
-    const next = makeWorkspace('workspace-b');
-    await act(() => activate(next));
-    expect(quick().value).toBe('');
-    expect(quick().readOnly).toBe(false);
-    expect(container.querySelector('[data-testid="board-quick-create-attachments-row"]')).toBeNull();
-    await fill(quick(), 'Draft on B');
-    await enter(quick());
-
-    await act(() => original.resolve({ task: makeTask(workspace.id, { title: 'Queue for Advisor' }, 'quick-a') }));
-    expect(handoffTask).toHaveBeenCalledExactlyOnceWith('quick-a', expect.objectContaining({
-      toPaneId: `${workspace.id}-advisor`, attachments: [attachment],
-    }), workspace.id);
-    expect(quick().value).toBe('Draft on B');
-    expect(quick().readOnly).toBe(true);
-    expect(byId('board-quick-create-submit').getAttribute('aria-busy')).toBe('true');
-    expect(byId('board-quick-create-dispatch').getAttribute('aria-busy')).toBe('false');
-    await act(() => current.reject(new Error('Keep draft B')));
-    expect(quick().readOnly).toBe(false);
-    expect(byId('board-quick-create-submit').getAttribute('aria-busy')).toBe('false');
-    expect(quick().value).toBe('Draft on B');
-  });
-
-  it('ignores a pending attachment picker after switching away and back', async () => {
-    await click(byId('board-quick-create-attach'));
-    const picked = Promise.withResolvers<TaskAttachment[]>();
-    vi.mocked(window.twentyFourHours!.pickAttachments).mockReturnValueOnce(picked.promise);
-    await click(byId('board-quick-attachments-add-button'));
-    await act(() => activate(makeWorkspace('workspace-b')));
-    await act(() => activate(workspace));
-    await act(() => picked.resolve([{ ...attachment, id: 'late', path: '/tmp/late.log', name: 'late.log' }]));
-    expect(container.querySelector('[data-testid="board-quick-create-attachments-row"]')).toBeNull();
-  });
-
-  it('ignores composing and 229 Enter for both queue and dispatch, then accepts normal Enter', async () => {
-    await fill(quick(), '中文输入');
-    for (const keys of composingEnter) await enter(quick(), keys);
-    expect(apiClient.createTask).not.toHaveBeenCalled();
-    expect(handoffTask).not.toHaveBeenCalled();
-    expect(quick().value).toBe('中文输入');
-    await enter(quick());
-    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
-      title: '中文输入', source: 'manual', status: 'inbox',
-    }));
-    expect(handoffTask).not.toHaveBeenCalled();
-  });
-
-  it('preserves the quick title and its attachments together across an Escape dismissal', async () => {
-    await fill(quick(), 'Investigate the attached log');
-    await click(byId('board-quick-create-attach'));
-    await act(() => quick().focus());
-    for (const composing of [true, false]) {
-      await act(() => {
-        quick().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: composing, bubbles: true, cancelable: true }));
-      });
-      expect(document.activeElement === quick()).toBe(composing);
-      expect(quick().value).toBe('Investigate the attached log');
-      expect(byId('board-quick-create-attachments-row').textContent).toContain(attachment.name);
-      expect(apiClient.createTask).not.toHaveBeenCalled();
-    }
-    await act(() => quick().focus());
-    await enter(quick());
-    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
-      title: 'Investigate the attached log', attachments: [attachment],
-    }));
-    expect(container.querySelector('[data-testid="board-quick-create-attachments-row"]')).toBeNull();
-  });
-
-  it.each(['quick input', 'new task dialog'])('prevents a second card dispatch while a task created via %s is being delivered', async (origin) => {
+  it('prevents a second card dispatch while a task created via new task dialog is being delivered', async () => {
     const delivery = Promise.withResolvers<boolean>();
     handoffTask.mockReturnValueOnce(delivery.promise);
-    if (origin === 'quick input') {
-      await fill(quick(), 'Create and deliver');
-      await enter(quick(), { ctrlKey: true });
-    } else {
-      await openModal();
-      await fill(description(), 'Create and deliver');
-      await click(submit());
-    }
+    await openModal();
+    await fill(description(), 'Create and deliver');
+    await click(submit());
     const button = byId<HTMLButtonElement>('task-quick-dispatch-created-1');
     try {
       expect(button.disabled).toBe(true);
@@ -909,77 +732,7 @@ describe('BoardView quick create', () => {
     expect(byId(`task-card-${archived.id}`)).toBeTruthy();
   });
 
-  it('shows non-overlapping flex inline & narrow quick-create hints without focus/blur layout shift, uses high-contrast focus borders, and filters board lanes & Done section by assignee and source', async () => {
-    const group = () => byId('board-quick-create-group');
-    const column = () => byId('board-quick-create-column');
-    const box = () => byId('board-quick-create-box');
-    const hint = () => container.querySelector('[data-testid="board-quick-create-hint"]');
-    const narrowHint = () => container.querySelector('[data-testid="board-quick-create-hint-narrow"]');
-    const attach = () => byId('board-quick-create-attach');
-
-    const initialGroupClassName = group().className;
-    expect(column().classList.contains('@container/quickbox')).toBe(true);
-    expect(column().classList.contains('flex-[1_1_10rem]')).toBe(true);
-    expect(box().classList.contains('flex')).toBe(true);
-    expect(box().classList.contains('focus-within:border-[var(--accent-fg)]')).toBe(true);
-    expect(quick().classList.contains('flex-1')).toBe(true);
-    expect(quick().classList.contains('min-w-[5rem]')).toBe(true);
-    expect(box().contains(hint())).toBe(true);
-    expect(box().contains(narrowHint())).toBe(false);
-
-    // Wide-screen hint sits strictly after input and before attach button in flex flow (no absolute overlay),
-    // keyed to the quick-create column's own @container/quickbox width so medium toolbars with Queue/Dispatch
-    // and attention chips yield cleanly to the below-box narrow hint instead of pushing attach into submit buttons.
-    expect(quick().compareDocumentPosition(hint()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(hint()!.compareDocumentPosition(attach()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(hint()!.classList.contains('absolute')).toBe(false);
-    expect(hint()!.classList.contains('hidden')).toBe(true);
-    expect(hint()!.classList.contains('@[26rem]/quickbox:inline')).toBe(true);
-    expect(hint()!.classList.contains('shrink-0')).toBe(true);
-    expect(hint()!.classList.contains('opacity-0')).toBe(true);
-    expect(hint()!.classList.contains('opacity-100')).toBe(false);
-    expect(attach().classList.contains('shrink-0')).toBe(true);
-    expect(narrowHint()!.classList.contains('@[26rem]/quickbox:hidden')).toBe(true);
-    expect(narrowHint()!.classList.contains('absolute')).toBe(false);
-    expect(narrowHint()!.classList.contains('truncate')).toBe(false);
-    expect(narrowHint()!.classList.contains('opacity-0')).toBe(true);
-    expect(hint()?.textContent).toContain('Enter queue');
-    expect(hint()?.textContent).toContain('+Enter dispatch');
-    expect(narrowHint()?.textContent).toContain('Enter queue');
-    expect(narrowHint()?.textContent).toContain('+Enter dispatch');
-
-    // Focus reveals hints via opacity-100 without changing flex-basis or causing 0px reflow; blur returns empty hints to quiet opacity-0;
-    // non-empty text keeps both hints mounted and visible (opacity-100) even after blur until input is cleared.
-    await act(() => {
-      quick().dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-    });
-    expect(group().className).toBe(initialGroupClassName);
-    expect(hint()).not.toBeNull();
-    expect(narrowHint()).not.toBeNull();
-    expect(hint()!.classList.contains('opacity-100')).toBe(true);
-    expect(narrowHint()!.classList.contains('opacity-100')).toBe(true);
-    await act(() => {
-      quick().dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-    });
-    expect(group().className).toBe(initialGroupClassName);
-    expect(hint()!.classList.contains('opacity-0')).toBe(true);
-    expect(narrowHint()!.classList.contains('opacity-0')).toBe(true);
-    await fill(quick(), '   ');
-    expect(hint()!.classList.contains('opacity-100')).toBe(true);
-    expect(narrowHint()!.classList.contains('opacity-100')).toBe(true);
-    await fill(quick(), 'x');
-    expect(group().className).toBe(initialGroupClassName);
-    expect(hint()).not.toBeNull();
-    expect(narrowHint()).not.toBeNull();
-    expect(hint()!.classList.contains('opacity-100')).toBe(true);
-    expect(narrowHint()!.classList.contains('opacity-100')).toBe(true);
-    await fill(quick(), '');
-    expect(group().className).toBe(initialGroupClassName);
-    expect(hint()).not.toBeNull();
-    expect(narrowHint()).not.toBeNull();
-    expect(hint()!.classList.contains('opacity-0')).toBe(true);
-    expect(narrowHint()!.classList.contains('opacity-0')).toBe(true);
-
+  it('filters board lanes & Done section by assignee and source with high-contrast search focus border', async () => {
     // Seed tasks across lanes + Done with varied assignees and sources
     const manualDevActive: Task = {
       ...makeTask(workspace.id, { title: 'Manual Dev Active', status: 'active' }, 't-man-dev'),
@@ -1116,42 +869,6 @@ describe('Attachment upload concurrency guards (Task #87 R2)', () => {
     expect(container.querySelector('[data-testid="new-task-uploading-hint"]')).toBeNull();
 
     await click(submit());
-    expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(
-      workspace.id,
-      expect.objectContaining({ attachments: [attachment] }),
-    );
-    expect(handoffTask).toHaveBeenCalledExactlyOnceWith(
-      expect.any(String),
-      expect.objectContaining({ attachments: [attachment] }),
-      workspace.id,
-    );
-  });
-
-  it('disables BoardView quick-create buttons & Enter/Ctrl+Enter while an attachment upload is in flight (R2 #1)', async () => {
-    const pendingPick = Promise.withResolvers<TaskAttachment[]>();
-    vi.mocked(window.twentyFourHours!.pickAttachments).mockReturnValueOnce(pendingPick.promise);
-
-    await fill(quick(), 'Quick task with pending upload');
-    await click(byId('board-quick-create-attach'));
-
-    expect((byId('board-quick-create-submit') as HTMLButtonElement).disabled).toBe(true);
-    expect((byId('board-quick-create-dispatch') as HTMLButtonElement).disabled).toBe(true);
-    expect(byId('board-quick-uploading-hint')).toBeTruthy();
-
-    await enter(quick());
-    await enter(quick(), { ctrlKey: true });
-    expect(apiClient.createTask).not.toHaveBeenCalled();
-    expect(handoffTask).not.toHaveBeenCalled();
-
-    await act(async () => {
-      pendingPick.resolve([attachment]);
-      await pendingPick.promise;
-    });
-    expect((byId('board-quick-create-submit') as HTMLButtonElement).disabled).toBe(false);
-    expect((byId('board-quick-create-dispatch') as HTMLButtonElement).disabled).toBe(false);
-    expect(container.querySelector('[data-testid="board-quick-uploading-hint"]')).toBeNull();
-
-    await enter(quick(), { ctrlKey: true });
     expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(
       workspace.id,
       expect.objectContaining({ attachments: [attachment] }),

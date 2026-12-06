@@ -459,7 +459,7 @@ describe('P2 narrow-viewport IA and error resilience', () => {
     expect(queryTestId('confirm-dialog')).toBeNull();
     expect(queryTestId('task-detail-drawer')).toBeNull();
     expect(useAppStore.getState().tasks).toHaveLength(0);
-    expect(document.activeElement).toBe(byTestId('board-quick-create-input'));
+    expect(document.activeElement).toBe(byTestId('board-filter-trigger'));
   });
 
   it('4) Workspace, Agent CLI, and CLI install paths/commands preserve whitespace on fallback, retain focus, and reset button + fallback state together on refresh', async () => {
