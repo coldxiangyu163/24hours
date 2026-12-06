@@ -69,7 +69,6 @@ export interface AppMenuCallbacks {
 
 export type DesktopShortcutAction =
   | 'quit'
-  | 'settings'
   | 'toggle-devtools'
   | 'toggle-fullscreen';
 
@@ -97,7 +96,8 @@ export function shouldUseNativeApplicationMenu(
  * Resolves conflict-free desktop window shortcuts on Linux & Windows when the native application
  * menu is removed. Returns `null` on macOS (native menu handles accelerators), on non-`keyDown`
  * events, and for ALL terminal / editor / renderer shortcuts (`Alt`, `Ctrl+C/Z/A/R/F`,
- * `Ctrl+Shift+C/V`, `Ctrl+=/-/0`, `Ctrl+1..4`, `Ctrl+K`).
+ * `Ctrl+Shift+C/V`, `Ctrl+=/-/0`, `Ctrl+1..9`, `Ctrl+K`, `Ctrl+,` — handled single-source by
+ * renderer so user customization, unbinding, and inline recording work cleanly).
  */
 export function resolveDesktopShortcutAction(
   input: DesktopShortcutInput,
@@ -115,7 +115,6 @@ export function resolveDesktopShortcutAction(
 
   if (input.control && !input.meta && !input.alt && !input.shift) {
     if (lower === 'q') return 'quit';
-    if (key === ',') return 'settings';
     return null;
   }
 
@@ -210,7 +209,6 @@ export function buildApplicationMenuTemplate(
               { type: 'separator' as const },
               {
                 label: 'Settings',
-                accelerator: 'Command+,',
                 click: () => navigate('settings'),
               },
               { type: 'separator' as const },
@@ -232,7 +230,6 @@ export function buildApplicationMenuTemplate(
           ? [
               {
                 label: 'Settings',
-                accelerator: 'Ctrl+,',
                 click: () => navigate('settings'),
               },
               { type: 'separator' as const },

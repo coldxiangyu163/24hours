@@ -2005,7 +2005,7 @@ describe('@24hours/shared contracts', () => {
     // Newly completed default global shortcuts appear in the single-source dialog
     expect(dialogEn.detail).toContain('Ctrl+Shift+L');
     expect(dialogEn.detail).toContain('Ctrl+Shift+P');
-    expect(dialogEn.detail).toContain('Ctrl+Shift+N');
+    expect(dialogEn.detail).toContain('Ctrl+Alt+N');
     expect(dialogEn.detail).toContain('Ctrl+Shift+M');
     expect(dialogEn.detail).toContain('Ctrl+Shift+O');
     expect(dialogEn.detail).toContain('Ctrl+Shift+G');
@@ -2038,6 +2038,9 @@ describe('@24hours/shared contracts', () => {
     }
 
     // Three-platform formatting parity
+    expect(formatShortcutBinding(DEFAULT_CUSTOMIZABLE_SHORTCUTS.new_task, 'darwin')).toBe('⌥⌘N');
+    expect(formatShortcutBinding(DEFAULT_CUSTOMIZABLE_SHORTCUTS.new_task, 'linux')).toBe('Ctrl+Alt+N');
+    expect(formatShortcutBinding(DEFAULT_CUSTOMIZABLE_SHORTCUTS.new_task, 'win32')).toBe('Ctrl+Alt+N');
     expect(formatShortcutBinding({ code: 'KeyN', mod: true, shift: true }, 'darwin')).toBe('⇧⌘N');
     expect(formatShortcutBinding({ code: 'KeyN', mod: true, shift: true }, 'linux')).toBe('Ctrl+Shift+N');
     expect(formatShortcutBinding({ code: 'KeyN', mod: true, shift: true }, 'win32')).toBe('Ctrl+Shift+N');

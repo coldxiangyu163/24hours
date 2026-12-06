@@ -435,9 +435,6 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
       if (action === 'quit') {
         event.preventDefault();
         void quitController.requestQuit();
-      } else if (action === 'settings') {
-        event.preventDefault();
-        sendNavigateToRenderer('settings');
       } else if (action === 'toggle-fullscreen') {
         event.preventDefault();
         if (!win.isDestroyed() && win.isFullScreenable()) {

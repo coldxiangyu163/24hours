@@ -13,6 +13,7 @@ import { SettingsView } from '../src/components/settings/SettingsView';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 import {
   SHORTCUT_OVERRIDES_STORAGE_KEY,
+  isShortcutRecordingActive,
   loadShortcutOverrides,
   parseRecordedShortcutEvent,
   resolveGlobalAppShortcut,
@@ -75,7 +76,7 @@ describe('Task #99: new global shortcuts, three-platform parity & terminal passt
       ['L', 'KeyL', 'panes', false],
       ['K', 'KeyK', 'toggle-board', false],
       ['P', 'KeyP', 'patrols', false],
-      ['N', 'KeyN', 'new-task', false],
+      ['n', 'KeyN', 'new-task', true],
       ['M', 'KeyM', 'new-patrol', false],
       ['O', 'KeyO', 'new-workspace', false],
       ['G', 'KeyG', 'open-commits', false],
@@ -91,15 +92,21 @@ describe('Task #99: new global shortcuts, three-platform parity & terminal passt
         shiftKey: !usesAlt,
         altKey: usesAlt,
       });
-      const macEvt = keyEvt(
-        usesAlt ? (code === 'Equal' ? '≠' : code === 'Minus' ? '–' : 'º') : key.toLowerCase(),
-        {
-          code,
-          metaKey: true,
-          shiftKey: !usesAlt,
-          altKey: usesAlt,
-        },
-      );
+      const macKey = usesAlt
+        ? code === 'Equal'
+          ? '≠'
+          : code === 'Minus'
+            ? '–'
+            : code === 'Digit0'
+              ? 'º'
+              : 'Dead'
+        : key.toLowerCase();
+      const macEvt = keyEvt(macKey, {
+        code,
+        metaKey: true,
+        shiftKey: !usesAlt,
+        altKey: usesAlt,
+      });
 
       // Linux / Windows: Ctrl works & terminal delegates cleanly without PTY leakage
       expect(resolveGlobalAppShortcut(linuxWinEvt, false)).toBe(expected);
@@ -152,16 +159,26 @@ describe('Task #99: new global shortcuts, three-platform parity & terminal passt
     const input = document.createElement('input');
     const xtermTextarea = document.createElement('textarea');
     xtermTextarea.classList.add('xterm-helper-textarea');
-    for (const [key, code, expected] of [
-      ['L', 'KeyL', 'panes'],
-      ['P', 'KeyP', 'patrols'],
-      ['N', 'KeyN', 'new-task'],
-      ['M', 'KeyM', 'new-patrol'],
-      ['O', 'KeyO', 'new-workspace'],
-      ['G', 'KeyG', 'open-commits'],
+    for (const [key, code, expected, usesAlt] of [
+      ['L', 'KeyL', 'panes', false],
+      ['P', 'KeyP', 'patrols', false],
+      ['n', 'KeyN', 'new-task', true],
+      ['M', 'KeyM', 'new-patrol', false],
+      ['O', 'KeyO', 'new-workspace', false],
+      ['G', 'KeyG', 'open-commits', false],
     ] as const) {
-      expect(resolveGlobalAppShortcut(keyEvt(key, { code, ctrlKey: true, shiftKey: true, target: input }), false)).toBeNull();
-      expect(resolveGlobalAppShortcut(keyEvt(key, { code, ctrlKey: true, shiftKey: true, target: xtermTextarea }), false)).toBe(expected);
+      expect(
+        resolveGlobalAppShortcut(
+          keyEvt(key, { code, ctrlKey: true, shiftKey: !usesAlt, altKey: usesAlt, target: input }),
+          false,
+        ),
+      ).toBeNull();
+      expect(
+        resolveGlobalAppShortcut(
+          keyEvt(key, { code, ctrlKey: true, shiftKey: !usesAlt, altKey: usesAlt, target: xtermTextarea }),
+          false,
+        ),
+      ).toBe(expected);
     }
 
     // Custom overrides apply to both resolveGlobalAppShortcut and decideTerminalKeyEvent
@@ -169,15 +186,26 @@ describe('Task #99: new global shortcuts, three-platform parity & terminal passt
       new_task: { code: 'KeyJ', mod: true, shift: true },
       live_panes: null,
     } as const;
-    expect(resolveGlobalAppShortcut(keyEvt('N', { code: 'KeyN', ctrlKey: true, shiftKey: true }), false, customOverrides)).toBeNull();
+    expect(resolveGlobalAppShortcut(keyEvt('n', { code: 'KeyN', ctrlKey: true, altKey: true }), false, customOverrides)).toBeNull();
     expect(resolveGlobalAppShortcut(keyEvt('J', { code: 'KeyJ', ctrlKey: true, shiftKey: true }), false, customOverrides)).toBe('new-task');
     expect(decideTerminalKeyEvent(keyEvt('J', { code: 'KeyJ', ctrlKey: true, shiftKey: true }), false, customOverrides)).toBe('delegate-global');
     expect(resolveGlobalAppShortcut(keyEvt('L', { code: 'KeyL', ctrlKey: true, shiftKey: true }), false, customOverrides)).toBeNull();
   });
 
-  it('parses recording events cleanly on macOS vs Linux/Windows including Esc, Backspace, IME, and Ctrl-on-Mac guard', () => {
+  it('parses recording events cleanly on macOS vs Linux/Windows including Esc, Backspace, IME, AltGraph, and Ctrl-on-Mac guard', () => {
     expect(parseRecordedShortcutEvent(keyEvt('Shift', { shiftKey: true }), false)).toEqual({ kind: 'ignore' });
     expect(parseRecordedShortcutEvent(keyEvt('a', { isComposing: true }), false)).toEqual({ kind: 'ignore' });
+    expect(
+      parseRecordedShortcutEvent(
+        keyEvt('€', {
+          code: 'KeyE',
+          ctrlKey: true,
+          altKey: true,
+          getModifierState: (mod) => mod === 'AltGraph',
+        }),
+        false,
+      ),
+    ).toEqual({ kind: 'ignore' });
     expect(parseRecordedShortcutEvent(keyEvt('Escape'), false)).toEqual({ kind: 'cancel' });
     expect(parseRecordedShortcutEvent(keyEvt('Backspace'), false)).toEqual({ kind: 'clear' });
     expect(parseRecordedShortcutEvent(keyEvt('Delete'), false)).toEqual({ kind: 'clear' });
@@ -339,7 +367,11 @@ describe('Task #99: Settings → Shortcuts UI, recording, validation, conflict r
     expect(byId('shortcut-bind-live_panes').textContent).toBe('Ctrl+Shift+L');
     expect(byId('shortcut-bind-kanban_board').textContent).toBe('Ctrl+Shift+K');
     expect(byId('shortcut-bind-patrols_view').textContent).toBe('Ctrl+Shift+P');
-    expect(byId('shortcut-bind-new_task').textContent).toBe('Ctrl+Shift+N');
+    expect(byId('shortcut-bind-new_task').textContent).toBe('Ctrl+Alt+N');
+    expect(byId('shortcut-bind-new_task').className).toContain('focus-ring');
+    expect(byId('shortcut-bind-new_task').className).not.toContain('focus-visible:outline-none');
+    expect(byId('shortcuts-search').className).toContain('focus-ring');
+    expect(byId('shortcuts-search').className).not.toContain('focus:outline-none');
     expect(byId('shortcut-bind-new_patrol').textContent).toBe('Ctrl+Shift+M');
     expect(byId('shortcut-bind-new_workspace').textContent).toBe('Ctrl+Shift+O');
     expect(byId('shortcut-bind-open_commits_drawer').textContent).toBe('Ctrl+Shift+G');
@@ -392,7 +424,7 @@ describe('Task #99: Settings → Shortcuts UI, recording, validation, conflict r
     expect(byId('command-item-view-panes').querySelector('kbd')?.textContent).toBe('Ctrl+Shift+L');
     expect(byId('command-item-view-board').querySelector('kbd')?.textContent).toBe('Ctrl+Shift+K');
     expect(byId('command-item-view-patrols').querySelector('kbd')?.textContent).toBe('Ctrl+Shift+P');
-    expect(byId('command-item-action-new-task').querySelector('kbd')?.textContent).toBe('Ctrl+Shift+N');
+    expect(byId('command-item-action-new-task').querySelector('kbd')?.textContent).toBe('Ctrl+Alt+N');
     expect(byId('command-item-action-new-patrol').querySelector('kbd')?.textContent).toBe('Ctrl+Shift+M');
     expect(byId('command-item-action-new-workspace').querySelector('kbd')?.textContent).toBe('Ctrl+Shift+O');
     expect(byId('command-item-layout-open-commits').querySelector('kbd')?.textContent).toBe('Ctrl+Shift+G');
@@ -458,7 +490,7 @@ describe('Task #99: Settings → Shortcuts UI, recording, validation, conflict r
       byId('shortcut-conflict-cancel-new_task').click();
     });
     expect(q('shortcut-conflict-new_task')).toBeNull();
-    expect(byId('shortcut-bind-new_task').textContent).toBe('Ctrl+Shift+N');
+    expect(byId('shortcut-bind-new_task').textContent).toBe('Ctrl+Alt+N');
 
     // Trigger conflict again and click Replace -> atomic swap + clears conflicting action + persists + syncs UI
     await act(async () => {
@@ -516,9 +548,86 @@ describe('Task #99: Settings → Shortcuts UI, recording, validation, conflict r
     await act(async () => {
       byId('shortcuts-reset-all').click();
     });
-    expect(byId('shortcut-bind-new_task').textContent).toBe('Ctrl+Shift+N');
+    expect(byId('shortcut-bind-new_task').textContent).toBe('Ctrl+Alt+N');
     expect(q('shortcuts-reset-all')).toBeNull();
     expect(window.localStorage.getItem(SHORTCUT_OVERRIDES_STORAGE_KEY)).toBeNull();
+  });
+
+  it('cleans up recorder on window blur / hidden visibility, isolates conflict Escape from foreground modals, and keeps store/storage normalized', async () => {
+    await act(async () => {
+      root.render(createElement(SettingsView));
+    });
+
+    // 1. Window blur exits recording cleanly and releases global recording lock
+    await act(async () => {
+      byId('shortcut-bind-new_task').click();
+    });
+    expect(byId('shortcut-bind-new_task').dataset.recording).toBe('true');
+    expect(isShortcutRecordingActive()).toBe(true);
+    await act(async () => {
+      window.dispatchEvent(new Event('blur'));
+    });
+    expect(byId('shortcut-bind-new_task').dataset.recording).toBe('false');
+    expect(isShortcutRecordingActive()).toBe(false);
+
+    // 2. Document hidden via visibilitychange also cleans up recording state
+    await act(async () => {
+      byId('shortcut-bind-new_task').click();
+    });
+    expect(isShortcutRecordingActive()).toBe(true);
+    const hiddenDesc = Object.getOwnPropertyDescriptor(document, 'hidden');
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    try {
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(byId('shortcut-bind-new_task').dataset.recording).toBe('false');
+      expect(isShortcutRecordingActive()).toBe(false);
+    } finally {
+      if (hiddenDesc) {
+        Object.defineProperty(document, 'hidden', hiddenDesc);
+      } else {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+      }
+    }
+
+    // 3. Conflict banner Escape does NOT steal Escape when a foreground blocking modal is visible
+    await act(async () => {
+      byId('shortcut-bind-new_task').click();
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true, bubbles: true }));
+    });
+    expect(byId('shortcut-conflict-new_task')).toBeTruthy();
+
+    const foregroundDialog = document.createElement('div');
+    foregroundDialog.setAttribute('role', 'dialog');
+    foregroundDialog.setAttribute('aria-modal', 'true');
+    document.body.appendChild(foregroundDialog);
+    try {
+      const escWhileModalOpen = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      await act(async () => {
+        window.dispatchEvent(escWhileModalOpen);
+      });
+      // Foreground modal stays responsible for Escape; conflict banner must NOT consume it
+      expect(escWhileModalOpen.defaultPrevented).toBe(false);
+      expect(byId('shortcut-conflict-new_task')).toBeTruthy();
+    } finally {
+      foregroundDialog.remove();
+    }
+
+    // Once foreground modal is closed, Escape dismisses the conflict banner cleanly
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(q('shortcut-conflict-new_task')).toBeNull();
+
+    // 4. Direct setShortcutBinding with a colliding chord normalizes both store memory and localStorage identically
+    await act(async () => {
+      useAppStore.getState().setShortcutBinding('new_task', { code: 'KeyD', mod: true, shift: true });
+    });
+    expect(useAppStore.getState().shortcutOverrides).toEqual(loadShortcutOverrides());
+    expect(useAppStore.getState().shortcutOverrides).toEqual({});
   });
 
   it('ShortcutsAboutModal customize button jumps directly into Settings → Shortcuts', async () => {
@@ -576,9 +685,9 @@ describe('Task #99: Settings → Shortcuts UI, recording, validation, conflict r
     });
     expect(useAppStore.getState().uiFontSize).toBe(DEFAULT_UI_FONT_SIZE);
 
-    // Shift+Mod+N -> Directly opens NewTaskModal
+    // Alt+Mod+N -> Directly opens NewTaskModal (conflict-free with browser Incognito Ctrl+Shift+N)
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'N', code: 'KeyN', ctrlKey: true, shiftKey: true, bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', ctrlKey: true, altKey: true, bubbles: true }));
     });
     expect(byId('new-task-modal')).toBeTruthy();
     await act(async () => {
@@ -604,17 +713,18 @@ describe('Task #99: Settings → Shortcuts UI, recording, validation, conflict r
       useAppStore.getState().setNewWorkspaceModalOpen(false);
     });
 
-    // Rebinding new_task to Shift+Mod+J takes effect immediately; old Shift+Mod+N stops firing
+    // Rebinding new_task to Shift+Mod+J takes effect immediately; old Alt+Mod+N stops firing
     await act(async () => {
       useAppStore.getState().setShortcutBinding('new_task', { code: 'KeyJ', mod: true, shift: true });
     });
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'N', code: 'KeyN', ctrlKey: true, shiftKey: true, bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', code: 'KeyN', ctrlKey: true, altKey: true, bubbles: true }));
     });
     expect(q('new-task-modal')).toBeNull();
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'J', code: 'KeyJ', ctrlKey: true, shiftKey: true, bubbles: true }));
     });
+    expect(byId('new-task-modal')).toBeTruthy();
     // Recording inside mounted App suppresses App's own window keydown shortcuts (e.g. Ctrl+Shift+D / Ctrl+K)
     await act(async () => {
       byId('create-task-cancel').click();

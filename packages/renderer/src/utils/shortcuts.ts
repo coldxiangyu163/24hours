@@ -234,7 +234,11 @@ export function parseRecordedShortcutEvent(
   e: ShortcutKeyEventLike,
   isMac: boolean = isMacShortcutPlatform(),
 ): RecordedShortcutEvent {
-  if (isImeComposingEvent(e) || MODIFIER_ONLY_KEYS.has(e.key)) {
+  if (
+    isImeComposingEvent(e) ||
+    MODIFIER_ONLY_KEYS.has(e.key) ||
+    (typeof e.getModifierState === 'function' && e.getModifierState('AltGraph'))
+  ) {
     return { kind: 'ignore' };
   }
 

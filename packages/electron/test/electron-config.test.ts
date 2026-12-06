@@ -712,15 +712,12 @@ describe('Electron app icon & application menu template', () => {
     });
 
     for (const platform of ['linux', 'win32'] as const) {
-      // Positive desktop-only shortcuts
+      // Positive desktop-only shortcuts (Ctrl+, is delegated single-source to renderer)
       expect(resolveDesktopShortcutAction(keyEvent({ key: 'q', control: true }), platform)).toBe(
         'quit',
       );
       expect(resolveDesktopShortcutAction(keyEvent({ key: 'Q', control: true }), platform)).toBe(
         'quit',
-      );
-      expect(resolveDesktopShortcutAction(keyEvent({ key: ',', control: true }), platform)).toBe(
-        'settings',
       );
       expect(resolveDesktopShortcutAction(keyEvent({ key: 'F11' }), platform)).toBe(
         'toggle-fullscreen',
@@ -741,8 +738,9 @@ describe('Electron app icon & application menu template', () => {
         ),
       ).toBe('toggle-devtools');
 
-      // Non-interception safety: terminal, editor, renderer & keyUp events MUST return null
+      // Non-interception safety: terminal, editor, renderer (including customizable Ctrl+,) & keyUp events MUST return null
       const mustPassThrough: DesktopShortcutInput[] = [
+        keyEvent({ key: ',', control: true }),
         keyEvent({ key: 'c', control: true }),
         keyEvent({ key: 'z', control: true }),
         keyEvent({ key: 'a', control: true }),
@@ -820,14 +818,25 @@ describe('Electron app icon & application menu template', () => {
     expect(viewRoles).not.toContain('zoomIn');
     expect(viewRoles).not.toContain('zoomOut');
 
-    // Legacy Navigate submenu (CmdOrCtrl+1..4) is removed so tab/terminal shortcuts are never hijacked
+    // Legacy Navigate submenu (CmdOrCtrl+1..4) and static Settings accelerators (Command+, / Ctrl+,)
+    // are removed so customizable renderer shortcuts and the inline recorder are never hijacked
     expect(macTemplate.find((m) => m.label === 'Navigate')).toBeUndefined();
     const accelerators = allItems.map((i) => i.accelerator).filter(Boolean);
-    for (const stale of ['CmdOrCtrl+1', 'CmdOrCtrl+2', 'CmdOrCtrl+3', 'CmdOrCtrl+4']) {
+    for (const stale of ['CmdOrCtrl+1', 'CmdOrCtrl+2', 'CmdOrCtrl+3', 'CmdOrCtrl+4', 'Command+,', 'Ctrl+,']) {
       expect(accelerators).not.toContain(stale);
     }
+    const macSettingsItem = allItems.find((i) => i.label === 'Settings');
+    expect(macSettingsItem).toBeDefined();
+    expect(macSettingsItem?.accelerator).toBeUndefined();
+    expect(typeof macSettingsItem?.click).toBe('function');
+
     const linuxItems = collectMenuItems(buildApplicationMenuTemplate(callbacks, 'linux'));
     expect(linuxItems.map((i) => i.accelerator).filter(Boolean)).not.toContain('CmdOrCtrl+1');
+    expect(linuxItems.map((i) => i.accelerator).filter(Boolean)).not.toContain('Ctrl+,');
+    const linuxSettingsItem = linuxItems.find((i) => i.label === 'Settings');
+    expect(linuxSettingsItem).toBeDefined();
+    expect(linuxSettingsItem?.accelerator).toBeUndefined();
+    expect(typeof linuxSettingsItem?.click).toBe('function');
 
     // Help -> About & Keyboard Shortcuts still opens the local dialog cleanly
     const helpMenu = macTemplate.find((m) => m.role === 'help');

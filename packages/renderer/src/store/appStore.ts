@@ -9,6 +9,7 @@ import {
   SQUAD_TEMPLATES,
   areShortcutBindingsEqual,
   findShortcutConflict,
+  normalizeShortcutOverrides,
   validateShortcutBinding,
   type AdapterId,
   type Alert,
@@ -2959,8 +2960,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         next[id] = validated.binding;
       }
     }
-    saveShortcutOverrides(next);
-    set({ shortcutOverrides: next });
+    const cleaned = normalizeShortcutOverrides(next);
+    saveShortcutOverrides(cleaned);
+    set({ shortcutOverrides: cleaned });
   },
   replaceShortcutBinding: (id, binding, conflictId) => {
     const validated = validateShortcutBinding(binding, 'linux');
@@ -2974,8 +2976,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     } else {
       next[id] = validated.binding;
     }
-    saveShortcutOverrides(next);
-    set({ shortcutOverrides: next });
+    const cleaned = normalizeShortcutOverrides(next);
+    saveShortcutOverrides(cleaned);
+    set({ shortcutOverrides: cleaned });
   },
   resetShortcutBinding: (id) => {
     const next: ShortcutOverrides = { ...get().shortcutOverrides };
@@ -2985,8 +2988,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       next[conflictId] = null;
     }
     delete next[id];
-    saveShortcutOverrides(next);
-    set({ shortcutOverrides: next });
+    const cleaned = normalizeShortcutOverrides(next);
+    saveShortcutOverrides(cleaned);
+    set({ shortcutOverrides: cleaned });
   },
   resetAllShortcuts: () => {
     saveShortcutOverrides({});

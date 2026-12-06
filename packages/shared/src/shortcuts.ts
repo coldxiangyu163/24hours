@@ -133,7 +133,7 @@ export const DEFAULT_CUSTOMIZABLE_SHORTCUTS: Readonly<
   patrols_view: { code: 'KeyP', mod: true, shift: true },
   settings: { code: 'Comma', mod: true },
   toggle_sidebar: { code: 'KeyB', mod: true, shift: true },
-  new_task: { code: 'KeyN', mod: true, shift: true },
+  new_task: { code: 'KeyN', mod: true, alt: true },
   new_patrol: { code: 'KeyM', mod: true, shift: true },
   new_workspace: { code: 'KeyO', mod: true, shift: true },
   toggle_changes_drawer: { code: 'KeyD', mod: true, shift: true },

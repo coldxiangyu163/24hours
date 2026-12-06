@@ -24,6 +24,7 @@ import {
   parseRecordedShortcutEvent,
   setShortcutRecordingActive,
 } from '../../utils/shortcuts';
+import { hasExternalBlockingModal, hasOpenOverlay } from '../common/overlayStack';
 import { buildWorkspaceTabs, loadWorkspaceTabOrder } from '../panes/splitLayout';
 
 const ACTION_LABEL_KEYS: Record<ShortcutActionId, TranslationKey> = {
@@ -247,12 +248,26 @@ export function ShortcutsSection() {
       }
     };
 
+    const handleWindowBlur = () => {
+      stopRecording();
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        stopRecording();
+      }
+    };
+
     window.addEventListener('keydown', handleRecordKeyDown, true);
+    window.addEventListener('blur', handleWindowBlur);
     document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       setShortcutRecordingActive(false);
       window.removeEventListener('keydown', handleRecordKeyDown, true);
+      window.removeEventListener('blur', handleWindowBlur);
       document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [
     recordingId,
@@ -266,12 +281,13 @@ export function ShortcutsSection() {
     t,
   ]);
 
-  // Allow Esc to dismiss an open conflict confirmation prompt cleanly
+  // Allow Esc to dismiss an open conflict confirmation prompt cleanly without stealing Esc from foreground overlays
   useEffect(() => {
     if (!pendingConflict || recordingId) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isImeComposingEvent(event)) return;
+      if (isImeComposingEvent(event) || event.defaultPrevented) return;
       if (event.key === 'Escape') {
+        if (hasOpenOverlay() || hasExternalBlockingModal(null)) return;
         event.preventDefault();
         event.stopPropagation();
         const targetId = pendingConflict.targetId;
@@ -358,7 +374,7 @@ export function ShortcutsSection() {
               setRecordingId(null);
               clearFeedback();
             }}
-            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+            className="focus-ring inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
           >
             <RotateCcw className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
             <span>{t('settings.shortcuts.resetAll')}</span>
@@ -381,7 +397,7 @@ export function ShortcutsSection() {
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('settings.shortcuts.searchPlaceholder')}
             aria-label={t('settings.shortcuts.searchPlaceholder')}
-            className="h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/20"
+            className="focus-ring h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)]"
           />
           {query.trim().length > 0 && (
             <button
@@ -392,7 +408,7 @@ export function ShortcutsSection() {
                 searchInputRef.current?.focus();
               }}
               aria-label={t('settings.shortcuts.clearSearch')}
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              className="focus-ring absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -462,7 +478,7 @@ export function ShortcutsSection() {
                                 triggerRefs.current[id]?.focus?.({ preventScroll: true });
                               }}
                               aria-label={t('settings.shortcuts.resetItemAria', { name: label })}
-                              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+                              className="focus-ring inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                             >
                               <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
                               <span>{t('settings.shortcuts.resetItem')}</span>
@@ -491,10 +507,10 @@ export function ShortcutsSection() {
                             }}
                             className={
                               isRecording
-                                ? 'inline-flex h-7 min-w-[7.25rem] shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--accent-fg)] bg-[var(--accent-soft)] px-2.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] ring-2 ring-[var(--accent)]/25 focus-visible:outline-none'
+                                ? 'focus-ring inline-flex h-7 min-w-[7.25rem] shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--accent-fg)] bg-[var(--accent-soft)] px-2.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] ring-2 ring-[var(--accent)]/25'
                                 : activeShortcut
-                                  ? 'inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)]/65 px-2.5 transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50'
-                                  : 'inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-dashed border-[var(--border-default)] bg-transparent px-2.5 text-[0.6875rem] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]/50 hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50'
+                                  ? 'focus-ring inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)]/65 px-2.5 transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
+                                  : 'focus-ring inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-dashed border-[var(--border-default)] bg-transparent px-2.5 text-[0.6875rem] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]/50 hover:text-[var(--text-primary)]'
                             }
                           >
                             {isRecording ? (
