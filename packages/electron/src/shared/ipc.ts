@@ -24,6 +24,7 @@ export const IPC_CHANNELS = {
   NOTIFICATION_CLICK_EVENT: 'app:notificationClick',
   PREFS_GET: 'prefs:get',
   PREFS_SET: 'prefs:set',
+  FONTS_LIST: 'fonts:list',
   WINDOW_SET_THEME: 'window:setTheme',
   WINDOW_GET_FULLSCREEN: 'window:getFullScreen',
   WINDOW_FULLSCREEN_CHANGE_EVENT: 'window:fullScreenChange',
@@ -296,6 +297,7 @@ export interface TwentyFourHoursBridge {
   onNotificationClick(callback: (target: NotificationTarget) => void): () => void;
   getDesktopPreferences(): Promise<DesktopPreferences>;
   setDesktopPreferences(patch: Partial<DesktopPreferences>): Promise<DesktopPreferences>;
+  listSystemFonts(): Promise<string[]>;
   getAppInfo(): Promise<AppInfo>;
   onNavigate(callback: (view: NavigateView) => void): () => void;
   setWindowTheme(payload: WindowThemePayload): Promise<void>;

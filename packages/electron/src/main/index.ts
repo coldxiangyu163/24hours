@@ -58,6 +58,7 @@ import {
   shouldUseNativeApplicationMenu,
 } from './menu.js';
 import { createQuitController } from './quit.js';
+import { listSystemFonts } from './systemFonts.js';
 import {
   TRAY_SUSPEND_GRACE_MS,
   applyMacDockIcon,
@@ -804,6 +805,8 @@ function registerIpcHandlers(): void {
       };
     },
   );
+
+  ipcMain.handle(IPC_CHANNELS.FONTS_LIST, async (): Promise<string[]> => listSystemFonts());
 
   ipcMain.handle(IPC_CHANNELS.APP_GET_INFO, async (): Promise<AppInfo> => ({
     name: APP_NAME,

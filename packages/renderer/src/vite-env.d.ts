@@ -243,6 +243,7 @@ export interface TwentyFourHoursBridge {
     launchAtLogin?: boolean;
     locale?: DesktopLocale;
   }) => Promise<DesktopPreferences>;
+  listSystemFonts?: () => Promise<string[]>;
   onNavigate?: (cb: (view: string) => void) => () => void;
   setWindowTheme?: (payload: WindowThemePayload) => Promise<void> | void;
   getWindowFullScreen?: () => Promise<boolean>;

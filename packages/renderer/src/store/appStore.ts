@@ -55,6 +55,15 @@ import {
   type AttentionTarget,
 } from '../utils/attention';
 import { DEFAULT_UI_FONT_SIZE, MAX_UI_FONT_SIZE, MIN_UI_FONT_SIZE } from '../utils/uiFontSize';
+import {
+  DEFAULT_TERMINAL_FONT_NAME,
+  DEFAULT_UI_FONT_NAME,
+  TERMINAL_FONT_STORAGE_KEY,
+  UI_FONT_STORAGE_KEY,
+  applyFontFamiliesToDocument,
+  normalizeTerminalFontFamily,
+  normalizeUiFontFamily,
+} from '../utils/fonts';
 import { translate } from '../i18n/translate';
 import {
   LOCALE_STORAGE_KEY,
@@ -142,7 +151,9 @@ const STORAGE_KEYS = {
   paneLayout: '24hours:paneLayout',
   railCollapsed: '24hours:railCollapsed',
   uiFontSize: '24hours:uiFontSize',
+  uiFontFamily: UI_FONT_STORAGE_KEY,
   terminalFontSize: '24hours:terminalFontSize',
+  terminalFontFamily: TERMINAL_FONT_STORAGE_KEY,
   terminalRenderer: '24hours:terminalRenderer',
   changesDrawerOpen: '24hours:changesDrawerOpen',
   companionDrawerTab: '24hours:companionDrawerTab',
@@ -386,6 +397,14 @@ function resolveInitialTerminalFontSize(): number {
   return clampTerminalFontSize(Number(saved));
 }
 
+function resolveInitialUiFontFamily(): string {
+  return normalizeUiFontFamily(readStorage(STORAGE_KEYS.uiFontFamily));
+}
+
+function resolveInitialTerminalFontFamily(): string {
+  return normalizeTerminalFontFamily(readStorage(STORAGE_KEYS.terminalFontFamily));
+}
+
 function resolveInitialTerminalRenderer(): TerminalRendererMode {
   return normalizeTerminalRendererMode(readStorage(STORAGE_KEYS.terminalRenderer));
 }
@@ -467,7 +486,9 @@ export interface AppState {
   changesDrawerOpen: boolean;
   companionDrawerTab: CompanionDrawerTab;
   uiFontSize: number;
+  uiFontFamily: string;
   terminalFontSize: number;
+  terminalFontFamily: string;
   terminalRenderer: TerminalRendererMode;
   focusedPaneId: string | null;
   explicitPaneFocus: ExplicitPaneFocusSignal | null;
@@ -552,9 +573,13 @@ export interface AppState {
   setUiFontSize: (size: number) => void;
   adjustUiFontSize: (delta: number) => void;
   resetUiFontSize: () => void;
+  setUiFontFamily: (fontFamily: string) => void;
+  resetUiFontFamily: () => void;
   setTerminalFontSize: (size: number) => void;
   adjustTerminalFontSize: (delta: number) => void;
   resetTerminalFontSize: () => void;
+  setTerminalFontFamily: (fontFamily: string) => void;
+  resetTerminalFontFamily: () => void;
   setTerminalRenderer: (mode: TerminalRendererMode) => void;
   jumpToPane: (paneId: string) => void;
   navigateToWorkspace: (workspaceId: string | undefined, navigate: () => void) => Promise<void>;
@@ -655,10 +680,13 @@ const initialTheme = applyThemeToDocument(initialThemePreset);
 let alternateThemePreset = resolveAlternateTheme(initialTheme);
 const initialLocale = resolveInitialLocale();
 const initialUiFontSize = resolveInitialUiFontSize();
+const initialUiFontFamily = resolveInitialUiFontFamily();
+const initialTerminalFontFamily = resolveInitialTerminalFontFamily();
 
 apiClient.setConfig(initialDaemonUrl, initialAuthToken);
 applyLocaleToDocument(initialLocale);
 applyUiFontSizeToDocument(initialUiFontSize);
+applyFontFamiliesToDocument(initialUiFontFamily, initialTerminalFontFamily);
 
 function getErrorMessage(err: unknown): string {
   if (err instanceof ApiClientError) return err.message;
@@ -1761,7 +1789,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   changesDrawerOpen: false,
   companionDrawerTab: 'changes',
   uiFontSize: initialUiFontSize,
+  uiFontFamily: initialUiFontFamily,
   terminalFontSize: resolveInitialTerminalFontSize(),
+  terminalFontFamily: initialTerminalFontFamily,
   terminalRenderer: resolveInitialTerminalRenderer(),
   focusedPaneId: null,
   explicitPaneFocus: null,
@@ -2119,6 +2149,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().setUiFontSize(DEFAULT_UI_FONT_SIZE);
   },
 
+  setUiFontFamily: (fontFamily) => {
+    const normalized = normalizeUiFontFamily(fontFamily);
+    writeStorage(STORAGE_KEYS.uiFontFamily, normalized);
+    applyFontFamiliesToDocument(normalized, get().terminalFontFamily);
+    set({ uiFontFamily: normalized });
+  },
+
+  resetUiFontFamily: () => {
+    get().setUiFontFamily(DEFAULT_UI_FONT_NAME);
+  },
+
   setTerminalFontSize: (size) => {
     const clamped = clampTerminalFontSize(size);
     writeStorage(STORAGE_KEYS.terminalFontSize, String(clamped));
@@ -2131,6 +2172,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   resetTerminalFontSize: () => {
     get().setTerminalFontSize(DEFAULT_TERMINAL_FONT_SIZE);
+  },
+
+  setTerminalFontFamily: (fontFamily) => {
+    const normalized = normalizeTerminalFontFamily(fontFamily);
+    writeStorage(STORAGE_KEYS.terminalFontFamily, normalized);
+    applyFontFamiliesToDocument(get().uiFontFamily, normalized);
+    set({ terminalFontFamily: normalized });
+  },
+
+  resetTerminalFontFamily: () => {
+    get().setTerminalFontFamily(DEFAULT_TERMINAL_FONT_NAME);
   },
 
   setTerminalRenderer: (mode) => {

@@ -180,23 +180,23 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     }
 
     const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
-    // Default macOS/Linux smoothing & .font-mono-code remain untouched
+    // Default macOS/Linux smoothing & .font-mono-code preserve Geist / JetBrains Mono + CJK fallbacks
     expect(css).toContain('-webkit-font-smoothing: antialiased;');
     expect(css).toMatch(
-      /html,\s*body,\s*#root\s*\{[\s\S]*'Inter Variable', 'Inter', -apple-system[\s\S]*-webkit-font-smoothing: antialiased;/,
+      /html,\s*body,\s*#root\s*\{[\s\S]*var\(\s*--ui-font-family,\s*'Geist Variable',\s*'Geist',\s*-apple-system[\s\S]*-webkit-font-smoothing: antialiased;/,
     );
     expect(css).toMatch(
-      /\.font-mono-code\s*\{[\s\S]*'PingFang SC'[\s\S]*'Noto Sans Mono CJK SC'[\s\S]*'Microsoft YaHei UI'[\s\S]*ui-monospace/,
+      /\.font-mono-code\s*\{[\s\S]*var\(\s*--mono-font-family,\s*'JetBrains Mono Variable',\s*'JetBrains Mono'[\s\S]*'PingFang SC'[\s\S]*'Noto Sans Mono CJK SC'[\s\S]*'Microsoft YaHei UI'[\s\S]*ui-monospace/,
     );
     // Windows-only UI & mono font stacks + low-DPI ClearType + HiDPI grayscale smoothing restoration
     expect(css).toMatch(
-      /\[data-platform='win32'\],\s*\[data-platform='win32'\] body,\s*\[data-platform='win32'\] #root\s*\{[\s\S]*'Inter Variable', 'Inter', 'HarmonyOS Sans SC', 'MiSans', 'Noto Sans SC',[\s\S]*'Source Han Sans SC', 'Source Han Sans CN', 'Microsoft YaHei', 'Segoe UI',[\s\S]*'Microsoft YaHei UI', sans-serif;[\s\S]*-webkit-font-smoothing: auto;[\s\S]*-moz-osx-font-smoothing: auto;/,
+      /\[data-platform='win32'\],\s*\[data-platform='win32'\] body,\s*\[data-platform='win32'\] #root\s*\{[\s\S]*var\(\s*--ui-font-family,\s*'Geist Variable',\s*'Geist',\s*'HarmonyOS Sans SC',\s*'MiSans',\s*'Noto Sans SC',[\s\S]*'Source Han Sans SC',\s*'Source Han Sans CN',\s*'Microsoft YaHei',\s*'Segoe UI',[\s\S]*'Microsoft YaHei UI',\s*sans-serif\s*\);[\s\S]*-webkit-font-smoothing: auto;[\s\S]*-moz-osx-font-smoothing: auto;/,
     );
     expect(css).toMatch(
       /@media \(min-resolution: 1\.25dppx\)\s*\{\s*\[data-platform='win32'\],\s*\[data-platform='win32'\] body,\s*\[data-platform='win32'\] #root\s*\{[\s\S]*-webkit-font-smoothing: antialiased;[\s\S]*-moz-osx-font-smoothing: grayscale;/,
     );
     expect(css).toMatch(
-      /\[data-platform='win32'\] \.font-mono-code\s*\{[\s\S]*'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', 'Consolas',[\s\S]*'Sarasa Mono SC'[\s\S]*'Microsoft YaHei',[\s\S]*ui-monospace, monospace;/,
+      /\[data-platform='win32'\] \.font-mono-code\s*\{[\s\S]*var\(\s*--mono-font-family,\s*'JetBrains Mono Variable',\s*'JetBrains Mono',\s*'Cascadia Mono',\s*'Consolas',[\s\S]*'Sarasa Mono SC'[\s\S]*'Microsoft YaHei',[\s\S]*ui-monospace,\s*monospace\s*\);/,
     );
   });
 
