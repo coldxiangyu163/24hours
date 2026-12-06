@@ -2177,4 +2177,26 @@ describe('@24hours/shared contracts', () => {
       new_patrol: null,
     });
   });
+
+  it('validates optional firstSeq bounds on pty:data WebSocket events', () => {
+    const base = {
+      type: 'pty:data' as const,
+      workspaceId: 'ws_1',
+      paneId: 'pane_1',
+      data: 'hello',
+      ts: '2026-01-01T00:00:00.000Z',
+    };
+    expect(parseWsServerEvent(JSON.stringify({ ...base, seq: 5 })).ok).toBe(true);
+    expect(parseWsServerEvent(JSON.stringify({ ...base, seq: 5, firstSeq: 2 })).ok).toBe(true);
+    expect(parseWsServerEvent(JSON.stringify({ ...base, seq: 5, firstSeq: 5 })).ok).toBe(true);
+    expect(parseWsServerEvent(JSON.stringify({ ...base, seq: 0, snapshotSeq: 5 })).ok).toBe(true);
+
+    // Reject invalid firstSeq / seq combinations
+    expect(parseWsServerEvent(JSON.stringify({ ...base, seq: 5, firstSeq: 6 })).ok).toBe(false);
+    expect(parseWsServerEvent(JSON.stringify({ ...base, seq: 5, firstSeq: 0 })).ok).toBe(false);
+    expect(parseWsServerEvent(JSON.stringify({ ...base, seq: 5, firstSeq: -1 })).ok).toBe(false);
+    expect(parseWsServerEvent(JSON.stringify({ ...base, seq: 5, firstSeq: 2.5 })).ok).toBe(false);
+    expect(parseWsServerEvent(JSON.stringify({ ...base, seq: 0, firstSeq: 1 })).ok).toBe(false);
+    expect(parseWsServerEvent(JSON.stringify({ ...base, seq: -1 })).ok).toBe(false);
+  });
 });

@@ -591,6 +591,15 @@ export class TerminalMirror {
               this.hibernate();
             } catch {}
           });
+        } else if (HOT_MIRROR_POOL.size > MAX_HOT_MIRRORS) {
+          queueMicrotask(() => {
+            try {
+              if (this.terminal) {
+                touchHotMirror(this);
+                evictColdHotMirrors(this);
+              }
+            } catch {}
+          });
         }
       }
     });
@@ -653,6 +662,13 @@ export class TerminalMirror {
       if (this.compactAfterDrain && this.parsedSeq >= this.writtenSeq) {
         this.compactAfterDrain = false;
         this.hibernate();
+      } else if (
+        this.terminal &&
+        this.parsedSeq >= this.writtenSeq &&
+        HOT_MIRROR_POOL.size > MAX_HOT_MIRRORS
+      ) {
+        touchHotMirror(this);
+        evictColdHotMirrors(this);
       }
     } else if (this.queueHead >= 256) {
       this.queue.splice(0, this.queueHead);

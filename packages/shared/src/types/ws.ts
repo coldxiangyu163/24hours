@@ -106,6 +106,8 @@ export interface WsPtyDataEvent {
   paneId: string;
   data: string;
   seq: number;
+  /** Starting sequence number when multiple consecutive PTY chunks are coalesced into one WS frame (`firstSeq <= seq`). */
+  firstSeq?: number;
   /** Replay boundary and dimensions for events with seq 0. */
   snapshotSeq?: number;
   cols?: number;

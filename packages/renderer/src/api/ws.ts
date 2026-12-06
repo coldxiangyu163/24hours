@@ -570,13 +570,14 @@ export class DaemonWsClient {
           return;
         }
 
-        const { paneId, data, seq } = event;
+        const { paneId, data, seq, firstSeq } = event;
         const isReplay = seq === 0;
         if (!isReplay && this.resyncInFlight.has(paneId)) return;
         let cache = this.paneCache.get(paneId);
         if (!isReplay && cache?.lastSeq !== undefined) {
           if (seq <= cache.lastSeq) return;
-          if (seq > cache.lastSeq + 1) {
+          const startSeq = firstSeq ?? seq;
+          if (startSeq !== cache.lastSeq + 1) {
             this.resyncPane(paneId);
             return;
           }

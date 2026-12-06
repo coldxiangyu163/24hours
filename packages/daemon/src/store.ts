@@ -959,7 +959,9 @@ export class DaemonStore {
   listAllWorkspaceTaskSummaries(): Map<string, LightweightTaskSummaryRow[]> {
     const rows = this.stmt(
       `SELECT id, workspace_id, seq, title, status, priority, assigned_pane_id, archived
-       FROM tasks ORDER BY updated_at DESC`,
+       FROM tasks
+       WHERE archived = 0
+       ORDER BY updated_at DESC`,
     ).all() as Row[];
     const byWs = new Map<string, LightweightTaskSummaryRow[]>();
     for (const row of rows) {
@@ -1616,8 +1618,19 @@ export class DaemonStore {
   }
 
   deleteWorkspace(id: string): boolean {
+    const paneRows = this.stmt('SELECT id FROM panes WHERE workspace_id = ?').all(id) as Array<{
+      id?: unknown;
+    }>;
     const res = this.stmt('DELETE FROM workspaces WHERE id = ?').run(id);
-    return Number(res.changes ?? 0) > 0;
+    const deleted = Number(res.changes ?? 0) > 0;
+    if (deleted) {
+      for (const row of paneRows) {
+        if (typeof row.id === 'string' && row.id.length > 0) {
+          this.panesWithPermissionAlerts.delete(row.id);
+        }
+      }
+    }
+    return deleted;
   }
 
   // --- Panes ---
@@ -1778,10 +1791,24 @@ export class DaemonStore {
     this.stmt('UPDATE panes SET last_cols = ?, last_rows = ? WHERE id = ?').run(cols, rows, paneId);
   }
 
+  private prunePanePermissionTrackingIfClear(workspaceId: string, paneId: string): void {
+    if (!this.panesWithPermissionAlerts.has(paneId)) return;
+    const remaining = this.stmt(
+      `SELECT 1 AS found FROM alerts
+       WHERE workspace_id = ? AND pane_id = ? AND kind = 'human_input_needed'
+         AND task_id IS NULL AND acknowledged = 0
+       LIMIT 1`,
+    ).get(workspaceId, paneId) as { found?: number } | undefined;
+    if (!remaining) {
+      this.panesWithPermissionAlerts.delete(paneId);
+    }
+  }
+
   deletePane(workspaceId: string, paneId: string): boolean {
     const remove = this.stmt('DELETE FROM panes WHERE workspace_id = ? AND id = ?');
     const deleted = this.writeWorkspaceChild(workspaceId, () => Number(remove.run(workspaceId, paneId).changes) > 0);
     if (deleted) {
+      this.prunePanePermissionTrackingIfClear(workspaceId, paneId);
       const updatedWs = this.getWorkspace(workspaceId);
       if (updatedWs) this.syncRepoWorkspaceConfig(updatedWs, false);
     }
@@ -1890,7 +1917,7 @@ export class DaemonStore {
     const maxReviewRounds = req.maxReviewRounds ?? workspace.maxReviewRounds;
     const conclusion = asTrimmedOptionalString(req.conclusion) ?? null;
 
-    const seqRow = this.stmt(
+    const seqRows = this.stmt(
         `UPDATE workspaces
          SET last_task_seq = MAX(
            last_task_seq,
@@ -1899,7 +1926,8 @@ export class DaemonStore {
          WHERE id = ?
          RETURNING last_task_seq`,
       )
-      .get(workspaceId);
+      .all(workspaceId) as Row[];
+    const seqRow = seqRows[0];
     if (!seqRow) throw new Error(`Workspace ${workspaceId} disappeared during task creation.`);
     const seq = Number(seqRow.last_task_seq);
 
@@ -2727,6 +2755,9 @@ export class DaemonStore {
           existing.id,
         );
         if (Number(res.changes ?? 0) > 0) {
+          if (input.paneId && input.kind === 'human_input_needed' && !input.taskId) {
+            this.panesWithPermissionAlerts.add(input.paneId);
+          }
           const refreshed = this.getAlert(existing.id);
           if (refreshed) return { alert: refreshed, created: false };
         }
@@ -2785,10 +2816,16 @@ export class DaemonStore {
     if (!row) return undefined;
 
     const now = new Date().toISOString();
-    const updatedRow = this.stmt(
+    const updatedRows = this.stmt(
       'UPDATE alerts SET acknowledged = 1, acknowledged_at = ? WHERE workspace_id = ? AND id = ? RETURNING *',
-    ).get(now, workspaceId, alertId) as Row | undefined;
-    return updatedRow ? this.mapAlert(updatedRow) : undefined;
+    ).all(now, workspaceId, alertId) as Row[];
+    const updatedRow = updatedRows[0];
+    if (!updatedRow) return undefined;
+    const mapped = this.mapAlert(updatedRow);
+    if (mapped.paneId && mapped.kind === 'human_input_needed' && !mapped.taskId) {
+      this.prunePanePermissionTrackingIfClear(workspaceId, mapped.paneId);
+    }
+    return mapped;
   }
 
   acknowledgeAlertsByTask(

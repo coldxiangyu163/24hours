@@ -1030,12 +1030,19 @@ export function resetWorkspaceSync(): void {
     clearTimeout(timer as ReturnType<typeof setTimeout>);
   }
   toastDismissTimers.clear();
+  recentToastKeys.clear();
   recentDesktopNotifKeys.clear();
   pendingLocalCreateCount = 0;
   if (typeof useAppStore !== 'undefined') {
     const state = useAppStore.getState();
-    if (state.warmWorkspaceIds.length > 0 || Object.keys(state.warmWorkspaceSnapshots).length > 0) {
-      useAppStore.setState(clearWarmWorkspaces());
+    const hasWarm =
+      state.warmWorkspaceIds.length > 0 || Object.keys(state.warmWorkspaceSnapshots).length > 0;
+    const hasToasts = state.toasts.length > 0;
+    if (hasWarm || hasToasts) {
+      useAppStore.setState({
+        ...(hasWarm ? clearWarmWorkspaces() : {}),
+        ...(hasToasts ? { toasts: [] } : {}),
+      });
     }
   }
   beginWorkspaceSelection();

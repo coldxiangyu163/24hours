@@ -1,13 +1,16 @@
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import {
   DEFAULT_SCROLLBACK_LINES,
+  type ListWorkspacesResponse,
   type WsClientMessage,
+  type WsPtyDataEvent,
   type WsServerEvent,
 } from '@24hours/shared';
 import { SerializeAddon } from '@xterm/addon-serialize';
@@ -22,10 +25,14 @@ import { TerminalMirror } from '../src/terminalMirror.js';
 const daemons: DaemonServerHandle[] = [];
 const mirrors: TerminalMirror[] = [];
 const terminals: Terminal[] = [];
+const httpServers: HttpServer[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  for (const srv of httpServers.splice(0)) {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
   for (const m of mirrors.splice(0)) m.dispose();
   for (const t of terminals.splice(0)) t.dispose();
   for (const d of daemons.splice(0)) await d.stop();
@@ -45,7 +52,7 @@ function createTempGitRepo(prefix = '24h-hardening-repo-'): string {
 }
 
 describe('Task #104 Daemon memory, serialization, SQLite, and concurrency hardening', () => {
-  it('keeps TerminalMirror dormant until snapshot, bounds hot LRU pool to 2, and restores 5000 lines losslessly after hibernation', async () => {
+  it('keeps TerminalMirror dormant until snapshot, bounds hot LRU pool to 2 (sequential & concurrent), preserves custom tab stops, and restores 5000 lines losslessly', async () => {
     const batch: TerminalMirror[] = [];
     for (let i = 0; i < 4; i += 1) {
       const m = new TerminalMirror(`pane-lru-${i}`, 120, 36, 0);
@@ -98,6 +105,32 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
     expect(recent!.length).toBe(DEFAULT_SCROLLBACK_LINES);
     expect(recent![recent!.length - 1]).toBe('pane-0 line-05200');
     expect(recent![0]).toBe('pane-0 line-00201');
+
+    // Concurrent wake of 4 dormant mirrors via Promise.all must settle back to <= 2 hot mirrors.
+    for (const m of batch) m.hibernate();
+    for (let i = 0; i < 4; i += 1) {
+      batch[i]!.write(`concurrent-wake-${i}\r\n`, 53);
+    }
+    const concurrentSnaps = await Promise.all(batch.map((m) => m.snapshot(53)));
+    expect(concurrentSnaps.every((s) => s !== null && s.seq === 53)).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(batch.filter((m) => m.isMaterialized).length).toBeLessThanOrEqual(2);
+
+    // Custom tab stops survive hibernate -> wake with zero column drift.
+    const tabMirror = new TerminalMirror('pane-custom-tabs', 40, 10, 0);
+    mirrors.push(tabMirror);
+    // Clear all stops, set custom stops at 1-based columns 5 (idx 4) and 13 (idx 12), return to col 1.
+    tabMirror.write('\x1b[3g\x1b[5G\x1bH\x1b[13G\x1bH\x1b[1Gready\r\n', 1);
+    const beforeHibernate = await tabMirror.snapshot(1);
+    expect(beforeHibernate).not.toBeNull();
+    expect(tabMirror.hibernate()).toBe(true);
+    expect(tabMirror.isMaterialized).toBe(false);
+
+    // Append tab-delimited text while dormant, then wake and verify exact column alignment.
+    tabMirror.write('A\tB\tC\r\n', 2);
+    const tabLines = await tabMirror.readLines(2, { mode: 'recent', lines: 5 });
+    expect(tabLines).not.toBeNull();
+    expect(tabLines![tabLines!.length - 1]).toBe('A   B       C');
   });
 
   it('FastTerminalSerializer matches @xterm/addon-serialize byte-for-byte across SGR, RGB, CJK wrap, cursor positioning, alt-screen, and DEC modes', async () => {
@@ -152,7 +185,7 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
     expect(fullTail.raw).toContain('XXXX-row-120');
   });
 
-  it('DaemonStore supports nested SAVEPOINT rollback, bulk listWorkspaces parity, alert fingerprint dedup, and permission alert Set fast-path', () => {
+  it('DaemonStore supports nested SAVEPOINT rollback, bulk listWorkspaces parity, alert upsert Set tracking, and deletePane/deleteWorkspace cleanup', () => {
     const opened = openDaemonDatabase(':memory:');
     try {
       const store = new DaemonStore(opened);
@@ -173,7 +206,9 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
         defaultBranch: 'main',
         worktreeEnabled: false,
         autoStartPanes: false,
-        panes: [],
+        panes: [
+          { name: 'Dev 2', role: 'dev', adapterId: 'shell', permissionScope: 'workspace-write', autoRestart: false, persistent: true, order: 0 },
+        ],
       });
 
       // Bulk listWorkspaces matches individual getWorkspace configs & pane ordering.
@@ -181,7 +216,7 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
       expect(listed.length).toBe(2);
       const byId = new Map(listed.map((w) => [w.id, w]));
       expect(byId.get(ws1.id)?.panes.map((p) => p.name)).toEqual(['Dev', 'Review A']);
-      expect(byId.get(ws2.id)?.panes).toEqual([]);
+      expect(byId.get(ws2.id)?.panes.map((p) => p.name)).toEqual(['Dev 2']);
 
       // Nested re-entrant transaction: inner failure rolls back savepoint without aborting outer tx.
       let outerTaskId = '';
@@ -198,42 +233,75 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
       const tasksAfterTx = store.listTasks(ws1.id, { includeArchived: true });
       expect(tasksAfterTx.map((t) => t.id)).toEqual([outerTaskId]);
 
-      // Upsert unacknowledged alert by fingerprint deduplicates cleanly.
+      // In-place UPDATE via upsertUnacknowledgedAlertByFingerprint syncs permission alert tracking Set.
       const permFp = getPanePermissionAlertFingerprint(ws1.panes[0]!.id);
-      const a1 = store.upsertUnacknowledgedAlertByFingerprint({
+      const a0 = store.createAlert({
         workspaceId: ws1.id,
-        kind: 'human_input_needed',
+        kind: 'pane_stalled',
         severity: 'warning',
-        title: 'Input requested: Dev',
-        message: 'first',
+        title: 'Initial non-permission alert',
+        message: 'initial',
         paneId: ws1.panes[0]!.id,
         fingerprint: permFp,
       });
+      // Re-upserting same fingerprint as `human_input_needed` hits the UPDATE branch.
       const a2 = store.upsertUnacknowledgedAlertByFingerprint({
         workspaceId: ws1.id,
         kind: 'human_input_needed',
         severity: 'warning',
         title: 'Input requested: Dev',
-        message: 'updated',
+        message: 'updated via upsert',
         paneId: ws1.panes[0]!.id,
         fingerprint: permFp,
       });
-      expect(a2.alert.id).toBe(a1.alert.id);
+      expect(a2.alert.id).toBe(a0.id);
       expect(a2.created).toBe(false);
-      expect(a2.alert.message).toBe('updated');
+      expect(a2.alert.message).toBe('updated via upsert');
 
-      // Permission alert fast-path acknowledges existing alert, then returns 0 on subsequent calls.
+      // Permission alert fast-path acknowledges the updated alert, then returns [] on subsequent calls.
       expect(store.acknowledgePanePermissionAlerts(ws1.id, ws1.panes[1]!.id)).toEqual([]);
       const acked = store.acknowledgePanePermissionAlerts(ws1.id, ws1.panes[0]!.id);
       expect(acked.length).toBe(1);
-      expect(acked[0]!.id).toBe(a1.alert.id);
+      expect(acked[0]!.id).toBe(a0.id);
       expect(store.acknowledgePanePermissionAlerts(ws1.id, ws1.panes[0]!.id)).toEqual([]);
+
+      // deletePane & deleteWorkspace clean up permission tracking Set cleanly.
+      const trackingSet = (store as unknown as { panesWithPermissionAlerts: Set<string> })
+        .panesWithPermissionAlerts;
+      store.createAlert({
+        workspaceId: ws1.id,
+        kind: 'human_input_needed',
+        severity: 'warning',
+        title: 'Input requested: Review A',
+        message: 'pending',
+        paneId: ws1.panes[1]!.id,
+        fingerprint: getPanePermissionAlertFingerprint(ws1.panes[1]!.id),
+      });
+      store.createAlert({
+        workspaceId: ws2.id,
+        kind: 'human_input_needed',
+        severity: 'warning',
+        title: 'Input requested: Dev 2',
+        message: 'pending',
+        paneId: ws2.panes[0]!.id,
+        fingerprint: getPanePermissionAlertFingerprint(ws2.panes[0]!.id),
+      });
+      expect(trackingSet.has(ws1.panes[1]!.id)).toBe(true);
+      expect(trackingSet.has(ws2.panes[0]!.id)).toBe(true);
+      // Deleting a pane keeps tracking alive while unacked alert still exists in SQLite so the
+      // follow-up acknowledgePanePermissionAlerts succeeds and clears the tracking Set.
+      expect(store.deletePane(ws1.id, ws1.panes[1]!.id)).toBe(true);
+      expect(store.acknowledgePanePermissionAlerts(ws1.id, ws1.panes[1]!.id).length).toBe(1);
+      expect(trackingSet.has(ws1.panes[1]!.id)).toBe(false);
+      // Deleting a workspace cascades alerts and immediately removes its panes from the Set.
+      expect(store.deleteWorkspace(ws2.id)).toBe(true);
+      expect(trackingSet.has(ws2.panes[0]!.id)).toBe(false);
     } finally {
       opened.close();
     }
   });
 
-  it('rejects malformed alerts limit and JSON null bodies with 400, serializes concurrent dual recordReview without lost updates, and guards dead PTY writes', async () => {
+  it('enforces 400 malformed guards, concurrent dual recordReview mutex, archived-task exclusion on GET /api/workspaces, WS micro-batch firstSeq & status ordering, and slow-client 1008 close', async () => {
     const repoDir = createTempGitRepo();
     const daemon = await startDaemonServer({
       host: '127.0.0.1',
@@ -263,30 +331,30 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
     const revA = ws.panes[1]!;
     const revB = ws.panes[2]!;
 
-    // 1. Malformed alerts?limit values return 400 instead of 200 all-rows or 500.
-    const negRes = await fetch(`${daemon.url}/api/workspaces/${ws.id}/alerts?limit=-1`);
-    expect(negRes.status).toBe(400);
-    const nanRes = await fetch(`${daemon.url}/api/workspaces/${ws.id}/alerts?limit=abc`);
-    expect(nanRes.status).toBe(400);
-    const zeroRes = await fetch(`${daemon.url}/api/workspaces/${ws.id}/alerts?limit=0`);
-    expect(zeroRes.status).toBe(400);
+    // 1. Malformed alerts?limit and JSON null bodies return 400 instead of 200/500.
+    expect((await fetch(`${daemon.url}/api/workspaces/${ws.id}/alerts?limit=-1`)).status).toBe(400);
+    expect((await fetch(`${daemon.url}/api/workspaces/${ws.id}/alerts?limit=abc`)).status).toBe(400);
+    expect((await fetch(`${daemon.url}/api/workspaces/${ws.id}/alerts?limit=0`)).status).toBe(400);
+    expect(
+      (
+        await fetch(`${daemon.url}/api/hooks/event`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: 'null',
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await fetch(`${daemon.url}/api/workspaces/${ws.id}/panes/${devPane.id}/status`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: 'null',
+        })
+      ).status,
+    ).toBe(400);
 
-    // 2. JSON `null` bodies on /api/hooks/event and /panes/:pid/status return 400 instead of 500.
-    const hookNull = await fetch(`${daemon.url}/api/hooks/event`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: 'null',
-    });
-    expect(hookNull.status).toBe(400);
-
-    const statusNull = await fetch(`${daemon.url}/api/workspaces/${ws.id}/panes/${devPane.id}/status`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: 'null',
-    });
-    expect(statusNull.status).toBe(400);
-
-    // 3. Concurrent dual recordReview preserves BOTH reviewer verdicts (zero lost-update).
+    // 2. Concurrent dual recordReview preserves BOTH reviewer verdicts (zero lost-update).
     const task = daemon.store.createTask(ws.id, {
       title: 'Dual review mutex task',
       status: 'review',
@@ -313,48 +381,282 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
     );
     expect(finalTask?.status).toBe('ready');
 
-    // 4. Dead/throwing PTY write & interrupt return false safely without crashing.
+    // 3. GET /api/workspaces strictly excludes archived tasks even when bound to a pane's activeTaskId.
+    const archivedTask = daemon.store.createTask(ws.id, {
+      title: 'Archived bound task must stay excluded',
+      status: 'active',
+    });
+    daemon.store.updateTask(ws.id, archivedTask.id, { archived: true });
     daemon.ptyManager.getPaneState(devPane);
     const sessionsMap = (daemon.ptyManager as unknown as {
-      sessions: Map<string, { ptyProcess?: { write: (d: string) => void; pid: number }; state: { running: boolean; status: string } }>;
+      sessions: Map<
+        string,
+        {
+          ptyProcess?: { write: (d: string) => void; pid: number };
+          state: { running: boolean; status: string; activeTaskId?: string };
+        }
+      >;
     }).sessions;
-    const session = sessionsMap.get(devPane.id)!;
-    session.state.running = true;
-    session.state.status = 'idle';
-    session.ptyProcess = {
+    const devSession = sessionsMap.get(devPane.id)!;
+    devSession.state.activeTaskId = archivedTask.id;
+
+    const wsListRes = (await (
+      await fetch(`${daemon.url}/api/workspaces`)
+    ).json()) as ListWorkspacesResponse;
+    const summaryTasks = wsListRes.summaries[ws.id]?.tasks ?? [];
+    expect(summaryTasks.some((t) => t.id === archivedTask.id)).toBe(false);
+    expect(summaryTasks.some((t) => t.id === task.id)).toBe(true);
+    devSession.state.activeTaskId = undefined;
+
+    // 4. Dead/throwing PTY write & interrupt do not throw.
+    devSession.state.running = true;
+    devSession.state.status = 'idle';
+    devSession.ptyProcess = {
       pid: 999_999,
       write: () => {
         throw new Error('EPIPE: broken pty');
       },
     };
     expect(daemon.ptyManager.writeInput(devPane.id, 'echo hi\r')).toBe(false);
-    const interruptedState = daemon.ptyManager.interruptPane(ws.id, devPane.id);
-    expect(interruptedState.paneId).toBe(devPane.id);
-    session.ptyProcess = undefined;
-    session.state.running = false;
-    session.state.status = 'exited';
+    expect(daemon.ptyManager.interruptPane(ws.id, devPane.id).paneId).toBe(devPane.id);
+    devSession.ptyProcess = undefined;
+    devSession.state.running = false;
+    devSession.state.status = 'exited';
 
-    // 5. WS micro-batching preserves exact byte order and flushes before status events.
-    const wsClient = new WebSocket(`${daemon.url.replace(/^http/, 'ws')}/ws`);
-    await once(wsClient, 'open');
+    // 5. Real WS micro-batching emits contiguous `firstSeq..seq`, preserves order before `pty:status`,
+    //    and closes over-limit slow consumers with 1008 instead of silently dropping tail lines.
+    const wsLive = new WebSocket(`${daemon.url.replace(/^http/, 'ws')}/ws`);
+    await once(wsLive, 'open');
     const received: WsServerEvent[] = [];
-    wsClient.on('message', (raw) => {
+    wsLive.on('message', (raw) => {
       received.push(JSON.parse(raw.toString('utf8')) as WsServerEvent);
     });
-    const subMsg: WsClientMessage = {
-      type: 'subscribe',
-      workspaceId: ws.id,
-      paneIds: [devPane.id],
-    };
-    wsClient.send(JSON.stringify(subMsg));
-    await new Promise((r) => setTimeout(r, 40));
-
-    // Trigger rapid pty:data chunks + immediate status update via internal handlers on PtyManager.
-    const hooks = (daemon.ptyManager as unknown as {
-      onDataListeners?: Set<(wsId: string, paneId: string, data: string, seq: number) => void>;
+    wsLive.send(
+      JSON.stringify({
+        type: 'pty:subscribe',
+        paneId: devPane.id,
+        includeBuffer: true,
+      } satisfies WsClientMessage),
+    );
+    // Wait until initial replay frame arrives and client promotes to live subscriber.
+    await vi.waitFor(() => {
+      expect(received.some((e) => e.type === 'pty:data' && e.seq === 0)).toBe(true);
     });
-    expect(hooks).toBeDefined();
-    wsClient.close();
-    await once(wsClient, 'close');
+    received.length = 0;
+
+    // Emit 6 rapid chunks + immediate status transition through PtyManager's real server callbacks.
+    const callbacks = (
+      daemon.ptyManager as unknown as {
+        callbacks: {
+          onData: (ev: { workspaceId: string; paneId: string; data: string; seq: number; ts: string }) => void;
+          onStatus: (ev: { workspaceId: string; paneId: string; state: typeof devSession.state; ts: string }) => void;
+        };
+      }
+    ).callbacks;
+    const nowIso = new Date().toISOString();
+    for (let seq = 1; seq <= 6; seq += 1) {
+      callbacks.onData({
+        workspaceId: ws.id,
+        paneId: devPane.id,
+        data: `[c${seq}]`,
+        seq,
+        ts: nowIso,
+      });
+    }
+    callbacks.onStatus({
+      workspaceId: ws.id,
+      paneId: devPane.id,
+      state: { ...devSession.state, status: 'working' },
+      ts: nowIso,
+    });
+
+    await vi.waitFor(() => {
+      expect(received.some((e) => e.type === 'pty:status')).toBe(true);
+    });
+    const statusIdx = received.findIndex((e) => e.type === 'pty:status');
+    const dataEvents = received
+      .slice(0, statusIdx)
+      .filter((e): e is WsPtyDataEvent => e.type === 'pty:data');
+    expect(dataEvents.length).toBe(1);
+    expect(dataEvents[0]!.firstSeq).toBe(1);
+    expect(dataEvents[0]!.seq).toBe(6);
+    expect(dataEvents[0]!.data).toBe('[c1][c2][c3][c4][c5][c6]');
+
+    // Slow consumer backpressure (> 16 MiB) closes socket cleanly with 1008 instead of silent drop.
+    const wsSlow = new WebSocket(`${daemon.url.replace(/^http/, 'ws')}/ws`);
+    await once(wsSlow, 'open');
+    wsSlow.send(
+      JSON.stringify({
+        type: 'pty:subscribe',
+        paneId: devPane.id,
+        includeBuffer: false,
+      } satisfies WsClientMessage),
+    );
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Mark the server-side socket for wsSlow as backed up beyond 16 MiB.
+    const serverSockets = [...daemon.wss.clients];
+    const slowServerWs = serverSockets[serverSockets.length - 1]!;
+    Object.defineProperty(slowServerWs, 'bufferedAmount', {
+      value: 20 * 1024 * 1024,
+      configurable: true,
+    });
+
+    const slowClosePromise = once(wsSlow, 'close');
+    callbacks.onData({
+      workspaceId: ws.id,
+      paneId: devPane.id,
+      data: 'tail-must-trigger-close-not-silent-drop',
+      seq: 7,
+      ts: new Date().toISOString(),
+    });
+    callbacks.onStatus({
+      workspaceId: ws.id,
+      paneId: devPane.id,
+      state: { ...devSession.state, status: 'idle' },
+      ts: new Date().toISOString(),
+    });
+    const [closeCode] = (await slowClosePromise) as [number];
+    expect(closeCode).toBe(1008);
+
+    wsLive.close();
+    await once(wsLive, 'close');
+  });
+
+  it('normalizes Git merge locks across repo root, subdirectory, and linked worktree, and handles concurrent same-SHA merge retries idempotently', async () => {
+    const repoDir = createTempGitRepo('24h-merge-lock-');
+    const externalDir = mkdtempSync(join(tmpdir(), '24h-merge-lock-ext-'));
+    tempDirs.push(externalDir);
+    const subDir = join(repoDir, 'packages', 'sub');
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(join(subDir, '.keep'), '', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'add subdir'], { cwd: repoDir, stdio: 'ignore' });
+    const wtDir = join(externalDir, 'wt-task');
+    execFileSync('git', ['worktree', 'add', '-b', 'feat/idempotent-merge', wtDir, 'main'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    writeFileSync(join(wtDir, 'feature.txt'), 'merged cleanly\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: wtDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat: add feature'], { cwd: wtDir, stdio: 'ignore' });
+    const headSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: wtDir,
+      encoding: 'utf8',
+    }).trim();
+
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      authToken: '',
+      dbPath: ':memory:',
+      dataDir: join(externalDir, 'data'),
+      enableAutoStartPanes: false,
+      enablePatrolScheduler: false,
+    });
+    daemons.push(daemon);
+
+    // 1. Root, subdirectory, and linked worktree all resolve to the exact same git-common-dir lock key.
+    const resolveKey = (
+      daemon.gitManager as unknown as { resolveRepoLockKey: (p: string) => Promise<string> }
+    ).resolveRepoLockKey.bind(daemon.gitManager);
+    const [rootKey, subKey, wtKey] = await Promise.all([
+      resolveKey(repoDir),
+      resolveKey(subDir),
+      resolveKey(wtDir),
+    ]);
+    expect(subKey).toBe(rootKey);
+    expect(wtKey).toBe(rootKey);
+
+    // 2. Concurrent same-SHA mergeTask retries (with worktree cleanup) both succeed idempotently.
+    const ws = daemon.store.createWorkspace({
+      name: 'merge-lock-ws',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      autoStartPanes: false,
+      panes: [],
+    });
+    const task = daemon.store.createTask(ws.id, {
+      title: 'Concurrent merge retry task',
+      status: 'ready',
+      branchName: 'feat/idempotent-merge',
+      worktreePath: wtDir,
+    });
+
+    const mergeReq = {
+      expectedHeadSha: headSha,
+      strategy: 'merge' as const,
+      cleanupWorktree: true,
+      confirmHumanApproval: true,
+    };
+    const [m1, m2] = await Promise.all([
+      daemon.gitManager.mergeTask(ws, task, mergeReq, { actor: 'human' }),
+      daemon.gitManager.mergeTask(ws, task, mergeReq, { actor: 'human' }),
+    ]);
+    expect(m1.result.ok).toBe(true);
+    expect(m2.result.ok).toBe(true);
+    expect(m2.result.mergedSha).toBe(m1.result.mergedSha);
+    expect(m1.task.status).toBe('done');
+    expect(m2.task.status).toBe('done');
+  });
+
+  it('HTTP patrol streams full-body SHA-256 beyond 2 MiB preview cap so late-body changes trigger instead of quiet', async () => {
+    const prefix2MiB = 'A'.repeat(2 * 1024 * 1024);
+    let tailByte = '1';
+    const srv = createHttpServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.write(prefix2MiB);
+      res.end(`TAIL-${tailByte}`);
+    });
+    httpServers.push(srv);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const addr = srv.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    const repoDir = createTempGitRepo('24h-patrol-stream-');
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      authToken: '',
+      dbPath: ':memory:',
+      dataDir: join(repoDir, '.data'),
+      enableAutoStartPanes: false,
+      enablePatrolScheduler: false,
+    });
+    daemons.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'patrol-stream-ws',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+      autoStartPanes: false,
+      panes: [],
+    });
+    const patrol = daemon.store.createPatrol(ws.id, {
+      name: 'Large HTTP Body Patrol',
+      kind: 'http_poll',
+      url: `http://127.0.0.1:${port}/feed`,
+      intervalSeconds: 60,
+      enabled: true,
+      createTaskOnTrigger: false,
+      wakePaneOnTrigger: false,
+      dedupWindowSeconds: 0,
+    });
+
+    const run1 = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
+    expect(run1.outcome).toBe('triggered');
+    expect((run1.outputSnippet ?? '').length).toBeLessThanOrEqual(1000);
+
+    // Same 2 MiB+ body -> quiet
+    const run2 = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
+    expect(run2.outcome).toBe('quiet');
+
+    // Change 1 byte AFTER the 2 MiB preview cap -> MUST detect change & trigger!
+    tailByte = '2';
+    const run3 = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
+    expect(run3.outcome).toBe('triggered');
+    expect(run3.outputHash).not.toBe(run1.outputHash);
   });
 });

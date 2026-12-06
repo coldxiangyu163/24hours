@@ -21,6 +21,17 @@ interface BufferState {
   saved?: SavedCursor;
 }
 
+interface InternalBufferTabsCarrier {
+  _core?: {
+    _bufferService?: {
+      buffers?: {
+        normal?: { tabs?: Record<number, boolean> };
+        alternate?: { tabs?: Record<number, boolean> };
+      };
+    };
+  };
+}
+
 const SERIALIZED_ALT_START = '\x1b[?1049h\x1b[H';
 const ENTER_ALT = '\x1b[?1047h';
 const LEAVE_ALT = '\x1b[?1047l';
@@ -179,7 +190,13 @@ export class TerminalSnapshotState {
     const normalState = this.restoreMargins(terminal.buffer.normal, buffers.normal.margins, !inAlternate && origin);
     const textState = this.restoreTextState(active, origin);
     if (normalState === null || textState === null) return null;
-    const preamble = prepareAlternate + prepareNormal;
+    const normalTabs = this.serializeCustomTabStops('normal');
+    const alternateTabs = this.serializeCustomTabStops('alternate');
+    const preamble =
+      (!inAlternate && alternateTabs ? ENTER_ALT + alternateTabs + LEAVE_ALT : '') +
+      prepareAlternate +
+      prepareNormal +
+      normalTabs;
     const data = serializer.serialize();
     if (!inAlternate) return preamble + data + normalState + textState;
 
@@ -189,7 +206,32 @@ export class TerminalSnapshotState {
     // Restore normal margins before switching. 1047 preserves the normal
     // saved cursor, and each serialized buffer starts with default rendition.
     return preamble + data.slice(0, split) + normalState + RESET_RENDITION + ENTER_ALT + '\x1b[H'
-      + data.slice(split + SERIALIZED_ALT_START.length) + alternateState + textState;
+      + alternateTabs + data.slice(split + SERIALIZED_ALT_START.length) + alternateState + textState;
+  }
+
+  private serializeCustomTabStops(type: IBuffer['type']): string {
+    const tabs = (this.terminal as unknown as InternalBufferTabsCarrier)._core?._bufferService
+      ?.buffers?.[type]?.tabs;
+    if (!tabs) return '';
+
+    const cols = this.terminal.cols;
+    const tabWidth = Math.max(1, this.terminal.options.tabStopWidth ?? 8);
+    const actualCols: number[] = [];
+    let matchesDefault = true;
+    for (let col = 0; col < cols; col += 1) {
+      const hasStop = Boolean(tabs[col]);
+      const isDefaultStop = col % tabWidth === 0;
+      if (hasStop) actualCols.push(col);
+      if (hasStop !== isDefaultStop) matchesDefault = false;
+    }
+    if (matchesDefault) return '';
+
+    const parts: string[] = ['\x1b[3g'];
+    for (const col of actualCols) {
+      parts.push(`\x1b[${col + 1}G\x1bH`);
+    }
+    parts.push('\x1b[1G');
+    return parts.join('');
   }
 
   private recordPrivateSaves(params: (number | number[])[]): void {

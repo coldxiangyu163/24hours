@@ -146,7 +146,9 @@ function isSafeExternalUrl(raw: string): boolean {
   }
 }
 
-const activeNotifications = new Set<Notification>();
+const MAX_ACTIVE_NOTIFICATIONS = 32;
+const ACTIVE_NOTIFICATION_TTL_MS = 5 * 60 * 1000;
+const activeNotifications = new Map<Notification, ReturnType<typeof setTimeout>>();
 let cachedNotificationIcon: Electron.NativeImage | null = null;
 
 function isWebContentsAlive(win: BrowserWindow | null | undefined): win is BrowserWindow {
@@ -158,7 +160,7 @@ function sendNavigateToRenderer(view: NavigateView): void {
   const win = mainWindow;
   if (!isWebContentsAlive(win)) return;
   try {
-    if (win.webContents.isLoading()) {
+    if (typeof win.webContents.isLoading === 'function' && win.webContents.isLoading()) {
       win.webContents.once('did-finish-load', () => {
         if (isWebContentsAlive(win)) {
           try {
@@ -193,21 +195,40 @@ function showDesktopNotification(
     body: String(body || ''),
     ...(icon.isEmpty() ? {} : { icon }),
   });
-  activeNotifications.add(notification);
+
   const releaseNotification = () => {
-    activeNotifications.delete(notification);
+    const ttlTimer = activeNotifications.get(notification);
+    if (ttlTimer !== undefined) {
+      clearTimeout(ttlTimer);
+      activeNotifications.delete(notification);
+    }
   };
-  if (typeof notification.once === 'function') {
-    notification.once('close', releaseNotification);
-  } else if (typeof notification.on === 'function') {
-    notification.on('close', releaseNotification);
+
+  while (activeNotifications.size >= MAX_ACTIVE_NOTIFICATIONS) {
+    const oldest = activeNotifications.entries().next().value;
+    if (!oldest) break;
+    clearTimeout(oldest[1]);
+    activeNotifications.delete(oldest[0]);
   }
+  const ttlTimer = setTimeout(releaseNotification, ACTIVE_NOTIFICATION_TTL_MS);
+  ttlTimer.unref?.();
+  activeNotifications.set(notification, ttlTimer);
+
+  const bindOnce = (event: 'close' | 'failed') => {
+    if (typeof notification.once === 'function') {
+      notification.once(event as never, releaseNotification);
+    } else if (typeof notification.on === 'function') {
+      notification.on(event as never, releaseNotification);
+    }
+  };
+  bindOnce('close');
+  bindOnce('failed');
   notification.on('click', () => {
     releaseNotification();
     const win = showMainWindow();
     if (target && isWebContentsAlive(win)) {
       try {
-        if (win.webContents.isLoading()) {
+        if (typeof win.webContents.isLoading === 'function' && win.webContents.isLoading()) {
           win.webContents.once('did-finish-load', () => {
             if (isWebContentsAlive(win)) {
               try {
@@ -976,6 +997,10 @@ async function performShutdown(): Promise<void> {
   cancelTrayWindowSuspend();
   isWindowSuspendedInTray = false;
   stopBackgroundAlertWatcher();
+  for (const timer of activeNotifications.values()) {
+    clearTimeout(timer);
+  }
+  activeNotifications.clear();
   if (powerResumeBound) {
     powerResumeBound = false;
     try {

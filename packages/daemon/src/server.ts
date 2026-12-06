@@ -372,7 +372,6 @@ function sendError(
 }
 
 const WS_MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
-const WS_BACKPRESSURE_DROP_BYTES = 4 * 1024 * 1024;
 const WS_BACKPRESSURE_CLOSE_BYTES = 16 * 1024 * 1024;
 const WS_PTY_BATCH_WINDOW_MS = 4;
 const WS_PTY_BATCH_MAX_CHARS = 32 * 1024;
@@ -383,16 +382,13 @@ interface PendingPtyDataBatch {
   paneId: string;
   chunks: string[];
   chars: number;
+  firstSeq: number;
   lastSeq: number;
   lastTs: string;
   timer?: NodeJS.Timeout;
 }
 
-function sendRawWs(
-  ws: WebSocket,
-  payload: string,
-  options?: { droppable?: boolean },
-): void {
+function sendRawWs(ws: WebSocket, payload: string): void {
   if (ws.readyState !== ws.OPEN) return;
   if (ws.bufferedAmount > WS_BACKPRESSURE_CLOSE_BYTES) {
     try {
@@ -400,9 +396,6 @@ function sendRawWs(
     } catch {
       // ignore close errors
     }
-    return;
-  }
-  if (options?.droppable && ws.bufferedAmount > WS_BACKPRESSURE_DROP_BYTES) {
     return;
   }
   try {
@@ -650,12 +643,13 @@ export async function startDaemonServer(
       paneId: batch.paneId,
       data,
       seq: batch.lastSeq,
+      ...(batch.firstSeq < batch.lastSeq ? { firstSeq: batch.firstSeq } : {}),
       ts: batch.lastTs,
     };
     const payload = JSON.stringify(wsEvent);
     for (const client of subs) {
       if (client.paneSubs.get(paneId) === null) {
-        sendRawWs(client.ws, payload, { droppable: true });
+        sendRawWs(client.ws, payload);
       }
     }
   };
@@ -881,6 +875,7 @@ export async function startDaemonServer(
 
         let hasLiveSubscriber = false;
         let singleEvent: WsPtyDataEvent | undefined;
+        let promotedDuringEvent: Set<WsClientState> | undefined;
         for (const client of subs) {
           const subscription = client.paneSubs.get(ev.paneId);
           if (subscription === undefined) continue;
@@ -899,6 +894,9 @@ export async function startDaemonServer(
           };
           const chars = subscription.chars + ev.data.length;
           if (chars > MAX_PENDING_PTY_CHARS || subscription.events.length >= MAX_PENDING_PTY_CHUNKS) {
+            // Raw scrollback already includes `ev.data`; exclude this client from re-receiving `ev` below.
+            promotedDuringEvent ??= new Set();
+            promotedDuringEvent.add(client);
             subscription.fallback();
             continue;
           }
@@ -908,6 +906,29 @@ export async function startDaemonServer(
 
         if (!hasLiveSubscriber) return;
 
+        // If any replay client was promoted via fallback during this chunk, flush any prior batch
+        // and emit `ev` directly ONLY to pre-existing live clients so the newly promoted client
+        // never receives `ev.data` twice while still receiving subsequent chunks cleanly.
+        if (promotedDuringEvent) {
+          flushPaneDataBatch(ev.paneId);
+          const payload = JSON.stringify(
+            singleEvent ?? {
+              type: 'pty:data',
+              workspaceId: ev.workspaceId,
+              paneId: ev.paneId,
+              data: ev.data,
+              seq: ev.seq,
+              ts: ev.ts,
+            },
+          );
+          for (const client of subs) {
+            if (client.paneSubs.get(ev.paneId) === null && !promotedDuringEvent.has(client)) {
+              sendRawWs(client.ws, payload);
+            }
+          }
+          return;
+        }
+
         let batch = pendingPtyBatches.get(ev.paneId);
         if (!batch) {
           batch = {
@@ -915,6 +936,7 @@ export async function startDaemonServer(
             paneId: ev.paneId,
             chunks: [ev.data],
             chars: ev.data.length,
+            firstSeq: ev.seq,
             lastSeq: ev.seq,
             lastTs: ev.ts,
           };
@@ -1042,6 +1064,9 @@ export async function startDaemonServer(
       }
 
       pending.events.length = 0;
+      // Flush any live batch accumulated while this client was replaying BEFORE promoting it
+      // to live (`null`), so it cannot receive already-replayed chunks a second time.
+      flushPaneDataBatch(paneId);
       addPaneSubscriber(client, paneId, null);
     };
     const fallback = () => finish(null);

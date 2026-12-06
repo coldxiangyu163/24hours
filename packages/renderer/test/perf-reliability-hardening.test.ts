@@ -6,7 +6,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../src/api/client';
-import { wsClient } from '../src/api/ws';
+import { DaemonWsClient, wsClient } from '../src/api/ws';
 import { AlertsPopover } from '../src/components/layout/AlertsPopover';
 import { CommandPalette } from '../src/components/layout/CommandPalette';
 import {
@@ -267,10 +267,103 @@ describe('Task #104 Renderer performance & lifecycle hardening', () => {
     expect(useAppStore.getState().toasts).toEqual([]);
     expect(clearTimeoutSpy).toHaveBeenCalled();
 
-    // 3. deleteWorkspace cleans up workspaceTabOrder entry so deleted workspaces do not leak.
+    // 3. resetWorkspaceSync clears active toasts alongside timers so old-target toasts never stick.
+    useAppStore.getState().pushToast({ title: 'Stale target toast', tone: 'info', dedupKey: 'k2' });
+    expect(useAppStore.getState().toasts.length).toBe(1);
+    resetWorkspaceSync();
+    expect(useAppStore.getState().toasts).toEqual([]);
+
+    // 4. deleteWorkspace cleans up workspaceTabOrder entry so deleted workspaces do not leak.
     vi.spyOn(apiClient, 'deleteWorkspace').mockResolvedValue({ deleted: true });
     vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({ workspaces: [], summaries: {} });
     await useAppStore.getState().deleteWorkspace(workspaceConfig.id);
     expect(useAppStore.getState().workspaceTabOrder[workspaceConfig.id]).toBeUndefined();
+  });
+
+  it('DaemonWsClient accepts coalesced pty:data frames via firstSeq without false resyncPane, and still resyncs on genuine seq gaps', () => {
+    const sentMessages: Array<Record<string, unknown>> = [];
+    class FakeWebSocket {
+      static readonly OPEN = 1;
+      readyState = FakeWebSocket.OPEN;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      send(raw: string) {
+        sentMessages.push(JSON.parse(raw) as Record<string, unknown>);
+      }
+      close() {}
+    }
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+
+    const client = new DaemonWsClient();
+    const delivered: Array<{ chunk: string; seq: number; isReplay: boolean }> = [];
+    client.connect('http://127.0.0.1:24099');
+    const socket = (client as unknown as { ws: FakeWebSocket }).ws;
+    socket.onopen?.();
+    client.subscribePane('pane-batch-1', (chunk, seq, isReplay) => {
+      delivered.push({ chunk, seq, isReplay });
+    });
+
+    // Clear initial subscribe frame so we count ONLY resyncPane calls.
+    sentMessages.length = 0;
+
+    const emit = (payload: Record<string, unknown>) => {
+      socket.onmessage?.({ data: JSON.stringify(payload) });
+    };
+
+    // Initial replay snapshot ends at seq 10.
+    emit({
+      type: 'pty:data',
+      workspaceId: 'ws-1',
+      paneId: 'pane-batch-1',
+      data: 'snap',
+      seq: 0,
+      snapshotSeq: 10,
+      cols: 120,
+      rows: 36,
+      ts: '2026-01-01T00:00:00.000Z',
+    });
+
+    // Receive coalesced batches 11..15 and 16..20 -> contiguous with lastSeq, ZERO resyncPane!
+    emit({
+      type: 'pty:data',
+      workspaceId: 'ws-1',
+      paneId: 'pane-batch-1',
+      data: 'abcde',
+      firstSeq: 11,
+      seq: 15,
+      ts: '2026-01-01T00:00:00.001Z',
+    });
+    emit({
+      type: 'pty:data',
+      workspaceId: 'ws-1',
+      paneId: 'pane-batch-1',
+      data: 'fghij',
+      firstSeq: 16,
+      seq: 20,
+      ts: '2026-01-01T00:00:00.005Z',
+    });
+
+    const resyncCallsBeforeGap = sentMessages.filter((m) => m.type === 'pty:subscribe');
+    expect(resyncCallsBeforeGap.length).toBe(0);
+    expect(delivered.map((d) => d.chunk)).toEqual(['snap', 'abcde', 'fghij']);
+
+    // Genuine gap (22..25 missing seq 21) MUST trigger exactly 1 resyncPane!
+    emit({
+      type: 'pty:data',
+      workspaceId: 'ws-1',
+      paneId: 'pane-batch-1',
+      data: 'gap',
+      firstSeq: 22,
+      seq: 25,
+      ts: '2026-01-01T00:00:00.010Z',
+    });
+    const resyncCallsAfterGap = sentMessages.filter((m) => m.type === 'pty:subscribe');
+    expect(resyncCallsAfterGap.length).toBe(1);
+    expect(delivered.map((d) => d.chunk)).toEqual(['snap', 'abcde', 'fghij']);
+
+    client.disconnect();
+    vi.unstubAllGlobals();
   });
 });

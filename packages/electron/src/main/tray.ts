@@ -858,12 +858,16 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
       }
       const win = callbacks.getMainWindow();
       const alive = Boolean(win && !win.isDestroyed());
-      const isCrashed = Boolean(
+      const wcAlive = Boolean(
         alive &&
           win &&
-          typeof win.webContents?.isDestroyed === 'function' &&
-          !win.webContents.isDestroyed() &&
-          typeof win.webContents?.isCrashed === 'function' &&
+          win.webContents &&
+          (typeof win.webContents.isDestroyed !== 'function' || !win.webContents.isDestroyed()),
+      );
+      const isCrashed = Boolean(
+        wcAlive &&
+          win &&
+          typeof win.webContents.isCrashed === 'function' &&
           win.webContents.isCrashed(),
       );
       if (alive && win && !isCrashed && win.isVisible() && !win.isMinimized()) {

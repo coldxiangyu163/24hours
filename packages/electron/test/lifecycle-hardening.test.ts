@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import { buildApplicationMenuTemplate } from '../src/main/menu.js';
 import { notifyWindowFullScreenChange } from '../src/main/windowAppearance.js';
@@ -58,6 +58,15 @@ vi.mock('electron', () => {
 });
 
 describe('Task #104 Electron main-process lifecycle crash hardening', () => {
+  beforeEach(() => {
+    // Ensure tray tests stay green on headless Linux CI runners without X11 DISPLAY / WAYLAND_DISPLAY.
+    vi.stubEnv('DISPLAY', ':99');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('tray toggleWindow safely recreates window when existing BrowserWindow is destroyed and .webContents throws', async () => {
     electronState.reset();
     const { createAppTray } = await import('../src/main/tray.js');
@@ -104,6 +113,48 @@ describe('Task #104 Electron main-process lifecycle crash hardening', () => {
     expect(clickHandlers.length).toBeGreaterThan(0);
     expect(() => clickHandlers.forEach((fn) => fn())).not.toThrow();
     expect(showMainWindow).toHaveBeenCalledTimes(1);
+
+    tray?.destroy();
+  });
+
+  it('tray toggleWindow detects crashed webContents even when mock webContents omits isDestroyed()', async () => {
+    electronState.reset();
+    const { createAppTray } = await import('../src/main/tray.js');
+
+    const crashedWin = {
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      hide: vi.fn(),
+      webContents: {
+        isCrashed: () => true,
+      },
+    } as unknown as BrowserWindow;
+
+    const recoveredWin = {
+      isDestroyed: () => false,
+      isVisible: () => false,
+      isMinimized: () => false,
+      show: vi.fn(),
+      focus: vi.fn(),
+      restore: vi.fn(),
+      webContents: { isDestroyed: () => false, isCrashed: () => false },
+    } as unknown as BrowserWindow;
+
+    const ensureMainWindow = vi.fn(() => recoveredWin);
+    const tray = createAppTray({
+      platform: 'linux',
+      getMainWindow: () => crashedWin,
+      ensureMainWindow,
+      onNavigate: vi.fn(),
+      onQuit: vi.fn(),
+    });
+    expect(tray).not.toBeNull();
+
+    const clickHandlers = electronState.trayListeners.get('click') ?? [];
+    clickHandlers.forEach((fn) => fn());
+    expect(crashedWin.hide).not.toHaveBeenCalled();
+    expect(ensureMainWindow).toHaveBeenCalledTimes(1);
 
     tray?.destroy();
   });

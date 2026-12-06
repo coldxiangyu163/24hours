@@ -4050,8 +4050,37 @@ export class GitManager {
    * clean working trees, and explicit human approval when invoked by a human.
    * NEVER pushes to any remote (`pushed: false`).
    */
+  private async resolveRepoLockKey(repoPath: string): Promise<string> {
+    const normalizePath = (candidate: string): string => {
+      let resolved = resolve(candidate);
+      try {
+        resolved = typeof realpathSync.native === 'function'
+          ? realpathSync.native(resolved)
+          : realpathSync(resolved);
+      } catch {
+        // Keep lexically resolved path when target does not exist or cannot be stat'd.
+      }
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+
+    const resolvedInput = resolve(repoPath);
+    try {
+      let res = await this.git(resolvedInput, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+      if (res.exitCode !== 0 || !res.stdout.trim()) {
+        res = await this.git(resolvedInput, ['rev-parse', '--git-common-dir']);
+      }
+      const raw = res.exitCode === 0 ? res.stdout.trim() : '';
+      if (raw) {
+        return normalizePath(isAbsolute(raw) ? raw : resolve(resolvedInput, raw));
+      }
+    } catch {
+      // Fall back to normalized repoPath below.
+    }
+    return normalizePath(resolvedInput);
+  }
+
   private async withRepoMergeLock<T>(repoPath: string, run: () => Promise<T>): Promise<T> {
-    const key = resolve(repoPath);
+    const key = await this.resolveRepoLockKey(repoPath);
     const prev = this.repoMergeLocks.get(key) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolveGate) => {
@@ -4127,11 +4156,69 @@ export class GitManager {
     }
 
     const strategy: MergeStrategy = req.strategy ?? 'merge';
-    const pending = this.pendingMergeFinalizations.get(task.id);
+    const currentTask = this.store.getTask(task.id);
+    if (!currentTask || currentTask.workspaceId !== workspace.id) {
+      throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${task.id} not found.`);
+    }
+
+    const pending = this.pendingMergeFinalizations.get(currentTask.id);
     if (pending) {
       assertExpectedMergeHead(req.expectedHeadSha, pending.result.headSha);
-      return this.resumeMergeFinalization(workspace, task, pending, strategy);
+      return this.resumeMergeFinalization(workspace, currentTask, pending, strategy);
     }
+
+    // Idempotent concurrent retry after an earlier queued merge/finalization already completed
+    // and cleaned up the source branch. Verify expectedHeadSha against the recorded merge event.
+    if (currentTask.status === 'done' && currentTask.mergedSha) {
+      const mergedEvent = this.store
+        .listTaskEvents(currentTask.id, 20)
+        .find((ev) => ev.type === 'merged');
+      const payload = mergedEvent?.payload as Record<string, unknown> | undefined;
+      const recordedHeadSha = typeof payload?.headSha === 'string' ? payload.headSha : undefined;
+      const recordedMergedSha =
+        typeof payload?.mergedSha === 'string' ? payload.mergedSha : currentTask.mergedSha;
+      if (recordedHeadSha && recordedMergedSha === currentTask.mergedSha) {
+        assertExpectedMergeHead(req.expectedHeadSha, recordedHeadSha);
+        const recordedStrategy =
+          payload?.strategy === 'ff-only' ||
+          payload?.strategy === 'squash' ||
+          payload?.strategy === 'merge'
+            ? (payload.strategy as MergeStrategy)
+            : strategy;
+        if (recordedStrategy !== strategy) {
+          throw new DaemonHttpError(
+            409,
+            'MERGE_FINALIZATION_PENDING',
+            'Task was already merged with a different merge strategy.',
+          );
+        }
+        const recordedTargetBranch =
+          typeof payload?.targetBranch === 'string'
+            ? payload.targetBranch
+            : workspace.defaultBranch;
+        const recordedMergedBy = payload?.mergedBy === 'advisor' ? 'advisor' : 'human';
+        const recordedMergedByPaneId =
+          typeof payload?.mergedByPaneId === 'string' ? payload.mergedByPaneId : undefined;
+        return {
+          result: {
+            ok: true,
+            taskId: currentTask.id,
+            mergedSha: currentTask.mergedSha,
+            headSha: recordedHeadSha,
+            targetBranch: recordedTargetBranch,
+            strategy: recordedStrategy,
+            pushed: false,
+            worktreeCleaned: Boolean(payload?.worktreeCleaned),
+            mergedBy: recordedMergedBy,
+            ...(recordedMergedByPaneId ? { mergedByPaneId: recordedMergedByPaneId } : {}),
+            mergedAt: mergedEvent?.createdAt ?? currentTask.updatedAt,
+          },
+          task: currentTask,
+        };
+      }
+    }
+
+    task = currentTask;
 
     const { repoPath, worktreePath, sourceBranch, targetBranch } = await this.resolveMergeBranches(
       workspace,
