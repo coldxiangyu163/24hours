@@ -1335,6 +1335,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   effectiveAssigneeFilter
           }
           onClearAssigneeFilter={() => setAssigneeFilter('all')}
+          taskStatusFilter={statusFilter !== 'all' && statusFilter !== 'done' ? statusFilter : 'all'}
+          onClearTaskStatusFilter={() => setStatusFilter('all')}
           onClearFilters={clearBoardFilters}
           onSelectTask={(task) => {
             setScrollToMergeGate(false);

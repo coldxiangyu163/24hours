@@ -635,4 +635,187 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     expect(document.activeElement).not.toBe(document.body);
     expect(document.activeElement).toBe(byId('archive-search'));
   });
+
+  it('restores keyboard focus to the remounted row when unarchiving an earlier done task migrates it into today', async () => {
+    vi.spyOn(apiClient, 'updateTask').mockImplementation(async (_wsId, taskId, patch) => {
+      const cur = useAppStore.getState().tasks.find((t) => t.id === taskId)!;
+      return { task: { ...cur, ...patch, updatedAt: new Date().toISOString() } };
+    });
+
+    const now = Date.now();
+    const todayDone = makeTask(wsA.id, {
+      id: 'today-done',
+      seq: 61,
+      title: 'Recent completed item',
+      status: 'done',
+      archived: false,
+      updatedAt: new Date(now - 60_000).toISOString(),
+    });
+    const earlierArchivedDone = makeTask(wsA.id, {
+      id: 'earlier-done-archived',
+      seq: 62,
+      title: 'Older archived completed item',
+      status: 'done',
+      archived: true,
+      createdAt: new Date(now - 20 * 24 * 60 * 60 * 1000).toISOString(),
+      updatedAt: new Date(now - 20 * 24 * 60 * 60 * 1000).toISOString(),
+    });
+
+    useAppStore.setState({ tasks: [todayDone, earlierArchivedDone] });
+    await act(async () => {
+      root.render(createElement(BoardView, { newTaskModalOpen: false }));
+    });
+    await click('board-view-tab-archive');
+
+    // Starts inside earlier group
+    expect(
+      byId('archive-group-earlier').querySelector(`[data-testid="archive-row-${earlierArchivedDone.id}"]`),
+    ).not.toBeNull();
+
+    // Unarchive while viewing 'all': task stays done, updatedAt becomes now, DOM row unmounts from earlier & remounts in today
+    await act(async () => {
+      byId(`archive-row-restore-${earlierArchivedDone.id}`).focus();
+      byId(`archive-row-restore-${earlierArchivedDone.id}`).click();
+    });
+
+    expect(
+      byId('archive-group-today').querySelector(`[data-testid="archive-row-${earlierArchivedDone.id}"]`),
+    ).not.toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBe(byId(`archive-row-open-${earlierArchivedDone.id}`));
+  });
+
+  it('preserves non-done board statusFilter when jumping to Archive and truncates long carried-over filter chips safely', async () => {
+    const longPaneWs: WorkspaceConfig = {
+      ...wsA,
+      panes: [
+        {
+          ...wsA.panes[0]!,
+          id: 'ws-a-long-pane',
+          name: 'Principal Cross-Platform Architecture Verification Review Pane Alpha',
+        },
+      ],
+    };
+
+    const archivedReview = makeTask(wsA.id, {
+      id: 't-rev-arch',
+      seq: 71,
+      title: 'Target archived review item',
+      status: 'review',
+      archived: true,
+      priority: 'high',
+      assignedPaneId: 'ws-a-long-pane',
+    });
+    const archivedInbox = makeTask(wsA.id, {
+      id: 't-inb-arch',
+      seq: 72,
+      title: 'Target archived inbox item',
+      status: 'inbox',
+      archived: true,
+      priority: 'high',
+      assignedPaneId: 'ws-a-long-pane',
+    });
+    const regularDone = makeTask(wsA.id, {
+      id: 't-done-other',
+      seq: 73,
+      title: 'Target completed item',
+      status: 'done',
+      archived: false,
+      priority: 'high',
+      assignedPaneId: 'ws-a-long-pane',
+    });
+
+    useAppStore.setState({
+      activeWorkspace: longPaneWs,
+      workspaces: [longPaneWs, wsB],
+      tasks: [archivedReview, archivedInbox, regularDone],
+    });
+    await act(async () => {
+      root.render(createElement(BoardView, { newTaskModalOpen: false }));
+    });
+
+    // Apply non-done statusFilter='review' + priority='high' + long assignee + search='Target' on Board
+    await click('board-filter-trigger');
+    await fill(byId<HTMLInputElement>('board-search'), 'Target');
+    await click('board-priority-high');
+    await click('board-assignee-ws-a-long-pane');
+    await click('board-status-review');
+
+    // Board summary reports exactly 1 archived/done match
+    expect(byId('board-filter-results').textContent).toBe(
+      translate('zh-CN', 'board.filter.results', { active: 0, done: 1 }),
+    );
+
+    // Jump to Archive -> keeps exact 1 matching row (does not drop statusFilter='review')
+    await click('board-show-done-matches');
+    expect(byId('board-view-tab-archive').getAttribute('aria-selected')).toBe('true');
+    expect(host.querySelectorAll('[data-testid^="archive-row-t-"]')).toHaveLength(1);
+    expect(query(`archive-row-${archivedReview.id}`)).not.toBeNull();
+    expect(query(`archive-row-${archivedInbox.id}`)).toBeNull();
+    expect(query(`archive-row-${regularDone.id}`)).toBeNull();
+    expect(query('archive-filter-chip-status')).not.toBeNull();
+
+    // Dismissing status chip expands to all 3 matching history rows and keeps focus on archive-search
+    await click('archive-filter-chip-status');
+    expect(query('archive-filter-chip-status')).toBeNull();
+    expect(document.activeElement).toBe(byId('archive-search'));
+    expect(host.querySelectorAll('[data-testid^="archive-row-t-"]')).toHaveLength(3);
+
+    // Clearing all filters resets everything cleanly
+    await click('archive-filter-clear');
+    expect(query('archive-filter-chip-priority')).toBeNull();
+    expect(query('archive-filter-chip-assignee')).toBeNull();
+  });
+
+  it('constrains carried-over status, priority, and long assignee filter chips to max-w-full with truncated labels and shrink-0 close icons', async () => {
+    const longPaneWs: WorkspaceConfig = {
+      ...wsA,
+      panes: [
+        {
+          ...wsA.panes[0]!,
+          id: 'ws-a-ultra-long-pane',
+          name: 'Principal Cross-Platform Architecture & Verification Review Pane Alpha Extended',
+        },
+      ],
+    };
+    const archivedItem = makeTask(wsA.id, {
+      id: 't-chip-trunc',
+      seq: 81,
+      title: 'Long assignee chip test',
+      status: 'review',
+      archived: true,
+      priority: 'high',
+      assignedPaneId: 'ws-a-ultra-long-pane',
+    });
+
+    useAppStore.setState({
+      activeWorkspace: longPaneWs,
+      workspaces: [longPaneWs, wsB],
+      tasks: [archivedItem],
+    });
+    await act(async () => {
+      root.render(createElement(BoardView, { newTaskModalOpen: false }));
+    });
+
+    await click('board-filter-trigger');
+    await click('board-priority-high');
+    await click('board-assignee-ws-a-ultra-long-pane');
+    await click('board-status-review');
+    await click('board-show-done-matches');
+
+    for (const chipId of [
+      'archive-filter-chip-status',
+      'archive-filter-chip-priority',
+      'archive-filter-chip-assignee',
+    ]) {
+      const chip = byId(chipId);
+      expect(chip.className).toContain('max-w-full');
+      expect(chip.className).toContain('min-w-0');
+      const labelSpan = chip.querySelector('span');
+      expect(labelSpan?.className).toContain('min-w-0');
+      expect(labelSpan?.className).toContain('truncate');
+      const iconSvg = chip.querySelector('svg');
+      expect(iconSvg?.getAttribute('class') ?? '').toContain('shrink-0');
+    }
+  });
 });
