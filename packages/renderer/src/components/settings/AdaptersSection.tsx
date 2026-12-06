@@ -54,7 +54,7 @@ const ADAPTER_INSTALL_COMMANDS: Readonly<Partial<Record<string, string>>> = {
   codex: 'npm install -g @openai/codex',
   opencode: 'curl -fsSL https://opencode.ai/install | bash',
   omp: 'npm install -g @oh-my-pi/pi-coding-agent',
-  pi: 'npm install -g @mariozechner/pi-coding-agent',
+  pi: 'npm install -g @earendil-works/pi-coding-agent',
   gemini: 'npm install -g @google/gemini-cli',
 };
 
@@ -147,7 +147,7 @@ function AdapterRow({
       data-expanded={isExpanded ? 'true' : 'false'}
       className={`transition-colors ${
         isExpanded ? 'bg-[var(--bg-elevated)]/25' : ''
-      } ${adapter.detected ? '' : 'opacity-80'}`}
+      } ${adapter.detected ? '' : 'opacity-80 forced-colors:opacity-100'}`}
     >
       {/* Magpie-inspired clean primary row */}
       <div className="group/adapter flex items-center gap-1.5 px-3 py-2 transition-colors hover:bg-[var(--bg-elevated)]/45 sm:px-4">
@@ -342,6 +342,7 @@ function AdapterRow({
                     size="xs"
                     variant="ghost"
                     data-testid={`adapter-install-copy-${adapter.id}`}
+                    className="h-auto min-h-11 min-w-11 justify-center px-3 sm:min-h-7 sm:min-w-7 sm:px-2 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
                   />
                 </div>
               )}
@@ -448,7 +449,7 @@ function HiddenAdapterRow({ adapter, onRestore }: HiddenAdapterRowProps) {
       data-testid={`adapter-card-${adapter.id}`}
       data-detected={adapter.detected ? 'true' : 'false'}
       data-hidden="true"
-      className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 opacity-80 transition hover:bg-[var(--bg-elevated)]/40 sm:px-4"
+      className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 opacity-80 transition hover:bg-[var(--bg-elevated)]/40 forced-colors:opacity-100 sm:px-4"
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <CliBrandIcon
@@ -511,6 +512,10 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
     () => new Set(initialExpandedIds ?? []),
   );
   const [hiddenOpen, setHiddenOpen] = useState(false);
+  const [searchHiddenOverride, setSearchHiddenOverride] = useState<{
+    query: string;
+    open: boolean;
+  } | null>(null);
 
   const detectedCount = adapters.filter((a) => a.detected).length;
   const hasCustomPrefs = hasCustomAdapterPreferences(adapterPreferences);
@@ -550,7 +555,11 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
   );
 
   const totalMatches = visibleActive.length + visibleUndetected.length + visibleHidden.length;
-  const effectiveHiddenOpen = hiddenOpen || (hasSearch && visibleHidden.length > 0);
+  const effectiveHiddenOpen = hasSearch
+    ? searchHiddenOverride?.query === trimmedQuery
+      ? searchHiddenOverride.open
+      : hiddenOpen || visibleHidden.length > 0
+    : hiddenOpen;
 
   const toggleExpanded = (id: string) => {
     setExpandedIds((prev) => {
@@ -629,6 +638,7 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
               onClick={() => {
                 resetAdapterPreferences();
                 setHiddenOpen(false);
+                setSearchHiddenOverride(null);
               }}
               className="focus-ring inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] sm:min-h-8"
             >
@@ -686,7 +696,7 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
               data-testid="adapters-search-clear"
               aria-label={t('settings.adapters.clearSearch')}
               onClick={() => setSearchQuery('')}
-              className="focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] sm:h-6 sm:w-6"
+              className="focus-ring inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] sm:min-h-7 sm:min-w-7 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -719,7 +729,14 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
               data-testid="adapters-hidden-toggle"
               aria-expanded={effectiveHiddenOpen}
               aria-controls="adapters-hidden-list"
-              onClick={() => setHiddenOpen((prev) => !prev)}
+              onClick={() => {
+                const nextOpen = !effectiveHiddenOpen;
+                if (hasSearch) {
+                  setSearchHiddenOverride({ query: trimmedQuery, open: nextOpen });
+                } else {
+                  setHiddenOpen(nextOpen);
+                }
+              }}
               className="focus-ring-inset flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 bg-[var(--bg-elevated)]/45 px-4 py-2 text-left text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-secondary)] sm:min-h-8"
             >
               <span className="inline-flex items-center gap-1.5">

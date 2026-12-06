@@ -81,7 +81,12 @@ export function resolveSkillBrandId(agentLabel: string, rootPath?: string): CliB
   if (combined.includes('claude')) return 'claude';
   if (combined.includes('codex')) return 'codex';
   if (combined.includes('opencode')) return 'opencode';
-  if (combined.includes('antigravity') || combined.includes('/.agy') || combined.includes('agy')) {
+  if (
+    combined.includes('antigravity') ||
+    combined.includes('/.agy') ||
+    combined.includes('.agy/') ||
+    /\bagy\b/.test(combined)
+  ) {
     return 'agy';
   }
   if (combined.includes('gemini')) return 'gemini';
@@ -106,7 +111,7 @@ function renderMonochromeGlyph(id: CliBrandId) {
           viewBox="0 0 24 24"
           fill="currentColor"
           fillRule="evenodd"
-          className="h-full w-full text-[var(--text-primary)]"
+          className="h-full w-full text-[var(--text-primary)] forced-colors:text-[CanvasText]"
         >
           <path d="M16 6H8v12h8V6zm4 16H4V2h16v20z" />
         </svg>
@@ -118,7 +123,7 @@ function renderMonochromeGlyph(id: CliBrandId) {
           viewBox="12 16 40 40"
           fill="currentColor"
           fillRule="evenodd"
-          className="h-full w-full text-[var(--text-primary)]"
+          className="h-full w-full text-[var(--text-primary)] forced-colors:text-[CanvasText]"
         >
           <path d="M14 16h36v8H40v32h-8V24h-6v22h-8V24h-4z" />
         </svg>
@@ -130,7 +135,7 @@ function renderMonochromeGlyph(id: CliBrandId) {
           viewBox="0 0 24 24"
           fill="currentColor"
           fillRule="evenodd"
-          className="h-[88%] w-[88%] text-[var(--text-primary)]"
+          className="h-[88%] w-[88%] text-[var(--text-primary)] forced-colors:text-[CanvasText]"
         >
           <path
             clipRule="evenodd"
@@ -149,7 +154,7 @@ function renderMonochromeGlyph(id: CliBrandId) {
           strokeWidth="1.9"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="h-full w-full text-[var(--text-primary)]"
+          className="h-full w-full text-[var(--text-primary)] forced-colors:text-[CanvasText]"
         >
           <circle cx="12" cy="12" r="3" />
           <circle cx="5.5" cy="6.5" r="2" />
@@ -171,7 +176,7 @@ function renderMonochromeGlyph(id: CliBrandId) {
           strokeWidth="2"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="h-full w-full text-[var(--text-secondary)]"
+          className="h-full w-full text-[var(--text-secondary)] forced-colors:text-[CanvasText]"
         >
           <polyline points="4 17 10 11 4 5" />
           <line x1="12" y1="19" x2="20" y2="19" />
@@ -215,7 +220,7 @@ export function CliBrandIcon({
       }`}
     >
       {brandId === '24hours' ? (
-        <BrandIcon className="h-full w-full" />
+        <BrandIcon className="h-full w-full forced-colors:bg-[CanvasText]" />
       ) : colorUrl ? (
         <img
           src={colorUrl}
@@ -242,7 +247,7 @@ export function CliBrandIcon({
     <span
       title={title}
       data-cli-icon-frame={brandId}
-      className={`relative inline-flex shrink-0 items-center justify-center border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/75 forced-colors:border-[CanvasText] ${
+      className={`relative inline-flex shrink-0 items-center justify-center border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/75 forced-colors:border-[CanvasText] forced-colors:bg-[Canvas] forced-colors:opacity-100 ${
         FRAME_SIZE_CLASS[size]
       } ${className ?? ''}`}
     >

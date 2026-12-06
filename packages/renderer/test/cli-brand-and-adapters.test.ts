@@ -192,15 +192,28 @@ describe('CliBrandIcon, adapterPreferences, Magpie AdaptersSection workbench & C
       const el = host.querySelector<HTMLElement>(`[data-cli-icon="${id}"]`)!;
       expect(el).not.toBeNull();
       expect(el.dataset.renderMode).toBe('svg');
-      expect(el.querySelector('svg')).not.toBeNull();
+      const svg = el.querySelector('svg')!;
+      expect(svg).not.toBeNull();
+      expect(svg.getAttribute('class')).toContain('forced-colors:text-[CanvasText]');
+      const frame = host.querySelector<HTMLElement>(`[data-cli-icon-frame="${id}"]`)!;
+      expect(frame.className).toContain('forced-colors:opacity-100');
+      expect(frame.className).toContain('forced-colors:bg-[Canvas]');
     }
 
     const brandEl = host.querySelector<HTMLElement>('[data-cli-icon="24hours"]')!;
     expect(brandEl.dataset.renderMode).toBe('mask');
-    expect(brandEl.querySelector('[data-brand-icon="night-watch"]')).not.toBeNull();
+    const brandMask = brandEl.querySelector<HTMLElement>('[data-brand-icon="night-watch"]')!;
+    expect(brandMask).not.toBeNull();
+    expect(brandMask.className).toContain('forced-colors:bg-[CanvasText]');
 
-    // Skill target resolution covers every target cleanly
+    // Skill target resolution covers every target cleanly without false positives on substrings
     expect(resolveSkillBrandId('Agents (Universal)', '.agents/skills')).toBe('universal');
+    expect(resolveSkillBrandId('Agents (Universal)', '/home/host/strategy/.agents/skills')).toBe(
+      'universal',
+    );
+    expect(resolveSkillBrandId('Agents (Universal)', '/home/host/pagy-app/.agents/skills')).toBe(
+      'universal',
+    );
     expect(resolveSkillBrandId('Claude Code', '.claude/skills')).toBe('claude');
     expect(resolveSkillBrandId('Codex', '.codex/skills')).toBe('codex');
     expect(resolveSkillBrandId('OpenCode', '.config/opencode/skills')).toBe('opencode');
@@ -208,6 +221,7 @@ describe('CliBrandIcon, adapterPreferences, Magpie AdaptersSection workbench & C
     expect(resolveSkillBrandId('OMP', '.omp/agent/skills')).toBe('omp');
     expect(resolveSkillBrandId('Pi', '.pi/agent/skills')).toBe('pi');
     expect(resolveSkillBrandId('Antigravity', '.agy/skills')).toBe('agy');
+    expect(resolveSkillBrandId('agy', '.agents/skills')).toBe('agy');
     expect(normalizeCliBrandId('unknown-custom-cli')).toBe('shell');
   });
 
@@ -324,6 +338,82 @@ describe('CliBrandIcon, adapterPreferences, Magpie AdaptersSection workbench & C
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="adapters-reset-prefs-btn"]')!.click());
     expect(host.querySelector('[data-testid="adapters-reset-prefs-btn"]')).toBeNull();
     expect(useAppStore.getState().adapterPreferences).toEqual(DEFAULT_ADAPTER_PREFERENCES);
+  });
+
+  it('supports collapsing/re-expanding Hidden group while searching, preserves 44px coarse targets, forced-colors opacity, and updated Pi install command', () => {
+    const withUndetectedPi: DetectedAdapter[] = [
+      ...makeAdapters(),
+      {
+        id: 'pi',
+        name: 'Pi Agent',
+        command: 'pi',
+        description: 'Lightweight Pi interactive CLI agent with per-pane session isolation.',
+        detected: false,
+        capabilities: { hooks: false, osc: false, resume: true, readOnly: false },
+      },
+    ];
+    useAppStore.setState({ adapters: withUndetectedPi });
+    act(() => root.render(createElement(AdaptersSection)));
+
+    // Undetected row keeps forced-colors:opacity-100 & shows updated @earendil-works/pi-coding-agent install command with 44px coarse target
+    const piCard = host.querySelector<HTMLElement>('[data-testid="adapter-card-pi"]')!;
+    expect(piCard.className).toContain('forced-colors:opacity-100');
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="adapter-toggle-pi"]')!.click());
+    const piGuide = host.querySelector<HTMLElement>('[data-testid="adapter-install-guide-pi"]')!;
+    expect(piGuide.textContent).toContain('npm install -g @earendil-works/pi-coding-agent');
+    expect(piGuide.textContent).not.toContain('@mariozechner/pi-coding-agent');
+    const installCopyBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="adapter-install-copy-pi"]',
+    )!;
+    expect(installCopyBtn.className).toContain('min-h-11');
+    expect(installCopyBtn.className).toContain('min-w-11');
+    expect(installCopyBtn.className).toContain('[@media(pointer:coarse)]:min-h-11');
+
+    // Hide shell & codex
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="adapter-hide-shell"]')!.click());
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="adapter-hide-codex"]')!.click());
+
+    // Search "shell" -> search clear button has 44px target & Hidden group auto-expands
+    const searchInput = host.querySelector<HTMLInputElement>('[data-testid="adapters-search-input"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(searchInput, 'shell');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const clearBtn = host.querySelector<HTMLButtonElement>('[data-testid="adapters-search-clear"]')!;
+    expect(clearBtn.className).toContain('min-h-11');
+    expect(clearBtn.className).toContain('min-w-11');
+    expect(clearBtn.className).toContain('[@media(pointer:coarse)]:min-h-11');
+
+    const hiddenToggle = host.querySelector<HTMLButtonElement>('[data-testid="adapters-hidden-toggle"]')!;
+    expect(hiddenToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('[data-testid="adapters-hidden-list"]')).not.toBeNull();
+    const hiddenShellCard = host.querySelector<HTMLElement>('[data-testid="adapter-card-shell"]')!;
+    expect(hiddenShellCard.className).toContain('forced-colors:opacity-100');
+
+    // Clicking Hidden toggle while searching collapses it cleanly and syncs aria-expanded
+    act(() => hiddenToggle.click());
+    expect(hiddenToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('[data-testid="adapters-hidden-list"]')).toBeNull();
+
+    // Clicking again re-expands under the same search query
+    act(() => hiddenToggle.click());
+    expect(hiddenToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('[data-testid="adapters-hidden-list"]')).not.toBeNull();
+
+    // Collapsing under "shell", then switching to a new query "codex" auto-expands again
+    act(() => hiddenToggle.click());
+    expect(hiddenToggle.getAttribute('aria-expanded')).toBe('false');
+    act(() => {
+      setter.call(searchInput, 'codex');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="adapters-hidden-toggle"]')!.getAttribute(
+        'aria-expanded',
+      ),
+    ).toBe('true');
+    expect(host.querySelector('[data-testid="adapter-restore-codex"]')).not.toBeNull();
   });
 
   it('renders 24hours brand icon and matching CLI brand icons on every CliInstallCard skill row without breaking testIds', async () => {
