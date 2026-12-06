@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import type { StatementSync } from 'node:sqlite';
 import {
   BUILTIN_TEMPLATE_SYSTEM_PROMPTS,
   DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
@@ -67,6 +68,10 @@ type Row = Record<string, unknown>;
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || raw.length === 0) return fallback;
+  if (raw === '[]' && Array.isArray(fallback)) return [] as unknown as T;
+  if (raw === '{}' && fallback !== null && typeof fallback === 'object' && !Array.isArray(fallback)) {
+    return {} as unknown as T;
+  }
   try {
     return JSON.parse(raw) as T;
   } catch {
@@ -443,26 +448,96 @@ export interface InternalTaskUpdatePatch extends UpdateTaskRequest {
   reviewVerdicts?: ReviewVerdict[] | null;
 }
 
+export interface WorkspaceScalars {
+  id: string;
+  repoPath: string;
+  defaultBranch: string;
+  worktreeEnabled: boolean;
+  maxReviewRounds: number;
+  draftWaitMs: number;
+  stallTimeoutMs: number;
+  autoStartPanes: boolean;
+}
+
+export interface LightweightTaskSummaryRow {
+  id: string;
+  workspaceId: string;
+  seq?: number;
+  title: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  assignedPaneId?: string;
+  archived: boolean;
+}
+
 export class DaemonStore {
   private readonly database: DaemonDatabase;
+  private readonly stmtCache = new Map<string, StatementSync>();
+  private readonly panesWithPermissionAlerts = new Set<string>();
+  private txDepth = 0;
 
   constructor(database: DaemonDatabase) {
     this.database = database;
+    try {
+      const rows = this.database.db
+        .prepare(
+          `SELECT DISTINCT pane_id FROM alerts
+           WHERE acknowledged = 0 AND pane_id IS NOT NULL AND kind = 'human_input_needed' AND task_id IS NULL`,
+        )
+        .all() as Array<{ pane_id?: unknown }>;
+      for (const row of rows) {
+        if (typeof row.pane_id === 'string' && row.pane_id.length > 0) {
+          this.panesWithPermissionAlerts.add(row.pane_id);
+        }
+      }
+    } catch {
+      // Ignore on minimal schema test fixtures.
+    }
   }
 
   private get db() {
     return this.database.db;
   }
 
+  private stmt(sql: string): StatementSync {
+    let cached = this.stmtCache.get(sql);
+    if (!cached) {
+      if (this.stmtCache.size >= 256) {
+        this.stmtCache.clear();
+      }
+      cached = this.db.prepare(sql);
+      this.stmtCache.set(sql, cached);
+    }
+    return cached;
+  }
+
   private runInTransaction<T>(fn: () => T, shouldCommit?: (result: T) => boolean): T {
-    this.db.exec('BEGIN');
+    const depth = this.txDepth;
+    const sp = depth > 0 ? `sp_${depth}` : null;
+    this.db.exec(sp ? `SAVEPOINT ${sp}` : 'BEGIN IMMEDIATE');
+    this.txDepth = depth + 1;
     try {
       const result = fn();
-      this.db.exec(shouldCommit?.(result) === false ? 'ROLLBACK' : 'COMMIT');
+      const commit = shouldCommit?.(result) !== false;
+      this.txDepth = depth;
+      if (sp) {
+        if (commit) {
+          this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+        } else {
+          this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}`);
+        }
+      } else {
+        this.db.exec(commit ? 'COMMIT' : 'ROLLBACK');
+      }
       return result;
     } catch (err) {
+      this.txDepth = depth;
       try {
-        this.db.exec('ROLLBACK');
+        if (sp) {
+          this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}`);
+        } else {
+          this.db.exec('ROLLBACK');
+        }
       } catch {
         // ignore rollback failure
       }
@@ -474,9 +549,9 @@ export class DaemonStore {
     return this.runInTransaction(() => {
       const result = write();
       if (result !== false) {
-        const workspace = this.db.prepare('SELECT updated_at FROM workspaces WHERE id = ?').get(workspaceId);
+        const workspace = this.stmt('SELECT updated_at FROM workspaces WHERE id = ?').get(workspaceId);
         if (workspace) {
-          this.db.prepare('UPDATE workspaces SET updated_at = ? WHERE id = ?')
+          this.stmt('UPDATE workspaces SET updated_at = ? WHERE id = ?')
             .run(nextWorkspaceUpdatedAt(workspace.updated_at), workspaceId);
         }
       }
@@ -529,8 +604,7 @@ export class DaemonStore {
         if (p.timeoutMs !== undefined) entry.timeoutMs = p.timeoutMs;
         return entry;
       });
-      const sourceRow = this.db
-        .prepare('SELECT advisor_watchdog_enabled_source FROM workspaces WHERE id = ?')
+      const sourceRow = this.stmt('SELECT advisor_watchdog_enabled_source FROM workspaces WHERE id = ?')
         .get(workspace.id) as { advisor_watchdog_enabled_source?: unknown } | undefined;
       const includeAdvisorWatchdogEnabled =
         workspace.advisorWatchdogEnabled === false ||
@@ -640,7 +714,11 @@ export class DaemonStore {
     };
   }
 
-  private mapWorkspace(row: Row): WorkspaceConfig {
+  private mapWorkspace(
+    row: Row,
+    preloadedPanes?: PaneConfig[],
+    preloadedPatrols?: PatrolConfig[],
+  ): WorkspaceConfig {
     const id = String(row.id);
     const repoConfigTrusted =
       row.repo_config_trusted === undefined || row.repo_config_trusted === null
@@ -706,8 +784,8 @@ export class DaemonStore {
       advisorWatchdogIntervalSeconds,
       advisorWatchdogCooldownSeconds,
       verifyCommands: parseJson<VerifyCommandConfig[]>(row.verify_commands_json, []),
-      panes: this.listPanes(id),
-      patrols: this.listPatrols(id),
+      panes: preloadedPanes ?? this.listPanes(id),
+      patrols: preloadedPatrols ?? this.listPatrols(id),
       autoStartPanes: toBool(row.auto_start_panes),
       repoConfigTrusted,
       untrustedRepoConfigSummary,
@@ -724,9 +802,12 @@ export class DaemonStore {
     const reviewVerdicts = row.review_verdicts_json
       ? parseJson<ReviewVerdict[] | undefined>(row.review_verdicts_json, undefined)
       : undefined;
-    const attachments = normalizeAttachments(
-      parseJson<TaskAttachment[]>(row.attachments_json, []),
-    );
+    const attachments =
+      typeof row.attachments_json === 'string' &&
+      row.attachments_json.length > 2 &&
+      row.attachments_json !== '[]'
+        ? normalizeAttachments(parseJson<TaskAttachment[]>(row.attachments_json, []))
+        : [];
 
     return {
       id: String(row.id),
@@ -784,9 +865,12 @@ export class DaemonStore {
   private mapHandoff(row: Row): HandoffEvent {
     const errorVal = asOptionalString(row.error) ?? asOptionalString(row.delivery_error);
     const deliveryErrorVal = asOptionalString(row.delivery_error) ?? asOptionalString(row.error);
-    const attachments = normalizeAttachments(
-      parseJson<TaskAttachment[]>(row.attachments_json, []),
-    );
+    const attachments =
+      typeof row.attachments_json === 'string' &&
+      row.attachments_json.length > 2 &&
+      row.attachments_json !== '[]'
+        ? normalizeAttachments(parseJson<TaskAttachment[]>(row.attachments_json, []))
+        : [];
     return {
       id: String(row.id),
       workspaceId: String(row.workspace_id),
@@ -849,17 +933,97 @@ export class DaemonStore {
 
   // --- Workspaces ---
 
+  countWorkspaces(): number {
+    const row = this.stmt('SELECT COUNT(*) AS cnt FROM workspaces').get() as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  getWorkspaceScalars(id: string): WorkspaceScalars | undefined {
+    const row = this.stmt(
+      `SELECT id, repo_path, default_branch, worktree_enabled, max_review_rounds, draft_wait_ms, stall_timeout_ms, auto_start_panes
+       FROM workspaces WHERE id = ?`,
+    ).get(id) as Row | undefined;
+    if (!row) return undefined;
+    return {
+      id: String(row.id),
+      repoPath: String(row.repo_path),
+      defaultBranch: String(row.default_branch),
+      worktreeEnabled: toBool(row.worktree_enabled),
+      maxReviewRounds: Number(row.max_review_rounds),
+      draftWaitMs: Number(row.draft_wait_ms),
+      stallTimeoutMs: Number(row.stall_timeout_ms),
+      autoStartPanes: toBool(row.auto_start_panes),
+    };
+  }
+
+  listAllWorkspaceTaskSummaries(): Map<string, LightweightTaskSummaryRow[]> {
+    const rows = this.stmt(
+      `SELECT id, workspace_id, seq, title, status, priority, assigned_pane_id, archived
+       FROM tasks
+       WHERE archived = 0
+       ORDER BY updated_at DESC`,
+    ).all() as Row[];
+    const byWs = new Map<string, LightweightTaskSummaryRow[]>();
+    for (const row of rows) {
+      const wsId = String(row.workspace_id);
+      const statusRaw = String(row.status);
+      const item: LightweightTaskSummaryRow = {
+        id: String(row.id),
+        workspaceId: wsId,
+        ...(asOptionalNumber(row.seq) !== undefined ? { seq: asOptionalNumber(row.seq) } : {}),
+        title: String(row.title),
+        status: isTaskStatus(statusRaw) ? statusRaw : 'inbox',
+        priority: String(row.priority) as TaskPriority,
+        assignedPaneId: asOptionalString(row.assigned_pane_id),
+        archived: toBool(row.archived),
+      };
+      let list = byWs.get(wsId);
+      if (!list) {
+        list = [];
+        byWs.set(wsId, list);
+      }
+      list.push(item);
+    }
+    return byWs;
+  }
+
   listWorkspaces(): WorkspaceConfig[] {
-    const rows = this.db
-      .prepare('SELECT * FROM workspaces ORDER BY created_at DESC')
-      .all() as Row[];
-    return rows.map((row) => this.mapWorkspace(row));
+    const rows = this.stmt('SELECT * FROM workspaces ORDER BY created_at DESC').all() as Row[];
+    if (rows.length === 0) return [];
+    const paneRows = this.stmt(
+      'SELECT * FROM panes ORDER BY workspace_id ASC, sort_order ASC, created_at ASC',
+    ).all() as Row[];
+    const patrolRows = this.stmt(
+      'SELECT * FROM patrols ORDER BY workspace_id ASC, created_at ASC',
+    ).all() as Row[];
+    const panesByWs = new Map<string, PaneConfig[]>();
+    for (const pr of paneRows) {
+      const pane = this.mapPane(pr);
+      let list = panesByWs.get(pane.workspaceId);
+      if (!list) {
+        list = [];
+        panesByWs.set(pane.workspaceId, list);
+      }
+      list.push(pane);
+    }
+    const patrolsByWs = new Map<string, PatrolConfig[]>();
+    for (const pat of patrolRows) {
+      const patrol = this.mapPatrol(pat);
+      let list = patrolsByWs.get(patrol.workspaceId);
+      if (!list) {
+        list = [];
+        patrolsByWs.set(patrol.workspaceId, list);
+      }
+      list.push(patrol);
+    }
+    return rows.map((row) => {
+      const id = String(row.id);
+      return this.mapWorkspace(row, panesByWs.get(id) ?? [], patrolsByWs.get(id) ?? []);
+    });
   }
 
   getWorkspace(id: string): WorkspaceConfig | undefined {
-    const row = this.db.prepare('SELECT * FROM workspaces WHERE id = ?').get(id) as
-      | Row
-      | undefined;
+    const row = this.stmt('SELECT * FROM workspaces WHERE id = ?').get(id) as Row | undefined;
     return row ? this.mapWorkspace(row) : undefined;
   }
 
@@ -1016,8 +1180,7 @@ export class DaemonStore {
     }
 
     const created = this.runInTransaction(() => {
-      this.db
-        .prepare(
+      this.stmt(
           `INSERT INTO workspaces (
             id, name, repo_path, default_branch, worktree_base_dir, worktree_enabled,
             worktree_link_paths_json, worktree_setup_command, worktree_setup_command_source, short_tmp_dir_enabled,
@@ -1097,8 +1260,7 @@ export class DaemonStore {
     const now = nextWorkspaceUpdatedAt(existing.updatedAt);
     const appliedPatrols: PatrolConfig[] = [];
 
-    const sourceRow = this.db
-      .prepare(
+    const sourceRow = this.stmt(
         'SELECT block_git_push_source, worktree_setup_command_source, advisor_watchdog_enabled_source FROM workspaces WHERE id = ?',
       )
       .get(workspaceId) as Row | undefined;
@@ -1177,8 +1339,7 @@ export class DaemonStore {
           }
         }
 
-        this.db
-          .prepare(
+        this.stmt(
             `UPDATE workspaces
              SET repo_config_trusted = 1,
                  untrusted_repo_config_json = NULL,
@@ -1248,8 +1409,7 @@ export class DaemonStore {
                 ? rpSystemPrompt
                 : (match.systemPrompt ?? null);
 
-            this.db
-              .prepare(
+            this.stmt(
                 `UPDATE panes
                  SET command = COALESCE(command, ?),
                      args_json = COALESCE(args_json, ?),
@@ -1309,8 +1469,7 @@ export class DaemonStore {
           ? 'default'
           : currentAdvisorWatchdogSource;
 
-        this.db
-          .prepare(
+        this.stmt(
             `UPDATE workspaces
              SET repo_config_trusted = 0,
                  untrusted_repo_config_json = ?,
@@ -1395,8 +1554,7 @@ export class DaemonStore {
     const verifyCommands = req.verifyCommands ?? existing.verifyCommands;
     const autoStartPanes = req.autoStartPanes ?? existing.autoStartPanes;
 
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE workspaces SET
           name = ?, default_branch = ?, worktree_base_dir = ?, worktree_enabled = ?,
           worktree_link_paths_json = ?,
@@ -1453,14 +1611,26 @@ export class DaemonStore {
         id,
       );
 
-    const updated = this.getWorkspace(id)!;
+    const updated = this.getWorkspace(id);
+    if (!updated) return undefined;
     this.syncRepoWorkspaceConfig(updated, false);
     return updated;
   }
 
   deleteWorkspace(id: string): boolean {
-    const res = this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
-    return Number(res.changes ?? 0) > 0;
+    const paneRows = this.stmt('SELECT id FROM panes WHERE workspace_id = ?').all(id) as Array<{
+      id?: unknown;
+    }>;
+    const res = this.stmt('DELETE FROM workspaces WHERE id = ?').run(id);
+    const deleted = Number(res.changes ?? 0) > 0;
+    if (deleted) {
+      for (const row of paneRows) {
+        if (typeof row.id === 'string' && row.id.length > 0) {
+          this.panesWithPermissionAlerts.delete(row.id);
+        }
+      }
+    }
+    return deleted;
   }
 
   // --- Panes ---
@@ -1468,14 +1638,12 @@ export class DaemonStore {
   private insertPaneRow(workspaceId: string, req: CreatePaneRequest): PaneConfig {
     const id = newId('pane');
     const now = new Date().toISOString();
-    const existingCountRow = this.db
-      .prepare('SELECT COUNT(*) as cnt FROM panes WHERE workspace_id = ?')
+    const existingCountRow = this.stmt('SELECT COUNT(*) as cnt FROM panes WHERE workspace_id = ?')
       .get(workspaceId) as Row | undefined;
     const defaultOrder = Number(existingCountRow?.cnt ?? 0);
     const tab = asTrimmedOptionalString(req.tab);
 
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO panes (
           id, workspace_id, name, role, adapter_id, command, args_json, model, cwd,
           env_json, system_prompt, tab, permission_scope, auto_restart, persistent, sort_order,
@@ -1508,27 +1676,24 @@ export class DaemonStore {
   }
 
   listPanes(workspaceId: string): PaneConfig[] {
-    const rows = this.db
-      .prepare('SELECT * FROM panes WHERE workspace_id = ? ORDER BY sort_order ASC, created_at ASC')
+    const rows = this.stmt('SELECT * FROM panes WHERE workspace_id = ? ORDER BY sort_order ASC, created_at ASC')
       .all(workspaceId) as Row[];
     return rows.map((row) => this.mapPane(row));
   }
 
   getPane(paneId: string): PaneConfig | undefined {
-    const row = this.db.prepare('SELECT * FROM panes WHERE id = ?').get(paneId) as Row | undefined;
+    const row = this.stmt('SELECT * FROM panes WHERE id = ?').get(paneId) as Row | undefined;
     return row ? this.mapPane(row) : undefined;
   }
 
   getPaneInWorkspace(workspaceId: string, paneId: string): PaneConfig | undefined {
-    const row = this.db
-      .prepare('SELECT * FROM panes WHERE workspace_id = ? AND id = ?')
+    const row = this.stmt('SELECT * FROM panes WHERE workspace_id = ? AND id = ?')
       .get(workspaceId, paneId) as Row | undefined;
     return row ? this.mapPane(row) : undefined;
   }
 
   findPaneByRole(workspaceId: string, role: PaneRole): PaneConfig | undefined {
-    const row = this.db
-      .prepare(
+    const row = this.stmt(
         'SELECT * FROM panes WHERE workspace_id = ? AND role = ? ORDER BY sort_order ASC LIMIT 1',
       )
       .get(workspaceId, role) as Row | undefined;
@@ -1564,7 +1729,7 @@ export class DaemonStore {
     const order = req.order ?? existing.order;
     const adapterChanged = adapterId !== existing.adapterId;
 
-    const update = this.db.prepare(
+    const update = this.stmt(
       `UPDATE panes SET
         name = ?, adapter_id = ?, command = ?, args_json = ?, model = ?, cwd = ?,
         env_json = ?, system_prompt = ?, tab = ?, permission_scope = ?, auto_restart = ?,
@@ -1609,15 +1774,13 @@ export class DaemonStore {
       return existing;
     }
     const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE panes SET session_id = ?, updated_at = ? WHERE id = ?')
+    this.stmt('UPDATE panes SET session_id = ?, updated_at = ? WHERE id = ?')
       .run(normalized, now, paneId);
     return this.getPane(paneId);
   }
 
   getPaneDimensions(paneId: string): { cols: number; rows: number } | undefined {
-    const row = this.db
-      .prepare('SELECT last_cols, last_rows FROM panes WHERE id = ?')
+    const row = this.stmt('SELECT last_cols, last_rows FROM panes WHERE id = ?')
       .get(paneId) as { last_cols: number | null; last_rows: number | null } | undefined;
     if (row && row.last_cols !== null && row.last_rows !== null) {
       return { cols: row.last_cols, rows: row.last_rows };
@@ -1625,13 +1788,27 @@ export class DaemonStore {
   }
 
   setPaneDimensions(paneId: string, cols: number, rows: number): void {
-    this.db.prepare('UPDATE panes SET last_cols = ?, last_rows = ? WHERE id = ?').run(cols, rows, paneId);
+    this.stmt('UPDATE panes SET last_cols = ?, last_rows = ? WHERE id = ?').run(cols, rows, paneId);
+  }
+
+  private prunePanePermissionTrackingIfClear(workspaceId: string, paneId: string): void {
+    if (!this.panesWithPermissionAlerts.has(paneId)) return;
+    const remaining = this.stmt(
+      `SELECT 1 AS found FROM alerts
+       WHERE workspace_id = ? AND pane_id = ? AND kind = 'human_input_needed'
+         AND task_id IS NULL AND acknowledged = 0
+       LIMIT 1`,
+    ).get(workspaceId, paneId) as { found?: number } | undefined;
+    if (!remaining) {
+      this.panesWithPermissionAlerts.delete(paneId);
+    }
   }
 
   deletePane(workspaceId: string, paneId: string): boolean {
-    const remove = this.db.prepare('DELETE FROM panes WHERE workspace_id = ? AND id = ?');
+    const remove = this.stmt('DELETE FROM panes WHERE workspace_id = ? AND id = ?');
     const deleted = this.writeWorkspaceChild(workspaceId, () => Number(remove.run(workspaceId, paneId).changes) > 0);
     if (deleted) {
+      this.prunePanePermissionTrackingIfClear(workspaceId, paneId);
       const updatedWs = this.getWorkspace(workspaceId);
       if (updatedWs) this.syncRepoWorkspaceConfig(updatedWs, false);
     }
@@ -1655,15 +1832,13 @@ export class DaemonStore {
       params.push(opts.status);
     }
 
-    const rows = this.db
-      .prepare(`SELECT * FROM tasks WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`)
+    const rows = this.stmt(`SELECT * FROM tasks WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`)
       .all(...params) as Row[];
     return rows.map((row) => this.mapTask(row));
   }
 
   *attachmentPaths(): IterableIterator<string> {
-    const rows = this.db
-      .prepare(`
+    const rows = this.stmt(`
         SELECT attachments_json FROM tasks WHERE attachments_json <> '[]'
         UNION ALL
         SELECT attachments_json FROM handoffs
@@ -1681,7 +1856,7 @@ export class DaemonStore {
   }
 
   getTask(taskId: string): Task | undefined {
-    const row = this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as Row | undefined;
+    const row = this.stmt('SELECT * FROM tasks WHERE id = ?').get(taskId) as Row | undefined;
     return row ? this.mapTask(row) : undefined;
   }
 
@@ -1693,8 +1868,7 @@ export class DaemonStore {
     const trimmed = taskRef.trim();
     if (!trimmed) return undefined;
 
-    const byId = this.db
-      .prepare('SELECT * FROM tasks WHERE workspace_id = ? AND id = ?')
+    const byId = this.stmt('SELECT * FROM tasks WHERE workspace_id = ? AND id = ?')
       .get(workspaceId, trimmed) as Row | undefined;
     if (byId) return this.mapTask(byId);
 
@@ -1702,8 +1876,7 @@ export class DaemonStore {
     if (seqMatch) {
       const seq = Number.parseInt(seqMatch[1], 10);
       if (Number.isSafeInteger(seq) && seq > 0) {
-        const bySeq = this.db
-          .prepare('SELECT * FROM tasks WHERE workspace_id = ? AND seq = ? LIMIT 1')
+        const bySeq = this.stmt('SELECT * FROM tasks WHERE workspace_id = ? AND seq = ? LIMIT 1')
           .get(workspaceId, seq) as Row | undefined;
         if (bySeq) return this.mapTask(bySeq);
       }
@@ -1717,8 +1890,7 @@ export class DaemonStore {
   }
 
   findTaskByFingerprint(workspaceId: string, fingerprint: string): Task | undefined {
-    const row = this.db
-      .prepare(
+    const row = this.stmt(
         'SELECT * FROM tasks WHERE workspace_id = ? AND fingerprint = ? AND archived = 0 ORDER BY created_at DESC LIMIT 1',
       )
       .get(workspaceId, fingerprint) as Row | undefined;
@@ -1745,8 +1917,7 @@ export class DaemonStore {
     const maxReviewRounds = req.maxReviewRounds ?? workspace.maxReviewRounds;
     const conclusion = asTrimmedOptionalString(req.conclusion) ?? null;
 
-    const seqRow = this.db
-      .prepare(
+    const seqRows = this.stmt(
         `UPDATE workspaces
          SET last_task_seq = MAX(
            last_task_seq,
@@ -1755,13 +1926,13 @@ export class DaemonStore {
          WHERE id = ?
          RETURNING last_task_seq`,
       )
-      .get(workspaceId);
+      .all(workspaceId) as Row[];
+    const seqRow = seqRows[0];
     if (!seqRow) throw new Error(`Workspace ${workspaceId} disappeared during task creation.`);
     const seq = Number(seqRow.last_task_seq);
 
     const attachments = normalizeAttachments(req.attachments);
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO tasks (
           id, workspace_id, seq, title, description, conclusion, status, priority, source, source_ref,
           labels_json, attachments_json, archived, assigned_pane_id, branch_name, worktree_path,
@@ -1943,8 +2114,7 @@ export class DaemonStore {
     const metadata =
       patch.metadata === undefined ? existing.metadata : (patch.metadata ?? undefined);
 
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE tasks SET
           title = ?, description = ?, conclusion = ?, status = ?, priority = ?, labels_json = ?,
           attachments_json = ?, archived = ?, assigned_pane_id = ?, branch_name = ?, worktree_path = ?,
@@ -2034,8 +2204,7 @@ export class DaemonStore {
   }
 
   private deleteTaskById(workspaceId: string, taskId: string): boolean {
-    const res = this.db
-      .prepare('DELETE FROM tasks WHERE workspace_id = ? AND id = ?')
+    const res = this.stmt('DELETE FROM tasks WHERE workspace_id = ? AND id = ?')
       .run(workspaceId, taskId);
     return Number(res.changes ?? 0) > 0;
   }
@@ -2050,8 +2219,7 @@ export class DaemonStore {
   }): TaskEvent {
     const id = newId('evt');
     const createdAt = new Date().toISOString();
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO task_events (id, task_id, workspace_id, type, actor, summary, payload_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
@@ -2079,10 +2247,16 @@ export class DaemonStore {
   }
 
   listTaskEvents(taskId: string, limit = 100): TaskEvent[] {
-    const rows = this.db
-      .prepare('SELECT * FROM task_events WHERE task_id = ? ORDER BY created_at ASC LIMIT ?')
+    const rows = this.stmt('SELECT * FROM task_events WHERE task_id = ? ORDER BY created_at ASC LIMIT ?')
       .all(taskId, limit) as Row[];
     return rows.map((row) => this.mapTaskEvent(row));
+  }
+
+  getLatestTaskEvent(taskId: string, type: TaskEventType): TaskEvent | undefined {
+    const row = this.stmt(
+      'SELECT * FROM task_events WHERE task_id = ? AND type = ? ORDER BY rowid DESC LIMIT 1',
+    ).get(taskId, type) as Row | undefined;
+    return row ? this.mapTaskEvent(row) : undefined;
   }
 
   // --- Handoffs ---
@@ -2094,8 +2268,7 @@ export class DaemonStore {
     const effectiveError = input.deliveryError ?? input.error ?? null;
 
     const attachments = normalizeAttachments(input.attachments);
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO handoffs (
           id, workspace_id, task_id, from_pane_id, from_role, to_pane_id, to_role,
           kind, message, attachments_json, round, synthesis_key, max_rounds, escalated_to_advisor, delivery_status,
@@ -2130,7 +2303,7 @@ export class DaemonStore {
   }
 
   getHandoff(id: string): HandoffEvent | undefined {
-    const row = this.db.prepare('SELECT * FROM handoffs WHERE id = ?').get(id) as Row | undefined;
+    const row = this.stmt('SELECT * FROM handoffs WHERE id = ?').get(id) as Row | undefined;
     return row ? this.mapHandoff(row) : undefined;
   }
 
@@ -2161,18 +2334,16 @@ export class DaemonStore {
       nextError = existing.deliveryError ?? existing.error ?? null;
     }
 
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE handoffs SET delivery_status = ?, delivered_at = ?, error = ?, delivery_error = ? WHERE id = ?`,
       )
       .run(nextStatus, nextDeliveredAt, nextError, nextError, id);
 
-    return this.getHandoff(id)!;
+    return this.getHandoff(id);
   }
 
   getLatestReviewRequestRound(taskId: string, toPaneId?: string): number {
-    const row = this.db
-      .prepare(
+    const row = this.stmt(
         `SELECT MAX(round) AS round FROM handoffs
          WHERE task_id = ? AND to_role = 'review'
            AND (kind = 'review_request' OR (from_role = 'dev' AND kind <> 'review_approved'))
@@ -2187,8 +2358,7 @@ export class DaemonStore {
     advisorPaneId: string,
     synthesisKey: string,
   ): 'active_or_delivered' | 'failed_only' | 'none' {
-    const row = this.db
-      .prepare(
+    const row = this.stmt(
         `SELECT MAX(delivery_status NOT IN ('failed', 'cancelled')) AS active
          FROM handoffs WHERE task_id = ? AND to_pane_id = ? AND synthesis_key = ?`,
       )
@@ -2202,13 +2372,11 @@ export class DaemonStore {
     opts: { taskId?: string } = {},
   ): number {
     if (opts.taskId) {
-      const row = this.db
-        .prepare('SELECT COUNT(*) AS count FROM handoffs WHERE workspace_id = ? AND task_id = ?')
+      const row = this.stmt('SELECT COUNT(*) AS count FROM handoffs WHERE workspace_id = ? AND task_id = ?')
         .get(workspaceId, opts.taskId) as { count: number } | undefined;
       return row?.count ?? 0;
     }
-    const row = this.db
-      .prepare('SELECT COUNT(*) AS count FROM handoffs WHERE workspace_id = ?')
+    const row = this.stmt('SELECT COUNT(*) AS count FROM handoffs WHERE workspace_id = ?')
       .get(workspaceId) as { count: number } | undefined;
     return row?.count ?? 0;
   }
@@ -2222,20 +2390,17 @@ export class DaemonStore {
     const beforeId = opts.beforeId?.trim() || undefined;
     if (beforeId) {
       const cursor = opts.taskId
-        ? (this.db
-            .prepare(
+        ? (this.stmt(
               'SELECT created_at, rowid FROM handoffs WHERE workspace_id = ? AND task_id = ? AND id = ?',
             )
             .get(workspaceId, opts.taskId, beforeId) as
             | { created_at: string; rowid: number }
             | undefined)
-        : (this.db
-            .prepare('SELECT created_at, rowid FROM handoffs WHERE workspace_id = ? AND id = ?')
+        : (this.stmt('SELECT created_at, rowid FROM handoffs WHERE workspace_id = ? AND id = ?')
             .get(workspaceId, beforeId) as { created_at: string; rowid: number } | undefined);
       if (!cursor) return [];
       if (opts.taskId) {
-        const rows = this.db
-          .prepare(
+        const rows = this.stmt(
             `SELECT * FROM handoffs
              WHERE workspace_id = ?
                AND task_id = ?
@@ -2253,8 +2418,7 @@ export class DaemonStore {
           ) as Row[];
         return rows.map((row) => this.mapHandoff(row));
       }
-      const rows = this.db
-        .prepare(
+      const rows = this.stmt(
           `SELECT * FROM handoffs
            WHERE workspace_id = ?
              AND (created_at < ? OR (created_at = ? AND rowid < ?))
@@ -2268,15 +2432,13 @@ export class DaemonStore {
     const rawOffset = opts.offset ?? 0;
     const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
     if (opts.taskId) {
-      const rows = this.db
-        .prepare(
+      const rows = this.stmt(
           'SELECT * FROM handoffs WHERE workspace_id = ? AND task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?',
         )
         .all(workspaceId, opts.taskId, limit, offset) as Row[];
       return rows.map((row) => this.mapHandoff(row));
     }
-    const rows = this.db
-      .prepare(
+    const rows = this.stmt(
         'SELECT * FROM handoffs WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?',
       )
       .all(workspaceId, limit, offset) as Row[];
@@ -2291,8 +2453,7 @@ export class DaemonStore {
     workspaceId: string,
     messagePrefix: string,
   ): string | undefined {
-    const row = this.db
-      .prepare(
+    const row = this.stmt(
         `SELECT COALESCE(delivered_at, created_at) AS wake_at
          FROM handoffs
          WHERE workspace_id = ?
@@ -2315,8 +2476,7 @@ export class DaemonStore {
   private insertPatrolRow(workspaceId: string, req: CreatePatrolRequest): PatrolConfig {
     const id = newId('pat');
     const now = new Date().toISOString();
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO patrols (
           id, workspace_id, name, enabled, kind, interval_seconds, command, url,
           target_pane_id, create_task_on_trigger, wake_pane_on_trigger, prompt_template,
@@ -2345,29 +2505,26 @@ export class DaemonStore {
   }
 
   listPatrols(workspaceId: string): PatrolConfig[] {
-    const rows = this.db
-      .prepare('SELECT * FROM patrols WHERE workspace_id = ? ORDER BY created_at ASC')
+    const rows = this.stmt('SELECT * FROM patrols WHERE workspace_id = ? ORDER BY created_at ASC')
       .all(workspaceId) as Row[];
     return rows.map((row) => this.mapPatrol(row));
   }
 
   listAllEnabledPatrols(): PatrolConfig[] {
-    const rows = this.db
-      .prepare('SELECT * FROM patrols WHERE enabled = 1 ORDER BY created_at ASC')
+    const rows = this.stmt('SELECT * FROM patrols WHERE enabled = 1 ORDER BY created_at ASC')
       .all() as Row[];
     return rows.map((row) => this.mapPatrol(row));
   }
 
   getPatrol(patrolId: string): PatrolConfig | undefined {
-    const row = this.db.prepare('SELECT * FROM patrols WHERE id = ?').get(patrolId) as
+    const row = this.stmt('SELECT * FROM patrols WHERE id = ?').get(patrolId) as
       | Row
       | undefined;
     return row ? this.mapPatrol(row) : undefined;
   }
 
   getPatrolInWorkspace(workspaceId: string, patrolId: string): PatrolConfig | undefined {
-    const row = this.db
-      .prepare('SELECT * FROM patrols WHERE workspace_id = ? AND id = ?')
+    const row = this.stmt('SELECT * FROM patrols WHERE workspace_id = ? AND id = ?')
       .get(workspaceId, patrolId) as Row | undefined;
     return row ? this.mapPatrol(row) : undefined;
   }
@@ -2400,7 +2557,7 @@ export class DaemonStore {
     const dedupWindowSeconds = req.dedupWindowSeconds ?? existing.dedupWindowSeconds;
     const timeoutMs = req.timeoutMs === undefined ? existing.timeoutMs : (req.timeoutMs ?? undefined);
 
-    const update = this.db.prepare(
+    const update = this.stmt(
       `UPDATE patrols SET
         name = ?, enabled = ?, interval_seconds = ?, command = ?, url = ?,
         target_pane_id = ?, create_task_on_trigger = ?, wake_pane_on_trigger = ?,
@@ -2443,8 +2600,7 @@ export class DaemonStore {
         ? patch.lastOutputHash
         : (existing.lastOutputHash ?? null);
 
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE patrols SET last_run_at = ?, last_outcome = ?, last_output_hash = ?, updated_at = ?
          WHERE id = ?`,
       )
@@ -2454,14 +2610,13 @@ export class DaemonStore {
   }
 
   deletePatrol(workspaceId: string, patrolId: string): boolean {
-    const remove = this.db.prepare('DELETE FROM patrols WHERE workspace_id = ? AND id = ?');
+    const remove = this.stmt('DELETE FROM patrols WHERE workspace_id = ? AND id = ?');
     return this.writeWorkspaceChild(workspaceId, () => Number(remove.run(workspaceId, patrolId).changes) > 0);
   }
 
   addPatrolRun(run: Omit<PatrolRun, 'id'>): PatrolRun {
     const id = newId('prun');
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO patrol_runs (
           id, patrol_id, workspace_id, outcome, output_hash, output_snippet,
           exit_code, duration_ms, triggered_task_id, triggered_handoff_id,
@@ -2488,8 +2643,7 @@ export class DaemonStore {
   }
 
   listPatrolRuns(workspaceId: string, limit = 50): PatrolRun[] {
-    const rows = this.db
-      .prepare(
+    const rows = this.stmt(
         'SELECT * FROM patrol_runs WHERE workspace_id = ? ORDER BY started_at DESC LIMIT ?',
       )
       .all(workspaceId, limit) as Row[];
@@ -2501,8 +2655,7 @@ export class DaemonStore {
     outputHash: string,
     sinceIso: string,
   ): PatrolRun | undefined {
-    const row = this.db
-      .prepare(
+    const row = this.stmt(
         `SELECT * FROM patrol_runs
          WHERE patrol_id = ? AND outcome = 'triggered' AND output_hash = ? AND started_at >= ?
          ORDER BY started_at DESC LIMIT 1`,
@@ -2518,8 +2671,7 @@ export class DaemonStore {
     outcomes: readonly PatrolOutcome[] = ['triggered', 'error'],
   ): PatrolRun | undefined {
     const placeholders = outcomes.map(() => '?').join(', ');
-    const row = this.db
-      .prepare(
+    const row = this.stmt(
         `SELECT * FROM patrol_runs
          WHERE patrol_id = ? AND outcome IN (${placeholders}) AND output_hash = ? AND started_at >= ?
          ORDER BY started_at DESC LIMIT 1`,
@@ -2534,8 +2686,7 @@ export class DaemonStore {
     workspaceId: string,
     fingerprint: string,
   ): Alert | undefined {
-    const row = this.db
-      .prepare(
+    const row = this.stmt(
         `SELECT * FROM alerts
          WHERE workspace_id = ? AND fingerprint = ? AND acknowledged = 0
          ORDER BY created_at DESC LIMIT 1`,
@@ -2547,43 +2698,58 @@ export class DaemonStore {
   createAlert(input: CreateAlertRecordInput): Alert {
     const id = newId('alt');
     const createdAt = new Date().toISOString();
-    this.db
-      .prepare(
-        `INSERT INTO alerts (
+    this.stmt(
+      `INSERT INTO alerts (
           id, workspace_id, kind, severity, title, message, pane_id, task_id, patrol_id,
           acknowledged, fingerprint, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-      )
-      .run(
-        id,
-        input.workspaceId,
-        input.kind,
-        input.severity,
-        input.title,
-        input.message,
-        input.paneId ?? null,
-        input.taskId ?? null,
-        input.patrolId ?? null,
-        input.fingerprint ?? null,
-        createdAt,
-      );
+    ).run(
+      id,
+      input.workspaceId,
+      input.kind,
+      input.severity,
+      input.title,
+      input.message,
+      input.paneId ?? null,
+      input.taskId ?? null,
+      input.patrolId ?? null,
+      input.fingerprint ?? null,
+      createdAt,
+    );
 
-    return this.getAlert(id)!;
+    if (input.paneId && input.kind === 'human_input_needed' && !input.taskId) {
+      this.panesWithPermissionAlerts.add(input.paneId);
+    }
+
+    return {
+      id,
+      workspaceId: input.workspaceId,
+      kind: input.kind,
+      severity: input.severity,
+      title: input.title,
+      message: input.message,
+      paneId: input.paneId || undefined,
+      taskId: input.taskId || undefined,
+      patrolId: input.patrolId || undefined,
+      acknowledged: false,
+      fingerprint: input.fingerprint || undefined,
+      createdAt,
+      acknowledgedAt: undefined,
+    };
   }
 
   upsertUnacknowledgedAlertByFingerprint(
     input: CreateAlertRecordInput & { fingerprint: string },
   ): { alert: Alert; created: boolean } {
-    const existing = this.findUnacknowledgedAlertByFingerprint(input.workspaceId, input.fingerprint);
-    if (existing) {
-      const updatedAt = new Date().toISOString();
-      this.db
-        .prepare(
+    return this.runInTransaction(() => {
+      const existing = this.findUnacknowledgedAlertByFingerprint(input.workspaceId, input.fingerprint);
+      if (existing) {
+        const updatedAt = new Date().toISOString();
+        const res = this.stmt(
           `UPDATE alerts
            SET kind = ?, severity = ?, title = ?, message = ?, pane_id = ?, task_id = ?, patrol_id = ?, created_at = ?
            WHERE workspace_id = ? AND id = ? AND acknowledged = 0`,
-        )
-        .run(
+        ).run(
           input.kind,
           input.severity,
           input.title,
@@ -2595,13 +2761,20 @@ export class DaemonStore {
           input.workspaceId,
           existing.id,
         );
-      return { alert: this.getAlert(existing.id)!, created: false };
-    }
-    return { alert: this.createAlert(input), created: true };
+        if (Number(res.changes ?? 0) > 0) {
+          if (input.paneId && input.kind === 'human_input_needed' && !input.taskId) {
+            this.panesWithPermissionAlerts.add(input.paneId);
+          }
+          const refreshed = this.getAlert(existing.id);
+          if (refreshed) return { alert: refreshed, created: false };
+        }
+      }
+      return { alert: this.createAlert(input), created: true };
+    });
   }
 
   getAlert(alertId: string): Alert | undefined {
-    const row = this.db.prepare('SELECT * FROM alerts WHERE id = ?').get(alertId) as
+    const row = this.stmt('SELECT * FROM alerts WHERE id = ?').get(alertId) as
       | Row
       | undefined;
     return row ? this.mapAlert(row) : undefined;
@@ -2615,7 +2788,7 @@ export class DaemonStore {
     const sql = opts.unacknowledgedOnly
       ? 'SELECT * FROM alerts WHERE workspace_id = ? AND acknowledged = 0 ORDER BY created_at DESC LIMIT ?'
       : 'SELECT * FROM alerts WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?';
-    const rows = this.db.prepare(sql).all(workspaceId, limit) as Row[];
+    const rows = this.stmt(sql).all(workspaceId, limit) as Row[];
     return rows.map((row) => this.mapAlert(row));
   }
 
@@ -2625,8 +2798,7 @@ export class DaemonStore {
   ): Alert[] {
     if (kinds.length === 0) return [];
     const placeholders = kinds.map(() => '?').join(', ');
-    const rows = this.db
-      .prepare(
+    const rows = this.stmt(
         `SELECT * FROM alerts
          WHERE workspace_id = ? AND acknowledged = 0 AND kind IN (${placeholders})
          ORDER BY created_at DESC`,
@@ -2638,8 +2810,7 @@ export class DaemonStore {
   hasUnacknowledgedAlertKinds(workspaceId: string, kinds: readonly AlertKind[]): boolean {
     if (kinds.length === 0) return false;
     const placeholders = kinds.map(() => '?').join(', ');
-    const row = this.db
-      .prepare(
+    const row = this.stmt(
         `SELECT 1 AS found FROM alerts WHERE workspace_id = ? AND acknowledged = 0 AND kind IN (${placeholders}) LIMIT 1`,
       )
       .get(workspaceId, ...kinds) as { found: number } | undefined;
@@ -2647,18 +2818,21 @@ export class DaemonStore {
   }
 
   acknowledgeAlert(workspaceId: string, alertId: string): Alert | undefined {
-    const row = this.db
-      .prepare('SELECT * FROM alerts WHERE workspace_id = ? AND id = ?')
+    const row = this.stmt('SELECT * FROM alerts WHERE workspace_id = ? AND id = ?')
       .get(workspaceId, alertId) as Row | undefined;
     if (!row) return undefined;
 
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        'UPDATE alerts SET acknowledged = 1, acknowledged_at = ? WHERE workspace_id = ? AND id = ?',
-      )
-      .run(now, workspaceId, alertId);
-    return this.getAlert(alertId)!;
+    const updatedRows = this.stmt(
+      'UPDATE alerts SET acknowledged = 1, acknowledged_at = ? WHERE workspace_id = ? AND id = ? RETURNING *',
+    ).all(now, workspaceId, alertId) as Row[];
+    const updatedRow = updatedRows[0];
+    if (!updatedRow) return undefined;
+    const mapped = this.mapAlert(updatedRow);
+    if (mapped.paneId && mapped.kind === 'human_input_needed' && !mapped.taskId) {
+      this.prunePanePermissionTrackingIfClear(workspaceId, mapped.paneId);
+    }
+    return mapped;
   }
 
   acknowledgeAlertsByTask(
@@ -2670,8 +2844,7 @@ export class DaemonStore {
 
     const kindFilter = kinds ? ` AND kind IN (${kinds.map(() => '?').join(', ')})` : '';
     const now = new Date().toISOString();
-    const rows = this.db
-      .prepare(
+    const rows = this.stmt(
         `UPDATE alerts SET acknowledged = 1, acknowledged_at = ?
          WHERE workspace_id = ? AND task_id = ? AND acknowledged = 0${kindFilter}
          RETURNING *`,
@@ -2681,10 +2854,12 @@ export class DaemonStore {
   }
 
   acknowledgePanePermissionAlerts(workspaceId: string, paneId: string): Alert[] {
+    if (!this.panesWithPermissionAlerts.has(paneId)) {
+      return [];
+    }
     const fingerprint = getPanePermissionAlertFingerprint(paneId);
     const now = new Date().toISOString();
-    const rows = this.db
-      .prepare(
+    const rows = this.stmt(
         `UPDATE alerts SET acknowledged = 1, acknowledged_at = ?
          WHERE workspace_id = ? AND pane_id = ? AND kind = 'human_input_needed'
            AND task_id IS NULL AND acknowledged = 0
@@ -2692,6 +2867,7 @@ export class DaemonStore {
          RETURNING *`,
       )
       .all(now, workspaceId, paneId, fingerprint) as Row[];
+    this.panesWithPermissionAlerts.delete(paneId);
     return rows.map((row) => this.mapAlert(row));
   }
 }

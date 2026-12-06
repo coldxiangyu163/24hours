@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import {
   DEFAULT_PATROL_TIMEOUT_MS,
   type Alert,
@@ -27,6 +28,10 @@ interface PatrolProbeResult {
   output: string;
   exitCode: number | null;
   error?: string;
+  /** Streaming full-body SHA-256 hash when HTTP body exceeds the 2 MiB text preview cap. */
+  outputHash?: string;
+  /** True when streamed body contained non-whitespace content beyond the preview cap. */
+  hasNonEmptyOutput?: boolean;
 }
 
 function sha256(text: string): string {
@@ -114,6 +119,14 @@ export class PatrolEngine {
       clearTimeout(timer);
     }
     this.timers.clear();
+    for (const controller of this.inFlight.values()) {
+      try {
+        controller.abort(new Error('Patrol engine stopped.'));
+      } catch {
+        // ignore abort errors
+      }
+    }
+    this.inFlight.clear();
   }
 
   syncPatrol(patrol: PatrolConfig): void {
@@ -126,6 +139,7 @@ export class PatrolEngine {
     const schedule = (deadline: number) => {
       const remainingMs = Math.ceil(deadline - performance.now());
       const timer = setTimeout(() => {
+        if (this.stopped) return;
         if (remainingMs > MAX_TIMER_DELAY_MS) {
           schedule(deadline);
           return;
@@ -207,6 +221,85 @@ export class PatrolEngine {
       return { ok: true, output: res.stdout, exitCode: 0 };
     }
 
+    const readBoundedBodyAndHash = async (
+      response: Response,
+      maxBytes = 2 * 1024 * 1024,
+    ): Promise<{ text: string; truncated: boolean; fullStreamHash?: string; hasNonEmptyOutput: boolean }> => {
+      const reader = response.body?.getReader();
+      if (!reader) {
+        const fullText = await response.text();
+        const trimmed = fullText.trim();
+        const truncated = Buffer.byteLength(fullText, 'utf8') > maxBytes;
+        return {
+          text: fullText.slice(0, maxBytes),
+          truncated,
+          ...(truncated ? { fullStreamHash: sha256(trimmed) } : {}),
+          hasNonEmptyOutput: trimmed.length > 0,
+        };
+      }
+      const previewChunks: Buffer[] = [];
+      let previewBytes = 0;
+      let truncated = false;
+      const decoder = new StringDecoder('utf8');
+      // Strictly O(1) (~200 B) streaming equivalent of `sha256(fullText.trim())`:
+      // `liveHasher` absorbs interior & trailing whitespace as chunks arrive, while
+      // `committedHasher` snapshots `liveHasher.copy()` immediately after every non-whitespace
+      // segment so arbitrary trailing whitespace (even multi-MB mixed CRLF/space/tab) is ignored at EOF.
+      const liveHasher = createHash('sha256');
+      const hashState: { committed: ReturnType<typeof createHash> | null } = { committed: null };
+      const feedDecoded = (piece: string) => {
+        if (!piece) return;
+        let working = piece;
+        if (!hashState.committed) {
+          working = working.trimStart();
+          if (working.length === 0) return;
+        }
+        const trimmedEnd = working.trimEnd();
+        if (trimmedEnd.length === 0) {
+          liveHasher.update(working, 'utf8');
+          return;
+        }
+        liveHasher.update(trimmedEnd, 'utf8');
+        hashState.committed = liveHasher.copy();
+        if (trimmedEnd.length < working.length) {
+          liveHasher.update(working.slice(trimmedEnd.length), 'utf8');
+        }
+      };
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+          feedDecoded(decoder.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength)));
+          if (previewBytes < maxBytes) {
+            const remaining = maxBytes - previewBytes;
+            if (value.byteLength > remaining) {
+              previewChunks.push(Buffer.from(value.subarray(0, remaining)));
+              previewBytes += remaining;
+              truncated = true;
+            } else {
+              previewChunks.push(Buffer.from(value));
+              previewBytes += value.byteLength;
+            }
+          } else {
+            truncated = true;
+          }
+        }
+        feedDecoded(decoder.end());
+      } finally {
+        reader.releaseLock();
+      }
+      const text = Buffer.concat(previewChunks, previewBytes).toString('utf8');
+      const seenContent = hashState.committed !== null;
+      return {
+        text,
+        truncated,
+        ...(truncated && hashState.committed
+          ? { fullStreamHash: hashState.committed.digest('hex') }
+          : {}),
+        hasNonEmptyOutput: seenContent || text.trim().length > 0,
+      };
+    };
+
     if (patrol.kind === 'http_poll') {
       if (!patrol.url || !patrol.url.trim()) {
         return { ok: false, output: '', exitCode: null, error: 'Patrol URL is empty' };
@@ -215,16 +308,25 @@ export class PatrolEngine {
         const response = await fetch(patrol.url, {
           signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
         });
-        const body = await response.text();
+        const { text: body, truncated, fullStreamHash, hasNonEmptyOutput } =
+          await readBoundedBodyAndHash(response);
         if (!response.ok || response.status >= 400) {
           return {
             ok: false,
             output: `HTTP ${response.status}: ${body.slice(0, 1000)}`,
             exitCode: response.status,
             error: `HTTP ${response.status} ${response.statusText}`.trim(),
+            ...(truncated && fullStreamHash
+              ? { outputHash: sha256(`error:${response.status}:${fullStreamHash}`) }
+              : {}),
           };
         }
-        return { ok: true, output: body, exitCode: response.status };
+        return {
+          ok: true,
+          output: body,
+          exitCode: response.status,
+          ...(truncated && fullStreamHash ? { outputHash: fullStreamHash, hasNonEmptyOutput } : {}),
+        };
       } catch (err) {
         return {
           ok: false,
@@ -256,12 +358,22 @@ export class PatrolEngine {
         const response = await fetch(patrol.url, {
           signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
         });
-        const body = await response.text();
+        const { text: body, truncated, fullStreamHash, hasNonEmptyOutput } =
+          await readBoundedBodyAndHash(response);
+        const ok = response.ok && response.status < 400;
         return {
-          ok: response.ok && response.status < 400,
+          ok,
           output: body,
           exitCode: response.status,
-          error: response.ok && response.status < 400 ? undefined : `HTTP ${response.status}`,
+          error: ok ? undefined : `HTTP ${response.status}`,
+          ...(truncated && fullStreamHash
+            ? {
+                outputHash: ok
+                  ? fullStreamHash
+                  : sha256(`error:${response.status}:${fullStreamHash}`),
+                hasNonEmptyOutput,
+              }
+            : {}),
         };
       } catch (err) {
         return {
@@ -334,7 +446,7 @@ export class PatrolEngine {
         const failureOutput = probe.output.trim();
         const failureBody = failureOutput || errorMessage;
         const outputSnippet = failureBody.slice(0, 1000);
-        const errorHash = sha256(`error:${probe.exitCode ?? 'null'}:${failureBody}`);
+        const errorHash = probe.outputHash ?? sha256(`error:${probe.exitCode ?? 'null'}:${failureBody}`);
 
         const sameAsLast = patrol.lastOutputHash === errorHash;
         let suppressedByDedupWindow = false;
@@ -457,7 +569,7 @@ export class PatrolEngine {
       const normalizedOutput = probe.output.trim();
 
       // Empty output => quiet (0 tokens, no wake)
-      if (normalizedOutput.length === 0) {
+      if (normalizedOutput.length === 0 && !probe.hasNonEmptyOutput) {
         const run = this.store.addPatrolRun({
           patrolId,
           workspaceId,
@@ -476,7 +588,7 @@ export class PatrolEngine {
         return run;
       }
 
-      const outputHash = sha256(normalizedOutput);
+      const outputHash = probe.outputHash ?? sha256(normalizedOutput);
       const outputSnippet = normalizedOutput.slice(0, 1000);
 
       // Unchanged output hash => quiet (0 tokens, no wake)

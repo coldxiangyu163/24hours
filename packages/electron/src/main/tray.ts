@@ -857,10 +857,20 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
         void runWindowsTaskbarSync();
       }
       const win = callbacks.getMainWindow();
-      const isCrashed = Boolean(
-        win && typeof win.webContents?.isCrashed === 'function' && win.webContents.isCrashed(),
+      const alive = Boolean(win && !win.isDestroyed());
+      const wcAlive = Boolean(
+        alive &&
+          win &&
+          win.webContents &&
+          (typeof win.webContents.isDestroyed !== 'function' || !win.webContents.isDestroyed()),
       );
-      if (win && !win.isDestroyed() && !isCrashed && win.isVisible() && !win.isMinimized()) {
+      const isCrashed = Boolean(
+        wcAlive &&
+          win &&
+          typeof win.webContents.isCrashed === 'function' &&
+          win.webContents.isCrashed(),
+      );
+      if (alive && win && !isCrashed && win.isVisible() && !win.isMinimized()) {
         if (callbacks.hideMainWindow) {
           callbacks.hideMainWindow();
         } else {

@@ -260,6 +260,7 @@ export class AdvisorWatchdog {
       clearInterval(entry.timer);
     }
     this.timers.clear();
+    this.lastWakeAtMs.clear();
   }
 
   syncWorkspace(workspace: WorkspaceConfig): void {
@@ -708,7 +709,9 @@ export class AdvisorWatchdog {
         };
       }
 
-      this.lastWakeAtMs.set(workspaceId, nowMs);
+      if (!this.stopped && this.store.getWorkspaceScalars(workspaceId)) {
+        this.lastWakeAtMs.set(workspaceId, nowMs);
+      }
 
       try {
         this.store.addTaskEvent({

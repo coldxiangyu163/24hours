@@ -633,9 +633,11 @@ export function TaskDetailDrawer({
       setConclusionInput(savedConclusion);
       return;
     }
+    const reqSession = taskSessionRef.current;
     setSavingConclusion(true);
     try {
       const updated = await updateTask(task.id, { conclusion: nextValue });
+      if (taskSessionRef.current !== reqSession) return;
       if (updated) {
         setConclusionInput(updated.conclusion ?? '');
         pushToast({
@@ -647,24 +649,30 @@ export function TaskDetailDrawer({
         await loadDetail();
       }
     } finally {
-      setSavingConclusion(false);
+      if (taskSessionRef.current === reqSession) {
+        setSavingConclusion(false);
+      }
     }
   };
 
   const handleSave = async () => {
     if (saving || !title.trim()) return;
+    const reqSession = taskSessionRef.current;
     setSaving(true);
     try {
       const updated = await updateTask(task.id, {
         title: title.trim(),
         description,
       });
+      if (taskSessionRef.current !== reqSession) return;
       if (updated) {
         pushToast({ title: t('board.drawer.toast.taskSaved'), tone: 'success' });
         await loadDetail();
       }
     } finally {
-      setSaving(false);
+      if (taskSessionRef.current === reqSession) {
+        setSaving(false);
+      }
     }
   };
 

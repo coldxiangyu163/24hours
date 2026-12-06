@@ -1354,14 +1354,21 @@ export function isWsServerEvent(value: unknown): value is WsServerEvent {
         isNonEmptyString(value.paneId) &&
         typeof value.data === 'string' &&
         typeof value.seq === 'number' &&
+        Number.isSafeInteger(value.seq) &&
+        value.seq >= 0 &&
         (value.seq === 0
-          ? (value.snapshotSeq === undefined ||
+          ? value.firstSeq === undefined &&
+            (value.snapshotSeq === undefined ||
               (typeof value.snapshotSeq === 'number' &&
                 Number.isSafeInteger(value.snapshotSeq) &&
                 value.snapshotSeq >= 0)) &&
             (value.cols === undefined || isPositiveInt(value.cols)) &&
             (value.rows === undefined || isPositiveInt(value.rows))
-          : value.snapshotSeq === undefined && value.cols === undefined && value.rows === undefined)
+          : (value.firstSeq === undefined ||
+              (isPositiveInt(value.firstSeq) && value.firstSeq <= value.seq)) &&
+            value.snapshotSeq === undefined &&
+            value.cols === undefined &&
+            value.rows === undefined)
       );
     case 'pty:status':
       return (

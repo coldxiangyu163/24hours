@@ -1,6 +1,6 @@
-import type { SerializeAddon } from '@xterm/addon-serialize';
 import type { IBuffer, Terminal } from '@xterm/headless';
 import { DEFAULT_CHARSET, TerminalCharsets } from './terminalCharsets.js';
+import type { TerminalBufferSerializer } from './terminalFastSerialize.js';
 import { TerminalRendition, serializeSavedRendition, type SavedRendition } from './terminalRendition.js';
 
 interface Margins {
@@ -19,6 +19,88 @@ interface SavedCursor {
 interface BufferState {
   margins?: Margins;
   saved?: SavedCursor;
+}
+
+interface InternalBufferWithTabs {
+  tabs?: Record<number, boolean>;
+}
+
+interface InternalBufferTabsCarrier {
+  _core?: {
+    _bufferService?: {
+      buffers?: {
+        normal?: InternalBufferWithTabs;
+        alt?: InternalBufferWithTabs;
+        alternate?: InternalBufferWithTabs;
+      };
+    };
+  };
+}
+
+function getInternalBuffer(
+  terminal: Terminal,
+  type: IBuffer['type'],
+): InternalBufferWithTabs | undefined {
+  const buffers = (terminal as unknown as InternalBufferTabsCarrier)._core?._bufferService?.buffers;
+  if (!buffers) return undefined;
+  return type === 'alternate' ? (buffers.alt ?? buffers.alternate) : buffers.normal;
+}
+
+export interface OverflowTabStops {
+  normal?: number[];
+  alternate?: number[];
+}
+
+/**
+ * Captures tab stops stored at columns `>= terminal.cols` (retained by xterm after a narrow
+ * resize so expanding back restores them). Returns `undefined` when none exist.
+ */
+export function captureOverflowTabStops(terminal: Terminal): OverflowTabStops | undefined {
+  const minCol = terminal.cols;
+  const collect = (tabs?: Record<number, boolean>): number[] | undefined => {
+    if (!tabs) return undefined;
+    const cols: number[] = [];
+    for (const key of Object.keys(tabs)) {
+      if (!tabs[Number(key)]) continue;
+      const col = Number(key);
+      if (Number.isInteger(col) && col >= minCol) {
+        cols.push(col);
+      }
+    }
+    if (cols.length === 0) return undefined;
+    cols.sort((a, b) => a - b);
+    return cols;
+  };
+  const normal = collect(getInternalBuffer(terminal, 'normal')?.tabs);
+  const alternate = collect(getInternalBuffer(terminal, 'alternate')?.tabs);
+  if (!normal && !alternate) return undefined;
+  return {
+    ...(normal ? { normal } : {}),
+    ...(alternate ? { alternate } : {}),
+  };
+}
+
+/**
+ * Re-applies out-of-viewport tab stops (`col >= cols`) onto a freshly hydrated headless terminal
+ * immediately after checkpoint replay and before any queued resize expands the grid back out.
+ */
+export function restoreOverflowTabStops(
+  terminal: Terminal,
+  overflow: OverflowTabStops | undefined,
+): void {
+  if (!overflow) return;
+  const normalTabs = getInternalBuffer(terminal, 'normal')?.tabs;
+  if (overflow.normal && normalTabs) {
+    for (const col of overflow.normal) {
+      normalTabs[col] = true;
+    }
+  }
+  const alternateTabs = getInternalBuffer(terminal, 'alternate')?.tabs;
+  if (overflow.alternate && alternateTabs) {
+    for (const col of overflow.alternate) {
+      alternateTabs[col] = true;
+    }
+  }
 }
 
 const SERIALIZED_ALT_START = '\x1b[?1049h\x1b[H';
@@ -167,7 +249,7 @@ export class TerminalSnapshotState {
     if (reflowDelta > 0) saved.line = Math.min(saved.line, normal.baseY + terminal.rows - 1);
   }
 
-  serialize(serializer: SerializeAddon): string | null {
+  serialize(serializer: TerminalBufferSerializer): string | null {
     const { terminal, buffers } = this;
     const origin = terminal.modes.originMode;
     const active = terminal.buffer.active;
@@ -179,7 +261,13 @@ export class TerminalSnapshotState {
     const normalState = this.restoreMargins(terminal.buffer.normal, buffers.normal.margins, !inAlternate && origin);
     const textState = this.restoreTextState(active, origin);
     if (normalState === null || textState === null) return null;
-    const preamble = prepareAlternate + prepareNormal;
+    const normalTabs = this.serializeCustomTabStops('normal');
+    const alternateTabs = this.serializeCustomTabStops('alternate');
+    const preamble =
+      (!inAlternate && alternateTabs ? ENTER_ALT + alternateTabs + LEAVE_ALT : '') +
+      prepareAlternate +
+      prepareNormal +
+      normalTabs;
     const data = serializer.serialize();
     if (!inAlternate) return preamble + data + normalState + textState;
 
@@ -189,7 +277,31 @@ export class TerminalSnapshotState {
     // Restore normal margins before switching. 1047 preserves the normal
     // saved cursor, and each serialized buffer starts with default rendition.
     return preamble + data.slice(0, split) + normalState + RESET_RENDITION + ENTER_ALT + '\x1b[H'
-      + data.slice(split + SERIALIZED_ALT_START.length) + alternateState + textState;
+      + alternateTabs + data.slice(split + SERIALIZED_ALT_START.length) + alternateState + textState;
+  }
+
+  private serializeCustomTabStops(type: IBuffer['type']): string {
+    const tabs = getInternalBuffer(this.terminal, type)?.tabs;
+    if (!tabs) return '';
+
+    const cols = this.terminal.cols;
+    const tabWidth = Math.max(1, this.terminal.options.tabStopWidth ?? 8);
+    const actualCols: number[] = [];
+    let matchesDefault = true;
+    for (let col = 0; col < cols; col += 1) {
+      const hasStop = Boolean(tabs[col]);
+      const isDefaultStop = col % tabWidth === 0;
+      if (hasStop) actualCols.push(col);
+      if (hasStop !== isDefaultStop) matchesDefault = false;
+    }
+    if (matchesDefault) return '';
+
+    const parts: string[] = ['\x1b[3g'];
+    for (const col of actualCols) {
+      parts.push(`\x1b[${col + 1}G\x1bH`);
+    }
+    parts.push('\x1b[1G');
+    return parts.join('');
   }
 
   private recordPrivateSaves(params: (number | number[])[]): void {

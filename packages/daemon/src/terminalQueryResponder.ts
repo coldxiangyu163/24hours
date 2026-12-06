@@ -132,9 +132,29 @@ export class TerminalQueryParser {
 
   feed(chunk: string): TerminalQuery[] {
     if (!chunk) return [];
+    // O(1) native C++ scan fast-path when in Ground state and chunk contains no ESC / 8-bit CSI / 8-bit OSC
+    if (
+      this.state === ParserState.Ground &&
+      chunk.indexOf('\x1b') === -1 &&
+      chunk.indexOf('\x9b') === -1 &&
+      chunk.indexOf('\x9d') === -1
+    ) {
+      return [];
+    }
     const queries: TerminalQuery[] = [];
+    const len = chunk.length;
 
-    for (let i = 0; i < chunk.length; i += 1) {
+    for (let i = 0; i < len; i += 1) {
+      if (this.state === ParserState.Ground) {
+        const nextEsc = chunk.indexOf('\x1b', i);
+        const nextCsi = chunk.indexOf('\x9b', i);
+        const nextOsc = chunk.indexOf('\x9d', i);
+        let next = nextEsc;
+        if (nextCsi !== -1 && (next === -1 || nextCsi < next)) next = nextCsi;
+        if (nextOsc !== -1 && (next === -1 || nextOsc < next)) next = nextOsc;
+        if (next === -1) break;
+        i = next;
+      }
       const ch = chunk.charCodeAt(i);
 
       switch (this.state) {

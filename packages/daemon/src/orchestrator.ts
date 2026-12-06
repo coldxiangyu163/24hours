@@ -282,54 +282,68 @@ export class Orchestrator {
       deliveryMode: req.deliveryMode,
       onUpdate: (update) => {
         emittedViaCallback = true;
-        const updated = this.store.updateHandoff(handoff.id, update);
-        if (updated) {
-          this.callbacks.onHandoffCreated?.(workspaceId, updated);
+        try {
+          const updated = this.store.updateHandoff(handoff.id, update);
+          if (updated) {
+            this.callbacks.onHandoffCreated?.(workspaceId, updated);
+          }
+        } catch {
+          // Ignore post-delete or post-shutdown DB errors in async delivery callbacks.
         }
       },
       onFallbackRetry: (info) => {
-        if (info.taskId && this.store.getTask(info.taskId)) {
-          this.store.addTaskEvent({
-            taskId: info.taskId,
-            workspaceId,
-            type: 'handoff',
-            actor: 'daemon',
-            summary: `Degraded single-line fallback sent to ${info.paneName} (${info.handoffId}) -> ${info.fallbackPath}`,
-            payload: {
-              handoffId: info.handoffId,
-              paneId: info.paneId,
-              degradedFallback: true,
-              fallbackPath: info.fallbackPath,
-            },
-          });
+        try {
+          if (info.taskId && this.store.getTask(info.taskId)) {
+            this.store.addTaskEvent({
+              taskId: info.taskId,
+              workspaceId,
+              type: 'handoff',
+              actor: 'daemon',
+              summary: `Degraded single-line fallback sent to ${info.paneName} (${info.handoffId}) -> ${info.fallbackPath}`,
+              payload: {
+                handoffId: info.handoffId,
+                paneId: info.paneId,
+                degradedFallback: true,
+                fallbackPath: info.fallbackPath,
+              },
+            });
+          }
+        } catch {
+          // Ignore post-delete or post-shutdown DB errors in async timer callbacks.
         }
       },
       onDeliveryUnacknowledged: (info) => {
-        const alert = this.store.createAlert({
-          workspaceId,
-          taskId: info.taskId,
-          paneId: info.paneId,
-          kind: 'pane_stalled',
-          severity: 'warning',
-          title: `Automated delivery unacknowledged: ${info.paneName}`,
-          message: info.reason,
-        });
-        this.callbacks.onAlertCreated?.(workspaceId, alert);
-        if (info.taskId && this.store.getTask(info.taskId)) {
-          this.store.addTaskEvent({
-            taskId: info.taskId,
+        try {
+          if (!this.store.getWorkspaceScalars(workspaceId)) return;
+          const existingTask = info.taskId ? this.store.getTask(info.taskId) : undefined;
+          const alert = this.store.createAlert({
             workspaceId,
-            type: 'handoff',
-            actor: 'daemon',
-            summary: `Delivery unacknowledged by ${info.paneName} after degraded fallback (${info.handoffId})`,
-            payload: {
-              handoffId: info.handoffId,
-              paneId: info.paneId,
-              unacknowledged: true,
-              ...(info.fallbackPath ? { fallbackPath: info.fallbackPath } : {}),
-              alertId: alert.id,
-            },
+            taskId: existingTask?.id,
+            paneId: info.paneId,
+            kind: 'pane_stalled',
+            severity: 'warning',
+            title: `Automated delivery unacknowledged: ${info.paneName}`,
+            message: info.reason,
           });
+          this.callbacks.onAlertCreated?.(workspaceId, alert);
+          if (existingTask) {
+            this.store.addTaskEvent({
+              taskId: existingTask.id,
+              workspaceId,
+              type: 'handoff',
+              actor: 'daemon',
+              summary: `Delivery unacknowledged by ${info.paneName} after degraded fallback (${info.handoffId})`,
+              payload: {
+                handoffId: info.handoffId,
+                paneId: info.paneId,
+                unacknowledged: true,
+                ...(info.fallbackPath ? { fallbackPath: info.fallbackPath } : {}),
+                alertId: alert.id,
+              },
+            });
+          }
+        } catch {
+          // Never throw uncaught FK/closed-DB exceptions out of async delivery verification timers.
         }
       },
     });
@@ -385,6 +399,30 @@ export class Orchestrator {
     if (!current || current.archived || current.status === 'done') return;
     const alert = this.store.createAlert({ ...input, workspaceId: current.workspaceId, taskId: current.id });
     this.callbacks.onAlertCreated?.(current.workspaceId, alert);
+  }
+
+  private readonly taskReviewLocks = new Map<string, Promise<unknown>>();
+
+  private async withTaskReviewLock<T>(taskId: string, run: () => Promise<T>): Promise<T> {
+    const prev = this.taskReviewLocks.get(taskId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      release = resolveGate;
+    });
+    const tail = prev.then(
+      () => gate,
+      () => gate,
+    );
+    this.taskReviewLocks.set(taskId, tail);
+    await prev.catch(() => {});
+    try {
+      return await run();
+    } finally {
+      release();
+      if (this.taskReviewLocks.get(taskId) === tail) {
+        this.taskReviewLocks.delete(taskId);
+      }
+    }
   }
 
   private async withTaskOperation<T>(taskId: string, run: () => Promise<T>): Promise<T> {
@@ -1055,7 +1093,10 @@ export class Orchestrator {
       throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
     }
 
-    return this.runTaskOperation(workspaceId, taskId, (task) => this.applyReview(workspace, task, req));
+    const initialTask = this.requireTask(workspaceId, taskId);
+    return this.withTaskReviewLock(initialTask.id, () =>
+      this.runTaskOperation(workspaceId, initialTask.id, (task) => this.applyReview(workspace, task, req)),
+    );
   }
 
   private async applyReview(

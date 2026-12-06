@@ -176,9 +176,9 @@ export function showAboutAndShortcutsDialog(
     detail: copy.detail,
   };
   if (parent && !parent.isDestroyed()) {
-    void dialog.showMessageBox(parent, options);
+    void dialog.showMessageBox(parent, options).catch(() => {});
   } else {
-    void dialog.showMessageBox(options);
+    void dialog.showMessageBox(options).catch(() => {});
   }
 }
 
@@ -193,8 +193,28 @@ export function buildApplicationMenuTemplate(
     if (!callbacks.showMainWindow) {
       presentWindow(win);
     }
-    if (!win.isDestroyed()) {
-      win.webContents.send(IPC_CHANNELS.NAVIGATE_EVENT, view);
+    const isWebContentsReady = () =>
+      !win.isDestroyed() &&
+      Boolean(win.webContents) &&
+      (typeof win.webContents.isDestroyed !== 'function' || !win.webContents.isDestroyed());
+    if (isWebContentsReady()) {
+      try {
+        if (typeof win.webContents.isLoading === 'function' && win.webContents.isLoading()) {
+          win.webContents.once('did-finish-load', () => {
+            if (isWebContentsReady()) {
+              try {
+                win.webContents.send(IPC_CHANNELS.NAVIGATE_EVENT, view);
+              } catch {
+                // ignore transient teardown errors
+              }
+            }
+          });
+        } else {
+          win.webContents.send(IPC_CHANNELS.NAVIGATE_EVENT, view);
+        }
+      } catch {
+        // ignore transient teardown errors
+      }
     }
     callbacks.onNavigate?.(view);
   };

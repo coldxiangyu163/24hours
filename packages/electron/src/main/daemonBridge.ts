@@ -348,10 +348,18 @@ export class DaemonBridge {
       if (epoch !== this.operationEpoch) {
         // A newer switch/stop superseded this start while the embedded daemon was booting:
         // stop the newly created handle immediately so it never leaks in the background.
-        await Promise.race([
-          handle.stop().catch(() => {}),
-          new Promise<void>((resolveTimeout) => setTimeout(resolveTimeout, 4000)),
-        ]);
+        let stopTimeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            handle.stop().catch(() => {}),
+            new Promise<void>((resolveTimeout) => {
+              stopTimeout = setTimeout(resolveTimeout, 4000);
+              stopTimeout.unref?.();
+            }),
+          ]);
+        } finally {
+          if (stopTimeout !== undefined) clearTimeout(stopTimeout);
+        }
         return this.getInfo();
       }
       this.handle = handle;
@@ -428,14 +436,19 @@ export class DaemonBridge {
 
     this.handle = null;
     this.stoppingPromise = (async () => {
+      let stopTimeout: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
           activeHandle.stop(),
-          new Promise<void>((resolveTimeout) => setTimeout(resolveTimeout, 4000)),
+          new Promise<void>((resolveTimeout) => {
+            stopTimeout = setTimeout(resolveTimeout, 4000);
+            stopTimeout.unref?.();
+          }),
         ]);
       } catch {
         // Ignore shutdown errors during app quit
       } finally {
+        if (stopTimeout !== undefined) clearTimeout(stopTimeout);
         if (epoch === this.operationEpoch) {
           this.commitInfo({
             ...this.info,
