@@ -2252,6 +2252,13 @@ export class DaemonStore {
     return rows.map((row) => this.mapTaskEvent(row));
   }
 
+  getLatestTaskEvent(taskId: string, type: TaskEventType): TaskEvent | undefined {
+    const row = this.stmt(
+      'SELECT * FROM task_events WHERE task_id = ? AND type = ? ORDER BY rowid DESC LIMIT 1',
+    ).get(taskId, type) as Row | undefined;
+    return row ? this.mapTaskEvent(row) : undefined;
+  }
+
   // --- Handoffs ---
 
   createHandoff(input: CreateHandoffRecordInput): HandoffEvent {

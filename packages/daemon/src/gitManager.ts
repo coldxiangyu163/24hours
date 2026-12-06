@@ -4170,9 +4170,7 @@ export class GitManager {
     // Idempotent concurrent retry after an earlier queued merge/finalization already completed
     // and cleaned up the source branch. Verify expectedHeadSha against the recorded merge event.
     if (currentTask.status === 'done' && currentTask.mergedSha) {
-      const mergedEvent = this.store
-        .listTaskEvents(currentTask.id, 20)
-        .find((ev) => ev.type === 'merged');
+      const mergedEvent = this.store.getLatestTaskEvent(currentTask.id, 'merged');
       const payload = mergedEvent?.payload as Record<string, unknown> | undefined;
       const recordedHeadSha = typeof payload?.headSha === 'string' ? payload.headSha : undefined;
       const recordedMergedSha =

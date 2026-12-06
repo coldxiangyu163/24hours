@@ -32,6 +32,65 @@ interface InternalBufferTabsCarrier {
   };
 }
 
+export interface OverflowTabStops {
+  normal?: number[];
+  alternate?: number[];
+}
+
+/**
+ * Captures tab stops stored at columns `>= terminal.cols` (retained by xterm after a narrow
+ * resize so expanding back restores them). Returns `undefined` when none exist.
+ */
+export function captureOverflowTabStops(terminal: Terminal): OverflowTabStops | undefined {
+  const buffers = (terminal as unknown as InternalBufferTabsCarrier)._core?._bufferService?.buffers;
+  if (!buffers) return undefined;
+  const minCol = terminal.cols;
+  const collect = (tabs?: Record<number, boolean>): number[] | undefined => {
+    if (!tabs) return undefined;
+    const cols: number[] = [];
+    for (const key of Object.keys(tabs)) {
+      if (!tabs[Number(key)]) continue;
+      const col = Number(key);
+      if (Number.isInteger(col) && col >= minCol) {
+        cols.push(col);
+      }
+    }
+    if (cols.length === 0) return undefined;
+    cols.sort((a, b) => a - b);
+    return cols;
+  };
+  const normal = collect(buffers.normal?.tabs);
+  const alternate = collect(buffers.alternate?.tabs);
+  if (!normal && !alternate) return undefined;
+  return {
+    ...(normal ? { normal } : {}),
+    ...(alternate ? { alternate } : {}),
+  };
+}
+
+/**
+ * Re-applies out-of-viewport tab stops (`col >= cols`) onto a freshly hydrated headless terminal
+ * immediately after checkpoint replay and before any queued resize expands the grid back out.
+ */
+export function restoreOverflowTabStops(
+  terminal: Terminal,
+  overflow: OverflowTabStops | undefined,
+): void {
+  if (!overflow) return;
+  const buffers = (terminal as unknown as InternalBufferTabsCarrier)._core?._bufferService?.buffers;
+  if (!buffers) return;
+  if (overflow.normal && buffers.normal?.tabs) {
+    for (const col of overflow.normal) {
+      buffers.normal.tabs[col] = true;
+    }
+  }
+  if (overflow.alternate && buffers.alternate?.tabs) {
+    for (const col of overflow.alternate) {
+      buffers.alternate.tabs[col] = true;
+    }
+  }
+}
+
 const SERIALIZED_ALT_START = '\x1b[?1049h\x1b[H';
 const ENTER_ALT = '\x1b[?1047h';
 const LEAVE_ALT = '\x1b[?1047l';

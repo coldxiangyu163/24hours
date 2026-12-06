@@ -659,4 +659,239 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
     expect(run3.outcome).toBe('triggered');
     expect(run3.outputHash).not.toBe(run1.outputHash);
   });
+
+  it('R3: preserves idempotent merge retries across 21+ task events with both cleaned branch and retained branch + advancing main', async () => {
+    const repoDir = createTempGitRepo('24h-r3-merge-events-');
+    const externalDir = mkdtempSync(join(tmpdir(), '24h-r3-merge-ext-'));
+    tempDirs.push(externalDir);
+
+    // Branch A (cleaned worktree) and Branch B (retained worktree + main advances afterwards)
+    const wtA = join(externalDir, 'wt-a');
+    execFileSync('git', ['worktree', 'add', '-b', 'feat/r3-cleaned', wtA, 'main'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    writeFileSync(join(wtA, 'a.txt'), 'branch A\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: wtA, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat: branch A'], { cwd: wtA, stdio: 'ignore' });
+    const headShaA = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: wtA, encoding: 'utf8' }).trim();
+
+    const wtB = join(externalDir, 'wt-b');
+    execFileSync('git', ['worktree', 'add', '-b', 'feat/r3-retained', wtB, 'main'], {
+      cwd: repoDir,
+      stdio: 'ignore',
+    });
+    writeFileSync(join(wtB, 'b.txt'), 'branch B\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: wtB, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'feat: branch B'], { cwd: wtB, stdio: 'ignore' });
+    const headShaB = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: wtB, encoding: 'utf8' }).trim();
+
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      authToken: '',
+      dbPath: ':memory:',
+      dataDir: join(externalDir, 'data'),
+      enableAutoStartPanes: false,
+      enablePatrolScheduler: false,
+    });
+    daemons.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'r3-merge-ws',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      autoStartPanes: false,
+      panes: [],
+    });
+
+    const seed25Events = (taskId: string) => {
+      for (let i = 0; i < 25; i += 1) {
+        daemon.store.addTaskEvent({
+          workspaceId: ws.id,
+          taskId,
+          type: 'status_changed',
+          actor: 'dev',
+          summary: `Historical event #${i + 1}`,
+        });
+      }
+    };
+
+    // Case 1: 25+ prior events + cleanupWorktree=true (source branch deleted) -> retry returns original mergedSha idempotently without GIT_REF_ERROR.
+    const taskA = daemon.store.createTask(ws.id, {
+      title: 'R3 cleaned branch 25+ events',
+      status: 'ready',
+      branchName: 'feat/r3-cleaned',
+      worktreePath: wtA,
+    });
+    seed25Events(taskA.id);
+    const reqA = {
+      expectedHeadSha: headShaA,
+      strategy: 'merge' as const,
+      cleanupWorktree: true,
+      confirmHumanApproval: true,
+    };
+    const resA1 = await daemon.gitManager.mergeTask(ws, taskA, reqA, { actor: 'human' });
+    const resA2 = await daemon.gitManager.mergeTask(ws, taskA, reqA, { actor: 'human' });
+    expect(resA2.result.ok).toBe(true);
+    expect(resA2.result.mergedSha).toBe(resA1.result.mergedSha);
+    const mergedEventsA = daemon.store
+      .listTaskEvents(taskA.id, 100)
+      .filter((ev) => ev.type === 'merged');
+    expect(mergedEventsA.length).toBe(1);
+
+    // Case 2: 25+ prior events + cleanupWorktree=false (source branch retained) + main advances with unrelated commit -> retry keeps original mergedSha & 1 merged audit.
+    const taskB = daemon.store.createTask(ws.id, {
+      title: 'R3 retained branch main advanced',
+      status: 'ready',
+      branchName: 'feat/r3-retained',
+      worktreePath: wtB,
+    });
+    seed25Events(taskB.id);
+    const reqB = {
+      expectedHeadSha: headShaB,
+      strategy: 'merge' as const,
+      cleanupWorktree: false,
+      confirmHumanApproval: true,
+    };
+    const resB1 = await daemon.gitManager.mergeTask(ws, taskB, reqB, { actor: 'human' });
+
+    // Advance `main` with an unrelated commit after taskB merged.
+    writeFileSync(join(repoDir, 'unrelated-main.txt'), 'main moved ahead\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'chore: advance main'], { cwd: repoDir, stdio: 'ignore' });
+    const advancedMainSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: repoDir,
+      encoding: 'utf8',
+    }).trim();
+    expect(advancedMainSha).not.toBe(resB1.result.mergedSha);
+
+    const resB2 = await daemon.gitManager.mergeTask(ws, taskB, reqB, { actor: 'human' });
+    expect(resB2.result.ok).toBe(true);
+    expect(resB2.result.mergedSha).toBe(resB1.result.mergedSha);
+    expect(daemon.store.getTask(taskB.id)?.mergedSha).toBe(resB1.result.mergedSha);
+    const mergedEventsB = daemon.store
+      .listTaskEvents(taskB.id, 100)
+      .filter((ev) => ev.type === 'merged');
+    expect(mergedEventsB.length).toBe(1);
+  });
+
+  it('R3: preserves custom tab stops beyond narrowed width across 80 -> 40 -> hibernate -> wake -> 80 identically to a continuous terminal', async () => {
+    const setupSeq = '\x1b[3g\x1b[61G\x1bH\x1b[1Gready\r\n';
+    const probeSeq = `${'X'.repeat(55)}\tY\r\n`;
+
+    // Continuous reference terminal (never hibernates)
+    const refTerm = new xtermHeadless.Terminal({
+      cols: 80,
+      rows: 10,
+      scrollback: 200,
+      allowProposedApi: true,
+    });
+    terminals.push(refTerm);
+    await new Promise<void>((r) => refTerm.write(setupSeq, r));
+    refTerm.resize(40, 10);
+    refTerm.resize(80, 10);
+    await new Promise<void>((r) => refTerm.write(probeSeq, r));
+    const expectedLine = (refTerm.buffer.active.getLine(1)?.translateToString(true) ?? '').trimEnd();
+    expect(expectedLine.indexOf('Y')).toBe(60);
+
+    // Hibernated TerminalMirror across the exact same 80 -> 40 -> hibernate -> wake -> 80 sequence
+    const mirror = new TerminalMirror('pane-r3-wide-tabs', 80, 10, 0);
+    mirrors.push(mirror);
+    mirror.write(setupSeq, 1);
+    mirror.resize(40, 10);
+    const snapAt40 = await mirror.snapshot(1);
+    expect(snapAt40).not.toBeNull();
+    expect(mirror.hibernate()).toBe(true);
+    expect(mirror.isMaterialized).toBe(false);
+
+    // Expand back to 80 while dormant, then write tab-aligned payload and wake
+    mirror.resize(80, 10);
+    mirror.write(probeSeq, 2);
+    const lines = await mirror.readLines(2, { mode: 'recent', lines: 5 });
+    expect(lines).not.toBeNull();
+    const actualLine = lines![lines!.length - 1]!;
+    expect(actualLine).toBe(expectedLine);
+    expect(actualLine.indexOf('Y')).toBe(60);
+  });
+
+  it('R3: >2 MiB http_poll and URL issue_poll ignore trailing whitespace/newlines (quiet) while triggering on real late-body changes', async () => {
+    const baseBody = `{"items":"${'Z'.repeat(2 * 1024 * 1024)}"}`;
+    let currentBody = baseBody;
+    const srv = createHttpServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(currentBody);
+    });
+    httpServers.push(srv);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const addr = srv.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    const repoDir = createTempGitRepo('24h-r3-patrol-trim-');
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      authToken: '',
+      dbPath: ':memory:',
+      dataDir: join(repoDir, '.data'),
+      enableAutoStartPanes: false,
+      enablePatrolScheduler: false,
+    });
+    daemons.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'r3-patrol-trim-ws',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+      autoStartPanes: false,
+      panes: [],
+    });
+
+    const httpPatrol = daemon.store.createPatrol(ws.id, {
+      name: 'R3 Large HTTP Trim Patrol',
+      kind: 'http_poll',
+      url: `http://127.0.0.1:${port}/http`,
+      intervalSeconds: 60,
+      enabled: true,
+      createTaskOnTrigger: false,
+      wakePaneOnTrigger: false,
+      dedupWindowSeconds: 0,
+    });
+    const issueUrlPatrol = daemon.store.createPatrol(ws.id, {
+      name: 'R3 Large Issue URL Trim Patrol',
+      kind: 'issue_poll',
+      url: `http://127.0.0.1:${port}/issues`,
+      intervalSeconds: 60,
+      enabled: true,
+      createTaskOnTrigger: false,
+      wakePaneOnTrigger: false,
+      dedupWindowSeconds: 0,
+    });
+
+    // Tick 1: initial trigger for both patrols
+    const h1 = await daemon.patrolEngine.runPatrol(ws.id, httpPatrol.id);
+    const i1 = await daemon.patrolEngine.runPatrol(ws.id, issueUrlPatrol.id);
+    expect(h1.outcome).toBe('triggered');
+    expect(i1.outcome).toBe('triggered');
+
+    // Tick 2: add leading & trailing newlines/spaces only -> MUST remain quiet for BOTH patrols!
+    currentBody = `  \n${baseBody}\r\n  \n`;
+    const h2 = await daemon.patrolEngine.runPatrol(ws.id, httpPatrol.id);
+    const i2 = await daemon.patrolEngine.runPatrol(ws.id, issueUrlPatrol.id);
+    expect(h2.outcome).toBe('quiet');
+    expect(i2.outcome).toBe('quiet');
+    expect(h2.outputHash).toBe(h1.outputHash);
+    expect(i2.outputHash).toBe(i1.outputHash);
+
+    // Tick 3: real non-whitespace change past 2 MiB -> MUST trigger for BOTH patrols!
+    currentBody = `${baseBody.slice(0, -1)},"changed":true}\n`;
+    const h3 = await daemon.patrolEngine.runPatrol(ws.id, httpPatrol.id);
+    const i3 = await daemon.patrolEngine.runPatrol(ws.id, issueUrlPatrol.id);
+    expect(h3.outcome).toBe('triggered');
+    expect(i3.outcome).toBe('triggered');
+    expect(h3.outputHash).not.toBe(h1.outputHash);
+    expect(i3.outputHash).not.toBe(i1.outputHash);
+  });
 });

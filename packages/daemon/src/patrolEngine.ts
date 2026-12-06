@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
 import {
   DEFAULT_PATROL_TIMEOUT_MS,
   type Alert,
@@ -239,22 +240,62 @@ export class PatrolEngine {
       const previewChunks: Buffer[] = [];
       let previewBytes = 0;
       let truncated = false;
-      let hasNonEmptyOutput = false;
+      let seenContent = false;
+      const decoder = new StringDecoder('utf8');
       const hasher = createHash('sha256');
+      // Run-length encoded pending trailing whitespace: strictly O(1) memory even for huge
+      // whitespace runs, flushed verbatim if non-whitespace follows, discarded at EOF to match
+      // `sha256(fullText.trim())` identically across the 2 MiB boundary.
+      const pendingWsRuns: Array<{ ch: string; count: number }> = [];
+      const appendPendingWs = (ws: string) => {
+        for (let i = 0; i < ws.length; i += 1) {
+          const ch = ws[i]!;
+          const last = pendingWsRuns[pendingWsRuns.length - 1];
+          if (last && last.ch === ch) {
+            last.count += 1;
+          } else {
+            if (pendingWsRuns.length >= 4096) flushPendingWs();
+            pendingWsRuns.push({ ch, count: 1 });
+          }
+        }
+      };
+      const flushPendingWs = () => {
+        if (pendingWsRuns.length === 0) return;
+        const CHUNK_CHARS = 8192;
+        for (const run of pendingWsRuns) {
+          let remaining = run.count;
+          while (remaining > 0) {
+            const take = Math.min(remaining, CHUNK_CHARS);
+            hasher.update(run.ch.repeat(take), 'utf8');
+            remaining -= take;
+          }
+        }
+        pendingWsRuns.length = 0;
+      };
+      const feedDecoded = (piece: string) => {
+        if (!piece) return;
+        let working = piece;
+        if (!seenContent) {
+          working = working.trimStart();
+          if (working.length === 0) return;
+          seenContent = true;
+        }
+        const trimmedEnd = working.trimEnd();
+        if (trimmedEnd.length === 0) {
+          appendPendingWs(working);
+          return;
+        }
+        flushPendingWs();
+        hasher.update(trimmedEnd, 'utf8');
+        if (trimmedEnd.length < working.length) {
+          appendPendingWs(working.slice(trimmedEnd.length));
+        }
+      };
       try {
         while (true) {
           const { done, value } = await reader.read();
           if (done || !value) break;
-          hasher.update(value);
-          if (!hasNonEmptyOutput) {
-            for (let i = 0; i < value.byteLength; i += 1) {
-              const b = value[i]!;
-              if (b !== 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) {
-                hasNonEmptyOutput = true;
-                break;
-              }
-            }
-          }
+          feedDecoded(decoder.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength)));
           if (previewBytes < maxBytes) {
             const remaining = maxBytes - previewBytes;
             if (value.byteLength > remaining) {
@@ -269,6 +310,7 @@ export class PatrolEngine {
             truncated = true;
           }
         }
+        feedDecoded(decoder.end());
       } finally {
         reader.releaseLock();
       }
@@ -276,8 +318,8 @@ export class PatrolEngine {
       return {
         text,
         truncated,
-        ...(truncated ? { fullStreamHash: hasher.digest('hex') } : {}),
-        hasNonEmptyOutput: hasNonEmptyOutput || text.trim().length > 0,
+        ...(truncated && seenContent ? { fullStreamHash: hasher.digest('hex') } : {}),
+        hasNonEmptyOutput: seenContent || text.trim().length > 0,
       };
     };
 

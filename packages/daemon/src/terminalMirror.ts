@@ -8,7 +8,12 @@ import xtermHeadless, {
 } from '@xterm/headless';
 import { TerminalEscapeTail } from './terminalEscapeTail.js';
 import { FastTerminalSerializer } from './terminalFastSerialize.js';
-import { TerminalSnapshotState } from './terminalSnapshotState.js';
+import {
+  TerminalSnapshotState,
+  captureOverflowTabStops,
+  restoreOverflowTabStops,
+  type OverflowTabStops,
+} from './terminalSnapshotState.js';
 
 export const MIRROR_SCROLLBACK_LINES = DEFAULT_SCROLLBACK_LINES;
 export const MIRROR_SNAPSHOT_WAIT_MS = 1_500;
@@ -42,6 +47,7 @@ export interface PaneSnapshot {
 type MirrorOperation =
   | { type: 'write'; data: string; seq: number }
   | { type: 'resize'; cols: number; rows: number }
+  | { type: 'restoreOverflowTabs'; overflowTabs: OverflowTabStops }
   | { type: 'snapshot'; targetSeq: number; finish: (snapshot: PaneSnapshot | null) => void }
   | {
       type: 'read';
@@ -60,6 +66,7 @@ interface HibernatedCheckpoint {
   seq: number;
   cols: number;
   rows: number;
+  overflowTabs?: OverflowTabStops;
 }
 
 /** Process-wide LRU pool of materialized `@xterm/headless` mirrors. */
@@ -253,7 +260,7 @@ export class TerminalMirror {
   private hasPendingMutationAhead(): boolean {
     for (let i = this.queueHead; i < this.queue.length; i += 1) {
       const op = this.queue[i]!;
-      if (op.type === 'write' || op.type === 'resize') return true;
+      if (op.type === 'write' || op.type === 'resize' || op.type === 'restoreOverflowTabs') return true;
     }
     return false;
   }
@@ -402,11 +409,13 @@ export class TerminalMirror {
       }
       try {
         const deflated = deflateRawSync(Buffer.from(snap.data, 'utf8'), { level: 1 });
+        const overflowTabs = captureOverflowTabStops(instance);
         this.checkpoint = {
           deflated,
           seq: snap.seq,
           cols: snap.cols,
           rows: snap.rows,
+          ...(overflowTabs ? { overflowTabs } : {}),
         };
       } catch {
         return false;
@@ -490,8 +499,17 @@ export class TerminalMirror {
         this.parsedSeq = savedCheckpoint.seq - 1;
         this.writeChunk(inflated, savedCheckpoint.seq);
         startedAsyncWrite = true;
+        if (savedCheckpoint.overflowTabs) {
+          // Restore columns >= cols strictly AFTER checkpoint replay (which may emit CSI 3g)
+          // and strictly BEFORE any queued resize expands the grid back out.
+          this.queue.push({
+            type: 'restoreOverflowTabs',
+            overflowTabs: savedCheckpoint.overflowTabs,
+          });
+        }
       } else {
         this.parsedSeq = savedCheckpoint.seq;
+        restoreOverflowTabStops(instance, savedCheckpoint.overflowTabs);
       }
     } else {
       this.parsedSeq = this.baseSeq;
@@ -647,6 +665,9 @@ export class TerminalMirror {
         }
         case 'resize':
           this.resizeTerminal(operation.cols, operation.rows);
+          break;
+        case 'restoreOverflowTabs':
+          restoreOverflowTabStops(this.terminal.instance, operation.overflowTabs);
           break;
         case 'snapshot':
           operation.finish(this.capture());
