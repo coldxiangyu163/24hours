@@ -4,12 +4,20 @@ import { APP_VERSION } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
+  DEFAULT_TERMINAL_FONT_WEIGHT,
+  DEFAULT_TERMINAL_LINE_HEIGHT,
+  DEFAULT_TERMINAL_MIN_CONTRAST,
   DEFAULT_TERMINAL_RENDERER,
   MAX_TERMINAL_FONT_SIZE,
+  MAX_TERMINAL_LINE_HEIGHT,
   MIN_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_LINE_HEIGHT,
+  TERMINAL_LINE_HEIGHT_STEP,
   useAppStore,
+  type TerminalMinimumContrastRatio,
   type TerminalRendererMode,
 } from '../../store/appStore';
+import type { TerminalFontWeightPreference } from '../../utils/platform';
 import { DEFAULT_UI_FONT_SIZE, MAX_UI_FONT_SIZE, MIN_UI_FONT_SIZE } from '../../utils/uiFontSize';
 import {
   DEFAULT_TERMINAL_FONT_NAME,
@@ -217,10 +225,30 @@ export function GeneralSection() {
   const terminalFontSize = useAppStore((s) => s.terminalFontSize);
   const adjustTerminalFontSize = useAppStore((s) => s.adjustTerminalFontSize);
   const resetTerminalFontSize = useAppStore((s) => s.resetTerminalFontSize);
+  const terminalLineHeight = useAppStore(
+    (s) => s.terminalLineHeight ?? DEFAULT_TERMINAL_LINE_HEIGHT,
+  );
+  const adjustTerminalLineHeight = useAppStore((s) => s.adjustTerminalLineHeight);
+  const resetTerminalLineHeight = useAppStore((s) => s.resetTerminalLineHeight);
+  const terminalFontWeight = useAppStore(
+    (s) => s.terminalFontWeight ?? DEFAULT_TERMINAL_FONT_WEIGHT,
+  );
+  const setTerminalFontWeight = useAppStore((s) => s.setTerminalFontWeight);
+  const resetTerminalFontWeight = useAppStore((s) => s.resetTerminalFontWeight);
+  const terminalMinContrast = useAppStore(
+    (s) => s.terminalMinContrast ?? DEFAULT_TERMINAL_MIN_CONTRAST,
+  );
+  const setTerminalMinContrast = useAppStore((s) => s.setTerminalMinContrast);
+  const resetTerminalMinContrast = useAppStore((s) => s.resetTerminalMinContrast);
   const terminalRenderer = useAppStore((s) => s.terminalRenderer ?? DEFAULT_TERMINAL_RENDERER);
   const setTerminalRenderer = useAppStore((s) => s.setTerminalRenderer);
   const setShortcutsModalOpen = useAppStore((s) => s.setShortcutsModalOpen);
   const pushToast = useAppStore((s) => s.pushToast);
+
+  const lineHeightDecreaseRef = useRef<HTMLButtonElement>(null);
+  const lineHeightIncreaseRef = useRef<HTMLButtonElement>(null);
+  const fontWeightAutoRef = useRef<HTMLButtonElement>(null);
+  const minContrastOffRef = useRef<HTMLButtonElement>(null);
 
   const hasDesktopPrefsBridge = Boolean(
     typeof window !== 'undefined' && window.twentyFourHours?.getDesktopPreferences,
@@ -477,14 +505,14 @@ export function GeneralSection() {
             <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
               {t('settings.general.themeHint')}
             </p>
-            <div role="group" aria-label={t('settings.general.theme')} className="mt-3 grid gap-4 @2xl:grid-cols-5">
+            <div role="group" aria-label={t('settings.general.theme')} className="mt-3 grid gap-4 @2xl:grid-cols-4">
               {THEME_GROUPS.map(({ appearance, labelKey, presets }) => (
-                <fieldset key={appearance} className={appearance === 'dark' ? 'min-w-0 @2xl:col-span-4' : 'min-w-0'}>
+                <fieldset key={appearance} className={appearance === 'dark' ? 'min-w-0 @2xl:col-span-3' : 'min-w-0'}>
                   <legend className="mb-1.5 flex items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                     {appearance === 'dark' ? <Moon className="size-3" aria-hidden="true" /> : <Sun className="size-3" aria-hidden="true" />}
                     {t(labelKey)}
                   </legend>
-                  <div className={`grid grid-cols-2 gap-2 @md:grid-cols-3 ${appearance === 'light' ? '@2xl:grid-cols-1' : '@2xl:grid-cols-4'}`}>
+                  <div className={`grid grid-cols-2 gap-2 @md:grid-cols-3 ${appearance === 'light' ? '@2xl:grid-cols-1' : ''}`}>
                     {presets.map((preset) => {
                       const active = preset.id === themePreset;
                       return (
@@ -586,6 +614,192 @@ export function GeneralSection() {
             onAdjustSize={adjustTerminalFontSize}
             onResetSize={resetTerminalFontSize}
           />
+
+          {/* Terminal Line Height */}
+          <div
+            data-testid="terminal-line-height-row"
+            className="flex flex-col gap-2.5 px-4 py-3.5 @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-4"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-medium text-[var(--text-primary)]">
+                {t('settings.general.terminalLineHeight')}
+              </div>
+              <p className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                {t('settings.general.terminalLineHeightHint', {
+                  value: DEFAULT_TERMINAL_LINE_HEIGHT.toFixed(2),
+                  min: MIN_TERMINAL_LINE_HEIGHT.toFixed(2),
+                  max: MAX_TERMINAL_LINE_HEIGHT.toFixed(2),
+                })}
+              </p>
+            </div>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap">
+              {terminalLineHeight !== DEFAULT_TERMINAL_LINE_HEIGHT && (
+                <button
+                  type="button"
+                  data-testid="terminal-line-height-reset"
+                  onClick={() => {
+                    (terminalLineHeight <= MIN_TERMINAL_LINE_HEIGHT
+                      ? lineHeightIncreaseRef
+                      : lineHeightDecreaseRef
+                    ).current?.focus();
+                    resetTerminalLineHeight();
+                  }}
+                  aria-label={t('settings.general.resetTerminalLineHeight')}
+                  className={`order-2 @[40rem]:order-1 ${typographyResetButtonClass}`}
+                >
+                  {t('settings.general.resetLineHeight')}
+                </button>
+              )}
+              <div
+                role="group"
+                aria-label={t('settings.general.terminalLineHeight')}
+                className="order-1 inline-flex h-8 shrink-0 items-center overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pointer-coarse:min-h-11 forced-colors:border-[ButtonText] @[40rem]:order-2"
+              >
+                <button
+                  type="button"
+                  data-testid="terminal-line-height-decrease"
+                  ref={lineHeightDecreaseRef}
+                  disabled={terminalLineHeight <= MIN_TERMINAL_LINE_HEIGHT}
+                  onClick={() => adjustTerminalLineHeight(-TERMINAL_LINE_HEIGHT_STEP)}
+                  aria-label={t('settings.general.decreaseTerminalLineHeight')}
+                  className={fontSizeButtonClass}
+                >
+                  <Minus className="size-3.5" aria-hidden="true" />
+                </button>
+                <output
+                  data-testid="terminal-line-height-value"
+                  aria-label={t('settings.general.terminalLineHeight')}
+                  className="font-mono-code tabular-nums flex h-full min-w-[3.25rem] items-center justify-center border-x border-[var(--border-subtle)] px-2 text-xs font-medium text-[var(--text-primary)]"
+                >
+                  {terminalLineHeight.toFixed(2)}
+                </output>
+                <button
+                  type="button"
+                  data-testid="terminal-line-height-increase"
+                  ref={lineHeightIncreaseRef}
+                  disabled={terminalLineHeight >= MAX_TERMINAL_LINE_HEIGHT}
+                  onClick={() => adjustTerminalLineHeight(TERMINAL_LINE_HEIGHT_STEP)}
+                  aria-label={t('settings.general.increaseTerminalLineHeight')}
+                  className={fontSizeButtonClass}
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Terminal Font Weight */}
+          <div
+            data-testid="terminal-font-weight-row"
+            className="flex flex-col gap-2.5 px-4 py-3.5 @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-4"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-medium text-[var(--text-primary)]">
+                {t('settings.general.terminalFontWeight')}
+              </div>
+              <p className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                {t('settings.general.terminalFontWeightHint')}
+              </p>
+            </div>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap">
+              {terminalFontWeight !== DEFAULT_TERMINAL_FONT_WEIGHT && (
+                <button
+                  type="button"
+                  data-testid="terminal-font-weight-reset"
+                  onClick={() => {
+                    fontWeightAutoRef.current?.focus({ preventScroll: true });
+                    resetTerminalFontWeight();
+                  }}
+                  aria-label={t('settings.general.resetTerminalFontWeight')}
+                  className={`order-2 @[40rem]:order-1 ${typographyResetButtonClass}`}
+                >
+                  {t('settings.general.resetLineHeight')}
+                </button>
+              )}
+              <div
+                className={`order-1 @[40rem]:order-2 ${segmentedTrackClass}`}
+                role="group"
+                aria-label={t('settings.general.terminalFontWeight')}
+              >
+                {(
+                  [
+                    { value: 'auto', label: t('settings.general.terminalFontWeightAuto'), mono: false },
+                    { value: 400, label: '400', mono: true },
+                    { value: 500, label: '500', mono: true },
+                    { value: 600, label: '600', mono: true },
+                  ] as readonly { value: TerminalFontWeightPreference; label: string; mono: boolean }[]
+                ).map((option) => (
+                  <button
+                    key={String(option.value)}
+                    type="button"
+                    ref={option.value === 'auto' ? fontWeightAutoRef : undefined}
+                    data-testid={`terminal-font-weight-${option.value}`}
+                    aria-pressed={terminalFontWeight === option.value}
+                    onClick={() => setTerminalFontWeight(option.value)}
+                    className={`${getSegmentClass(terminalFontWeight === option.value)}${option.mono ? ' font-mono-code tabular-nums' : ''}`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Terminal Minimum Contrast Ratio */}
+          <div
+            data-testid="terminal-min-contrast-row"
+            className="flex flex-col gap-2.5 px-4 py-3.5 @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-4"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-medium text-[var(--text-primary)]">
+                {t('settings.general.terminalMinContrast')}
+              </div>
+              <p className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+                {t('settings.general.terminalMinContrastHint')}
+              </p>
+            </div>
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap">
+              {terminalMinContrast !== DEFAULT_TERMINAL_MIN_CONTRAST && (
+                <button
+                  type="button"
+                  data-testid="terminal-min-contrast-reset"
+                  onClick={() => {
+                    minContrastOffRef.current?.focus({ preventScroll: true });
+                    resetTerminalMinContrast();
+                  }}
+                  aria-label={t('settings.general.resetTerminalMinContrast')}
+                  className={`order-2 @[40rem]:order-1 ${typographyResetButtonClass}`}
+                >
+                  {t('settings.general.resetLineHeight')}
+                </button>
+              )}
+              <div
+                className={`order-1 @[40rem]:order-2 ${segmentedTrackClass}`}
+                role="group"
+                aria-label={t('settings.general.terminalMinContrast')}
+              >
+                {(
+                  [
+                    { value: 1, label: t('settings.general.terminalMinContrastOff'), mono: false },
+                    { value: 4.5, label: '4.5', mono: true },
+                    { value: 7, label: '7', mono: true },
+                  ] as readonly { value: TerminalMinimumContrastRatio; label: string; mono: boolean }[]
+                ).map((option) => (
+                  <button
+                    key={String(option.value)}
+                    type="button"
+                    ref={option.value === 1 ? minContrastOffRef : undefined}
+                    data-testid={`terminal-min-contrast-${option.value}`}
+                    aria-pressed={terminalMinContrast === option.value}
+                    onClick={() => setTerminalMinContrast(option.value)}
+                    className={`${getSegmentClass(terminalMinContrast === option.value)}${option.mono ? ' font-mono-code tabular-nums' : ''}`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 

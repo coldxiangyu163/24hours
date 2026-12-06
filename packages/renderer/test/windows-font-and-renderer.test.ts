@@ -25,6 +25,7 @@ import {
   normalizeTerminalRendererMode,
   useAppStore,
 } from '../src/store/appStore';
+import { webglContextPool } from '../src/components/panes/webglPool';
 import {
   applyRendererPlatformAttribute,
   detectRendererPlatform,
@@ -154,13 +155,17 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     expect(winFont.indexOf("'Segoe UI Emoji'")).toBeLessThan(winFont.indexOf("'Sarasa Mono SC'"));
     expect(winFont.indexOf("'Microsoft YaHei'")).toBeLessThan(winFont.indexOf('ui-monospace'));
 
-    // Optical weight compensation applies ONLY to Windows dark themes
-    expect(resolveTerminalFontWeights('win32', 'dark')).toEqual({ fontWeight: 500, fontWeightBold: 700 });
-    expect(resolveTerminalFontWeights('win32', 'light')).toEqual({ fontWeight: 400, fontWeightBold: 700 });
-    expect(resolveTerminalFontWeights('darwin', 'dark')).toEqual({ fontWeight: 400, fontWeightBold: 700 });
-    expect(resolveTerminalFontWeights('darwin', 'light')).toEqual({ fontWeight: 400, fontWeightBold: 700 });
-    expect(resolveTerminalFontWeights('linux', 'dark')).toEqual({ fontWeight: 400, fontWeightBold: 700 });
-    expect(resolveTerminalFontWeights('linux', 'light')).toEqual({ fontWeight: 400, fontWeightBold: 700 });
+    // Optical dark weight 500 applies consistently across Linux, macOS, and Windows in 'auto' mode;
+    // light themes stay at 400, and explicit user overrides (400/500/600) are honored everywhere.
+    for (const platform of ['win32', 'darwin', 'linux'] as const) {
+      expect(resolveTerminalFontWeights(platform, 'dark')).toEqual({ fontWeight: 500, fontWeightBold: 700 });
+      expect(resolveTerminalFontWeights(platform, 'dark', 'auto')).toEqual({ fontWeight: 500, fontWeightBold: 700 });
+      expect(resolveTerminalFontWeights(platform, 'light')).toEqual({ fontWeight: 400, fontWeightBold: 700 });
+      expect(resolveTerminalFontWeights(platform, 'light', 'auto')).toEqual({ fontWeight: 400, fontWeightBold: 700 });
+      expect(resolveTerminalFontWeights(platform, 'dark', 400)).toEqual({ fontWeight: 400, fontWeightBold: 700 });
+      expect(resolveTerminalFontWeights(platform, 'light', 500)).toEqual({ fontWeight: 500, fontWeightBold: 700 });
+      expect(resolveTerminalFontWeights(platform, 'dark', 600)).toEqual({ fontWeight: 600, fontWeightBold: 700 });
+    }
 
     for (const platform of ['darwin', 'linux'] as const) {
       const nonWinFont = resolveTerminalFontFamily(platform);
@@ -373,12 +378,15 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       expect(subscribeSpy).toHaveBeenCalledTimes(1);
       expect(unsubscribe).not.toHaveBeenCalled();
 
-      // Terminal uses Windows font stack, optical dark fontWeight 500, customGlyphs true, and DOM mode at DPR 1.0
+      // Terminal uses Windows font stack, optical dark fontWeight 500, drawBoldTextInBrightColors false,
+      // tight lineHeight 1.0, minimumContrastRatio 1, customGlyphs true, and DOM mode at DPR 1.0
       expect(terminal.options.fontFamily).toBe(WINDOWS_TERMINAL_FONT_FAMILY);
       expect(terminal.options.fontSize).toBe(14);
       expect(terminal.options.fontWeight).toBe(500);
       expect(terminal.options.fontWeightBold).toBe(700);
-      expect(terminal.options.lineHeight).toBe(1.16);
+      expect(terminal.options.drawBoldTextInBrightColors).toBe(false);
+      expect(terminal.options.lineHeight).toBe(1.0);
+      expect(terminal.options.minimumContrastRatio).toBe(1);
       expect(terminal.options.customGlyphs).toBe(true);
       expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
 
@@ -473,7 +481,47 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       expect(subscribeSpy).toHaveBeenCalledTimes(1);
       expect(unsubscribe).not.toHaveBeenCalled();
 
-      // Non-Windows platforms (Linux & macOS) keep default font stack, fontWeight 400 on dark themes, and rescaleOverlappingGlyphs false
+      // Hot-reloading lineHeight, fontWeight, and minimumContrastRatio updates xterm in place,
+      // invalidates & notifies shared WebGL TextureAtlas, and never recreates PTY
+      const notifyAtlasSpy = vi.spyOn(webglContextPool, 'notifyTextureAtlasCleared');
+      clearAtlasSpy.mockClear();
+      refreshSpy.mockClear();
+      fitSpy.mockClear();
+      act(() => useAppStore.getState().setTerminalLineHeight(1.15));
+      expect(terminal.options.lineHeight).toBe(1.15);
+      expect(clearAtlasSpy).toHaveBeenCalledTimes(1);
+      expect(notifyAtlasSpy).toHaveBeenCalledWith('pane-win');
+      expect(refreshSpy).toHaveBeenCalled();
+      runFrames();
+      expect(fitSpy).toHaveBeenCalled();
+
+      clearAtlasSpy.mockClear();
+      notifyAtlasSpy.mockClear();
+      act(() => useAppStore.getState().setTerminalFontWeight(600));
+      expect(terminal.options.fontWeight).toBe(600);
+      expect(terminal.options.fontWeightBold).toBe(700);
+      expect(clearAtlasSpy).toHaveBeenCalledTimes(1);
+      expect(notifyAtlasSpy).toHaveBeenCalledWith('pane-win');
+
+      clearAtlasSpy.mockClear();
+      notifyAtlasSpy.mockClear();
+      act(() => useAppStore.getState().setTerminalMinContrast(4.5));
+      expect(terminal.options.minimumContrastRatio).toBe(4.5);
+      expect(clearAtlasSpy).toHaveBeenCalledTimes(1);
+      expect(notifyAtlasSpy).toHaveBeenCalledWith('pane-win');
+
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(subscribeSpy).toHaveBeenCalledTimes(1);
+      expect(unsubscribe).not.toHaveBeenCalled();
+
+      act(() => {
+        useAppStore.getState().resetTerminalLineHeight();
+        useAppStore.getState().resetTerminalFontWeight();
+        useAppStore.getState().resetTerminalMinContrast();
+      });
+
+      // Non-Windows platforms (Linux & macOS) use default font stack, unified dark fontWeight 500,
+      // lineHeight 1.0, drawBoldTextInBrightColors false, and rescaleOverlappingGlyphs false
       for (const nonWinPlatform of ['linux', 'darwin'] as const) {
         act(() => root.unmount());
         root = createRoot(host);
@@ -491,10 +539,12 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
         });
         runFrames();
         expect(terminal.options.fontFamily).toBe(DEFAULT_TERMINAL_FONT_FAMILY);
-        expect(terminal.options.fontWeight).toBe(400);
+        expect(terminal.options.fontWeight).toBe(500);
         expect(terminal.options.fontWeightBold).toBe(700);
+        expect(terminal.options.drawBoldTextInBrightColors).toBe(false);
         expect(terminal.options.customGlyphs).toBe(true);
-        expect(terminal.options.lineHeight).toBe(1.16);
+        expect(terminal.options.lineHeight).toBe(1.0);
+        expect(terminal.options.minimumContrastRatio).toBe(1);
         expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
       }
     } finally {

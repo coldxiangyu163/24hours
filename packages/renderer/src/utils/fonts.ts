@@ -67,10 +67,10 @@ export const UI_FALLBACK_STACK_WIN32 =
   "'HarmonyOS Sans SC', 'MiSans', 'Noto Sans SC', 'Source Han Sans SC', 'Source Han Sans CN', 'Microsoft YaHei', 'Segoe UI', 'Microsoft YaHei UI', sans-serif";
 
 export const CODE_FALLBACK_STACK_DEFAULT =
-  "'PingFang SC', 'Noto Sans Mono CJK SC', 'Noto Sans CJK SC', 'Microsoft YaHei UI', 'Microsoft YaHei', ui-monospace, monospace";
+  "'Symbols Nerd Font Mono', 'Symbols Nerd Font', 'PingFang SC', 'Noto Sans Mono CJK SC', 'Noto Sans CJK SC', 'Microsoft YaHei UI', 'Microsoft YaHei', ui-monospace, monospace";
 
 export const CODE_FALLBACK_STACK_WIN32 =
-  "'Cascadia Mono', 'Consolas', 'Sarasa Mono SC', 'Noto Sans Mono CJK SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Source Han Sans CN', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei', ui-monospace, monospace";
+  "'Cascadia Mono', 'Consolas', 'Symbols Nerd Font Mono', 'Symbols Nerd Font', 'Sarasa Mono SC', 'Noto Sans Mono CJK SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Source Han Sans CN', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei', ui-monospace, monospace";
 
 const UNSAFE_CSS_FONT_CHARS_RE = /[\x00-\x1f\x7f;{}()'"`\\,/<>@!:[\]=?*]/g;
 const MAX_FONT_NAME_LENGTH = 120;

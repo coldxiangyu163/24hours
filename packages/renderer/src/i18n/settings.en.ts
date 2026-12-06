@@ -91,6 +91,8 @@ export const SETTINGS_EN = {
   'theme.preset.catppuccin-mocha': 'Catppuccin Mocha',
   'theme.preset.nord': 'Nord',
   'theme.preset.gruvbox-dark': 'Gruvbox Dark',
+  'theme.preset.graphite': 'Graphite',
+  'theme.preset.moss': 'Moss',
   'theme.preset.dark': 'Carbon Dark',
   'theme.preset.obsidian': 'Obsidian',
   'theme.preset.light': 'Paper Light',
@@ -125,6 +127,23 @@ export const SETTINGS_EN = {
   'settings.general.increaseFontSize': 'Increase terminal font size',
   'settings.general.resetTerminalFontSize': 'Reset terminal font size',
   'settings.general.resetFontSize': 'Reset size',
+  'settings.general.terminalLineHeight': 'Terminal Line Height',
+  'settings.general.terminalLineHeightHint':
+    'Vertical line spacing for terminal rows. Default: {value} · Range: {min}–{max}.',
+  'settings.general.decreaseTerminalLineHeight': 'Decrease terminal line height',
+  'settings.general.increaseTerminalLineHeight': 'Increase terminal line height',
+  'settings.general.resetTerminalLineHeight': 'Reset terminal line height',
+  'settings.general.resetLineHeight': 'Reset',
+  'settings.general.terminalFontWeight': 'Terminal Font Weight',
+  'settings.general.terminalFontWeightHint':
+    'Auto uses 500 on dark themes and 400 on light themes; bold stays at 700 without shifting ANSI hues.',
+  'settings.general.terminalFontWeightAuto': 'Auto',
+  'settings.general.resetTerminalFontWeight': 'Reset terminal font weight to Auto',
+  'settings.general.terminalMinContrast': 'Minimum Contrast',
+  'settings.general.terminalMinContrastHint':
+    'Automatically lifts low-contrast ANSI foreground colors. Default: Off (1:1).',
+  'settings.general.terminalMinContrastOff': 'Off',
+  'settings.general.resetTerminalMinContrast': 'Reset minimum contrast to Off',
   'settings.general.terminalRenderer': 'Terminal Renderer',
   'settings.general.terminalRendererHint':
     'Choose how terminal text is drawn. Auto uses WebGL on macOS, Linux, and Windows HiDPI displays (125% and above), and falls back to ClearType DOM rendering on low-DPI (100%) Windows screens.',

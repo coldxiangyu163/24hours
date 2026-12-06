@@ -104,6 +104,8 @@ const PRESET_SEARCH_ALIASES: Partial<Record<ThemePresetId, readonly string[]>> =
   'catppuccin-mocha': ['摩卡', '猫布奇诺', '卡布奇诺'],
   nord: ['北欧', '极光'],
   'gruvbox-dark': ['复古深色', '复古暖色', '格鲁夫'],
+  graphite: ['暖炭灰', '石墨灰', '炭灰', '莫兰迪', 'charcoal', 'warm gray'],
+  moss: ['墨苔绿', '苔藓绿', '深苔', '莫兰迪', 'lichen', 'forest'],
   obsidian: ['黑曜石', '纯黑', '深黑', 'pitch black', 'oled'],
   'everforest-light': ['常青森林浅色', '常绿森林浅色'],
 };

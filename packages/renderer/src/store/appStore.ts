@@ -88,6 +88,7 @@ import {
   type Locale,
 } from '../i18n/types';
 import { getThemePreset, isThemePresetId, type ThemeAppearance, type ThemePresetId } from '../theme/presets';
+import type { TerminalFontWeightPreference } from '../utils/platform';
 import type {
   DaemonBridgeInfo,
   DaemonTargetConfig,
@@ -163,6 +164,10 @@ const DESKTOP_NOTIFY_ALERT_KINDS: ReadonlySet<Alert['kind']> = new Set([
 
 const VALID_NAV_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', 'settings']);
 
+export const TERMINAL_LINE_HEIGHT_STORAGE_KEY = '24hours:terminalLineHeight' as const;
+export const TERMINAL_FONT_WEIGHT_STORAGE_KEY = '24hours:terminalFontWeight' as const;
+export const TERMINAL_MIN_CONTRAST_STORAGE_KEY = '24hours:terminalMinContrast' as const;
+
 const STORAGE_KEYS = {
   theme: '24hours:theme',
   alternateTheme: '24hours:alternateTheme',
@@ -176,6 +181,9 @@ const STORAGE_KEYS = {
   uiFontFamily: UI_FONT_STORAGE_KEY,
   terminalFontSize: '24hours:terminalFontSize',
   terminalFontFamily: TERMINAL_FONT_STORAGE_KEY,
+  terminalLineHeight: TERMINAL_LINE_HEIGHT_STORAGE_KEY,
+  terminalFontWeight: TERMINAL_FONT_WEIGHT_STORAGE_KEY,
+  terminalMinContrast: TERMINAL_MIN_CONTRAST_STORAGE_KEY,
   terminalRenderer: '24hours:terminalRenderer',
   changesDrawerOpen: '24hours:changesDrawerOpen',
   companionDrawerTab: '24hours:companionDrawerTab',
@@ -190,6 +198,16 @@ export const DEFAULT_TERMINAL_FONT_SIZE = 14;
 export const MIN_TERMINAL_FONT_SIZE = 10;
 export const MAX_TERMINAL_FONT_SIZE = 22;
 
+export const DEFAULT_TERMINAL_LINE_HEIGHT = 1.0;
+export const MIN_TERMINAL_LINE_HEIGHT = 0.9;
+export const MAX_TERMINAL_LINE_HEIGHT = 1.4;
+export const TERMINAL_LINE_HEIGHT_STEP = 0.05;
+
+export const DEFAULT_TERMINAL_FONT_WEIGHT: TerminalFontWeightPreference = 'auto';
+
+export type TerminalMinimumContrastRatio = 1 | 4.5 | 7;
+export const DEFAULT_TERMINAL_MIN_CONTRAST: TerminalMinimumContrastRatio = 1;
+
 export type TerminalRendererMode = 'auto' | 'webgl' | 'dom';
 export const DEFAULT_TERMINAL_RENDERER: TerminalRendererMode = 'auto';
 const VALID_TERMINAL_RENDERERS: ReadonlySet<string> = new Set(['auto', 'webgl', 'dom']);
@@ -202,6 +220,48 @@ export function normalizeTerminalRendererMode(raw: unknown): TerminalRendererMod
     }
   }
   return DEFAULT_TERMINAL_RENDERER;
+}
+
+export function clampTerminalLineHeight(raw: unknown): number {
+  let value: number;
+  if (typeof raw === 'number') {
+    value = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed)) {
+      return DEFAULT_TERMINAL_LINE_HEIGHT;
+    }
+    value = Number(trimmed);
+  } else {
+    return DEFAULT_TERMINAL_LINE_HEIGHT;
+  }
+  if (!Number.isFinite(value)) return DEFAULT_TERMINAL_LINE_HEIGHT;
+  const clamped = Math.max(MIN_TERMINAL_LINE_HEIGHT, Math.min(MAX_TERMINAL_LINE_HEIGHT, value));
+  return Math.round(clamped * 100) / 100;
+}
+
+export function normalizeTerminalFontWeight(raw: unknown): TerminalFontWeightPreference {
+  if (raw === 'auto') return 'auto';
+  if (raw === 400 || raw === 500 || raw === 600) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().toLowerCase();
+    if (trimmed === 'auto') return 'auto';
+    if (trimmed === '400') return 400;
+    if (trimmed === '500') return 500;
+    if (trimmed === '600') return 600;
+  }
+  return DEFAULT_TERMINAL_FONT_WEIGHT;
+}
+
+export function normalizeTerminalMinContrast(raw: unknown): TerminalMinimumContrastRatio {
+  if (raw === 1 || raw === 4.5 || raw === 7) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed === '1' || trimmed === '1.0') return 1;
+    if (trimmed === '4.5') return 4.5;
+    if (trimmed === '7' || trimmed === '7.0') return 7;
+  }
+  return DEFAULT_TERMINAL_MIN_CONTRAST;
 }
 
 function clampTerminalFontSize(size: number): number {
@@ -431,6 +491,18 @@ function resolveInitialTerminalRenderer(): TerminalRendererMode {
   return normalizeTerminalRendererMode(readStorage(STORAGE_KEYS.terminalRenderer));
 }
 
+function resolveInitialTerminalLineHeight(): number {
+  return clampTerminalLineHeight(readStorage(STORAGE_KEYS.terminalLineHeight));
+}
+
+function resolveInitialTerminalFontWeight(): TerminalFontWeightPreference {
+  return normalizeTerminalFontWeight(readStorage(STORAGE_KEYS.terminalFontWeight));
+}
+
+function resolveInitialTerminalMinContrast(): TerminalMinimumContrastRatio {
+  return normalizeTerminalMinContrast(readStorage(STORAGE_KEYS.terminalMinContrast));
+}
+
 export function syncNativeWindowTheme(presetId: ThemePresetId): void {
   if (typeof window === 'undefined') return;
   const setWindowTheme = window.twentyFourHours?.setWindowTheme;
@@ -543,6 +615,9 @@ export interface AppState {
   uiFontFamily: string;
   terminalFontSize: number;
   terminalFontFamily: string;
+  terminalLineHeight: number;
+  terminalFontWeight: TerminalFontWeightPreference;
+  terminalMinContrast: TerminalMinimumContrastRatio;
   terminalRenderer: TerminalRendererMode;
   focusedPaneId: string | null;
   explicitPaneFocus: ExplicitPaneFocusSignal | null;
@@ -640,6 +715,13 @@ export interface AppState {
   resetTerminalFontSize: () => void;
   setTerminalFontFamily: (fontFamily: string) => void;
   resetTerminalFontFamily: () => void;
+  setTerminalLineHeight: (lineHeight: number) => void;
+  adjustTerminalLineHeight: (delta: number) => void;
+  resetTerminalLineHeight: () => void;
+  setTerminalFontWeight: (weight: TerminalFontWeightPreference) => void;
+  resetTerminalFontWeight: () => void;
+  setTerminalMinContrast: (ratio: TerminalMinimumContrastRatio) => void;
+  resetTerminalMinContrast: () => void;
   setTerminalRenderer: (mode: TerminalRendererMode) => void;
   togglePinAdapter: (adapterId: string) => void;
   moveAdapterOrder: (
@@ -2255,6 +2337,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   uiFontFamily: initialUiFontFamily,
   terminalFontSize: resolveInitialTerminalFontSize(),
   terminalFontFamily: initialTerminalFontFamily,
+  terminalLineHeight: resolveInitialTerminalLineHeight(),
+  terminalFontWeight: resolveInitialTerminalFontWeight(),
+  terminalMinContrast: resolveInitialTerminalMinContrast(),
   terminalRenderer: resolveInitialTerminalRenderer(),
   focusedPaneId: null,
   explicitPaneFocus: null,
@@ -2650,6 +2735,41 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   resetTerminalFontFamily: () => {
     get().setTerminalFontFamily(DEFAULT_TERMINAL_FONT_NAME);
+  },
+
+  setTerminalLineHeight: (lineHeight) => {
+    const clamped = clampTerminalLineHeight(lineHeight);
+    writeStorage(STORAGE_KEYS.terminalLineHeight, clamped.toFixed(2));
+    set({ terminalLineHeight: clamped });
+  },
+
+  adjustTerminalLineHeight: (delta) => {
+    const current = get().terminalLineHeight ?? DEFAULT_TERMINAL_LINE_HEIGHT;
+    get().setTerminalLineHeight(Math.round((current + delta) * 100) / 100);
+  },
+
+  resetTerminalLineHeight: () => {
+    get().setTerminalLineHeight(DEFAULT_TERMINAL_LINE_HEIGHT);
+  },
+
+  setTerminalFontWeight: (weight) => {
+    const normalized = normalizeTerminalFontWeight(weight);
+    writeStorage(STORAGE_KEYS.terminalFontWeight, String(normalized));
+    set({ terminalFontWeight: normalized });
+  },
+
+  resetTerminalFontWeight: () => {
+    get().setTerminalFontWeight(DEFAULT_TERMINAL_FONT_WEIGHT);
+  },
+
+  setTerminalMinContrast: (ratio) => {
+    const normalized = normalizeTerminalMinContrast(ratio);
+    writeStorage(STORAGE_KEYS.terminalMinContrast, String(normalized));
+    set({ terminalMinContrast: normalized });
+  },
+
+  resetTerminalMinContrast: () => {
+    get().setTerminalMinContrast(DEFAULT_TERMINAL_MIN_CONTRAST);
   },
 
   setTerminalRenderer: (mode) => {

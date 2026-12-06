@@ -89,6 +89,8 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'theme.preset.catppuccin-mocha': 'Catppuccin Mocha',
   'theme.preset.nord': 'Nord',
   'theme.preset.gruvbox-dark': 'Gruvbox 深色',
+  'theme.preset.graphite': '暖炭灰',
+  'theme.preset.moss': '墨苔绿',
   'theme.preset.dark': '碳黑深色',
   'theme.preset.obsidian': '黑曜石',
   'theme.preset.light': '纸白浅色',
@@ -121,6 +123,23 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.general.increaseFontSize': '增大终端字号',
   'settings.general.resetTerminalFontSize': '重置终端字号',
   'settings.general.resetFontSize': '重置字号',
+  'settings.general.terminalLineHeight': '终端行高',
+  'settings.general.terminalLineHeightHint':
+    '控制终端行距，默认 {value}（范围 {min}–{max}），调整后即时生效。',
+  'settings.general.decreaseTerminalLineHeight': '减小终端行高',
+  'settings.general.increaseTerminalLineHeight': '增大终端行高',
+  'settings.general.resetTerminalLineHeight': '重置终端行高',
+  'settings.general.resetLineHeight': '重置',
+  'settings.general.terminalFontWeight': '终端字重',
+  'settings.general.terminalFontWeightHint':
+    '自动模式在深色主题使用 500、浅色主题使用 400；粗体固定 700 且不偏移 ANSI 色相。',
+  'settings.general.terminalFontWeightAuto': '自动',
+  'settings.general.resetTerminalFontWeight': '重置终端字重为自动',
+  'settings.general.terminalMinContrast': '最小对比度',
+  'settings.general.terminalMinContrastHint':
+    '自动抬升低对比度 ANSI 前景色亮度，默认关闭（1:1），可选 AA 4.5 或 AAA 7。',
+  'settings.general.terminalMinContrastOff': '关闭',
+  'settings.general.resetTerminalMinContrast': '重置最小对比度为关闭',
   'settings.general.terminalRenderer': '终端渲染器',
   'settings.general.terminalRendererHint':
     '选择终端文字渲染方式。自动模式在 macOS、Linux 与 Windows 高分屏（≥ 125%）下使用 WebGL，仅在 Windows 低 DPI（100%）屏幕回退为 ClearType DOM 渲染。',

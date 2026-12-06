@@ -17,6 +17,9 @@ import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
+  DEFAULT_TERMINAL_FONT_WEIGHT,
+  DEFAULT_TERMINAL_LINE_HEIGHT,
+  DEFAULT_TERMINAL_MIN_CONTRAST,
   DEFAULT_TERMINAL_RENDERER,
   selectPaneRuntimeFromState,
   useAppStore,
@@ -535,8 +538,17 @@ export function TerminalView({
 
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
-  const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? 13);
+  const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE);
   const terminalFontFamily = useAppStore((s) => s.terminalFontFamily ?? DEFAULT_TERMINAL_FONT_NAME);
+  const terminalLineHeight = useAppStore(
+    (s) => s.terminalLineHeight ?? DEFAULT_TERMINAL_LINE_HEIGHT,
+  );
+  const terminalFontWeight = useAppStore(
+    (s) => s.terminalFontWeight ?? DEFAULT_TERMINAL_FONT_WEIGHT,
+  );
+  const terminalMinContrast = useAppStore(
+    (s) => s.terminalMinContrast ?? DEFAULT_TERMINAL_MIN_CONTRAST,
+  );
   const terminalRenderer = useAppStore((s) => s.terminalRenderer ?? DEFAULT_TERMINAL_RENDERER);
   const explicitPaneFocus = useAppStore((s) => s.explicitPaneFocus);
   const prevExplicitFocusSeqRef = useRef<{ paneId: string; seq: number }>({
@@ -781,13 +793,16 @@ export function TerminalView({
     const initialFontWeights = resolveTerminalFontWeights(
       rendererPlatform,
       initialThemePreset.appearance,
+      initialState.terminalFontWeight ?? DEFAULT_TERMINAL_FONT_WEIGHT,
     );
     const term = new Terminal({
       fontFamily: initialTerminalFontCss,
       fontSize: initialState.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE,
       fontWeight: initialFontWeights.fontWeight,
       fontWeightBold: initialFontWeights.fontWeightBold,
-      lineHeight: 1.16,
+      drawBoldTextInBrightColors: false,
+      lineHeight: initialState.terminalLineHeight ?? DEFAULT_TERMINAL_LINE_HEIGHT,
+      minimumContrastRatio: initialState.terminalMinContrast ?? DEFAULT_TERMINAL_MIN_CONTRAST,
       customGlyphs: true,
       cursorBlink: effectivelyVisibleRef.current,
       cursorStyle: 'bar',
@@ -2034,18 +2049,24 @@ export function TerminalView({
     const term = termRef.current;
     if (!term) return;
     const preset = getThemePreset(themePreset);
-    term.options.theme = preset.xtermTheme;
+    if (term.options.theme !== preset.xtermTheme) {
+      term.options.theme = preset.xtermTheme;
+    }
     const { fontWeight, fontWeightBold } = resolveTerminalFontWeights(
       detectRendererPlatform(),
       preset.appearance,
+      terminalFontWeight,
     );
     if (term.options.fontWeight !== fontWeight || term.options.fontWeightBold !== fontWeightBold) {
       term.options.fontWeight = fontWeight;
       term.options.fontWeightBold = fontWeightBold;
       sharedAtlasInvalidatedRef.current = false;
       clearTerminalTextureAtlas(term, paneId);
+      if (term.rows > 0) {
+        term.refresh(0, term.rows - 1);
+      }
     }
-  }, [themePreset]);
+  }, [paneId, themePreset, terminalFontWeight]);
 
   useEffect(() => {
     const term = termRef.current;
@@ -2058,9 +2079,40 @@ export function TerminalView({
     if (!term) return;
     if (term.options.fontSize !== terminalFontSize) {
       term.options.fontSize = terminalFontSize;
+      sharedAtlasInvalidatedRef.current = false;
+      clearTerminalTextureAtlas(term, paneId);
       scheduleFitRef.current?.();
     }
-  }, [terminalFontSize]);
+  }, [paneId, terminalFontSize]);
+
+  // Reactively apply terminalLineHeight without recreating PTY terminal
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    if (term.options.lineHeight !== terminalLineHeight) {
+      term.options.lineHeight = terminalLineHeight;
+      sharedAtlasInvalidatedRef.current = false;
+      clearTerminalTextureAtlas(term, paneId);
+      scheduleFitRef.current?.();
+      if (term.rows > 0) {
+        term.refresh(0, term.rows - 1);
+      }
+    }
+  }, [paneId, terminalLineHeight]);
+
+  // Reactively apply terminal minimumContrastRatio without recreating PTY terminal
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    if (term.options.minimumContrastRatio !== terminalMinContrast) {
+      term.options.minimumContrastRatio = terminalMinContrast;
+      sharedAtlasInvalidatedRef.current = false;
+      clearTerminalTextureAtlas(term, paneId);
+      if (term.rows > 0) {
+        term.refresh(0, term.rows - 1);
+      }
+    }
+  }, [paneId, terminalMinContrast]);
 
   // Reactively apply terminalFontFamily changes without recreating PTY terminal
   useEffect(() => {
@@ -2085,7 +2137,11 @@ export function TerminalView({
     let cancelled = false;
     const state = useAppStore.getState();
     const appearance = getThemePreset(state.themePreset).appearance;
-    const { fontWeight } = resolveTerminalFontWeights(platform, appearance);
+    const { fontWeight } = resolveTerminalFontWeights(
+      platform,
+      appearance,
+      state.terminalFontWeight ?? DEFAULT_TERMINAL_FONT_WEIGHT,
+    );
     const descriptor = resolveTerminalFontLoadDescriptor(
       terminalFontFamily,
       state.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE,

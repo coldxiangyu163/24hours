@@ -56,7 +56,7 @@ describe('theme pickers', () => {
     act(() => root.render(createElement(GeneralSection)));
 
     const switches = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-testid^="theme-switch-"]'));
-    expect(switches).toHaveLength(9);
+    expect(switches).toHaveLength(11);
     expect(setting('everforest-dark').getAttribute('aria-pressed')).toBe('true');
     for (const preset of THEME_PRESETS) {
       const choice = setting(preset.id);
@@ -91,7 +91,7 @@ describe('theme pickers', () => {
     expect(menu()?.classList.contains('md:right-auto')).toBe(true);
     expect(menu()?.classList.contains('md:mb-0')).toBe(true);
     expect(menu()?.classList.contains('md:max-w-none')).toBe(true);
-    expect(menu()?.querySelectorAll('[role="menuitemradio"]')).toHaveLength(9);
+    expect(menu()?.querySelectorAll('[role="menuitemradio"]')).toHaveLength(11);
     expect(menu()?.querySelector('[aria-checked="true"]')).toBe(option('nord'));
     expect(document.activeElement).toBe(option('nord'));
     for (const preset of THEME_PRESETS) {
