@@ -46,9 +46,11 @@ describe('shell and terminal presets', () => {
     delete document.documentElement.dataset.theme;
   });
 
-  it('offers six dark and two light presets, with stable persisted IDs', () => {
+  it('offers seven dark and two light presets, with stable persisted IDs', () => {
     const idsFor = (appearance: 'dark' | 'light') => THEME_PRESETS.filter((p) => p.appearance === appearance).map((p) => p.id);
-    expect(idsFor('dark')).toEqual(['everforest-dark', 'tokyo-night', 'catppuccin-mocha', 'nord', 'gruvbox-dark', 'dark']);
+    expect(idsFor('dark')).toEqual([
+      'everforest-dark', 'tokyo-night', 'catppuccin-mocha', 'nord', 'gruvbox-dark', 'dark', 'obsidian',
+    ]);
     expect(idsFor('light')).toEqual(['light', 'everforest-light']);
     for (const preset of THEME_PRESETS) {
       expect(isThemePresetId(preset.id)).toBe(true);
@@ -76,11 +78,21 @@ describe('shell and terminal presets', () => {
     expect(css).toMatch(/\*::-webkit-scrollbar-button\s*\{\s*display\s*:\s*none\s*;/s);
   });
 
-  it.each(['everforest-dark', 'nord', 'tokyo-night', 'dark'] as const)(
-    '%s keeps terminal brightBlack at >= 3.8:1 contrast against its terminal background',
-    (id) => {
-      const { xtermTheme } = getThemePreset(id);
-      expect(contrast(xtermTheme.brightBlack, xtermTheme.background)).toBeGreaterThanOrEqual(3.8);
+  it.each(THEME_PRESETS.filter((p) => p.appearance === 'dark'))(
+    '$id keeps brightBlack at >= 4.5:1 AA contrast and differentiates all 8 normal vs bright ANSI slots',
+    (preset) => {
+      const { xtermTheme } = preset;
+      expect(contrast(xtermTheme.brightBlack, xtermTheme.background)).toBeGreaterThanOrEqual(4.5);
+      const normalSlots = ansiSlots.slice(0, 8);
+      const brightSlots = ansiSlots.slice(8, 16);
+      for (let i = 0; i < 8; i += 1) {
+        const normalHex = xtermTheme[normalSlots[i]!];
+        const brightHex = xtermTheme[brightSlots[i]!];
+        expect(brightHex.toLowerCase(), `${preset.id} ${brightSlots[i]}`).not.toBe(normalHex.toLowerCase());
+        expect(luminance(brightHex), `${preset.id} ${brightSlots[i]} brighter than ${normalSlots[i]}`).toBeGreaterThan(
+          luminance(normalHex),
+        );
+      }
     },
   );
 
@@ -96,10 +108,12 @@ describe('shell and terminal presets', () => {
     }
   });
 
-  it.each(THEME_PRESETS)('$id keeps small sidebar labels and shortcut hints at AA contrast', (preset) => {
+  it.each(THEME_PRESETS)('$id keeps small sidebar and card labels (--text-muted / --text-faint) at AA contrast on rail and surface', (preset) => {
     const color = shellColors(preset);
-    for (const text of ['--text-muted', '--text-faint']) {
-      expect(contrast(color(text), color('--bg-rail')), text).toBeGreaterThanOrEqual(4.5);
+    for (const surface of ['--bg-rail', '--bg-surface']) {
+      for (const text of ['--text-muted', '--text-faint']) {
+        expect(contrast(color(text), color(surface)), `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
     }
   });
 
@@ -116,24 +130,56 @@ describe('shell and terminal presets', () => {
     root.dataset.theme = 'light';
     expect(getComputedStyle(root).getPropertyValue('--bg-terminal').trim()).toBe('#fafafa');
     root.dataset.theme = 'unknown';
-    expect(getComputedStyle(root).getPropertyValue('--bg-terminal').trim()).toBe('#191b1f');
+    expect(getComputedStyle(root).getPropertyValue('--bg-terminal').trim()).toBe('#14161a');
   });
 
-  it('matches the recorded Ghostty Everforest Dark palette, including all eight bright slots', () => {
+  it('preserves Everforest Dark classic normal ANSI palette with luminous bright tier', () => {
     const preset = getThemePreset('everforest-dark');
     expect(preset.xtermTheme).toMatchObject({
       background: '#2d353b', foreground: '#d3c6aa', cursor: '#d3c6aa',
       selectionBackground: '#3d484d', selectionForeground: '#d3c6aa',
     });
-    expect(ansiSlots.map((slot) => preset.xtermTheme[slot])).toEqual([
+    expect(ansiSlots.slice(0, 8).map((slot) => preset.xtermTheme[slot])).toEqual([
       '#2d353b', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa',
-      '#859289', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa',
+    ]);
+    expect(ansiSlots.slice(8, 16).map((slot) => preset.xtermTheme[slot])).toEqual([
+      '#96a39a', '#f29b9d', '#bfd997', '#ecd29c', '#9dd4cc', '#e6b4cc', '#9fd9ad', '#ebe2cc',
     ]);
     const color = shellColors(preset);
     expect(color('--border-default')).toBe('#475258');
     expect(['--bg-app', '--bg-rail', '--bg-surface', '--bg-elevated', '--bg-hover', '--accent-fg'].map(color)).toEqual([
       '#232a2e', '#272e33', '#2d353b', '#343f44', '#3d484d', '#a7c080',
     ]);
+  });
+
+  it('registers the pure-neutral Obsidian preset end to end across presets, CSS tokens, and index.html bootstrap', () => {
+    const obsidian = getThemePreset('obsidian');
+    expect(obsidian.appearance).toBe('dark');
+    expect(obsidian.appBackground).toBe('#0b0c0f');
+    expect(obsidian.xtermTheme.background).toBe('#0d0e11');
+    expect(obsidian.xtermTheme.foreground).toBe('#e6e8ee');
+    expect(contrast(obsidian.xtermTheme.foreground, obsidian.xtermTheme.background)).toBeGreaterThan(14);
+    expect(contrast(obsidian.xtermTheme.brightBlack, obsidian.xtermTheme.background)).toBeGreaterThanOrEqual(4.5);
+
+    const color = shellColors(obsidian);
+    expect(color('--bg-app')).toBe('#0b0c0f');
+    expect(color('--bg-rail')).toBe('#111317');
+    expect(color('--bg-surface')).toBe('#16181d');
+    expect(color('--bg-elevated')).toBe('#1e2128');
+    expect(color('--bg-hover')).toBe('#262a33');
+    expect(color('--bg-terminal')).toBe('#0d0e11');
+    expect(color('--text-primary')).toBe('#e6e8ee');
+    expect(color('--text-secondary')).toBe('#a6adb9');
+    expect(color('--text-muted')).toBe('#8f97a6');
+    expect(color('--text-faint')).toBe('#808899');
+    expect(contrast(color('--text-faint'), color('--bg-surface'))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(color('--text-faint'), color('--bg-elevated'))).toBeGreaterThanOrEqual(4.5);
+    expect(color('--accent-fg')).toBe('#60a5fa');
+
+    const html = readFileSync(join(import.meta.dirname, '../index.html'), 'utf8');
+    for (const preset of THEME_PRESETS) {
+      expect(html).toContain(`'${preset.id}': ['${preset.appearance}', '${preset.appBackground}']`);
+    }
   });
 
   it.each(THEME_PRESETS)('$id keeps focus foreground (--accent-fg / --focus-ring-color) at >= 3:1 contrast against app, surface, and elevated inputs', (preset) => {
@@ -158,7 +204,7 @@ describe('shell and terminal presets', () => {
     expect(dark('--bg-surface')).toBe('#1b1d22');
     expect(dark('--bg-elevated')).toBe('#22252b');
     expect(dark('--bg-hover')).toBe('#2a2e36');
-    expect(dark('--bg-terminal')).toBe('#191b1f');
+    expect(dark('--bg-terminal')).toBe('#14161a');
     expect(dark('--text-primary')).toBe('#e2e5ec');
     expect(dark('--accent')).toBe('#1d4ed8');
     expect(dark('--accent-fg')).toBe('#60a5fa');

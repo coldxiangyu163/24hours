@@ -477,14 +477,14 @@ export function GeneralSection() {
             <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
               {t('settings.general.themeHint')}
             </p>
-            <div role="group" aria-label={t('settings.general.theme')} className="mt-3 grid gap-4 @2xl:grid-cols-4">
+            <div role="group" aria-label={t('settings.general.theme')} className="mt-3 grid gap-4 @2xl:grid-cols-5">
               {THEME_GROUPS.map(({ appearance, labelKey, presets }) => (
-                <fieldset key={appearance} className={appearance === 'dark' ? 'min-w-0 @2xl:col-span-3' : 'min-w-0'}>
+                <fieldset key={appearance} className={appearance === 'dark' ? 'min-w-0 @2xl:col-span-4' : 'min-w-0'}>
                   <legend className="mb-1.5 flex items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                     {appearance === 'dark' ? <Moon className="size-3" aria-hidden="true" /> : <Sun className="size-3" aria-hidden="true" />}
                     {t(labelKey)}
                   </legend>
-                  <div className={`grid grid-cols-2 gap-2 @md:grid-cols-3 ${appearance === 'light' ? '@2xl:grid-cols-1' : ''}`}>
+                  <div className={`grid grid-cols-2 gap-2 @md:grid-cols-3 ${appearance === 'light' ? '@2xl:grid-cols-1' : '@2xl:grid-cols-4'}`}>
                     {presets.map((preset) => {
                       const active = preset.id === themePreset;
                       return (

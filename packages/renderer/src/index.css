@@ -32,6 +32,7 @@
 
 :where(.dark),
 [data-theme='dark'],
+[data-theme='obsidian'],
 [data-theme='everforest-dark'],
 [data-theme='tokyo-night'],
 [data-theme='catppuccin-mocha'],
@@ -68,11 +69,27 @@
   --bg-surface: #1b1d22;
   --bg-elevated: #22252b;
   --bg-hover: #2a2e36;
-  --bg-terminal: #191b1f;
+  --bg-terminal: #14161a;
   --text-primary: #e2e5ec;
   --text-secondary: #a8aebc;
   --text-muted: #969dad;
   --text-faint: #8c93a3;
+  --accent: #1d4ed8;
+  --accent-fg: #60a5fa;
+  color-scheme: dark;
+}
+
+[data-theme='obsidian'] {
+  --bg-app: #0b0c0f;
+  --bg-rail: #111317;
+  --bg-surface: #16181d;
+  --bg-elevated: #1e2128;
+  --bg-hover: #262a33;
+  --bg-terminal: #0d0e11;
+  --text-primary: #e6e8ee;
+  --text-secondary: #a6adb9;
+  --text-muted: #8f97a6;
+  --text-faint: #808899;
   --accent: #1d4ed8;
   --accent-fg: #60a5fa;
   color-scheme: dark;

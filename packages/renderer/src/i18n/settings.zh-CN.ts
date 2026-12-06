@@ -89,6 +89,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'theme.preset.nord': 'Nord',
   'theme.preset.gruvbox-dark': 'Gruvbox 深色',
   'theme.preset.dark': '碳黑深色',
+  'theme.preset.obsidian': '黑曜石',
   'theme.preset.light': '纸白浅色',
   'theme.preset.everforest-light': 'Everforest 浅色',
   'settings.general.typography': '字体与排版',

@@ -98,6 +98,7 @@ describe.each(['en', 'zh-CN'] as const)('theme commands in %s', (locale) => {
     for (const [query, id] of Object.entries({
       ghostty: 'everforest-dark', 常青森林深色: 'everforest-dark', 东京之夜: 'tokyo-night',
       摩卡: 'catppuccin-mocha', 北欧: 'nord', 复古: 'gruvbox-dark', 常绿森林浅色: 'everforest-light',
+      黑曜石: 'obsidian', 纯黑: 'obsidian', oled: 'obsidian',
     })) {
       await search(query);
       expect(firstResult()?.dataset.testid).toBe(`command-item-action-theme-${id}`);
