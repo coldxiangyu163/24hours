@@ -581,7 +581,7 @@ type PaneLifecycleAction = 'start' | 'stop' | 'restart' | 'interrupt';
 type PendingPaneActions = Partial<Record<string, PaneLifecycleAction>>;
 
 export type BoardSourceFilter = 'all' | 'manual' | 'patrol' | 'cli' | 'agent';
-export type BoardStatusFilter = 'all' | 'inbox' | 'active' | 'review' | 'ready';
+export type BoardStatusFilter = 'all' | 'inbox' | 'active' | 'review' | 'ready' | 'done';
 
 export interface BoardFilterPreset {
   workspaceId: string;

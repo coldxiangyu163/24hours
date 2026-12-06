@@ -297,25 +297,21 @@ describe('task actions', () => {
     expect(query('inbox-patrol-section')).toBeNull();
   });
 
-  it('restores an archived card when dragged from history back to its original lane', async () => {
+  it('restores an archived task from archive view back to its original lane', async () => {
     const archived = { ...inboxTask, archived: true };
     await act(() => useAppStore.setState({ tasks: [archived] }));
-    await click('toggle-done-column');
-    expect(byId('kanban-col-done').contains(byId(card(archived)))).toBe(true);
-    await act(() => {
-      const drop = new Event('drop', { bubbles: true, cancelable: true });
-      Object.defineProperty(drop, 'dataTransfer', { value: { getData: () => archived.id } });
-      byId('kanban-col-inbox').dispatchEvent(drop);
-    });
-    expect(apiClient.updateTask).toHaveBeenCalledExactlyOnceWith(source.id, archived.id, { status: 'inbox', archived: false });
+    await click('board-view-tab-archive');
+    expect(byId('board-archive-view').contains(byId(`archive-row-${archived.id}`))).toBe(true);
+    await click(`archive-row-restore-${archived.id}`);
+    expect(apiClient.updateTask).toHaveBeenCalledExactlyOnceWith(source.id, archived.id, { archived: false });
+    await click('board-view-tab-board');
     expect(byId('kanban-col-inbox').contains(byId(card(archived)))).toBe(true);
   });
 
-  it.each([inboxTask, doneTask])('keeps the $id card body and anchored menu independently operable', async (task) => {
-    if (task.status === 'done') await click('toggle-done-column');
-    const trigger = byId<HTMLButtonElement>(cardMenu(task));
+  it('keeps the active card body and anchored menu independently operable and opens detail drawer from archive rows without nested buttons', async () => {
+    const trigger = byId<HTMLButtonElement>(cardMenu(inboxTask));
     expect(trigger.parentElement?.closest('button, [role="button"]')).toBeNull();
-    expect(trigger.getAttribute('aria-label')).toBe(`Actions for ${task.title}`);
+    expect(trigger.getAttribute('aria-label')).toBe(`Actions for ${inboxTask.title}`);
     vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(120, 40, 24, 24));
 
     await act(() => trigger.focus());
@@ -333,11 +329,22 @@ describe('task actions', () => {
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(trigger);
 
-    const titleButton = byId(card(task)).querySelector('h4 button');
-    expect(titleButton?.textContent).toBe(task.title);
+    const titleButton = byId(card(inboxTask)).querySelector('h4 button');
+    expect(titleButton?.textContent).toBe(inboxTask.title);
     await act(() => titleButton!.click());
     expect(query('task-detail-drawer')).not.toBeNull();
-    expect(useAppStore.getState().selectedTaskId).toBe(task.id);
+    expect(useAppStore.getState().selectedTaskId).toBe(inboxTask.id);
+    await act(() => useAppStore.setState({ selectedTaskId: null }));
+
+    // In Archive view, the row open trigger and quick restore button are independent sibling buttons
+    await click('board-view-tab-archive');
+    const openBtn = byId<HTMLButtonElement>(`archive-row-open-${doneTask.id}`);
+    const restoreBtn = byId<HTMLButtonElement>(`archive-row-restore-${doneTask.id}`);
+    expect(openBtn.contains(restoreBtn)).toBe(false);
+    expect(restoreBtn.contains(openBtn)).toBe(false);
+    await act(() => openBtn.click());
+    expect(query('task-detail-drawer')).not.toBeNull();
+    expect(useAppStore.getState().selectedTaskId).toBe(doneTask.id);
   });
 
   it('omits transfer without another workspace and restores drawer menu focus on Escape', async () => {
@@ -357,18 +364,18 @@ describe('task actions', () => {
     expect(query('task-detail-drawer')).toBeNull();
   });
 
-  it('archives from the active card and restores from the compact card', async () => {
+  it('archives from the active card and restores from the archive row', async () => {
     await openActions('card');
     await click('task-archive-button');
     expect(apiClient.updateTask).toHaveBeenCalledWith(source.id, inboxTask.id, { archived: true });
     expect(query(card(inboxTask))).toBeNull();
-    await click('toggle-done-column');
-    await click(cardMenu(inboxTask));
-    expect(byId('task-archive-button').textContent).toBe('Restore task');
-    await click('task-archive-button');
+    await click('board-view-tab-archive');
+    expect(byId(`archive-row-${inboxTask.id}`)).toBeTruthy();
+    await click(`archive-row-restore-${inboxTask.id}`);
     expect(apiClient.updateTask).toHaveBeenLastCalledWith(source.id, inboxTask.id, { archived: false });
-    expect(query(card(inboxTask))).not.toBeNull();
     expect(query('task-detail-drawer')).toBeNull();
+    await click('board-view-tab-board');
+    expect(query(card(inboxTask))).not.toBeNull();
   });
 
   it.each(['card', 'drawer'] as const)('confirms deletion from the %s and returns focus on cancel', async (origin) => {
@@ -1432,10 +1439,11 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
       }),
     );
 
-    // Expand Done section -> Done card renders quietly with zero live runtime pills
-    await click('toggle-done-column');
-    expect(byId(`task-card-${finishedTask.id}`)).toBeTruthy();
+    // Switch to Archive view -> Done task renders quietly as high-density row with zero live runtime pills
+    await click('board-view-tab-archive');
+    expect(byId(`archive-row-${finishedTask.id}`)).toBeTruthy();
     expect(query(`task-live-runtimes-${finishedTask.id}`)).toBeNull();
+    await click('board-view-tab-board');
 
     // Verify zh-CN unassigned label & live waiting_input/exited states
     await act(() =>
@@ -1930,30 +1938,24 @@ describe('Task #93 board phase-2 polish (5 refinements)', () => {
     await act(() => activeCol.dispatchEvent(dragOver));
     expect(byId('kanban-col-empty-active').textContent).toContain('松开移至');
 
-    // 5) Global full-width Done & Archived bar sits outside column 4 as a sibling of kanban-board
-    const doneBar = byId('kanban-col-done');
-    const readyCol = byId('kanban-col-ready');
-    const kanbanBoard = byId('kanban-board');
-    expect(readyCol.contains(doneBar)).toBe(false);
-    expect(boardView.contains(doneBar)).toBe(true);
-    expect(kanbanBoard.nextElementSibling).toBe(doneBar);
-    expect(doneBar.className).toContain('w-full');
-    expect(doneBar.dataset.collapsed).toBe('true');
+    // 5) Retired bottom Done bar is completely gone; top toolbar Archive tab accepts drop-to-Done and opens full-screen Archive view
+    expect(query('kanban-col-done')).toBeNull();
+    const archiveTab = byId('board-view-tab-archive');
+    expect(boardView.contains(archiveTab)).toBe(true);
 
-    // Drop on global Done bar marks task done
+    // Drop on top toolbar Archive tab marks task done
     const dropDone = new Event('drop', { bubbles: true, cancelable: true }) as Event & {
       dataTransfer: { getData: (type: string) => string };
     };
     Object.defineProperty(dropDone, 'dataTransfer', { value: { getData: () => escalatedReview.id } });
-    await act(() => doneBar.dispatchEvent(dropDone));
+    await act(() => archiveTab.dispatchEvent(dropDone));
     expect(updateTaskSpy).toHaveBeenCalledWith(escalatedReview.id, { status: 'done' });
 
-    // Expanding global Done bar preserves proportional height constraints and shows done cards + source filters
-    await click('toggle-done-column');
-    expect(doneBar.dataset.collapsed).toBe('false');
-    expect(doneBar.className).toContain('max-h-[min(42%,22rem)]');
-    expect(doneBar.className).not.toContain('max-h-[24rem]');
-    expect(byId('done-source-all')).toBeTruthy();
-    expect(doneBar.textContent).toContain(mergedDone.title);
+    // Switching to Archive tab opens full-screen high-density timeline with inline status/source filters
+    await click('board-view-tab-archive');
+    const archiveView = byId('board-archive-view');
+    expect(byId('archive-status-all')).toBeTruthy();
+    expect(byId('archive-source-select')).toBeTruthy();
+    expect(archiveView.textContent).toContain(mergedDone.title);
   });
 });

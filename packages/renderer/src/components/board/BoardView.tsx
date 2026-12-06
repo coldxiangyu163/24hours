@@ -14,7 +14,6 @@ import {
   ChevronDown,
   ChevronUp,
   CircleCheck,
-  CircleCheckBig,
   CircleDashed,
   CircleDot,
   Clock,
@@ -31,7 +30,6 @@ import {
   type Alert,
   type Task,
   type TaskPriority,
-  type TaskSource,
   type TaskStatus,
 } from '@24hours/shared';
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
@@ -47,6 +45,12 @@ import {
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { hasExternalBlockingModal } from '../common/overlayStack';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import {
+  BOARD_SOURCE_OPTIONS,
+  BoardArchiveView,
+  matchesBoardSourceFilter,
+  type ArchiveStatusFilter,
+} from './BoardArchiveView';
 import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import type { TaskActions } from './TaskActionsMenu';
 import { TaskCard } from './TaskCard';
@@ -107,18 +111,7 @@ const PRIORITY_FILTER_OPTIONS: Array<{
   { id: 'low', labelKey: 'board.filter.low' },
 ];
 
-type DoneSourceFilter = BoardSourceFilter;
-
-const DONE_SOURCE_OPTIONS: Array<{
-  id: DoneSourceFilter;
-  labelKey: TranslationKey;
-}> = [
-  { id: 'all', labelKey: 'board.doneSection.source.all' },
-  { id: 'manual', labelKey: 'board.doneSection.source.manual' },
-  { id: 'patrol', labelKey: 'board.doneSection.source.patrol' },
-  { id: 'cli', labelKey: 'board.doneSection.source.cli' },
-  { id: 'agent', labelKey: 'board.doneSection.source.agent' },
-];
+type BoardViewMode = 'board' | 'archive';
 
 const STATUS_FILTER_OPTIONS: Array<{ id: BoardStatusFilter }> = [
   { id: 'all' },
@@ -126,13 +119,8 @@ const STATUS_FILTER_OPTIONS: Array<{ id: BoardStatusFilter }> = [
   { id: 'active' },
   { id: 'review' },
   { id: 'ready' },
+  { id: 'done' },
 ];
-
-function matchesDoneSourceFilter(source: TaskSource, filter: DoneSourceFilter): boolean {
-  if (filter === 'all') return true;
-  if (filter === 'agent') return source === 'agent' || source === 'webhook';
-  return source === filter;
-}
 
 function collapseSingleLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
@@ -324,11 +312,16 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     boardSession.active = true;
     setTaskActionDialog(null);
     setAckingPatrols(false);
+    setViewMode('board');
+    setArchiveStatusFilter('all');
+    setFilterOpen(false);
     return () => {
       boardSession.active = false;
     };
   }, [boardSession]);
 
+  const [viewMode, setViewMode] = useState<BoardViewMode>('board');
+  const [archiveStatusFilter, setArchiveStatusFilter] = useState<ArchiveStatusFilter>('all');
   const [filterOpen, setFilterOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -342,7 +335,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const [search, setSearch] = useState('');
   const [priorityFilter, setPriorityFilter] = useState<'all' | TaskPriority>('all');
   const [assigneeFilter, setAssigneeFilter] = useState<'all' | 'unassigned' | string>('all');
-  const [sourceFilter, setSourceFilter] = useState<DoneSourceFilter>('all');
+  const [sourceFilter, setSourceFilter] = useState<BoardSourceFilter>('all');
   const [statusFilter, setStatusFilter] = useState<BoardStatusFilter>('all');
 
   useLayoutEffect(() => {
@@ -352,8 +345,16 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     setPriorityFilter('all');
     setAssigneeFilter('all');
     setSourceFilter(boardFilterPreset.source ?? 'all');
-    setStatusFilter(boardFilterPreset.status ?? 'all');
-    setDoneSourceFilter('all');
+    const presetStatus = boardFilterPreset.status ?? 'all';
+    setStatusFilter(presetStatus);
+    if (presetStatus === 'done') {
+      setViewMode('archive');
+      setArchiveStatusFilter('done');
+      setFilterOpen(false);
+    } else {
+      setViewMode('board');
+      setArchiveStatusFilter('all');
+    }
     if (boardFilterPreset.source === 'patrol') {
       setPatrolExpanded(true);
     }
@@ -363,9 +364,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const [patrolExpanded, setPatrolExpanded] = useState(true);
   const [ackingPatrols, setAckingPatrols] = useState(false);
 
-  const [doneExpanded, setDoneExpanded] = useState(false);
-  const [doneSourceFilter, setDoneSourceFilter] = useState<DoneSourceFilter>('all');
-
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<TaskStatus | null>(null);
   const [scrollToMergeGate, setScrollToMergeGate] = useState(false);
@@ -374,21 +372,27 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   );
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const archiveSearchInputRef = useRef<HTMLInputElement>(null);
   const filterPopoverRef = useRef<HTMLDivElement>(null);
   const filterTriggerRef = useRef<HTMLButtonElement>(null);
-  const doneToggleRef = useRef<HTMLButtonElement>(null);
+  const boardTabRef = useRef<HTMLButtonElement>(null);
+  const archiveTabRef = useRef<HTMLButtonElement>(null);
   const previousTaskActionDialog = useRef<TaskActionDialog | null>(null);
 
   useLayoutEffect(() => {
     const previous = previousTaskActionDialog.current;
     previousTaskActionDialog.current = visibleTaskActionDialog;
     if (previous && !visibleTaskActionDialog && previous.task.workspaceId === boardWorkspaceId) {
-      const focusTarget = previous.trigger.isConnected ? previous.trigger : filterTriggerRef.current;
+      const focusTarget = previous.trigger.isConnected
+        ? previous.trigger
+        : viewMode === 'archive'
+          ? archiveSearchInputRef.current
+          : filterTriggerRef.current;
       focusTarget?.focus({ preventScroll: true });
     }
-  }, [visibleTaskActionDialog, boardWorkspaceId]);
+  }, [visibleTaskActionDialog, boardWorkspaceId, viewMode]);
 
-  // Focus search input when pressing '/' outside editable fields (opening Filter popover)
+  // Focus search input when pressing '/' outside editable fields
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (newTaskModalOpen || selectedTaskId || visibleTaskActionDialog) return;
@@ -398,6 +402,11 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
 
       e.preventDefault();
+      if (viewMode === 'archive') {
+        archiveSearchInputRef.current?.focus();
+        archiveSearchInputRef.current?.select();
+        return;
+      }
       setFilterOpen(true);
       window.requestAnimationFrame(() => {
         searchInputRef.current?.focus();
@@ -406,7 +415,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [newTaskModalOpen, selectedTaskId, visibleTaskActionDialog]);
+  }, [newTaskModalOpen, selectedTaskId, visibleTaskActionDialog, viewMode]);
 
   // Leave the selected filters applied when focus moves back to the board.
   useEffect(() => {
@@ -508,7 +517,22 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     setAssigneeFilter('all');
     setSourceFilter('all');
     setStatusFilter('all');
-    setDoneSourceFilter('all');
+    setArchiveStatusFilter('all');
+  };
+
+  const switchToBoardView = () => {
+    setViewMode('board');
+    if (statusFilter === 'done') {
+      setStatusFilter('all');
+    }
+  };
+
+  const switchToArchiveView = (nextArchiveStatus?: ArchiveStatusFilter) => {
+    setFilterOpen(false);
+    setViewMode('archive');
+    if (nextArchiveStatus !== undefined) {
+      setArchiveStatusFilter(nextArchiveStatus);
+    }
   };
 
   const matchesTaskFilters = (task: Task): boolean => {
@@ -521,29 +545,28 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     ) {
       return false;
     }
-    if (!matchesDoneSourceFilter(task.source, sourceFilter)) return false;
+    if (!matchesBoardSourceFilter(task.source, sourceFilter)) return false;
     if (statusFilter !== 'all' && task.status !== statusFilter) return false;
     if (query) {
       const seqToken = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
       const hay =
-        `${task.id} ${seqToken} ${task.title} ${task.conclusion ?? ''} ${task.description} ${task.labels.join(' ')} ${task.branchName ?? ''}`.toLowerCase();
+        `${task.id} ${seqToken} ${task.title} ${task.conclusion ?? ''} ${task.mergedSha ?? ''} ${task.reviewedSha ?? ''} ${task.description} ${task.labels.join(' ')} ${task.branchName ?? ''}`.toLowerCase();
       if (!hay.includes(query)) return false;
     }
     return true;
   };
+
+  const totalActiveCount = tasks.filter((item) => !item.archived && item.status !== 'done').length;
+  const totalArchiveCount = tasks.filter((item) => item.status === 'done' || item.archived).length;
 
   // Active lanes exclude archived & done tasks
   const activeLaneTasks = tasks.filter(
     (item) => !item.archived && item.status !== 'done' && matchesTaskFilters(item),
   );
 
-  // Global Done & Archived collapsible bar at the bottom of the board
-  const allDoneAndArchivedTasks = tasks
-    .filter((item) => (item.status === 'done' || item.archived) && matchesTaskFilters(item))
-    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-
-  const visibleDoneAndArchivedTasks = allDoneAndArchivedTasks.filter((item) =>
-    matchesDoneSourceFilter(item.source, doneSourceFilter),
+  // Count matching done & archived tasks for board filter cross-link
+  const allDoneAndArchivedTasks = tasks.filter(
+    (item) => (item.status === 'done' || item.archived) && matchesTaskFilters(item),
   );
 
   const selectedTask = tasks.find((item) =>
@@ -673,6 +696,16 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     }
   };
 
+  const handleRestoreArchiveTask = (task: Task) => {
+    const currentTask = readDisplayedTask(task);
+    if (!currentTask) return;
+    if (currentTask.archived) {
+      void updateTask(currentTask.id, { archived: false });
+    } else if (currentTask.status === 'done') {
+      void updateTask(currentTask.id, { status: 'inbox' });
+    }
+  };
+
   const isDoneDropTarget = dragOverCol === 'done';
 
   return (
@@ -685,245 +718,347 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         data-testid="board-toolbar"
         className="relative flex w-full min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 overflow-x-clip border-b border-[var(--border-subtle)]/75 bg-[var(--bg-app)] px-3 py-1.5 sm:px-4"
       >
-        {/* Compact Filter & Search Popover */}
+        {/* Dual-View Segmented Switcher: Board | Archive (Archive tab doubles as drop-to-Done target) */}
         <div
-          ref={filterPopoverRef}
-          onKeyDown={(event) => {
-            if (!filterOpen || event.key !== 'Escape' || isImeComposingEvent(event.nativeEvent)) return;
-            event.preventDefault();
-            event.stopPropagation();
-            setFilterOpen(false);
-            filterTriggerRef.current?.focus();
+          role="tablist"
+          data-testid="board-view-switcher"
+          aria-label={t('board.view.switcherAria')}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
+              e.preventDefault();
+              const goArchive =
+                e.key === 'End' ||
+                (e.key !== 'Home' && viewMode === 'board');
+              if (goArchive) {
+                switchToArchiveView();
+                archiveTabRef.current?.focus();
+              } else {
+                switchToBoardView();
+                boardTabRef.current?.focus();
+              }
+            }
           }}
-          className="shrink-0 @[22rem]:relative"
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 p-0.5"
         >
           <button
+            ref={boardTabRef}
             type="button"
-            ref={filterTriggerRef}
-            data-testid="board-filter-trigger"
-            aria-expanded={filterOpen}
-            aria-haspopup="dialog"
-            onClick={() => {
-              setFilterOpen((open) => {
-                const next = !open;
-                if (next) {
-                  window.requestAnimationFrame(() => searchInputRef.current?.focus());
-                }
-                return next;
-              });
-            }}
-            title={t('board.toolbar.filterTitle')}
-            className={`focus-ring inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 text-[0.71875rem] font-medium transition ${
-              hasActiveFilter || filterOpen
-                ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] forced-colors:border-[ButtonText]'
+            role="tab"
+            data-testid="board-view-tab-board"
+            aria-selected={viewMode === 'board'}
+            tabIndex={viewMode === 'board' ? 0 : -1}
+            onClick={switchToBoardView}
+            className={`focus-ring inline-flex h-6 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm border px-2 text-[0.71875rem] font-medium transition ${
+              viewMode === 'board'
+                ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs dark:border-[var(--border-default)] dark:bg-[var(--bg-elevated)] forced-colors:border-[Highlight]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <Filter className="h-3 w-3 shrink-0" />
-            <span>{t('board.toolbar.filter')}</span>
-            {hasActiveFilter ? (
-              <span
-                data-testid="board-filter-active-dot"
-                className="h-1.5 w-1.5 rounded-full bg-rose-500"
-              />
-            ) : (
-              <kbd
-                aria-hidden="true"
-                className="font-mono-code hidden rounded border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/75 px-1 text-[0.59375rem] leading-tight text-[var(--text-faint)] @[34rem]:inline"
-              >
-                /
-              </kbd>
-            )}
+            <span>{t('board.view.board')}</span>
+            <span
+              data-testid="board-view-count-board"
+              className={`font-mono-code tabular-nums text-[0.65625rem] font-normal ${
+                viewMode === 'board' ? 'text-[var(--text-secondary)]' : 'text-[var(--text-faint)]'
+              }`}
+            >
+              {totalActiveCount}
+            </span>
           </button>
 
-          {filterOpen && (
-            <div
-              data-testid="board-filter-popover"
-              role="dialog"
-              aria-label={t('board.toolbar.filter')}
-              className="absolute inset-x-3 top-full z-30 mt-1.5 max-h-[min(75dvh,32rem)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl @[22rem]:left-0 @[22rem]:right-auto @[22rem]:w-80"
+          <button
+            ref={archiveTabRef}
+            type="button"
+            role="tab"
+            data-testid="board-view-tab-archive"
+            aria-selected={viewMode === 'archive'}
+            data-drop-active={isDoneDropTarget ? 'true' : 'false'}
+            tabIndex={viewMode === 'archive' ? 0 : -1}
+            title={isDoneDropTarget ? t('board.view.archiveDropHint') : undefined}
+            onClick={() => switchToArchiveView()}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = 'move';
+              if (dragOverCol !== 'done') setDragOverCol('done');
+            }}
+            onDragLeave={(e) => {
+              e.stopPropagation();
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setDragOverCol((cur) => (cur === 'done' ? null : cur));
+              }
+            }}
+            onDrop={(e) => {
+              e.stopPropagation();
+              handleDropOnColumn(e, 'done');
+            }}
+            className={`focus-ring inline-flex h-6 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm border px-2 text-[0.71875rem] font-medium transition ${
+              isDoneDropTarget
+                ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)] ring-1 ring-inset ring-[var(--accent-border)] forced-colors:border-[Highlight]'
+                : viewMode === 'archive'
+                  ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs dark:border-[var(--border-default)] dark:bg-[var(--bg-elevated)] forced-colors:border-[Highlight]'
+                  : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <span>{isDoneDropTarget ? t('board.view.archiveDropHint') : t('board.view.archive')}</span>
+            {!isDoneDropTarget && (
+              <span
+                data-testid="board-view-count-archive"
+                className={`font-mono-code tabular-nums text-[0.65625rem] font-normal ${
+                  viewMode === 'archive' ? 'text-[var(--text-secondary)]' : 'text-[var(--text-faint)]'
+                }`}
+              >
+                {totalArchiveCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* Compact Filter & Search Popover (Board mode only; Archive view renders its own inline toolbar) */}
+        {viewMode === 'board' && (
+          <div
+            ref={filterPopoverRef}
+            onKeyDown={(event) => {
+              if (!filterOpen || event.key !== 'Escape' || isImeComposingEvent(event.nativeEvent)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setFilterOpen(false);
+              filterTriggerRef.current?.focus();
+            }}
+            className="shrink-0 @[22rem]:relative"
+          >
+            <button
+              type="button"
+              ref={filterTriggerRef}
+              data-testid="board-filter-trigger"
+              aria-expanded={filterOpen}
+              aria-haspopup="dialog"
+              onClick={() => {
+                setFilterOpen((open) => {
+                  const next = !open;
+                  if (next) {
+                    window.requestAnimationFrame(() => searchInputRef.current?.focus());
+                  }
+                  return next;
+                });
+              }}
+              title={t('board.toolbar.filterTitle')}
+              className={`focus-ring inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 text-[0.71875rem] font-medium transition ${
+                hasActiveFilter || filterOpen
+                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                  : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] forced-colors:border-[ButtonText]'
+              }`}
             >
-                <div className="relative flex items-center">
-                  <Search
-                    aria-hidden="true"
-                    className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]"
-                  />
-                  <input
-                    ref={searchInputRef}
-                    type="text"
-                    data-testid="board-search"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder={t('board.search.placeholder')}
-                    aria-label={t('board.search.aria')}
-                    className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)] focus:outline-none"
-                  />
-                  {search && (
+              <Filter className="h-3 w-3 shrink-0" />
+              <span>{t('board.toolbar.filter')}</span>
+              {hasActiveFilter ? (
+                <span
+                  data-testid="board-filter-active-dot"
+                  className="h-1.5 w-1.5 rounded-full bg-rose-500"
+                />
+              ) : (
+                <kbd
+                  aria-hidden="true"
+                  className="font-mono-code hidden rounded border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/75 px-1 text-[0.59375rem] leading-tight text-[var(--text-faint)] @[34rem]:inline"
+                >
+                  /
+                </kbd>
+              )}
+            </button>
+
+            {filterOpen && (
+              <div
+                data-testid="board-filter-popover"
+                role="dialog"
+                aria-label={t('board.toolbar.filter')}
+                className="absolute inset-x-3 top-full z-30 mt-1.5 max-h-[min(75dvh,32rem)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl @[22rem]:left-0 @[22rem]:right-auto @[22rem]:w-80"
+              >
+                  <div className="relative flex items-center">
+                    <Search
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]"
+                    />
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      data-testid="board-search"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder={t('board.search.placeholder')}
+                      aria-label={t('board.search.aria')}
+                      className="focus-ring h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
+                    />
+                    {search && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearch('');
+                          searchInputRef.current?.focus();
+                        }}
+                        aria-label={t('board.search.clearAria')}
+                        className="focus-ring absolute right-1.5 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="mt-2.5">
+                    <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+                      {t('board.field.priority')}
+                    </div>
+                    <div
+                      role="group"
+                      aria-label={t('board.filter.priorityAria')}
+                      className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
+                    >
+                      {PRIORITY_FILTER_OPTIONS.map((opt) => {
+                        const active = priorityFilter === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            data-testid={`board-priority-${opt.id}`}
+                            aria-pressed={active}
+                            onClick={() => setPriorityFilter(opt.id)}
+                            className={`focus-ring inline-flex min-h-6 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
+                              active
+                                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {opt.dotClass && (
+                              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${opt.dotClass}`} />
+                            )}
+                            <span>{t(opt.labelKey)}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="mt-2.5">
+                    <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+                      {t('board.field.assignedPane')}
+                    </div>
+                    <div
+                      role="group"
+                      aria-label={t('board.filter.assigneeAria')}
+                      className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
+                    >
+                      {[
+                        { id: 'all', label: t('board.filter.all') },
+                        { id: 'unassigned', label: t('board.filter.unassigned') },
+                        ...workspacePanesSorted.map((pane) => ({ id: pane.id, label: pane.name })),
+                      ].map((opt) => {
+                        const active = effectiveAssigneeFilter === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            data-testid={`board-assignee-${opt.id}`}
+                            aria-pressed={active}
+                            onClick={() => setAssigneeFilter(opt.id)}
+                            className={`focus-ring inline-flex min-h-6 items-center justify-center whitespace-nowrap rounded-sm px-1.5 text-[0.6875rem] font-medium transition ${
+                              active
+                                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="mt-2.5">
+                    <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+                      {t('board.filter.sourceLabel')}
+                    </div>
+                    <div
+                      role="group"
+                      aria-label={t('board.filter.sourceAria')}
+                      className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
+                    >
+                      {BOARD_SOURCE_OPTIONS.map((opt) => {
+                        const active = sourceFilter === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            data-testid={`board-source-${opt.id}`}
+                            aria-pressed={active}
+                            onClick={() => setSourceFilter(opt.id)}
+                            className={`focus-ring inline-flex min-h-6 flex-1 items-center justify-center whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
+                              active
+                                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <span>{t(opt.labelKey)}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="mt-2.5">
+                    <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+                      {t('board.filter.statusLabel')}
+                    </div>
+                    <div
+                      role="group"
+                      aria-label={t('board.filter.statusAria')}
+                      className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
+                    >
+                      {STATUS_FILTER_OPTIONS.map((opt) => {
+                        const active = statusFilter === opt.id;
+                        const label =
+                          opt.id === 'all' ? t('board.filter.all') : getTaskStatusLabel(opt.id, locale);
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            data-testid={`board-status-${opt.id}`}
+                            aria-pressed={active}
+                            onClick={() => {
+                              setStatusFilter(opt.id);
+                              if (opt.id === 'done') {
+                                switchToArchiveView('done');
+                              }
+                            }}
+                            className={`focus-ring inline-flex min-h-6 flex-1 items-center justify-center whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
+                              active
+                                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <span>{label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {hasActiveFilter && (
                     <button
                       type="button"
+                      data-testid="board-filter-clear"
                       onClick={() => {
-                        setSearch('');
+                        clearBoardFilters();
                         searchInputRef.current?.focus();
                       }}
-                      aria-label={t('board.search.clearAria')}
-                      className="absolute right-1.5 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      className="focus-ring mt-2 w-full rounded-md py-1 text-center text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
-                      <X className="h-3 w-3" />
+                      {t('board.toolbar.clearFilters')}
                     </button>
                   )}
                 </div>
-
-                <div className="mt-2.5">
-                  <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
-                    {t('board.field.priority')}
-                  </div>
-                  <div
-                    role="group"
-                    aria-label={t('board.filter.priorityAria')}
-                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
-                  >
-                    {PRIORITY_FILTER_OPTIONS.map((opt) => {
-                      const active = priorityFilter === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          data-testid={`board-priority-${opt.id}`}
-                          aria-pressed={active}
-                          onClick={() => setPriorityFilter(opt.id)}
-                          className={`inline-flex min-h-6 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
-                            active
-                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
-                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          {opt.dotClass && (
-                            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${opt.dotClass}`} />
-                          )}
-                          <span>{t(opt.labelKey)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="mt-2.5">
-                  <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
-                    {t('board.field.assignedPane')}
-                  </div>
-                  <div
-                    role="group"
-                    aria-label={t('board.filter.assigneeAria')}
-                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
-                  >
-                    {[
-                      { id: 'all', label: t('board.filter.all') },
-                      { id: 'unassigned', label: t('board.filter.unassigned') },
-                      ...workspacePanesSorted.map((pane) => ({ id: pane.id, label: pane.name })),
-                    ].map((opt) => {
-                      const active = effectiveAssigneeFilter === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          data-testid={`board-assignee-${opt.id}`}
-                          aria-pressed={active}
-                          onClick={() => setAssigneeFilter(opt.id)}
-                          className={`inline-flex min-h-6 items-center justify-center whitespace-nowrap rounded-sm px-1.5 text-[0.6875rem] font-medium transition ${
-                            active
-                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
-                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          <span>{opt.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="mt-2.5">
-                  <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
-                    {t('board.filter.sourceLabel')}
-                  </div>
-                  <div
-                    role="group"
-                    aria-label={t('board.filter.sourceAria')}
-                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
-                  >
-                    {DONE_SOURCE_OPTIONS.map((opt) => {
-                      const active = sourceFilter === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          data-testid={`board-source-${opt.id}`}
-                          aria-pressed={active}
-                          onClick={() => setSourceFilter(opt.id)}
-                          className={`inline-flex min-h-6 flex-1 items-center justify-center whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
-                            active
-                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
-                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          <span>{t(opt.labelKey)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="mt-2.5">
-                  <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
-                    {t('board.filter.statusLabel')}
-                  </div>
-                  <div
-                    role="group"
-                    aria-label={t('board.filter.statusAria')}
-                    className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
-                  >
-                    {STATUS_FILTER_OPTIONS.map((opt) => {
-                      const active = statusFilter === opt.id;
-                      const label =
-                        opt.id === 'all' ? t('board.filter.all') : getTaskStatusLabel(opt.id, locale);
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          data-testid={`board-status-${opt.id}`}
-                          aria-pressed={active}
-                          onClick={() => setStatusFilter(opt.id)}
-                          className={`inline-flex min-h-6 flex-1 items-center justify-center whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
-                            active
-                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
-                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          <span>{label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {hasActiveFilter && (
-                  <button
-                    type="button"
-                    data-testid="board-filter-clear"
-                    onClick={() => {
-                      clearBoardFilters();
-                      searchInputRef.current?.focus();
-                    }}
-                    className="mt-2 w-full rounded-md py-1 text-center text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    {t('board.toolbar.clearFilters')}
-                  </button>
-                )}
-              </div>
-            )}
+              )}
           </div>
+        )}
 
-        {hasActiveFilter && (
+        {viewMode === 'board' && hasActiveFilter && (
           <div
             data-testid="board-active-filter-bar"
             className="flex min-w-0 max-w-full flex-[1_1_16rem] flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-secondary)]"
@@ -936,8 +1071,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 >
                   {t('board.filter.activeSourceChip', {
                     value: t(
-                      DONE_SOURCE_OPTIONS.find((opt) => opt.id === sourceFilter)?.labelKey ??
-                        'board.doneSection.source.all',
+                      BOARD_SOURCE_OPTIONS.find((opt) => opt.id === sourceFilter)?.labelKey ??
+                        'board.source.all',
                     ),
                   })}
                 </span>
@@ -997,11 +1132,10 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               <button
                 type="button"
                 data-testid="board-show-done-matches"
-                className="focus-ring rounded-sm text-[0.6875rem] font-medium text-[var(--accent-fg)] hover:underline"
+                className="focus-ring cursor-pointer rounded-sm text-[0.6875rem] font-medium text-[var(--accent-fg)] hover:underline"
                 onClick={() => {
-                  setDoneExpanded(true);
-                  setDoneSourceFilter('all');
-                  doneToggleRef.current?.focus();
+                  switchToArchiveView('all');
+                  window.requestAnimationFrame(() => archiveSearchInputRef.current?.focus());
                 }}
               >
                 {t('board.filter.showDone')}
@@ -1034,7 +1168,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 data-testid="board-attention-ready"
                 onClick={() => handleOpenMergeGate(boardReadyTasks[0]!)}
                 title={t('briefing.inspectReadyTitle', { title: boardReadyTasks[0]!.title })}
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md bg-emerald-500/12 px-2 text-[0.65625rem] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/25 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md bg-emerald-500/12 px-2 text-[0.65625rem] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/25 transition hover:bg-emerald-500/20 dark:text-emerald-300"
               >
                 <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span className="tabular-nums">
@@ -1051,7 +1185,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   name: boardBlockedPanes[0]!.name,
                   status: getPaneStatusLabel('blocked', locale),
                 })}
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-rose-500/12 px-1.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-rose-500/12 px-1.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
               >
                 <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span className="tabular-nums">
@@ -1068,7 +1202,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   name: boardWaitingPanes[0]!.name,
                   status: getPaneStatusLabel('waiting_input', locale),
                 })}
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-amber-500/12 px-1.5 text-[0.65625rem] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-amber-500/12 px-1.5 text-[0.65625rem] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
               >
                 <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span className="tabular-nums">
@@ -1084,7 +1218,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 title={t('briefing.inspectEscalatedTitle', {
                   title: boardEscalatedTasks[0]!.title,
                 })}
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-rose-500/20 bg-rose-500/[0.08] px-1.5 text-[0.65625rem] font-medium text-rose-700/90 transition hover:bg-rose-500/[0.14] dark:border-rose-400/20 dark:bg-rose-400/[0.08] dark:text-rose-300/90 dark:hover:bg-rose-400/[0.15]"
+                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-rose-500/20 bg-rose-500/[0.08] px-1.5 text-[0.65625rem] font-medium text-rose-700/90 transition hover:bg-rose-500/[0.14] dark:border-rose-400/20 dark:bg-rose-400/[0.08] dark:text-rose-300/90 dark:hover:bg-rose-400/[0.15]"
               >
                 <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span className="tabular-nums">
@@ -1151,11 +1285,45 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         </div>
       )}
 
-      {/* Kanban architectural lanes (frameless on desktop so TaskCard is the sole elevated surface) */}
-      <div
-        data-testid="kanban-board"
-        className="grid min-h-0 w-full min-w-0 flex-1 grid-cols-1 auto-rows-max content-start gap-3 overflow-x-hidden overflow-y-auto px-3 py-2.5 sm:px-4 sm:py-3 md:@[26rem]:grid-cols-2 md:@[26rem]:content-stretch md:@[26rem]:gap-x-3 md:@[26rem]:gap-y-4 lg:@[46rem]:grid-cols-4 lg:@[46rem]:auto-rows-auto lg:@[46rem]:gap-0 lg:@[46rem]:overflow-hidden lg:@[46rem]:px-[14px] lg:@[46rem]:py-3"
-      >
+      {/* Primary Stage: Full-height 4-lane Kanban Board OR Full-height High-Density Archive Timeline */}
+      {viewMode === 'archive' ? (
+        <BoardArchiveView
+          workspaceId={activeWorkspace.id}
+          tasks={tasks}
+          nowMs={nowMs}
+          selectedTaskId={selectedTaskId}
+          search={search}
+          onSearchChange={setSearch}
+          statusFilter={archiveStatusFilter}
+          onStatusFilterChange={(next) => {
+            setArchiveStatusFilter(next);
+            if (next !== 'done' && statusFilter === 'done') {
+              setStatusFilter('all');
+            }
+          }}
+          sourceFilter={sourceFilter}
+          onSourceFilterChange={setSourceFilter}
+          onClearFilters={() => {
+            setSearch('');
+            setArchiveStatusFilter('all');
+            setSourceFilter('all');
+            if (statusFilter === 'done') {
+              setStatusFilter('all');
+            }
+          }}
+          onSelectTask={(task) => {
+            setScrollToMergeGate(false);
+            setDrawerInitialAction(null);
+            setSelectedTaskId(task.id);
+          }}
+          onRestoreTask={handleRestoreArchiveTask}
+          searchInputRef={archiveSearchInputRef}
+        />
+      ) : (
+        <div
+          data-testid="kanban-board"
+          className="grid min-h-0 w-full min-w-0 flex-1 grid-cols-1 auto-rows-max content-start gap-3 overflow-x-hidden overflow-y-auto px-3 py-2.5 sm:px-4 sm:py-3 md:@[26rem]:grid-cols-2 md:@[26rem]:content-stretch md:@[26rem]:gap-x-3 md:@[26rem]:gap-y-4 lg:@[46rem]:grid-cols-4 lg:@[46rem]:auto-rows-auto lg:@[46rem]:gap-0 lg:@[46rem]:overflow-hidden lg:@[46rem]:px-[14px] lg:@[46rem]:py-3"
+        >
         {ACTIVE_COLUMNS.map((col, colIndex) => {
           const ColIcon = col.icon;
           const colTitle = getTaskStatusLabel(col.id, locale);
@@ -1411,138 +1579,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             </section>
           );
         })}
-      </div>
-
-      {/* Global Full-Width Collapsible Done & Archived Bar */}
-      <div
-        data-testid="kanban-col-done"
-        data-collapsed={doneExpanded ? 'false' : 'true'}
-        data-drop-active={isDoneDropTarget ? 'true' : 'false'}
-        onDragOver={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          e.dataTransfer.dropEffect = 'move';
-          if (dragOverCol !== 'done') setDragOverCol('done');
-        }}
-        onDragLeave={(e) => {
-          e.stopPropagation();
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-            setDragOverCol((cur) => (cur === 'done' ? null : cur));
-          }
-        }}
-        onDrop={(e) => {
-          e.stopPropagation();
-          handleDropOnColumn(e, 'done');
-        }}
-        className={`flex w-full min-w-0 shrink-0 flex-col overflow-x-hidden border-t transition-colors ${
-          isDoneDropTarget
-            ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/45 ring-1 ring-inset ring-[var(--accent-border)]'
-            : 'border-[var(--border-subtle)]/75 bg-[var(--bg-rail)]/55'
-        } ${doneExpanded ? 'max-h-[min(42%,22rem)]' : ''}`}
-      >
-        <button
-          type="button"
-          ref={doneToggleRef}
-          data-testid="toggle-done-column"
-          onClick={() => setDoneExpanded((v) => !v)}
-          aria-expanded={doneExpanded}
-          className="focus-ring flex h-8.5 w-full min-w-0 shrink-0 cursor-pointer items-center justify-between gap-2 px-3 text-left transition hover:bg-[var(--bg-hover)]/45 sm:px-4"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <CircleCheckBig
-              aria-hidden="true"
-              strokeWidth={1.75}
-              className="h-3.5 w-3.5 shrink-0 text-emerald-600/70 dark:text-emerald-400/70"
-            />
-            <span className="truncate text-[0.71875rem] font-medium text-[var(--text-secondary)]">
-              {isDoneDropTarget
-                ? t('board.doneSection.dropHint')
-                : t('board.doneSection.title')}
-            </span>
-            <span
-              className={`font-mono-code tabular-nums shrink-0 text-[0.6875rem] ${
-                visibleDoneAndArchivedTasks.length > 0
-                  ? 'text-[var(--text-muted)]'
-                  : 'text-[var(--text-faint)]/65'
-              }`}
-            >
-              {visibleDoneAndArchivedTasks.length}
-            </span>
-          </div>
-          {doneExpanded ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-          ) : (
-            <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-          )}
-        </button>
-
-        {doneExpanded && (
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-t border-[var(--border-subtle)]/65 bg-[var(--bg-app)]/70">
-            {/* Source Filter Chips */}
-            <div className="flex shrink-0 flex-wrap items-center gap-1 px-3 py-1.5 sm:px-4">
-              {DONE_SOURCE_OPTIONS.map((opt) => {
-                const active = doneSourceFilter === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    data-testid={`done-source-${opt.id}`}
-                    aria-pressed={active}
-                    onClick={() => setDoneSourceFilter(opt.id)}
-                    className={`focus-ring cursor-pointer rounded px-2 py-0.5 text-[0.65625rem] font-medium transition ${
-                      active
-                        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)]'
-                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {t(opt.labelKey)}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-2.5 sm:px-4">
-              {visibleDoneAndArchivedTasks.length === 0 ? (
-                <div className="py-3 text-center text-[0.6875rem] text-[var(--text-faint)]">
-                  {t(hasActiveFilter || doneSourceFilter !== 'all' ? 'board.filter.noMatches' : 'board.doneSection.empty')}
-                </div>
-              ) : (
-                <div className="grid auto-rows-max grid-cols-1 gap-2 md:@[26rem]:grid-cols-2 lg:@[46rem]:grid-cols-3 xl:@[68rem]:grid-cols-4">
-                  {visibleDoneAndArchivedTasks.map((task) => (
-                    <TaskCard
-                      key={task.id}
-                      task={task}
-                      taskActions={taskActions}
-                      workspaceId={activeWorkspace.id}
-                      defaultBranch={activeWorkspace.defaultBranch}
-                      reviewMode={activeWorkspace.reviewMode}
-                      activeReviewRequestRound={latestReviewRequestRoundByTaskId.get(task.id)}
-                      panes={activeWorkspace.panes}
-                      paneRuntimes={panes}
-                      paneStatusSince={paneStatusSince}
-                      nowMs={nowMs}
-                      isSelected={selectedTaskId === task.id}
-                      isDragging={draggingTaskId === task.id}
-                      hasDevPane={Boolean(devPane)}
-                      hasReviewPane={Boolean(reviewPane)}
-                      onClick={() => {
-                        setScrollToMergeGate(false);
-                        setSelectedTaskId(task.id);
-                      }}
-                      onDragStart={(id) => setDraggingTaskId(id)}
-                      onDragEnd={() => {
-                        setDraggingTaskId(null);
-                        setDragOverCol(null);
-                      }}
-                      onJumpToPane={jumpToPane}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {selectedTask && (
         <TaskDetailDrawer

@@ -459,6 +459,26 @@ body,
   }
 }
 
+/* Archive row quick-restore stays quiet at rest only when hover is supported,
+   remaining visible on touch/no-hover devices, keyboard focus, and forced-colors. */
+@media (hover: hover) {
+  .archive-row-restore {
+    opacity: 0;
+  }
+
+  .archive-row:hover .archive-row-restore,
+  .archive-row:focus-within .archive-row-restore,
+  .archive-row-restore:focus-visible {
+    opacity: 1;
+  }
+}
+
+@media (forced-colors: active) {
+  .archive-row-restore {
+    opacity: 1;
+  }
+}
+
 /* Ultra-subtle hairline scrollbars */
 * {
   scrollbar-width: thin;

@@ -768,13 +768,15 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(topbar).toContain('data-testid="topbar-new-task"');
     expect(topbar).toContain('>任务<');
 
-    // 4 main kanban columns + global full-width collapsible Done & Archived bottom bar
+    // 4 main kanban columns + top dual-view switcher (Board | Archive), no bottom kanban-col-done bar
     expect(html).toContain('待分配');
     expect(html).toContain('进行中');
     expect(html).toContain('评审中');
     expect(html).toContain('待合并');
-    expect(html).toContain('已完成与归档');
-    expect(html).toContain('data-testid="kanban-col-done"');
+    expect(html).toContain('data-testid="board-view-switcher"');
+    expect(html).toContain('data-testid="board-view-tab-archive"');
+    expect(html).toContain('归档');
+    expect(html).not.toContain('data-testid="kanban-col-done"');
 
     // Inbox built-in 24h patrol findings sub-section
     expect(html).toContain('data-testid="inbox-patrol-section"');

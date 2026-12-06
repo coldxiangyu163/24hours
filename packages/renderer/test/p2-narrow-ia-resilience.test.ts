@@ -385,19 +385,18 @@ describe('P2 narrow-viewport IA and error resilience', () => {
     expect(readyCol.dataset.empty).toBe('true');
     expect(readyCol.dataset.collapsedSingleCol).toBe('true');
 
-    const doneCol = byTestId('kanban-col-done');
-    expect(doneCol.dataset.collapsed).toBe('true');
+    // Bottom Done bar is retired (100% height for active lanes); top switcher toggles full-screen Archive view
+    expect(host.querySelector('[data-testid="kanban-col-done"]')).toBeNull();
+    expect(byTestId('board-view-tab-board').getAttribute('aria-selected')).toBe('true');
+    expect(byTestId('board-view-count-archive').textContent).toBe('1');
 
     await act(async () => {
-      byTestId('toggle-done-column').click();
+      byTestId('board-view-tab-archive').click();
     });
 
-    expect(doneCol.dataset.collapsed).toBe('false');
-    const tokens = doneCol.className.split(/\s+/);
-    expect(tokens).toContain('max-h-[min(42%,22rem)]');
-    expect(tokens).not.toContain('max-h-[24rem]');
-    expect(tokens).not.toContain('max-h-[48%]');
-    expect(doneCol.textContent).toContain(doneTask.title);
+    expect(byTestId('board-view-tab-archive').getAttribute('aria-selected')).toBe('true');
+    const archiveView = byTestId('board-archive-view');
+    expect(archiveView.textContent).toContain(doneTask.title);
   });
 
   it('3) DeleteTaskDialog stays open with task title, error, cancel, and in-place retry when deletion fails, then closes and returns to board on retry success', async () => {
