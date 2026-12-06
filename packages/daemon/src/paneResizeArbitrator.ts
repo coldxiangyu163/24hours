@@ -61,6 +61,15 @@ export class PaneResizeArbitrator {
     return Boolean(owner && hasValidSize(owner));
   }
 
+  private hasOtherActiveClient(state: PaneViewportState, clientId: string): boolean {
+    for (const [otherId, entry] of state.clients) {
+      if (otherId !== clientId && entry.active) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private electActiveOwner(state: PaneViewportState): ArbitratedPtySize | null {
     let bestId: string | undefined;
     let bestEntry: (ClientPaneViewport & ArbitratedPtySize) | undefined;
@@ -89,6 +98,7 @@ export class PaneResizeArbitrator {
     rows: number,
     active = true,
     claim = false,
+    prefit = false,
   ): ArbitratedPtySize | null {
     const state = this.getOrCreatePane(paneId);
     const entry = this.getOrCreateClient(state, clientId, active);
@@ -97,6 +107,20 @@ export class PaneResizeArbitrator {
     entry.active = active;
 
     if (!active) {
+      if (!prefit) {
+        return null;
+      }
+      // Settled offscreen pre-fit NEVER marks the client active and NEVER preempts
+      // another client's ownership or active view. It applies ONLY when this client
+      // already owns the pane (and no other client is active) OR when no client owns
+      // the pane and no other client is active.
+      const otherClientActive = this.hasOtherActiveClient(state, clientId);
+      if (state.activeOwnerId === clientId && !otherClientActive) {
+        return { cols, rows };
+      }
+      if (!this.hasOwner(state) && !otherClientActive) {
+        return { cols, rows };
+      }
       return null;
     }
 
@@ -202,5 +226,18 @@ export class PaneResizeArbitrator {
 
   getActiveOwner(paneId: string): string | undefined {
     return this.panes.get(paneId)?.activeOwnerId;
+  }
+
+  /**
+   * Returns client IDs currently viewing `paneId` (`active: true`), ordered from
+   * most-recently-active to oldest, for secondary display-facts lookup when no owner is set.
+   */
+  getActiveClients(paneId: string): string[] {
+    const state = this.panes.get(paneId);
+    if (!state) return [];
+    return Array.from(state.clients.entries())
+      .filter(([, entry]) => entry.active)
+      .sort((a, b) => b[1].lastActiveSeq - a[1].lastActiveSeq)
+      .map(([clientId]) => clientId);
   }
 }

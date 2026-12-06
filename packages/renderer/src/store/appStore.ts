@@ -545,7 +545,7 @@ export interface AdapterModelsState {
 
 const pendingModelRequests = new Map<AdapterId, Promise<void>>();
 
-export const MAX_WARM_WORKSPACES = 3;
+export const MAX_WARM_WORKSPACES = 6;
 
 export interface WorkspacePaneViewState {
   focusedPaneId: string | null;
@@ -603,6 +603,7 @@ export interface AppState {
   pendingSquadNewPane: boolean;
   railCollapsed: boolean;
   sidebarResizing: boolean;
+  companionDrawerResizing: boolean;
   windowFullScreen: boolean;
   paneLayout: PaneLayoutMode;
   activePaneTab: string | null;
@@ -695,6 +696,7 @@ export interface AppState {
   consumePendingSquadNewPane: () => void;
   toggleRailCollapsed: () => void;
   setSidebarResizing: (resizing: boolean) => void;
+  setCompanionDrawerResizing: (resizing: boolean) => void;
   setWindowFullScreen: (fullScreen: boolean) => void;
   setPaneLayout: (layout: PaneLayoutMode) => void;
   setActivePaneTab: (tab: string | null) => void;
@@ -2325,6 +2327,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   pendingSquadNewPane: false,
   railCollapsed: readStorage(STORAGE_KEYS.railCollapsed) === '1',
   sidebarResizing: false,
+  companionDrawerResizing: false,
   windowFullScreen: false,
   paneLayout: (readStorage(STORAGE_KEYS.paneLayout) as PaneLayoutMode) || 'autopilot',
   activePaneTab: null,
@@ -2541,6 +2544,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSidebarResizing: (sidebarResizing) => {
     if (get().sidebarResizing !== sidebarResizing) {
       set({ sidebarResizing });
+    }
+  },
+
+  setCompanionDrawerResizing: (companionDrawerResizing) => {
+    if (get().companionDrawerResizing !== companionDrawerResizing) {
+      set({ companionDrawerResizing });
     }
   },
 

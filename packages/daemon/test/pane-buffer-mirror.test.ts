@@ -185,7 +185,7 @@ describe('Task #29: TerminalMirror text export (visible, recent, unwrapped)', ()
     try {
       stalled.write('never acknowledged', 1);
       const timedOut = stalled.readLines(1, { mode: 'unwrapped', lines: 10 });
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(1_500);
       await expect(timedOut).resolves.toBeNull();
     } finally {
       stalled.dispose();

@@ -130,9 +130,312 @@ const FIRST_FIT_LIMIT_MS = 600;
 const FIT_MISMATCH_COL_THRESHOLD = 4;
 const FIT_MISMATCH_ROW_THRESHOLD = 2;
 const WINDOW_RESIZE_CLAIM_DEBOUNCE_MS = 120;
+export const OFFSCREEN_PREFIT_DEBOUNCE_MS = 400;
 const REPLAY_MASK_TIMEOUT_MS = 1500;
 const MAX_SCROLL_ANCHOR_LINES = 48;
 const MAX_PERSISTED_PANE_SCROLL_ENTRIES = 64;
+
+// Defense-in-depth filter for terminal replies exclusively answered by the daemon
+// (OSC 10/11/12 color replies & CSI 4/6 pixel-size replies) so client/server double-reply
+// is impossible even if an xterm build emits one before parser interception.
+// eslint-disable-next-line no-control-regex
+const SERVER_HANDLED_PROTOCOL_REPLY_RE =
+  /\x1b\](?:10|11|12);[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[46];[0-9;]+t/g;
+
+export function stripServerHandledProtocolReplies(data: string): string {
+  if (!data || !data.includes('\x1b')) return data;
+  return data.replace(SERVER_HANDLED_PROTOCOL_REPLY_RE, '');
+}
+
+// eslint-disable-next-line no-control-regex
+const REPLAY_ESCAPE_INTRODUCER_RE = /[\x1b\x90\x98\x9b\x9d-\x9f]/g;
+const DEC_SYNC_OUTPUT_BEGIN = '\x1b[?2026h';
+const DEC_SYNC_OUTPUT_END = '\x1b[?2026l';
+
+const enum ReplayEscapeState {
+  Ground,
+  Escape,
+  EscapeIntermediate,
+  CsiEntry,
+  CsiParam,
+  CsiIntermediate,
+  CsiIgnore,
+  Osc,
+  OscEsc,
+  DcsEntry,
+  DcsParam,
+  DcsIntermediate,
+  DcsIgnore,
+  DcsData,
+  DcsEsc,
+  IgnoredString,
+  IgnoredStringEsc,
+}
+
+function replayIntroducerState(code: number): ReplayEscapeState {
+  switch (code) {
+    case 0x1b:
+      return ReplayEscapeState.Escape;
+    case 0x90:
+      return ReplayEscapeState.DcsEntry;
+    case 0x9b:
+      return ReplayEscapeState.CsiEntry;
+    case 0x9d:
+      return ReplayEscapeState.Osc;
+    case 0x98:
+    case 0x9e:
+    case 0x9f:
+      return ReplayEscapeState.IgnoredString;
+    default:
+      return ReplayEscapeState.Ground;
+  }
+}
+
+/**
+ * Wraps a same-size snapshot payload with an in-stream RIS (`\x1bc`) and DEC Synchronized
+ * Output (`\x1b[?2026h` ... `\x1b[?2026l`) so xterm.js resets and repopulates the screen
+ * atomically in one stream without exposing an intermediate blank frame. If the snapshot
+ * ends with an incomplete escape sequence (captured mid-sequence by TerminalMirror), the
+ * closing `\x1b[?2026l` is inserted cleanly before that trailing incomplete sequence.
+ */
+export function buildAtomicSnapshotPayload(chunk: string): string {
+  let state = ReplayEscapeState.Ground;
+  let openStart = -1;
+
+  for (let i = 0; i < chunk.length; i += 1) {
+    if (state === ReplayEscapeState.Ground) {
+      REPLAY_ESCAPE_INTRODUCER_RE.lastIndex = i;
+      if (!REPLAY_ESCAPE_INTRODUCER_RE.test(chunk)) break;
+      i = REPLAY_ESCAPE_INTRODUCER_RE.lastIndex - 1;
+      state = replayIntroducerState(chunk.charCodeAt(i));
+      openStart = i;
+      continue;
+    }
+
+    const code = chunk.charCodeAt(i);
+
+    if (
+      state === ReplayEscapeState.OscEsc ||
+      state === ReplayEscapeState.DcsEsc ||
+      state === ReplayEscapeState.IgnoredStringEsc
+    ) {
+      if (code === 0x5c) {
+        // ST (`ESC \`) cleanly finishes the string sequence.
+        state = ReplayEscapeState.Ground;
+        openStart = -1;
+        continue;
+      }
+      // ESC followed by anything other than `\` replaced the interrupted string sequence.
+      openStart = i - 1;
+      state = ReplayEscapeState.Escape;
+      // Fall through to handle `code` from Escape state.
+    }
+
+    if (code === 0x18 || code === 0x1a) {
+      state = ReplayEscapeState.Ground;
+      openStart = -1;
+      continue;
+    }
+
+    if (code === 0x1b) {
+      if (state === ReplayEscapeState.Osc) {
+        state = ReplayEscapeState.OscEsc;
+      } else if (state === ReplayEscapeState.DcsData || state === ReplayEscapeState.DcsIgnore) {
+        state = ReplayEscapeState.DcsEsc;
+      } else if (state === ReplayEscapeState.IgnoredString) {
+        state = ReplayEscapeState.IgnoredStringEsc;
+      } else {
+        state = ReplayEscapeState.Escape;
+        openStart = i;
+      }
+      continue;
+    }
+
+    if (code >= 0x80 && code < 0xa0) {
+      const nextIntro = replayIntroducerState(code);
+      state = nextIntro;
+      openStart = nextIntro === ReplayEscapeState.Ground ? -1 : i;
+      continue;
+    }
+
+    if (state === ReplayEscapeState.Osc) {
+      if (code === 0x07) {
+        state = ReplayEscapeState.Ground;
+        openStart = -1;
+      }
+      continue;
+    }
+    if (
+      state === ReplayEscapeState.DcsData ||
+      state === ReplayEscapeState.DcsIgnore ||
+      state === ReplayEscapeState.IgnoredString
+    ) {
+      continue;
+    }
+    if (code < 0x20 || code === 0x7f) continue;
+    if (code >= 0xa0) {
+      if (state !== ReplayEscapeState.CsiIgnore) {
+        state = ReplayEscapeState.Ground;
+        openStart = -1;
+      }
+      continue;
+    }
+
+    switch (state) {
+      case ReplayEscapeState.Escape:
+        switch (code) {
+          case 0x50:
+            state = ReplayEscapeState.DcsEntry;
+            break;
+          case 0x5b:
+            state = ReplayEscapeState.CsiEntry;
+            break;
+          case 0x5d:
+            state = ReplayEscapeState.Osc;
+            break;
+          case 0x58:
+          case 0x5e:
+          case 0x5f:
+            state = ReplayEscapeState.IgnoredString;
+            break;
+          default:
+            if (code < 0x30) {
+              state = ReplayEscapeState.EscapeIntermediate;
+            } else {
+              state = ReplayEscapeState.Ground;
+              openStart = -1;
+            }
+            break;
+        }
+        break;
+      case ReplayEscapeState.EscapeIntermediate:
+        if (code >= 0x30) {
+          state = ReplayEscapeState.Ground;
+          openStart = -1;
+        }
+        break;
+      case ReplayEscapeState.CsiEntry:
+      case ReplayEscapeState.CsiParam:
+        if (code < 0x30) {
+          state = ReplayEscapeState.CsiIntermediate;
+        } else if (code < 0x3c || (code < 0x40 && state === ReplayEscapeState.CsiEntry)) {
+          state = ReplayEscapeState.CsiParam;
+        } else if (code < 0x40) {
+          state = ReplayEscapeState.CsiIgnore;
+        } else {
+          state = ReplayEscapeState.Ground;
+          openStart = -1;
+        }
+        break;
+      case ReplayEscapeState.CsiIntermediate:
+        if (code >= 0x30) {
+          if (code < 0x40) {
+            state = ReplayEscapeState.CsiIgnore;
+          } else {
+            state = ReplayEscapeState.Ground;
+            openStart = -1;
+          }
+        }
+        break;
+      case ReplayEscapeState.CsiIgnore:
+        if (code >= 0x40) {
+          state = ReplayEscapeState.Ground;
+          openStart = -1;
+        }
+        break;
+      case ReplayEscapeState.DcsEntry:
+      case ReplayEscapeState.DcsParam:
+        if (code < 0x30) {
+          state = ReplayEscapeState.DcsIntermediate;
+        } else if (code < 0x3c || (code < 0x40 && state === ReplayEscapeState.DcsEntry)) {
+          state = ReplayEscapeState.DcsParam;
+        } else if (code < 0x40) {
+          state = ReplayEscapeState.DcsIgnore;
+        } else {
+          state = ReplayEscapeState.DcsData;
+        }
+        break;
+      case ReplayEscapeState.DcsIntermediate:
+        if (code >= 0x30) {
+          state = code < 0x40 ? ReplayEscapeState.DcsIgnore : ReplayEscapeState.DcsData;
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  if (state === ReplayEscapeState.Ground || openStart < 0) {
+    return `\x1bc${DEC_SYNC_OUTPUT_BEGIN}${chunk}${DEC_SYNC_OUTPUT_END}`;
+  }
+  const safePrefix = chunk.slice(0, openStart);
+  const incompleteTail = chunk.slice(openStart);
+  return `\x1bc${DEC_SYNC_OUTPUT_BEGIN}${safePrefix}${DEC_SYNC_OUTPUT_END}${incompleteTail}`;
+}
+
+function readTerminalDeviceCellSize(term: Terminal): { cellWidth?: number; cellHeight?: number } {
+  try {
+    const core = (
+      term as Terminal & {
+        _core?: {
+          _renderService?: {
+            dimensions?: {
+              device?: { cell?: { width?: number; height?: number } };
+              css?: { cell?: { width?: number; height?: number } };
+            };
+          };
+        };
+      }
+    )._core;
+    const dims = core?._renderService?.dimensions;
+    const devW = dims?.device?.cell?.width;
+    const devH = dims?.device?.cell?.height;
+    if (
+      typeof devW === 'number' &&
+      Number.isFinite(devW) &&
+      devW >= 1 &&
+      typeof devH === 'number' &&
+      Number.isFinite(devH) &&
+      devH >= 1
+    ) {
+      return {
+        cellWidth: Math.max(1, Math.min(256, Math.round(devW))),
+        cellHeight: Math.max(1, Math.min(256, Math.round(devH))),
+      };
+    }
+    const cssW = dims?.css?.cell?.width;
+    const cssH = dims?.css?.cell?.height;
+    const dpr = readDevicePixelRatio();
+    if (
+      typeof cssW === 'number' &&
+      Number.isFinite(cssW) &&
+      cssW > 0 &&
+      typeof cssH === 'number' &&
+      Number.isFinite(cssH) &&
+      cssH > 0
+    ) {
+      return {
+        cellWidth: Math.max(1, Math.min(256, Math.round(cssW * dpr))),
+        cellHeight: Math.max(1, Math.min(256, Math.round(cssH * dpr))),
+      };
+    }
+  } catch {
+    // ignore private xterm metric inspection errors
+  }
+  return {};
+}
+
+function syncTerminalDisplayFacts(term: Terminal, presetId: ReturnType<typeof useAppStore.getState>['themePreset']): void {
+  const preset = getThemePreset(presetId);
+  const { cellWidth, cellHeight } = readTerminalDeviceCellSize(term);
+  wsClient.syncDisplayFacts({
+    fg: preset.xtermTheme.foreground,
+    bg: preset.xtermTheme.background,
+    cursor: preset.xtermTheme.cursor,
+    ...(cellWidth !== undefined ? { cellWidth } : {}),
+    ...(cellHeight !== undefined ? { cellHeight } : {}),
+  });
+}
 
 interface SavedTerminalScrollState {
   pid: number | null;
@@ -497,6 +800,9 @@ export function TerminalView({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scheduleFitRef = useRef<((settleLayout?: boolean) => void) | null>(null);
   const fitWithFreshMetricsRef = useRef<(() => void) | null>(null);
+  const scheduleOffscreenPrefitRef = useRef<((refresh?: boolean) => void) | null>(null);
+  const cancelOffscreenPrefitRef = useRef<(() => void) | null>(null);
+  const offscreenPrefitDirtyRef = useRef<boolean>(false);
   const resolvedTerminalFontCssRef = useRef<string>(DEFAULT_TERMINAL_FONT_FAMILY);
   const cancelPendingResizeRef = useRef<(() => void) | null>(null);
   const pauseForHideRef = useRef<(() => void) | null>(null);
@@ -577,6 +883,8 @@ export function TerminalView({
   const [devicePixelRatio, setDevicePixelRatio] = useState<number>(readDevicePixelRatio);
   const effectivelyVisible = isPaneVisible && isDocumentVisible;
   const effectivelyVisibleRef = useRef<boolean>(effectivelyVisible);
+  const isPaneVisibleRef = useRef<boolean>(isPaneVisible);
+  const isDocumentVisibleRef = useRef<boolean>(isDocumentVisible);
 
   useEffect(() => {
     setIsStreamingPaused(wsClient.isPtyStreamingPaused());
@@ -674,9 +982,15 @@ export function TerminalView({
     const onVisibilityChange = () => {
       const documentVisible = readDocumentVisible();
       const visible = isPaneVisible && documentVisible;
+      isPaneVisibleRef.current = isPaneVisible;
+      isDocumentVisibleRef.current = documentVisible;
+      if (!documentVisible || visible) {
+        cancelOffscreenPrefitRef.current?.();
+      }
       if (effectivelyVisibleRef.current !== visible) {
         effectivelyVisibleRef.current = visible;
         if (visible) {
+          offscreenPrefitDirtyRef.current = false;
           wsClient.setPaneVisibility(paneId, true, { send: false });
           restoreSavedScrollRef.current?.(false);
           scheduleFitRef.current?.(true);
@@ -700,6 +1014,7 @@ export function TerminalView({
     isLayoutDraggingRef.current = isLayoutDragging;
     if (isLayoutDragging) {
       cancelPendingResizeRef.current?.();
+      cancelOffscreenPrefitRef.current?.();
     }
   }, [isLayoutDragging]);
 
@@ -824,7 +1139,29 @@ export function TerminalView({
     term.loadAddon(fitAddon);
     term.loadAddon(searchAddon);
     term.loadAddon(webLinksAddon);
+    // Daemon is the single authoritative responder for OSC 10/11/12 & CSI 14t/16t queries;
+    // consume matching queries locally so xterm.js never emits duplicate responses.
+    const parserDisposables: Array<{ dispose(): void }> = [];
+    if (typeof term.parser?.registerOscHandler === 'function') {
+      for (const oscCode of [10, 11, 12] as const) {
+        parserDisposables.push(
+          term.parser.registerOscHandler(oscCode, (data) => {
+            const parts = data.split(';');
+            return parts.length > 0 && parts.every((part) => part === '?');
+          }),
+        );
+      }
+    }
+    if (typeof term.parser?.registerCsiHandler === 'function') {
+      parserDisposables.push(
+        term.parser.registerCsiHandler({ final: 't' }, (params) => {
+          const op = params[0];
+          return op === 14 || op === 16;
+        }),
+      );
+    }
     term.open(container);
+    syncTerminalDisplayFacts(term, initialState.themePreset);
 
     termRef.current = term;
     searchAddonRef.current = searchAddon;
@@ -1257,11 +1594,86 @@ export function TerminalView({
         }
         syncGridOverflow();
         syncFitMismatch();
+        syncTerminalDisplayFacts(term, useAppStore.getState().themePreset);
         return size;
       } catch {
         // ignore layout race
       }
     };
+
+    let offscreenPrefitTimer: number | null = null;
+    const cancelOffscreenPrefit = () => {
+      if (offscreenPrefitTimer !== null) {
+        window.clearTimeout(offscreenPrefitTimer);
+        offscreenPrefitTimer = null;
+      }
+    };
+    const runOffscreenPrefit = () => {
+      offscreenPrefitTimer = null;
+      if (
+        cancelled ||
+        isPaneVisibleRef.current ||
+        !isDocumentVisibleRef.current ||
+        isLayoutDraggingRef.current ||
+        wsClient.isPtyStreamingPaused() ||
+        !container.offsetWidth ||
+        !container.offsetHeight
+      ) {
+        return;
+      }
+      offscreenPrefitDirtyRef.current = false;
+      try {
+        if (refreshMetrics) {
+          const currentFontCss = resolvedTerminalFontCssRef.current;
+          term.options.fontFamily =
+            term.options.fontFamily === currentFontCss ? `${currentFontCss} ` : currentFontCss;
+          sharedAtlasInvalidatedRef.current = false;
+          clearTerminalTextureAtlas(term, paneId);
+          refreshMetrics = false;
+        }
+        const proposed = fitAddon.proposeDimensions();
+        if (!proposed || !Number.isInteger(proposed.cols) || !Number.isInteger(proposed.rows)) {
+          return;
+        }
+        if (proposed.rows < MIN_PTY_DIMENSION) return;
+        const size: PtySize = {
+          cols: Math.min(MAX_PTY_COLS, Math.max(MIN_PTY_DIMENSION, proposed.cols)),
+          rows: Math.min(MAX_PTY_ROWS, proposed.rows),
+        };
+        lastContainerSizeRef.current = size;
+        syncTerminalDisplayFacts(term, useAppStore.getState().themePreset);
+        const lastSize = lastSizeRef.current;
+        const authSize = authoritativeSizeRef.current;
+        const matchesLast = Boolean(lastSize && lastSize.cols === size.cols && lastSize.rows === size.rows);
+        const matchesAuth = !authSize || (authSize.cols === size.cols && authSize.rows === size.rows);
+        if (matchesLast && matchesAuth) {
+          return;
+        }
+        if (wsClient.sendPrefitResize(paneId, size.cols, size.rows) && hasSubscribedRef.current) {
+          lastSizeRef.current = size;
+          boxCollapsedWhileHidden = false;
+        }
+      } catch {
+        // ignore offscreen measurement race
+      }
+    };
+    const scheduleOffscreenPrefit = (markRefresh = false) => {
+      if (markRefresh) refreshMetrics = true;
+      if (
+        cancelled ||
+        isPaneVisibleRef.current ||
+        !isDocumentVisibleRef.current ||
+        wsClient.isPtyStreamingPaused()
+      ) {
+        return;
+      }
+      offscreenPrefitDirtyRef.current = true;
+      cancelOffscreenPrefit();
+      if (isLayoutDraggingRef.current) return;
+      offscreenPrefitTimer = window.setTimeout(runOffscreenPrefit, OFFSCREEN_PREFIT_DEBOUNCE_MS);
+    };
+    scheduleOffscreenPrefitRef.current = scheduleOffscreenPrefit;
+    cancelOffscreenPrefitRef.current = cancelOffscreenPrefit;
 
     let unsubscribePty: (() => void) | null = null;
     let subscriptionGeneration = 0;
@@ -1270,7 +1682,19 @@ export function TerminalView({
       if (replayParsing) return;
       replayParsing = true;
       pendingReplayScrollRestore = true;
-      if (replay?.chunk) {
+      const matchesCurrentGrid = Boolean(
+        replay?.size &&
+        replay.size.cols === term.cols &&
+        replay.size.rows === term.rows,
+      );
+      const needsScrollJumpMask =
+        awaitingInitialReplayRestore ||
+        needsScrollRestore ||
+        Boolean(savedScrollRef.current && !savedScrollRef.current.atBottom);
+      const shouldMaskReplay = Boolean(
+        replay?.chunk && (!matchesCurrentGrid || needsScrollJumpMask),
+      );
+      if (shouldMaskReplay) {
         beginReplayMask();
       }
       resetOpQueue();
@@ -1288,8 +1712,26 @@ export function TerminalView({
           return;
         }
 
-        term.reset();
-        if (current.size) term.resize(current.size.cols ?? term.cols, current.size.rows ?? term.rows);
+        const canAtomicInStreamReset = Boolean(
+          current.chunk &&
+            !replayMaskActive &&
+            current.size &&
+            current.size.cols === term.cols &&
+            current.size.rows === term.rows,
+        );
+        if (!canAtomicInStreamReset) {
+          if (current.chunk && !replayMaskActive) {
+            beginReplayMask();
+          }
+          term.reset();
+          if (current.size) {
+            const targetCols = current.size.cols ?? term.cols;
+            const targetRows = current.size.rows ?? term.rows;
+            if (term.cols !== targetCols || term.rows !== targetRows) {
+              term.resize(targetCols, targetRows);
+            }
+          }
+        }
 
         const finishReplay = () => {
           replayParsing = false;
@@ -1317,11 +1759,41 @@ export function TerminalView({
             }
             return;
           }
+          const currentMatchesGrid = Boolean(
+            current.size &&
+            current.size.cols === term.cols &&
+            current.size.rows === term.rows &&
+            (!lastSizeRef.current ||
+              (lastSizeRef.current.cols === term.cols && lastSizeRef.current.rows === term.rows)) &&
+            (!authoritativeSizeRef.current ||
+              (authoritativeSizeRef.current.cols === term.cols &&
+                authoritativeSizeRef.current.rows === term.rows)),
+          );
+          if (
+            currentMatchesGrid &&
+            !replayMaskActive &&
+            !needsVisibilityRestore &&
+            !refreshMetrics &&
+            !pendingClaimRef.current &&
+            !pendingWindowResizeClaimRef.current &&
+            !needsScrollJumpMask
+          ) {
+            const completedReplay = replay;
+            replay = null;
+            finalizeReplayScroll();
+            if (completedReplay) {
+              for (const chunk of completedReplay.tail) enqueueWrite(chunk);
+            }
+            return;
+          }
           scheduleFit();
         };
         if (current.chunk) {
           reportOutputPresence(true);
-          term.write(current.chunk, finishReplay);
+          term.write(
+            canAtomicInStreamReset ? buildAtomicSnapshotPayload(current.chunk) : current.chunk,
+            finishReplay,
+          );
         } else {
           if (!current.tail.some((c) => c.length > 0)) {
             reportOutputPresence(false);
@@ -1559,7 +2031,11 @@ export function TerminalView({
     const fitWithFreshMetrics = () => {
       if (cancelled) return;
       refreshMetrics = true;
-      scheduleFit();
+      if (effectivelyVisibleRef.current) {
+        scheduleFit();
+      } else {
+        scheduleOffscreenPrefit(true);
+      }
     };
     fitWithFreshMetricsRef.current = fitWithFreshMetrics;
     const fonts = document.fonts;
@@ -1603,6 +2079,9 @@ export function TerminalView({
         clearWindowClaimTimer();
         pendingWindowResizeClaimRef.current = false;
         windowResizeStartSizeRef.current = null;
+        if (!cancelled && !effectivelyVisibleRef.current) {
+          scheduleOffscreenPrefit();
+        }
         return;
       }
       if (!windowResizeStartSizeRef.current) {
@@ -1744,7 +2223,10 @@ export function TerminalView({
       if (!effectivelyVisibleRef.current) {
         if (!container.offsetWidth || !container.offsetHeight) {
           boxCollapsedWhileHidden = true;
+          cancelOffscreenPrefit();
+          return;
         }
+        scheduleOffscreenPrefit();
         return;
       }
       if (isLayoutDraggingRef.current) return;
@@ -1759,12 +2241,16 @@ export function TerminalView({
 
     const dataDisposable = term.onData((data) => {
       if (!effectivelyVisibleRef.current) return;
-      wsClient.sendInput(paneId, data, true);
+      const sanitized = stripServerHandledProtocolReplies(data);
+      if (!sanitized) return;
+      wsClient.sendInput(paneId, sanitized, true);
     });
 
     return () => {
       cancelled = true;
       cancelledRef.current = true;
+      cancelOffscreenPrefit();
+      offscreenPrefitDirtyRef.current = false;
       unsubscribeStore();
       stopStreaming();
       lastContainerSizeRef.current = null;
@@ -1782,11 +2268,20 @@ export function TerminalView({
       }
       scheduleFitRef.current = null;
       fitWithFreshMetricsRef.current = null;
+      scheduleOffscreenPrefitRef.current = null;
+      cancelOffscreenPrefitRef.current = null;
       cancelPendingResizeRef.current = null;
       pauseForHideRef.current = null;
       restoreSavedScrollRef.current = null;
       stopStreamingRef.current = null;
       observer.disconnect();
+      for (const disposable of parserDisposables) {
+        try {
+          disposable.dispose();
+        } catch {
+          // ignore
+        }
+      }
       searchResultsDisposable.dispose();
       scrollDisposable.dispose();
       writeParsedDisposable.dispose();
@@ -2066,6 +2561,7 @@ export function TerminalView({
         term.refresh(0, term.rows - 1);
       }
     }
+    syncTerminalDisplayFacts(term, themePreset);
   }, [paneId, themePreset, terminalFontWeight]);
 
   useEffect(() => {
@@ -2081,7 +2577,12 @@ export function TerminalView({
       term.options.fontSize = terminalFontSize;
       sharedAtlasInvalidatedRef.current = false;
       clearTerminalTextureAtlas(term, paneId);
-      scheduleFitRef.current?.();
+      syncTerminalDisplayFacts(term, useAppStore.getState().themePreset);
+      if (effectivelyVisibleRef.current) {
+        scheduleFitRef.current?.();
+      } else {
+        scheduleOffscreenPrefitRef.current?.();
+      }
     }
   }, [paneId, terminalFontSize]);
 
@@ -2093,9 +2594,14 @@ export function TerminalView({
       term.options.lineHeight = terminalLineHeight;
       sharedAtlasInvalidatedRef.current = false;
       clearTerminalTextureAtlas(term, paneId);
-      scheduleFitRef.current?.();
-      if (term.rows > 0) {
-        term.refresh(0, term.rows - 1);
+      syncTerminalDisplayFacts(term, useAppStore.getState().themePreset);
+      if (effectivelyVisibleRef.current) {
+        scheduleFitRef.current?.();
+        if (term.rows > 0) {
+          term.refresh(0, term.rows - 1);
+        }
+      } else {
+        scheduleOffscreenPrefitRef.current?.();
       }
     }
   }, [paneId, terminalLineHeight]);
@@ -2170,7 +2676,11 @@ export function TerminalView({
 
   // Let visibility changes and committed split layouts reach the DOM before measuring.
   useEffect(() => {
-    if (effectivelyVisible && !isLayoutDragging) scheduleFitRef.current?.(true);
+    if (effectivelyVisible && !isLayoutDragging) {
+      scheduleFitRef.current?.(true);
+    } else if (!effectivelyVisible && !isLayoutDragging && offscreenPrefitDirtyRef.current) {
+      scheduleOffscreenPrefitRef.current?.();
+    }
   }, [effectivelyVisible, layoutKey, isLayoutDragging]);
 
   useEffect(() => {

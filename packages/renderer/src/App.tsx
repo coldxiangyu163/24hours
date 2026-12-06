@@ -5,6 +5,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { wsClient } from './api/ws';
 import { LOCALE_STORAGE_KEY, normalizeLocale } from './i18n';
 import { syncNativeWindowTheme, useAppStore } from './store/appStore';
+import { getThemePreset } from './theme/presets';
 import { hasOpenOverlay } from './components/common/overlayStack';
 import { SidebarRail } from './components/layout/SidebarRail';
 import {
@@ -90,6 +91,7 @@ function hasVisibleModal(excludedContainer?: HTMLElement | null): boolean {
 export function App() {
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const themePreset = useAppStore((s) => s.themePreset);
   const railCollapsed = useAppStore((s) => s.railCollapsed);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
@@ -133,6 +135,15 @@ export function App() {
     desktop.addEventListener('change', closeOnDesktop);
     return () => desktop.removeEventListener('change', closeOnDesktop);
   }, [mobileNavOpen]);
+
+  useEffect(() => {
+    const preset = getThemePreset(themePreset);
+    wsClient.syncDisplayFacts({
+      fg: preset.xtermTheme.foreground,
+      bg: preset.xtermTheme.background,
+      cursor: preset.xtermTheme.cursor,
+    });
+  }, [themePreset]);
 
   // Sync Electron bridge daemon info (if running inside Electron) & native menu navigation
   useEffect(() => {

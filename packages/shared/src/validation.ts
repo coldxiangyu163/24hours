@@ -1285,6 +1285,12 @@ export function isValidPtySize(cols: unknown, rows: unknown): boolean {
     isPositiveInt(rows) && rows >= MIN_PTY_DIMENSION && rows <= MAX_PTY_ROWS;
 }
 
+const HEX_COLOR_6_RE = /^#[0-9a-fA-F]{6}$/;
+
+function isValidDisplayCellDimension(value: unknown): boolean {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 256;
+}
+
 export function isWsClientMessage(value: unknown): value is WsClientMessage {
   if (!isRecord(value) || typeof value.type !== 'string') return false;
   if (!(WS_CLIENT_MESSAGE_TYPES as readonly string[]).includes(value.type)) return false;
@@ -1297,7 +1303,9 @@ export function isWsClientMessage(value: unknown): value is WsClientMessage {
         isNonEmptyString(value.paneId) &&
         isValidPtySize(value.cols, value.rows) &&
         (value.active === undefined || typeof value.active === 'boolean') &&
-        (value.claim === undefined || typeof value.claim === 'boolean')
+        (value.claim === undefined || typeof value.claim === 'boolean') &&
+        (value.prefit === undefined || typeof value.prefit === 'boolean') &&
+        !(value.prefit === true && (value.active !== false || value.claim === true))
       );
     case 'pty:visibility':
       return (
@@ -1317,6 +1325,17 @@ export function isWsClientMessage(value: unknown): value is WsClientMessage {
       return isNonEmptyString(value.paneId);
     case 'workspace:subscribe':
       return isNonEmptyString(value.workspaceId);
+    case 'client:display':
+      return (
+        typeof value.fg === 'string' &&
+        HEX_COLOR_6_RE.test(value.fg) &&
+        typeof value.bg === 'string' &&
+        HEX_COLOR_6_RE.test(value.bg) &&
+        typeof value.cursor === 'string' &&
+        HEX_COLOR_6_RE.test(value.cursor) &&
+        (value.cellWidth === undefined || isValidDisplayCellDimension(value.cellWidth)) &&
+        (value.cellHeight === undefined || isValidDisplayCellDimension(value.cellHeight))
+      );
     case 'ping':
       return typeof value.ts === 'number';
     default:

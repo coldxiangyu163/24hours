@@ -146,6 +146,7 @@ export function ChangesCompanionDrawer({
   );
   const openCompanionDrawer = useAppStore((s) => s.openCompanionDrawer);
   const setChangesDrawerOpen = useAppStore((s) => s.setChangesDrawerOpen);
+  const setCompanionDrawerResizing = useAppStore((s) => s.setCompanionDrawerResizing);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
 
@@ -604,6 +605,7 @@ export function ChangesCompanionDrawer({
     const startWidth = effectiveDrawerWidth;
     let latestWidth = startWidth;
     setIsResizing(true);
+    setCompanionDrawerResizing(true);
 
     const onPointerMove = (moveEvent: PointerEvent) => {
       latestWidth = clampCompanionDrawerWidth(
@@ -615,7 +617,6 @@ export function ChangesCompanionDrawer({
 
     const finish = () => {
       cleanup();
-      setIsResizing(false);
       const saved = saveCompanionDrawerWidth(latestWidth, readViewportWidth());
       setDrawerWidth(saved);
     };
@@ -625,6 +626,8 @@ export function ChangesCompanionDrawer({
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
       dragCleanupRef.current = null;
+      setIsResizing(false);
+      setCompanionDrawerResizing(false);
     };
 
     dragCleanupRef.current = cleanup;

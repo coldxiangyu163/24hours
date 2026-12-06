@@ -2,6 +2,7 @@ import {
   API_ROUTES,
   isValidPtySize,
   parseWsServerEvent,
+  type TerminalDisplayFacts,
   type WsClientMessage,
   type WsServerEvent,
 } from '@24hours/shared';
@@ -128,6 +129,7 @@ export class DaemonWsClient {
     PtySize & { sentGeneration: number | null; claimPending?: boolean }
   >();
   private paneVisibility = new Map<string, boolean>();
+  private displayFacts: TerminalDisplayFacts | null = null;
   private resyncInFlight = new Set<string>();
   private resizeGeneration = 0;
   private paneCache = new Map<string, PaneCache>();
@@ -343,6 +345,64 @@ export class DaemonWsClient {
     this.send({ type: 'pty:input', paneId, data, fromHuman });
   }
 
+  /**
+   * Synchronizes terminal theme colors and device-pixel cell dimensions to the daemon
+   * for server-side OSC 10/11/12 & CSI 14t/16t responses. Deduplicated on value equality;
+   * never triggers `pty:resize`.
+   */
+  syncDisplayFacts(facts: TerminalDisplayFacts): boolean {
+    const prev = this.displayFacts;
+    const merged: TerminalDisplayFacts = {
+      fg: facts.fg,
+      bg: facts.bg,
+      cursor: facts.cursor,
+      ...(facts.cellWidth !== undefined
+        ? { cellWidth: facts.cellWidth }
+        : prev?.cellWidth !== undefined
+          ? { cellWidth: prev.cellWidth }
+          : {}),
+      ...(facts.cellHeight !== undefined
+        ? { cellHeight: facts.cellHeight }
+        : prev?.cellHeight !== undefined
+          ? { cellHeight: prev.cellHeight }
+          : {}),
+    };
+    if (
+      prev &&
+      prev.fg === merged.fg &&
+      prev.bg === merged.bg &&
+      prev.cursor === merged.cursor &&
+      prev.cellWidth === merged.cellWidth &&
+      prev.cellHeight === merged.cellHeight
+    ) {
+      return false;
+    }
+    this.displayFacts = merged;
+    return this.send({
+      type: 'client:display',
+      ...merged,
+    });
+  }
+
+  /**
+   * Sends a settled offscreen pre-fit resize (`active: false, prefit: true`) for a hidden
+   * tab slot or warm background workspace pane. Never marks the pane active and never claims
+   * multi-client ownership.
+   */
+  sendPrefitResize(paneId: string, cols: number, rows: number): boolean {
+    if (!isValidPtySize(cols, rows)) return false;
+    if (this.ptyStreamingPaused) return false;
+    if (this.paneVisibility.get(paneId) !== false) return false;
+    return this.send({
+      type: 'pty:resize',
+      paneId,
+      cols,
+      rows,
+      active: false,
+      prefit: true,
+    });
+  }
+
   sendResize(
     paneId: string,
     cols: number,
@@ -474,6 +534,9 @@ export class DaemonWsClient {
       this.send({ type: 'workspace:subscribe', workspaceId: '*' });
       if (this.subscribedWorkspaceId && this.subscribedWorkspaceId !== '*') {
         this.send({ type: 'workspace:subscribe', workspaceId: this.subscribedWorkspaceId });
+      }
+      if (this.displayFacts) {
+        this.send({ type: 'client:display', ...this.displayFacts });
       }
       // Re-subscribe all active terminals unless PTY streaming is paused while hidden
       if (!this.ptyStreamingPaused) {

@@ -115,7 +115,7 @@ describe('mirror parser sequence', () => {
     try {
       mirror.write('unacknowledged output', 1);
       const snapshot = mirror.snapshot(1);
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(1_500);
       await expect(snapshot).resolves.toBeNull();
     } finally {
       mirror.dispose();

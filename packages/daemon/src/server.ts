@@ -58,6 +58,7 @@ import {
   type ReportPaneStatusRequest,
   type Task,
   type TaskAttachmentSource,
+  type TerminalDisplayFacts,
   type UploadAttachmentResponse,
   type WorkspaceConfig,
   type WorkspaceGitCommitsScope,
@@ -79,6 +80,7 @@ import { DaemonHttpError } from './errors.js';
 import { GitManager } from './gitManager.js';
 import { Orchestrator } from './orchestrator.js';
 import { PaneResizeArbitrator } from './paneResizeArbitrator.js';
+import { resolveEffectiveDisplayFacts } from './terminalQueryResponder.js';
 import { PatrolEngine } from './patrolEngine.js';
 import { PtyManager, isTerminalProtocolResponse } from './ptyManager.js';
 import { CliScanner } from './scanner.js';
@@ -157,9 +159,9 @@ interface WsClientState {
 }
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-const PTY_SNAPSHOT_TIMEOUT_MS = 1_000;
-const MAX_PENDING_PTY_CHARS = 512 * 1024;
-const MAX_PENDING_PTY_CHUNKS = 1_024;
+const PTY_SNAPSHOT_TIMEOUT_MS = 1_500;
+const MAX_PENDING_PTY_CHARS = 1024 * 1024;
+const MAX_PENDING_PTY_CHUNKS = 4_096;
 
 /**
  * Returns true if `host` refers to a local loopback interface (`127.x.x.x`, `localhost`, `::1`).
@@ -523,7 +525,26 @@ export async function startDaemonServer(
 
   const clients = new Set<WsClientState>();
   const resizeArbitrator = new PaneResizeArbitrator();
+  const clientDisplayFacts = new Map<string, TerminalDisplayFacts>();
+  let lastKnownDisplayFacts: TerminalDisplayFacts | undefined;
   let nextWsClientSeq = 0;
+
+  const resolvePaneDisplayFacts = (paneId: string): TerminalDisplayFacts => {
+    const ownerId = resizeArbitrator.getActiveOwner(paneId);
+    if (ownerId) {
+      const ownerFacts = clientDisplayFacts.get(ownerId);
+      if (ownerFacts) {
+        return resolveEffectiveDisplayFacts(ownerFacts, lastKnownDisplayFacts);
+      }
+    }
+    for (const activeClientId of resizeArbitrator.getActiveClients(paneId)) {
+      const activeFacts = clientDisplayFacts.get(activeClientId);
+      if (activeFacts) {
+        return resolveEffectiveDisplayFacts(activeFacts, lastKnownDisplayFacts);
+      }
+    }
+    return resolveEffectiveDisplayFacts(lastKnownDisplayFacts);
+  };
 
   // Lightweight bounded in-memory idempotency cache for POST /api/workspaces/:id/tasks
   // so client retries after a dropped response never create duplicate cards (no DB migration).
@@ -683,6 +704,7 @@ export async function startDaemonServer(
     inlineAutomatedMaxBytes: options.inlineAutomatedMaxBytes,
     inlineAutomatedMaxLines: options.inlineAutomatedMaxLines,
     shortTmpDirManager,
+    resolvePaneDisplayFacts,
     callbacks: {
       onData: (ev) => {
         const wsEvent: WsPtyDataEvent = {
@@ -2550,6 +2572,7 @@ export async function startDaemonServer(
         discardPtySubscription(clientState, paneId);
       }
       clients.delete(clientState);
+      clientDisplayFacts.delete(clientState.id);
       for (const { paneId, size } of resizeArbitrator.removeClient(clientState.id)) {
         ptyManager.resize(paneId, size.cols, size.rows);
       }
@@ -2571,6 +2594,28 @@ export async function startDaemonServer(
         case 'ping':
           sendWs(ws, { type: 'pong', ts: msg.ts });
           break;
+
+        case 'client:display': {
+          const prev = clientDisplayFacts.get(clientState.id) ?? lastKnownDisplayFacts;
+          const nextFacts: TerminalDisplayFacts = {
+            fg: msg.fg,
+            bg: msg.bg,
+            cursor: msg.cursor,
+            ...(msg.cellWidth !== undefined
+              ? { cellWidth: msg.cellWidth }
+              : prev?.cellWidth !== undefined
+                ? { cellWidth: prev.cellWidth }
+                : {}),
+            ...(msg.cellHeight !== undefined
+              ? { cellHeight: msg.cellHeight }
+              : prev?.cellHeight !== undefined
+                ? { cellHeight: prev.cellHeight }
+                : {}),
+          };
+          clientDisplayFacts.set(clientState.id, nextFacts);
+          lastKnownDisplayFacts = nextFacts;
+          break;
+        }
 
         case 'workspace:subscribe': {
           clientState.workspaceSubs.add(msg.workspaceId);
@@ -2683,6 +2728,7 @@ export async function startDaemonServer(
             msg.rows,
             msg.active !== false,
             msg.claim === true,
+            msg.prefit === true,
           );
           if (nextSize) {
             ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);

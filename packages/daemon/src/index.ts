@@ -126,6 +126,15 @@ export {
 export { MIRROR_SCROLLBACK_LINES, type PaneSnapshot } from './terminalMirror.js';
 export { PaneResizeArbitrator, type ArbitratedPtySize } from './paneResizeArbitrator.js';
 export {
+  DEFAULT_TERMINAL_DISPLAY_FACTS,
+  TerminalQueryParser,
+  buildTerminalQueryReply,
+  formatHexColorAsOscRgb,
+  resolveEffectiveDisplayFacts,
+  type OscColorQueryCode,
+  type TerminalQuery,
+} from './terminalQueryResponder.js';
+export {
   GitManager,
   cloneWorktreePathZeroCopy,
   parseGitPorcelainZ,
