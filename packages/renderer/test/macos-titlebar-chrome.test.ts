@@ -506,7 +506,7 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
       },
     });
     try {
-      expect(prePaintCalls).toEqual([{ theme: 'dark', backgroundColor: '#232a2e' }]);
+      expect(prePaintCalls).toEqual([{ theme: 'dark', backgroundColor: '#21282c' }]);
     } finally {
       page.window.close();
     }

@@ -96,12 +96,12 @@
 }
 
 [data-theme='everforest-dark'] {
-  --bg-app: #232a2e;
-  --bg-rail: #272e33;
-  --bg-surface: #2d353b;
+  --bg-app: #21282c;
+  --bg-rail: #262e33;
+  --bg-surface: #2b3339;
   --bg-elevated: #343f44;
   --bg-hover: #3d484d;
-  --bg-terminal: #2d353b;
+  --bg-terminal: #1e2426;
   --border-default: #475258;
   --text-primary: #d3c6aa;
   --text-secondary: #bdc3b0;
@@ -118,7 +118,7 @@
   --bg-surface: #202232;
   --bg-elevated: #292d41;
   --bg-hover: #343a50;
-  --bg-terminal: #1a1b26;
+  --bg-terminal: #13141c;
   --text-primary: #c0caf5;
   --text-secondary: #a9b1d6;
   --text-muted: #98a4c6;
@@ -134,7 +134,7 @@
   --bg-surface: #1e1e2e;
   --bg-elevated: #29293b;
   --bg-hover: #313244;
-  --bg-terminal: #1e1e2e;
+  --bg-terminal: #14141f;
   --text-primary: #cdd6f4;
   --text-secondary: #bac2de;
   --text-muted: #a6adc8;
@@ -150,7 +150,7 @@
   --bg-surface: #323946;
   --bg-elevated: #3b4252;
   --bg-hover: #434c5e;
-  --bg-terminal: #2e3440;
+  --bg-terminal: #222731;
   --text-primary: #eceff4;
   --text-secondary: #d8dee9;
   --text-muted: #b1becf;
@@ -166,7 +166,7 @@
   --bg-surface: #282828;
   --bg-elevated: #32302f;
   --bg-hover: #3c3836;
-  --bg-terminal: #282828;
+  --bg-terminal: #1d2021;
   --text-primary: #ebdbb2;
   --text-secondary: #d5c4a1;
   --text-muted: #bdae93;

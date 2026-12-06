@@ -108,20 +108,45 @@ describe('shell and terminal presets', () => {
     }
   });
 
-  it.each(THEME_PRESETS)('$id keeps small sidebar and card labels (--text-muted / --text-faint) at AA contrast on rail and surface', (preset) => {
+  it.each(THEME_PRESETS)('$id keeps small sidebar, card, and terminal-header labels (--text-muted / --text-faint / --text-secondary) at AA contrast on rail, surface, and terminal', (preset) => {
     const color = shellColors(preset);
-    for (const surface of ['--bg-rail', '--bg-surface']) {
-      for (const text of ['--text-muted', '--text-faint']) {
+    for (const surface of ['--bg-rail', '--bg-surface', '--bg-terminal']) {
+      for (const text of ['--text-secondary', '--text-muted', '--text-faint']) {
         expect(contrast(color(text), color(surface)), `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
       }
     }
   });
 
-  it('keeps the classic terminal backgrounds of the named presets', () => {
-    expect(getThemePreset('tokyo-night').xtermTheme.background).toBe('#1a1b26');
-    expect(getThemePreset('catppuccin-mocha').xtermTheme.background).toBe('#1e1e2e');
-    expect(getThemePreset('nord').xtermTheme.background).toBe('#2e3440');
-    expect(getThemePreset('gruvbox-dark').xtermTheme.background).toBe('#282828');
+  it.each(THEME_PRESETS.filter((p) => p.appearance === 'dark'))(
+    '$id enforces dark deep-well luminance hierarchy (luminance(--bg-terminal) < luminance(--bg-rail)) and byte-identical bootstrap',
+    (preset) => {
+      const color = shellColors(preset);
+      const terminalBg = color('--bg-terminal');
+      const railBg = color('--bg-rail');
+      expect(terminalBg).toBe(preset.xtermTheme.background);
+      expect(color('--bg-app')).toBe(preset.appBackground);
+      expect(luminance(terminalBg), `${preset.id} terminal darker than rail`).toBeLessThan(
+        luminance(railBg),
+      );
+      expect(contrast(preset.xtermTheme.foreground, terminalBg)).toBeGreaterThanOrEqual(11);
+      expect(contrast(preset.xtermTheme.brightBlack, terminalBg)).toBeGreaterThanOrEqual(4.5);
+
+      const html = readFileSync(join(import.meta.dirname, '../index.html'), 'utf8');
+      expect(html).toContain(`'${preset.id}': ['dark', '${preset.appBackground}']`);
+    },
+  );
+
+  it('sets deep-well terminal backgrounds on the named dark presets while keeping light presets unchanged', () => {
+    expect(getThemePreset('everforest-dark').xtermTheme.background).toBe('#1e2426');
+    expect(getThemePreset('tokyo-night').xtermTheme.background).toBe('#13141c');
+    expect(getThemePreset('catppuccin-mocha').xtermTheme.background).toBe('#14141f');
+    expect(getThemePreset('nord').xtermTheme.background).toBe('#222731');
+    expect(getThemePreset('gruvbox-dark').xtermTheme.background).toBe('#1d2021');
+    expect(getThemePreset('gruvbox-dark').xtermTheme.black).toBe('#1d2021');
+    expect(getThemePreset('dark').xtermTheme.background).toBe('#14161a');
+    expect(getThemePreset('obsidian').xtermTheme.background).toBe('#0d0e11');
+    expect(getThemePreset('light').xtermTheme.background).toBe('#fafafa');
+    expect(getThemePreset('everforest-light').xtermTheme.background).toBe('#fdf6e3');
   });
 
   it('paints a saved light preset before React updates the default dark class', () => {
@@ -133,22 +158,25 @@ describe('shell and terminal presets', () => {
     expect(getComputedStyle(root).getPropertyValue('--bg-terminal').trim()).toBe('#14161a');
   });
 
-  it('preserves Everforest Dark classic normal ANSI palette with luminous bright tier', () => {
+  it('preserves Everforest Dark Hard deep-well palette with high-contrast foreground and luminous bright tier', () => {
     const preset = getThemePreset('everforest-dark');
     expect(preset.xtermTheme).toMatchObject({
-      background: '#2d353b', foreground: '#d3c6aa', cursor: '#d3c6aa',
-      selectionBackground: '#3d484d', selectionForeground: '#d3c6aa',
+      background: '#1e2426', foreground: '#d9ded8', cursor: '#d9ded8',
+      selectionBackground: '#3d484d', selectionForeground: '#d9ded8',
     });
+    expect(contrast(preset.xtermTheme.foreground, preset.xtermTheme.background)).toBeGreaterThanOrEqual(11.5);
+    expect(contrast(preset.xtermTheme.brightWhite, preset.xtermTheme.background)).toBeGreaterThanOrEqual(11.5);
+    expect(contrast(preset.xtermTheme.brightBlack, preset.xtermTheme.background)).toBeGreaterThanOrEqual(4.8);
     expect(ansiSlots.slice(0, 8).map((slot) => preset.xtermTheme[slot])).toEqual([
-      '#2d353b', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa',
+      '#1e2426', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa',
     ]);
     expect(ansiSlots.slice(8, 16).map((slot) => preset.xtermTheme[slot])).toEqual([
-      '#96a39a', '#f29b9d', '#bfd997', '#ecd29c', '#9dd4cc', '#e6b4cc', '#9fd9ad', '#ebe2cc',
+      '#869095', '#f29b9d', '#bfd997', '#ecd29c', '#9dd4cc', '#e6b4cc', '#9fd9ad', '#eceee9',
     ]);
     const color = shellColors(preset);
     expect(color('--border-default')).toBe('#475258');
-    expect(['--bg-app', '--bg-rail', '--bg-surface', '--bg-elevated', '--bg-hover', '--accent-fg'].map(color)).toEqual([
-      '#232a2e', '#272e33', '#2d353b', '#343f44', '#3d484d', '#a7c080',
+    expect(['--bg-app', '--bg-rail', '--bg-surface', '--bg-elevated', '--bg-hover', '--bg-terminal', '--accent-fg'].map(color)).toEqual([
+      '#21282c', '#262e33', '#2b3339', '#343f44', '#3d484d', '#1e2426', '#a7c080',
     ]);
   });
 
