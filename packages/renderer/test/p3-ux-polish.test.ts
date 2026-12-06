@@ -407,7 +407,7 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     );
   });
 
-  it('5) Multi-line paste in BoardView quick-create & NewTaskModal shows checklist preview and retries only failed rows without duplicating succeeded cards', async () => {
+  it('5) Multi-line paste in NewTaskModal shows checklist preview and retries only failed rows without duplicating succeeded cards', async () => {
     const wsA = makeWorkspace('ws-a', 'Alpha');
     const wsB = makeWorkspace('ws-b', 'Beta');
     const handoffTask = vi.fn().mockResolvedValue(true);
@@ -435,22 +435,18 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
       handoffTask,
     });
 
-    await act(async () => root.render(createElement(BoardView, { newTaskModalOpen: false })));
+    const onCloseFirst = vi.fn();
+    await act(async () =>
+      root.render(createElement(NewTaskModal, { open: true, onClose: onCloseFirst })),
+    );
 
-    // Paste 3 lines into single-line quick-create input -> opens checklist preview modal immediately
-    const quickInput = byId<HTMLInputElement>('board-quick-create-input');
-    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
-    Object.defineProperty(pasteEvent, 'clipboardData', {
-      value: {
-        files: [],
-        getData: (type: string) =>
-          type === 'text/plain' ? '1. First task\n- Second task\n3) Third task' : '',
-      },
-    });
-    await act(async () => {
-      quickInput.dispatchEvent(pasteEvent);
-    });
-    expect(pasteEvent.defaultPrevented).toBe(true);
+    // Enter 3 lines into NewTaskModal description and switch to batch checklist preview
+    await setControlValue(
+      byId<HTMLTextAreaElement>('task-desc-input'),
+      '1. First task\n- Second task\n3) Third task',
+    );
+    expect(byId('new-task-batch-preview-toggle').textContent).toContain('3');
+    await clickId('new-task-batch-preview-toggle');
 
     // Verify checklist preview shows exact count (3), target workspace selector, and dispatch mode selector
     expect(byId('batch-task-count').textContent).toContain('3');
@@ -472,6 +468,7 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     expect(byId('batch-task-partial-banner').textContent).toContain('2 / 3');
     expect(byId('batch-task-retry-failed').textContent).toContain('1');
     expect(createTaskSpy).toHaveBeenCalledTimes(3);
+    expect(onCloseFirst).not.toHaveBeenCalled();
 
     // Retry ONLY failed row (line 2) -> line 1 & line 3 MUST NOT be recreated!
     await clickId('batch-task-retry-failed');
@@ -482,15 +479,18 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
       'Third task',
       'Second task',
     ]);
-    expect(q('[data-testid="batch-task-modal"]')).toBeNull();
+    expect(onCloseFirst).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().tasks.map((task) => task.title)).toEqual([
       'Second task',
       'Third task',
       'First task',
     ]);
 
-    // Path B: NewTaskModal keeps single-task default for multiline text and offers 1-click batch preview
+    // Path B: Reopen NewTaskModal and test 1-click Queue-only batch creation
     const onClose = vi.fn();
+    await act(async () =>
+      root.render(createElement(NewTaskModal, { open: false, onClose })),
+    );
     await act(async () =>
       root.render(createElement(NewTaskModal, { open: true, onClose })),
     );
@@ -534,20 +534,13 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
       handoffTask,
     });
 
-    await act(async () => root.render(createElement(BoardView, { newTaskModalOpen: false })));
-
-    const quickInput = byId<HTMLInputElement>('board-quick-create-input');
-    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
-    Object.defineProperty(pasteEvent, 'clipboardData', {
-      value: {
-        files: [],
-        getData: (type: string) =>
-          type === 'text/plain' ? 'Queue Item 1\nQueue Item 2\nQueue Item 3' : '',
-      },
-    });
-    await act(async () => {
-      quickInput.dispatchEvent(pasteEvent);
-    });
+    const onClose = vi.fn();
+    await act(async () => root.render(createElement(NewTaskModal, { open: true, onClose })));
+    await setControlValue(
+      byId<HTMLTextAreaElement>('task-desc-input'),
+      'Queue Item 1\nQueue Item 2\nQueue Item 3',
+    );
+    await clickId('new-task-batch-preview-toggle');
 
     // Default dispatch dropdown is 'dev', but user explicitly clicks "Queue 3 only" ('none')
     expect(byId<HTMLSelectElement>('batch-task-dispatch-select').value).toBe('dev');
@@ -572,7 +565,7 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     expect(retryAttemptLine2?.status).toBe('inbox');
     expect(retryAttemptLine2?.clientRequestId).toBe(firstAttemptLine2?.clientRequestId);
     expect(handoffTask).not.toHaveBeenCalled();
-    expect(q('[data-testid="batch-task-modal"]')).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('6) PatrolsView inspector displays exact seconds + timezone and run history rows have distinct accessible names within the same minute', async () => {

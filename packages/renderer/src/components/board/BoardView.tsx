@@ -4,9 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
-  type ClipboardEvent,
   type DragEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -21,10 +19,7 @@ import {
   CircleDot,
   Clock,
   Filter,
-  Loader2,
   LoaderCircle,
-  Paperclip,
-  Plus,
   Radar,
   Search,
   Send,
@@ -35,7 +30,6 @@ import {
   shouldEscalateReview,
   type Alert,
   type Task,
-  type TaskAttachment,
   type TaskPriority,
   type TaskSource,
   type TaskStatus,
@@ -50,19 +44,9 @@ import {
   getTaskStatusLabel,
   shortSha,
 } from '../../utils/format';
-import {
-  hasClipboardFileOrImage,
-  inspectDroppedNativeAttachments,
-  isFileDragEvent,
-  mergeAttachments,
-  pickNativeAttachments,
-  readNativeAttachmentsOnPaste,
-} from '../../utils/nativeAttachments';
 import { isImeComposingEvent } from '../../utils/shortcuts';
-import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { hasExternalBlockingModal } from '../common/overlayStack';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
-import { BatchTaskChecklistModal, parseBatchTaskLines } from './BatchTaskChecklist';
 import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import type { TaskActions } from './TaskActionsMenu';
 import { TaskCard } from './TaskCard';
@@ -143,8 +127,6 @@ const STATUS_FILTER_OPTIONS: Array<{ id: BoardStatusFilter }> = [
   { id: 'review' },
   { id: 'ready' },
 ];
-
-const QUICK_CREATE_DISABLED_CLASSES = 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] forced-colors:border-[GrayText] forced-colors:text-[GrayText]';
 
 function matchesDoneSourceFilter(source: TaskSource, filter: DoneSourceFilter): boolean {
   if (filter === 'all') return true;
@@ -317,7 +299,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
   const boardFilterPreset = useAppStore((s) => s.boardFilterPreset);
   const consumeBoardFilterPreset = useAppStore((s) => s.consumeBoardFilterPreset);
-  const createTask = useAppStore((s) => s.createTask);
   const updateTask = useAppStore((s) => s.updateTask);
   const deleteTask = useAppStore((s) => s.deleteTask);
   const transferTask = useAppStore((s) => s.transferTask);
@@ -329,44 +310,24 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [taskActionDialog, setTaskActionDialog] = useState<TaskActionDialog | null>(null);
-  const [quickTitle, setQuickTitle] = useState('');
-  const [quickAttachments, setQuickAttachments] = useState<TaskAttachment[]>([]);
-  const [quickLocalUploadCount, setQuickLocalUploadCount] = useState(0);
-  const [quickStripUploading, setQuickStripUploading] = useState(false);
-  const [quickDragOver, setQuickDragOver] = useState(false);
-  const [quickCreateMode, setQuickCreateMode] = useState<'queue' | 'dispatch' | null>(null);
-  const [batchSeedLines, setBatchSeedLines] = useState<string[] | null>(null);
-  const quickWorkspaceId = activeWorkspace?.id === activeWorkspaceId ? activeWorkspaceId : null;
-  const visibleTaskActionDialog = taskActionDialog?.task.workspaceId === quickWorkspaceId
+  const boardWorkspaceId = activeWorkspace?.id === activeWorkspaceId ? activeWorkspaceId : null;
+  const visibleTaskActionDialog = taskActionDialog?.task.workspaceId === boardWorkspaceId
     ? taskActionDialog
     : null;
-  // Each visit owns its callbacks, including a return to the same workspace.
-  const quickDraft = useMemo(
-    () => ({
-      workspaceId: quickWorkspaceId,
-      active: false,
-      creating: false,
-      uploadingCount: 0,
-      stripUploading: false,
-    }),
-    [quickWorkspaceId],
+  // Each visit owns its async callbacks, including a return to the same workspace.
+  const boardSession = useMemo(
+    () => ({ workspaceId: boardWorkspaceId, active: false }),
+    [boardWorkspaceId],
   );
 
   useLayoutEffect(() => {
-    quickDraft.active = true;
-    setQuickTitle('');
-    setQuickAttachments([]);
-    setQuickLocalUploadCount(0);
-    setQuickStripUploading(false);
-    setQuickDragOver(false);
-    setQuickCreateMode(null);
-    setBatchSeedLines(null);
+    boardSession.active = true;
     setTaskActionDialog(null);
     setAckingPatrols(false);
     return () => {
-      quickDraft.active = false;
+      boardSession.active = false;
     };
-  }, [quickDraft]);
+  }, [boardSession]);
 
   const [filterOpen, setFilterOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -383,11 +344,10 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const [assigneeFilter, setAssigneeFilter] = useState<'all' | 'unassigned' | string>('all');
   const [sourceFilter, setSourceFilter] = useState<DoneSourceFilter>('all');
   const [statusFilter, setStatusFilter] = useState<BoardStatusFilter>('all');
-  const [quickFocused, setQuickFocused] = useState(false);
 
   useLayoutEffect(() => {
-    if (!boardFilterPreset || !quickWorkspaceId) return;
-    if (boardFilterPreset.workspaceId !== quickWorkspaceId) return;
+    if (!boardFilterPreset || !boardWorkspaceId) return;
+    if (boardFilterPreset.workspaceId !== boardWorkspaceId) return;
     setSearch('');
     setPriorityFilter('all');
     setAssigneeFilter('all');
@@ -398,7 +358,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       setPatrolExpanded(true);
     }
     consumeBoardFilterPreset(boardFilterPreset.seq);
-  }, [boardFilterPreset, consumeBoardFilterPreset, quickWorkspaceId]);
+  }, [boardFilterPreset, consumeBoardFilterPreset, boardWorkspaceId]);
 
   const [patrolExpanded, setPatrolExpanded] = useState(true);
   const [ackingPatrols, setAckingPatrols] = useState(false);
@@ -417,26 +377,21 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const filterPopoverRef = useRef<HTMLDivElement>(null);
   const filterTriggerRef = useRef<HTMLButtonElement>(null);
   const doneToggleRef = useRef<HTMLButtonElement>(null);
-  const quickInputRef = useRef<HTMLInputElement>(null);
   const previousTaskActionDialog = useRef<TaskActionDialog | null>(null);
 
   useLayoutEffect(() => {
     const previous = previousTaskActionDialog.current;
     previousTaskActionDialog.current = visibleTaskActionDialog;
-    if (previous && !visibleTaskActionDialog && previous.task.workspaceId === quickWorkspaceId) {
-      const focusTarget = previous.trigger.isConnected ? previous.trigger : quickInputRef.current;
+    if (previous && !visibleTaskActionDialog && previous.task.workspaceId === boardWorkspaceId) {
+      const focusTarget = previous.trigger.isConnected ? previous.trigger : filterTriggerRef.current;
       focusTarget?.focus({ preventScroll: true });
     }
-  }, [visibleTaskActionDialog, quickWorkspaceId]);
-
-  const isMac =
-    typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
-  const modKey = isMac ? '⌘' : 'Ctrl';
+  }, [visibleTaskActionDialog, boardWorkspaceId]);
 
   // Focus search input when pressing '/' outside editable fields (opening Filter popover)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (newTaskModalOpen || selectedTaskId || visibleTaskActionDialog || batchSeedLines) return;
+      if (newTaskModalOpen || selectedTaskId || visibleTaskActionDialog) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key !== '/') return;
       if (e.defaultPrevented || isImeComposingEvent(e) || hasExternalBlockingModal(null)) return;
@@ -451,7 +406,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [newTaskModalOpen, selectedTaskId, visibleTaskActionDialog, batchSeedLines]);
+  }, [newTaskModalOpen, selectedTaskId, visibleTaskActionDialog]);
 
   // Leave the selected filters applied when focus moves back to the board.
   useEffect(() => {
@@ -501,16 +456,11 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const advisorPane = activeWorkspace.panes.find((p) => p.role === 'advisor');
   // Unified intake entrypoint: prefer Advisor when configured; fall back to Dev otherwise.
   const intakePane = advisorPane ?? devPane;
-  const quickCreating = quickCreateMode !== null;
-  const quickQueueing = quickCreateMode === 'queue';
-  const quickDispatching = quickCreateMode === 'dispatch';
-  const quickCreateDisabled = quickCreating || activeWorkspace.id !== activeWorkspaceId;
-  const quickCreatingLabel = t('board.newTaskModal.creating');
-  const ownsQuickDraft = () =>
-    quickDraft.active && useAppStore.getState().activeWorkspaceId === quickDraft.workspaceId;
+  const ownsBoardSession = () =>
+    boardSession.active && useAppStore.getState().activeWorkspaceId === boardSession.workspaceId;
 
   const transferTargets = workspaces.filter((workspace) => workspace.id !== activeWorkspace.id);
-  const taskActions: TaskActions | undefined = quickWorkspaceId ? {
+  const taskActions: TaskActions | undefined = boardWorkspaceId ? {
     canTransfer: workspaces.length > 1 && transferTargets.length > 0,
     onAction: (kind, task, trigger) => {
       const currentTask = readDisplayedTask(task);
@@ -597,17 +547,17 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   );
 
   const selectedTask = tasks.find((item) =>
-    item.id === selectedTaskId && item.workspaceId === quickWorkspaceId,
+    item.id === selectedTaskId && item.workspaceId === boardWorkspaceId,
   );
 
   const unackedEscalations = alerts.filter((alert) =>
     !alert.acknowledged &&
     alert.kind === 'review_escalated' &&
     Boolean(alert.taskId) &&
-    alert.workspaceId === quickWorkspaceId &&
+    alert.workspaceId === boardWorkspaceId &&
     tasks.some((task) =>
       task.id === alert.taskId &&
-      task.workspaceId === quickWorkspaceId &&
+      task.workspaceId === boardWorkspaceId &&
       task.status !== 'done' &&
       !task.archived,
     ),
@@ -625,121 +575,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const primaryEscalationDisplay = unackedEscalations[0]
     ? formatEscalationAlertDisplay(unackedEscalations[0], locale, t)
     : null;
-
-  const quickUploading = quickLocalUploadCount > 0 || quickStripUploading;
-  const isQuickUploadingSync = () => quickDraft.uploadingCount > 0 || quickDraft.stripUploading;
-
-  const handleQuickCreate = async (dispatchImmediately: boolean) => {
-    const trimmed = quickTitle.trim();
-    if (
-      !trimmed ||
-      quickDraft.creating ||
-      isQuickUploadingSync() ||
-      !quickDraft.workspaceId ||
-      !ownsQuickDraft()
-    ) {
-      return;
-    }
-    quickDraft.creating = true;
-    const targetPane = dispatchImmediately ? intakePane : undefined;
-    setQuickCreateMode(targetPane ? 'dispatch' : 'queue');
-    let created: Task | null = null;
-    try {
-      created = await createTask({
-        title: trimmed,
-        status: targetPane?.role === 'dev' ? 'active' : 'inbox',
-        priority: 'medium',
-        source: 'manual',
-        ...(quickAttachments.length > 0 ? { attachments: quickAttachments } : {}),
-      }, quickDraft.workspaceId);
-      if (!created) return;
-
-      if (ownsQuickDraft()) {
-        setQuickTitle('');
-        setQuickAttachments([]);
-      }
-      if (!targetPane) return;
-
-      await runTaskHandoff(created, (saved) => handoffTask(saved.id, {
-        toPaneId: targetPane.id,
-        kind: 'assign',
-        message: targetPane.role === 'advisor'
-          ? `New incoming task "${saved.title}": inspect the board and codebase, triage/split if needed, and assign Dev via \`24h handoff dev ... --kind assign\`.`
-          : `Work on task "${saved.title}": Follow repo AGENTS.md conventions and hand off to Review when ready.`,
-        ...(quickAttachments.length > 0 ? { attachments: quickAttachments } : {}),
-        respectDraftShield: true,
-      }, saved.workspaceId));
-    } catch (error) {
-      pushToast({
-        title: t(created ? 'toast.task.handoffFailed' : 'toast.task.createFailed'),
-        description: error instanceof Error ? error.message : String(error),
-        tone: 'error',
-      });
-    } finally {
-      quickDraft.creating = false;
-      if (ownsQuickDraft()) setQuickCreateMode(null);
-    }
-  };
-
-  const runTrackedQuickUpload = async (op: () => Promise<TaskAttachment[]>) => {
-    const draft = quickDraft;
-    draft.uploadingCount += 1;
-    setQuickLocalUploadCount(draft.uploadingCount);
-    try {
-      const incoming = await op();
-      if (incoming.length > 0 && draft.active && ownsQuickDraft()) {
-        setQuickAttachments((prev) => mergeAttachments(prev, incoming));
-      }
-    } finally {
-      draft.uploadingCount = Math.max(0, draft.uploadingCount - 1);
-      if (draft.active) {
-        setQuickLocalUploadCount(draft.uploadingCount);
-      }
-    }
-  };
-
-  const handleQuickPaste = async (e: ClipboardEvent<HTMLInputElement>) => {
-    if (quickCreateDisabled) return;
-    const hasFileOrImage = hasClipboardFileOrImage(e.clipboardData);
-    const pastedText = e.clipboardData?.getData('text/plain') ?? '';
-    const pastedLines = !hasFileOrImage ? parseBatchTaskLines(pastedText) : [];
-    if (pastedLines.length >= 2) {
-      e.preventDefault();
-      setBatchSeedLines(pastedLines);
-      return;
-    }
-    if (!hasFileOrImage && pastedText.length > 0) return;
-    await runTrackedQuickUpload(() => readNativeAttachmentsOnPaste(e));
-  };
-
-  const handleQuickAttachClick = async () => {
-    await runTrackedQuickUpload(() => pickNativeAttachments(activeWorkspace.repoPath));
-  };
-
-  const handleQuickDrop = async (e: DragEvent<HTMLDivElement>) => {
-    if (!isFileDragEvent(e.dataTransfer)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setQuickDragOver(false);
-    if (quickCreateDisabled) return;
-    await runTrackedQuickUpload(() => inspectDroppedNativeAttachments(e.dataTransfer));
-  };
-
-  const handleQuickInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229 || quickCreateDisabled) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      e.currentTarget.blur();
-      return;
-    }
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      if (quickUploading || isQuickUploadingSync()) return;
-      const shouldDispatch = (e.metaKey || e.ctrlKey) && Boolean(intakePane);
-      void handleQuickCreate(shouldDispatch);
-    }
-  };
 
   const handleDropOnColumn = (e: DragEvent<HTMLElement>, targetStatus: TaskStatus) => {
     e.preventDefault();
@@ -824,7 +659,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       const updated = await Promise.all(
         patrolTasks.map((item) => updateTask(item.id, { archived: true })),
       );
-      if (!ownsQuickDraft()) return;
+      if (!ownsBoardSession()) return;
       const count = updated.filter((item) => item?.archived).length;
       const complete = count === patrolTasks.length;
       pushToast({
@@ -834,285 +669,22 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         tone: complete ? 'info' : 'warning',
       });
     } finally {
-      if (ownsQuickDraft()) setAckingPatrols(false);
+      if (ownsBoardSession()) setAckingPatrols(false);
     }
   };
 
   const isDoneDropTarget = dragOverCol === 'done';
-  const quickCreateHintRevealed = quickFocused || quickTitle.length > 0;
-  const quickCreateHintVisibilityClass = quickCreateHintRevealed ? 'opacity-100' : 'opacity-0';
-  const quickCreateHintText = intakePane
-    ? t('board.quickCreate.inlineHint', { shortcut: modKey })
-    : t('board.quickCreate.inlineQueueOnlyHint');
 
   return (
-    <>
     <div
       data-testid="board-view"
-      inert={Boolean(visibleTaskActionDialog || batchSeedLines)}
+      inert={Boolean(visibleTaskActionDialog)}
       className="@container flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-x-hidden bg-[var(--bg-app)]"
     >
       <div
         data-testid="board-toolbar"
-        onDragOver={(e) => {
-          if (!isFileDragEvent(e.dataTransfer)) return;
-          e.preventDefault();
-          e.dataTransfer.dropEffect = quickCreateDisabled ? 'none' : 'copy';
-          setQuickDragOver(!quickCreateDisabled);
-        }}
-        onDragLeave={(e) => {
-          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-          setQuickDragOver(false);
-        }}
-        onDrop={(e) => {
-          void handleQuickDrop(e);
-        }}
-        className={`relative flex w-full min-w-0 shrink-0 flex-wrap items-start justify-between gap-x-3 gap-y-1.5 overflow-x-clip border-b border-[var(--border-subtle)]/75 px-3 py-1.5 transition-colors sm:px-4 @[34rem]:items-center ${
-          quickDragOver ? 'bg-[var(--accent-soft)]/35' : 'bg-[var(--bg-app)]'
-        }`}
+        className="relative flex w-full min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 overflow-x-clip border-b border-[var(--border-subtle)]/75 bg-[var(--bg-app)] px-3 py-1.5 sm:px-4"
       >
-        <div
-          data-testid="board-quick-create-group"
-          className="order-1 flex min-w-0 flex-[1_1_10rem] flex-wrap items-start gap-1.5 @[34rem]:max-w-[40rem] @[34rem]:flex-[1_1_22rem]"
-        >
-          <div
-            data-testid="board-quick-create-column"
-            className="@container/quickbox flex min-w-0 flex-[1_1_10rem] flex-col gap-0.5"
-          >
-            <div
-              data-testid="board-quick-create-box"
-              onMouseDown={(e) => {
-                if (!(e.target as HTMLElement).closest('button, input')) {
-                  e.preventDefault();
-                  quickInputRef.current?.focus();
-                }
-              }}
-              className="group/quick flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg border border-transparent bg-[var(--bg-surface)]/75 px-2.5 transition-[border-color,background-color,box-shadow] duration-150 hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] focus-within:border-[var(--accent-fg)] focus-within:bg-[var(--bg-surface)] focus-within:shadow-[var(--shadow-card)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)] forced-colors:border-[ButtonText]"
-            >
-              <Plus
-                aria-hidden="true"
-                className="pointer-events-none h-3.5 w-3.5 shrink-0 text-[var(--text-faint)] transition-colors group-focus-within/quick:text-[var(--accent-fg)]"
-              />
-              <input
-                type="text"
-                ref={quickInputRef}
-                data-testid="board-quick-create-input"
-                value={quickTitle}
-                readOnly={quickCreateDisabled}
-                onFocus={() => setQuickFocused(true)}
-                onBlur={() => setQuickFocused(false)}
-                onChange={(e) => setQuickTitle(e.target.value)}
-                onPaste={(e) => {
-                  void handleQuickPaste(e);
-                }}
-                onKeyDown={handleQuickInputKeyDown}
-                placeholder={t('board.newTask')}
-                title={
-                  intakePane
-                    ? t('board.quickCreate.placeholder', { shortcut: modKey, name: intakePane.name })
-                    : t('board.quickCreate.submitTitle')
-                }
-                aria-label={t('board.quickCreate.aria')}
-                className="min-w-[5rem] flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none"
-              />
-              <span
-                data-testid="board-quick-create-hint"
-                aria-hidden="true"
-                className={`font-mono-code pointer-events-none hidden shrink-0 whitespace-nowrap text-[0.625rem] text-[var(--text-faint)] transition-opacity duration-150 motion-reduce:transition-none @[26rem]/quickbox:inline ${quickCreateHintVisibilityClass}`}
-              >
-                {quickCreateHintText}
-              </span>
-              <button
-                type="button"
-                data-testid="board-quick-create-attach"
-                disabled={quickCreateDisabled}
-                aria-busy={quickUploading || undefined}
-                onClick={() => void handleQuickAttachClick()}
-                title={
-                  quickUploading
-                    ? t('board.attachments.uploadingWaitHint')
-                    : t('board.attachments.toolbarButtonTitle')
-                }
-                aria-label={t('board.attachments.toolbarButtonTitle')}
-                className={`focus-ring inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded transition ${
-                  quickAttachments.length > 0 || quickUploading
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                    : 'text-[var(--text-faint)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {quickUploading ? (
-                  <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
-                ) : (
-                  <Paperclip className="h-3 w-3" />
-                )}
-              </button>
-            </div>
-            {quickUploading && (
-              <p
-                role="status"
-                data-testid="board-quick-uploading-hint"
-                className="pl-0.5 text-[0.625rem] leading-tight text-[var(--accent-fg)]"
-              >
-                {t('board.attachments.uploadingWaitHint')}
-              </p>
-            )}
-            <p
-              data-testid="board-quick-create-hint-narrow"
-              aria-hidden="true"
-              className={`font-mono-code pointer-events-none break-words pl-0.5 text-[0.625rem] leading-tight text-[var(--text-faint)] transition-opacity duration-150 motion-reduce:transition-none @[26rem]/quickbox:hidden ${quickCreateHintVisibilityClass}`}
-            >
-              {quickCreateHintText}
-            </p>
-          </div>
-
-          {quickTitle.trim().length > 0 && (
-            <div className="flex h-8 max-w-full items-center gap-1">
-              <button
-                type="button"
-                data-testid="board-quick-create-submit"
-                disabled={quickCreateDisabled || quickUploading}
-                aria-busy={quickQueueing}
-                title={
-                  quickUploading
-                    ? t('board.attachments.uploadingWaitHint')
-                    : quickCreateDisabled
-                      ? undefined
-                      : t('board.quickCreate.submitTitle')
-                }
-                onClick={() => void handleQuickCreate(false)}
-                className={`inline-grid h-7 shrink-0 place-items-center whitespace-nowrap rounded-md border px-2 text-[0.6875rem] font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight] ${
-                  (quickCreateDisabled || quickUploading) && !quickQueueing
-                    ? QUICK_CREATE_DISABLED_CLASSES
-                    : `border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] ${quickQueueing ? 'cursor-wait' : 'cursor-pointer'}`
-                }`}
-              >
-                {/* Both labels reserve space so the toolbar does not reflow during submission. */}
-                <span aria-hidden={quickQueueing} className="col-start-1 row-start-1 aria-hidden:invisible">
-                  {t('board.quickCreate.add')}
-                </span>
-                <span aria-hidden={!quickQueueing} className="relative col-start-1 row-start-1 pl-3.5 aria-hidden:invisible">
-                  {quickQueueing && (
-                    <Loader2 className="absolute left-0 top-1/2 h-2.5 w-2.5 -translate-y-1/2 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                  )}
-                  {quickCreatingLabel}
-                </span>
-              </button>
-              {intakePane && (
-                <button
-                  type="button"
-                  data-testid="board-quick-create-dispatch"
-                  disabled={quickCreateDisabled || quickUploading}
-                  aria-busy={quickDispatching}
-                  title={
-                    quickUploading
-                      ? t('board.attachments.uploadingWaitHint')
-                      : quickCreateDisabled
-                        ? undefined
-                        : t('board.quickCreate.dispatchTitle', {
-                            shortcut: modKey,
-                            name: intakePane.name,
-                          })
-                  }
-                  onClick={() => void handleQuickCreate(true)}
-                  className={`inline-flex h-7 min-w-0 max-w-40 items-center gap-1 rounded-md border px-2.5 text-[0.6875rem] font-medium enabled:hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight] ${
-                    (quickCreateDisabled || quickUploading) && !quickDispatching
-                      ? QUICK_CREATE_DISABLED_CLASSES
-                      : `border-transparent bg-[var(--accent)] text-white shadow-2xs forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] ${quickDispatching ? 'cursor-wait' : 'cursor-pointer'}`
-                  }`}
-                >
-                  {quickDispatching ? (
-                    <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                  ) : (
-                    <Send className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                  )}
-                  {/* Both labels reserve space so the toolbar does not reflow during submission. */}
-                  <span className="grid min-w-0">
-                    <span aria-hidden={quickDispatching} className="col-start-1 row-start-1 truncate aria-hidden:invisible">
-                      {t('board.quickCreate.dispatchTo', { name: intakePane.name })}
-                    </span>
-                    <span aria-hidden={!quickDispatching} className="col-start-1 row-start-1 truncate aria-hidden:invisible">
-                      {quickCreatingLabel}
-                    </span>
-                  </span>
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Exception-only attention pills consolidated from retired MorningBriefingBar */}
-        {hasBoardAttentionChips && (
-          <div
-            data-testid="board-attention-chips"
-            className="order-3 flex w-full flex-wrap items-center gap-1 @[40rem]:order-2 @[40rem]:ml-auto @[40rem]:w-auto @[40rem]:shrink-0 @[40rem]:flex-nowrap @[40rem]:border-r @[40rem]:border-[var(--border-subtle)] @[40rem]:pr-2.5"
-          >
-            {boardReadyTasks.length > 0 && (
-              <button
-                type="button"
-                data-testid="board-attention-ready"
-                onClick={() => handleOpenMergeGate(boardReadyTasks[0]!)}
-                title={t('briefing.inspectReadyTitle', { title: boardReadyTasks[0]!.title })}
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md bg-emerald-500/12 px-2 text-[0.65625rem] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/25 transition hover:bg-emerald-500/20 dark:text-emerald-300"
-              >
-                <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span className="tabular-nums">
-                  {t('briefing.readyToMerge', { count: boardReadyTasks.length })}
-                </span>
-              </button>
-            )}
-            {boardBlockedPanes.length > 0 && (
-              <button
-                type="button"
-                data-testid="board-attention-blocked"
-                onClick={() => jumpToPane(boardBlockedPanes[0]!.paneId)}
-                title={t('briefing.jumpPaneTitle', {
-                  name: boardBlockedPanes[0]!.name,
-                  status: getPaneStatusLabel('blocked', locale),
-                })}
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-rose-500/12 px-1.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
-              >
-                <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span className="tabular-nums">
-                  {t('briefing.blockedCount', { count: boardBlockedPanes.length })}
-                </span>
-              </button>
-            )}
-            {boardWaitingPanes.length > 0 && (
-              <button
-                type="button"
-                data-testid="board-attention-waiting"
-                onClick={() => jumpToPane(boardWaitingPanes[0]!.paneId)}
-                title={t('briefing.jumpPaneTitle', {
-                  name: boardWaitingPanes[0]!.name,
-                  status: getPaneStatusLabel('waiting_input', locale),
-                })}
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-amber-500/12 px-1.5 text-[0.65625rem] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
-              >
-                <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span className="tabular-nums">
-                  {t('briefing.waitingInputCount', { count: boardWaitingPanes.length })}
-                </span>
-              </button>
-            )}
-            {showEscalatedAttentionChip && (
-              <button
-                type="button"
-                data-testid="board-attention-escalated"
-                onClick={() => setSelectedTaskId(boardEscalatedTasks[0]!.id)}
-                title={t('briefing.inspectEscalatedTitle', {
-                  title: boardEscalatedTasks[0]!.title,
-                })}
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-rose-500/20 bg-rose-500/[0.08] px-1.5 text-[0.65625rem] font-medium text-rose-700/90 transition hover:bg-rose-500/[0.14] dark:border-rose-400/20 dark:bg-rose-400/[0.08] dark:text-rose-300/90 dark:hover:bg-rose-400/[0.15]"
-              >
-                <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span className="tabular-nums">
-                  {t('briefing.escalatedCount', { count: boardEscalatedTasks.length })}
-                </span>
-              </button>
-            )}
-          </div>
-        )}
-
         {/* Compact Filter & Search Popover */}
         <div
           ref={filterPopoverRef}
@@ -1123,7 +695,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             setFilterOpen(false);
             filterTriggerRef.current?.focus();
           }}
-          className="order-2 shrink-0 @[22rem]:relative @[40rem]:order-3"
+          className="shrink-0 @[22rem]:relative"
         >
           <button
             type="button"
@@ -1157,7 +729,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             ) : (
               <kbd
                 aria-hidden="true"
-                className="font-mono-code hidden rounded border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/75 px-1 text-[0.59375rem] leading-tight text-[var(--text-faint)] @[56rem]:inline"
+                className="font-mono-code hidden rounded border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/75 px-1 text-[0.59375rem] leading-tight text-[var(--text-faint)] @[34rem]:inline"
               >
                 /
               </kbd>
@@ -1169,7 +741,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               data-testid="board-filter-popover"
               role="dialog"
               aria-label={t('board.toolbar.filter')}
-              className="absolute inset-x-3 top-full z-30 mt-1.5 max-h-[min(75dvh,32rem)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl @[22rem]:left-auto @[22rem]:right-0 @[22rem]:w-80"
+              className="absolute inset-x-3 top-full z-30 mt-1.5 max-h-[min(75dvh,32rem)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl @[22rem]:left-0 @[22rem]:right-auto @[22rem]:w-80"
             >
                 <div className="relative flex items-center">
                   <Search
@@ -1354,7 +926,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         {hasActiveFilter && (
           <div
             data-testid="board-active-filter-bar"
-            className="order-4 flex min-w-0 basis-full flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-[var(--border-subtle)] pt-1.5 text-xs text-[var(--text-secondary)]"
+            className="flex min-w-0 max-w-full flex-[1_1_16rem] flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-secondary)]"
           >
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               {sourceFilter !== 'all' && (
@@ -1438,7 +1010,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             <button
               type="button"
               data-testid="board-toolbar-clear-filters"
-              className="focus-ring ml-auto inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+              className="focus-ring inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
               onClick={() => {
                 clearBoardFilters();
                 filterTriggerRef.current?.focus();
@@ -1450,31 +1022,76 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           </div>
         )}
 
-        {(quickAttachments.length > 0 || quickStripUploading) && (
+        {/* Exception-only attention pills consolidated from retired MorningBriefingBar */}
+        {hasBoardAttentionChips && (
           <div
-            data-testid="board-quick-create-attachments-row"
-            className="order-4 min-w-0 basis-full border-t border-[var(--border-subtle)] pt-1.5"
+            data-testid="board-attention-chips"
+            className="ml-auto flex max-w-full flex-wrap items-center gap-1 @[40rem]:shrink-0 @[40rem]:flex-nowrap"
           >
-            <NativeAttachmentStrip
-              key={quickWorkspaceId ?? 'none'}
-              attachments={quickAttachments}
-              onChange={(next) => {
-                if (ownsQuickDraft()) setQuickAttachments(next);
-              }}
-              onAdd={(incoming) => {
-                if (ownsQuickDraft()) {
-                  setQuickAttachments((prev) => mergeAttachments(prev, incoming));
-                }
-              }}
-              onUploadingChange={(uploading) => {
-                quickDraft.stripUploading = uploading;
-                if (quickDraft.active) setQuickStripUploading(uploading);
-              }}
-              readOnly={quickCreateDisabled}
-              defaultPath={activeWorkspace.repoPath}
-              compact
-              testIdPrefix="board-quick-attachments"
-            />
+            {boardReadyTasks.length > 0 && (
+              <button
+                type="button"
+                data-testid="board-attention-ready"
+                onClick={() => handleOpenMergeGate(boardReadyTasks[0]!)}
+                title={t('briefing.inspectReadyTitle', { title: boardReadyTasks[0]!.title })}
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md bg-emerald-500/12 px-2 text-[0.65625rem] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/25 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+              >
+                <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="tabular-nums">
+                  {t('briefing.readyToMerge', { count: boardReadyTasks.length })}
+                </span>
+              </button>
+            )}
+            {boardBlockedPanes.length > 0 && (
+              <button
+                type="button"
+                data-testid="board-attention-blocked"
+                onClick={() => jumpToPane(boardBlockedPanes[0]!.paneId)}
+                title={t('briefing.jumpPaneTitle', {
+                  name: boardBlockedPanes[0]!.name,
+                  status: getPaneStatusLabel('blocked', locale),
+                })}
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-rose-500/12 px-1.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+              >
+                <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="tabular-nums">
+                  {t('briefing.blockedCount', { count: boardBlockedPanes.length })}
+                </span>
+              </button>
+            )}
+            {boardWaitingPanes.length > 0 && (
+              <button
+                type="button"
+                data-testid="board-attention-waiting"
+                onClick={() => jumpToPane(boardWaitingPanes[0]!.paneId)}
+                title={t('briefing.jumpPaneTitle', {
+                  name: boardWaitingPanes[0]!.name,
+                  status: getPaneStatusLabel('waiting_input', locale),
+                })}
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-amber-500/12 px-1.5 text-[0.65625rem] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+              >
+                <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="tabular-nums">
+                  {t('briefing.waitingInputCount', { count: boardWaitingPanes.length })}
+                </span>
+              </button>
+            )}
+            {showEscalatedAttentionChip && (
+              <button
+                type="button"
+                data-testid="board-attention-escalated"
+                onClick={() => setSelectedTaskId(boardEscalatedTasks[0]!.id)}
+                title={t('briefing.inspectEscalatedTitle', {
+                  title: boardEscalatedTasks[0]!.title,
+                })}
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-rose-500/20 bg-rose-500/[0.08] px-1.5 text-[0.65625rem] font-medium text-rose-700/90 transition hover:bg-rose-500/[0.14] dark:border-rose-400/20 dark:bg-rose-400/[0.08] dark:text-rose-300/90 dark:hover:bg-rose-400/[0.15]"
+              >
+                <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="tabular-nums">
+                  {t('briefing.escalatedCount', { count: boardEscalatedTasks.length })}
+                </span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1969,22 +1586,5 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         document.body,
       )}
     </div>
-    <BatchTaskChecklistModal
-      open={batchSeedLines !== null}
-      initialLines={batchSeedLines ?? []}
-      initialAttachments={quickAttachments}
-      uploadingAttachments={quickUploading}
-      onClose={() => {
-        setBatchSeedLines(null);
-        quickInputRef.current?.focus();
-      }}
-      onCompleted={() => {
-        setBatchSeedLines(null);
-        setQuickTitle('');
-        setQuickAttachments([]);
-        quickInputRef.current?.focus();
-      }}
-    />
-    </>
   );
 }

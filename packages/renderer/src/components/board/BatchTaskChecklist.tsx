@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { AlertTriangle, CheckCircle2, ListChecks, Loader2, RotateCcw, Send, Trash2, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ListChecks, Loader2, RotateCcw, Send, Trash2 } from 'lucide-react';
 import type { Task, TaskAttachment, TaskPriority, WorkspaceConfig } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { isImeComposingEvent } from '../../utils/shortcuts';
-import { ModalShell } from '../common/ModalShell';
 import { runTaskHandoff } from './pendingTaskHandoffs';
 
 export type BatchDispatchTarget = 'advisor' | 'dev' | 'none';
@@ -672,101 +671,5 @@ export function BatchTaskChecklistView({
         </div>
       </footer>
     </div>
-  );
-}
-
-export interface BatchTaskChecklistModalProps {
-  open: boolean;
-  initialLines: readonly string[];
-  initialAttachments?: readonly TaskAttachment[];
-  uploadingAttachments?: boolean;
-  onClose: () => void;
-  onCompleted: () => void;
-}
-
-export function BatchTaskChecklistModal({
-  open,
-  initialLines,
-  initialAttachments = [],
-  uploadingAttachments = false,
-  onClose,
-  onCompleted,
-}: BatchTaskChecklistModalProps) {
-  const { t } = useI18n();
-  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
-  const workspaces = useAppStore((s) => s.workspaces);
-  const [rows, setRows] = useState<BatchTaskRow[]>([]);
-  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
-  const [dispatchTarget, setDispatchTarget] = useState<BatchDispatchTarget | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const closeBtnRef = useRef<HTMLButtonElement>(null);
-  const sessionRef = useRef({ active: false });
-
-  useEffect(() => {
-    if (!open) {
-      sessionRef.current.active = false;
-      return;
-    }
-    sessionRef.current.active = true;
-    setRows(createBatchTaskRows(initialLines));
-    setSelectedWorkspaceId(null);
-    setDispatchTarget(null);
-    setSubmitting(false);
-    return () => {
-      sessionRef.current.active = false;
-    };
-  }, [open, initialLines]);
-
-  if (!open || !activeWorkspace) return null;
-
-  return (
-    <ModalShell
-      open={open}
-      onClose={() => {
-        if (!submitting) onClose();
-      }}
-      closeDisabled={submitting}
-      initialFocusRef={closeBtnRef}
-      testId="batch-task-modal"
-      ariaLabelledBy="batch-task-modal-title"
-      backdropClassName="z-50 flex items-center justify-center overflow-y-auto bg-black/55 p-4 backdrop-blur-xs"
-      bare
-    >
-      <div className="@container flex max-h-[min(86dvh,calc(100dvh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl">
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-2.5 @[24rem]:px-5">
-          <h3 id="batch-task-modal-title" className="text-sm font-semibold text-[var(--text-primary)]">
-            {t('board.batchCreate.modalTitle')}
-          </h3>
-          <button
-            ref={closeBtnRef}
-            type="button"
-            disabled={submitting}
-            onClick={onClose}
-            aria-label={t('board.batchCreate.closeAria')}
-            className="focus-ring inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </header>
-
-        <BatchTaskChecklistView
-          rows={rows}
-          onChangeRows={setRows}
-          workspaces={workspaces}
-          activeWorkspace={activeWorkspace}
-          selectedWorkspaceId={selectedWorkspaceId}
-          onSelectWorkspaceId={setSelectedWorkspaceId}
-          dispatchTarget={dispatchTarget}
-          onSelectDispatchTarget={setDispatchTarget}
-          attachments={initialAttachments}
-          uploadingAttachments={uploadingAttachments}
-          submitting={submitting}
-          onSubmittingChange={setSubmitting}
-          onCancel={onClose}
-          onAllCreated={onCompleted}
-          isSessionActive={() => sessionRef.current.active}
-        />
-      </div>
-    </ModalShell>
   );
 }

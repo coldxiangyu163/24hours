@@ -406,7 +406,7 @@ describe('task actions', () => {
     expect(query(card(inboxTask))).toBeNull();
     expect(query('confirm-dialog')).toBeNull();
     expect(query('task-detail-drawer')).toBeNull();
-    expect(document.activeElement).toBe(byId('board-quick-create-input'));
+    expect(document.activeElement).toBe(byId('board-filter-trigger'));
   });
 });
 
