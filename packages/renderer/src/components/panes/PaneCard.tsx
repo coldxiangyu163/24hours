@@ -286,6 +286,7 @@ export function PaneCard({
   const headerActionsReveal =
     'flex shrink-0 items-center transition-opacity duration-150 motion-reduce:transition-none @[9rem]:gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100';
   const headerMutedDeemphasis = !isFocused && showFocusAccent;
+  const showUnfocusedVeil = !flush && showFocusAccent && !isFocused && !isMaximized;
 
   const stripTintClass =
     status === 'blocked'
@@ -725,6 +726,14 @@ export function PaneCard({
           onOutputPresenceChange={setHasTerminalOutput}
           onFitMismatchChange={setFitMismatchSize}
         />
+
+        {showUnfocusedVeil && (
+          <div
+            data-testid={`pane-unfocused-veil-${config.id}`}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-[5] bg-[var(--bg-app)]/14 transition-opacity duration-150 motion-reduce:transition-none forced-colors:hidden"
+          />
+        )}
 
         {/* Centered guide card when exited cleanly with empty canvas; compact bar on short splits; bottom-left pill once output exists */}
         {!isRunning && !hasTerminalOutput && (

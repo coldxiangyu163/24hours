@@ -46,10 +46,10 @@ describe('shell and terminal presets', () => {
     delete document.documentElement.dataset.theme;
   });
 
-  it('offers seven dark and two light presets, with stable persisted IDs', () => {
+  it('offers nine dark and two light presets, with stable persisted IDs', () => {
     const idsFor = (appearance: 'dark' | 'light') => THEME_PRESETS.filter((p) => p.appearance === appearance).map((p) => p.id);
     expect(idsFor('dark')).toEqual([
-      'everforest-dark', 'tokyo-night', 'catppuccin-mocha', 'nord', 'gruvbox-dark', 'dark', 'obsidian',
+      'everforest-dark', 'tokyo-night', 'catppuccin-mocha', 'nord', 'gruvbox-dark', 'graphite', 'moss', 'dark', 'obsidian',
     ]);
     expect(idsFor('light')).toEqual(['light', 'everforest-light']);
     for (const preset of THEME_PRESETS) {
@@ -143,6 +143,10 @@ describe('shell and terminal presets', () => {
     expect(getThemePreset('nord').xtermTheme.background).toBe('#222731');
     expect(getThemePreset('gruvbox-dark').xtermTheme.background).toBe('#1d2021');
     expect(getThemePreset('gruvbox-dark').xtermTheme.black).toBe('#1d2021');
+    expect(getThemePreset('graphite').xtermTheme.background).toBe('#17191d');
+    expect(getThemePreset('graphite').xtermTheme.foreground).toBe('#d2d4d9');
+    expect(getThemePreset('moss').xtermTheme.background).toBe('#151c19');
+    expect(getThemePreset('moss').xtermTheme.foreground).toBe('#cdd7ce');
     expect(getThemePreset('dark').xtermTheme.background).toBe('#14161a');
     expect(getThemePreset('obsidian').xtermTheme.background).toBe('#0d0e11');
     expect(getThemePreset('light').xtermTheme.background).toBe('#fafafa');
@@ -207,6 +211,29 @@ describe('shell and terminal presets', () => {
     const html = readFileSync(join(import.meta.dirname, '../index.html'), 'utf8');
     for (const preset of THEME_PRESETS) {
       expect(html).toContain(`'${preset.id}': ['${preset.appearance}', '${preset.appBackground}']`);
+    }
+  });
+
+  it('registers low-saturation Graphite and Moss dark presets with deep-well hierarchy and WCAG AA contrast', () => {
+    for (const [id, expectedBg, expectedFg, expectedApp] of [
+      ['graphite', '#17191d', '#d2d4d9', '#1b1d22'],
+      ['moss', '#151c19', '#cdd7ce', '#18201d'],
+    ] as const) {
+      const preset = getThemePreset(id);
+      expect(preset.appearance).toBe('dark');
+      expect(preset.appBackground).toBe(expectedApp);
+      expect(preset.xtermTheme.background).toBe(expectedBg);
+      expect(preset.xtermTheme.foreground).toBe(expectedFg);
+      expect(contrast(preset.xtermTheme.foreground, preset.xtermTheme.background)).toBeGreaterThanOrEqual(11.5);
+      expect(contrast(preset.xtermTheme.brightBlack, preset.xtermTheme.background)).toBeGreaterThanOrEqual(4.5);
+
+      const color = shellColors(preset);
+      expect(color('--bg-app')).toBe(expectedApp);
+      expect(color('--bg-terminal')).toBe(expectedBg);
+      expect(luminance(color('--bg-terminal'))).toBeLessThan(luminance(color('--bg-rail')));
+      expect(contrast(color('--text-faint'), color('--bg-surface'))).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(color('--text-muted'), color('--bg-rail'))).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(color('--accent-fg'), color('--bg-elevated'))).toBeGreaterThanOrEqual(4.5);
     }
   });
 

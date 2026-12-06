@@ -3,8 +3,11 @@ import type { TwentyFourHoursBridge } from '../vite-env';
 
 export type RendererPlatform = 'win32' | 'darwin' | 'linux';
 
+export type TerminalFontWeightValue = 400 | 500 | 600;
+export type TerminalFontWeightPreference = 'auto' | TerminalFontWeightValue;
+
 export interface TerminalFontWeights {
-  fontWeight: 400 | 500;
+  fontWeight: TerminalFontWeightValue;
   fontWeightBold: 700;
 }
 
@@ -66,17 +69,22 @@ export function resolveTerminalFontFamily(
 }
 
 /**
- * Optical font-weight compensation for xterm.js on Windows DirectWrite/Canvas:
- * macOS CoreText applies subtle stroke dilation on dark backgrounds, whereas
- * Windows renders 400-weight variable/CJK strokes noticeably thinner. Using
- * `500` on dark Windows themes fills JetBrains Mono Variable and modern CJK
- * Medium cuts while staying cleanly at Regular on stock `Microsoft YaHei`.
+ * Optical font-weight policy for xterm.js across Linux, macOS, and Windows:
+ * - Explicit user preferences (`400` | `500` | `600`) are honored directly on every theme.
+ * - In `'auto'` mode (default), dark themes use `500` across all three platforms so
+ *   variable monospace strokes look crisp and substantial on dark canvases, while light
+ *   themes stay at `400` to keep dark ink on light paper clean.
+ * - Bold text stays strictly at `700` (paired with `drawBoldTextInBrightColors: false`).
  */
 export function resolveTerminalFontWeights(
-  platform: RendererPlatform,
+  _platform: RendererPlatform,
   appearance: ThemeAppearance,
+  preference: TerminalFontWeightPreference = 'auto',
 ): TerminalFontWeights {
-  if (platform === 'win32' && appearance === 'dark') {
+  if (preference === 400 || preference === 500 || preference === 600) {
+    return { fontWeight: preference, fontWeightBold: 700 };
+  }
+  if (appearance === 'dark') {
     return { fontWeight: 500, fontWeightBold: 700 };
   }
   return { fontWeight: 400, fontWeightBold: 700 };

@@ -1254,5 +1254,14 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
       /from:\s+packages\/shared\r?\n\s+to:\s+cli\/node_modules\/@24hours\/shared/,
     );
     expect(builderYaml).toMatch(/from:\s+skills\/24hours\r?\n\s+to:\s+cli\/skills\/24hours/);
+    expect(builderYaml).toMatch(
+      /from:\s+packages\/renderer\/public\/licenses\r?\n\s+to:\s+licenses/,
+    );
+    const nerdLicense = readFileSync(
+      join(repoRoot, 'packages/renderer/public/licenses/SYMBOLS-NERD-FONT-LICENSE.txt'),
+      'utf8',
+    );
+    expect(nerdLicense).toMatch(/The MIT License/i);
+    expect(nerdLicense).toMatch(/SIL OPEN FONT LICENSE Version 1\.1/i);
   });
 });

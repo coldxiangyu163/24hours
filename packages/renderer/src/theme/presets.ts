@@ -85,6 +85,20 @@ export const THEME_PRESETS = [
     bright: ['#9d8e7e', '#fb4934', '#b8bb26', '#fabd2f', '#83a598', '#d3869b', '#8ec07c', '#ebdbb2'],
     search: { active: '#624c31', border: '#fabd2f' },
   }),
+  definePreset('graphite', 'dark', '#1b1d22', {
+    background: '#17191d', foreground: '#d2d4d9', cursor: '#d2d4d9', selection: '#373c48',
+    scrollbar: { background: 'rgba(210, 212, 217, 0.28)', hover: 'rgba(210, 212, 217, 0.46)', active: 'rgba(210, 212, 217, 0.64)' },
+    ansi:   ['#23262d', '#cf8286', '#8fb497', '#cbb082', '#849fc0', '#b395b8', '#7faeb0', '#c6c9d1'],
+    bright: ['#808694', '#e29da1', '#a8ccaf', '#dec79e', '#a0bad9', '#c9aed0', '#9ac7c9', '#e4e6ec'],
+    search: { active: '#344154', border: '#8fa9cc' },
+  }),
+  definePreset('moss', 'dark', '#18201d', {
+    background: '#151c19', foreground: '#cdd7ce', cursor: '#cdd7ce', selection: '#34433c',
+    scrollbar: { background: 'rgba(205, 215, 206, 0.28)', hover: 'rgba(205, 215, 206, 0.46)', active: 'rgba(205, 215, 206, 0.64)' },
+    ansi:   ['#1f2924', '#cc827e', '#8cb592', '#c9b382', '#7da4b0', '#b494ad', '#7ab0a3', '#c1ccc2'],
+    bright: ['#7b8e83', '#e09e9a', '#a6ceac', '#dec99c', '#99bfcb', '#caaec4', '#96cabd', '#e1eae2'],
+    search: { active: '#2f4539', border: '#8cb89b' },
+  }),
   definePreset('dark', 'dark', '#121316', {
     background: '#14161a', foreground: '#e2e5ec', cursor: '#93c5fd', selection: 'rgba(96, 165, 250, 0.24)',
     scrollbar: { background: 'rgba(226, 229, 236, 0.24)', hover: 'rgba(226, 229, 236, 0.42)', active: 'rgba(226, 229, 236, 0.58)' },

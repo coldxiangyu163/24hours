@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -19,7 +19,18 @@ vi.mock('@xterm/addon-webgl', () => ({
 import { GeneralSection } from '../src/components/settings/GeneralSection';
 import { TerminalView } from '../src/components/panes/TerminalView';
 import { wsClient } from '../src/api/ws';
-import { useAppStore } from '../src/store/appStore';
+import {
+  DEFAULT_TERMINAL_FONT_WEIGHT,
+  DEFAULT_TERMINAL_LINE_HEIGHT,
+  DEFAULT_TERMINAL_MIN_CONTRAST,
+  TERMINAL_FONT_WEIGHT_STORAGE_KEY,
+  TERMINAL_LINE_HEIGHT_STORAGE_KEY,
+  TERMINAL_MIN_CONTRAST_STORAGE_KEY,
+  clampTerminalLineHeight,
+  normalizeTerminalFontWeight,
+  normalizeTerminalMinContrast,
+  useAppStore,
+} from '../src/store/appStore';
 import {
   DEFAULT_TERMINAL_FONT_NAME,
   DEFAULT_UI_FONT_NAME,
@@ -72,6 +83,9 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
       uiFontFamily: DEFAULT_UI_FONT_NAME,
       terminalFontFamily: DEFAULT_TERMINAL_FONT_NAME,
       terminalFontSize: 14,
+      terminalLineHeight: DEFAULT_TERMINAL_LINE_HEIGHT,
+      terminalFontWeight: DEFAULT_TERMINAL_FONT_WEIGHT,
+      terminalMinContrast: DEFAULT_TERMINAL_MIN_CONTRAST,
       terminalRenderer: 'dom',
     });
     host = document.createElement('div');
@@ -351,7 +365,7 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     expect(document.body.querySelector('[data-testid="ui-font-popover"]')).toBeNull();
   });
 
-  it('renders dedicated Typography card with 2 paired rows, WYSIWYG previews, zero fake-input/code leaks, uniform h-8 controls, and independent semantic resets in en and zh-CN', () => {
+  it('renders dedicated Typography card with font/size rows plus lineHeight/weight/contrast controls, WYSIWYG previews, zero fake-input/code leaks, uniform h-8 controls, and independent semantic resets in en and zh-CN', () => {
     delete window.twentyFourHours;
     useAppStore.setState({
       locale: 'zh-CN',
@@ -367,7 +381,10 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     const typographyCard = host.querySelector<HTMLElement>('[data-testid="typography-card"]')!;
     expect(typographySection).not.toBeNull();
     expect(typographySection.textContent).toContain('字体与排版');
-    expect(typographyCard.children).toHaveLength(2);
+    expect(typographyCard.children).toHaveLength(5);
+    expect(host.querySelector('[data-testid="terminal-line-height-row"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="terminal-font-weight-row"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="terminal-min-contrast-row"]')).not.toBeNull();
 
     // No grey fake-input preview boxes or leaked sample/code strings anywhere
     expect(host.querySelector('[data-testid="ui-font-preview"]')).toBeNull();
@@ -575,6 +592,146 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     } finally {
       if (originalFonts) Object.defineProperty(document, 'fonts', originalFonts);
       else delete (document as { fonts?: unknown }).fonts;
+    }
+  });
+
+  it('persists terminal lineHeight, fontWeight, and minimumContrastRatio via GeneralSection controls with zero-shift narrow resets and forced-colors focus rings', () => {
+    expect(clampTerminalLineHeight(0.5)).toBe(0.9);
+    expect(clampTerminalLineHeight(2.0)).toBe(1.4);
+    expect(clampTerminalLineHeight('1.15')).toBe(1.15);
+    expect(clampTerminalLineHeight('bad')).toBe(1.0);
+    expect(normalizeTerminalFontWeight('500')).toBe(500);
+    expect(normalizeTerminalFontWeight('invalid')).toBe('auto');
+    expect(normalizeTerminalMinContrast('4.5')).toBe(4.5);
+    expect(normalizeTerminalMinContrast('7')).toBe(7);
+    expect(normalizeTerminalMinContrast('99')).toBe(1);
+
+    act(() => root.render(createElement(GeneralSection)));
+
+    // Defaults show no reset buttons
+    expect(host.querySelector('[data-testid="terminal-line-height-value"]')?.textContent).toBe('1.00');
+    expect(host.querySelector('[data-testid="terminal-line-height-reset"]')).toBeNull();
+    expect(host.querySelector('[data-testid="terminal-font-weight-reset"]')).toBeNull();
+    expect(host.querySelector('[data-testid="terminal-min-contrast-reset"]')).toBeNull();
+
+    // Stepper & segmented buttons use forced-colors-safe .focus-ring-inset without focus-visible:outline-none
+    const lhDec = host.querySelector<HTMLButtonElement>('[data-testid="terminal-line-height-decrease"]')!;
+    const lhInc = host.querySelector<HTMLButtonElement>('[data-testid="terminal-line-height-increase"]')!;
+    const fwBtn = host.querySelector<HTMLButtonElement>('[data-testid="terminal-font-weight-600"]')!;
+    const mcBtn = host.querySelector<HTMLButtonElement>('[data-testid="terminal-min-contrast-7"]')!;
+    for (const btn of [lhDec, lhInc, fwBtn, mcBtn]) {
+      expect(btn.className).toContain('focus-ring-inset');
+      expect(btn.className).not.toContain('focus-visible:outline-none');
+    }
+
+    // Adjust line height twice (+0.05 -> 1.05 -> 1.10); narrow-viewport reset wrapper wraps below (w-full)
+    act(() => lhInc.click());
+    expect(useAppStore.getState().terminalLineHeight).toBe(1.05);
+    expect(localStorage.getItem(TERMINAL_LINE_HEIGHT_STORAGE_KEY)).toBe('1.05');
+    expect(host.querySelector('[data-testid="terminal-line-height-value"]')?.textContent).toBe('1.05');
+    act(() => lhInc.click());
+    expect(useAppStore.getState().terminalLineHeight).toBe(1.1);
+    expect(host.querySelector('[data-testid="terminal-line-height-value"]')?.textContent).toBe('1.10');
+
+    const lhResets = host.querySelector<HTMLElement>('[data-testid="terminal-line-height-resets"]')!;
+    const lhReset = host.querySelector<HTMLButtonElement>('[data-testid="terminal-line-height-reset"]')!;
+    expect(lhResets).not.toBeNull();
+    expect(lhResets.className).toContain('order-2');
+    expect(lhResets.className).toContain('w-full');
+    expect(lhResets.className).toContain('@[40rem]:order-1');
+    expect(lhResets.className).toContain('@[40rem]:w-auto');
+    expect(lhReset.className).toContain('focus-ring');
+    expect(lhReset.className).not.toContain('focus-visible:outline-none');
+    act(() => lhReset.click());
+    expect(useAppStore.getState().terminalLineHeight).toBe(1.0);
+    expect(host.querySelector('[data-testid="terminal-line-height-reset"]')).toBeNull();
+
+    // Select explicit fontWeight 600 -> narrow-safe reset wrapper + .focus-ring, resets cleanly to 'auto'
+    act(() => fwBtn.click());
+    expect(useAppStore.getState().terminalFontWeight).toBe(600);
+    expect(localStorage.getItem(TERMINAL_FONT_WEIGHT_STORAGE_KEY)).toBe('600');
+    const fwResets = host.querySelector<HTMLElement>('[data-testid="terminal-font-weight-resets"]')!;
+    const fwReset = host.querySelector<HTMLButtonElement>('[data-testid="terminal-font-weight-reset"]')!;
+    expect(fwResets.className).toContain('order-2');
+    expect(fwResets.className).toContain('w-full');
+    expect(fwResets.className).toContain('@[40rem]:order-1');
+    expect(fwResets.className).toContain('@[40rem]:w-auto');
+    expect(fwReset.className).toContain('focus-ring');
+    expect(fwReset.className).not.toContain('focus-visible:outline-none');
+    act(() => fwReset.click());
+    expect(useAppStore.getState().terminalFontWeight).toBe('auto');
+    expect(host.querySelector('[data-testid="terminal-font-weight-reset"]')).toBeNull();
+
+    // Select minimumContrastRatio 7 -> narrow-safe reset wrapper + .focus-ring, resets cleanly to 1
+    act(() => mcBtn.click());
+    expect(useAppStore.getState().terminalMinContrast).toBe(7);
+    expect(localStorage.getItem(TERMINAL_MIN_CONTRAST_STORAGE_KEY)).toBe('7');
+    const mcResets = host.querySelector<HTMLElement>('[data-testid="terminal-min-contrast-resets"]')!;
+    const mcReset = host.querySelector<HTMLButtonElement>('[data-testid="terminal-min-contrast-reset"]')!;
+    expect(mcResets.className).toContain('order-2');
+    expect(mcResets.className).toContain('w-full');
+    expect(mcResets.className).toContain('@[40rem]:order-1');
+    expect(mcResets.className).toContain('@[40rem]:w-auto');
+    expect(mcReset.className).toContain('focus-ring');
+    expect(mcReset.className).not.toContain('focus-visible:outline-none');
+    act(() => mcReset.click());
+    expect(useAppStore.getState().terminalMinContrast).toBe(1);
+    expect(host.querySelector('[data-testid="terminal-min-contrast-reset"]')).toBeNull();
+  });
+
+  it('bundles Symbols Nerd Font Mono woff2 with public/licenses single-source license and wires fallback stacks across linux, darwin, and win32 without shadowing Latin or CJK', () => {
+    const fontsDir = join(import.meta.dirname, '../src/assets/fonts');
+    const woff2Path = join(fontsDir, 'SymbolsNerdFontMono-Regular.woff2');
+    const legacyLicensePath = join(fontsDir, 'SYMBOLS-NERD-FONT-LICENSE.txt');
+    const publicLicensePath = join(
+      import.meta.dirname,
+      '../public/licenses/SYMBOLS-NERD-FONT-LICENSE.txt',
+    );
+    const cssPath = join(fontsDir, 'symbols-nerd-font.css');
+    const electronBuilderPath = join(import.meta.dirname, '../../../electron-builder.yml');
+    expect(existsSync(woff2Path)).toBe(true);
+    expect(statSync(woff2Path).size).toBeGreaterThan(100_000);
+    expect(existsSync(legacyLicensePath)).toBe(false);
+    expect(existsSync(publicLicensePath)).toBe(true);
+    const license = readFileSync(publicLicensePath, 'utf8');
+    expect(license).toMatch(/The MIT License/i);
+    expect(license).toMatch(/SIL OPEN FONT LICENSE Version 1\.1/i);
+    expect(license).not.toMatch(/[ \t]+$/m);
+
+    const builderYaml = readFileSync(electronBuilderPath, 'utf8');
+    expect(builderYaml).toMatch(
+      /from:\s+packages\/renderer\/public\/licenses\r?\n\s+to:\s+licenses/,
+    );
+
+    const fontFaceCss = readFileSync(cssPath, 'utf8');
+    expect(fontFaceCss).toContain("font-family: 'Symbols Nerd Font Mono'");
+    expect(fontFaceCss).toContain('font-weight: 100 900');
+    expect(fontFaceCss).toContain('SymbolsNerdFontMono-Regular.woff2');
+    expect(fontFaceCss).toContain('public/licenses/SYMBOLS-NERD-FONT-LICENSE.txt');
+    expect(fontFaceCss).toContain('U+E0A0-E0A3');
+    expect(fontFaceCss).toContain('U+E0B0-E0D7');
+    expect(fontFaceCss).not.toMatch(/U\+00[0-7]/i);
+
+    const mainTsx = readFileSync(join(import.meta.dirname, '../src/main.tsx'), 'utf8');
+    expect(mainTsx).toContain("./assets/fonts/symbols-nerd-font.css");
+
+    for (const platform of ['linux', 'darwin', 'win32'] as const) {
+      const termStack = buildTerminalFontFamilyCss('JetBrains Mono', platform);
+      const codeStack = buildMonoCodeFontFamilyCss('JetBrains Mono', platform);
+      expect(termStack).toContain("'Symbols Nerd Font Mono'");
+      expect(codeStack).toContain("'Symbols Nerd Font Mono'");
+      expect(termStack.indexOf("'JetBrains Mono'")).toBeLessThan(
+        termStack.indexOf("'Symbols Nerd Font Mono'"),
+      );
+      expect(codeStack.indexOf("'JetBrains Mono'")).toBeLessThan(
+        codeStack.indexOf("'Symbols Nerd Font Mono'"),
+      );
+      expect(termStack.indexOf("'Symbols Nerd Font Mono'")).toBeLessThan(
+        termStack.indexOf("'Noto Sans Mono CJK SC'"),
+      );
+      expect(codeStack.indexOf("'Symbols Nerd Font Mono'")).toBeLessThan(
+        codeStack.indexOf("'Noto Sans Mono CJK SC'"),
+      );
     }
   });
 });

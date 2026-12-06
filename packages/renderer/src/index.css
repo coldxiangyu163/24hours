@@ -37,7 +37,9 @@
 [data-theme='tokyo-night'],
 [data-theme='catppuccin-mocha'],
 [data-theme='nord'],
-[data-theme='gruvbox-dark'] {
+[data-theme='gruvbox-dark'],
+[data-theme='graphite'],
+[data-theme='moss'] {
   --border-subtle: color-mix(in srgb, var(--text-primary) 7.5%, transparent);
   --border-default: color-mix(in srgb, var(--text-primary) 13%, transparent);
   --border-strong: color-mix(in srgb, var(--text-primary) 23%, transparent);
@@ -176,6 +178,38 @@
   color-scheme: dark;
 }
 
+[data-theme='graphite'] {
+  --bg-app: #1b1d22;
+  --bg-rail: #1f2228;
+  --bg-surface: #252830;
+  --bg-elevated: #2e323c;
+  --bg-hover: #373c48;
+  --bg-terminal: #17191d;
+  --text-primary: #d8dae0;
+  --text-secondary: #b7bcc8;
+  --text-muted: #a1a7b5;
+  --text-faint: #949ba9;
+  --accent: #465a75;
+  --accent-fg: #8fa9cc;
+  color-scheme: dark;
+}
+
+[data-theme='moss'] {
+  --bg-app: #18201d;
+  --bg-rail: #1d2622;
+  --bg-surface: #222d28;
+  --bg-elevated: #2b3832;
+  --bg-hover: #34433c;
+  --bg-terminal: #151c19;
+  --text-primary: #d3ddd4;
+  --text-secondary: #b4c2b6;
+  --text-muted: #9eafa1;
+  --text-faint: #92a496;
+  --accent: #3e5c4c;
+  --accent-fg: #8cb89b;
+  color-scheme: dark;
+}
+
 [data-theme='everforest-light'] {
   --bg-app: #f1edd8;
   --bg-rail: #e8e5d0;
@@ -239,6 +273,8 @@ body,
     --mono-font-family,
     'JetBrains Mono Variable',
     'JetBrains Mono',
+    'Symbols Nerd Font Mono',
+    'Symbols Nerd Font',
     'PingFang SC',
     'Noto Sans Mono CJK SC',
     'Noto Sans CJK SC',
@@ -289,6 +325,8 @@ body,
     'JetBrains Mono',
     'Cascadia Mono',
     'Consolas',
+    'Symbols Nerd Font Mono',
+    'Symbols Nerd Font',
     'Sarasa Mono SC',
     'Noto Sans Mono CJK SC',
     'Noto Sans CJK SC',

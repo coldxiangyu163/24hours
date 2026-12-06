@@ -878,6 +878,51 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(boardTab.classList.contains('border')).toBe(false);
       expect(byId('topbar-new-task').classList.contains('border')).toBe(false);
       expect(byId('command-palette-trigger').classList.contains('border')).toBe(false);
+
+      // Split-pane unfocused subtle dimming veil: non-blocking, zero layout shift, disabled in forced-colors / focused / flush / maximized
+      const unfocusedVeil = host.querySelector<HTMLElement>(`[data-testid="pane-unfocused-veil-${paneDev.id}"]`);
+      expect(unfocusedVeil).not.toBeNull();
+      expect(unfocusedVeil?.getAttribute('aria-hidden')).toBe('true');
+      expect(unfocusedVeil?.className).toContain('pointer-events-none');
+      expect(unfocusedVeil?.className).toContain('absolute');
+      expect(unfocusedVeil?.className).toContain('inset-0');
+      expect(unfocusedVeil?.className).toContain('bg-[var(--bg-app)]/14');
+      expect(unfocusedVeil?.className).toContain('forced-colors:hidden');
+      expect(host.querySelector('[data-testid="pane-unfocused-veil-pane-focused"]')).toBeNull();
+
+      // Single-pane (flush) and maximized states never render the dimming veil, and toggling sends zero pty:resize
+      const sendResizeSpy = vi.spyOn(wsClient, 'sendResize');
+      await act(async () => {
+        root.render(
+          createElement('div', null,
+            createElement(PaneCard, {
+              config: { ...paneDev, id: 'pane-flush', name: 'Flush Pane' },
+              runtime: { ...runtimeDevExited, paneId: 'pane-flush', status: 'working', pid: 1111, exitCode: null },
+              workspaceRepoPath: workspaceA.repoPath,
+              draftWaitMs: 15_000,
+              isFocused: false,
+              showFocusAccent: true,
+              flush: true,
+              isMaximized: false,
+              onFocus: () => {},
+            }),
+            createElement(PaneCard, {
+              config: { ...paneDev, id: 'pane-max', name: 'Max Pane' },
+              runtime: { ...runtimeDevExited, paneId: 'pane-max', status: 'working', pid: 2222, exitCode: null },
+              workspaceRepoPath: workspaceA.repoPath,
+              draftWaitMs: 15_000,
+              isFocused: false,
+              showFocusAccent: true,
+              flush: false,
+              isMaximized: true,
+              onFocus: () => {},
+            }),
+          ),
+        );
+      });
+      expect(host.querySelector('[data-testid="pane-unfocused-veil-pane-flush"]')).toBeNull();
+      expect(host.querySelector('[data-testid="pane-unfocused-veil-pane-max"]')).toBeNull();
+      expect(sendResizeSpy).not.toHaveBeenCalled();
     });
   });
 
