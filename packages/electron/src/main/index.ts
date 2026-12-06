@@ -76,7 +76,14 @@ import {
   getWindowTitleBarOptions,
   notifyWindowFullScreenChange,
 } from './windowAppearance.js';
-import { shouldPersistWindowState, toWindowBoundsState } from './windowState.js';
+import {
+  createWindowMaximizeRestorer,
+  presentWindow,
+  shouldPersistWindowState,
+  toWindowBoundsState,
+  type WindowInitialShowMode,
+  type WindowMaximizeRestorer,
+} from './windowState.js';
 
 // Note: electron-vite injects `__dirname` in ESM main bundles; never redeclare `const __dirname`.
 const mainDir = dirname(fileURLToPath(import.meta.url));
@@ -92,6 +99,7 @@ if (!gotSingleInstanceLock) {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let mainWindowPresenter: WindowMaximizeRestorer | null = null;
 let appTray: AppTrayHandle | null = null;
 let desktopConfig: DesktopConfig = structuredClone(DEFAULT_DESKTOP_CONFIG);
 let daemonBridge: DaemonBridge | null = null;
@@ -167,10 +175,7 @@ function showDesktopNotification(
     ...(icon.isEmpty() ? {} : { icon }),
   });
   notification.on('click', () => {
-    const win = ensureMainWindow();
-    if (!win.isVisible()) win.show();
-    if (win.isMinimized()) win.restore();
-    win.focus();
+    const win = showMainWindow();
     if (target && !win.isDestroyed()) {
       if (win.webContents.isLoading()) {
         win.webContents.once('did-finish-load', () => {
@@ -273,13 +278,24 @@ function scheduleTrayWindowSuspend(win: BrowserWindow): void {
     });
     if (!stillCanSuspend) return;
 
+    if (mainWindowPresenter) {
+      const targetMaximized = mainWindowPresenter.shouldRestoreMaximized();
+      if (Boolean(desktopConfig.window.isMaximized) !== targetMaximized) {
+        desktopConfig = {
+          ...desktopConfig,
+          window: { ...desktopConfig.window, isMaximized: targetMaximized },
+        };
+        saveDesktopConfig(desktopConfig);
+      }
+    }
+
     isWindowSuspendedInTray = true;
     win.destroy();
     startBackgroundAlertWatcher();
   }, TRAY_SUSPEND_GRACE_MS);
 }
 
-type WindowShowMode = 'show' | 'hidden' | 'minimized';
+type WindowShowMode = WindowInitialShowMode;
 
 function isMainWindowCrashed(win: BrowserWindow): boolean {
   if (crashedWindows.has(win)) return true;
@@ -332,18 +348,8 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
     appTray.bindWindow(win);
   }
 
-  let revealed = false;
-  let pendingInitialMaximize = Boolean(restored.isMaximized);
   let fullscreenBlocksPersistence = false;
   let saveBoundsTimer: NodeJS.Timeout | null = null;
-
-  const applyPendingInitialMaximize = () => {
-    if (!pendingInitialMaximize || mainWindow !== win || win.isDestroyed()) return;
-    pendingInitialMaximize = false;
-    if (!win.isMaximized()) {
-      win.maximize();
-    }
-  };
 
   const cancelWindowStateSave = () => {
     if (saveBoundsTimer === null) return;
@@ -351,16 +357,19 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
     saveBoundsTimer = null;
   };
 
+  let windowPresenter: WindowMaximizeRestorer | null = null;
+
   const canPersistWindowState = () => {
     if (mainWindow !== win || win.isDestroyed()) return false;
     return shouldPersistWindowState({
-      revealed,
+      revealed: windowPresenter?.isRevealed() ?? false,
       isVisible: win.isVisible(),
       isMinimized: win.isMinimized(),
       isFullScreen: win.isFullScreen(),
       // macOS reports a resizable window as non-resizable during native fullscreen transitions.
       isFullScreenTransitioning: fullscreenBlocksPersistence ||
         (process.platform === 'darwin' && !win.isResizable()),
+      isMaximizeRestoring: windowPresenter?.isRestoringMaximize() ?? false,
     });
   };
 
@@ -379,6 +388,25 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
     cancelWindowStateSave();
     saveBoundsTimer = setTimeout(flushSaveWindowState, 250);
   };
+
+  windowPresenter = createWindowMaximizeRestorer(win, {
+    initialMaximized: Boolean(restored.isMaximized),
+    initialShowMode,
+    onBeforeHide: () => {
+      flushSaveWindowState();
+    },
+    onAfterRevealOrPresent: () => {
+      clearTimeout(revealTimer);
+      cancelTrayWindowSuspend();
+      isWindowSuspendedInTray = false;
+      stopBackgroundAlertWatcher();
+      scheduleSaveWindowState();
+    },
+    onInitialSilentHidden: () => {
+      scheduleTrayWindowSuspend(win);
+    },
+  });
+  mainWindowPresenter = windowPresenter;
 
   const suspendFullscreenPersistence = () => {
     fullscreenBlocksPersistence = true;
@@ -414,34 +442,29 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
   }
 
   const revealWindow = () => {
-    if (revealed || mainWindow !== win || win.isDestroyed()) return;
+    if (mainWindow !== win || win.isDestroyed()) return;
     clearTimeout(revealTimer);
-    if (initialShowMode === 'hidden') {
-      revealed = true;
-      scheduleTrayWindowSuspend(win);
-      return;
-    }
-    if (initialShowMode === 'minimized') {
-      revealed = true;
-      win.minimize();
-      return;
-    }
-    applyPendingInitialMaximize();
-    revealed = true;
-    win.show();
-    win.focus();
-    scheduleSaveWindowState();
+    windowPresenter.revealInitial();
   };
   const revealTimer = setTimeout(revealWindow, 1500);
   win.once('ready-to-show', revealWindow);
 
   win.on('resize', scheduleSaveWindowState);
   win.on('move', scheduleSaveWindowState);
-  win.on('maximize', scheduleSaveWindowState);
-  win.on('unmaximize', scheduleSaveWindowState);
-  win.on('minimize', cancelWindowStateSave);
+  win.on('maximize', () => {
+    windowPresenter.handleMaximize();
+    scheduleSaveWindowState();
+  });
+  win.on('unmaximize', () => {
+    windowPresenter.handleUnmaximize();
+    scheduleSaveWindowState();
+  });
+  win.on('minimize', () => {
+    windowPresenter.handleMinimize();
+    cancelWindowStateSave();
+  });
   win.on('restore', () => {
-    applyPendingInitialMaximize();
+    windowPresenter.handleRestore();
     scheduleSaveWindowState();
   });
   win.on('enter-full-screen', () => {
@@ -454,6 +477,7 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
     scheduleSaveWindowState();
   });
   win.on('hide', () => {
+    windowPresenter.handleHide();
     cancelWindowStateSave();
     scheduleTrayWindowSuspend(win);
   });
@@ -462,8 +486,7 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
     cancelTrayWindowSuspend();
     isWindowSuspendedInTray = false;
     stopBackgroundAlertWatcher();
-    applyPendingInitialMaximize();
-    revealed = true;
+    windowPresenter.handleShow();
     scheduleSaveWindowState();
   });
   win.on('close', (event) => {
@@ -477,7 +500,7 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
       })
     ) {
       event.preventDefault();
-      win.hide();
+      windowPresenter.hide();
     }
   });
   win.on('closed', () => {
@@ -486,6 +509,7 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
     if (mainWindow === win) {
       cancelTrayWindowSuspend();
       flushMainWindowState = null;
+      mainWindowPresenter = null;
       mainWindow = null;
     }
   });
@@ -514,6 +538,7 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
         cancelWindowStateSave();
         cancelTrayWindowSuspend();
         mainWindow = null;
+        mainWindowPresenter = null;
         flushMainWindowState = null;
         isWindowSuspendedInTray = true;
         if (!win.isDestroyed()) {
@@ -524,11 +549,12 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
       return;
     }
 
+    const wasRevealed = windowPresenter.isRevealed();
     const recoveryShowMode: WindowShowMode = win.isMinimized()
       ? 'minimized'
-      : (revealed ? !win.isVisible() : initialShowMode === 'hidden')
+      : (wasRevealed ? !win.isVisible() : initialShowMode === 'hidden')
         ? 'hidden'
-        : !revealed && initialShowMode === 'minimized'
+        : !wasRevealed && initialShowMode === 'minimized'
           ? 'minimized'
           : 'show';
 
@@ -541,6 +567,7 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
       cancelWindowStateSave();
       cancelTrayWindowSuspend();
       mainWindow = null;
+      mainWindowPresenter = null;
       flushMainWindowState = null;
       createMainWindow({ showMode: recoveryShowMode });
       if (!win.isDestroyed()) {
@@ -588,6 +615,7 @@ function ensureMainWindow(): BrowserWindow {
     isRecoveringMainWindow = true;
     try {
       mainWindow = null;
+      mainWindowPresenter = null;
       flushMainWindowState = null;
       const nextWin = createMainWindow();
       if (!deadWin.isDestroyed()) {
@@ -599,6 +627,26 @@ function ensureMainWindow(): BrowserWindow {
     }
   }
   return createMainWindow();
+}
+
+function showMainWindow(): BrowserWindow {
+  const win = ensureMainWindow();
+  if (mainWindowPresenter && mainWindow === win) {
+    mainWindowPresenter.present();
+  } else {
+    presentWindow(win, { shouldBeMaximized: Boolean(desktopConfig.window.isMaximized) });
+  }
+  return win;
+}
+
+function hideMainWindow(): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  if (mainWindowPresenter) {
+    mainWindowPresenter.hide();
+  } else {
+    win.hide();
+  }
 }
 
 function registerIpcHandlers(): void {
@@ -934,10 +982,7 @@ if (gotSingleInstanceLock) {
       pendingSecondInstanceFocus = true;
       return;
     }
-    const win = ensureMainWindow();
-    if (!win.isVisible()) win.show();
-    if (win.isMinimized()) win.restore();
-    win.focus();
+    showMainWindow();
   });
 
   app.on('before-quit', (event) => {
@@ -992,6 +1037,7 @@ if (gotSingleInstanceLock) {
     if (shouldUseNativeApplicationMenu()) {
       const menu = buildApplicationMenu({
         ensureMainWindow,
+        showMainWindow,
         getLocale: getActiveLocale,
       });
       Menu.setApplicationMenu(menu);
@@ -1006,6 +1052,8 @@ if (gotSingleInstanceLock) {
       locale: getActiveLocale(),
       getMainWindow: () => mainWindow,
       ensureMainWindow,
+      showMainWindow,
+      hideMainWindow,
       onNavigate: sendNavigateToRenderer,
       onQuit: () => {
         void quitController.requestQuit();
@@ -1022,21 +1070,16 @@ if (gotSingleInstanceLock) {
       startBackgroundAlertWatcher();
       isAppInitialized = true;
     } else {
-      const win = ensureMainWindow();
+      ensureMainWindow();
       isAppInitialized = true;
       if (pendingSecondInstanceFocus) {
         pendingSecondInstanceFocus = false;
-        if (!win.isVisible()) win.show();
-        if (win.isMinimized()) win.restore();
-        win.focus();
+        showMainWindow();
       }
     }
 
     app.on('activate', () => {
-      const win = ensureMainWindow();
-      if (!win.isVisible()) win.show();
-      if (win.isMinimized()) win.restore();
-      win.focus();
+      showMainWindow();
     });
   });
 }

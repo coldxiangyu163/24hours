@@ -15,6 +15,7 @@ import {
 import { IPC_CHANNELS, type DesktopLocale, type NavigateView } from '../shared/ipc.js';
 import { isHeadlessSession } from './headless.js';
 import { normalizeDesktopLocale } from './tray.js';
+import { presentWindow } from './windowState.js';
 
 export interface QuitDialogParams {
   activePaneCount: number;
@@ -61,6 +62,7 @@ export function getQuitDialogStrings(
 
 export interface AppMenuCallbacks {
   ensureMainWindow: () => BrowserWindow;
+  showMainWindow?: () => BrowserWindow;
   onNavigate?: (view: NavigateView) => void;
   getLocale?: () => DesktopLocale;
 }
@@ -188,11 +190,11 @@ export function buildApplicationMenuTemplate(
   const isMac = platform === 'darwin';
 
   const navigate = (view: NavigateView) => {
-    const win = callbacks.ensureMainWindow();
+    const win = callbacks.showMainWindow ? callbacks.showMainWindow() : callbacks.ensureMainWindow();
+    if (!callbacks.showMainWindow) {
+      presentWindow(win);
+    }
     if (!win.isDestroyed()) {
-      if (!win.isVisible()) win.show();
-      if (win.isMinimized()) win.restore();
-      win.focus();
       win.webContents.send(IPC_CHANNELS.NAVIGATE_EVENT, view);
     }
     callbacks.onNavigate?.(view);

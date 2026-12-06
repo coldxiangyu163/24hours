@@ -337,10 +337,13 @@ it('keeps --hidden boot silent, preserves maximized state across hidden/tray-sus
     emitSecondInstance(['24hours', '--hidden']);
     expect(createdWindows).toHaveLength(0);
 
-    // 5. Normal second-instance wakes from --hidden, restores saved isMaximized: true, and persists it without overwriting
+    // 5. Normal second-instance wakes from --hidden without premature pre-reveal show(),
+    // restores saved isMaximized: true on ready-to-show, and persists it without overwriting
     emitSecondInstance(['24hours']);
     expect(createdWindows).toHaveLength(1);
-    expect(createdWindows[0]!.show).toHaveBeenCalled();
+    expect(createdWindows[0]!.show).not.toHaveBeenCalled();
+    emitReadyToShow(0);
+    expect(createdWindows[0]!.show).toHaveBeenCalledTimes(1);
     expect(createdWindows[0]!.maximize).toHaveBeenCalledTimes(1);
     expect(createdWindows[0]!.maximized).toBe(true);
     expect(createdWindows[0]!.focus).toHaveBeenCalled();
@@ -362,6 +365,8 @@ it('keeps --hidden boot silent, preserves maximized state across hidden/tray-sus
 
     emitTrayClick();
     expect(createdWindows).toHaveLength(2);
+    expect(createdWindows[1]!.show).not.toHaveBeenCalled();
+    emitReadyToShow(1);
     expect(createdWindows[1]!.maximize).toHaveBeenCalledTimes(1);
     expect(createdWindows[1]!.maximized).toBe(true);
     saveDesktopConfig.mockClear();
@@ -416,8 +421,10 @@ it('keeps --hidden boot silent, preserves maximized state across hidden/tray-sus
     emitTrayClick();
     expect(createdWindows).toHaveLength(6);
     expect(createdWindows[5]!.crashed).toBe(false);
-    expect(createdWindows[5]!.show).toHaveBeenCalled();
-    expect(createdWindows[5]!.focus).toHaveBeenCalled();
+    expect(createdWindows[5]!.show).not.toHaveBeenCalled();
+    emitReadyToShow(5);
+    expect(createdWindows[5]!.show).toHaveBeenCalledTimes(1);
+    expect(createdWindows[5]!.focus).toHaveBeenCalledTimes(1);
 
     // 13. Normal second-instance also replaces a crashed window cleanly if webContents.isCrashed() is true
     createdWindows[5]!.crashed = true;
@@ -425,8 +432,10 @@ it('keeps --hidden boot silent, preserves maximized state across hidden/tray-sus
     expect(createdWindows).toHaveLength(7);
     expect(createdWindows[5]!.destroyed).toBe(true);
     expect(createdWindows[6]!.crashed).toBe(false);
-    expect(createdWindows[6]!.show).toHaveBeenCalled();
-    expect(createdWindows[6]!.focus).toHaveBeenCalled();
+    expect(createdWindows[6]!.show).not.toHaveBeenCalled();
+    emitReadyToShow(6);
+    expect(createdWindows[6]!.show).toHaveBeenCalledTimes(1);
+    expect(createdWindows[6]!.focus).toHaveBeenCalledTimes(1);
     expect(daemonStop).not.toHaveBeenCalled();
     expect(appQuit).not.toHaveBeenCalled();
   } finally {
