@@ -108,10 +108,12 @@ describe('shell and terminal presets', () => {
     }
   });
 
-  it.each(THEME_PRESETS)('$id keeps small sidebar labels and shortcut hints at AA contrast', (preset) => {
+  it.each(THEME_PRESETS)('$id keeps small sidebar and card labels (--text-muted / --text-faint) at AA contrast on rail and surface', (preset) => {
     const color = shellColors(preset);
-    for (const text of ['--text-muted', '--text-faint']) {
-      expect(contrast(color(text), color('--bg-rail')), text).toBeGreaterThanOrEqual(4.5);
+    for (const surface of ['--bg-rail', '--bg-surface']) {
+      for (const text of ['--text-muted', '--text-faint']) {
+        expect(contrast(color(text), color(surface)), `${text} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
     }
   });
 
@@ -169,7 +171,9 @@ describe('shell and terminal presets', () => {
     expect(color('--text-primary')).toBe('#e6e8ee');
     expect(color('--text-secondary')).toBe('#a6adb9');
     expect(color('--text-muted')).toBe('#8f97a6');
-    expect(color('--text-faint')).toBe('#767e8d');
+    expect(color('--text-faint')).toBe('#808899');
+    expect(contrast(color('--text-faint'), color('--bg-surface'))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(color('--text-faint'), color('--bg-elevated'))).toBeGreaterThanOrEqual(4.5);
     expect(color('--accent-fg')).toBe('#60a5fa');
 
     const html = readFileSync(join(import.meta.dirname, '../index.html'), 'utf8');
