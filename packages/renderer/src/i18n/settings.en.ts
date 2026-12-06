@@ -73,7 +73,7 @@ export const SETTINGS_EN = {
 
   // General section
   'settings.general.subtitle':
-    'Display language, theme appearance, interface and terminal font sizes, and desktop behavior.',
+    'Display language, theme appearance, interface and terminal fonts, and desktop behavior.',
   'settings.general.appearanceLanguage': 'Appearance & Language',
   'settings.general.preferencesUnavailable': 'Desktop preferences could not be loaded. Retry to see their current values.',
   'settings.general.loadingPreferences': 'Reading desktop preferences…',
@@ -93,6 +93,28 @@ export const SETTINGS_EN = {
   'theme.preset.dark': 'Carbon Dark',
   'theme.preset.light': 'Paper Light',
   'theme.preset.everforest-light': 'Everforest Light',
+  'settings.general.uiFont': 'Interface Font',
+  'settings.general.uiFontHint':
+    'Choose a bundled, system, or custom font for menus, cards, and dialogs (default: Geist).',
+  'settings.general.resetUiFont': 'Reset interface font to Geist',
+  'settings.general.terminalFont': 'Terminal & Code Font',
+  'settings.general.terminalFontHint':
+    'Choose a monospace font for all live PTY panes and code views (default: JetBrains Mono).',
+  'settings.general.resetTerminalFont': 'Reset terminal font to JetBrains Mono',
+  'settings.general.resetFont': 'Reset',
+  'settings.general.fontSearchPlaceholder': 'Search or enter a font name…',
+  'settings.general.fontClearSearch': 'Clear font search',
+  'settings.general.fontGroupBuiltIn': 'Built-in Presets',
+  'settings.general.fontGroupSystem': 'System Fonts',
+  'settings.general.fontGroupRecommended': 'Recommended Fonts',
+  'settings.general.fontGroupCustom': 'Custom Font',
+  'settings.general.fontDefaultTag': 'Default',
+  'settings.general.fontBundledTag': 'Bundled',
+  'settings.general.fontUseCustom': 'Use “{name}”',
+  'settings.general.fontLoadingSystem': 'Loading system fonts…',
+  'settings.general.fontNoMatches': 'No matching fonts found. Enter a valid font family name.',
+  'settings.general.fontPreviewSampleUi': '24hours Workspace · Aa Bb 0123 中文字体',
+  'settings.general.fontPreviewSampleTerminal': '0O 1lI => !== const ready = true;',
   'settings.general.uiFontSize': 'Interface Font Size',
   'settings.general.uiFontSizeHint': 'Adjust the size of app text (11–18px).',
   'settings.general.decreaseUiFontSize': 'Decrease interface font size',

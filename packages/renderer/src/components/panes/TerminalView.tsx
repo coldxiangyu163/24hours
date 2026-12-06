@@ -41,6 +41,11 @@ import {
   type TerminalFontWeights,
 } from '../../utils/platform';
 import {
+  DEFAULT_TERMINAL_FONT_NAME,
+  buildTerminalFontFamilyCss,
+  resolveTerminalFontLoadDescriptor,
+} from '../../utils/fonts';
+import {
   isImeComposingEvent,
   isMacShortcutPlatform,
   resolveGlobalAppShortcut,
@@ -441,6 +446,8 @@ export function TerminalView({
   const webglAttachPendingRef = useRef<boolean>(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scheduleFitRef = useRef<((settleLayout?: boolean) => void) | null>(null);
+  const fitWithFreshMetricsRef = useRef<(() => void) | null>(null);
+  const resolvedTerminalFontCssRef = useRef<string>(DEFAULT_TERMINAL_FONT_FAMILY);
   const cancelPendingResizeRef = useRef<(() => void) | null>(null);
   const pauseForHideRef = useRef<(() => void) | null>(null);
   const restoreSavedScrollRef = useRef<((finalize?: boolean) => void) | null>(null);
@@ -481,6 +488,7 @@ export function TerminalView({
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
   const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? 13);
+  const terminalFontFamily = useAppStore((s) => s.terminalFontFamily ?? DEFAULT_TERMINAL_FONT_NAME);
   const terminalRenderer = useAppStore((s) => s.terminalRenderer ?? DEFAULT_TERMINAL_RENDERER);
   const explicitPaneFocus = useAppStore((s) => s.explicitPaneFocus);
   const prevExplicitFocusSeqRef = useRef<{ paneId: string; seq: number }>({
@@ -706,14 +714,18 @@ export function TerminalView({
 
     const initialState = useAppStore.getState();
     const rendererPlatform = detectRendererPlatform();
-    const terminalFontFamily = resolveTerminalFontFamily(rendererPlatform);
+    const initialTerminalFontCss = buildTerminalFontFamilyCss(
+      initialState.terminalFontFamily ?? DEFAULT_TERMINAL_FONT_NAME,
+      rendererPlatform,
+    );
+    resolvedTerminalFontCssRef.current = initialTerminalFontCss;
     const initialThemePreset = getThemePreset(initialState.themePreset);
     const initialFontWeights = resolveTerminalFontWeights(
       rendererPlatform,
       initialThemePreset.appearance,
     );
     const term = new Terminal({
-      fontFamily: terminalFontFamily,
+      fontFamily: initialTerminalFontCss,
       fontSize: initialState.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE,
       fontWeight: initialFontWeights.fontWeight,
       fontWeightBold: initialFontWeights.fontWeightBold,
@@ -1149,10 +1161,11 @@ export function TerminalView({
       try {
         if (refreshMetrics) {
           // An equivalent font value triggers xterm's public font-option remeasurement
-          // while preserving the resolved platform font stack.
-          term.options.fontFamily = term.options.fontFamily === terminalFontFamily
-            ? `${terminalFontFamily} `
-            : terminalFontFamily;
+          // while preserving the active resolved platform font stack.
+          const currentFontCss = resolvedTerminalFontCssRef.current;
+          term.options.fontFamily = term.options.fontFamily === currentFontCss
+            ? `${currentFontCss} `
+            : currentFontCss;
           term.clearTextureAtlas?.();
         }
         const size = fitAddon.proposeDimensions();
@@ -1432,6 +1445,7 @@ export function TerminalView({
       refreshMetrics = true;
       scheduleFit();
     };
+    fitWithFreshMetricsRef.current = fitWithFreshMetrics;
     const fonts = document.fonts;
     void fonts?.ready.then(fitWithFreshMetrics);
     fonts?.addEventListener?.('loadingdone', fitWithFreshMetrics);
@@ -1636,6 +1650,7 @@ export function TerminalView({
         notifyFitMismatch(null);
       }
       scheduleFitRef.current = null;
+      fitWithFreshMetricsRef.current = null;
       cancelPendingResizeRef.current = null;
       pauseForHideRef.current = null;
       restoreSavedScrollRef.current = null;
@@ -1816,6 +1831,54 @@ export function TerminalView({
       scheduleFitRef.current?.();
     }
   }, [terminalFontSize]);
+
+  // Reactively apply terminalFontFamily changes without recreating PTY terminal
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    const platform = detectRendererPlatform();
+    const nextFontCss = buildTerminalFontFamilyCss(terminalFontFamily, platform);
+    resolvedTerminalFontCssRef.current = nextFontCss;
+    if (term.options.fontFamily?.trim() === nextFontCss) return;
+
+    term.options.fontFamily = nextFontCss;
+    term.clearTextureAtlas?.();
+    fitWithFreshMetricsRef.current?.();
+    if (term.rows > 0) {
+      term.refresh(0, term.rows - 1);
+    }
+
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+    if (typeof fonts?.load !== 'function') return;
+
+    let cancelled = false;
+    const state = useAppStore.getState();
+    const appearance = getThemePreset(state.themePreset).appearance;
+    const { fontWeight } = resolveTerminalFontWeights(platform, appearance);
+    const descriptor = resolveTerminalFontLoadDescriptor(
+      terminalFontFamily,
+      state.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE,
+      fontWeight,
+    );
+    void Promise.resolve(fonts.load(descriptor))
+      .then(() => {
+        if (cancelled) return;
+        const activeTerm = termRef.current;
+        if (!activeTerm || resolvedTerminalFontCssRef.current !== nextFontCss) return;
+        activeTerm.clearTextureAtlas?.();
+        fitWithFreshMetricsRef.current?.();
+        if (activeTerm.rows > 0) {
+          activeTerm.refresh(0, activeTerm.rows - 1);
+        }
+      })
+      .catch(() => {
+        // ignore font loading errors for missing/custom faces; fallback stack renders smoothly
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [terminalFontFamily]);
 
   // Let visibility changes and committed split layouts reach the DOM before measuring.
   useEffect(() => {

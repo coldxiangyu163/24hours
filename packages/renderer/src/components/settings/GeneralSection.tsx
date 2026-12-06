@@ -11,6 +11,15 @@ import {
   type TerminalRendererMode,
 } from '../../store/appStore';
 import { DEFAULT_UI_FONT_SIZE, MAX_UI_FONT_SIZE, MIN_UI_FONT_SIZE } from '../../utils/uiFontSize';
+import {
+  DEFAULT_TERMINAL_FONT_NAME,
+  DEFAULT_UI_FONT_NAME,
+  RECOMMENDED_TERMINAL_FONTS,
+  RECOMMENDED_UI_FONTS,
+  TERMINAL_FONT_PRESETS,
+  UI_FONT_PRESETS,
+} from '../../utils/fonts';
+import { FontPicker } from '../common/FontPicker';
 import { Switch } from '../common/Switch';
 import { THEME_GROUPS, ThemePreview } from '../common/ThemePreview';
 
@@ -99,6 +108,14 @@ export function GeneralSection() {
   const { locale, setLocale, t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
   const setThemePreset = useAppStore((s) => s.setThemePreset);
+  const uiFontFamily = useAppStore((s) => s.uiFontFamily ?? DEFAULT_UI_FONT_NAME);
+  const setUiFontFamily = useAppStore((s) => s.setUiFontFamily);
+  const resetUiFontFamily = useAppStore((s) => s.resetUiFontFamily);
+  const terminalFontFamily = useAppStore(
+    (s) => s.terminalFontFamily ?? DEFAULT_TERMINAL_FONT_NAME,
+  );
+  const setTerminalFontFamily = useAppStore((s) => s.setTerminalFontFamily);
+  const resetTerminalFontFamily = useAppStore((s) => s.resetTerminalFontFamily);
   const uiFontSize = useAppStore((s) => s.uiFontSize);
   const adjustUiFontSize = useAppStore((s) => s.adjustUiFontSize);
   const resetUiFontSize = useAppStore((s) => s.resetUiFontSize);
@@ -113,6 +130,11 @@ export function GeneralSection() {
   const hasDesktopPrefsBridge = Boolean(
     typeof window !== 'undefined' && window.twentyFourHours?.getDesktopPreferences,
   );
+  const hasSystemFontsBridge = Boolean(
+    typeof window !== 'undefined' && window.twentyFourHours?.listSystemFonts,
+  );
+  const [systemFonts, setSystemFonts] = useState<string[]>([]);
+  const [systemFontsLoading, setSystemFontsLoading] = useState<boolean>(hasSystemFontsBridge);
   const [minimizeToTrayOnClose, setMinimizeToTrayOnClose] = useState<boolean>(true);
   const [suspendWindowInTray, setSuspendWindowInTray] = useState<boolean>(true);
   const [launchAtLogin, setLaunchAtLogin] = useState<boolean>(false);
@@ -121,6 +143,31 @@ export function GeneralSection() {
   const [prefReadFailed, setPrefReadFailed] = useState(false);
   const [prefReadAttempt, setPrefReadAttempt] = useState(0);
   const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    const listFonts = window.twentyFourHours?.listSystemFonts;
+    if (!listFonts) {
+      setSystemFonts([]);
+      setSystemFontsLoading(false);
+      return;
+    }
+    let active = true;
+    setSystemFontsLoading(true);
+    void listFonts()
+      .then((fonts) => {
+        if (!active) return;
+        setSystemFonts(Array.isArray(fonts) ? fonts : []);
+      })
+      .catch(() => {
+        if (active) setSystemFonts([]);
+      })
+      .finally(() => {
+        if (active) setSystemFontsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const getPrefs = window.twentyFourHours?.getDesktopPreferences;
@@ -371,6 +418,40 @@ export function GeneralSection() {
               ))}
             </div>
           </div>
+
+          <FontPicker
+            kind="ui"
+            label={t('settings.general.uiFont')}
+            hint={t('settings.general.uiFontHint')}
+            value={uiFontFamily}
+            defaultValue={DEFAULT_UI_FONT_NAME}
+            presets={UI_FONT_PRESETS}
+            recommendedFonts={RECOMMENDED_UI_FONTS}
+            systemFonts={systemFonts}
+            loadingSystemFonts={systemFontsLoading}
+            hasSystemFontsBridge={hasSystemFontsBridge}
+            testId="ui-font"
+            resetLabel={t('settings.general.resetUiFont')}
+            onChange={setUiFontFamily}
+            onReset={resetUiFontFamily}
+          />
+
+          <FontPicker
+            kind="terminal"
+            label={t('settings.general.terminalFont')}
+            hint={t('settings.general.terminalFontHint')}
+            value={terminalFontFamily}
+            defaultValue={DEFAULT_TERMINAL_FONT_NAME}
+            presets={TERMINAL_FONT_PRESETS}
+            recommendedFonts={RECOMMENDED_TERMINAL_FONTS}
+            systemFonts={systemFonts}
+            loadingSystemFonts={systemFontsLoading}
+            hasSystemFontsBridge={hasSystemFontsBridge}
+            testId="terminal-font"
+            resetLabel={t('settings.general.resetTerminalFont')}
+            onChange={setTerminalFontFamily}
+            onReset={resetTerminalFontFamily}
+          />
 
           <FontSizeSetting
             label={t('settings.general.uiFontSize')}

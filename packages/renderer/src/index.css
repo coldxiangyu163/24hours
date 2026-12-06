@@ -199,18 +199,37 @@ body,
   overflow: hidden;
   background-color: var(--bg-app);
   color: var(--text-primary);
-  font-family:
-    'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
-    'Hiragino Sans GB', 'Noto Sans SC', 'Source Han Sans SC', 'Microsoft YaHei', sans-serif;
+  font-family: var(
+    --ui-font-family,
+    'Geist Variable',
+    'Geist',
+    -apple-system,
+    BlinkMacSystemFont,
+    'SF Pro Text',
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Noto Sans SC',
+    'Source Han Sans SC',
+    'Microsoft YaHei',
+    sans-serif
+  );
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
 }
 
 .font-mono-code {
-  font-family:
-    'JetBrains Mono Variable', 'JetBrains Mono', 'PingFang SC', 'Noto Sans Mono CJK SC',
-    'Noto Sans CJK SC', 'Microsoft YaHei UI', 'Microsoft YaHei', ui-monospace, monospace;
+  font-family: var(
+    --mono-font-family,
+    'JetBrains Mono Variable',
+    'JetBrains Mono',
+    'PingFang SC',
+    'Noto Sans Mono CJK SC',
+    'Noto Sans CJK SC',
+    'Microsoft YaHei UI',
+    'Microsoft YaHei',
+    ui-monospace,
+    monospace
+  );
   font-feature-settings: 'liga' 0, 'calt' 0;
   font-variant-ligatures: none;
 }
@@ -219,10 +238,20 @@ body,
 [data-platform='win32'],
 [data-platform='win32'] body,
 [data-platform='win32'] #root {
-  font-family:
-    'Inter Variable', 'Inter', 'HarmonyOS Sans SC', 'MiSans', 'Noto Sans SC',
-    'Source Han Sans SC', 'Source Han Sans CN', 'Microsoft YaHei', 'Segoe UI',
-    'Microsoft YaHei UI', sans-serif;
+  font-family: var(
+    --ui-font-family,
+    'Geist Variable',
+    'Geist',
+    'HarmonyOS Sans SC',
+    'MiSans',
+    'Noto Sans SC',
+    'Source Han Sans SC',
+    'Source Han Sans CN',
+    'Microsoft YaHei',
+    'Segoe UI',
+    'Microsoft YaHei UI',
+    sans-serif
+  );
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;
 }
@@ -237,11 +266,23 @@ body,
 }
 
 [data-platform='win32'] .font-mono-code {
-  font-family:
-    'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', 'Consolas',
-    'Sarasa Mono SC', 'Noto Sans Mono CJK SC', 'Noto Sans CJK SC', 'Source Han Sans SC',
-    'Source Han Sans CN', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei',
-    ui-monospace, monospace;
+  font-family: var(
+    --mono-font-family,
+    'JetBrains Mono Variable',
+    'JetBrains Mono',
+    'Cascadia Mono',
+    'Consolas',
+    'Sarasa Mono SC',
+    'Noto Sans Mono CJK SC',
+    'Noto Sans CJK SC',
+    'Source Han Sans SC',
+    'Source Han Sans CN',
+    'HarmonyOS Sans SC',
+    'MiSans',
+    'Microsoft YaHei',
+    ui-monospace,
+    monospace
+  );
 }
 
 .tabular-nums {

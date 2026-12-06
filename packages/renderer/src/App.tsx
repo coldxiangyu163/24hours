@@ -38,6 +38,7 @@ import { PatrolModal } from './components/patrols/PatrolModal';
 import { PatrolsView } from './components/patrols/PatrolsView';
 import { SettingsView } from './components/settings/SettingsView';
 import { applyRendererPlatformAttribute } from './utils/platform';
+import { applyFontFamiliesToDocument } from './utils/fonts';
 import { hasDesktopMachinesBridge } from './utils/machines';
 import {
   isEditableInputTarget,
@@ -130,7 +131,9 @@ export function App() {
 
   // Sync Electron bridge daemon info (if running inside Electron) & native menu navigation
   useEffect(() => {
-    applyRendererPlatformAttribute();
+    const platform = applyRendererPlatformAttribute();
+    const { uiFontFamily, terminalFontFamily } = useAppStore.getState();
+    applyFontFamiliesToDocument(uiFontFamily, terminalFontFamily, document, platform);
     const bridge = window.twentyFourHours;
     if (!bridge) return;
 

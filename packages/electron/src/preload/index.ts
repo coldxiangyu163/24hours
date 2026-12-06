@@ -214,6 +214,10 @@ const bridge: TwentyFourHoursBridge = {
     return ipcRenderer.invoke(IPC_CHANNELS.PREFS_SET, payload);
   },
 
+  listSystemFonts(): Promise<string[]> {
+    return ipcRenderer.invoke(IPC_CHANNELS.FONTS_LIST);
+  },
+
   getAppInfo(): Promise<AppInfo> {
     return ipcRenderer.invoke(IPC_CHANNELS.APP_GET_INFO);
   },
