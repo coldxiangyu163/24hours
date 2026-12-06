@@ -528,6 +528,9 @@ describe('P2 narrow-viewport IA and error resilience', () => {
     await act(async () => {
       root.render(createElement(AdaptersSection));
     });
+    await act(async () => {
+      byTestId<HTMLButtonElement>('adapter-toggle-claude').click();
+    });
     const adapterCopyBtn = byTestId<HTMLButtonElement>('adapter-path-claude-copy');
     act(() => adapterCopyBtn.focus());
     await act(async () => {

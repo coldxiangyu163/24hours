@@ -21,6 +21,7 @@ import { DEFAULT_DRAFT_WAIT_MS, type PaneRole, type PaneStatus } from '@24hours/
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { PANE_STATUS_META } from '../../utils/format';
+import { CliBrandIcon } from '../common/CliBrandIcon';
 import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
 import { ConfirmDialog } from './ConfirmDialog';
 import {
@@ -789,8 +790,9 @@ export function TopBar({
                             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`} />
                             <span className="truncate">{candidate.name}</span>
                           </span>
-                          <span className="font-mono-code shrink-0 text-[0.625rem] text-[var(--text-muted)]">
-                            {candidate.adapterId}
+                          <span className="font-mono-code inline-flex shrink-0 items-center gap-1 text-[0.625rem] text-[var(--text-muted)]">
+                            <CliBrandIcon id={candidate.adapterId} size="xs" />
+                            <span>{candidate.adapterId}</span>
                           </span>
                         </button>
                       );

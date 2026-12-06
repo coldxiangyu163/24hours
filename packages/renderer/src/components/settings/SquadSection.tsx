@@ -14,6 +14,10 @@ import {
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import {
+  DEFAULT_ADAPTER_PREFERENCES,
+  arrangeAdapters,
+} from '../../utils/adapterPreferences';
+import {
   formatEnvRecord,
   formatShellArgs,
   parseEnvText,
@@ -26,6 +30,7 @@ import {
   ROLE_META,
   type DetectedAdapter,
 } from '../../utils/format';
+import { CliBrandIcon } from '../common/CliBrandIcon';
 import { ModelCombobox } from '../common/ModelCombobox';
 import { Switch } from '../common/Switch';
 import { formatCompactAdapterVersion } from '../common/formatVersion';
@@ -103,7 +108,7 @@ interface PaneInlineEditorProps {
   existingPanes: readonly PaneConfig[];
   form: PaneFormState;
   setForm: (next: PaneFormState) => void;
-  adapters: DetectedAdapter[];
+  adapters: readonly DetectedAdapter[];
   advancedOpen: boolean;
   setAdvancedOpen: (open: boolean) => void;
   formError: string | null;
@@ -232,23 +237,26 @@ function PaneInlineEditor({
             <label htmlFor="pane-edit-adapter" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.squad.fieldAdapter')}
             </label>
-            <select
-              id="pane-edit-adapter"
-              data-testid="pane-form-adapter"
-              value={form.adapterId}
-              onChange={(e) => {
-                const adapterId = e.target.value;
-                if (adapterId !== form.adapterId) setForm({ ...form, adapterId, model: '' });
-              }}
-              className={INPUT_CLASS}
-            >
-              {!adapters.some((adapter) => adapter.id === form.adapterId) && <option value={form.adapterId}>{form.adapterId}</option>}
-              {adapters.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {formatAdapterSelectLabel(a)}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2">
+              <CliBrandIcon id={form.adapterId} size="sm" framed />
+              <select
+                id="pane-edit-adapter"
+                data-testid="pane-form-adapter"
+                value={form.adapterId}
+                onChange={(e) => {
+                  const adapterId = e.target.value;
+                  if (adapterId !== form.adapterId) setForm({ ...form, adapterId, model: '' });
+                }}
+                className={`${INPUT_CLASS} min-w-0 flex-1`}
+              >
+                {!adapters.some((adapter) => adapter.id === form.adapterId) && <option value={form.adapterId}>{form.adapterId}</option>}
+                {adapters.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {formatAdapterSelectLabel(a)}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
 
@@ -514,6 +522,10 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
   const { locale, t } = useI18n();
   const runtimePanes = useAppStore((s) => s.panes);
   const adapters = useAppStore((s) => s.adapters);
+  const adapterPreferences = useAppStore(
+    (s) => s.adapterPreferences ?? DEFAULT_ADAPTER_PREFERENCES,
+  );
+  const orderedAdapters = arrangeAdapters(adapters, adapterPreferences).pickerOrder;
   const createPane = useAppStore((s) => s.createPane);
   const updatePane = useAppStore((s) => s.updatePane);
   const deletePane = useAppStore((s) => s.deletePane);
@@ -609,7 +621,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
     }
     requestSettingsNavigation(() => startEditor('new', {
       ...EMPTY_FORM,
-      adapterId: adapters.find((a) => a.detected)?.id ?? 'shell',
+      adapterId: orderedAdapters.find((a) => a.detected)?.id ?? 'shell',
       tab: suggestSmartTabForRole(EMPTY_FORM.role, orderedPanes),
     }, addButtonRef.current));
   };
@@ -782,7 +794,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
             existingPanes={orderedPanes}
             form={form}
             setForm={setForm}
-            adapters={adapters}
+            adapters={orderedAdapters}
             advancedOpen={advancedOpen}
             setAdvancedOpen={setAdvancedOpen}
             formError={displayedFormError}
@@ -879,12 +891,13 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                 {/* Col 2: Runtime & Model */}
                 <div className="col-span-2 min-w-0 pl-12 @[45rem]:col-span-1 @[45rem]:pl-0">
                   <span
-                    className="font-mono-code block truncate text-[0.6875rem] text-[var(--text-secondary)]"
+                    className="font-mono-code inline-flex max-w-full items-center gap-1.5 text-[0.6875rem] text-[var(--text-secondary)]"
                     title={
                       pane.command ? `${runtimeLabel} · cmd: ${pane.command}` : runtimeLabel
                     }
                   >
-                    {runtimeLabel}
+                    <CliBrandIcon id={pane.adapterId} size="xs" />
+                    <span className="truncate">{runtimeLabel}</span>
                   </span>
                 </div>
 
@@ -957,7 +970,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                     existingPanes={orderedPanes}
                     form={form}
                     setForm={setForm}
-                    adapters={adapters}
+                    adapters={orderedAdapters}
                     advancedOpen={advancedOpen}
                     setAdvancedOpen={setAdvancedOpen}
                     formError={displayedFormError}

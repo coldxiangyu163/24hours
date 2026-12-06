@@ -33,6 +33,7 @@ import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
 import { getTaskStatusLabel, PANE_STATUS_META } from '../../utils/format';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
+import { CliBrandIcon } from '../common/CliBrandIcon';
 import { ModalShell } from '../common/ModalShell';
 
 interface CommandPaletteProps {
@@ -51,6 +52,7 @@ export interface PaletteItem {
   aliases?: readonly string[];
   shortcut?: string;
   icon: typeof Terminal;
+  cliBrandId?: string;
   statusDotClass?: string;
   /** When true, hidden from the unfiltered default list and surfaced when searching. */
   searchOnly?: boolean;
@@ -599,6 +601,7 @@ export function CommandPalette({
           subtitle: `${roleLabel} · ${pane.adapterId} · ${statusLabel}${unseenSuffix}${tabSuffix}`,
           keywords: `jump pane ${pane.role} ${pane.name} ${pane.adapterId} ${pane.tab ?? ''} ${hasUnseenDone ? 'unseen done completed 未读 完成' : ''} focus terminal 跳转 终端`,
           icon: Terminal,
+          cliBrandId: pane.adapterId,
           statusDotClass: hasUnseenDone ? 'bg-emerald-500 ring-2 ring-emerald-500/35' : statusMeta.dotClass,
           run: () => jumpToPane(pane.id),
         });
@@ -722,6 +725,7 @@ export function CommandPalette({
           }),
           keywords: `jump pane agent ${ws.name} ${pane.role} ${pane.name} ${pane.adapterId} 跳转 跨工作区 终端`,
           icon: Terminal,
+          cliBrandId: pane.adapterId,
           statusDotClass: statusMeta.dotClass,
           run: () => void jumpToWorkspacePane(ws.id, pane.id),
         });
@@ -986,11 +990,15 @@ export function CommandPalette({
                       />
                     )}
                     <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <Icon
-                        className={`h-3.5 w-3.5 shrink-0 ${
-                          isSelected ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
-                        }`}
-                      />
+                      {item.cliBrandId ? (
+                        <CliBrandIcon id={item.cliBrandId} size="sm" />
+                      ) : (
+                        <Icon
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            isSelected ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+                          }`}
+                        />
+                      )}
                       {item.statusDotClass && (
                         <span
                           className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.statusDotClass}`}

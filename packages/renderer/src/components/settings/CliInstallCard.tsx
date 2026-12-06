@@ -5,7 +5,6 @@ import {
   Check,
   Download,
   RefreshCw,
-  Terminal,
 } from 'lucide-react';
 import {
   INSTALL_CONFLICT_ERROR_CODE,
@@ -19,6 +18,7 @@ import {
 import { ApiClientError, apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { CliBrandIcon, resolveSkillBrandId } from '../common/CliBrandIcon';
 import { CopyButton, CopyablePath } from '../common/CopyButton';
 
 function formatCompactPath(filePath: string): string {
@@ -464,10 +464,18 @@ export function CliInstallCard() {
             {/* Row 1: Global 24h CLI */}
             <div data-testid="cli-install-bin-row" className="px-4 py-3.5">
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                  <Terminal
-                    aria-hidden="true"
-                    className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-muted)]"
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <CliBrandIcon
+                    id="24hours"
+                    size="md"
+                    framed
+                    status={
+                      status.cli.status === 'installed'
+                        ? 'detected'
+                        : status.cli.status === 'outdated' || status.cli.status === 'conflict'
+                          ? 'warning'
+                          : 'missing'
+                    }
                   />
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -606,43 +614,54 @@ export function CliInstallCard() {
                 {status.skills.map((skill, idx) => {
                   const tone = getStatusTone(skill.status);
                   const rowKey = `skill-${idx}`;
+                  const skillBrandId = resolveSkillBrandId(skill.agent, skill.root);
+                  const skillIconStatus =
+                    skill.status === 'installed'
+                      ? 'detected'
+                      : skill.status === 'outdated' || skill.status === 'conflict'
+                        ? 'warning'
+                        : 'missing';
                   return (
                     <div
                       key={skill.target}
                       data-testid={`cli-install-skill-row-${idx}`}
                       data-status={skill.status}
-                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                      className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2"
                     >
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            aria-hidden="true"
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${tone.dot}`}
-                          />
-                          <span className="text-xs font-medium text-[var(--text-primary)]">
-                            {skill.agent}
-                          </span>
-                          <span
-                            className={`rounded border px-1.5 py-0.5 text-[0.625rem] font-medium ${tone.badge}`}
-                          >
-                            {t(`settings.cliInstall.status.${skill.status}`)}
-                          </span>
-                          {skill.installedMode && (
-                            <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
-                              {t(`settings.cliInstall.mode.${skill.installedMode}`)}
+                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                        <CliBrandIcon
+                          id={skillBrandId}
+                          size="sm"
+                          framed
+                          status={skillIconStatus}
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-medium text-[var(--text-primary)]">
+                              {skill.agent}
                             </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-2 text-[0.6875rem] text-[var(--text-muted)]">
-                          <span
-                            title={skill.target}
-                            className="font-mono-code select-text whitespace-pre-wrap break-all"
-                          >
-                            {formatCompactPath(skill.target)}
-                          </span>
-                          {!skill.detected && (
-                            <span>{t('settings.cliInstall.defaultTargetHint')}</span>
-                          )}
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[0.625rem] font-medium ${tone.badge}`}
+                            >
+                              {t(`settings.cliInstall.status.${skill.status}`)}
+                            </span>
+                            {skill.installedMode && (
+                              <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
+                                {t(`settings.cliInstall.mode.${skill.installedMode}`)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 text-[0.6875rem] text-[var(--text-muted)]">
+                            <span
+                              title={skill.target}
+                              className="font-mono-code select-text whitespace-pre-wrap break-all"
+                            >
+                              {formatCompactPath(skill.target)}
+                            </span>
+                            {!skill.detected && (
+                              <span>{t('settings.cliInstall.defaultTargetHint')}</span>
+                            )}
+                          </div>
                         </div>
                       </div>
 
