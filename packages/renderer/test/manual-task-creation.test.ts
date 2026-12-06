@@ -760,6 +760,9 @@ describe('BoardView toolbar and filtering', () => {
     // Filter by unassigned -> shows only Patrol Inbox Finding
     await click(byId('board-assignee-unassigned'));
     expect(byId('board-filter-active-dot')).toBeTruthy();
+    const activeFilterBar = byId('board-active-filter-bar');
+    expect(activeFilterBar.className).toContain('flex-[1_1_16rem]');
+    expect(activeFilterBar.className).not.toContain('flex-1 ');
     expect(get('[data-testid="kanban-col-inbox"]').textContent).toContain('Patrol Inbox Finding');
     expect(get('[data-testid="kanban-col-active"]').textContent).not.toContain('Manual Dev Active');
 

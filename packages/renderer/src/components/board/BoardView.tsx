@@ -926,7 +926,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         {hasActiveFilter && (
           <div
             data-testid="board-active-filter-bar"
-            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-secondary)]"
+            className="flex min-w-0 max-w-full flex-[1_1_16rem] flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-secondary)]"
           >
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               {sourceFilter !== 'all' && (
