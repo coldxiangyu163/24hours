@@ -1,0 +1,394 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CliInstallStatusResponse, WorkspaceConfig } from '@24hours/shared';
+import { apiClient } from '../src/api/client';
+import {
+  CliBrandIcon,
+  isFullBleedTileBrand,
+  normalizeCliBrandId,
+  resolveSkillBrandId,
+  type CliBrandId,
+} from '../src/components/common/CliBrandIcon';
+import { NewWorkspaceModal } from '../src/components/layout/NewWorkspaceModal';
+import { AdaptersSection } from '../src/components/settings/AdaptersSection';
+import { CliInstallCard } from '../src/components/settings/CliInstallCard';
+import { SquadSection } from '../src/components/settings/SquadSection';
+import { useAppStore } from '../src/store/appStore';
+import {
+  ADAPTER_PREFS_STORAGE_KEY,
+  DEFAULT_ADAPTER_PREFERENCES,
+  arrangeAdapters,
+  loadAdapterPreferences,
+  moveAdapterOrderPreference,
+  saveAdapterPreferences,
+  setAdapterHiddenPreference,
+  togglePinAdapterPreference,
+} from '../src/utils/adapterPreferences';
+import type { DetectedAdapter } from '../src/utils/format';
+
+function makeAdapters(): DetectedAdapter[] {
+  return [
+    {
+      id: 'claude',
+      name: 'Claude Code',
+      command: 'claude',
+      description: 'Anthropic Claude Code interactive terminal agent with session-scoped --settings hooks.',
+      detected: true,
+      version: '2.1.318',
+      binaryPath: '/home/host/.local/bin/claude',
+      capabilities: { hooks: true, osc: false, resume: true, readOnly: true },
+    },
+    {
+      id: 'codex',
+      name: 'Codex CLI',
+      command: 'codex',
+      description: 'OpenAI Codex interactive CLI with sandbox modes and TOML config overrides.',
+      detected: true,
+      version: '0.169.0',
+      binaryPath: '/home/host/.local/bin/codex',
+      capabilities: { hooks: true, osc: false, resume: true, readOnly: true },
+    },
+    {
+      id: 'agy',
+      name: 'Antigravity CLI (agy)',
+      command: 'agy',
+      description: 'Antigravity interactive agent CLI with autonomous tool approval and OSC status.',
+      detected: true,
+      version: '1.5.25',
+      binaryPath: '/home/host/.local/bin/agy',
+      capabilities: { hooks: true, osc: true, resume: true, readOnly: false },
+    },
+    {
+      id: 'opencode',
+      name: 'OpenCode',
+      command: 'opencode',
+      description: 'OpenCode multi-provider interactive TUI coding agent.',
+      detected: false,
+      capabilities: { hooks: false, osc: false, resume: true, readOnly: true },
+    },
+    {
+      id: 'shell',
+      name: 'Interactive Shell',
+      command: 'auto',
+      description: 'Cross-platform interactive shell (bash/zsh on POSIX, PowerShell/cmd on Windows).',
+      detected: true,
+      version: 'zsh 5.9.2',
+      binaryPath: '/usr/bin/zsh',
+      capabilities: { hooks: false, osc: true, resume: false, readOnly: false },
+    },
+  ];
+}
+
+function makeWorkspace(): WorkspaceConfig {
+  return {
+    id: 'ws-brand-test',
+    name: 'Brand Test Repo',
+    repoPath: '/home/host/project/repo',
+    defaultBranch: 'main',
+    autoStartPanes: false,
+    panes: [
+      {
+        id: 'pane-dev',
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        model: 'claude-sonnet-4-5',
+        permissionScope: 'workspace-write',
+        order: 0,
+        autoRestart: true,
+        persistent: true,
+      },
+    ],
+    policy: {
+      worktreeIsolation: true,
+      mergeAuthority: 'human',
+      reviewMode: 'single',
+      maxReviewRounds: 3,
+      draftShieldSeconds: 20,
+      stallWatchdogMinutes: 15,
+      verifyCommands: [],
+    },
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+function flushMicrotasks(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+describe('CliBrandIcon, adapterPreferences, Magpie AdaptersSection workbench & CliInstallCard icons', () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    localStorage.clear();
+    useAppStore.setState({
+      locale: 'zh-CN',
+      adapters: makeAdapters(),
+      adaptersLoading: false,
+      adaptersError: null,
+      adapterPreferences: { ...DEFAULT_ADAPTER_PREFERENCES },
+      activeWorkspace: makeWorkspace(),
+      activeWorkspaceId: 'ws-brand-test',
+      workspaces: [makeWorkspace()],
+      panes: [],
+      newWorkspaceModalOpen: false,
+    });
+    vi.spyOn(apiClient, 'getCliInstallStatus').mockRejectedValue(new Error('skip network'));
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('renders all 8 built-in CLI icons, 24hours, and universal skill targets with correct render modes and optical tile scaling', () => {
+    const colorIds: readonly CliBrandId[] = ['claude', 'codex', 'agy', 'gemini'];
+    const monoIds: readonly CliBrandId[] = ['opencode', 'omp', 'pi', 'shell', 'universal'];
+
+    act(() => {
+      root.render(
+        createElement(
+          'div',
+          null,
+          ...colorIds.map((id) =>
+            createElement(CliBrandIcon, { key: id, id, size: 'md', framed: true, status: 'detected' }),
+          ),
+          ...monoIds.map((id) =>
+            createElement(CliBrandIcon, { key: id, id, size: 'md', framed: true, status: 'missing' }),
+          ),
+          createElement(CliBrandIcon, { key: '24hours', id: '24hours', size: 'md', framed: true, status: 'warning' }),
+        ),
+      );
+    });
+
+    for (const id of colorIds) {
+      const el = host.querySelector<HTMLElement>(`[data-cli-icon="${id}"]`)!;
+      expect(el).not.toBeNull();
+      expect(el.dataset.renderMode).toBe('img');
+      const img = el.querySelector('img')!;
+      expect(img).not.toBeNull();
+      expect(img.getAttribute('src')).toBeTruthy();
+      expect(img.getAttribute('src')).not.toMatch(/^https?:\/\//);
+      if (isFullBleedTileBrand(id)) {
+        expect(el.dataset.opticalScale).toBe('tile');
+        expect(img.style.width).toBe('84%');
+        expect(img.style.height).toBe('84%');
+      } else {
+        expect(el.dataset.opticalScale).toBe('normal');
+      }
+    }
+
+    for (const id of monoIds) {
+      const el = host.querySelector<HTMLElement>(`[data-cli-icon="${id}"]`)!;
+      expect(el).not.toBeNull();
+      expect(el.dataset.renderMode).toBe('svg');
+      expect(el.querySelector('svg')).not.toBeNull();
+    }
+
+    const brandEl = host.querySelector<HTMLElement>('[data-cli-icon="24hours"]')!;
+    expect(brandEl.dataset.renderMode).toBe('mask');
+    expect(brandEl.querySelector('[data-brand-icon="night-watch"]')).not.toBeNull();
+
+    // Skill target resolution covers every target cleanly
+    expect(resolveSkillBrandId('Agents (Universal)', '.agents/skills')).toBe('universal');
+    expect(resolveSkillBrandId('Claude Code', '.claude/skills')).toBe('claude');
+    expect(resolveSkillBrandId('Codex', '.codex/skills')).toBe('codex');
+    expect(resolveSkillBrandId('OpenCode', '.config/opencode/skills')).toBe('opencode');
+    expect(resolveSkillBrandId('Gemini CLI', '.gemini/skills')).toBe('gemini');
+    expect(resolveSkillBrandId('OMP', '.omp/agent/skills')).toBe('omp');
+    expect(resolveSkillBrandId('Pi', '.pi/agent/skills')).toBe('pi');
+    expect(resolveSkillBrandId('Antigravity', '.agy/skills')).toBe('agy');
+    expect(normalizeCliBrandId('unknown-custom-cli')).toBe('shell');
+  });
+
+  it('persists pin, reorder, hide, restore, and reset preferences and updates pickerOrder for SquadSection & NewWorkspaceModal', () => {
+    const adapters = makeAdapters();
+    let prefs = loadAdapterPreferences();
+    expect(prefs).toEqual(DEFAULT_ADAPTER_PREFERENCES);
+
+    prefs = togglePinAdapterPreference(prefs, 'agy');
+    prefs = togglePinAdapterPreference(prefs, 'codex');
+    prefs = moveAdapterOrderPreference(prefs, 'codex', 'up', ['agy', 'codex', 'claude', 'shell']);
+    prefs = setAdapterHiddenPreference(prefs, 'shell', true);
+    saveAdapterPreferences(prefs);
+
+    expect(localStorage.getItem(ADAPTER_PREFS_STORAGE_KEY)).toBeTruthy();
+    const reloaded = loadAdapterPreferences();
+    expect(reloaded.pinnedIds).toEqual(['codex', 'agy']);
+    expect(reloaded.hiddenIds).toEqual(['shell']);
+
+    const arranged = arrangeAdapters(adapters, reloaded);
+    expect(arranged.active.map((a) => a.id)).toEqual(['codex', 'agy', 'claude']);
+    expect(arranged.undetected.map((a) => a.id)).toEqual(['opencode']);
+    expect(arranged.hidden.map((a) => a.id)).toEqual(['shell']);
+    expect(arranged.pickerOrder.map((a) => a.id)).toEqual(['codex', 'agy', 'claude', 'opencode', 'shell']);
+
+    // Corrupted localStorage falls back safely
+    localStorage.setItem(ADAPTER_PREFS_STORAGE_KEY, '{broken json');
+    expect(loadAdapterPreferences()).toEqual(DEFAULT_ADAPTER_PREFERENCES);
+
+    // SquadSection pane editor & NewWorkspaceModal reflect preferred pickerOrder and show CliBrandIcon
+    useAppStore.setState({ adapterPreferences: reloaded, newWorkspaceModalOpen: true });
+    act(() => root.render(createElement(SquadSection)));
+    expect(host.querySelector('[data-testid="squad-pane-pane-dev"] [data-cli-icon="claude"]')).not.toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="add-pane-button"]')!.click());
+    const squadSelect = host.querySelector<HTMLSelectElement>('[data-testid="pane-form-adapter"]')!;
+    expect([...squadSelect.options].map((o) => o.value)).toEqual(['codex', 'agy', 'claude', 'opencode', 'shell']);
+    expect(squadSelect.value).toBe('codex');
+
+    act(() => root.unmount());
+    root = createRoot(host);
+    act(() => root.render(createElement(NewWorkspaceModal)));
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="workspace-customize-toggle"]')!.click());
+    const wsSelect = document.body.querySelector<HTMLSelectElement>('[data-testid="role-adapter-dev"]')!;
+    expect([...wsSelect.options].map((o) => o.value)).toEqual(['codex', 'agy', 'claude', 'opencode', 'shell']);
+  });
+
+  it('supports in-place progressive details, capability explanations, pin/reorder/hide/restore, search, and clean accessibility in AdaptersSection', () => {
+    act(() => root.render(createElement(AdaptersSection)));
+
+    // Collapsed by default: zero hidden CopyablePath / focusable details inside DOM, no nested buttons
+    expect(host.querySelector('[data-testid="adapter-details-claude"]')).toBeNull();
+    expect(host.querySelectorAll('button button').length).toBe(0);
+
+    // Undetected CLI automatically separated into undetected group
+    const undetectedGroup = host.querySelector('[data-testid="adapters-undetected-group"]')!;
+    expect(undetectedGroup).not.toBeNull();
+    expect(undetectedGroup.querySelector('[data-testid="adapter-card-opencode"]')).not.toBeNull();
+
+    // Expand Claude Code -> shows full description, copyable path, and capability tooltips/explanations
+    const claudeToggle = host.querySelector<HTMLButtonElement>('[data-testid="adapter-toggle-claude"]')!;
+    expect(claudeToggle.getAttribute('aria-expanded')).toBe('false');
+    act(() => claudeToggle.click());
+    expect(claudeToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('[data-testid="adapter-details-claude"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="adapter-path-claude-text"]')?.textContent).toBe('~/.local/bin/claude');
+    const hooksCap = host.querySelector<HTMLElement>('[data-testid="adapter-cap-claude-hooks"]')!;
+    expect(hooksCap.getAttribute('title')).toContain('钩子');
+
+    // Expand undetected OpenCode -> shows friendly install guide & copyable command
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="adapter-toggle-opencode"]')!.click());
+    expect(host.querySelector('[data-testid="adapter-install-guide-opencode"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="adapter-install-copy-opencode"]')).not.toBeNull();
+
+    // Pin agy -> jumps to top with Pinned badge and reveals Reset Order button
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="adapter-pin-agy"]')!.click());
+    expect(host.querySelector('[data-testid="adapter-pinned-badge-agy"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="adapters-reset-prefs-btn"]')).not.toBeNull();
+    const firstActiveCard = host.querySelector<HTMLElement>('[data-testid^="adapter-card-"]')!;
+    expect(firstActiveCard.dataset.testid).toBe('adapter-card-agy');
+
+    // Hide shell -> moves into default-collapsed Hidden (1) disclosure; expanding reveals Show button
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="adapter-hide-shell"]')!.click());
+    const hiddenToggle = host.querySelector<HTMLButtonElement>('[data-testid="adapters-hidden-toggle"]')!;
+    expect(hiddenToggle).not.toBeNull();
+    expect(hiddenToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('[data-testid="adapters-hidden-list"]')).toBeNull();
+
+    act(() => hiddenToggle.click());
+    expect(hiddenToggle.getAttribute('aria-expanded')).toBe('true');
+    const restoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="adapter-restore-shell"]')!;
+    expect(restoreBtn).not.toBeNull();
+    act(() => restoreBtn.click());
+    expect(host.querySelector('[data-testid="adapters-hidden-toggle"]')).toBeNull();
+
+    // Search filters list & clear restores
+    const searchInput = host.querySelector<HTMLInputElement>('[data-testid="adapters-search-input"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(searchInput, 'codex');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="adapter-card-codex"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="adapter-card-claude"]')).toBeNull();
+
+    act(() => {
+      setter.call(searchInput, 'nonexistent-cli-xyz');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="adapters-no-matches"]')).not.toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="adapters-reset-filter-btn"]')!.click());
+    expect(host.querySelector('[data-testid="adapter-card-claude"]')).not.toBeNull();
+
+    // Reset order clears preferences
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="adapters-reset-prefs-btn"]')!.click());
+    expect(host.querySelector('[data-testid="adapters-reset-prefs-btn"]')).toBeNull();
+    expect(useAppStore.getState().adapterPreferences).toEqual(DEFAULT_ADAPTER_PREFERENCES);
+  });
+
+  it('renders 24hours brand icon and matching CLI brand icons on every CliInstallCard skill row without breaking testIds', async () => {
+    const mockStatus: CliInstallStatusResponse = {
+      platform: 'linux',
+      packaged: false,
+      skillSourceAvailable: true,
+      defaultSkillMode: 'symlink',
+      cli: {
+        status: 'installed',
+        target: '/home/host/.local/bin/24h',
+        dir: '/home/host/.local/bin',
+        onPath: true,
+        mode: 'symlink',
+      },
+      skills: [
+        {
+          agent: 'Agents (Universal)',
+          root: '.agents/skills',
+          target: '/home/host/.agents/skills/24hours',
+          detected: true,
+          status: 'installed',
+          installedMode: 'symlink',
+        },
+        {
+          agent: 'Claude Code',
+          root: '.claude/skills',
+          target: '/home/host/.claude/skills/24hours',
+          detected: true,
+          status: 'installed',
+          installedMode: 'symlink',
+        },
+        {
+          agent: 'Codex',
+          root: '.codex/skills',
+          target: '/home/host/.codex/skills/24hours',
+          detected: true,
+          status: 'installed',
+          installedMode: 'symlink',
+        },
+        {
+          agent: 'Gemini CLI',
+          root: '.gemini/skills',
+          target: '/home/host/.gemini/skills/24hours',
+          detected: true,
+          status: 'outdated',
+          installedMode: 'symlink',
+        },
+      ],
+      commands: {
+        installCli: '24h install-bin',
+        installSkill: '24h skill install',
+      },
+    };
+    vi.spyOn(apiClient, 'getCliInstallStatus').mockResolvedValueOnce(mockStatus);
+
+    await act(async () => {
+      root.render(createElement(CliInstallCard));
+      await flushMicrotasks();
+    });
+
+    expect(host.querySelector('[data-testid="cli-install-bin-row"] [data-cli-icon="24hours"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="cli-install-skill-row-0"] [data-cli-icon="universal"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="cli-install-skill-row-1"] [data-cli-icon="claude"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="cli-install-skill-row-2"] [data-cli-icon="codex"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="cli-install-skill-row-3"] [data-cli-icon="gemini"]')).not.toBeNull();
+  });
+});

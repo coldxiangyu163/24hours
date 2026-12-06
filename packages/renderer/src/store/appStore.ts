@@ -64,6 +64,15 @@ import {
   normalizeTerminalFontFamily,
   normalizeUiFontFamily,
 } from '../utils/fonts';
+import {
+  DEFAULT_ADAPTER_PREFERENCES,
+  loadAdapterPreferences,
+  moveAdapterOrderPreference,
+  saveAdapterPreferences,
+  setAdapterHiddenPreference,
+  togglePinAdapterPreference,
+  type AdapterPreferences,
+} from '../utils/adapterPreferences';
 import { translate } from '../i18n/translate';
 import {
   LOCALE_STORAGE_KEY,
@@ -522,6 +531,7 @@ export interface AppState {
   adapters: DetectedAdapter[];
   adaptersLoading: boolean;
   adaptersError: string | null;
+  adapterPreferences: AdapterPreferences;
   adapterModels: ReadonlyMap<AdapterId, AdapterModelsState>;
   templates: SquadTemplate[];
 
@@ -581,6 +591,14 @@ export interface AppState {
   setTerminalFontFamily: (fontFamily: string) => void;
   resetTerminalFontFamily: () => void;
   setTerminalRenderer: (mode: TerminalRendererMode) => void;
+  togglePinAdapter: (adapterId: string) => void;
+  moveAdapterOrder: (
+    adapterId: string,
+    direction: 'up' | 'down',
+    visibleGroupIds: readonly string[],
+  ) => void;
+  setAdapterHidden: (adapterId: string, hidden: boolean) => void;
+  resetAdapterPreferences: () => void;
   jumpToPane: (paneId: string) => void;
   navigateToWorkspace: (workspaceId: string | undefined, navigate: () => void) => Promise<void>;
   jumpToWorkspacePane: (workspaceId: string, paneId: string) => Promise<void>;
@@ -1827,6 +1845,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   adapters: [],
   adaptersLoading: false,
   adaptersError: null,
+  adapterPreferences: loadAdapterPreferences(),
   adapterModels: new Map(),
   templates: [...SQUAD_TEMPLATES],
 
@@ -2189,6 +2208,45 @@ export const useAppStore = create<AppState>((set, get) => ({
     const normalized = normalizeTerminalRendererMode(mode);
     writeStorage(STORAGE_KEYS.terminalRenderer, normalized);
     set({ terminalRenderer: normalized });
+  },
+
+  togglePinAdapter: (adapterId) => {
+    set((state) => {
+      const next = togglePinAdapterPreference(state.adapterPreferences, adapterId);
+      saveAdapterPreferences(next);
+      return { adapterPreferences: next };
+    });
+  },
+
+  moveAdapterOrder: (adapterId, direction, visibleGroupIds) => {
+    set((state) => {
+      const next = moveAdapterOrderPreference(
+        state.adapterPreferences,
+        adapterId,
+        direction,
+        visibleGroupIds,
+      );
+      saveAdapterPreferences(next);
+      return { adapterPreferences: next };
+    });
+  },
+
+  setAdapterHidden: (adapterId, hidden) => {
+    set((state) => {
+      const next = setAdapterHiddenPreference(state.adapterPreferences, adapterId, hidden);
+      saveAdapterPreferences(next);
+      return { adapterPreferences: next };
+    });
+  },
+
+  resetAdapterPreferences: () => {
+    const next: AdapterPreferences = {
+      pinnedIds: [...DEFAULT_ADAPTER_PREFERENCES.pinnedIds],
+      orderIds: [...DEFAULT_ADAPTER_PREFERENCES.orderIds],
+      hiddenIds: [...DEFAULT_ADAPTER_PREFERENCES.hiddenIds],
+    };
+    saveAdapterPreferences(next);
+    set({ adapterPreferences: next });
   },
 
   jumpToPane: (paneId) => {

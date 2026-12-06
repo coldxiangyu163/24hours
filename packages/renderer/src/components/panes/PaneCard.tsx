@@ -21,6 +21,7 @@ import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getPaneStatusLabel, getRoleLabel, PANE_STATUS_META } from '../../utils/format';
+import { CliBrandIcon } from '../common/CliBrandIcon';
 import { PANE_HEADER_HEIGHT_REM, PANE_STATUS_DETAIL_HEIGHT_REM } from './splitLayout';
 import { TerminalView } from './TerminalView';
 
@@ -335,10 +336,13 @@ export function PaneCard({
 
           <span
             title={config.model ? `${config.adapterId}/${config.model}` : config.adapterId}
-            className="font-mono-code hidden min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)] @[23.75rem]:inline"
+            className="font-mono-code hidden min-w-0 items-center gap-1 truncate text-[0.6875rem] text-[var(--text-muted)] @[23.75rem]:inline-flex"
           >
-            {config.adapterId}
-            {config.model ? `/${config.model}` : ''}
+            <CliBrandIcon id={config.adapterId} size="xs" />
+            <span className="truncate">
+              {config.adapterId}
+              {config.model ? `/${config.model}` : ''}
+            </span>
           </span>
 
           {isReadOnly && (
@@ -733,9 +737,12 @@ export function PaneCard({
                       <span aria-hidden="true" className="opacity-50">·</span>
                     </>
                   )}
-                  <span>
-                    {config.adapterId}
-                    {config.model ? ` / ${config.model}` : ''}
+                  <span className="inline-flex items-center gap-1">
+                    <CliBrandIcon id={config.adapterId} size="xs" />
+                    <span>
+                      {config.adapterId}
+                      {config.model ? ` / ${config.model}` : ''}
+                    </span>
                   </span>
                   {dirBasename && (
                     <>

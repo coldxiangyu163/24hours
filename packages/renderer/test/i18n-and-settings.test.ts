@@ -521,7 +521,13 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
         },
       ],
     });
-    const html = renderToStaticMarkup(createElement(AdaptersSection));
+    const collapsedHtml = renderToStaticMarkup(createElement(AdaptersSection));
+    expect(collapsedHtml).toContain('data-testid="adapter-toggle-claude"');
+    expect(collapsedHtml).not.toContain('data-testid="adapter-details-claude"');
+
+    const html = renderToStaticMarkup(
+      createElement(AdaptersSection, { initialExpandedIds: ['claude'] }),
+    );
     expect(html).toContain('>~/.local/bin/claude<');
     expect(html).toContain('title="点击复制：/home/dev/.local/bin/claude"');
   });

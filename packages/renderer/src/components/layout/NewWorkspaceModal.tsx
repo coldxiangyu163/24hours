@@ -23,7 +23,12 @@ import {
 } from '@24hours/shared';
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import {
+  DEFAULT_ADAPTER_PREFERENCES,
+  arrangeAdapters,
+} from '../../utils/adapterPreferences';
 import { ROLE_META, type DetectedAdapter } from '../../utils/format';
+import { CliBrandIcon } from '../common/CliBrandIcon';
 import { toVerifyCommandConfigs } from '../../utils/verifyCommands';
 import { ModalShell } from '../common/ModalShell';
 import { ModelCombobox } from '../common/ModelCombobox';
@@ -144,6 +149,13 @@ export function WorkspaceCreatorForm({
   const { locale, t } = useI18n();
   const formId = useId();
   const adapters = useAppStore((s) => s.adapters);
+  const adapterPreferences = useAppStore(
+    (s) => s.adapterPreferences ?? DEFAULT_ADAPTER_PREFERENCES,
+  );
+  const orderedAdapters = useMemo(
+    () => arrangeAdapters(adapters, adapterPreferences).pickerOrder,
+    [adapters, adapterPreferences],
+  );
   const templates = useAppStore((s) => s.templates);
   const createWorkspace = useAppStore((s) => s.createWorkspace);
   const inspectRepo = useAppStore((s) => s.inspectRepo);
@@ -266,18 +278,18 @@ export function WorkspaceCreatorForm({
   const selectedTemplate =
     availableTemplates.find((tmpl) => tmpl.id === templateId) ?? availableTemplates[0];
   const paneDrafts = useMemo(() => {
-    const fallback = adapters.find((a) => a.detected && a.id !== 'shell')?.id ?? 'shell';
+    const fallback = orderedAdapters.find((a) => a.detected && a.id !== 'shell')?.id ?? 'shell';
     return (selectedTemplate?.panes ?? []).map((pane, idx) => {
       const override = paneOverrides.get(`${selectedTemplate?.id}/${idx}`);
-      if (override && (adapters.length === 0 || adapters.some((a) => a.id === override.adapterId))) {
+      if (override && (orderedAdapters.length === 0 || orderedAdapters.some((a) => a.id === override.adapterId))) {
         return { ...pane, adapterId: override.adapterId, model: override.model };
       }
-      if (adapters.length === 0 || adapters.some((a) => a.id === pane.adapterId && a.detected)) {
+      if (orderedAdapters.length === 0 || orderedAdapters.some((a) => a.id === pane.adapterId && a.detected)) {
         return pane;
       }
       return { ...pane, adapterId: fallback, model: undefined };
     });
-  }, [selectedTemplate, adapters, paneOverrides]);
+  }, [selectedTemplate, orderedAdapters, paneOverrides]);
 
   const canBrowseDirectory = Boolean(
     typeof window !== 'undefined' && window.twentyFourHours?.pickDirectory,
@@ -844,6 +856,7 @@ export function WorkspaceCreatorForm({
                   data-testid="workspace-launch-preview-pane"
                   className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.65625rem] text-[var(--text-primary)]"
                 >
+                  <CliBrandIcon id={pane.adapterId} size="xs" />
                   <span className="font-semibold">{pane.name}</span>
                   <span className="text-[var(--text-muted)]">
                     ({resolvePaneRuntimeName(pane.adapterId)})
@@ -984,36 +997,39 @@ export function WorkspaceCreatorForm({
                         <label htmlFor={adapterFieldId} className="sr-only">
                           {t('newWorkspace.cliRuntimeSrOnly', { name: pane.name })}
                         </label>
-                        <select
-                          id={adapterFieldId}
-                          name={`paneAdapter-${idx}`}
-                          data-testid={`role-adapter-${roleSuffix}`}
-                          value={pane.adapterId}
-                          onChange={(e) => {
-                            const adapterId = e.target.value;
-                            if (adapterId !== pane.adapterId) handlePaneOverride(idx, { adapterId });
-                          }}
-                          className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
-                        >
-                          {adapters.length > 0 ? (
-                            adapters.map((a) => (
-                              <option key={a.id} value={a.id}>
-                                {formatAdapterOptionLabel(a, locale)}
-                              </option>
-                            ))
-                          ) : (
-                            <>
-                              <option value="claude">Claude Code</option>
-                              <option value="codex">Codex CLI</option>
-                              <option value="agy">Antigravity CLI (agy)</option>
-                              <option value="omp">Oh My Pi (omp)</option>
-                              <option value="opencode">OpenCode</option>
-                              <option value="gemini">Gemini CLI</option>
-                              <option value="pi">Pi Agent</option>
-                              <option value="shell">{t('newWorkspace.interactiveShell')}</option>
-                            </>
-                          )}
-                        </select>
+                        <div className="flex items-center gap-1.5">
+                          <CliBrandIcon id={pane.adapterId} size="sm" framed />
+                          <select
+                            id={adapterFieldId}
+                            name={`paneAdapter-${idx}`}
+                            data-testid={`role-adapter-${roleSuffix}`}
+                            value={pane.adapterId}
+                            onChange={(e) => {
+                              const adapterId = e.target.value;
+                              if (adapterId !== pane.adapterId) handlePaneOverride(idx, { adapterId });
+                            }}
+                            className="min-w-0 flex-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
+                          >
+                            {orderedAdapters.length > 0 ? (
+                              orderedAdapters.map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {formatAdapterOptionLabel(a, locale)}
+                                </option>
+                              ))
+                            ) : (
+                              <>
+                                <option value="claude">Claude Code</option>
+                                <option value="codex">Codex CLI</option>
+                                <option value="agy">Antigravity CLI (agy)</option>
+                                <option value="omp">Oh My Pi (omp)</option>
+                                <option value="opencode">OpenCode</option>
+                                <option value="gemini">Gemini CLI</option>
+                                <option value="pi">Pi Agent</option>
+                                <option value="shell">{t('newWorkspace.interactiveShell')}</option>
+                              </>
+                            )}
+                          </select>
+                        </div>
                       </div>
 
                       <div className="min-w-0 @[33rem]:col-span-4">
