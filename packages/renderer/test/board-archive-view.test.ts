@@ -351,10 +351,23 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
       translate('zh-CN', 'board.archive.loadMore', { remaining: 15 }),
     );
 
-    // Load more -> all 65 rows render and Load more button disappears
-    await click('archive-load-more');
+    // Load more -> all 65 rows render, Load more button unmounts, and focus moves to the first newly revealed row (index 50 -> seq 150)
+    await act(async () => {
+      byId('archive-load-more').focus();
+      byId('archive-load-more').click();
+    });
     expect(host.querySelectorAll('[data-testid^="archive-row-task-hist-"]')).toHaveLength(65);
     expect(query('archive-load-more')).toBeNull();
+    expect(document.activeElement).toBe(byId('archive-row-open-task-hist-150'));
+
+    // Sticky date group headers stay solid opaque (no translucent /95 or backdrop-blur bleed-through)
+    const groupHeaders = Array.from(host.querySelectorAll('[data-testid^="archive-group-"] > header'));
+    expect(groupHeaders.length).toBeGreaterThan(0);
+    for (const header of groupHeaders) {
+      expect(header.className).toContain('bg-[var(--bg-app)]');
+      expect(header.className).not.toContain('bg-[var(--bg-app)]/');
+      expect(header.className).not.toContain('backdrop-blur');
+    }
 
     // Simulate user scrolled down, then click row to open TaskDetailDrawer and close it
     const scrollEl = byId('board-archive-scroll');
@@ -370,10 +383,11 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     expect(byId('board-archive-scroll').scrollTop).toBe(640);
     expect(host.querySelectorAll('[data-testid^="archive-row-task-hist-"]')).toHaveLength(65);
 
-    // Filtering resets batch window back to 50
+    // Filtering resets batch window back to 50 and resets scrollTop to 0
     await fill(byId<HTMLInputElement>('archive-search'), 'Historical');
     expect(host.querySelectorAll('[data-testid^="archive-row-task-hist-"]')).toHaveLength(ARCHIVE_PAGE_SIZE);
     expect(query('archive-load-more')).not.toBeNull();
+    expect(byId('board-archive-scroll').scrollTop).toBe(0);
 
     // Focus-ring contract: no focus:outline-none in archive view or switcher controls
     const interactiveControls = [
@@ -395,5 +409,230 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
       });
     });
     expect(byId('board-view-tab-board').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('resets all board filters on workspace switch so target workspace active lanes stay visible, while preserving cross-workspace boardFilterPreset', async () => {
+    const wsADone = makeTask(wsA.id, {
+      id: 'ws-a-done',
+      seq: 1,
+      title: 'Alpha completed item',
+      status: 'done',
+      priority: 'high',
+      source: 'cli',
+      assignedPaneId: `${wsA.id}-dev`,
+    });
+    const wsBInbox = makeTask(wsB.id, {
+      id: 'ws-b-inbox',
+      seq: 2,
+      title: 'Beta fresh active task',
+      status: 'inbox',
+      priority: 'low',
+      source: 'manual',
+    });
+    const wsBDone = makeTask(wsB.id, {
+      id: 'ws-b-done',
+      seq: 3,
+      title: 'Beta done task',
+      status: 'done',
+      priority: 'medium',
+      source: 'manual',
+    });
+
+    useAppStore.setState({ tasks: [wsADone] });
+    await act(async () => {
+      root.render(createElement(BoardView, { newTaskModalOpen: false }));
+    });
+
+    // Apply all 5 filters on wsA, finishing with status='done' (enters Archive and focuses archive-search)
+    await click('board-filter-trigger');
+    await fill(byId<HTMLInputElement>('board-search'), 'Alpha');
+    await click('board-priority-high');
+    await click(`board-assignee-${wsA.id}-dev`);
+    await click('board-source-cli');
+    await act(async () => {
+      byId('board-status-done').focus();
+      byId('board-status-done').click();
+    });
+    expect(byId('board-view-tab-archive').getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(byId('archive-search'));
+
+    // Switch to wsB without a preset -> returns to Board and clears statusFilter/search/priority/assignee/source
+    await act(async () => {
+      useAppStore.setState({
+        activeWorkspaceId: wsB.id,
+        activeWorkspace: wsB,
+        tasks: [wsBInbox, wsBDone],
+      });
+    });
+    expect(byId('board-view-tab-board').getAttribute('aria-selected')).toBe('true');
+    expect(query('board-active-filter-bar')).toBeNull();
+    expect(query(`task-card-${wsBInbox.id}`)).not.toBeNull();
+
+    // Switch back to wsA with a cross-workspace boardFilterPreset({ status: 'done' }) -> lands directly in wsA Archive
+    await act(async () => {
+      useAppStore.setState({
+        activeWorkspaceId: wsA.id,
+        activeWorkspace: wsA,
+        tasks: [wsADone],
+      });
+      useAppStore.getState().openBoardWithFilters({ workspaceId: wsA.id, status: 'done' });
+    });
+    expect(byId('board-view-tab-archive').getAttribute('aria-selected')).toBe('true');
+    expect(byId('archive-status-done').getAttribute('aria-pressed')).toBe('true');
+    expect(query(`archive-row-${wsADone.id}`)).not.toBeNull();
+  });
+
+  it('carries over priority and assignee filters from Board to Archive with matching counts and dismissible chips', async () => {
+    const tMatch = makeTask(wsA.id, {
+      id: 't-match',
+      seq: 30,
+      title: 'Deploy target primary',
+      status: 'done',
+      priority: 'high',
+      source: 'cli',
+      assignedPaneId: `${wsA.id}-dev`,
+    });
+    const tLow = makeTask(wsA.id, {
+      id: 't-low',
+      seq: 31,
+      title: 'Deploy target low priority',
+      status: 'done',
+      priority: 'low',
+      source: 'cli',
+      assignedPaneId: `${wsA.id}-dev`,
+    });
+    const tUnassigned = makeTask(wsA.id, {
+      id: 't-unassigned',
+      seq: 32,
+      title: 'Deploy target unassigned',
+      status: 'done',
+      priority: 'high',
+      source: 'cli',
+      assignedPaneId: undefined,
+    });
+    const tManual = makeTask(wsA.id, {
+      id: 't-manual',
+      seq: 33,
+      title: 'Deploy target manual',
+      status: 'done',
+      priority: 'high',
+      source: 'manual',
+      assignedPaneId: `${wsA.id}-dev`,
+    });
+
+    useAppStore.setState({ tasks: [tMatch, tLow, tUnassigned, tManual] });
+    await act(async () => {
+      root.render(createElement(BoardView, { newTaskModalOpen: false }));
+    });
+
+    // Set priority=high + assignee=Dev + source=cli + search='Deploy' on Board
+    await click('board-filter-trigger');
+    await fill(byId<HTMLInputElement>('board-search'), 'Deploy');
+    await click('board-priority-high');
+    await click(`board-assignee-${wsA.id}-dev`);
+    await click('board-source-cli');
+
+    // Board summary reports exactly 1 done match
+    expect(byId('board-filter-results').textContent).toBe(
+      translate('zh-CN', 'board.filter.results', { active: 0, done: 1 }),
+    );
+
+    // Clicking "show done matches" jumps into Archive with exact 1 matching row and moves focus to archive-search
+    await act(async () => {
+      byId('board-show-done-matches').focus();
+      byId('board-show-done-matches').click();
+    });
+    expect(byId('board-view-tab-archive').getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(byId('archive-search'));
+    expect(host.querySelectorAll('[data-testid^="archive-row-t-"]')).toHaveLength(1);
+    expect(query(`archive-row-${tMatch.id}`)).not.toBeNull();
+    expect(query(`archive-row-${tLow.id}`)).toBeNull();
+    expect(query(`archive-row-${tUnassigned.id}`)).toBeNull();
+
+    // Carried-over priority & assignee chips render in the archive toolbar and can be dismissed individually
+    expect(host.querySelectorAll('[data-testid="archive-filter-chip-priority"]')).toHaveLength(1);
+    expect(host.querySelectorAll('[data-testid="archive-filter-chip-assignee"]')).toHaveLength(1);
+
+    await click('archive-filter-chip-priority');
+    expect(query('archive-filter-chip-priority')).toBeNull();
+    expect(document.activeElement).toBe(byId('archive-search'));
+    expect(host.querySelectorAll('[data-testid^="archive-row-t-"]')).toHaveLength(2);
+    expect(query(`archive-row-${tLow.id}`)).not.toBeNull();
+
+    await click('archive-filter-chip-assignee');
+    expect(query('archive-filter-chip-assignee')).toBeNull();
+    expect(document.activeElement).toBe(byId('archive-search'));
+    expect(host.querySelectorAll('[data-testid^="archive-row-t-"]')).toHaveLength(3);
+    expect(query(`archive-row-${tUnassigned.id}`)).not.toBeNull();
+
+    // Clearing all filters restores all 4 rows and leaves default archive toolbar clean of extra chips
+    await click('archive-filter-clear');
+    expect(host.querySelectorAll('[data-testid^="archive-row-t-"]')).toHaveLength(4);
+    expect(query('archive-filter-chip-priority')).toBeNull();
+    expect(query('archive-filter-chip-assignee')).toBeNull();
+  });
+
+  it('moves keyboard focus to adjacent row or archive-search when restoring/unarchiving removes a row', async () => {
+    vi.spyOn(apiClient, 'updateTask').mockImplementation(async (_wsId, taskId, patch) => {
+      const cur = useAppStore.getState().tasks.find((t) => t.id === taskId)!;
+      return { task: { ...cur, ...patch, updatedAt: new Date().toISOString() } };
+    });
+
+    const now = Date.now();
+    const r1 = makeTask(wsA.id, {
+      id: 'r1',
+      seq: 51,
+      title: 'Row 1 newest',
+      status: 'done',
+      updatedAt: new Date(now - 10_000).toISOString(),
+    });
+    const r2 = makeTask(wsA.id, {
+      id: 'r2',
+      seq: 52,
+      title: 'Row 2 middle',
+      status: 'done',
+      updatedAt: new Date(now - 20_000).toISOString(),
+    });
+    const r3 = makeTask(wsA.id, {
+      id: 'r3',
+      seq: 53,
+      title: 'Row 3 oldest',
+      status: 'review',
+      archived: true,
+      updatedAt: new Date(now - 30_000).toISOString(),
+    });
+
+    useAppStore.setState({ tasks: [r1, r2, r3] });
+    await act(async () => {
+      root.render(createElement(BoardView, { newTaskModalOpen: false }));
+    });
+    await click('board-view-tab-archive');
+
+    // Restore first row (r1) -> focus moves to next row (r2) open button (never falls to document.body)
+    await act(async () => {
+      byId('archive-row-restore-r1').focus();
+      byId('archive-row-restore-r1').click();
+    });
+    expect(query('archive-row-r1')).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBe(byId('archive-row-open-r2'));
+
+    // Unarchive last row (r3) -> focus moves to previous remaining row (r2) open button
+    await act(async () => {
+      byId('archive-row-restore-r3').focus();
+      byId('archive-row-restore-r3').click();
+    });
+    expect(query('archive-row-r3')).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBe(byId('archive-row-open-r2'));
+
+    // Restore final remaining row (r2) -> empty state renders and focus moves cleanly to archive-search
+    await act(async () => {
+      byId('archive-row-restore-r2').focus();
+      byId('archive-row-restore-r2').click();
+    });
+    expect(query('archive-empty-state')).not.toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBe(byId('archive-search'));
   });
 });

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,7 +15,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import type { Task, TaskSource } from '@24hours/shared';
+import type { Task, TaskPriority, TaskSource } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { BoardSourceFilter } from '../../store/appStore';
 import { formatRelativeTime, shortSha } from '../../utils/format';
@@ -145,6 +146,13 @@ function collapseSingleLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
+const PRIORITY_LABEL_KEYS: Record<TaskPriority, TranslationKey> = {
+  urgent: 'board.filter.urgent',
+  high: 'board.filter.high',
+  medium: 'board.filter.medium',
+  low: 'board.filter.low',
+};
+
 export interface BoardArchiveViewProps {
   workspaceId: string;
   tasks: readonly Task[];
@@ -156,6 +164,11 @@ export interface BoardArchiveViewProps {
   onStatusFilterChange: (value: ArchiveStatusFilter) => void;
   sourceFilter: BoardSourceFilter;
   onSourceFilterChange: (value: BoardSourceFilter) => void;
+  priorityFilter?: 'all' | TaskPriority;
+  onClearPriorityFilter?: () => void;
+  assigneeFilter?: 'all' | 'unassigned' | string;
+  assigneeLabel?: string;
+  onClearAssigneeFilter?: () => void;
   onClearFilters: () => void;
   onSelectTask: (task: Task) => void;
   onRestoreTask: (task: Task) => void;
@@ -173,6 +186,11 @@ export function BoardArchiveView({
   onStatusFilterChange,
   sourceFilter,
   onSourceFilterChange,
+  priorityFilter = 'all',
+  onClearPriorityFilter,
+  assigneeFilter = 'all',
+  assigneeLabel,
+  onClearAssigneeFilter,
   onClearFilters,
   onSelectTask,
   onRestoreTask,
@@ -183,22 +201,27 @@ export function BoardArchiveView({
   const internalSearchRef = useRef<HTMLInputElement>(null);
   const effectiveSearchRef = searchInputRef ?? internalSearchRef;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const pendingLoadMoreFocusIdRef = useRef<string | null>(null);
+  const pendingRestoreFocusRef = useRef<{ removedId: string; nextId: string | null } | null>(null);
 
-  // Reset batch window whenever workspace or any archive filter changes.
-  const filterResetKey = `${workspaceId}\0${search}\0${statusFilter}\0${sourceFilter}`;
-  const prevResetKeyRef = useRef(filterResetKey);
-  if (prevResetKeyRef.current !== filterResetKey) {
-    prevResetKeyRef.current = filterResetKey;
+  // Reset batch window and scroll position whenever workspace or any archive filter changes
+  // (using state instead of mutating a ref during render to stay StrictMode-safe).
+  const filterResetKey = `${workspaceId}\0${search}\0${statusFilter}\0${sourceFilter}\0${priorityFilter}\0${assigneeFilter}`;
+  const [prevResetKey, setPrevResetKey] = useState(filterResetKey);
+  if (prevResetKey !== filterResetKey) {
+    setPrevResetKey(filterResetKey);
     if (visibleLimit !== ARCHIVE_PAGE_SIZE) {
       setVisibleLimit(ARCHIVE_PAGE_SIZE);
     }
   }
 
   useEffect(() => {
+    pendingLoadMoreFocusIdRef.current = null;
+    pendingRestoreFocusRef.current = null;
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
-  }, [workspaceId]);
+  }, [filterResetKey]);
 
   const sortedHistoryTasks = useMemo(
     () =>
@@ -227,11 +250,20 @@ export function BoardArchiveView({
       sortedHistoryTasks.filter((item) => {
         if (statusFilter === 'done' && (item.archived || item.status !== 'done')) return false;
         if (statusFilter === 'archived' && !item.archived) return false;
+        if (priorityFilter !== 'all' && item.priority !== priorityFilter) return false;
+        if (assigneeFilter === 'unassigned' && Boolean(item.assignedPaneId)) return false;
+        if (
+          assigneeFilter !== 'all' &&
+          assigneeFilter !== 'unassigned' &&
+          item.assignedPaneId !== assigneeFilter
+        ) {
+          return false;
+        }
         if (!matchesBoardSourceFilter(item.source, sourceFilter)) return false;
         if (!matchesArchiveSearch(item, search)) return false;
         return true;
       }),
-    [sortedHistoryTasks, statusFilter, sourceFilter, search],
+    [sortedHistoryTasks, statusFilter, priorityFilter, assigneeFilter, sourceFilter, search],
   );
 
   const visibleTasks = useMemo(
@@ -239,6 +271,52 @@ export function BoardArchiveView({
     [filteredTasks, visibleLimit],
   );
   const remainingCount = Math.max(0, filteredTasks.length - visibleTasks.length);
+
+  // Move focus cleanly to newly revealed first row after Load More (especially when Load More unmounts)
+  // or to the adjacent row / archive search input when a restored/unarchived row disappears.
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    const findRowOpenButton = (taskId: string): HTMLButtonElement | null => {
+      if (!container) return null;
+      const expected = `archive-row-open-${taskId}`;
+      for (const el of container.querySelectorAll<HTMLButtonElement>('[data-testid^="archive-row-open-"]')) {
+        if (el.dataset.testid === expected) return el;
+      }
+      return null;
+    };
+
+    const loadMoreTargetId = pendingLoadMoreFocusIdRef.current;
+    if (loadMoreTargetId && container) {
+      pendingLoadMoreFocusIdRef.current = null;
+      const targetBtn = findRowOpenButton(loadMoreTargetId);
+      if (targetBtn) {
+        targetBtn.focus();
+        return;
+      }
+      const active = document.activeElement;
+      if (!active || active === document.body) {
+        effectiveSearchRef.current?.focus({ preventScroll: true });
+      }
+      return;
+    }
+
+    const restorePending = pendingRestoreFocusRef.current;
+    if (restorePending) {
+      const stillPresent = visibleTasks.some((t) => t.id === restorePending.removedId);
+      if (!stillPresent) {
+        pendingRestoreFocusRef.current = null;
+        const active = document.activeElement;
+        if (!active || active === document.body) {
+          const adjacentBtn = restorePending.nextId ? findRowOpenButton(restorePending.nextId) : null;
+          const fallbackBtn =
+            adjacentBtn ??
+            container?.querySelector<HTMLButtonElement>('[data-testid^="archive-row-open-"]') ??
+            effectiveSearchRef.current;
+          fallbackBtn?.focus({ preventScroll: true });
+        }
+      }
+    }
+  }, [visibleTasks, effectiveSearchRef]);
 
   const totalCountsByGroup = useMemo(() => {
     const map: Record<ArchiveTimeGroupId, number> = {
@@ -259,7 +337,24 @@ export function BoardArchiveView({
   );
 
   const hasActiveArchiveFilter =
-    Boolean(search.trim()) || statusFilter !== 'all' || sourceFilter !== 'all';
+    Boolean(search.trim()) ||
+    statusFilter !== 'all' ||
+    sourceFilter !== 'all' ||
+    priorityFilter !== 'all' ||
+    assigneeFilter !== 'all';
+
+  const priorityChipText =
+    priorityFilter !== 'all'
+      ? t('board.filter.activePriorityChip', { value: t(PRIORITY_LABEL_KEYS[priorityFilter]) })
+      : null;
+  const assigneeChipText =
+    assigneeFilter !== 'all'
+      ? t('board.filter.activeAssigneeChip', {
+          value:
+            assigneeLabel ??
+            (assigneeFilter === 'unassigned' ? t('board.filter.unassigned') : assigneeFilter),
+        })
+      : null;
 
   const statusSegments: ReadonlyArray<{
     id: ArchiveStatusFilter;
@@ -376,6 +471,39 @@ export function BoardArchiveView({
           />
         </div>
 
+        {/* Carried-over Board Priority / Assignee chips (shown only when active) */}
+        {priorityChipText && (
+          <button
+            type="button"
+            data-testid="archive-filter-chip-priority"
+            aria-label={t('board.archive.clearFilterChipAria', { label: priorityChipText })}
+            onClick={() => {
+              onClearPriorityFilter?.();
+              effectiveSearchRef.current?.focus();
+            }}
+            className="focus-ring inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-soft)]/80"
+          >
+            <span>{priorityChipText}</span>
+            <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+          </button>
+        )}
+
+        {assigneeChipText && (
+          <button
+            type="button"
+            data-testid="archive-filter-chip-assignee"
+            aria-label={t('board.archive.clearFilterChipAria', { label: assigneeChipText })}
+            onClick={() => {
+              onClearAssigneeFilter?.();
+              effectiveSearchRef.current?.focus();
+            }}
+            className="focus-ring inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-soft)]/80"
+          >
+            <span>{assigneeChipText}</span>
+            <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+          </button>
+        )}
+
         {hasActiveArchiveFilter && (
           <button
             type="button"
@@ -440,7 +568,7 @@ export function BoardArchiveView({
                   aria-label={t(ARCHIVE_GROUP_LABEL_KEYS[group.id])}
                   className="w-full min-w-0"
                 >
-                  <header className="sticky top-0 z-10 flex h-7 w-full min-w-0 items-center gap-2 border-b border-[var(--border-subtle)]/65 bg-[var(--bg-app)]/95 px-3 backdrop-blur-[2px] sm:px-4">
+                  <header className="sticky top-0 z-10 flex h-7 w-full min-w-0 items-center gap-2 border-b border-[var(--border-subtle)]/65 bg-[var(--bg-app)] px-3 sm:px-4">
                     <h3 className="text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                       {t(ARCHIVE_GROUP_LABEL_KEYS[group.id])}
                     </h3>
@@ -559,7 +687,18 @@ export function BoardArchiveView({
                             data-testid={`archive-row-restore-${task.id}`}
                             aria-label={restoreAria}
                             title={restoreLabel}
-                            onClick={() => onRestoreTask(task)}
+                            onClick={() => {
+                              const currentIndex = visibleTasks.findIndex((item) => item.id === task.id);
+                              const nextCandidate =
+                                (currentIndex >= 0 ? visibleTasks[currentIndex + 1]?.id : undefined) ??
+                                (currentIndex > 0 ? visibleTasks[currentIndex - 1]?.id : undefined) ??
+                                null;
+                              pendingRestoreFocusRef.current = {
+                                removedId: task.id,
+                                nextId: nextCandidate,
+                              };
+                              onRestoreTask(task);
+                            }}
                             className="archive-row-restore focus-ring inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[0.6875rem] font-medium text-[var(--text-secondary)] transition-[opacity,background-color,border-color,color] duration-150 motion-reduce:transition-none hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] @[36rem]:w-auto @[36rem]:min-w-[6.25rem] @[36rem]:px-2"
                           >
                             {isManualArchived ? (
@@ -582,7 +721,10 @@ export function BoardArchiveView({
                 <button
                   type="button"
                   data-testid="archive-load-more"
-                  onClick={() => setVisibleLimit((limit) => limit + ARCHIVE_PAGE_SIZE)}
+                  onClick={() => {
+                    pendingLoadMoreFocusIdRef.current = filteredTasks[visibleTasks.length]?.id ?? null;
+                    setVisibleLimit((limit) => limit + ARCHIVE_PAGE_SIZE);
+                  }}
                   className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
                 >
                   {t('board.archive.loadMore', { remaining: remainingCount })}

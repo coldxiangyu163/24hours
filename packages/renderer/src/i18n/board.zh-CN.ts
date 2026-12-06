@@ -66,6 +66,7 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.archive.loadMore': '加载更多（剩余 {remaining} 条）',
   'board.archive.empty': '暂无已完成或归档的任务',
   'board.archive.emptyFiltered': '没有符合条件的已完成或归档任务',
+  'board.archive.clearFilterChipAria': '移除「{label}」筛选',
 
   // BoardView escalation strip
   'board.alerts.escalatedCount': '{count} 项已升级',

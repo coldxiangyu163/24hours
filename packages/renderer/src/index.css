@@ -459,17 +459,32 @@ body,
   }
 }
 
-/* Archive row quick-restore stays quiet at rest only when hover is supported,
-   remaining visible on touch/no-hover devices, keyboard focus, and forced-colors. */
-@media (hover: hover) {
-  .archive-row-restore {
-    opacity: 0;
+/* Archive row quick-restore stays quiet at rest on desktop, reveals on hover/focus,
+   and stays always visible with a 44x44px hit target on coarse-pointer touch devices
+   and forced-colors high-contrast mode. */
+.archive-row-restore {
+  opacity: 0;
+}
+
+.archive-row:hover .archive-row-restore,
+.archive-row:focus-within .archive-row-restore,
+.archive-row-restore:focus-visible {
+  opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .archive-row {
+    min-height: 44px;
   }
 
-  .archive-row:hover .archive-row-restore,
-  .archive-row:focus-within .archive-row-restore,
-  .archive-row-restore:focus-visible {
+  .archive-row > button:first-child {
+    min-height: 44px;
+  }
+
+  .archive-row-restore {
     opacity: 1;
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 

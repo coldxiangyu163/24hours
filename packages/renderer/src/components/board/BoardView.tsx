@@ -310,11 +310,17 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
   useLayoutEffect(() => {
     boardSession.active = true;
+    pendingArchiveFocusRef.current = false;
     setTaskActionDialog(null);
     setAckingPatrols(false);
     setViewMode('board');
     setArchiveStatusFilter('all');
     setFilterOpen(false);
+    setSearch('');
+    setPriorityFilter('all');
+    setAssigneeFilter('all');
+    setSourceFilter('all');
+    setStatusFilter('all');
     return () => {
       boardSession.active = false;
     };
@@ -377,7 +383,16 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const filterTriggerRef = useRef<HTMLButtonElement>(null);
   const boardTabRef = useRef<HTMLButtonElement>(null);
   const archiveTabRef = useRef<HTMLButtonElement>(null);
+  const pendingArchiveFocusRef = useRef(false);
   const previousTaskActionDialog = useRef<TaskActionDialog | null>(null);
+
+  useLayoutEffect(() => {
+    if (viewMode === 'archive' && pendingArchiveFocusRef.current) {
+      pendingArchiveFocusRef.current = false;
+      const focusTarget = archiveSearchInputRef.current ?? archiveTabRef.current;
+      focusTarget?.focus({ preventScroll: true });
+    }
+  }, [viewMode]);
 
   useLayoutEffect(() => {
     const previous = previousTaskActionDialog.current;
@@ -527,8 +542,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     }
   };
 
-  const switchToArchiveView = (nextArchiveStatus?: ArchiveStatusFilter) => {
+  const switchToArchiveView = (
+    nextArchiveStatus?: ArchiveStatusFilter,
+    options?: { focusSearch?: boolean },
+  ) => {
     setFilterOpen(false);
+    if (options?.focusSearch) {
+      pendingArchiveFocusRef.current = true;
+    }
     setViewMode('archive');
     if (nextArchiveStatus !== undefined) {
       setArchiveStatusFilter(nextArchiveStatus);
@@ -1024,7 +1045,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                             onClick={() => {
                               setStatusFilter(opt.id);
                               if (opt.id === 'done') {
-                                switchToArchiveView('done');
+                                switchToArchiveView('done', { focusSearch: true });
                               }
                             }}
                             className={`focus-ring inline-flex min-h-6 flex-1 items-center justify-center whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
@@ -1134,8 +1155,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 data-testid="board-show-done-matches"
                 className="focus-ring cursor-pointer rounded-sm text-[0.6875rem] font-medium text-[var(--accent-fg)] hover:underline"
                 onClick={() => {
-                  switchToArchiveView('all');
-                  window.requestAnimationFrame(() => archiveSearchInputRef.current?.focus());
+                  switchToArchiveView('all', { focusSearch: true });
                 }}
               >
                 {t('board.filter.showDone')}
@@ -1303,14 +1323,19 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           }}
           sourceFilter={sourceFilter}
           onSourceFilterChange={setSourceFilter}
-          onClearFilters={() => {
-            setSearch('');
-            setArchiveStatusFilter('all');
-            setSourceFilter('all');
-            if (statusFilter === 'done') {
-              setStatusFilter('all');
-            }
-          }}
+          priorityFilter={priorityFilter}
+          onClearPriorityFilter={() => setPriorityFilter('all')}
+          assigneeFilter={effectiveAssigneeFilter}
+          assigneeLabel={
+            effectiveAssigneeFilter === 'all'
+              ? undefined
+              : effectiveAssigneeFilter === 'unassigned'
+                ? t('board.filter.unassigned')
+                : workspacePanesSorted.find((p) => p.id === effectiveAssigneeFilter)?.name ??
+                  effectiveAssigneeFilter
+          }
+          onClearAssigneeFilter={() => setAssigneeFilter('all')}
+          onClearFilters={clearBoardFilters}
           onSelectTask={(task) => {
             setScrollToMergeGate(false);
             setDrawerInitialAction(null);

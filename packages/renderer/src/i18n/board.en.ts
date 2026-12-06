@@ -64,6 +64,7 @@ export const BOARD_EN = {
   'board.archive.loadMore': 'Load more ({remaining} remaining)',
   'board.archive.empty': 'No completed or archived tasks yet',
   'board.archive.emptyFiltered': 'No matching completed or archived tasks',
+  'board.archive.clearFilterChipAria': 'Remove {label} filter',
 
   // BoardView escalation strip
   'board.alerts.escalatedCount': '{count} escalated',
