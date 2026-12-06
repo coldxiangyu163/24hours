@@ -459,6 +459,41 @@ body,
   }
 }
 
+/* Archive row quick-restore stays quiet at rest on desktop, reveals on hover/focus,
+   and stays always visible with a 44x44px hit target on coarse-pointer touch devices
+   and forced-colors high-contrast mode. */
+.archive-row-restore {
+  opacity: 0;
+}
+
+.archive-row:hover .archive-row-restore,
+.archive-row:focus-within .archive-row-restore,
+.archive-row-restore:focus-visible {
+  opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .archive-row {
+    min-height: 44px;
+  }
+
+  .archive-row > button:first-child {
+    min-height: 44px;
+  }
+
+  .archive-row-restore {
+    opacity: 1;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (forced-colors: active) {
+  .archive-row-restore {
+    opacity: 1;
+  }
+}
+
 /* Ultra-subtle hairline scrollbars */
 * {
   scrollbar-width: thin;

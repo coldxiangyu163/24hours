@@ -578,7 +578,7 @@ export function TaskCard({
             )}
             {task.source === 'patrol' && (
               <Radar
-                aria-label={t('board.doneSection.source.patrol')}
+                aria-label={t('board.source.patrol')}
                 className="h-2.5 w-2.5 shrink-0 text-[var(--text-faint)]"
               />
             )}

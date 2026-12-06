@@ -704,12 +704,9 @@ describe('BoardView toolbar and filtering', () => {
     expect(button.disabled).toBe(false);
   });
 
-  it('finds a copied task ID in collapsed history and keeps the search when dismissed with Escape', async () => {
+  it('finds a copied task ID in archive history and keeps the search when dismissed with Escape', async () => {
     const archived = { ...makeTask(workspace.id, { title: 'Investigate review' }, 'copied-uuid'), archived: true };
     await act(() => useAppStore.setState({ tasks: [archived] }));
-    await click(byId('toggle-done-column'));
-    await click(byId('done-source-patrol'));
-    await click(byId('toggle-done-column'));
     await click(byId('board-filter-trigger'));
     const search = byId<HTMLInputElement>('board-search');
     await fill(search, archived.id);
@@ -722,17 +719,15 @@ describe('BoardView toolbar and filtering', () => {
     expect(document.activeElement).toBe(byId('board-filter-trigger'));
     expect(byId('board-filter-results').textContent).toBe(translate('en', 'board.filter.results', { active: 0, done: 1 }));
     await click(byId('board-show-done-matches'));
-    expect(byId('kanban-col-done').contains(byId(`task-card-${archived.id}`))).toBe(true);
-    expect(document.activeElement).toBe(byId('toggle-done-column'));
-    await click(byId('board-filter-trigger'));
-    expect(byId<HTMLInputElement>('board-search').value).toBe(archived.id);
-    await fill(byId('board-search'), 'unmatched query');
-    expect(byId('board-filter-results').textContent).toBe(translate('en', 'board.filter.noMatches'));
-    await click(byId('board-filter-clear'));
-    expect(byId(`task-card-${archived.id}`)).toBeTruthy();
+    expect(byId('board-archive-view').contains(byId(`archive-row-${archived.id}`))).toBe(true);
+    expect(byId<HTMLInputElement>('archive-search').value).toBe(archived.id);
+    await fill(byId<HTMLInputElement>('archive-search'), 'unmatched query');
+    expect(byId('archive-empty-state').textContent).toContain(translate('en', 'board.archive.emptyFiltered'));
+    await click(byId('archive-filter-clear'));
+    expect(byId(`archive-row-${archived.id}`)).toBeTruthy();
   });
 
-  it('filters board lanes & Done section by assignee and source with high-contrast search focus border', async () => {
+  it('filters board lanes & Archive view by assignee and source with high-contrast search focus border', async () => {
     // Seed tasks across lanes + Done with varied assignees and sources
     const manualDevActive: Task = {
       ...makeTask(workspace.id, { title: 'Manual Dev Active', status: 'active' }, 't-man-dev'),
@@ -771,16 +766,18 @@ describe('BoardView toolbar and filtering', () => {
     expect(get('[data-testid="kanban-col-active"]').textContent).toContain('Manual Dev Active');
     expect(get('[data-testid="kanban-col-inbox"]').textContent).not.toContain('Patrol Inbox Finding');
 
-    // Reset assignee filter and filter by source 'agent' -> matches webhook Done task too
+    // Reset assignee filter and filter by source 'agent' -> preserves source filter into Archive view & matches webhook Done task
     await click(byId('board-assignee-all'));
     await click(byId('board-source-agent'));
-    await click(byId('toggle-done-column'));
-    expect(get('[data-testid="kanban-col-done"]').textContent).toContain('Webhook Done Item');
     expect(get('[data-testid="kanban-col-inbox"]').textContent).not.toContain('Patrol Inbox Finding');
     expect(get('[data-testid="kanban-col-active"]').textContent).not.toContain('Manual Dev Active');
+    await click(byId('board-view-tab-archive'));
+    expect(byId<HTMLSelectElement>('archive-source-select').value).toBe('agent');
+    expect(byId('board-archive-view').textContent).toContain('Webhook Done Item');
 
-    // Clear all filters restores full board + Done count and clears red dot
-    await click(byId('board-filter-clear'));
+    // Switch back to Board and clear all filters restores full board and clears red dot
+    await click(byId('board-view-tab-board'));
+    await click(byId('board-toolbar-clear-filters'));
     expect(container.querySelector('[data-testid="board-filter-active-dot"]')).toBeNull();
     expect(get('[data-testid="kanban-col-inbox"]').textContent).toContain('Patrol Inbox Finding');
     expect(get('[data-testid="kanban-col-active"]').textContent).toContain('Manual Dev Active');
