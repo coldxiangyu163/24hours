@@ -1,5 +1,5 @@
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { DEFAULT_SCROLLBACK_LINES, type PaneBufferReadMode } from '@24hours/shared';
-import { SerializeAddon } from '@xterm/addon-serialize';
 import xtermHeadless, {
   type IBuffer,
   type IBufferCell,
@@ -7,12 +7,22 @@ import xtermHeadless, {
   type Terminal,
 } from '@xterm/headless';
 import { TerminalEscapeTail } from './terminalEscapeTail.js';
+import { FastTerminalSerializer } from './terminalFastSerialize.js';
 import { TerminalSnapshotState } from './terminalSnapshotState.js';
 
 export const MIRROR_SCROLLBACK_LINES = DEFAULT_SCROLLBACK_LINES;
 export const MIRROR_SNAPSHOT_WAIT_MS = 1_500;
 const SNAPSHOT_WAIT_MS = MIRROR_SNAPSHOT_WAIT_MS;
 const MAX_DEFERRED_OUTPUT_CHARS = 50_000_000;
+/**
+ * Maximum number of live `@xterm/headless` instances kept hot simultaneously across the
+ * daemon process. Cold panes hibernate into compact deflated checkpoints (~25-60 KB vs
+ * ~10-20 MB for a live 5000-line xterm cell matrix) while retaining 100% lossless
+ * `DEFAULT_SCROLLBACK_LINES = 5000` fidelity on demand.
+ */
+const MAX_HOT_MIRRORS = 2;
+/** Compact dormant UTF-8 journal into a deflated checkpoint once it exceeds 2 MiB. */
+const MAX_DORMANT_JOURNAL_BYTES = 2 * 1024 * 1024;
 const CHARSET_SHIFTS = /[\x0e\x0f]+/g;
 
 export type MirrorBufferReadMode = Exclude<PaneBufferReadMode, 'raw'>;
@@ -40,6 +50,34 @@ type MirrorOperation =
       lines?: number;
       finish: (lines: string[] | null) => void;
     };
+
+type DormantJournalEntry =
+  | { type: 'write'; data: Buffer; seq: number }
+  | { type: 'resize'; cols: number; rows: number };
+
+interface HibernatedCheckpoint {
+  deflated: Buffer;
+  seq: number;
+  cols: number;
+  rows: number;
+}
+
+/** Process-wide LRU pool of materialized `@xterm/headless` mirrors. */
+const HOT_MIRROR_POOL = new Set<TerminalMirror>();
+
+function touchHotMirror(mirror: TerminalMirror): void {
+  HOT_MIRROR_POOL.delete(mirror);
+  HOT_MIRROR_POOL.add(mirror);
+}
+
+function evictColdHotMirrors(keep: TerminalMirror): void {
+  if (HOT_MIRROR_POOL.size <= MAX_HOT_MIRRORS) return;
+  for (const candidate of HOT_MIRROR_POOL) {
+    if (HOT_MIRROR_POOL.size <= MAX_HOT_MIRRORS) break;
+    if (candidate === keep) continue;
+    candidate.hibernate();
+  }
+}
 
 function normalizeLineLimit(lines?: number): number | undefined {
   if (lines === undefined || !Number.isFinite(lines) || lines <= 0) {
@@ -102,56 +140,89 @@ function joinWrappedLogicalLine(buffer: IBuffer, startY: number, endY: number): 
   if (startY === endY) {
     return (buffer.getLine(startY)?.translateToString(true) ?? '').trimEnd();
   }
-  let joined = '';
+  const parts: string[] = [];
   for (let y = startY; y <= endY; y += 1) {
     const line = buffer.getLine(y);
     if (!line) continue;
     if (y < endY) {
-      joined += readNonFinalWrappedSegment(line, buffer.getLine(y + 1));
+      parts.push(readNonFinalWrappedSegment(line, buffer.getLine(y + 1)));
     } else {
-      joined += line.translateToString(true);
+      parts.push(line.translateToString(true));
     }
   }
-  return joined.trimEnd();
+  return parts.join('').trimEnd();
 }
 
 export class TerminalMirror {
   private terminal: {
     instance: Terminal;
-    serializer: SerializeAddon;
+    serializer: FastTerminalSerializer;
     state: TerminalSnapshotState;
     escapeTail: TerminalEscapeTail;
   } | undefined;
+  private disposed = false;
+  private readonly baseSeq: number;
+  private initialCols: number;
+  private initialRows: number;
+  private cols: number;
+  private rows: number;
   private parsedSeq: number;
   private writtenSeq: number;
   private lastSnapshot: PaneSnapshot | null = null;
+  private checkpoint: HibernatedCheckpoint | null = null;
+  private readonly journal: DormantJournalEntry[] = [];
+  private journalBytes = 0;
+  private compactAfterDrain = false;
   private readonly queue: MirrorOperation[] = [];
   private queueHead = 0;
   private deferredChars = 0;
 
   constructor(private readonly paneId: string, cols: number, rows: number, previousSeq: number) {
-    const instance = new xtermHeadless.Terminal({ cols, rows, allowProposedApi: true, scrollback: MIRROR_SCROLLBACK_LINES });
-    const serializer = new SerializeAddon();
-    try {
-      instance.loadAddon(serializer);
-      this.terminal = { instance, serializer, state: new TerminalSnapshotState(instance), escapeTail: new TerminalEscapeTail() };
-    } catch (error) {
-      instance.dispose();
-      throw error;
-    }
-    // The new screen starts empty, with all output from the previous process behind it.
+    // Start dormant (zero `@xterm/headless` allocation until snapshot/readLines or journal compaction).
+    this.initialCols = cols;
+    this.initialRows = rows;
+    this.cols = cols;
+    this.rows = rows;
+    this.baseSeq = previousSeq;
     this.parsedSeq = this.writtenSeq = previousSeq;
   }
 
+  /** Exposed for diagnostics and regression tests. */
+  get isMaterialized(): boolean {
+    return this.terminal !== undefined;
+  }
+
   write(data: string, seq: number): void {
-    if (!this.terminal || !data.length) return;
+    if (this.disposed || !data.length) return;
+    if (!this.terminal) {
+      if (data.length > MAX_DEFERRED_OUTPUT_CHARS) {
+        console.warn(
+          `[24hours-daemon] Terminal snapshots disabled for pane ${this.paneId}: deferred output exceeded ${MAX_DEFERRED_OUTPUT_CHARS} characters`,
+        );
+        this.dispose();
+        return;
+      }
+      this.lastSnapshot = null;
+      this.writtenSeq = seq;
+      const buf = Buffer.from(data, 'utf8');
+      this.journal.push({ type: 'write', data: buf, seq });
+      this.journalBytes += buf.length;
+      if (this.journalBytes > MAX_DORMANT_JOURNAL_BYTES) {
+        this.compactAfterDrain = true;
+        this.materialize();
+      }
+      return;
+    }
+
     if (this.queueHead === this.queue.length) {
       this.writeChunk(data, seq);
       return;
     }
     this.deferredChars += data.length;
     if (this.deferredChars > MAX_DEFERRED_OUTPUT_CHARS) {
-      console.warn(`[24hours-daemon] Terminal snapshots disabled for pane ${this.paneId}: deferred output exceeded ${MAX_DEFERRED_OUTPUT_CHARS} characters`);
+      console.warn(
+        `[24hours-daemon] Terminal snapshots disabled for pane ${this.paneId}: deferred output exceeded ${MAX_DEFERRED_OUTPUT_CHARS} characters`,
+      );
       this.dispose();
       return;
     }
@@ -159,7 +230,19 @@ export class TerminalMirror {
   }
 
   resize(cols: number, rows: number): void {
-    if (!this.terminal) return;
+    if (this.disposed) return;
+    this.cols = cols;
+    this.rows = rows;
+    if (!this.terminal) {
+      this.lastSnapshot = null;
+      if (this.journal.length === 0 && !this.checkpoint) {
+        this.initialCols = cols;
+        this.initialRows = rows;
+      } else {
+        this.journal.push({ type: 'resize', cols, rows });
+      }
+      return;
+    }
     if (this.queueHead === this.queue.length && this.parsedSeq === this.writtenSeq) {
       this.resizeTerminal(cols, rows);
     } else {
@@ -176,7 +259,54 @@ export class TerminalMirror {
   }
 
   snapshot(targetSeq: number): Promise<PaneSnapshot | null> {
-    if (!this.terminal) return Promise.resolve(null);
+    if (this.disposed) return Promise.resolve(null);
+
+    // Fast-path 1: exact warm cached snapshot (preserves reference equality across repeated calls).
+    if (
+      this.lastSnapshot &&
+      this.lastSnapshot.seq >= targetSeq &&
+      this.lastSnapshot.seq === this.writtenSeq &&
+      this.lastSnapshot.cols === this.cols &&
+      this.lastSnapshot.rows === this.rows &&
+      !this.hasPendingMutationAhead()
+    ) {
+      if (this.terminal) touchHotMirror(this);
+      return Promise.resolve(this.lastSnapshot);
+    }
+
+    // Fast-path 2: clean hibernated checkpoint — serve directly without allocating `@xterm/headless`!
+    if (
+      !this.terminal &&
+      this.checkpoint &&
+      this.journal.length === 0 &&
+      this.checkpoint.seq >= targetSeq &&
+      this.checkpoint.seq === this.writtenSeq &&
+      this.checkpoint.cols === this.cols &&
+      this.checkpoint.rows === this.rows
+    ) {
+      try {
+        const data = inflateRawSync(this.checkpoint.deflated).toString('utf8');
+        return Promise.resolve({
+          data,
+          seq: this.checkpoint.seq,
+          cols: this.checkpoint.cols,
+          rows: this.checkpoint.rows,
+        });
+      } catch {
+        // Fall through to normal materialization if checkpoint inflation fails.
+        this.checkpoint = null;
+      }
+    }
+
+    // Materialize on demand if dormant.
+    if (!this.terminal) {
+      this.compactAfterDrain = false;
+      if (!this.materialize()) return Promise.resolve(null);
+    } else {
+      this.compactAfterDrain = false;
+      touchHotMirror(this);
+    }
+
     if (
       this.parsedSeq >= targetSeq &&
       this.parsedSeq >= this.writtenSeq &&
@@ -187,7 +317,8 @@ export class TerminalMirror {
 
     return new Promise((resolve) => {
       const operation: MirrorOperation = {
-        type: 'snapshot', targetSeq,
+        type: 'snapshot',
+        targetSeq,
         finish: (snapshot) => {
           clearTimeout(timer);
           resolve(snapshot);
@@ -207,8 +338,20 @@ export class TerminalMirror {
   }
 
   readLines(targetSeq: number, options: MirrorReadOptions): Promise<string[] | null> {
-    if (!this.terminal) return Promise.resolve(null);
-    if (this.queueHead === this.queue.length && this.parsedSeq >= targetSeq) {
+    if (this.disposed) return Promise.resolve(null);
+    if (!this.terminal) {
+      this.compactAfterDrain = false;
+      if (!this.materialize()) return Promise.resolve(null);
+    } else {
+      this.compactAfterDrain = false;
+      touchHotMirror(this);
+    }
+
+    if (
+      this.queueHead === this.queue.length &&
+      this.parsedSeq >= targetSeq &&
+      this.parsedSeq >= this.writtenSeq
+    ) {
       return Promise.resolve(this.extractLines(options.mode, options.lines));
     }
 
@@ -236,10 +379,62 @@ export class TerminalMirror {
     });
   }
 
+  /**
+   * Releases the heavy `@xterm/headless` cell matrix while preserving lossless state in a
+   * tiny deflated checkpoint (~25-60 KB). Safe no-op if already dormant or busy parsing.
+   */
+  hibernate(): boolean {
+    if (this.disposed || !this.terminal) return false;
+    if (this.queueHead < this.queue.length || this.parsedSeq < this.writtenSeq) {
+      return false;
+    }
+
+    const terminal = this.terminal;
+    const { instance } = terminal;
+    const hasOutput = this.parsedSeq > this.baseSeq || this.checkpoint !== null;
+
+    if (hasOutput) {
+      const snap = this.capture();
+      if (!snap) {
+        // Cannot serialize cleanly right now (e.g., open escape string or out-of-range saved cursor).
+        // Stay materialized until a clean serialization point is reached.
+        return false;
+      }
+      try {
+        const deflated = deflateRawSync(Buffer.from(snap.data, 'utf8'), { level: 1 });
+        this.checkpoint = {
+          deflated,
+          seq: snap.seq,
+          cols: snap.cols,
+          rows: snap.rows,
+        };
+      } catch {
+        return false;
+      }
+    } else {
+      this.initialCols = instance.cols;
+      this.initialRows = instance.rows;
+    }
+
+    this.cols = instance.cols;
+    this.rows = instance.rows;
+    this.lastSnapshot = null;
+    this.terminal = undefined;
+    HOT_MIRROR_POOL.delete(this);
+    terminal.instance.dispose();
+    return true;
+  }
+
   dispose(): void {
+    this.disposed = true;
     const terminal = this.terminal;
     this.terminal = undefined;
     this.lastSnapshot = null;
+    this.checkpoint = null;
+    this.journal.length = 0;
+    this.journalBytes = 0;
+    this.compactAfterDrain = false;
+    HOT_MIRROR_POOL.delete(this);
     for (let i = this.queueHead; i < this.queue.length; i++) {
       const operation = this.queue[i]!;
       if (operation.type === 'snapshot' || operation.type === 'read') operation.finish(null);
@@ -248,6 +443,94 @@ export class TerminalMirror {
     this.queueHead = 0;
     this.deferredChars = 0;
     terminal?.instance.dispose();
+  }
+
+  private materialize(): boolean {
+    if (this.disposed) return false;
+    if (this.terminal) return true;
+
+    const startCols = this.checkpoint ? this.checkpoint.cols : this.initialCols;
+    const startRows = this.checkpoint ? this.checkpoint.rows : this.initialRows;
+    const instance = new xtermHeadless.Terminal({
+      cols: startCols,
+      rows: startRows,
+      allowProposedApi: true,
+      scrollback: MIRROR_SCROLLBACK_LINES,
+    });
+    const serializer = new FastTerminalSerializer(instance);
+    try {
+      this.terminal = {
+        instance,
+        serializer,
+        state: new TerminalSnapshotState(instance),
+        escapeTail: new TerminalEscapeTail(),
+      };
+    } catch (error) {
+      instance.dispose();
+      throw error;
+    }
+
+    touchHotMirror(this);
+    evictColdHotMirrors(this);
+
+    const savedCheckpoint = this.checkpoint;
+    const pendingEntries = this.journal.splice(0, this.journal.length);
+    this.journalBytes = 0;
+
+    let startedAsyncWrite = false;
+    if (savedCheckpoint) {
+      let inflated: string;
+      try {
+        inflated = inflateRawSync(savedCheckpoint.deflated).toString('utf8');
+      } catch {
+        this.checkpoint = null;
+        inflated = '';
+      }
+      if (inflated.length > 0) {
+        this.parsedSeq = savedCheckpoint.seq - 1;
+        this.writeChunk(inflated, savedCheckpoint.seq);
+        startedAsyncWrite = true;
+      } else {
+        this.parsedSeq = savedCheckpoint.seq;
+      }
+    } else {
+      this.parsedSeq = this.baseSeq;
+    }
+
+    if (pendingEntries.length > 0) {
+      // Coalesce contiguous write chunks into single merged UTF-8 strings (splitting only on
+      // resize boundaries) so waking a dormant mirror with thousands of small PTY chunks runs
+      // 1 xterm.write() instead of thousands of individual parser callbacks and microtasks.
+      let writeBuffers: Buffer[] = [];
+      let writeSeq = this.parsedSeq;
+      const flushWriteRun = () => {
+        if (writeBuffers.length === 0) return;
+        const text =
+          writeBuffers.length === 1
+            ? writeBuffers[0]!.toString('utf8')
+            : Buffer.concat(writeBuffers).toString('utf8');
+        writeBuffers = [];
+        this.deferredChars += text.length;
+        this.queue.push({ type: 'write', data: text, seq: writeSeq });
+      };
+      for (const entry of pendingEntries) {
+        if (entry.type === 'write') {
+          writeBuffers.push(entry.data);
+          writeSeq = entry.seq;
+        } else {
+          flushWriteRun();
+          this.queue.push({ type: 'resize', cols: entry.cols, rows: entry.rows });
+        }
+      }
+      flushWriteRun();
+      if (!startedAsyncWrite) {
+        this.drain();
+      }
+    } else if (!startedAsyncWrite) {
+      this.writtenSeq = this.parsedSeq;
+    }
+
+    return this.terminal !== undefined;
   }
 
   private writeChunk(data: string, seq: number): void {
@@ -262,7 +545,12 @@ export class TerminalMirror {
       while (CHARSET_SHIFTS.test(data)) {
         const end = CHARSET_SHIFTS.lastIndex;
         const level = data.charCodeAt(end - 1) === 0x0e ? 1 : 0;
-        this.writePart(this.terminal.instance, data.slice(start, end), end === data.length ? seq : undefined, level);
+        this.writePart(
+          this.terminal.instance,
+          data.slice(start, end),
+          end === data.length ? seq : undefined,
+          level,
+        );
         start = end;
       }
       if (start < data.length) {
@@ -270,7 +558,10 @@ export class TerminalMirror {
       }
     } catch (error) {
       // Keep the raw PTY stream usable if the mirror cannot accept more writes.
-      console.warn(`[24hours-daemon] Terminal snapshots disabled for pane ${this.paneId}: xterm write failed`, error);
+      console.warn(
+        `[24hours-daemon] Terminal snapshots disabled for pane ${this.paneId}: xterm write failed`,
+        error,
+      );
       this.dispose();
     }
   }
@@ -283,9 +574,24 @@ export class TerminalMirror {
       if (shift !== undefined && terminal.escapeTail.executesC0) terminal.state.selectCharset(shift);
       if (seq === undefined) return;
       this.parsedSeq = seq;
-      if (seq === this.writtenSeq && this.queueHead < this.queue.length) {
-        // Run resize and serialization after xterm finishes its parser callback.
-        queueMicrotask(() => this.drain());
+      if (seq === this.writtenSeq) {
+        if (this.queueHead < this.queue.length) {
+          // Run resize and serialization after xterm finishes its parser callback.
+          queueMicrotask(() => {
+            try {
+              this.drain();
+            } catch (err) {
+              console.warn(`[24hours-daemon] TerminalMirror drain failed for pane ${this.paneId}:`, err);
+            }
+          });
+        } else if (this.compactAfterDrain) {
+          this.compactAfterDrain = false;
+          queueMicrotask(() => {
+            try {
+              this.hibernate();
+            } catch {}
+          });
+        }
       }
     });
   }
@@ -302,10 +608,34 @@ export class TerminalMirror {
       }
       this.queueHead++;
       switch (operation.type) {
-        case 'write':
-          this.deferredChars -= operation.data.length;
-          this.writeChunk(operation.data, operation.seq);
+        case 'write': {
+          let mergedData = operation.data;
+          let mergedSeq = operation.seq;
+          let removedChars = operation.data.length;
+          if (
+            this.queueHead < this.queue.length &&
+            this.queue[this.queueHead]!.type === 'write'
+          ) {
+            const parts: string[] = [mergedData];
+            while (
+              this.queueHead < this.queue.length &&
+              this.queue[this.queueHead]!.type === 'write'
+            ) {
+              const nextOp = this.queue[this.queueHead] as Extract<
+                MirrorOperation,
+                { type: 'write' }
+              >;
+              this.queueHead++;
+              parts.push(nextOp.data);
+              mergedSeq = nextOp.seq;
+              removedChars += nextOp.data.length;
+            }
+            mergedData = parts.join('');
+          }
+          this.deferredChars = Math.max(0, this.deferredChars - removedChars);
+          this.writeChunk(mergedData, mergedSeq);
           break;
+        }
         case 'resize':
           this.resizeTerminal(operation.cols, operation.rows);
           break;
@@ -320,6 +650,10 @@ export class TerminalMirror {
     if (this.queueHead === this.queue.length) {
       this.queue.length = 0;
       this.queueHead = 0;
+      if (this.compactAfterDrain && this.parsedSeq >= this.writtenSeq) {
+        this.compactAfterDrain = false;
+        this.hibernate();
+      }
     } else if (this.queueHead >= 256) {
       this.queue.splice(0, this.queueHead);
       this.queueHead = 0;
@@ -431,7 +765,7 @@ export class TerminalMirror {
       const data = state.serialize(serializer);
       if (data === null) return null;
       const snapshot: PaneSnapshot = {
-        data: data + tail,
+        data: tail ? `${data}${tail}` : data,
         seq: this.parsedSeq,
         cols: instance.cols,
         rows: instance.rows,

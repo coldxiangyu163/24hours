@@ -1,4 +1,4 @@
-import { useState, type DragEvent } from 'react';
+import { memo, useState, type DragEvent } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -62,7 +62,7 @@ interface TaskCardProps {
   dispatchTargetName?: string;
   hasReviewPane: boolean;
   hasAdvisorPane?: boolean;
-  onClick: () => void;
+  onClick: (taskId?: string) => void;
   onDragStart?: (taskId: string) => void;
   onDragEnd?: () => void;
   onQuickDispatch?: (task: Task) => void;
@@ -474,7 +474,7 @@ export function summarizeLatestRoundVerdicts(
   return { label, tooltip: tooltipLines.join('\n'), toneClass };
 }
 
-export function TaskCard({
+export const TaskCard = memo(function TaskCard({
   task,
   taskActions,
   workspaceId,
@@ -546,7 +546,8 @@ export function TaskCard({
         draggable
         data-testid={`task-card-${task.id}`}
         data-task-status={task.status}
-        onClick={onClick}
+        style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 56px' }}
+        onClick={() => onClick(task.id)}
         onDragStart={handleDragStart}
         onDragEnd={() => onDragEnd?.()}
         className={`group flex w-full min-w-0 cursor-grab flex-col gap-1 overflow-hidden rounded-lg border px-3 py-2 text-left transition-[border-color,background-color,box-shadow] duration-150 select-none active:cursor-grabbing forced-colors:border-[CanvasText] ${
@@ -745,7 +746,8 @@ export function TaskCard({
       draggable
       data-testid={`task-card-${task.id}`}
       data-task-status={task.status}
-      onClick={onClick}
+      style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 108px' }}
+      onClick={() => onClick(task.id)}
       onDragStart={handleDragStart}
       onDragEnd={() => onDragEnd?.()}
       className={`group relative flex w-full min-w-0 cursor-grab flex-col gap-2.5 overflow-hidden rounded-[10px] border p-3.5 text-left transition-[border-color,background-color,box-shadow,translate,transform] duration-150 ease-out select-none active:cursor-grabbing hover:-translate-y-[1px] motion-reduce:hover:translate-y-0 forced-colors:border-[CanvasText] ${
@@ -1155,4 +1157,4 @@ export function TaskCard({
       )}
     </div>
   );
-}
+});

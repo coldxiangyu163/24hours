@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 14 as const;
+export const LATEST_SCHEMA_VERSION = 15 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -522,6 +522,44 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       );
     },
   },
+  {
+    version: 15,
+    name: 'composite_perf_indexes',
+    up: (db) => {
+      if (hasTable(db, 'tasks')) {
+        db.exec(
+          `CREATE INDEX IF NOT EXISTS idx_tasks_ws_updated ON tasks(workspace_id, updated_at DESC);
+           CREATE INDEX IF NOT EXISTS idx_tasks_ws_archived_updated ON tasks(workspace_id, archived, updated_at DESC);
+           CREATE INDEX IF NOT EXISTS idx_tasks_ws_status_archived_updated ON tasks(workspace_id, status, archived, updated_at DESC);`,
+        );
+      }
+      if (hasTable(db, 'handoffs')) {
+        db.exec(
+          `CREATE INDEX IF NOT EXISTS idx_handoffs_ws_watchdog ON handoffs(workspace_id, from_role, kind, to_role, delivery_status, created_at DESC);
+           CREATE INDEX IF NOT EXISTS idx_handoffs_task_pane ON handoffs(task_id, to_pane_id);`,
+        );
+      }
+      if (hasTable(db, 'patrols')) {
+        db.exec(
+          `CREATE INDEX IF NOT EXISTS idx_patrols_ws_created ON patrols(workspace_id, created_at ASC);
+           CREATE INDEX IF NOT EXISTS idx_patrols_enabled ON patrols(enabled, workspace_id);`,
+        );
+      }
+      if (hasTable(db, 'patrol_runs')) {
+        db.exec(
+          `CREATE INDEX IF NOT EXISTS idx_patrol_runs_patrol_hash_started ON patrol_runs(patrol_id, output_hash, started_at DESC);`,
+        );
+      }
+      if (hasTable(db, 'alerts')) {
+        db.exec(
+          `CREATE INDEX IF NOT EXISTS idx_alerts_ws_created ON alerts(workspace_id, created_at DESC);
+           CREATE INDEX IF NOT EXISTS idx_alerts_ws_pane_acked ON alerts(workspace_id, pane_id, acknowledged);
+           CREATE INDEX IF NOT EXISTS idx_alerts_ws_task_acked ON alerts(workspace_id, task_id, acknowledged);
+           CREATE INDEX IF NOT EXISTS idx_alerts_ws_fp_acked ON alerts(workspace_id, fingerprint, acknowledged);`,
+        );
+      }
+    },
+  },
 ];
 
 export function listSchemaMigrations(db: DatabaseSync): SchemaMigrationRecord[] {
@@ -587,8 +625,11 @@ export function openDaemonDatabase(dbPath: string): DaemonDatabase {
 
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA synchronous = NORMAL;');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
+  db.exec('PRAGMA temp_store = MEMORY;');
+  db.exec('PRAGMA cache_size = -16000;');
 
   const schemaVersion = runMigrations(db);
 

@@ -966,6 +966,8 @@ const workspaceTaskSummaryMutationSeq = new Map<string, number>();
 const syntheticTaskSummaryWorkspaces = new Set<string>();
 const alertMutationSeq = new Map<string, number>();
 const trackedWorkspaceTasks = new Map<string, Map<string, TrackedTaskFlags>>();
+const loadMoreHandoffsInFlight = new Set<string>();
+const toastDismissTimers = new Map<string, ReturnType<typeof setTimeout> | number>();
 let pendingLocalCreateCount = 0;
 let selectionSeq = 0;
 let snapshotRequestSeq = 0;
@@ -1023,6 +1025,11 @@ export function resetWorkspaceSync(): void {
   syntheticTaskSummaryWorkspaces.clear();
   alertMutationSeq.clear();
   trackedWorkspaceTasks.clear();
+  loadMoreHandoffsInFlight.clear();
+  for (const timer of toastDismissTimers.values()) {
+    clearTimeout(timer as ReturnType<typeof setTimeout>);
+  }
+  toastDismissTimers.clear();
   recentDesktopNotifKeys.clear();
   pendingLocalCreateCount = 0;
   if (typeof useAppStore !== 'undefined') {
@@ -1146,18 +1153,21 @@ function trimAlertWindow(alerts: readonly Alert[], limit = 100): Alert[] {
     byId.set(alert.id, alert);
   }
   const sorted = [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const unacked: Alert[] = [];
-  const acked: Alert[] = [];
+  let unackedCount = 0;
+  for (const alert of sorted) {
+    if (!alert.acknowledged) unackedCount += 1;
+  }
+  let remainingAckSlots = Math.max(0, limit - unackedCount);
+  const kept: Alert[] = [];
   for (const alert of sorted) {
     if (!alert.acknowledged) {
-      unacked.push(alert);
-    } else {
-      acked.push(alert);
+      kept.push(alert);
+    } else if (remainingAckSlots > 0) {
+      remainingAckSlots -= 1;
+      kept.push(alert);
     }
   }
-  const ackSlots = Math.max(0, limit - unacked.length);
-  const kept = ackSlots > 0 ? [...unacked, ...acked.slice(0, ackSlots)] : unacked;
-  return kept.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return kept;
 }
 
 function mergeHydratedWorkspaceAlerts(
@@ -1878,48 +1888,74 @@ async function hydrateBackgroundWorkspaceAlerts(): Promise<void> {
     .filter((id) => id !== currentId && !workspaceDeletedSeq.has(id));
   if (targetIds.length === 0) return;
 
+  type HydratedAlertBatchItem = { wid: string; seqBefore: number; alerts: Alert[] };
+  let pendingBatch: HydratedAlertBatchItem[] = [];
+  let flushScheduled = false;
+
+  const flushBatch = () => {
+    flushScheduled = false;
+    if (pendingBatch.length === 0) return;
+    const batch = pendingBatch;
+    pendingBatch = [];
+
+    useAppStore.setState((state) => {
+      if (hydrationSeq !== alertHydrationSeq || targetSeq !== workspaceTargetSeq) {
+        return state;
+      }
+      const workspaceIdSet = new Set(state.workspaces.map((w) => w.id));
+      let nextSummaries: Record<string, RendererWorkspaceSummary> | null = null;
+      for (const item of batch) {
+        const { wid, seqBefore, alerts: fetchedAlerts } = item;
+        if (
+          workspaceDeletedAfter(wid, seqBefore) ||
+          isDisplayedWorkspace(state, wid) ||
+          !workspaceIdSet.has(wid)
+        ) {
+          continue;
+        }
+        const baseSummaries = nextSummaries ?? state.workspaceSummaries;
+        const existing = baseSummaries[wid];
+        if (!existing) syntheticTaskSummaryWorkspaces.add(wid);
+        const mergedAlerts = mergeHydratedWorkspaceAlerts(
+          existing?.alerts ?? [],
+          fetchedAlerts,
+          seqBefore,
+        );
+        if (!nextSummaries) {
+          nextSummaries = { ...state.workspaceSummaries };
+        }
+        nextSummaries[wid] = {
+          runningPaneCount: existing?.runningPaneCount ?? 0,
+          openTaskCount: existing?.openTaskCount ?? 0,
+          enabledPatrolCount: existing?.enabledPatrolCount ?? 0,
+          ...(existing?.readyTaskCount !== undefined
+            ? { readyTaskCount: existing.readyTaskCount }
+            : {}),
+          ...(existing?.panes ? { panes: existing.panes } : {}),
+          ...(existing?.tasks !== undefined ? { tasks: existing.tasks } : {}),
+          alerts: mergedAlerts,
+          unackedAlertCount: mergedAlerts.filter((a) => !a.acknowledged).length,
+        };
+      }
+      return nextSummaries ? { workspaceSummaries: nextSummaries } : state;
+    });
+  };
+
   await Promise.all(
     targetIds.map(async (wid) => {
       const seqBefore = ++workspaceEventSeq;
       const response = await apiClient.listAlerts(wid).catch(() => undefined);
       if (!response) return;
-      useAppStore.setState((state) => {
-        if (
-          hydrationSeq !== alertHydrationSeq ||
-          targetSeq !== workspaceTargetSeq ||
-          workspaceDeletedAfter(wid, seqBefore) ||
-          isDisplayedWorkspace(state, wid) ||
-          !state.workspaces.some((workspace) => workspace.id === wid)
-        ) {
-          return state;
-        }
-        const existing = state.workspaceSummaries[wid];
-        if (!existing) syntheticTaskSummaryWorkspaces.add(wid);
-        const mergedAlerts = mergeHydratedWorkspaceAlerts(
-          existing?.alerts ?? [],
-          response.alerts ?? [],
-          seqBefore,
-        );
-        return {
-          workspaceSummaries: {
-            ...state.workspaceSummaries,
-            [wid]: {
-              runningPaneCount: existing?.runningPaneCount ?? 0,
-              openTaskCount: existing?.openTaskCount ?? 0,
-              enabledPatrolCount: existing?.enabledPatrolCount ?? 0,
-              ...(existing?.readyTaskCount !== undefined
-                ? { readyTaskCount: existing.readyTaskCount }
-                : {}),
-              ...(existing?.panes ? { panes: existing.panes } : {}),
-              ...(existing?.tasks !== undefined ? { tasks: existing.tasks } : {}),
-              alerts: mergedAlerts,
-              unackedAlertCount: mergedAlerts.filter((a) => !a.acknowledged).length,
-            },
-          },
-        };
-      });
+      pendingBatch.push({ wid, seqBefore, alerts: response.alerts ?? [] });
+      if (!flushScheduled) {
+        flushScheduled = true;
+        queueMicrotask(flushBatch);
+      }
     }),
   );
+  if (pendingBatch.length > 0) {
+    flushBatch();
+  }
 }
 
 function isDesktopMachineDisconnected(state: AppState): boolean {
@@ -2109,6 +2145,14 @@ function removeWorkspace(workspaceId: string): Promise<void> | undefined {
   const workspaces = state.workspaces.filter((item) => item.id !== workspaceId);
   const workspaceSummaries = { ...state.workspaceSummaries };
   delete workspaceSummaries[workspaceId];
+  const nextWorkspaceTabOrder =
+    workspaceId in state.workspaceTabOrder
+      ? (() => {
+          const copy = { ...state.workspaceTabOrder };
+          delete copy[workspaceId];
+          return copy;
+        })()
+      : state.workspaceTabOrder;
   workspaceTaskMutationSeq.delete(workspaceId);
   workspaceTaskSummaryMutationSeq.delete(workspaceId);
   syntheticTaskSummaryWorkspaces.delete(workspaceId);
@@ -2138,6 +2182,7 @@ function removeWorkspace(workspaceId: string): Promise<void> | undefined {
     ...removeWarmWorkspace(state.warmWorkspaceIds, state.warmWorkspaceSnapshots, workspaceId),
     workspaces,
     workspaceSummaries,
+    workspaceTabOrder: nextWorkspaceTabOrder,
     paneStatusSince,
     unseenCompletedPaneIds: deletingDisplayed
       ? []
@@ -3034,41 +3079,49 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   loadMoreHandoffs: async (pageSize = 50) => {
     const wid = displayedWorkspaceId(get());
-    if (!wid) return { loaded: 0, hasMore: false };
+    if (!wid || loadMoreHandoffsInFlight.has(wid)) return { loaded: 0, hasMore: false };
+    const reqTargetSeq = workspaceTargetSeq;
     const currentHandoffs = get().handoffs;
     const tailId = currentHandoffs[currentHandoffs.length - 1]?.id;
-    const res = await apiClient.listHandoffs(
-      wid,
-      tailId ? { limit: pageSize, beforeId: tailId } : { limit: pageSize, offset: 0 },
-    );
-    if (!isDisplayedWorkspace(get(), wid)) return { loaded: 0, hasMore: false };
-    let newlyAdded = 0;
-    let totalAfter = res.total;
-    set((state) => {
-      const existingIds = new Set(state.handoffs.map((item) => item.id));
-      const appended = res.handoffs.filter((item) => !existingIds.has(item.id));
-      newlyAdded = appended.length;
-      const merged = appended.length > 0 ? [...state.handoffs, ...appended] : state.handoffs;
-      const nextTotal =
-        typeof res.total === 'number'
-          ? Math.max(res.total, merged.length)
-          : state.handoffsTotal !== null
-            ? Math.max(state.handoffsTotal, merged.length)
-            : null;
-      totalAfter = nextTotal ?? undefined;
-      return {
-        handoffs: merged,
-        handoffsTotal: nextTotal,
-      };
-    });
-    const currentLen = get().handoffs.length;
-    const hasMore =
-      typeof res.hasMore === 'boolean'
-        ? res.hasMore
-        : typeof totalAfter === 'number'
-          ? currentLen < totalAfter
-          : newlyAdded > 0 && res.handoffs.length >= pageSize;
-    return { loaded: newlyAdded, hasMore };
+    loadMoreHandoffsInFlight.add(wid);
+    try {
+      const res = await apiClient.listHandoffs(
+        wid,
+        tailId ? { limit: pageSize, beforeId: tailId } : { limit: pageSize, offset: 0 },
+      );
+      if (reqTargetSeq !== workspaceTargetSeq || !isDisplayedWorkspace(get(), wid)) {
+        return { loaded: 0, hasMore: false };
+      }
+      let newlyAdded = 0;
+      let totalAfter = res.total;
+      set((state) => {
+        const existingIds = new Set(state.handoffs.map((item) => item.id));
+        const appended = res.handoffs.filter((item) => !existingIds.has(item.id));
+        newlyAdded = appended.length;
+        const merged = appended.length > 0 ? [...state.handoffs, ...appended] : state.handoffs;
+        const nextTotal =
+          typeof res.total === 'number'
+            ? Math.max(res.total, merged.length)
+            : state.handoffsTotal !== null
+              ? Math.max(state.handoffsTotal, merged.length)
+              : null;
+        totalAfter = nextTotal ?? undefined;
+        return {
+          handoffs: merged,
+          handoffsTotal: nextTotal,
+        };
+      });
+      const currentLen = get().handoffs.length;
+      const hasMore =
+        typeof res.hasMore === 'boolean'
+          ? res.hasMore
+          : typeof totalAfter === 'number'
+            ? currentLen < totalAfter
+            : newlyAdded > 0 && res.handoffs.length >= pageSize;
+      return { loaded: newlyAdded, hasMore };
+    } finally {
+      loadMoreHandoffsInFlight.delete(wid);
+    }
   },
   setNewWorkspaceModalOpen: (newWorkspaceModalOpen) => set({ newWorkspaceModalOpen }),
   openAddMachineModal: (machine = null) =>
@@ -3141,20 +3194,37 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const id = `toast-${now}-${Math.random().toString(36).slice(2, 7)}`;
-    set((state) => ({
-      toasts: [
-        ...state.toasts.filter((t) => t.dedupKey !== dedupKey).slice(-(MAX_TOASTS - 1)),
-        { ...toast, id, dedupKey },
-      ],
-    }));
+    set((state) => {
+      const kept = state.toasts.filter((t) => t.dedupKey !== dedupKey).slice(-(MAX_TOASTS - 1));
+      const keptIds = new Set(kept.map((t) => t.id));
+      for (const prev of state.toasts) {
+        if (!keptIds.has(prev.id)) {
+          const prevTimer = toastDismissTimers.get(prev.id);
+          if (prevTimer !== undefined) {
+            clearTimeout(prevTimer as ReturnType<typeof setTimeout>);
+            toastDismissTimers.delete(prev.id);
+          }
+        }
+      }
+      return {
+        toasts: [...kept, { ...toast, id, dedupKey }],
+      };
+    });
     if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        toastDismissTimers.delete(id);
         get().dismissToast(id);
       }, 4000);
+      toastDismissTimers.set(id, timer);
     }
   },
 
   dismissToast: (id) => {
+    const timer = toastDismissTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer as ReturnType<typeof setTimeout>);
+      toastDismissTimers.delete(id);
+    }
     set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
   },
 

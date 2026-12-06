@@ -1,6 +1,6 @@
-import type { SerializeAddon } from '@xterm/addon-serialize';
 import type { IBuffer, Terminal } from '@xterm/headless';
 import { DEFAULT_CHARSET, TerminalCharsets } from './terminalCharsets.js';
+import type { TerminalBufferSerializer } from './terminalFastSerialize.js';
 import { TerminalRendition, serializeSavedRendition, type SavedRendition } from './terminalRendition.js';
 
 interface Margins {
@@ -167,7 +167,7 @@ export class TerminalSnapshotState {
     if (reflowDelta > 0) saved.line = Math.min(saved.line, normal.baseY + terminal.rows - 1);
   }
 
-  serialize(serializer: SerializeAddon): string | null {
+  serialize(serializer: TerminalBufferSerializer): string | null {
     const { terminal, buffers } = this;
     const origin = terminal.modes.originMode;
     const active = terminal.buffer.active;

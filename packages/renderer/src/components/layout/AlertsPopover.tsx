@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { Bell, Check, CheckCheck, ExternalLink, Radar, X } from 'lucide-react';
 import type { AlertSeverity } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
@@ -58,6 +58,35 @@ const SEVERITY_LABEL_KEYS: Record<AlertSeverity, TranslationKey> = {
 };
 
 export function AlertsPopover() {
+  const open = useAppStore((s) => s.alertsPopoverOpen);
+  const closeReasonRef = useRef<AlertsCloseReason>('dismiss');
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      closeReasonRef.current = 'dismiss';
+      return;
+    }
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const reason = closeReasonRef.current;
+      closeReasonRef.current = 'dismiss';
+      if (reason === 'dismiss') {
+        resolveAlertsFocusTarget()?.focus({ preventScroll: true });
+      }
+    }
+  }, [open]);
+
+  if (!open) return null;
+  return <AlertsPopoverContent closeReasonRef={closeReasonRef} />;
+}
+
+function AlertsPopoverContent({
+  closeReasonRef,
+}: {
+  closeReasonRef: MutableRefObject<AlertsCloseReason>;
+}) {
   const { locale, t } = useI18n();
   const open = useAppStore((s) => s.alertsPopoverOpen);
   const setOpen = useAppStore((s) => s.setAlertsPopoverOpen);
@@ -72,8 +101,6 @@ export function AlertsPopover() {
 
   const [filterMode, setFilterMode] = useState<AlertFilterMode>('all');
   const popoverRef = useRef<HTMLDivElement>(null);
-  const closeReasonRef = useRef<AlertsCloseReason>('dismiss');
-  const wasOpenRef = useRef(false);
 
   const closePopover = (reason: AlertsCloseReason) => {
     closeReasonRef.current = reason;
@@ -91,8 +118,6 @@ export function AlertsPopover() {
   });
 
   useEffect(() => {
-    if (!open) return;
-
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Element | null;
       if (popoverRef.current?.contains(target)) return;
@@ -106,29 +131,15 @@ export function AlertsPopover() {
     return () => {
       document.removeEventListener('mousedown', onMouseDown);
     };
-  }, [open, setOpen]);
+  }, [setOpen, closeReasonRef]);
 
   useEffect(() => {
-    if (open) {
-      wasOpenRef.current = true;
-      closeReasonRef.current = 'dismiss';
-      const popover = popoverRef.current;
-      if (popover) {
-        const focusables = getFocusableElements(popover);
-        (focusables[0] ?? popover).focus({ preventScroll: true });
-      }
-      return;
+    const popover = popoverRef.current;
+    if (popover) {
+      const focusables = getFocusableElements(popover);
+      (focusables[0] ?? popover).focus({ preventScroll: true });
     }
-
-    if (wasOpenRef.current) {
-      wasOpenRef.current = false;
-      const reason = closeReasonRef.current;
-      closeReasonRef.current = 'dismiss';
-      if (reason === 'dismiss') {
-        resolveAlertsFocusTarget()?.focus({ preventScroll: true });
-      }
-    }
-  }, [open]);
+  }, []);
 
   const currentWorkspaceId = activeWorkspace?.id ?? activeWorkspaceId;
   const globalAlerts = useMemo(() => {
@@ -142,8 +153,6 @@ export function AlertsPopover() {
   const unackedCount = getGlobalUnackedAlertCount(alerts, currentWorkspaceId, workspaceSummaries);
   const visibleAlerts =
     filterMode === 'unread' ? globalAlerts.filter((a) => !a.acknowledged) : globalAlerts;
-
-  if (!open) return null;
 
   return (
     <div

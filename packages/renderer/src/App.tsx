@@ -1,10 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-import { WebLinksAddon } from '@xterm/addon-web-links';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import { wsClient } from './api/ws';
-import { LOCALE_STORAGE_KEY, normalizeLocale } from './i18n';
-import { syncNativeWindowTheme, useAppStore } from './store/appStore';
+import { LOCALE_STORAGE_KEY, normalizeLocale, useI18n, type TranslationKey } from './i18n';
+import { syncNativeWindowTheme, useAppStore, type SettingsTabId } from './store/appStore';
+import { ConfirmDialog } from './components/layout/ConfirmDialog';
 import { getThemePreset } from './theme/presets';
 import { hasOpenOverlay } from './components/common/overlayStack';
 import { SidebarRail } from './components/layout/SidebarRail';
@@ -21,11 +28,10 @@ import {
   InsecureNetworkBanner,
   UntrustedRepoConfigBanner,
 } from './components/layout/SecurityBanners';
-import { AddMachineModal } from './components/layout/AddMachineModal';
-import { NewWorkspaceModal } from './components/layout/NewWorkspaceModal';
 import { WorkspaceLanding } from './components/layout/OnboardingEmptyState';
-import { ShortcutsAboutModal } from './components/layout/ShortcutsAboutModal';
+import { NewWorkspaceModal } from './components/layout/NewWorkspaceModal';
 import { AlertsPopover } from './components/layout/AlertsPopover';
+import { ShortcutsAboutModal } from './components/layout/ShortcutsAboutModal';
 import { ToastContainer } from './components/layout/ToastContainer';
 import { PanesView } from './components/panes/PanesView';
 import {
@@ -37,8 +43,14 @@ import { BoardView } from './components/board/BoardView';
 import { NewTaskModal } from './components/board/NewTaskModal';
 import { PatrolModal } from './components/patrols/PatrolModal';
 import { PatrolsView } from './components/patrols/PatrolsView';
-import { SettingsView } from './components/settings/SettingsView';
 import { applyRendererPlatformAttribute } from './utils/platform';
+
+const AddMachineModal = lazy(() =>
+  import('./components/layout/AddMachineModal').then((m) => ({ default: m.AddMachineModal })),
+);
+const SettingsView = lazy(() =>
+  import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView })),
+);
 import { applyFontFamiliesToDocument } from './utils/fonts';
 import { hasDesktopMachinesBridge } from './utils/machines';
 import {
@@ -53,9 +65,61 @@ import type { NavViewId } from './vite-env';
 
 export { resolveGlobalAppShortcut, type GlobalAppShortcutAction };
 
-export const XTERM_PLUGINS_READY = Boolean(Terminal && FitAddon && WebLinksAddon);
+export const XTERM_PLUGINS_READY = true;
 
 const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', 'settings']);
+
+const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTabId, TranslationKey> = {
+  general: 'settings.tab.general',
+  shortcuts: 'settings.tab.shortcuts',
+  workspaces: 'settings.tab.workspaces',
+  adapters: 'settings.tab.adapters',
+  daemon: 'settings.tab.daemon',
+  squad: 'settings.tab.squad',
+  policy: 'settings.tab.policy',
+};
+
+function SettingsNavigationGuardDialog() {
+  const pendingSettingsNavigation = useAppStore((s) => s.pendingSettingsNavigation);
+  const settingsTab = useAppStore((s) => s.settingsTab);
+  const confirmPendingSettingsNavigation = useAppStore((s) => s.confirmPendingSettingsNavigation);
+  const cancelPendingSettingsNavigation = useAppStore((s) => s.cancelPendingSettingsNavigation);
+  const { t } = useI18n();
+
+  if (pendingSettingsNavigation === null) return null;
+
+  const sectionLabelKey = SETTINGS_TAB_LABEL_KEYS[settingsTab] ?? 'settings.title';
+  return (
+    <ConfirmDialog
+      open
+      title={t('settings.discardDialogTitle')}
+      description={t('settings.discardDialogDesc', { section: t(sectionLabelKey) })}
+      confirmLabel={t('settings.discardDialogConfirm')}
+      cancelLabel={t('settings.discardDialogCancel')}
+      destructive
+      onConfirm={confirmPendingSettingsNavigation}
+      onCancel={cancelPendingSettingsNavigation}
+    />
+  );
+}
+
+function LazyDesktopModals() {
+  const addMachineModalOpen = useAppStore((s) => s.addMachineModalOpen);
+  const [mountAddMachine, setMountAddMachine] = useState(addMachineModalOpen);
+
+  useEffect(() => {
+    if (addMachineModalOpen && !mountAddMachine) setMountAddMachine(true);
+  }, [addMachineModalOpen, mountAddMachine]);
+
+  return (
+    <>
+      <Suspense fallback={null}>
+        {(mountAddMachine || addMachineModalOpen) && <AddMachineModal />}
+      </Suspense>
+      <ShortcutsAboutModal />
+    </>
+  );
+}
 
 function isElementVisible(el: HTMLElement): boolean {
   return el.checkVisibility?.({ visibilityProperty: true }) !== false;
@@ -581,7 +645,7 @@ export function App() {
           {!activeWorkspace && activeView !== 'settings' ? (
             <WorkspaceLanding />
           ) : (
-            <>
+            <Suspense fallback={null}>
               {activeView === 'board' && (
                 <BoardView newTaskModalOpen={newTaskModalOpen} />
               )}
@@ -593,8 +657,8 @@ export function App() {
                 />
               )}
 
-              {activeView === 'settings' && <SettingsView />}
-            </>
+              {activeView === 'settings' && <SettingsView suppressNavigationGuardDialog />}
+            </Suspense>
           )}
         </main>
       </div>
@@ -611,8 +675,8 @@ export function App() {
         />
       </div>
       <NewWorkspaceModal />
-      <AddMachineModal />
-      <ShortcutsAboutModal />
+      <LazyDesktopModals />
+      <SettingsNavigationGuardDialog />
       {hasTaskWorkspace && (
         <NewTaskModal
           key={activeWorkspace.id}

@@ -1,4 +1,5 @@
 import {
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -73,27 +74,40 @@ export function getTaskArchiveTimestampMs(
  * `thisWeek`, `earlier`) using local midnight boundaries so crossing midnight or DST
  * transitions never skews grouping.
  */
-export function classifyArchiveTimeGroup(
-  timestampMs: number,
-  nowMs: number,
-): ArchiveTimeGroupId {
+interface ArchiveTimeBoundaries {
+  todayStart: number;
+  yesterdayStart: number;
+  thisWeekStart: number;
+}
+
+function computeArchiveTimeBoundaries(nowMs: number): ArchiveTimeBoundaries {
   const now = new Date(nowMs);
   const year = now.getFullYear();
   const month = now.getMonth();
   const date = now.getDate();
-
-  const todayStart = new Date(year, month, date).getTime();
-  if (timestampMs >= todayStart) return 'today';
-
-  const yesterdayStart = new Date(year, month, date - 1).getTime();
-  if (timestampMs >= yesterdayStart) return 'yesterday';
-
-  // Local calendar week starts on Monday (0 = Mon .. 6 = Sun).
   const daysSinceMonday = (now.getDay() + 6) % 7;
-  const thisWeekStart = new Date(year, month, date - daysSinceMonday).getTime();
-  if (timestampMs >= thisWeekStart) return 'thisWeek';
+  return {
+    todayStart: new Date(year, month, date).getTime(),
+    yesterdayStart: new Date(year, month, date - 1).getTime(),
+    thisWeekStart: new Date(year, month, date - daysSinceMonday).getTime(),
+  };
+}
 
+function classifyWithBoundaries(
+  timestampMs: number,
+  bounds: ArchiveTimeBoundaries,
+): ArchiveTimeGroupId {
+  if (timestampMs >= bounds.todayStart) return 'today';
+  if (timestampMs >= bounds.yesterdayStart) return 'yesterday';
+  if (timestampMs >= bounds.thisWeekStart) return 'thisWeek';
   return 'earlier';
+}
+
+export function classifyArchiveTimeGroup(
+  timestampMs: number,
+  nowMs: number,
+): ArchiveTimeGroupId {
+  return classifyWithBoundaries(timestampMs, computeArchiveTimeBoundaries(nowMs));
 }
 
 export interface ArchiveTimeGroup {
@@ -105,6 +119,7 @@ export function groupArchiveTasksByTime(
   tasks: readonly Task[],
   nowMs: number,
 ): ArchiveTimeGroup[] {
+  const bounds = computeArchiveTimeBoundaries(nowMs);
   const buckets: Record<ArchiveTimeGroupId, Task[]> = {
     today: [],
     yesterday: [],
@@ -113,7 +128,7 @@ export function groupArchiveTasksByTime(
   };
 
   for (const task of tasks) {
-    const groupId = classifyArchiveTimeGroup(getTaskArchiveTimestampMs(task), nowMs);
+    const groupId = classifyWithBoundaries(getTaskArchiveTimestampMs(task), bounds);
     buckets[groupId].push(task);
   }
 
@@ -122,24 +137,15 @@ export function groupArchiveTasksByTime(
     .map((id) => ({ id, tasks: buckets[id] }));
 }
 
+function buildArchiveSearchHaystack(task: Task): string {
+  const seqToken = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
+  return `${task.id} ${seqToken} ${task.title} ${task.conclusion ?? ''} ${task.mergedSha ?? ''} ${task.reviewedSha ?? ''} ${task.branchName ?? ''} ${task.description} ${task.labels.join(' ')}`.toLowerCase();
+}
+
 export function matchesArchiveSearch(task: Task, rawQuery: string): boolean {
   const query = rawQuery.trim().toLowerCase();
   if (!query) return true;
-  const seqToken = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
-  const hay = [
-    task.id,
-    seqToken,
-    task.title,
-    task.conclusion ?? '',
-    task.mergedSha ?? '',
-    task.reviewedSha ?? '',
-    task.branchName ?? '',
-    task.description,
-    task.labels.join(' '),
-  ]
-    .join(' ')
-    .toLowerCase();
-  return hay.includes(query);
+  return buildArchiveSearchHaystack(task).includes(query);
 }
 
 function collapseSingleLine(text: string): string {
@@ -233,14 +239,20 @@ export function BoardArchiveView({
     }
   }, [filterResetKey]);
 
-  const sortedHistoryTasks = useMemo(
+  const deferredSearch = useDeferredValue(search);
+  const indexedHistoryTasks = useMemo(
     () =>
       tasks
         .filter((item) => item.status === 'done' || item.archived)
+        .map((task) => ({
+          task,
+          tsMs: getTaskArchiveTimestampMs(task),
+          haystack: buildArchiveSearchHaystack(task),
+        }))
         .sort((a, b) => {
-          const delta = getTaskArchiveTimestampMs(b) - getTaskArchiveTimestampMs(a);
+          const delta = b.tsMs - a.tsMs;
           if (delta !== 0) return delta;
-          return (b.seq ?? 0) - (a.seq ?? 0);
+          return (b.task.seq ?? 0) - (a.task.seq ?? 0);
         }),
     [tasks],
   );
@@ -248,42 +260,54 @@ export function BoardArchiveView({
   const statusCounts = useMemo(() => {
     let done = 0;
     let archived = 0;
-    for (const item of sortedHistoryTasks) {
-      if (item.archived) archived += 1;
+    for (const entry of indexedHistoryTasks) {
+      if (entry.task.archived) archived += 1;
       else done += 1;
     }
-    return { all: sortedHistoryTasks.length, done, archived };
-  }, [sortedHistoryTasks]);
+    return { all: indexedHistoryTasks.length, done, archived };
+  }, [indexedHistoryTasks]);
 
-  const filteredTasks = useMemo(
-    () =>
-      sortedHistoryTasks.filter((item) => {
-        if (statusFilter === 'done' && (item.archived || item.status !== 'done')) return false;
-        if (statusFilter === 'archived' && !item.archived) return false;
-        if (taskStatusFilter !== 'all' && item.status !== taskStatusFilter) return false;
-        if (priorityFilter !== 'all' && item.priority !== priorityFilter) return false;
-        if (assigneeFilter === 'unassigned' && Boolean(item.assignedPaneId)) return false;
-        if (
-          assigneeFilter !== 'all' &&
-          assigneeFilter !== 'unassigned' &&
-          item.assignedPaneId !== assigneeFilter
-        ) {
-          return false;
-        }
-        if (!matchesBoardSourceFilter(item.source, sourceFilter)) return false;
-        if (!matchesArchiveSearch(item, search)) return false;
-        return true;
-      }),
-    [
-      sortedHistoryTasks,
-      statusFilter,
-      taskStatusFilter,
-      priorityFilter,
-      assigneeFilter,
-      sourceFilter,
-      search,
-    ],
-  );
+  const timeBounds = useMemo(() => computeArchiveTimeBoundaries(nowMs), [nowMs]);
+
+  const { filteredTasks, totalCountsByGroup } = useMemo(() => {
+    const normalizedQuery = deferredSearch.trim().toLowerCase();
+    const matched: Task[] = [];
+    const counts: Record<ArchiveTimeGroupId, number> = {
+      today: 0,
+      yesterday: 0,
+      thisWeek: 0,
+      earlier: 0,
+    };
+    for (const entry of indexedHistoryTasks) {
+      const item = entry.task;
+      if (statusFilter === 'done' && (item.archived || item.status !== 'done')) continue;
+      if (statusFilter === 'archived' && !item.archived) continue;
+      if (taskStatusFilter !== 'all' && item.status !== taskStatusFilter) continue;
+      if (priorityFilter !== 'all' && item.priority !== priorityFilter) continue;
+      if (assigneeFilter === 'unassigned' && Boolean(item.assignedPaneId)) continue;
+      if (
+        assigneeFilter !== 'all' &&
+        assigneeFilter !== 'unassigned' &&
+        item.assignedPaneId !== assigneeFilter
+      ) {
+        continue;
+      }
+      if (!matchesBoardSourceFilter(item.source, sourceFilter)) continue;
+      if (normalizedQuery && !entry.haystack.includes(normalizedQuery)) continue;
+      matched.push(item);
+      counts[classifyWithBoundaries(entry.tsMs, timeBounds)] += 1;
+    }
+    return { filteredTasks: matched, totalCountsByGroup: counts };
+  }, [
+    indexedHistoryTasks,
+    statusFilter,
+    taskStatusFilter,
+    priorityFilter,
+    assigneeFilter,
+    sourceFilter,
+    deferredSearch,
+    timeBounds,
+  ]);
 
   const visibleTasks = useMemo(
     () => filteredTasks.slice(0, visibleLimit),
@@ -354,19 +378,6 @@ export function BoardArchiveView({
       }
     }
   }, [visibleTasks, effectiveSearchRef, nowMs]);
-
-  const totalCountsByGroup = useMemo(() => {
-    const map: Record<ArchiveTimeGroupId, number> = {
-      today: 0,
-      yesterday: 0,
-      thisWeek: 0,
-      earlier: 0,
-    };
-    for (const task of filteredTasks) {
-      map[classifyArchiveTimeGroup(getTaskArchiveTimestampMs(task), nowMs)] += 1;
-    }
-    return map;
-  }, [filteredTasks, nowMs]);
 
   const visibleGroups = useMemo(
     () => groupArchiveTasksByTime(visibleTasks, nowMs),

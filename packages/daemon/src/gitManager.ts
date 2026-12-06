@@ -1243,6 +1243,7 @@ export class GitManager {
   private readonly store: DaemonStore;
   private readonly callbacks: GitManagerCallbacks;
   private readonly pendingMergeFinalizations = new Map<string, CompletedGitMerge>();
+  private readonly repoMergeLocks = new Map<string, Promise<unknown>>();
   private readonly gitExecutable: string;
   private gitRunner: GitCommandRunner;
   private usingCustomGitRunner: boolean;
@@ -1311,6 +1312,8 @@ export class GitManager {
       );
 
       const stdoutChunks: Buffer[] = [];
+      let stdoutBytes = 0;
+      const MAX_GIT_STDOUT_BYTES = 16 * 1024 * 1024;
       let stderr = '';
       let settled = false;
 
@@ -1319,7 +1322,7 @@ export class GitManager {
         settled = true;
         clearTimeout(timer);
         resolveRun({
-          stdout: Buffer.concat(stdoutChunks),
+          stdout: Buffer.concat(stdoutChunks, stdoutBytes),
           stderr,
           exitCode,
         });
@@ -1334,9 +1337,15 @@ export class GitManager {
         }
         finish(124);
       }, timeoutMs);
+      timer.unref();
 
       child.stdout?.on('data', (chunk: Buffer | string) => {
-        stdoutChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (stdoutBytes >= MAX_GIT_STDOUT_BYTES) return;
+        const remaining = MAX_GIT_STDOUT_BYTES - stdoutBytes;
+        const slice = buf.byteLength > remaining ? buf.subarray(0, remaining) : buf;
+        stdoutChunks.push(slice);
+        stdoutBytes += slice.byteLength;
       });
       child.stderr?.on('data', (chunk: Buffer | string) => {
         if (stderr.length < 16_384) {
@@ -4041,7 +4050,41 @@ export class GitManager {
    * clean working trees, and explicit human approval when invoked by a human.
    * NEVER pushes to any remote (`pushed: false`).
    */
+  private async withRepoMergeLock<T>(repoPath: string, run: () => Promise<T>): Promise<T> {
+    const key = resolve(repoPath);
+    const prev = this.repoMergeLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      release = resolveGate;
+    });
+    const tail = prev.then(
+      () => gate,
+      () => gate,
+    );
+    this.repoMergeLocks.set(key, tail);
+    await prev.catch(() => {});
+    try {
+      return await run();
+    } finally {
+      release();
+      if (this.repoMergeLocks.get(key) === tail) {
+        this.repoMergeLocks.delete(key);
+      }
+    }
+  }
+
   async mergeTask(
+    workspace: WorkspaceConfig,
+    task: Task,
+    req: MergeTaskRequest,
+    actorCtx: MergeActorContext = { actor: 'human' },
+  ): Promise<{ result: MergeResult; task: Task }> {
+    return this.withRepoMergeLock(workspace.repoPath, () =>
+      this.executeMergeTask(workspace, task, req, actorCtx),
+    );
+  }
+
+  private async executeMergeTask(
     workspace: WorkspaceConfig,
     task: Task,
     req: MergeTaskRequest,

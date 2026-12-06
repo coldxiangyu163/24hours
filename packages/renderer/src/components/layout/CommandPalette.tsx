@@ -305,7 +305,12 @@ function renderHighlightedTitle(title: string, rawQuery: string): ReactNode {
   );
 }
 
-export function CommandPalette({
+export function CommandPalette(props: CommandPaletteProps) {
+  if (!props.open) return null;
+  return <CommandPaletteBody {...props} />;
+}
+
+function CommandPaletteBody({
   open,
   onClose,
   onNewTask,
@@ -843,11 +848,12 @@ export function CommandPalette({
   ]);
 
   const filtered = useMemo(() => {
-    if (!query.trim()) return items.filter((item) => !item.searchOnly);
+    if (!query.trim()) return items.filter((item) => !item.searchOnly).slice(0, 120);
     return items
       .map((item) => ({ item, score: scoreMatch(query, item) }))
       .filter((entry) => entry.score > 0)
       .sort((a, b) => b.score - a.score)
+      .slice(0, 120)
       .map((entry) => entry.item);
   }, [items, query]);
 

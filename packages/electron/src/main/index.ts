@@ -146,17 +146,33 @@ function isSafeExternalUrl(raw: string): boolean {
   }
 }
 
+const activeNotifications = new Set<Notification>();
+let cachedNotificationIcon: Electron.NativeImage | null = null;
+
+function isWebContentsAlive(win: BrowserWindow | null | undefined): win is BrowserWindow {
+  if (!win || win.isDestroyed() || !win.webContents) return false;
+  return typeof win.webContents.isDestroyed === 'function' ? !win.webContents.isDestroyed() : true;
+}
+
 function sendNavigateToRenderer(view: NavigateView): void {
   const win = mainWindow;
-  if (!win || win.isDestroyed()) return;
-  if (win.webContents.isLoading()) {
-    win.webContents.once('did-finish-load', () => {
-      if (!win.isDestroyed()) {
-        win.webContents.send(IPC_CHANNELS.NAVIGATE_EVENT, view);
-      }
-    });
-  } else {
-    win.webContents.send(IPC_CHANNELS.NAVIGATE_EVENT, view);
+  if (!isWebContentsAlive(win)) return;
+  try {
+    if (win.webContents.isLoading()) {
+      win.webContents.once('did-finish-load', () => {
+        if (isWebContentsAlive(win)) {
+          try {
+            win.webContents.send(IPC_CHANNELS.NAVIGATE_EVENT, view);
+          } catch {
+            // ignore transient teardown errors
+          }
+        }
+      });
+    } else {
+      win.webContents.send(IPC_CHANNELS.NAVIGATE_EVENT, view);
+    }
+  } catch {
+    // ignore transient teardown errors
   }
 }
 
@@ -168,23 +184,44 @@ function showDesktopNotification(
   if (headlessSession || !Notification.isSupported()) {
     return;
   }
-  const icon = loadAppIconImage(mainDir);
+  if (!cachedNotificationIcon) {
+    cachedNotificationIcon = loadAppIconImage(mainDir);
+  }
+  const icon = cachedNotificationIcon;
   const notification = new Notification({
     title: String(title || APP_NAME),
     body: String(body || ''),
     ...(icon.isEmpty() ? {} : { icon }),
   });
+  activeNotifications.add(notification);
+  const releaseNotification = () => {
+    activeNotifications.delete(notification);
+  };
+  if (typeof notification.once === 'function') {
+    notification.once('close', releaseNotification);
+  } else if (typeof notification.on === 'function') {
+    notification.on('close', releaseNotification);
+  }
   notification.on('click', () => {
+    releaseNotification();
     const win = showMainWindow();
-    if (target && !win.isDestroyed()) {
-      if (win.webContents.isLoading()) {
-        win.webContents.once('did-finish-load', () => {
-          if (!win.isDestroyed()) {
-            win.webContents.send(IPC_CHANNELS.NOTIFICATION_CLICK_EVENT, target);
-          }
-        });
-      } else {
-        win.webContents.send(IPC_CHANNELS.NOTIFICATION_CLICK_EVENT, target);
+    if (target && isWebContentsAlive(win)) {
+      try {
+        if (win.webContents.isLoading()) {
+          win.webContents.once('did-finish-load', () => {
+            if (isWebContentsAlive(win)) {
+              try {
+                win.webContents.send(IPC_CHANNELS.NOTIFICATION_CLICK_EVENT, target);
+              } catch {
+                // ignore transient teardown errors
+              }
+            }
+          });
+        } else {
+          win.webContents.send(IPC_CHANNELS.NOTIFICATION_CLICK_EVENT, target);
+        }
+      } catch {
+        // ignore transient teardown errors
       }
     }
   });
@@ -235,7 +272,7 @@ function getElectronPowerMonitor(): typeof powerMonitor | null {
 }
 
 const handlePowerResume = (): void => {
-  void machineController?.handleSystemResume();
+  void machineController?.handleSystemResume().catch(() => {});
 };
 
 function startBackgroundAlertWatcher(): void {
@@ -275,13 +312,13 @@ function scheduleTrayWindowSuspend(win: BrowserWindow): void {
     isQuitting: quitController.isQuitting,
     hasTray,
     isWindowVisible: !win.isDestroyed() && win.isVisible(),
-    isDevToolsOpened: !win.isDestroyed() && win.webContents.isDevToolsOpened(),
+    isDevToolsOpened: isWebContentsAlive(win) && win.webContents.isDevToolsOpened(),
   });
   if (!canSuspend) return;
 
   traySuspendTimer = setTimeout(() => {
     traySuspendTimer = null;
-    if (mainWindow !== win || win.isDestroyed()) return;
+    if (mainWindow !== win || !isWebContentsAlive(win)) return;
     const stillCanSuspend = shouldSuspendWindowInTray({
       minimizeToTrayOnClose: desktopConfig.minimizeToTrayOnClose,
       suspendWindowInTray: desktopConfig.suspendWindowInTray,
@@ -568,6 +605,7 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
       return;
     }
 
+    if (win.isDestroyed()) return;
     const wasRevealed = windowPresenter.isRevealed();
     const recoveryShowMode: WindowShowMode = win.isMinimized()
       ? 'minimized'
@@ -601,7 +639,7 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (isSafeExternalUrl(url)) {
-      void shell.openExternal(url);
+      void shell.openExternal(url).catch(() => {});
     }
     return { action: 'deny' };
   });
@@ -614,14 +652,14 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
     if (allowedOrigin && targetUrl.startsWith(allowedOrigin)) return;
     if (isSafeExternalUrl(targetUrl)) {
       event.preventDefault();
-      void shell.openExternal(targetUrl);
+      void shell.openExternal(targetUrl).catch(() => {});
     }
   });
 
   if (devUrl) {
-    void win.loadURL(devUrl);
+    void win.loadURL(devUrl).catch(() => {});
   } else {
-    void win.loadFile(join(mainDir, '../renderer/index.html'));
+    void win.loadFile(join(mainDir, '../renderer/index.html')).catch(() => {});
   }
 
   return win;
@@ -678,7 +716,8 @@ function registerIpcHandlers(): void {
     IPC_CHANNELS.DIALOG_PICK_DIRECTORY,
     async (_event, options?: PickDirectoryOptions): Promise<string | null> => {
       if (headlessSession) return null;
-      const parent = BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined;
+      const rawParent = BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined;
+      const parent = rawParent && !rawParent.isDestroyed() ? rawParent : undefined;
       const dialogOptions: Electron.OpenDialogOptions = {
         title:
           options?.title ||
@@ -700,7 +739,8 @@ function registerIpcHandlers(): void {
     IPC_CHANNELS.ATTACHMENTS_PICK_FILES,
     async (_event, options?: PickAttachmentsOptions) => {
       if (headlessSession) return [];
-      const parent = BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined;
+      const rawParent = BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined;
+      const parent = rawParent && !rawParent.isDestroyed() ? rawParent : undefined;
       const dialogOptions: Electron.OpenDialogOptions = {
         title:
           options?.title ||
@@ -1110,5 +1150,8 @@ if (gotSingleInstanceLock) {
     app.on('activate', () => {
       showMainWindow();
     });
+  }).catch((err) => {
+    console.error('[24hours-electron] Fatal error during startup:', err);
+    app.exit(1);
   });
 }

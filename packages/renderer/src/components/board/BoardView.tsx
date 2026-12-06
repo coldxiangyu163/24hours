@@ -1,4 +1,6 @@
 import {
+  useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -472,6 +474,205 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     return map;
   }, [handoffs]);
 
+  const deferredSearch = useDeferredValue(search);
+
+  const orderedPanes = useMemo(
+    () => (activeWorkspace ? orderPanesByWorkspace(panes, activeWorkspace.panes) : []),
+    [panes, activeWorkspace],
+  );
+  const boardAttention = useMemo(
+    () => computeMorningBriefingStats(tasks, orderedPanes, recentPatrolRuns),
+    [tasks, orderedPanes, recentPatrolRuns],
+  );
+  const workspacePanesSorted = useMemo(
+    () => (activeWorkspace ? [...activeWorkspace.panes].sort((a, b) => a.order - b.order) : []),
+    [activeWorkspace],
+  );
+  const effectiveAssigneeFilter =
+    assigneeFilter === 'all' ||
+    assigneeFilter === 'unassigned' ||
+    workspacePanesSorted.some((pane) => pane.id === assigneeFilter)
+      ? assigneeFilter
+      : 'all';
+
+  const query = deferredSearch.trim().toLowerCase();
+  const hasActiveFilter =
+    Boolean(search.trim()) ||
+    priorityFilter !== 'all' ||
+    effectiveAssigneeFilter !== 'all' ||
+    sourceFilter !== 'all' ||
+    statusFilter !== 'all';
+
+  const indexedTasks = useMemo(
+    () =>
+      tasks.map((task) => {
+        const seqToken = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
+        return {
+          task,
+          updatedMs: Date.parse(task.updatedAt) || 0,
+          haystack:
+            `${task.id} ${seqToken} ${task.title} ${task.conclusion ?? ''} ${task.mergedSha ?? ''} ${task.reviewedSha ?? ''} ${task.description} ${task.labels.join(' ')} ${task.branchName ?? ''}`.toLowerCase(),
+        };
+      }),
+    [tasks],
+  );
+
+  const {
+    totalActiveCount,
+    totalArchiveCount,
+    activeLaneTasks,
+    allDoneAndArchivedTasks,
+    activeColumnTasksByStatus,
+    activeTaskIdsInWorkspace,
+  } = useMemo(() => {
+    let activeCount = 0;
+    let archiveCount = 0;
+    const activeMatched: Task[] = [];
+    const doneMatched: Task[] = [];
+    const activeIds = new Set<string>();
+    const byCol: Record<Exclude<TaskStatus, 'done'>, Array<{ task: Task; updatedMs: number }>> = {
+      inbox: [],
+      active: [],
+      review: [],
+      ready: [],
+    };
+
+    for (const entry of indexedTasks) {
+      const task = entry.task;
+      const isHistory = task.status === 'done' || Boolean(task.archived);
+      if (isHistory) {
+        archiveCount += 1;
+      } else {
+        activeCount += 1;
+        if (task.workspaceId === boardWorkspaceId) {
+          activeIds.add(task.id);
+        }
+      }
+
+      if (priorityFilter !== 'all' && task.priority !== priorityFilter) continue;
+      if (effectiveAssigneeFilter === 'unassigned' && Boolean(task.assignedPaneId)) continue;
+      if (
+        effectiveAssigneeFilter !== 'all' &&
+        effectiveAssigneeFilter !== 'unassigned' &&
+        task.assignedPaneId !== effectiveAssigneeFilter
+      ) {
+        continue;
+      }
+      if (!matchesBoardSourceFilter(task.source, sourceFilter)) continue;
+      if (statusFilter !== 'all' && task.status !== statusFilter) continue;
+      if (query && !entry.haystack.includes(query)) continue;
+
+      if (isHistory) {
+        doneMatched.push(task);
+      } else {
+        activeMatched.push(task);
+        byCol[task.status as Exclude<TaskStatus, 'done'>].push({
+          task,
+          updatedMs: entry.updatedMs,
+        });
+      }
+    }
+
+    const sortedByCol: Record<Exclude<TaskStatus, 'done'>, Task[]> = {
+      inbox: byCol.inbox.sort((a, b) => b.updatedMs - a.updatedMs).map((e) => e.task),
+      active: byCol.active.sort((a, b) => b.updatedMs - a.updatedMs).map((e) => e.task),
+      review: byCol.review.sort((a, b) => b.updatedMs - a.updatedMs).map((e) => e.task),
+      ready: byCol.ready.sort((a, b) => b.updatedMs - a.updatedMs).map((e) => e.task),
+    };
+
+    return {
+      totalActiveCount: activeCount,
+      totalArchiveCount: archiveCount,
+      activeLaneTasks: activeMatched,
+      allDoneAndArchivedTasks: doneMatched,
+      activeColumnTasksByStatus: sortedByCol,
+      activeTaskIdsInWorkspace: activeIds,
+    };
+  }, [
+    indexedTasks,
+    boardWorkspaceId,
+    priorityFilter,
+    effectiveAssigneeFilter,
+    sourceFilter,
+    statusFilter,
+    query,
+  ]);
+
+  const unackedEscalations = useMemo(
+    () =>
+      alerts.filter(
+        (alert) =>
+          !alert.acknowledged &&
+          alert.kind === 'review_escalated' &&
+          Boolean(alert.taskId) &&
+          alert.workspaceId === boardWorkspaceId &&
+          activeTaskIdsInWorkspace.has(alert.taskId!),
+      ),
+    [alerts, boardWorkspaceId, activeTaskIdsInWorkspace],
+  );
+
+  // Stable callback bridge so React.memo(TaskCard) skips re-rendering unchanged cards on search keystrokes.
+  const cardActionsRef = useRef<{
+    onAction: TaskActions['onAction'];
+    onQuickDispatch: (task: Task) => void;
+    onQuickReview: (task: Task) => void;
+    onQuickVerdict: (task: Task) => void;
+    onQuickAdvisor: (task: Task) => void;
+    onOpenMergeGate: (task: Task) => void;
+    onInlineMerged: (task: Task, mergedSha?: string) => void;
+  }>({
+    onAction: () => {},
+    onQuickDispatch: () => {},
+    onQuickReview: () => {},
+    onQuickVerdict: () => {},
+    onQuickAdvisor: () => {},
+    onOpenMergeGate: () => {},
+    onInlineMerged: () => {},
+  });
+
+  const stableCardClick = useCallback(
+    (taskId?: string) => {
+      if (!taskId) return;
+      setScrollToMergeGate(false);
+      setDrawerInitialAction(null);
+      setSelectedTaskId(taskId);
+    },
+    [setSelectedTaskId],
+  );
+  const stableCardDragStart = useCallback((id: string) => setDraggingTaskId(id), []);
+  const stableCardDragEnd = useCallback(() => {
+    setDraggingTaskId(null);
+    setDragOverCol(null);
+  }, []);
+  const stableQuickDispatch = useCallback((task: Task) => cardActionsRef.current.onQuickDispatch(task), []);
+  const stableQuickReview = useCallback((task: Task) => cardActionsRef.current.onQuickReview(task), []);
+  const stableQuickVerdict = useCallback((task: Task) => cardActionsRef.current.onQuickVerdict(task), []);
+  const stableQuickAdvisor = useCallback((task: Task) => cardActionsRef.current.onQuickAdvisor(task), []);
+  const stableOpenMergeGate = useCallback((task: Task) => cardActionsRef.current.onOpenMergeGate(task), []);
+  const stableInlineMerged = useCallback(
+    (task: Task, mergedSha?: string) => cardActionsRef.current.onInlineMerged(task, mergedSha),
+    [],
+  );
+  const canTransferTasks = useMemo(
+    () =>
+      Boolean(
+        activeWorkspace &&
+          workspaces.length > 1 &&
+          workspaces.some((workspace) => workspace.id !== activeWorkspace.id),
+      ),
+    [activeWorkspace, workspaces],
+  );
+  const stableTaskActions = useMemo<TaskActions | undefined>(
+    () =>
+      boardWorkspaceId
+        ? {
+            canTransfer: canTransferTasks,
+            onAction: (kind, task, trigger) => cardActionsRef.current.onAction(kind, task, trigger),
+          }
+        : undefined,
+    [boardWorkspaceId, canTransferTasks],
+  );
+
   if (!activeWorkspace) return null;
 
   const devPane = activeWorkspace.panes.find((p) => p.role === 'dev');
@@ -484,47 +685,27 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     boardSession.active && useAppStore.getState().activeWorkspaceId === boardSession.workspaceId;
 
   const transferTargets = workspaces.filter((workspace) => workspace.id !== activeWorkspace.id);
-  const taskActions: TaskActions | undefined = boardWorkspaceId ? {
-    canTransfer: workspaces.length > 1 && transferTargets.length > 0,
-    onAction: (kind, task, trigger) => {
-      const currentTask = readDisplayedTask(task);
-      if (!currentTask) return;
-      if (kind === 'archive') {
-        void updateTask(currentTask.id, { archived: !currentTask.archived });
-        return;
-      }
-      setTaskActionDialog({ kind, task: currentTask, trigger });
-    },
-  } : undefined;
+  const taskActions = stableTaskActions;
+  const handleTaskAction: TaskActions['onAction'] = (kind, task, trigger) => {
+    const currentTask = readDisplayedTask(task);
+    if (!currentTask) return;
+    if (kind === 'archive') {
+      void updateTask(currentTask.id, { archived: !currentTask.archived });
+      return;
+    }
+    setTaskActionDialog({ kind, task: currentTask, trigger });
+  };
 
   const closeTaskActionDialog = () => {
     setTaskActionDialog((current) => current === visibleTaskActionDialog ? null : current);
   };
 
-  const orderedPanes = orderPanesByWorkspace(panes, activeWorkspace.panes);
-  const boardAttention = computeMorningBriefingStats(tasks, orderedPanes, recentPatrolRuns);
   const boardReadyTasks = boardAttention.readyTasks;
   const boardBlockedPanes = boardAttention.needsAttentionPanes.filter((p) => p.status === 'blocked');
   const boardWaitingPanes = boardAttention.needsAttentionPanes.filter(
     (p) => p.status === 'waiting_input',
   );
   const boardEscalatedTasks = boardAttention.escalatedTasks;
-
-  const workspacePanesSorted = [...activeWorkspace.panes].sort((a, b) => a.order - b.order);
-  const effectiveAssigneeFilter =
-    assigneeFilter === 'all' ||
-    assigneeFilter === 'unassigned' ||
-    workspacePanesSorted.some((pane) => pane.id === assigneeFilter)
-      ? assigneeFilter
-      : 'all';
-
-  const query = search.trim().toLowerCase();
-  const hasActiveFilter =
-    Boolean(query) ||
-    priorityFilter !== 'all' ||
-    effectiveAssigneeFilter !== 'all' ||
-    sourceFilter !== 'all' ||
-    statusFilter !== 'all';
 
   const clearBoardFilters = () => {
     setSearch('');
@@ -556,55 +737,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     }
   };
 
-  const matchesTaskFilters = (task: Task): boolean => {
-    if (priorityFilter !== 'all' && task.priority !== priorityFilter) return false;
-    if (effectiveAssigneeFilter === 'unassigned' && Boolean(task.assignedPaneId)) return false;
-    if (
-      effectiveAssigneeFilter !== 'all' &&
-      effectiveAssigneeFilter !== 'unassigned' &&
-      task.assignedPaneId !== effectiveAssigneeFilter
-    ) {
-      return false;
-    }
-    if (!matchesBoardSourceFilter(task.source, sourceFilter)) return false;
-    if (statusFilter !== 'all' && task.status !== statusFilter) return false;
-    if (query) {
-      const seqToken = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
-      const hay =
-        `${task.id} ${seqToken} ${task.title} ${task.conclusion ?? ''} ${task.mergedSha ?? ''} ${task.reviewedSha ?? ''} ${task.description} ${task.labels.join(' ')} ${task.branchName ?? ''}`.toLowerCase();
-      if (!hay.includes(query)) return false;
-    }
-    return true;
-  };
-
-  const totalActiveCount = tasks.filter((item) => !item.archived && item.status !== 'done').length;
-  const totalArchiveCount = tasks.filter((item) => item.status === 'done' || item.archived).length;
-
-  // Active lanes exclude archived & done tasks
-  const activeLaneTasks = tasks.filter(
-    (item) => !item.archived && item.status !== 'done' && matchesTaskFilters(item),
-  );
-
-  // Count matching done & archived tasks for board filter cross-link
-  const allDoneAndArchivedTasks = tasks.filter(
-    (item) => (item.status === 'done' || item.archived) && matchesTaskFilters(item),
-  );
-
   const selectedTask = tasks.find((item) =>
     item.id === selectedTaskId && item.workspaceId === boardWorkspaceId,
-  );
-
-  const unackedEscalations = alerts.filter((alert) =>
-    !alert.acknowledged &&
-    alert.kind === 'review_escalated' &&
-    Boolean(alert.taskId) &&
-    alert.workspaceId === boardWorkspaceId &&
-    tasks.some((task) =>
-      task.id === alert.taskId &&
-      task.workspaceId === boardWorkspaceId &&
-      task.status !== 'done' &&
-      !task.archived,
-    ),
   );
 
   // Avoid double red banners & conflicting counts: hide toolbar escalated chip while unread
@@ -694,6 +828,16 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       tone: 'success',
     });
     void refreshActiveWorkspace();
+  };
+
+  cardActionsRef.current = {
+    onAction: handleTaskAction,
+    onQuickDispatch: handleQuickDispatch,
+    onQuickReview: handleQuickReview,
+    onQuickVerdict: handleQuickVerdict,
+    onQuickAdvisor: handleQuickAdvisor,
+    onOpenMergeGate: handleOpenMergeGate,
+    onInlineMerged: handleInlineMerged,
   };
 
   const handleAckPatrolTasks = async (patrolTasks: Task[]) => {
@@ -1355,9 +1499,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           const ColIcon = col.icon;
           const colTitle = getTaskStatusLabel(col.id, locale);
           const colSubtitle = t(col.subtitleKey);
-          const colTasks = activeLaneTasks
-            .filter((item) => item.status === col.id)
-            .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+          const colTasks = activeColumnTasksByStatus[col.id];
 
           const isInboxCol = col.id === 'inbox';
           const primaryInboxTasks = isInboxCol
@@ -1487,23 +1629,16 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                         dispatchTargetName={intakePane?.name}
                         hasReviewPane={Boolean(reviewPane)}
                         hasAdvisorPane={Boolean(advisorPane)}
-                        onClick={() => {
-                          setScrollToMergeGate(false);
-                          setDrawerInitialAction(null);
-                          setSelectedTaskId(task.id);
-                        }}
-                        onDragStart={(id) => setDraggingTaskId(id)}
-                        onDragEnd={() => {
-                          setDraggingTaskId(null);
-                          setDragOverCol(null);
-                        }}
-                        onQuickDispatch={handleQuickDispatch}
-                        onQuickReview={handleQuickReview}
-                        onQuickVerdict={handleQuickVerdict}
-                        onQuickAdvisor={handleQuickAdvisor}
-                        onOpenMergeGate={handleOpenMergeGate}
+                        onClick={stableCardClick}
+                        onDragStart={stableCardDragStart}
+                        onDragEnd={stableCardDragEnd}
+                        onQuickDispatch={stableQuickDispatch}
+                        onQuickReview={stableQuickReview}
+                        onQuickVerdict={stableQuickVerdict}
+                        onQuickAdvisor={stableQuickAdvisor}
+                        onOpenMergeGate={stableOpenMergeGate}
                         onJumpToPane={jumpToPane}
-                        onInlineMerged={handleInlineMerged}
+                        onInlineMerged={stableInlineMerged}
                       />
                     ))}
 

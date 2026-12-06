@@ -371,9 +371,50 @@ function sendError(
   sendJson(res, statusCode, payload, corsHeaders);
 }
 
+const WS_MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
+const WS_BACKPRESSURE_DROP_BYTES = 4 * 1024 * 1024;
+const WS_BACKPRESSURE_CLOSE_BYTES = 16 * 1024 * 1024;
+const WS_PTY_BATCH_WINDOW_MS = 4;
+const WS_PTY_BATCH_MAX_CHARS = 32 * 1024;
+const WS_HEARTBEAT_INTERVAL_MS = 30_000;
+
+interface PendingPtyDataBatch {
+  workspaceId: string;
+  paneId: string;
+  chunks: string[];
+  chars: number;
+  lastSeq: number;
+  lastTs: string;
+  timer?: NodeJS.Timeout;
+}
+
+function sendRawWs(
+  ws: WebSocket,
+  payload: string,
+  options?: { droppable?: boolean },
+): void {
+  if (ws.readyState !== ws.OPEN) return;
+  if (ws.bufferedAmount > WS_BACKPRESSURE_CLOSE_BYTES) {
+    try {
+      ws.close(1008, 'Slow consumer backpressure limit exceeded');
+    } catch {
+      // ignore close errors
+    }
+    return;
+  }
+  if (options?.droppable && ws.bufferedAmount > WS_BACKPRESSURE_DROP_BYTES) {
+    return;
+  }
+  try {
+    ws.send(payload);
+  } catch {
+    // ignore closed/errored socket write races
+  }
+}
+
 function sendWs(ws: WebSocket, event: WsServerEvent): void {
   if (ws.readyState === ws.OPEN) {
-    ws.send(JSON.stringify(event));
+    sendRawWs(ws, JSON.stringify(event));
   }
 }
 
@@ -411,6 +452,7 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > MAX_BODY_BYTES) {
+      req.resume();
       throw new DaemonHttpError(413, 'PAYLOAD_TOO_LARGE', 'Request body exceeds 2MB limit.');
     }
     chunks.push(buf);
@@ -524,10 +566,118 @@ export async function startDaemonServer(
   const scanner = new CliScanner();
 
   const clients = new Set<WsClientState>();
+  const workspaceSubscribers = new Map<string, Set<WsClientState>>();
+  const paneSubscribers = new Map<string, Set<WsClientState>>();
+  const pendingPtyBatches = new Map<string, PendingPtyDataBatch>();
   const resizeArbitrator = new PaneResizeArbitrator();
   const clientDisplayFacts = new Map<string, TerminalDisplayFacts>();
   let lastKnownDisplayFacts: TerminalDisplayFacts | undefined;
   let nextWsClientSeq = 0;
+
+  const addWorkspaceSubscriber = (client: WsClientState, workspaceId: string): void => {
+    client.workspaceSubs.add(workspaceId);
+    let set = workspaceSubscribers.get(workspaceId);
+    if (!set) {
+      set = new Set();
+      workspaceSubscribers.set(workspaceId, set);
+    }
+    set.add(client);
+  };
+
+  const removeWorkspaceSubscriber = (client: WsClientState, workspaceId: string): void => {
+    client.workspaceSubs.delete(workspaceId);
+    const set = workspaceSubscribers.get(workspaceId);
+    if (set) {
+      set.delete(client);
+      if (set.size === 0) workspaceSubscribers.delete(workspaceId);
+    }
+  };
+
+  const addPaneSubscriber = (
+    client: WsClientState,
+    paneId: string,
+    sub: PendingPtyReplay | null,
+  ): void => {
+    client.paneSubs.set(paneId, sub);
+    let set = paneSubscribers.get(paneId);
+    if (!set) {
+      set = new Set();
+      paneSubscribers.set(paneId, set);
+    }
+    set.add(client);
+  };
+
+  const removePaneSubscriber = (client: WsClientState, paneId: string): void => {
+    discardPtySubscription(client, paneId);
+    const set = paneSubscribers.get(paneId);
+    if (set) {
+      set.delete(client);
+      if (set.size === 0) paneSubscribers.delete(paneId);
+    }
+  };
+
+  const cleanupWsClient = (client: WsClientState): void => {
+    if (!clients.has(client)) return;
+    for (const paneId of [...client.paneSubs.keys()]) {
+      removePaneSubscriber(client, paneId);
+    }
+    for (const wsId of [...client.workspaceSubs]) {
+      removeWorkspaceSubscriber(client, wsId);
+    }
+    clients.delete(client);
+    clientDisplayFacts.delete(client.id);
+    for (const { paneId, size } of resizeArbitrator.removeClient(client.id)) {
+      ptyManager.resize(paneId, size.cols, size.rows);
+    }
+  };
+
+  const flushPaneDataBatch = (paneId: string): void => {
+    const batch = pendingPtyBatches.get(paneId);
+    if (!batch) return;
+    if (batch.timer) {
+      clearTimeout(batch.timer);
+      batch.timer = undefined;
+    }
+    pendingPtyBatches.delete(paneId);
+
+    const subs = paneSubscribers.get(paneId);
+    if (!subs || subs.size === 0 || batch.chunks.length === 0) return;
+
+    const data = batch.chunks.length === 1 ? batch.chunks[0]! : batch.chunks.join('');
+    const wsEvent: WsPtyDataEvent = {
+      type: 'pty:data',
+      workspaceId: batch.workspaceId,
+      paneId: batch.paneId,
+      data,
+      seq: batch.lastSeq,
+      ts: batch.lastTs,
+    };
+    const payload = JSON.stringify(wsEvent);
+    for (const client of subs) {
+      if (client.paneSubs.get(paneId) === null) {
+        sendRawWs(client.ws, payload, { droppable: true });
+      }
+    }
+  };
+
+  const clearPaneSubscriptions = (paneId: string): void => {
+    const batch = pendingPtyBatches.get(paneId);
+    if (batch?.timer) clearTimeout(batch.timer);
+    pendingPtyBatches.delete(paneId);
+    const subs = paneSubscribers.get(paneId);
+    if (!subs) return;
+    for (const client of [...subs]) {
+      removePaneSubscriber(client, paneId);
+    }
+  };
+
+  const clearWorkspaceSubscriptions = (workspaceId: string): void => {
+    const subs = workspaceSubscribers.get(workspaceId);
+    if (!subs) return;
+    for (const client of [...subs]) {
+      removeWorkspaceSubscriber(client, workspaceId);
+    }
+  };
 
   const resolvePaneDisplayFacts = (paneId: string): TerminalDisplayFacts => {
     const ownerId = resizeArbitrator.getActiveOwner(paneId);
@@ -594,10 +744,28 @@ export async function startDaemonServer(
     });
   };
 
+  const hasWorkspaceSubscribers = (workspaceId: string): boolean => {
+    const direct = workspaceSubscribers.get(workspaceId);
+    if (direct && direct.size > 0) return true;
+    const wildcard = workspaceSubscribers.get('*');
+    return Boolean(wildcard && wildcard.size > 0);
+  };
+
   const broadcastWorkspace = (workspaceId: string, event: WsServerEvent): void => {
-    for (const client of clients) {
-      if (client.workspaceSubs.has(workspaceId) || client.workspaceSubs.has('*')) {
-        sendWs(client.ws, event);
+    const direct = workspaceSubscribers.get(workspaceId);
+    const wildcard = workspaceSubscribers.get('*');
+    if ((!direct || direct.size === 0) && (!wildcard || wildcard.size === 0)) return;
+    const payload = JSON.stringify(event);
+    if (direct) {
+      for (const client of direct) {
+        sendRawWs(client.ws, payload);
+      }
+    }
+    if (wildcard) {
+      for (const client of wildcard) {
+        if (!direct || !direct.has(client)) {
+          sendRawWs(client.ws, payload);
+        }
       }
     }
   };
@@ -650,6 +818,7 @@ export async function startDaemonServer(
   };
 
   const broadcastHandoff = (workspaceId: string, handoff: HandoffEvent): void => {
+    if (!hasWorkspaceSubscribers(workspaceId)) return;
     broadcastWorkspace(workspaceId, {
       type: 'handoff:created',
       workspaceId,
@@ -707,46 +876,89 @@ export async function startDaemonServer(
     resolvePaneDisplayFacts,
     callbacks: {
       onData: (ev) => {
-        const wsEvent: WsPtyDataEvent = {
-          type: 'pty:data',
-          workspaceId: ev.workspaceId,
-          paneId: ev.paneId,
-          data: ev.data,
-          seq: ev.seq,
-          ts: ev.ts,
-        };
-        for (const client of clients) {
+        const subs = paneSubscribers.get(ev.paneId);
+        if (!subs || subs.size === 0) return;
+
+        let hasLiveSubscriber = false;
+        let singleEvent: WsPtyDataEvent | undefined;
+        for (const client of subs) {
           const subscription = client.paneSubs.get(ev.paneId);
           if (subscription === undefined) continue;
           if (subscription === null) {
-            sendWs(client.ws, wsEvent);
+            hasLiveSubscriber = true;
             continue;
           }
 
+          singleEvent ??= {
+            type: 'pty:data',
+            workspaceId: ev.workspaceId,
+            paneId: ev.paneId,
+            data: ev.data,
+            seq: ev.seq,
+            ts: ev.ts,
+          };
           const chars = subscription.chars + ev.data.length;
           if (chars > MAX_PENDING_PTY_CHARS || subscription.events.length >= MAX_PENDING_PTY_CHUNKS) {
             subscription.fallback();
             continue;
           }
           subscription.chars = chars;
-          subscription.events.push(wsEvent);
+          subscription.events.push(singleEvent);
+        }
+
+        if (!hasLiveSubscriber) return;
+
+        let batch = pendingPtyBatches.get(ev.paneId);
+        if (!batch) {
+          batch = {
+            workspaceId: ev.workspaceId,
+            paneId: ev.paneId,
+            chunks: [ev.data],
+            chars: ev.data.length,
+            lastSeq: ev.seq,
+            lastTs: ev.ts,
+          };
+          pendingPtyBatches.set(ev.paneId, batch);
+        } else {
+          batch.chunks.push(ev.data);
+          batch.chars += ev.data.length;
+          batch.lastSeq = ev.seq;
+          batch.lastTs = ev.ts;
+        }
+
+        if (batch.chars >= WS_PTY_BATCH_MAX_CHARS) {
+          flushPaneDataBatch(ev.paneId);
+        } else if (!batch.timer) {
+          batch.timer = setTimeout(() => flushPaneDataBatch(ev.paneId), WS_PTY_BATCH_WINDOW_MS);
+          batch.timer.unref();
         }
       },
       onStatus: (ev) => {
-        const wsEvent: WsServerEvent = {
-          type: 'pty:status',
-          workspaceId: ev.workspaceId,
-          paneId: ev.paneId,
-          state: ev.state,
-          ts: ev.ts,
-        };
-        for (const client of clients) {
-          if (
-            client.paneSubs.has(ev.paneId) ||
-            client.workspaceSubs.has(ev.workspaceId) ||
-            client.workspaceSubs.has('*')
-          ) {
-            sendWs(client.ws, wsEvent);
+        flushPaneDataBatch(ev.paneId);
+        const paneSubs = paneSubscribers.get(ev.paneId);
+        const wsSubs = workspaceSubscribers.get(ev.workspaceId);
+        const wildcardSubs = workspaceSubscribers.get('*');
+        if (
+          (paneSubs && paneSubs.size > 0) ||
+          (wsSubs && wsSubs.size > 0) ||
+          (wildcardSubs && wildcardSubs.size > 0)
+        ) {
+          const payload = JSON.stringify({
+            type: 'pty:status',
+            workspaceId: ev.workspaceId,
+            paneId: ev.paneId,
+            state: ev.state,
+            ts: ev.ts,
+          } satisfies WsServerEvent);
+          const sent = new Set<WsClientState>();
+          for (const group of [paneSubs, wsSubs, wildcardSubs]) {
+            if (!group) continue;
+            for (const client of group) {
+              if (!sent.has(client)) {
+                sent.add(client);
+                sendRawWs(client.ws, payload);
+              }
+            }
           }
         }
         if (ev.state.status !== 'waiting_input' && ev.state.status !== 'blocked') {
@@ -800,6 +1012,7 @@ export async function startDaemonServer(
   });
 
   const startPtyReplay = (client: WsClientState, paneId: string, workspaceId: string): void => {
+    flushPaneDataBatch(paneId);
     const finish = (snapshot: PaneSnapshot | null): void => {
       if (client.paneSubs.get(paneId) !== pending) return;
       clearTimeout(pending.timer);
@@ -829,16 +1042,18 @@ export async function startDaemonServer(
       }
 
       pending.events.length = 0;
-      client.paneSubs.set(paneId, null);
+      addPaneSubscriber(client, paneId, null);
     };
     const fallback = () => finish(null);
+    const timer = setTimeout(fallback, PTY_SNAPSHOT_TIMEOUT_MS);
+    timer.unref();
     const pending: PendingPtyReplay = {
       events: [],
       chars: 0,
-      timer: setTimeout(fallback, PTY_SNAPSHOT_TIMEOUT_MS),
+      timer,
       fallback,
     };
-    client.paneSubs.set(paneId, pending);
+    addPaneSubscriber(client, paneId, pending);
 
     try {
       void ptyManager.getPaneSnapshot(paneId).then(finish, fallback);
@@ -919,7 +1134,7 @@ export async function startDaemonServer(
         nodeVersion: process.version,
         sqliteDriver: 'node:sqlite',
         ptyReady: true,
-        workspaceCount: store.listWorkspaces().length,
+        workspaceCount: store.countWorkspaces(),
         activePaneCount: ptyManager.getActivePaneCount(),
         startedAt,
         host,
@@ -933,7 +1148,19 @@ export async function startDaemonServer(
 
     // 2. Scoped CLI hook event (authenticates via per-pane hookToken OR daemon authToken)
     if (method === 'POST' && pathname === API_ROUTES.HOOK_EVENT) {
-      const body = (await readJsonBody(req)) as Partial<HookEventPayload>;
+      const rawBody = await readJsonBody(req);
+      if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Request body must be a JSON object.',
+          undefined,
+          corsHeaders,
+        );
+        return;
+      }
+      const body = rawBody as Partial<HookEventPayload>;
       if (
         typeof body.workspaceId !== 'string' ||
         typeof body.paneId !== 'string' ||
@@ -1194,28 +1421,38 @@ export async function startDaemonServer(
     if (pathname === API_ROUTES.WORKSPACES) {
       if (method === 'GET') {
         const workspaces = store.listWorkspaces();
+        const tasksByWs = store.listAllWorkspaceTaskSummaries();
         const summaries: Record<string, WorkspaceRuntimeSummary> = {};
         for (const ws of workspaces) {
-          const paneStates = ptyManager.listWorkspacePaneStates(ws.id);
-          const runningPaneCount = paneStates.filter((p) => p.status !== 'exited').length;
-          const wsTasks = store.listTasks(ws.id);
-          const openTaskCount = wsTasks.filter((t) => !t.archived && t.status !== 'done').length;
-          const readyTaskCount = wsTasks.filter((t) => !t.archived && t.status === 'ready').length;
-          const boundTaskIds = new Set(
-            paneStates
-              .map((p) => p.activeTaskId)
-              .filter((taskId): taskId is string => Boolean(taskId)),
-          );
-          const taskSummaries: WorkspaceTaskSummary[] = wsTasks
-            .filter((t) => boundTaskIds.has(t.id) || (!t.archived && t.status !== 'done'))
-            .map((t) => ({
-              id: t.id,
-              ...(t.seq !== undefined ? { seq: t.seq } : {}),
-              title: t.title,
-            }));
-          const enabledPatrolCount = store
-            .listPatrols(ws.id)
-            .filter((p) => p.enabled).length;
+          const paneStates = ptyManager.listWorkspacePaneStates(ws.id, ws.panes, ws.repoPath);
+          let runningPaneCount = 0;
+          const boundTaskIds = new Set<string>();
+          for (const p of paneStates) {
+            if (p.status !== 'exited') runningPaneCount += 1;
+            if (p.activeTaskId) boundTaskIds.add(p.activeTaskId);
+          }
+          const wsTasks = tasksByWs.get(ws.id) ?? [];
+          let openTaskCount = 0;
+          let readyTaskCount = 0;
+          const taskSummaries: WorkspaceTaskSummary[] = [];
+          for (const t of wsTasks) {
+            const isOpen = !t.archived && t.status !== 'done';
+            if (isOpen) {
+              openTaskCount += 1;
+              if (t.status === 'ready') readyTaskCount += 1;
+            }
+            if (boundTaskIds.has(t.id) || isOpen) {
+              taskSummaries.push({
+                id: t.id,
+                ...(t.seq !== undefined ? { seq: t.seq } : {}),
+                title: t.title,
+              });
+            }
+          }
+          let enabledPatrolCount = 0;
+          for (const p of ws.patrols) {
+            if (p.enabled) enabledPatrolCount += 1;
+          }
           summaries[ws.id] = {
             runningPaneCount,
             openTaskCount,
@@ -1306,13 +1543,13 @@ export async function startDaemonServer(
         if (method === 'GET') {
           const snapshot: WorkspaceSnapshotResponse = {
             workspace,
-            panes: ptyManager.listWorkspacePaneStates(workspaceId),
+            panes: ptyManager.listWorkspacePaneStates(workspaceId, workspace.panes, workspace.repoPath),
             tasks: store.listTasks(workspaceId, {
               includeArchived: url.searchParams.get('includeArchived') === 'true',
             }),
             handoffs: store.listHandoffs(workspaceId, { limit: 100 }),
             handoffTotal: store.countHandoffs(workspaceId),
-            patrols: store.listPatrols(workspaceId),
+            patrols: workspace.patrols,
             recentPatrolRuns: store.listPatrolRuns(workspaceId, 50),
             alerts: store.listAlerts(workspaceId, { limit: 100 }),
           };
@@ -1352,17 +1589,18 @@ export async function startDaemonServer(
           return;
         }
         if (method === 'DELETE') {
-          const existingWorkspace = store.getWorkspace(workspaceId);
           patrolEngine.removeWorkspacePatrols(workspaceId);
           advisorWatchdog.removeWorkspace(workspaceId);
           ptyManager.stopWorkspacePanes(workspaceId);
-          for (const existingPane of existingWorkspace?.panes ?? []) {
+          for (const existingPane of workspace.panes) {
+            clearPaneSubscriptions(existingPane.id);
             resizeArbitrator.removePane(existingPane.id);
           }
           shortTmpDirManager.cleanupWorkspaceTmpDirs(workspaceId);
           const deleted = store.deleteWorkspace(workspaceId);
           if (deleted) {
             broadcastWorkspaceUpdated(workspaceId, 'deleted');
+            clearWorkspaceSubscriptions(workspaceId);
           }
           sendJson(res, 200, { deleted }, corsHeaders);
           return;
@@ -1720,6 +1958,7 @@ export async function startDaemonServer(
             return;
           }
           if (method === 'DELETE') {
+            clearPaneSubscriptions(paneId);
             ptyManager.removePaneSession(workspaceId, paneId);
             resizeArbitrator.removePane(paneId);
             const deleted = store.deletePane(workspaceId, paneId);
@@ -1806,17 +2045,29 @@ export async function startDaemonServer(
             return;
           }
           if (action === 'status' && method === 'POST') {
-            const body = (await readJsonBody(req)) as Partial<ReportPaneStatusRequest>;
+            const rawBody = await readJsonBody(req);
+            if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+              sendError(res, 400, 'VALIDATION_ERROR', 'Request body must be a JSON object.', undefined, corsHeaders);
+              return;
+            }
+            const body = rawBody as Partial<ReportPaneStatusRequest>;
             if (!isPaneStatus(body.status)) {
               sendError(res, 400, 'VALIDATION_ERROR', 'Invalid pane status.', undefined, corsHeaders);
               return;
             }
+            const validSources = new Set(['manual', 'hook', 'osc', 'pty_activity', 'exit']);
+            const source =
+              typeof body.source === 'string' && validSources.has(body.source)
+                ? body.source
+                : 'manual';
+            const detail =
+              typeof body.detail === 'string' ? body.detail.slice(0, 1024) : undefined;
             const runtime = ptyManager.reportStatus(
               workspaceId,
               paneId,
               body.status,
-              body.source ?? 'manual',
-              body.detail,
+              source,
+              detail,
             );
             sendJson(res, 200, { runtime }, corsHeaders);
             return;
@@ -2423,7 +2674,33 @@ export async function startDaemonServer(
         if (parts.length === 4 && method === 'GET') {
           const unacknowledgedOnly = url.searchParams.get('unacknowledged') === 'true';
           const limitParam = url.searchParams.get('limit');
-          const limit = limitParam ? Number.parseInt(limitParam, 10) : 100;
+          let limit = 100;
+          if (limitParam !== null && limitParam.trim() !== '') {
+            if (!/^\d+$/.test(limitParam.trim())) {
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                'limit must be a positive integer between 1 and 500.',
+                undefined,
+                corsHeaders,
+              );
+              return;
+            }
+            const parsedLimit = Number.parseInt(limitParam.trim(), 10);
+            if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1) {
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                'limit must be a positive integer between 1 and 500.',
+                undefined,
+                corsHeaders,
+              );
+              return;
+            }
+            limit = Math.min(parsedLimit, 500);
+          }
           sendJson(
             res,
             200,
@@ -2511,6 +2788,16 @@ export async function startDaemonServer(
     }
 
     handleApiRequest(req, res, url, corsHeaders).catch((err: unknown) => {
+      if (res.headersSent || res.writableEnded) {
+        if (!res.writableEnded) {
+          try {
+            res.end();
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
       if (err instanceof DaemonHttpError) {
         const extraHeaders =
           err.statusCode === 413 ? { ...corsHeaders, Connection: 'close' } : corsHeaders;
@@ -2524,7 +2811,32 @@ export async function startDaemonServer(
 
   const wss = new WebSocketServer({
     noServer: true,
+    maxPayload: WS_MAX_PAYLOAD_BYTES,
   });
+
+  const wsAliveMap = new WeakMap<WebSocket, boolean>();
+  const wsHeartbeatTimer = setInterval(() => {
+    for (const client of [...clients]) {
+      if (wsAliveMap.get(client.ws) === false) {
+        cleanupWsClient(client);
+        try {
+          client.ws.terminate();
+        } catch {
+          // ignore
+        }
+        continue;
+      }
+      wsAliveMap.set(client.ws, false);
+      try {
+        if (client.ws.readyState === client.ws.OPEN) {
+          client.ws.ping();
+        }
+      } catch {
+        cleanupWsClient(client);
+      }
+    }
+  }, WS_HEARTBEAT_INTERVAL_MS);
+  wsHeartbeatTimer.unref();
 
   server.on('upgrade', (req, socket, head) => {
     const reqHost = typeof req.headers.host === 'string' ? req.headers.host : undefined;
@@ -2566,19 +2878,23 @@ export async function startDaemonServer(
       paneSubs: new Map(),
     };
     clients.add(clientState);
+    wsAliveMap.set(ws, true);
+
+    ws.on('pong', () => {
+      wsAliveMap.set(ws, true);
+    });
+
+    ws.on('error', () => {
+      cleanupWsClient(clientState);
+    });
 
     ws.on('close', () => {
-      for (const paneId of clientState.paneSubs.keys()) {
-        discardPtySubscription(clientState, paneId);
-      }
-      clients.delete(clientState);
-      clientDisplayFacts.delete(clientState.id);
-      for (const { paneId, size } of resizeArbitrator.removeClient(clientState.id)) {
-        ptyManager.resize(paneId, size.cols, size.rows);
-      }
+      cleanupWsClient(clientState);
     });
 
     ws.on('message', (raw) => {
+      wsAliveMap.set(ws, true);
+      try {
       const parsed = parseWsClientMessage(raw.toString());
       if (!parsed.ok) {
         sendWs(ws, {
@@ -2618,7 +2934,7 @@ export async function startDaemonServer(
         }
 
         case 'workspace:subscribe': {
-          clientState.workspaceSubs.add(msg.workspaceId);
+          addWorkspaceSubscriber(clientState, msg.workspaceId);
           if (msg.workspaceId !== '*') {
             const states = ptyManager.listWorkspacePaneStates(msg.workspaceId);
             const ts = new Date().toISOString();
@@ -2636,7 +2952,12 @@ export async function startDaemonServer(
         }
 
         case 'pty:subscribe': {
-          discardPtySubscription(clientState, msg.paneId);
+          removePaneSubscriber(clientState, msg.paneId);
+          const pane = store.getPane(msg.paneId);
+          if (!pane) {
+            addPaneSubscriber(clientState, msg.paneId, null);
+            break;
+          }
           const nextSize = resizeArbitrator.handleSubscribe(
             msg.paneId,
             clientState.id,
@@ -2645,15 +2966,10 @@ export async function startDaemonServer(
           if (nextSize) {
             ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
           }
-          const pane = store.getPane(msg.paneId);
-          if (!pane) {
-            clientState.paneSubs.set(msg.paneId, null);
-            break;
-          }
 
           const state = ptyManager.getPaneState(pane);
           if (msg.includeBuffer === false) {
-            clientState.paneSubs.set(pane.id, null);
+            addPaneSubscriber(clientState, pane.id, null);
           } else {
             startPtyReplay(clientState, pane.id, pane.workspaceId);
           }
@@ -2668,7 +2984,7 @@ export async function startDaemonServer(
         }
 
         case 'pty:unsubscribe': {
-          discardPtySubscription(clientState, msg.paneId);
+          removePaneSubscriber(clientState, msg.paneId);
           const nextSize = resizeArbitrator.handleUnsubscribe(msg.paneId, clientState.id);
           if (nextSize) {
             ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
@@ -2677,6 +2993,8 @@ export async function startDaemonServer(
         }
 
         case 'pty:visibility': {
+          const pane = store.getPane(msg.paneId);
+          if (!pane) break;
           const nextSize = resizeArbitrator.handleVisibility(
             msg.paneId,
             clientState.id,
@@ -2688,21 +3006,18 @@ export async function startDaemonServer(
           if (nextSize) {
             ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
           } else if (msg.active) {
-            const pane = store.getPane(msg.paneId);
-            if (pane) {
-              const state = ptyManager.getPaneState(pane);
-              if (
-                (msg.cols !== undefined && state.cols !== msg.cols) ||
-                (msg.rows !== undefined && state.rows !== msg.rows)
-              ) {
-                sendWs(ws, {
-                  type: 'pty:status',
-                  workspaceId: pane.workspaceId,
-                  paneId: pane.id,
-                  state,
-                  ts: new Date().toISOString(),
-                });
-              }
+            const state = ptyManager.getPaneState(pane);
+            if (
+              (msg.cols !== undefined && state.cols !== msg.cols) ||
+              (msg.rows !== undefined && state.rows !== msg.rows)
+            ) {
+              sendWs(ws, {
+                type: 'pty:status',
+                workspaceId: pane.workspaceId,
+                paneId: pane.id,
+                state,
+                ts: new Date().toISOString(),
+              });
             }
           }
           break;
@@ -2721,6 +3036,8 @@ export async function startDaemonServer(
         }
 
         case 'pty:resize': {
+          const pane = store.getPane(msg.paneId);
+          if (!pane) break;
           const nextSize = resizeArbitrator.handleResize(
             msg.paneId,
             clientState.id,
@@ -2733,22 +3050,26 @@ export async function startDaemonServer(
           if (nextSize) {
             ptyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
           } else {
-            const pane = store.getPane(msg.paneId);
-            if (pane) {
-              const state = ptyManager.getPaneState(pane);
-              if (state.cols !== msg.cols || state.rows !== msg.rows) {
-                sendWs(ws, {
-                  type: 'pty:status',
-                  workspaceId: pane.workspaceId,
-                  paneId: pane.id,
-                  state,
-                  ts: new Date().toISOString(),
-                });
-              }
+            const state = ptyManager.getPaneState(pane);
+            if (state.cols !== msg.cols || state.rows !== msg.rows) {
+              sendWs(ws, {
+                type: 'pty:status',
+                workspaceId: pane.workspaceId,
+                paneId: pane.id,
+                state,
+                ts: new Date().toISOString(),
+              });
             }
           }
           break;
         }
+      }
+      } catch (err) {
+        sendWs(ws, {
+          type: 'error',
+          code: 'INTERNAL_ERROR',
+          message: err instanceof Error ? err.message : 'Failed to handle WebSocket message.',
+        });
       }
     });
   });
@@ -2800,11 +3121,19 @@ export async function startDaemonServer(
     port: actualPort,
     url: actualUrl,
     async stop() {
+      clearInterval(wsHeartbeatTimer);
+      for (const batch of pendingPtyBatches.values()) {
+        if (batch.timer) clearTimeout(batch.timer);
+      }
+      pendingPtyBatches.clear();
       advisorWatchdog.stop();
       patrolEngine.stop();
       ptyManager.stopAll();
       shortTmpDirManager.cleanupAll();
-      for (const client of clients) {
+      for (const client of [...clients]) {
+        for (const paneId of [...client.paneSubs.keys()]) {
+          removePaneSubscriber(client, paneId);
+        }
         try {
           client.ws.terminate();
         } catch {
@@ -2812,6 +3141,8 @@ export async function startDaemonServer(
         }
       }
       clients.clear();
+      workspaceSubscribers.clear();
+      paneSubscribers.clear();
       taskCreateIdempotencyCache.clear();
 
       await new Promise<void>((resolveClose) => {

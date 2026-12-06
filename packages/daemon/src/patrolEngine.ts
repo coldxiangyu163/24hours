@@ -114,6 +114,14 @@ export class PatrolEngine {
       clearTimeout(timer);
     }
     this.timers.clear();
+    for (const controller of this.inFlight.values()) {
+      try {
+        controller.abort(new Error('Patrol engine stopped.'));
+      } catch {
+        // ignore abort errors
+      }
+    }
+    this.inFlight.clear();
   }
 
   syncPatrol(patrol: PatrolConfig): void {
@@ -126,6 +134,7 @@ export class PatrolEngine {
     const schedule = (deadline: number) => {
       const remainingMs = Math.ceil(deadline - performance.now());
       const timer = setTimeout(() => {
+        if (this.stopped) return;
         if (remainingMs > MAX_TIMER_DELAY_MS) {
           schedule(deadline);
           return;
@@ -207,6 +216,32 @@ export class PatrolEngine {
       return { ok: true, output: res.stdout, exitCode: 0 };
     }
 
+    const readBoundedText = async (response: Response, maxBytes = 2 * 1024 * 1024): Promise<string> => {
+      const reader = response.body?.getReader();
+      if (!reader) {
+        return (await response.text()).slice(0, maxBytes);
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      try {
+        while (total < maxBytes) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+          const remaining = maxBytes - total;
+          const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+          chunks.push(Buffer.from(slice));
+          total += slice.byteLength;
+          if (value.byteLength > remaining) {
+            void reader.cancel().catch(() => {});
+            break;
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      return Buffer.concat(chunks, total).toString('utf8');
+    };
+
     if (patrol.kind === 'http_poll') {
       if (!patrol.url || !patrol.url.trim()) {
         return { ok: false, output: '', exitCode: null, error: 'Patrol URL is empty' };
@@ -215,7 +250,7 @@ export class PatrolEngine {
         const response = await fetch(patrol.url, {
           signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
         });
-        const body = await response.text();
+        const body = await readBoundedText(response);
         if (!response.ok || response.status >= 400) {
           return {
             ok: false,
@@ -256,7 +291,7 @@ export class PatrolEngine {
         const response = await fetch(patrol.url, {
           signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
         });
-        const body = await response.text();
+        const body = await readBoundedText(response);
         return {
           ok: response.ok && response.status < 400,
           output: body,

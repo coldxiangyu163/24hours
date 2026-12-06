@@ -26,6 +26,7 @@ import { WorkspacesSection } from './WorkspacesSection';
 
 export interface SettingsViewProps {
   activeTabOverride?: SettingsTabId;
+  suppressNavigationGuardDialog?: boolean;
 }
 
 interface NavItem {
@@ -46,7 +47,10 @@ const HASH_TO_TAB: Record<string, SettingsTabId> = {
   'settings-verify': 'policy',
 };
 
-export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
+export function SettingsView({
+  activeTabOverride,
+  suppressNavigationGuardDialog = false,
+}: SettingsViewProps = {}) {
   const { t } = useI18n();
   const workspaces = useAppStore((s) => s.workspaces);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
@@ -556,16 +560,18 @@ export function SettingsView({ activeTabOverride }: SettingsViewProps = {}) {
         </div>
       </div>
 
-      <ConfirmDialog
-        open={pendingSettingsNavigation !== null}
-        title={t('settings.discardDialogTitle')}
-        description={t('settings.discardDialogDesc', { section: allNavItems.find((item) => item.id === activeTab)?.label ?? t('settings.title') })}
-        confirmLabel={t('settings.discardDialogConfirm')}
-        cancelLabel={t('settings.discardDialogCancel')}
-        destructive
-        onConfirm={confirmPendingSettingsNavigation}
-        onCancel={cancelPendingSettingsNavigation}
-      />
+      {!suppressNavigationGuardDialog && (
+        <ConfirmDialog
+          open={pendingSettingsNavigation !== null}
+          title={t('settings.discardDialogTitle')}
+          description={t('settings.discardDialogDesc', { section: allNavItems.find((item) => item.id === activeTab)?.label ?? t('settings.title') })}
+          confirmLabel={t('settings.discardDialogConfirm')}
+          cancelLabel={t('settings.discardDialogCancel')}
+          destructive
+          onConfirm={confirmPendingSettingsNavigation}
+          onCancel={cancelPendingSettingsNavigation}
+        />
+      )}
     </div>
   );
 }

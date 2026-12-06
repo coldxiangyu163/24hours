@@ -1130,7 +1130,7 @@ export function TerminalView({
     const searchAddon = new SearchAddon();
     const webLinksAddon = new WebLinksAddon((_event, uri) => {
       if (window.twentyFourHours?.openExternal) {
-        void window.twentyFourHours.openExternal(uri);
+        void Promise.resolve(window.twentyFourHours.openExternal(uri)).catch(() => {});
       } else {
         window.open(uri, '_blank', 'noopener,noreferrer');
       }
@@ -1528,10 +1528,36 @@ export function TerminalView({
       if (!target) return;
       enqueueResize(target.cols, target.rows);
     };
+    let lastAuthCols: number | null = null;
+    let lastAuthRows: number | null = null;
+    let lastAuthRunning: boolean | null = null;
+    let lastAuthPid: number | null = null;
     const applyAuthoritativeFromStore = (state: ReturnType<typeof useAppStore.getState>) => {
       const pane = selectPaneRuntimeFromState(state, paneId, workspaceIdRef.current);
+      const nextRunning = Boolean(pane && pane.status !== 'exited');
+      const nextPid = pane?.pid ?? null;
+      const nextCols = pane && isValidPtySize(pane.cols, pane.rows) ? pane.cols : null;
+      const nextRows = pane && isValidPtySize(pane.cols, pane.rows) ? pane.rows : null;
+
+      // Skip all work on unrelated store mutations (status detail ticks, board updates, toasts)
+      // so mounted warm terminals never trigger forced layouts or stall PTY write queues.
+      if (
+        nextRunning === lastAuthRunning &&
+        nextPid === lastAuthPid &&
+        nextCols === lastAuthCols &&
+        nextRows === lastAuthRows
+      ) {
+        return;
+      }
+
+      const sizeChanged = nextCols !== lastAuthCols || nextRows !== lastAuthRows;
+      const runningChanged = nextRunning !== lastAuthRunning;
+      lastAuthRunning = nextRunning;
+      lastAuthPid = nextPid;
+      lastAuthCols = nextCols;
+      lastAuthRows = nextRows;
+
       if (pane) {
-        const nextPid = pane.pid ?? null;
         const isExited = pane.status === 'exited';
         const cachedPid =
           savedScrollRef.current?.pid ?? persistedPaneScrollCache.get(paneId)?.pid ?? null;
@@ -1555,13 +1581,15 @@ export function TerminalView({
           panePidRef.current = { paneId, pid: nextPid };
         }
       }
-      paneRunningRef.current = Boolean(pane && pane.status !== 'exited');
+      paneRunningRef.current = nextRunning;
       authoritativeSizeRef.current =
-        pane && isValidPtySize(pane.cols, pane.rows)
-          ? { cols: pane.cols, rows: pane.rows }
-          : null;
-      syncAuthoritativeGrid();
-      syncFitMismatch();
+        nextCols !== null && nextRows !== null ? { cols: nextCols, rows: nextRows } : null;
+      if (sizeChanged) {
+        syncAuthoritativeGrid();
+      }
+      if (sizeChanged || runningChanged) {
+        syncFitMismatch();
+      }
     };
     applyAuthoritativeFromStore(initialState);
     const unsubscribeStore = useAppStore.subscribe(applyAuthoritativeFromStore);
@@ -2163,21 +2191,21 @@ export function TerminalView({
           if (isKeyDown) {
             event.preventDefault();
             void (async () => {
-              const attachments = await readNativeClipboardAttachmentsDirect();
-              if (cancelled) return;
-              if (attachments.length > 0) {
-                injectAttachmentPathsEvent(attachments.map((item) => item.path));
-                return;
-              }
-              if (navigator.clipboard?.readText) {
-                try {
+              try {
+                const attachments = await readNativeClipboardAttachmentsDirect();
+                if (cancelled) return;
+                if (attachments.length > 0) {
+                  injectAttachmentPathsEvent(attachments.map((item) => item.path));
+                  return;
+                }
+                if (navigator.clipboard?.readText) {
                   const text = await navigator.clipboard.readText();
                   if (!cancelled && text) {
                     term.paste(text);
                   }
-                } catch {
-                  // ignore clipboard read permission errors
                 }
+              } catch {
+                // ignore clipboard read permission errors
               }
             })();
           }
@@ -2193,11 +2221,18 @@ export function TerminalView({
       syncScrollState();
     });
 
+    let writeParsedScrollRafId: number | null = null;
     const writeParsedDisposable = term.onWriteParsed(() => {
-      if (gridOverflowsRef.current && outerPinnedToBottomRef.current && isXtermAtBottom()) {
-        alignContainerToBottom(container);
-      }
-      syncScrollState();
+      if (!effectivelyVisibleRef.current) return;
+      if (writeParsedScrollRafId !== null) return;
+      writeParsedScrollRafId = window.requestAnimationFrame(() => {
+        writeParsedScrollRafId = null;
+        if (cancelled || !effectivelyVisibleRef.current) return;
+        if (gridOverflowsRef.current && outerPinnedToBottomRef.current && isXtermAtBottom()) {
+          alignContainerToBottom(container);
+        }
+        syncScrollState();
+      });
     });
 
     const onContainerScroll = () => {
@@ -2261,6 +2296,10 @@ export function TerminalView({
       window.removeEventListener?.('resize', onWindowResize);
       clearWindowClaimTimer();
       clearReplayMaskTimer();
+      if (writeParsedScrollRafId !== null) {
+        window.cancelAnimationFrame(writeParsedScrollRafId);
+        writeParsedScrollRafId = null;
+      }
       container.removeEventListener('scroll', onContainerScroll);
       if (lastReportedMismatchKeyRef.current !== '') {
         lastReportedMismatchKeyRef.current = '';

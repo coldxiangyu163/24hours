@@ -170,6 +170,7 @@ export function applyWindowTheme(
 export interface FullScreenNotifyWindowLike {
   isDestroyed(): boolean;
   webContents: {
+    isDestroyed?: () => boolean;
     send(channel: string, ...args: unknown[]): void;
   };
 }
@@ -178,7 +179,11 @@ export function notifyWindowFullScreenChange(
   win: FullScreenNotifyWindowLike | null | undefined,
   isFullScreen: boolean,
 ): boolean {
-  if (!win || win.isDestroyed()) return false;
-  win.webContents.send(IPC_CHANNELS.WINDOW_FULLSCREEN_CHANGE_EVENT, Boolean(isFullScreen));
-  return true;
+  if (!win || win.isDestroyed() || win.webContents?.isDestroyed?.()) return false;
+  try {
+    win.webContents.send(IPC_CHANNELS.WINDOW_FULLSCREEN_CHANGE_EVENT, Boolean(isFullScreen));
+    return true;
+  } catch {
+    return false;
+  }
 }

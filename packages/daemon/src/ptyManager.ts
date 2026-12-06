@@ -524,11 +524,22 @@ function parseOsc777Payload(payload: string): OscStatusSignal | undefined {
  * Stateful streaming OSC parser capable of extracting OSC 7501, OSC 9, and OSC 777
  * signals even when escape sequences span across multiple PTY `onData` chunks.
  */
+const INCOMPLETE_DEC_PRIVATE_MODE_TAIL_RE = /\x1b(?:\[(?:\?[0-9;]*)?)?$/;
+
+function detachSlicedString(value: string): string {
+  if (value.length < 13) return value;
+  return Buffer.from(value, 'utf8').toString('utf8');
+}
+
 export class OscStreamParser {
   private carry = '';
 
   feed(chunk: string): OscStatusSignal[] {
-    const input = this.carry + chunk;
+    if (!chunk) return [];
+    if (this.carry.length === 0 && chunk.indexOf('\x1b') === -1) {
+      return [];
+    }
+    const input = this.carry ? this.carry + chunk : chunk;
     this.carry = '';
 
     const signals: OscStatusSignal[] = [];
@@ -553,10 +564,10 @@ export class OscStreamParser {
     }
 
     // Preserve any incomplete trailing OSC sequence for the next chunk (bounded to 512 bytes)
-    const remainder = input.slice(lastMatchEnd);
+    const remainder = lastMatchEnd === 0 ? input : input.slice(lastMatchEnd);
     const escIdx = remainder.lastIndexOf('\x1b]');
     if (escIdx !== -1 && remainder.length - escIdx <= 512) {
-      this.carry = remainder.slice(escIdx);
+      this.carry = detachSlicedString(remainder.slice(escIdx));
     } else if (remainder.endsWith('\x1b')) {
       this.carry = '\x1b';
     }
@@ -583,7 +594,10 @@ export class BracketedPasteTracker {
 
   feed(chunk: string): boolean {
     if (!chunk) return this.enabled;
-    const input = this.carry + chunk;
+    if (this.carry.length === 0 && chunk.indexOf('\x1b') === -1) {
+      return this.enabled;
+    }
+    const input = this.carry ? this.carry + chunk : chunk;
     this.carry = '';
 
     DEC_PRIVATE_MODE_PATTERN.lastIndex = 0;
@@ -598,8 +612,8 @@ export class BracketedPasteTracker {
     }
 
     // Carry incomplete trailing CSI private mode prefix (e.g. `\x1b`, `\x1b[`, `\x1b[?200`)
-    const remainder = input.slice(lastMatchEnd);
-    const incomplete = remainder.match(/\x1b(?:\[(?:\?[0-9;]*)?)?$/);
+    const remainder = lastMatchEnd === 0 ? input : input.slice(lastMatchEnd);
+    const incomplete = remainder.match(INCOMPLETE_DEC_PRIVATE_MODE_TAIL_RE);
     if (incomplete && incomplete[0].length <= 32) {
       this.carry = incomplete[0];
     }
@@ -1432,11 +1446,15 @@ export class ScrollbackBuffer {
 
   append(chunk: string): void {
     if (!chunk) return;
+    // Detach substrings extracted from large burst chunks so V8 SlicedString parent chunks
+    // can be GC'd promptly once earlier lines rotate out of the bounded scrollback window.
+    const shouldDetach = chunk.length >= 1024;
 
     let start = 0;
     let idx = chunk.indexOf('\n', start);
     while (idx !== -1) {
-      const piece = chunk.slice(start, idx);
+      const rawPiece = chunk.slice(start, idx);
+      const piece = shouldDetach ? detachSlicedString(rawPiece) : rawPiece;
       const completed = this.partial.length > 0 ? this.partial + piece : piece;
       this.partial = '';
       this.lines.push(completed);
@@ -1446,8 +1464,9 @@ export class ScrollbackBuffer {
     }
 
     if (start < chunk.length) {
-      const tail = chunk.slice(start);
-      this.partial += tail;
+      const rawTail = chunk.slice(start);
+      const tail = shouldDetach ? detachSlicedString(rawTail) : rawTail;
+      this.partial = this.partial.length > 0 ? this.partial + tail : tail;
       this.totalBytes += tail.length;
     }
 
@@ -1458,21 +1477,23 @@ export class ScrollbackBuffer {
       const excessLines = totalLinesIncludingPartial - this.maxLines;
       const toDrop = Math.min(this.activeLineCount(), excessLines);
       for (let i = 0; i < toDrop; i += 1) {
-        const dropped = this.lines[this.headIndex];
+        const dropped = this.lines[this.headIndex]!;
         this.totalBytes -= dropped.length + 1;
+        this.lines[this.headIndex] = '';
         this.headIndex += 1;
       }
     }
 
     // Enforce maxBytes in amortized O(1)
     while (this.totalBytes > this.maxBytes && this.headIndex < this.lines.length) {
-      const dropped = this.lines[this.headIndex];
+      const dropped = this.lines[this.headIndex]!;
       this.totalBytes -= dropped.length + 1;
+      this.lines[this.headIndex] = '';
       this.headIndex += 1;
     }
 
     if (this.totalBytes > this.maxBytes && this.partial.length > this.maxBytes) {
-      this.partial = this.partial.slice(this.partial.length - this.maxBytes);
+      this.partial = detachSlicedString(this.partial.slice(this.partial.length - this.maxBytes));
       this.totalBytes = this.partial.length;
     }
 
@@ -1486,13 +1507,13 @@ export class ScrollbackBuffer {
   getRaw(): string {
     const active = this.activeLineCount();
     if (active === 0) return this.partial;
-    const completed = this.lines.slice(this.headIndex).join('\n');
+    const completed = (this.headIndex === 0 ? this.lines : this.lines.slice(this.headIndex)).join('\n');
     return `${completed}\n${this.partial}`;
   }
 
   getTail(
     lineCount?: number,
-    options: { omitEmptyTrailingPartial?: boolean } = {},
+    options: { omitEmptyTrailingPartial?: boolean; includeRaw?: boolean } = {},
   ): { lines: string[]; cleanLines: string[]; raw: string } {
     const active = this.activeLineCount();
     if (active === 0 && this.partial.length === 0) {
@@ -1514,17 +1535,17 @@ export class ScrollbackBuffer {
     const allLinesCount = includePartial ? active + 1 : active;
     const sliceStartOffset = Math.max(0, allLinesCount - limit);
 
-    const rawLines: string[] = [];
+    const rawLines: string[] = new Array(allLinesCount - sliceStartOffset);
     for (let i = sliceStartOffset; i < allLinesCount; i += 1) {
-      const rawLine = i < active ? this.lines[this.headIndex + i] : this.partial;
-      rawLines.push(rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine);
+      const rawLine = i < active ? this.lines[this.headIndex + i]! : this.partial;
+      rawLines[i - sliceStartOffset] = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
     }
 
     const cleanLines = rawLines.map((line) => collapseCarriageReturns(line));
     return {
       lines: rawLines,
       cleanLines,
-      raw: rawLines.join('\n'),
+      raw: options.includeRaw === false ? '' : rawLines.join('\n'),
     };
   }
 
@@ -1553,7 +1574,7 @@ export class EraseSavedLinesFilter {
       return chunk;
     }
 
-    let out = '';
+    const parts: string[] = [];
     let i = 0;
     const len = chunk.length;
 
@@ -1561,11 +1582,11 @@ export class EraseSavedLinesFilter {
       if (this.pending.length === 0) {
         const escIndex = chunk.indexOf('\x1b', i);
         if (escIndex === -1) {
-          out += chunk.slice(i);
+          parts.push(i === 0 ? chunk : chunk.slice(i));
           break;
         }
         if (escIndex > i) {
-          out += chunk.slice(i, escIndex);
+          parts.push(chunk.slice(i, escIndex));
         }
         this.pending = '\x1b';
         i = escIndex + 1;
@@ -1579,7 +1600,7 @@ export class EraseSavedLinesFilter {
           i += 1;
           continue;
         }
-        out += this.pending;
+        parts.push(this.pending);
         this.pending = '';
         continue;
       }
@@ -1590,7 +1611,7 @@ export class EraseSavedLinesFilter {
           i += 1;
           continue;
         }
-        out += this.pending;
+        parts.push(this.pending);
         this.pending = '';
         continue;
       }
@@ -1606,11 +1627,11 @@ export class EraseSavedLinesFilter {
         continue;
       }
 
-      out += this.pending;
+      parts.push(this.pending);
       this.pending = '';
     }
 
-    return out;
+    return parts.length === 1 ? parts[0]! : parts.join('');
   }
 
   flush(): string {
@@ -2464,9 +2485,17 @@ interface ProcessTreeCwds {
 
 async function readProcessTreeCwds(pid: number, children: Map<number, number[]>): Promise<ProcessTreeCwds> {
   const pids = [pid];
-  for (let i = 0; i < pids.length; i += 1) {
-    const childPids = children.get(pids[i]);
-    if (childPids) pids.push(...childPids);
+  const visited = new Set<number>([pid]);
+  for (let i = 0; i < pids.length && pids.length < 4096; i += 1) {
+    const childPids = children.get(pids[i]!);
+    if (childPids) {
+      for (const child of childPids) {
+        if (!visited.has(child)) {
+          visited.add(child);
+          pids.push(child);
+        }
+      }
+    }
   }
   const probes = await Promise.all(pids.map(async (pid) => {
     const cwd = await readProcessCwd(pid);
@@ -2797,7 +2826,7 @@ export class PtyManager {
       session.state.sessionId = pane.sessionId;
     }
     if (!session.ptyProcess && !session.worktreePath) {
-      session.state.cwd = pane.cwd || this.store.getWorkspace(pane.workspaceId)?.repoPath || '';
+      session.state.cwd = pane.cwd || this.store.getWorkspaceScalars(pane.workspaceId)?.repoPath || '';
     }
     return session;
   }
@@ -2807,9 +2836,44 @@ export class PtyManager {
     return { ...session.state };
   }
 
-  listWorkspacePaneStates(workspaceId: string): PaneRuntimeState[] {
-    const panes = this.store.listPanes(workspaceId);
-    return panes.map((pane) => this.getPaneState(pane));
+  listWorkspacePaneStates(
+    workspaceId: string,
+    preloadedPanes?: PaneConfig[],
+    preloadedRepoPath?: string,
+  ): PaneRuntimeState[] {
+    const panes = preloadedPanes ?? this.store.listPanes(workspaceId);
+    if (panes.length === 0) return [];
+    const fallbackRepoPath = preloadedRepoPath ?? this.store.getWorkspaceScalars(workspaceId)?.repoPath ?? '';
+    return panes.map((pane) => {
+      const existing = this.sessions.get(pane.id);
+      if (existing) {
+        existing.state.name = pane.name;
+        existing.state.role = pane.role;
+        existing.state.adapterId = pane.adapterId;
+        existing.state.sessionId = pane.sessionId;
+        if (!existing.ptyProcess && !existing.worktreePath) {
+          existing.state.cwd = pane.cwd || fallbackRepoPath;
+        }
+        return { ...existing.state };
+      }
+      const savedSize = this.store.getPaneDimensions(pane.id);
+      return {
+        paneId: pane.id,
+        workspaceId: pane.workspaceId,
+        name: pane.name,
+        role: pane.role,
+        adapterId: pane.adapterId,
+        status: 'exited',
+        statusSource: 'manual',
+        cwd: pane.cwd || fallbackRepoPath,
+        worktreePath: null,
+        sessionId: pane.sessionId,
+        cols: savedSize?.cols ?? DEFAULT_PTY_COLS,
+        rows: savedSize?.rows ?? DEFAULT_PTY_ROWS,
+        restartCount: 0,
+        stalled: false,
+      };
+    });
   }
 
   /** Returns true only when this pane currently has an attached, live PTY process. */
@@ -2853,7 +2917,7 @@ export class PtyManager {
         ? { paneId, lines: [], cleanLines: [], raw: '' }
         : { paneId, lines: [], cleanLines: [] };
     }
-    const tail = session.scrollback.getTail(lines);
+    const tail = session.scrollback.getTail(lines, { includeRaw: options.raw === true });
     if (options.raw) {
       return {
         paneId,
@@ -2911,7 +2975,7 @@ export class PtyManager {
     if (!session) {
       return { paneId, mode: 'raw', lines: [], cleanLines: [] };
     }
-    const tail = session.scrollback.getTail(lines, { omitEmptyTrailingPartial: true });
+    const tail = session.scrollback.getTail(lines, { omitEmptyTrailingPartial: true, includeRaw: false });
     return {
       paneId,
       mode: 'raw',
@@ -3174,7 +3238,7 @@ export class PtyManager {
     const liveCwds = new Map<NodePty.IPty, string | undefined>();
     // A PTY may start or restart while another cwd probe is pending. Sample each new
     // process before classification, and never reuse a previous process's cwd for it.
-    for (;;) {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
       const probes: Promise<void>[] = [];
       for (const session of this.sessions.values()) {
         if (session.workspaceId !== workspaceId) continue;
@@ -3822,7 +3886,10 @@ export class PtyManager {
         this.clearSessionCaptureTimer(session);
         return;
       }
-      this.capturePaneSessionFromLog(session);
+      const captured = this.capturePaneSessionFromLog(session);
+      if (captured) {
+        this.clearSessionCaptureTimer(session);
+      }
     }, SESSION_LOG_CAPTURE_INTERVAL_MS);
     session.sessionCaptureTimer.unref();
   }
@@ -4155,11 +4222,13 @@ export class PtyManager {
     }
 
     // Opportunistically capture printed session IDs for `captured_id` adapters (codex, opencode)
-    const adapterPreset = getAdapterPreset(session.state.adapterId);
-    if (adapterPreset?.sessionIsolationMode === 'captured_id') {
-      const captured = extractCapturedSessionIdFromOutput(session.state.adapterId, visible);
-      if (captured) {
-        this.persistCapturedSessionId(session, captured);
+    if (!session.state.sessionId) {
+      const adapterPreset = getAdapterPreset(session.state.adapterId);
+      if (adapterPreset?.sessionIsolationMode === 'captured_id') {
+        const captured = extractCapturedSessionIdFromOutput(session.state.adapterId, visible);
+        if (captured) {
+          this.persistCapturedSessionId(session, captured);
+        }
       }
     }
 
@@ -4289,6 +4358,7 @@ export class PtyManager {
     session.ptyProcess = undefined;
     session.idleSinceMs = undefined;
     this.flushPaneSize(session);
+    session.mirror?.hibernate();
     session.bracketedPaste.reset();
     session.queryParser.reset();
     session.pendingProtocolReplies.length = 0;
@@ -4393,6 +4463,7 @@ export class PtyManager {
 
     // Final capture in case the CLI flushed session logs right as it exited
     this.capturePaneSessionFromLog(session);
+    session.mirror?.hibernate();
     this.releaseSessionShortTmpDir(session);
     this.shortTmpDirManager.cleanupPaneTmpDir(workspaceId, paneId);
 
@@ -4518,7 +4589,11 @@ export class PtyManager {
     }
     const session = this.getOrCreateSession(pane);
     if (session.ptyProcess) {
-      session.ptyProcess.write('\x03');
+      try {
+        session.ptyProcess.write('\x03');
+      } catch {
+        // ignore closed PTY write races
+      }
     }
     return { ...session.state };
   }
@@ -4661,7 +4736,7 @@ export class PtyManager {
 
       if (fromHuman) {
         this.clearDeliveryVerification(session);
-        const ws = this.store.getWorkspace(session.workspaceId);
+        const ws = this.store.getWorkspaceScalars(session.workspaceId);
         const draftWaitMs = ws?.draftWaitMs ?? 15_000;
         const nowMs = Date.now();
         const wasDraftActive =
@@ -4685,7 +4760,7 @@ export class PtyManager {
               if (this.stopped || !session.ptyProcess || session.state.status === 'exited') {
                 return;
               }
-              const currentWs = this.store.getWorkspace(session.workspaceId);
+              const currentWs = this.store.getWorkspaceScalars(session.workspaceId);
               const currentDraftWaitMs = currentWs?.draftWaitMs ?? draftWaitMs;
               const remainingMs = getDraftShieldRemainingMs(
                 session.state.lastHumanInputAt,
@@ -4730,7 +4805,11 @@ export class PtyManager {
     }
 
     if (!session.ptyProcess) return false;
-    session.ptyProcess.write(data);
+    try {
+      session.ptyProcess.write(data);
+    } catch {
+      return false;
+    }
     if (needsPostWriteFlushAndDrain) {
       this.flushPendingProtocolReplies(session);
       this.drainPendingDeliveries(session);
@@ -5086,7 +5165,7 @@ export class PtyManager {
         const queued = session.submitQueue;
         if (waiting.size === 0 && queued.size === 0) break;
 
-        const draftWaitMs = this.store.getWorkspace(session.workspaceId)?.draftWaitMs ?? 15_000;
+        const draftWaitMs = this.store.getWorkspaceScalars(session.workspaceId)?.draftWaitMs ?? 15_000;
         const remainingMs = getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs);
         const idle = session.state.status === 'idle' || session.state.status === 'done';
         const blocked = isPaneBlockedForAutomatedDelivery(session.state.status);
@@ -5335,7 +5414,7 @@ export class PtyManager {
     if (session.ptyProcess !== proc) return false;
     const status = session.state.status;
     if (status !== 'idle' && status !== 'done') return false;
-    const draftWaitMs = this.store.getWorkspace(session.workspaceId)?.draftWaitMs ?? 15_000;
+    const draftWaitMs = this.store.getWorkspaceScalars(session.workspaceId)?.draftWaitMs ?? 15_000;
     if (draftWaitMs > 0) {
       const nowMs = Date.now();
       if (
@@ -5434,7 +5513,7 @@ export class PtyManager {
       }
 
       if (active.pending.respectDraftShield) {
-        const draftWaitMs = this.store.getWorkspace(session.workspaceId)?.draftWaitMs ?? 15_000;
+        const draftWaitMs = this.store.getWorkspaceScalars(session.workspaceId)?.draftWaitMs ?? 15_000;
         if (getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs) > 0) {
           session.activeWrite = undefined;
           this.closeUnfinishedBracketedPaste(session, active);
@@ -5549,7 +5628,7 @@ export class PtyManager {
         }
       }
       if (pending.respectDraftShield) {
-        const draftWaitMs = this.store.getWorkspace(session.workspaceId)?.draftWaitMs ?? 15_000;
+        const draftWaitMs = this.store.getWorkspaceScalars(session.workspaceId)?.draftWaitMs ?? 15_000;
         if (getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs) > 0) {
           this.flushPendingProtocolReplies(session);
           const reason = `Aborted automated submit to pane ${session.paneId} because human input activated Draft Shield`;
@@ -5902,7 +5981,7 @@ export class PtyManager {
       return;
     }
     if (verification.pending.respectDraftShield) {
-      const draftWaitMs = this.store.getWorkspace(session.workspaceId)?.draftWaitMs ?? 15_000;
+      const draftWaitMs = this.store.getWorkspaceScalars(session.workspaceId)?.draftWaitMs ?? 15_000;
       if (getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs) > 0) {
         return;
       }
@@ -6157,7 +6236,7 @@ export class PtyManager {
       if (!session.ptyProcess || session.state.status !== 'working' || session.state.stalled) {
         continue;
       }
-      const ws = this.store.getWorkspace(session.workspaceId);
+      const ws = this.store.getWorkspaceScalars(session.workspaceId);
       const stallTimeoutMs = ws?.stallTimeoutMs ?? 0;
       if (stallTimeoutMs <= 0) continue;
 
