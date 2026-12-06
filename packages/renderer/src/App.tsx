@@ -494,31 +494,31 @@ export function App() {
         <UntrustedRepoConfigBanner />
 
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {mountedWorkspaceIds.map((wsId) => {
+            const isStageVisible = activeView === 'panes' && displayedWorkspaceId === wsId;
+            return (
+              <div
+                key={wsId}
+                data-testid={`workspace-stage-${wsId}`}
+                data-stage-visible={isStageVisible ? 'true' : 'false'}
+                inert={!isStageVisible}
+                aria-hidden={!isStageVisible ? true : undefined}
+                className="absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden"
+                style={
+                  isStageVisible
+                    ? { zIndex: 0 }
+                    : { visibility: 'hidden', pointerEvents: 'none', zIndex: -1 }
+                }
+              >
+                <PanesView workspaceId={wsId} isVisible={isStageVisible} />
+              </div>
+            );
+          })}
+
           {!activeWorkspace && activeView !== 'settings' ? (
             <WorkspaceLanding />
           ) : (
             <>
-              {mountedWorkspaceIds.map((wsId) => {
-                const isStageVisible = activeView === 'panes' && displayedWorkspaceId === wsId;
-                return (
-                  <div
-                    key={wsId}
-                    data-testid={`workspace-stage-${wsId}`}
-                    data-stage-visible={isStageVisible ? 'true' : 'false'}
-                    inert={!isStageVisible}
-                    aria-hidden={!isStageVisible ? true : undefined}
-                    className="absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden"
-                    style={
-                      isStageVisible
-                        ? { zIndex: 0 }
-                        : { visibility: 'hidden', pointerEvents: 'none', zIndex: -1 }
-                    }
-                  >
-                    <PanesView workspaceId={wsId} isVisible={isStageVisible} />
-                  </div>
-                );
-              })}
-
               {activeView === 'board' && (
                 <BoardView newTaskModalOpen={newTaskModalOpen} />
               )}

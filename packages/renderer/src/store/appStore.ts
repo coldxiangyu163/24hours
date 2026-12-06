@@ -1272,25 +1272,50 @@ function workspacePaneSelection(
 
 function captureDisplayedWorkspaceSnapshot(state: AppState): WarmWorkspaceStageSnapshot | null {
   if (!state.activeWorkspace) return null;
+  const prevWsId = state.activeWorkspace.id;
+  const existingWarm = state.warmWorkspaceSnapshots[prevWsId];
+  // Prefer the latest workspace config from `state.workspaces` / `warmWorkspaceSnapshots`:
+  // while an A -> B switch is in flight (`activeWorkspaceId !== prevWsId`), WS `workspace:updated`
+  // events update `workspaces`, `workspaceSummaries`, and `warmWorkspaceSnapshots[prevWsId]`
+  // without mutating `state.activeWorkspace`, so capturing stale `state.activeWorkspace` would
+  // resurrect deleted panes as zombies.
+  const latestWorkspace =
+    state.workspaces.find((item) => item.id === prevWsId) ??
+    existingWarm?.workspace ??
+    state.activeWorkspace;
+  const configChangedInFlight = latestWorkspace !== state.activeWorkspace;
+  const runtimeById = new Map<string, PaneRuntimeState>();
+  for (const pane of existingWarm?.panes ?? []) runtimeById.set(pane.paneId, pane);
+  for (const pane of state.panes) runtimeById.set(pane.paneId, pane);
+  for (const pane of state.workspaceSummaries[prevWsId]?.panes ?? []) {
+    runtimeById.set(pane.paneId, pane);
+  }
+  const panes = mergeWorkspacePanes(latestWorkspace, runtimeById);
+  const validPaneIds = new Set(panes.map((pane) => pane.paneId));
+  const rawViewState: WorkspacePaneViewState = {
+    focusedPaneId: state.focusedPaneId,
+    activeWorkspaceTabId: state.activeWorkspaceTabId,
+    activePaneTab: state.activePaneTab,
+    maximizedPaneId: state.maximizedPaneId,
+    splitComparePaneId: state.splitComparePaneId,
+    changesDrawerOpen: state.changesDrawerOpen,
+    companionDrawerTab: state.companionDrawerTab,
+  };
+  const validatedSelection = workspacePaneSelection(state, latestWorkspace, true, rawViewState);
   return {
-    workspace: state.activeWorkspace,
-    panes: state.panes,
+    workspace: latestWorkspace,
+    panes,
     tasks: state.tasks,
     handoffs: state.handoffs,
     handoffsTotal: state.handoffsTotal,
-    patrols: state.patrols,
+    patrols: configChangedInFlight ? latestWorkspace.patrols : state.patrols,
     recentPatrolRuns: state.recentPatrolRuns,
     alerts: state.alerts,
-    unseenCompletedPaneIds: state.unseenCompletedPaneIds,
-    pendingPaneActions: state.pendingPaneActions,
+    unseenCompletedPaneIds: state.unseenCompletedPaneIds.filter((paneId) => validPaneIds.has(paneId)),
+    pendingPaneActions: paneActionRequests.get(prevWsId)?.actions ?? state.pendingPaneActions,
     viewState: {
-      focusedPaneId: state.focusedPaneId,
-      activeWorkspaceTabId: state.activeWorkspaceTabId,
-      activePaneTab: state.activePaneTab,
-      maximizedPaneId: state.maximizedPaneId,
-      splitComparePaneId: state.splitComparePaneId,
-      changesDrawerOpen: state.changesDrawerOpen,
-      companionDrawerTab: state.companionDrawerTab,
+      ...rawViewState,
+      ...validatedSelection,
     },
   };
 }

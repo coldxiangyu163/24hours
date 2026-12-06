@@ -22,6 +22,7 @@ interface WebglPoolEntry {
  */
 export class WebglContextPool {
   private readonly entries = new Map<string, WebglPoolEntry>();
+  private readonly availabilityListeners = new Set<() => void>();
 
   constructor(private readonly maxContexts: number = MAX_ACTIVE_WEBGL_CONTEXTS) {}
 
@@ -54,12 +55,21 @@ export class WebglContextPool {
 
     const existing = this.entries.get(id);
     if (existing) {
+      const becameInvisible = existing.visible && !options.visible;
+      if (!existing.visible && !options.visible) {
+        existing.evict = options.evict;
+        existing.onAtlasInvalidated = options.onAtlasInvalidated;
+        return true;
+      }
       this.entries.delete(id);
       this.entries.set(id, {
         visible: options.visible,
         evict: options.evict,
         onAtlasInvalidated: options.onAtlasInvalidated,
       });
+      if (becameInvisible) {
+        this.notifySlotAvailable();
+      }
       return true;
     }
 
@@ -87,18 +97,26 @@ export class WebglContextPool {
 
   /**
    * Updates visibility and promotes an active slot to most-recently-used.
-   * Promoting on both hide and show ensures a pane the user just left is
-   * evicted last compared to panes hidden much earlier.
+   * Promoting on visible -> hidden and hidden -> visible ensures a pane the user
+   * just left is evicted last, while leaving already-invisible entries untouched
+   * so `document.hidden` round-trips never scramble LRU order by mount order.
    */
   touch(id: string, visible: boolean): boolean {
     const existing = this.entries.get(id);
     if (!existing) return false;
+    if (!existing.visible && !visible) {
+      return true;
+    }
+    const becameInvisible = existing.visible && !visible;
     this.entries.delete(id);
     this.entries.set(id, {
       visible,
       evict: existing.evict,
       onAtlasInvalidated: existing.onAtlasInvalidated,
     });
+    if (becameInvisible) {
+      this.notifySlotAvailable();
+    }
     return true;
   }
 
@@ -114,6 +132,7 @@ export class WebglContextPool {
       return false;
     }
     this.entries.delete(id);
+    this.notifySlotAvailable();
     return true;
   }
 
@@ -131,6 +150,31 @@ export class WebglContextPool {
         // Ignore eviction errors from already-disposed addons.
       }
     }
+    if (snapshot.length > 0) {
+      this.notifySlotAvailable();
+    }
+  }
+
+  /**
+   * Returns true if another pane can currently acquire a WebGL slot (either
+   * under capacity or able to evict an invisible LRU entry).
+   */
+  hasEvictableOrFreeSlot(): boolean {
+    return (
+      this.maxContexts > 0 &&
+      (this.entries.size < this.maxContexts || this.findLeastRecentlyUsedInvisible() !== null)
+    );
+  }
+
+  /**
+   * Subscribes to notifications whenever a WebGL slot frees up or becomes
+   * evictable (released, evicted all, or transitioned from visible to invisible).
+   */
+  onSlotAvailable(listener: () => void): () => void {
+    this.availabilityListeners.add(listener);
+    return () => {
+      this.availabilityListeners.delete(listener);
+    };
   }
 
   /**
@@ -153,6 +197,18 @@ export class WebglContextPool {
   /** Clears pool tracking without invoking eviction callbacks (for unit tests). */
   reset(): void {
     this.entries.clear();
+    this.availabilityListeners.clear();
+  }
+
+  private notifySlotAvailable(): void {
+    if (this.availabilityListeners.size === 0) return;
+    for (const listener of Array.from(this.availabilityListeners)) {
+      try {
+        listener();
+      } catch {
+        // Ignore listener errors.
+      }
+    }
   }
 
   private findLeastRecentlyUsedInvisible(): [string, WebglPoolEntry] | null {

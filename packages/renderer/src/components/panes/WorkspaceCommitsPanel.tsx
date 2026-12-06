@@ -42,6 +42,7 @@ export interface WorkspaceCommitsPanelProps {
   paneId?: string;
   paneName?: string;
   contextPath: string;
+  isViewVisible?: boolean;
 }
 
 function isAbortError(err: unknown): boolean {
@@ -88,6 +89,7 @@ function WorkspaceCommitsScope({
   defaultBranch,
   paneId,
   paneName,
+  isViewVisible = true,
 }: WorkspaceCommitsPanelProps) {
   const { locale, t } = useI18n();
 
@@ -125,6 +127,8 @@ function WorkspaceCommitsScope({
   const fileSeqRef = useRef(new Map<string, number>());
 
   const mountedRef = useRef(true);
+  const isViewVisibleRef = useRef(isViewVisible);
+  isViewVisibleRef.current = isViewVisible;
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
   const commitsRef = useRef(commits);
@@ -295,7 +299,7 @@ function WorkspaceCommitsScope({
   );
 
   const scheduleAutoRefresh = useCallback(() => {
-    if (!mountedRef.current || !workspaceId) return;
+    if (!mountedRef.current || !isViewVisibleRef.current || !workspaceId) return;
     if (selectedCommitRef.current !== null || listAbortRef.current !== null) {
       pendingAutoRefreshRef.current = true;
       return;
@@ -308,7 +312,7 @@ function WorkspaceCommitsScope({
     );
     autoRefreshTimerRef.current = setTimeout(() => {
       autoRefreshTimerRef.current = null;
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || !isViewVisibleRef.current) return;
       if (selectedCommitRef.current !== null || listAbortRef.current !== null) {
         pendingAutoRefreshRef.current = true;
         return;
@@ -319,11 +323,16 @@ function WorkspaceCommitsScope({
   scheduleAutoRefreshRef.current = scheduleAutoRefresh;
 
   useEffect(() => {
-    void loadCommits(scope, { append: false, skip: 0 });
-  }, [loadCommits, scope]);
+    if (isViewVisible) {
+      void loadCommits(scope, { append: false, skip: 0 });
+    } else {
+      clearAutoRefreshTimer();
+      pendingAutoRefreshRef.current = false;
+    }
+  }, [clearAutoRefreshTimer, isViewVisible, loadCommits, scope]);
 
   useEffect(() => {
-    if (!workspaceId) return;
+    if (!isViewVisible || !workspaceId) return;
     const unsubscribe = wsClient.onEvent((event) => {
       if (isCompanionRefreshEvent(event, workspaceId)) {
         scheduleAutoRefresh();
@@ -334,7 +343,7 @@ function WorkspaceCommitsScope({
       clearAutoRefreshTimer();
       pendingAutoRefreshRef.current = false;
     };
-  }, [clearAutoRefreshTimer, scheduleAutoRefresh, workspaceId]);
+  }, [clearAutoRefreshTimer, isViewVisible, scheduleAutoRefresh, workspaceId]);
 
   const loadCommitDetail = useCallback(
     async (commit: WorkspaceGitCommitSummary) => {

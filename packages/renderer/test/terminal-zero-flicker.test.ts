@@ -192,6 +192,42 @@ describe('WebglContextPool bounded LRU cache', () => {
     pool.notifyTextureAtlasCleared('p2');
     expect(invalidated).toEqual(['p1']);
   });
+
+  it('preserves LRU order when already-invisible entries are touched invisible again and notifies on slot availability', () => {
+    const pool = new WebglContextPool(8);
+    const ids = ['8', '2', '3', '4', '5', '6', '1', '7'];
+    for (const id of ids) {
+      pool.acquire(id, { visible: id === '7', evict: () => {} });
+    }
+    expect(pool.getActiveIds()).toEqual(['8', '2', '3', '4', '5', '6', '1', '7']);
+
+    // Simulate document.hidden = true running effects in mount order 1..8
+    let slotAvailableCount = 0;
+    const unsub = pool.onSlotAvailable(() => {
+      slotAvailableCount += 1;
+    });
+    for (const id of ['1', '2', '3', '4', '5', '6', '7', '8']) {
+      pool.touch(id, false);
+    }
+    expect(slotAvailableCount).toBe(1); // Only '7' transitioned visible -> invisible
+    expect(pool.getActiveIds()).toEqual(['8', '2', '3', '4', '5', '6', '1', '7']);
+
+    // Simulate document.hidden = false restoring only '7' to visible
+    for (const id of ['1', '2', '3', '4', '5', '6', '7', '8']) {
+      pool.touch(id, id === '7');
+    }
+    expect(pool.getActiveIds()).toEqual(['8', '2', '3', '4', '5', '6', '1', '7']);
+
+    // Acquiring 9th pane must evict '8' (true LRU), NOT '1'!
+    const evicted: string[] = [];
+    pool.acquire('8', { visible: false, evict: () => evicted.push('8') });
+    expect(pool.getActiveIds()).toEqual(['8', '2', '3', '4', '5', '6', '1', '7']);
+    expect(pool.acquire('9', { visible: true, evict: () => {} })).toBe(true);
+    expect(evicted).toEqual(['8']);
+    expect(pool.has('8')).toBe(false);
+    expect(pool.has('1')).toBe(true);
+    unsub();
+  });
 });
 
 describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent visibility return, and multi-workspace warm stages', () => {
@@ -1002,6 +1038,381 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
     } finally {
       if (originalFonts) Object.defineProperty(document, 'fonts', originalFonts);
       else delete (document as { fonts?: unknown }).fonts;
+    }
+  });
+
+  it('keeps warm workspace A mounted (0 unsubscribe & search bar preserved) when deleting active workspace B during fallback load', async () => {
+    const wsA = makeWorkspace('ws-del-a', [makePane('ws-del-a', 'del-a-dev', 'Dev A', 'dev', 0, 'Main')]);
+    const wsB = makeWorkspace('ws-del-b', [makePane('ws-del-b', 'del-b-dev', 'Dev B', 'dev', 0, 'Main')]);
+    const snapA = makeSnapshot(wsA, [makeRuntime(wsA.panes[0]!, { pid: 901, cols: 100, rows: 30 })]);
+    const snapB = makeSnapshot(wsB, [makeRuntime(wsB.panes[0]!, { pid: 902, cols: 100, rows: 30 })]);
+
+    let holdFallbackA = false;
+    let resolveFallbackA: ((snap: WorkspaceSnapshotResponse) => void) | null = null;
+
+    vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({
+      workspaces: [wsA, wsB],
+      summaries: {},
+    });
+    vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockImplementation((id) => {
+      if (id === 'ws-del-a' && holdFallbackA) {
+        return new Promise<WorkspaceSnapshotResponse>((resolve) => {
+          resolveFallbackA = resolve;
+        });
+      }
+      return Promise.resolve(id === 'ws-del-a' ? snapA : snapB);
+    });
+
+    const unsubs = new Map<string, ReturnType<typeof vi.fn>>();
+    vi.spyOn(wsClient, 'subscribePane').mockImplementation((paneId) => {
+      const unsub = vi.fn();
+      unsubs.set(paneId, unsub);
+      return unsub;
+    });
+    vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
+
+    useAppStore.setState({ workspaces: [wsA, wsB] });
+    act(() => root.render(createElement(App)));
+
+    // 1. Select A and open terminal search with a query
+    await act(async () => {
+      await useAppStore.getState().selectWorkspace('ws-del-a');
+    });
+    settleFrames();
+    const searchBtnA = host.querySelector<HTMLButtonElement>('[data-testid="pane-search-del-a-dev"]')!;
+    act(() => searchBtnA.click());
+    const searchInputBefore = host.querySelector<HTMLInputElement>(
+      '[data-testid="workspace-stage-ws-del-a"] [data-testid="terminal-search-input"]',
+    )!;
+    expect(searchInputBefore).not.toBeNull();
+    act(() => {
+      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      valueSetter.call(searchInputBefore, 'keep-search-query');
+      searchInputBefore.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(searchInputBefore.value).toBe('keep-search-query');
+
+    const stageANodeBefore = host.querySelector<HTMLElement>('[data-testid="workspace-stage-ws-del-a"]')!;
+
+    // 2. Switch A -> B so A is warm in background
+    await act(async () => {
+      await useAppStore.getState().selectWorkspace('ws-del-b');
+    });
+    settleFrames();
+
+    // 3. Delete active workspace B while fallback selectWorkspace(A) is held in flight
+    holdFallbackA = true;
+    act(() => {
+      useAppStore.getState().handleWsEvent({
+        type: 'workspace:updated',
+        workspaceId: 'ws-del-b',
+        action: 'deleted',
+        ts: '2026-01-01T00:05:00.000Z',
+      });
+    });
+
+    // Even while activeWorkspace is transiently null during fallback fetch, warm stage A MUST stay mounted!
+    expect(useAppStore.getState().activeWorkspace).toBeNull();
+    expect(host.querySelector('[data-testid="workspace-stage-ws-del-a"]')).toBe(stageANodeBefore);
+    expect(unsubs.get('del-a-dev')).not.toHaveBeenCalled();
+    expect(unsubs.get('del-b-dev')).toHaveBeenCalledTimes(1);
+
+    // 4. Resolve fallback snapshot for A -> same DOM node, 0 unsubscribe, search bar & query intact!
+    await act(async () => {
+      resolveFallbackA?.(snapA);
+      await Promise.resolve();
+    });
+    flushFrames();
+    flushFrames();
+
+    expect(host.querySelector('[data-testid="workspace-stage-ws-del-a"]')).toBe(stageANodeBefore);
+    expect(stageANodeBefore.dataset.stageVisible).toBe('true');
+    expect(unsubs.get('del-a-dev')).not.toHaveBeenCalled();
+    const searchInputAfter = host.querySelector<HTMLInputElement>(
+      '[data-testid="workspace-stage-ws-del-a"] [data-testid="terminal-search-input"]',
+    );
+    expect(searchInputAfter).toBe(searchInputBefore);
+    expect(searchInputAfter?.value).toBe('keep-search-query');
+
+    // 5. Deleting the last remaining workspace (A) empties warm stages and renders WorkspaceLanding cleanly
+    act(() => {
+      useAppStore.getState().handleWsEvent({
+        type: 'workspace:updated',
+        workspaceId: 'ws-del-a',
+        action: 'deleted',
+        ts: '2026-01-01T00:06:00.000Z',
+      });
+    });
+    expect(host.querySelector('[data-testid="workspace-stage-ws-del-a"]')).toBeNull();
+    expect(host.querySelector('[data-testid="onboarding-empty-state"]')).not.toBeNull();
+    expect(unsubs.get('del-a-dev')).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not overwrite in-flight WS pane deletion on departing workspace A when switching A -> B', async () => {
+    const paneKeep = makePane('ws-race-a', 'race-a-keep', 'Dev A', 'dev', 0, 'Main');
+    const paneDeleted = makePane('ws-race-a', 'race-a-gone', 'Extra A', 'advisor', 1, 'Main');
+    const wsAFull = makeWorkspace('ws-race-a', [paneKeep, paneDeleted]);
+    const wsATrimmed = makeWorkspace('ws-race-a', [paneKeep]);
+    const wsB = makeWorkspace('ws-race-b', [makePane('ws-race-b', 'race-b-dev', 'Dev B', 'dev', 0, 'Main')]);
+
+    const snapA = makeSnapshot(wsAFull, [
+      makeRuntime(paneKeep, { pid: 701, cols: 100, rows: 30 }),
+      makeRuntime(paneDeleted, { pid: 702, cols: 100, rows: 30 }),
+    ]);
+    const snapB = makeSnapshot(wsB, [makeRuntime(wsB.panes[0]!, { pid: 703, cols: 100, rows: 30 })]);
+
+    let resolveSnapB: ((snap: WorkspaceSnapshotResponse) => void) | null = null;
+    vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({
+      workspaces: [wsAFull, wsB],
+      summaries: {},
+    });
+    vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockImplementation((id) => {
+      if (id === 'ws-race-b') {
+        return new Promise<WorkspaceSnapshotResponse>((resolve) => {
+          resolveSnapB = resolve;
+        });
+      }
+      return Promise.resolve(snapA);
+    });
+
+    const unsubs = new Map<string, ReturnType<typeof vi.fn>>();
+    vi.spyOn(wsClient, 'subscribePane').mockImplementation((paneId) => {
+      const unsub = vi.fn();
+      unsubs.set(paneId, unsub);
+      return unsub;
+    });
+    vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
+
+    useAppStore.setState({ workspaces: [wsAFull, wsB] });
+    act(() => root.render(createElement(App)));
+
+    await act(async () => {
+      await useAppStore.getState().selectWorkspace('ws-race-a');
+    });
+    settleFrames();
+    expect(host.querySelector('[data-testid="pane-card-race-a-gone"]')).not.toBeNull();
+    expect(unsubs.get('race-a-gone')).toBeDefined();
+
+    // Start A -> B switch (held in flight)
+    let switchBPromise!: Promise<void>;
+    act(() => {
+      switchBPromise = useAppStore.getState().selectWorkspace('ws-race-b');
+    });
+    expect(useAppStore.getState().activeWorkspaceId).toBe('ws-race-b');
+    expect(useAppStore.getState().activeWorkspace?.id).toBe('ws-race-a');
+
+    // While B is in flight, WS workspace:updated arrives with race-a-gone deleted from A
+    await act(async () => {
+      useAppStore.getState().handleWsEvent({
+        type: 'workspace:updated',
+        workspaceId: 'ws-race-a',
+        action: 'updated',
+        workspace: { ...wsATrimmed, updatedAt: '2026-01-01T00:07:00.000Z' },
+        ts: '2026-01-01T00:07:00.000Z',
+      });
+      await Promise.resolve();
+    });
+
+    // Now B's snapshot resolves -> departing snapshot for A MUST use trimmed config, NOT stale state.activeWorkspace!
+    await act(async () => {
+      resolveSnapB?.(snapB);
+      await switchBPromise;
+    });
+    settleFrames();
+
+    const warmA = useAppStore.getState().warmWorkspaceSnapshots['ws-race-a'];
+    expect(warmA?.workspace.panes.map((p) => p.id)).toEqual(['race-a-keep']);
+    expect(warmA?.panes.map((p) => p.paneId)).toEqual(['race-a-keep']);
+    expect(host.querySelector('[data-testid="pane-card-race-a-gone"]')).toBeNull();
+    expect(unsubs.get('race-a-gone')).toHaveBeenCalledTimes(1);
+    expect(unsubs.get('race-a-keep')).not.toHaveBeenCalled();
+  });
+
+  it('preserves WebGL LRU eviction order across document.hidden round-trips across 9 tabs', () => {
+    const panes: PaneConfig[] = [];
+    for (let i = 1; i <= 9; i += 1) {
+      panes.push(makePane('ws-lru', `lru-${i}`, `Pane ${i}`, 'dev', i - 1, `T${i}`));
+    }
+    const ws = makeWorkspace('ws-lru', panes);
+    const runtimes = panes.map((p) => makeRuntime(p, { cols: 100, rows: 30 }));
+    vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
+    vi.spyOn(wsClient, 'subscribePane').mockReturnValue(vi.fn());
+
+    useAppStore.setState({
+      activeView: 'panes',
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      workspaces: [ws],
+      panes: runtimes,
+      activeWorkspaceTabId: 'group:T8',
+      focusedPaneId: 'lru-8',
+    });
+
+    act(() => root.render(createElement(PanesView, { workspaceId: ws.id, isVisible: true })));
+    settleFrames();
+
+    // Visit tabs in order 8 -> 2 -> 3 -> 4 -> 5 -> 6 -> 1 -> 7
+    for (const n of [2, 3, 4, 5, 6, 1, 7]) {
+      act(() => useAppStore.getState().selectWorkspaceTab(`group:T${n}`));
+      settleFrames();
+    }
+    expect(webglContextPool.getActiveIds()).toEqual([
+      'lru-8',
+      'lru-2',
+      'lru-3',
+      'lru-4',
+      'lru-5',
+      'lru-6',
+      'lru-1',
+      'lru-7',
+    ]);
+
+    // Window goes to background and returns -> LRU order MUST NOT be scrambled to mount order!
+    act(() => {
+      docHidden = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    act(() => {
+      docHidden = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    flushFrames();
+    expect(webglContextPool.getActiveIds()).toEqual([
+      'lru-8',
+      'lru-2',
+      'lru-3',
+      'lru-4',
+      'lru-5',
+      'lru-6',
+      'lru-1',
+      'lru-7',
+    ]);
+
+    // Open 9th tab -> MUST evict 'lru-8' (NOT 'lru-1')!
+    act(() => useAppStore.getState().selectWorkspaceTab('group:T9'));
+    settleFrames();
+    expect(webglContextPool.has('lru-8')).toBe(false);
+    expect(webglContextPool.has('lru-1')).toBe(true);
+    expect(webglContextPool.has('lru-9')).toBe(true);
+  });
+
+  it('auto-promotes a DOM-degraded 9th visible pane to WebGL once maximized (hiding the other 8 panes)', () => {
+    const panes: PaneConfig[] = [];
+    for (let i = 1; i <= 9; i += 1) {
+      panes.push(makePane('ws-nine', `nine-${i}`, `Pane ${i}`, 'dev', i - 1, 'Main'));
+    }
+    const ws = makeWorkspace('ws-nine', panes);
+    const runtimes = panes.map((p) => makeRuntime(p, { cols: 100, rows: 30 }));
+    vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
+    vi.spyOn(wsClient, 'subscribePane').mockReturnValue(vi.fn());
+
+    useAppStore.setState({
+      activeView: 'panes',
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      workspaces: [ws],
+      panes: runtimes,
+      activeWorkspaceTabId: 'group:Main',
+      focusedPaneId: 'nine-1',
+    });
+
+    act(() => root.render(createElement(PanesView, { workspaceId: ws.id, isVisible: true })));
+    settleFrames();
+
+    // All 9 visible at once -> first 8 hold WebGL, 9th degrades cleanly to DOM without thrashing
+    expect(webglContextPool.size).toBe(MAX_ACTIVE_WEBGL_CONTEXTS);
+    expect(webglContextPool.has('nine-9')).toBe(false);
+    expect(webgl.dispose).toHaveBeenCalledTimes(0);
+
+    // Maximize 9th pane -> panes 1..8 become invisible, freeing evictable slots -> 9th auto-promotes to WebGL!
+    act(() => useAppStore.getState().toggleMaximizePane('nine-9'));
+    flushFrames();
+    flushFrames();
+
+    expect(webglContextPool.size).toBe(MAX_ACTIVE_WEBGL_CONTEXTS);
+    expect(webglContextPool.has('nine-9')).toBe(true);
+    expect(webgl.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('avoids duplicate drawer DOM IDs across warm workspaces and gates background commits refreshes', async () => {
+    const wsA = makeWorkspace('ws-drw-a', [makePane('ws-drw-a', 'drw-a-dev', 'Dev A', 'dev', 0, 'Main')]);
+    const wsB = makeWorkspace('ws-drw-b', [makePane('ws-drw-b', 'drw-b-dev', 'Dev B', 'dev', 0, 'Main')]);
+    const snapA = makeSnapshot(wsA, [makeRuntime(wsA.panes[0]!, { pid: 801, cols: 100, rows: 30 })]);
+    const snapB = makeSnapshot(wsB, [makeRuntime(wsB.panes[0]!, { pid: 802, cols: 100, rows: 30 })]);
+
+    vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({
+      workspaces: [wsA, wsB],
+      summaries: {},
+    });
+    vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockImplementation((id) =>
+      Promise.resolve(id === 'ws-drw-a' ? snapA : snapB),
+    );
+    const commitsSpy = vi.spyOn(apiClient, 'getWorkspaceGitCommits').mockImplementation((id) =>
+      Promise.resolve({
+        workspaceId: id,
+        branch: 'main',
+        defaultBranch: 'main',
+        headSha: 'abc1234',
+        scope: 'head',
+        hasMore: false,
+        commits: [],
+      }),
+    );
+    vi.spyOn(wsClient, 'subscribePane').mockReturnValue(vi.fn());
+    vi.spyOn(wsClient, 'sendResize').mockReturnValue(true);
+
+    let wsEventHandler: ((event: Parameters<ReturnType<typeof useAppStore.getState>['handleWsEvent']>[0]) => void) | null = null;
+    const listeners = new Set<NonNullable<typeof wsEventHandler>>();
+    vi.spyOn(wsClient, 'onEvent').mockImplementation((listener) => {
+      listeners.add(listener);
+      wsEventHandler = listener;
+      return () => {
+        listeners.delete(listener);
+      };
+    });
+
+    useAppStore.setState({ workspaces: [wsA, wsB] });
+    act(() => root.render(createElement(App)));
+
+    await act(async () => {
+      await useAppStore.getState().selectWorkspace('ws-drw-a');
+      useAppStore.getState().openCompanionDrawer('commits');
+      await Promise.resolve();
+    });
+    settleFrames();
+
+    await act(async () => {
+      await useAppStore.getState().selectWorkspace('ws-drw-b');
+      useAppStore.getState().openCompanionDrawer('commits');
+      await Promise.resolve();
+    });
+    settleFrames();
+
+    // Only the visible workspace drawer mounts id="changes-companion-drawer" (no duplicate DOM ID)
+    const drawersWithId = host.querySelectorAll('#changes-companion-drawer');
+    expect(drawersWithId.length).toBe(1);
+    expect(drawersWithId[0]?.closest('[data-testid="workspace-stage-ws-drw-b"]')).not.toBeNull();
+
+    // Hidden warm workspace A must NOT refresh commits on background WS events
+    commitsSpy.mockClear();
+    expect(wsEventHandler).not.toBeNull();
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        for (const l of listeners) {
+          l({
+            type: 'board:updated',
+            workspaceId: 'ws-drw-a',
+            taskId: 't-1',
+            action: 'updated',
+            ts: '2026-01-01T00:08:00.000Z',
+          });
+        }
+        vi.advanceTimersByTime(5000);
+      });
+      expect(commitsSpy).not.toHaveBeenCalledWith('ws-drw-a', expect.anything());
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

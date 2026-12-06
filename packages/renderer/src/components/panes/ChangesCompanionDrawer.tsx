@@ -666,7 +666,7 @@ export function ChangesCompanionDrawer({
   return (
     <aside
       ref={asideRef}
-      id="changes-companion-drawer"
+      id={isViewVisible ? 'changes-companion-drawer' : undefined}
       data-testid="changes-companion-drawer"
       data-drawer-mode={isFilesMode ? 'files' : 'changes'}
       data-overlay={isOverlayViewport ? 'true' : 'false'}
@@ -924,6 +924,7 @@ export function ChangesCompanionDrawer({
                 paneId={paneId}
                 paneName={focusedConfig?.name}
                 contextPath={contextPath}
+                isViewVisible={isViewVisible}
               />
             </div>
           ) : (
@@ -932,13 +933,13 @@ export function ChangesCompanionDrawer({
                 <>
                   <div data-testid="changes-gate-context" className={COMPANION_SUBHEADER_STRIP_CLASS}>
                     <label
-                      htmlFor="companion-gate-task-select"
+                      htmlFor={isViewVisible ? 'companion-gate-task-select' : undefined}
                       className="shrink-0 font-medium text-[var(--text-muted)]"
                     >
                       {t('panes.changes.selectTaskLabel')}
                     </label>
                     <select
-                      id="companion-gate-task-select"
+                      id={isViewVisible ? 'companion-gate-task-select' : undefined}
                       data-testid="companion-gate-task-select"
                       value={selectedTask.id}
                       onChange={(event) => setTaskChoice({ paneId, taskId: event.target.value })}

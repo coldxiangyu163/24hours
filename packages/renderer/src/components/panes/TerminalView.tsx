@@ -529,6 +529,7 @@ export function TerminalView({
 
   const [isFileDragOver, setIsFileDragOver] = useState<boolean>(false);
   const [isReplaying, setIsReplaying] = useState<boolean>(false);
+  const [webglRetryNonce, setWebglRetryNonce] = useState<number>(0);
 
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
@@ -1866,6 +1867,7 @@ export function TerminalView({
     }
 
     let cancelled = false;
+    let unsubscribeSlotAvailable: (() => void) | null = null;
     webglAttachPendingRef.current = true;
     const rafId = window.requestAnimationFrame(() => {
       if (
@@ -1919,10 +1921,28 @@ export function TerminalView({
         },
       });
       if (!acquired) {
-        // All pool slots are currently occupied by visible panes: stay on DOM cleanly without thrashing.
+        // All pool slots are currently occupied by visible panes: stay on DOM cleanly without
+        // thrashing, and subscribe for automatic WebGL promotion once a slot frees or hides.
         webglAttachPendingRef.current = false;
         syncWin32WebglGlyphRescaling(false);
         scheduleFitRef.current?.();
+        if (!cancelled) {
+          unsubscribeSlotAvailable = webglContextPool.onSlotAvailable(() => {
+            if (
+              cancelled ||
+              termRef.current !== term ||
+              webglAddonRef.current ||
+              !effectivelyVisibleRef.current ||
+              wsClient.isPtyStreamingPaused() ||
+              !webglContextPool.hasEvictableOrFreeSlot()
+            ) {
+              return;
+            }
+            unsubscribeSlotAvailable?.();
+            unsubscribeSlotAvailable = null;
+            setWebglRetryNonce((prev) => prev + 1);
+          });
+        }
         return;
       }
 
@@ -1979,6 +1999,8 @@ export function TerminalView({
       cancelled = true;
       webglAttachPendingRef.current = false;
       window.cancelAnimationFrame(rafId);
+      unsubscribeSlotAvailable?.();
+      unsubscribeSlotAvailable = null;
     };
   }, [
     paneId,
@@ -1988,6 +2010,7 @@ export function TerminalView({
     isStreamingPaused,
     terminalRenderer,
     devicePixelRatio,
+    webglRetryNonce,
   ]);
 
   const refreshSearchDecorations = useEffectEvent((term: Terminal) => {
