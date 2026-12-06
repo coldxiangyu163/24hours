@@ -14,6 +14,7 @@ import {
 import { APP_NAME } from '@24hours/shared';
 import type { DesktopLocale, NavigateView } from '../shared/ipc.js';
 import { isHeadlessSession } from './headless.js';
+import { presentWindow } from './windowState.js';
 
 export function normalizeDesktopLocale(raw?: string | null): DesktopLocale {
   if (typeof raw !== 'string') return 'en';
@@ -570,6 +571,8 @@ export interface TrayCallbacks {
   windowsNoWindowPollIntervalMs?: number;
   getMainWindow: () => BrowserWindow | null;
   ensureMainWindow: () => BrowserWindow;
+  showMainWindow?: () => BrowserWindow;
+  hideMainWindow?: () => void;
   onNavigate: (view: NavigateView) => void;
   onQuit?: () => void;
 }
@@ -590,13 +593,19 @@ export function buildTrayMenuTemplate(
   const strings = getTrayStrings(locale);
 
   const showWindow = () => {
+    if (callbacks.showMainWindow) {
+      callbacks.showMainWindow();
+      return;
+    }
     const win = callbacks.ensureMainWindow();
-    if (!win.isVisible()) win.show();
-    if (win.isMinimized()) win.restore();
-    win.focus();
+    presentWindow(win);
   };
 
   const hideWindow = () => {
+    if (callbacks.hideMainWindow) {
+      callbacks.hideMainWindow();
+      return;
+    }
     const win = callbacks.getMainWindow();
     if (win && !win.isDestroyed()) {
       win.hide();
@@ -851,19 +860,21 @@ export function createAppTray(callbacks: TrayCallbacks): AppTrayHandle | null {
       const isCrashed = Boolean(
         win && typeof win.webContents?.isCrashed === 'function' && win.webContents.isCrashed(),
       );
-      if (win && !win.isDestroyed() && !isCrashed) {
-        if (win.isVisible() && !win.isMinimized()) {
-          win.hide();
+      if (win && !win.isDestroyed() && !isCrashed && win.isVisible() && !win.isMinimized()) {
+        if (callbacks.hideMainWindow) {
+          callbacks.hideMainWindow();
         } else {
-          win.show();
-          win.restore();
-          win.focus();
+          win.hide();
         }
+        return;
+      }
+
+      if (callbacks.showMainWindow) {
+        callbacks.showMainWindow();
       } else {
-        const nextWin = callbacks.ensureMainWindow();
-        if (!nextWin.isVisible()) nextWin.show();
-        if (nextWin.isMinimized()) nextWin.restore();
-        nextWin.focus();
+        const nextWin =
+          win && !win.isDestroyed() && !isCrashed ? win : callbacks.ensureMainWindow();
+        presentWindow(nextWin);
       }
     };
 
