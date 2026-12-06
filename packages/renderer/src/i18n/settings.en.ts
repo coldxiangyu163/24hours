@@ -91,6 +91,7 @@ export const SETTINGS_EN = {
   'theme.preset.nord': 'Nord',
   'theme.preset.gruvbox-dark': 'Gruvbox Dark',
   'theme.preset.dark': 'Carbon Dark',
+  'theme.preset.obsidian': 'Obsidian',
   'theme.preset.light': 'Paper Light',
   'theme.preset.everforest-light': 'Everforest Light',
   'settings.general.typography': 'Typography',

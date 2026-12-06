@@ -785,7 +785,7 @@ export function TerminalView({
       fontSize: initialState.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE,
       fontWeight: initialFontWeights.fontWeight,
       fontWeightBold: initialFontWeights.fontWeightBold,
-      lineHeight: 1.24,
+      lineHeight: 1.16,
       customGlyphs: true,
       cursorBlink: effectivelyVisibleRef.current,
       cursorStyle: 'bar',

@@ -378,7 +378,7 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       expect(terminal.options.fontSize).toBe(14);
       expect(terminal.options.fontWeight).toBe(500);
       expect(terminal.options.fontWeightBold).toBe(700);
-      expect(terminal.options.lineHeight).toBe(1.24);
+      expect(terminal.options.lineHeight).toBe(1.16);
       expect(terminal.options.customGlyphs).toBe(true);
       expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
 
@@ -494,7 +494,7 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
         expect(terminal.options.fontWeight).toBe(400);
         expect(terminal.options.fontWeightBold).toBe(700);
         expect(terminal.options.customGlyphs).toBe(true);
-        expect(terminal.options.lineHeight).toBe(1.24);
+        expect(terminal.options.lineHeight).toBe(1.16);
         expect(terminal.options.rescaleOverlappingGlyphs).toBe(false);
       }
     } finally {

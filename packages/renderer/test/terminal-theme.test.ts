@@ -97,7 +97,7 @@ it('recolors one mounted terminal and its live search while preserving the hit, 
     const viewport = term.buffer.active.viewportY;
     expect(viewport).toBeGreaterThan(3);
 
-    for (const id of ['dark', 'everforest-dark', 'nord', 'everforest-light'] as const) {
+    for (const id of ['dark', 'obsidian', 'everforest-dark', 'nord', 'everforest-light'] as const) {
       await act(() => useAppStore.getState().setThemePreset(id));
       const decorations = getSearchDecorations(id);
       expect(term.options.theme).toEqual(getThemePreset(id).xtermTheme);
