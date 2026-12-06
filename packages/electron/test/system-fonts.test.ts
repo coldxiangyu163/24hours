@@ -198,6 +198,33 @@ describe('systemFonts three-platform discovery & IPC exposure', () => {
     expect(second).not.toContain('Mutated Font Name');
   });
 
+  it('does not cache empty results after a transient discovery failure and caches once recovered', async () => {
+    let attempt = 0;
+    const flakyExec = vi.fn<SystemFontExecRunner>(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        throw new Error('transient fc-list timeout');
+      }
+      return { stdout: 'Fira Code\nJetBrains Mono\n' };
+    });
+
+    // First scan fails transiently -> returns [] without poisoning cache
+    const first = await listSystemFonts({ platform: 'linux', execFile: flakyExec, useCache: true });
+    expect(first).toEqual([]);
+    expect(flakyExec).toHaveBeenCalledTimes(1);
+
+    // Second scan retries, recovers font list, and populates cache
+    const second = await listSystemFonts({ platform: 'linux', execFile: flakyExec, useCache: true });
+    expect(second).toEqual(['Fira Code', 'JetBrains Mono']);
+    expect(flakyExec).toHaveBeenCalledTimes(2);
+
+    // Third scan hits cache without invoking execFile again and returns a defensive clone
+    second.push('Injected Mutation');
+    const third = await listSystemFonts({ platform: 'linux', execFile: flakyExec, useCache: true });
+    expect(third).toEqual(['Fira Code', 'JetBrains Mono']);
+    expect(flakyExec).toHaveBeenCalledTimes(2);
+  });
+
   it('exposes listSystemFonts on preload bridge forwarding to IPC_CHANNELS.FONTS_LIST', async () => {
     const bridge = exposedBridges.get('twentyFourHours') as TwentyFourHoursBridge;
     expect(bridge).toBeDefined();

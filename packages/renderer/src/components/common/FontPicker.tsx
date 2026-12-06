@@ -388,6 +388,9 @@ export function FontPicker({
         break;
       }
       case 'Tab': {
+        // Restore focus to the in-flow trigger before closing the body portal without
+        // preventDefault(), so native Tab / Shift+Tab continues to the adjacent control.
+        triggerRef.current?.focus({ preventScroll: true });
         closePopover(false);
         break;
       }
@@ -473,7 +476,7 @@ export function FontPicker({
           <div
             ref={popupRef}
             data-testid={`${testId}-popover`}
-            className="fixed z-[var(--z-overlay)] flex flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-xs shadow-lg"
+            className="fixed z-[var(--z-overlay)] flex flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-xs shadow-lg forced-colors:border-[CanvasText]"
           >
             <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2">
               <Search
@@ -585,7 +588,7 @@ export function FontPicker({
                           onClick={() => selectFont(option.value)}
                           className={`flex min-h-11 sm:min-h-8 cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 transition-colors ${
                             isActive
-                              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] forced-colors:outline forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]'
                               : 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/65'
                           }`}
                         >

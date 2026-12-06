@@ -37,6 +37,7 @@ export interface ListSystemFontsOptions {
   readdir?: (dirPath: string) => Promise<string[]>;
   homeDir?: string;
   bypassCache?: boolean;
+  useCache?: boolean;
 }
 
 export function normalizeSystemFontList(rawNames: Iterable<string>): string[] {
@@ -232,12 +233,12 @@ export function clearSystemFontCache(): void {
 }
 
 export async function listSystemFonts(options: ListSystemFontsOptions = {}): Promise<string[]> {
-  const useCache =
-    !options.bypassCache &&
+  const defaultCacheable =
     options.platform === undefined &&
     options.execFile === undefined &&
     options.readdir === undefined &&
     options.homeDir === undefined;
+  const useCache = !options.bypassCache && (options.useCache ?? defaultCacheable);
 
   if (useCache && cachedFonts !== null) {
     return [...cachedFonts];
@@ -275,7 +276,9 @@ export async function listSystemFonts(options: ListSystemFontsOptions = {}): Pro
   inflightScan = scanPromise;
   try {
     const result = await scanPromise;
-    cachedFonts = result;
+    if (result.length > 0) {
+      cachedFonts = result;
+    }
     return [...result];
   } finally {
     if (inflightScan === scanPromise) {

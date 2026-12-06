@@ -1650,6 +1650,7 @@ export function TerminalView({
         notifyFitMismatch(null);
       }
       scheduleFitRef.current = null;
+      fitWithFreshMetricsRef.current = null;
       cancelPendingResizeRef.current = null;
       pauseForHideRef.current = null;
       restoreSavedScrollRef.current = null;
@@ -1842,7 +1843,7 @@ export function TerminalView({
 
     term.options.fontFamily = nextFontCss;
     term.clearTextureAtlas?.();
-    scheduleFitRef.current?.();
+    fitWithFreshMetricsRef.current?.();
     if (term.rows > 0) {
       term.refresh(0, term.rows - 1);
     }

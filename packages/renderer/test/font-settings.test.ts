@@ -300,6 +300,57 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     expect(useAppStore.getState().terminalFontFamily).toBe('Geist Mono');
   });
 
+  it('restores trigger focus before closing on Tab/Shift+Tab without preventDefault and keeps forced-colors outline on active option', () => {
+    delete window.twentyFourHours;
+    act(() => root.render(createElement(GeneralSection)));
+
+    const uiTrigger = host.querySelector<HTMLButtonElement>('[data-testid="ui-font-trigger"]')!;
+
+    // Open UI Font picker and check active option forced-colors outline + ArrowDown progression
+    act(() => uiTrigger.click());
+    const popover = document.body.querySelector<HTMLElement>('[data-testid="ui-font-popover"]')!;
+    const search = document.body.querySelector<HTMLInputElement>('[data-testid="ui-font-search"]')!;
+    expect(document.activeElement).toBe(search);
+
+    const firstActive = popover.querySelector<HTMLElement>('[role="option"][data-active="true"]')!;
+    expect(firstActive.className).toContain('forced-colors:outline');
+    expect(firstActive.className).toContain('forced-colors:outline-[Highlight]');
+
+    act(() => {
+      search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    });
+    const nextActive = popover.querySelector<HTMLElement>('[role="option"][data-active="true"]')!;
+    expect(nextActive.dataset.fontValue).toBe('Inter');
+    expect(nextActive.className).toContain('forced-colors:outline-[Highlight]');
+
+    // Forward Tab synchronously focuses trigger without preventDefault so native Tab order continues cleanly
+    const tabEvent = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    act(() => {
+      search.dispatchEvent(tabEvent);
+    });
+    expect(tabEvent.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(uiTrigger);
+    expect(document.body.querySelector('[data-testid="ui-font-popover"]')).toBeNull();
+
+    // Shift+Tab behaves symmetrically
+    act(() => uiTrigger.click());
+    const searchAgain = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="ui-font-search"]',
+    )!;
+    const shiftTabEvent = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      searchAgain.dispatchEvent(shiftTabEvent);
+    });
+    expect(shiftTabEvent.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(uiTrigger);
+    expect(document.body.querySelector('[data-testid="ui-font-popover"]')).toBeNull();
+  });
+
   it('hot-reloads TerminalView fontFamily without recreating PTY while preserving Windows dark optical weight', async () => {
     window.twentyFourHours = { isElectron: true, platform: 'win32' };
     let frameId = 0;
