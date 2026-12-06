@@ -894,4 +894,124 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
     expect(h3.outputHash).not.toBe(h1.outputHash);
     expect(i3.outputHash).not.toBe(i1.outputHash);
   });
+
+  it('R4: preserves alternate-screen custom tab stops across 80 -> 40 -> hibernate -> wake -> 80 identically to a continuous terminal', async () => {
+    const setupAltSeq = '\x1b[?1049h\x1b[H\x1b[3g\x1b[61G\x1bH\x1b[1Galt-ready\r\n';
+    const probeSeq = `${'X'.repeat(55)}\tY`;
+
+    // Continuous reference terminal in alternate screen (never hibernates)
+    const refTerm = new xtermHeadless.Terminal({
+      cols: 80,
+      rows: 10,
+      scrollback: 200,
+      allowProposedApi: true,
+    });
+    terminals.push(refTerm);
+    await new Promise<void>((r) => refTerm.write(setupAltSeq, r));
+    refTerm.resize(40, 10);
+    refTerm.resize(80, 10);
+    await new Promise<void>((r) => refTerm.write(probeSeq, r));
+    expect(refTerm.buffer.active.type).toBe('alternate');
+    const expectedLine = (refTerm.buffer.active.getLine(1)?.translateToString(true) ?? '').trimEnd();
+    expect(expectedLine.indexOf('Y')).toBe(60);
+
+    // Hibernated TerminalMirror across the exact same alternate-screen 80 -> 40 -> hibernate -> wake -> 80 flow
+    const mirror = new TerminalMirror('pane-r4-alt-wide-tabs', 80, 10, 0);
+    mirrors.push(mirror);
+    mirror.write(setupAltSeq, 1);
+    mirror.resize(40, 10);
+    const snapAt40 = await mirror.snapshot(1);
+    expect(snapAt40).not.toBeNull();
+    expect(mirror.hibernate()).toBe(true);
+    expect(mirror.isMaterialized).toBe(false);
+
+    // Expand back to 80 while dormant, write tab-aligned payload on alternate screen, and read visible viewport
+    mirror.resize(80, 10);
+    mirror.write(probeSeq, 2);
+    const visible = await mirror.readLines(2, { mode: 'visible' });
+    expect(visible).not.toBeNull();
+    const actualLine = visible![1]!;
+    expect(actualLine).toBe(expectedLine);
+    expect(actualLine.indexOf('Y')).toBe(60);
+  });
+
+  it('R4: >2 MiB http_poll and URL issue_poll ignore 5000+ bytes of mixed CRLF/space/tab trailing whitespace via liveHasher.copy() and trigger on real tail changes', async () => {
+    const baseBody = `{"payload":"${'Q'.repeat(2 * 1024 * 1024)}"}`;
+    // 6000 bytes of alternating CRLF / space / tab (> 4096 distinct runs!)
+    const hugeMixedTrailingWs = ' \t\r\n'.repeat(1500);
+    let currentBody = baseBody;
+    const srv = createHttpServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(currentBody);
+    });
+    httpServers.push(srv);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const addr = srv.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    const repoDir = createTempGitRepo('24h-r4-patrol-copy-');
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      authToken: '',
+      dbPath: ':memory:',
+      dataDir: join(repoDir, '.data'),
+      enableAutoStartPanes: false,
+      enablePatrolScheduler: false,
+    });
+    daemons.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'r4-patrol-copy-ws',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: false,
+      autoStartPanes: false,
+      panes: [],
+    });
+
+    const httpPatrol = daemon.store.createPatrol(ws.id, {
+      name: 'R4 Large HTTP CopyHash Patrol',
+      kind: 'http_poll',
+      url: `http://127.0.0.1:${port}/http`,
+      intervalSeconds: 60,
+      enabled: true,
+      createTaskOnTrigger: false,
+      wakePaneOnTrigger: false,
+      dedupWindowSeconds: 0,
+    });
+    const issueUrlPatrol = daemon.store.createPatrol(ws.id, {
+      name: 'R4 Large Issue URL CopyHash Patrol',
+      kind: 'issue_poll',
+      url: `http://127.0.0.1:${port}/issues`,
+      intervalSeconds: 60,
+      enabled: true,
+      createTaskOnTrigger: false,
+      wakePaneOnTrigger: false,
+      dedupWindowSeconds: 0,
+    });
+
+    const h1 = await daemon.patrolEngine.runPatrol(ws.id, httpPatrol.id);
+    const i1 = await daemon.patrolEngine.runPatrol(ws.id, issueUrlPatrol.id);
+    expect(h1.outcome).toBe('triggered');
+    expect(i1.outcome).toBe('triggered');
+
+    // Append 6,000 bytes of alternating spaces/tabs/CRLF -> hashes MUST remain identical & quiet!
+    currentBody = `${hugeMixedTrailingWs}${baseBody}${hugeMixedTrailingWs}`;
+    const h2 = await daemon.patrolEngine.runPatrol(ws.id, httpPatrol.id);
+    const i2 = await daemon.patrolEngine.runPatrol(ws.id, issueUrlPatrol.id);
+    expect(h2.outcome).toBe('quiet');
+    expect(i2.outcome).toBe('quiet');
+    expect(h2.outputHash).toBe(h1.outputHash);
+    expect(i2.outputHash).toBe(i1.outputHash);
+
+    // Append a real non-whitespace tail byte after the 6,000-byte whitespace block -> MUST trigger!
+    currentBody = `${baseBody}${hugeMixedTrailingWs}!`;
+    const h3 = await daemon.patrolEngine.runPatrol(ws.id, httpPatrol.id);
+    const i3 = await daemon.patrolEngine.runPatrol(ws.id, issueUrlPatrol.id);
+    expect(h3.outcome).toBe('triggered');
+    expect(i3.outcome).toBe('triggered');
+    expect(h3.outputHash).not.toBe(h1.outputHash);
+    expect(i3.outputHash).not.toBe(i1.outputHash);
+  });
 });

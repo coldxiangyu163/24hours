@@ -240,55 +240,29 @@ export class PatrolEngine {
       const previewChunks: Buffer[] = [];
       let previewBytes = 0;
       let truncated = false;
-      let seenContent = false;
       const decoder = new StringDecoder('utf8');
-      const hasher = createHash('sha256');
-      // Run-length encoded pending trailing whitespace: strictly O(1) memory even for huge
-      // whitespace runs, flushed verbatim if non-whitespace follows, discarded at EOF to match
-      // `sha256(fullText.trim())` identically across the 2 MiB boundary.
-      const pendingWsRuns: Array<{ ch: string; count: number }> = [];
-      const appendPendingWs = (ws: string) => {
-        for (let i = 0; i < ws.length; i += 1) {
-          const ch = ws[i]!;
-          const last = pendingWsRuns[pendingWsRuns.length - 1];
-          if (last && last.ch === ch) {
-            last.count += 1;
-          } else {
-            if (pendingWsRuns.length >= 4096) flushPendingWs();
-            pendingWsRuns.push({ ch, count: 1 });
-          }
-        }
-      };
-      const flushPendingWs = () => {
-        if (pendingWsRuns.length === 0) return;
-        const CHUNK_CHARS = 8192;
-        for (const run of pendingWsRuns) {
-          let remaining = run.count;
-          while (remaining > 0) {
-            const take = Math.min(remaining, CHUNK_CHARS);
-            hasher.update(run.ch.repeat(take), 'utf8');
-            remaining -= take;
-          }
-        }
-        pendingWsRuns.length = 0;
-      };
+      // Strictly O(1) (~200 B) streaming equivalent of `sha256(fullText.trim())`:
+      // `liveHasher` absorbs interior & trailing whitespace as chunks arrive, while
+      // `committedHasher` snapshots `liveHasher.copy()` immediately after every non-whitespace
+      // segment so arbitrary trailing whitespace (even multi-MB mixed CRLF/space/tab) is ignored at EOF.
+      const liveHasher = createHash('sha256');
+      const hashState: { committed: ReturnType<typeof createHash> | null } = { committed: null };
       const feedDecoded = (piece: string) => {
         if (!piece) return;
         let working = piece;
-        if (!seenContent) {
+        if (!hashState.committed) {
           working = working.trimStart();
           if (working.length === 0) return;
-          seenContent = true;
         }
         const trimmedEnd = working.trimEnd();
         if (trimmedEnd.length === 0) {
-          appendPendingWs(working);
+          liveHasher.update(working, 'utf8');
           return;
         }
-        flushPendingWs();
-        hasher.update(trimmedEnd, 'utf8');
+        liveHasher.update(trimmedEnd, 'utf8');
+        hashState.committed = liveHasher.copy();
         if (trimmedEnd.length < working.length) {
-          appendPendingWs(working.slice(trimmedEnd.length));
+          liveHasher.update(working.slice(trimmedEnd.length), 'utf8');
         }
       };
       try {
@@ -315,10 +289,13 @@ export class PatrolEngine {
         reader.releaseLock();
       }
       const text = Buffer.concat(previewChunks, previewBytes).toString('utf8');
+      const seenContent = hashState.committed !== null;
       return {
         text,
         truncated,
-        ...(truncated && seenContent ? { fullStreamHash: hasher.digest('hex') } : {}),
+        ...(truncated && hashState.committed
+          ? { fullStreamHash: hashState.committed.digest('hex') }
+          : {}),
         hasNonEmptyOutput: seenContent || text.trim().length > 0,
       };
     };

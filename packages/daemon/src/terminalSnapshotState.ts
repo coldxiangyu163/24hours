@@ -21,15 +21,29 @@ interface BufferState {
   saved?: SavedCursor;
 }
 
+interface InternalBufferWithTabs {
+  tabs?: Record<number, boolean>;
+}
+
 interface InternalBufferTabsCarrier {
   _core?: {
     _bufferService?: {
       buffers?: {
-        normal?: { tabs?: Record<number, boolean> };
-        alternate?: { tabs?: Record<number, boolean> };
+        normal?: InternalBufferWithTabs;
+        alt?: InternalBufferWithTabs;
+        alternate?: InternalBufferWithTabs;
       };
     };
   };
+}
+
+function getInternalBuffer(
+  terminal: Terminal,
+  type: IBuffer['type'],
+): InternalBufferWithTabs | undefined {
+  const buffers = (terminal as unknown as InternalBufferTabsCarrier)._core?._bufferService?.buffers;
+  if (!buffers) return undefined;
+  return type === 'alternate' ? (buffers.alt ?? buffers.alternate) : buffers.normal;
 }
 
 export interface OverflowTabStops {
@@ -42,8 +56,6 @@ export interface OverflowTabStops {
  * resize so expanding back restores them). Returns `undefined` when none exist.
  */
 export function captureOverflowTabStops(terminal: Terminal): OverflowTabStops | undefined {
-  const buffers = (terminal as unknown as InternalBufferTabsCarrier)._core?._bufferService?.buffers;
-  if (!buffers) return undefined;
   const minCol = terminal.cols;
   const collect = (tabs?: Record<number, boolean>): number[] | undefined => {
     if (!tabs) return undefined;
@@ -59,8 +71,8 @@ export function captureOverflowTabStops(terminal: Terminal): OverflowTabStops | 
     cols.sort((a, b) => a - b);
     return cols;
   };
-  const normal = collect(buffers.normal?.tabs);
-  const alternate = collect(buffers.alternate?.tabs);
+  const normal = collect(getInternalBuffer(terminal, 'normal')?.tabs);
+  const alternate = collect(getInternalBuffer(terminal, 'alternate')?.tabs);
   if (!normal && !alternate) return undefined;
   return {
     ...(normal ? { normal } : {}),
@@ -77,16 +89,16 @@ export function restoreOverflowTabStops(
   overflow: OverflowTabStops | undefined,
 ): void {
   if (!overflow) return;
-  const buffers = (terminal as unknown as InternalBufferTabsCarrier)._core?._bufferService?.buffers;
-  if (!buffers) return;
-  if (overflow.normal && buffers.normal?.tabs) {
+  const normalTabs = getInternalBuffer(terminal, 'normal')?.tabs;
+  if (overflow.normal && normalTabs) {
     for (const col of overflow.normal) {
-      buffers.normal.tabs[col] = true;
+      normalTabs[col] = true;
     }
   }
-  if (overflow.alternate && buffers.alternate?.tabs) {
+  const alternateTabs = getInternalBuffer(terminal, 'alternate')?.tabs;
+  if (overflow.alternate && alternateTabs) {
     for (const col of overflow.alternate) {
-      buffers.alternate.tabs[col] = true;
+      alternateTabs[col] = true;
     }
   }
 }
@@ -269,8 +281,7 @@ export class TerminalSnapshotState {
   }
 
   private serializeCustomTabStops(type: IBuffer['type']): string {
-    const tabs = (this.terminal as unknown as InternalBufferTabsCarrier)._core?._bufferService
-      ?.buffers?.[type]?.tabs;
+    const tabs = getInternalBuffer(this.terminal, type)?.tabs;
     if (!tabs) return '';
 
     const cols = this.terminal.cols;
