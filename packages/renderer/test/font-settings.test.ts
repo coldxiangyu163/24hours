@@ -351,6 +351,95 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     expect(document.body.querySelector('[data-testid="ui-font-popover"]')).toBeNull();
   });
 
+  it('renders dedicated Typography card with 2 paired rows, WYSIWYG previews, zero fake-input/code leaks, uniform h-8 controls, and independent semantic resets in en and zh-CN', () => {
+    delete window.twentyFourHours;
+    useAppStore.setState({
+      locale: 'zh-CN',
+      uiFontFamily: 'Inter',
+      uiFontSize: 15,
+      terminalFontFamily: 'Geist Mono',
+      terminalFontSize: 16,
+    });
+
+    act(() => root.render(createElement(GeneralSection)));
+
+    const typographySection = host.querySelector<HTMLElement>('[data-testid="typography-section"]')!;
+    const typographyCard = host.querySelector<HTMLElement>('[data-testid="typography-card"]')!;
+    expect(typographySection).not.toBeNull();
+    expect(typographySection.textContent).toContain('字体与排版');
+    expect(typographyCard.children).toHaveLength(2);
+
+    // No grey fake-input preview boxes or leaked sample/code strings anywhere
+    expect(host.querySelector('[data-testid="ui-font-preview"]')).toBeNull();
+    expect(host.querySelector('[data-testid="terminal-font-preview"]')).toBeNull();
+    expect(host.textContent).not.toContain('const ready = true');
+    expect(host.textContent).not.toContain('24hours 工作台');
+    expect(host.textContent).not.toContain('AaBb');
+    expect(host.textContent).not.toContain('01=>');
+
+    // Paired rows contain both font picker + font-size stepper and accurate default hints
+    const uiRow = host.querySelector<HTMLElement>('[data-testid="ui-font-row"]')!;
+    const termRow = host.querySelector<HTMLElement>('[data-testid="terminal-font-row"]')!;
+    expect(uiRow.textContent).toContain('Geist · 12px');
+    expect(termRow.textContent).toContain('JetBrains Mono · 14px');
+    expect(uiRow.querySelector('[data-testid="ui-font-size-value"]')?.textContent).toBe('15px');
+    expect(termRow.querySelector('[data-testid="font-size-value"]')?.textContent).toBe('16px');
+
+    // WYSIWYG inline font-family on triggers
+    const uiValueEl = host.querySelector<HTMLElement>('[data-testid="ui-font-value"]')!;
+    const termValueEl = host.querySelector<HTMLElement>('[data-testid="terminal-font-value"]')!;
+    expect(uiValueEl.style.fontFamily).toContain('Inter');
+    expect(termValueEl.style.fontFamily).toContain('Geist Mono');
+
+    // Uniform h-8 control height and semantic zh-CN reset labels positioned before triggers
+    const uiTrigger = host.querySelector<HTMLButtonElement>('[data-testid="ui-font-trigger"]')!;
+    const termTrigger = host.querySelector<HTMLButtonElement>('[data-testid="terminal-font-trigger"]')!;
+    const uiFontReset = host.querySelector<HTMLButtonElement>('[data-testid="ui-font-reset"]')!;
+    const uiSizeReset = host.querySelector<HTMLButtonElement>('[data-testid="ui-font-size-reset"]')!;
+    const termFontReset = host.querySelector<HTMLButtonElement>('[data-testid="terminal-font-reset"]')!;
+    const termSizeReset = host.querySelector<HTMLButtonElement>('[data-testid="font-size-reset"]')!;
+    expect(uiTrigger.className).toContain('h-8');
+    expect(termTrigger.className).toContain('h-8');
+    expect(uiFontReset.textContent).toBe('重置字体');
+    expect(uiSizeReset.textContent).toBe('重置字号');
+    expect(termFontReset.textContent).toBe('重置字体');
+    expect(termSizeReset.textContent).toBe('重置字号');
+    expect(
+      Boolean(uiFontReset.compareDocumentPosition(uiTrigger) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(
+      Boolean(uiSizeReset.compareDocumentPosition(uiTrigger) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // Dropdown renders each font name in its own fontFamily without AaBb/01=> snippets,
+    // while custom "Use ..." action stays clean UI font
+    act(() => termTrigger.click());
+    const popover = document.body.querySelector<HTMLElement>('[data-testid="terminal-font-popover"]')!;
+    expect(popover.textContent).not.toContain('01=>');
+    expect(popover.textContent).not.toContain('AaBb');
+    const jbOpt = popover.querySelector<HTMLElement>('[data-font-value="JetBrains Mono"]')!;
+    const jbSpan = jbOpt.querySelector('span')!;
+    expect(jbSpan.style.fontFamily).toContain('JetBrains Mono');
+
+    const termSearch = document.body.querySelector<HTMLInputElement>('[data-testid="terminal-font-search"]')!;
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      valueSetter.call(termSearch, 'My Custom Mono');
+      termSearch.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const customOpt = document.body.querySelector<HTMLElement>('[data-testid="terminal-font-use-custom"]')!;
+    expect(customOpt.querySelector('span')!.style.fontFamily).toBe('');
+    act(() => termSearch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+
+    // Verify symmetric English labels & resets
+    act(() => useAppStore.setState({ locale: 'en' }));
+    expect(typographySection.textContent).toContain('Typography');
+    expect(uiRow.textContent).toContain('Default: Geist · 12px.');
+    expect(termRow.textContent).toContain('Default: JetBrains Mono · 14px.');
+    expect(host.querySelector('[data-testid="ui-font-reset"]')?.textContent).toBe('Reset font');
+    expect(host.querySelector('[data-testid="ui-font-size-reset"]')?.textContent).toBe('Reset size');
+  });
+
   it('hot-reloads TerminalView fontFamily without recreating PTY while preserving Windows dark optical weight', async () => {
     window.twentyFourHours = { isElectron: true, platform: 'win32' };
     let frameId = 0;

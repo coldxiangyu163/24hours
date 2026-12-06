@@ -18,86 +18,175 @@ import {
   RECOMMENDED_UI_FONTS,
   TERMINAL_FONT_PRESETS,
   UI_FONT_PRESETS,
+  type FontPreset,
 } from '../../utils/fonts';
 import { FontPicker } from '../common/FontPicker';
 import { Switch } from '../common/Switch';
 import { THEME_GROUPS, ThemePreview } from '../common/ThemePreview';
 
-interface FontSizeSettingProps {
+interface TypographyRowProps {
+  kind: 'ui' | 'terminal';
   label: string;
   hint: string;
-  value: number;
-  min: number;
-  max: number;
+  fontValue: string;
+  defaultFontValue: string;
+  presets: readonly FontPreset[];
+  recommendedFonts: readonly string[];
+  systemFonts: readonly string[];
+  loadingSystemFonts: boolean;
+  hasSystemFontsBridge: boolean;
+  fontTestId: string;
+  fontResetAriaLabel: string;
+  onFontChange: (fontName: string) => void;
+  onResetFont: () => void;
+  sizeLabel: string;
+  sizeValue: number;
+  sizeMin: number;
+  sizeMax: number;
   defaultSize: number;
-  testId: string;
-  decreaseLabel: string;
-  increaseLabel: string;
-  resetLabel?: string;
-  adjust: (delta: number) => void;
-  reset: () => void;
+  sizeTestId: string;
+  sizeDecreaseLabel: string;
+  sizeIncreaseLabel: string;
+  sizeResetAriaLabel: string;
+  onAdjustSize: (delta: number) => void;
+  onResetSize: () => void;
 }
 
 const fontSizeButtonClass =
-  'inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-40';
+  'inline-flex h-full w-8 shrink-0 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-40';
 
-function FontSizeSetting({
-  label, hint, value, min, max, defaultSize, testId, decreaseLabel, increaseLabel, resetLabel, adjust, reset,
-}: FontSizeSettingProps) {
+const typographyResetButtonClass =
+  'inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md px-2 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 pointer-coarse:min-h-11';
+
+function TypographyRow({
+  kind,
+  label,
+  hint,
+  fontValue,
+  defaultFontValue,
+  presets,
+  recommendedFonts,
+  systemFonts,
+  loadingSystemFonts,
+  hasSystemFontsBridge,
+  fontTestId,
+  fontResetAriaLabel,
+  onFontChange,
+  onResetFont,
+  sizeLabel,
+  sizeValue,
+  sizeMin,
+  sizeMax,
+  defaultSize,
+  sizeTestId,
+  sizeDecreaseLabel,
+  sizeIncreaseLabel,
+  sizeResetAriaLabel,
+  onAdjustSize,
+  onResetSize,
+}: TypographyRowProps) {
   const { t } = useI18n();
+  const fontTriggerRef = useRef<HTMLButtonElement>(null);
   const decreaseRef = useRef<HTMLButtonElement>(null);
   const increaseRef = useRef<HTMLButtonElement>(null);
+  const isDefaultFont = fontValue.toLowerCase() === defaultFontValue.toLowerCase();
+  const isDefaultSize = sizeValue === defaultSize;
+  const hasResets = !isDefaultFont || !isDefaultSize;
+
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3.5">
-      <div className="min-w-0 flex-1 basis-48">
+    <div
+      data-testid={`${fontTestId}-row`}
+      className="flex flex-col gap-2.5 px-4 py-3.5 @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-4"
+    >
+      <div className="min-w-0 flex-1">
         <div className="text-xs font-medium text-[var(--text-primary)]">{label}</div>
-        <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">{hint}</p>
+        <p className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">{hint}</p>
       </div>
-      <div className="flex max-w-full flex-wrap items-center gap-2" role="group" aria-label={label}>
-        {value !== defaultSize && (
-          <button
-            type="button"
-            data-testid={`${testId}-reset`}
-            onClick={() => {
-              (value === min ? increaseRef : decreaseRef).current?.focus();
-              reset();
-            }}
-            aria-label={resetLabel}
-            className="cursor-pointer rounded-md px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
-          >
-            {t('settings.general.resetFontSize')}
-          </button>
+
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap">
+        {hasResets && (
+          <div className="flex shrink-0 items-center gap-0.5">
+            {!isDefaultFont && (
+              <button
+                type="button"
+                data-testid={`${fontTestId}-reset`}
+                onClick={() => {
+                  onResetFont();
+                  fontTriggerRef.current?.focus({ preventScroll: true });
+                }}
+                aria-label={fontResetAriaLabel}
+                className={typographyResetButtonClass}
+              >
+                {t('settings.general.resetFont')}
+              </button>
+            )}
+            {!isDefaultSize && (
+              <button
+                type="button"
+                data-testid={`${sizeTestId}-reset`}
+                onClick={() => {
+                  (sizeValue === sizeMin ? increaseRef : decreaseRef).current?.focus();
+                  onResetSize();
+                }}
+                aria-label={sizeResetAriaLabel}
+                className={typographyResetButtonClass}
+              >
+                {t('settings.general.resetFontSize')}
+              </button>
+            )}
+          </div>
         )}
-        <div className="inline-flex items-center overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]">
-          <button
-            type="button"
-            data-testid={`${testId}-decrease`}
-            ref={decreaseRef}
-            disabled={value <= min}
-            onClick={() => adjust(-1)}
-            aria-label={decreaseLabel}
-            className={fontSizeButtonClass}
+
+        <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto sm:shrink-0 sm:flex-nowrap">
+          <FontPicker
+            kind={kind}
+            label={label}
+            value={fontValue}
+            presets={presets}
+            recommendedFonts={recommendedFonts}
+            systemFonts={systemFonts}
+            loadingSystemFonts={loadingSystemFonts}
+            hasSystemFontsBridge={hasSystemFontsBridge}
+            testId={fontTestId}
+            triggerRef={fontTriggerRef}
+            onChange={onFontChange}
+          />
+
+          <div
+            role="group"
+            aria-label={sizeLabel}
+            className="inline-flex h-8 shrink-0 items-center overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pointer-coarse:min-h-11 forced-colors:border-[ButtonText]"
           >
-            <Minus className="size-3.5" aria-hidden="true" />
-          </button>
-          <output
-            data-testid={`${testId}-value`}
-            aria-label={label}
-            className="font-mono-code tabular-nums flex h-7 min-w-[3.25rem] items-center justify-center border-x border-[var(--border-subtle)] px-2 text-xs font-medium text-[var(--text-primary)]"
-          >
-            {value}px
-          </output>
-          <button
-            type="button"
-            data-testid={`${testId}-increase`}
-            ref={increaseRef}
-            disabled={value >= max}
-            onClick={() => adjust(1)}
-            aria-label={increaseLabel}
-            className={fontSizeButtonClass}
-          >
-            <Plus className="size-3.5" aria-hidden="true" />
-          </button>
+            <button
+              type="button"
+              data-testid={`${sizeTestId}-decrease`}
+              ref={decreaseRef}
+              disabled={sizeValue <= sizeMin}
+              onClick={() => onAdjustSize(-1)}
+              aria-label={sizeDecreaseLabel}
+              className={fontSizeButtonClass}
+            >
+              <Minus className="size-3.5" aria-hidden="true" />
+            </button>
+            <output
+              data-testid={`${sizeTestId}-value`}
+              aria-label={sizeLabel}
+              className="font-mono-code tabular-nums flex h-full min-w-[3.25rem] items-center justify-center border-x border-[var(--border-subtle)] px-2 text-xs font-medium text-[var(--text-primary)]"
+            >
+              {sizeValue}px
+            </output>
+            <button
+              type="button"
+              data-testid={`${sizeTestId}-increase`}
+              ref={increaseRef}
+              disabled={sizeValue >= sizeMax}
+              onClick={() => onAdjustSize(1)}
+              aria-label={sizeIncreaseLabel}
+              className={fontSizeButtonClass}
+            >
+              <Plus className="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -418,73 +507,83 @@ export function GeneralSection() {
               ))}
             </div>
           </div>
+        </div>
+      </div>
 
-          <FontPicker
+      {/* Card 2: Typography */}
+      <div data-testid="typography-section" className="space-y-2">
+        <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
+          {t('settings.general.typography')}
+        </h4>
+        <div
+          data-testid="typography-card"
+          className="@container divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+        >
+          <TypographyRow
             kind="ui"
             label={t('settings.general.uiFont')}
-            hint={t('settings.general.uiFontHint')}
-            value={uiFontFamily}
-            defaultValue={DEFAULT_UI_FONT_NAME}
+            hint={t('settings.general.uiFontHint', {
+              font: DEFAULT_UI_FONT_NAME,
+              size: DEFAULT_UI_FONT_SIZE,
+            })}
+            fontValue={uiFontFamily}
+            defaultFontValue={DEFAULT_UI_FONT_NAME}
             presets={UI_FONT_PRESETS}
             recommendedFonts={RECOMMENDED_UI_FONTS}
             systemFonts={systemFonts}
             loadingSystemFonts={systemFontsLoading}
             hasSystemFontsBridge={hasSystemFontsBridge}
-            testId="ui-font"
-            resetLabel={t('settings.general.resetUiFont')}
-            onChange={setUiFontFamily}
-            onReset={resetUiFontFamily}
+            fontTestId="ui-font"
+            fontResetAriaLabel={t('settings.general.resetUiFont')}
+            onFontChange={setUiFontFamily}
+            onResetFont={resetUiFontFamily}
+            sizeLabel={t('settings.general.uiFontSize')}
+            sizeValue={uiFontSize}
+            sizeMin={MIN_UI_FONT_SIZE}
+            sizeMax={MAX_UI_FONT_SIZE}
+            defaultSize={DEFAULT_UI_FONT_SIZE}
+            sizeTestId="ui-font-size"
+            sizeDecreaseLabel={t('settings.general.decreaseUiFontSize')}
+            sizeIncreaseLabel={t('settings.general.increaseUiFontSize')}
+            sizeResetAriaLabel={t('settings.general.resetUiFontSize')}
+            onAdjustSize={adjustUiFontSize}
+            onResetSize={resetUiFontSize}
           />
 
-          <FontPicker
+          <TypographyRow
             kind="terminal"
             label={t('settings.general.terminalFont')}
-            hint={t('settings.general.terminalFontHint')}
-            value={terminalFontFamily}
-            defaultValue={DEFAULT_TERMINAL_FONT_NAME}
+            hint={t('settings.general.terminalFontHint', {
+              font: DEFAULT_TERMINAL_FONT_NAME,
+              size: DEFAULT_TERMINAL_FONT_SIZE,
+            })}
+            fontValue={terminalFontFamily}
+            defaultFontValue={DEFAULT_TERMINAL_FONT_NAME}
             presets={TERMINAL_FONT_PRESETS}
             recommendedFonts={RECOMMENDED_TERMINAL_FONTS}
             systemFonts={systemFonts}
             loadingSystemFonts={systemFontsLoading}
             hasSystemFontsBridge={hasSystemFontsBridge}
-            testId="terminal-font"
-            resetLabel={t('settings.general.resetTerminalFont')}
-            onChange={setTerminalFontFamily}
-            onReset={resetTerminalFontFamily}
-          />
-
-          <FontSizeSetting
-            label={t('settings.general.uiFontSize')}
-            hint={t('settings.general.uiFontSizeHint')}
-            value={uiFontSize}
-            min={MIN_UI_FONT_SIZE}
-            max={MAX_UI_FONT_SIZE}
-            defaultSize={DEFAULT_UI_FONT_SIZE}
-            testId="ui-font-size"
-            decreaseLabel={t('settings.general.decreaseUiFontSize')}
-            increaseLabel={t('settings.general.increaseUiFontSize')}
-            resetLabel={t('settings.general.resetUiFontSize')}
-            adjust={adjustUiFontSize}
-            reset={resetUiFontSize}
-          />
-
-          <FontSizeSetting
-            label={t('settings.general.terminalFontSize')}
-            hint={t('settings.general.terminalFontSizeHint')}
-            value={terminalFontSize}
-            min={MIN_TERMINAL_FONT_SIZE}
-            max={MAX_TERMINAL_FONT_SIZE}
+            fontTestId="terminal-font"
+            fontResetAriaLabel={t('settings.general.resetTerminalFont')}
+            onFontChange={setTerminalFontFamily}
+            onResetFont={resetTerminalFontFamily}
+            sizeLabel={t('settings.general.terminalFontSize')}
+            sizeValue={terminalFontSize}
+            sizeMin={MIN_TERMINAL_FONT_SIZE}
+            sizeMax={MAX_TERMINAL_FONT_SIZE}
             defaultSize={DEFAULT_TERMINAL_FONT_SIZE}
-            testId="font-size"
-            decreaseLabel={t('settings.general.decreaseFontSize')}
-            increaseLabel={t('settings.general.increaseFontSize')}
-            adjust={adjustTerminalFontSize}
-            reset={resetTerminalFontSize}
+            sizeTestId="font-size"
+            sizeDecreaseLabel={t('settings.general.decreaseFontSize')}
+            sizeIncreaseLabel={t('settings.general.increaseFontSize')}
+            sizeResetAriaLabel={t('settings.general.resetTerminalFontSize')}
+            onAdjustSize={adjustTerminalFontSize}
+            onResetSize={resetTerminalFontSize}
           />
         </div>
       </div>
 
-      {/* Card 2: Desktop & Shortcuts */}
+      {/* Card 3: Desktop & Shortcuts */}
       <div className="space-y-2">
         <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
           {t('settings.general.desktopShortcuts')}

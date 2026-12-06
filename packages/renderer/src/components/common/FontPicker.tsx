@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronsUpDown, Search, X } from 'lucide-react';
@@ -20,18 +21,15 @@ import {
 export interface FontPickerProps {
   kind: 'ui' | 'terminal';
   label: string;
-  hint: string;
   value: string;
-  defaultValue: string;
   presets: readonly FontPreset[];
   recommendedFonts: readonly string[];
   systemFonts: readonly string[];
   loadingSystemFonts: boolean;
   hasSystemFontsBridge: boolean;
   testId: string;
-  resetLabel: string;
+  triggerRef?: RefObject<HTMLButtonElement | null>;
   onChange: (fontName: string) => void;
-  onReset: () => void;
 }
 
 type FontGroupId = 'builtIn' | 'system' | 'recommended' | 'custom';
@@ -97,18 +95,15 @@ function placeFontPopup(anchor: HTMLElement, popup: HTMLElement): boolean {
 export function FontPicker({
   kind,
   label,
-  hint,
   value,
-  defaultValue,
   presets,
   recommendedFonts,
   systemFonts,
   loadingSystemFonts,
   hasSystemFontsBridge,
   testId,
-  resetLabel,
+  triggerRef: externalTriggerRef,
   onChange,
-  onReset,
 }: FontPickerProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -118,7 +113,8 @@ export function FontPicker({
 
   const baseId = useId();
   const listId = `${baseId}-listbox`;
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const internalTriggerRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = externalTriggerRef ?? internalTriggerRef;
   const searchInputRef = useRef<HTMLInputElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -397,11 +393,6 @@ export function FontPicker({
     }
   };
 
-  const isDefault = value.toLowerCase() === defaultValue.toLowerCase();
-  const previewSample =
-    kind === 'ui'
-      ? t('settings.general.fontPreviewSampleUi')
-      : t('settings.general.fontPreviewSampleTerminal');
   const activeOptionId = clampedActiveIndex >= 0 ? `${listId}-opt-${clampedActiveIndex}` : undefined;
   const portalTarget =
     open &&
@@ -409,67 +400,34 @@ export function FontPicker({
       triggerRef.current?.ownerDocument.body);
 
   return (
-    <div
-      data-testid={`${testId}-row`}
-      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3.5"
-    >
-      <div className="min-w-0 flex-1 basis-56">
-        <div className="text-xs font-medium text-[var(--text-primary)]">{label}</div>
-        <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">{hint}</p>
-        <div
-          data-testid={`${testId}-preview`}
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        data-testid={`${testId}-trigger`}
+        aria-label={label}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        onClick={() => {
+          if (open) closePopover(false);
+          else openPopover();
+        }}
+        onKeyDown={handleTriggerKeyDown}
+        className="inline-flex h-8 min-w-[9.5rem] flex-1 cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-left text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 pointer-coarse:min-h-11 sm:w-52 sm:min-w-0 sm:flex-none forced-colors:border-[ButtonText]"
+      >
+        <span
+          data-testid={`${testId}-value`}
           style={{ fontFamily: resolvePreviewFont(value) }}
-          className={`mt-1.5 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-2.5 py-1 text-xs leading-5 text-[var(--text-secondary)] ${
-            kind === 'terminal' ? 'font-mono-code' : ''
-          }`}
+          className="min-w-0 truncate"
         >
-          {previewSample}
-        </div>
-      </div>
-
-      <div className="flex w-full max-w-full shrink-0 items-center justify-end gap-2 sm:w-auto">
-        {!isDefault && (
-          <button
-            type="button"
-            data-testid={`${testId}-reset`}
-            onClick={() => {
-              onReset();
-              triggerRef.current?.focus({ preventScroll: true });
-            }}
-            aria-label={resetLabel}
-            className="inline-flex min-h-11 shrink-0 cursor-pointer items-center rounded-md px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 sm:min-h-8"
-          >
-            {t('settings.general.resetFont')}
-          </button>
-        )}
-
-        <button
-          ref={triggerRef}
-          type="button"
-          data-testid={`${testId}-trigger`}
-          aria-label={label}
-          aria-haspopup="listbox"
-          aria-expanded={open}
-          aria-controls={open ? listId : undefined}
-          onClick={() => {
-            if (open) closePopover(false);
-            else openPopover();
-          }}
-          onKeyDown={handleTriggerKeyDown}
-          className="inline-flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 sm:min-h-8 sm:w-56 sm:flex-none"
-        >
-          <span
-            data-testid={`${testId}-value`}
-            className="min-w-0 truncate"
-          >
-            {value}
-          </span>
-          <ChevronsUpDown
-            className="size-3.5 shrink-0 text-[var(--text-muted)]"
-            aria-hidden="true"
-          />
-        </button>
-      </div>
+          {value}
+        </span>
+        <ChevronsUpDown
+          className="size-3.5 shrink-0 text-[var(--text-muted)]"
+          aria-hidden="true"
+        />
+      </button>
 
       {portalTarget &&
         createPortal(
@@ -592,34 +550,30 @@ export function FontPicker({
                               : 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/65'
                           }`}
                         >
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <span className="truncate text-xs font-medium">
-                              {option.isCustomAction
-                                ? t('settings.general.fontUseCustom', { name: option.value })
-                                : option.value}
-                            </span>
+                          <span
+                            style={
+                              option.isCustomAction
+                                ? undefined
+                                : { fontFamily: resolvePreviewFont(option.value) }
+                            }
+                            className="min-w-0 truncate text-xs font-medium"
+                          >
+                            {option.isCustomAction
+                              ? t('settings.general.fontUseCustom', { name: option.value })
+                              : option.value}
+                          </span>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
                             {option.isDefault && (
-                              <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1.5 py-0.5 text-[0.625rem] leading-none font-medium text-[var(--text-muted)]">
+                              <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)]/80 px-1.5 py-0.5 text-[0.625rem] leading-none font-medium text-[var(--text-muted)]">
                                 {t('settings.general.fontDefaultTag')}
                               </span>
                             )}
                             {!option.isDefault && option.bundled && (
-                              <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1.5 py-0.5 text-[0.625rem] leading-none font-medium text-[var(--text-muted)]">
+                              <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)]/80 px-1.5 py-0.5 text-[0.625rem] leading-none font-medium text-[var(--text-muted)]">
                                 {t('settings.general.fontBundledTag')}
                               </span>
                             )}
-                          </div>
-
-                          <div className="flex shrink-0 items-center gap-2">
-                            <span
-                              aria-hidden="true"
-                              style={{ fontFamily: resolvePreviewFont(option.value) }}
-                              className={`text-[0.6875rem] text-[var(--text-muted)] ${
-                                kind === 'terminal' ? 'font-mono-code' : ''
-                              }`}
-                            >
-                              {kind === 'ui' ? 'AaBb' : '01=>'}
-                            </span>
                             <span className="inline-flex w-3.5 items-center justify-center">
                               {isSelected && (
                                 <Check
@@ -640,6 +594,6 @@ export function FontPicker({
           </div>,
           portalTarget,
         )}
-    </div>
+    </>
   );
 }
