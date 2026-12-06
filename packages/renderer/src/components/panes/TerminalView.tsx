@@ -147,6 +147,232 @@ export function stripServerHandledProtocolReplies(data: string): string {
   return data.replace(SERVER_HANDLED_PROTOCOL_REPLY_RE, '');
 }
 
+// eslint-disable-next-line no-control-regex
+const REPLAY_ESCAPE_INTRODUCER_RE = /[\x1b\x90\x98\x9b\x9d-\x9f]/g;
+const DEC_SYNC_OUTPUT_BEGIN = '\x1b[?2026h';
+const DEC_SYNC_OUTPUT_END = '\x1b[?2026l';
+
+const enum ReplayEscapeState {
+  Ground,
+  Escape,
+  EscapeIntermediate,
+  CsiEntry,
+  CsiParam,
+  CsiIntermediate,
+  CsiIgnore,
+  Osc,
+  OscEsc,
+  DcsEntry,
+  DcsParam,
+  DcsIntermediate,
+  DcsIgnore,
+  DcsData,
+  DcsEsc,
+  IgnoredString,
+  IgnoredStringEsc,
+}
+
+function replayIntroducerState(code: number): ReplayEscapeState {
+  switch (code) {
+    case 0x1b:
+      return ReplayEscapeState.Escape;
+    case 0x90:
+      return ReplayEscapeState.DcsEntry;
+    case 0x9b:
+      return ReplayEscapeState.CsiEntry;
+    case 0x9d:
+      return ReplayEscapeState.Osc;
+    case 0x98:
+    case 0x9e:
+    case 0x9f:
+      return ReplayEscapeState.IgnoredString;
+    default:
+      return ReplayEscapeState.Ground;
+  }
+}
+
+/**
+ * Wraps a same-size snapshot payload with an in-stream RIS (`\x1bc`) and DEC Synchronized
+ * Output (`\x1b[?2026h` ... `\x1b[?2026l`) so xterm.js resets and repopulates the screen
+ * atomically in one stream without exposing an intermediate blank frame. If the snapshot
+ * ends with an incomplete escape sequence (captured mid-sequence by TerminalMirror), the
+ * closing `\x1b[?2026l` is inserted cleanly before that trailing incomplete sequence.
+ */
+export function buildAtomicSnapshotPayload(chunk: string): string {
+  let state = ReplayEscapeState.Ground;
+  let openStart = -1;
+
+  for (let i = 0; i < chunk.length; i += 1) {
+    if (state === ReplayEscapeState.Ground) {
+      REPLAY_ESCAPE_INTRODUCER_RE.lastIndex = i;
+      if (!REPLAY_ESCAPE_INTRODUCER_RE.test(chunk)) break;
+      i = REPLAY_ESCAPE_INTRODUCER_RE.lastIndex - 1;
+      state = replayIntroducerState(chunk.charCodeAt(i));
+      openStart = i;
+      continue;
+    }
+
+    const code = chunk.charCodeAt(i);
+
+    if (
+      state === ReplayEscapeState.OscEsc ||
+      state === ReplayEscapeState.DcsEsc ||
+      state === ReplayEscapeState.IgnoredStringEsc
+    ) {
+      if (code === 0x5c) {
+        // ST (`ESC \`) cleanly finishes the string sequence.
+        state = ReplayEscapeState.Ground;
+        openStart = -1;
+        continue;
+      }
+      // ESC followed by anything other than `\` replaced the interrupted string sequence.
+      openStart = i - 1;
+      state = ReplayEscapeState.Escape;
+      // Fall through to handle `code` from Escape state.
+    }
+
+    if (code === 0x18 || code === 0x1a) {
+      state = ReplayEscapeState.Ground;
+      openStart = -1;
+      continue;
+    }
+
+    if (code === 0x1b) {
+      if (state === ReplayEscapeState.Osc) {
+        state = ReplayEscapeState.OscEsc;
+      } else if (state === ReplayEscapeState.DcsData || state === ReplayEscapeState.DcsIgnore) {
+        state = ReplayEscapeState.DcsEsc;
+      } else if (state === ReplayEscapeState.IgnoredString) {
+        state = ReplayEscapeState.IgnoredStringEsc;
+      } else {
+        state = ReplayEscapeState.Escape;
+        openStart = i;
+      }
+      continue;
+    }
+
+    if (code >= 0x80 && code < 0xa0) {
+      const nextIntro = replayIntroducerState(code);
+      state = nextIntro;
+      openStart = nextIntro === ReplayEscapeState.Ground ? -1 : i;
+      continue;
+    }
+
+    if (state === ReplayEscapeState.Osc) {
+      if (code === 0x07) {
+        state = ReplayEscapeState.Ground;
+        openStart = -1;
+      }
+      continue;
+    }
+    if (
+      state === ReplayEscapeState.DcsData ||
+      state === ReplayEscapeState.DcsIgnore ||
+      state === ReplayEscapeState.IgnoredString
+    ) {
+      continue;
+    }
+    if (code < 0x20 || code === 0x7f) continue;
+    if (code >= 0xa0) {
+      if (state !== ReplayEscapeState.CsiIgnore) {
+        state = ReplayEscapeState.Ground;
+        openStart = -1;
+      }
+      continue;
+    }
+
+    switch (state) {
+      case ReplayEscapeState.Escape:
+        switch (code) {
+          case 0x50:
+            state = ReplayEscapeState.DcsEntry;
+            break;
+          case 0x5b:
+            state = ReplayEscapeState.CsiEntry;
+            break;
+          case 0x5d:
+            state = ReplayEscapeState.Osc;
+            break;
+          case 0x58:
+          case 0x5e:
+          case 0x5f:
+            state = ReplayEscapeState.IgnoredString;
+            break;
+          default:
+            if (code < 0x30) {
+              state = ReplayEscapeState.EscapeIntermediate;
+            } else {
+              state = ReplayEscapeState.Ground;
+              openStart = -1;
+            }
+            break;
+        }
+        break;
+      case ReplayEscapeState.EscapeIntermediate:
+        if (code >= 0x30) {
+          state = ReplayEscapeState.Ground;
+          openStart = -1;
+        }
+        break;
+      case ReplayEscapeState.CsiEntry:
+      case ReplayEscapeState.CsiParam:
+        if (code < 0x30) {
+          state = ReplayEscapeState.CsiIntermediate;
+        } else if (code < 0x3c || (code < 0x40 && state === ReplayEscapeState.CsiEntry)) {
+          state = ReplayEscapeState.CsiParam;
+        } else if (code < 0x40) {
+          state = ReplayEscapeState.CsiIgnore;
+        } else {
+          state = ReplayEscapeState.Ground;
+          openStart = -1;
+        }
+        break;
+      case ReplayEscapeState.CsiIntermediate:
+        if (code >= 0x30) {
+          if (code < 0x40) {
+            state = ReplayEscapeState.CsiIgnore;
+          } else {
+            state = ReplayEscapeState.Ground;
+            openStart = -1;
+          }
+        }
+        break;
+      case ReplayEscapeState.CsiIgnore:
+        if (code >= 0x40) {
+          state = ReplayEscapeState.Ground;
+          openStart = -1;
+        }
+        break;
+      case ReplayEscapeState.DcsEntry:
+      case ReplayEscapeState.DcsParam:
+        if (code < 0x30) {
+          state = ReplayEscapeState.DcsIntermediate;
+        } else if (code < 0x3c || (code < 0x40 && state === ReplayEscapeState.DcsEntry)) {
+          state = ReplayEscapeState.DcsParam;
+        } else if (code < 0x40) {
+          state = ReplayEscapeState.DcsIgnore;
+        } else {
+          state = ReplayEscapeState.DcsData;
+        }
+        break;
+      case ReplayEscapeState.DcsIntermediate:
+        if (code >= 0x30) {
+          state = code < 0x40 ? ReplayEscapeState.DcsIgnore : ReplayEscapeState.DcsData;
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  if (state === ReplayEscapeState.Ground || openStart < 0) {
+    return `\x1bc${DEC_SYNC_OUTPUT_BEGIN}${chunk}${DEC_SYNC_OUTPUT_END}`;
+  }
+  const safePrefix = chunk.slice(0, openStart);
+  const incompleteTail = chunk.slice(openStart);
+  return `\x1bc${DEC_SYNC_OUTPUT_BEGIN}${safePrefix}${DEC_SYNC_OUTPUT_END}${incompleteTail}`;
+}
+
 function readTerminalDeviceCellSize(term: Terminal): { cellWidth?: number; cellHeight?: number } {
   try {
     const core = (
@@ -919,7 +1145,10 @@ export function TerminalView({
     if (typeof term.parser?.registerOscHandler === 'function') {
       for (const oscCode of [10, 11, 12] as const) {
         parserDisposables.push(
-          term.parser.registerOscHandler(oscCode, (data) => data.split(';').includes('?')),
+          term.parser.registerOscHandler(oscCode, (data) => {
+            const parts = data.split(';');
+            return parts.length > 0 && parts.every((part) => part === '?');
+          }),
         );
       }
     }
@@ -1483,12 +1712,24 @@ export function TerminalView({
           return;
         }
 
-        term.reset();
-        if (current.size) {
-          const targetCols = current.size.cols ?? term.cols;
-          const targetRows = current.size.rows ?? term.rows;
-          if (term.cols !== targetCols || term.rows !== targetRows) {
-            term.resize(targetCols, targetRows);
+        const canAtomicInStreamReset = Boolean(
+          current.chunk &&
+            !replayMaskActive &&
+            current.size &&
+            current.size.cols === term.cols &&
+            current.size.rows === term.rows,
+        );
+        if (!canAtomicInStreamReset) {
+          if (current.chunk && !replayMaskActive) {
+            beginReplayMask();
+          }
+          term.reset();
+          if (current.size) {
+            const targetCols = current.size.cols ?? term.cols;
+            const targetRows = current.size.rows ?? term.rows;
+            if (term.cols !== targetCols || term.rows !== targetRows) {
+              term.resize(targetCols, targetRows);
+            }
           }
         }
 
@@ -1549,7 +1790,10 @@ export function TerminalView({
         };
         if (current.chunk) {
           reportOutputPresence(true);
-          term.write(current.chunk, finishReplay);
+          term.write(
+            canAtomicInStreamReset ? buildAtomicSnapshotPayload(current.chunk) : current.chunk,
+            finishReplay,
+          );
         } else {
           if (!current.tail.some((c) => c.length > 0)) {
             reportOutputPresence(false);

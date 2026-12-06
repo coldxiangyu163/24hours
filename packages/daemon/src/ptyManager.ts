@@ -4593,14 +4593,15 @@ export class PtyManager {
   /**
    * Writes a server-synthesized terminal protocol reply (OSC 10/11/12, CSI 14t/16t)
    * directly to the PTY without triggering `fromHuman`, Draft Shield, status flips,
-   * or delivery verification interference. Defers cleanly if an automated multi-chunk
-   * paste (`activeWrite`) is currently mid-flight so replies never corrupt pasted text.
+   * or delivery verification interference. Defers cleanly while any phase of automated
+   * delivery (`activeWrite`, `submitTimer`, `activeInputCleanup`) is in flight so replies
+   * never corrupt pasted text, uncommitted command lines, or aborted-input cleanup.
    */
   private writeProtocolReply(session: PaneSession, reply: string): void {
     if (!reply || !session.ptyProcess || session.state.status === 'exited' || session.removing) {
       return;
     }
-    if (session.activeWrite) {
+    if (this.isAutomatedDeliveryInFlight(session)) {
       if (session.pendingProtocolReplies.length < 32) {
         session.pendingProtocolReplies.push(reply);
       }
@@ -4615,7 +4616,7 @@ export class PtyManager {
 
   private flushPendingProtocolReplies(session: PaneSession): void {
     if (
-      session.activeWrite ||
+      this.isAutomatedDeliveryInFlight(session) ||
       session.pendingProtocolReplies.length === 0 ||
       !session.ptyProcess ||
       session.state.status === 'exited' ||
@@ -4727,6 +4728,7 @@ export class PtyManager {
 
     session.ptyProcess.write(data);
     if (clearedCleanupWithoutDraftShield) {
+      this.flushPendingProtocolReplies(session);
       this.drainPendingDeliveries(session);
     }
     return true;
@@ -4959,6 +4961,7 @@ export class PtyManager {
       if (abortedInFlightProc) {
         this.scheduleAbortedInputBufferCleanup(session, abortedInFlightProc);
       }
+      this.flushPendingProtocolReplies(session);
       if (session.stoppedQueue.length === 0 && session.stoppedQueueFlushTimer) {
         clearTimeout(session.stoppedQueueFlushTimer);
         session.stoppedQueueFlushTimer = undefined;
@@ -4968,7 +4971,10 @@ export class PtyManager {
 
     // A callback can trigger a drain on any pane. Detach every matching entry before publishing.
     this.cancelDeliveries(cancelled, reason);
-    for (const session of affectedSessions) this.drainPendingDeliveries(session);
+    for (const session of affectedSessions) {
+      this.flushPendingProtocolReplies(session);
+      this.drainPendingDeliveries(session);
+    }
   }
 
   private buildBlockedPaneFailure(session: PaneSession): AutomatedSendUpdate | undefined {
@@ -5039,6 +5045,9 @@ export class PtyManager {
         blocked.push(pending);
       }
     }
+
+    // Flush any protocol replies deferred during the failed in-flight delivery before callbacks/draining.
+    this.flushPendingProtocolReplies(session);
 
     // Detach & disarm timers before notifying callbacks to stay re-entrancy safe.
     for (const pending of blocked) {
@@ -5368,6 +5377,7 @@ export class PtyManager {
       cleanup.timer = undefined;
       if (!this.canClearAbortedInputBuffer(session, cleanup.proc)) {
         session.activeInputCleanup = undefined;
+        this.flushPendingProtocolReplies(session);
         this.drainPendingDeliveries(session);
         return;
       }
@@ -5375,6 +5385,7 @@ export class PtyManager {
         cleanup.proc.write('\x03');
       } catch {
         session.activeInputCleanup = undefined;
+        this.flushPendingProtocolReplies(session);
         this.drainPendingDeliveries(session);
         return;
       }
@@ -5383,6 +5394,7 @@ export class PtyManager {
         if (session.activeInputCleanup !== cleanup) return;
         cleanup.timer = undefined;
         session.activeInputCleanup = undefined;
+        this.flushPendingProtocolReplies(session);
         this.drainPendingDeliveries(session);
       }, CANCEL_INPUT_CLEANUP_SETTLE_MS);
       cleanup.timer = settleTimer;
@@ -5460,7 +5472,6 @@ export class PtyManager {
       }
 
       session.activeWrite = undefined;
-      this.flushPendingProtocolReplies(session);
       try {
         this.scheduleOrExecuteSubmit(
           session,
@@ -5483,6 +5494,7 @@ export class PtyManager {
       }
 
       if (!this.isAutomatedDeliveryInFlight(session)) {
+        this.flushPendingProtocolReplies(session);
         this.drainPendingDeliveries(session);
       }
     }, this.automatedWriteChunkDelayMs);
@@ -5499,7 +5511,10 @@ export class PtyManager {
     startExplicitActivitySeq: number,
     echoText: string,
   ): void {
-    if (submitDelayMs === undefined) return;
+    if (submitDelayMs === undefined) {
+      this.flushPendingProtocolReplies(session);
+      return;
+    }
     if (submitDelayMs <= 0) {
       proc.write('\r');
       session.lastPromptSubmitAtMs = Date.now();
@@ -5512,6 +5527,7 @@ export class PtyManager {
         startExplicitActivitySeq,
         echoText,
       );
+      this.flushPendingProtocolReplies(session);
       return;
     }
 
@@ -5522,6 +5538,7 @@ export class PtyManager {
       if (!pending.allowWhenBlocked) {
         const blockedFailure = this.buildBlockedPaneFailure(session);
         if (blockedFailure) {
+          this.flushPendingProtocolReplies(session);
           this.publishDeliveryUpdate(pending, blockedFailure);
           this.drainPendingDeliveries(session);
           return;
@@ -5530,6 +5547,7 @@ export class PtyManager {
       if (pending.respectDraftShield) {
         const draftWaitMs = this.store.getWorkspace(session.workspaceId)?.draftWaitMs ?? 15_000;
         if (getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs) > 0) {
+          this.flushPendingProtocolReplies(session);
           const reason = `Aborted automated submit to pane ${session.paneId} because human input activated Draft Shield`;
           this.publishDeliveryUpdate(pending, {
             deliveryStatus: 'cancelled',
@@ -5562,6 +5580,7 @@ export class PtyManager {
         startExplicitActivitySeq,
         echoText,
       );
+      this.flushPendingProtocolReplies(session);
       this.drainPendingDeliveries(session);
     }, submitDelayMs);
     session.submitTimer = submitTimer;
@@ -5594,11 +5613,13 @@ export class PtyManager {
     }
     if (aborted.length === 0) {
       if (clearedCleanup) {
+        this.flushPendingProtocolReplies(session);
         this.drainPendingDeliveries(session);
       }
       return;
     }
 
+    this.flushPendingProtocolReplies(session);
     const reason = `Aborted in-flight automated delivery to pane ${session.paneId} because human input activated Draft Shield`;
     for (const pending of aborted) {
       this.publishDeliveryUpdate(pending, {
@@ -6077,6 +6098,7 @@ export class PtyManager {
   private cancelPendingDeliveries(session: PaneSession, reason: string): void {
     this.clearDeliveryVerification(session);
     this.clearActiveInputCleanup(session);
+    session.pendingProtocolReplies.length = 0;
     const inFlight: PendingDelivery[] = [];
     if (session.activeWrite) {
       const active = session.activeWrite;

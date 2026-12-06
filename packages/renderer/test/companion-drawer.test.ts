@@ -1005,4 +1005,43 @@ describe('terminal companion drawer', () => {
     expect(activeGateContext.className).toBe(COMPANION_SUBHEADER_STRIP_CLASS);
     expect(item('companion-gate-task-select').className).toContain('max-lg:h-[44px]');
   });
+
+  it('tracks companionDrawerResizing in appStore across pointer drag, release, and unmount so PanesView pauses offscreen prefit while dragging', async () => {
+    vi.spyOn(apiClient, 'getWorkspaceGitChanges').mockResolvedValue(worktreeChanges);
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
+    await renderApp(false);
+    await click(changesToggle);
+
+    const handle = item('companion-drawer-resize-handle');
+    expect(useAppStore.getState().companionDrawerResizing).toBe(false);
+
+    // Pointer down starts layout drag: companionDrawerResizing -> true, PanesView marks stage select-none
+    await act(async () => {
+      handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 900 }));
+    });
+    expect(useAppStore.getState().companionDrawerResizing).toBe(true);
+    expect(host.querySelector('[data-testid="terminal-pane-pane-a"]')?.closest('.select-none')).not.toBeNull();
+
+    // Pointer move keeps dragging active
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 820 }));
+    });
+    expect(useAppStore.getState().companionDrawerResizing).toBe(true);
+
+    // Pointer up finishes drag: companionDrawerResizing -> false
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 820 }));
+    });
+    expect(useAppStore.getState().companionDrawerResizing).toBe(false);
+
+    // Starting another drag and closing/unmounting the drawer MUST also reset companionDrawerResizing to false
+    await act(async () => {
+      handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 820 }));
+    });
+    expect(useAppStore.getState().companionDrawerResizing).toBe(true);
+    await act(async () => {
+      useAppStore.getState().setChangesDrawerOpen(false);
+    });
+    expect(useAppStore.getState().companionDrawerResizing).toBe(false);
+  });
 });

@@ -11,6 +11,7 @@ import { PanesView } from '../src/components/panes/PanesView';
 import {
   OFFSCREEN_PREFIT_DEBOUNCE_MS,
   TerminalView,
+  buildAtomicSnapshotPayload,
   clearPersistedTerminalScrollCache,
   getFitMismatchSize,
   stripServerHandledProtocolReplies,
@@ -1788,24 +1789,40 @@ it('skips isReplaying mask & redundant resize on exact-dimension server snapshot
   expect(container.className).not.toContain('opacity-0');
 
   let finishChunk: (() => void) | undefined;
+  let lastSnapshotWriteText: string | Uint8Array | undefined;
   vi.spyOn(view.terminal, 'write').mockImplementation((text, cb) => {
     if (text === '\x18') cb?.();
-    else finishChunk = cb;
+    else {
+      lastSnapshotWriteText = text;
+      finishChunk = cb;
+    }
   });
+  const termResetSpy = vi.spyOn(view.terminal, 'reset');
   const termResizeSpy = vi.spyOn(view.terminal, 'resize');
   const fitCountBefore = view.fit.mock.calls.length;
 
   // 1. Exact-dimension server snapshot (100x30 matching live 100x30 terminal at bottom):
-  //    NO opacity-0 mask flash, NO redundant term.resize, NO extra fitFrame redraw!
+  //    NO opacity-0 mask flash, NO standalone term.reset() (uses atomic RIS + DEC 2026 in-stream write),
+  //    NO redundant term.resize, and NO extra fitFrame redraw!
   act(() => {
     view.receive('line1\r\nline2\r\nline3\r\n', 0, true, { cols: 100, rows: 30 });
   });
   expect(container.dataset.replaying).toBeUndefined();
   expect(container.className).not.toContain('opacity-0');
+  expect(termResetSpy).not.toHaveBeenCalled();
   expect(termResizeSpy).not.toHaveBeenCalled();
+  expect(lastSnapshotWriteText).toBe('\x1bc\x1b[?2026hline1\r\nline2\r\nline3\r\n\x1b[?2026l');
   act(() => finishChunk?.());
   expect(view.frames.size).toBe(0);
   expect(view.fit).toHaveBeenCalledTimes(fitCountBefore);
+
+  // Verify buildAtomicSnapshotPayload preserves incomplete trailing escape sequences cleanly
+  expect(buildAtomicSnapshotPayload('plain text\r\n')).toBe('\x1bc\x1b[?2026hplain text\r\n\x1b[?2026l');
+  expect(buildAtomicSnapshotPayload('hello\x1b[38;2;')).toBe('\x1bc\x1b[?2026hhello\x1b[?2026l\x1b[38;2;');
+  expect(buildAtomicSnapshotPayload('hi\x1b]0;title\x1b')).toBe('\x1bc\x1b[?2026hhi\x1b[?2026l\x1b]0;title\x1b');
+  expect(buildAtomicSnapshotPayload('ok\x1b]0;title\x1b\\done')).toBe(
+    '\x1bc\x1b[?2026hok\x1b]0;title\x1b\\done\x1b[?2026l',
+  );
 
   // 2. Dimension-mismatched snapshot (80x24 onto 100x30) masks container with opacity-0 until parse + fit finish
   finishChunk = undefined;
@@ -2353,6 +2370,30 @@ it('consumes OSC 10/11/12 & CSI 14t/16t locally without double-reply and syncs d
       );
     });
   });
+  expect(sendInput).not.toHaveBeenCalled();
+
+  // Mixed OSC set+query (e.g. `\x1b]10;#456789;?\x07`): parser handler MUST NOT swallow the set-color part
+  // (so xterm's built-in OSC 10 handler still emits the color-set event for `#456789`), while pure
+  // queries (`?`, `?;?`) are consumed and our onData filter blocks any duplicate client reply.
+  const colorEvents: unknown[] = [];
+  const inputHandler = (
+    view.terminal as unknown as {
+      _core?: { _inputHandler?: { onColor?: (cb: (ev: unknown) => void) => { dispose(): void } } };
+    }
+  )._core?._inputHandler;
+  const colorSub = inputHandler?.onColor?.((ev) => colorEvents.push(ev));
+  await act(async () => {
+    await new Promise<void>((resolveWrite) => {
+      view.terminal.write('\x1b]10;?\x07\x1b]10;?;?\x07\x1b]10;#456789;?\x07', resolveWrite);
+    });
+  });
+  colorSub?.dispose();
+  // Pure `?` and `?;?` were consumed before reaching xterm's built-in handler (0 events);
+  // only the mixed `#456789;?` fell through, emitting 1 SET event for `#456789` (fg 256) + 1 REPORT event (bg 257).
+  expect(colorEvents).toEqual([
+    [{ type: 1, index: 256, color: [0x45, 0x67, 0x89] }],
+    [{ type: 0, index: 257 }],
+  ]);
   expect(sendInput).not.toHaveBeenCalled();
 
   // Defense-in-depth reply filter strips leaked OSC/CSI replies while keeping normal human input intact

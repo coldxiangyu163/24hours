@@ -87,6 +87,7 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
     selectWorkspaceViewField(s, 'changesDrawerOpen', propWorkspaceId),
   );
   const sidebarResizing = useAppStore((s) => s.sidebarResizing);
+  const companionDrawerResizing = useAppStore((s) => s.companionDrawerResizing);
   const workspaceTabOrder = useAppStore((s) => s.workspaceTabOrder);
   const focusPane = useAppStore((s) => s.focusPane);
   const setSplitComparePaneId = useAppStore((s) => s.setSplitComparePaneId);
@@ -118,7 +119,7 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
 
   const [draggingDivider, setDraggingDivider] = useState<SplitDividerSpec | null>(null);
   const draggingDividerId = draggingDivider?.id ?? null;
-  const isLayoutDragging = Boolean(draggingDividerId) || sidebarResizing;
+  const isLayoutDragging = Boolean(draggingDividerId) || sidebarResizing || companionDrawerResizing;
   const [layoutCommitSeq, setLayoutCommitSeq] = useState(0);
   const [committedResizeSeq, setCommittedResizeSeq] = useState(0);
 
