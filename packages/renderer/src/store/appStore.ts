@@ -460,6 +460,38 @@ export interface AdapterModelsState {
 
 const pendingModelRequests = new Map<AdapterId, Promise<void>>();
 
+export const MAX_WARM_WORKSPACES = 3;
+
+export interface WorkspacePaneViewState {
+  focusedPaneId: string | null;
+  activeWorkspaceTabId: string | null;
+  activePaneTab: string | null;
+  maximizedPaneId: string | null;
+  splitComparePaneId: string | null;
+  changesDrawerOpen: boolean;
+  companionDrawerTab: CompanionDrawerTab;
+}
+
+export interface WarmWorkspaceStageSnapshot {
+  workspace: WorkspaceConfig;
+  panes: PaneRuntimeState[];
+  tasks: Task[];
+  handoffs: HandoffEvent[];
+  handoffsTotal: number | null;
+  patrols: PatrolConfig[];
+  recentPatrolRuns: PatrolRun[];
+  alerts: Alert[];
+  unseenCompletedPaneIds: string[];
+  pendingPaneActions: PendingPaneActions;
+  viewState: WorkspacePaneViewState;
+}
+
+const EMPTY_PANES: PaneRuntimeState[] = [];
+const EMPTY_TASKS: Task[] = [];
+const EMPTY_HANDOFFS: HandoffEvent[] = [];
+const EMPTY_PATROL_RUNS: PatrolRun[] = [];
+const EMPTY_STRING_LIST: string[] = [];
+
 type PaneLifecycleAction = 'start' | 'stop' | 'restart' | 'interrupt';
 type PendingPaneActions = Partial<Record<string, PaneLifecycleAction>>;
 
@@ -541,6 +573,10 @@ export interface AppState {
   loadingSnapshot: boolean;
   workspaces: WorkspaceConfig[];
   workspaceSummaries: Record<string, RendererWorkspaceSummary>;
+  /** LRU order (oldest -> newest) of up to MAX_WARM_WORKSPACES kept mounted as warm terminal stages. */
+  warmWorkspaceIds: string[];
+  /** Per-workspace isolated snapshots & view states for warm terminal stages. */
+  warmWorkspaceSnapshots: Record<string, WarmWorkspaceStageSnapshot>;
   paneStatusSince: Record<string, number>;
   unseenCompletedPaneIds: string[];
   activeWorkspaceId: string | null;
@@ -883,6 +919,12 @@ export function resetWorkspaceSync(): void {
   trackedWorkspaceTasks.clear();
   recentDesktopNotifKeys.clear();
   pendingLocalCreateCount = 0;
+  if (typeof useAppStore !== 'undefined') {
+    const state = useAppStore.getState();
+    if (state.warmWorkspaceIds.length > 0 || Object.keys(state.warmWorkspaceSnapshots).length > 0) {
+      useAppStore.setState(clearWarmWorkspaces());
+    }
+  }
   beginWorkspaceSelection();
 }
 
@@ -1197,26 +1239,266 @@ function savedCompanionDrawer(workspaceId: string | null): Pick<AppState, 'chang
   };
 }
 
-function workspacePaneSelection(state: AppState, workspace: WorkspaceConfig | null, isWorkspaceSwitch: boolean) {
+function workspacePaneSelection(
+  state: AppState,
+  workspace: WorkspaceConfig | null,
+  isWorkspaceSwitch: boolean,
+  preservedViewState?: WorkspacePaneViewState,
+) {
   const panes = workspace?.panes ?? [];
   const order = workspace ? state.workspaceTabOrder[workspace.id] ?? loadWorkspaceTabOrder(workspace.id) : [];
   const tabs = buildWorkspaceTabs(panes, order);
   const validPaneIds = new Set(panes.map((pane) => pane.id));
   const validTabIds = new Set(tabs.map((tab) => tab.id));
-  const keepPane = (id: string | null) => !isWorkspaceSwitch && id !== null && validPaneIds.has(id) ? id : null;
-  const focusedPaneId = keepPane(state.focusedPaneId);
-  const tabId = !isWorkspaceSwitch && state.activeWorkspaceTabId && validTabIds.has(state.activeWorkspaceTabId)
-    ? state.activeWorkspaceTabId : null;
+  const source = isWorkspaceSwitch ? preservedViewState : state;
+  const keepPane = (id: string | null | undefined) =>
+    source && id && validPaneIds.has(id) ? id : null;
+  const focusedPaneId = keepPane(source?.focusedPaneId);
+  const tabId =
+    source?.activeWorkspaceTabId && validTabIds.has(source.activeWorkspaceTabId)
+      ? source.activeWorkspaceTabId
+      : null;
   const tab = resolveActiveWorkspaceTab(tabs, tabId, focusedPaneId);
   return {
     focusedPaneId: focusedPaneId ?? tab?.paneIds[0] ?? null,
     activeWorkspaceTabId: tab?.id ?? null,
     activePaneTab: tabId && focusedPaneId
-      ? resolveActiveTabAfterWorkspaceSync(workspace, state.activePaneTab)
+      ? resolveActiveTabAfterWorkspaceSync(workspace, source?.activePaneTab ?? null)
       : tab?.groupName ?? null,
-    maximizedPaneId: keepPane(state.maximizedPaneId),
-    splitComparePaneId: keepPane(state.splitComparePaneId),
+    maximizedPaneId: keepPane(source?.maximizedPaneId),
+    splitComparePaneId: keepPane(source?.splitComparePaneId),
   };
+}
+
+function captureDisplayedWorkspaceSnapshot(state: AppState): WarmWorkspaceStageSnapshot | null {
+  if (!state.activeWorkspace) return null;
+  return {
+    workspace: state.activeWorkspace,
+    panes: state.panes,
+    tasks: state.tasks,
+    handoffs: state.handoffs,
+    handoffsTotal: state.handoffsTotal,
+    patrols: state.patrols,
+    recentPatrolRuns: state.recentPatrolRuns,
+    alerts: state.alerts,
+    unseenCompletedPaneIds: state.unseenCompletedPaneIds,
+    pendingPaneActions: state.pendingPaneActions,
+    viewState: {
+      focusedPaneId: state.focusedPaneId,
+      activeWorkspaceTabId: state.activeWorkspaceTabId,
+      activePaneTab: state.activePaneTab,
+      maximizedPaneId: state.maximizedPaneId,
+      splitComparePaneId: state.splitComparePaneId,
+      changesDrawerOpen: state.changesDrawerOpen,
+      companionDrawerTab: state.companionDrawerTab,
+    },
+  };
+}
+
+function clearWarmWorkspaces(): Pick<AppState, 'warmWorkspaceIds' | 'warmWorkspaceSnapshots'> {
+  return { warmWorkspaceIds: [], warmWorkspaceSnapshots: {} };
+}
+
+function upsertWarmWorkspace(
+  prevIds: readonly string[],
+  prevSnapshots: Readonly<Record<string, WarmWorkspaceStageSnapshot>>,
+  workspaceId: string,
+  snapshot: WarmWorkspaceStageSnapshot,
+  maxWarm: number = MAX_WARM_WORKSPACES,
+): Pick<AppState, 'warmWorkspaceIds' | 'warmWorkspaceSnapshots'> {
+  const nextIds = [...prevIds.filter((id) => id !== workspaceId), workspaceId];
+  const nextSnapshots: Record<string, WarmWorkspaceStageSnapshot> = {
+    ...prevSnapshots,
+    [workspaceId]: snapshot,
+  };
+  while (nextIds.length > maxWarm) {
+    const evictedId = nextIds.shift();
+    if (evictedId !== undefined) {
+      delete nextSnapshots[evictedId];
+    }
+  }
+  return {
+    warmWorkspaceIds: nextIds,
+    warmWorkspaceSnapshots: nextSnapshots,
+  };
+}
+
+function removeWarmWorkspace(
+  prevIds: readonly string[],
+  prevSnapshots: Readonly<Record<string, WarmWorkspaceStageSnapshot>>,
+  workspaceId: string,
+): Pick<AppState, 'warmWorkspaceIds' | 'warmWorkspaceSnapshots'> {
+  if (!prevIds.includes(workspaceId) && !Object.hasOwn(prevSnapshots, workspaceId)) {
+    return {
+      warmWorkspaceIds: prevIds as string[],
+      warmWorkspaceSnapshots: prevSnapshots as Record<string, WarmWorkspaceStageSnapshot>,
+    };
+  }
+  const nextIds = prevIds.filter((id) => id !== workspaceId);
+  const nextSnapshots = { ...prevSnapshots };
+  delete nextSnapshots[workspaceId];
+  return { warmWorkspaceIds: nextIds, warmWorkspaceSnapshots: nextSnapshots };
+}
+
+function patchWarmWorkspaceSnapshot(
+  prevSnapshots: Readonly<Record<string, WarmWorkspaceStageSnapshot>>,
+  workspaceId: string,
+  updater: (entry: WarmWorkspaceStageSnapshot) => WarmWorkspaceStageSnapshot,
+): Record<string, WarmWorkspaceStageSnapshot> {
+  const existing = prevSnapshots[workspaceId];
+  if (!existing) return prevSnapshots as Record<string, WarmWorkspaceStageSnapshot>;
+  const next = updater(existing);
+  if (next === existing) return prevSnapshots as Record<string, WarmWorkspaceStageSnapshot>;
+  return {
+    ...prevSnapshots,
+    [workspaceId]: next,
+  };
+}
+
+export function selectWorkspaceConfig(
+  state: Pick<AppState, 'activeWorkspace' | 'warmWorkspaceSnapshots' | 'workspaces'>,
+  workspaceId?: string,
+): WorkspaceConfig | null {
+  if (!workspaceId) return state.activeWorkspace;
+  if (state.activeWorkspace?.id === workspaceId) return state.activeWorkspace;
+  return (
+    state.warmWorkspaceSnapshots[workspaceId]?.workspace ??
+    state.workspaces.find((w) => w.id === workspaceId) ??
+    null
+  );
+}
+
+export function selectWorkspacePanes(
+  state: Pick<AppState, 'activeWorkspace' | 'panes' | 'warmWorkspaceSnapshots' | 'workspaceSummaries'>,
+  workspaceId?: string,
+): PaneRuntimeState[] {
+  if (!workspaceId) return state.panes;
+  if (state.activeWorkspace?.id === workspaceId) return state.panes;
+  return (
+    state.warmWorkspaceSnapshots[workspaceId]?.panes ??
+    state.workspaceSummaries[workspaceId]?.panes ??
+    EMPTY_PANES
+  );
+}
+
+export function selectPaneRuntimeFromState(
+  state: Pick<AppState, 'activeWorkspace' | 'panes' | 'warmWorkspaceSnapshots' | 'workspaceSummaries'>,
+  paneId: string,
+  workspaceId?: string,
+): PaneRuntimeState | undefined {
+  if (!workspaceId) {
+    return state.panes.find((p) => p.paneId === paneId);
+  }
+  if (state.activeWorkspace?.id === workspaceId) {
+    return (
+      state.panes.find((p) => p.paneId === paneId) ??
+      state.warmWorkspaceSnapshots[workspaceId]?.panes.find((p) => p.paneId === paneId) ??
+      state.workspaceSummaries[workspaceId]?.panes?.find((p) => p.paneId === paneId)
+    );
+  }
+  if (state.activeWorkspace !== null) {
+    // Another workspace is currently displayed: strictly isolate reads to THIS workspace's snapshot/summary.
+    return (
+      state.warmWorkspaceSnapshots[workspaceId]?.panes.find((p) => p.paneId === paneId) ??
+      state.workspaceSummaries[workspaceId]?.panes?.find((p) => p.paneId === paneId)
+    );
+  }
+  // Standalone mount with activeWorkspace === null (e.g. isolated component unit tests).
+  return (
+    state.warmWorkspaceSnapshots[workspaceId]?.panes.find((p) => p.paneId === paneId) ??
+    state.panes.find((p) => p.paneId === paneId && p.workspaceId === workspaceId) ??
+    state.workspaceSummaries[workspaceId]?.panes?.find((p) => p.paneId === paneId)
+  );
+}
+
+export function selectWorkspaceTasks(
+  state: Pick<AppState, 'activeWorkspace' | 'tasks' | 'warmWorkspaceSnapshots'>,
+  workspaceId?: string,
+): Task[] {
+  if (!workspaceId || state.activeWorkspace?.id === workspaceId) return state.tasks;
+  if (state.activeWorkspace === null && !state.warmWorkspaceSnapshots[workspaceId]) {
+    return state.tasks;
+  }
+  return state.warmWorkspaceSnapshots[workspaceId]?.tasks ?? EMPTY_TASKS;
+}
+
+export function selectWorkspaceHandoffs(
+  state: Pick<AppState, 'activeWorkspace' | 'handoffs' | 'warmWorkspaceSnapshots'>,
+  workspaceId?: string,
+): HandoffEvent[] {
+  if (!workspaceId || state.activeWorkspace?.id === workspaceId) return state.handoffs;
+  if (state.activeWorkspace === null && !state.warmWorkspaceSnapshots[workspaceId]) {
+    return state.handoffs;
+  }
+  return state.warmWorkspaceSnapshots[workspaceId]?.handoffs ?? EMPTY_HANDOFFS;
+}
+
+export function selectWorkspaceHandoffsTotal(
+  state: Pick<AppState, 'activeWorkspace' | 'handoffsTotal' | 'warmWorkspaceSnapshots'>,
+  workspaceId?: string,
+): number | null {
+  if (!workspaceId || state.activeWorkspace?.id === workspaceId) return state.handoffsTotal;
+  if (state.activeWorkspace === null && !state.warmWorkspaceSnapshots[workspaceId]) {
+    return state.handoffsTotal;
+  }
+  return state.warmWorkspaceSnapshots[workspaceId]?.handoffsTotal ?? null;
+}
+
+export function selectWorkspaceRecentPatrolRuns(
+  state: Pick<AppState, 'activeWorkspace' | 'recentPatrolRuns' | 'warmWorkspaceSnapshots'>,
+  workspaceId?: string,
+): PatrolRun[] {
+  if (!workspaceId || state.activeWorkspace?.id === workspaceId) return state.recentPatrolRuns;
+  if (state.activeWorkspace === null && !state.warmWorkspaceSnapshots[workspaceId]) {
+    return state.recentPatrolRuns;
+  }
+  return state.warmWorkspaceSnapshots[workspaceId]?.recentPatrolRuns ?? EMPTY_PATROL_RUNS;
+}
+
+export function selectWorkspaceUnseenCompletedPaneIds(
+  state: Pick<AppState, 'activeWorkspace' | 'unseenCompletedPaneIds' | 'warmWorkspaceSnapshots'>,
+  workspaceId?: string,
+): string[] {
+  if (!workspaceId || state.activeWorkspace?.id === workspaceId) return state.unseenCompletedPaneIds;
+  if (state.activeWorkspace === null && !state.warmWorkspaceSnapshots[workspaceId]) {
+    return state.unseenCompletedPaneIds;
+  }
+  return state.warmWorkspaceSnapshots[workspaceId]?.unseenCompletedPaneIds ?? EMPTY_STRING_LIST;
+}
+
+export function selectWorkspacePendingPaneAction(
+  state: Pick<AppState, 'activeWorkspace' | 'pendingPaneActions' | 'warmWorkspaceSnapshots'>,
+  paneId: string,
+  workspaceId?: string,
+): PaneLifecycleAction | undefined {
+  if (!workspaceId || state.activeWorkspace?.id === workspaceId) {
+    return state.pendingPaneActions[paneId];
+  }
+  if (state.activeWorkspace === null && !state.warmWorkspaceSnapshots[workspaceId]) {
+    return state.pendingPaneActions[paneId];
+  }
+  return state.warmWorkspaceSnapshots[workspaceId]?.pendingPaneActions[paneId];
+}
+
+export function selectWorkspaceViewField<K extends keyof WorkspacePaneViewState>(
+  state: Pick<AppState, 'activeWorkspace' | 'warmWorkspaceSnapshots' | keyof WorkspacePaneViewState>,
+  field: K,
+  workspaceId?: string,
+): WorkspacePaneViewState[K] {
+  if (!workspaceId || state.activeWorkspace?.id === workspaceId) {
+    return state[field];
+  }
+  const warm = state.warmWorkspaceSnapshots[workspaceId];
+  if (warm) return warm.viewState[field];
+  if (state.activeWorkspace === null) return state[field];
+  switch (field) {
+    case 'changesDrawerOpen':
+      return false as WorkspacePaneViewState[K];
+    case 'companionDrawerTab':
+      return 'changes' as WorkspacePaneViewState[K];
+    default:
+      return null as WorkspacePaneViewState[K];
+  }
 }
 
 function mergeWorkspacePanes(workspace: WorkspaceConfig, runtimePanes: ReadonlyMap<string, PaneRuntimeState>): PaneRuntimeState[] {
@@ -1255,9 +1537,39 @@ function applyWorkspaceConfig(state: AppState, workspace: WorkspaceConfig, updat
   const workspaces = state.workspaces.some((item) => item.id === id)
     ? state.workspaces.map((item) => item.id === id ? workspace : item)
     : [...state.workspaces, workspace];
+  const displayedUpdate = displayed && (updateDisplayed || state.activeWorkspaceId === id);
+  const displayedSelection = displayedUpdate ? workspacePaneSelection(state, workspace, false) : undefined;
+  const displayedUnseen = displayedUpdate
+    ? state.unseenCompletedPaneIds.filter((paneId) => paneIds.has(paneId))
+    : undefined;
+  const warmWorkspaceSnapshots = patchWarmWorkspaceSnapshot(
+    state.warmWorkspaceSnapshots,
+    id,
+    (entry) => {
+      const nextSelection = displayedSelection ?? workspacePaneSelection(state, workspace, true, entry.viewState);
+      return {
+        ...entry,
+        workspace,
+        panes,
+        patrols: workspace.patrols,
+        unseenCompletedPaneIds: displayedUnseen ?? entry.unseenCompletedPaneIds.filter((paneId) => paneIds.has(paneId)),
+        viewState: {
+          ...entry.viewState,
+          ...nextSelection,
+          ...(displayedUpdate
+            ? {
+                changesDrawerOpen: state.changesDrawerOpen,
+                companionDrawerTab: state.companionDrawerTab,
+              }
+            : {}),
+        },
+      };
+    },
+  );
   return {
     workspaces,
     paneStatusSince,
+    warmWorkspaceSnapshots,
     workspaceSummaries: {
       ...state.workspaceSummaries,
       [id]: {
@@ -1269,11 +1581,11 @@ function applyWorkspaceConfig(state: AppState, workspace: WorkspaceConfig, updat
         enabledPatrolCount: workspace.patrols.filter((patrol) => patrol.enabled).length,
       },
     },
-    ...(displayed && (updateDisplayed || state.activeWorkspaceId === id) ? {
+    ...(displayedUpdate ? {
       activeWorkspace: workspace,
       panes,
-      unseenCompletedPaneIds: state.unseenCompletedPaneIds.filter((paneId) => paneIds.has(paneId)),
-      ...workspacePaneSelection(state, workspace, false),
+      unseenCompletedPaneIds: displayedUnseen,
+      ...displayedSelection,
     } : {}),
   };
 }
@@ -1381,15 +1693,48 @@ function applyWorkspaceList(
       paneStatusSince[pane.id] = state.paneStatusSince[pane.id] ?? now;
     }
   }
+  const validWorkspaceIds = new Set(workspaces.map((workspace) => workspace.id));
+  const workspacesById = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
+  const warmWorkspaceIds = state.warmWorkspaceIds.filter((id) => validWorkspaceIds.has(id));
+  const warmWorkspaceSnapshots: Record<string, WarmWorkspaceStageSnapshot> = {};
+  for (const id of warmWorkspaceIds) {
+    const entry = state.warmWorkspaceSnapshots[id];
+    const wsConfig = workspacesById.get(id);
+    if (!entry || !wsConfig) continue;
+    const summaryPanes = workspaceSummaries[id]?.panes;
+    const syncedPanes = summaryPanes ?? mergeWorkspacePanes(
+      wsConfig,
+      new Map(entry.panes.map((pane) => [pane.paneId, pane])),
+    );
+    const paneIds = new Set(syncedPanes.map((pane) => pane.paneId));
+    warmWorkspaceSnapshots[id] = {
+      ...entry,
+      workspace: wsConfig,
+      panes: syncedPanes,
+      patrols: wsConfig.patrols,
+      unseenCompletedPaneIds: entry.unseenCompletedPaneIds.filter((paneId) => paneIds.has(paneId)),
+      viewState: {
+        ...entry.viewState,
+        ...workspacePaneSelection(state, wsConfig, true, entry.viewState),
+      },
+    };
+  }
   const activeWorkspace = state.activeWorkspace?.id === state.activeWorkspaceId
     ? workspaces.find((item) => item.id === state.activeWorkspaceId) ?? state.activeWorkspace
     : state.activeWorkspace;
   pruneStaleTrackedWorkspaceTasks(
     activeWorkspace?.id ?? state.activeWorkspaceId,
-    new Set(workspaces.map((workspace) => workspace.id)),
+    validWorkspaceIds,
     seqBefore,
   );
-  return { workspaces, workspaceSummaries, paneStatusSince, activeWorkspace };
+  return {
+    workspaces,
+    workspaceSummaries,
+    warmWorkspaceIds,
+    warmWorkspaceSnapshots,
+    paneStatusSince,
+    activeWorkspace,
+  };
 }
 
 async function hydrateBackgroundWorkspaceAlerts(): Promise<void> {
@@ -1612,7 +1957,12 @@ function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
 }
 
 function clearWorkspaceView(state: AppState): Partial<AppState> {
-  return { ...clearWorkspaceDisplay(state), activeWorkspaceId: null, loadingSnapshot: false };
+  return {
+    ...clearWorkspaceDisplay(state),
+    ...clearWarmWorkspaces(),
+    activeWorkspaceId: null,
+    loadingSnapshot: false,
+  };
 }
 
 function removeWorkspace(workspaceId: string): Promise<void> | undefined {
@@ -1654,6 +2004,7 @@ function removeWorkspace(workspaceId: string): Promise<void> | undefined {
   }
   useAppStore.setState({
     ...(deletingDisplayed ? clearWorkspaceDisplay(state) : {}),
+    ...removeWarmWorkspace(state.warmWorkspaceIds, state.warmWorkspaceSnapshots, workspaceId),
     workspaces,
     workspaceSummaries,
     paneStatusSince,
@@ -1721,16 +2072,37 @@ function applyWorkspaceSnapshot(
 
   seedTrackedWorkspaceTasks(workspaceId, snap.tasks);
   syntheticTaskSummaryWorkspaces.delete(workspaceId);
+  let prevWarmIds = state.warmWorkspaceIds;
+  let prevWarmSnapshots = state.warmWorkspaceSnapshots;
+  if (isWorkspaceSwitch && state.activeWorkspace) {
+    const prevWsId = state.activeWorkspace.id;
+    const prevStillListed =
+      state.workspaces.some((item) => item.id === prevWsId) && !workspaceDeletedSeq.has(prevWsId);
+    const capturedPrev = prevStillListed ? captureDisplayedWorkspaceSnapshot(state) : null;
+    if (capturedPrev) {
+      prevWarmSnapshots = { ...prevWarmSnapshots, [prevWsId]: capturedPrev };
+      if (!prevWarmIds.includes(prevWsId)) {
+        prevWarmIds = [...prevWarmIds, prevWsId];
+      }
+    }
+  }
+  const existingWarm = prevWarmSnapshots[workspaceId];
   const snapshotAlerts = trimAlertWindow(snap.alerts);
-  const paneSelection = workspacePaneSelection(state, workspace, isWorkspaceSwitch);
+  const paneSelection = workspacePaneSelection(
+    state,
+    workspace,
+    isWorkspaceSwitch,
+    existingWarm?.viewState,
+  );
   const validPaneIds = new Set(workspace.panes.map((p) => p.id));
-  const nextUnseenCompleted = isWorkspaceSwitch
-    ? []
-    : state.unseenCompletedPaneIds.filter((paneId) => {
-        if (!validPaneIds.has(paneId)) return false;
-        const rt = panes.find((p) => p.paneId === paneId);
-        return rt?.status === 'done' || rt?.status === 'idle';
-      });
+  const unseenSource = isWorkspaceSwitch
+    ? (existingWarm?.unseenCompletedPaneIds ?? [])
+    : state.unseenCompletedPaneIds;
+  const nextUnseenCompleted = unseenSource.filter((paneId) => {
+    if (!validPaneIds.has(paneId)) return false;
+    const rt = panes.find((p) => p.paneId === paneId);
+    return rt?.status === 'done' || rt?.status === 'idle';
+  });
   const nextHandoffs = (() => {
     if (isWorkspaceSwitch || state.handoffs.length <= snap.handoffs.length) {
       return snap.handoffs;
@@ -1743,6 +2115,31 @@ function applyWorkspaceSnapshot(
     typeof snap.handoffTotal === 'number'
       ? Math.max(snap.handoffTotal, nextHandoffs.length)
       : null;
+  const nextDrawerState = isWorkspaceSwitch
+    ? savedCompanionDrawer(workspaceId)
+    : {
+        changesDrawerOpen: state.changesDrawerOpen,
+        companionDrawerTab: state.companionDrawerTab,
+      };
+  const nextPendingPaneActions = isWorkspaceSwitch
+    ? (paneActionRequests.get(workspaceId)?.actions ?? {})
+    : state.pendingPaneActions;
+  const warmUpdate = upsertWarmWorkspace(prevWarmIds, prevWarmSnapshots, workspaceId, {
+    workspace,
+    panes,
+    tasks: snap.tasks,
+    handoffs: nextHandoffs,
+    handoffsTotal: nextHandoffsTotal,
+    patrols,
+    recentPatrolRuns: snap.recentPatrolRuns,
+    alerts: snapshotAlerts,
+    unseenCompletedPaneIds: nextUnseenCompleted,
+    pendingPaneActions: nextPendingPaneActions,
+    viewState: {
+      ...paneSelection,
+      ...nextDrawerState,
+    },
+  });
   workspaceTaskSummaryMutationSeq.set(workspaceId, ++workspaceEventSeq);
   const snapshot: Partial<AppState> = {
     activeWorkspace: workspace,
@@ -1762,6 +2159,7 @@ function applyWorkspaceSnapshot(
         alerts: snapshotAlerts,
       },
     },
+    ...warmUpdate,
     paneStatusSince,
     unseenCompletedPaneIds: nextUnseenCompleted,
     panes,
@@ -1775,8 +2173,8 @@ function applyWorkspaceSnapshot(
     selectedTaskId: isWorkspaceSwitch ? null : state.selectedTaskId,
     ...(isWorkspaceSwitch ? {
       boardFilterPreset: null,
-      ...savedCompanionDrawer(workspaceId),
-      pendingPaneActions: paneActionRequests.get(workspaceId)?.actions ?? {},
+      ...nextDrawerState,
+      pendingPaneActions: nextPendingPaneActions,
     } : {}),
     loadingSnapshot: false,
   };
@@ -1854,6 +2252,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   loadingSnapshot: false,
   workspaces: [],
   workspaceSummaries: {},
+  warmWorkspaceIds: [],
+  warmWorkspaceSnapshots: {},
   paneStatusSince: {},
   unseenCompletedPaneIds: [],
   activeWorkspaceId: readStorage(STORAGE_KEYS.activeWorkspaceId),
@@ -2607,6 +3007,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       resetWorkspaceSync();
       set((state) => ({
         ...clearWorkspaceDisplay(state),
+        ...clearWarmWorkspaces(),
         daemonUrl,
         authToken,
         ...(switchedDaemonInfo !== undefined ? { daemonInfo: switchedDaemonInfo } : {}),
@@ -2703,6 +3104,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         resetWorkspaceSync();
         set((state) => ({
           ...(machineChanged ? clearWorkspaceDisplay(state) : {}),
+          ...clearWarmWorkspaces(),
           machines,
           activeMachineId,
           machineRuntime: runtime,
@@ -2736,7 +3138,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           machineRuntime: runtime,
           daemonInfo: nextDaemonInfo,
           machineSwitching: false,
-          ...(canConnect ? {} : { loadingWorkspaces: false, health: null }),
+          ...(canConnect ? {} : { loadingWorkspaces: false, health: null, ...clearWarmWorkspaces() }),
         });
       }
 
@@ -2796,6 +3198,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       apiClient.setConfig('', '');
       set((state) => ({
         ...clearWorkspaceDisplay(state),
+        ...clearWarmWorkspaces(),
         activeMachineId: machineId,
         machineSwitching: true,
         machineRuntime: {
@@ -2865,6 +3268,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         daemonUrl: nextUrl,
         authToken: nextToken,
         machineSwitching: false,
+        ...(!switchingDifferentMachine && (endpointChanged || !canConnect) ? clearWarmWorkspaces() : {}),
         ...(canConnect ? {} : { loadingWorkspaces: false, health: null }),
       });
 
@@ -3003,6 +3407,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
         set((state) => ({
           ...(endpointChanged ? clearWorkspaceDisplay(state) : {}),
+          ...(endpointChanged || !canConnect ? clearWarmWorkspaces() : {}),
           machines,
           activeMachineId: res.activeMachineId,
           machineRuntime: res.runtime,
@@ -3176,6 +3581,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
         set((state) => ({
           ...clearWorkspaceDisplay(state),
+          ...clearWarmWorkspaces(),
           machines,
           activeMachineId: res.activeMachineId,
           machineRuntime: res.runtime,
@@ -3298,6 +3704,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         daemonUrl: nextUrl,
         authToken: nextToken,
         machineSwitching: false,
+        ...(endpointChanged || !canConnect ? clearWarmWorkspaces() : {}),
         ...(canConnect ? {} : { health: null, loadingWorkspaces: false }),
       });
 
@@ -3433,6 +3840,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       apiClient.setConfig(canConnect ? nextUrl : '', canConnect ? nextToken : '');
       set((state) => ({
         ...clearWorkspaceDisplay(state),
+        ...clearWarmWorkspaces(),
         activeMachineId: event.activeMachineId,
         machineRuntime: event.runtime,
         daemonInfo: nextDaemonInfo,
@@ -3473,6 +3881,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       daemonInfo: nextDaemonInfo,
       daemonUrl: nextUrl,
       authToken: nextToken,
+      ...(endpointChanged || !canConnect ? clearWarmWorkspaces() : {}),
       ...(canConnect ? {} : { health: null, loadingWorkspaces: false }),
     });
 
@@ -3787,8 +4196,33 @@ export const useAppStore = create<AppState>((set, get) => ({
             : state.paneStatusSince;
 
           if (!affectsDisplay) {
+            const warmWorkspaceSnapshots = patchWarmWorkspaceSnapshot(
+              state.warmWorkspaceSnapshots,
+              event.workspaceId,
+              (entry) => {
+                const exists = entry.panes.some((p) => p.paneId === event.paneId);
+                const warmPanes = exists
+                  ? entry.panes.map((p) => (p.paneId === event.paneId ? event.state : p))
+                  : [...entry.panes, event.state];
+                let warmUnseen = entry.unseenCompletedPaneIds;
+                const nextStatus = event.state.status;
+                if (prevStatus === 'working' && (nextStatus === 'done' || nextStatus === 'idle')) {
+                  if (!warmUnseen.includes(event.paneId)) {
+                    warmUnseen = [...warmUnseen, event.paneId];
+                  }
+                } else if (nextStatus !== 'done' && nextStatus !== 'idle') {
+                  warmUnseen = withoutPaneIds(warmUnseen, [event.paneId]);
+                }
+                return {
+                  ...entry,
+                  panes: warmPanes,
+                  unseenCompletedPaneIds: warmUnseen,
+                };
+              },
+            );
             return {
               workspaceSummaries: nextSummaries,
+              warmWorkspaceSnapshots,
               paneStatusSince: nextSince,
             };
           }
@@ -3908,20 +4342,41 @@ export const useAppStore = create<AppState>((set, get) => ({
                       ...(nextSummaryTasks === undefined ? {} : { tasks: nextSummaryTasks }),
                     },
                   },
+                  warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(
+                    state.warmWorkspaceSnapshots,
+                    event.workspaceId,
+                    (entry) => ({
+                      ...entry,
+                      tasks: entry.tasks.filter((t) => t.id !== event.taskId),
+                    }),
+                  ),
                 };
               });
             } else {
               set((state) => {
                 const existing = state.workspaceSummaries[event.workspaceId];
-                if (!existing?.tasks) return state;
+                const warmWorkspaceSnapshots = patchWarmWorkspaceSnapshot(
+                  state.warmWorkspaceSnapshots,
+                  event.workspaceId,
+                  (entry) => ({
+                    ...entry,
+                    tasks: entry.tasks.filter((t) => t.id !== event.taskId),
+                  }),
+                );
+                if (!existing?.tasks && warmWorkspaceSnapshots === state.warmWorkspaceSnapshots) return state;
                 return {
-                  workspaceSummaries: {
-                    ...state.workspaceSummaries,
-                    [event.workspaceId]: {
-                      ...existing,
-                      tasks: removeWorkspaceSummaryTask(existing.tasks, event.taskId!),
-                    },
-                  },
+                  ...(existing?.tasks
+                    ? {
+                        workspaceSummaries: {
+                          ...state.workspaceSummaries,
+                          [event.workspaceId]: {
+                            ...existing,
+                            tasks: removeWorkspaceSummaryTask(existing.tasks, event.taskId!),
+                          },
+                        },
+                      }
+                    : {}),
+                  warmWorkspaceSnapshots,
                 };
               });
               if (!refreshingSwitchingTarget) {
@@ -3971,6 +4426,19 @@ export const useAppStore = create<AppState>((set, get) => ({
                       tasks: upsertWorkspaceSummaryTask(existing?.tasks, updated, existing?.panes),
                     },
                   },
+                  warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(
+                    state.warmWorkspaceSnapshots,
+                    event.workspaceId,
+                    (entry) => {
+                      const exists = entry.tasks.some((t) => t.id === updated.id);
+                      return {
+                        ...entry,
+                        tasks: exists
+                          ? entry.tasks.map((t) => (t.id === updated.id ? updated : t))
+                          : [updated, ...entry.tasks],
+                      };
+                    },
+                  ),
                 };
               });
             } else {
@@ -3988,6 +4456,19 @@ export const useAppStore = create<AppState>((set, get) => ({
                       tasks: upsertWorkspaceSummaryTask(existing?.tasks, updated, existing?.panes),
                     },
                   },
+                  warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(
+                    state.warmWorkspaceSnapshots,
+                    event.workspaceId,
+                    (entry) => {
+                      const exists = entry.tasks.some((t) => t.id === updated.id);
+                      return {
+                        ...entry,
+                        tasks: exists
+                          ? entry.tasks.map((t) => (t.id === updated.id ? updated : t))
+                          : [updated, ...entry.tasks],
+                      };
+                    },
+                  ),
                 };
               });
               if (!refreshingSwitchingTarget) {
@@ -4110,6 +4591,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       case 'handoff:created': {
         if (!isForDisplay) {
           if (switching && event.workspaceId === activeWorkspaceId) void get().refreshActiveWorkspace();
+          if (get().warmWorkspaceSnapshots[event.workspaceId]) {
+            set((state) => ({
+              warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(
+                state.warmWorkspaceSnapshots,
+                event.workspaceId,
+                (entry) => ({
+                  ...entry,
+                  ...upsertHandoffState(entry, event.handoff, { serverTotal: event.total }),
+                }),
+              ),
+            }));
+          }
           return;
         }
         const h = event.handoff;
@@ -4120,6 +4613,35 @@ export const useAppStore = create<AppState>((set, get) => ({
       case 'patrol:run': {
         if (!isForDisplay) {
           if (switching && event.workspaceId === activeWorkspaceId) void get().refreshActiveWorkspace();
+          if (get().warmWorkspaceSnapshots[event.workspaceId]) {
+            const run = event.run;
+            set((state) => ({
+              warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(
+                state.warmWorkspaceSnapshots,
+                event.workspaceId,
+                (entry) => {
+                  if (!entry.patrols.some((patrol) => patrol.id === run.patrolId)) return entry;
+                  return {
+                    ...entry,
+                    recentPatrolRuns: [
+                      run,
+                      ...entry.recentPatrolRuns.filter((r) => r.id !== run.id),
+                    ].slice(0, 100),
+                    patrols: entry.patrols.map((p) =>
+                      p.id === run.patrolId
+                        ? {
+                            ...p,
+                            lastRunAt: run.finishedAt || run.startedAt,
+                            lastOutcome: run.outcome,
+                            lastOutputHash: run.outputHash ?? p.lastOutputHash,
+                          }
+                        : p,
+                    ),
+                  };
+                },
+              ),
+            }));
+          }
           return;
         }
         const run = event.run;
@@ -4146,6 +4668,34 @@ export const useAppStore = create<AppState>((set, get) => ({
       case 'patrol:updated': {
         if (!isForDisplay) {
           if (switching && event.workspaceId === activeWorkspaceId) void get().refreshActiveWorkspace();
+          if (get().warmWorkspaceSnapshots[event.workspaceId]) {
+            set((state) => ({
+              warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(
+                state.warmWorkspaceSnapshots,
+                event.workspaceId,
+                (entry) => {
+                  if (event.action === 'deleted') {
+                    return {
+                      ...entry,
+                      patrols: entry.patrols.filter((p) => p.id !== event.patrolId),
+                      recentPatrolRuns: entry.recentPatrolRuns.filter((r) => r.patrolId !== event.patrolId),
+                    };
+                  }
+                  if (event.patrol) {
+                    const updatedPatrol = event.patrol;
+                    const exists = entry.patrols.some((p) => p.id === updatedPatrol.id);
+                    return {
+                      ...entry,
+                      patrols: exists
+                        ? entry.patrols.map((p) => (p.id === updatedPatrol.id ? updatedPatrol : p))
+                        : [...entry.patrols, updatedPatrol],
+                    };
+                  }
+                  return entry;
+                },
+              ),
+            }));
+          }
           return;
         }
         if (event.action === 'deleted') {
@@ -4188,7 +4738,17 @@ export const useAppStore = create<AppState>((set, get) => ({
             ),
           };
           if (!isForDisplay) {
-            return { workspaceSummaries: nextSummaries };
+            return {
+              workspaceSummaries: nextSummaries,
+              warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(
+                state.warmWorkspaceSnapshots,
+                event.workspaceId,
+                (entry) => ({
+                  ...entry,
+                  alerts: trimAlertWindow([alert, ...entry.alerts.filter((a) => a.id !== alert.id)]),
+                }),
+              ),
+            };
           }
           return {
             alerts: trimAlertWindow([alert, ...state.alerts.filter((a) => a.id !== alert.id)]),
@@ -4254,7 +4814,22 @@ export const useAppStore = create<AppState>((set, get) => ({
             ),
           };
           if (!isForDisplay) {
-            return { workspaceSummaries: nextSummaries };
+            return {
+              workspaceSummaries: nextSummaries,
+              warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(
+                state.warmWorkspaceSnapshots,
+                event.workspaceId,
+                (entry) => {
+                  const exists = entry.alerts.some((a) => a.id === updatedAlert.id);
+                  return {
+                    ...entry,
+                    alerts: exists
+                      ? trimAlertWindow(entry.alerts.map((a) => (a.id === updatedAlert.id ? updatedAlert : a)))
+                      : trimAlertWindow([...entry.alerts, updatedAlert]),
+                  };
+                },
+              ),
+            };
           }
           const exists = state.alerts.some((a) => a.id === updatedAlert.id);
           return {
@@ -4594,7 +5169,17 @@ export const useAppStore = create<AppState>((set, get) => ({
         delete remaining[paneId];
         requests.actions = remaining;
         if (Object.keys(remaining).length === 0) paneActionRequests.delete(wid);
-        if (isDisplayedWorkspace(get(), wid)) set({ pendingPaneActions: remaining });
+        if (isDisplayedWorkspace(get(), wid)) {
+          set({ pendingPaneActions: remaining });
+        } else if (get().warmWorkspaceSnapshots[wid]) {
+          set((state) => ({
+            warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(
+              state.warmWorkspaceSnapshots,
+              wid,
+              (entry) => ({ ...entry, pendingPaneActions: remaining }),
+            ),
+          }));
+        }
       }
     }
   },
@@ -4982,7 +5567,17 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
           : state.workspaceSummaries;
         if (!isDisplayedWorkspace(state, wid)) {
-          return { workspaceSummaries: nextSummaries };
+          return {
+            workspaceSummaries: nextSummaries,
+            warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(
+              state.warmWorkspaceSnapshots,
+              wid,
+              (entry) => ({
+                ...entry,
+                alerts: entry.alerts.map((a) => (a.id === alert.id ? alert : a)),
+              }),
+            ),
+          };
         }
         return {
           alerts: state.alerts.map((a) => (a.id === alert.id ? alert : a)),

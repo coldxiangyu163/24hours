@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -91,6 +91,9 @@ export function App() {
   const railCollapsed = useAppStore((s) => s.railCollapsed);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const workspaces = useAppStore((s) => s.workspaces);
+  const warmWorkspaceIds = useAppStore((s) => s.warmWorkspaceIds);
+  const warmWorkspaceSnapshots = useAppStore((s) => s.warmWorkspaceSnapshots);
 
   const fetchHealth = useAppStore((s) => s.fetchHealth);
   const fetchAdapters = useAppStore((s) => s.fetchAdapters);
@@ -438,6 +441,25 @@ export function App() {
     setSidebarWidth(resolved);
   }, []);
 
+  const displayedWorkspaceId = activeWorkspace?.id ?? null;
+  // Keep mounted warm workspace stages in a deterministic sorted DOM order so LRU promotions
+  // never reorder existing sibling DOM nodes (which resets .xterm-viewport scrollTop in Chromium).
+  const mountedWorkspaceIds = useMemo(() => {
+    const idSet = new Set<string>();
+    for (const id of warmWorkspaceIds) {
+      if (
+        warmWorkspaceSnapshots[id] &&
+        (workspaces.some((w) => w.id === id) || activeWorkspace?.id === id)
+      ) {
+        idSet.add(id);
+      }
+    }
+    if (activeWorkspace) {
+      idSet.add(activeWorkspace.id);
+    }
+    return Array.from(idSet).sort();
+  }, [warmWorkspaceIds, warmWorkspaceSnapshots, workspaces, activeWorkspace]);
+
   const appShellStyle = {
     '--rail-width': railCollapsed ? '3rem' : `${effectiveSidebarWidth}px`,
   } as CSSProperties;
@@ -471,20 +493,31 @@ export function App() {
         <InsecureNetworkBanner />
         <UntrustedRepoConfigBanner />
 
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {!activeWorkspace && activeView !== 'settings' ? (
             <WorkspaceLanding />
           ) : (
             <>
-              {activeWorkspace && (
-                <div
-                  className={
-                    activeView === 'panes' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'
-                  }
-                >
-                  <PanesView isVisible={activeView === 'panes'} />
-                </div>
-              )}
+              {mountedWorkspaceIds.map((wsId) => {
+                const isStageVisible = activeView === 'panes' && displayedWorkspaceId === wsId;
+                return (
+                  <div
+                    key={wsId}
+                    data-testid={`workspace-stage-${wsId}`}
+                    data-stage-visible={isStageVisible ? 'true' : 'false'}
+                    inert={!isStageVisible}
+                    aria-hidden={!isStageVisible ? true : undefined}
+                    className="absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden"
+                    style={
+                      isStageVisible
+                        ? { zIndex: 0 }
+                        : { visibility: 'hidden', pointerEvents: 'none', zIndex: -1 }
+                    }
+                  >
+                    <PanesView workspaceId={wsId} isVisible={isStageVisible} />
+                  </div>
+                );
+              })}
 
               {activeView === 'board' && (
                 <BoardView newTaskModalOpen={newTaskModalOpen} />

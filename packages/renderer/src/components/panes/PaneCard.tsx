@@ -19,7 +19,13 @@ import {
 import type { PaneConfig, PaneRuntimeState, PaneStatus } from '@24hours/shared';
 import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
-import { useAppStore } from '../../store/appStore';
+import {
+  selectWorkspaceHandoffs,
+  selectWorkspacePendingPaneAction,
+  selectWorkspaceTasks,
+  selectWorkspaceUnseenCompletedPaneIds,
+  useAppStore,
+} from '../../store/appStore';
 import { getPaneStatusLabel, getRoleLabel, PANE_STATUS_META } from '../../utils/format';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { PANE_HEADER_HEIGHT_REM, PANE_STATUS_DETAIL_HEIGHT_REM } from './splitLayout';
@@ -127,6 +133,7 @@ export function hasPaneStatusDetail(runtime?: PaneRuntimeState): boolean {
 
 export interface PaneCardProps {
   config: PaneConfig;
+  workspaceId?: string;
   runtime?: PaneRuntimeState;
   workspaceRepoPath?: string;
   draftWaitMs: number;
@@ -146,6 +153,7 @@ export interface PaneCardProps {
 
 export function PaneCard({
   config,
+  workspaceId: propWorkspaceId,
   runtime,
   workspaceRepoPath,
   draftWaitMs,
@@ -163,18 +171,25 @@ export function PaneCard({
   onFocus,
 }: PaneCardProps) {
   const { locale, t } = useI18n();
+  const resolvedWorkspaceId = propWorkspaceId || config.workspaceId;
   const paneAction = useAppStore((s) => s.paneAction);
-  const pendingAction = useAppStore((s) => s.pendingPaneActions[config.id]);
+  const pendingAction = useAppStore((s) =>
+    selectWorkspacePendingPaneAction(s, config.id, resolvedWorkspaceId),
+  );
   const toggleMaximizePane = useAppStore((s) => s.toggleMaximizePane);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const activeTaskId = runtime?.activeTaskId;
   const activeTask = useAppStore((s) =>
-    activeTaskId ? s.tasks.find((t) => t.id === activeTaskId) : undefined,
+    activeTaskId
+      ? selectWorkspaceTasks(s, resolvedWorkspaceId).find((t) => t.id === activeTaskId)
+      : undefined,
   );
-  const hasUnseenDone = useAppStore((s) => s.unseenCompletedPaneIds.includes(config.id));
+  const hasUnseenDone = useAppStore((s) =>
+    selectWorkspaceUnseenCompletedPaneIds(s, resolvedWorkspaceId).includes(config.id),
+  );
   const deferredByDraftShield = useAppStore((s) =>
-    s.handoffs.some(
+    selectWorkspaceHandoffs(s, resolvedWorkspaceId).some(
       (h) => h.toPaneId === config.id && h.deliveryStatus === 'waiting_draft_shield',
     ),
   );
@@ -692,6 +707,7 @@ export function PaneCard({
         <div className="relative min-h-0 flex-1 bg-[var(--bg-terminal)]">
         <TerminalView
           paneId={config.id}
+          workspaceId={resolvedWorkspaceId}
           isFocused={isFocused}
           isPaneVisible={isPaneVisible}
           layoutKey={layoutKey}

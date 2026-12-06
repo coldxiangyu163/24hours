@@ -14,6 +14,7 @@ import {
   getFitMismatchSize,
   type TerminalViewProps,
 } from '../src/components/panes/TerminalView';
+import { webglContextPool } from '../src/components/panes/webglPool';
 import { useAppStore } from '../src/store/appStore';
 
 const webgl = vi.hoisted(() => {
@@ -42,6 +43,7 @@ afterEach(() => {
   disposeFixture?.();
   disposeFixture = undefined;
   clearPersistedTerminalScrollCache();
+  webglContextPool.reset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -1587,14 +1589,29 @@ it('never claims on selectWorkspaceTab, focusPane, jumpToPane, or single-pane ma
   expect(sendResize).toHaveBeenLastCalledWith('p-rev', 72, 35, { claim: true });
 });
 
-it('defers fit measurement until WebGL finishes attaching on visibility restore to prevent DOM-vs-WebGL double SIGWINCH', () => {
+it('retains WebGL across brief hides and defers fit until WebGL re-attaches after LRU eviction to prevent DOM-vs-WebGL double SIGWINCH', () => {
   const view = mountTerminal();
   view.setGrid(100, 30);
   view.settle();
   expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30]]);
+  expect(webgl.activate).toHaveBeenCalledTimes(1);
 
-  // Hide pane -> WebGL detaches; simulate DOM renderer proposing 99x30 before WebGL re-attaches back to 100x30
+  // Brief hide -> WebGL stays resident in LRU pool (zero dispose, zero rebuild, zero refresh on return)
+  view.refresh.mockClear();
   view.render({ isPaneVisible: false });
+  expect(webgl.dispose).toHaveBeenCalledTimes(0);
+  view.render({ isPaneVisible: true });
+  view.frame();
+  view.frame();
+  expect(webgl.activate).toHaveBeenCalledTimes(1);
+  expect(webgl.dispose).toHaveBeenCalledTimes(0);
+  expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30]]);
+  expect(view.refresh).not.toHaveBeenCalled();
+
+  // Hide pane and simulate LRU pool eviction (e.g. >8 WebGL contexts) -> WebGL detaches;
+  // simulate DOM renderer proposing 99x30 before WebGL re-attaches back to 100x30
+  view.render({ isPaneVisible: false });
+  webglContextPool.evictAll();
   expect(webgl.dispose).toHaveBeenCalledTimes(1);
   view.setGrid(99, 30);
   webgl.activate.mockImplementationOnce(() => {
@@ -1625,8 +1642,9 @@ it('defers fit measurement until WebGL finishes attaching on visibility restore 
     size: { cols: 100, rows: 30 },
   });
 
-  // If WebGL throws on a later visibility restore (GPU-less fallback), fitFrame wakes up cleanly without deadlocking
+  // If WebGL throws on a later visibility restore after eviction (GPU-less fallback), fitFrame wakes up cleanly without deadlocking
   view.render({ isPaneVisible: false });
+  webglContextPool.evictAll();
   webgl.activate.mockImplementationOnce(() => {
     throw new Error('WebGL unavailable');
   });

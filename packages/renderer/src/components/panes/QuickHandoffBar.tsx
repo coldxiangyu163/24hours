@@ -14,7 +14,17 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { useAppStore } from '../../store/appStore';
+import {
+  selectWorkspaceConfig,
+  selectWorkspaceHandoffs,
+  selectWorkspaceHandoffsTotal,
+  selectWorkspacePanes,
+  selectWorkspaceRecentPatrolRuns,
+  selectWorkspaceTasks,
+  selectWorkspaceUnseenCompletedPaneIds,
+  selectWorkspaceViewField,
+  useAppStore,
+} from '../../store/appStore';
 import { orderPanesByWorkspace, pickNextCyclingPaneId } from '../../utils/attention';
 import { computeMorningBriefingStats } from '../../utils/briefing';
 import {
@@ -29,18 +39,30 @@ import { isImeComposingEvent } from '../../utils/shortcuts';
 
 const HANDOFF_PAGE_SIZE = 20;
 
-export function QuickHandoffBar() {
+export interface QuickHandoffBarProps {
+  workspaceId?: string;
+  isViewVisible?: boolean;
+}
+
+export function QuickHandoffBar({
+  workspaceId: propWorkspaceId,
+  isViewVisible = true,
+}: QuickHandoffBarProps = {}) {
   const { locale, t } = useI18n();
-  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const activeWorkspace = useAppStore((s) => selectWorkspaceConfig(s, propWorkspaceId));
   const activeView = useAppStore((s) => s.activeView);
-  const focusedPaneId = useAppStore((s) => s.focusedPaneId);
-  const paneRuntimes = useAppStore((s) => s.panes);
-  const unseenCompletedPaneIds = useAppStore((s) => s.unseenCompletedPaneIds);
-  const handoffs = useAppStore((s) => s.handoffs);
-  const handoffsTotal = useAppStore((s) => s.handoffsTotal);
+  const focusedPaneId = useAppStore((s) =>
+    selectWorkspaceViewField(s, 'focusedPaneId', propWorkspaceId),
+  );
+  const paneRuntimes = useAppStore((s) => selectWorkspacePanes(s, propWorkspaceId));
+  const unseenCompletedPaneIds = useAppStore((s) =>
+    selectWorkspaceUnseenCompletedPaneIds(s, propWorkspaceId),
+  );
+  const handoffs = useAppStore((s) => selectWorkspaceHandoffs(s, propWorkspaceId));
+  const handoffsTotal = useAppStore((s) => selectWorkspaceHandoffsTotal(s, propWorkspaceId));
   const loadMoreHandoffs = useAppStore((s) => s.loadMoreHandoffs);
-  const tasks = useAppStore((s) => s.tasks);
-  const recentPatrolRuns = useAppStore((s) => s.recentPatrolRuns);
+  const tasks = useAppStore((s) => selectWorkspaceTasks(s, propWorkspaceId));
+  const recentPatrolRuns = useAppStore((s) => selectWorkspaceRecentPatrolRuns(s, propWorkspaceId));
   const jumpToPane = useAppStore((s) => s.jumpToPane);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
   const setActiveView = useAppStore((s) => s.setActiveView);
@@ -65,9 +87,15 @@ export function QuickHandoffBar() {
     setLoadMoreError(null);
   }, [workspaceId]);
 
+  useEffect(() => {
+    if (!isViewVisible) {
+      setTimelineExpanded(false);
+    }
+  }, [isViewVisible]);
+
   // Close the timeline on outside click or Escape.
   useEffect(() => {
-    if (!timelineExpanded) return;
+    if (!timelineExpanded || !isViewVisible) return;
 
     const handlePointerDown = (event: MouseEvent) => {
       if (barRef.current && !barRef.current.contains(event.target as Node)) {
@@ -93,7 +121,7 @@ export function QuickHandoffBar() {
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [timelineExpanded]);
+  }, [timelineExpanded, isViewVisible]);
 
   if (!activeWorkspace || panes.length === 0) return null;
 
