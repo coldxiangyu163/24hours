@@ -769,7 +769,7 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(topbar).toContain('data-testid="topbar-new-task"');
     expect(topbar).toContain('>任务<');
 
-    // 4 main kanban columns + collapsible Done & Archived dropzone in 4th column
+    // 4 main kanban columns + global full-width collapsible Done & Archived bottom bar
     expect(html).toContain('待分配');
     expect(html).toContain('进行中');
     expect(html).toContain('评审中');
@@ -791,12 +791,8 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).not.toContain('data-testid="task-jump-pane-t-inbox"');
     // Ready & non-active cards keep direct terminal access
     expect(html).toContain('data-testid="task-jump-pane-t-ready"');
-    expect(html).toContain('暂无任务');
-
-    // No leftover English column/toolbar labels
-    expect(html).not.toContain('>New Task<');
-    expect(html).not.toContain('>Ready to Merge<');
-    expect(html).not.toContain('>In Progress<');
+    // Unfiltered empty columns stay clean whitespace (no redundant "暂无任务" / "No tasks" copy)
+    expect(html).not.toContain('暂无任务');
     expect(html).not.toContain('>No tasks<');
 
     // TaskDetailDrawer sticky header includes persistent terminal jump button

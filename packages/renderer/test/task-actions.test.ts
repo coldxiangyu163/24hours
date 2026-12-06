@@ -6,8 +6,9 @@ import type { Alert, MergePreview, PaneRuntimeState, Task, TaskDetailResponse, T
 import { App } from '../src/App';
 import { ApiClientError, apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
+import { formatEscalationAlertDisplay } from '../src/components/board/BoardView';
 import { MergeGateCard } from '../src/components/board/MergeGateCard';
-import { resolveTaskTargetPane } from '../src/components/board/TaskCard';
+import { resolveTaskTargetPane, shouldShowTaskJumpButton } from '../src/components/board/TaskCard';
 import { translate } from '../src/i18n';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 
@@ -1671,5 +1672,259 @@ describe('reviewing a changing task branch', () => {
     expect(query('diff-viewer')).toBeNull();
     await click('diff-file-toggle-0');
     expect(byId('diff-viewer').textContent).toContain(`code for ${next.headSha}`);
+  });
+});
+
+describe('Task #93 board phase-2 polish (5 refinements)', () => {
+  it('enforces overflow containment, deduplicates escalation red bars, cleans zh-CN boilerplate, purifies escalated cards, clears empty columns, and docks global Done bar', async () => {
+    const squadWorkspace: WorkspaceConfig = {
+      ...source,
+      panes: [
+        { ...source.panes[0]!, id: 'p-dev', name: 'Dev', role: 'dev', order: 0 },
+        { ...source.panes[0]!, id: 'p-adv', name: 'Advisor', role: 'advisor', order: 1 },
+        { ...source.panes[0]!, id: 'p-rev-a', name: 'Review A', role: 'review', order: 2 },
+        { ...source.panes[0]!, id: 'p-rev-b', name: 'Review B', role: 'review', order: 3 },
+      ],
+    };
+
+    const sha40 = 'eda269cf50b93c23914da43c2f69521eff0166bd';
+    const escalatedVerdict = {
+      id: 'v-esc',
+      taskId: 't-esc-91',
+      round: 1,
+      reviewerPaneId: 'p-rev-b',
+      decision: 'escalated' as const,
+      summary: 'Escalate to Advisor for synthesis',
+      headSha: sha40,
+      createdAt: timestamp,
+    };
+    const escalatedReview: Task = {
+      ...makeTask('t-esc-91', source.id, 'review'),
+      seq: 91,
+      title: '现在缺少字体设置，只有一个默认字体',
+      conclusion: '已将默认字体对齐标准方案，新增三端系统字体枚举与热更新，并完成全量门禁校验。',
+      assignedPaneId: 'p-dev',
+      reviewRound: 1,
+      maxReviewRounds: 3,
+      metadata: { escalatedToAdvisor: true },
+      lastReviewVerdict: escalatedVerdict,
+      reviewVerdicts: [escalatedVerdict],
+    };
+    const unassignedIdleReview: Task = {
+      ...makeTask('t-idle-rev', source.id, 'review'),
+      seq: 92,
+      title: '未指派且无运行态的评审任务',
+      assignedPaneId: undefined,
+    };
+    const mergedDone: Task = {
+      ...makeTask('t-done-88', source.id, 'done'),
+      seq: 88,
+      title: '已完成归档记录',
+      mergedSha: sha40,
+    };
+
+    const escalationAlerts: Alert[] = [
+      {
+        id: 'al-esc-1',
+        workspaceId: source.id,
+        kind: 'review_escalated',
+        severity: 'warning',
+        title: `Escalated to Advisor: ${escalatedReview.title}`,
+        message: `Task was manually escalated to Advisor (Advisor): Review B (Task #91 R2, SHA ${sha40}) 已登记 approved，隔离 5 包全量门禁全绿`,
+        taskId: escalatedReview.id,
+        acknowledged: false,
+        createdAt: timestamp,
+      },
+      {
+        id: 'al-esc-2',
+        workspaceId: source.id,
+        kind: 'review_escalated',
+        severity: 'warning',
+        title: `Escalated to Advisor: ${escalatedReview.title}`,
+        message: 'Task reached 3/3 review rounds and was automatically escalated to Advisor (Advisor).',
+        taskId: escalatedReview.id,
+        acknowledged: false,
+        createdAt: timestamp,
+      },
+    ];
+
+    const activeRuntimes: PaneRuntimeState[] = [
+      {
+        paneId: 'p-adv',
+        workspaceId: source.id,
+        name: 'Advisor',
+        role: 'advisor',
+        adapterId: 'codex',
+        status: 'working',
+        statusSource: 'osc',
+        activeTaskId: escalatedReview.id,
+        cols: 100,
+        rows: 30,
+        restartCount: 0,
+        stalled: false,
+      },
+      {
+        paneId: 'p-rev-b',
+        workspaceId: source.id,
+        name: 'Review B',
+        role: 'review',
+        adapterId: 'agy',
+        status: 'working',
+        statusSource: 'osc',
+        activeTaskId: escalatedReview.id,
+        cols: 100,
+        rows: 30,
+        restartCount: 0,
+        stalled: false,
+      },
+    ];
+
+    const updateTaskSpy = vi.fn().mockResolvedValue(escalatedReview);
+    await act(() =>
+      useAppStore.setState({
+        locale: 'zh-CN',
+        activeWorkspace: squadWorkspace,
+        workspaces: [squadWorkspace, advisorTarget, queueTarget],
+        tasks: [escalatedReview, unassignedIdleReview, mergedDone],
+        alerts: escalationAlerts,
+        panes: activeRuntimes,
+        updateTask: updateTaskSpy,
+      }),
+    );
+
+    // 1) Overflow containment chain across board-view, board-toolbar, board-alerts-banner, and summary truncation
+    const boardView = byId('board-view');
+    expect(boardView.className).toContain('min-w-0');
+    expect(boardView.className).toContain('w-full');
+    expect(boardView.className).toContain('overflow-x-hidden');
+    const toolbar = byId('board-toolbar');
+    expect(toolbar.className).toContain('min-w-0');
+    expect(toolbar.className).toContain('w-full');
+    const banner = byId('board-alerts-banner');
+    expect(banner.className).toContain('min-w-0');
+    expect(banner.className).toContain('w-full');
+    expect(banner.className).toContain('overflow-x-hidden');
+    const summary = byId('board-alerts-summary');
+    expect(summary.className).toContain('min-w-0');
+    expect(summary.className).toContain('flex-1');
+    expect(summary.className).toContain('truncate');
+
+    // 2) No double red bar: toolbar escalated chip is hidden while unread alert banner is shown,
+    //    zh-CN strips redundant English daemon boilerplate, and acking alerts reveals quiet toolbar fallback
+    expect(query('board-attention-escalated')).toBeNull();
+    expect(banner.textContent).toContain(escalatedReview.title);
+    expect(banner.textContent).toContain(sha40);
+    expect(banner.textContent).not.toContain('Escalated to Advisor:');
+    expect(banner.textContent).not.toContain('Task was manually escalated to Advisor');
+    expect(summary.getAttribute('title')).toContain('Task was manually escalated to Advisor');
+
+    const zhAuto = formatEscalationAlertDisplay(escalationAlerts[1]!, 'zh-CN', (k, p) =>
+      translate('zh-CN', k, p),
+    );
+    expect(zhAuto.title).toBe(escalatedReview.title);
+    expect(zhAuto.message).toContain('3/3');
+    expect(zhAuto.message).not.toContain('Task reached');
+
+    // 3) Escalated card purification: neutral conclusion color, low-saturation working pills,
+    //    softened Ask Advisor while Advisor is working, and suppressed irrelevant Dev jump
+    const escCard = byId(`task-card-${escalatedReview.id}`);
+    const conclusionEl = escCard.querySelector('[data-testid="task-card-conclusion"]')!;
+    expect(conclusionEl.className).toContain('text-[var(--text-secondary)]');
+    expect(conclusionEl.className).not.toContain('text-rose-700');
+    expect(conclusionEl.className).not.toContain('dark:text-rose-300');
+
+    const advPill = byId(`task-pane-runtime-${escalatedReview.id}-p-adv`);
+    expect(advPill.className).toContain('bg-[var(--bg-elevated)]');
+    expect(advPill.className).not.toContain('bg-emerald-500');
+
+    const askAdvisorBtn = byId(`task-quick-advisor-${escalatedReview.id}`);
+    expect(askAdvisorBtn.dataset.advisorWorking).toBe('true');
+    expect(askAdvisorBtn.className).not.toContain('bg-rose-500');
+    expect(askAdvisorBtn.className).not.toContain('border-rose-500');
+
+    // Irrelevant trailing Dev jump suppressed when live runtimes exist (and even when idle on review/escalated)
+    expect(query(`task-jump-pane-${escalatedReview.id}`)).toBeNull();
+    expect(
+      shouldShowTaskJumpButton({
+        taskStatus: 'review',
+        escalated: true,
+        assignedPane: squadWorkspace.panes[0],
+        targetPane: squadWorkspace.panes[0],
+        jumpButtonLabel: 'Dev',
+        hasJumpHandler: true,
+        liveRuntimes: [],
+        showQuickDispatch: false,
+        showQuickAdvisor: true,
+      }),
+    ).toBe(false);
+    // Unassigned idle review task preserves its Terminal jump entrypoint
+    expect(byId(`task-jump-pane-${unassignedIdleReview.id}`).textContent).toBe('打开终端');
+
+    // When Advisor stops working & all alerts are acked: Ask Advisor regains subtle rose tint and toolbar fallback appears
+    await act(() =>
+      useAppStore.setState({
+        panes: [],
+        alerts: escalationAlerts.map((a) => ({ ...a, acknowledged: true })),
+      }),
+    );
+    expect(query('board-alerts-banner')).toBeNull();
+    expect(byId('board-attention-escalated').textContent).toContain('1');
+    const idleAskAdvisorBtn = byId(`task-quick-advisor-${escalatedReview.id}`);
+    expect(idleAskAdvisorBtn.dataset.advisorWorking).toBe('false');
+    expect(idleAskAdvisorBtn.className).toContain('border-rose-500/25');
+    // Still suppresses stale Dev jump on escalated review card even with no live runtimes
+    expect(query(`task-jump-pane-${escalatedReview.id}`)).toBeNull();
+
+    // 4) Empty columns stay true whitespace unless filtering or dragging over
+    expect(query('kanban-col-empty-inbox')).toBeNull();
+    expect(query('kanban-col-empty-active')).toBeNull();
+    expect(query('kanban-col-empty-ready')).toBeNull();
+    expect(byId('kanban-col-inbox').dataset.collapsedSingleCol).toBe('true');
+
+    // Active filter with no matches reveals board.filter.noMatches cue
+    await click('board-filter-trigger');
+    const searchInput = byId<HTMLInputElement>('board-search');
+    await act(() => {
+      Reflect.set(HTMLInputElement.prototype, 'value', 'no-such-task-xyz', searchInput);
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(byId('kanban-col-empty-inbox').textContent).toContain('没有符合筛选条件的任务');
+    await click('board-toolbar-clear-filters');
+    expect(query('kanban-col-empty-inbox')).toBeNull();
+
+    // Drag over empty column reveals dropToMove cue
+    const activeCol = byId('kanban-col-active');
+    const dragOver = new Event('dragover', { bubbles: true, cancelable: true }) as Event & {
+      dataTransfer: { dropEffect: string };
+    };
+    Object.defineProperty(dragOver, 'dataTransfer', { value: { dropEffect: 'none' } });
+    await act(() => activeCol.dispatchEvent(dragOver));
+    expect(byId('kanban-col-empty-active').textContent).toContain('松开移至');
+
+    // 5) Global full-width Done & Archived bar sits outside column 4 as a sibling of kanban-board
+    const doneBar = byId('kanban-col-done');
+    const readyCol = byId('kanban-col-ready');
+    const kanbanBoard = byId('kanban-board');
+    expect(readyCol.contains(doneBar)).toBe(false);
+    expect(boardView.contains(doneBar)).toBe(true);
+    expect(kanbanBoard.nextElementSibling).toBe(doneBar);
+    expect(doneBar.className).toContain('w-full');
+    expect(doneBar.dataset.collapsed).toBe('true');
+
+    // Drop on global Done bar marks task done
+    const dropDone = new Event('drop', { bubbles: true, cancelable: true }) as Event & {
+      dataTransfer: { getData: (type: string) => string };
+    };
+    Object.defineProperty(dropDone, 'dataTransfer', { value: { getData: () => escalatedReview.id } });
+    await act(() => doneBar.dispatchEvent(dropDone));
+    expect(updateTaskSpy).toHaveBeenCalledWith(escalatedReview.id, { status: 'done' });
+
+    // Expanding global Done bar preserves height constraints and shows done cards + source filters
+    await click('toggle-done-column');
+    expect(doneBar.dataset.collapsed).toBe('false');
+    expect(doneBar.className).toContain('max-h-[24rem]');
+    expect(doneBar.className).toContain('lg:@[46rem]:max-h-[48%]');
+    expect(byId('done-source-all')).toBeTruthy();
+    expect(doneBar.textContent).toContain(mergedDone.title);
   });
 });

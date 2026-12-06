@@ -61,6 +61,8 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.alerts.escalatedCount': '{count} 项已升级',
   'board.alerts.inspect': '查看',
   'board.alerts.ack': '已读',
+  'board.alerts.manualEscalatedFallback': '已手动升级至顾问处理',
+  'board.alerts.autoEscalatedSummary': '已达 {round} 轮评审上限，自动升级至 {advisor}',
 
   // BoardView columns
   'board.col.inbox.subtitle': '等待认领或分拣',
@@ -98,6 +100,7 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.card.recordVerdictTitle': '打开任务详情并记录评审结论',
   'board.card.askAdvisor': '请示顾问',
   'board.card.askAdvisorTitle': '打开任务详情向顾问窗格求助',
+  'board.card.askAdvisorWorkingTitle': '顾问正在处理中 — 打开任务详情可补充说明',
   'board.card.mergeGate': '合并门禁',
   'board.card.jumpPaneTitle': '跳转到 {name} 终端',
   'board.card.openTerminalShort': '打开终端',
