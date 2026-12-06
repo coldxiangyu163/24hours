@@ -55,9 +55,15 @@ import {
   type PaneStatus,
   type StatusSignalSource,
   type Task,
+  type TerminalDisplayFacts,
   type WorkspaceConfig,
 } from '@24hours/shared';
 import { DaemonHttpError } from './errors.js';
+import {
+  TerminalQueryParser,
+  buildTerminalQueryReply,
+  resolveEffectiveDisplayFacts,
+} from './terminalQueryResponder.js';
 import { execFileCapture, randomToken } from './execUtil.js';
 import type { WorktreeCleanupCheckResult } from './gitManager.js';
 import {
@@ -300,7 +306,7 @@ const TERMINAL_PROTOCOL_RESPONSE_RE = new RegExp(
       '\\x1b\\[\\??[0-9;]+\\$y', // DECRPM mode replies
       '\\x1b\\[\\?[0-9]+u', // Kitty keyboard protocol query reply
       '\\x1bP>\\|[^\\x1b]*\\x1b\\\\', // XTVERSION reply
-      '\\x1b\\[[48];[0-9;]+t', // Window-size / text-area reports
+      '\\x1b\\[[468];[0-9;]+t', // Window-size / cell-size / text-area reports
     ].join('|') +
     ')+$',
 );
@@ -1716,6 +1722,8 @@ interface PaneSession {
   pendingSize?: PaneDimensions;
   sizeSaveTimer?: NodeJS.Timeout;
   oscParser: OscStreamParser;
+  queryParser: TerminalQueryParser;
+  pendingProtocolReplies: string[];
   bracketedPaste: BracketedPasteTracker;
   eraseSavedLinesFilter: EraseSavedLinesFilter;
   hookToken: string;
@@ -1822,6 +1830,7 @@ export interface PtyManagerOptions {
   gitShimOptions?: EnsureGitShimOptions;
   shortTmpDirManager?: ShortTmpDirManager;
   shortTmpBaseDir?: string;
+  resolvePaneDisplayFacts?: (paneId: string) => TerminalDisplayFacts | undefined;
   callbacks?: PtyManagerCallbacks;
 }
 
@@ -2510,6 +2519,7 @@ export class PtyManager {
   private readonly deliveryVerifyMs: number;
   private readonly inlineAutomatedMaxBytes: number;
   private readonly inlineAutomatedMaxLines: number;
+  private readonly resolvePaneDisplayFacts?: (paneId: string) => TerminalDisplayFacts | undefined;
   private readonly callbacks: PtyManagerCallbacks;
   private readonly sessions = new Map<string, PaneSession>();
   private readonly worktreeRemovalLocks = new Set<{ paths: readonly string[]; removing: boolean }>();
@@ -2547,6 +2557,7 @@ export class PtyManager {
       options.inlineAutomatedMaxLines !== undefined
         ? Math.max(0, Math.floor(options.inlineAutomatedMaxLines))
         : DEFAULT_INLINE_AUTOMATED_MAX_LINES;
+    this.resolvePaneDisplayFacts = options.resolvePaneDisplayFacts;
     this.callbacks = options.callbacks ?? {};
 
     const shim = ensureCliShim(this.dataDir, options.cliEntryPath);
@@ -2757,6 +2768,8 @@ export class PtyManager {
         scrollback: new ScrollbackBuffer(),
         savedSize,
         oscParser: new OscStreamParser(),
+        queryParser: new TerminalQueryParser(),
+        pendingProtocolReplies: [],
         bracketedPaste: new BracketedPasteTracker(),
         eraseSavedLinesFilter: new EraseSavedLinesFilter(),
         hookToken: randomToken(24),
@@ -3910,6 +3923,8 @@ export class PtyManager {
     session.manualStop = false;
     this.clearActiveInputCleanup(session);
     session.oscParser.reset();
+    session.queryParser.reset();
+    session.pendingProtocolReplies.length = 0;
     session.bracketedPaste.reset();
     session.eraseSavedLinesFilter.reset();
     session.recentCleanText = '';
@@ -4041,6 +4056,7 @@ export class PtyManager {
     session.scrollback.append(chunk);
     session.mirror?.write(chunk, seq);
     session.bracketedPaste.feed(chunk);
+    this.respondToTerminalQueries(session, chunk);
     session.state.lastOutputAt = nowIso;
     if (session.state.stalled) {
       session.state.stalled = false;
@@ -4271,6 +4287,8 @@ export class PtyManager {
     session.idleSinceMs = undefined;
     this.flushPaneSize(session);
     session.bracketedPaste.reset();
+    session.queryParser.reset();
+    session.pendingProtocolReplies.length = 0;
     session.lastDraftStatusBroadcastAt = 0;
     session.recentCleanText = '';
     session.trustPromptAlerted = false;
@@ -4358,6 +4376,8 @@ export class PtyManager {
     session.ptyProcess = undefined;
     session.idleSinceMs = undefined;
     session.bracketedPaste.reset();
+    session.queryParser.reset();
+    session.pendingProtocolReplies.length = 0;
     session.recentCleanText = '';
     session.trustPromptAlerted = false;
     if (proc) {
@@ -4434,6 +4454,8 @@ export class PtyManager {
       }
       const proc = session.ptyProcess;
       session.ptyProcess = undefined;
+      session.queryParser.reset();
+      session.pendingProtocolReplies.length = 0;
       try {
         proc?.kill();
       } catch {
@@ -4551,6 +4573,63 @@ export class PtyManager {
       session.pendingSize = undefined;
     } catch (error) {
       console.warn(`[24hours-daemon] Failed to save dimensions for pane ${session.paneId}`, error);
+    }
+  }
+
+  private respondToTerminalQueries(session: PaneSession, chunk: string): void {
+    const queries = session.queryParser.feed(chunk);
+    if (queries.length === 0) return;
+    if (!session.ptyProcess || session.state.status === 'exited' || session.removing) return;
+    const rawFacts = this.resolvePaneDisplayFacts?.(session.paneId);
+    const facts = resolveEffectiveDisplayFacts(rawFacts);
+    const reply = buildTerminalQueryReply(queries, facts, {
+      cols: session.state.cols,
+      rows: session.state.rows,
+    });
+    if (!reply) return;
+    this.writeProtocolReply(session, reply);
+  }
+
+  /**
+   * Writes a server-synthesized terminal protocol reply (OSC 10/11/12, CSI 14t/16t)
+   * directly to the PTY without triggering `fromHuman`, Draft Shield, status flips,
+   * or delivery verification interference. Defers cleanly if an automated multi-chunk
+   * paste (`activeWrite`) is currently mid-flight so replies never corrupt pasted text.
+   */
+  private writeProtocolReply(session: PaneSession, reply: string): void {
+    if (!reply || !session.ptyProcess || session.state.status === 'exited' || session.removing) {
+      return;
+    }
+    if (session.activeWrite) {
+      if (session.pendingProtocolReplies.length < 32) {
+        session.pendingProtocolReplies.push(reply);
+      }
+      return;
+    }
+    try {
+      session.ptyProcess.write(reply);
+    } catch {
+      // ignore closed PTY write races
+    }
+  }
+
+  private flushPendingProtocolReplies(session: PaneSession): void {
+    if (
+      session.activeWrite ||
+      session.pendingProtocolReplies.length === 0 ||
+      !session.ptyProcess ||
+      session.state.status === 'exited' ||
+      session.removing
+    ) {
+      return;
+    }
+    const pending = session.pendingProtocolReplies.splice(0);
+    const payload = pending.join('');
+    if (!payload) return;
+    try {
+      session.ptyProcess.write(payload);
+    } catch {
+      // ignore closed PTY write races
     }
   }
 
@@ -5331,6 +5410,7 @@ export class PtyManager {
         if (blockedFailure) {
           session.activeWrite = undefined;
           this.closeUnfinishedBracketedPaste(session, active);
+          this.flushPendingProtocolReplies(session);
           this.publishDeliveryUpdate(active.pending, blockedFailure);
           this.drainPendingDeliveries(session);
           return;
@@ -5342,6 +5422,7 @@ export class PtyManager {
         if (getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs) > 0) {
           session.activeWrite = undefined;
           this.closeUnfinishedBracketedPaste(session, active);
+          this.flushPendingProtocolReplies(session);
           const reason = `Aborted in-flight automated delivery to pane ${session.paneId} because human input activated Draft Shield`;
           this.publishDeliveryUpdate(active.pending, {
             deliveryStatus: 'cancelled',
@@ -5379,6 +5460,7 @@ export class PtyManager {
       }
 
       session.activeWrite = undefined;
+      this.flushPendingProtocolReplies(session);
       try {
         this.scheduleOrExecuteSubmit(
           session,

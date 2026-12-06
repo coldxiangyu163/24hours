@@ -10,7 +10,8 @@ import { TerminalEscapeTail } from './terminalEscapeTail.js';
 import { TerminalSnapshotState } from './terminalSnapshotState.js';
 
 export const MIRROR_SCROLLBACK_LINES = DEFAULT_SCROLLBACK_LINES;
-const SNAPSHOT_WAIT_MS = 1_000;
+export const MIRROR_SNAPSHOT_WAIT_MS = 1_500;
+const SNAPSHOT_WAIT_MS = MIRROR_SNAPSHOT_WAIT_MS;
 const MAX_DEFERRED_OUTPUT_CHARS = 50_000_000;
 const CHARSET_SHIFTS = /[\x0e\x0f]+/g;
 
@@ -123,6 +124,7 @@ export class TerminalMirror {
   } | undefined;
   private parsedSeq: number;
   private writtenSeq: number;
+  private lastSnapshot: PaneSnapshot | null = null;
   private readonly queue: MirrorOperation[] = [];
   private queueHead = 0;
   private deferredChars = 0;
@@ -165,9 +167,21 @@ export class TerminalMirror {
     }
   }
 
+  private hasPendingMutationAhead(): boolean {
+    for (let i = this.queueHead; i < this.queue.length; i += 1) {
+      const op = this.queue[i]!;
+      if (op.type === 'write' || op.type === 'resize') return true;
+    }
+    return false;
+  }
+
   snapshot(targetSeq: number): Promise<PaneSnapshot | null> {
     if (!this.terminal) return Promise.resolve(null);
-    if (this.queueHead === this.queue.length && this.parsedSeq >= targetSeq) {
+    if (
+      this.parsedSeq >= targetSeq &&
+      this.parsedSeq >= this.writtenSeq &&
+      !this.hasPendingMutationAhead()
+    ) {
       return Promise.resolve(this.capture());
     }
 
@@ -225,6 +239,7 @@ export class TerminalMirror {
   dispose(): void {
     const terminal = this.terminal;
     this.terminal = undefined;
+    this.lastSnapshot = null;
     for (let i = this.queueHead; i < this.queue.length; i++) {
       const operation = this.queue[i]!;
       if (operation.type === 'snapshot' || operation.type === 'read') operation.finish(null);
@@ -237,6 +252,7 @@ export class TerminalMirror {
 
   private writeChunk(data: string, seq: number): void {
     if (!this.terminal) return;
+    this.lastSnapshot = null;
     this.writtenSeq = seq;
     try {
       // The public parser has no SI/SO hook. Split after each run of shifts so
@@ -311,6 +327,7 @@ export class TerminalMirror {
   }
 
   private resizeTerminal(cols: number, rows: number): void {
+    this.lastSnapshot = null;
     try {
       this.terminal?.state.resize(cols, rows);
     } catch {
@@ -400,11 +417,27 @@ export class TerminalMirror {
   private capture(): PaneSnapshot | null {
     if (!this.terminal) return null;
     const { instance, serializer, state, escapeTail } = this.terminal;
+    if (
+      this.lastSnapshot &&
+      this.lastSnapshot.seq === this.parsedSeq &&
+      this.lastSnapshot.cols === instance.cols &&
+      this.lastSnapshot.rows === instance.rows
+    ) {
+      return this.lastSnapshot;
+    }
     const tail = escapeTail.pending;
     if (tail === null) return null;
     try {
       const data = state.serialize(serializer);
-      return data === null ? null : { data: data + tail, seq: this.parsedSeq, cols: instance.cols, rows: instance.rows };
+      if (data === null) return null;
+      const snapshot: PaneSnapshot = {
+        data: data + tail,
+        seq: this.parsedSeq,
+        cols: instance.cols,
+        rows: instance.rows,
+      };
+      this.lastSnapshot = snapshot;
+      return snapshot;
     } catch {
       return null;
     }

@@ -628,15 +628,30 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
     expect(subscribe).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps up to 3 warm workspaces mounted with isolated per-workspace snapshots, 0 unsubscribe/reset on switch, LRU eviction on 4th workspace, and full cleanup on delete or host switch', async () => {
+  it('keeps up to 6 warm workspaces mounted with isolated per-workspace snapshots, WebGL LRU DOM degradation over 8 panes without replay, LRU eviction on 7th workspace, and full cleanup on delete or host switch', async () => {
     const wsA = makeWorkspace('ws-a', [
       makePane('ws-a', 'a-dev', 'Dev A', 'dev', 0, 'Main'),
       makePane('ws-a', 'a-rev', 'Review A', 'review', 1, 'Review'),
     ]);
-    const wsB = makeWorkspace('ws-b', [makePane('ws-b', 'b-dev', 'Dev B', 'dev', 0, 'Main')]);
-    const wsC = makeWorkspace('ws-c', [makePane('ws-c', 'c-dev', 'Dev C', 'dev', 0, 'Main')]);
-    const wsD = makeWorkspace('ws-d', [makePane('ws-d', 'd-dev', 'Dev D', 'dev', 0, 'Main')]);
-    const allWorkspaces = [wsA, wsB, wsC, wsD];
+    const wsB = makeWorkspace('ws-b', [
+      makePane('ws-b', 'b-dev', 'Dev B', 'dev', 0, 'Main'),
+      makePane('ws-b', 'b-rev', 'Review B', 'review', 1, 'Main'),
+    ]);
+    const wsC = makeWorkspace('ws-c', [
+      makePane('ws-c', 'c-dev', 'Dev C', 'dev', 0, 'Main'),
+      makePane('ws-c', 'c-rev', 'Review C', 'review', 1, 'Main'),
+    ]);
+    const wsD = makeWorkspace('ws-d', [
+      makePane('ws-d', 'd-dev', 'Dev D', 'dev', 0, 'Main'),
+      makePane('ws-d', 'd-rev', 'Review D', 'review', 1, 'Main'),
+    ]);
+    const wsE = makeWorkspace('ws-e', [
+      makePane('ws-e', 'e-dev', 'Dev E', 'dev', 0, 'Main'),
+      makePane('ws-e', 'e-rev', 'Review E', 'review', 1, 'Main'),
+    ]);
+    const wsF = makeWorkspace('ws-f', [makePane('ws-f', 'f-dev', 'Dev F', 'dev', 0, 'Main')]);
+    const wsG = makeWorkspace('ws-g', [makePane('ws-g', 'g-dev', 'Dev G', 'dev', 0, 'Main')]);
+    const allWorkspaces = [wsA, wsB, wsC, wsD, wsE, wsF, wsG];
 
     const snapsById: Record<string, WorkspaceSnapshotResponse> = {
       'ws-a': makeSnapshot(wsA, [
@@ -645,12 +660,25 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
       ]),
       'ws-b': makeSnapshot(wsB, [
         makeRuntime(wsB.panes[0]!, { pid: 601, cols: 100, rows: 30, status: 'idle' }),
+        makeRuntime(wsB.panes[1]!, { pid: 602, cols: 100, rows: 30, status: 'idle' }),
       ]),
       'ws-c': makeSnapshot(wsC, [
         makeRuntime(wsC.panes[0]!, { pid: 701, cols: 100, rows: 30, status: 'idle' }),
+        makeRuntime(wsC.panes[1]!, { pid: 702, cols: 100, rows: 30, status: 'idle' }),
       ]),
       'ws-d': makeSnapshot(wsD, [
         makeRuntime(wsD.panes[0]!, { pid: 801, cols: 100, rows: 30, status: 'idle' }),
+        makeRuntime(wsD.panes[1]!, { pid: 802, cols: 100, rows: 30, status: 'idle' }),
+      ]),
+      'ws-e': makeSnapshot(wsE, [
+        makeRuntime(wsE.panes[0]!, { pid: 901, cols: 100, rows: 30, status: 'idle' }),
+        makeRuntime(wsE.panes[1]!, { pid: 902, cols: 100, rows: 30, status: 'idle' }),
+      ]),
+      'ws-f': makeSnapshot(wsF, [
+        makeRuntime(wsF.panes[0]!, { pid: 1001, cols: 100, rows: 30, status: 'idle' }),
+      ]),
+      'ws-g': makeSnapshot(wsG, [
+        makeRuntime(wsG.panes[0]!, { pid: 1101, cols: 100, rows: 30, status: 'idle' }),
       ]),
     };
 
@@ -671,7 +699,7 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
     const resetTermSpy = vi.spyOn(Terminal.prototype, 'reset');
     const refreshTermSpy = vi.spyOn(Terminal.prototype, 'refresh').mockImplementation(() => {});
 
-    expect(MAX_WARM_WORKSPACES).toBe(3);
+    expect(MAX_WARM_WORKSPACES).toBe(6);
     useAppStore.setState({ workspaces: allWorkspaces });
     act(() => root.render(createElement(App)));
 
@@ -757,24 +785,46 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
     expect(webgl.dispose).not.toHaveBeenCalled();
     expect(refreshTermSpy).not.toHaveBeenCalled();
 
-    // 4. Open C then D -> exceeds MAX_WARM_WORKSPACES (3), evicting LRU workspace B cleanly!
-    await act(async () => {
-      await useAppStore.getState().selectWorkspace('ws-c');
-    });
-    settleFrames();
-    expect(useAppStore.getState().warmWorkspaceIds).toEqual(['ws-b', 'ws-a', 'ws-c']);
-
-    await act(async () => {
-      await useAppStore.getState().selectWorkspace('ws-d');
-    });
-    settleFrames();
-    expect(useAppStore.getState().warmWorkspaceIds).toEqual(['ws-a', 'ws-c', 'ws-d']);
-    expect(useAppStore.getState().warmWorkspaceSnapshots['ws-b']).toBeUndefined();
-    expect(host.querySelector('[data-testid="workspace-stage-ws-b"]')).toBeNull();
-    expect(unsubs.get('b-dev')).toHaveBeenCalledTimes(1);
+    // 4. Open C, D, E, F -> all 6 workspaces stay simultaneously mounted (MAX_WARM_WORKSPACES=6),
+    //    while >8 panes across them cleanly cap WebglContextPool at 8 (LRU background panes degrade to DOM without unmounting/unsubscribing!)
+    for (const nextId of ['ws-c', 'ws-d', 'ws-e', 'ws-f'] as const) {
+      await act(async () => {
+        await useAppStore.getState().selectWorkspace(nextId);
+      });
+      settleFrames();
+    }
+    expect(useAppStore.getState().warmWorkspaceIds).toEqual(['ws-b', 'ws-a', 'ws-c', 'ws-d', 'ws-e', 'ws-f']);
+    expect(webglContextPool.size).toBeLessThanOrEqual(MAX_ACTIVE_WEBGL_CONTEXTS);
+    // Oldest warm workspace B had its WebGL slots evicted to DOM, yet its DOM stage & WS subscriptions stay 100% live!
+    expect(host.querySelector('[data-testid="workspace-stage-ws-b"]')).not.toBeNull();
     expect(webglContextPool.has('b-dev')).toBe(false);
+    expect(unsubs.get('b-dev')).not.toHaveBeenCalled();
+    expect(disposeTermSpy).not.toHaveBeenCalled();
 
-    // 5. Deleting a warm background workspace (ws-c) removes it immediately and unmounts its stage
+    // Returning to DOM-degraded warm workspace B triggers ZERO unsubscribe / ZERO term.reset / ZERO replay!
+    await act(async () => {
+      await useAppStore.getState().selectWorkspace('ws-b');
+    });
+    settleFrames();
+    expect(subCounts.get('b-dev')).toBe(1);
+    expect(unsubs.get('b-dev')).not.toHaveBeenCalled();
+    expect(resetTermSpy).not.toHaveBeenCalled();
+    expect(useAppStore.getState().warmWorkspaceIds).toEqual(['ws-a', 'ws-c', 'ws-d', 'ws-e', 'ws-f', 'ws-b']);
+
+    // 5. Open 7th workspace G -> exceeds MAX_WARM_WORKSPACES (6), evicting LRU workspace A cleanly!
+    await act(async () => {
+      await useAppStore.getState().selectWorkspace('ws-g');
+    });
+    settleFrames();
+    expect(useAppStore.getState().warmWorkspaceIds).toEqual(['ws-c', 'ws-d', 'ws-e', 'ws-f', 'ws-b', 'ws-g']);
+    expect(useAppStore.getState().warmWorkspaceSnapshots['ws-a']).toBeUndefined();
+    expect(host.querySelector('[data-testid="workspace-stage-ws-a"]')).toBeNull();
+    expect(unsubs.get('a-dev')).toHaveBeenCalledTimes(1);
+    expect(unsubs.get('a-rev')).toHaveBeenCalledTimes(1);
+    expect(webglContextPool.has('a-dev')).toBe(false);
+    expect(webglContextPool.has('a-rev')).toBe(false);
+
+    // 6. Deleting a warm background workspace (ws-c) removes it immediately and unmounts its stage
     act(() => {
       useAppStore.getState().handleWsEvent({
         type: 'workspace:updated',
@@ -783,12 +833,12 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
         ts: '2026-01-01T00:02:00.000Z',
       });
     });
-    expect(useAppStore.getState().warmWorkspaceIds).toEqual(['ws-a', 'ws-d']);
+    expect(useAppStore.getState().warmWorkspaceIds).toEqual(['ws-d', 'ws-e', 'ws-f', 'ws-b', 'ws-g']);
     expect(host.querySelector('[data-testid="workspace-stage-ws-c"]')).toBeNull();
     expect(unsubs.get('c-dev')).toHaveBeenCalledTimes(1);
     expect(webglContextPool.has('c-dev')).toBe(false);
 
-    // 6. Switching remote machine clears ALL warm workspaces & unmounts all old-host stages cleanly
+    // 7. Switching remote machine clears ALL warm workspaces & unmounts all old-host stages cleanly
     act(() => {
       useAppStore.getState().handleMachineStateChange({
         activeMachineId: 'remote-host-2',
@@ -802,11 +852,11 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
     });
     expect(useAppStore.getState().warmWorkspaceIds).toEqual([]);
     expect(useAppStore.getState().warmWorkspaceSnapshots).toEqual({});
-    expect(host.querySelector('[data-testid="workspace-stage-ws-a"]')).toBeNull();
-    expect(host.querySelector('[data-testid="workspace-stage-ws-d"]')).toBeNull();
-    expect(unsubs.get('a-dev')).toHaveBeenCalledTimes(1);
-    expect(unsubs.get('a-rev')).toHaveBeenCalledTimes(1);
-    expect(unsubs.get('d-dev')).toHaveBeenCalledTimes(1);
+    for (const id of ['ws-d', 'ws-e', 'ws-f', 'ws-b', 'ws-g'] as const) {
+      expect(host.querySelector(`[data-testid="workspace-stage-${id}"]`)).toBeNull();
+    }
+    expect(unsubs.get('b-dev')).toHaveBeenCalledTimes(1);
+    expect(unsubs.get('g-dev')).toHaveBeenCalledTimes(1);
     expect(webglContextPool.size).toBe(0);
   });
 

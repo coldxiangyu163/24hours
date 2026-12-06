@@ -1758,7 +1758,53 @@ describe('@24hours/shared contracts', () => {
   it('validates pty:visibility and optional active flags on pty:resize and pty:subscribe', () => {
     expect(isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 120, rows: 40 })).toBe(true);
     expect(isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 120, rows: 40, active: false })).toBe(true);
+    expect(
+      isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 120, rows: 40, active: false, prefit: true }),
+    ).toBe(true);
+    expect(
+      isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 120, rows: 40, active: true, prefit: true }),
+    ).toBe(false);
+    expect(
+      isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 120, rows: 40, prefit: true }),
+    ).toBe(false);
+    expect(
+      isWsClientMessage({
+        type: 'pty:resize',
+        paneId: 'p1',
+        cols: 120,
+        rows: 40,
+        active: false,
+        claim: true,
+        prefit: true,
+      }),
+    ).toBe(false);
     expect(isWsClientMessage({ type: 'pty:resize', paneId: 'p1', cols: 120, rows: 40, active: 'yes' })).toBe(false);
+
+    expect(
+      isWsClientMessage({
+        type: 'client:display',
+        fg: '#d2d4d9',
+        bg: '#17191d',
+        cursor: '#d2d4d9',
+        cellWidth: 9,
+        cellHeight: 19,
+      }),
+    ).toBe(true);
+    expect(
+      isWsClientMessage({ type: 'client:display', fg: '#d2d4d9', bg: '#17191d', cursor: '#d2d4d9' }),
+    ).toBe(true);
+    expect(
+      isWsClientMessage({ type: 'client:display', fg: 'red', bg: '#17191d', cursor: '#d2d4d9' }),
+    ).toBe(false);
+    expect(
+      isWsClientMessage({
+        type: 'client:display',
+        fg: '#d2d4d9',
+        bg: '#17191d',
+        cursor: '#d2d4d9',
+        cellWidth: 0,
+      }),
+    ).toBe(false);
 
     expect(isWsClientMessage({ type: 'pty:subscribe', paneId: 'p1' })).toBe(true);
     expect(isWsClientMessage({ type: 'pty:subscribe', paneId: 'p1', includeBuffer: true, active: false })).toBe(true);

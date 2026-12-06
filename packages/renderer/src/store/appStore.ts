@@ -545,7 +545,7 @@ export interface AdapterModelsState {
 
 const pendingModelRequests = new Map<AdapterId, Promise<void>>();
 
-export const MAX_WARM_WORKSPACES = 3;
+export const MAX_WARM_WORKSPACES = 6;
 
 export interface WorkspacePaneViewState {
   focusedPaneId: string | null;

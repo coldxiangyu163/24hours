@@ -9,9 +9,11 @@ import { DaemonWsClient, wsClient } from '../src/api/ws';
 import { PaneCard } from '../src/components/panes/PaneCard';
 import { PanesView } from '../src/components/panes/PanesView';
 import {
+  OFFSCREEN_PREFIT_DEBOUNCE_MS,
   TerminalView,
   clearPersistedTerminalScrollCache,
   getFitMismatchSize,
+  stripServerHandledProtocolReplies,
   type TerminalViewProps,
 } from '../src/components/panes/TerminalView';
 import { webglContextPool } from '../src/components/panes/webglPool';
@@ -1777,7 +1779,7 @@ it('uses preventScroll safe focus and guards scrolled-up viewportY against scrol
   expect(view.sendResize).toHaveBeenCalledTimes(1);
 });
 
-it('atomically masks terminal with opacity-0 during writeReplay until parse + fit finish and falls back via safety timer', () => {
+it('skips isReplaying mask & redundant resize on exact-dimension server snapshots while masking mismatched/raw replays with safety timer', () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const view = mountTerminal();
   view.settle();
@@ -1790,10 +1792,25 @@ it('atomically masks terminal with opacity-0 during writeReplay until parse + fi
     if (text === '\x18') cb?.();
     else finishChunk = cb;
   });
+  const termResizeSpy = vi.spyOn(view.terminal, 'resize');
+  const fitCountBefore = view.fit.mock.calls.length;
 
-  // 1. Replay masks container with opacity-0 (layout box intact) while parsing snapshot
+  // 1. Exact-dimension server snapshot (100x30 matching live 100x30 terminal at bottom):
+  //    NO opacity-0 mask flash, NO redundant term.resize, NO extra fitFrame redraw!
   act(() => {
     view.receive('line1\r\nline2\r\nline3\r\n', 0, true, { cols: 100, rows: 30 });
+  });
+  expect(container.dataset.replaying).toBeUndefined();
+  expect(container.className).not.toContain('opacity-0');
+  expect(termResizeSpy).not.toHaveBeenCalled();
+  act(() => finishChunk?.());
+  expect(view.frames.size).toBe(0);
+  expect(view.fit).toHaveBeenCalledTimes(fitCountBefore);
+
+  // 2. Dimension-mismatched snapshot (80x24 onto 100x30) masks container with opacity-0 until parse + fit finish
+  finishChunk = undefined;
+  act(() => {
+    view.receive('mismatched snapshot\r\n', 0, true, { cols: 80, rows: 24 });
   });
   expect(container.dataset.replaying).toBe('true');
   const maskTokens = container.className.split(/\s+/);
@@ -1801,16 +1818,15 @@ it('atomically masks terminal with opacity-0 during writeReplay until parse + fi
   expect(maskTokens).not.toContain('hidden');
   expect(maskTokens).not.toContain('invisible');
 
-  // 2. Finishing replay + fitFrame reveals atomically
   act(() => finishChunk?.());
   view.frame();
   expect(container.dataset.replaying).toBeUndefined();
   expect(container.className).not.toContain('opacity-0');
 
-  // 3. If a replay stalls without invoking callback, the 1500ms safety timer reveals cleanly
+  // 3. Raw fallback replay (no cols/rows) stalling without callback clears via 1500ms safety timer
   finishChunk = undefined;
   act(() => {
-    view.receive('stalled snapshot', 0, true, { cols: 100, rows: 30 });
+    view.receive('stalled raw fallback', 0, true);
   });
   expect(container.dataset.replaying).toBe('true');
   act(() => {
@@ -2246,4 +2262,118 @@ it('uses full visible-viewport anchor matching so repeated 4-line headers do not
     view.terminal.buffer.active.getLine(view.terminal.buffer.active.viewportY + 4)?.translateToString(true),
   ).toBe('TRACE-B095-L01');
   expect(view.terminal.buffer.active.viewportY).toBe(batch95HeaderY - 200);
+});
+
+it('runs settled offscreen pre-fit on hidden panes after resize/font/lineHeight settles (never while dragging) and achieves 0 pty:resize on return', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const sendPrefitResize = vi.spyOn(wsClient, 'sendPrefitResize').mockReturnValue(true);
+  const view = mountTerminal({ isPaneVisible: true });
+  view.setGrid(100, 30);
+  view.settle();
+  expect(view.sendResize.mock.calls).toEqual([[paneId, 100, 30]]);
+  view.sendResize.mockClear();
+
+  // Hide pane (e.g. switch tab within the same visible window)
+  view.render({ isPaneVisible: false });
+  expect(sendPrefitResize).not.toHaveBeenCalled();
+
+  // While sidebar/splitter drag is in progress, hidden container resize must NOT fire pre-fit
+  view.render({ isPaneVisible: false, isLayoutDragging: true });
+  view.setGrid(126, 36);
+  view.resizeContainer();
+  act(() => {
+    vi.advanceTimersByTime(OFFSCREEN_PREFIT_DEBOUNCE_MS + 200);
+  });
+  expect(sendPrefitResize).not.toHaveBeenCalled();
+  expect(view.sendResize).not.toHaveBeenCalled();
+
+  // Finish drag -> waits full OFFSCREEN_PREFIT_DEBOUNCE_MS then sends single active:false prefit:true resize
+  view.render({ isPaneVisible: false, isLayoutDragging: false });
+  act(() => {
+    vi.advanceTimersByTime(OFFSCREEN_PREFIT_DEBOUNCE_MS - 50);
+  });
+  expect(sendPrefitResize).not.toHaveBeenCalled();
+  act(() => {
+    vi.advanceTimersByTime(50);
+  });
+  expect(sendPrefitResize.mock.calls).toEqual([[paneId, 126, 36]]);
+  expect(view.sendResize).not.toHaveBeenCalled();
+
+  // Daemon confirms authoritative size via pty:status -> local hidden xterm resizes cleanly in background
+  act(() => {
+    useAppStore.setState({ panes: [{ ...runtime, cols: 126, rows: 36 }] });
+  });
+  expect(view.terminal.cols).toBe(126);
+  expect(view.terminal.rows).toBe(36);
+
+  // Changing terminalFontSize & terminalLineHeight while hidden also triggers settled offscreen pre-fit
+  sendPrefitResize.mockClear();
+  view.setGrid(114, 32);
+  act(() => {
+    useAppStore.setState({ terminalFontSize: 15, terminalLineHeight: 1.1 });
+  });
+  act(() => {
+    vi.advanceTimersByTime(OFFSCREEN_PREFIT_DEBOUNCE_MS);
+  });
+  expect(sendPrefitResize.mock.calls).toEqual([[paneId, 114, 32]]);
+  act(() => {
+    useAppStore.setState({ panes: [{ ...runtime, cols: 114, rows: 32 }] });
+  });
+
+  // Switch back to visible tab -> 0 pty:resize, 0 term.refresh flicker!
+  view.refresh.mockClear();
+  view.render({ isPaneVisible: true });
+  view.frame();
+  view.frame();
+  expect(view.sendResize).not.toHaveBeenCalled();
+  expect(view.refresh).not.toHaveBeenCalled();
+  expect(view.terminal.cols).toBe(114);
+  expect(view.terminal.rows).toBe(32);
+
+  // Restore typography store defaults
+  act(() => {
+    useAppStore.setState({ terminalFontSize: 14, terminalLineHeight: 1.0 });
+  });
+});
+
+it('consumes OSC 10/11/12 & CSI 14t/16t locally without double-reply and syncs deduplicated display facts without pty:resize', async () => {
+  const sendInput = vi.spyOn(wsClient, 'sendInput').mockImplementation(() => {});
+  const syncDisplayFacts = vi.spyOn(wsClient, 'syncDisplayFacts');
+  const view = mountTerminal({ isPaneVisible: true });
+  view.settle();
+  view.sendResize.mockClear();
+  sendInput.mockClear();
+
+  // Feed OSC 10/11/12 (BEL & ST) + CSI 14t/16t directly into xterm.js: MUST emit zero local sendInput replies
+  await act(async () => {
+    await new Promise<void>((resolveWrite) => {
+      view.terminal.write(
+        '\x1b]10;?\x07\x1b]11;?\x1b\\\x1b]12;?\x07\x1b[14t\x1b[16t',
+        resolveWrite,
+      );
+    });
+  });
+  expect(sendInput).not.toHaveBeenCalled();
+
+  // Defense-in-depth reply filter strips leaked OSC/CSI replies while keeping normal human input intact
+  expect(
+    stripServerHandledProtocolReplies(
+      '\x1b]10;rgb:d2d2/d4d4/d9d9\x07\x1b]11;rgb:1717/1919/1d1d\x1b\\\x1b[6;19;9t\x1b[4;570;900t',
+    ),
+  ).toBe('');
+  expect(stripServerHandledProtocolReplies('echo hi\r')).toBe('echo hi\r');
+
+  // Switching themePreset syncs display facts for graphite without emitting any pty:resize
+  syncDisplayFacts.mockClear();
+  act(() => {
+    useAppStore.setState({ themePreset: 'graphite' });
+  });
+  expect(syncDisplayFacts).toHaveBeenCalledWith(
+    expect.objectContaining({
+      fg: '#d2d4d9',
+      bg: '#17191d',
+      cursor: '#d2d4d9',
+    }),
+  );
+  expect(view.sendResize).not.toHaveBeenCalled();
 });
