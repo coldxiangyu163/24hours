@@ -410,6 +410,16 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     expect(
       Boolean(uiSizeReset.compareDocumentPosition(uiTrigger) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
+    // Narrow/collapsed (< @[40rem]) keeps controls above resets (0px vertical shift on +/- click)
+    // while wide desktop (>= @[40rem]) keeps resets to the left of the fixed-width control cluster
+    const uiResetsGroup = host.querySelector<HTMLElement>('[data-testid="ui-font-resets"]')!;
+    const uiControlsGroup = host.querySelector<HTMLElement>('[data-testid="ui-font-controls"]')!;
+    expect(uiControlsGroup.className).toContain('order-1');
+    expect(uiControlsGroup.className).toContain('@[40rem]:order-2');
+    expect(uiResetsGroup.className).toContain('order-2');
+    expect(uiResetsGroup.className).toContain('w-full');
+    expect(uiResetsGroup.className).toContain('@[40rem]:order-1');
+    expect(uiResetsGroup.className).toContain('@[40rem]:w-auto');
 
     // Dropdown renders each font name in its own fontFamily without AaBb/01=> snippets,
     // while custom "Use ..." action stays clean UI font

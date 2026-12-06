@@ -115,13 +115,10 @@ export const SETTINGS_EN = {
   'settings.general.fontLoadingSystem': 'Loading system fonts…',
   'settings.general.fontNoMatches': 'No matching fonts found. Enter a valid font family name.',
   'settings.general.uiFontSize': 'Interface Font Size',
-  'settings.general.uiFontSizeHint': 'Adjust the size of app text (11–18px).',
   'settings.general.decreaseUiFontSize': 'Decrease interface font size',
   'settings.general.increaseUiFontSize': 'Increase interface font size',
   'settings.general.resetUiFontSize': 'Reset interface font size',
   'settings.general.terminalFontSize': 'Terminal Font Size',
-  'settings.general.terminalFontSizeHint':
-    'Adjust font size across all live agent PTY panes (10–22px).',
   'settings.general.decreaseFontSize': 'Decrease terminal font size',
   'settings.general.increaseFontSize': 'Increase terminal font size',
   'settings.general.resetTerminalFontSize': 'Reset terminal font size',

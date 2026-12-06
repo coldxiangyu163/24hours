@@ -105,7 +105,10 @@ function TypographyRow({
 
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap">
         {hasResets && (
-          <div className="flex shrink-0 items-center gap-0.5">
+          <div
+            data-testid={`${fontTestId}-resets`}
+            className="order-2 flex w-full shrink-0 items-center justify-end gap-0.5 @[40rem]:order-1 @[40rem]:w-auto"
+          >
             {!isDefaultFont && (
               <button
                 type="button"
@@ -137,7 +140,10 @@ function TypographyRow({
           </div>
         )}
 
-        <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto sm:shrink-0 sm:flex-nowrap">
+        <div
+          data-testid={`${fontTestId}-controls`}
+          className="order-1 flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto sm:shrink-0 sm:flex-nowrap @[40rem]:order-2"
+        >
           <FontPicker
             kind={kind}
             label={label}
