@@ -843,10 +843,27 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
 
       const unfocusedCard = byId(`pane-card-${paneDev.id}`);
       const focusedCard = byId('pane-card-pane-focused');
+      const unfocusedHeader = byId(`pane-header-${paneDev.id}`);
+      const focusedHeader = byId('pane-header-pane-focused');
+      expect(unfocusedCard.classList.contains('bg-[var(--bg-terminal)]')).toBe(true);
+      expect(focusedCard.classList.contains('bg-[var(--bg-terminal)]')).toBe(true);
+      expect(unfocusedHeader.classList.contains('bg-[var(--bg-terminal)]')).toBe(true);
+      expect(focusedHeader.classList.contains('bg-[var(--bg-terminal)]')).toBe(true);
+      expect(unfocusedHeader.classList.contains('border-[var(--border-subtle)]/55')).toBe(true);
+      expect(focusedHeader.classList.contains('border-[var(--border-subtle)]/55')).toBe(true);
+      expect(focusedHeader.className).toContain('shadow-[inset_0_2px_0_0_var(--accent-fg)]');
+      expect(unfocusedHeader.className).not.toContain('shadow-[inset_0_2px_0_0_var(--accent-fg)]');
       expect(unfocusedCard.classList.contains('border-[var(--border-subtle)]/65')).toBe(true);
       expect(focusedCard.classList.contains('border-[var(--accent-fg)]/60')).toBe(true);
+      expect(focusedCard.className).toContain('forced-colors:border-[Highlight]');
+      expect(focusedCard.className).toContain('forced-colors:outline-2');
+      expect(focusedCard.className).toContain('forced-colors:-outline-offset-2');
+      expect(focusedCard.className).toContain('forced-colors:outline-[Highlight]');
+      expect(focusedCard.className).not.toContain('forced-colors:border-2');
+      expect(unfocusedCard.className).toContain('forced-colors:border-[CanvasText]');
       expect(byId(`pane-name-${paneDev.id}`).classList.contains('text-[var(--text-secondary)]')).toBe(true);
       expect(byId('pane-name-pane-focused').classList.contains('text-[var(--text-primary)]')).toBe(true);
+      expect(byId('pane-name-pane-focused').classList.contains('font-semibold')).toBe(true);
 
       const searchBtn = byId(`pane-search-${paneDev.id}`);
       const actionWrapper = byId(`pane-header-actions-${paneDev.id}`);

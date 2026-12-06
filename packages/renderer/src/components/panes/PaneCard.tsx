@@ -298,26 +298,28 @@ export function PaneCard({
       data-testid={`pane-card-${config.id}`}
       data-pane-role={config.role}
       data-pane-status={status}
+      data-pane-focused={isFocused && showFocusAccent ? 'true' : 'false'}
       onMouseDown={() => {
         if (!isFocused) onFocus();
       }}
-      className={`@container group flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)] transition-colors ${
+      className={`@container group flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-terminal)] transition-colors ${
         flush
           ? 'rounded-none border-0'
           : isFocused && showFocusAccent
-            ? 'rounded-lg border border-[var(--accent-fg)]/60'
-            : 'rounded-lg border border-[var(--border-subtle)]/65'
+            ? 'rounded-lg border border-[var(--accent-fg)]/60 forced-colors:border-[Highlight] forced-colors:outline forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]'
+            : 'rounded-lg border border-[var(--border-subtle)]/65 forced-colors:border-[CanvasText]'
       }`}
     >
       {/* Pane header */}
       <div
+        data-testid={`pane-header-${config.id}`}
         title={headerTooltip}
-        className={`flex shrink-0 items-center border-b px-0.5 @[9rem]:gap-x-2 @[9rem]:py-0.5 ${
+        className={`flex shrink-0 items-center border-b bg-[var(--bg-terminal)] px-0.5 @[9rem]:gap-x-2 @[9rem]:py-0.5 forced-colors:border-b-[CanvasText] ${
           flush
-            ? 'border-[var(--border-subtle)]/65 bg-[var(--bg-terminal)] @[9rem]:px-3'
-            : headerMutedDeemphasis
-              ? 'border-[var(--border-subtle)]/55 bg-[var(--bg-rail)]/55 @[9rem]:px-2'
-              : 'border-[var(--border-subtle)]/55 bg-[var(--bg-surface)] @[9rem]:px-2'
+            ? 'border-[var(--border-subtle)]/65 @[9rem]:px-3'
+            : isFocused && showFocusAccent
+              ? 'border-[var(--border-subtle)]/55 shadow-[inset_0_2px_0_0_var(--accent-fg)] @[9rem]:px-2'
+              : 'border-[var(--border-subtle)]/55 @[9rem]:px-2'
         }`}
         style={{ height: `${PANE_HEADER_HEIGHT_REM}rem` }}
       >
@@ -331,8 +333,12 @@ export function PaneCard({
           <span
             data-testid={`pane-name-${config.id}`}
             title={t('panes.card.nameWithRoleTitle', { name: config.name, role: roleLabel })}
-            className={`min-w-0 max-w-35 truncate text-xs font-medium ${
-              headerMutedDeemphasis ? 'text-[var(--text-secondary)]' : 'text-[var(--text-primary)]'
+            className={`min-w-0 max-w-35 truncate text-xs ${
+              headerMutedDeemphasis
+                ? 'font-medium text-[var(--text-secondary)]'
+                : isFocused && showFocusAccent
+                  ? 'font-semibold text-[var(--text-primary)]'
+                  : 'font-medium text-[var(--text-primary)]'
             }`}
           >
             {config.name}

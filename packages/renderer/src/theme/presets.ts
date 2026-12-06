@@ -50,38 +50,38 @@ function definePreset<Id extends string>(
 
 // Keep appBackground byte-identical to --bg-app and xtermTheme.background to --bg-terminal in index.css.
 export const THEME_PRESETS = [
-  definePreset('everforest-dark', 'dark', '#232a2e', {
-    background: '#2d353b', foreground: '#d3c6aa', cursor: '#d3c6aa', selection: '#3d484d',
-    scrollbar: { background: 'rgba(211, 198, 170, 0.30)', hover: 'rgba(211, 198, 170, 0.48)', active: 'rgba(211, 198, 170, 0.66)' },
-    ansi:   ['#2d353b', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa'],
-    bright: ['#96a39a', '#f29b9d', '#bfd997', '#ecd29c', '#9dd4cc', '#e6b4cc', '#9fd9ad', '#ebe2cc'],
+  definePreset('everforest-dark', 'dark', '#21282c', {
+    background: '#1e2426', foreground: '#d9ded8', cursor: '#d9ded8', selection: '#3d484d',
+    scrollbar: { background: 'rgba(217, 222, 216, 0.30)', hover: 'rgba(217, 222, 216, 0.48)', active: 'rgba(217, 222, 216, 0.66)' },
+    ansi:   ['#1e2426', '#e67e80', '#a7c080', '#dbbc7f', '#7fbbb3', '#d699b6', '#83c092', '#d3c6aa'],
+    bright: ['#869095', '#f29b9d', '#bfd997', '#ecd29c', '#9dd4cc', '#e6b4cc', '#9fd9ad', '#eceee9'],
     search: { active: '#47563e', border: '#a7c080' },
   }),
   definePreset('tokyo-night', 'dark', '#16161e', {
-    background: '#1a1b26', foreground: '#c0caf5', cursor: '#c0caf5', selection: '#283457',
+    background: '#13141c', foreground: '#c0caf5', cursor: '#c0caf5', selection: '#283457',
     scrollbar: { background: 'rgba(192, 202, 245, 0.30)', hover: 'rgba(192, 202, 245, 0.48)', active: 'rgba(192, 202, 245, 0.66)' },
     ansi:   ['#15161e', '#f7768e', '#9ece6a', '#e0af68', '#7aa2f7', '#bb9af7', '#7dcfff', '#a9b1d6'],
     bright: ['#7f8ab8', '#ff899d', '#9fe044', '#faba4a', '#8db0ff', '#c7a9ff', '#a4daff', '#c0caf5'],
     search: { active: '#394b70', border: '#7aa2f7' },
   }),
   definePreset('catppuccin-mocha', 'dark', '#11111b', {
-    background: '#1e1e2e', foreground: '#cdd6f4', cursor: '#f5e0dc', selection: '#45475a',
+    background: '#14141f', foreground: '#cdd6f4', cursor: '#f5e0dc', selection: '#45475a',
     scrollbar: { background: 'rgba(205, 214, 244, 0.30)', hover: 'rgba(205, 214, 244, 0.48)', active: 'rgba(205, 214, 244, 0.66)' },
     ansi:   ['#45475a', '#f38ba8', '#a6e3a1', '#f9e2af', '#89b4fa', '#f5c2e7', '#94e2d5', '#bac2de'],
     bright: ['#868ca6', '#f8a9bf', '#c1f0bd', '#fcf0cf', '#a8c9fc', '#fad9f1', '#b3eee4', '#e2e8fa'],
     search: { active: '#554462', border: '#cba6f7' },
   }),
   definePreset('nord', 'dark', '#242933', {
-    background: '#2e3440', foreground: '#d8dee9', cursor: '#d8dee9', selection: '#434c5e',
+    background: '#222731', foreground: '#d8dee9', cursor: '#d8dee9', selection: '#434c5e',
     scrollbar: { background: 'rgba(216, 222, 233, 0.30)', hover: 'rgba(216, 222, 233, 0.48)', active: 'rgba(216, 222, 233, 0.66)' },
     ansi:   ['#3b4252', '#bf616a', '#a3be8c', '#ebcb8b', '#81a1c1', '#b48ead', '#88c0d0', '#e5e9f0'],
     bright: ['#94a3bd', '#d88088', '#bdd4a9', '#f4dca8', '#9ebbd8', '#cdaac6', '#a2d4e2', '#eceff4'],
     search: { active: '#435766', border: '#88c0d0' },
   }),
   definePreset('gruvbox-dark', 'dark', '#1d2021', {
-    background: '#282828', foreground: '#ebdbb2', cursor: '#ebdbb2', selection: '#504945',
+    background: '#1d2021', foreground: '#ebdbb2', cursor: '#ebdbb2', selection: '#504945',
     scrollbar: { background: 'rgba(235, 219, 178, 0.30)', hover: 'rgba(235, 219, 178, 0.48)', active: 'rgba(235, 219, 178, 0.66)' },
-    ansi:   ['#282828', '#cc241d', '#98971a', '#d79921', '#458588', '#b16286', '#689d6a', '#a89984'],
+    ansi:   ['#1d2021', '#cc241d', '#98971a', '#d79921', '#458588', '#b16286', '#689d6a', '#a89984'],
     bright: ['#9d8e7e', '#fb4934', '#b8bb26', '#fabd2f', '#83a598', '#d3869b', '#8ec07c', '#ebdbb2'],
     search: { active: '#624c31', border: '#fabd2f' },
   }),
