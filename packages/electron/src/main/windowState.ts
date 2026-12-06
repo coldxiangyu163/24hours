@@ -26,12 +26,17 @@ export interface PresentableWindowLike {
   focus(): void;
 }
 
+export const MAXIMIZE_RESTORE_TIMEOUT_MS = 500;
+
 export interface WindowMaximizeRestorerOptions {
   initialMaximized: boolean;
   initialShowMode?: WindowInitialShowMode;
+  maximizeRestoreTimeoutMs?: number;
+  isFullScreenTransitioning?: () => boolean;
   onBeforeHide?: () => void;
   onAfterRevealOrPresent?: () => void;
   onInitialSilentHidden?: () => void;
+  onMaximizeRestoreTimeout?: () => void;
 }
 
 export interface WindowMaximizeRestorer {
@@ -63,6 +68,8 @@ export interface WindowMaximizeRestorer {
   handleRestore(): void;
   handleMaximize(): void;
   handleUnmaximize(): void;
+  handleResize(): void;
+  dispose(): void;
 }
 
 export function shouldPersistWindowState(ctx: WindowStatePersistenceContext): boolean {
@@ -131,14 +138,53 @@ export function createWindowMaximizeRestorer(
   options: WindowMaximizeRestorerOptions,
 ): WindowMaximizeRestorer {
   const initialShowMode: WindowInitialShowMode = options.initialShowMode ?? 'show';
+  const maximizeRestoreTimeoutMs = Math.max(
+    0,
+    options.maximizeRestoreTimeoutMs ?? MAXIMIZE_RESTORE_TIMEOUT_MS,
+  );
   let revealed = false;
   let shouldBeMaximized = Boolean(options.initialMaximized);
   let pendingPresent = false;
   let hiddenOrMinimized = initialShowMode !== 'show';
   let suppressingStateEvents = false;
   let awaitingMaximizeRestore = false;
+  let maximizeRestoreTimer: ReturnType<typeof setTimeout> | null = null;
 
   const isWindowFullScreen = (): boolean => Boolean(win.isFullScreen?.());
+  const isFullScreenTransitioning = (): boolean => Boolean(options.isFullScreenTransitioning?.());
+
+  const clearAwaitingMaximizeRestore = (): void => {
+    awaitingMaximizeRestore = false;
+    if (maximizeRestoreTimer !== null) {
+      clearTimeout(maximizeRestoreTimer);
+      maximizeRestoreTimer = null;
+    }
+  };
+
+  const scheduleMaximizeRestoreTimeout = (): void => {
+    if (maximizeRestoreTimer !== null) {
+      clearTimeout(maximizeRestoreTimer);
+    }
+    maximizeRestoreTimer = setTimeout(() => {
+      maximizeRestoreTimer = null;
+      if (!awaitingMaximizeRestore) return;
+      awaitingMaximizeRestore = false;
+      if (!win.isDestroyed()) {
+        options.onMaximizeRestoreTimeout?.();
+      }
+    }, maximizeRestoreTimeoutMs);
+  };
+
+  const canAcceptUserUnmaximize = (): boolean =>
+    revealed &&
+    !suppressingStateEvents &&
+    !awaitingMaximizeRestore &&
+    !hiddenOrMinimized &&
+    !win.isDestroyed() &&
+    win.isVisible() &&
+    !win.isMinimized() &&
+    !isWindowFullScreen() &&
+    !isFullScreenTransitioning();
 
   const withSuppressedStateEvents = (fn: () => void): void => {
     const prev = suppressingStateEvents;
@@ -153,13 +199,20 @@ export function createWindowMaximizeRestorer(
   const applyMaximizeIfNeeded = (): void => {
     if (!shouldBeMaximized || win.isDestroyed()) return;
     if (win.isMaximized()) {
-      awaitingMaximizeRestore = false;
+      clearAwaitingMaximizeRestore();
       return;
     }
     awaitingMaximizeRestore = true;
-    win.maximize();
+    try {
+      win.maximize();
+    } catch {
+      clearAwaitingMaximizeRestore();
+      return;
+    }
     if (win.isMaximized()) {
-      awaitingMaximizeRestore = false;
+      clearAwaitingMaximizeRestore();
+    } else {
+      scheduleMaximizeRestoreTimeout();
     }
   };
 
@@ -226,7 +279,7 @@ export function createWindowMaximizeRestorer(
         hiddenOrMinimized = false;
         if (win.isMaximized()) {
           shouldBeMaximized = true;
-          awaitingMaximizeRestore = false;
+          clearAwaitingMaximizeRestore();
         }
         win.focus();
         return;
@@ -263,7 +316,7 @@ export function createWindowMaximizeRestorer(
       }
       options.onBeforeHide?.();
       hiddenOrMinimized = true;
-      awaitingMaximizeRestore = false;
+      clearAwaitingMaximizeRestore();
       withSuppressedStateEvents(() => {
         win.hide();
       });
@@ -290,7 +343,7 @@ export function createWindowMaximizeRestorer(
         shouldBeMaximized = true;
       }
       hiddenOrMinimized = true;
-      awaitingMaximizeRestore = false;
+      clearAwaitingMaximizeRestore();
     },
 
     handleMinimize() {
@@ -299,7 +352,7 @@ export function createWindowMaximizeRestorer(
         shouldBeMaximized = true;
       }
       hiddenOrMinimized = true;
-      awaitingMaximizeRestore = false;
+      clearAwaitingMaximizeRestore();
     },
 
     handleRestore() {
@@ -318,25 +371,32 @@ export function createWindowMaximizeRestorer(
     handleMaximize() {
       if (win.isDestroyed()) return;
       shouldBeMaximized = true;
-      awaitingMaximizeRestore = false;
+      clearAwaitingMaximizeRestore();
     },
 
     handleUnmaximize() {
-      if (win.isDestroyed()) return;
       // Ignore spurious OS `unmaximize` events emitted before reveal, during hide/minimize,
-      // during fullscreen transitions, or while programmatically restoring maximize.
-      if (
-        !revealed ||
-        suppressingStateEvents ||
-        awaitingMaximizeRestore ||
-        hiddenOrMinimized ||
-        !win.isVisible() ||
-        win.isMinimized() ||
-        isWindowFullScreen()
-      ) {
+      // during fullscreen or fullscreen transitions, or while programmatically restoring maximize.
+      if (!canAcceptUserUnmaximize()) {
         return;
       }
       shouldBeMaximized = false;
+    },
+
+    handleResize() {
+      // macOS AppKit flips `isZoomed` (`isMaximized()`) to `false` when the user drags a zoomed
+      // window's edges smaller without emitting `unmaximize`. Sync `shouldBeMaximized` only when
+      // the window is stably visible and not transitioning.
+      if (!canAcceptUserUnmaximize()) {
+        return;
+      }
+      if (!win.isMaximized()) {
+        shouldBeMaximized = false;
+      }
+    },
+
+    dispose() {
+      clearAwaitingMaximizeRestore();
     },
   };
 }

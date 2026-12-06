@@ -107,7 +107,7 @@ let machineController: MachineController | null = null;
 let powerResumeBound = false;
 let isAppInitialized = false;
 let pendingSecondInstanceFocus = false;
-let flushMainWindowState: (() => void) | null = null;
+let flushMainWindowState: (() => boolean) | null = null;
 let traySuspendTimer: ReturnType<typeof setTimeout> | null = null;
 let isWindowSuspendedInTray = false;
 let isRecoveringMainWindow = false;
@@ -252,6 +252,20 @@ function startBackgroundAlertWatcher(): void {
   backgroundAlertWatcher.start(info.url, info.authToken);
 }
 
+function syncWindowMaximizedToConfig(
+  presenter: WindowMaximizeRestorer | null = mainWindowPresenter,
+): void {
+  if (!presenter) return;
+  const targetMaximized = presenter.shouldRestoreMaximized();
+  if (Boolean(desktopConfig.window.isMaximized) !== targetMaximized) {
+    desktopConfig = {
+      ...desktopConfig,
+      window: { ...desktopConfig.window, isMaximized: targetMaximized },
+    };
+    saveDesktopConfig(desktopConfig);
+  }
+}
+
 function scheduleTrayWindowSuspend(win: BrowserWindow): void {
   cancelTrayWindowSuspend();
   const hasTray = Boolean(appTray && !appTray.isDestroyed());
@@ -278,16 +292,7 @@ function scheduleTrayWindowSuspend(win: BrowserWindow): void {
     });
     if (!stillCanSuspend) return;
 
-    if (mainWindowPresenter) {
-      const targetMaximized = mainWindowPresenter.shouldRestoreMaximized();
-      if (Boolean(desktopConfig.window.isMaximized) !== targetMaximized) {
-        desktopConfig = {
-          ...desktopConfig,
-          window: { ...desktopConfig.window, isMaximized: targetMaximized },
-        };
-        saveDesktopConfig(desktopConfig);
-      }
-    }
+    syncWindowMaximizedToConfig();
 
     isWindowSuspendedInTray = true;
     win.destroy();
@@ -359,6 +364,10 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
 
   let windowPresenter: WindowMaximizeRestorer | null = null;
 
+  const isWindowFullScreenTransitioning = (): boolean =>
+    fullscreenBlocksPersistence ||
+    (!win.isDestroyed() && process.platform === 'darwin' && !win.isResizable());
+
   const canPersistWindowState = () => {
     if (mainWindow !== win || win.isDestroyed()) return false;
     return shouldPersistWindowState({
@@ -367,19 +376,19 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
       isMinimized: win.isMinimized(),
       isFullScreen: win.isFullScreen(),
       // macOS reports a resizable window as non-resizable during native fullscreen transitions.
-      isFullScreenTransitioning: fullscreenBlocksPersistence ||
-        (process.platform === 'darwin' && !win.isResizable()),
+      isFullScreenTransitioning: isWindowFullScreenTransitioning(),
       isMaximizeRestoring: windowPresenter?.isRestoringMaximize() ?? false,
     });
   };
 
-  const flushSaveWindowState = () => {
+  const flushSaveWindowState = (): boolean => {
     cancelWindowStateSave();
-    if (!canPersistWindowState()) return;
+    if (!canPersistWindowState()) return false;
     const isMaximized = win.isMaximized();
     const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
     desktopConfig = { ...desktopConfig, window: toWindowBoundsState(bounds, isMaximized) };
     saveDesktopConfig(desktopConfig);
+    return true;
   };
   flushMainWindowState = flushSaveWindowState;
 
@@ -392,6 +401,7 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
   windowPresenter = createWindowMaximizeRestorer(win, {
     initialMaximized: Boolean(restored.isMaximized),
     initialShowMode,
+    isFullScreenTransitioning: isWindowFullScreenTransitioning,
     onBeforeHide: () => {
       flushSaveWindowState();
     },
@@ -404,6 +414,9 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
     },
     onInitialSilentHidden: () => {
       scheduleTrayWindowSuspend(win);
+    },
+    onMaximizeRestoreTimeout: () => {
+      scheduleSaveWindowState();
     },
   });
   mainWindowPresenter = windowPresenter;
@@ -449,7 +462,10 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
   const revealTimer = setTimeout(revealWindow, 1500);
   win.once('ready-to-show', revealWindow);
 
-  win.on('resize', scheduleSaveWindowState);
+  win.on('resize', () => {
+    windowPresenter.handleResize();
+    scheduleSaveWindowState();
+  });
   win.on('move', scheduleSaveWindowState);
   win.on('maximize', () => {
     windowPresenter.handleMaximize();
@@ -490,7 +506,6 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
     scheduleSaveWindowState();
   });
   win.on('close', (event) => {
-    flushSaveWindowState();
     const hasTray = Boolean(appTray && !appTray.isDestroyed());
     if (
       shouldHideToTrayOnClose({
@@ -501,11 +516,16 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
     ) {
       event.preventDefault();
       windowPresenter.hide();
+      return;
+    }
+    if (!flushSaveWindowState()) {
+      syncWindowMaximizedToConfig(windowPresenter);
     }
   });
   win.on('closed', () => {
     clearTimeout(revealTimer);
     cancelWindowStateSave();
+    windowPresenter.dispose();
     if (mainWindow === win) {
       cancelTrayWindowSuspend();
       flushMainWindowState = null;
@@ -537,6 +557,8 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
         clearTimeout(revealTimer);
         cancelWindowStateSave();
         cancelTrayWindowSuspend();
+        syncWindowMaximizedToConfig(windowPresenter);
+        windowPresenter.dispose();
         mainWindow = null;
         mainWindowPresenter = null;
         flushMainWindowState = null;
@@ -566,6 +588,8 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
       clearTimeout(revealTimer);
       cancelWindowStateSave();
       cancelTrayWindowSuspend();
+      syncWindowMaximizedToConfig(windowPresenter);
+      windowPresenter.dispose();
       mainWindow = null;
       mainWindowPresenter = null;
       flushMainWindowState = null;
@@ -612,8 +636,11 @@ function ensureMainWindow(): BrowserWindow {
       return mainWindow;
     }
     const deadWin = mainWindow;
+    const deadPresenter = mainWindowPresenter;
     isRecoveringMainWindow = true;
     try {
+      syncWindowMaximizedToConfig(deadPresenter);
+      deadPresenter?.dispose();
       mainWindow = null;
       mainWindowPresenter = null;
       flushMainWindowState = null;
@@ -927,7 +954,12 @@ async function performShutdown(): Promise<void> {
   }
   // Destroy all renderer windows first so WebSocket clients disconnect cleanly
   // before the embedded daemon and managed SSH tunnels shut down.
-  flushMainWindowState?.();
+  if (!flushMainWindowState?.()) {
+    syncWindowMaximizedToConfig();
+  }
+  mainWindowPresenter?.dispose();
+  mainWindowPresenter = null;
+  flushMainWindowState = null;
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) win.destroy();
   }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as DesktopConfig from '../src/main/config.js';
 import { TRAY_SUSPEND_GRACE_MS } from '../src/main/tray.js';
+import { MAXIMIZE_RESTORE_TIMEOUT_MS } from '../src/main/windowState.js';
 import { IPC_CHANNELS } from '../src/shared/ipc.js';
 
 type IpcHandler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
@@ -24,6 +25,8 @@ const {
     visible: boolean;
     minimized: boolean;
     maximized: boolean;
+    resizable: boolean;
+    fullScreen: boolean;
     loading: boolean;
     calls: string[];
     listeners: Map<string, EventListener[]>;
@@ -64,6 +67,7 @@ const {
   saveDesktopConfig: vi.fn(),
   configBox: {
     initialMaximized: true,
+    ignoreMaximize: false,
     savedSnapshots: [] as Array<{ window: { isMaximized: boolean } }>,
   },
 }));
@@ -78,6 +82,8 @@ vi.mock('electron', () => {
     visible = false;
     minimized = false;
     maximized = false;
+    resizable = true;
+    fullScreen = false;
     loading = true;
     calls: string[] = [];
     listeners = new Map<string, EventListener[]>();
@@ -140,8 +146,8 @@ vi.mock('electron', () => {
     isVisible = vi.fn(() => this.visible);
     isMinimized = vi.fn(() => this.minimized);
     isMaximized = vi.fn(() => this.maximized);
-    isResizable = vi.fn(() => true);
-    isFullScreen = vi.fn(() => false);
+    isResizable = vi.fn(() => this.resizable);
+    isFullScreen = vi.fn(() => this.fullScreen);
     getBounds = vi.fn(() => ({ x: 100, y: 80, width: 1440, height: 900 }));
     getNormalBounds = vi.fn(() => ({ x: 100, y: 80, width: 1440, height: 900 }));
 
@@ -192,6 +198,9 @@ vi.mock('electron', () => {
     });
     maximize = vi.fn(() => {
       this.calls.push('maximize');
+      if (configBox.ignoreMaximize) {
+        return;
+      }
       this.maximized = true;
       this.emitEvent('maximize');
     });
@@ -341,7 +350,11 @@ vi.mock('../src/main/autoLaunch.js', () => ({
   applyLaunchAtLoginSetting: vi.fn(),
 }));
 
-async function bootMainProcess(platform: NodeJS.Platform, initialMaximized: boolean) {
+async function bootMainProcess(
+  platform: NodeJS.Platform,
+  initialMaximized: boolean,
+  options: { ignoreMaximize?: boolean } = {},
+) {
   vi.resetModules();
   appListeners.clear();
   ipcHandlers.clear();
@@ -352,6 +365,7 @@ async function bootMainProcess(platform: NodeJS.Platform, initialMaximized: bool
   appMenuTemplates.length = 0;
   saveDesktopConfig.mockClear();
   configBox.initialMaximized = initialMaximized;
+  configBox.ignoreMaximize = Boolean(options.ignoreMaximize);
   configBox.savedSnapshots.length = 0;
 
   vi.stubEnv('DISPLAY', ':0');
@@ -543,4 +557,88 @@ describe('Main-process notification, tray, menu & suspend wake maximize restorat
       expect(win1.maximized).toBe(false);
     },
   );
+
+  it('handles macOS drag-edge shrink resize without unmaximize, fullscreen transition unmaximize, and single-write close-to-tray', async () => {
+    const booted = await bootMainProcess('darwin', true);
+    cleanupFn = booted.cleanup;
+
+    const win0 = createdWindows[0]!;
+    win0.emitReadyToShow();
+    win0.emitDidFinishLoad();
+    expect(win0.maximized).toBe(true);
+
+    const clickTrayIcon = () => {
+      for (const listener of createdTrays[0]!.listeners.get('click') ?? []) {
+        listener();
+      }
+    };
+
+    // 1) Fullscreen transition emits unmaximize & resize while macOS marks window non-resizable -> preserves maximize intent
+    win0.resizable = false;
+    win0.maximized = false;
+    win0.emitEvent('unmaximize');
+    win0.emitEvent('resize');
+    win0.emitEvent('enter-full-screen');
+    win0.fullScreen = true;
+    win0.fullScreen = false;
+    win0.resizable = true;
+    win0.emitEvent('leave-full-screen');
+
+    // Hide to tray and restore -> must re-maximize because fullscreen transition did not clear intent
+    clickTrayIcon();
+    expect(win0.visible).toBe(false);
+    win0.calls.length = 0;
+    clickTrayIcon();
+    expect(win0.calls).toEqual(['show', 'maximize', 'focus']);
+    expect(win0.maximized).toBe(true);
+
+    // 2) Close-to-tray must persist config only once (no duplicate save before hide)
+    saveDesktopConfig.mockClear();
+    const closeEvent = { preventDefault: vi.fn() };
+    win0.emitEvent('close', closeEvent);
+    expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(win0.visible).toBe(false);
+    expect(saveDesktopConfig).toHaveBeenCalledTimes(1);
+
+    // Restore back to maximized before testing macOS drag-edge shrink
+    clickTrayIcon();
+    expect(win0.maximized).toBe(true);
+
+    // 3) macOS AppKit drag-edge shrink flips isMaximized() to false and emits `resize` only (no `unmaximize`)
+    win0.maximized = false;
+    win0.emitEvent('resize');
+    vi.advanceTimersByTime(300);
+    expect(configBox.savedSnapshots[configBox.savedSnapshots.length - 1]?.window.isMaximized).toBe(
+      false,
+    );
+
+    // Hide & restore -> must remain non-maximized
+    clickTrayIcon();
+    win0.calls.length = 0;
+    clickTrayIcon();
+    expect(win0.calls).toEqual(['show', 'focus']);
+    expect(win0.maximized).toBe(false);
+  });
+
+  it('unlocks window persistence after bounded timeout when Linux tiling WM ignores maximize()', async () => {
+    const booted = await bootMainProcess('linux', true, { ignoreMaximize: true });
+    cleanupFn = booted.cleanup;
+
+    const win0 = createdWindows[0]!;
+    win0.emitReadyToShow();
+    win0.emitDidFinishLoad();
+    expect(win0.maximized).toBe(false);
+
+    // Persistence stays blocked while waiting for maximize confirmation (< 500ms)
+    saveDesktopConfig.mockClear();
+    vi.advanceTimersByTime(300);
+    expect(saveDesktopConfig).not.toHaveBeenCalled();
+
+    // After bounded 500ms timeout + 250ms debounce, persistence unlocks and saves actual window state
+    vi.advanceTimersByTime(MAXIMIZE_RESTORE_TIMEOUT_MS);
+    expect(saveDesktopConfig).toHaveBeenCalledTimes(1);
+    expect(configBox.savedSnapshots[configBox.savedSnapshots.length - 1]?.window.isMaximized).toBe(
+      false,
+    );
+  });
 });
