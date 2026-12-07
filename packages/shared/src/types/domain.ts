@@ -16,6 +16,7 @@ import type {
   STATUS_SIGNAL_SOURCES,
   TASK_PRIORITIES,
   TASK_SOURCES,
+  WEBHOOK_TEMPLATES,
 } from '../constants.js';
 
 export type TaskStatus = (typeof KANBAN_COLUMNS)[number];
@@ -54,6 +55,7 @@ export type PatrolOutcome = (typeof PATROL_OUTCOMES)[number];
 
 export type AlertSeverity = (typeof ALERT_SEVERITIES)[number];
 export type AlertKind = (typeof ALERT_KINDS)[number];
+export type WebhookTemplate = (typeof WEBHOOK_TEMPLATES)[number];
 
 export type MergeStrategy = (typeof MERGE_STRATEGIES)[number];
 export type ReviewMode = (typeof REVIEW_MODES)[number];
@@ -438,6 +440,28 @@ export interface Alert {
   fingerprint?: string;
   createdAt: string;
   acknowledgedAt?: string;
+}
+
+/**
+ * Outbound webhook notification target persisted by the daemon.
+ * Never carries plaintext `secret` — API responses expose `hasSecret` only.
+ */
+export interface WebhookTarget {
+  id: string;
+  name: string;
+  url: string;
+  template: WebhookTemplate;
+  enabled: boolean;
+  alertKinds: AlertKind[];
+  workspaceId?: string;
+  chatId?: string;
+  allowPrivateHost: boolean;
+  hasSecret: boolean;
+  lastDeliveredAt?: string;
+  lastStatus?: number;
+  lastError?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 /**

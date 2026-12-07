@@ -18,7 +18,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
    4. Single-workspace fallback when only one workspace is configured
 4. **Respect the Human-Typing Draft Shield & Blocked-Pane Guard**: Automated `send` / `handoff` / `escalate` refuse delivery (`PANE_WAITING_INPUT` / `PANE_BLOCKED`, non-zero exit) whenever a target pane is in `waiting_input` or `blocked` status so agents never accidentally answer confirmation prompts. Do not pass `--force` (which sets `respectDraftShield: false` and `allowWhenBlocked: true`) unless a human explicitly asks to override typing protection or inject into a blocked prompt. Use `--if-idle` when waiting for a pane to finish, and `--queue` when a target pane may be stopped.
 5. **Bind reviews & merges to exact Git HEAD SHA**: Always read `headSha` from `24h tasks merge-preview #N --json` (or `git rev-parse HEAD`) and pass `--sha <headSha>` to `24h tasks review` and `24h tasks merge`.
-6. **Guard destructive commands.** `workspaces delete` and `patrols delete` require `--yes` and preserve local Git files. `tasks delete` requires `--yes` to confirm permanent deletion of the task record.
+6. **Guard destructive commands.** `workspaces delete`, `patrols delete`, and `webhooks rm` require `--yes` and preserve local Git files. `tasks delete` requires `--yes` to confirm permanent deletion of the task record.
 
 ## Role Playbooks
 
@@ -129,6 +129,11 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h patrols delete <id-or-name> --yes` | Delete a patrol |
 | `24h alerts [list [--all]]` | List unacknowledged alerts (or all with `--all`) |
 | `24h alerts ack <alertId\|all>` | Acknowledge one alert or `all` |
+| `24h webhooks [list]` | List configured outbound alert webhooks (`hasSecret` only; never prints secrets) |
+| `24h webhooks add <name> <endpointUrl> [--template <generic\|slack\|discord\|feishu\|telegram>] [--events <k1,k2>] [--secret <s>] [--chat-id <id>] [--allow-private-host] [-w <ws>]` | Add an outbound alert webhook (use positional URL or `--endpoint`; `--url` is global daemon URL) |
+| `24h webhooks update <id\|name> [--name <n>] [--endpoint <url>] [--template <t>] [--events <k1,k2>] [--secret <s>\|--clear-secret] [--chat-id <id>\|--clear-chat-id] [--enable\|--disable] [--allow-private-host\|--disallow-private-host] [-w <ws>\|--global]` | Update webhook target settings (omit `--secret` to preserve; pass `--clear-secret` to clear) |
+| `24h webhooks rm <id\|name> --yes` | Remove an outbound webhook target |
+| `24h webhooks test <id\|name>` | Send a synthetic test notification and report HTTP status & latency |
 | `24h --skill` / `24h skill [show\|path\|install]` | Print, locate, or install this Agent Skill (`--target`, `--copy`, `--force`, `--dry-run`; defaults to `copy` in packaged builds and `symlink` in source checkouts) |
 | `24h install-bin [--dir <dir>] [--force] [--dry-run]` | Install `24h` CLI into `~/.local/bin/24h` (routes packaged/Electron builds via the stable `<dataDir>/bin/24h` shim with `ELECTRON_RUN_AS_NODE=1`) |
 

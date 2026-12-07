@@ -1,21 +1,24 @@
-import type {
-  Alert,
-  CliAdapterPreset,
-  DaemonHealth,
-  HandoffEvent,
-  MergePreview,
-  MergeResult,
-  PaneRuntimeState,
-  PatrolConfig,
-  PatrolRun,
-  ReviewVerdict,
-  SquadTemplate,
-  Task,
-  TaskDiffResponse,
-  TaskEvent,
-  VerifyRunResult,
-  WorkspaceConfig,
-  WorkspaceRuntimeSummary,
+import {
+  maskSensitiveWebhookUrl,
+  type Alert,
+  type CliAdapterPreset,
+  type DaemonHealth,
+  type HandoffEvent,
+  type MergePreview,
+  type MergeResult,
+  type PaneRuntimeState,
+  type PatrolConfig,
+  type PatrolRun,
+  type ReviewVerdict,
+  type SquadTemplate,
+  type Task,
+  type TaskDiffResponse,
+  type TaskEvent,
+  type TestWebhookResponse,
+  type VerifyRunResult,
+  type WebhookTarget,
+  type WorkspaceConfig,
+  type WorkspaceRuntimeSummary,
 } from '@24hours/shared';
 import type { InstallCliBinResult, InstallSkillResult } from './install.js';
 import { buildWindowsAddToPathCommand } from './install.js';
@@ -572,6 +575,39 @@ export function formatAlertsList(alerts: readonly Alert[], includeAll: boolean):
     a.title,
   ]);
   return renderTable(['ID', 'SEVERITY', 'KIND', 'STATE', 'CREATED', 'TITLE'], rows);
+}
+
+export function formatWebhooksList(webhooks: readonly WebhookTarget[]): string {
+  if (webhooks.length === 0) {
+    return 'No outbound webhooks configured.';
+  }
+  const rows = webhooks.map((w) => [
+    w.id,
+    w.name,
+    w.template,
+    w.enabled ? 'enabled' : 'disabled',
+    w.workspaceId ?? 'global',
+    w.hasSecret ? 'yes' : 'no',
+    w.lastStatus !== undefined ? String(w.lastStatus) : w.lastError ? 'error' : '-',
+    maskSensitiveWebhookUrl(w.url),
+  ]);
+  return renderTable(
+    ['ID', 'NAME', 'TEMPLATE', 'STATE', 'SCOPE', 'SECRET', 'LAST', 'ENDPOINT'],
+    rows,
+  );
+}
+
+export function formatWebhookTestResult(
+  result: TestWebhookResponse,
+  webhookName?: string,
+): string {
+  const statusLabel = result.ok ? 'OK' : 'FAILED';
+  const httpPart = result.statusCode !== undefined ? ` HTTP ${result.statusCode}` : '';
+  const header = `Webhook test${webhookName ? ` (${webhookName})` : ''}: ${statusLabel}${httpPart} (${result.latencyMs}ms)`;
+  if (result.error) {
+    return `${header}\n  Error: ${result.error}`;
+  }
+  return header;
 }
 
 export function formatSkillInstallResult(result: InstallSkillResult): string {

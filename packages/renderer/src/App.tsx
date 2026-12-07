@@ -75,6 +75,7 @@ const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTabId, TranslationKey> = {
   workspaces: 'settings.tab.workspaces',
   adapters: 'settings.tab.adapters',
   daemon: 'settings.tab.daemon',
+  webhooks: 'settings.tab.webhooks',
   squad: 'settings.tab.squad',
   policy: 'settings.tab.policy',
 };

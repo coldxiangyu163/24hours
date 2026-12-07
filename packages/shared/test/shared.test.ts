@@ -49,6 +49,7 @@ import {
   getSharedShortcutDefinitions,
   resolveShortcutPlatform,
   SQUAD_TEMPLATES,
+  WEBHOOK_TEMPLATES,
   WS_SERVER_EVENT_TYPES,
   buildAgentLanguageDirective,
   buildHandoffLanguageReminder,
@@ -62,11 +63,15 @@ import {
   isMergeAuthority,
   isPaneBlockedForAutomatedDelivery,
   isPaneBufferReadMode,
+  isPrivateOrLocalHost,
+  isPrivateOrLocalIp,
   isReviewMode,
   isValidAdvisorWatchdogCooldownSeconds,
   isValidAdvisorWatchdogIntervalSeconds,
+  isWebhookTemplate,
   isWsClientMessage,
   isWsServerEvent,
+  maskSensitiveWebhookUrl,
   normalizeWorktreeLinkPaths,
   parseWsClientMessage,
   parseWsServerEvent,
@@ -80,6 +85,7 @@ import {
   validateCreatePaneRequest,
   validateCreatePatrolRequest,
   validateCreateTaskRequest,
+  validateCreateWebhookRequest,
   validateCreateWorkspaceRequest,
   validateInspectRepoRequest,
   validateInstallCliAndSkillsRequest,
@@ -89,7 +95,9 @@ import {
   validateUpdatePaneRequest,
   validateUpdatePatrolRequest,
   validateUpdateTaskRequest,
+  validateUpdateWebhookRequest,
   validateUpdateWorkspaceRequest,
+  validateWebhookUrl,
   validateWorktreeLinkPath,
   type MergePreview,
   type MergeRequest,
@@ -2300,5 +2308,125 @@ describe('@24hours/shared contracts', () => {
     expect(parseWsServerEvent(JSON.stringify({ ...base, seq: 5, firstSeq: 2.5 })).ok).toBe(false);
     expect(parseWsServerEvent(JSON.stringify({ ...base, seq: 0, firstSeq: 1 })).ok).toBe(false);
     expect(parseWsServerEvent(JSON.stringify({ ...base, seq: -1 })).ok).toBe(false);
+  });
+
+  it('validates outbound webhook templates, SSRF host/IP blocks, URL credentials, and Telegram masking', () => {
+    expect([...WEBHOOK_TEMPLATES]).toEqual(['generic', 'slack', 'discord', 'feishu', 'telegram']);
+    expect(API_ROUTES.WEBHOOKS).toBe('/api/webhooks');
+    expect(API_ROUTES.webhook('whk/1')).toBe('/api/webhooks/whk%2F1');
+    expect(API_ROUTES.webhookTest('whk_1')).toBe('/api/webhooks/whk_1/test');
+    expect(isWebhookTemplate('feishu')).toBe(true);
+    expect(isWebhookTemplate('email')).toBe(false);
+
+    // Private / loopback / link-local / metadata IPv4 & IPv6 literals and hostnames
+    for (const blocked of [
+      '127.0.0.1',
+      '127.255.255.254',
+      '10.0.0.1',
+      '172.16.0.1',
+      '172.31.255.254',
+      '192.168.1.10',
+      '169.254.169.254',
+      '100.64.0.1',
+      '0.0.0.0',
+      '224.0.0.1',
+      '::1',
+      '::',
+      'fc00::1',
+      'fd12:3456::1',
+      'fe80::1',
+      'fe80::1%eth0',
+      '::ffff:127.0.0.1',
+      '::ffff:169.254.169.254',
+      '64:ff9b::10.0.0.1',
+      '2002:7f00:1::1',
+      'localhost',
+      'sub.localhost.',
+      'metadata.google.internal',
+    ]) {
+      expect(isPrivateOrLocalHost(blocked), `expected ${blocked} to be blocked`).toBe(true);
+    }
+
+    for (const pub of [
+      '93.184.216.34',
+      '8.8.8.8',
+      '172.32.0.1',
+      '100.63.255.255',
+      '2606:2800:220:1:248:1893:25c8:1946',
+      'hooks.slack.com',
+    ]) {
+      expect(isPrivateOrLocalHost(pub), `expected ${pub} to be public`).toBe(false);
+    }
+    expect(isPrivateOrLocalIp('127.0.0.1')).toBe(true);
+    expect(isPrivateOrLocalIp('93.184.216.34')).toBe(false);
+
+    // URL validation: protocol, credentials, control chars, private opt-in
+    expect(validateWebhookUrl('https://hooks.slack.com/services/T/B/X').ok).toBe(true);
+    expect(validateWebhookUrl('ftp://hooks.example.com/a').ok).toBe(false);
+    expect(validateWebhookUrl('file:///etc/passwd').ok).toBe(false);
+    expect(validateWebhookUrl('https://user:pass@hooks.example.com/a').ok).toBe(false);
+    expect(validateWebhookUrl('https://user@hooks.example.com/a').ok).toBe(false);
+    expect(validateWebhookUrl('https://hooks.example.com/a\r\nX-Injected: 1').ok).toBe(false);
+    expect(validateWebhookUrl('http://127.0.0.1:9000/hook').ok).toBe(false);
+    expect(validateWebhookUrl('http://[::ffff:127.0.0.1]:9000/hook').ok).toBe(false);
+    expect(validateWebhookUrl('http://127.0.0.1:9000/hook', { allowPrivateHost: true }).ok).toBe(true);
+
+    // Request payload validation
+    expect(
+      validateCreateWebhookRequest({
+        name: 'TG Bot',
+        url: 'https://api.telegram.org/bot123456:ABC-xyz/sendMessage',
+        template: 'telegram',
+      }).ok,
+    ).toBe(false); // missing chatId
+    expect(
+      validateCreateWebhookRequest({
+        name: 'TG Bot',
+        url: 'https://api.telegram.org/bot123456:ABC-xyz/sendMessage',
+        template: 'telegram',
+        chatId: '-1001234567890',
+        alertKinds: ['merge_ready', 'verify_failed'],
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateCreateWebhookRequest({
+        name: 'Bad Kind',
+        url: 'https://hooks.example.com/notify',
+        alertKinds: ['not_a_real_kind'],
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateUpdateWebhookRequest({
+        name: 'Renamed',
+        secret: null,
+        enabled: false,
+      }).ok,
+    ).toBe(true);
+
+    // Telegram, Slack, Discord, Feishu token & embedded credential masking (while generic URL stays untouched)
+    expect(
+      maskSensitiveWebhookUrl('https://api.telegram.org/bot123456:SECRET_TOKEN_ABC/sendMessage'),
+    ).toBe('https://api.telegram.org/bot<redacted>/sendMessage');
+    expect(
+      maskSensitiveWebhookUrl('https://hooks.slack.com/services/T000AAA/B000BBB/SecretSlackToken'),
+    ).toBe('https://hooks.slack.com/services/<redacted>');
+    expect(
+      maskSensitiveWebhookUrl('https://discord.com/api/webhooks/1234567890/SecretDiscordToken'),
+    ).toBe('https://discord.com/api/webhooks/1234567890/<redacted>');
+    expect(
+      maskSensitiveWebhookUrl('https://discord.com/api/v10/webhooks/1234567890/SecretDiscordToken/slack'),
+    ).toBe('https://discord.com/api/v10/webhooks/1234567890/<redacted>/slack');
+    expect(
+      maskSensitiveWebhookUrl('https://open.feishu.cn/open-apis/bot/v2/hook/secret-feishu-uuid'),
+    ).toBe('https://open.feishu.cn/open-apis/bot/v2/hook/<redacted>');
+    expect(
+      maskSensitiveWebhookUrl('https://example.com/hook'),
+    ).toBe('https://example.com/hook');
+    expect(
+      maskSensitiveWebhookUrl('https://example.com/services/status'),
+    ).toBe('https://example.com/services/status');
+    // Idempotent when applied twice
+    const maskedOnce = maskSensitiveWebhookUrl('https://hooks.slack.com/services/T1/B2/Secret3');
+    expect(maskSensitiveWebhookUrl(maskedOnce)).toBe(maskedOnce);
   });
 });

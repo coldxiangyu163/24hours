@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { StatementSync } from 'node:sqlite';
 import {
+  ALERT_KINDS,
   BUILTIN_TEMPLATE_SYSTEM_PROMPTS,
   DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   DEFAULT_ADVISOR_WATCHDOG_ENABLED,
@@ -15,15 +16,20 @@ import {
   DEFAULT_REVIEW_MODE,
   DEFAULT_SQUAD_TEMPLATE,
   DEFAULT_STALL_TIMEOUT_MS,
+  MAX_WEBHOOK_TARGETS,
   MAX_WORKTREE_SETUP_COMMAND_LENGTH,
   getSquadTemplate,
   isAgentLanguage,
+  isAlertKind,
   isMergeAuthority,
   isReviewMode,
   isTaskStatus,
   isValidAdvisorWatchdogCooldownSeconds,
   isValidAdvisorWatchdogIntervalSeconds,
+  isWebhookTemplate,
+  maskSensitiveWebhookUrl,
   sanitizeWorktreeLinkPaths,
+  validateWebhookUrl,
   type AgentLanguage,
   type Alert,
   type AlertKind,
@@ -31,6 +37,7 @@ import {
   type CreatePaneRequest,
   type CreatePatrolRequest,
   type CreateTaskRequest,
+  type CreateWebhookRequest,
   type CreateWorkspaceRequest,
   type HandoffDeliveryStatus,
   type HandoffEvent,
@@ -56,9 +63,12 @@ import {
   type UpdatePaneRequest,
   type UpdatePatrolRequest,
   type UpdateTaskRequest,
+  type UpdateWebhookRequest,
   type UpdateWorkspaceRequest,
   type VerifyCommandConfig,
   type VerifyRunResult,
+  type WebhookTarget,
+  type WebhookTemplate,
   type WorkspaceConfig,
 } from '@24hours/shared';
 import type { DaemonDatabase } from './db.js';
@@ -66,6 +76,41 @@ import { DaemonHttpError } from './errors.js';
 import { newId } from './execUtil.js';
 
 type Row = Record<string, unknown>;
+
+/** Internal daemon-only carrier pairing a sanitized WebhookTarget with its stored raw URL and signing secret. */
+export interface WebhookTargetWithSecret {
+  target: WebhookTarget;
+  rawUrl: string;
+  secret?: string;
+}
+
+function normalizeWebhookAlertKinds(raw: readonly AlertKind[] | undefined): AlertKind[] {
+  if (raw === undefined) return [...ALERT_KINDS];
+  const seen = new Set<AlertKind>();
+  const out: AlertKind[] = [];
+  for (const kind of raw) {
+    if (isAlertKind(kind) && !seen.has(kind)) {
+      seen.add(kind);
+      out.push(kind);
+    }
+  }
+  return out;
+}
+
+function sanitizeStoredWebhookError(
+  rawError: string | undefined | null,
+  secret?: string,
+): string | null {
+  if (typeof rawError !== 'string') return null;
+  let cleaned = maskSensitiveWebhookUrl(rawError);
+  if (secret && secret.length > 0) {
+    cleaned = cleaned.split(secret).join('<redacted>');
+  }
+  // eslint-disable-next-line no-control-regex
+  cleaned = cleaned.replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
+  if (!cleaned) return null;
+  return cleaned.length > 300 ? `${cleaned.slice(0, 297)}...` : cleaned;
+}
 
 function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || raw.length === 0) return fallback;
@@ -3005,5 +3050,258 @@ export class DaemonStore {
       .all(now, workspaceId, paneId, fingerprint) as Row[];
     this.panesWithPermissionAlerts.delete(paneId);
     return rows.map((row) => this.mapAlert(row));
+  }
+
+  // --- Outbound Webhook Targets ---
+
+  private mapWebhookTarget(row: Row): WebhookTarget {
+    const rawKinds = parseJson<unknown[]>(row.alert_kinds_json, []);
+    const alertKinds: AlertKind[] = [];
+    const seen = new Set<AlertKind>();
+    if (Array.isArray(rawKinds)) {
+      for (const item of rawKinds) {
+        if (isAlertKind(item) && !seen.has(item)) {
+          seen.add(item);
+          alertKinds.push(item);
+        }
+      }
+    }
+    const rawTemplate = row.template;
+    const template: WebhookTemplate = isWebhookTemplate(rawTemplate) ? rawTemplate : 'generic';
+    const rawSecret = typeof row.secret === 'string' && row.secret.length > 0 ? row.secret : undefined;
+    const lastStatus =
+      typeof row.last_status === 'number' && Number.isFinite(row.last_status)
+        ? row.last_status
+        : undefined;
+
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      url: maskSensitiveWebhookUrl(String(row.url)),
+      template,
+      enabled: Boolean(row.enabled),
+      alertKinds,
+      workspaceId: asOptionalString(row.workspace_id),
+      chatId: asOptionalString(row.chat_id),
+      allowPrivateHost: Boolean(row.allow_private_host),
+      hasSecret: rawSecret !== undefined,
+      lastDeliveredAt: asOptionalString(row.last_delivered_at),
+      lastStatus,
+      lastError: asOptionalString(row.last_error),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  private mapWebhookTargetWithSecret(row: Row): WebhookTargetWithSecret {
+    const target = this.mapWebhookTarget(row);
+    const rawUrl = String(row.url);
+    const secret =
+      typeof row.secret === 'string' && row.secret.length > 0 ? row.secret : undefined;
+    return { target, rawUrl, secret };
+  }
+
+  listWebhookTargets(): WebhookTarget[] {
+    const rows = this.stmt('SELECT * FROM webhook_targets ORDER BY created_at ASC, id ASC').all() as Row[];
+    return rows.map((row) => this.mapWebhookTarget(row));
+  }
+
+  getWebhookTarget(id: string): WebhookTarget | undefined {
+    const row = this.stmt('SELECT * FROM webhook_targets WHERE id = ?').get(id) as Row | undefined;
+    return row ? this.mapWebhookTarget(row) : undefined;
+  }
+
+  getWebhookTargetWithSecret(id: string): WebhookTargetWithSecret | undefined {
+    const row = this.stmt('SELECT * FROM webhook_targets WHERE id = ?').get(id) as Row | undefined;
+    return row ? this.mapWebhookTargetWithSecret(row) : undefined;
+  }
+
+  listEnabledWebhookTargetsForWorkspace(workspaceId: string): WebhookTargetWithSecret[] {
+    const rows = this.stmt(
+      `SELECT * FROM webhook_targets
+       WHERE enabled = 1 AND (workspace_id IS NULL OR workspace_id = ?)
+       ORDER BY created_at ASC, id ASC`,
+    ).all(workspaceId) as Row[];
+    return rows.map((row) => this.mapWebhookTargetWithSecret(row));
+  }
+
+  createWebhookTarget(req: CreateWebhookRequest): WebhookTarget {
+    const countRow = this.stmt('SELECT COUNT(*) AS cnt FROM webhook_targets').get() as {
+      cnt: number;
+    };
+    if (Number(countRow.cnt) >= MAX_WEBHOOK_TARGETS) {
+      throw new DaemonHttpError(
+        400,
+        'VALIDATION_ERROR',
+        `Maximum number of webhook targets (${MAX_WEBHOOK_TARGETS}) reached.`,
+      );
+    }
+
+    const name = req.name.trim();
+    const url = req.url.trim();
+    const template: WebhookTemplate = req.template ?? 'generic';
+    const enabled = req.enabled ?? true;
+    const allowPrivateHost = req.allowPrivateHost === true;
+    const chatId = asTrimmedOptionalString(req.chatId);
+    const workspaceId = asTrimmedOptionalString(req.workspaceId);
+    const secret = asTrimmedOptionalString(req.secret);
+    const alertKinds = normalizeWebhookAlertKinds(req.alertKinds);
+
+    const urlCheck = validateWebhookUrl(url, { allowPrivateHost });
+    if (!urlCheck.ok) {
+      throw new DaemonHttpError(400, 'VALIDATION_ERROR', urlCheck.errors.join('; '));
+    }
+    if (template === 'telegram' && !chatId) {
+      throw new DaemonHttpError(
+        400,
+        'VALIDATION_ERROR',
+        'chatId is required when template is "telegram".',
+      );
+    }
+    if (workspaceId && !this.getWorkspace(workspaceId)) {
+      throw new DaemonHttpError(
+        404,
+        'WORKSPACE_NOT_FOUND',
+        `Workspace ${workspaceId} not found.`,
+      );
+    }
+
+    const id = newId('whk');
+    const now = new Date().toISOString();
+    this.stmt(
+      `INSERT INTO webhook_targets (
+         id, name, url, template, enabled, alert_kinds_json, workspace_id, chat_id,
+         allow_private_host, secret, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      name,
+      url,
+      template,
+      enabled ? 1 : 0,
+      JSON.stringify(alertKinds),
+      workspaceId ?? null,
+      chatId ?? null,
+      allowPrivateHost ? 1 : 0,
+      secret ?? null,
+      now,
+      now,
+    );
+
+    return this.getWebhookTarget(id)!;
+  }
+
+  updateWebhookTarget(id: string, req: UpdateWebhookRequest): WebhookTarget | undefined {
+    const existingRow = this.stmt('SELECT * FROM webhook_targets WHERE id = ?').get(id) as
+      | Row
+      | undefined;
+    if (!existingRow) return undefined;
+
+    const existing = this.mapWebhookTargetWithSecret(existingRow);
+    const name = req.name !== undefined ? req.name.trim() : existing.target.name;
+    const url = req.url !== undefined ? req.url.trim() : existing.rawUrl;
+    const template: WebhookTemplate = req.template ?? existing.target.template;
+    const enabled = req.enabled ?? existing.target.enabled;
+    const allowPrivateHost = req.allowPrivateHost ?? existing.target.allowPrivateHost;
+    const alertKinds =
+      req.alertKinds !== undefined
+        ? normalizeWebhookAlertKinds(req.alertKinds)
+        : existing.target.alertKinds;
+    const workspaceId =
+      req.workspaceId === undefined
+        ? existing.target.workspaceId
+        : asTrimmedOptionalString(req.workspaceId);
+    const chatId =
+      req.chatId === undefined ? existing.target.chatId : asTrimmedOptionalString(req.chatId);
+
+    // Omitting `secret` preserves the stored secret; passing null or empty string clears it.
+    let secret: string | undefined;
+    if (req.secret === undefined) {
+      secret = existing.secret;
+    } else if (req.secret === null) {
+      secret = undefined;
+    } else {
+      secret = asTrimmedOptionalString(req.secret);
+    }
+
+    const urlCheck = validateWebhookUrl(url, { allowPrivateHost });
+    if (!urlCheck.ok) {
+      throw new DaemonHttpError(400, 'VALIDATION_ERROR', urlCheck.errors.join('; '));
+    }
+    if (template === 'telegram' && !chatId) {
+      throw new DaemonHttpError(
+        400,
+        'VALIDATION_ERROR',
+        'chatId is required when template is "telegram".',
+      );
+    }
+    if (workspaceId && !this.getWorkspace(workspaceId)) {
+      throw new DaemonHttpError(
+        404,
+        'WORKSPACE_NOT_FOUND',
+        `Workspace ${workspaceId} not found.`,
+      );
+    }
+
+    const now = new Date().toISOString();
+    this.stmt(
+      `UPDATE webhook_targets
+       SET name = ?, url = ?, template = ?, enabled = ?, alert_kinds_json = ?,
+           workspace_id = ?, chat_id = ?, allow_private_host = ?, secret = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      name,
+      url,
+      template,
+      enabled ? 1 : 0,
+      JSON.stringify(alertKinds),
+      workspaceId ?? null,
+      chatId ?? null,
+      allowPrivateHost ? 1 : 0,
+      secret ?? null,
+      now,
+      id,
+    );
+
+    return this.getWebhookTarget(id);
+  }
+
+  deleteWebhookTarget(id: string): boolean {
+    const res = this.stmt('DELETE FROM webhook_targets WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  recordWebhookDeliveryResult(
+    id: string,
+    result: {
+      ok: boolean;
+      statusCode?: number;
+      error?: string;
+      deliveredAt?: string;
+    },
+  ): WebhookTarget | undefined {
+    const existingRow = this.stmt('SELECT * FROM webhook_targets WHERE id = ?').get(id) as
+      | Row
+      | undefined;
+    if (!existingRow) return undefined;
+
+    const existing = this.mapWebhookTargetWithSecret(existingRow);
+    const now = result.deliveredAt ?? new Date().toISOString();
+    const lastDeliveredAt = result.ok ? now : (existing.target.lastDeliveredAt ?? null);
+    const lastStatus =
+      typeof result.statusCode === 'number' && Number.isFinite(result.statusCode)
+        ? Math.floor(result.statusCode)
+        : null;
+    const lastError = result.ok
+      ? null
+      : sanitizeStoredWebhookError(result.error ?? 'Delivery failed', existing.secret);
+
+    this.stmt(
+      `UPDATE webhook_targets
+       SET last_delivered_at = ?, last_status = ?, last_error = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(lastDeliveredAt, lastStatus, lastError, now, id);
+
+    return this.getWebhookTarget(id);
   }
 }

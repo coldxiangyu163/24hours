@@ -4,6 +4,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  ALERT_KINDS,
   API_ROUTES,
   APP_VERSION,
   HANDOFF_KINDS,
@@ -13,18 +14,23 @@ import {
   PANE_BUFFER_READ_MODES,
   PATROL_KINDS,
   TASK_PRIORITIES,
+  WEBHOOK_TEMPLATES,
+  isAlertKind,
   isGitSha,
   isHandoffKind,
   isMergeStrategy,
   isPaneBufferReadMode,
   isTaskPriority,
   isTaskStatus,
+  isWebhookTemplate,
   stripAnsi,
+  type AlertKind,
   type AlertResponse,
   type CreateHandoffRequest,
   type CreateHandoffResponse,
   type CreatePatrolRequest,
   type CreateTaskRequest,
+  type CreateWebhookRequest,
   type CreateWorkspaceRequest,
   type DaemonHealth,
   type DeleteResponse,
@@ -36,6 +42,7 @@ import {
   type ListAlertsResponse,
   type ListPatrolsResponse,
   type ListTasksResponse,
+  type ListWebhooksResponse,
   type ListWorkspacesResponse,
   type MergeTaskRequest,
   type PaneBufferReadMode,
@@ -54,10 +61,14 @@ import {
   type TaskDetailResponse,
   type TaskDiffResponse,
   type TaskResponse,
+  type TestWebhookResponse,
   type UpdatePatrolRequest,
   type UpdateTaskRequest,
+  type UpdateWebhookRequest,
   type UpdateWorkspaceRequest,
   type VerifyTaskResponse,
+  type WebhookResponse,
+  type WebhookTarget,
   type WorkspaceResponse,
 } from '@24hours/shared';
 import {
@@ -100,6 +111,8 @@ import {
   formatTaskRef,
   formatTasksList,
   formatVerifyResult,
+  formatWebhooksList,
+  formatWebhookTestResult,
   formatWorkspaceDetail,
   formatWorkspaces,
   getHandoffDeliveryError,
@@ -223,6 +236,9 @@ export function buildHelpText(baseUrl: string): string {
     '      Manage quiet-by-default 0-token background patrols (use --endpoint for HTTP probes; --url is global daemon URL).',
     '  24h alerts [list [--all] | ack <alertId|all>]',
     '      Inspect and acknowledge workspace alerts.',
+    '  24h webhooks [list | add <name> <endpointUrl> | update <id|name> | rm <id|name> --yes | test <id|name>]',
+    '      Manage outbound alert webhooks (templates: generic|slack|discord|feishu|telegram; use --endpoint to avoid global --url).',
+    '      add/update:    --template <t> --endpoint <url> --events <k1,k2> --secret <s> --clear-secret --chat-id <id> --allow-private-host --enable|--disable --global',
     '  24h skill [show | path | install [--target <dir>] [--copy] [--force] [--dry-run]]',
     '      Print, locate, or install the canonical 24hours Agent Skill (auto-defaults to copy in packaged builds, symlink in source checkouts).',
     '  24h install-bin [--dir <dir>] [--force] [--dry-run]',
@@ -1649,6 +1665,252 @@ export async function runCli(
 
       throw new CliUsageError(
         `Unknown alerts subcommand "${sub}". Use: 24h alerts [list [--all] | ack <alertId|all>]`,
+      );
+    }
+
+    // --- 24h webhooks [list | add | update | rm | test] (alias: webhook) ---
+    if (command === 'webhooks' || command === 'webhook') {
+      const sub = rest[0] ?? 'list';
+
+      const parseEventsOption = (): AlertKind[] | undefined => {
+        const rawEvents = [
+          ...(getStringListOption(options, 'events') ?? []),
+          ...(getStringListOption(options, 'alert-kinds') ?? []),
+        ];
+        if (rawEvents.length === 0) return undefined;
+        const parsedKinds: AlertKind[] = [];
+        for (const chunk of rawEvents) {
+          for (const part of chunk.split(',')) {
+            const trimmed = part.trim();
+            if (!trimmed) continue;
+            if (trimmed.toLowerCase() === 'all') {
+              return [...ALERT_KINDS];
+            }
+            if (!isAlertKind(trimmed)) {
+              throw new CliUsageError(
+                `Invalid alert kind "${trimmed}". Valid kinds: ${ALERT_KINDS.join(', ')}`,
+              );
+            }
+            if (!parsedKinds.includes(trimmed)) {
+              parsedKinds.push(trimmed);
+            }
+          }
+        }
+        return parsedKinds;
+      };
+
+      const resolveOptionalWorkspaceScope = async (): Promise<string | undefined> => {
+        if (!globals.workspace) return undefined;
+        const { workspaces } = await client.request<ListWorkspacesResponse>(
+          'GET',
+          API_ROUTES.WORKSPACES,
+        );
+        return resolveWorkspaceRef(workspaces, globals.workspace).id;
+      };
+
+      const resolveWebhookTarget = (
+        webhooks: readonly WebhookTarget[],
+        selector: string,
+      ): WebhookTarget => {
+        const trimmed = selector.trim();
+        const byId = webhooks.find((w) => w.id === trimmed);
+        if (byId) return byId;
+        const lower = trimmed.toLowerCase();
+        const byName = webhooks.filter((w) => w.name.trim().toLowerCase() === lower);
+        if (byName.length === 1) return byName[0]!;
+        if (byName.length > 1) {
+          throw new CliUsageError(
+            `Multiple webhooks match "${selector}". Specify the webhook ID instead.`,
+          );
+        }
+        throw new CliUsageError(`Webhook not found: ${selector}`);
+      };
+
+      if (sub === 'list') {
+        const data = await client.request<ListWebhooksResponse>('GET', API_ROUTES.WEBHOOKS);
+        printOutput(globals.json, data, formatWebhooksList(data.webhooks));
+        return 0;
+      }
+
+      if (sub === 'add' || sub === 'create') {
+        const name = (getStringOption(options, 'name') ?? rest[1] ?? '').trim();
+        const endpointUrl = (
+          getStringOption(options, 'endpoint') ??
+          (getStringOption(options, 'name') ? rest[1] : rest[2]) ??
+          ''
+        ).trim();
+        if (!name || !endpointUrl) {
+          throw new CliUsageError(
+            'Usage: 24h webhooks add <name> <endpointUrl> [--template generic|slack|discord|feishu|telegram] [--events <k1,k2>] [--secret <s>] [--chat-id <id>] [--allow-private-host] [-w <workspace>]',
+          );
+        }
+        const templateRaw = getStringOption(options, 'template');
+        if (templateRaw !== undefined && !isWebhookTemplate(templateRaw)) {
+          throw new CliUsageError(
+            `Invalid template "${templateRaw}". Valid templates: ${WEBHOOK_TEMPLATES.join(', ')}`,
+          );
+        }
+        const alertKinds = parseEventsOption();
+        const workspaceId = await resolveOptionalWorkspaceScope();
+        const secret = getStringOption(options, 'secret');
+        const chatId = getStringOption(options, 'chat-id');
+        const disabled = getBoolOption(options, 'disabled') || getBoolOption(options, 'disable');
+        const allowPrivateHost = getBoolOption(options, 'allow-private-host');
+
+        const body: CreateWebhookRequest = {
+          name,
+          url: endpointUrl,
+          ...(templateRaw ? { template: templateRaw } : {}),
+          ...(disabled ? { enabled: false } : {}),
+          ...(alertKinds !== undefined ? { alertKinds } : {}),
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(chatId !== undefined ? { chatId } : {}),
+          ...(allowPrivateHost ? { allowPrivateHost: true } : {}),
+          ...(secret !== undefined ? { secret } : {}),
+        };
+
+        const data = await client.request<WebhookResponse>('POST', API_ROUTES.WEBHOOKS, body);
+        printOutput(
+          globals.json,
+          data,
+          `Created webhook ${data.webhook.id} (${data.webhook.name}) [${data.webhook.template}]`,
+        );
+        return 0;
+      }
+
+      if (sub === 'update') {
+        const selector = rest[1];
+        if (!selector) {
+          throw new CliUsageError(
+            'Usage: 24h webhooks update <id|name> [--name <n>] [--endpoint <url>] [--template <t>] [--events <k1,k2>] [--secret <s>|--clear-secret] [--chat-id <id>|--clear-chat-id] [--enable|--disable] [--allow-private-host|--disallow-private-host] [-w <ws>|--global]',
+          );
+        }
+        const { webhooks } = await client.request<ListWebhooksResponse>(
+          'GET',
+          API_ROUTES.WEBHOOKS,
+        );
+        const target = resolveWebhookTarget(webhooks, selector);
+
+        const body: UpdateWebhookRequest = {};
+        const name = getStringOption(options, 'name');
+        if (name !== undefined) body.name = name;
+
+        const endpointUrl = getStringOption(options, 'endpoint');
+        if (endpointUrl !== undefined) body.url = endpointUrl;
+
+        const templateRaw = getStringOption(options, 'template');
+        if (templateRaw !== undefined) {
+          if (!isWebhookTemplate(templateRaw)) {
+            throw new CliUsageError(
+              `Invalid template "${templateRaw}". Valid templates: ${WEBHOOK_TEMPLATES.join(', ')}`,
+            );
+          }
+          body.template = templateRaw;
+        }
+
+        const alertKinds = parseEventsOption();
+        if (alertKinds !== undefined) body.alertKinds = alertKinds;
+
+        if (getBoolOption(options, 'clear-secret')) {
+          body.secret = null;
+        } else {
+          const secret = getStringOption(options, 'secret');
+          if (secret !== undefined) body.secret = secret;
+        }
+
+        if (getBoolOption(options, 'clear-chat-id')) {
+          body.chatId = null;
+        } else {
+          const chatId = getStringOption(options, 'chat-id');
+          if (chatId !== undefined) body.chatId = chatId;
+        }
+
+        const enableFlag = getBoolOption(options, 'enable');
+        const disableFlag = getBoolOption(options, 'disable') || getBoolOption(options, 'disabled');
+        if (enableFlag && disableFlag) {
+          throw new CliUsageError('Cannot pass both --enable and --disable.');
+        }
+        if (enableFlag) body.enabled = true;
+        if (disableFlag) body.enabled = false;
+
+        const allowPriv = getBoolOption(options, 'allow-private-host');
+        const disallowPriv = getBoolOption(options, 'disallow-private-host');
+        if (allowPriv && disallowPriv) {
+          throw new CliUsageError(
+            'Cannot pass both --allow-private-host and --disallow-private-host.',
+          );
+        }
+        if (allowPriv) body.allowPrivateHost = true;
+        if (disallowPriv) body.allowPrivateHost = false;
+
+        if (getBoolOption(options, 'global')) {
+          body.workspaceId = null;
+        } else if (globals.workspace) {
+          body.workspaceId = await resolveOptionalWorkspaceScope();
+        }
+
+        if (Object.keys(body).length === 0) {
+          throw new CliUsageError('No update flags specified for "24h webhooks update".');
+        }
+
+        const data = await client.request<WebhookResponse>(
+          'PATCH',
+          API_ROUTES.webhook(target.id),
+          body,
+        );
+        printOutput(
+          globals.json,
+          data,
+          `Updated webhook ${data.webhook.id} (${data.webhook.name}) [${data.webhook.enabled ? 'enabled' : 'disabled'}]`,
+        );
+        return 0;
+      }
+
+      if (sub === 'rm' || sub === 'delete' || sub === 'remove') {
+        const selector = rest[1];
+        if (!selector) {
+          throw new CliUsageError('Usage: 24h webhooks rm <id-or-name> --yes');
+        }
+        if (!getBoolOption(options, 'yes') && !getBoolOption(options, 'force')) {
+          throw new CliUsageError('Refusing to remove webhook without --yes (or --force).');
+        }
+        const { webhooks } = await client.request<ListWebhooksResponse>(
+          'GET',
+          API_ROUTES.WEBHOOKS,
+        );
+        const target = resolveWebhookTarget(webhooks, selector);
+        const data = await client.request<DeleteResponse>('DELETE', API_ROUTES.webhook(target.id));
+        printOutput(
+          globals.json,
+          { webhookId: target.id, name: target.name, ...data },
+          data.deleted
+            ? `Removed webhook ${target.id} (${target.name}).`
+            : `Webhook ${target.id} was not removed.`,
+        );
+        return data.deleted ? 0 : 1;
+      }
+
+      if (sub === 'test') {
+        const selector = rest[1];
+        if (!selector) {
+          throw new CliUsageError('Usage: 24h webhooks test <id-or-name>');
+        }
+        const { webhooks } = await client.request<ListWebhooksResponse>(
+          'GET',
+          API_ROUTES.WEBHOOKS,
+        );
+        const target = resolveWebhookTarget(webhooks, selector);
+        const data = await client.request<TestWebhookResponse>(
+          'POST',
+          API_ROUTES.webhookTest(target.id),
+          {},
+        );
+        printOutput(globals.json, data, formatWebhookTestResult(data, target.name));
+        return data.ok ? 0 : 1;
+      }
+
+      throw new CliUsageError(
+        `Unknown webhooks subcommand "${sub}". Use: 24h webhooks [list | add | update | rm | test]`,
       );
     }
 

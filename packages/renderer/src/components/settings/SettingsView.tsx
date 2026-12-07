@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  BellRing,
   ChevronRight,
   Cpu,
   FolderGit2,
@@ -22,6 +23,7 @@ import { GeneralSection } from './GeneralSection';
 import { GuardrailsSection } from './GuardrailsSection';
 import { ShortcutsSection } from './ShortcutsSection';
 import { SquadSection } from './SquadSection';
+import { WebhooksSection } from './WebhooksSection';
 import { WorkspacesSection } from './WorkspacesSection';
 
 export interface SettingsViewProps {
@@ -42,6 +44,7 @@ const HASH_TO_TAB: Record<string, SettingsTabId> = {
   'settings-workspaces': 'workspaces',
   'settings-adapters': 'adapters',
   'settings-daemon': 'daemon',
+  'settings-webhooks': 'webhooks',
   'settings-squad': 'squad',
   'settings-guardrails': 'policy',
   'settings-verify': 'policy',
@@ -55,6 +58,7 @@ export function SettingsView({
   const workspaces = useAppStore((s) => s.workspaces);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const adapters = useAppStore((s) => s.adapters);
+  const webhooks = useAppStore((s) => s.webhooks);
   const health = useAppStore((s) => s.health);
   const wsStatus = useAppStore((s) => s.wsStatus);
   const shortcutOverrides = useAppStore((s) => s.shortcutOverrides);
@@ -79,7 +83,7 @@ export function SettingsView({
       ? 'general'
       : requestedTab;
 
-  const isToolsSubTab = activeTab === 'adapters' || activeTab === 'daemon';
+  const isToolsSubTab = activeTab === 'adapters' || activeTab === 'daemon' || activeTab === 'webhooks';
   const [toolsExpanded, setToolsExpanded] = useState(() => isToolsSubTab);
 
   // Auto-expand Tools & connections whenever navigation lands directly on adapters or daemon
@@ -142,6 +146,12 @@ export function SettingsView({
         label: t('settings.tab.daemon'),
         group: 'app',
         icon: Globe,
+      },
+      {
+        id: 'webhooks',
+        label: t('settings.tab.webhooks'),
+        group: 'app',
+        icon: BellRing,
       },
     ],
     [t],
@@ -249,6 +259,14 @@ export function SettingsView({
                 : 'bg-rose-500'
           }`}
         />
+      );
+    }
+    if (id === 'webhooks' && webhooks.length > 0) {
+      const enabledCount = webhooks.filter((w) => w.enabled).length;
+      return (
+        <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-muted)]">
+          {enabledCount}/{webhooks.length}
+        </span>
       );
     }
     if (id === 'squad') {
@@ -555,6 +573,7 @@ export function SettingsView({
           {activeTab === 'workspaces' && <WorkspacesSection />}
           {activeTab === 'adapters' && <AdaptersSection />}
           {activeTab === 'daemon' && <DaemonConnectionSection />}
+          {activeTab === 'webhooks' && <WebhooksSection />}
           {activeTab === 'squad' && <SquadSection />}
           {activeTab === 'policy' && <GuardrailsSection />}
         </div>

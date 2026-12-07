@@ -170,6 +170,15 @@ export const ALERT_KINDS = [
   'human_input_needed',
 ] as const;
 
+export const WEBHOOK_TEMPLATES = ['generic', 'slack', 'discord', 'feishu', 'telegram'] as const;
+export const DEFAULT_WEBHOOK_TIMEOUT_MS = 5_000 as const;
+export const DEFAULT_WEBHOOK_DEDUP_WINDOW_MS = 30_000 as const;
+export const MAX_WEBHOOK_TARGETS = 50 as const;
+export const MAX_WEBHOOK_NAME_LENGTH = 120 as const;
+export const MAX_WEBHOOK_URL_LENGTH = 2048 as const;
+export const MAX_WEBHOOK_SECRET_LENGTH = 512 as const;
+export const MAX_WEBHOOK_CHAT_ID_LENGTH = 128 as const;
+
 export const MERGE_STRATEGIES = ['merge', 'squash', 'ff-only'] as const;
 
 export const REVIEW_MODES = ['single', 'dual_consensus', 'advisor_synthesizes'] as const;

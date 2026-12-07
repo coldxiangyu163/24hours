@@ -57,9 +57,20 @@ const COMMAND_VALUE_FLAGS = new Set([
   '--endpoint',
   '--interval',
   '--prompt',
+  '--name',
+  '--secret',
+  '--chat-id',
+  '--events',
+  '--alert-kinds',
 ]);
 
-const COMMAND_MULTI_VALUE_FLAGS = new Set(['--label', '--target', '--attach']);
+const COMMAND_MULTI_VALUE_FLAGS = new Set([
+  '--label',
+  '--target',
+  '--attach',
+  '--events',
+  '--alert-kinds',
+]);
 
 const COMMAND_BOOLEAN_FLAGS = new Set([
   '--if-idle',
@@ -78,6 +89,14 @@ const COMMAND_BOOLEAN_FLAGS = new Set([
   '--copy',
   '--dry-run',
   '--yes',
+  '--enable',
+  '--disable',
+  '--disabled',
+  '--clear-secret',
+  '--clear-chat-id',
+  '--allow-private-host',
+  '--disallow-private-host',
+  '--global',
 ]);
 
 const SHORT_FLAG_ALIASES: Readonly<Record<string, string>> = {

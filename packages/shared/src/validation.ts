@@ -9,6 +9,10 @@ import {
   MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   MAX_PTY_COLS,
   MAX_PTY_ROWS,
+  MAX_WEBHOOK_CHAT_ID_LENGTH,
+  MAX_WEBHOOK_NAME_LENGTH,
+  MAX_WEBHOOK_SECRET_LENGTH,
+  MAX_WEBHOOK_URL_LENGTH,
   MAX_WORKTREE_LINK_PATH_LENGTH,
   MAX_WORKTREE_LINK_PATHS,
   MAX_WORKTREE_SETUP_COMMAND_LENGTH,
@@ -28,6 +32,7 @@ import {
   REVIEW_MODES,
   TASK_PRIORITIES,
   TASK_SOURCES,
+  WEBHOOK_TEMPLATES,
   type DeliveryBlockedErrorCode,
 } from './constants.js';
 import {
@@ -36,6 +41,7 @@ import {
   type CreatePaneRequest,
   type CreatePatrolRequest,
   type CreateTaskRequest,
+  type CreateWebhookRequest,
   type CreateWorkspaceRequest,
   type InspectRepoRequest,
   type InstallCliAndSkillsRequest,
@@ -48,6 +54,7 @@ import {
   type UpdatePaneRequest,
   type UpdatePatrolRequest,
   type UpdateTaskRequest,
+  type UpdateWebhookRequest,
   type UpdateWorkspaceRequest,
 } from './types/api.js';
 import {
@@ -68,6 +75,7 @@ import {
   type TaskPriority,
   type TaskSource,
   type TaskStatus,
+  type WebhookTemplate,
 } from './types/domain.js';
 import type { WsClientMessage, WsServerEvent } from './types/ws.js';
 import { WS_CLIENT_MESSAGE_TYPES, WS_SERVER_EVENT_TYPES } from './types/ws.js';
@@ -1303,6 +1311,395 @@ export function validateUpdatePatrolRequest(
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as UpdatePatrolRequest };
+}
+
+// --- Outbound Webhook Validation & SSRF Host Guards ---
+
+// eslint-disable-next-line no-control-regex
+const WEBHOOK_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const TELEGRAM_BOT_TOKEN_PATH_RE = /\/bot\d+:[A-Za-z0-9_-]+/gi;
+const SLACK_WEBHOOK_PATH_RE = /\/services\/[^/?#\s]+\/[^/?#\s]+\/[^/?#\s]+/gi;
+const DISCORD_WEBHOOK_PATH_RE = /(\/api(?:\/v\d+)?\/webhooks\/[^/?#\s]+)\/[^/?#\s]+/gi;
+const FEISHU_WEBHOOK_PATH_RE = /(\/open-apis\/bot\/v\d+\/hook)\/[^/?#\s]+/gi;
+const URL_EMBEDDED_CRED_RE = /^https?:\/\/[^/?#]*@/;
+const BLOCKED_LOCAL_HOSTNAMES = new Set([
+  'localhost',
+  'localhost.localdomain',
+  'metadata.google.internal',
+  'metadata.goog',
+  'instance-data',
+]);
+
+export function isWebhookTemplate(value: unknown): value is WebhookTemplate {
+  return typeof value === 'string' && (WEBHOOK_TEMPLATES as readonly string[]).includes(value);
+}
+
+/**
+ * Masks sensitive path tokens in Telegram, Slack, Discord, and Feishu/Lark webhook URLs
+ * as well as embedded HTTP basic-auth credentials, while leaving generic URLs untouched.
+ */
+export function maskSensitiveWebhookUrl(rawUrl: string): string {
+  if (!rawUrl) return rawUrl;
+  return rawUrl
+    .replace(TELEGRAM_BOT_TOKEN_PATH_RE, '/bot<redacted>')
+    .replace(SLACK_WEBHOOK_PATH_RE, '/services/<redacted>')
+    .replace(DISCORD_WEBHOOK_PATH_RE, '$1/<redacted>')
+    .replace(FEISHU_WEBHOOK_PATH_RE, '$1/<redacted>')
+    .replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi, '$1<redacted>@');
+}
+
+function parseIpv4Octets(ip: string): [number, number, number, number] | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    if (part.length > 1 && part.startsWith('0')) return null;
+    const value = Number(part);
+    if (!Number.isInteger(value) || value < 0 || value > 255) return null;
+    octets.push(value);
+  }
+  return [octets[0]!, octets[1]!, octets[2]!, octets[3]!];
+}
+
+function isPrivateOrLocalIpv4Octets(a: number, b: number, c: number, _d: number): boolean {
+  if (a === 0) return true; // 0.0.0.0/8 (this network / unspecified)
+  if (a === 10) return true; // 10.0.0.0/8 (RFC 1918)
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true; // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local & cloud metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 (RFC 1918)
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 (IETF protocol assignments)
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC 1918)
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (benchmarking)
+  if (a >= 224) return true; // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved/broadcast
+  return false;
+}
+
+function parseIpv6Groups(rawIp: string): number[] | null {
+  const withoutZone = rawIp.split('%')[0] ?? rawIp;
+  if (!withoutZone.includes(':')) return null;
+
+  const doubleColonParts = withoutZone.split('::');
+  if (doubleColonParts.length > 2) return null;
+
+  const parseSegmentList = (segment: string, allowIpv4Tail: boolean): number[] | null => {
+    if (!segment) return [];
+    const tokens = segment.split(':');
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i]!;
+      if (allowIpv4Tail && i === tokens.length - 1 && token.includes('.')) {
+        const ipv4 = parseIpv4Octets(token);
+        if (!ipv4) return null;
+        out.push((ipv4[0] << 8) | ipv4[1], (ipv4[2] << 8) | ipv4[3]);
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(token)) return null;
+        out.push(Number.parseInt(token, 16));
+      }
+    }
+    return out;
+  };
+
+  if (doubleColonParts.length === 1) {
+    const groups = parseSegmentList(doubleColonParts[0]!, true);
+    return groups && groups.length === 8 ? groups : null;
+  }
+
+  const head = parseSegmentList(doubleColonParts[0]!, false);
+  const tail = parseSegmentList(doubleColonParts[1]!, true);
+  if (!head || !tail) return null;
+  const missing = 8 - head.length - tail.length;
+  if (missing < 1) return null;
+  return [...head, ...new Array<number>(missing).fill(0), ...tail];
+}
+
+function isPrivateOrLocalIpv6Groups(g: readonly number[]): boolean {
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = g as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const firstSixZero = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0;
+  // :: (unspecified) and ::1 (loopback)
+  if (firstSixZero && g6 === 0 && (g7 === 0 || g7 === 1)) return true;
+  // Deprecated IPv4-compatible IPv6 (::a.b.c.d)
+  if (firstSixZero) {
+    return isPrivateOrLocalIpv4Octets(g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff);
+  }
+  // IPv4-mapped IPv6 (::ffff:a.b.c.d)
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff) {
+    return isPrivateOrLocalIpv4Octets(g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff);
+  }
+  // IPv4-translated IPv6 (::ffff:0:a.b.c.d)
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
+    return isPrivateOrLocalIpv4Octets(g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff);
+  }
+  // NAT64 well-known prefix (64:ff9b::/96)
+  if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return isPrivateOrLocalIpv4Octets(g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff);
+  }
+  // 6to4 (2002::/16 embeds IPv4 in g1..g2)
+  if (g0 === 0x2002) {
+    return isPrivateOrLocalIpv4Octets(g1 >> 8, g1 & 0xff, g2 >> 8, g2 & 0xff);
+  }
+  // Unique Local Addresses (fc00::/7)
+  if ((g0 & 0xfe00) === 0xfc00) return true;
+  // Link-Local (fe80::/10)
+  if ((g0 & 0xffc0) === 0xfe80) return true;
+  // Deprecated Site-Local (fec0::/10)
+  if ((g0 & 0xffc0) === 0xfec0) return true;
+  // Multicast (ff00::/8)
+  if ((g0 & 0xff00) === 0xff00) return true;
+  return false;
+}
+
+/**
+ * Returns true if the supplied IPv4 or IPv6 literal belongs to loopback, private,
+ * link-local, metadata, CGNAT, multicast, or unspecified address ranges.
+ */
+export function isPrivateOrLocalIp(rawIp: string): boolean {
+  const cleaned = rawIp.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  if (!cleaned) return true;
+  const v4 = parseIpv4Octets(cleaned);
+  if (v4) {
+    return isPrivateOrLocalIpv4Octets(v4[0], v4[1], v4[2], v4[3]);
+  }
+  const v6 = parseIpv6Groups(cleaned);
+  if (v6) {
+    return isPrivateOrLocalIpv6Groups(v6);
+  }
+  return false;
+}
+
+/**
+ * Returns true if a hostname or IP literal targets localhost, loopback, link-local,
+ * cloud metadata, or private networks.
+ */
+export function isPrivateOrLocalHost(rawHostname: string): boolean {
+  const normalized = rawHostname
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '')
+    .toLowerCase();
+  if (!normalized) return true;
+  if (BLOCKED_LOCAL_HOSTNAMES.has(normalized) || normalized.endsWith('.localhost')) {
+    return true;
+  }
+  return isPrivateOrLocalIp(normalized);
+}
+
+export function validateWebhookUrl(
+  rawUrl: unknown,
+  options: { allowPrivateHost?: boolean } = {},
+): ValidationResult<URL> {
+  if (typeof rawUrl !== 'string') {
+    return { ok: false, errors: ['url must be a non-empty string.'] };
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { ok: false, errors: ['url must be a non-empty string.'] };
+  }
+  if (trimmed.length > MAX_WEBHOOK_URL_LENGTH) {
+    return { ok: false, errors: [`url must be at most ${MAX_WEBHOOK_URL_LENGTH} characters.`] };
+  }
+  if (WEBHOOK_CONTROL_CHAR_RE.test(trimmed) || /\s/.test(trimmed)) {
+    return { ok: false, errors: ['url must not contain control characters or whitespace.'] };
+  }
+  if (URL_EMBEDDED_CRED_RE.test(trimmed)) {
+    return { ok: false, errors: ['url must not contain embedded user:pass credentials.'] };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, errors: ['url must be a valid http:// or https:// URL.'] };
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, errors: ['url protocol must be http: or https:.'] };
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    return { ok: false, errors: ['url must not contain embedded user:pass credentials.'] };
+  }
+  if (!parsed.hostname) {
+    return { ok: false, errors: ['url must include a valid hostname.'] };
+  }
+  if (options.allowPrivateHost !== true && isPrivateOrLocalHost(parsed.hostname)) {
+    return {
+      ok: false,
+      errors: [
+        'url targets a loopback, private, link-local, or metadata host (enable allowPrivateHost explicitly to allow internal endpoints).',
+      ],
+    };
+  }
+  return { ok: true, data: parsed };
+}
+
+export function validateCreateWebhookRequest(
+  input: unknown,
+): ValidationResult<CreateWebhookRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const errors: string[] = [];
+
+  if (!isNonEmptyString(input.name)) {
+    errors.push('name must be a non-empty string.');
+  } else if (input.name.trim().length > MAX_WEBHOOK_NAME_LENGTH) {
+    errors.push(`name must be at most ${MAX_WEBHOOK_NAME_LENGTH} characters.`);
+  } else if (WEBHOOK_CONTROL_CHAR_RE.test(input.name)) {
+    errors.push('name must not contain control characters.');
+  }
+
+  if (input.allowPrivateHost !== undefined && typeof input.allowPrivateHost !== 'boolean') {
+    errors.push('allowPrivateHost must be a boolean.');
+  }
+  const allowPrivateHost = input.allowPrivateHost === true;
+
+  const urlCheck = validateWebhookUrl(input.url, { allowPrivateHost });
+  if (!urlCheck.ok) {
+    errors.push(...urlCheck.errors);
+  }
+
+  const template: WebhookTemplate =
+    input.template === undefined
+      ? 'generic'
+      : isWebhookTemplate(input.template)
+        ? input.template
+        : 'generic';
+  if (input.template !== undefined && !isWebhookTemplate(input.template)) {
+    errors.push(`template must be one of: ${WEBHOOK_TEMPLATES.join(', ')}.`);
+  }
+
+  if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
+    errors.push('enabled must be a boolean.');
+  }
+
+  if (input.alertKinds !== undefined) {
+    if (!Array.isArray(input.alertKinds) || !input.alertKinds.every((k) => isAlertKind(k))) {
+      errors.push(`alertKinds must be an array of: ${ALERT_KINDS.join(', ')}.`);
+    }
+  }
+
+  if (
+    input.workspaceId !== undefined &&
+    input.workspaceId !== null &&
+    (typeof input.workspaceId !== 'string' || WEBHOOK_CONTROL_CHAR_RE.test(input.workspaceId))
+  ) {
+    errors.push('workspaceId must be a string or null.');
+  }
+
+  if (input.chatId !== undefined && input.chatId !== null) {
+    if (typeof input.chatId !== 'string') {
+      errors.push('chatId must be a string or null.');
+    } else if (input.chatId.trim().length > MAX_WEBHOOK_CHAT_ID_LENGTH) {
+      errors.push(`chatId must be at most ${MAX_WEBHOOK_CHAT_ID_LENGTH} characters.`);
+    } else if (WEBHOOK_CONTROL_CHAR_RE.test(input.chatId)) {
+      errors.push('chatId must not contain control characters.');
+    }
+  }
+  if (
+    template === 'telegram' &&
+    (typeof input.chatId !== 'string' || input.chatId.trim().length === 0)
+  ) {
+    errors.push('chatId is required when template is "telegram".');
+  }
+
+  if (input.secret !== undefined && input.secret !== null) {
+    if (typeof input.secret !== 'string') {
+      errors.push('secret must be a string or null.');
+    } else if (input.secret.length > MAX_WEBHOOK_SECRET_LENGTH) {
+      errors.push(`secret must be at most ${MAX_WEBHOOK_SECRET_LENGTH} characters.`);
+    } else if (WEBHOOK_CONTROL_CHAR_RE.test(input.secret)) {
+      errors.push('secret must not contain control characters.');
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data: input as unknown as CreateWebhookRequest };
+}
+
+export function validateUpdateWebhookRequest(
+  input: unknown,
+): ValidationResult<UpdateWebhookRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const errors: string[] = [];
+
+  if (input.name !== undefined) {
+    if (!isNonEmptyString(input.name)) {
+      errors.push('name must be a non-empty string.');
+    } else if (input.name.trim().length > MAX_WEBHOOK_NAME_LENGTH) {
+      errors.push(`name must be at most ${MAX_WEBHOOK_NAME_LENGTH} characters.`);
+    } else if (WEBHOOK_CONTROL_CHAR_RE.test(input.name)) {
+      errors.push('name must not contain control characters.');
+    }
+  }
+
+  if (input.allowPrivateHost !== undefined && typeof input.allowPrivateHost !== 'boolean') {
+    errors.push('allowPrivateHost must be a boolean.');
+  }
+
+  if (input.url !== undefined) {
+    // Syntax/protocol/credential validation here; merged allowPrivateHost SSRF check also runs in DaemonStore.updateWebhookTarget
+    const urlCheck = validateWebhookUrl(input.url, { allowPrivateHost: true });
+    if (!urlCheck.ok) {
+      errors.push(...urlCheck.errors);
+    }
+  }
+
+  if (input.template !== undefined && !isWebhookTemplate(input.template)) {
+    errors.push(`template must be one of: ${WEBHOOK_TEMPLATES.join(', ')}.`);
+  }
+
+  if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
+    errors.push('enabled must be a boolean.');
+  }
+
+  if (input.alertKinds !== undefined) {
+    if (!Array.isArray(input.alertKinds) || !input.alertKinds.every((k) => isAlertKind(k))) {
+      errors.push(`alertKinds must be an array of: ${ALERT_KINDS.join(', ')}.`);
+    }
+  }
+
+  if (
+    input.workspaceId !== undefined &&
+    input.workspaceId !== null &&
+    (typeof input.workspaceId !== 'string' || WEBHOOK_CONTROL_CHAR_RE.test(input.workspaceId))
+  ) {
+    errors.push('workspaceId must be a string or null.');
+  }
+
+  if (input.chatId !== undefined && input.chatId !== null) {
+    if (typeof input.chatId !== 'string') {
+      errors.push('chatId must be a string or null.');
+    } else if (input.chatId.trim().length > MAX_WEBHOOK_CHAT_ID_LENGTH) {
+      errors.push(`chatId must be at most ${MAX_WEBHOOK_CHAT_ID_LENGTH} characters.`);
+    } else if (WEBHOOK_CONTROL_CHAR_RE.test(input.chatId)) {
+      errors.push('chatId must not contain control characters.');
+    }
+  }
+
+  if (input.secret !== undefined && input.secret !== null) {
+    if (typeof input.secret !== 'string') {
+      errors.push('secret must be a string or null.');
+    } else if (input.secret.length > MAX_WEBHOOK_SECRET_LENGTH) {
+      errors.push(`secret must be at most ${MAX_WEBHOOK_SECRET_LENGTH} characters.`);
+    } else if (WEBHOOK_CONTROL_CHAR_RE.test(input.secret)) {
+      errors.push('secret must not contain control characters.');
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data: input as unknown as UpdateWebhookRequest };
 }
 
 // --- WebSocket Runtime Guards ---

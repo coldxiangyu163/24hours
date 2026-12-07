@@ -2,6 +2,7 @@ import type {
   AdapterId,
   AgentLanguage,
   Alert,
+  AlertKind,
   CliAdapterPreset,
   DaemonHealth,
   DiffHunk,
@@ -34,6 +35,8 @@ import type {
   TaskStatus,
   VerifyCommandConfig,
   VerifyRunResult,
+  WebhookTarget,
+  WebhookTemplate,
   WorkspaceConfig,
 } from './domain.js';
 
@@ -111,6 +114,9 @@ export const API_ROUTES = {
   alerts: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/alerts`,
   alertAck: (workspaceId: string, alertId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/alerts/${encodeURIComponent(alertId)}/ack`,
+  WEBHOOKS: '/api/webhooks',
+  webhook: (webhookId: string) => `/api/webhooks/${encodeURIComponent(webhookId)}`,
+  webhookTest: (webhookId: string) => `/api/webhooks/${encodeURIComponent(webhookId)}/test`,
 } as const;
 
 export interface ApiErrorResponse {
@@ -852,6 +858,48 @@ export interface ListAlertsResponse {
 
 export interface AlertResponse {
   alert: Alert;
+}
+
+// --- Outbound Webhooks ---
+
+export interface CreateWebhookRequest {
+  name: string;
+  url: string;
+  template?: WebhookTemplate;
+  enabled?: boolean;
+  alertKinds?: AlertKind[];
+  workspaceId?: string | null;
+  chatId?: string | null;
+  allowPrivateHost?: boolean;
+  secret?: string | null;
+}
+
+export interface UpdateWebhookRequest {
+  name?: string;
+  url?: string;
+  template?: WebhookTemplate;
+  enabled?: boolean;
+  alertKinds?: AlertKind[];
+  workspaceId?: string | null;
+  chatId?: string | null;
+  allowPrivateHost?: boolean;
+  secret?: string | null;
+}
+
+export interface ListWebhooksResponse {
+  webhooks: WebhookTarget[];
+}
+
+export interface WebhookResponse {
+  webhook: WebhookTarget;
+}
+
+export interface TestWebhookResponse {
+  ok: boolean;
+  statusCode?: number;
+  latencyMs: number;
+  error?: string;
+  webhook?: WebhookTarget;
 }
 
 // --- Scoped CLI Hook Events ---
