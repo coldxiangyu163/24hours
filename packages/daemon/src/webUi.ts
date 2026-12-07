@@ -645,6 +645,25 @@ export function resolveSafeWebUiFile(
   return { kind: 'not_found' };
 }
 
+export const HOSTED_WEB_META_NAME = '24hours-hosted';
+const HOSTED_WEB_META_TAG = `<meta name="${HOSTED_WEB_META_NAME}" content="1" />`;
+
+/**
+ * Injects a script-free `<meta name="24hours-hosted" content="1" />` marker into
+ * daemon-served HTML `<head>` so the renderer reliably detects daemon-hosted mode
+ * even behind standard-port loopback reverse proxies (`https://localhost`, `http://localhost`)
+ * without adding any inline script or relaxing CSP.
+ */
+export function injectHostedWebMeta(html: string): string {
+  if (/<meta\b[^>]*\bname\s*=\s*["']24hours-hosted["']/i.test(html)) {
+    return html;
+  }
+  if (/<head\b[^>]*>/i.test(html)) {
+    return html.replace(/<head\b[^>]*>/i, (match) => `${match}\n    ${HOSTED_WEB_META_TAG}`);
+  }
+  return `${HOSTED_WEB_META_TAG}\n${html}`;
+}
+
 /**
  * Computes exact `'sha256-...'` CSP hash tokens for every inline `<script>` tag
  * (without a `src=` attribute) inside a trusted built HTML document, allowing

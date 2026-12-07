@@ -794,7 +794,41 @@ describe('Opt-in authenticated remote Web UI hosting, opaque sessions, WS ticket
       }),
     ).rejects.toThrow();
 
-    // 7. Non-trustProxy loopback daemon MUST still block DNS rebinding (Host == Origin for non-loopback domain)
+    // 7. Standard-port loopback HTTPS reverse proxy (https://localhost) login, hosted HTML meta, and WS succeed
+    const stdPortLoopbackLogin = await fetch(`${proxiedDaemon.url}${API_ROUTES.AUTH_LOGIN}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://localhost',
+        'X-Forwarded-Proto': 'https',
+        'X-Forwarded-Host': 'localhost',
+      },
+      body: JSON.stringify({ token: secret }),
+    });
+    expect(stdPortLoopbackLogin.status).toBe(200);
+    const loopbackCookie = extractCookiePair(stdPortLoopbackLogin.headers.get('set-cookie'));
+    const stdPortHtmlRes = await fetch(`${proxiedDaemon.url}/`, {
+      headers: {
+        Cookie: loopbackCookie,
+        'X-Forwarded-Proto': 'https',
+        'X-Forwarded-Host': 'localhost',
+      },
+    });
+    expect(stdPortHtmlRes.status).toBe(200);
+    expect(await stdPortHtmlRes.text()).toContain('<meta name="24hours-hosted" content="1" />');
+    await expect(
+      openWs(wsBase, {
+        headers: {
+          Cookie: loopbackCookie,
+          Origin: 'https://localhost',
+          'Sec-Fetch-Site': 'same-origin',
+          'X-Forwarded-Proto': 'https',
+          'X-Forwarded-Host': 'localhost',
+        },
+      }),
+    ).resolves.toBeDefined();
+
+    // 8. Non-trustProxy loopback daemon MUST still block DNS rebinding (Host == Origin for non-loopback domain)
     const directDaemon = await startDaemonServer({
       host: '127.0.0.1',
       port: 0,
@@ -848,6 +882,8 @@ describe('Opt-in authenticated remote Web UI hosting, opaque sessions, WS ticket
     expect(rootRes.status).toBe(200);
     const body = await rootRes.text();
     expect(body).toContain('24hours:theme');
+    expect(body).toContain('<meta name="24hours-hosted" content="1" />');
+    expect(Number(rootRes.headers.get('content-length'))).toBe(Buffer.byteLength(body, 'utf8'));
 
     const csp = rootRes.headers.get('content-security-policy') ?? '';
     const scriptSrcDirective = csp

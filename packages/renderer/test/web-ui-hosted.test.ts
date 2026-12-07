@@ -251,6 +251,16 @@ describe('Hosted remote Web UI renderer adaptation, WS ticket auth, logout & 390
       }),
     ).toBe(false);
 
+    // Without the hosted meta marker, standard-port localhost remains local/test mode for Vite/Vitest compatibility
+    expect(
+      isHostedWebOrigin({
+        protocol: 'https:',
+        origin: 'https://localhost',
+        hostname: 'localhost',
+        port: '',
+      }),
+    ).toBe(false);
+
     // Hosted origin takes precedence over stale localStorage daemonUrl override
     const origLocation = window.location;
     window.localStorage.setItem('24hours:daemonUrl', 'http://stale-override.example.com:24042');
@@ -267,6 +277,55 @@ describe('Hosted remote Web UI renderer adaptation, WS ticket auth, logout & 390
     try {
       expect(resolveInitialDaemonUrl()).toBe('https://remote.24hours.dev');
     } finally {
+      Object.defineProperty(window, 'location', { value: origLocation, configurable: true });
+      window.localStorage.removeItem('24hours:daemonUrl');
+    }
+
+    // With daemon-injected `<meta name="24hours-hosted" content="1">`, standard-port loopback
+    // reverse proxies (`https://localhost` / `http://localhost`) bind strictly to their own origin
+    const hostedMeta = document.createElement('meta');
+    hostedMeta.setAttribute('name', '24hours-hosted');
+    hostedMeta.setAttribute('content', '1');
+    document.head.appendChild(hostedMeta);
+    window.localStorage.setItem('24hours:daemonUrl', 'http://127.0.0.1:24042');
+    Object.defineProperty(window, 'location', {
+      value: {
+        protocol: 'https:',
+        origin: 'https://localhost',
+        hostname: 'localhost',
+        port: '',
+        reload: vi.fn(),
+      },
+      configurable: true,
+    });
+    try {
+      expect(
+        isHostedWebOrigin({
+          protocol: 'https:',
+          origin: 'https://localhost',
+          hostname: 'localhost',
+          port: '',
+        }),
+      ).toBe(true);
+      expect(
+        isHostedWebOrigin({
+          protocol: 'http:',
+          origin: 'http://localhost',
+          hostname: 'localhost',
+          port: '',
+        }),
+      ).toBe(true);
+      expect(
+        isHostedWebOrigin({
+          protocol: 'file:',
+          origin: 'null',
+          hostname: '',
+          port: '',
+        }),
+      ).toBe(false);
+      expect(resolveInitialDaemonUrl()).toBe('https://localhost');
+    } finally {
+      hostedMeta.remove();
       Object.defineProperty(window, 'location', { value: origLocation, configurable: true });
       window.localStorage.removeItem('24hours:daemonUrl');
     }

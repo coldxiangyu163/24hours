@@ -7,6 +7,7 @@ import { startDaemonServer } from './server.js';
 
 export { NodeWebSocket };
 export {
+  HOSTED_WEB_META_NAME,
   WebAuthSessionManager,
   buildSessionClearCookieHeader,
   buildSessionSetCookieHeader,
@@ -14,6 +15,7 @@ export {
   computeInlineScriptCspHashes,
   extractWsTicketSubprotocol,
   generateLoginNonce,
+  injectHostedWebMeta,
   isCookieWriteCsrfSafe,
   isCookieWsOriginSafe,
   isExactSameOrigin,

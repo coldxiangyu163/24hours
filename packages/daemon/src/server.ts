@@ -107,6 +107,7 @@ import {
   computeInlineScriptCspHashes,
   extractWsTicketSubprotocol,
   generateLoginNonce,
+  injectHostedWebMeta,
   isCookieWriteCsrfSafe,
   isCookieWsOriginSafe,
   isLoginRequestOriginSafe,
@@ -3388,8 +3389,9 @@ export async function startDaemonServer(
           );
           return;
         }
-        const inlineScriptHashes = computeInlineScriptCspHashes(htmlText);
-        const bodyBuf = Buffer.from(htmlText, 'utf8');
+        const servedHtml = injectHostedWebMeta(htmlText);
+        const inlineScriptHashes = computeInlineScriptCspHashes(servedHtml);
+        const bodyBuf = Buffer.from(servedHtml, 'utf8');
         res.writeHead(200, {
           'Content-Type': precheck.contentType,
           'Content-Length': String(bodyBuf.byteLength),

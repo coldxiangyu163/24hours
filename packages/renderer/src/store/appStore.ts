@@ -517,12 +517,27 @@ export function resolveDesktopDaemonTarget(
   };
 }
 
+export function hasHostedWebMeta(
+  doc: Pick<Document, 'querySelector'> | undefined =
+    typeof document !== 'undefined' ? document : undefined,
+): boolean {
+  if (!doc || typeof doc.querySelector !== 'function') return false;
+  try {
+    const meta = doc.querySelector('meta[name="24hours-hosted"]');
+    return meta?.getAttribute?.('content')?.trim() === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function isHostedWebOrigin(
   loc?: Pick<Location, 'protocol' | 'origin' | 'hostname' | 'port'>,
+  doc?: Pick<Document, 'querySelector'>,
 ): boolean {
   if (!loc) return false;
   if (loc.protocol !== 'http:' && loc.protocol !== 'https:') return false;
   if (!loc.origin || loc.origin === 'null') return false;
+  if (hasHostedWebMeta(doc)) return true;
   const host = loc.hostname.toLowerCase();
   const isLocalDevPort =
     (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1') &&
