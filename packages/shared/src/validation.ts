@@ -1,12 +1,14 @@
 import {
   ALERT_KINDS,
   ALERT_SEVERITIES,
+  DEFAULT_DIGEST_SINCE_HOURS,
   DEFAULT_DRAFT_WAIT_MS,
   DEFAULT_MAX_REVIEW_ROUNDS,
   HANDOFF_KINDS,
   KANBAN_COLUMNS,
   MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+  MAX_DIGEST_SINCE_HOURS,
   MAX_GIT_BRANCH_NAME_LENGTH,
   MAX_GIT_REMOTE_NAME_LENGTH,
   MAX_PR_BODY_LENGTH,
@@ -25,6 +27,7 @@ import {
   MERGE_STRATEGIES,
   MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+  MIN_DIGEST_SINCE_HOURS,
   MIN_PTY_DIMENSION,
   PANE_BLOCKED_ERROR_CODE,
   PANE_DELIVERY_MODES,
@@ -55,6 +58,7 @@ import {
   type MergeTaskRequest,
   type RecordReviewRequest,
   type SendPaneMessageRequest,
+  type SendWorkspaceDigestRequest,
   type TransferTaskRequest,
   type TrustRepoConfigRequest,
   type UpdatePaneRequest,
@@ -2033,6 +2037,90 @@ export function validateInstallCliAndSkillsRequest(
     ...(input.binDir !== undefined ? { binDir: (input.binDir as string).trim() } : {}),
   };
   return { ok: true, data };
+}
+
+export function validateDigestSinceHours(
+  raw: unknown,
+  defaultValue: number = DEFAULT_DIGEST_SINCE_HOURS,
+): ValidationResult<number> {
+  if (raw === undefined || raw === null) {
+    return { ok: true, data: defaultValue };
+  }
+  let parsed: number;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed || !/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      return {
+        ok: false,
+        errors: [
+          `sinceHours must be a positive number between ${MIN_DIGEST_SINCE_HOURS} and ${MAX_DIGEST_SINCE_HOURS}.`,
+        ],
+      };
+    }
+    parsed = Number(trimmed);
+  } else if (typeof raw === 'number') {
+    parsed = raw;
+  } else {
+    return {
+      ok: false,
+      errors: [
+        `sinceHours must be a positive number between ${MIN_DIGEST_SINCE_HOURS} and ${MAX_DIGEST_SINCE_HOURS}.`,
+      ],
+    };
+  }
+  if (
+    !Number.isFinite(parsed) ||
+    parsed < MIN_DIGEST_SINCE_HOURS ||
+    parsed > MAX_DIGEST_SINCE_HOURS
+  ) {
+    return {
+      ok: false,
+      errors: [
+        `sinceHours must be between ${MIN_DIGEST_SINCE_HOURS} and ${MAX_DIGEST_SINCE_HOURS} hours.`,
+      ],
+    };
+  }
+  return { ok: true, data: parsed };
+}
+
+export function validateSendWorkspaceDigestRequest(
+  input: unknown,
+): ValidationResult<SendWorkspaceDigestRequest> {
+  if (input === undefined || input === null) {
+    return { ok: true, data: {} };
+  }
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const errors: string[] = [];
+  let sinceHours: number | undefined;
+  if (input.sinceHours !== undefined) {
+    const parsed = validateDigestSinceHours(input.sinceHours);
+    if (!parsed.ok) {
+      errors.push(...parsed.errors);
+    } else {
+      sinceHours = parsed.data;
+    }
+  }
+  let webhookIds: string[] | undefined;
+  if (input.webhookIds !== undefined) {
+    if (
+      !Array.isArray(input.webhookIds) ||
+      input.webhookIds.some((id) => !isNonEmptyString(id))
+    ) {
+      errors.push('webhookIds must be an array of non-empty strings.');
+    } else {
+      webhookIds = [...new Set((input.webhookIds as string[]).map((id) => id.trim()))];
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    data: {
+      ...(sinceHours !== undefined ? { sinceHours } : {}),
+      ...(webhookIds !== undefined ? { webhookIds } : {}),
+    },
+  };
 }
 
 export function parseWsClientMessage(raw: string): ValidationResult<WsClientMessage> {

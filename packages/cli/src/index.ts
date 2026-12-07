@@ -27,6 +27,7 @@ import {
   isValidGitRemoteName,
   isWebhookTemplate,
   stripAnsi,
+  validateDigestSinceHours,
   type AlertKind,
   type AlertResponse,
   type CreateHandoffRequest,
@@ -63,6 +64,7 @@ import {
   type RecordReviewResponse,
   type SendPaneMessageRequest,
   type SendPaneMessageResponse,
+  type SendWorkspaceDigestResponse,
   type TaskAttachment,
   type TaskDetailResponse,
   type TaskDiffResponse,
@@ -75,6 +77,7 @@ import {
   type VerifyTaskResponse,
   type WebhookResponse,
   type WebhookTarget,
+  type WorkspaceDigestResponse,
   type WorkspaceResponse,
 } from '@24hours/shared';
 import {
@@ -250,6 +253,8 @@ export function buildHelpText(baseUrl: string): string {
     '      Manage quiet-by-default 0-token background patrols (use --endpoint for HTTP probes; --url is global daemon URL).',
     '  24h alerts [list [--all] | ack <alertId|all>]',
     '      Inspect and acknowledge workspace alerts.',
+    '  24h digest [--since <hours>] [--send] [--json]',
+    '      Show autonomous delivery Morning Digest over the last N hours (default: 12; --send pushes to enabled webhooks).',
     '  24h webhooks [list | add <name> <endpointUrl> | update <id|name> | rm <id|name> --yes | test <id|name>]',
     '      Manage outbound alert webhooks (templates: generic|slack|discord|feishu|telegram; use --endpoint to avoid global --url).',
     '      add/update:    --template <t> --endpoint <url> --events <k1,k2> --secret <s> --clear-secret --chat-id <id> --allow-private-host --enable|--disable --global',
@@ -2049,6 +2054,45 @@ export async function runCli(
       throw new CliUsageError(
         `Unknown webhooks subcommand "${sub}". Use: 24h webhooks [list | add | update | rm | test]`,
       );
+    }
+
+    // --- DIGEST ---
+    if (command === 'digest') {
+      if (rest.length > 0) {
+        throw new CliUsageError('Usage: 24h digest [--since <hours>] [--send] [--json]');
+      }
+      const rawSince = getStringOption(options, 'since');
+      const sinceValidated = validateDigestSinceHours(rawSince);
+      if (!sinceValidated.ok) {
+        throw new CliUsageError(`Invalid --since value: ${sinceValidated.errors.join(' ')}`);
+      }
+      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
+      if (getBoolOption(options, 'send')) {
+        const sent = await client.request<SendWorkspaceDigestResponse>(
+          'POST',
+          API_ROUTES.workspaceDigestSend(workspaceId),
+          { sinceHours: sinceValidated.data },
+        );
+        const deliveryLines = sent.deliveries.map(
+          (d) =>
+            `  - ${d.webhookName} [${d.template}]: ${d.ok ? `ok (HTTP ${d.statusCode ?? 200}, ${d.latencyMs}ms)` : `failed (${d.error ?? `HTTP ${d.statusCode ?? 'err'}`})`}`,
+        );
+        const text = [
+          `Digest sent to ${sent.succeeded}/${sent.attempted} webhook target(s).`,
+          ...deliveryLines,
+          '',
+          sent.digest.markdown,
+        ].join('\n');
+        printOutput(globals.json, sent, text);
+        return sent.ok ? 0 : 1;
+      }
+
+      const data = await client.request<WorkspaceDigestResponse>(
+        'GET',
+        `${API_ROUTES.workspaceDigest(workspaceId)}?sinceHours=${encodeURIComponent(String(sinceValidated.data))}`,
+      );
+      printOutput(globals.json, data, data.digest.markdown);
+      return 0;
     }
 
     throw new CliUsageError(`Unknown command: "${command}". Run "24h help" for usage.`);

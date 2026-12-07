@@ -2926,6 +2926,78 @@ export class DaemonStore {
     return rows.map((row) => this.mapPatrolRun(row));
   }
 
+  listPatrolRunsSince(
+    workspaceId: string,
+    sinceIso: string,
+    untilIso?: string,
+  ): PatrolRun[] {
+    const rows = (
+      untilIso
+        ? this.stmt(
+            'SELECT * FROM patrol_runs WHERE workspace_id = ? AND finished_at >= ? AND finished_at <= ? ORDER BY started_at DESC',
+          ).all(workspaceId, sinceIso, untilIso)
+        : this.stmt(
+            'SELECT * FROM patrol_runs WHERE workspace_id = ? AND finished_at >= ? ORDER BY started_at DESC',
+          ).all(workspaceId, sinceIso)
+    ) as Row[];
+    return rows.map((row) => this.mapPatrolRun(row));
+  }
+
+  listTaskEventsSince(
+    workspaceId: string,
+    type: string,
+    sinceIso: string,
+    untilIso?: string,
+  ): TaskEvent[] {
+    const rows = (
+      untilIso
+        ? this.stmt(
+            'SELECT * FROM task_events WHERE workspace_id = ? AND type = ? AND created_at >= ? AND created_at <= ? ORDER BY created_at DESC',
+          ).all(workspaceId, type, sinceIso, untilIso)
+        : this.stmt(
+            'SELECT * FROM task_events WHERE workspace_id = ? AND type = ? AND created_at >= ? ORDER BY created_at DESC',
+          ).all(workspaceId, type, sinceIso)
+    ) as Row[];
+    return rows.map((row) => ({
+      id: String(row.id),
+      taskId: String(row.task_id),
+      workspaceId: String(row.workspace_id),
+      type: String(row.type) as TaskEvent['type'],
+      actor: String(row.actor),
+      summary: String(row.summary),
+      payload: row.payload_json
+        ? parseJson<Record<string, unknown> | undefined>(row.payload_json, undefined)
+        : undefined,
+      createdAt: String(row.created_at),
+    }));
+  }
+
+  hasTaskEventOfType(taskId: string, type: string): boolean {
+    const row = this.stmt(
+        'SELECT 1 AS found FROM task_events WHERE task_id = ? AND type = ? LIMIT 1',
+      )
+      .get(taskId, type) as { found?: number } | undefined;
+    return Boolean(row?.found);
+  }
+
+  countHandoffsSince(
+    workspaceId: string,
+    kind: HandoffKind,
+    sinceIso: string,
+    untilIso?: string,
+  ): number {
+    const row = (
+      untilIso
+        ? this.stmt(
+            'SELECT COUNT(*) AS cnt FROM handoffs WHERE workspace_id = ? AND kind = ? AND created_at >= ? AND created_at <= ?',
+          ).get(workspaceId, kind, sinceIso, untilIso)
+        : this.stmt(
+            'SELECT COUNT(*) AS cnt FROM handoffs WHERE workspace_id = ? AND kind = ? AND created_at >= ?',
+          ).get(workspaceId, kind, sinceIso)
+    ) as { cnt?: unknown } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
   findRecentTriggeredRunByHash(
     patrolId: string,
     outputHash: string,
@@ -3066,6 +3138,14 @@ export class DaemonStore {
       : 'SELECT * FROM alerts WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?';
     const rows = this.stmt(sql).all(workspaceId, limit) as Row[];
     return rows.map((row) => this.mapAlert(row));
+  }
+
+  countUnacknowledgedAlerts(workspaceId: string): number {
+    const row = this.stmt(
+        'SELECT COUNT(*) AS cnt FROM alerts WHERE workspace_id = ? AND acknowledged = 0',
+      )
+      .get(workspaceId) as { cnt?: unknown } | undefined;
+    return Number(row?.cnt ?? 0);
   }
 
   listUnacknowledgedAlertsByKinds(

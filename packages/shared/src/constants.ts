@@ -40,6 +40,11 @@ export const DEFAULT_PATROL_DEDUP_SECONDS = 600 as const;
 export const DEFAULT_PATROL_TIMEOUT_MS = 30_000 as const;
 export const DEFAULT_VERIFY_TIMEOUT_MS = 300_000 as const;
 
+/** Autonomous delivery Morning Digest time-window bounds (in hours). */
+export const DEFAULT_DIGEST_SINCE_HOURS = 12 as const;
+export const MIN_DIGEST_SINCE_HOURS = 0.25 as const;
+export const MAX_DIGEST_SINCE_HOURS = 720 as const;
+
 /** Worktree dependency pre-warming and setup command limits. */
 export const MAX_WORKTREE_LINK_PATHS = 20 as const;
 export const MAX_WORKTREE_LINK_PATH_LENGTH = 256 as const;

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   ChevronRight,
+  FileText,
   Pencil,
   Play,
   Plus,
@@ -26,6 +27,7 @@ import { ModalShell } from '../common/ModalShell';
 import { hasExternalBlockingModal } from '../common/overlayStack';
 import { Switch } from '../common/Switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { MorningDigestModal } from './MorningDigestModal';
 import { PatrolModal } from './PatrolModal';
 
 interface PatrolsViewProps {
@@ -212,6 +214,7 @@ function WorkspacePatrols({
   const explicitPatrolsFocusSeq = useAppStore((s) => s.explicitPatrolsFocusSeq);
 
   const [localModalOpen, setLocalModalOpen] = useState(false);
+  const [digestModalOpen, setDigestModalOpen] = useState(false);
   const [editingPatrol, setEditingPatrol] = useState<PatrolConfig | null>(null);
   const [pendingActions, setPendingActions] = useState<ReadonlySet<string>>(() => new Set());
   const viewRef = useRef<HTMLDivElement>(null);
@@ -479,6 +482,16 @@ function WorkspacePatrols({
                 <ArrowUpRight className="h-3.5 w-3.5 opacity-80" />
               </button>
             )}
+            <button
+              type="button"
+              data-testid="patrols-digest-button"
+              onClick={() => setDigestModalOpen(true)}
+              title={t('patrols.header.morningDigestTitle')}
+              className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+            >
+              <FileText className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              <span>{t('patrols.header.morningDigest')}</span>
+            </button>
             {hasPatrols && (
               <button
                 type="button"
@@ -1514,6 +1527,16 @@ function WorkspacePatrols({
         editingPatrol={editingPatrol}
         focusPresetsInitially={!hasPatrols}
         onClose={closePatrolModal}
+      />
+
+      <MorningDigestModal
+        open={digestModalOpen}
+        workspace={activeWorkspace}
+        onClose={() => setDigestModalOpen(false)}
+        onOpenTask={(taskId) => {
+          setSelectedTaskId(taskId);
+          setActiveView('board');
+        }}
       />
 
       <ConfirmDialog

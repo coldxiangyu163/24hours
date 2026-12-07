@@ -54,6 +54,11 @@ export {
 } from './attachments.js';
 export { DaemonHttpError } from './errors.js';
 export {
+  buildWorkspaceDigest,
+  formatWorkspaceDigestMarkdown,
+  type BuildWorkspaceDigestOptions,
+} from './digest.js';
+export {
   DaemonStore,
   PANE_PERMISSION_ALERT_FINGERPRINT_PREFIX,
   getPanePermissionAlertFingerprint,

@@ -37,12 +37,14 @@ import {
   validateCreateTaskRequest,
   validateCreateWebhookRequest,
   validateCreateWorkspaceRequest,
+  validateDigestSinceHours,
   validateExportPrRequest,
   validateInspectRepoRequest,
   validateInstallCliAndSkillsRequest,
   validateMergeRequest,
   validateRecordReviewRequest,
   validateSendPaneMessageRequest,
+  validateSendWorkspaceDigestRequest,
   validateTransferTaskRequest,
   validateTrustRepoConfigRequest,
   validateUpdatePaneRequest,
@@ -85,6 +87,7 @@ import {
   resolveAllowedAttachmentFile,
   saveUploadedAttachment,
 } from './attachments.js';
+import { buildWorkspaceDigest } from './digest.js';
 import { DaemonHttpError } from './errors.js';
 import { GitManager } from './gitManager.js';
 import { Orchestrator } from './orchestrator.js';
@@ -3245,6 +3248,120 @@ export async function startDaemonServer(
           }
           broadcastAlertUpdated(workspaceId, alert);
           sendJson(res, 200, { alert }, corsHeaders);
+          return;
+        }
+      }
+
+      // --- AUTONOMOUS DELIVERY MORNING DIGEST ---
+      if (section === 'digest') {
+        if (parts.length === 4 && method === 'GET') {
+          const sinceParam = url.searchParams.get('sinceHours');
+          const sinceValidated = validateDigestSinceHours(
+            sinceParam === null ? undefined : sinceParam,
+          );
+          if (!sinceValidated.ok) {
+            sendError(
+              res,
+              400,
+              'VALIDATION_ERROR',
+              sinceValidated.errors.join('; '),
+              sinceValidated.errors,
+              corsHeaders,
+            );
+            return;
+          }
+          const digest = buildWorkspaceDigest(store, workspaceId, {
+            sinceHours: sinceValidated.data,
+          });
+          if (!digest) {
+            sendError(
+              res,
+              404,
+              'WORKSPACE_NOT_FOUND',
+              `Workspace ${workspaceId} not found.`,
+              undefined,
+              corsHeaders,
+            );
+            return;
+          }
+          sendJson(res, 200, { digest }, corsHeaders);
+          return;
+        }
+
+        if (parts.length === 5 && parts[4] === 'send' && method === 'POST') {
+          const raw = await readJsonBody(req);
+          const validated = validateSendWorkspaceDigestRequest(raw);
+          if (!validated.ok) {
+            sendError(
+              res,
+              400,
+              'VALIDATION_ERROR',
+              validated.errors.join('; '),
+              validated.errors,
+              corsHeaders,
+            );
+            return;
+          }
+          let resolvedSinceHours = validated.data.sinceHours;
+          if (resolvedSinceHours === undefined) {
+            const sinceParam = url.searchParams.get('sinceHours');
+            const sinceValidated = validateDigestSinceHours(
+              sinceParam === null ? undefined : sinceParam,
+            );
+            if (!sinceValidated.ok) {
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                sinceValidated.errors.join('; '),
+                sinceValidated.errors,
+                corsHeaders,
+              );
+              return;
+            }
+            resolvedSinceHours = sinceValidated.data;
+          }
+
+          const digest = buildWorkspaceDigest(store, workspaceId, {
+            sinceHours: resolvedSinceHours,
+          });
+          if (!digest) {
+            sendError(
+              res,
+              404,
+              'WORKSPACE_NOT_FOUND',
+              `Workspace ${workspaceId} not found.`,
+              undefined,
+              corsHeaders,
+            );
+            return;
+          }
+
+          const enabledTargets = store.listEnabledWebhookTargetsForWorkspace(workspaceId);
+          const idFilter =
+            validated.data.webhookIds && validated.data.webhookIds.length > 0
+              ? new Set(validated.data.webhookIds)
+              : null;
+          const matchingTargets = idFilter
+            ? enabledTargets.filter((entry) => idFilter.has(entry.target.id))
+            : enabledTargets;
+
+          if (matchingTargets.length === 0) {
+            sendError(
+              res,
+              400,
+              'NO_ENABLED_WEBHOOKS',
+              'No enabled webhook targets configured for this workspace.',
+              undefined,
+              corsHeaders,
+            );
+            return;
+          }
+
+          const delivery = await webhookNotifier.sendDigest(workspaceId, digest, {
+            webhookIds: validated.data.webhookIds,
+          });
+          sendJson(res, 200, delivery, corsHeaders);
           return;
         }
       }

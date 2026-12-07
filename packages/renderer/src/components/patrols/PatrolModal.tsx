@@ -7,12 +7,16 @@ import {
   ListChecks,
   Plus,
   Radar,
+  ShieldAlert,
   Sparkles,
+  Tag,
   Terminal,
   X,
 } from 'lucide-react';
 import {
   DEFAULT_PATROL_DEDUP_SECONDS,
+  PATROL_STARTER_PRESETS,
+  type PatrolStarterPresetId,
   type WorkspaceConfig,
   type PatrolConfig,
   type PatrolKind,
@@ -72,7 +76,7 @@ const CADENCE_PRESETS: Array<{ label: string; seconds: number }> = [
 ];
 
 interface StarterPreset {
-  id: string;
+  id: PatrolStarterPresetId;
   labelKey: TranslationKey;
   promptKey: TranslationKey;
   kind: PatrolKind;
@@ -84,53 +88,58 @@ interface StarterPreset {
   wakePaneOnTrigger: boolean;
 }
 
-const STARTER_PRESETS: StarterPreset[] = [
-  {
-    id: 'git-status-watch',
+const STARTER_PRESET_UI: Readonly<
+  Record<
+    PatrolStarterPresetId,
+    {
+      labelKey: TranslationKey;
+      promptKey: TranslationKey;
+      icon: ComponentType<{ className?: string }>;
+    }
+  >
+> = {
+  'git-status-watch': {
     labelKey: 'patrols.modal.preset.gitWatch.label',
     promptKey: 'patrols.modal.preset.gitWatch.prompt',
-    kind: 'git_status',
-    intervalSeconds: 600,
     icon: GitBranch,
-    createTaskOnTrigger: false,
-    wakePaneOnTrigger: true,
   },
-  {
-    id: 'script-probe',
+  'github-issue-label-poll': {
+    labelKey: 'patrols.modal.preset.githubIssuePoll.label',
+    promptKey: 'patrols.modal.preset.githubIssuePoll.prompt',
+    icon: Tag,
+  },
+  'ci-failure-watch': {
+    labelKey: 'patrols.modal.preset.ciFailureWatch.label',
+    promptKey: 'patrols.modal.preset.ciFailureWatch.prompt',
+    icon: ShieldAlert,
+  },
+  'script-probe': {
     labelKey: 'patrols.modal.preset.scriptProbe.label',
     promptKey: 'patrols.modal.preset.scriptProbe.prompt',
-    kind: 'command',
-    intervalSeconds: 300,
     icon: Terminal,
-    command:
-      'node -e "const fs=require(\'fs\'); if(fs.existsSync(\'alerts.log\')) console.log(fs.readFileSync(\'alerts.log\',\'utf8\').trim())"',
-    createTaskOnTrigger: true,
-    wakePaneOnTrigger: true,
   },
-  {
-    id: 'http-endpoint',
+  'http-endpoint': {
     labelKey: 'patrols.modal.preset.httpEndpoint.label',
     promptKey: 'patrols.modal.preset.httpEndpoint.prompt',
-    kind: 'http_poll',
-    intervalSeconds: 180,
     icon: Globe,
-    url: 'http://127.0.0.1:3000/health',
-    createTaskOnTrigger: false,
-    wakePaneOnTrigger: true,
   },
-  {
-    id: 'todo-check',
+  'todo-check': {
     labelKey: 'patrols.modal.preset.todoCheck.label',
     promptKey: 'patrols.modal.preset.todoCheck.prompt',
-    kind: 'command',
-    intervalSeconds: 600,
     icon: ListChecks,
-    command:
-      'node -e "const fs=require(\'fs\'); const f=[\'TODO.md\',\'ISSUES.md\'].find(p=>fs.existsSync(p)); if(f) console.log(fs.readFileSync(f,\'utf8\').split(/\\r?\\n/).filter(l=>/^\\s*-\\s*\\[ \\]/.test(l)).slice(0,20).join(\'\\n\'))"',
-    createTaskOnTrigger: true,
-    wakePaneOnTrigger: true,
   },
-];
+};
+
+const STARTER_PRESETS: readonly StarterPreset[] = PATROL_STARTER_PRESETS.map((preset) => ({
+  id: preset.id,
+  kind: preset.kind,
+  intervalSeconds: preset.intervalSeconds,
+  command: preset.command,
+  url: preset.url,
+  createTaskOnTrigger: preset.createTaskOnTrigger,
+  wakePaneOnTrigger: preset.wakePaneOnTrigger,
+  ...STARTER_PRESET_UI[preset.id],
+}));
 
 export function PatrolModal({
   open,
