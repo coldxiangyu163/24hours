@@ -1,12 +1,16 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Bell,
   Check,
   ChevronRight,
@@ -147,6 +151,20 @@ function DaemonStatusBeacon({ isOnline, isWsLive }: { isOnline: boolean; isWsLiv
 }
 
 const EXPANDED_WORKSPACES_KEY = '24hours:sidebarExpandedWorkspaces';
+
+export const WORKSPACE_DRAG_MIME = 'application/x-24hours-workspace-id';
+
+type WorkspaceDropEdge = 'before' | 'after';
+
+function hasWorkspaceDragMime(dataTransfer: DataTransfer | null | undefined): boolean {
+  if (!dataTransfer?.types) return false;
+  return Array.from(dataTransfer.types).includes(WORKSPACE_DRAG_MIME);
+}
+
+function resolveWorkspaceDropEdge(clientY: number, element: HTMLElement): WorkspaceDropEdge {
+  const rect = element.getBoundingClientRect();
+  return clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+}
 
 const SIDEBAR_GHOST_ICON_BUTTON_CLASS =
   'size-6 shrink-0 items-center justify-center rounded-md text-[var(--text-faint)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]';
@@ -470,6 +488,8 @@ export function SidebarRail({
   const navigateToWorkspace = useAppStore((s) => s.navigateToWorkspace);
   const renameWorkspace = useAppStore((s) => s.renameWorkspace);
   const deleteWorkspace = useAppStore((s) => s.deleteWorkspace);
+  const reorderWorkspaces = useAppStore((s) => s.reorderWorkspaces);
+  const moveWorkspaceOrder = useAppStore((s) => s.moveWorkspaceOrder);
   const jumpToWorkspacePane = useAppStore((s) => s.jumpToWorkspacePane);
   const focusedPaneId = useAppStore((s) => s.focusedPaneId);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
@@ -499,6 +519,11 @@ export function SidebarRail({
   const [savingWorkspaceRename, setSavingWorkspaceRename] = useState(false);
   const [pendingDeleteWorkspace, setPendingDeleteWorkspace] = useState<WorkspaceConfig | null>(null);
   const [deletingWorkspace, setDeletingWorkspace] = useState(false);
+  const [draggingWorkspaceId, setDraggingWorkspaceId] = useState<string | null>(null);
+  const [workspaceDropTarget, setWorkspaceDropTarget] = useState<{
+    workspaceId: string;
+    edge: WorkspaceDropEdge;
+  } | null>(null);
   const isWidthControlled = controlledSidebarWidth !== undefined && onSidebarWidthChange !== undefined;
   const [uncontrolledViewportWidth, setUncontrolledViewportWidth] = useState<number>(readSidebarViewportWidth);
   const [uncontrolledSidebarWidth, setUncontrolledSidebarWidth] = useState<number>(loadPreferredSidebarWidth);
@@ -506,6 +531,9 @@ export function SidebarRail({
   const resizeDragCleanupRef = useRef<(() => void) | null>(null);
   const lastSavedExpansion = useRef(expandedWorkspaces);
   const pendingExpandWorkspaceRef = useRef<string | null>(null);
+  const draggingWorkspaceIdRef = useRef<string | null>(null);
+  const suppressClickAfterDragRef = useRef(false);
+  const pendingFocusWorkspaceOptionRef = useRef<string | null>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
   const workspaceMenuRef = useRef<HTMLDivElement>(null);
@@ -552,6 +580,79 @@ export function SidebarRail({
     [effectiveWorkspaces, displayedWorkspaceId, panes, workspaceSummaries, paneStatusSince],
   );
   const taskById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
+
+  const clearWorkspaceDragState = (suppressImmediateClick = false) => {
+    draggingWorkspaceIdRef.current = null;
+    setDraggingWorkspaceId(null);
+    setWorkspaceDropTarget(null);
+    if (suppressImmediateClick) {
+      suppressClickAfterDragRef.current = true;
+      queueMicrotask(() => {
+        suppressClickAfterDragRef.current = false;
+      });
+    } else {
+      suppressClickAfterDragRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    const currentDragId = draggingWorkspaceIdRef.current;
+    if (!currentDragId) return;
+    const stillValid =
+      effectiveWorkspaces.length > 1 &&
+      renamingWorkspaceId !== currentDragId &&
+      effectiveWorkspaces.some((ws) => ws.id === currentDragId);
+    if (!stillValid) {
+      clearWorkspaceDragState(false);
+    }
+  }, [effectiveWorkspaces, renamingWorkspaceId]);
+
+  useLayoutEffect(() => {
+    const targetId = pendingFocusWorkspaceOptionRef.current;
+    if (!targetId) return;
+    pendingFocusWorkspaceOptionRef.current = null;
+    const btn = drawerRef.current?.querySelector<HTMLButtonElement>(
+      `[data-testid="workspace-option-${targetId}"]`,
+    );
+    if (btn && document.activeElement !== btn) {
+      btn.focus();
+    }
+  }, [effectiveWorkspaces]);
+
+  const moveWorkspaceAndKeepFocus = (workspaceId: string, direction: 'up' | 'down') => {
+    pendingFocusWorkspaceOptionRef.current = workspaceId;
+    moveWorkspaceOrder(workspaceId, direction);
+  };
+
+  const handleWorkspaceOptionKeyDown = (
+    e: KeyboardEvent<HTMLButtonElement>,
+    workspaceId: string,
+    index: number,
+    allowExpandCollapse: boolean,
+  ) => {
+    if (isImeComposingEvent(e.nativeEvent)) return;
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        const direction = e.key === 'ArrowUp' ? 'up' : 'down';
+        const canMove =
+          direction === 'up' ? index > 0 : index < workspaceGroups.length - 1;
+        if (canMove) {
+          moveWorkspaceAndKeepFocus(workspaceId, direction);
+        }
+        return;
+      }
+    }
+    if (!allowExpandCollapse || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setWorkspaceExpanded(workspaceId, true);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setWorkspaceExpanded(workspaceId, false);
+    }
+  };
 
   const toggleWorkspaceExpanded = (workspaceId: string) => {
     setExpandedWorkspaces((previous) => ({
@@ -867,7 +968,7 @@ export function SidebarRail({
     toggleIfOpen = true,
   ) => {
     const rect = triggerEl.getBoundingClientRect();
-    const menuHeightEstimate = 124;
+    const menuHeightEstimate = effectiveWorkspaces.length > 1 ? 196 : 124;
     const menuWidth = 192;
     const viewportH = typeof window !== 'undefined' ? window.innerHeight : 720;
     const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -1060,6 +1161,14 @@ export function SidebarRail({
     !effectiveCollapsed && workspaceMenuState
       ? effectiveWorkspaces.find((ws) => ws.id === workspaceMenuState.workspaceId)
       : undefined;
+  const activeMenuWorkspaceIndex = activeMenuWorkspace
+    ? effectiveWorkspaces.findIndex((ws) => ws.id === activeMenuWorkspace.id)
+    : -1;
+  const canMoveActiveMenuWorkspaceUp = activeMenuWorkspaceIndex > 0;
+  const canMoveActiveMenuWorkspaceDown =
+    activeMenuWorkspaceIndex >= 0 && activeMenuWorkspaceIndex < effectiveWorkspaces.length - 1;
+  const moveUpShortcutLabel = platform === 'darwin' ? '⌥↑' : 'Alt+↑';
+  const moveDownShortcutLabel = platform === 'darwin' ? '⌥↓' : 'Alt+↓';
 
   return (
     <>
@@ -1252,6 +1361,11 @@ export function SidebarRail({
             onScroll={() => {
               if (workspaceMenuState) setWorkspaceMenuState(null);
             }}
+            onDragLeave={(e) => {
+              const related = e.relatedTarget as Node | null;
+              if (related && e.currentTarget.contains(related)) return;
+              setWorkspaceDropTarget(null);
+            }}
             className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain"
           >
             {workspaceGroups.map(({ workspace: ws, agents }, idx) => {
@@ -1259,6 +1373,10 @@ export function SidebarRail({
               const isExpanded = isWorkspaceExpanded(ws.id, selectedWorkspaceId, expandedWorkspaces);
               const isRenaming = !effectiveCollapsed && renamingWorkspaceId === ws.id;
               const isMenuOpen = !effectiveCollapsed && workspaceMenuState?.workspaceId === ws.id;
+              const canDragWorkspace = workspaceGroups.length > 1 && !isRenaming;
+              const isDraggingRow = draggingWorkspaceId === ws.id;
+              const dropEdge =
+                workspaceDropTarget?.workspaceId === ws.id ? workspaceDropTarget.edge : null;
               const summary = workspaceSummaries[ws.id];
               const readyCount = isSelected ? activeReadyCount : (summary?.readyTaskCount ?? 0);
               const runningPanes = !isSelected && summary && !summary.panes
@@ -1295,6 +1413,9 @@ export function SidebarRail({
                   : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                 : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/55 hover:text-[var(--text-primary)]';
               const handleSelectWorkspace = () => {
+                if (draggingWorkspaceIdRef.current || suppressClickAfterDragRef.current) {
+                  return;
+                }
                 if (isSelected && ws.id === useAppStore.getState().activeWorkspaceId) {
                   if (activeView !== 'panes') {
                     closeDrawer();
@@ -1322,12 +1443,94 @@ export function SidebarRail({
                 <div key={ws.id}>
                   <div
                     data-testid={`workspace-row-${ws.id}`}
-                    className={
+                    draggable={canDragWorkspace}
+                    data-dragging={isDraggingRow ? 'true' : undefined}
+                    onDragStart={(e: ReactDragEvent<HTMLDivElement>) => {
+                      if (!canDragWorkspace) {
+                        e.preventDefault();
+                        return;
+                      }
+                      if (workspaceMenuState) {
+                        setWorkspaceMenuState(null);
+                      }
+                      draggingWorkspaceIdRef.current = ws.id;
+                      suppressClickAfterDragRef.current = true;
+                      setDraggingWorkspaceId(ws.id);
+                      setWorkspaceDropTarget(null);
+                      if (e.dataTransfer) {
+                        e.dataTransfer.effectAllowed = 'move';
+                        try {
+                          e.dataTransfer.setData(WORKSPACE_DRAG_MIME, ws.id);
+                        } catch {
+                          // ignore restricted dataTransfer in synthetic environments
+                        }
+                      }
+                    }}
+                    onDragOver={(e: ReactDragEvent<HTMLDivElement>) => {
+                      const activeDragId = draggingWorkspaceIdRef.current;
+                      const hasCustomMime = hasWorkspaceDragMime(e.dataTransfer);
+                      if (!activeDragId && !hasCustomMime) return;
+                      e.preventDefault();
+                      if (e.dataTransfer) {
+                        e.dataTransfer.dropEffect = 'move';
+                      }
+                      if (activeDragId === ws.id) {
+                        setWorkspaceDropTarget((prev) => (prev ? null : prev));
+                        return;
+                      }
+                      const nextEdge = resolveWorkspaceDropEdge(e.clientY, e.currentTarget);
+                      setWorkspaceDropTarget((prev) =>
+                        prev?.workspaceId === ws.id && prev.edge === nextEdge
+                          ? prev
+                          : { workspaceId: ws.id, edge: nextEdge },
+                      );
+                    }}
+                    onDragLeave={(e: ReactDragEvent<HTMLDivElement>) => {
+                      const related = e.relatedTarget as Node | null;
+                      if (related && e.currentTarget.contains(related)) return;
+                      setWorkspaceDropTarget((prev) =>
+                        prev?.workspaceId === ws.id ? null : prev,
+                      );
+                    }}
+                    onDrop={(e: ReactDragEvent<HTMLDivElement>) => {
+                      const activeDragId = draggingWorkspaceIdRef.current;
+                      const hasCustomMime = hasWorkspaceDragMime(e.dataTransfer);
+                      if (!activeDragId && !hasCustomMime) return;
+                      e.preventDefault();
+                      let mimeId = '';
+                      try {
+                        mimeId = e.dataTransfer?.getData(WORKSPACE_DRAG_MIME) ?? '';
+                      } catch {
+                        mimeId = '';
+                      }
+                      const fromId = mimeId || activeDragId;
+                      const edge = resolveWorkspaceDropEdge(e.clientY, e.currentTarget);
+                      clearWorkspaceDragState(true);
+                      if (fromId && fromId !== ws.id) {
+                        reorderWorkspaces(fromId, ws.id, edge);
+                      }
+                    }}
+                    onDragEnd={() => {
+                      clearWorkspaceDragState(true);
+                    }}
+                    className={`${
                       !effectiveCollapsed && !isRenaming
-                        ? `sidebar-workspace-row group/ws relative flex min-h-[44px] items-center rounded-md px-2 transition-colors duration-150 md:min-h-[30px] pointer-coarse:pr-1 md:pointer-coarse:min-h-[44px] ${expandedRowSurfaceClass}`
-                        : 'flex items-stretch gap-0.5'
-                    }
+                        ? `sidebar-workspace-row group/ws mac-titlebar-no-drag win-titlebar-no-drag relative flex min-h-[44px] items-center rounded-md px-2 transition-[background-color,color,opacity] duration-150 md:min-h-[30px] pointer-coarse:pr-1 md:pointer-coarse:min-h-[44px] ${expandedRowSurfaceClass}`
+                        : 'mac-titlebar-no-drag win-titlebar-no-drag relative flex items-stretch gap-0.5 transition-opacity duration-150'
+                    }${isDraggingRow ? ' opacity-50' : ''}`}
                   >
+                    {dropEdge && (
+                      <span
+                        aria-hidden="true"
+                        data-testid={`workspace-drop-indicator-${ws.id}`}
+                        data-drop-edge={dropEdge}
+                        className={`pointer-events-none absolute ${
+                          effectiveCollapsed ? 'inset-x-1' : 'inset-x-1.5'
+                        } z-10 h-0.5 rounded-full bg-[var(--accent-fg)] forced-colors:bg-[Highlight] ${
+                          dropEdge === 'before' ? 'top-0' : 'bottom-0'
+                        }`}
+                      />
+                    )}
                     {isRenaming ? (
                       <form
                         onSubmit={(e) => {
@@ -1382,6 +1585,7 @@ export function SidebarRail({
                         aria-label={workspaceLabel}
                         title={tooltip}
                         onClick={handleSelectWorkspace}
+                        onKeyDown={(e) => handleWorkspaceOptionKeyDown(e, ws.id, idx, false)}
                         className={`relative flex h-11 w-full cursor-pointer items-center justify-center rounded-md text-left transition-colors md:h-8 md:pointer-coarse:h-11 ${
                           isSelected
                             ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
@@ -1413,16 +1617,7 @@ export function SidebarRail({
                           aria-label={workspaceLabel}
                           title={`${tooltip}\n${toggleLabel}`}
                           onClick={handleSelectWorkspace}
-                          onKeyDown={(e) => {
-                            if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-                            if (e.key === 'ArrowRight') {
-                              e.preventDefault();
-                              setWorkspaceExpanded(ws.id, true);
-                            } else if (e.key === 'ArrowLeft') {
-                              e.preventDefault();
-                              setWorkspaceExpanded(ws.id, false);
-                            }
-                          }}
+                          onKeyDown={(e) => handleWorkspaceOptionKeyDown(e, ws.id, idx, true)}
                           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1 text-left after:absolute after:inset-0 after:rounded-md after:content-[''] pointer-coarse:gap-1.5"
                         >
                           <span
@@ -2043,6 +2238,51 @@ export function SidebarRail({
             <ShieldCheck aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
             <span className="truncate">{t('shell.workspaceOpenPolicy')}</span>
           </button>
+          {effectiveWorkspaces.length > 1 && (
+            <>
+              <div className="my-1 h-px bg-[var(--border-subtle)]" />
+              <button
+                type="button"
+                role="menuitem"
+                data-testid={`sidebar-workspace-menu-move-up-${activeMenuWorkspace.id}`}
+                disabled={!canMoveActiveMenuWorkspaceUp}
+                onClick={() => {
+                  setWorkspaceMenuState(null);
+                  moveWorkspaceAndKeepFocus(activeMenuWorkspace.id, 'up');
+                }}
+                className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+              >
+                <ArrowUp aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+                <span className="truncate">{t('shell.workspaceMoveUp')}</span>
+                <span
+                  aria-hidden="true"
+                  className="font-mono-code ml-auto shrink-0 text-[0.625rem] text-[var(--text-faint)]"
+                >
+                  {moveUpShortcutLabel}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid={`sidebar-workspace-menu-move-down-${activeMenuWorkspace.id}`}
+                disabled={!canMoveActiveMenuWorkspaceDown}
+                onClick={() => {
+                  setWorkspaceMenuState(null);
+                  moveWorkspaceAndKeepFocus(activeMenuWorkspace.id, 'down');
+                }}
+                className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+              >
+                <ArrowDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+                <span className="truncate">{t('shell.workspaceMoveDown')}</span>
+                <span
+                  aria-hidden="true"
+                  className="font-mono-code ml-auto shrink-0 text-[0.625rem] text-[var(--text-faint)]"
+                >
+                  {moveDownShortcutLabel}
+                </span>
+              </button>
+            </>
+          )}
           <div className="my-1 h-px bg-[var(--border-subtle)]" />
           <button
             type="button"

@@ -39,6 +39,8 @@ export const SHELL_EN = {
   'shell.workspaceActionsTitle': 'Workspace actions',
   'shell.workspaceActionsAria': 'Actions for {workspace}',
   'shell.workspaceOpenPolicy': 'Guardrails & Policy',
+  'shell.workspaceMoveUp': 'Move up',
+  'shell.workspaceMoveDown': 'Move down',
   'shell.expandWorkspaceAgents': 'Expand agents in {workspace}',
   'shell.collapseWorkspaceAgents': 'Collapse agents in {workspace}',
   'shell.workspaceAgents': 'Agents in {workspace}',
