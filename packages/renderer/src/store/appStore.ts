@@ -187,6 +187,7 @@ const STORAGE_KEYS = {
   terminalRenderer: '24hours:terminalRenderer',
   changesDrawerOpen: '24hours:changesDrawerOpen',
   companionDrawerTab: '24hours:companionDrawerTab',
+  workspaceOrder: '24hours:workspaceOrder',
 } as const;
 
 function clampUiFontSize(size: number): number {
@@ -314,6 +315,157 @@ function writeStorage(key: string, value: string): void {
     }
   } catch {
     // ignore storage quota errors
+  }
+}
+
+function removeStorage(key: string): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function resolveWorkspaceOrderTargetKey(target: {
+  activeMachineId?: string | null;
+  daemonUrl?: string | null;
+}): string {
+  const machineId = target.activeMachineId?.trim();
+  if (machineId && machineId !== LOCAL_MACHINE_ID) {
+    return `machine:${machineId}`;
+  }
+  const rawUrl = target.daemonUrl?.trim().replace(/\/+$/, '');
+  if (!rawUrl) return 'local';
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const normalizedHost = host === 'localhost' ? '127.0.0.1' : host;
+    const port = parsed.port
+      ? `:${parsed.port}`
+      : parsed.protocol === 'https:'
+        ? ':443'
+        : parsed.protocol === 'http:'
+          ? ':80'
+          : '';
+    const path =
+      parsed.pathname && parsed.pathname !== '/'
+        ? parsed.pathname.replace(/\/+$/, '')
+        : '';
+    return `${parsed.protocol}//${normalizedHost}${port}${path}`;
+  } catch {
+    return rawUrl.toLowerCase();
+  }
+}
+
+export function getWorkspaceOrderStorageKey(targetKey: string): string {
+  return `${STORAGE_KEYS.workspaceOrder}:${targetKey}`;
+}
+
+export function loadWorkspaceOrder(targetKey: string): string[] {
+  const raw = readStorage(getWorkspaceOrderStorageKey(targetKey));
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of parsed) {
+      if (typeof entry !== 'string') continue;
+      const trimmed = entry.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      deduped.push(trimmed);
+    }
+    return deduped;
+  } catch {
+    return [];
+  }
+}
+
+export function saveWorkspaceOrder(targetKey: string, orderIds: readonly string[]): void {
+  const key = getWorkspaceOrderStorageKey(targetKey);
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of orderIds) {
+    if (typeof entry !== 'string') continue;
+    const trimmed = entry.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    deduped.push(trimmed);
+  }
+  if (deduped.length === 0) {
+    removeStorage(key);
+    return;
+  }
+  writeStorage(key, JSON.stringify(deduped));
+}
+
+export function applyWorkspaceOrder<T extends { id: string }>(
+  workspaces: readonly T[],
+  savedOrder: readonly string[],
+): T[] {
+  if (workspaces.length <= 1 || savedOrder.length === 0) {
+    return workspaces.slice();
+  }
+  const byId = new Map<string, T>();
+  for (const ws of workspaces) {
+    if (!byId.has(ws.id)) byId.set(ws.id, ws);
+  }
+  const ordered: T[] = [];
+  const placed = new Set<string>();
+  for (const id of savedOrder) {
+    if (placed.has(id)) continue;
+    const ws = byId.get(id);
+    if (!ws) continue;
+    placed.add(id);
+    ordered.push(ws);
+  }
+  for (const ws of workspaces) {
+    if (placed.has(ws.id)) continue;
+    placed.add(ws.id);
+    ordered.push(ws);
+  }
+  return ordered;
+}
+
+export function reorderWorkspaceList<T extends { id: string }>(
+  workspaces: readonly T[],
+  fromId: string,
+  toId: string,
+  edge: 'before' | 'after',
+): T[] {
+  if (!fromId || !toId || fromId === toId) return workspaces as T[];
+  const fromIdx = workspaces.findIndex((item) => item.id === fromId);
+  if (fromIdx < 0 || !workspaces.some((item) => item.id === toId)) {
+    return workspaces as T[];
+  }
+  const next = workspaces.slice();
+  const [moved] = next.splice(fromIdx, 1);
+  const targetIdx = next.findIndex((item) => item.id === toId);
+  if (targetIdx < 0) return workspaces as T[];
+  const insertIdx = edge === 'before' ? targetIdx : targetIdx + 1;
+  if (insertIdx === fromIdx) return workspaces as T[];
+  next.splice(insertIdx, 0, moved!);
+  return next;
+}
+
+function syncSavedWorkspaceOrder(
+  state: Pick<AppState, 'activeMachineId' | 'daemonUrl'>,
+  orderedWorkspaceIds: readonly string[],
+): void {
+  if (!state.daemonUrl.trim() && state.activeMachineId === LOCAL_MACHINE_ID) {
+    return;
+  }
+  const targetKey = resolveWorkspaceOrderTargetKey(state);
+  const savedOrder = loadWorkspaceOrder(targetKey);
+  if (savedOrder.length === 0) return;
+  const changed =
+    savedOrder.length !== orderedWorkspaceIds.length ||
+    savedOrder.some((id, index) => id !== orderedWorkspaceIds[index]);
+  if (changed) {
+    saveWorkspaceOrder(targetKey, orderedWorkspaceIds);
   }
 }
 
@@ -703,6 +855,8 @@ export interface AppState {
   selectWorkspaceTab: (tabId: string) => void;
   setSplitComparePaneId: (paneId: string | null) => void;
   reorderWorkspaceTabs: (fromTabId: string, toTabId: string) => void;
+  reorderWorkspaces: (fromId: string, toId: string, edge: 'before' | 'after') => void;
+  moveWorkspaceOrder: (workspaceId: string, direction: 'up' | 'down') => void;
   setChangesDrawerOpen: (open: boolean) => void;
   toggleChangesDrawer: () => void;
   openCompanionDrawer: (tab: CompanionDrawerTab) => void;
@@ -1682,9 +1836,21 @@ function applyWorkspaceConfig(state: AppState, workspace: WorkspaceConfig, updat
   }
   const now = Date.now();
   for (const paneId of paneIds) paneStatusSince[paneId] ??= now;
-  const workspaces = state.workspaces.some((item) => item.id === id)
-    ? state.workspaces.map((item) => item.id === id ? workspace : item)
-    : [...state.workspaces, workspace];
+  const alreadyListed = state.workspaces.some((item) => item.id === id);
+  let workspaces: WorkspaceConfig[];
+  if (alreadyListed) {
+    workspaces = state.workspaces.map((item) => (item.id === id ? workspace : item));
+  } else {
+    const targetKey = resolveWorkspaceOrderTargetKey(state);
+    const savedOrder = loadWorkspaceOrder(targetKey);
+    workspaces = applyWorkspaceOrder([...state.workspaces, workspace], savedOrder);
+    if (savedOrder.length > 0 && !savedOrder.includes(id)) {
+      saveWorkspaceOrder(targetKey, [
+        ...savedOrder,
+        ...workspaces.map((item) => item.id),
+      ]);
+    }
+  }
   const displayedUpdate = displayed && (updateDisplayed || state.activeWorkspaceId === id);
   const displayedSelection = displayedUpdate ? workspacePaneSelection(state, workspace, false) : undefined;
   const displayedUnseen = displayedUpdate
@@ -1834,15 +2000,23 @@ function applyWorkspaceList(
     if (state.workspaceSummaries[id]) workspaceSummaries[id] = state.workspaceSummaries[id];
   }
 
+  const orderedWorkspaces = applyWorkspaceOrder(
+    workspaces,
+    loadWorkspaceOrder(resolveWorkspaceOrderTargetKey(state)),
+  );
   const paneStatusSince: Record<string, number> = {};
   const now = Date.now();
-  for (const workspace of workspaces) {
+  for (const workspace of orderedWorkspaces) {
     for (const pane of workspace.panes) {
       paneStatusSince[pane.id] = state.paneStatusSince[pane.id] ?? now;
     }
   }
-  const validWorkspaceIds = new Set(workspaces.map((workspace) => workspace.id));
-  const workspacesById = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
+  const validWorkspaceIds = new Set(orderedWorkspaces.map((workspace) => workspace.id));
+  syncSavedWorkspaceOrder(
+    state,
+    orderedWorkspaces.map((workspace) => workspace.id),
+  );
+  const workspacesById = new Map(orderedWorkspaces.map((workspace) => [workspace.id, workspace]));
   const warmWorkspaceIds = state.warmWorkspaceIds.filter((id) => validWorkspaceIds.has(id));
   const warmWorkspaceSnapshots: Record<string, WarmWorkspaceStageSnapshot> = {};
   for (const id of warmWorkspaceIds) {
@@ -1868,7 +2042,7 @@ function applyWorkspaceList(
     };
   }
   const activeWorkspace = state.activeWorkspace?.id === state.activeWorkspaceId
-    ? workspaces.find((item) => item.id === state.activeWorkspaceId) ?? state.activeWorkspace
+    ? orderedWorkspaces.find((item) => item.id === state.activeWorkspaceId) ?? state.activeWorkspace
     : state.activeWorkspace;
   pruneStaleTrackedWorkspaceTasks(
     activeWorkspace?.id ?? state.activeWorkspaceId,
@@ -1876,7 +2050,7 @@ function applyWorkspaceList(
     seqBefore,
   );
   return {
-    workspaces,
+    workspaces: orderedWorkspaces,
     workspaceSummaries,
     warmWorkspaceIds,
     warmWorkspaceSnapshots,
@@ -2150,6 +2324,14 @@ function removeWorkspace(workspaceId: string): Promise<void> | undefined {
   const sel = selectionSeq;
 
   const workspaces = state.workspaces.filter((item) => item.id !== workspaceId);
+  const targetKey = resolveWorkspaceOrderTargetKey(state);
+  const savedOrder = loadWorkspaceOrder(targetKey);
+  if (savedOrder.includes(workspaceId)) {
+    saveWorkspaceOrder(
+      targetKey,
+      savedOrder.filter((id) => id !== workspaceId),
+    );
+  }
   const workspaceSummaries = { ...state.workspaceSummaries };
   delete workspaceSummaries[workspaceId];
   const nextWorkspaceTabOrder =
@@ -2327,7 +2509,10 @@ function applyWorkspaceSnapshot(
   const snapshot: Partial<AppState> = {
     activeWorkspace: workspace,
     workspaces: state.loadingSnapshot && !state.workspaces.some((w) => w.id === workspaceId)
-      ? [...state.workspaces, workspace]
+      ? applyWorkspaceOrder(
+          [...state.workspaces, workspace],
+          loadWorkspaceOrder(resolveWorkspaceOrderTargetKey(state)),
+        )
       : state.workspaces.map((w) => (w.id === workspaceId ? workspace : w)),
     workspaceSummaries: {
       ...state.workspaceSummaries,
@@ -2706,6 +2891,37 @@ export const useAppStore = create<AppState>((set, get) => ({
           [ws.id]: nextIds,
         },
       };
+    });
+  },
+
+  reorderWorkspaces: (fromId, toId, edge) => {
+    if (!fromId || !toId || fromId === toId) return;
+    set((state) => {
+      const next = reorderWorkspaceList(state.workspaces, fromId, toId, edge);
+      if (next === state.workspaces) return state;
+      saveWorkspaceOrder(
+        resolveWorkspaceOrderTargetKey(state),
+        next.map((item) => item.id),
+      );
+      return { workspaces: next };
+    });
+  },
+
+  moveWorkspaceOrder: (workspaceId, direction) => {
+    if (!workspaceId) return;
+    set((state) => {
+      const index = state.workspaces.findIndex((item) => item.id === workspaceId);
+      if (index < 0) return state;
+      const targetIndex = direction === 'up' ? index - 1 : index + 1;
+      if (targetIndex < 0 || targetIndex >= state.workspaces.length) return state;
+      const next = state.workspaces.slice();
+      const [moved] = next.splice(index, 1);
+      next.splice(targetIndex, 0, moved!);
+      saveWorkspaceOrder(
+        resolveWorkspaceOrderTargetKey(state),
+        next.map((item) => item.id),
+      );
+      return { workspaces: next };
     });
   },
 
@@ -3929,6 +4145,10 @@ export const useAppStore = create<AppState>((set, get) => ({
             machineRuntime: res.runtime,
           });
         }
+      }
+
+      if (machineId && machineId !== LOCAL_MACHINE_ID) {
+        saveWorkspaceOrder(`machine:${machineId}`, []);
       }
 
       const locale = get().locale;

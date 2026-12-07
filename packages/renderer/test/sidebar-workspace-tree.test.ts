@@ -613,13 +613,19 @@ describe('sidebar workspace tree', () => {
     await flushRaf();
     const renameBtn = item('sidebar-workspace-menu-rename-alpha');
     const policyBtn = item('sidebar-workspace-menu-policy-alpha');
+    const moveUpBtn = item('sidebar-workspace-menu-move-up-alpha') as HTMLButtonElement;
+    const moveDownBtn = item('sidebar-workspace-menu-move-down-alpha') as HTMLButtonElement;
     const deleteBtn = item('sidebar-workspace-menu-delete-alpha');
+    expect(moveUpBtn.disabled).toBe(true);
+    expect(moveDownBtn.disabled).toBe(false);
     expect(document.activeElement).toBe(renameBtn);
 
-    // ArrowDown / ArrowUp / Home / End navigate menu items cleanly
+    // ArrowDown / ArrowUp / Home / End navigate enabled menu items cleanly (skipping disabled Move up on first item)
     sendKey(renameBtn, 'ArrowDown');
     expect(document.activeElement).toBe(policyBtn);
     sendKey(policyBtn, 'ArrowDown');
+    expect(document.activeElement).toBe(moveDownBtn);
+    sendKey(moveDownBtn, 'ArrowDown');
     expect(document.activeElement).toBe(deleteBtn);
     sendKey(deleteBtn, 'ArrowDown');
     expect(document.activeElement).toBe(renameBtn);
@@ -630,13 +636,15 @@ describe('sidebar workspace tree', () => {
     sendKey(renameBtn, 'End');
     expect(document.activeElement).toBe(deleteBtn);
 
-    // Unified drawer Tab/Shift+Tab traverses trigger -> Rename -> Policy -> Delete -> next drawer control without leaving drawer
+    // Unified drawer Tab/Shift+Tab traverses trigger -> Rename -> Policy -> Move down -> Delete -> next drawer control without leaving drawer
     act(() => triggerAlpha.focus());
     sendKey(triggerAlpha, 'Tab');
     expect(document.activeElement).toBe(renameBtn);
     sendKey(renameBtn, 'Tab');
     expect(document.activeElement).toBe(policyBtn);
     sendKey(policyBtn, 'Tab');
+    expect(document.activeElement).toBe(moveDownBtn);
+    sendKey(moveDownBtn, 'Tab');
     expect(document.activeElement).toBe(deleteBtn);
     sendKey(deleteBtn, 'Tab');
     expect(item('sidebar-rail').contains(document.activeElement)).toBe(true);

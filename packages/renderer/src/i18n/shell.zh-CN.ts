@@ -41,6 +41,8 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'shell.workspaceActionsTitle': '工作区操作',
   'shell.workspaceActionsAria': '工作区 {workspace} 操作',
   'shell.workspaceOpenPolicy': '护栏与合并策略',
+  'shell.workspaceMoveUp': '上移',
+  'shell.workspaceMoveDown': '下移',
   'shell.expandWorkspaceAgents': '展开 {workspace} 的 Agent',
   'shell.collapseWorkspaceAgents': '收起 {workspace} 的 Agent',
   'shell.workspaceAgents': '{workspace} 的 Agent',
