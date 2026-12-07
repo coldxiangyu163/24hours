@@ -1,8 +1,38 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { WebSocket as NodeWebSocket } from 'ws';
 import { resolveDefaultDataDir } from '@24hours/shared';
 import { startDaemonServer } from './server.js';
+
+export { NodeWebSocket };
+export {
+  HOSTED_WEB_META_NAME,
+  WebAuthSessionManager,
+  buildSessionClearCookieHeader,
+  buildSessionSetCookieHeader,
+  buildWebSecurityHeaders,
+  computeInlineScriptCspHashes,
+  extractWsTicketSubprotocol,
+  generateLoginNonce,
+  injectHostedWebMeta,
+  isCookieWriteCsrfSafe,
+  isCookieWsOriginSafe,
+  isExactSameOrigin,
+  isLoginRequestOriginSafe,
+  isRequestSecure,
+  isStaticAssetRequestPath,
+  normalizeHostWithDefaultPort,
+  parseSessionCookie,
+  renderWebLoginHtml,
+  resolveClientIp,
+  resolveDefaultWebUiDir,
+  resolveEffectiveRequestHost,
+  resolveEffectiveRequestProtocol,
+  resolveSafeWebUiFile,
+  type ResolvedWebUiFile,
+  type WebAuthSessionManagerOptions,
+} from './webUi.js';
 
 export {
   LATEST_SCHEMA_VERSION,
@@ -199,6 +229,7 @@ export {
   parseRequestUrl,
   type DaemonServerHandle,
   type DaemonServerOptions,
+  type OriginCheckOptions,
 } from './server.js';
 
 async function main(): Promise<void> {

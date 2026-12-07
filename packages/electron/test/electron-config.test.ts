@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { MenuItemConstructorOptions } from 'electron';
+import { startDaemonServer } from '@24hours/daemon';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -562,6 +563,7 @@ describe('BackgroundAlertWatcher (low-memory tray notification bridge)', () => {
     const sockets: Array<
       BackgroundWebSocketLike & {
         url: string;
+        headers?: Record<string, string>;
         sent: string[];
         closed: boolean;
       }
@@ -572,9 +574,10 @@ describe('BackgroundAlertWatcher (low-memory tray notification bridge)', () => {
       onNotify: (title, body, target) => {
         notifications.push({ title, body, target });
       },
-      createWebSocket: (url) => {
+      createWebSocket: (url, options) => {
         const sock = {
           url,
+          headers: options?.headers,
           readyState: 1,
           sent: [] as string[],
           closed: false,
@@ -598,7 +601,9 @@ describe('BackgroundAlertWatcher (low-memory tray notification bridge)', () => {
     expect(watcher.isRunning()).toBe(true);
     expect(sockets).toHaveLength(1);
     const sock = sockets[0]!;
-    expect(sock.url).toBe('ws://127.0.0.1:24042/ws?token=secret-token');
+    expect(sock.url).toBe('ws://127.0.0.1:24042/ws');
+    expect(sock.url).not.toContain('token=');
+    expect(sock.headers).toEqual({ Authorization: 'Bearer secret-token' });
 
     sock.onopen?.({});
     expect(sock.sent.map((raw) => JSON.parse(raw))).toEqual([
@@ -665,6 +670,55 @@ describe('BackgroundAlertWatcher (low-memory tray notification bridge)', () => {
     watcher.stop();
     expect(watcher.isRunning()).toBe(false);
     expect(sock.closed).toBe(true);
+  });
+
+  it('tears down a real Node WebSocket cleanly when stop() is called immediately during CONNECTING handshake without uncaught error', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), '24h-electron-bgws-'));
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: tempDir,
+      dbPath: ':memory:',
+      authToken: 'electron-bg-secret-123',
+      enablePatrolScheduler: false,
+      enableAdvisorWatchdog: false,
+      enableAutoStartPanes: false,
+    });
+    const uncaught: Error[] = [];
+    const onUncaught = (err: Error) => {
+      uncaught.push(err);
+    };
+    process.on('uncaughtException', onUncaught);
+
+    const watcher = new BackgroundAlertWatcher({
+      onNotify: () => {},
+    });
+
+    try {
+      // 1. Abrupt stop() synchronously while the real NodeWebSocket is still CONNECTING
+      watcher.start(daemon.url, 'electron-bg-secret-123');
+      expect(watcher.isRunning()).toBe(true);
+      watcher.stop();
+      expect(watcher.isRunning()).toBe(false);
+
+      await new Promise((r) => setTimeout(r, 80));
+      expect(uncaught).toEqual([]);
+
+      // 2. Subsequent start() establishes a real Bearer-authenticated WS connection and stops cleanly
+      watcher.start(daemon.url, 'electron-bg-secret-123');
+      const deadline = Date.now() + 2_000;
+      while (daemon.wss.clients.size === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      expect(daemon.wss.clients.size).toBe(1);
+      watcher.stop();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(uncaught).toEqual([]);
+    } finally {
+      watcher.stop();
+      process.off('uncaughtException', onUncaught);
+      await daemon.stop();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -8,6 +8,7 @@ import {
   useState,
   type CSSProperties,
 } from 'react';
+import { apiClient } from './api/client';
 import { wsClient } from './api/ws';
 import { LOCALE_STORAGE_KEY, normalizeLocale, useI18n, type TranslationKey } from './i18n';
 import { syncNativeWindowTheme, useAppStore, type SettingsTabId } from './store/appStore';
@@ -165,6 +166,7 @@ export function App() {
   const warmWorkspaceSnapshots = useAppStore((s) => s.warmWorkspaceSnapshots);
 
   const fetchHealth = useAppStore((s) => s.fetchHealth);
+  const fetchAuthSession = useAppStore((s) => s.fetchAuthSession);
   const fetchAdapters = useAppStore((s) => s.fetchAdapters);
   const fetchWorkspaces = useAppStore((s) => s.fetchWorkspaces);
   const setWsStatus = useAppStore((s) => s.setWsStatus);
@@ -512,16 +514,26 @@ export function App() {
   useEffect(() => {
     const unsubStatus = wsClient.onStatus(setWsStatus);
     const unsubEvents = wsClient.onEvent(handleWsEvent);
+    const unsubUnauthorized = apiClient.onUnauthorized(() => {
+      useAppStore.getState().handleSessionExpired();
+    });
+    const unsubWsAuthFailure = wsClient.onAuthFailure(() => {
+      useAppStore.getState().handleSessionExpired();
+    });
 
     const { daemonUrl, authToken } = useAppStore.getState();
     if (!hasDesktopMachinesBridge() && daemonUrl.trim()) {
       wsClient.connect(daemonUrl, authToken);
-      void Promise.all([fetchHealth(), fetchAdapters(), fetchWorkspaces()]);
+      void Promise.all([fetchHealth(), fetchAuthSession(), fetchAdapters(), fetchWorkspaces()]);
     }
 
     const healthInterval = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void fetchHealth();
+      const sess = useAppStore.getState().webAuthSession;
+      if (sess?.webUiEnabled && sess.authRequired && sess.authenticated) {
+        void fetchAuthSession();
+      }
     }, 15_000);
 
     const handleVisibilityChange = () => {
@@ -530,6 +542,10 @@ export function App() {
         wsClient.setPtyStreamingPaused(false);
       }
       void fetchHealth();
+      const sess = useAppStore.getState().webAuthSession;
+      if (sess?.webUiEnabled && sess.authRequired && sess.authenticated) {
+        void fetchAuthSession();
+      }
     };
 
     if (typeof document !== 'undefined') {
@@ -543,9 +559,12 @@ export function App() {
       window.clearInterval(healthInterval);
       unsubStatus();
       unsubEvents();
+      unsubUnauthorized();
+      unsubWsAuthFailure();
     };
   }, [
     fetchHealth,
+    fetchAuthSession,
     fetchAdapters,
     fetchWorkspaces,
     setWsStatus,

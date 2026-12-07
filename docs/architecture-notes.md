@@ -41,6 +41,20 @@ When creating a workspace or editing a pane in squad settings, search for a mode
 
 Headless Electron sessions skip native dialogs, desktop notifications, and the system tray. Closing the window exits the app in a headless session. Set `TWENTYFOUR_SKIP_QUIT_CONFIRM=1` to skip quit confirmation in a desktop session.
 
+## Remote hosted Web UI (opt-in)
+
+By default the daemon serves only `/api/*` and `/ws`; all other paths return `404 WEB_UI_DISABLED`. To host the built renderer for remote or mobile browsers, opt in explicitly:
+
+- `TWENTYFOUR_ENABLE_WEB_UI=1` — enables static Web UI serving (`packages/renderer/dist` or `packages/electron/out/renderer`, overridable via `TWENTYFOUR_WEB_UI_DIR`).
+- `TWENTYFOUR_AUTH_TOKEN=<strong-secret>` — **mandatory** whenever `TWENTYFOUR_ENABLE_WEB_UI=1` is bound to a non-loopback `TWENTYFOUR_HOST` (such as `0.0.0.0`, Tailscale IP, or LAN IP); starting without it fails closed with `WEB_UI_AUTH_REQUIRED`.
+- `TWENTYFOUR_TRUST_PROXY=1` — opt in only behind a trusted TLS reverse proxy (Nginx, Caddy, Tailscale Serve, Cloudflare Tunnel) so `X-Forwarded-Proto: https` marks session cookies `Secure`, `X-Forwarded-Host` validates proxied same-origin requests against loopback daemons (`127.0.0.1` + `authToken`), and `X-Forwarded-For` supplies client IPs for login rate limiting.
+
+Authentication and browser hardening:
+
+- **No `?token=` query parameters**: URL query token auth is rejected on both `/api/*` and `/ws`. Desktop and CLI callers use `Authorization: Bearer <token>`; browser clients on cross-origin connections exchange Bearer for a 30-second single-use ticket via `POST /api/auth/ws-ticket` and transmit it via `Sec-WebSocket-Protocol: 24h-ws-ticket.<ticket>`.
+- **Opaque session cookies & CSRF**: `POST /api/auth/login` verifies `Origin`/`Sec-Fetch-Site`, enforces per-IP login failure rate limits, compares `authToken` in constant time, and sets an opaque random `24h_session` cookie (`HttpOnly; SameSite=Strict; Path=/`; `Secure` on HTTPS). Never stores `authToken` in cookies. Cookie-authenticated write requests require a matching same-origin `Origin` or `Sec-Fetch-Site: same-origin` header.
+- **Static isolation & headers**: Unauthenticated HTML requests receive a minimal self-contained login page without exposing renderer JS assets; `/assets/*` requires authentication. Static file resolution canonicalizes via `realpath`, blocks traversal (`..`, `\`, NUL, dotfiles, and symlink escapes), and emits strict `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on HTML and auth routes.
+
 ## Verified toolchain and ABI matrix
 
 Verified on Linux x64 (Arch/Omarchy, Wayland/XWayland). [`pnpm smoke:toolchain`](../scripts/verify-toolchain.mjs) checks real PTY and SQLite operations in plain Node, Electron Node mode, and Electron main mode.

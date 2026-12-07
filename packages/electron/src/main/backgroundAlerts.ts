@@ -1,3 +1,4 @@
+import { NodeWebSocket } from '@24hours/daemon';
 import {
   API_ROUTES,
   parseWsServerEvent,
@@ -24,9 +25,17 @@ export interface BackgroundWebSocketLike {
   onclose: ((event: unknown) => void) | null;
   send(data: string): void;
   close(): void;
+  terminate?: () => void;
 }
 
-export type BackgroundWebSocketFactory = (url: string) => BackgroundWebSocketLike;
+export interface BackgroundWebSocketOptions {
+  headers?: Record<string, string>;
+}
+
+export type BackgroundWebSocketFactory = (
+  url: string,
+  options?: BackgroundWebSocketOptions,
+) => BackgroundWebSocketLike;
 
 export interface BackgroundAlertWatcherOptions {
   onNotify: (title: string, body: string, target: NotificationTarget) => void;
@@ -34,22 +43,26 @@ export interface BackgroundAlertWatcherOptions {
   reconnectBaseMs?: number;
 }
 
-function buildDaemonWsUrl(daemonUrl: string, authToken?: string): string {
+function buildDaemonWsUrl(daemonUrl: string): string {
   const normalized = daemonUrl.replace(/\/+$/, '');
   const wsBase = normalized.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://');
-  const tokenParam = authToken?.trim()
-    ? `?token=${encodeURIComponent(authToken.trim())}`
-    : '';
-  return `${wsBase}${API_ROUTES.WS}${tokenParam}`;
+  return `${wsBase}${API_ROUTES.WS}`;
 }
 
-function defaultCreateWebSocket(url: string): BackgroundWebSocketLike {
-  const Ctor = (globalThis as unknown as { WebSocket?: new (u: string) => BackgroundWebSocketLike })
-    .WebSocket;
-  if (!Ctor) {
-    throw new Error('Global WebSocket is unavailable in this runtime.');
-  }
-  return new Ctor(url);
+function defaultCreateWebSocket(
+  url: string,
+  options?: BackgroundWebSocketOptions,
+): BackgroundWebSocketLike {
+  const ws = new NodeWebSocket(
+    url,
+    options?.headers ? { headers: options.headers } : undefined,
+  );
+  // Keep a baseline error listener attached so terminating/closing during CONNECTING
+  // never emits an unhandled Node EventEmitter 'error' event that crashes the process.
+  ws.on('error', () => {
+    // Handled via onerror/onclose lifecycle
+  });
+  return ws as unknown as BackgroundWebSocketLike;
 }
 
 /**
@@ -118,10 +131,18 @@ export class BackgroundAlertWatcher {
     this.ws = null;
     sock.onopen = null;
     sock.onmessage = null;
-    sock.onerror = null;
     sock.onclose = null;
+    // Keep a silent error sink attached before closing/terminating: Node `ws` emits `'error'`
+    // when aborted while still CONNECTING (`readyState === 0`), which would otherwise crash.
+    sock.onerror = () => {
+      // ignore teardown errors
+    };
     try {
-      sock.close();
+      if (sock.readyState === 0 && typeof sock.terminate === 'function') {
+        sock.terminate();
+      } else {
+        sock.close();
+      }
     } catch {
       // ignore close errors
     }
@@ -132,7 +153,11 @@ export class BackgroundAlertWatcher {
 
     let sock: BackgroundWebSocketLike;
     try {
-      sock = this.createWebSocket(buildDaemonWsUrl(this.daemonUrl, this.authToken));
+      const trimmedToken = this.authToken?.trim();
+      const wsOptions: BackgroundWebSocketOptions | undefined = trimmedToken
+        ? { headers: { Authorization: `Bearer ${trimmedToken}` } }
+        : undefined;
+      sock = this.createWebSocket(buildDaemonWsUrl(this.daemonUrl), wsOptions);
     } catch {
       this.scheduleReconnect();
       return;

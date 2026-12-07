@@ -541,9 +541,23 @@ describe('HTTP Bearer authToken & Desktop-only API boundary', () => {
       }),
     ).rejects.toThrow();
 
-    // WS accepts ?token= query parameter
+    // WS rejects legacy ?token= query parameter (no secrets in URLs)
+    await expect(
+      new Promise<void>((resolve, reject) => {
+        const queryWs = new WebSocket(`${wsBase}?token=super-secret-token`);
+        queryWs.once('open', () => {
+          queryWs.close();
+          resolve();
+        });
+        queryWs.once('error', reject);
+      }),
+    ).rejects.toThrow();
+
+    // WS accepts Authorization: Bearer header
     await new Promise<void>((resolve, reject) => {
-      const okWs = new WebSocket(`${wsBase}?token=super-secret-token`);
+      const okWs = new WebSocket(wsBase, {
+        headers: { Authorization: 'Bearer super-secret-token' },
+      });
       okWs.once('open', () => {
         okWs.close();
         resolve();

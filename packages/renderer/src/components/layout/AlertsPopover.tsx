@@ -21,12 +21,19 @@ function isElementFocusableVisible(el: HTMLElement | null): el is HTMLElement {
   return true;
 }
 
-function resolveAlertsFocusTarget(): HTMLElement | null {
+function resolveAlertsFocusTarget(opener: HTMLElement | null): HTMLElement | null {
   if (typeof document === 'undefined') return null;
   const isDesktop =
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(min-width: 48rem)').matches
       : true;
+  if (
+    !isDesktop &&
+    opener?.matches?.('[data-testid="topbar-mobile-alerts"]') &&
+    isElementFocusableVisible(opener)
+  ) {
+    return opener;
+  }
   const alertsButton = document.querySelector<HTMLElement>('[data-testid="alerts-button"]');
   const mobileNavToggle = document.querySelector<HTMLElement>('[data-testid="mobile-nav-toggle"]');
   const alertsButtonVisible =
@@ -61,9 +68,14 @@ export function AlertsPopover() {
   const open = useAppStore((s) => s.alertsPopoverOpen);
   const closeReasonRef = useRef<AlertsCloseReason>('dismiss');
   const wasOpenRef = useRef(false);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (open) {
+      if (!wasOpenRef.current && typeof document !== 'undefined') {
+        openerRef.current =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      }
       wasOpenRef.current = true;
       closeReasonRef.current = 'dismiss';
       return;
@@ -71,9 +83,11 @@ export function AlertsPopover() {
     if (wasOpenRef.current) {
       wasOpenRef.current = false;
       const reason = closeReasonRef.current;
+      const opener = openerRef.current;
       closeReasonRef.current = 'dismiss';
+      openerRef.current = null;
       if (reason === 'dismiss') {
-        resolveAlertsFocusTarget()?.focus({ preventScroll: true });
+        resolveAlertsFocusTarget(opener)?.focus({ preventScroll: true });
       }
     }
   }, [open]);
@@ -121,8 +135,13 @@ function AlertsPopoverContent({
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Element | null;
       if (popoverRef.current?.contains(target)) return;
-      // Let the sidebar alerts button handle its own toggle click cleanly
-      if (target?.closest?.('[data-testid="alerts-button"]')) return;
+      // Let the sidebar / mobile topbar alerts button handle its own toggle click cleanly
+      if (
+        target?.closest?.('[data-testid="alerts-button"]') ||
+        target?.closest?.('[data-testid="topbar-mobile-alerts"]')
+      ) {
+        return;
+      }
       closeReasonRef.current = 'outside';
       setOpen(false);
     };

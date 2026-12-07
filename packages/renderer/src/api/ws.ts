@@ -1,7 +1,9 @@
 import {
   API_ROUTES,
+  WS_TICKET_SUBPROTOCOL_PREFIX,
   isValidPtySize,
   parseWsServerEvent,
+  type AuthWsTicketResponse,
   type TerminalDisplayFacts,
   type WsClientMessage,
   type WsServerEvent,
@@ -18,6 +20,7 @@ type PtyDataListener = (data: string, seq: number, isReplay: boolean, replaySize
 type ServerEventListener = (event: WsServerEvent) => void;
 type ConnectionStatusListener = (status: WsConnectionStatus) => void;
 type PtyStreamingPausedListener = (paused: boolean) => void;
+type AuthFailureListener = (event: { code: number; reason?: string }) => void;
 
 const MAX_PANE_CACHE_BYTES = 256 * 1024;
 
@@ -103,13 +106,10 @@ export class BoundedChunkBuffer {
   }
 }
 
-function buildWsUrl(daemonUrl: string, authToken: string): string {
+export function buildWsUrl(daemonUrl: string): string {
   const normalized = daemonUrl.replace(/\/+$/, '');
   const wsBase = normalized.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://');
-  const tokenParam = authToken.trim()
-    ? `?token=${encodeURIComponent(authToken.trim())}`
-    : '';
-  return `${wsBase}${API_ROUTES.WS}${tokenParam}`;
+  return `${wsBase}${API_ROUTES.WS}`;
 }
 
 export class DaemonWsClient {
@@ -121,6 +121,7 @@ export class DaemonWsClient {
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
   private manuallyClosed = false;
+  private connectSeq = 0;
 
   private subscribedWorkspaceId: string | null = null;
   private ptyListeners = new Map<string, Set<PtyDataListener>>();
@@ -137,6 +138,7 @@ export class DaemonWsClient {
   private eventListeners = new Set<ServerEventListener>();
   private statusListeners = new Set<ConnectionStatusListener>();
   private ptyStreamingPausedListeners = new Set<PtyStreamingPausedListener>();
+  private authFailureListeners = new Set<AuthFailureListener>();
 
   getStatus(): WsConnectionStatus {
     return this.status;
@@ -208,6 +210,23 @@ export class DaemonWsClient {
     };
   }
 
+  onAuthFailure(listener: AuthFailureListener): () => void {
+    this.authFailureListeners.add(listener);
+    return () => {
+      this.authFailureListeners.delete(listener);
+    };
+  }
+
+  private notifyAuthFailure(code: number, reason?: string): void {
+    for (const listener of this.authFailureListeners) {
+      try {
+        listener({ code, ...(reason ? { reason } : {}) });
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }
+
   connect(daemonUrl: string, authToken = ''): void {
     const cleanUrl = daemonUrl.replace(/\/+$/, '');
     if (
@@ -223,6 +242,7 @@ export class DaemonWsClient {
     this.authToken = authToken;
     this.manuallyClosed = false;
     this.reconnectAttempt = 0;
+    this.connectSeq += 1;
     this.clearTimers();
     this.closeSocketOnly();
     this.openSocket(false);
@@ -230,6 +250,7 @@ export class DaemonWsClient {
 
   disconnect(): void {
     this.manuallyClosed = true;
+    this.connectSeq += 1;
     this.clearTimers();
     this.closeSocketOnly();
     this.paneCache.clear();
@@ -515,14 +536,74 @@ export class DaemonWsClient {
     if (!this.daemonUrl) return;
     this.setStatus(isReconnect ? 'reconnecting' : 'connecting');
 
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(buildWsUrl(this.daemonUrl, this.authToken));
-    } catch {
-      this.scheduleReconnect();
+    const seq = this.connectSeq;
+    const trimmedToken = this.authToken.trim();
+    const wsUrl = buildWsUrl(this.daemonUrl);
+
+    if (!trimmedToken) {
+      // Same-origin hosted Web UI (authenticated via HttpOnly session Cookie) or unauthenticated loopback
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        this.scheduleReconnect();
+        return;
+      }
+      this.attachSocket(ws);
       return;
     }
 
+    // Cross-origin / desktop Bearer token path: exchange Bearer for a one-time short-lived
+    // WS ticket and pass it via Sec-WebSocket-Protocol (NEVER via ?token= URL query).
+    void this.openAuthenticatedSocket(seq, this.daemonUrl, wsUrl, trimmedToken);
+  }
+
+  private async openAuthenticatedSocket(
+    seq: number,
+    daemonUrl: string,
+    wsUrl: string,
+    bearerToken: string,
+  ): Promise<void> {
+    try {
+      const res = await fetch(`${daemonUrl}${API_ROUTES.AUTH_WS_TICKET}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bearerToken}`,
+        },
+        body: '{}',
+      });
+      if (this.manuallyClosed || seq !== this.connectSeq) return;
+      if (res.status === 401) {
+        this.manuallyClosed = true;
+        this.clearTimers();
+        this.setStatus('disconnected');
+        this.notifyAuthFailure(4001, 'Unauthorized WebSocket ticket request');
+        return;
+      }
+      if (!res.ok) {
+        this.scheduleReconnect();
+        return;
+      }
+      const data = (await res.json().catch(() => null)) as Partial<AuthWsTicketResponse> | null;
+      const ticket = typeof data?.ticket === 'string' ? data.ticket.trim() : '';
+      if (!ticket || this.manuallyClosed || seq !== this.connectSeq) {
+        if (!this.manuallyClosed && seq === this.connectSeq) {
+          this.scheduleReconnect();
+        }
+        return;
+      }
+      const ws = new WebSocket(wsUrl, [`${WS_TICKET_SUBPROTOCOL_PREFIX}${ticket}`]);
+      this.attachSocket(ws);
+    } catch {
+      if (!this.manuallyClosed && seq === this.connectSeq) {
+        this.scheduleReconnect();
+      }
+    }
+  }
+
+  private attachSocket(ws: WebSocket): void {
     this.ws = ws;
 
     ws.onopen = () => {
@@ -621,13 +702,22 @@ export class DaemonWsClient {
       // onclose will trigger reconnect
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (this.ws === ws) {
         this.ws = null;
       }
       if (this.pingTimer !== null) {
         window.clearInterval(this.pingTimer);
         this.pingTimer = null;
+      }
+      const closeCode = typeof ev?.code === 'number' ? ev.code : 0;
+      const closeReason = typeof ev?.reason === 'string' && ev.reason ? ev.reason : undefined;
+      if (closeCode === 4001) {
+        this.manuallyClosed = true;
+        this.clearTimers();
+        this.setStatus('disconnected');
+        this.notifyAuthFailure(closeCode, closeReason);
+        return;
       }
       if (!this.manuallyClosed) {
         this.scheduleReconnect();

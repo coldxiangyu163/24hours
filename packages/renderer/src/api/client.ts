@@ -4,6 +4,9 @@ import {
   type AdapterId,
   type AlertResponse,
   type ApiErrorResponse,
+  type AuthLogoutResponse,
+  type AuthSessionResponse,
+  type AuthWsTicketResponse,
   type CliInstallStatusResponse,
   type CreateHandoffRequest,
   type CreateHandoffResponse,
@@ -98,6 +101,7 @@ export class DaemonApiClient {
   private baseUrl: string;
   private authToken: string;
   private configListeners = new Set<() => void>();
+  private unauthorizedListeners = new Set<(path: string) => void>();
 
   constructor(baseUrl: string, authToken = '') {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
@@ -136,6 +140,25 @@ export class DaemonApiClient {
     };
   }
 
+  onUnauthorized(listener: (path: string) => void): () => void {
+    this.unauthorizedListeners.add(listener);
+    return () => {
+      this.unauthorizedListeners.delete(listener);
+    };
+  }
+
+  private notifyUnauthorized(path: string): void {
+    const normalizedPath = path.split('?')[0] ?? path;
+    if (normalizedPath === API_ROUTES.AUTH_LOGIN) return;
+    for (const listener of this.unauthorizedListeners) {
+      try {
+        listener(normalizedPath);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }
+
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const headers = new Headers(init.headers);
     if (init.body !== undefined && !headers.has('Content-Type')) {
@@ -147,6 +170,7 @@ export class DaemonApiClient {
 
     const res = await fetch(`${this.baseUrl}${path}`, {
       ...init,
+      credentials: init.credentials ?? 'same-origin',
       headers,
     });
 
@@ -155,6 +179,9 @@ export class DaemonApiClient {
     const data = isJson ? await res.json().catch(() => null) : await res.text().catch(() => '');
 
     if (!res.ok) {
+      if (res.status === 401) {
+        this.notifyUnauthorized(path);
+      }
       const errBody = data as ApiErrorResponse | null;
       const code = errBody?.error?.code ?? `HTTP_${res.status}`;
       const message =
@@ -166,7 +193,32 @@ export class DaemonApiClient {
     return data as T;
   }
 
-  // --- Health & Adapters ---
+  // --- Health, Auth & Adapters ---
+
+  getAuthSession(): Promise<AuthSessionResponse> {
+    return this.request<AuthSessionResponse>(API_ROUTES.AUTH_SESSION, { cache: 'no-store' });
+  }
+
+  login(token: string): Promise<AuthSessionResponse> {
+    return this.request<AuthSessionResponse>(API_ROUTES.AUTH_LOGIN, {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  }
+
+  logout(): Promise<AuthLogoutResponse> {
+    return this.request<AuthLogoutResponse>(API_ROUTES.AUTH_LOGOUT, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
+
+  createWsTicket(): Promise<AuthWsTicketResponse> {
+    return this.request<AuthWsTicketResponse>(API_ROUTES.AUTH_WS_TICKET, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
 
   getHealth(): Promise<DaemonHealth> {
     return this.request<DaemonHealth>(API_ROUTES.HEALTH);
@@ -712,9 +764,12 @@ export class DaemonApiClient {
     }
     const res = await fetch(
       `${this.baseUrl}${API_ROUTES.ATTACHMENTS_CONTENT}?path=${encodeURIComponent(filePath)}`,
-      { method: 'GET', headers },
+      { method: 'GET', credentials: 'same-origin', headers },
     );
     if (!res.ok) {
+      if (res.status === 401) {
+        this.notifyUnauthorized(API_ROUTES.ATTACHMENTS_CONTENT);
+      }
       const contentType = res.headers.get('content-type') ?? '';
       const isJson = contentType.includes('application/json');
       const data = isJson ? await res.json().catch(() => null) : await res.text().catch(() => '');
@@ -739,8 +794,11 @@ export class DaemonApiClient {
     }
     const res = await fetch(
       `${this.baseUrl}${API_ROUTES.ATTACHMENTS_CONTENT}?path=${encodeURIComponent(filePath)}`,
-      { method: 'HEAD', headers },
+      { method: 'HEAD', credentials: 'same-origin', headers },
     );
+    if (res.status === 401) {
+      this.notifyUnauthorized(API_ROUTES.ATTACHMENTS_CONTENT);
+    }
     return { ok: res.ok, status: res.status };
   }
 

@@ -114,6 +114,9 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'topbar.changesTitle': '展开 / 收起右侧 Diff 与合并伴读栏（{shortcut}）',
   'topbar.files': '文件',
   'topbar.filesTitle': '展开 / 收起文件伴读栏（{shortcut}）',
+  'topbar.alertsTitle': '告警与升级通知',
+  'topbar.logout': '退出登录',
+  'topbar.logoutTitle': '退出当前远程 Web UI 会话',
   'companion.ariaLabel': '工作区伴读栏',
 
   // Command palette & global modals

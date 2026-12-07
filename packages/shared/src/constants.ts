@@ -228,6 +228,14 @@ export const HOOK_ENV_VARS = {
   BRANCH_NAME: 'TWENTYFOUR_BRANCH_NAME',
 } as const;
 
+/** Opt-in remote Web UI & session/ticket authentication constants. */
+export const WEB_UI_DISABLED_ERROR_CODE = 'WEB_UI_DISABLED' as const;
+export const WEB_UI_AUTH_REQUIRED_ERROR_CODE = 'WEB_UI_AUTH_REQUIRED' as const;
+export const SESSION_COOKIE_NAME = '24h_session' as const;
+export const WS_TICKET_SUBPROTOCOL_PREFIX = '24h-ws-ticket.' as const;
+export const DEFAULT_WEB_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+export const DEFAULT_WS_TICKET_TTL_MS = 30 * 1000;
+
 /** DEC private mode 2004 Bracketed Paste enable/disable and paste framing markers. */
 export const BRACKETED_PASTE_ENABLE = '\x1b[?2004h' as const;
 export const BRACKETED_PASTE_DISABLE = '\x1b[?2004l' as const;

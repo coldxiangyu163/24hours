@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell,
   Columns2,
   FileDiff,
   FolderOpen,
   Kanban,
   Layers,
+  LogOut,
   Menu,
   MoreHorizontal,
   Play,
@@ -25,7 +27,10 @@ import {
   type PaneStatus,
 } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
-import { useAppStore } from '../../store/appStore';
+import {
+  getGlobalUnackedAlertCount,
+  useAppStore,
+} from '../../store/appStore';
 import { PANE_STATUS_META } from '../../utils/format';
 import { detectRendererPlatform } from '../../utils/platform';
 import { CliBrandIcon } from '../common/CliBrandIcon';
@@ -211,6 +216,23 @@ export function TopBar({
   const batchUpdatePaneTabs = useAppStore((s) => s.batchUpdatePaneTabs);
   const loadingSnapshot = useAppStore((s) => s.loadingSnapshot);
   const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
+  const alerts = useAppStore((s) => s.alerts);
+  const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const workspaceSummaries = useAppStore((s) => s.workspaceSummaries);
+  const alertsPopoverOpen = useAppStore((s) => s.alertsPopoverOpen);
+  const setAlertsPopoverOpen = useAppStore((s) => s.setAlertsPopoverOpen);
+  const webAuthSession = useAppStore((s) => s.webAuthSession);
+  const logoutWebSession = useAppStore((s) => s.logoutWebSession);
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const unackedAlertCount = getGlobalUnackedAlertCount(
+    alerts,
+    activeWorkspace?.id ?? activeWorkspaceId,
+    workspaceSummaries,
+  );
+  const showHostedLogout = Boolean(
+    webAuthSession?.webUiEnabled && webAuthSession.authRequired && webAuthSession.authenticated,
+  );
 
   const [squadMenuOpen, setSquadMenuOpen] = useState(false);
   const [stopRequest, setStopRequest] = useState<{ workspaceId: string; paneIds: string[] } | null>(null);
@@ -871,6 +893,51 @@ export function TopBar({
             aria-hidden="true"
             className="mx-0.5 hidden h-3.5 w-px shrink-0 bg-[var(--border-subtle)] sm:inline-block"
           />
+        )}
+
+        <button
+          type="button"
+          data-testid="topbar-mobile-alerts"
+          aria-haspopup="dialog"
+          aria-expanded={alertsPopoverOpen}
+          aria-controls={alertsPopoverOpen ? 'alerts-popover-dialog' : undefined}
+          aria-label={t('topbar.alertsTitle')}
+          title={t('topbar.alertsTitle')}
+          onClick={() => setAlertsPopoverOpen(!alertsPopoverOpen)}
+          className={`focus-ring relative inline-flex h-7 cursor-pointer items-center justify-center rounded-md px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:hidden ${MOBILE_ACTION_CLASS}`}
+        >
+          <Bell
+            aria-hidden="true"
+            className={`h-3.5 w-3.5 shrink-0 ${
+              unackedAlertCount > 0 ? 'text-amber-500' : 'text-[var(--text-muted)]'
+            }`}
+          />
+          {unackedAlertCount > 0 && (
+            <span
+              data-testid="topbar-mobile-alerts-count"
+              className="font-mono-code tabular-nums absolute right-1 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500/20 px-1 text-[0.5625rem] font-semibold leading-none text-amber-700 dark:text-amber-300"
+            >
+              {unackedAlertCount}
+            </span>
+          )}
+        </button>
+
+        {showHostedLogout && (
+          <button
+            type="button"
+            data-testid="topbar-logout"
+            disabled={loggingOut}
+            onClick={() => {
+              setLoggingOut(true);
+              void logoutWebSession().finally(() => setLoggingOut(false));
+            }}
+            title={t('topbar.logoutTitle')}
+            aria-label={t('topbar.logout')}
+            className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 ${MOBILE_ACTION_CLASS}`}
+          >
+            <LogOut aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+            <span className="hidden xl:inline">{t('topbar.logout')}</span>
+          </button>
         )}
 
         <button
