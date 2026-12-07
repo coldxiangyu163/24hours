@@ -20,12 +20,12 @@
   "dependencies": {
     "@24hours/cli": "workspace:*",
     "@24hours/shared": "workspace:*",
-    "@xterm/addon-serialize": "^0.14.0",
     "@xterm/headless": "^6.0.0",
     "node-pty": "^1.1.0",
     "ws": "^8.23.0"
   },
   "devDependencies": {
-    "@types/ws": "^8.18.2"
+    "@types/ws": "^8.18.2",
+    "@xterm/addon-serialize": "^0.14.0"
   }
 }

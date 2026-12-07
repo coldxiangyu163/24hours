@@ -1,7 +1,8 @@
 import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { MenuItemConstructorOptions } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -1139,14 +1140,22 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
   });
 
   it('parses Linux text/uri-list, gnome-copied-files, and macOS plist clipboard paths cleanly', () => {
-    const linuxUri = 'file:///tmp/screenshot%201.png\n# comment\nfile:///tmp/error.log\n';
-    expect(parseClipboardFilePaths(linuxUri)).toEqual([
-      '/tmp/screenshot 1.png',
-      '/tmp/error.log',
-    ]);
+    const fileWithSpace = join(tempDir, 'screenshot 1.png');
+    const errorLog = join(tempDir, 'error.log');
+    const uriList = `${pathToFileURL(fileWithSpace).href}\n# comment\n${pathToFileURL(errorLog).href}\n`;
+    expect(parseClipboardFilePaths(uriList)).toEqual([fileWithSpace, errorLog]);
 
-    const gnomeCopied = 'copy\nfile:///home/user/demo.png\n';
-    expect(parseClipboardFilePaths(gnomeCopied)).toEqual(['/home/user/demo.png']);
+    const demoFile = join(tempDir, 'demo.png');
+    const gnomeCopied = `copy\n${pathToFileURL(demoFile).href}\n`;
+    expect(parseClipboardFilePaths(gnomeCopied)).toEqual([demoFile]);
+
+    if (process.platform !== 'win32') {
+      const linuxUri = 'file:///tmp/screenshot%201.png\n# comment\nfile:///tmp/error.log\n';
+      expect(parseClipboardFilePaths(linuxUri)).toEqual([
+        '/tmp/screenshot 1.png',
+        '/tmp/error.log',
+      ]);
+    }
 
     const macPlist =
       '<?xml version="1.0"?><plist><array><string>/Users/dev/a.png</string><string>/Users/dev/b.pdf</string></array></plist>';
@@ -1188,7 +1197,7 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
         types: ['text/uri-list', 'image/png'],
         getType: async (mime: string) =>
           mime === 'text/uri-list'
-            ? new Blob([`file://${existingFile}\n`], { type: 'text/uri-list' })
+            ? new Blob([`${pathToFileURL(existingFile).href}\n`], { type: 'text/uri-list' })
             : new Blob([fakePng], { type: 'image/png' }),
       },
     ]);
@@ -1263,5 +1272,182 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
     );
     expect(nerdLicense).toMatch(/The MIT License/i);
     expect(nerdLicense).toMatch(/SIL OPEN FONT LICENSE Version 1\.1/i);
+  });
+
+  it('validates 3-platform CI & Release workflows, cleans addon-serialize from production packaging, and removes .local maintainer placeholder', () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+    const rootRequire = createRequire(join(repoRoot, 'package.json'));
+    const ebRequire = createRequire(rootRequire.resolve('electron-builder'));
+    const ablRequire = createRequire(ebRequire.resolve('app-builder-lib'));
+    const yaml = ablRequire('js-yaml') as { load: (src: string) => unknown };
+
+    // 1. electron-builder.yml: no @xterm/addon-serialize mapping, no dev@24hours.local placeholder
+    const builderRaw = readFileSync(join(repoRoot, 'electron-builder.yml'), 'utf8');
+    expect(builderRaw).not.toContain('addon-serialize');
+    expect(builderRaw).not.toContain('dev@24hours.local');
+    const builderDoc = yaml.load(builderRaw) as {
+      files: Array<string | { from?: string; to?: string }>;
+      linux: { maintainer: string };
+    };
+    expect(
+      builderDoc.files.some(
+        (entry) => typeof entry === 'object' && entry?.from?.includes('addon-serialize'),
+      ),
+    ).toBe(false);
+    expect(builderDoc.linux.maintainer).toMatch(/^[^<>]+<[^<>\s@]+@[^<>\s@.]+\.[^<>\s@]+>$/);
+    expect(builderDoc.linux.maintainer).not.toMatch(/\.local\b/i);
+
+    // 2. packages/daemon/package.json: @xterm/addon-serialize moved out of production dependencies into devDependencies
+    const daemonPkg = JSON.parse(
+      readFileSync(join(repoRoot, 'packages/daemon/package.json'), 'utf8'),
+    ) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    expect(daemonPkg.dependencies?.['@xterm/addon-serialize']).toBeUndefined();
+    expect(daemonPkg.devDependencies?.['@xterm/addon-serialize']).toBeDefined();
+
+    // 3. Root package.json test:win script covers cross-platform suites while excluding POSIX /bin/sh tests
+    const rootPkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as {
+      scripts?: Record<string, string>;
+    };
+    const testWinScript = rootPkg.scripts?.['test:win'] ?? '';
+    expect(testWinScript).toContain('pnpm --filter @24hours/shared build');
+    expect(testWinScript).toContain('pnpm --filter @24hours/cli build');
+    expect(testWinScript).toContain('packages/shared');
+    expect(testWinScript).toContain('packages/renderer');
+    expect(testWinScript).toContain('packages/daemon/test/workspace-files.test.ts');
+    expect(testWinScript).toContain('packages/electron/test');
+    expect(testWinScript).toContain('--exclude packages/electron/test/scripts-24hours.test.ts');
+    expect(testWinScript).toContain(
+      '--exclude packages/electron/test/ssh-config-and-machines-config.test.ts',
+    );
+
+    // 4. .github/workflows/ci.yml: 3-platform matrix with fail-fast: false, POSIX/Windows test split, and full typecheck/build
+    const ciRaw = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+    const ciDoc = yaml.load(ciRaw) as {
+      permissions: { contents: string };
+      jobs: {
+        verify: {
+          strategy: { 'fail-fast': boolean; matrix: { os: string[] } };
+          steps: Array<{ name?: string; if?: string; run?: string }>;
+        };
+      };
+    };
+    expect(ciDoc.permissions.contents).toBe('read');
+    expect(ciDoc.jobs.verify.strategy['fail-fast']).toBe(false);
+    expect(ciDoc.jobs.verify.strategy.matrix.os).toEqual([
+      'ubuntu-latest',
+      'macos-latest',
+      'windows-latest',
+    ]);
+    const ciRuns = ciDoc.jobs.verify.steps.map((s) => s.run ?? '').join('\n');
+    expect(ciRuns).toContain('pnpm install --frozen-lockfile');
+    expect(ciRuns).toContain('pnpm typecheck');
+    expect(ciRuns).toContain('pnpm build');
+    const ciPosixTest = ciDoc.jobs.verify.steps.find((s) => s.if === "runner.os != 'Windows'");
+    const ciWinTest = ciDoc.jobs.verify.steps.find((s) => s.if === "runner.os == 'Windows'");
+    expect(ciPosixTest?.run).toContain('pnpm test');
+    expect(ciWinTest?.run).toContain('pnpm test:win');
+
+    // 5. .github/workflows/release.yml: v* tag + workflow_dispatch, verify (POSIX/Win split) -> package (no unpacked leak) -> release (GH_REPO + collision check + SHA256SUMS)
+    const releaseRaw = readFileSync(join(repoRoot, '.github/workflows/release.yml'), 'utf8');
+    const releaseDoc = yaml.load(releaseRaw) as {
+      on: { push?: { tags?: string[] }; workflow_dispatch?: unknown };
+      permissions: { contents: string };
+      jobs: {
+        verify: {
+          strategy: { 'fail-fast': boolean; matrix: { os: string[] } };
+          steps: Array<{ name?: string; if?: string; run?: string }>;
+        };
+        package: {
+          needs: string;
+          strategy: {
+            'fail-fast': boolean;
+            matrix: { include: Array<{ os: string; artifact: string; builder_args: string }> };
+          };
+          steps: Array<{
+            name?: string;
+            uses?: string;
+            run?: string;
+            with?: { path?: string };
+          }>;
+        };
+        release: {
+          needs: string;
+          permissions: { contents: string };
+          steps: Array<{
+            name?: string;
+            run?: string;
+            if?: string;
+            env?: Record<string, string>;
+          }>;
+        };
+      };
+    };
+    expect(releaseDoc.on.push?.tags).toContain('v*');
+    expect('workflow_dispatch' in releaseDoc.on).toBe(true);
+    expect(releaseDoc.permissions.contents).toBe('read');
+    expect(releaseDoc.jobs.verify.strategy['fail-fast']).toBe(false);
+    expect(releaseDoc.jobs.verify.strategy.matrix.os).toEqual([
+      'ubuntu-latest',
+      'macos-latest',
+      'windows-latest',
+    ]);
+    const releasePosixTest = releaseDoc.jobs.verify.steps.find(
+      (s) => s.if === "runner.os != 'Windows'",
+    );
+    const releaseWinTest = releaseDoc.jobs.verify.steps.find(
+      (s) => s.if === "runner.os == 'Windows'",
+    );
+    expect(releasePosixTest?.run).toContain('pnpm test');
+    expect(releaseWinTest?.run).toContain('pnpm test:win');
+
+    expect(releaseDoc.jobs.package.needs).toBe('verify');
+    expect(releaseDoc.jobs.package.strategy['fail-fast']).toBe(false);
+    expect(releaseDoc.jobs.package.strategy.matrix.include).toEqual([
+      { os: 'ubuntu-latest', artifact: 'linux-x64', builder_args: '--linux AppImage deb --x64' },
+      { os: 'macos-latest', artifact: 'macos-arm64', builder_args: '--mac dmg zip --arm64' },
+      { os: 'windows-latest', artifact: 'windows-x64', builder_args: '--win nsis zip --x64' },
+    ]);
+    const packageRuns = releaseDoc.jobs.package.steps.map((s) => s.run ?? '').join('\n');
+    expect(packageRuns).toContain('electron-builder');
+    expect(packageRuns).toContain('--publish never');
+
+    // Upload artifact path MUST target top-level release/*/* installers and explicitly exclude unpacked directories
+    const uploadStep = releaseDoc.jobs.package.steps.find((s) =>
+      s.uses?.startsWith('actions/upload-artifact'),
+    );
+    const uploadPaths = uploadStep?.with?.path ?? '';
+    expect(uploadPaths).toContain('release/*/*.AppImage');
+    expect(uploadPaths).toContain('release/*/*.deb');
+    expect(uploadPaths).toContain('release/*/*.dmg');
+    expect(uploadPaths).toContain('release/*/*.zip');
+    expect(uploadPaths).toContain('release/*/*.exe');
+    expect(uploadPaths).not.toContain('release/**/*.exe');
+    expect(uploadPaths).toContain('!release/**/win-unpacked/**');
+    expect(uploadPaths).toContain('!release/**/linux-unpacked/**');
+    expect(uploadPaths).toContain('!release/**/mac*/**');
+
+    expect(releaseDoc.jobs.release.needs).toBe('package');
+    expect(releaseDoc.jobs.release.permissions.contents).toBe('write');
+    const collectStep = releaseDoc.jobs.release.steps.find((s) =>
+      s.run?.includes('SHA256SUMS.txt'),
+    );
+    expect(collectStep?.run).toContain('-maxdepth 3');
+    expect(collectStep?.run).toContain('win-unpacked');
+    expect(collectStep?.run).toContain('linux-unpacked');
+    expect(collectStep?.run).toContain("mac*");
+    expect(collectStep?.run).toContain('-prune');
+    expect(collectStep?.run).toContain('if [[ -e "assets/${base}" ]]');
+    expect(collectStep?.run).toContain('Duplicate release asset filename detected');
+
+    // Publish GitHub Release step runs without checkout, so GH_REPO + --repo MUST be configured
+    const publishStep = releaseDoc.jobs.release.steps.find((s) =>
+      s.run?.includes('gh release'),
+    );
+    expect(publishStep?.env?.GH_REPO).toBe('${{ github.repository }}');
+    expect(publishStep?.env?.GH_TOKEN).toBe('${{ secrets.GITHUB_TOKEN }}');
+    expect(publishStep?.run).toContain('--repo "${GH_REPO}"');
   });
 });

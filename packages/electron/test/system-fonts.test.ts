@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, type TwentyFourHoursBridge } from '../src/shared/ipc.js';
 import {
@@ -105,13 +106,14 @@ describe('systemFonts three-platform discovery & IPC exposure', () => {
     const failingExec = vi.fn<SystemFontExecRunner>(async () => {
       throw new Error('osascript unavailable');
     });
+    const expectedUserFontDir = join('/home/host', 'Library', 'Fonts');
     const scannedDirs: string[] = [];
     const fakeReaddir = vi.fn(async (dirPath: string) => {
       scannedDirs.push(dirPath);
       if (dirPath === '/System/Library/Fonts') {
         return ['Menlo.ttc', 'PingFang.ttc', '.LastResort.otf'];
       }
-      if (dirPath === '/home/host/Library/Fonts') {
+      if (dirPath === expectedUserFontDir) {
         return ['FiraCode-Regular.ttf', 'FiraCode-BoldItalic.ttf', 'MapleMono_SemiBold.otf', 'README.md'];
       }
       throw new Error('ENOENT');
@@ -125,7 +127,7 @@ describe('systemFonts three-platform discovery & IPC exposure', () => {
     });
 
     expect(scannedDirs).toContain('/System/Library/Fonts');
-    expect(scannedDirs).toContain('/home/host/Library/Fonts');
+    expect(scannedDirs).toContain(expectedUserFontDir);
     expect(fromFallback).toEqual(['FiraCode', 'MapleMono', 'Menlo', 'PingFang']);
   });
 

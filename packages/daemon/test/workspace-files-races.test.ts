@@ -85,14 +85,35 @@ describe.skipIf(process.platform !== 'linux')('workspace directory verification'
     });
   });
 
-  it.each(['darwin', 'win32'] as const)('refuses a directory listing on %s before opening or scanning it', async (os) => {
-    vi.mocked(platform).mockReturnValue(os);
+  it.each(['darwin', 'win32'] as const)(
+    'lists directories on %s via pre/post named-target verification without open(O_DIRECTORY) and blocks mid-scan swaps',
+    async (os) => {
+      vi.mocked(platform).mockReturnValue(os);
 
-    await expect(list()).rejects.toMatchObject({ statusCode: 403, code: 'PATH_UNVERIFIED' });
-    expect(open).not.toHaveBeenCalled();
-    expect(readdir).not.toHaveBeenCalled();
-    expect(lstat).not.toHaveBeenCalled();
-  });
+      const listing = await list();
+      expect(listing.entries).toMatchObject([
+        { name: 'local.txt', path: `${relativeDirectory}/local.txt`, kind: 'file', sizeBytes: 5 },
+      ]);
+      expect(open).not.toHaveBeenCalled();
+      expect(readlink).not.toHaveBeenCalled();
+      expect(readdir).toHaveBeenCalledTimes(1);
+
+      // Mid-enumeration swap to another directory (different inode) must be rejected by post verifyNamedTarget
+      const replacementDir = join(rootPath, 'replacement');
+      await mkdir(replacementDir);
+      await writeFile(join(replacementDir, 'other.txt'), 'other');
+      vi.mocked(readdir).mockImplementationOnce(async (path, options) => {
+        const result = await fs.readdir(path, options);
+        await rename(directory, join(rootPath, 'moved-away'));
+        await rename(replacementDir, directory);
+        return result;
+      });
+
+      await expect(list()).rejects.toMatchObject({ statusCode: 403, code: 'PATH_UNVERIFIED' });
+      expect(open).not.toHaveBeenCalled();
+      expect(readlink).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['ENOENT', 'EACCES'])('refuses directory enumeration when procfs readlink fails with %s', async (code) => {
     vi.mocked(readlink).mockRejectedValueOnce(fsError(code, 'readlink'));

@@ -29,11 +29,50 @@ const SEARCH_VERIFY_BATCH_SIZE = 16;
 const BINARY_SAMPLE_BYTES = 8_192;
 const METADATA_BATCH_SIZE = 32;
 const READ_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0);
-const SEPARATOR_BYTE = sep.charCodeAt(0);
-const PATH_SEPARATOR = Buffer.from(sep);
 const DOT_GIT = Buffer.from('.git');
 const compareNames = new Intl.Collator('en', { sensitivity: 'accent' }).compare;
 const pathDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+export interface WorkspaceFilesRuntime {
+  platform?: NodeJS.Platform;
+  sep?: string;
+  open?: typeof open;
+  readdir?: typeof readdir;
+  readlink?: typeof readlink;
+  realpath?: typeof realpath;
+  stat?: typeof stat;
+  lstat?: typeof lstat;
+}
+
+interface ResolvedWorkspaceFilesRuntime {
+  platform: NodeJS.Platform;
+  sep: string;
+  sepByte: number;
+  sepBuffer: Buffer;
+  open: typeof open;
+  readdir: typeof readdir;
+  readlink: typeof readlink;
+  realpath: typeof realpath;
+  stat: typeof stat;
+  lstat: typeof lstat;
+}
+
+function resolveRuntime(overrides?: WorkspaceFilesRuntime): ResolvedWorkspaceFilesRuntime {
+  const resolvedPlatform = overrides?.platform ?? platform();
+  const resolvedSep = overrides?.sep ?? sep;
+  return {
+    platform: resolvedPlatform,
+    sep: resolvedSep,
+    sepByte: resolvedSep.charCodeAt(0),
+    sepBuffer: Buffer.from(resolvedSep),
+    open: overrides?.open ?? open,
+    readdir: overrides?.readdir ?? readdir,
+    readlink: overrides?.readlink ?? readlink,
+    realpath: overrides?.realpath ?? realpath,
+    stat: overrides?.stat ?? stat,
+    lstat: overrides?.lstat ?? lstat,
+  };
+}
 
 interface WorkspaceFileScope {
   workspaceId: string;
@@ -49,17 +88,76 @@ interface WorkspaceTarget {
 
 type DirectoryListing = Pick<WorkspaceFilesResponse, 'entries' | 'truncated'>;
 
-function validPathSegment(segment: string): boolean {
-  return segment !== '..' && !/[\/\\\p{Cc}]/u.test(segment) &&
-    (process.platform !== 'win32' || !segment.includes(':'));
+function isCaseInsensitivePlatform(targetPlatform: NodeJS.Platform): boolean {
+  return targetPlatform === 'darwin' || targetPlatform === 'win32';
 }
 
-function relativePath(input: string = '', required = false): string {
+function isDotGitSegment(segment: string, targetPlatform: NodeJS.Platform): boolean {
+  return isCaseInsensitivePlatform(targetPlatform)
+    ? segment.toLowerCase() === '.git'
+    : segment === '.git';
+}
+
+function isDotGitBuffer(rawName: Buffer, targetPlatform: NodeJS.Platform): boolean {
+  if (rawName.length !== DOT_GIT.length) return false;
+  if (!isCaseInsensitivePlatform(targetPlatform)) {
+    return rawName.equals(DOT_GIT);
+  }
+  return (
+    rawName[0] === 0x2e &&
+    (rawName[1]! | 0x20) === 0x67 &&
+    (rawName[2]! | 0x20) === 0x69 &&
+    (rawName[3]! | 0x20) === 0x74
+  );
+}
+
+function hasDotGitBufferSegment(
+  relBytes: Buffer,
+  sepByte: number,
+  targetPlatform: NodeJS.Platform,
+): boolean {
+  let start = 0;
+  for (let i = 0; i <= relBytes.length; i += 1) {
+    if (i === relBytes.length || relBytes[i] === sepByte) {
+      if (i > start && isDotGitBuffer(relBytes.subarray(start, i), targetPlatform)) {
+        return true;
+      }
+      start = i + 1;
+    }
+  }
+  return false;
+}
+
+function assertNoDotGitRelativePath(relPath: string, targetPlatform: NodeJS.Platform): void {
+  if (!relPath) return;
+  for (const segment of relPath.split('/')) {
+    if (isDotGitSegment(segment, targetPlatform)) {
+      throw new DaemonHttpError(403, 'PATH_OUTSIDE_WORKSPACE', 'The path points outside the workspace.');
+    }
+  }
+}
+
+function validPathSegment(segment: string, targetPlatform: NodeJS.Platform = platform()): boolean {
+  return segment !== '..' && !/[\/\\\p{Cc}]/u.test(segment) &&
+    (targetPlatform !== 'win32' || !segment.includes(':'));
+}
+
+function relativePath(
+  input: string = '',
+  required = false,
+  targetPlatform: NodeJS.Platform = platform(),
+): string {
   const segments = input.split('/');
-  if ((required && input === '') || input.startsWith('/') || segments.some((segment) => !validPathSegment(segment))) {
+  if (
+    (required && input === '') ||
+    input.startsWith('/') ||
+    segments.some((segment) => !validPathSegment(segment, targetPlatform))
+  ) {
     throw new DaemonHttpError(400, 'INVALID_PATH', 'Expected a relative workspace path.');
   }
-  return segments.filter((segment) => segment !== '' && segment !== '.').join('/');
+  const normalized = segments.filter((segment) => segment !== '' && segment !== '.').join('/');
+  assertNoDotGitRelativePath(normalized, targetPlatform);
+  return normalized;
 }
 
 function boundedLimit(value: number | undefined, fallback: number, cap: number): number {
@@ -90,38 +188,93 @@ function filesystemError(error: unknown, root = false): DaemonHttpError {
   return new DaemonHttpError(500, 'INTERNAL_ERROR', 'The workspace path could not be read.');
 }
 
-function assertContained(root: Buffer, path: Buffer): void {
-  if (path.equals(root)) return;
-  if (!path.subarray(0, root.length).equals(root) ||
-    (root[root.length - 1] !== SEPARATOR_BYTE && path[root.length] !== SEPARATOR_BYTE)) {
+function normalizeWindowsPathForContainment(value: Buffer): string {
+  let normalized = value.toString('utf8').replaceAll('/', '\\');
+  if (/^\\\\\?\\UNC\\/i.test(normalized)) {
+    normalized = `\\\\${normalized.slice(8)}`;
+  } else if (normalized.startsWith('\\\\?\\')) {
+    normalized = normalized.slice(4);
+  }
+  // Normalize only the Windows drive-letter prefix (e.g. c: -> C:); keep directory/file
+  // segments strictly case-sensitive so case-sensitive NTFS directories cannot collide.
+  normalized = normalized.replace(/^[a-zA-Z]:/, (drive) => drive.toUpperCase());
+  if (normalized.length > 3 && normalized.endsWith('\\')) {
+    normalized = normalized.replace(/\\+$/, '');
+  }
+  return normalized;
+}
+
+export function assertContained(
+  root: Buffer,
+  targetPath: Buffer,
+  targetPlatform: NodeJS.Platform = platform(),
+  pathSep: string = sep,
+): void {
+  if (targetPlatform === 'win32') {
+    const rootNorm = normalizeWindowsPathForContainment(root);
+    const targetNorm = normalizeWindowsPathForContainment(targetPath);
+    if (targetNorm === rootNorm) return;
+    const rootPrefix = rootNorm.endsWith('\\') ? rootNorm : `${rootNorm}\\`;
+    if (!targetNorm.startsWith(rootPrefix)) {
+      throw new DaemonHttpError(403, 'PATH_OUTSIDE_WORKSPACE', 'The path points outside the workspace.');
+    }
+    const relTail = targetNorm.slice(rootPrefix.length);
+    for (const segment of relTail.split('\\')) {
+      if (isDotGitSegment(segment, targetPlatform)) {
+        throw new DaemonHttpError(403, 'PATH_OUTSIDE_WORKSPACE', 'The path points outside the workspace.');
+      }
+    }
+    return;
+  }
+
+  // Linux & macOS: realpath already returns the canonical on-disk casing, so enforce strict
+  // case-sensitive prefix containment (safe on both case-insensitive and case-sensitive APFS/POSIX
+  // volumes) while keeping fail-closed case-insensitive .git/.GIT segment blocking on darwin.
+  const sepByte = pathSep.charCodeAt(0);
+  if (targetPath.equals(root)) return;
+  if (
+    !targetPath.subarray(0, root.length).equals(root) ||
+    (root[root.length - 1] !== sepByte && targetPath[root.length] !== sepByte)
+  ) {
+    throw new DaemonHttpError(403, 'PATH_OUTSIDE_WORKSPACE', 'The path points outside the workspace.');
+  }
+  const relOffset = root[root.length - 1] === sepByte ? root.length : root.length + 1;
+  if (hasDotGitBufferSegment(targetPath.subarray(relOffset), sepByte, targetPlatform)) {
     throw new DaemonHttpError(403, 'PATH_OUTSIDE_WORKSPACE', 'The path points outside the workspace.');
   }
 }
 
-function withTrailingSeparator(directory: Buffer): Buffer {
-  return directory[directory.length - 1] === SEPARATOR_BYTE ? directory : Buffer.concat([directory, PATH_SEPARATOR]);
+function withTrailingSeparator(directory: Buffer, rt: ResolvedWorkspaceFilesRuntime): Buffer {
+  return directory[directory.length - 1] === rt.sepByte ? directory : Buffer.concat([directory, rt.sepBuffer]);
 }
 
-function canonicalPath(path: Buffer): Promise<Buffer> {
-  return realpath(path, { encoding: 'buffer' });
+function canonicalPath(path: Buffer, rt: ResolvedWorkspaceFilesRuntime): Promise<Buffer> {
+  return rt.realpath(path, { encoding: 'buffer' });
 }
 
-async function resolveTarget(root: string, path: string): Promise<WorkspaceTarget> {
+async function resolveTarget(
+  root: string,
+  path: string,
+  rt: ResolvedWorkspaceFilesRuntime,
+): Promise<WorkspaceTarget> {
   let rootBytes: Buffer;
   let rootStats: BigIntStats;
   try {
-    rootBytes = await canonicalPath(Buffer.from(root));
-    rootStats = await stat(rootBytes, { bigint: true });
+    rootBytes = await canonicalPath(Buffer.from(root), rt);
+    rootStats = await rt.stat(rootBytes, { bigint: true });
     if (!rootStats.isDirectory()) throw missingPath(true);
   } catch (error) {
     throw filesystemError(error, true);
   }
 
   const targetBytes = path
-    ? await canonicalPath(Buffer.concat([withTrailingSeparator(rootBytes), Buffer.from(path.replaceAll('/', sep))]))
+    ? await canonicalPath(
+        Buffer.concat([withTrailingSeparator(rootBytes, rt), Buffer.from(path.replaceAll('/', rt.sep))]),
+        rt,
+      )
     : rootBytes;
-  assertContained(rootBytes, targetBytes);
-  const stats = targetBytes.equals(rootBytes) ? rootStats : await stat(targetBytes, { bigint: true });
+  assertContained(rootBytes, targetBytes, rt.platform, rt.sep);
+  const stats = targetBytes.equals(rootBytes) ? rootStats : await rt.stat(targetBytes, { bigint: true });
   return { rootBytes, targetBytes, stats };
 }
 
@@ -142,18 +295,29 @@ function assertSameFile(expected: BigIntStats, actual: BigIntStats): void {
   if (expected.ino === 0n || expected.dev !== actual.dev || expected.ino !== actual.ino) throw unverifiedPath();
 }
 
-async function verifyNamedTarget(root: Buffer, path: Buffer, expected: BigIntStats): Promise<void> {
-  assertContained(root, await canonicalPath(path));
-  assertSameFile(expected, await lstat(path, { bigint: true }));
+async function verifyNamedTarget(
+  root: Buffer,
+  path: Buffer,
+  expected: BigIntStats,
+  rt: ResolvedWorkspaceFilesRuntime,
+): Promise<void> {
+  assertContained(root, await canonicalPath(path, rt), rt.platform, rt.sep);
+  const actual = await rt.lstat(path, { bigint: true });
+  if (expected.isDirectory() && !actual.isDirectory()) throw unverifiedPath();
+  assertSameFile(expected, actual);
 }
 
 function procFdPath(handle: FileHandle): Buffer {
   return Buffer.from(`/proc/self/fd/${handle.fd}`);
 }
 
-async function verifyProcTarget(root: Buffer, fdPath: Buffer): Promise<void> {
-  const openedPath = await readlink(fdPath, { encoding: 'buffer' }).catch(() => { throw unverifiedPath(); });
-  assertContained(root, openedPath);
+async function verifyProcTarget(
+  root: Buffer,
+  fdPath: Buffer,
+  rt: ResolvedWorkspaceFilesRuntime,
+): Promise<void> {
+  const openedPath = await rt.readlink(fdPath, { encoding: 'buffer' }).catch(() => { throw unverifiedPath(); });
+  assertContained(root, openedPath, rt.platform, rt.sep);
 }
 
 type EntryKind = WorkspaceFileEntry['kind'];
@@ -171,10 +335,17 @@ function entryKind(info: Dirent<Buffer> | BigIntStats): EntryKind | undefined {
   if (info.isSymbolicLink()) return 'symlink';
 }
 
-function queryName(rawName: Buffer): string | undefined {
+function queryName(rawName: Buffer, targetPlatform: NodeJS.Platform): string | undefined {
   try {
     const decoded = pathDecoder.decode(rawName);
-    if (decoded && decoded !== '.' && validPathSegment(decoded) && Buffer.from(decoded, 'utf8').equals(rawName)) return decoded;
+    if (
+      decoded &&
+      decoded !== '.' &&
+      validPathSegment(decoded, targetPlatform) &&
+      Buffer.from(decoded, 'utf8').equals(rawName)
+    ) {
+      return decoded;
+    }
   } catch {
     // Lossy display names must never become query paths.
   }
@@ -185,9 +356,13 @@ function unavailableEntry(error: unknown): boolean {
   return code === 'ENOENT' || code === 'EACCES' || code === 'EPERM';
 }
 
-async function statEntry(prefix: Buffer, rawName: Buffer): Promise<BigIntStats | undefined> {
+async function statEntry(
+  prefix: Buffer,
+  rawName: Buffer,
+  rt: ResolvedWorkspaceFilesRuntime,
+): Promise<BigIntStats | undefined> {
   try {
-    return await lstat(Buffer.concat([prefix, rawName]), { bigint: true });
+    return await rt.lstat(Buffer.concat([prefix, rawName]), { bigint: true });
   } catch (error) {
     if (!unavailableEntry(error)) throw error;
   }
@@ -212,17 +387,23 @@ async function collectEntries<Input, Output>(
   return entries;
 }
 
-async function directoryCandidates(fdPath: Buffer, prefix: Buffer): Promise<DirectoryCandidate[]> {
+async function directoryCandidates(
+  dirPath: Buffer,
+  prefix: Buffer,
+  rt: ResolvedWorkspaceFilesRuntime,
+): Promise<DirectoryCandidate[]> {
   let dirents: Dirent<Buffer>[];
   try {
-    dirents = await readdir(fdPath, { withFileTypes: true, encoding: 'buffer' });
+    dirents = await rt.readdir(dirPath, { withFileTypes: true, encoding: 'buffer' });
   } catch (error) {
-    // Node may lstat entries with unknown types itself. Read names from the same FD
+    // Node may lstat entries with unknown types itself. Read names from the same directory
     // when one of those lookups fails so each child can be checked independently.
     if ((error as NodeJS.ErrnoException)?.syscall !== 'lstat' || !unavailableEntry(error)) throw error;
-    const names = (await readdir(fdPath, { encoding: 'buffer' })).filter((name) => !name.equals(DOT_GIT));
+    const names = (await rt.readdir(dirPath, { encoding: 'buffer' })).filter(
+      (name) => !isDotGitBuffer(name, rt.platform),
+    );
     return collectEntries(names, names.length, async (rawName) => {
-      const stats = await statEntry(prefix, rawName);
+      const stats = await statEntry(prefix, rawName, rt);
       const kind = stats && entryKind(stats);
       if (kind) return { rawName, name: rawName.toString('utf8'), kind, stats };
     });
@@ -231,7 +412,7 @@ async function directoryCandidates(fdPath: Buffer, prefix: Buffer): Promise<Dire
   const candidates: DirectoryCandidate[] = [];
   for (const dirent of dirents) {
     const kind = entryKind(dirent);
-    if (kind && !dirent.name.equals(DOT_GIT)) {
+    if (kind && !isDotGitBuffer(dirent.name, rt.platform)) {
       candidates.push({ rawName: dirent.name, name: dirent.name.toString('utf8'), kind });
     }
   }
@@ -242,11 +423,12 @@ async function directoryEntry(
   prefix: Buffer,
   path: string,
   { rawName, name, kind, stats }: DirectoryCandidate,
+  rt: ResolvedWorkspaceFilesRuntime,
 ): Promise<WorkspaceFileEntry | undefined> {
-  const info = stats ?? await statEntry(prefix, rawName);
+  const info = stats ?? await statEntry(prefix, rawName, rt);
   if (!info || entryKind(info) !== kind) return undefined;
 
-  const nameForQuery = queryName(rawName);
+  const nameForQuery = queryName(rawName, rt.platform);
   return {
     name,
     kind,
@@ -258,15 +440,20 @@ async function directoryEntry(
   };
 }
 
-async function enumerateDirectory(fdPath: Buffer, path: string, limit: number): Promise<DirectoryListing> {
-  const prefix = withTrailingSeparator(fdPath);
-  const candidates = await directoryCandidates(fdPath, prefix);
+async function enumerateDirectory(
+  dirPath: Buffer,
+  path: string,
+  limit: number,
+  rt: ResolvedWorkspaceFilesRuntime,
+): Promise<DirectoryListing> {
+  const prefix = withTrailingSeparator(dirPath, rt);
+  const candidates = await directoryCandidates(dirPath, prefix, rt);
   candidates.sort((left, right) =>
     Number(right.kind === 'directory') - Number(left.kind === 'directory') ||
     compareNames(left.name, right.name) || Buffer.compare(left.rawName, right.rawName),
   );
 
-  const entries = await collectEntries(candidates, limit + 1, (entry) => directoryEntry(prefix, path, entry));
+  const entries = await collectEntries(candidates, limit + 1, (entry) => directoryEntry(prefix, path, entry, rt));
   const truncated = entries.length > limit;
   if (truncated) entries.pop();
   return { entries, truncated };
@@ -276,29 +463,44 @@ export async function listWorkspaceFiles(
   scope: WorkspaceFileScope,
   input?: string,
   maxEntries?: number,
+  runtime?: WorkspaceFilesRuntime,
 ): Promise<WorkspaceFilesResponse> {
-  const path = relativePath(input);
-  if (platform() !== 'linux' || !constants.O_DIRECTORY || !constants.O_NOFOLLOW) throw unverifiedPath();
+  const rt = resolveRuntime(runtime);
+  const path = relativePath(input, false, rt.platform);
   const limit = boundedLimit(maxEntries, DEFAULT_MAX_ENTRIES, HARD_MAX_ENTRIES);
   try {
-    const target = await resolveTarget(scope.rootPath, path);
+    const target = await resolveTarget(scope.rootPath, path, rt);
     requireDirectory(target.stats);
-    const handle = await open(target.targetBytes, READ_FLAGS | constants.O_DIRECTORY);
-    try {
-      const fdPath = procFdPath(handle);
-      await verifyProcTarget(target.rootBytes, fdPath);
-      assertSameFile(target.stats, await handle.stat({ bigint: true }));
 
-      let listing: DirectoryListing;
+    if (rt.platform === 'linux' && constants.O_DIRECTORY && constants.O_NOFOLLOW) {
+      const handle = await rt.open(target.targetBytes, READ_FLAGS | constants.O_DIRECTORY);
       try {
-        listing = await enumerateDirectory(fdPath, path, limit);
+        const fdPath = procFdPath(handle);
+        await verifyProcTarget(target.rootBytes, fdPath, rt);
+        assertSameFile(target.stats, await handle.stat({ bigint: true }));
+
+        let listing: DirectoryListing;
+        try {
+          listing = await enumerateDirectory(fdPath, path, limit, rt);
+        } finally {
+          await verifyProcTarget(target.rootBytes, fdPath, rt);
+        }
+        return { ...scope, rootPath: target.rootBytes.toString('utf8'), path, ...listing, generatedAt: new Date().toISOString() };
       } finally {
-        await verifyProcTarget(target.rootBytes, fdPath);
+        await handle.close();
       }
-      return { ...scope, rootPath: target.rootBytes.toString('utf8'), path, ...listing, generatedAt: new Date().toISOString() };
-    } finally {
-      await handle.close();
     }
+
+    // macOS / Windows (non-Linux): avoid open(dir, O_DIRECTORY) which is unsupported on Windows,
+    // and bracket directory enumeration with pre/post verifyNamedTarget (realpath containment + lstat identity).
+    await verifyNamedTarget(target.rootBytes, target.targetBytes, target.stats, rt);
+    let listing: DirectoryListing;
+    try {
+      listing = await enumerateDirectory(target.targetBytes, path, limit, rt);
+    } finally {
+      await verifyNamedTarget(target.rootBytes, target.targetBytes, target.stats, rt);
+    }
+    return { ...scope, rootPath: target.rootBytes.toString('utf8'), path, ...listing, generatedAt: new Date().toISOString() };
   } catch (error) {
     throw filesystemError(error);
   }
@@ -345,19 +547,21 @@ export async function readWorkspaceFileContent(
   input?: string,
   maxBytes?: number,
   offsetBytes?: number,
+  runtime?: WorkspaceFilesRuntime,
 ): Promise<WorkspaceFileContentResponse> {
-  const path = relativePath(input, true);
+  const rt = resolveRuntime(runtime);
+  const path = relativePath(input, true, rt.platform);
   const limit = boundedLimit(maxBytes, DEFAULT_MAX_BYTES, HARD_MAX_BYTES);
   const offset = normalizeOffsetBytes(offsetBytes);
   try {
-    const target = await resolveTarget(scope.rootPath, path);
+    const target = await resolveTarget(scope.rootPath, path, rt);
     requireRegularFile(target.stats);
-    const handle = await open(target.targetBytes, READ_FLAGS);
+    const handle = await rt.open(target.targetBytes, READ_FLAGS);
     try {
       const stats = await handle.stat({ bigint: true });
-      const fdPath = platform() === 'linux' ? procFdPath(handle) : undefined;
-      if (fdPath) await verifyProcTarget(target.rootBytes, fdPath);
-      else await verifyNamedTarget(target.rootBytes, target.targetBytes, stats);
+      const fdPath = rt.platform === 'linux' ? procFdPath(handle) : undefined;
+      if (fdPath) await verifyProcTarget(target.rootBytes, fdPath, rt);
+      else await verifyNamedTarget(target.rootBytes, target.targetBytes, stats, rt);
       requireRegularFile(stats);
       assertSameFile(target.stats, stats);
 
@@ -374,8 +578,8 @@ export async function readWorkspaceFileContent(
       }
       // A full lookahead buffer alone does not tell us whether the file ended there.
       if (!reachedEof) reachedEof = (await handle.read(new Uint8Array(1), 0, 1, offset + length)).bytesRead === 0;
-      if (fdPath) await verifyProcTarget(target.rootBytes, fdPath);
-      else await verifyNamedTarget(target.rootBytes, target.targetBytes, stats);
+      if (fdPath) await verifyProcTarget(target.rootBytes, fdPath, rt);
+      else await verifyNamedTarget(target.rootBytes, target.targetBytes, stats, rt);
       const rawTruncated = length > limit;
       const decoded = decodePreview(buffer, length, limit, reachedEof);
       let content = decoded;
@@ -421,6 +625,7 @@ export interface SearchWorkspaceFilesOptions {
   path?: string;
   limit?: number;
   signal?: AbortSignal;
+  runtime?: WorkspaceFilesRuntime;
 }
 
 function isAbortError(error: unknown): boolean {
@@ -437,11 +642,17 @@ function createAbortError(): Error {
   return err;
 }
 
-function normalizeSafeSearchRelativePath(raw: string): string | null {
+function normalizeSafeSearchRelativePath(raw: string, targetPlatform: NodeJS.Platform): string | null {
   if (!raw || raw.startsWith('/') || raw.endsWith('/')) return null;
   const segments = raw.split('/');
   for (const segment of segments) {
-    if (!segment || segment === '.' || segment === '..' || segment === '.git' || !validPathSegment(segment)) {
+    if (
+      !segment ||
+      segment === '.' ||
+      segment === '..' ||
+      isDotGitSegment(segment, targetPlatform) ||
+      !validPathSegment(segment, targetPlatform)
+    ) {
       return null;
     }
   }
@@ -450,6 +661,7 @@ function normalizeSafeSearchRelativePath(raw: string): string | null {
 
 function runGitLsFiles(
   cwd: string,
+  targetPlatform: NodeJS.Platform,
   signal?: AbortSignal,
 ): Promise<{ paths: string[] } | { fallback: true }> {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -502,7 +714,7 @@ function runGitLsFiles(
               try {
                 const decoded = pathDecoder.decode(slice);
                 if (Buffer.from(decoded, 'utf8').equals(slice)) {
-                  const normalized = normalizeSafeSearchRelativePath(decoded);
+                  const normalized = normalizeSafeSearchRelativePath(decoded, targetPlatform);
                   if (normalized && !seen.has(normalized)) {
                     seen.add(normalized);
                     paths.push(normalized);
@@ -524,6 +736,7 @@ function runGitLsFiles(
 async function walkWorkspaceFilesForSearch(
   rootBytes: Buffer,
   startDirBytes: Buffer,
+  rt: ResolvedWorkspaceFilesRuntime,
   signal?: AbortSignal,
 ): Promise<{ paths: string[]; truncated: boolean }> {
   const paths: string[] = [];
@@ -539,7 +752,7 @@ async function walkWorkspaceFilesForSearch(
     const current = queue.shift()!;
     let dirents: Dirent<Buffer>[];
     try {
-      dirents = await readdir(current.dirBytes, { withFileTypes: true, encoding: 'buffer' });
+      dirents = await rt.readdir(current.dirBytes, { withFileTypes: true, encoding: 'buffer' });
     } catch {
       continue;
     }
@@ -552,19 +765,20 @@ async function walkWorkspaceFilesForSearch(
         return { paths, truncated };
       }
 
-      const safeName = queryName(dirent.name);
+      const safeName = queryName(dirent.name, rt.platform);
       if (!safeName) continue;
 
       if (dirent.isDirectory()) {
-        if (WALK_SKIP_DIR_NAMES.has(safeName)) continue;
+        const normalizedDirName = isCaseInsensitivePlatform(rt.platform) ? safeName.toLowerCase() : safeName;
+        if (WALK_SKIP_DIR_NAMES.has(normalizedDirName)) continue;
         if (current.depth >= WALK_MAX_DEPTH) {
           truncated = true;
           continue;
         }
-        const childDirBytes = Buffer.concat([withTrailingSeparator(current.dirBytes), dirent.name]);
+        const childDirBytes = Buffer.concat([withTrailingSeparator(current.dirBytes, rt), dirent.name]);
         try {
-          const canonicalChild = await canonicalPath(childDirBytes);
-          assertContained(rootBytes, canonicalChild);
+          const canonicalChild = await canonicalPath(childDirBytes, rt);
+          assertContained(rootBytes, canonicalChild, rt.platform, rt.sep);
           queue.push({
             dirBytes: canonicalChild,
             relPrefix: current.relPrefix ? `${current.relPrefix}/${safeName}` : safeName,
@@ -577,6 +791,7 @@ async function walkWorkspaceFilesForSearch(
       }
 
       if (dirent.isFile() || dirent.isSymbolicLink()) {
+        if (isDotGitSegment(safeName, rt.platform)) continue;
         const relPath = current.relPrefix ? `${current.relPrefix}/${safeName}` : safeName;
         paths.push(relPath);
       }
@@ -599,15 +814,19 @@ function rankSearchPath(relPath: string, queryLower: string, tokens: readonly st
   return 4;
 }
 
-async function isSafeSearchFileMatch(rootBytes: Buffer, relPath: string): Promise<boolean> {
+async function isSafeSearchFileMatch(
+  rootBytes: Buffer,
+  relPath: string,
+  rt: ResolvedWorkspaceFilesRuntime,
+): Promise<boolean> {
   try {
     const candidateBytes = Buffer.concat([
-      withTrailingSeparator(rootBytes),
-      Buffer.from(relPath.replaceAll('/', sep)),
+      withTrailingSeparator(rootBytes, rt),
+      Buffer.from(relPath.replaceAll('/', rt.sep)),
     ]);
-    const resolved = await canonicalPath(candidateBytes);
-    assertContained(rootBytes, resolved);
-    const stats = await stat(resolved, { bigint: true });
+    const resolved = await canonicalPath(candidateBytes, rt);
+    assertContained(rootBytes, resolved, rt.platform, rt.sep);
+    const stats = await rt.stat(resolved, { bigint: true });
     return stats.isFile();
   } catch {
     return false;
@@ -619,7 +838,8 @@ export async function searchWorkspaceFiles(
   rawQuery?: string,
   options: SearchWorkspaceFilesOptions = {},
 ): Promise<WorkspaceFileSearchResponse> {
-  const baseSubpath = relativePath(options.path ?? '');
+  const rt = resolveRuntime(options.runtime);
+  const baseSubpath = relativePath(options.path ?? '', false, rt.platform);
   const limit = boundedLimit(options.limit, DEFAULT_SEARCH_LIMIT, HARD_SEARCH_LIMIT);
 
   if (typeof rawQuery === 'string' && (rawQuery.length > MAX_SEARCH_QUERY_LENGTH || /\p{Cc}/u.test(rawQuery))) {
@@ -627,7 +847,7 @@ export async function searchWorkspaceFiles(
   }
 
   try {
-    const target = await resolveTarget(scope.rootPath, baseSubpath);
+    const target = await resolveTarget(scope.rootPath, baseSubpath, rt);
     requireDirectory(target.stats);
     const rootPath = target.rootBytes.toString('utf8');
     const query = (rawQuery ?? '').trim();
@@ -648,10 +868,10 @@ export async function searchWorkspaceFiles(
     let rawPaths: string[];
     let sourceTruncated = false;
 
-    const gitResult = await runGitLsFiles(targetDirPath, options.signal);
+    const gitResult = await runGitLsFiles(targetDirPath, rt.platform, options.signal);
     if ('fallback' in gitResult) {
       source = 'walk';
-      const walked = await walkWorkspaceFilesForSearch(target.rootBytes, target.targetBytes, options.signal);
+      const walked = await walkWorkspaceFilesForSearch(target.rootBytes, target.targetBytes, rt, options.signal);
       rawPaths = walked.paths;
       sourceTruncated = walked.truncated;
     } else {
@@ -684,7 +904,7 @@ export async function searchWorkspaceFiles(
       if (options.signal?.aborted) throw createAbortError();
       const batch = ranked.slice(offset, offset + SEARCH_VERIFY_BATCH_SIZE);
       const checks = await Promise.all(
-        batch.map((candidate) => isSafeSearchFileMatch(target.rootBytes, candidate.path)),
+        batch.map((candidate) => isSafeSearchFileMatch(target.rootBytes, candidate.path, rt)),
       );
       for (let i = 0; i < batch.length; i += 1) {
         if (!checks[i]) continue;

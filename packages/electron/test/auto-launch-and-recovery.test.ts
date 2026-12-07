@@ -1,14 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({
   app: {
     name: '24hours',
     isPackaged: true,
-    getAppPath: vi.fn(() => '/opt/mock-24hours/packages/electron'),
+    getAppPath: vi.fn(() => resolve('/opt/mock-24hours/packages/electron')),
     getPath: vi.fn(() => tmpdir()),
     getLoginItemSettings: vi.fn(() => ({ openAtLogin: false, wasOpenedAtLogin: false })),
     setLoginItemSettings: vi.fn(),
@@ -114,20 +114,21 @@ describe('Cross-platform auto-launch, --hidden detection & desktop config launch
     expect(getLoginItemSettings).toHaveBeenLastCalledWith({ args: [HIDDEN_LAUNCH_ARG] });
 
     // Unpackaged Windows/macOS launch preserves absolute app entry arg before --hidden
+    const unpackagedWinAppPath = resolve('/opt/dev/24hours/packages/electron');
     applyLaunchAtLoginSetting(true, {
       platform: 'win32',
       isPackaged: false,
-      appPath: '/opt/dev/24hours/packages/electron',
+      appPath: unpackagedWinAppPath,
       setLoginItemSettings,
       getLoginItemSettings,
     });
     expect(setLoginItemSettings).toHaveBeenLastCalledWith({
       openAtLogin: true,
       openAsHidden: true,
-      args: ['/opt/dev/24hours/packages/electron', HIDDEN_LAUNCH_ARG],
+      args: [unpackagedWinAppPath, HIDDEN_LAUNCH_ARG],
     });
     expect(getLoginItemSettings).toHaveBeenLastCalledWith({
-      args: ['/opt/dev/24hours/packages/electron', HIDDEN_LAUNCH_ARG],
+      args: [unpackagedWinAppPath, HIDDEN_LAUNCH_ARG],
     });
 
     // Readback mismatch throws a clear error (e.g. macOS SMAppService requires-approval)
@@ -224,23 +225,24 @@ describe('Cross-platform auto-launch, --hidden detection & desktop config launch
     expect(readFileSync(expectedPath, 'utf8')).toContain('Exec=/usr/bin/24hours --hidden');
 
     // Unpackaged Linux source launch preserves the app entry arg before --hidden
+    const unpackagedLinuxAppPath = resolve(tempDir, 'My Workspace', 'packages', 'electron');
     expect(
       resolveAutoLaunchArgs({
         isPackaged: false,
-        appPath: '/opt/dev/My Workspace/packages/electron',
+        appPath: unpackagedLinuxAppPath,
         env: {},
       }),
-    ).toEqual(['/opt/dev/My Workspace/packages/electron', '--hidden']);
+    ).toEqual([unpackagedLinuxAppPath, '--hidden']);
     applyLaunchAtLoginSetting(true, {
       platform: 'linux',
       isPackaged: false,
-      appPath: '/opt/dev/My Workspace/packages/electron',
+      appPath: unpackagedLinuxAppPath,
       env: { XDG_CONFIG_HOME: xdgDir },
       homeDir,
       execPath: '/opt/dev/node_modules/electron/dist/electron',
     });
     expect(readFileSync(expectedPath, 'utf8')).toContain(
-      'Exec=/opt/dev/node_modules/electron/dist/electron "/opt/dev/My Workspace/packages/electron" --hidden',
+      `Exec=/opt/dev/node_modules/electron/dist/electron ${escapeDesktopExecArg(unpackagedLinuxAppPath)} --hidden`,
     );
 
     // Write failure when XDG_CONFIG_HOME is blocked by a regular file throws a clear error
