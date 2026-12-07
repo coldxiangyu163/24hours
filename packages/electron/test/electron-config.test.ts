@@ -1825,10 +1825,33 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
     decryptLocked = true;
     const lockedAgain = loadDesktopConfig(configPath, { tokenCrypto: fakeCrypto });
 
-    // 1) Explicit clear on ssh_a via upsertMachineInConfig while locked
-    const clearedSsh = upsertMachineInConfig(lockedAgain, {
+    // 0) Renaming same-target SSH & active HTTP machines while locked WITHOUT passing authToken MUST preserve disk ciphertext
+    const renamedSsh = upsertMachineInConfig(lockedAgain, {
       id: 'ssh_a',
-      name: 'SSH A',
+      name: 'SSH A Renamed',
+      kind: 'ssh',
+      sshTarget: 'dev@box-a.internal',
+      sshPort: 2222,
+      remotePort: 24042,
+    });
+    const renamedHttp = upsertMachineInConfig(renamedSsh.config, {
+      id: 'http_a',
+      name: 'HTTP A Renamed',
+      kind: 'http',
+      url: 'https://host-a.example.com:24042',
+    });
+    saveDesktopConfig(renamedHttp.config, configPath, { tokenCrypto: fakeCrypto });
+    const afterLockedRename = JSON.parse(readFileSync(configPath, 'utf8')) as DesktopConfig;
+    expect(afterLockedRename.machines.find((m) => m.id === 'ssh_a')?.name).toBe('SSH A Renamed');
+    expect(afterLockedRename.machines.find((m) => m.id === 'ssh_a')?.authToken).toBe(origSshCipher);
+    expect(afterLockedRename.machines.find((m) => m.id === 'http_a')?.name).toBe('HTTP A Renamed');
+    expect(afterLockedRename.machines.find((m) => m.id === 'http_a')?.authToken).toBe(origHttpCipher);
+    expect(afterLockedRename.daemon.authToken).toBe(origDaemonCipher);
+
+    // 1) Explicit clear on ssh_a via upsertMachineInConfig (`authToken: ''`) while locked erases disk ciphertext
+    const clearedSsh = upsertMachineInConfig(renamedHttp.config, {
+      id: 'ssh_a',
+      name: 'SSH A Renamed',
       kind: 'ssh',
       sshTarget: 'dev@box-a.internal',
       sshPort: 2222,

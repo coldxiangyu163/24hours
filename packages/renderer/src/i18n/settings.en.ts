@@ -560,7 +560,7 @@ export const SETTINGS_EN = {
   'settings.squad.autoApproveHint':
     'Passes {flags} to skip interactive approval prompts (may allow external actions subject to CLI policy; use only in trusted workspaces). Permission and auto-approve changes take effect on next pane restart.',
   'settings.squad.autoApproveDisabledReadOnly':
-    'Blocked for read-only panes — switch permission scope to workspace-write to enable',
+    'Blocked for read-only panes — switch permission scope to workspace-write to enable. Permission changes take effect on the next pane restart.',
   'settings.squad.autoApproveDisabledUnsupported':
     'Selected adapter ({adapter}) has no autonomous auto-approve flag',
   'settings.squad.autoApproveBadge': 'Auto-approve',

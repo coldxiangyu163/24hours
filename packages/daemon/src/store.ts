@@ -1849,10 +1849,13 @@ export class DaemonStore {
         : req.autoApprove !== undefined
           ? req.autoApprove === true
           : existing.autoApprove === true;
+    const autoApproveChanged =
+      req.autoApprove !== undefined &&
+      (req.autoApprove === true) !== (existing.autoApprove === true);
     const autoApproveSource: PaneAutoApproveSource =
       permissionScope === 'read-only'
         ? 'default'
-        : req.autoApprove !== undefined
+        : autoApproveChanged
           ? 'user'
           : existingAutoApproveSource;
     const autoRestart = req.autoRestart ?? existing.autoRestart;

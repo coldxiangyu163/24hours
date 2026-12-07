@@ -856,9 +856,22 @@ export function upsertMachineInConfig(
   const normalized = normalizeMachineSaveInput(input, existing, existingIds);
 
   const sameTarget = Boolean(existing && !hasMachineTargetChanged(existing, normalized));
+  const hasExplicitAuthTokenField =
+    Object.prototype.hasOwnProperty.call(input, 'authToken') && input.authToken !== undefined;
+  const preserveLockedUndecryptable = Boolean(
+    !normalized.authToken &&
+      sameTarget &&
+      !hasExplicitAuthTokenField &&
+      existing &&
+      loadedUndecryptableCiphertexts.has(existing),
+  );
   if (!normalized.authToken) {
-    // Explicit machine save with empty/absent authToken clears any persisted ciphertext.
-    explicitlyClearedTokenTargets.add(normalized);
+    if (preserveLockedUndecryptable) {
+      copyTokenMetadataIfUnchanged(existing, normalized, true, undefined);
+    } else {
+      // Explicit machine save with empty authToken, unlocked clear, or target change clears persisted ciphertext.
+      explicitlyClearedTokenTargets.add(normalized);
+    }
   } else {
     copyTokenMetadataIfUnchanged(existing, normalized, sameTarget, normalized.authToken);
   }
@@ -876,7 +889,11 @@ export function upsertMachineInConfig(
       authToken: normalized.authToken,
     };
     if (!normalized.authToken) {
-      explicitlyClearedTokenTargets.add(nextDaemon);
+      if (preserveLockedUndecryptable) {
+        copyTokenMetadataIfUnchanged(existing, nextDaemon, true, undefined);
+      } else {
+        explicitlyClearedTokenTargets.add(nextDaemon);
+      }
     } else {
       copyTokenMetadataIfUnchanged(existing, nextDaemon, sameTarget, normalized.authToken);
     }

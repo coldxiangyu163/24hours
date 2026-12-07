@@ -2035,7 +2035,9 @@ describe('Explicit pane autoApprove flag, SQLite v16 migration & read-only hard 
       expect.arrayContaining(['-a', 'never']),
     );
 
-    // Workspace created directly with `trustRepoConfig: true` ALSO tags repo_trust and rolls back on revoke
+    // Workspace created directly with `trustRepoConfig: true` ALSO tags repo_trust,
+    // preserves `repo_trust` when an unrelated edit (e.g. pane rename) echoes unchanged `autoApprove: true`,
+    // and rolls back cleanly on trust revoke.
     const directTrustedWs = daemon.store.createWorkspace({
       name: 'Direct Trusted',
       repoPath: trustCycleRepo,
@@ -2043,9 +2045,17 @@ describe('Explicit pane autoApprove flag, SQLite v16 migration & read-only hard 
     });
     const directRepoDev = directTrustedWs.panes.find((p) => p.name === 'DevRepo')!;
     expect(directRepoDev.autoApprove).toBe(true);
+    const renamedDirectRepoDev = daemon.store.updatePane(directTrustedWs.id, directRepoDev.id, {
+      name: 'DevRepo Renamed',
+      autoApprove: true,
+    })!;
+    expect(renamedDirectRepoDev.name).toBe('DevRepo Renamed');
+    expect(renamedDirectRepoDev.autoApprove).toBe(true);
     const directRevoked = daemon.store.setWorkspaceRepoConfigTrust(directTrustedWs.id, false)!;
-    expect(directRevoked.workspace.panes.find((p) => p.id === directRepoDev.id)?.autoApprove).toBe(
-      false,
+    const directRevokedDev = directRevoked.workspace.panes.find((p) => p.id === directRepoDev.id)!;
+    expect(directRevokedDev.autoApprove).toBe(false);
+    expect(daemon.ptyManager.resolveSpawnSpecForPane(directRevokedDev).args).not.toContain(
+      '--dangerously-skip-permissions',
     );
   });
 });

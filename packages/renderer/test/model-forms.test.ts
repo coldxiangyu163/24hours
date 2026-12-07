@@ -724,6 +724,7 @@ describe('workspace pane model overrides', () => {
     expect(toggle().disabled).toBe(true);
     expect(toggle().getAttribute('aria-checked')).toBe('false');
     expect(hint().toLowerCase()).toContain('read-only');
+    expect(hint().toLowerCase()).toContain('restart');
 
     // Switching back to workspace-write re-enables toggle (stays unchecked until explicitly toggled on)
     await act(async () => {
