@@ -38,10 +38,16 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Typecheck
         run: pnpm typecheck
-      - name: Test
+      - name: Test (POSIX)
+        if: runner.os != 'Windows'
         env:
           DISPLAY: ''
           WAYLAND_DISPLAY: ''
         run: pnpm test
+      # Windows skips legacy POSIX /bin/sh & bash integration suites via test:win
+      # while still running full 5-package typecheck and build.
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        run: pnpm test:win
       - name: Build
         run: pnpm build

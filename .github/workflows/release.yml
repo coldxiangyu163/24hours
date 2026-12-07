@@ -39,11 +39,17 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Typecheck
         run: pnpm typecheck
-      - name: Test
+      - name: Test (POSIX)
+        if: runner.os != 'Windows'
         env:
           DISPLAY: ''
           WAYLAND_DISPLAY: ''
         run: pnpm test
+      # Windows skips legacy POSIX /bin/sh & bash integration suites via test:win
+      # while still running full 5-package typecheck and build.
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        run: pnpm test:win
       - name: Build
         run: pnpm build
 
@@ -88,11 +94,14 @@ jobs:
         with:
           name: release-${{ matrix.artifact }}
           path: |
-            release/**/*.AppImage
-            release/**/*.deb
-            release/**/*.dmg
-            release/**/*.zip
-            release/**/*.exe
+            release/*/*.AppImage
+            release/*/*.deb
+            release/*/*.dmg
+            release/*/*.zip
+            release/*/*.exe
+            !release/**/win-unpacked/**
+            !release/**/linux-unpacked/**
+            !release/**/mac*/**
           if-no-files-found: error
 
   release:
@@ -113,7 +122,20 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p assets
-          find dist-release -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' -o -name '*.zip' -o -name '*.exe' \) -exec cp -v {} assets/ \;
+          while IFS= read -r -d '' file; do
+            base="$(basename "$file")"
+            if [[ -e "assets/${base}" ]]; then
+              echo "Duplicate release asset filename detected: ${base}" >&2
+              exit 1
+            fi
+            cp -v "$file" "assets/${base}"
+          done < <(
+            find dist-release \
+              -maxdepth 3 \
+              \( -type d \( -name 'win-unpacked' -o -name 'linux-unpacked' -o -name 'mac*' \) -prune \) -o \
+              -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' -o -name '*.zip' -o -name '*.exe' \) \
+              -print0
+          )
           test -n "$(ls -A assets)"
           (
             cd assets
@@ -131,6 +153,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
@@ -138,8 +161,8 @@ jobs:
           if [[ "${TAG}" == *-* ]]; then
             FLAGS+=(--prerelease)
           fi
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" assets/* --clobber
+          if gh release view "${TAG}" --repo "${GH_REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" assets/* --repo "${GH_REPO}" --clobber
           else
-            gh release create "${TAG}" assets/* --title "${TAG}" "${FLAGS[@]}"
+            gh release create "${TAG}" assets/* --repo "${GH_REPO}" --title "${TAG}" "${FLAGS[@]}"
           fi

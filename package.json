@@ -28,6 +28,7 @@
     "build": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/cli build && pnpm --filter @24hours/daemon build && pnpm --filter @24hours/renderer build && pnpm --filter @24hours/electron build",
     "typecheck": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/cli build && pnpm --filter @24hours/daemon build && pnpm -r --if-present typecheck",
     "test": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/cli build && vitest run",
+    "test:win": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/cli build && vitest run packages/shared packages/renderer packages/daemon/test/workspace-files.test.ts packages/electron/test --exclude packages/electron/test/scripts-24hours.test.ts --exclude packages/electron/test/ssh-config-and-machines-config.test.ts",
     "smoke:toolchain": "node scripts/verify-toolchain.mjs",
     "install:cli": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/cli build && node packages/cli/dist/index.js install-bin",
     "install:skill": "pnpm --filter @24hours/shared build && pnpm --filter @24hours/cli build && node packages/cli/dist/index.js skill install",

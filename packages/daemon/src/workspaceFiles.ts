@@ -188,35 +188,48 @@ function filesystemError(error: unknown, root = false): DaemonHttpError {
   return new DaemonHttpError(500, 'INTERNAL_ERROR', 'The workspace path could not be read.');
 }
 
+function normalizeWindowsPathForContainment(value: Buffer): string {
+  let normalized = value.toString('utf8').replaceAll('/', '\\');
+  if (/^\\\\\?\\UNC\\/i.test(normalized)) {
+    normalized = `\\\\${normalized.slice(8)}`;
+  } else if (normalized.startsWith('\\\\?\\')) {
+    normalized = normalized.slice(4);
+  }
+  // Normalize only the Windows drive-letter prefix (e.g. c: -> C:); keep directory/file
+  // segments strictly case-sensitive so case-sensitive NTFS directories cannot collide.
+  normalized = normalized.replace(/^[a-zA-Z]:/, (drive) => drive.toUpperCase());
+  if (normalized.length > 3 && normalized.endsWith('\\')) {
+    normalized = normalized.replace(/\\+$/, '');
+  }
+  return normalized;
+}
+
 export function assertContained(
   root: Buffer,
   targetPath: Buffer,
   targetPlatform: NodeJS.Platform = platform(),
   pathSep: string = sep,
 ): void {
-  if (isCaseInsensitivePlatform(targetPlatform)) {
-    const normalize = (value: Buffer): string => {
-      const text = value.toString('utf8');
-      const unified = targetPlatform === 'win32' ? text.replaceAll('/', '\\') : text;
-      return unified.toLowerCase();
-    };
-    const sepChar = targetPlatform === 'win32' ? '\\' : pathSep;
-    const rootNorm = normalize(root);
-    const targetNorm = normalize(targetPath);
+  if (targetPlatform === 'win32') {
+    const rootNorm = normalizeWindowsPathForContainment(root);
+    const targetNorm = normalizeWindowsPathForContainment(targetPath);
     if (targetNorm === rootNorm) return;
-    const rootPrefix = rootNorm.endsWith(sepChar) ? rootNorm : `${rootNorm}${sepChar}`;
+    const rootPrefix = rootNorm.endsWith('\\') ? rootNorm : `${rootNorm}\\`;
     if (!targetNorm.startsWith(rootPrefix)) {
       throw new DaemonHttpError(403, 'PATH_OUTSIDE_WORKSPACE', 'The path points outside the workspace.');
     }
     const relTail = targetNorm.slice(rootPrefix.length);
-    for (const segment of relTail.split(sepChar)) {
-      if (segment === '.git') {
+    for (const segment of relTail.split('\\')) {
+      if (isDotGitSegment(segment, targetPlatform)) {
         throw new DaemonHttpError(403, 'PATH_OUTSIDE_WORKSPACE', 'The path points outside the workspace.');
       }
     }
     return;
   }
 
+  // Linux & macOS: realpath already returns the canonical on-disk casing, so enforce strict
+  // case-sensitive prefix containment (safe on both case-insensitive and case-sensitive APFS/POSIX
+  // volumes) while keeping fail-closed case-insensitive .git/.GIT segment blocking on darwin.
   const sepByte = pathSep.charCodeAt(0);
   if (targetPath.equals(root)) return;
   if (

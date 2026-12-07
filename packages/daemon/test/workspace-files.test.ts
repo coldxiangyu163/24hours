@@ -934,7 +934,12 @@ describe('cross-platform workspaceFiles directory listing & security boundaries 
     expect((caught as DaemonHttpError).code).toBe(code);
   }
 
-  it.each(['linux', 'darwin', 'win32'] as const)(
+  // Real-FS Linux listing relies on /proc/self/fd verification; only simulate 'linux'
+  // on Linux hosts while always exercising both non-Linux branches ('darwin', 'win32').
+  const realFsListingPlatforms =
+    process.platform === 'linux' ? (['linux', 'darwin', 'win32'] as const) : (['darwin', 'win32'] as const);
+
+  it.each(realFsListingPlatforms)(
     'lists directories with stable ordering, truncation, and platform-appropriate open behavior on %s',
     async (targetPlatform) => {
       const { repoPath, scope } = createFixtureRepo();
@@ -1120,50 +1125,94 @@ describe('cross-platform workspaceFiles directory listing & security boundaries 
     },
   );
 
-  it('enforces case-insensitive containment & .git boundaries in assertContained on darwin and win32', () => {
-    // Windows drive/path case normalization & boundary separator check
-    expect(() =>
-      assertContained(
-        Buffer.from('C:\\Users\\Dev\\Repo'),
-        Buffer.from('c:\\users\\dev\\repo\\src\\App.tsx'),
-        'win32',
-        '\\',
-      ),
-    ).not.toThrow();
-    expect(() =>
-      assertContained(
-        Buffer.from('C:\\Users\\Dev\\Repo'),
-        Buffer.from('C:\\Users\\Dev\\Repo-Sibling\\secret.txt'),
-        'win32',
-        '\\',
-      ),
-    ).toThrow(DaemonHttpError);
-    expect(() =>
-      assertContained(
-        Buffer.from('C:\\Users\\Dev\\Repo'),
-        Buffer.from('c:\\users\\dev\\repo\\Sub\\.GIT\\config'),
-        'win32',
-        '\\',
-      ),
-    ).toThrow(DaemonHttpError);
+  it('enforces strict canonical containment, Windows drive/extended-prefix normalization, and .git boundaries in assertContained', () => {
+    const expectOutside = (
+      root: string,
+      target: string,
+      targetPlatform: NodeJS.Platform,
+      pathSep: string,
+    ) => {
+      let caught: unknown;
+      try {
+        assertContained(Buffer.from(root), Buffer.from(target), targetPlatform, pathSep);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(DaemonHttpError);
+      expect((caught as DaemonHttpError).statusCode).toBe(403);
+      expect((caught as DaemonHttpError).code).toBe('PATH_OUTSIDE_WORKSPACE');
+    };
 
-    // macOS case-insensitive APFS boundary check
+    // Windows: normalize drive-letter casing, separators, and \\?\ / \\?\UNC\ prefixes only
     expect(() =>
       assertContained(
-        Buffer.from('/Users/dev/Repo'),
-        Buffer.from('/users/dev/repo/packages/app.ts'),
-        'darwin',
-        '/',
+        Buffer.from('C:\\Users\\Dev\\Repo'),
+        Buffer.from('c:\\Users\\Dev\\Repo\\src\\App.tsx'),
+        'win32',
+        '\\',
       ),
     ).not.toThrow();
     expect(() =>
       assertContained(
+        Buffer.from('C:\\Users\\Dev\\Repo'),
+        Buffer.from('\\\\?\\c:\\Users\\Dev\\Repo\\src\\App.tsx'),
+        'win32',
+        '\\',
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertContained(
+        Buffer.from('\\\\?\\C:\\Users\\Dev\\Repo'),
+        Buffer.from('c:/Users/Dev/Repo/src/App.tsx'),
+        'win32',
+        '\\',
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertContained(
+        Buffer.from('\\\\?\\UNC\\server\\share\\Repo'),
+        Buffer.from('\\\\server\\share\\Repo\\src\\App.tsx'),
+        'win32',
+        '\\',
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertContained(
+        Buffer.from('C:\\'),
+        Buffer.from('c:\\src\\App.tsx'),
+        'win32',
+        '\\',
+      ),
+    ).not.toThrow();
+
+    // Windows: case-sensitive NTFS sibling directories MUST NOT collide; sibling prefixes & .GIT remain blocked
+    expectOutside('C:\\Users\\Dev\\repo', 'C:\\Users\\Dev\\Repo\\secret.txt', 'win32', '\\');
+    expectOutside('C:\\Users\\Dev\\Repo', 'C:\\Users\\Dev\\Repo-Sibling\\secret.txt', 'win32', '\\');
+    expectOutside('C:\\Users\\Dev\\Repo', '\\\\?\\c:\\Users\\Dev\\Repo\\Sub\\.GIT\\config', 'win32', '\\');
+
+    // macOS: strict case-sensitive canonical prefix (safe on case-sensitive APFS) + case-insensitive .git blocking
+    expect(() =>
+      assertContained(
         Buffer.from('/Users/dev/Repo'),
-        Buffer.from('/Users/dev/Repo/.Git/HEAD'),
+        Buffer.from('/Users/dev/Repo/packages/app.ts'),
         'darwin',
         '/',
       ),
-    ).toThrow(DaemonHttpError);
+    ).not.toThrow();
+    expectOutside('/Users/dev/repo', '/Users/dev/Repo/secret.txt', 'darwin', '/');
+    expectOutside('/Users/dev/Repo', '/Users/dev/Repo/.Git/HEAD', 'darwin', '/');
+
+    // Linux: strict case-sensitive canonical prefix + .git blocking
+    expect(() =>
+      assertContained(
+        Buffer.from('/tmp/repo'),
+        Buffer.from('/tmp/repo/src/index.ts'),
+        'linux',
+        '/',
+      ),
+    ).not.toThrow();
+    expectOutside('/tmp/repo', '/tmp/Repo/secret.txt', 'linux', '/');
+    expectOutside('/tmp/repo', '/tmp/repo/.git/config', 'linux', '/');
   });
 
   it.each(['darwin', 'win32'] as const)(
