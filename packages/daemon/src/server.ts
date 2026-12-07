@@ -1957,6 +1957,18 @@ export async function startDaemonServer(
               );
               return;
             }
+            const effectiveScope = validated.data.permissionScope ?? pane.permissionScope;
+            if (validated.data.autoApprove === true && effectiveScope === 'read-only') {
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                'autoApprove cannot be enabled when permissionScope is "read-only".',
+                ['autoApprove cannot be enabled when permissionScope is "read-only".'],
+                corsHeaders,
+              );
+              return;
+            }
             const updated = store.updatePane(workspaceId, paneId, validated.data);
             if (!updated) {
               sendError(

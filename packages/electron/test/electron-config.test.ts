@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -135,10 +135,15 @@ import {
 } from '../src/main/backgroundAlerts.js';
 import {
   DEFAULT_DESKTOP_CONFIG,
+  ENCRYPTED_TOKEN_PREFIX,
+  isEncryptedAuthToken,
   loadDesktopConfig,
   normalizeDaemonTargetConfig,
   saveDesktopConfig,
+  syncConfigWithLegacyDaemonTarget,
+  upsertMachineInConfig,
   type DesktopConfig,
+  type TokenStorageCrypto,
 } from '../src/main/config.js';
 import { DaemonBridge } from '../src/main/daemonBridge.js';
 import {
@@ -1449,5 +1454,464 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
     expect(publishStep?.env?.GH_REPO).toBe('${{ github.repository }}');
     expect(publishStep?.env?.GH_TOKEN).toBe('${{ secrets.GITHUB_TOKEN }}');
     expect(publishStep?.run).toContain('--repo "${GH_REPO}"');
+  });
+
+  it('encrypts authTokens via safeStorage on disk, migrates legacy plaintext, and preserves undecryptable ciphertexts in headless/locked-keyring mode', () => {
+    const configPath = join(tempDir, 'secure-desktop-config.json');
+    let keyringAvailable = true;
+    let decryptLocked = false;
+
+    const fakeCrypto: TokenStorageCrypto = {
+      isEncryptionAvailable: () => keyringAvailable,
+      encryptString: (plainText: string) => Buffer.from(`sealed::${plainText}`, 'utf8'),
+      decryptString: (encrypted: Buffer) => {
+        if (decryptLocked) {
+          throw new Error('OS keyring is locked');
+        }
+        const decoded = encrypted.toString('utf8');
+        if (!decoded.startsWith('sealed::')) {
+          throw new Error('Invalid ciphertext');
+        }
+        return decoded.slice('sealed::'.length);
+      },
+    };
+
+    // 1. Save with keyring available: encrypts daemon.authToken + all machines[*].authToken on disk without mutating caller object
+    const initialConfig: DesktopConfig = {
+      ...structuredClone(DEFAULT_DESKTOP_CONFIG),
+      daemon: {
+        mode: 'remote',
+        url: 'https://remote.example.com:24042',
+        authToken: 'daemon-top-secret-token',
+        host: '127.0.0.1',
+        port: 24042,
+      },
+      machines: [
+        {
+          id: 'local',
+          name: 'Local',
+          kind: 'local',
+          host: '127.0.0.1',
+          port: 24042,
+          authToken: 'local-secret-token',
+        },
+        {
+          id: 'ssh_box',
+          name: 'SSH Box',
+          kind: 'ssh',
+          sshTarget: 'dev@box.internal',
+          remotePort: 24042,
+          authToken: 'ssh-secret-token',
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+        {
+          id: 'http_api',
+          name: 'Remote API',
+          kind: 'http',
+          url: 'https://remote.example.com:24042',
+          authToken: 'daemon-top-secret-token',
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ],
+      activeMachineId: 'http_api',
+    };
+
+    saveDesktopConfig(initialConfig, configPath, { tokenCrypto: fakeCrypto });
+
+    // Caller object remains plaintext in memory
+    expect(initialConfig.daemon.authToken).toBe('daemon-top-secret-token');
+    expect(initialConfig.machines[1]?.authToken).toBe('ssh-secret-token');
+
+    // Disk file contains ZERO plaintext tokens and uses enc:v1: ciphertext prefix
+    const rawOnDisk = readFileSync(configPath, 'utf8');
+    expect(rawOnDisk).not.toContain('daemon-top-secret-token');
+    expect(rawOnDisk).not.toContain('local-secret-token');
+    expect(rawOnDisk).not.toContain('ssh-secret-token');
+    const diskJson = JSON.parse(rawOnDisk) as DesktopConfig;
+    expect(isEncryptedAuthToken(diskJson.daemon.authToken)).toBe(true);
+    expect(diskJson.daemon.authToken?.startsWith(ENCRYPTED_TOKEN_PREFIX)).toBe(true);
+    expect(isEncryptedAuthToken(diskJson.machines[0]?.authToken)).toBe(true);
+    expect(isEncryptedAuthToken(diskJson.machines[1]?.authToken)).toBe(true);
+    expect(isEncryptedAuthToken(diskJson.machines[2]?.authToken)).toBe(true);
+    if (process.platform !== 'win32') {
+      expect(statSync(configPath).mode & 0o777).toBe(0o600);
+    }
+
+    // Load with keyring available transparently decrypts all tokens
+    const loaded = loadDesktopConfig(configPath, { tokenCrypto: fakeCrypto });
+    expect(loaded.daemon.authToken).toBe('daemon-top-secret-token');
+    expect(loaded.machines.find((m) => m.id === 'local')?.authToken).toBe('local-secret-token');
+    expect(loaded.machines.find((m) => m.id === 'ssh_box')?.authToken).toBe('ssh-secret-token');
+    expect(loaded.machines.find((m) => m.id === 'http_api')?.authToken).toBe('daemon-top-secret-token');
+
+    // 2. Headless / no-keyring mode: loads undecryptable tokens as undefined (never raw enc:v1:...),
+    //    allows saving unrelated preferences + new machines, and PRESERVES all existing encrypted tokens on disk!
+    keyringAvailable = false;
+    const headlessLoaded = loadDesktopConfig(configPath, { tokenCrypto: fakeCrypto });
+    expect(headlessLoaded.daemon.authToken).toBeUndefined();
+    expect(headlessLoaded.machines.find((m) => m.id === 'local')?.authToken).toBeUndefined();
+    expect(headlessLoaded.machines.find((m) => m.id === 'ssh_box')?.authToken).toBeUndefined();
+    expect(headlessLoaded.machines.find((m) => m.id === 'http_api')?.authToken).toBeUndefined();
+
+    // Save unrelated preference change + new machine while headless
+    saveDesktopConfig(
+      {
+        ...headlessLoaded,
+        locale: 'zh-CN',
+        minimizeToTrayOnClose: false,
+        machines: [
+          ...headlessLoaded.machines,
+          {
+            id: 'ssh_new',
+            name: 'Headless Box',
+            kind: 'ssh',
+            sshTarget: 'dev@headless.internal',
+            remotePort: 24042,
+            authToken: 'headless-plain-token',
+            createdAt: 2000,
+            updatedAt: 2000,
+          },
+        ],
+      },
+      configPath,
+      { tokenCrypto: fakeCrypto },
+    );
+
+    const diskAfterHeadless = JSON.parse(readFileSync(configPath, 'utf8')) as DesktopConfig;
+    expect(diskAfterHeadless.locale).toBe('zh-CN');
+    expect(diskAfterHeadless.minimizeToTrayOnClose).toBe(false);
+    // Existing ciphertexts MUST survive intact!
+    expect(diskAfterHeadless.daemon.authToken).toBe(diskJson.daemon.authToken);
+    expect(diskAfterHeadless.machines.find((m) => m.id === 'local')?.authToken).toBe(
+      diskJson.machines[0]?.authToken,
+    );
+    expect(diskAfterHeadless.machines.find((m) => m.id === 'ssh_box')?.authToken).toBe(
+      diskJson.machines[1]?.authToken,
+    );
+    expect(diskAfterHeadless.machines.find((m) => m.id === 'http_api')?.authToken).toBe(
+      diskJson.machines[2]?.authToken,
+    );
+    // Newly added machine token saved via safe degraded plaintext fallback
+    expect(diskAfterHeadless.machines.find((m) => m.id === 'ssh_new')?.authToken).toBe(
+      'headless-plain-token',
+    );
+    if (process.platform !== 'win32') {
+      expect(statSync(configPath).mode & 0o777).toBe(0o600);
+    }
+
+    // 3. Locked keyring (isEncryptionAvailable() === true, decryptString throws): also preserves ciphertexts
+    keyringAvailable = true;
+    decryptLocked = true;
+    const lockedLoaded = loadDesktopConfig(configPath, { tokenCrypto: fakeCrypto });
+    expect(lockedLoaded.machines.find((m) => m.id === 'ssh_box')?.authToken).toBeUndefined();
+    saveDesktopConfig({ ...lockedLoaded, suspendWindowInTray: false }, configPath, {
+      tokenCrypto: fakeCrypto,
+    });
+    const diskAfterLocked = JSON.parse(readFileSync(configPath, 'utf8')) as DesktopConfig;
+    expect(diskAfterLocked.machines.find((m) => m.id === 'ssh_box')?.authToken).toBe(
+      diskJson.machines[1]?.authToken,
+    );
+
+    // 4. Keyring unlocked again: restores original encrypted tokens AND auto-migrates ssh_new plaintext to ciphertext!
+    decryptLocked = false;
+    const restored = loadDesktopConfig(configPath, { tokenCrypto: fakeCrypto });
+    expect(restored.daemon.authToken).toBe('daemon-top-secret-token');
+    expect(restored.machines.find((m) => m.id === 'ssh_box')?.authToken).toBe('ssh-secret-token');
+    expect(restored.machines.find((m) => m.id === 'ssh_new')?.authToken).toBe('headless-plain-token');
+
+    const rawAfterAutoMigration = readFileSync(configPath, 'utf8');
+    expect(rawAfterAutoMigration).not.toContain('headless-plain-token');
+    const diskAfterAutoMigration = JSON.parse(rawAfterAutoMigration) as DesktopConfig;
+    expect(
+      isEncryptedAuthToken(
+        diskAfterAutoMigration.machines.find((m) => m.id === 'ssh_new')?.authToken,
+      ),
+    ).toBe(true);
+
+    // 5. Intentional clear while keyring IS available removes the token cleanly from disk
+    const clearedMachines = restored.machines.map((m) =>
+      m.id === 'ssh_box' ? { ...m, authToken: undefined } : m,
+    );
+    saveDesktopConfig({ ...restored, machines: clearedMachines }, configPath, {
+      tokenCrypto: fakeCrypto,
+    });
+    const diskAfterClear = JSON.parse(readFileSync(configPath, 'utf8')) as DesktopConfig;
+    expect(diskAfterClear.machines.find((m) => m.id === 'ssh_box')?.authToken).toBeUndefined();
+
+    // 6. Pure legacy plaintext file auto-migrates to encrypted format on first load when keyring is available
+    const legacyPath = join(tempDir, 'legacy-plaintext-config.json');
+    writeFileSync(
+      legacyPath,
+      JSON.stringify(
+        {
+          daemon: {
+            mode: 'remote',
+            url: 'https://legacy.example.com:24042',
+            authToken: 'legacy-plain-secret',
+            host: '127.0.0.1',
+            port: 24042,
+          },
+          window: { width: 1440, height: 900, isMaximized: false },
+          minimizeToTrayOnClose: true,
+          suspendWindowInTray: true,
+          launchAtLogin: false,
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const legacyLoaded = loadDesktopConfig(legacyPath, { tokenCrypto: fakeCrypto });
+    expect(legacyLoaded.daemon.authToken).toBe('legacy-plain-secret');
+    expect(legacyLoaded.machines.find((m) => m.kind === 'http')?.authToken).toBe('legacy-plain-secret');
+    const migratedRaw = readFileSync(legacyPath, 'utf8');
+    expect(migratedRaw).not.toContain('legacy-plain-secret');
+    const migratedJson = JSON.parse(migratedRaw) as DesktopConfig;
+    expect(isEncryptedAuthToken(migratedJson.daemon.authToken)).toBe(true);
+    expect(isEncryptedAuthToken(migratedJson.machines.find((m) => m.kind === 'http')?.authToken)).toBe(
+      true,
+    );
+  });
+
+  it('enforces safeStorage target matching, explicit clearing under locked keyring, post-recovery unrelated saves, and no plaintext downgrade on keyring outage', () => {
+    const configPath = join(tempDir, 'keyring-transitions-config.json');
+    let keyringAvailable = true;
+    let decryptLocked = false;
+
+    const fakeCrypto: TokenStorageCrypto = {
+      isEncryptionAvailable: () => keyringAvailable,
+      encryptString: (plainText: string) => Buffer.from(`sealed::${plainText}`, 'utf8'),
+      decryptString: (encrypted: Buffer) => {
+        if (decryptLocked) {
+          throw new Error('OS keyring locked');
+        }
+        const decoded = encrypted.toString('utf8');
+        if (!decoded.startsWith('sealed::')) {
+          throw new Error('Invalid ciphertext');
+        }
+        return decoded.slice('sealed::'.length);
+      },
+    };
+
+    const seedConfig: DesktopConfig = {
+      ...structuredClone(DEFAULT_DESKTOP_CONFIG),
+      daemon: {
+        mode: 'remote',
+        url: 'https://host-a.example.com:24042',
+        authToken: 'token-host-a',
+        host: '127.0.0.1',
+        port: 24042,
+      },
+      machines: [
+        {
+          id: 'local',
+          name: 'Local',
+          kind: 'local',
+          host: '127.0.0.1',
+          port: 24042,
+          authToken: 'token-local',
+        },
+        {
+          id: 'ssh_a',
+          name: 'SSH A',
+          kind: 'ssh',
+          sshTarget: 'dev@box-a.internal',
+          sshPort: 2222,
+          remotePort: 24042,
+          authToken: 'token-ssh-a',
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+        {
+          id: 'http_a',
+          name: 'HTTP A',
+          kind: 'http',
+          url: 'https://host-a.example.com:24042',
+          authToken: 'token-host-a',
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ],
+      activeMachineId: 'http_a',
+    };
+
+    saveDesktopConfig(seedConfig, configPath, { tokenCrypto: fakeCrypto });
+    const baselineDisk = JSON.parse(readFileSync(configPath, 'utf8')) as DesktopConfig;
+    const origDaemonCipher = baselineDisk.daemon.authToken!;
+    const origLocalCipher = baselineDisk.machines.find((m) => m.id === 'local')!.authToken!;
+    const origSshCipher = baselineDisk.machines.find((m) => m.id === 'ssh_a')!.authToken!;
+    const origHttpCipher = baselineDisk.machines.find((m) => m.id === 'http_a')!.authToken!;
+    expect(isEncryptedAuthToken(origSshCipher)).toBe(true);
+    expect(isEncryptedAuthToken(origHttpCipher)).toBe(true);
+
+    // Scenario A: Loaded while locked -> keyring recovers -> saving unrelated window/locale MUST NOT delete untouched machines' ciphertexts
+    decryptLocked = true;
+    const lockedLoaded = loadDesktopConfig(configPath, { tokenCrypto: fakeCrypto });
+    expect(lockedLoaded.daemon.authToken).toBeUndefined();
+    expect(lockedLoaded.machines.find((m) => m.id === 'ssh_a')?.authToken).toBeUndefined();
+    expect(lockedLoaded.machines.find((m) => m.id === 'http_a')?.authToken).toBeUndefined();
+
+    // Keyring unlocks before unrelated window bounds save runs
+    decryptLocked = false;
+    saveDesktopConfig(
+      {
+        ...lockedLoaded,
+        window: { width: 1600, height: 1000, isMaximized: true },
+        locale: 'zh-CN',
+      },
+      configPath,
+      { tokenCrypto: fakeCrypto },
+    );
+    const afterRecoveryUnrelatedDisk = JSON.parse(readFileSync(configPath, 'utf8')) as DesktopConfig;
+    expect(afterRecoveryUnrelatedDisk.window.width).toBe(1600);
+    expect(afterRecoveryUnrelatedDisk.daemon.authToken).toBe(origDaemonCipher);
+    expect(afterRecoveryUnrelatedDisk.machines.find((m) => m.id === 'local')?.authToken).toBe(origLocalCipher);
+    expect(afterRecoveryUnrelatedDisk.machines.find((m) => m.id === 'ssh_a')?.authToken).toBe(origSshCipher);
+    expect(afterRecoveryUnrelatedDisk.machines.find((m) => m.id === 'http_a')?.authToken).toBe(origHttpCipher);
+
+    // Scenario B: Decrypted into memory -> keyring temporarily unavailable -> saving unrelated settings MUST keep enc:v1: ciphertext, NEVER downgrade to plaintext
+    const unlockedLoaded = loadDesktopConfig(configPath, { tokenCrypto: fakeCrypto });
+    expect(unlockedLoaded.daemon.authToken).toBe('token-host-a');
+    expect(unlockedLoaded.machines.find((m) => m.id === 'ssh_a')?.authToken).toBe('token-ssh-a');
+    expect(unlockedLoaded.machines.find((m) => m.id === 'local')?.authToken).toBe('token-local');
+
+    keyringAvailable = false;
+    saveDesktopConfig(
+      {
+        ...unlockedLoaded,
+        minimizeToTrayOnClose: false,
+        window: { width: 1280, height: 800, isMaximized: false },
+      },
+      configPath,
+      { tokenCrypto: fakeCrypto },
+    );
+    const rawAfterOutage = readFileSync(configPath, 'utf8');
+    expect(rawAfterOutage).not.toContain('token-host-a');
+    expect(rawAfterOutage).not.toContain('token-ssh-a');
+    expect(rawAfterOutage).not.toContain('token-local');
+    const diskAfterOutage = JSON.parse(rawAfterOutage) as DesktopConfig;
+    expect(diskAfterOutage.daemon.authToken).toBe(origDaemonCipher);
+    expect(diskAfterOutage.machines.find((m) => m.id === 'local')?.authToken).toBe(origLocalCipher);
+    expect(diskAfterOutage.machines.find((m) => m.id === 'ssh_a')?.authToken).toBe(origSshCipher);
+    expect(diskAfterOutage.machines.find((m) => m.id === 'http_a')?.authToken).toBe(origHttpCipher);
+
+    // Scenario C: Retargeting machine host/URL/port while keyring unavailable NEVER inherits old host's ciphertext
+    const headlessForRetarget = loadDesktopConfig(configPath, { tokenCrypto: fakeCrypto });
+    const retargetedDirect: DesktopConfig = {
+      ...headlessForRetarget,
+      machines: headlessForRetarget.machines.map((m) =>
+        m.id === 'ssh_a' && m.kind === 'ssh'
+          ? { ...m, sshTarget: 'dev@box-b.internal' }
+          : m.id === 'http_a' && m.kind === 'http'
+            ? { ...m, url: 'https://host-b.example.com:24042' }
+            : m.id === 'local' && m.kind === 'local'
+              ? { ...m, port: 24999 }
+              : m,
+      ),
+    };
+    saveDesktopConfig(retargetedDirect, configPath, { tokenCrypto: fakeCrypto });
+    const diskAfterRetarget = JSON.parse(readFileSync(configPath, 'utf8')) as DesktopConfig;
+    expect(diskAfterRetarget.machines.find((m) => m.id === 'ssh_a')?.authToken).toBeUndefined();
+    expect(diskAfterRetarget.machines.find((m) => m.id === 'http_a')?.authToken).toBeUndefined();
+    expect(diskAfterRetarget.machines.find((m) => m.id === 'local')?.authToken).toBeUndefined();
+
+    // Scenario D: Explicit clear via upsertMachineInConfig & setDaemonTarget while keyring is locked erases disk ciphertext permanently (never resurrects after unlock)
+    keyringAvailable = true;
+    decryptLocked = false;
+    saveDesktopConfig(seedConfig, configPath, { tokenCrypto: fakeCrypto });
+
+    decryptLocked = true;
+    const lockedAgain = loadDesktopConfig(configPath, { tokenCrypto: fakeCrypto });
+
+    // 0) Renaming same-target SSH & active HTTP machines while locked WITHOUT passing authToken MUST preserve disk ciphertext
+    const renamedSsh = upsertMachineInConfig(lockedAgain, {
+      id: 'ssh_a',
+      name: 'SSH A Renamed',
+      kind: 'ssh',
+      sshTarget: 'dev@box-a.internal',
+      sshPort: 2222,
+      remotePort: 24042,
+    });
+    const renamedHttp = upsertMachineInConfig(renamedSsh.config, {
+      id: 'http_a',
+      name: 'HTTP A Renamed',
+      kind: 'http',
+      url: 'https://host-a.example.com:24042',
+    });
+    saveDesktopConfig(renamedHttp.config, configPath, { tokenCrypto: fakeCrypto });
+    const afterLockedRename = JSON.parse(readFileSync(configPath, 'utf8')) as DesktopConfig;
+    expect(afterLockedRename.machines.find((m) => m.id === 'ssh_a')?.name).toBe('SSH A Renamed');
+    expect(afterLockedRename.machines.find((m) => m.id === 'ssh_a')?.authToken).toBe(origSshCipher);
+    expect(afterLockedRename.machines.find((m) => m.id === 'http_a')?.name).toBe('HTTP A Renamed');
+    expect(afterLockedRename.machines.find((m) => m.id === 'http_a')?.authToken).toBe(origHttpCipher);
+    expect(afterLockedRename.daemon.authToken).toBe(origDaemonCipher);
+
+    // 1) Explicit clear on ssh_a via upsertMachineInConfig (`authToken: ''`) while locked erases disk ciphertext
+    const clearedSsh = upsertMachineInConfig(renamedHttp.config, {
+      id: 'ssh_a',
+      name: 'SSH A Renamed',
+      kind: 'ssh',
+      sshTarget: 'dev@box-a.internal',
+      sshPort: 2222,
+      remotePort: 24042,
+      authToken: '',
+    });
+    saveDesktopConfig(clearedSsh.config, configPath, { tokenCrypto: fakeCrypto });
+    const afterExplicitSshClear = JSON.parse(readFileSync(configPath, 'utf8')) as DesktopConfig;
+    expect(afterExplicitSshClear.machines.find((m) => m.id === 'ssh_a')?.authToken).toBeUndefined();
+    // Untouched http_a & daemon remain intact
+    expect(afterExplicitSshClear.machines.find((m) => m.id === 'http_a')?.authToken).toBe(origHttpCipher);
+    expect(afterExplicitSshClear.daemon.authToken).toBe(origDaemonCipher);
+
+    // 2) Explicit clear on remote target via normalizeDaemonTargetConfig + syncConfigWithLegacyDaemonTarget while locked
+    const nextDaemonTarget = normalizeDaemonTargetConfig(
+      {
+        mode: 'remote',
+        url: 'https://host-a.example.com:24042',
+        authToken: '',
+      },
+      clearedSsh.config.daemon,
+    );
+    const syncedRemote = syncConfigWithLegacyDaemonTarget(clearedSsh.config, nextDaemonTarget);
+    saveDesktopConfig(syncedRemote.config, configPath, { tokenCrypto: fakeCrypto });
+    const afterExplicitDaemonClear = JSON.parse(readFileSync(configPath, 'utf8')) as DesktopConfig;
+    expect(afterExplicitDaemonClear.daemon.authToken).toBeUndefined();
+    expect(afterExplicitDaemonClear.machines.find((m) => m.id === 'http_a')?.authToken).toBeUndefined();
+    // Local machine remains untouched
+    expect(afterExplicitDaemonClear.machines.find((m) => m.id === 'local')?.authToken).toBe(origLocalCipher);
+
+    // Keyring unlocks -> cleared tokens MUST NOT resurrect, while untouched local token decrypts cleanly
+    decryptLocked = false;
+    const finalLoaded = loadDesktopConfig(configPath, { tokenCrypto: fakeCrypto });
+    expect(finalLoaded.daemon.authToken).toBeUndefined();
+    expect(finalLoaded.machines.find((m) => m.id === 'ssh_a')?.authToken).toBeUndefined();
+    expect(finalLoaded.machines.find((m) => m.id === 'http_a')?.authToken).toBeUndefined();
+    expect(finalLoaded.machines.find((m) => m.id === 'local')?.authToken).toBe('token-local');
+  });
+
+  it('enables BrowserWindow sandbox: true and keeps preload free of Node built-in requires', () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+    const mainSrc = readFileSync(join(repoRoot, 'packages/electron/src/main/index.ts'), 'utf8');
+    expect(mainSrc).toMatch(/webPreferences:\s*\{[^}]*contextIsolation:\s*true[^}]*nodeIntegration:\s*false[^}]*sandbox:\s*true/s);
+    expect(mainSrc).not.toMatch(/sandbox:\s*false/);
+
+    // Static check on preload source + shared IPC contracts: zero node:* or Node built-in imports
+    const preloadSrc = readFileSync(join(repoRoot, 'packages/electron/src/preload/index.ts'), 'utf8');
+    const ipcSrc = readFileSync(join(repoRoot, 'packages/electron/src/shared/ipc.ts'), 'utf8');
+    const importSpecs = [...preloadSrc.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]!);
+    expect(importSpecs).toEqual(['electron', '@24hours/shared', '../shared/ipc.js']);
+    expect(preloadSrc).not.toMatch(/['"]node:/);
+    expect(ipcSrc).not.toMatch(/['"]node:/);
+
+    // When compiled preload bundle exists on disk, verify ONLY require("electron") is emitted
+    const compiledPreloadPath = join(repoRoot, 'packages/electron/out/preload/index.cjs');
+    if (existsSync(compiledPreloadPath)) {
+      const bundle = readFileSync(compiledPreloadPath, 'utf8');
+      const requires = [...bundle.matchAll(/\brequire\((['"])([^'"]+)\1\)/g)].map((m) => m[2]!);
+      expect(requires.length).toBeGreaterThan(0);
+      expect(new Set(requires)).toEqual(new Set(['electron']));
+    }
   });
 });

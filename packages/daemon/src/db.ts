@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 15 as const;
+export const LATEST_SCHEMA_VERSION = 16 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -558,6 +558,20 @@ const MIGRATIONS: readonly SchemaMigration[] = [
            CREATE INDEX IF NOT EXISTS idx_alerts_ws_fp_acked ON alerts(workspace_id, fingerprint, acknowledged);`,
         );
       }
+    },
+  },
+  {
+    version: 16,
+    name: 'pane_auto_approve',
+    up: (db) => {
+      if (!hasTable(db, 'panes')) return;
+      addColumnIfMissing(db, 'panes', 'auto_approve', 'INTEGER NOT NULL DEFAULT 0');
+      addColumnIfMissing(
+        db,
+        'panes',
+        'auto_approve_source',
+        `TEXT NOT NULL DEFAULT 'default'`,
+      );
     },
   },
 ];

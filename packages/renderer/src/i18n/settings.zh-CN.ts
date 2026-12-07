@@ -532,6 +532,15 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.squad.autoRestartHint': '进程意外退出后自动拉起 PTY',
   'settings.squad.persistent': '持久化会话',
   'settings.squad.persistentHint': '跨任务保持 CLI 会话上下文',
+  'settings.squad.autoApprove': '自治免审批（跳过权限确认）',
+  'settings.squad.autoApproveHint':
+    '启动时传入 {flags} 跳过交互式审批确认（可能放行外部操作，受 CLI 自身策略约束；请仅在受控工作区开启）。权限与免审批修改将在下次重启窗格时生效。',
+  'settings.squad.autoApproveDisabledReadOnly':
+    '只读窗格已强制禁用 — 需将权限范围切换为 workspace-write 后方可开启。权限变更将在下次重启窗格时生效。',
+  'settings.squad.autoApproveDisabledUnsupported':
+    '当前所选适配器（{adapter}）不支持自动免审批参数',
+  'settings.squad.autoApproveBadge': '免审批',
+  'settings.squad.autoApproveBadgeTitle': '已显式开启自治免审批（跳过交互式工具权限确认）',
   'settings.squad.advanced': '高级选项',
   'settings.squad.advancedHint': '（命令、参数、目录、环境变量、提示词）',
   'settings.squad.advancedSetCount': '已设 {count} 项',

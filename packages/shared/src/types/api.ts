@@ -580,6 +580,7 @@ export interface CreatePaneRequest {
   systemPrompt?: string;
   tab?: string;
   permissionScope?: PanePermissionScope;
+  autoApprove?: boolean;
   autoRestart?: boolean;
   persistent?: boolean;
   order?: number;
@@ -597,6 +598,7 @@ export interface UpdatePaneRequest {
   systemPrompt?: string | null;
   tab?: string | null;
   permissionScope?: PanePermissionScope;
+  autoApprove?: boolean;
   autoRestart?: boolean;
   persistent?: boolean;
   order?: number;

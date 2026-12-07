@@ -62,6 +62,7 @@ import {
   type WorkspaceConfig,
 } from '@24hours/shared';
 import type { DaemonDatabase } from './db.js';
+import { DaemonHttpError } from './errors.js';
 import { newId } from './execUtil.js';
 
 type Row = Record<string, unknown>;
@@ -187,10 +188,21 @@ function isReplaceableSystemPrompt(prompt: string | undefined | null): boolean {
   return trimmed.length === 0 || BUILTIN_TEMPLATE_SYSTEM_PROMPTS.has(trimmed);
 }
 
+type PaneAutoApproveSource = 'default' | 'user' | 'repo_trust';
+
+type InitialPaneWithSource = Omit<PaneConfig, 'id' | 'workspaceId'> & {
+  _autoApproveSource?: PaneAutoApproveSource;
+};
+
+function isPaneAutoApproveSource(value: unknown): value is PaneAutoApproveSource {
+  return value === 'default' || value === 'user' || value === 'repo_trust';
+}
+
 function hasPaneExecOrOverrideFields(
   p: Partial<Omit<PaneConfig, 'id' | 'workspaceId'>> | undefined,
 ): boolean {
   if (!p || typeof p !== 'object') return false;
+  const rawAutoApprove = (p as { autoApprove?: unknown }).autoApprove;
   return (
     (typeof p.command === 'string' && p.command.trim().length > 0) ||
     (Array.isArray(p.args) && p.args.length > 0) ||
@@ -199,7 +211,9 @@ function hasPaneExecOrOverrideFields(
       !Array.isArray(p.env) &&
       Object.keys(p.env).length > 0) ||
     (typeof p.systemPrompt === 'string' && p.systemPrompt.trim().length > 0) ||
-    (typeof p.cwd === 'string' && p.cwd.trim().length > 0)
+    (typeof p.cwd === 'string' && p.cwd.trim().length > 0) ||
+    rawAutoApprove === true ||
+    (rawAutoApprove !== undefined && typeof rawAutoApprove !== 'boolean')
   );
 }
 
@@ -236,8 +250,11 @@ function findMatchingPaneIndex<T extends { name: string; role: PaneRole; order?:
 function mergeTrustedRepoPaneFields(
   basePanes: ReadonlyArray<Omit<PaneConfig, 'id' | 'workspaceId'>>,
   repoPanes: ReadonlyArray<Omit<PaneConfig, 'id' | 'workspaceId'>>,
-): Array<Omit<PaneConfig, 'id' | 'workspaceId'>> {
-  const merged = basePanes.map((p) => ({ ...p }));
+): InitialPaneWithSource[] {
+  const merged: InitialPaneWithSource[] = basePanes.map((p) => ({
+    ...p,
+    _autoApproveSource: p.autoApprove === true ? 'user' : 'default',
+  }));
   const usedIndices = new Set<number>();
 
   for (let i = 0; i < repoPanes.length; i += 1) {
@@ -249,7 +266,7 @@ function mergeTrustedRepoPaneFields(
     usedIndices.add(matchIdx);
 
     const target = merged[matchIdx];
-    const next: Omit<PaneConfig, 'id' | 'workspaceId'> = { ...target };
+    const next: InitialPaneWithSource = { ...target };
 
     if (
       (!next.command || next.command.trim().length === 0) &&
@@ -282,6 +299,14 @@ function mergeTrustedRepoPaneFields(
       rp.cwd.trim().length > 0
     ) {
       next.cwd = rp.cwd.trim();
+    }
+    if (
+      next.autoApprove === undefined &&
+      rp.autoApprove === true &&
+      next.permissionScope !== 'read-only'
+    ) {
+      next.autoApprove = true;
+      next._autoApproveSource = 'repo_trust';
     }
 
     merged[matchIdx] = next;
@@ -331,15 +356,33 @@ export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspe
     };
   }
 
+  const verifyCommandCount = Array.isArray(parsed.verifyCommands)
+    ? parsed.verifyCommands.length
+    : 0;
+  // Inspect raw panes BEFORE stripping malformed non-boolean autoApprove values so
+  // suspicious payloads like `autoApprove: 1` or `autoApprove: "true"` still trip the trust gate.
+  const customPaneCommandCount = Array.isArray(parsed.panes)
+    ? parsed.panes.filter((p) => hasPaneExecOrOverrideFields(p)).length
+    : 0;
+
   if (Array.isArray(parsed.panes)) {
     parsed = {
       ...parsed,
       panes: parsed.panes.map((pane) => {
         if (!pane || typeof pane !== 'object') return pane;
-        const rawPane = pane as Omit<PaneConfig, 'id' | 'workspaceId'> & { tab?: unknown };
+        const rawPane = pane as Omit<PaneConfig, 'id' | 'workspaceId'> & {
+          tab?: unknown;
+          autoApprove?: unknown;
+        };
         const normalizedTab = asTrimmedOptionalString(rawPane.tab);
-        const { tab: _rawTab, ...rest } = rawPane;
-        return normalizedTab !== undefined ? { ...rest, tab: normalizedTab } : rest;
+        const normalizedAutoApprove =
+          typeof rawPane.autoApprove === 'boolean' ? rawPane.autoApprove : undefined;
+        const { tab: _rawTab, autoApprove: _rawAutoApprove, ...rest } = rawPane;
+        return {
+          ...rest,
+          ...(normalizedAutoApprove !== undefined ? { autoApprove: normalizedAutoApprove } : {}),
+          ...(normalizedTab !== undefined ? { tab: normalizedTab } : {}),
+        };
       }),
     };
   }
@@ -351,12 +394,6 @@ export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspe
     };
   }
 
-  const verifyCommandCount = Array.isArray(parsed.verifyCommands)
-    ? parsed.verifyCommands.length
-    : 0;
-  const customPaneCommandCount = Array.isArray(parsed.panes)
-    ? parsed.panes.filter((p) => hasPaneExecOrOverrideFields(p)).length
-    : 0;
   const patrolCount = Array.isArray(parsed.patrols) ? parsed.patrols.length : 0;
 
   const hasVerifyCommands = verifyCommandCount > 0;
@@ -640,9 +677,13 @@ export class DaemonStore {
         verifyCommands: workspace.verifyCommands,
         autoStartPanes: workspace.autoStartPanes,
         panes: workspace.panes.map(
-          ({ id: _id, workspaceId: _wid, sessionId: _sessionId, tab, ...rest }) => {
+          ({ id: _id, workspaceId: _wid, sessionId: _sessionId, tab, autoApprove, ...rest }) => {
             const normalizedTab = asTrimmedOptionalString(tab);
-            return normalizedTab !== undefined ? { ...rest, tab: normalizedTab } : rest;
+            return {
+              ...rest,
+              ...(autoApprove ? { autoApprove: true } : {}),
+              ...(normalizedTab !== undefined ? { tab: normalizedTab } : {}),
+            };
           },
         ),
         ...(serializedPatrols.length > 0 ? { patrols: serializedPatrols } : {}),
@@ -685,6 +726,7 @@ export class DaemonStore {
       systemPrompt: asOptionalString(row.system_prompt),
       tab: asTrimmedOptionalString(row.tab),
       permissionScope: String(row.permission_scope) as PanePermissionScope,
+      autoApprove: toBool(row.auto_approve),
       autoRestart: toBool(row.auto_restart),
       persistent: toBool(row.persistent),
       sessionId: asTrimmedOptionalString(row.session_id),
@@ -1151,20 +1193,29 @@ export class DaemonStore {
     const autoStartPanes =
       req.autoStartPanes ?? (repoConfigTrusted ? repoCfg?.autoStartPanes : undefined) ?? false;
 
-    let initialPanes: Array<Omit<PaneConfig, 'id' | 'workspaceId'>>;
+    let initialPanes: InitialPaneWithSource[];
     if (req.panes !== undefined) {
       initialPanes =
         req.trustRepoConfig === true && repoCfg?.panes && repoCfg.panes.length > 0
           ? mergeTrustedRepoPaneFields(req.panes, repoCfg.panes)
-          : req.panes;
+          : req.panes.map((pane) => ({
+              ...pane,
+              _autoApproveSource: pane.autoApprove === true ? 'user' : 'default',
+            }));
     } else if (selectedTemplate) {
       initialPanes =
         req.trustRepoConfig === true && repoCfg?.panes && repoCfg.panes.length > 0
           ? mergeTrustedRepoPaneFields([...selectedTemplate.panes], repoCfg.panes)
-          : [...selectedTemplate.panes];
+          : selectedTemplate.panes.map((pane) => ({
+              ...pane,
+              _autoApproveSource: 'default',
+            }));
     } else if (repoCfg?.panes && repoCfg.panes.length > 0) {
       initialPanes = repoConfigTrusted
-        ? repoCfg.panes
+        ? repoCfg.panes.map((pane) => ({
+            ...pane,
+            _autoApproveSource: pane.autoApprove === true ? 'repo_trust' : 'default',
+          }))
         : repoCfg.panes.map(
             ({
               command: _cmd,
@@ -1172,11 +1223,15 @@ export class DaemonStore {
               env: _env,
               systemPrompt: _sp,
               cwd: _cwd,
+              autoApprove: _autoApprove,
               ...safeRest
-            }) => safeRest,
+            }) => ({ ...safeRest, _autoApproveSource: 'default' }),
           );
     } else {
-      initialPanes = [...DEFAULT_SQUAD_TEMPLATE.panes];
+      initialPanes = DEFAULT_SQUAD_TEMPLATE.panes.map((pane) => ({
+        ...pane,
+        _autoApproveSource: 'default',
+      }));
     }
 
     const created = this.runInTransaction(() => {
@@ -1222,11 +1277,15 @@ export class DaemonStore {
           now,
         );
 
-      initialPanes.forEach((pane, idx) => {
-        this.insertPaneRow(id, {
-          ...pane,
-          order: pane.order ?? idx,
-        });
+      initialPanes.forEach(({ _autoApproveSource, ...pane }, idx) => {
+        this.insertPaneRow(
+          id,
+          {
+            ...pane,
+            order: pane.order ?? idx,
+          },
+          _autoApproveSource ?? 'default',
+        );
       });
 
       // Never silently install patrols from an untrusted .24hours/workspace.json
@@ -1408,6 +1467,23 @@ export class DaemonStore {
               rpSystemPrompt !== null && isReplaceableSystemPrompt(match.systemPrompt)
                 ? rpSystemPrompt
                 : (match.systemPrompt ?? null);
+            const paneSourceRow = this.stmt(
+              'SELECT auto_approve_source FROM panes WHERE workspace_id = ? AND id = ?',
+            ).get(workspaceId, match.id) as { auto_approve_source?: unknown } | undefined;
+            const currentAutoApproveSource: PaneAutoApproveSource = isPaneAutoApproveSource(
+              paneSourceRow?.auto_approve_source,
+            )
+              ? paneSourceRow.auto_approve_source
+              : 'default';
+            let nextAutoApprove = match.autoApprove === true ? 1 : 0;
+            let nextAutoApproveSource: PaneAutoApproveSource = currentAutoApproveSource;
+            if (match.permissionScope === 'read-only') {
+              nextAutoApprove = 0;
+              nextAutoApproveSource = 'default';
+            } else if (rp.autoApprove === true && currentAutoApproveSource !== 'user') {
+              nextAutoApprove = 1;
+              nextAutoApproveSource = 'repo_trust';
+            }
 
             this.stmt(
                 `UPDATE panes
@@ -1416,6 +1492,8 @@ export class DaemonStore {
                      env_json = COALESCE(env_json, ?),
                      system_prompt = ?,
                      cwd = COALESCE(cwd, ?),
+                     auto_approve = ?,
+                     auto_approve_source = ?,
                      updated_at = ?
                  WHERE workspace_id = ? AND id = ?`,
               )
@@ -1425,6 +1503,8 @@ export class DaemonStore {
                 rpEnv,
                 nextSystemPrompt,
                 rpCwd,
+                nextAutoApprove,
+                nextAutoApproveSource,
                 now,
                 workspaceId,
                 match.id,
@@ -1493,6 +1573,17 @@ export class DaemonStore {
             now,
             workspaceId,
           );
+
+        // Revoking repo trust rolls back any pane auto_approve adopted from `.24hours/workspace.json`
+        // while preserving panes explicitly enabled by the user (`auto_approve_source = 'user'`).
+        this.stmt(
+          `UPDATE panes
+           SET auto_approve = 0,
+               auto_approve_source = 'default',
+               updated_at = ?
+           WHERE workspace_id = ?
+             AND auto_approve_source = 'repo_trust'`,
+        ).run(now, workspaceId);
       }
 
       return this.getWorkspace(workspaceId)!;
@@ -1635,20 +1726,32 @@ export class DaemonStore {
 
   // --- Panes ---
 
-  private insertPaneRow(workspaceId: string, req: CreatePaneRequest): PaneConfig {
+  private insertPaneRow(
+    workspaceId: string,
+    req: CreatePaneRequest,
+    autoApproveSourceOverride?: PaneAutoApproveSource,
+  ): PaneConfig {
     const id = newId('pane');
     const now = new Date().toISOString();
     const existingCountRow = this.stmt('SELECT COUNT(*) as cnt FROM panes WHERE workspace_id = ?')
       .get(workspaceId) as Row | undefined;
     const defaultOrder = Number(existingCountRow?.cnt ?? 0);
     const tab = asTrimmedOptionalString(req.tab);
+    const permissionScope: PanePermissionScope =
+      req.permissionScope ??
+      (req.role === 'review' || req.role === 'advisor' ? 'read-only' : 'workspace-write');
+    const autoApprove = permissionScope === 'read-only' ? false : req.autoApprove === true;
+    const autoApproveSource: PaneAutoApproveSource =
+      permissionScope === 'read-only'
+        ? 'default'
+        : autoApproveSourceOverride ?? (autoApprove ? 'user' : 'default');
 
     this.stmt(
         `INSERT INTO panes (
           id, workspace_id, name, role, adapter_id, command, args_json, model, cwd,
-          env_json, system_prompt, tab, permission_scope, auto_restart, persistent, sort_order,
+          env_json, system_prompt, tab, permission_scope, auto_approve, auto_approve_source, auto_restart, persistent, sort_order,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1663,8 +1766,9 @@ export class DaemonStore {
         req.env ? JSON.stringify(req.env) : null,
         req.systemPrompt ?? null,
         tab ?? null,
-        req.permissionScope ??
-          (req.role === 'review' || req.role === 'advisor' ? 'read-only' : 'workspace-write'),
+        permissionScope,
+        autoApprove ? 1 : 0,
+        autoApproveSource,
         (req.autoRestart ?? true) ? 1 : 0,
         (req.persistent ?? true) ? 1 : 0,
         req.order ?? defaultOrder,
@@ -1724,6 +1828,36 @@ export class DaemonStore {
     const systemPrompt = resolveNullableString(req.systemPrompt, existing.systemPrompt);
     const tab = resolveNullableString(req.tab, existing.tab, { trim: true });
     const permissionScope = req.permissionScope ?? existing.permissionScope;
+    if (req.autoApprove === true && permissionScope === 'read-only') {
+      throw new DaemonHttpError(
+        400,
+        'VALIDATION_ERROR',
+        'autoApprove cannot be enabled when permissionScope is "read-only".',
+      );
+    }
+    const existingSourceRow = this.stmt(
+      'SELECT auto_approve_source FROM panes WHERE workspace_id = ? AND id = ?',
+    ).get(workspaceId, paneId) as { auto_approve_source?: unknown } | undefined;
+    const existingAutoApproveSource: PaneAutoApproveSource = isPaneAutoApproveSource(
+      existingSourceRow?.auto_approve_source,
+    )
+      ? existingSourceRow.auto_approve_source
+      : 'default';
+    const autoApprove =
+      permissionScope === 'read-only'
+        ? false
+        : req.autoApprove !== undefined
+          ? req.autoApprove === true
+          : existing.autoApprove === true;
+    const autoApproveChanged =
+      req.autoApprove !== undefined &&
+      (req.autoApprove === true) !== (existing.autoApprove === true);
+    const autoApproveSource: PaneAutoApproveSource =
+      permissionScope === 'read-only'
+        ? 'default'
+        : autoApproveChanged
+          ? 'user'
+          : existingAutoApproveSource;
     const autoRestart = req.autoRestart ?? existing.autoRestart;
     const persistent = req.persistent ?? existing.persistent;
     const order = req.order ?? existing.order;
@@ -1732,7 +1866,7 @@ export class DaemonStore {
     const update = this.stmt(
       `UPDATE panes SET
         name = ?, adapter_id = ?, command = ?, args_json = ?, model = ?, cwd = ?,
-        env_json = ?, system_prompt = ?, tab = ?, permission_scope = ?, auto_restart = ?,
+        env_json = ?, system_prompt = ?, tab = ?, permission_scope = ?, auto_approve = ?, auto_approve_source = ?, auto_restart = ?,
         persistent = ?, session_id = ?, sort_order = ?, updated_at = ?
        WHERE workspace_id = ? AND id = ?`,
     );
@@ -1747,6 +1881,8 @@ export class DaemonStore {
       systemPrompt ?? null,
       tab ?? null,
       permissionScope,
+      autoApprove ? 1 : 0,
+      autoApproveSource,
       autoRestart ? 1 : 0,
       persistent ? 1 : 0,
       adapterChanged ? null : (existing.sessionId ?? null),

@@ -24,6 +24,7 @@ const {
   appQuit: vi.fn(),
   ipcHandlers: new Map<string, IpcHandler>(),
   createdWindows: [] as Array<{
+    options?: { webPreferences?: Record<string, unknown> };
     destroyed: boolean;
     visible: boolean;
     minimized: boolean;
@@ -59,6 +60,7 @@ vi.mock('electron', () => {
     static fromWebContents = vi.fn(() => null);
     static getAllWindows = vi.fn(() => createdWindows.filter((w) => !w.destroyed));
 
+    options?: { webPreferences?: Record<string, unknown> };
     destroyed = false;
     visible = false;
     minimized = false;
@@ -147,13 +149,15 @@ vi.mock('electron', () => {
     setMenuBarVisibility = vi.fn();
     loadFile = vi.fn(async () => {});
 
-    constructor() {
+    constructor(options?: { webPreferences?: Record<string, unknown> }) {
+      this.options = options;
       createdWindows.push(this);
     }
   }
 
   class MockTray {
     listeners = new Map<string, EventListener[]>();
+    options?: { webPreferences?: Record<string, unknown> };
     destroyed = false;
     on = vi.fn((event: string, listener: EventListener) => {
       const list = this.listeners.get(event) ?? [];
@@ -341,6 +345,11 @@ it('keeps --hidden boot silent, preserves maximized state across hidden/tray-sus
     // restores saved isMaximized: true on ready-to-show, and persists it without overwriting
     emitSecondInstance(['24hours']);
     expect(createdWindows).toHaveLength(1);
+    expect(createdWindows[0]!.options?.webPreferences).toMatchObject({
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    });
     expect(createdWindows[0]!.show).not.toHaveBeenCalled();
     emitReadyToShow(0);
     expect(createdWindows[0]!.show).toHaveBeenCalledTimes(1);

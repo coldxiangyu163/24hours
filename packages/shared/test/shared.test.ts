@@ -340,25 +340,32 @@ describe('@24hours/shared contracts', () => {
       expect(preset.resumeArgs && preset.resumeArgs.length > 0, `${id}.resumeArgs`).toBe(true);
     }
 
-    // claude: session-scoped --settings hooks
+    // All adapters default to empty defaultArgs (no silent/asymmetric YOLO bypass flags)
+    for (const id of Object.keys(DEFAULT_CLI_ADAPTERS) as Array<keyof typeof DEFAULT_CLI_ADAPTERS>) {
+      expect(DEFAULT_CLI_ADAPTERS[id].defaultArgs, `${id}.defaultArgs`).toEqual([]);
+    }
+
+    // claude: session-scoped --settings hooks + explicit opt-in autoApproveArgs
     expect(DEFAULT_CLI_ADAPTERS.claude.resumeArgs).toEqual(['--continue']);
     expect(DEFAULT_CLI_ADAPTERS.claude.systemPromptFlag).toBe('--append-system-prompt');
     expect(DEFAULT_CLI_ADAPTERS.claude.systemPromptMode).toBe('flag');
     expect(DEFAULT_CLI_ADAPTERS.claude.readOnlyArgs).toEqual(['--permission-mode', 'plan']);
+    expect(DEFAULT_CLI_ADAPTERS.claude.autoApproveArgs).toEqual(['--dangerously-skip-permissions']);
     expect(DEFAULT_CLI_ADAPTERS.claude.settingsFlag).toBe('--settings');
     expect(DEFAULT_CLI_ADAPTERS.claude.supportsScopedSettingsHooks).toBe(true);
     expect(DEFAULT_CLI_ADAPTERS.claude.scopedHooksFormat).toBe('claude');
 
-    // codex: subcommand resume positioning + TOML developer_instructions + read-only sandbox
+    // codex: subcommand resume positioning + TOML developer_instructions + read-only sandbox + opt-in autoApproveArgs
     expect(DEFAULT_CLI_ADAPTERS.codex.resumeArgs).toEqual(['resume', '--last']);
     expect(DEFAULT_CLI_ADAPTERS.codex.resumePlacement).toBe('subcommand');
     expect(DEFAULT_CLI_ADAPTERS.codex.systemPromptMode).toBe('codex_config');
     expect(DEFAULT_CLI_ADAPTERS.codex.systemPromptConfigKey).toBe('developer_instructions');
     expect(DEFAULT_CLI_ADAPTERS.codex.readOnlyArgs).toEqual(['-s', 'read-only']);
+    expect(DEFAULT_CLI_ADAPTERS.codex.autoApproveArgs).toEqual(['-a', 'never']);
 
-    // agy: autonomous --dangerously-skip-permissions default (no loopback-blocking --sandbox);
-    // --add-dir rule_dir prompt injection; --settings does NOT accept hooks
-    expect(DEFAULT_CLI_ADAPTERS.agy.defaultArgs).toEqual(['--dangerously-skip-permissions']);
+    // agy: empty defaultArgs, opt-in autoApproveArgs, --add-dir rule_dir prompt injection
+    expect(DEFAULT_CLI_ADAPTERS.agy.defaultArgs).toEqual([]);
+    expect(DEFAULT_CLI_ADAPTERS.agy.autoApproveArgs).toEqual(['--dangerously-skip-permissions']);
     expect(DEFAULT_CLI_ADAPTERS.agy.resumeArgs).toEqual(['--continue']);
     expect(DEFAULT_CLI_ADAPTERS.agy.systemPromptFlag).toBe('--add-dir');
     expect(DEFAULT_CLI_ADAPTERS.agy.systemPromptMode).toBe('rule_dir');
@@ -366,27 +373,34 @@ describe('@24hours/shared contracts', () => {
     expect(DEFAULT_CLI_ADAPTERS.agy.settingsFlag).toBe('--settings');
     expect(DEFAULT_CLI_ADAPTERS.agy.supportsScopedSettingsHooks).toBe(false);
 
-    // omp: autonomous --approval-mode yolo default + prompt-guided read-only (no tool stripping)
-    expect(DEFAULT_CLI_ADAPTERS.omp.defaultArgs).toEqual(['--approval-mode', 'yolo']);
+    // omp: empty defaultArgs, opt-in autoApproveArgs, prompt-guided read-only (no tool stripping)
+    expect(DEFAULT_CLI_ADAPTERS.omp.defaultArgs).toEqual([]);
+    expect(DEFAULT_CLI_ADAPTERS.omp.autoApproveArgs).toEqual(['--approval-mode', 'yolo']);
     expect(DEFAULT_CLI_ADAPTERS.omp.resumeArgs).toEqual(['--continue']);
     expect(DEFAULT_CLI_ADAPTERS.omp.resumeArgs).not.toContain('--restore');
     expect(DEFAULT_CLI_ADAPTERS.omp.systemPromptFlag).toBe('--append-system-prompt');
     expect(DEFAULT_CLI_ADAPTERS.omp.systemPromptMode).toBe('flag');
     expect(DEFAULT_CLI_ADAPTERS.omp.readOnlyArgs).toBeUndefined();
 
-    // pi: --continue, --append-system-prompt, prompt-guided read-only (no tool stripping)
+    // pi: --continue, --append-system-prompt, prompt-guided read-only, no autoApproveArgs
     expect(DEFAULT_CLI_ADAPTERS.pi.resumeArgs).toEqual(['--continue']);
     expect(DEFAULT_CLI_ADAPTERS.pi.systemPromptFlag).toBe('--append-system-prompt');
     expect(DEFAULT_CLI_ADAPTERS.pi.systemPromptMode).toBe('flag');
     expect(DEFAULT_CLI_ADAPTERS.pi.readOnlyArgs).toBeUndefined();
+    expect(DEFAULT_CLI_ADAPTERS.pi.autoApproveArgs).toBeUndefined();
 
-    // gemini: --resume latest, --approval-mode plan
+    // gemini: --resume latest, --approval-mode plan, opt-in --approval-mode yolo
     expect(DEFAULT_CLI_ADAPTERS.gemini.resumeArgs).toEqual(['--resume', 'latest']);
     expect(DEFAULT_CLI_ADAPTERS.gemini.readOnlyArgs).toEqual(['--approval-mode', 'plan']);
+    expect(DEFAULT_CLI_ADAPTERS.gemini.autoApproveArgs).toEqual(['--approval-mode', 'yolo']);
 
-    // opencode: -c, --agent plan
+    // opencode: -c, --agent plan, opt-in --auto
     expect(DEFAULT_CLI_ADAPTERS.opencode.resumeArgs).toEqual(['-c']);
     expect(DEFAULT_CLI_ADAPTERS.opencode.readOnlyArgs).toEqual(['--agent', 'plan']);
+    expect(DEFAULT_CLI_ADAPTERS.opencode.autoApproveArgs).toEqual(['--auto']);
+
+    // shell: no autoApproveArgs
+    expect(DEFAULT_CLI_ADAPTERS.shell.autoApproveArgs).toBeUndefined();
   });
 
   it('exports Wave 1 security/hook env constants, bracketed paste markers, and routes', () => {
@@ -1125,6 +1139,8 @@ describe('@24hours/shared contracts', () => {
 
     expect(SQUAD_DUAL_REVIEW_TEMPLATE.id).toBe('squad-4pane-dual-review');
     expect(SQUAD_DUAL_REVIEW_TEMPLATE.name).toBe('4-Pane Dual Heterogeneous Review');
+    expect(SQUAD_DUAL_REVIEW_TEMPLATE.description).toContain('claude');
+    expect(SQUAD_DUAL_REVIEW_TEMPLATE.description).toContain('codex + gemini');
     expect(SQUAD_DUAL_REVIEW_TEMPLATE.defaultReviewMode).toBe('advisor_synthesizes');
     expect(SQUAD_TEMPLATES).toContain(SQUAD_DUAL_REVIEW_TEMPLATE);
     expect(getSquadTemplate('squad-4pane-dual-review')).toEqual(SQUAD_DUAL_REVIEW_TEMPLATE);
@@ -1141,28 +1157,28 @@ describe('@24hours/shared contracts', () => {
       {
         name: 'Dev',
         role: 'dev',
-        adapterId: 'omp',
+        adapterId: 'claude',
         tab: 'Main',
         permissionScope: 'workspace-write',
       },
       {
         name: 'Advisor',
         role: 'advisor',
-        adapterId: 'agy',
+        adapterId: 'claude',
         tab: 'Main',
         permissionScope: 'read-only',
       },
       {
         name: 'Review A',
         role: 'review',
-        adapterId: 'omp',
+        adapterId: 'codex',
         tab: 'Review',
         permissionScope: 'read-only',
       },
       {
         name: 'Review B',
         role: 'review',
-        adapterId: 'agy',
+        adapterId: 'gemini',
         tab: 'Review',
         permissionScope: 'read-only',
       },
@@ -1177,6 +1193,92 @@ describe('@24hours/shared contracts', () => {
         panes: SQUAD_DUAL_REVIEW_TEMPLATE.panes,
       }).ok,
     ).toBe(true);
+  });
+
+  it('enforces strict mutual exclusion between autoApprove and read-only permissionScope in pane & workspace validators', () => {
+    // Valid workspace-write + autoApprove: true
+    expect(
+      validateCreatePaneRequest({
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        permissionScope: 'workspace-write',
+        autoApprove: true,
+      }).ok,
+    ).toBe(true);
+
+    // Non-boolean autoApprove rejected
+    expect(
+      validateCreatePaneRequest({
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'claude',
+        autoApprove: 'yes' as unknown as boolean,
+      }).ok,
+    ).toBe(false);
+
+    // Explicit read-only + autoApprove: true rejected
+    const explicitRo = validateCreatePaneRequest({
+      name: 'Review',
+      role: 'dev',
+      adapterId: 'claude',
+      permissionScope: 'read-only',
+      autoApprove: true,
+    });
+    expect(explicitRo.ok).toBe(false);
+    if (!explicitRo.ok) expect(explicitRo.errors.join(' ')).toContain('read-only');
+
+    // Implicit read-only role (review / advisor without explicit permissionScope) + autoApprove: true rejected
+    expect(
+      validateCreatePaneRequest({
+        name: 'Review A',
+        role: 'review',
+        adapterId: 'codex',
+        autoApprove: true,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateCreatePaneRequest({
+        name: 'Advisor',
+        role: 'advisor',
+        adapterId: 'claude',
+        autoApprove: true,
+      }).ok,
+    ).toBe(false);
+
+    // PATCH update with permissionScope: 'read-only' and autoApprove: true rejected; false allowed
+    expect(
+      validateUpdatePaneRequest({ permissionScope: 'read-only', autoApprove: true }).ok,
+    ).toBe(false);
+    expect(
+      validateUpdatePaneRequest({ permissionScope: 'read-only', autoApprove: false }).ok,
+    ).toBe(true);
+    expect(
+      validateUpdatePaneRequest({ permissionScope: 'workspace-write', autoApprove: true }).ok,
+    ).toBe(true);
+    expect(
+      validateUpdatePaneRequest({ autoApprove: 1 as unknown as boolean }).ok,
+    ).toBe(false);
+
+    // Workspace creation panes[] also rejects read-only + autoApprove: true
+    const badWs = validateCreateWorkspaceRequest({
+      name: 'Repo',
+      repoPath: '/tmp/repo',
+      panes: [
+        {
+          name: 'Review A',
+          role: 'review',
+          adapterId: 'codex',
+          permissionScope: 'read-only',
+          autoApprove: true,
+          autoRestart: true,
+          persistent: true,
+          order: 0,
+        },
+      ],
+    });
+    expect(badWs.ok).toBe(false);
+    if (!badWs.ok) expect(badWs.errors.join(' ')).toContain('autoApprove');
   });
 
   it('validates reviewMode and mergeAuthority guards and workspace requests', () => {

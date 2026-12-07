@@ -48,7 +48,7 @@ const workspace: WorkspaceConfig = {
 const createPane = vi.fn<AppState['createPane']>().mockResolvedValue(undefined);
 const updatePane = vi.fn<AppState['updatePane']>().mockResolvedValue(undefined);
 const createWorkspace = vi.fn<AppState['createWorkspace']>().mockResolvedValue(workspace);
-const adapterIds = ['claude', 'codex', 'omp', 'agy', 'shell'] as const;
+const adapterIds = ['claude', 'codex', 'gemini', 'omp', 'agy', 'pi', 'shell'] as const;
 const adapters = normalizeAdapters({
   adapters: adapterIds.map((id) => ({ ...DEFAULT_CLI_ADAPTERS[id], detected: true })),
 });
@@ -511,7 +511,7 @@ describe('workspace pane model overrides', () => {
     expect(first.labels?.[0]?.textContent).toBe('Review A model override');
     expect(second.labels?.[0]?.textContent).toBe('Review B model override');
     await commitTypedModel('role-model-review', 'review/private-a');
-    await selectAdapter('role-adapter-review', 'omp');
+    await selectAdapter('role-adapter-review', 'codex');
     expect(first.value).toBe('review/private-a');
     await commitTypedModel('role-model-review-3', 'review/old-b');
     await selectAdapter('role-adapter-review-3', 'codex');
@@ -530,8 +530,8 @@ describe('workspace pane model overrides', () => {
     expect(payload.squadTemplateId).toBe(SQUAD_DUAL_REVIEW_TEMPLATE.id);
     expect(payload.panes?.map((pane) => [pane.name, pane.adapterId, pane.model])).toEqual([
       ['Dev', 'shell', undefined],
-      ['Advisor', 'agy', undefined],
-      ['Review A', 'omp', 'review/private-a'],
+      ['Advisor', 'claude', undefined],
+      ['Review A', 'codex', 'review/private-a'],
       ['Review B', 'codex', catalogModel.id],
     ]);
     expect(payload.panes?.[0]).not.toHaveProperty('model');
@@ -552,7 +552,7 @@ describe('workspace pane model overrides', () => {
     for (const pane of SQUAD_DUAL_REVIEW_TEMPLATE.panes) namedAction(refresh(pane.name));
     namedAction(clear('Review B'));
     await act(async () => namedAction(refresh('Review B')).click());
-    expect(useAppStore.getState().fetchAdapterModels).toHaveBeenLastCalledWith('agy', true);
+    expect(useAppStore.getState().fetchAdapterModels).toHaveBeenLastCalledWith('gemini', true);
     await act(async () => namedAction(clear('Review A')).click());
     expect(field<HTMLInputElement>('role-model-review').value).toBe('');
     expect(field<HTMLInputElement>('role-model-review-3').value).toBe('private/b');
@@ -680,5 +680,80 @@ describe('workspace pane model overrides', () => {
       expect.objectContaining({ name: 'typecheck', command: 'pnpm typecheck', timeoutMs: 120_000, cwdScope: 'workspace' }),
       expect.objectContaining({ name: 'test', command: 'pnpm test', timeoutMs: 120_000, cwdScope: 'workspace' }),
     ]);
+  });
+
+  it('controls pane autoApprove in SquadSection with read-only & unsupported-adapter guardrails and surfaces active badge', async () => {
+    const wsWithAutoApprove: WorkspaceConfig = {
+      ...workspace,
+      panes: [
+        {
+          ...workspace.panes[0]!,
+          autoApprove: true,
+        },
+        {
+          ...DEFAULT_SQUAD_TEMPLATE.panes[1],
+          id: 'review',
+          workspaceId: 'workspace-1',
+          permissionScope: 'read-only',
+          autoApprove: false,
+        },
+        workspace.panes[1]!, // shell pane
+      ],
+    };
+    useAppStore.setState({ activeWorkspace: wsWithAutoApprove });
+    await mount(createElement(SquadSection));
+
+    // Active autoApprove badge shown on workspace-write Dev pane, absent on read-only Review pane
+    expect(host.querySelector('[data-testid="squad-pane-auto-approve-dev"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="squad-pane-auto-approve-review"]')).toBeNull();
+
+    // Open Dev editor: autoApprove switch is enabled & checked, displays exact CLI flag
+    await click('edit-pane-dev');
+    const toggle = () => field<HTMLButtonElement>('pane-form-auto-approve');
+    const hint = () => field('pane-form-auto-approve-hint').textContent ?? '';
+    expect(toggle().disabled).toBe(false);
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
+    expect(hint()).toContain('--dangerously-skip-permissions');
+
+    // Switching permissionScope to read-only immediately unchecks & disables autoApprove with explanation
+    const scopeSelect = field<HTMLSelectElement>('pane-form-permission-scope');
+    await act(async () => {
+      scopeSelect.value = 'read-only';
+      scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(toggle().disabled).toBe(true);
+    expect(toggle().getAttribute('aria-checked')).toBe('false');
+    expect(hint().toLowerCase()).toContain('read-only');
+    expect(hint().toLowerCase()).toContain('restart');
+
+    // Switching back to workspace-write re-enables toggle (stays unchecked until explicitly toggled on)
+    await act(async () => {
+      scopeSelect.value = 'workspace-write';
+      scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(toggle().disabled).toBe(false);
+    expect(toggle().getAttribute('aria-checked')).toBe('false');
+
+    // Switching to an adapter without autoApproveArgs (pi / shell) disables toggle with reason
+    await selectAdapter('pane-form-adapter', 'pi');
+    expect(toggle().disabled).toBe(true);
+    expect(hint()).toContain('Pi Agent');
+
+    // Switch back to codex, enable autoApprove, and submit -> updatePane receives autoApprove: true
+    await selectAdapter('pane-form-adapter', 'codex');
+    expect(toggle().disabled).toBe(false);
+    expect(hint()).toContain('-a never');
+    expect(hint().toLowerCase()).toContain('restart');
+    await click('pane-form-auto-approve');
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
+    await click('pane-form-submit');
+    expect(updatePane).toHaveBeenCalledWith(
+      'dev',
+      expect.objectContaining({
+        adapterId: 'codex',
+        permissionScope: 'workspace-write',
+        autoApprove: true,
+      }),
+    );
   });
 });

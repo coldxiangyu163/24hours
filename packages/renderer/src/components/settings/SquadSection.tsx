@@ -1,9 +1,10 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { shallow } from 'zustand/shallow';
-import { ChevronRight, FolderGit2, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
+import { ChevronRight, FolderGit2, Pencil, Plus, Save, Trash2, X, Zap } from 'lucide-react';
 import {
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
+  getAdapterPreset,
   resolveDefaultRoleSystemPrompt,
   type PaneConfig,
   type PanePermissionScope,
@@ -48,6 +49,7 @@ interface PaneFormState {
   tab: string;
   envText: string;
   permissionScope: PanePermissionScope;
+  autoApprove: boolean;
   autoRestart: boolean;
   persistent: boolean;
   systemPrompt: string;
@@ -64,6 +66,7 @@ const EMPTY_FORM: PaneFormState = {
   tab: '',
   envText: '',
   permissionScope: 'workspace-write',
+  autoApprove: false,
   autoRestart: true,
   persistent: true,
   systemPrompt: '',
@@ -139,6 +142,22 @@ function PaneInlineEditor({
   const { locale, t } = useI18n();
   const modelFieldId = useId();
   const modelLabel = t('settings.squad.fieldModel');
+  const selectedAdapter = adapters.find((a) => a.id === form.adapterId);
+  const autoApproveArgs =
+    selectedAdapter?.autoApproveArgs !== undefined
+      ? selectedAdapter.autoApproveArgs
+      : getAdapterPreset(form.adapterId)?.autoApproveArgs;
+  const adapterSupportsAutoApprove = Boolean(autoApproveArgs && autoApproveArgs.length > 0);
+  const isReadOnlyScope = form.permissionScope === 'read-only';
+  const autoApproveDisabled = isReadOnlyScope || !adapterSupportsAutoApprove;
+  const autoApproveChecked = !autoApproveDisabled && form.autoApprove;
+  const autoApproveHint = isReadOnlyScope
+    ? t('settings.squad.autoApproveDisabledReadOnly')
+    : !adapterSupportsAutoApprove
+      ? t('settings.squad.autoApproveDisabledUnsupported', {
+          adapter: selectedAdapter?.name ?? form.adapterId,
+        })
+      : t('settings.squad.autoApproveHint', { flags: autoApproveArgs!.join(' ') });
   const advancedConfiguredCount = [
     form.command.trim(),
     form.argsText.trim(),
@@ -245,7 +264,20 @@ function PaneInlineEditor({
                 value={form.adapterId}
                 onChange={(e) => {
                   const adapterId = e.target.value;
-                  if (adapterId !== form.adapterId) setForm({ ...form, adapterId, model: '' });
+                  if (adapterId !== form.adapterId) {
+                    const nextAdapter = adapters.find((a) => a.id === adapterId);
+                    const nextArgs =
+                      nextAdapter?.autoApproveArgs !== undefined
+                        ? nextAdapter.autoApproveArgs
+                        : getAdapterPreset(adapterId)?.autoApproveArgs;
+                    const nextSupportsAutoApprove = Boolean(nextArgs && nextArgs.length > 0);
+                    setForm({
+                      ...form,
+                      adapterId,
+                      model: '',
+                      ...(nextSupportsAutoApprove ? {} : { autoApprove: false }),
+                    });
+                  }
                 }}
                 className={`${INPUT_CLASS} min-w-0 flex-1`}
               >
@@ -287,10 +319,16 @@ function PaneInlineEditor({
             </label>
             <select
               id="pane-edit-scope"
+              data-testid="pane-form-permission-scope"
               value={form.permissionScope}
-              onChange={(e) =>
-                setForm({ ...form, permissionScope: e.target.value as PanePermissionScope })
-              }
+              onChange={(e) => {
+                const nextScope = e.target.value as PanePermissionScope;
+                setForm({
+                  ...form,
+                  permissionScope: nextScope,
+                  ...(nextScope === 'read-only' ? { autoApprove: false } : {}),
+                });
+              }}
               className={INPUT_CLASS}
             >
               {PANE_PERMISSION_SCOPES.map((s) => (
@@ -351,6 +389,45 @@ function PaneInlineEditor({
               checked={form.persistent}
               onChange={(checked) => setForm({ ...form, persistent: checked })}
               aria-label={t('settings.squad.persistent')}
+            />
+          </div>
+
+          <div
+            className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 @[26rem]:col-span-2 ${
+              autoApproveChecked
+                ? 'border-amber-500/40 bg-amber-500/8'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+                <Zap
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    autoApproveChecked ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--text-muted)]'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{t('settings.squad.autoApprove')}</span>
+              </div>
+              <div
+                data-testid="pane-form-auto-approve-hint"
+                className="text-[0.6875rem] text-[var(--text-muted)] [overflow-wrap:anywhere]"
+              >
+                {autoApproveHint}
+              </div>
+            </div>
+            <Switch
+              size="sm"
+              data-testid="pane-form-auto-approve"
+              checked={autoApproveChecked}
+              disabled={autoApproveDisabled}
+              title={autoApproveHint}
+              onChange={(checked) => {
+                if (!autoApproveDisabled) {
+                  setForm({ ...form, autoApprove: checked });
+                }
+              }}
+              aria-label={t('settings.squad.autoApprove')}
             />
           </div>
         </div>
@@ -645,6 +722,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
       tab: pane.tab ?? '',
       envText: formatEnvRecord(pane.env),
       permissionScope: pane.permissionScope,
+      autoApprove: pane.permissionScope === 'read-only' ? false : Boolean(pane.autoApprove),
       autoRestart: pane.autoRestart,
       persistent: pane.persistent,
       systemPrompt: pane.systemPrompt ?? '',
@@ -685,6 +763,15 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
     const trimmedCwd = form.cwd.trim();
     const model = form.adapterId === 'shell' ? '' : form.model.trim();
     const hasEnv = Object.keys(parsedEnv).length > 0;
+    const selectedAdapter = orderedAdapters.find((a) => a.id === form.adapterId);
+    const autoApproveArgs =
+      selectedAdapter?.autoApproveArgs !== undefined
+        ? selectedAdapter.autoApproveArgs
+        : getAdapterPreset(form.adapterId)?.autoApproveArgs;
+    const effectiveAutoApprove =
+      form.permissionScope === 'read-only' || !autoApproveArgs || autoApproveArgs.length === 0
+        ? false
+        : form.autoApprove;
 
     setSaving(true);
     try {
@@ -700,6 +787,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
           tab: trimmedTab || undefined,
           env: hasEnv ? parsedEnv : undefined,
           permissionScope: form.permissionScope,
+          autoApprove: effectiveAutoApprove,
           autoRestart: form.autoRestart,
           persistent: form.persistent,
           systemPrompt: form.systemPrompt.trim() || undefined,
@@ -717,6 +805,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
           tab: trimmedTab || null,
           env: hasEnv ? parsedEnv : null,
           permissionScope: form.permissionScope,
+          autoApprove: effectiveAutoApprove,
           autoRestart: form.autoRestart,
           persistent: form.persistent,
           systemPrompt: form.systemPrompt.trim() || null,
@@ -859,8 +948,20 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                     {roleMeta.shortLabel}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                      {pane.name}
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                        {pane.name}
+                      </span>
+                      {pane.autoApprove && pane.permissionScope !== 'read-only' && (
+                        <span
+                          data-testid={`squad-pane-auto-approve-${pane.id}`}
+                          title={t('settings.squad.autoApproveBadgeTitle')}
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/35 bg-amber-500/12 px-1.5 py-px text-[0.625rem] font-medium leading-4 text-amber-700 dark:text-amber-300"
+                        >
+                          <Zap className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                          <span>{t('settings.squad.autoApproveBadge')}</span>
+                        </span>
+                      )}
                     </div>
                     {customPrompt ? (
                       <p

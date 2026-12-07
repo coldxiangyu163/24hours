@@ -135,6 +135,11 @@ export interface CliAdapterPreset {
   systemPromptConfigKey?: string;
   /** Optional CLI flags for read-only / sandboxed review or advisor panes. */
   readOnlyArgs?: string[];
+  /**
+   * Optional CLI flags for explicit opt-in autonomous tool auto-approval.
+   * Injected ONLY when `pane.autoApprove === true` and `pane.permissionScope !== 'read-only'`.
+   */
+  autoApproveArgs?: string[];
   /** Optional CLI flag for passing a per-session settings JSON string or file (e.g. `'--settings'`). */
   settingsFlag?: string;
   /** True when the CLI natively supports env-gated lifecycle hooks. */
@@ -178,6 +183,8 @@ export interface PaneConfig {
   /** Optional pane tab group; absent or empty belongs to the default group. */
   tab?: string;
   permissionScope: PanePermissionScope;
+  /** Explicit opt-in autonomous tool auto-approval (default false; strictly disallowed for read-only panes). */
+  autoApprove?: boolean;
   autoRestart: boolean;
   /** Persistent long-lived session (default true — never wiped between tasks). */
   persistent: boolean;

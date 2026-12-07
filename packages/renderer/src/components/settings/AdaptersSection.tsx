@@ -149,7 +149,7 @@ function AdapterRow({
         isExpanded ? 'bg-[var(--bg-elevated)]/25' : ''
       } ${adapter.detected ? '' : 'opacity-80 forced-colors:opacity-100'}`}
     >
-      {/* Magpie-inspired clean primary row */}
+      {/* Clean compact primary row */}
       <div className="group/adapter flex items-center gap-1.5 px-3 py-2 transition-colors hover:bg-[var(--bg-elevated)]/45 sm:px-4">
         <button
           type="button"
@@ -721,7 +721,7 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
           </div>
         )}
 
-        {/* Default-collapsed Hidden CLIs disclosure (Magpie agent-hid-line style) */}
+        {/* Default-collapsed Hidden CLIs disclosure */}
         {visibleHidden.length > 0 && (
           <div data-testid="adapters-hidden-group">
             <button

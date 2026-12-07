@@ -44,6 +44,10 @@ export const PANES_EN = {
   'panes.card.nameWithRoleTitle': '{name} · {role}',
   'panes.card.readOnlyTitle': 'Read-only permission scope',
   'panes.card.readOnlyAria': 'Read-only',
+  'panes.card.autoApproveBadge': 'Auto',
+  'panes.card.autoApproveTitle':
+    'Autonomous auto-approve enabled: CLI skips interactive tool permission prompts',
+  'panes.card.autoApproveAria': 'Autonomous auto-approve enabled',
   'panes.card.worktreeTitle': 'Isolated Worktree: {path}',
   'panes.card.directoryTitle': 'Directory: {path}',
   'panes.card.activeTaskTitle': '{task} — click to inspect',
