@@ -494,14 +494,73 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
     ).toBe('Trust folder prompt awaiting confirmation');
     expect(
       detectInteractivePromptWaiting(
+        [
+          '╭────────────────────────────────────────────────╮',
+          '│ Do you trust the contents of this project?     │',
+          '│                                                │',
+          '│ /home/dev/repo                                 │',
+          '│                                                │',
+          '│ ❯ 1. Yes, I trust this folder                  │',
+          '│   2. No, exit                                  │',
+          '│                                                │',
+          '│ Enter to confirm · Esc to cancel               │',
+          '╰────────────────────────────────────────────────╯',
+          '15:32:08 · claude-opus-4-6 · 92% context left',
+        ].join('\n'),
+      ),
+    ).toBe('Trust folder prompt awaiting confirmation');
+    expect(
+      detectInteractivePromptWaiting(
         'Requesting permission for: git -C /repo show --stat\nRun this command?\n> 1. Yes, run command',
       ),
+    ).toBe('Tool permission prompt awaiting confirmation');
+    expect(
+      detectInteractivePromptWaiting(
+        [
+          'Do you want to proceed?',
+          '❯ 1. Yes',
+          '  2. Yes, allow all edits during this session (shift+tab)',
+          '  3. Type here to tell Claude what to do differently',
+        ].join('\n'),
+      ),
+    ).toBe('Tool permission prompt awaiting confirmation');
+    expect(
+      detectInteractivePromptWaiting('❯ 1. Allow once\n  2. Allow always\n  3. Cancel'),
     ).toBe('Tool permission prompt awaiting confirmation');
     expect(detectInteractivePromptWaiting('Run this command? [y/N]')).toBe(
       'Tool permission prompt awaiting confirmation',
     );
     expect(detectInteractivePromptWaiting('Working on src/app.ts...')).toBeUndefined();
     expect(detectInteractivePromptWaiting('')).toBeUndefined();
+
+    // Reject single-sided quotes, Markdown blockquotes, bulleted/numbered prose, diffs, code, and regex literals
+    const falsePositives = [
+      '│ Do you trust the contents of this project? > Yes, I trust this folder',
+      '┃ Do you trust the files in this folder?',
+      '| Do you trust the contents of this project?',
+      '| Pattern | Do you trust the contents of this project? |',
+      '> Do you trust the contents of this project?',
+      '- Advisor cited Do you trust the contents of this project? in its report',
+      '• Checking why "Run this command?" locked the pane',
+      '1. 修复 Do you trust the contents of this project? 误报',
+      '+  /do you trust the contents of this project\\?/i,',
+      '-  /\\brun this command\\?/i,',
+      '315:   /do you trust the contents of this project\\?/i,',
+      "expect(detectInteractivePromptWaiting('Do you trust the contents of this project?')).toBe('Trust folder prompt awaiting confirmation');",
+      'const label = "Do you want to proceed?";',
+      'The regex checks /\\ballow once\\b.*\\ballow always\\b/i in ptyManager.ts',
+      // Historical raw prompt line superseded by bottom idle input bar or substantive agent continuation
+      'Do you trust the contents of this project?\n❯ 1. Yes, I trust this folder\n❯\nclaude-opus-4-6 · 90% context left',
+      'Do you trust the contents of this project?\n│ > Type a message... │\nShift+Tab to cycle',
+      'Do you trust the contents of this project?\n● Reading packages/daemon/src/ptyManager.ts',
+      'Do you trust the contents of this project?\n1. 已完成代码排查并准备运行测试',
+    ];
+    for (const sample of falsePositives) {
+      expect(
+        detectInteractivePromptWaiting(sample),
+        `expected false positive to be ignored: ${sample}`,
+      ).toBeUndefined();
+    }
   });
 
   it('filters terminal protocol replies from Draft Shield, suppresses SIGWINCH resize flicker, and detects + clears trust prompt waiting_input on real PTY', async () => {
@@ -626,5 +685,331 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
       3_000,
     );
     expect(settledState.status).toBe('idle');
+  });
+
+  it('prevents false waiting_input on quoted/redraw TUI output, holds real prompts across footer refreshes, self-heals transient prompts, and protects hook/osc/manual waiting_input', async () => {
+    const dataDir = makeTempDir('24h-prompt-heal-');
+    const repoDir = initTempGitRepo('24h-prompt-heal-repo-');
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      silenceIdleMs: 250,
+      enablePatrolScheduler: false,
+    });
+    handles.push(daemon);
+
+    // Interactive test harness pane driven by single-line commands over stdin
+    const harnessScript = `
+      process.stdin.setRawMode?.(true);
+      process.stdin.resume();
+      let buf = '';
+      process.on('SIGWINCH', () => {
+        process.stdout.write('15:32:08 · claude-opus-4-6 · 90% context left\\r\\n');
+      });
+      process.stdout.write('HARNESS_BOOT\\r\\n');
+      process.stdin.on('data', (chunk) => {
+        buf += chunk.toString();
+        const parts = buf.split(/[\\r\\n]+/);
+        buf = parts.pop() || '';
+        for (const cmd of parts) {
+          if (cmd === 'QUOTE_REPORT') {
+            process.stdout.write(
+              '│ Do you trust the contents of this project? > Yes, I trust this folder\\r\\n' +
+              '- Fixed /do you trust the contents of this project\\\\?/i false trigger\\r\\n' +
+              '❯\\r\\n' +
+              'claude-opus-4-6 · 91% context left · Shift+Tab to cycle\\r\\n' +
+              'QUOTE_DONE\\r\\n',
+            );
+          } else if (cmd === 'TUI_REDRAW_HISTORY') {
+            process.stdout.write(
+              '\\x1b[2J\\x1b[1;1HDo you trust the contents of this project?' +
+              '\\x1b[2;1H❯ 1. Yes, I trust this folder' +
+              '\\x1b[4;1H● Checking git status' +
+              '\\x1b[6;1H❯' +
+              '\\x1b[7;1Hclaude-opus-4-6 · 90% context left · Shift+Tab to cycle' +
+              '\\x1b[8;1HREDRAW_DONE\\r\\n',
+            );
+          } else if (cmd === 'REAL_MODAL') {
+            process.stdout.write(
+              '╭────────────────────────────────────────────────╮\\r\\n' +
+              '│ Do you trust the contents of this project?     │\\r\\n' +
+              '│ ❯ 1. Yes, I trust this folder                  │\\r\\n' +
+              '│   2. No, exit                                  │\\r\\n' +
+              '│ Enter to confirm · Esc to cancel               │\\r\\n' +
+              '╰────────────────────────────────────────────────╯\\r\\n',
+            );
+          } else if (cmd === 'FOOTER_TICK') {
+            process.stdout.write('15:32:09 · claude-opus-4-6 · 90% context left · Shift+Tab to cycle\\r\\n');
+          } else if (cmd === 'CONTINUE_WORK') {
+            process.stdout.write('● Reading packages/daemon/src/ptyManager.ts\\r\\nWORK_CONTINUED\\r\\n');
+          } else if (cmd === 'IDLE_BAR') {
+            process.stdout.write('❯\\r\\nclaude-opus-4-6 · 89% context left\\r\\n');
+          }
+        }
+      });
+      setInterval(() => {}, 1000);
+    `;
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Prompt Precision & Self-Heal WS',
+      repoPath: repoDir,
+      draftWaitMs: 0,
+      panes: [
+        {
+          name: 'Advisor TUI',
+          role: 'advisor',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: ['-e', harnessScript],
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+      ],
+    });
+
+    const pane = ws.panes[0]!;
+    daemon.ptyManager.startPane(ws.id, pane.id);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 20).cleanLines.join('\n'),
+      (text) => text.includes('HARNESS_BOOT'),
+    );
+    await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+
+    // 1. Single-sided quote + regex literal in Advisor report MUST NOT trigger waiting_input or alert
+    daemon.ptyManager.writeInput(pane.id, 'QUOTE_REPORT\r', false);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 30).cleanLines.join('\n'),
+      (text) => text.includes('QUOTE_DONE'),
+    );
+    const afterQuote = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+    expect(afterQuote.status).toBe('idle');
+    expect(afterQuote.statusDetail).toBeUndefined();
+    expect(
+      daemon.store.listAlerts(ws.id).filter((a) => a.kind === 'human_input_needed'),
+    ).toHaveLength(0);
+
+    // 2. Full-screen TUI redraw containing an unquoted historical prompt + bottom idle input bar MUST NOT trigger waiting_input
+    daemon.ptyManager.writeInput(pane.id, 'TUI_REDRAW_HISTORY\r', false);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 30).cleanLines.join('\n'),
+      (text) => text.includes('REDRAW_DONE'),
+    );
+    const afterRedraw = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+    expect(afterRedraw.status).toBe('idle');
+    expect(
+      daemon.store.listAlerts(ws.id).filter((a) => a.kind === 'human_input_needed'),
+    ).toHaveLength(0);
+
+    // 3. Real closed-border modal enters waiting_input + creates unacked alert and STAYS locked across footer ticks
+    daemon.ptyManager.writeInput(pane.id, 'REAL_MODAL\r', false);
+    const lockedState = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'waiting_input' && s.statusSource === 'pty_activity',
+      3_000,
+    );
+    expect(lockedState.statusDetail).toBe('Trust folder prompt awaiting confirmation');
+    await waitFor(
+      () => daemon.store.listAlerts(ws.id, { unacknowledgedOnly: true }),
+      (alerts) => alerts.some((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+      2_000,
+    );
+
+    // SIGWINCH resize redraw during an open real modal keeps waiting_input locked
+    daemon.ptyManager.resize(pane.id, 100, 32);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 30).cleanLines.join('\n'),
+      (text) => text.includes('15:32:08'),
+      2_000,
+    );
+    expect(daemon.ptyManager.getPaneState(pane).status).toBe('waiting_input');
+
+    // Submitting Enter followed by a full-screen TUI redraw (old prompt in history + bottom idle bar)
+    // clears waiting_input, acknowledges the alert, and does NOT re-trigger waiting_input
+    daemon.ptyManager.writeInput(pane.id, 'TUI_REDRAW_HISTORY\r', true);
+    const settledAfterEnterRedraw = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+    expect(settledAfterEnterRedraw.status).toBe('idle');
+    expect(settledAfterEnterRedraw.statusDetail).toBeUndefined();
+    expect(
+      daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+    ).toHaveLength(0);
+
+    // 4. Separate real PTY that autonomously emits: REAL_MODAL -> FOOTER_TICK -> CONTINUE_WORK (zero human Enter!)
+    const autoScript = `
+      const write = (s) => process.stdout.write(s);
+      write('╭────────────────────────────────────────────────╮\\r\\n');
+      write('│ Do you trust the contents of this project?     │\\r\\n');
+      write('│ ❯ 1. Yes, I trust this folder                  │\\r\\n');
+      write('│   2. No, exit                                  │\\r\\n');
+      write('╰────────────────────────────────────────────────╯\\r\\n');
+      setTimeout(() => {
+        write('15:32:10 · claude-opus-4-6 · 90% context left · Shift+Tab to cycle\\r\\n');
+      }, 120);
+      setTimeout(() => {
+        write('● Reading packages/daemon/src/ptyManager.ts\\r\\nAUTO_CONTINUED_OK\\r\\n');
+      }, 420);
+      setInterval(() => {}, 1000);
+    `;
+    const ws2 = daemon.store.createWorkspace({
+      name: 'Self-Heal Autonomy WS',
+      repoPath: repoDir,
+      draftWaitMs: 0,
+      panes: [
+        {
+          name: 'Auto Heal Pane',
+          role: 'dev',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: ['-e', autoScript],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+        {
+          name: 'Idle Heal Pane',
+          role: 'review',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: [
+            '-e',
+            `
+              process.stdout.write('Do you trust the contents of this project?\\r\\n');
+              setTimeout(() => {
+                process.stdout.write('❯\\r\\nclaude-opus-4-6 · 89% context left\\r\\n');
+              }, 260);
+              setInterval(() => {}, 1000);
+            `,
+          ],
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: true,
+          order: 1,
+        },
+        {
+          name: 'Explicit Protected Pane',
+          role: 'advisor',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: [
+            '-e',
+            `
+              process.stdout.write('EXPLICIT_BOOT\\r\\n');
+              setInterval(() => {
+                process.stdout.write('● Continuing output line\\r\\n❯\\r\\n');
+              }, 120);
+            `,
+          ],
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: true,
+          order: 2,
+        },
+      ],
+    });
+
+    const autoPane = ws2.panes[0]!;
+    daemon.ptyManager.startPane(ws2.id, autoPane.id);
+    await waitFor(
+      () => daemon.ptyManager.getPaneState(autoPane),
+      (s) => s.status === 'waiting_input' && s.statusSource === 'pty_activity',
+      3_000,
+    );
+    await waitFor(
+      () => daemon.store.listAlerts(ws2.id, { unacknowledgedOnly: true }),
+      (alerts) => alerts.some((a) => a.kind === 'human_input_needed' && a.paneId === autoPane.id),
+      2_000,
+    );
+
+    // Wait past the 120ms footer tick and confirm the real modal STAYS locked in waiting_input
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(autoPane.id, 30).cleanLines.join('\n'),
+      (text) => text.includes('15:32:10'),
+      2_000,
+    );
+    expect(daemon.ptyManager.getPaneState(autoPane).status).toBe('waiting_input');
+
+    // After 420ms substantive continuation arrives -> auto-heals out of waiting_input, clears statusDetail & acks alert!
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(autoPane.id, 30).cleanLines.join('\n'),
+      (text) => text.includes('AUTO_CONTINUED_OK'),
+      3_000,
+    );
+    const healedWorkingOrIdle = await waitFor(
+      () => daemon.ptyManager.getPaneState(autoPane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+    expect(healedWorkingOrIdle.status).toBe('idle');
+    expect(healedWorkingOrIdle.statusDetail).toBeUndefined();
+    const remainingUnackedAuto = daemon.store
+      .listAlerts(ws2.id, { unacknowledgedOnly: true })
+      .filter((a) => a.kind === 'human_input_needed' && a.paneId === autoPane.id);
+    expect(remainingUnackedAuto).toHaveLength(0);
+
+    // 5. Transient prompt followed by bottom idle input bar (`❯`) self-heals directly to idle and clears alert
+    const idleHealPane = ws2.panes[1]!;
+    daemon.ptyManager.startPane(ws2.id, idleHealPane.id);
+    await waitFor(
+      () => daemon.ptyManager.getPaneState(idleHealPane),
+      (s) => s.status === 'waiting_input' && s.statusSource === 'pty_activity',
+      3_000,
+    );
+    const healedIdle = await waitFor(
+      () => daemon.ptyManager.getPaneState(idleHealPane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+    expect(healedIdle.status).toBe('idle');
+    expect(healedIdle.statusDetail).toBeUndefined();
+    expect(
+      daemon.store
+        .listAlerts(ws2.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed' && a.paneId === idleHealPane.id),
+    ).toHaveLength(0);
+
+    // 6. Explicit hook, osc, and manual waiting_input MUST NEVER be auto-cleared by pty_activity continuation/idle bar
+    const explicitPane = ws2.panes[2]!;
+    daemon.ptyManager.startPane(ws2.id, explicitPane.id);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(explicitPane.id, 10).cleanLines.join('\n'),
+      (text) => text.includes('EXPLICIT_BOOT'),
+    );
+
+    for (const source of ['hook', 'osc', 'manual'] as const) {
+      daemon.ptyManager.reportStatus(
+        ws2.id,
+        explicitPane.id,
+        'waiting_input',
+        source,
+        `Explicit ${source} approval required`,
+      );
+      await new Promise((r) => setTimeout(r, 280));
+      const state = daemon.ptyManager.getPaneState(explicitPane);
+      expect(state.status, `${source} waiting_input must stay locked`).toBe('waiting_input');
+      expect(state.statusSource).toBe(source);
+      expect(state.statusDetail).toBe(`Explicit ${source} approval required`);
+    }
   });
 });

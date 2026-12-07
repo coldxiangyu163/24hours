@@ -267,7 +267,9 @@ const DRAFT_STATUS_THROTTLE_MS = 1_000;
 const SESSION_LOG_CAPTURE_INTERVAL_MS = 1_500;
 const SESSION_LOG_TAIL_MAX_BYTES = 128 * 1024;
 export const RESIZE_REDRAW_GRACE_MS = 600;
-const RECENT_PROMPT_TEXT_LIMIT = 300;
+const RECENT_PROMPT_TEXT_LIMIT = 2_400;
+const RECENT_PROMPT_MAX_LINES = 40;
+const MAX_ACTIVE_PROMPT_TRAILING_CONTENT_LINES = 12;
 
 export interface OscStatusSignal {
   status: PaneStatus;
@@ -311,17 +313,52 @@ const TERMINAL_PROTOCOL_RESPONSE_RE = new RegExp(
     ')+$',
 );
 
-const INTERACTIVE_TRUST_PROMPT_PATTERNS: readonly RegExp[] = [
-  /do you trust the contents of this project\?/i,
-  /do you trust the files in this folder\?/i,
-];
+const TRUST_PROMPT_DETAIL = 'Trust folder prompt awaiting confirmation';
+const TOOL_PERMISSION_PROMPT_DETAIL = 'Tool permission prompt awaiting confirmation';
 
-const INTERACTIVE_TOOL_PERMISSION_PATTERNS: readonly RegExp[] = [
-  /requesting permission for:/i,
-  /\brun this command\?/i,
-  /\bdo you want to (?:proceed|run this command|allow)\b/i,
-  /\ballow once\b.*\ballow always\b/i,
-];
+const CLOSED_BOX_LINE_RE = /^([│┃║|])(.*)\1$/;
+const SINGLE_SIDED_QUOTE_PREFIX_RE = /^[│┃║┆┇┊┋▏▎▍▌|]/;
+const MARKDOWN_QUOTE_PREFIX_RE = /^>\s*/;
+const NON_PROMPT_LIST_OR_CODE_PREFIX_RE =
+  /^(?:[-*•●◦▪▸▹→]\s+|\+\s+|@@\s|\d+\s*[:|]\s|\/\/|\/\*|(?:const|let|var|return|expect|it|test|describe|import|export|function)\b)/i;
+const REGEX_LITERAL_RE = /\/[^/\s][^/]{2,}\/[gimsuy]*/;
+const PURE_BOX_OR_DIVIDER_RE = /^[\s╭╮╰╯┌┐└┘├┤┬┴┼─━═│┃║=·\-*_]+$/;
+
+const TRUST_PROMPT_LINE_RE =
+  /^(?:[?？]\s+)?do you trust the (?:contents of this project|files in this folder)\?(?:\s*(?:\[[^\]]{1,24}\]|\([^)]{1,24}\)))?$/i;
+const PERMISSION_REQUESTING_LINE_RE =
+  /^(?:[?？]\s+)?requesting permission for:\s*\S.{0,240}$/i;
+const PERMISSION_RUN_CMD_LINE_RE =
+  /^(?:[?？]\s+)?run this command\?(?:\s*(?:\[[^\]]{1,24}\]|\([^)]{1,24}\)))?$/i;
+const PERMISSION_WANT_PROCEED_LINE_RE =
+  /^(?:[?？]\s+)?do you want to (?:proceed|run this command|allow(?:\s+[^`'/]{1,120})?)\??(?:\s*(?:\[[^\]]{1,24}\]|\([^)]{1,24}\)))?$/i;
+const PERMISSION_ALLOW_ONCE_ALWAYS_LINE_RE =
+  /^(?:(?:[❯>›●○◉•]\s*)?(?:\d+[.)]\s*)?)?allow once\b.{0,40}\ballow always\b.{0,40}$/i;
+const PERMISSION_ALLOW_ONCE_OPTION_RE =
+  /^(?:(?:[❯>›●○◉•]\s*)?(?:\d+[.)]\s*)?)?allow once\b.{0,30}$/i;
+const PERMISSION_ALLOW_ALWAYS_OPTION_RE =
+  /^(?:(?:[❯>›●○◉•]\s*)?(?:\d+[.)]\s*)?)?allow always\b.{0,30}$/i;
+
+const IDLE_INPUT_PROMPT_ONLY_RE = /^[>❯›»]$/;
+const IDLE_INPUT_PLACEHOLDER_RE =
+  /^(?:(?:[>❯›»]\s+)?(?:type (?:a |your )?(?:message|prompt|command)|ask (?:anything|a question|claude|codex|gemini|antigravity|opencode|kimi)|send a message|enter (?:a )?(?:message|prompt)|press enter to send|\/help\s+for\s+commands|请输入|输入消息|输入提示|输入指令)|[>❯›»]\s+(?:try\s+["'“]|message\s+(?:claude|codex|gemini|antigravity|opencode|kimi|\.\.\.|…)|what would you like))/i;
+
+const MODAL_CHOICE_KEYWORD_PREFIX_RE =
+  /^(?:yes|no|allow|always|deny|reject|cancel|trust|don't|do not|exit|quit|approve|skip|proceed|run|once|confirm|abort|continue|enable|disable|accept|decline|是|否|允许|拒绝|信任|取消)\b/i;
+const MODAL_SELECTED_NUMBERED_OPTION_RE = /^[❯>›●○◉]\s*\d+[.)]\s+\S/;
+const MODAL_PLAIN_NUMBERED_OPTION_RE =
+  /^\d+[.)]\s+(?:yes|no|allow|always|deny|reject|cancel|trust|don't|do not|exit|quit|approve|skip|proceed|run|once|confirm|abort|continue|enable|disable|accept|decline|是|否|允许|拒绝|信任|取消)\b/i;
+const MODAL_SELECTOR_OPTION_RE =
+  /^[❯>›●○◉]\s*(?:yes|no|allow|always|deny|reject|cancel|trust|don't|do not|exit|quit|approve|skip|proceed|run|once|confirm|abort|continue|enable|disable|accept|decline|是|否|允许|拒绝|信任|取消)\b/i;
+const MODAL_PLAIN_OPTION_RE =
+  /^(?:yes(?:,?\s+(?:i trust this folder|i trust this project|trust (?:this|parent) folder|proceed|run(?: this)? command|allow(?:\s+once|\s+always)?|trust))?|no(?:,?\s+(?:exit|cancel|don't trust|do not trust))?|allow\s+(?:once|always)|deny|reject|cancel|exit|trust(?:\s+this\s+(?:folder|project))?|don't\s+trust|\[[yYnN]\/[yYnN]\]|\([yYnN]\/[yYnN]\)|\(yes\/no\))$/i;
+const MODAL_HINT_LINE_RE =
+  /^(?:(?:press\s+)?enter\s+to\s+(?:confirm|select|continue|submit)|esc(?:ape)?\s+to\s+(?:cancel|exit|dismiss)|(?:use\s+)?(?:↑\/↓|up\/down|arrow\s+keys?)\s+to\s+(?:navigate|select|move)|tab\s+to\s+(?:switch|cycle)|space\s+to\s+toggle|ctrl\+c\s+to\s+(?:cancel|exit))(?:\s*[·•|,-]\s*(?:(?:press\s+)?enter\s+to\s+\S+(?:\s+\S+)?|esc(?:ape)?\s+to\s+\S+(?:\s+\S+)?|(?:↑\/↓|up\/down|arrow\s+keys?)\s+to\s+\S+(?:\s+\S+)?|tab\s+to\s+\S+(?:\s+\S+)?|ctrl\+c\s+to\s+\S+(?:\s+\S+)?))*$/i;
+const MODAL_PATH_LINE_RE = /^(?:~\/|\/|[A-Za-z]:\\|\.\.?\/)\S+$/;
+const MODAL_META_FIELD_RE =
+  /^(?:folder|directory|workspace|project|path|command|tool|action|target|cwd|working directory)\s*:\s*\S/i;
+const MODAL_TRUST_DISCLAIMER_RE =
+  /^(?:(?:claude(?:\s+code)?|codex|gemini(?:\s+cli)?|opencode|antigravity|trusting\s+this\s+(?:folder|project|directory))\s+(?:may|can|will|allows?)\s+|accessing\s+(?:workspace|folder|directory|project)\s*:)/i;
 
 /**
  * Returns `true` ONLY when `data` is non-empty and consists entirely of one or more
@@ -332,25 +369,290 @@ export function isTerminalProtocolResponse(data: string): boolean {
   return TERMINAL_PROTOCOL_RESPONSE_RE.test(data);
 }
 
+function unwrapClosedBoxLine(rawLine: string): { text: string; isBoxed: boolean } | null {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return null;
+  const closedMatch = CLOSED_BOX_LINE_RE.exec(trimmed);
+  if (closedMatch) {
+    const border = closedMatch[1]!;
+    const inner = closedMatch[2]!;
+    // Reject Markdown tables (`| col1 | col2 |`) with interior ASCII pipes
+    if (border === '|' && inner.includes('|')) {
+      return null;
+    }
+    const unwrapped = inner.trim();
+    return unwrapped ? { text: unwrapped, isBoxed: true } : null;
+  }
+  // Reject single-sided vertical bar quotes / log gutters (`│ ...`, `┃ ...`, `| ...`)
+  if (SINGLE_SIDED_QUOTE_PREFIX_RE.test(trimmed)) {
+    return null;
+  }
+  return { text: trimmed, isBoxed: false };
+}
+
+function matchPromptHeaderLine(rawLine: string): { detail: string; isOptionPairFirst?: boolean } | null {
+  const unwrapped = unwrapClosedBoxLine(rawLine);
+  if (!unwrapped) return null;
+  const collapsed = unwrapped.text.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return null;
+  if (REGEX_LITERAL_RE.test(collapsed)) return null;
+  if (collapsed.startsWith('`') || collapsed.startsWith('"') || collapsed.startsWith("'")) {
+    return null;
+  }
+  if (NON_PROMPT_LIST_OR_CODE_PREFIX_RE.test(collapsed)) return null;
+
+  // Option-picker lines may carry a leading selector (`>` / `❯`) on the option row itself,
+  // while question lines must never start with a Markdown blockquote `>`.
+  if (PERMISSION_ALLOW_ONCE_ALWAYS_LINE_RE.test(collapsed) && !collapsed.includes('`')) {
+    return { detail: TOOL_PERMISSION_PROMPT_DETAIL };
+  }
+  if (PERMISSION_ALLOW_ONCE_OPTION_RE.test(collapsed) && !collapsed.includes('`')) {
+    return { detail: TOOL_PERMISSION_PROMPT_DETAIL, isOptionPairFirst: true };
+  }
+
+  if (MARKDOWN_QUOTE_PREFIX_RE.test(collapsed)) return null;
+
+  if (TRUST_PROMPT_LINE_RE.test(collapsed)) {
+    return { detail: TRUST_PROMPT_DETAIL };
+  }
+  if (
+    PERMISSION_REQUESTING_LINE_RE.test(collapsed) ||
+    PERMISSION_RUN_CMD_LINE_RE.test(collapsed) ||
+    PERMISSION_WANT_PROCEED_LINE_RE.test(collapsed)
+  ) {
+    return { detail: TOOL_PERMISSION_PROMPT_DETAIL };
+  }
+  return null;
+}
+
+function isIdleInputBarLine(rawLine: string): boolean {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return false;
+  const stripped = trimmed
+    .replace(/^[│┃║|]\s*/, '')
+    .replace(/\s*[│┃║|]$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!stripped) return false;
+  if (IDLE_INPUT_PROMPT_ONLY_RE.test(stripped)) return true;
+  if (IDLE_INPUT_PLACEHOLDER_RE.test(stripped)) return true;
+  return false;
+}
+
+function isInteractivePromptOptionLine(rawLine: string): boolean {
+  const unwrapped = unwrapClosedBoxLine(rawLine);
+  if (!unwrapped) return false;
+  const collapsed = unwrapped.text.replace(/\s+/g, ' ').trim();
+  if (!collapsed || collapsed.length > 100) return false;
+  if (MODAL_SELECTED_NUMBERED_OPTION_RE.test(collapsed)) return true;
+  if (MODAL_PLAIN_NUMBERED_OPTION_RE.test(collapsed)) return true;
+  if (MODAL_SELECTOR_OPTION_RE.test(collapsed)) return true;
+  if (MODAL_PLAIN_OPTION_RE.test(collapsed)) return true;
+  if (PERMISSION_ALLOW_ONCE_ALWAYS_LINE_RE.test(collapsed)) return true;
+  if (PERMISSION_ALLOW_ONCE_OPTION_RE.test(collapsed)) return true;
+  if (PERMISSION_ALLOW_ALWAYS_OPTION_RE.test(collapsed)) return true;
+  // Bracketed radio/checkbox choice inside modal, e.g. `[x] Yes` / `( ) No`
+  const radioMatch = /^(?:\[[ xX*]\]|\([ *•●]\))\s+(\S.*)$/.exec(collapsed);
+  if (radioMatch && MODAL_CHOICE_KEYWORD_PREFIX_RE.test(radioMatch[1]!)) {
+    return true;
+  }
+  return false;
+}
+
+function isInteractivePromptContinuationLine(rawLine: string): boolean {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return true;
+  if (PURE_BOX_OR_DIVIDER_RE.test(trimmed)) return true;
+  if (isIdleInputBarLine(trimmed)) return false;
+  if (isTuiIdleStatusChromeLine(trimmed)) return true;
+
+  const unwrapped = unwrapClosedBoxLine(trimmed);
+  if (!unwrapped) {
+    // Allow closed-empty or pure box-border lines; single-sided prose/quotes are not modal continuation
+    return false;
+  }
+  const collapsed = unwrapped.text.replace(/\s+/g, ' ').trim();
+  if (!collapsed || PURE_BOX_OR_DIVIDER_RE.test(collapsed)) return true;
+  if (isTuiIdleStatusChromeLine(collapsed)) return true;
+  if (isInteractivePromptOptionLine(trimmed)) return true;
+  if (MODAL_HINT_LINE_RE.test(collapsed)) return true;
+  if (MODAL_PATH_LINE_RE.test(collapsed)) return true;
+  if (MODAL_META_FIELD_RE.test(collapsed)) return true;
+  if (MODAL_TRUST_DISCLAIMER_RE.test(collapsed)) return true;
+  const nestedHeader = matchPromptHeaderLine(trimmed);
+  if (nestedHeader && !nestedHeader.isOptionPairFirst) return true;
+  return false;
+}
+
+function findLastPromptMatchInLines(
+  lines: readonly string[],
+): { index: number; detail: string } | null {
+  let matched: { index: number; detail: string } | null = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const hit = matchPromptHeaderLine(line);
+    if (!hit) continue;
+    if (hit.isOptionPairFirst) {
+      // Require an adjacent `Allow always` option line within the next 2 non-empty lines
+      let foundAlways = false;
+      let checked = 0;
+      for (let j = i + 1; j < lines.length && checked < 2; j += 1) {
+        const nextLine = lines[j]!.trim();
+        if (!nextLine || PURE_BOX_OR_DIVIDER_RE.test(nextLine)) continue;
+        checked += 1;
+        const unwrapped = unwrapClosedBoxLine(nextLine);
+        const collapsed = unwrapped?.text.replace(/\s+/g, ' ').trim() ?? '';
+        if (collapsed && PERMISSION_ALLOW_ALWAYS_OPTION_RE.test(collapsed)) {
+          foundAlways = true;
+          break;
+        }
+      }
+      if (!foundAlways) continue;
+    }
+    matched = { index: i, detail: hit.detail };
+  }
+  return matched;
+}
+
+function appendRecentPromptText(prev: string, chunkText: string): string {
+  if (!chunkText) return prev;
+  let combined = prev ? `${prev}${chunkText}` : chunkText;
+  const lines = combined.split('\n');
+  if (lines.length > RECENT_PROMPT_MAX_LINES) {
+    combined = lines.slice(-RECENT_PROMPT_MAX_LINES).join('\n');
+  }
+  if (combined.length > RECENT_PROMPT_TEXT_LIMIT) {
+    const cut = combined.slice(-RECENT_PROMPT_TEXT_LIMIT);
+    const firstNewline = cut.indexOf('\n');
+    combined =
+      firstNewline >= 0 && firstNewline < cut.length - 1 ? cut.slice(firstNewline + 1) : cut;
+  }
+  return combined;
+}
+
+function classifyPtyWaitingRecovery(cleanPromptChunk: string): 'idle' | 'working' | 'hold' {
+  if (!cleanPromptChunk) return 'hold';
+  const lines = cleanPromptChunk.split(/\r\n|\r|\n/);
+  const lastPrompt = findLastPromptMatchInLines(lines);
+  const relevantLines = lastPrompt ? lines.slice(lastPrompt.index + 1) : lines;
+
+  let seenIdleInputBar = false;
+  let seenSubstantive = false;
+  let seenSubstantiveAfterIdle = false;
+
+  for (const rawLine of relevantLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || PURE_BOX_OR_DIVIDER_RE.test(trimmed)) continue;
+    if (isIdleInputBarLine(trimmed)) {
+      seenIdleInputBar = true;
+      seenSubstantiveAfterIdle = false;
+      continue;
+    }
+    if (isInteractivePromptContinuationLine(trimmed)) {
+      continue;
+    }
+    seenSubstantive = true;
+    if (seenIdleInputBar) {
+      seenSubstantiveAfterIdle = true;
+    }
+  }
+
+  if (seenIdleInputBar && !seenSubstantiveAfterIdle) {
+    return 'idle';
+  }
+  if (seenSubstantive) {
+    return 'working';
+  }
+  return 'hold';
+}
+
+function extractModalOptionNumber(rawLine: string): number | null {
+  const unwrapped = unwrapClosedBoxLine(rawLine);
+  if (!unwrapped) return null;
+  const collapsed = unwrapped.text.replace(/\s+/g, ' ').trim();
+  if (!collapsed || collapsed.length > 100) return null;
+  const match = /^(?:[❯>›●○◉]\s*)?(\d+)[.)]\s+\S/.exec(collapsed);
+  if (!match) return null;
+  return Number.parseInt(match[1]!, 10);
+}
+
 /**
- * High-precision detector for interactive CLI trust-folder and tool-permission prompts
+ * Line-aware, high-precision detector for interactive CLI trust-folder and tool-permission prompts
  * that block on human confirmation (Enter / option pick) before continuing.
+ *
+ * Preserves line boundaries to distinguish real standalone or closed-border modals from
+ * single-sided quotes (`│ ...`), prose/lists, code/diffs/regex literals, and historical prompt
+ * lines already superseded by an idle input bar or substantive continuation output.
  */
 export function detectInteractivePromptWaiting(cleanText: string): string | undefined {
   if (!cleanText) return undefined;
-  const normalized = cleanText.replace(/\s+/g, ' ').trim();
-  if (!normalized) return undefined;
-  for (const pattern of INTERACTIVE_TRUST_PROMPT_PATTERNS) {
-    if (pattern.test(normalized)) {
-      return 'Trust folder prompt awaiting confirmation';
+  const lines = cleanText.split(/\r\n|\r|\n/);
+  const lastMatch = findLastPromptMatchInLines(lines);
+  if (!lastMatch) return undefined;
+
+  const trailingLines = lines.slice(lastMatch.index + 1);
+  let trailingContentCount = 0;
+  let lastMatchedOptionNumber: number | null = null;
+
+  for (let i = 0; i < trailingLines.length; i += 1) {
+    const rawLine = trailingLines[i]!;
+    const trimmed = rawLine.trim();
+    if (!trimmed || PURE_BOX_OR_DIVIDER_RE.test(trimmed)) continue;
+    if (isIdleInputBarLine(trimmed)) {
+      return undefined;
     }
-  }
-  for (const pattern of INTERACTIVE_TOOL_PERMISSION_PATTERNS) {
-    if (pattern.test(normalized)) {
-      return 'Tool permission prompt awaiting confirmation';
+    if (isTuiIdleStatusChromeLine(trimmed)) {
+      continue;
     }
+    const unwrapped = unwrapClosedBoxLine(trimmed);
+    if (unwrapped && isTuiIdleStatusChromeLine(unwrapped.text)) {
+      continue;
+    }
+    if (isInteractivePromptContinuationLine(trimmed)) {
+      const optNum = extractModalOptionNumber(trimmed);
+      if (optNum !== null) {
+        lastMatchedOptionNumber = optNum;
+      }
+      trailingContentCount += 1;
+      if (trailingContentCount > MAX_ACTIVE_PROMPT_TRAILING_CONTENT_LINES) {
+        return undefined;
+      }
+      continue;
+    }
+    // Accept a short sequential numbered modal choice (e.g., Claude Code option `3. Type here...`)
+    // directly following an already-matched modal option item.
+    const seqOptNum = extractModalOptionNumber(trimmed);
+    if (
+      lastMatchedOptionNumber !== null &&
+      seqOptNum !== null &&
+      seqOptNum === lastMatchedOptionNumber + 1
+    ) {
+      lastMatchedOptionNumber = seqOptNum;
+      trailingContentCount += 1;
+      if (trailingContentCount > MAX_ACTIVE_PROMPT_TRAILING_CONTENT_LINES) {
+        return undefined;
+      }
+      continue;
+    }
+    // Allow up to 2 short command/context preview lines immediately under a permission header
+    // ONLY when an explicit modal option/hint line follows them.
+    const remainingHasModalOption = trailingLines
+      .slice(i + 1)
+      .some((later) => isInteractivePromptOptionLine(later) || MODAL_HINT_LINE_RE.test(unwrapClosedBoxLine(later)?.text ?? ''));
+    if (
+      remainingHasModalOption &&
+      trailingContentCount < 2 &&
+      unwrapped &&
+      !LEADING_ASSISTANT_BULLET_RE.test(unwrapped.text) &&
+      unwrapped.text.length <= 160
+    ) {
+      trailingContentCount += 1;
+      continue;
+    }
+    return undefined;
   }
-  return undefined;
+
+  return lastMatch.detail;
 }
 
 /**
@@ -1143,7 +1445,8 @@ export function isTuiIdleStatusChromeLine(cleanedLine: string): boolean {
   return hasModel && hasEffortOrMode;
 }
 
-function extractVisibleTextForVerification(rawChunk: string): string {
+function extractCleanPromptChunk(rawChunk: string): string {
+  if (!rawChunk) return '';
   let currentRow: number | null = null;
   const withLayout = rawChunk.replace(
     CSI_CURSOR_OR_NEWLINE_RE,
@@ -1196,8 +1499,11 @@ function extractVisibleTextForVerification(rawChunk: string): string {
   );
   return stripAnsi(withLayout)
     .replace(/\t/g, '  ')
-    .replace(NON_NEWLINE_CONTROL_CHARS_RE, '')
-    .trim();
+    .replace(NON_NEWLINE_CONTROL_CHARS_RE, '');
+}
+
+function extractVisibleTextForVerification(rawChunk: string): string {
+  return extractCleanPromptChunk(rawChunk).trim();
 }
 
 /**
@@ -4239,17 +4545,16 @@ export class PtyManager {
 
     const isExplicitSignal =
       session.state.statusSource === 'hook' || session.state.statusSource === 'osc';
+    const isProtectedWaitingSource =
+      session.state.status === 'waiting_input' && session.state.statusSource !== 'pty_activity';
 
-    // Maintain bounded rolling clean text for cross-chunk interactive trust prompt detection
-    const combinedRecent = session.recentCleanText
-      ? `${session.recentCleanText} ${visible}`
-      : visible;
-    session.recentCleanText =
-      combinedRecent.length > RECENT_PROMPT_TEXT_LIMIT
-        ? combinedRecent.slice(-RECENT_PROMPT_TEXT_LIMIT)
-        : combinedRecent;
+    // Maintain bounded line-preserving clean text for cross-chunk interactive prompt detection
+    const cleanPromptChunk = extractCleanPromptChunk(chunk);
+    if (cleanPromptChunk) {
+      session.recentCleanText = appendRecentPromptText(session.recentCleanText, cleanPromptChunk);
+    }
 
-    if (!isExplicitSignal) {
+    if (!isExplicitSignal && !isProtectedWaitingSource) {
       const trustPromptDetail = detectInteractivePromptWaiting(session.recentCleanText);
       if (trustPromptDetail) {
         if (session.state.status === 'idle' || session.state.status === 'working') {
@@ -4268,10 +4573,34 @@ export class PtyManager {
         return;
       }
 
-      // Hold pty_activity waiting_input steady across TUI redraws until human presses Enter
-      if (session.state.status === 'waiting_input') {
+      if (
+        session.state.status === 'waiting_input' &&
+        session.state.statusSource === 'pty_activity'
+      ) {
+        // Hold steady across benign TUI footer/border/modal redraws and resizes,
+        // but self-heal when an idle input bar or substantive continuation output arrives.
+        const recovery = classifyPtyWaitingRecovery(cleanPromptChunk);
+        if (recovery === 'idle') {
+          session.trustPromptAlerted = false;
+          session.state.statusDetail = undefined;
+          session.recentCleanText = '';
+          this.updateStatus(session, 'idle', 'pty_activity');
+          return;
+        }
+        if (recovery === 'working' && !suppressedPasteEcho && !withinResizeGrace) {
+          session.trustPromptAlerted = false;
+          session.state.statusDetail = undefined;
+          session.recentCleanText = cleanPromptChunk;
+          this.updateStatus(session, 'working', 'pty_activity');
+          this.scheduleSilenceIdle(session);
+          return;
+        }
         return;
       }
+    }
+
+    if (isProtectedWaitingSource) {
+      return;
     }
 
     if (suppressedPasteEcho || withinResizeGrace) {
