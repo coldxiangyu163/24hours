@@ -124,6 +124,8 @@ import {
   formatWorkspaceDetail,
   formatWorkspaces,
   getHandoffDeliveryError,
+  toCompactTask,
+  type CompactTaskSummary,
   type EnrichedAdapter,
 } from './format.js';
 import {
@@ -149,6 +151,7 @@ import {
 } from './install.js';
 
 export { parseCliArgs, CliUsageError } from './args.js';
+export { toCompactTask, type CompactTaskSummary } from './format.js';
 export {
   DaemonApiError,
   DaemonClient,
@@ -228,6 +231,7 @@ export function buildHelpText(baseUrl: string): string {
     '      Escalate to the workspace Advisor pane, or flag for human review if no Advisor pane is configured.',
     '  24h tasks [list | show <id|#N> | create <title> | update <id|#N> | move <id|#N> <status> | archive <id|#N> | conclude <id|#N> <summary...> | diff <id|#N> | verify <id|#N> | review <id|#N> <decision> <summary...> | merge-preview <id|#N> | merge <id|#N> --sha <sha> | pr-preview <id|#N> | pr <id|#N> --confirm-push]',
     '      Manage 5-state Kanban tasks (inbox | active | review | ready | done).',
+    '      list:          [--status <col>] [--all|--archived] [--limit <n>] [--compact]',
     '      create:        --desc <text> --priority <low|medium|high|urgent> --status <col> --conclusion <text> --label <l> --attach <path> --assign <pane>',
     '      update:        --title <text> --desc <text> --priority <p> --status <col> --conclusion <text> --label <l> --attach <path> --assign <pane>',
     '      archive:       [--unarchive] archive or restore a task',
@@ -1176,16 +1180,17 @@ export async function runCli(
         return data.result.ok ? 0 : 1;
       }
 
-      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
-
       if (sub === 'list') {
         const includeArchived = getBoolOption(options, 'all') || getBoolOption(options, 'archived');
+        const compact = getBoolOption(options, 'compact');
+        const limit = getPositiveIntOption(options, 'limit');
         const statusFilter = getStringOption(options, 'status');
         if (statusFilter !== undefined && !isTaskStatus(statusFilter)) {
           throw new CliUsageError(
             `Invalid --status "${statusFilter}". Valid Kanban columns: ${KANBAN_COLUMNS.join(', ')}`,
           );
         }
+        const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
         const query = new URLSearchParams();
         if (includeArchived) query.set('includeArchived', 'true');
         if (statusFilter) query.set('status', statusFilter);
@@ -1199,9 +1204,23 @@ export async function runCli(
           if (statusFilter && t.status !== statusFilter) return false;
           return true;
         });
-        printOutput(globals.json, { tasks: filtered }, formatTasksList(filtered));
+        const total = filtered.length;
+        const selected = limit !== undefined ? filtered.slice(0, limit) : filtered;
+        const truncated = limit !== undefined ? selected.length < total : false;
+        const jsonTasks = compact ? selected.map(toCompactTask) : selected;
+        const jsonPayload =
+          limit !== undefined
+            ? { tasks: jsonTasks, total, truncated }
+            : { tasks: jsonTasks };
+        printOutput(
+          globals.json,
+          jsonPayload,
+          formatTasksList(selected, limit !== undefined ? { total, truncated } : undefined),
+        );
         return 0;
       }
+
+      const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
 
       if (sub === 'show') {
         const taskId = rest[1];
@@ -2047,6 +2066,128 @@ export async function runCli(
   }
 }
 
+const BROKEN_PIPE_ERROR_CODES = new Set([
+  'EPIPE',
+  'EOF',
+  'ECONNRESET',
+  'ERR_STREAM_DESTROYED',
+  'ERR_STREAM_WRITE_AFTER_END',
+]);
+
+function isBrokenPipeError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as NodeJS.ErrnoException).code;
+  return typeof code === 'string' && BROKEN_PIPE_ERROR_CODES.has(code);
+}
+
+export interface TrackedStreamWriter {
+  writeLine: (line: string) => void;
+  flush: () => Promise<void>;
+  hasBrokenPipe: () => boolean;
+  getUnexpectedError: () => Error | undefined;
+}
+
+/**
+ * Tracks all writes to a process output stream (`stdout` / `stderr`) so non-TTY pipe
+ * outputs larger than the 64KB kernel pipe buffer flush completely before process exit,
+ * while gracefully absorbing downstream `EPIPE` closures without crashing.
+ */
+export function createTrackedStreamWriter(
+  stream: Pick<
+    NodeJS.WriteStream,
+    | 'write'
+    | 'on'
+    | 'once'
+    | 'off'
+    | 'destroyed'
+    | 'writableEnded'
+    | 'writableLength'
+    | 'writableNeedDrain'
+  >,
+): TrackedStreamWriter {
+  let brokenPipe = false;
+  let unexpectedError: Error | undefined;
+  const pendingWrites: Promise<void>[] = [];
+
+  const onError = (err: unknown): void => {
+    if (isBrokenPipeError(err)) {
+      brokenPipe = true;
+      return;
+    }
+    unexpectedError ??= err instanceof Error ? err : new Error(String(err));
+  };
+  stream.on('error', onError);
+
+  const writeLine = (line: string): void => {
+    if (brokenPipe || stream.destroyed || stream.writableEnded) return;
+    const done = new Promise<void>((resolveWrite) => {
+      let settled = false;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        stream.off('close', finish);
+        resolveWrite();
+      };
+      stream.once('close', finish);
+      try {
+        stream.write(`${line}\n`, (err) => {
+          if (err) {
+            if (isBrokenPipeError(err)) {
+              brokenPipe = true;
+            } else {
+              unexpectedError ??= err;
+            }
+          }
+          finish();
+        });
+      } catch (err) {
+        if (isBrokenPipeError(err)) {
+          brokenPipe = true;
+        } else {
+          unexpectedError ??= err instanceof Error ? err : new Error(String(err));
+        }
+        finish();
+      }
+    });
+    pendingWrites.push(done);
+  };
+
+  const flush = async (): Promise<void> => {
+    if (pendingWrites.length > 0) {
+      await Promise.all(pendingWrites.splice(0, pendingWrites.length));
+    }
+    if (
+      !brokenPipe &&
+      !stream.destroyed &&
+      !stream.writableEnded &&
+      (stream.writableLength > 0 || stream.writableNeedDrain)
+    ) {
+      await new Promise<void>((resolveDrain) => {
+        const finish = (): void => {
+          stream.off('drain', finish);
+          stream.off('close', finish);
+          stream.off('error', onDrainErr);
+          resolveDrain();
+        };
+        const onDrainErr = (err: unknown): void => {
+          onError(err);
+          finish();
+        };
+        stream.once('drain', finish);
+        stream.once('close', finish);
+        stream.once('error', onDrainErr);
+      });
+    }
+  };
+
+  return {
+    writeLine,
+    flush,
+    hasBrokenPipe: () => brokenPipe,
+    getUnexpectedError: () => unexpectedError,
+  };
+}
+
 function isExecutedDirectly(): boolean {
   const entry = process.argv[1];
   if (!entry) return false;
@@ -2058,12 +2199,26 @@ function isExecutedDirectly(): boolean {
 }
 
 if (isExecutedDirectly()) {
-  runCli(process.argv.slice(2))
-    .then((code) => process.exit(code))
-    .catch((err) => {
-      process.stderr.write(
-        `[24h] fatal error: ${err instanceof Error ? err.message : String(err)}\n`,
+  const stdoutWriter = createTrackedStreamWriter(process.stdout);
+  const stderrWriter = createTrackedStreamWriter(process.stderr);
+
+  runCli(process.argv.slice(2), {
+    stdout: stdoutWriter.writeLine,
+    stderr: stderrWriter.writeLine,
+  })
+    .then(async (code) => {
+      await Promise.all([stdoutWriter.flush(), stderrWriter.flush()]);
+      const exitCode =
+        code === 0 && (stdoutWriter.getUnexpectedError() || stderrWriter.getUnexpectedError())
+          ? 1
+          : code;
+      process.exit(exitCode);
+    })
+    .catch(async (err) => {
+      stderrWriter.writeLine(
+        `[24h] fatal error: ${err instanceof Error ? err.message : String(err)}`,
       );
+      await Promise.all([stdoutWriter.flush(), stderrWriter.flush()]);
       process.exit(1);
     });
 }

@@ -65,6 +65,7 @@ const COMMAND_VALUE_FLAGS = new Set([
   '--remote',
   '--base',
   '--body',
+  '--limit',
 ]);
 
 const COMMAND_MULTI_VALUE_FLAGS = new Set([
@@ -102,6 +103,7 @@ const COMMAND_BOOLEAN_FLAGS = new Set([
   '--global',
   '--draft',
   '--confirm-push',
+  '--compact',
 ]);
 
 const SHORT_FLAG_ALIASES: Readonly<Record<string, string>> = {

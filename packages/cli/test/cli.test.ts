@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   cpSync,
@@ -3728,5 +3728,355 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(skillRes.code).toBe(0);
     expect(skillRes.stdout).toContain('tasks pr-preview');
     expect(skillRes.stdout).toContain('24h tasks pr');
+  });
+
+  it('supports --limit, --compact, combined flags, and validates invalid --limit on `24h tasks list`', async () => {
+    const baseEnv = {
+      TWENTYFOUR_API_URL: baseUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+    };
+    const makeRichTask = (
+      seq: number,
+      overrides: Partial<Task> = {},
+    ): Task =>
+      makeTask({
+        id: `task-rich-${seq}`,
+        seq,
+        title: `Task ${seq} title`,
+        description: `Verbose markdown spec for task #${seq}: ${'detail-'.repeat(80)}`,
+        conclusion: `Completed summary #${seq}`,
+        status: seq === 1 ? 'ready' : seq === 2 ? 'ready' : 'active',
+        priority: seq === 1 ? 'urgent' : 'high',
+        labels: ['p0', `batch-${seq}`],
+        assignedPaneId: 'pane-dev-1',
+        branchName: `24h/task-${seq}`,
+        worktreePath: `/repo/.24hours/worktrees/task-${seq}`,
+        verifiedSha: '1111111222222233333334444444555555566666',
+        reviewedSha: '1111111222222233333334444444555555566666',
+        mergedSha: seq === 1 ? 'aaaaaaa222222233333334444444555555566666' : undefined,
+        prUrl: seq === 1 ? 'https://github.com/acme/demo/pull/101' : undefined,
+        prNumber: seq === 1 ? 101 : undefined,
+        prDraft: seq === 1 ? false : undefined,
+        attachments: [
+          {
+            id: `att-${seq}`,
+            path: `/tmp/att-${seq}.png`,
+            name: `att-${seq}.png`,
+            kind: 'image',
+            sizeBytes: 2048,
+            source: 'local',
+          },
+        ],
+        lastVerifyResult: {
+          passed: true,
+          headSha: '1111111222222233333334444444555555566666',
+          startedAt: '2026-11-21T10:00:00.000Z',
+          finishedAt: '2026-11-21T10:00:05.000Z',
+          steps: [
+            {
+              name: 'test',
+              command: 'pnpm test',
+              exitCode: 0,
+              passed: true,
+              durationMs: 5000,
+              output: 'verbose verify output '.repeat(100),
+            },
+          ],
+        },
+        lastReviewVerdict: {
+          id: `verdict-${seq}`,
+          round: 1,
+          decision: 'approved',
+          reviewerPaneId: 'pane-review-1',
+          headSha: '1111111222222233333334444444555555566666',
+          summary: `Long review transcript #${seq}: ${'note '.repeat(120)}`,
+          createdAt: '2026-11-21T10:04:00.000Z',
+        },
+        reviewVerdicts: [
+          {
+            id: `verdict-${seq}`,
+            round: 1,
+            decision: 'approved',
+            reviewerPaneId: 'pane-review-1',
+            headSha: '1111111222222233333334444444555555566666',
+            summary: `Long review transcript #${seq}: ${'note '.repeat(120)}`,
+            createdAt: '2026-11-21T10:04:00.000Z',
+          },
+        ],
+        metadata: { internalBlob: 'x'.repeat(200) },
+        ...overrides,
+      });
+
+    mockTasks = [
+      makeRichTask(1),
+      makeRichTask(2),
+      makeRichTask(3),
+      makeRichTask(4, { archived: true, status: 'done' }),
+    ];
+
+    // 1. Default `tasks list --json` stays 100% backwards-compatible ({ tasks } with full fields)
+    const defaultRes = await execCli(['tasks', 'list', '--json'], baseEnv);
+    expect(defaultRes.code).toBe(0);
+    const defaultPayload = JSON.parse(defaultRes.stdout) as Record<string, unknown>;
+    expect(Object.keys(defaultPayload)).toEqual(['tasks']);
+    const defaultTasks = defaultPayload.tasks as Task[];
+    expect(defaultTasks).toHaveLength(3);
+    expect(defaultTasks[0]?.description).toContain('Verbose markdown spec');
+    expect(defaultTasks[0]?.reviewVerdicts).toHaveLength(1);
+    expect(defaultTasks[0]?.lastVerifyResult?.steps).toHaveLength(1);
+    expect(defaultTasks[0]?.attachments).toHaveLength(1);
+
+    // 2. `--limit <n>` truncates filtered tasks and reports total/truncated in JSON & table footer
+    const limitedJson = await execCli(['tasks', 'list', '--limit', '2', '--json'], baseEnv);
+    expect(limitedJson.code).toBe(0);
+    const limitedPayload = JSON.parse(limitedJson.stdout) as {
+      tasks: Task[];
+      total: number;
+      truncated: boolean;
+    };
+    expect(limitedPayload.tasks.map((t) => t.seq)).toEqual([1, 2]);
+    expect(limitedPayload.total).toBe(3);
+    expect(limitedPayload.truncated).toBe(true);
+    expect(limitedPayload.tasks[0]?.description).toContain('Verbose markdown spec');
+
+    const nonTruncatedJson = await execCli(['tasks', 'list', '--limit=10', '--json'], baseEnv);
+    expect(nonTruncatedJson.code).toBe(0);
+    const nonTruncatedPayload = JSON.parse(nonTruncatedJson.stdout) as {
+      tasks: Task[];
+      total: number;
+      truncated: boolean;
+    };
+    expect(nonTruncatedPayload.tasks).toHaveLength(3);
+    expect(nonTruncatedPayload.total).toBe(3);
+    expect(nonTruncatedPayload.truncated).toBe(false);
+
+    const limitedTable = await execCli(['tasks', 'list', '--limit', '2'], baseEnv);
+    expect(limitedTable.code).toBe(0);
+    expect(limitedTable.stdout).toContain('Task 1 title');
+    expect(limitedTable.stdout).toContain('Task 2 title');
+    expect(limitedTable.stdout).not.toContain('Task 3 title');
+    expect(limitedTable.stdout).toContain('Showing 2 of 3 task(s) (truncated by --limit).');
+
+    const fullTable = await execCli(['tasks', 'list', '--limit', '5'], baseEnv);
+    expect(fullTable.code).toBe(0);
+    expect(fullTable.stdout).not.toContain('truncated by --limit');
+
+    // 3. `--compact` omits verbose fields while preserving core summary fields
+    const compactRes = await execCli(['tasks', 'list', '--compact', '--json'], baseEnv);
+    expect(compactRes.code).toBe(0);
+    const compactPayload = JSON.parse(compactRes.stdout) as Record<string, unknown>;
+    expect(Object.keys(compactPayload)).toEqual(['tasks']);
+    const compactTasks = compactPayload.tasks as Array<Record<string, unknown>>;
+    expect(compactTasks).toHaveLength(3);
+    expect(compactTasks[0]).toEqual({
+      id: 'task-rich-1',
+      workspaceId: 'ws-1',
+      seq: 1,
+      title: 'Task 1 title',
+      status: 'ready',
+      priority: 'urgent',
+      source: 'cli',
+      labels: ['p0', 'batch-1'],
+      archived: false,
+      assignedPaneId: 'pane-dev-1',
+      branchName: '24h/task-1',
+      conclusion: 'Completed summary #1',
+      reviewRound: 1,
+      maxReviewRounds: 2,
+      lastReviewDecision: 'approved',
+      verifiedSha: '1111111222222233333334444444555555566666',
+      reviewedSha: '1111111222222233333334444444555555566666',
+      mergedSha: 'aaaaaaa222222233333334444444555555566666',
+      prUrl: 'https://github.com/acme/demo/pull/101',
+      prNumber: 101,
+      prDraft: false,
+      createdAt: '2026-11-21T10:00:00.000Z',
+      updatedAt: '2026-11-21T10:05:00.000Z',
+    });
+    expect('description' in compactTasks[0]!).toBe(false);
+    expect('reviewVerdicts' in compactTasks[0]!).toBe(false);
+    expect('lastReviewVerdict' in compactTasks[0]!).toBe(false);
+    expect('lastVerifyResult' in compactTasks[0]!).toBe(false);
+    expect('attachments' in compactTasks[0]!).toBe(false);
+    expect('worktreePath' in compactTasks[0]!).toBe(false);
+    expect('metadata' in compactTasks[0]!).toBe(false);
+    expect(compactRes.stdout.length).toBeLessThan(defaultRes.stdout.length / 3);
+
+    // 4. Combined `--status ready --limit 1 --compact --json` applies filter before limit & compaction
+    const combinedRes = await execCli(
+      ['tasks', 'list', '--status', 'ready', '--limit', '1', '--compact', '--json'],
+      baseEnv,
+    );
+    expect(combinedRes.code).toBe(0);
+    const combinedPayload = JSON.parse(combinedRes.stdout) as {
+      tasks: Array<Record<string, unknown>>;
+      total: number;
+      truncated: boolean;
+    };
+    expect(combinedPayload.total).toBe(2);
+    expect(combinedPayload.truncated).toBe(true);
+    expect(combinedPayload.tasks).toHaveLength(1);
+    expect(combinedPayload.tasks[0]?.id).toBe('task-rich-1');
+    expect('description' in combinedPayload.tasks[0]!).toBe(false);
+
+    // 5. Invalid `--limit` values fail fast with CliUsageError (exit code 2) before hitting daemon
+    for (const badArgs of [
+      ['tasks', 'list', '--limit', '0'],
+      ['tasks', 'list', '--limit', '-3'],
+      ['tasks', 'list', '--limit', 'abc'],
+      ['tasks', 'list', '--limit', '1.5'],
+      ['tasks', 'list', '--limit'],
+    ]) {
+      requests = [];
+      const badRes = await execCli(badArgs, baseEnv);
+      expect(badRes.code, `expected exit 2 for ${badArgs.join(' ')}`).toBe(2);
+      expect(badRes.stderr).toContain('--limit');
+      expect(requests).toHaveLength(0);
+    }
+
+    // 6. Help & SKILL.md stay synced with `--limit` and `--compact`
+    const helpRes = await execCli(['--help'], baseEnv);
+    expect(helpRes.code).toBe(0);
+    expect(helpRes.stdout).toContain('--limit <n>');
+    expect(helpRes.stdout).toContain('--compact');
+    const skillRes = await execCli(['--skill'], {});
+    expect(skillRes.code).toBe(0);
+    expect(skillRes.stdout).toContain('--limit <n>');
+    expect(skillRes.stdout).toContain('--compact');
+  });
+
+  it('flushes >256KB --json output through a real non-TTY pipe (with slow consumer) without truncation, handles EPIPE cleanly, and exits promptly', async () => {
+    const cliDistEntry = resolve(dirname(fileURLToPath(import.meta.url)), '../dist/index.js');
+    expect(existsSync(cliDistEntry)).toBe(true);
+
+    // Construct >350KB of realistic task JSON (exceeds 256KB and >5x the 64KB Linux pipe buffer)
+    const bigDescription = 'Long task specification line with markdown context. '.repeat(140);
+    const bigVerdictSummary = 'Detailed multi-reviewer audit summary payload. '.repeat(60);
+    mockTasks = Array.from({ length: 40 }, (_, idx) => {
+      const seq = idx + 1;
+      return makeTask({
+        id: `task-big-${seq}`,
+        seq,
+        title: `Large payload task #${seq}`,
+        description: `[#${seq}] ${bigDescription}`,
+        conclusion: `Conclusion for #${seq}`,
+        reviewVerdicts: [
+          {
+            id: `v-${seq}`,
+            round: 1,
+            decision: 'approved',
+            reviewerPaneId: 'pane-review-1',
+            headSha: 'abc1234def5678901234567890abcdef12345678',
+            summary: `[verdict-${seq}] ${bigVerdictSummary}`,
+            createdAt: '2026-11-21T10:04:00.000Z',
+          },
+        ],
+      });
+    });
+
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      TWENTYFOUR_API_URL: baseUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+    };
+
+    // 1. Slow non-TTY pipe consumer receives every byte (>256KB), parses valid JSON, exits 0 promptly (<3.5s)
+    const slowStartMs = Date.now();
+    const slowResult = await new Promise<{
+      code: number | null;
+      signal: NodeJS.Signals | null;
+      stdout: string;
+      stderr: string;
+    }>((resolveRun, rejectRun) => {
+      const child = spawn(process.execPath, [cliDistEntry, 'tasks', 'list', '--json'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: childEnv,
+      });
+      const outChunks: Buffer[] = [];
+      const errChunks: Buffer[] = [];
+      const timers: ReturnType<typeof setTimeout>[] = [];
+
+      // Deliberately backpressure the pipe before and between chunks
+      child.stdout.pause();
+      timers.push(
+        setTimeout(() => {
+          if (!child.stdout.destroyed) child.stdout.resume();
+        }, 30),
+      );
+      child.stdout.on('data', (chunk: Buffer) => {
+        outChunks.push(chunk);
+        child.stdout.pause();
+        timers.push(
+          setTimeout(() => {
+            if (!child.stdout.destroyed) child.stdout.resume();
+          }, 6),
+        );
+      });
+      child.stderr.on('data', (chunk: Buffer) => errChunks.push(chunk));
+      child.once('error', (err) => {
+        for (const t of timers) clearTimeout(t);
+        rejectRun(err);
+      });
+      child.once('close', (code, signal) => {
+        for (const t of timers) clearTimeout(t);
+        resolveRun({
+          code,
+          signal,
+          stdout: Buffer.concat(outChunks).toString('utf8'),
+          stderr: Buffer.concat(errChunks).toString('utf8'),
+        });
+      });
+    });
+    const slowElapsedMs = Date.now() - slowStartMs;
+
+    expect(slowResult.code).toBe(0);
+    expect(slowResult.signal).toBeNull();
+    expect(slowResult.stderr).toBe('');
+    expect(Buffer.byteLength(slowResult.stdout, 'utf8')).toBeGreaterThan(256 * 1024);
+    const parsedBig = JSON.parse(slowResult.stdout) as { tasks: Task[] };
+    expect(parsedBig.tasks).toHaveLength(40);
+    expect(parsedBig.tasks[39]?.id).toBe('task-big-40');
+    expect(parsedBig.tasks[39]?.description).toContain('[#40]');
+    expect(parsedBig.tasks[39]?.reviewVerdicts?.[0]?.summary).toContain('[verdict-40]');
+    // Ensure Undici fetch keep-alive does NOT stall exit for 4 seconds
+    expect(slowElapsedMs).toBeLessThan(3_500);
+
+    // 2. Downstream closes pipe early (EPIPE, like `24h tasks list --json | head -n 1`): no crash or uncaught exception
+    const epipeResult = await new Promise<{
+      code: number | null;
+      signal: NodeJS.Signals | null;
+      stderr: string;
+    }>((resolveRun, rejectRun) => {
+      const child = spawn(process.execPath, [cliDistEntry, 'tasks', 'list', '--json'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: childEnv,
+      });
+      const errChunks: Buffer[] = [];
+      child.stdout.once('data', () => {
+        child.stdout.destroy();
+      });
+      child.stderr.on('data', (chunk: Buffer) => errChunks.push(chunk));
+      child.once('error', rejectRun);
+      child.once('close', (code, signal) => {
+        resolveRun({
+          code,
+          signal,
+          stderr: Buffer.concat(errChunks).toString('utf8'),
+        });
+      });
+    });
+
+    expect(epipeResult.signal).toBeNull();
+    expect(epipeResult.code).toBe(0);
+    expect(epipeResult.stderr).toBe('');
+
+    // 3. Real subprocess preserves usage error exit code 2 and flushes stderr
+    const badLimitProc = spawnSync(
+      process.execPath,
+      [cliDistEntry, 'tasks', 'list', '--limit', '0'],
+      { env: childEnv, encoding: 'utf8' },
+    );
+    expect(badLimitProc.status).toBe(2);
+    expect(badLimitProc.stderr).toContain('--limit');
   });
 });
