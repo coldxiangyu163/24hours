@@ -848,4 +848,109 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
       Object.defineProperty(window, 'innerWidth', { value: prevInnerWidth, configurable: true });
     }
   });
+
+  it('re-focuses the first menuitem when pressing ArrowDown on the trigger while its workspace menu is already open', async () => {
+    const flushRaf = () =>
+      act(async () => {
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      });
+
+    render();
+    const trigger = el('sidebar-workspace-menu-trigger-beta') as HTMLButtonElement;
+    act(() => trigger.focus());
+
+    // Open menu via click -> focuses first item (Rename)
+    act(() => trigger.click());
+    await flushRaf();
+    const renameBtn = el('sidebar-workspace-menu-rename-beta');
+    expect(document.activeElement).toBe(renameBtn);
+
+    // Return focus to trigger while menu remains open, then press ArrowDown -> must re-focus first menuitem
+    act(() => trigger.focus());
+    expect(document.activeElement).toBe(trigger);
+    act(() => {
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+      );
+    });
+    await flushRaf();
+    expect(document.querySelector('[data-testid="sidebar-workspace-menu-beta"]')).not.toBeNull();
+    expect(document.activeElement).toBe(renameBtn);
+  });
+
+  it('recomputes and flips open workspace menu on window resize from 900px down to 640px so bottom <= viewportH - 8', () => {
+    const prevInnerHeight = window.innerHeight;
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true });
+    Object.defineProperty(window, 'innerWidth', { value: 960, configurable: true });
+    const measuredHeight = 244;
+    let triggerTop = 440;
+    let triggerBottom = 466;
+    const protoSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const testId = this.getAttribute('data-testid');
+        if (testId === 'sidebar-workspace-menu-gamma') {
+          return {
+            top: 0,
+            bottom: measuredHeight,
+            left: 0,
+            right: 192,
+            width: 192,
+            height: measuredHeight,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        if (testId === 'sidebar-workspace-menu-trigger-gamma') {
+          return {
+            top: triggerTop,
+            bottom: triggerBottom,
+            left: 180,
+            right: 204,
+            width: 24,
+            height: triggerBottom - triggerTop,
+            x: 180,
+            y: triggerTop,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        return {
+          top: 0,
+          bottom: 0,
+          left: 0,
+          right: 0,
+          width: 0,
+          height: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+    try {
+      render();
+      const trigger = el('sidebar-workspace-menu-trigger-gamma') as HTMLButtonElement;
+      act(() => trigger.click());
+
+      // In 900px tall window, menu opens cleanly below trigger (466 + 4 = 470, bottom = 714 <= 892)
+      const menu = el('sidebar-workspace-menu-gamma');
+      expect(Number.parseFloat(menu.style.top)).toBe(470);
+
+      // Shrink window height to 640px while menu stays open and fire resize
+      Object.defineProperty(window, 'innerHeight', { value: 640, configurable: true });
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+
+      const flippedTop = Number.parseFloat(el('sidebar-workspace-menu-gamma').style.top);
+      expect(flippedTop).toBe(192); // 440 - 244 - 4
+      expect(flippedTop).toBeGreaterThanOrEqual(8);
+      expect(flippedTop + measuredHeight).toBeLessThanOrEqual(640 - 8);
+    } finally {
+      protoSpy.mockRestore();
+      Object.defineProperty(window, 'innerHeight', { value: prevInnerHeight, configurable: true });
+      Object.defineProperty(window, 'innerWidth', { value: prevInnerWidth, configurable: true });
+    }
+  });
 });

@@ -168,6 +168,28 @@ function resolveWorkspaceDropEdge(clientY: number, groupElement: HTMLElement): W
   return clientY < rect.top + rect.height / 2 ? 'before' : 'after';
 }
 
+function computeWorkspaceMenuPosition(
+  trigger: { top: number; bottom: number; left: number },
+  menu: { width: number; height: number },
+  viewport: { width: number; height: number },
+): { top: number; left: number } {
+  const margin = 8;
+  const gap = 4;
+  const fitsBelow = trigger.bottom + gap + menu.height <= viewport.height - margin;
+  const preferredTop = fitsBelow
+    ? trigger.bottom + gap
+    : trigger.top - menu.height - gap;
+  const top = Math.max(
+    margin,
+    Math.min(preferredTop, Math.max(margin, viewport.height - menu.height - margin)),
+  );
+  const left = Math.max(
+    margin,
+    Math.min(trigger.left, Math.max(margin, viewport.width - menu.width - margin)),
+  );
+  return { top, left };
+}
+
 const SIDEBAR_GHOST_ICON_BUTTON_CLASS =
   'size-6 shrink-0 items-center justify-center rounded-md text-[var(--text-faint)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]';
 
@@ -518,6 +540,7 @@ export function SidebarRail({
     triggerTop: number;
     triggerBottom: number;
     triggerLeft: number;
+    focusSeq: number;
   } | null>(null);
   const [renamingWorkspaceId, setRenamingWorkspaceId] = useState<string | null>(null);
   const [renameWorkspaceDraft, setRenameWorkspaceDraft] = useState('');
@@ -945,6 +968,7 @@ export function SidebarRail({
   };
 
   const openMenuWorkspaceId = workspaceMenuState?.workspaceId ?? null;
+  const openMenuFocusSeq = workspaceMenuState?.focusSeq ?? 0;
 
   useEffect(() => {
     if (!openMenuWorkspaceId) return;
@@ -955,43 +979,67 @@ export function SidebarRail({
       firstItem?.focus();
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [openMenuWorkspaceId]);
+  }, [openMenuWorkspaceId, openMenuFocusSeq]);
 
   useLayoutEffect(() => {
-    if (!workspaceMenuState || !workspaceMenuRef.current) return;
-    const menuRect = workspaceMenuRef.current.getBoundingClientRect();
-    if (menuRect.height <= 0 && menuRect.width <= 0) return;
-    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 720;
-    const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const margin = 8;
-    const gap = 4;
-    const fitsBelow =
-      workspaceMenuState.triggerBottom + gap + menuRect.height <= viewportH - margin;
-    const preferredTop = fitsBelow
-      ? workspaceMenuState.triggerBottom + gap
-      : workspaceMenuState.triggerTop - menuRect.height - gap;
-    const clampedTop = Math.max(
-      margin,
-      Math.min(preferredTop, Math.max(margin, viewportH - menuRect.height - margin)),
-    );
-    const clampedLeft = Math.max(
-      margin,
-      Math.min(
-        workspaceMenuState.triggerLeft,
-        Math.max(margin, viewportW - menuRect.width - margin),
-      ),
-    );
-    if (
-      Math.abs(clampedTop - workspaceMenuState.top) > 0.5 ||
-      Math.abs(clampedLeft - workspaceMenuState.left) > 0.5
-    ) {
-      setWorkspaceMenuState((prev) =>
-        prev && prev.workspaceId === workspaceMenuState.workspaceId
-          ? { ...prev, top: clampedTop, left: clampedLeft }
-          : prev,
-      );
-    }
-  }, [workspaceMenuState, effectiveWorkspaces.length, locale]);
+    if (!openMenuWorkspaceId) return;
+    const syncMenuPosition = () => {
+      const menuEl = workspaceMenuRef.current;
+      if (!menuEl) return;
+      const menuRect = menuEl.getBoundingClientRect();
+      if (menuRect.height <= 0 && menuRect.width <= 0) return;
+      const triggerEl = workspaceMenuTriggerRef.current;
+      const liveTriggerRect = triggerEl?.isConnected
+        ? triggerEl.getBoundingClientRect()
+        : null;
+      const viewport = {
+        width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+        height: typeof window !== 'undefined' ? window.innerHeight : 720,
+      };
+      setWorkspaceMenuState((prev) => {
+        if (!prev || prev.workspaceId !== openMenuWorkspaceId) return prev;
+        const trigger =
+          liveTriggerRect && (liveTriggerRect.height > 0 || liveTriggerRect.width > 0)
+            ? {
+                top: liveTriggerRect.top,
+                bottom: liveTriggerRect.bottom,
+                left: liveTriggerRect.left,
+              }
+            : {
+                top: prev.triggerTop,
+                bottom: prev.triggerBottom,
+                left: prev.triggerLeft,
+              };
+        const nextPos = computeWorkspaceMenuPosition(
+          trigger,
+          { width: menuRect.width, height: menuRect.height },
+          viewport,
+        );
+        if (
+          Math.abs(nextPos.top - prev.top) <= 0.5 &&
+          Math.abs(nextPos.left - prev.left) <= 0.5 &&
+          Math.abs(trigger.top - prev.triggerTop) <= 0.5 &&
+          Math.abs(trigger.bottom - prev.triggerBottom) <= 0.5 &&
+          Math.abs(trigger.left - prev.triggerLeft) <= 0.5
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          top: nextPos.top,
+          left: nextPos.left,
+          triggerTop: trigger.top,
+          triggerBottom: trigger.bottom,
+          triggerLeft: trigger.left,
+        };
+      });
+    };
+    syncMenuPosition();
+    window.addEventListener('resize', syncMenuPosition);
+    return () => {
+      window.removeEventListener('resize', syncMenuPosition);
+    };
+  }, [openMenuWorkspaceId, openMenuFocusSeq, effectiveWorkspaces.length, locale]);
 
   const handleDrawerOrMenuTab = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Tab' || window.matchMedia?.('(min-width: 48rem)')?.matches) return;
@@ -1031,11 +1079,11 @@ export function SidebarRail({
     const menuWidth = 192;
     const viewportH = typeof window !== 'undefined' ? window.innerHeight : 720;
     const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const top =
-      rect.bottom + 4 + menuHeightEstimate > viewportH - 8
-        ? Math.max(8, rect.top - menuHeightEstimate - 4)
-        : rect.bottom + 4;
-    const left = Math.max(8, Math.min(rect.left, viewportW - menuWidth - 8));
+    const { top, left } = computeWorkspaceMenuPosition(
+      { top: rect.top, bottom: rect.bottom, left: rect.left },
+      { width: menuWidth, height: menuHeightEstimate },
+      { width: viewportW, height: viewportH },
+    );
     workspaceMenuTriggerRef.current = triggerEl;
     setWorkspaceMenuState((prev) =>
       toggleIfOpen && prev?.workspaceId === workspaceId
@@ -1047,6 +1095,7 @@ export function SidebarRail({
             triggerTop: rect.top,
             triggerBottom: rect.bottom,
             triggerLeft: rect.left,
+            focusSeq: (prev?.focusSeq ?? 0) + 1,
           },
     );
   };
