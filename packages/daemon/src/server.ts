@@ -1,4 +1,4 @@
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -104,6 +104,7 @@ import {
   buildSessionClearCookieHeader,
   buildSessionSetCookieHeader,
   buildWebSecurityHeaders,
+  computeInlineScriptCspHashes,
   extractWsTicketSubprotocol,
   generateLoginNonce,
   isCookieWriteCsrfSafe,
@@ -111,10 +112,13 @@ import {
   isLoginRequestOriginSafe,
   isRequestSecure,
   isStaticAssetRequestPath,
+  normalizeHostWithDefaultPort,
   parseSessionCookie,
   renderWebLoginHtml,
   resolveClientIp,
   resolveDefaultWebUiDir,
+  resolveEffectiveRequestHost,
+  resolveEffectiveRequestProtocol,
   resolveSafeWebUiFile,
 } from './webUi.js';
 import { WebhookNotifier, type WebhookDnsLookup } from './webhookNotifier.js';
@@ -217,6 +221,7 @@ interface PendingPtyReplay {
 interface WsClientState {
   id: string;
   ws: WebSocket;
+  authSessionId?: string;
   workspaceSubs: Set<string>;
   paneSubs: Map<string, PendingPtyReplay | null>; // null marks a live subscription
 }
@@ -280,6 +285,13 @@ export function parseAllowedOrigins(
   return result;
 }
 
+export interface OriginCheckOptions {
+  trustProxy?: boolean;
+  authEnabled?: boolean;
+  effectiveProtocol?: 'http:' | 'https:';
+  effectiveHost?: string;
+}
+
 /**
  * Strict Origin validator used on BOTH HTTP `/api/*` requests and WebSocket `upgrade` handshakes
  * to block Cross-Site WebSocket Hijacking (CSWSH) RCE, DNS rebinding, and cross-origin abuse.
@@ -289,13 +301,15 @@ export function parseAllowedOrigins(
  * - Loopback origins (`http(s)://localhost(:port)?`, `http(s)://127.0.0.1(:port)?`, `http(s)://[::1](:port)?`)
  * - Desktop shell schemes (`file://...`, `app://...`)
  * - Explicit `allowedOrigins` / `TWENTYFOUR_ALLOWED_ORIGINS` allowlist entries
- * - Exact same-origin (matching `req.headers.host`) ONLY when `bindHost` is non-loopback
- *   (e.g. `0.0.0.0`, `::`, LAN IP); when bound to loopback, non-loopback `Host` + `Origin`
- *   pairs are rejected to prevent DNS rebinding attacks.
+ * - Exact same-origin (matching normalized effective host & protocol) when `bindHost` is non-loopback
+ *   (e.g. `0.0.0.0`, `::`, LAN IP) OR when `trustProxy && authEnabled` is explicitly enabled for a
+ *   reverse-proxied loopback daemon; when bound to loopback without `trustProxy && authEnabled`,
+ *   non-loopback `Host` + `Origin` pairs are rejected to prevent DNS rebinding attacks.
  *
  * Explicitly rejected:
  * - `Origin: null` (sandboxed cross-site iframes)
  * - Any external web origin (e.g. `https://evil.com`, `http://localhost.evil.com`)
+ * - Protocol-downgrade origins (e.g. `http://24h.example.com` against `X-Forwarded-Proto: https`)
  * - DNS rebinding (`Host: evil.com:<port>` + `Origin: http://evil.com:<port>`) on loopback daemons
  */
 export function isOriginAllowed(
@@ -303,6 +317,7 @@ export function isOriginAllowed(
   requestHost: string | undefined,
   extraAllowedOrigins: readonly string[] = [],
   bindHost: string = DEFAULT_DAEMON_HOST,
+  options: OriginCheckOptions = {},
 ): boolean {
   if (origin === undefined || origin.trim().length === 0) {
     return true;
@@ -351,14 +366,37 @@ export function isOriginAllowed(
     return true;
   }
 
-  // Exact same-origin against Host header ONLY when bound to a non-loopback interface
-  // (when bound to loopback, disallow arbitrary Host==Origin to defeat DNS rebinding)
-  if (
-    !isLoopbackHost(bindHost) &&
-    requestHost &&
-    parsed.host.toLowerCase() === requestHost.trim().toLowerCase()
-  ) {
-    return true;
+  // Exact same-origin check:
+  // - Non-loopback bind (`0.0.0.0`, `::`, LAN IP)
+  // - Loopback bind ONLY when explicitly opted into trusted reverse proxy + auth (`trustProxy && authEnabled`)
+  // When bound to loopback without `trustProxy && authEnabled`, disallow arbitrary Host==Origin to defeat DNS rebinding.
+  const trustedProxySameOrigin = Boolean(options.trustProxy && options.authEnabled);
+  if (!isLoopbackHost(bindHost) || trustedProxySameOrigin) {
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.pathname !== '/' ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return false;
+    }
+    const effectiveProtocol =
+      options.effectiveProtocol ??
+      (trustedProxySameOrigin ? 'http:' : (parsed.protocol as 'http:' | 'https:'));
+    const effectiveHostRaw =
+      options.effectiveHost !== undefined ? options.effectiveHost : requestHost;
+    const normalizedEffectiveHost = normalizeHostWithDefaultPort(
+      effectiveHostRaw,
+      effectiveProtocol,
+    );
+    if (
+      normalizedEffectiveHost &&
+      parsed.protocol === effectiveProtocol &&
+      parsed.host.toLowerCase() === normalizedEffectiveHost
+    ) {
+      return true;
+    }
   }
 
   return false;
@@ -731,6 +769,22 @@ export async function startDaemonServer(
     clientDisplayFacts.delete(client.id);
     for (const { paneId, size } of resizeArbitrator.removeClient(client.id)) {
       ptyManager.resize(paneId, size.cols, size.rows);
+    }
+  };
+
+  const disconnectSessionWsClients = (sessionId: string, reason: string): void => {
+    for (const client of [...clients]) {
+      if (client.authSessionId !== sessionId) continue;
+      cleanupWsClient(client);
+      try {
+        client.ws.close(4001, reason);
+      } catch {
+        try {
+          client.ws.terminate();
+        } catch {
+          // ignore
+        }
+      }
     }
   };
 
@@ -1356,7 +1410,6 @@ export async function startDaemonServer(
     }
 
     // 2.5 Auth session, login & logout endpoints (zero token echo, Cache-Control: no-store)
-    const reqHost = typeof req.headers.host === 'string' ? req.headers.host : undefined;
     const noStoreHeaders: Record<string, string> = {
       ...corsHeaders,
       'Cache-Control': 'no-store',
@@ -1374,7 +1427,7 @@ export async function startDaemonServer(
     }
 
     if (method === 'POST' && pathname === API_ROUTES.AUTH_LOGIN) {
-      if (!isLoginRequestOriginSafe(req, reqHost)) {
+      if (!isLoginRequestOriginSafe(req, trustProxy)) {
         sendError(
           res,
           403,
@@ -1451,7 +1504,7 @@ export async function startDaemonServer(
     if (method === 'POST' && pathname === API_ROUTES.AUTH_LOGOUT) {
       const authState = authenticateHttpRequest(req);
       const cookieSessionId = parseSessionCookie(req.headers.cookie);
-      if (cookieSessionId && authState.method !== 'bearer' && !isCookieWriteCsrfSafe(req, reqHost)) {
+      if (cookieSessionId && authState.method !== 'bearer' && !isCookieWriteCsrfSafe(req, trustProxy)) {
         sendError(
           res,
           403,
@@ -1464,6 +1517,7 @@ export async function startDaemonServer(
       }
       if (cookieSessionId) {
         webAuth.revokeSession(cookieSessionId);
+        disconnectSessionWsClients(cookieSessionId, 'Session revoked');
       }
       const clearCookie = buildSessionClearCookieHeader({
         secure: isRequestSecure(req, trustProxy),
@@ -1494,7 +1548,7 @@ export async function startDaemonServer(
       method !== 'GET' &&
       method !== 'HEAD' &&
       method !== 'OPTIONS' &&
-      !isCookieWriteCsrfSafe(req, reqHost)
+      !isCookieWriteCsrfSafe(req, trustProxy)
     ) {
       sendError(
         res,
@@ -1509,7 +1563,7 @@ export async function startDaemonServer(
 
     // 3.5 One-time short-lived WebSocket handshake ticket (authenticated via Bearer or Cookie+CSRF)
     if (method === 'POST' && pathname === API_ROUTES.AUTH_WS_TICKET) {
-      const ticketPayload = webAuth.issueWsTicket();
+      const ticketPayload = webAuth.issueWsTicket(authState.sessionId);
       sendJson(res, 200, ticketPayload, noStoreHeaders);
       return;
     }
@@ -3202,7 +3256,14 @@ export async function startDaemonServer(
     const method = (req.method ?? 'GET').toUpperCase();
     const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
     const reqHost = typeof req.headers.host === 'string' ? req.headers.host : undefined;
-    const originAllowed = isOriginAllowed(originHeader, reqHost, extraAllowedOrigins, host);
+    const effectiveProtocol = resolveEffectiveRequestProtocol(req, trustProxy);
+    const effectiveHost = resolveEffectiveRequestHost(req, trustProxy);
+    const originAllowed = isOriginAllowed(originHeader, reqHost, extraAllowedOrigins, host, {
+      trustProxy,
+      authEnabled,
+      effectiveProtocol,
+      effectiveHost,
+    });
     const corsHeaders = buildCorsHeaders(originHeader, originAllowed);
 
     if (method === 'OPTIONS') {
@@ -3312,11 +3373,41 @@ export async function startDaemonServer(
         return;
       }
 
+      if (precheck.isHtml) {
+        let htmlText: string;
+        try {
+          htmlText = readFileSync(precheck.filePath, 'utf8');
+        } catch {
+          sendError(
+            res,
+            500,
+            'ASSET_READ_FAILED',
+            'Failed to read static Web UI asset.',
+            undefined,
+            buildWebSecurityHeaders({ isHtml: true }),
+          );
+          return;
+        }
+        const inlineScriptHashes = computeInlineScriptCspHashes(htmlText);
+        const bodyBuf = Buffer.from(htmlText, 'utf8');
+        res.writeHead(200, {
+          'Content-Type': precheck.contentType,
+          'Content-Length': String(bodyBuf.byteLength),
+          ...buildWebSecurityHeaders({
+            isHtml: true,
+            isHashedAsset: false,
+            inlineScriptHashes,
+          }),
+        });
+        res.end(method === 'HEAD' ? undefined : bodyBuf);
+        return;
+      }
+
       res.writeHead(200, {
         'Content-Type': precheck.contentType,
         'Content-Length': String(precheck.size),
         ...buildWebSecurityHeaders({
-          isHtml: precheck.isHtml,
+          isHtml: false,
           isHashedAsset: precheck.isHashedAsset,
         }),
       });
@@ -3392,8 +3483,22 @@ export async function startDaemonServer(
   });
 
   const wsAliveMap = new WeakMap<WebSocket, boolean>();
+  const wsAuthSessionByReq = new WeakMap<IncomingMessage, string>();
   const wsHeartbeatTimer = setInterval(() => {
     for (const client of [...clients]) {
+      if (client.authSessionId && !webAuth.validateSession(client.authSessionId)) {
+        cleanupWsClient(client);
+        try {
+          client.ws.close(4001, 'Session expired');
+        } catch {
+          try {
+            client.ws.terminate();
+          } catch {
+            // ignore
+          }
+        }
+        continue;
+      }
       if (wsAliveMap.get(client.ws) === false) {
         cleanupWsClient(client);
         try {
@@ -3425,7 +3530,16 @@ export async function startDaemonServer(
 
     // Strict Origin check BEFORE wss.handleUpgrade — blocks CSWSH RCE & DNS rebinding
     const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
-    if (!isOriginAllowed(originHeader, reqHost, extraAllowedOrigins, host)) {
+    const effectiveProtocol = resolveEffectiveRequestProtocol(req, trustProxy);
+    const effectiveHost = resolveEffectiveRequestHost(req, trustProxy);
+    if (
+      !isOriginAllowed(originHeader, reqHost, extraAllowedOrigins, host, {
+        trustProxy,
+        authEnabled,
+        effectiveProtocol,
+        effectiveHost,
+      })
+    ) {
       socket.write(
         'HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nOrigin not allowed',
       );
@@ -3438,18 +3552,24 @@ export async function startDaemonServer(
       // session Cookie, or single-use Sec-WebSocket-Protocol WS ticket only.
       const providedBearer = extractBearerToken(req);
       let wsAuthenticated = safeTokenEquals(providedBearer, authToken);
+      let wsAuthSessionId: string | undefined;
 
-      if (!wsAuthenticated && isCookieWsOriginSafe(originHeader, reqHost)) {
+      if (!wsAuthenticated && isCookieWsOriginSafe(req, trustProxy)) {
         const cookieSessionId = parseSessionCookie(req.headers.cookie);
         if (cookieSessionId && webAuth.validateSession(cookieSessionId)) {
           wsAuthenticated = true;
+          wsAuthSessionId = cookieSessionId;
         }
       }
 
       if (!wsAuthenticated) {
         const extractedTicket = extractWsTicketSubprotocol(req.headers['sec-websocket-protocol']);
-        if (extractedTicket && webAuth.consumeWsTicket(extractedTicket.ticket)) {
-          wsAuthenticated = true;
+        if (extractedTicket) {
+          const consumed = webAuth.consumeWsTicket(extractedTicket.ticket);
+          if (consumed.valid) {
+            wsAuthenticated = true;
+            wsAuthSessionId = consumed.sessionId;
+          }
         }
       }
 
@@ -3458,6 +3578,10 @@ export async function startDaemonServer(
         socket.destroy();
         return;
       }
+
+      if (wsAuthSessionId) {
+        wsAuthSessionByReq.set(req, wsAuthSessionId);
+      }
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
@@ -3465,10 +3589,12 @@ export async function startDaemonServer(
     });
   });
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
+    const authSessionId = wsAuthSessionByReq.get(req);
     const clientState: WsClientState = {
       id: `ws_${++nextWsClientSeq}`,
       ws,
+      ...(authSessionId ? { authSessionId } : {}),
       workspaceSubs: new Set(),
       paneSubs: new Map(),
     };
@@ -3489,6 +3615,19 @@ export async function startDaemonServer(
 
     ws.on('message', (raw) => {
       wsAliveMap.set(ws, true);
+      if (clientState.authSessionId && !webAuth.validateSession(clientState.authSessionId)) {
+        cleanupWsClient(clientState);
+        try {
+          clientState.ws.close(4001, 'Session expired');
+        } catch {
+          try {
+            clientState.ws.terminate();
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
       try {
       const parsed = parseWsClientMessage(raw.toString());
       if (!parsed.ok) {

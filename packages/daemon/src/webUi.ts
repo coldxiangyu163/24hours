@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { dirname, extname, join, resolve, sep } from 'node:path';
@@ -36,7 +36,6 @@ const MIME_BY_EXT: Readonly<Record<string, string>> = {
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.ttf': 'font/ttf',
-  '.map': 'application/json; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
 };
 
@@ -57,6 +56,7 @@ interface SessionEntry {
 
 interface TicketEntry {
   expiresAt: number;
+  sessionId?: string;
 }
 
 interface LoginAttemptBucket {
@@ -127,10 +127,17 @@ export class WebAuthSessionManager {
 
   revokeSession(sessionId: string | undefined): boolean {
     if (!sessionId) return false;
-    return this.sessions.delete(sessionId);
+    const removed = this.sessions.delete(sessionId);
+    // Invalidate any unused WS tickets bound to this revoked session
+    for (const [ticket, entry] of this.wsTickets) {
+      if (entry.sessionId === sessionId) {
+        this.wsTickets.delete(ticket);
+      }
+    }
+    return removed;
   }
 
-  issueWsTicket(): AuthWsTicketResponse {
+  issueWsTicket(sessionId?: string): AuthWsTicketResponse {
     const now = this.now();
     this.pruneExpiredTickets(now);
     while (this.wsTickets.size >= this.maxWsTickets) {
@@ -140,7 +147,10 @@ export class WebAuthSessionManager {
     }
     const ticket = randomBytes(32).toString('base64url');
     const expiresAtMs = now + this.wsTicketTtlMs;
-    this.wsTickets.set(ticket, { expiresAt: expiresAtMs });
+    this.wsTickets.set(ticket, {
+      expiresAt: expiresAtMs,
+      ...(sessionId ? { sessionId } : {}),
+    });
     return {
       ticket,
       expiresAt: new Date(expiresAtMs).toISOString(),
@@ -148,13 +158,22 @@ export class WebAuthSessionManager {
     };
   }
 
-  consumeWsTicket(ticket: string | undefined): boolean {
-    if (!ticket || !WS_TICKET_TOKEN_RE.test(ticket)) return false;
+  consumeWsTicket(ticket: string | undefined): { valid: boolean; sessionId?: string } {
+    if (!ticket || !WS_TICKET_TOKEN_RE.test(ticket)) return { valid: false };
     const entry = this.wsTickets.get(ticket);
-    if (!entry) return false;
-    // Strictly single-use: delete immediately regardless of expiry
+    if (!entry) return { valid: false };
+    // Strictly single-use: delete immediately regardless of expiry or session status
     this.wsTickets.delete(ticket);
-    return entry.expiresAt > this.now();
+    if (entry.expiresAt <= this.now()) {
+      return { valid: false };
+    }
+    if (entry.sessionId && !this.validateSession(entry.sessionId)) {
+      return { valid: false };
+    }
+    return {
+      valid: true,
+      ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+    };
   }
 
   checkLoginRateLimit(ip: string): { allowed: boolean; retryAfterSeconds?: number } {
@@ -309,29 +328,84 @@ export function resolveClientIp(req: IncomingMessage, trustProxy: boolean): stri
   return req.socket?.remoteAddress || 'unknown';
 }
 
-function isExactSameOrigin(originHeader: string, reqHost: string | undefined): boolean {
-  if (!reqHost || !reqHost.trim()) return false;
+export function resolveEffectiveRequestProtocol(
+  req: IncomingMessage,
+  trustProxy: boolean,
+): 'http:' | 'https:' {
+  return isRequestSecure(req, trustProxy) ? 'https:' : 'http:';
+}
+
+export function resolveEffectiveRequestHost(
+  req: IncomingMessage,
+  trustProxy: boolean,
+): string | undefined {
+  if (trustProxy) {
+    const rawFwdHost = req.headers['x-forwarded-host'];
+    const fwdHostStr = Array.isArray(rawFwdHost) ? rawFwdHost[0] : rawFwdHost;
+    if (typeof fwdHostStr === 'string' && fwdHostStr.trim().length > 0) {
+      const first = fwdHostStr.split(',')[0]?.trim();
+      if (first) return first;
+    }
+  }
+  const rawHost = req.headers.host;
+  return typeof rawHost === 'string' && rawHost.trim().length > 0 ? rawHost.trim() : undefined;
+}
+
+export function normalizeHostWithDefaultPort(
+  rawHost: string | undefined,
+  protocol: 'http:' | 'https:',
+): string | undefined {
+  if (!rawHost) return undefined;
+  const trimmed = rawHost.trim();
+  // eslint-disable-next-line no-control-regex
+  if (!trimmed || /[\x00-\x1f\x7f\s/@?#]/.test(trimmed)) return undefined;
+  try {
+    const parsed = new URL(`${protocol}//${trimmed}`);
+    if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+      return undefined;
+    }
+    return parsed.host.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+export function isExactSameOrigin(
+  originHeader: string,
+  req: IncomingMessage,
+  trustProxy: boolean,
+): boolean {
+  const effectiveProtocol = resolveEffectiveRequestProtocol(req, trustProxy);
+  const effectiveHost = normalizeHostWithDefaultPort(
+    resolveEffectiveRequestHost(req, trustProxy),
+    effectiveProtocol,
+  );
+  if (!effectiveHost) return false;
+
   let parsed: URL;
   try {
     parsed = new URL(originHeader.trim());
   } catch {
     return false;
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-  return parsed.host.toLowerCase() === reqHost.trim().toLowerCase();
+  if (parsed.protocol !== effectiveProtocol) return false;
+  if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+    return false;
+  }
+  return parsed.host.toLowerCase() === effectiveHost;
 }
 
 /**
  * Strict CSRF check for Cookie-authenticated state-changing HTTP requests
  * (`POST`, `PUT`, `PATCH`, `DELETE`).
  *
- * Requires at least one same-origin signal (`Origin` matching `Host` OR
- * `Sec-Fetch-Site: same-origin`), and rejects any conflicting cross-origin
- * or cross-site header.
+ * Requires at least one same-origin signal (`Origin` matching effective protocol+host OR
+ * `Sec-Fetch-Site: same-origin`), and rejects any conflicting cross-origin,
+ * protocol-downgrade, or cross-site header.
  */
 export function isCookieWriteCsrfSafe(
   req: IncomingMessage,
-  reqHost: string | undefined,
+  trustProxy: boolean,
 ): boolean {
   const originHeader =
     typeof req.headers.origin === 'string' ? req.headers.origin.trim() : undefined;
@@ -344,18 +418,19 @@ export function isCookieWriteCsrfSafe(
     return false;
   }
   if (originHeader !== undefined && originHeader.length > 0) {
-    return isExactSameOrigin(originHeader, reqHost);
+    return isExactSameOrigin(originHeader, req, trustProxy);
   }
   // If Origin is absent, accept only when browser explicitly asserts Sec-Fetch-Site: same-origin
   return secFetchSite === 'same-origin';
 }
 
 /**
- * Origin / Sec-Fetch-Site check for `POST /api/auth/login` to defeat login-CSRF.
+ * Origin / Sec-Fetch-Site check for `POST /api/auth/login` to defeat login-CSRF
+ * and HTTP-to-HTTPS origin downgrade attacks.
  */
 export function isLoginRequestOriginSafe(
   req: IncomingMessage,
-  reqHost: string | undefined,
+  trustProxy: boolean,
 ): boolean {
   const originHeader =
     typeof req.headers.origin === 'string' ? req.headers.origin.trim() : undefined;
@@ -368,21 +443,30 @@ export function isLoginRequestOriginSafe(
     return false;
   }
   if (originHeader !== undefined && originHeader.length > 0) {
-    return isExactSameOrigin(originHeader, reqHost);
+    return isExactSameOrigin(originHeader, req, trustProxy);
   }
   return true;
 }
 
 /**
- * Strict Origin check for Cookie-authenticated WebSocket handshakes to block
- * cross-port loopback or cross-site WebSocket hijacking.
+ * Strict Origin & Sec-Fetch-Site check for Cookie-authenticated WebSocket handshakes
+ * to block cross-port loopback, protocol-downgrade, and cross-site WebSocket hijacking.
  */
 export function isCookieWsOriginSafe(
-  originHeader: string | undefined,
-  reqHost: string | undefined,
+  req: IncomingMessage,
+  trustProxy: boolean,
 ): boolean {
-  if (!originHeader || !originHeader.trim()) return true;
-  return isExactSameOrigin(originHeader, reqHost);
+  const secFetchSite =
+    typeof req.headers['sec-fetch-site'] === 'string'
+      ? req.headers['sec-fetch-site'].trim().toLowerCase()
+      : undefined;
+  if (secFetchSite !== undefined && secFetchSite !== 'same-origin') {
+    return false;
+  }
+  const originHeader =
+    typeof req.headers.origin === 'string' ? req.headers.origin.trim() : undefined;
+  if (!originHeader) return true;
+  return isExactSameOrigin(originHeader, req, trustProxy);
 }
 
 export function resolveDefaultWebUiDir(): string | undefined {
@@ -509,6 +593,11 @@ export function resolveSafeWebUiFile(
     return { kind: 'forbidden', reason: 'Path escapes Web UI root.' };
   }
 
+  // Never serve source map files remotely to avoid leaking internal source code paths/contents
+  if (extname(decodedSegments[decodedSegments.length - 1]!).toLowerCase() === '.map') {
+    return { kind: 'not_found' };
+  }
+
   // Explicitly detect symlink escapes so they return 403 rather than falling back to SPA index.html
   try {
     const lstat = lstatSync(targetCandidate);
@@ -556,11 +645,42 @@ export function resolveSafeWebUiFile(
   return { kind: 'not_found' };
 }
 
+/**
+ * Computes exact `'sha256-...'` CSP hash tokens for every inline `<script>` tag
+ * (without a `src=` attribute) inside a trusted built HTML document, allowing
+ * pre-paint theme/font boot scripts to execute cleanly without degrading to `'unsafe-inline'`.
+ */
+export function computeInlineScriptCspHashes(html: string): string[] {
+  const hashes: string[] = [];
+  const seen = new Set<string>();
+  const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = scriptRe.exec(html)) !== null) {
+    const attrs = match[1] ?? '';
+    const body = match[2] ?? '';
+    if (/\bsrc\s*=/i.test(attrs)) continue;
+    if (body.length === 0) continue;
+    const normalizedBody = body.replace(/\r\n?/g, '\n');
+    const digest = createHash('sha256').update(normalizedBody, 'utf8').digest('base64');
+    const token = `'sha256-${digest}'`;
+    if (!seen.has(token)) {
+      seen.add(token);
+      hashes.push(token);
+    }
+  }
+  return hashes;
+}
+
 export function buildWebSecurityHeaders(options: {
   isHtml: boolean;
   isHashedAsset?: boolean;
   loginNonce?: string;
+  inlineScriptHashes?: readonly string[];
 }): Record<string, string> {
+  const scriptSrc =
+    options.inlineScriptHashes && options.inlineScriptHashes.length > 0
+      ? `script-src 'self' ${options.inlineScriptHashes.join(' ')}`
+      : "script-src 'self'";
   const csp = options.loginNonce
     ? [
         "default-src 'none'",
@@ -573,7 +693,7 @@ export function buildWebSecurityHeaders(options: {
       ].join('; ')
     : [
         "default-src 'self'",
-        "script-src 'self'",
+        scriptSrc,
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob:",
         "font-src 'self' data:",

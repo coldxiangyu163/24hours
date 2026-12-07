@@ -101,6 +101,7 @@ export class DaemonApiClient {
   private baseUrl: string;
   private authToken: string;
   private configListeners = new Set<() => void>();
+  private unauthorizedListeners = new Set<(path: string) => void>();
 
   constructor(baseUrl: string, authToken = '') {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
@@ -139,6 +140,25 @@ export class DaemonApiClient {
     };
   }
 
+  onUnauthorized(listener: (path: string) => void): () => void {
+    this.unauthorizedListeners.add(listener);
+    return () => {
+      this.unauthorizedListeners.delete(listener);
+    };
+  }
+
+  private notifyUnauthorized(path: string): void {
+    const normalizedPath = path.split('?')[0] ?? path;
+    if (normalizedPath === API_ROUTES.AUTH_LOGIN) return;
+    for (const listener of this.unauthorizedListeners) {
+      try {
+        listener(normalizedPath);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }
+
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const headers = new Headers(init.headers);
     if (init.body !== undefined && !headers.has('Content-Type')) {
@@ -159,6 +179,9 @@ export class DaemonApiClient {
     const data = isJson ? await res.json().catch(() => null) : await res.text().catch(() => '');
 
     if (!res.ok) {
+      if (res.status === 401) {
+        this.notifyUnauthorized(path);
+      }
       const errBody = data as ApiErrorResponse | null;
       const code = errBody?.error?.code ?? `HTTP_${res.status}`;
       const message =
@@ -744,6 +767,9 @@ export class DaemonApiClient {
       { method: 'GET', credentials: 'same-origin', headers },
     );
     if (!res.ok) {
+      if (res.status === 401) {
+        this.notifyUnauthorized(API_ROUTES.ATTACHMENTS_CONTENT);
+      }
       const contentType = res.headers.get('content-type') ?? '';
       const isJson = contentType.includes('application/json');
       const data = isJson ? await res.json().catch(() => null) : await res.text().catch(() => '');
@@ -770,6 +796,9 @@ export class DaemonApiClient {
       `${this.baseUrl}${API_ROUTES.ATTACHMENTS_CONTENT}?path=${encodeURIComponent(filePath)}`,
       { method: 'HEAD', credentials: 'same-origin', headers },
     );
+    if (res.status === 401) {
+      this.notifyUnauthorized(API_ROUTES.ATTACHMENTS_CONTENT);
+    }
     return { ok: res.ok, status: res.status };
   }
 

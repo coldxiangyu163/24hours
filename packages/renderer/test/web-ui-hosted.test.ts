@@ -18,7 +18,7 @@ import { buildWsUrl, DaemonWsClient, wsClient } from '../src/api/ws';
 import { BoardView } from '../src/components/board/BoardView';
 import { AlertsPopover } from '../src/components/layout/AlertsPopover';
 import { TopBar } from '../src/components/layout/TopBar';
-import { isHostedWebOrigin, resolveInitialDaemonUrl, useAppStore } from '../src/store/appStore';
+import { isHostedWebOrigin, resetWorkspaceSync, resolveInitialDaemonUrl, useAppStore } from '../src/store/appStore';
 
 const timestamp = '2026-12-07T12:00:00.000Z';
 const initialState = useAppStore.getState();
@@ -205,6 +205,7 @@ describe('Hosted remote Web UI renderer adaptation, WS ticket auth, logout & 390
     });
     host.remove();
     vi.restoreAllMocks();
+    resetWorkspaceSync();
     useAppStore.setState(initialState);
   });
 
@@ -250,9 +251,9 @@ describe('Hosted remote Web UI renderer adaptation, WS ticket auth, logout & 390
       }),
     ).toBe(false);
 
-    // Hosted origin auto-selected by resolveInitialDaemonUrl when no localStorage override is set
+    // Hosted origin takes precedence over stale localStorage daemonUrl override
     const origLocation = window.location;
-    window.localStorage.removeItem('24hours:daemonUrl');
+    window.localStorage.setItem('24hours:daemonUrl', 'http://stale-override.example.com:24042');
     Object.defineProperty(window, 'location', {
       value: {
         protocol: 'https:',
@@ -267,6 +268,7 @@ describe('Hosted remote Web UI renderer adaptation, WS ticket auth, logout & 390
       expect(resolveInitialDaemonUrl()).toBe('https://remote.24hours.dev');
     } finally {
       Object.defineProperty(window, 'location', { value: origLocation, configurable: true });
+      window.localStorage.removeItem('24hours:daemonUrl');
     }
 
     // DaemonApiClient sends credentials: 'same-origin' on all requests
@@ -547,6 +549,158 @@ describe('Hosted remote Web UI renderer adaptation, WS ticket auth, logout & 390
     } finally {
       Object.defineProperty(window, 'innerWidth', { value: origWidth, configurable: true });
       Object.defineProperty(window, 'innerHeight', { value: origHeight, configurable: true });
+    }
+  });
+
+  it('handles hosted session expiry via non-login 401 and WS 4001 with re-entrancy guard (disconnects WS, clears auth, reloads once without reconnect loop)', async () => {
+    const origLocation = window.location;
+    const reloadSpy = vi.fn();
+    Object.defineProperty(window, 'location', {
+      value: {
+        protocol: 'https:',
+        origin: 'https://remote.24hours.dev',
+        hostname: 'remote.24hours.dev',
+        port: '',
+        reload: reloadSpy,
+      },
+      configurable: true,
+    });
+
+    const createdSockets: Array<{
+      url: string;
+      readyState: number;
+      onclose: ((ev: { code?: number; reason?: string }) => void) | null;
+      close: ReturnType<typeof vi.fn>;
+    }> = [];
+    class MockWebSocket {
+      static OPEN = 1;
+      static CONNECTING = 0;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: ((ev: { code?: number; reason?: string }) => void) | null = null;
+      close = vi.fn(() => {
+        this.readyState = 3;
+      });
+      send() {}
+      constructor(public url: string) {
+        createdSockets.push(this);
+      }
+    }
+    const origWs = globalThis.WebSocket;
+    Object.defineProperty(globalThis, 'WebSocket', {
+      value: MockWebSocket,
+      configurable: true,
+      writable: true,
+    });
+
+    const disconnectSpy = vi.spyOn(wsClient, 'disconnect').mockImplementation(() => {});
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    const unsubUnauth = apiClient.onUnauthorized(() => {
+      useAppStore.getState().handleSessionExpired();
+    });
+    const unsubWsAuth = wsClient.onAuthFailure(() => {
+      useAppStore.getState().handleSessionExpired();
+    });
+
+    try {
+      apiClient.setConfig('https://remote.24hours.dev', '');
+      useAppStore.setState({
+        ...initialState,
+        daemonUrl: 'https://remote.24hours.dev',
+        webAuthSession: {
+          authRequired: true,
+          authenticated: true,
+          webUiEnabled: true,
+        },
+      });
+
+      // 1. A 401 from POST /api/auth/login MUST NOT trigger session-expiry reload
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: { code: 'INVALID_CREDENTIALS', message: 'Invalid token' } }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      await expect(apiClient.login('wrong-token')).rejects.toThrow();
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(useAppStore.getState().webAuthSession?.authenticated).toBe(true);
+
+      // 2. A 401 from an authenticated API endpoint triggers single re-entrancy-guarded session expiry
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Expired' } }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      await expect(apiClient.listWorkspaces()).rejects.toThrow();
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+      expect(useAppStore.getState().webAuthSession?.authenticated).toBe(false);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+      // 3. Concurrent second 401 is ignored by re-entrancy guard (no duplicate reload or disconnect)
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Expired again' } }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      await expect(apiClient.listWorkspaces()).rejects.toThrow();
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+      // 4. Dedicated DaemonWsClient handles WS close 4001 without scheduling reconnect loops
+      resetWorkspaceSync();
+      reloadSpy.mockClear();
+      disconnectSpy.mockClear();
+      useAppStore.setState({
+        ...initialState,
+        daemonUrl: 'https://remote.24hours.dev',
+        webAuthSession: {
+          authRequired: true,
+          authenticated: true,
+          webUiEnabled: true,
+        },
+      });
+
+      const localWs = new DaemonWsClient();
+      const authFailures: Array<{ code: number; reason?: string }> = [];
+      localWs.onAuthFailure((ev) => {
+        authFailures.push(ev);
+        useAppStore.getState().handleSessionExpired();
+      });
+      localWs.connect('https://remote.24hours.dev', '');
+      expect(createdSockets).toHaveLength(1);
+      createdSockets[0]!.onclose?.({ code: 4001, reason: 'Session revoked' });
+
+      expect(authFailures).toEqual([{ code: 4001, reason: 'Session revoked' }]);
+      expect(localWs.getStatus()).toBe('disconnected');
+      expect(useAppStore.getState().webAuthSession?.authenticated).toBe(false);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+      // 5. Bearer WS ticket 401 also halts reconnects and emits auth failure
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Bad token' } }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+      localWs.connect('https://remote.24hours.dev', 'expired-bearer');
+      await flush();
+      expect(localWs.getStatus()).toBe('disconnected');
+      expect(authFailures).toHaveLength(2);
+      expect(authFailures[1]!.code).toBe(4001);
+    } finally {
+      unsubUnauth();
+      unsubWsAuth();
+      Object.defineProperty(globalThis, 'WebSocket', {
+        value: origWs,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(window, 'location', { value: origLocation, configurable: true });
     }
   });
 });

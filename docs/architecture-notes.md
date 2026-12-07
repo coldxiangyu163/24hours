@@ -47,7 +47,7 @@ By default the daemon serves only `/api/*` and `/ws`; all other paths return `40
 
 - `TWENTYFOUR_ENABLE_WEB_UI=1` — enables static Web UI serving (`packages/renderer/dist` or `packages/electron/out/renderer`, overridable via `TWENTYFOUR_WEB_UI_DIR`).
 - `TWENTYFOUR_AUTH_TOKEN=<strong-secret>` — **mandatory** whenever `TWENTYFOUR_ENABLE_WEB_UI=1` is bound to a non-loopback `TWENTYFOUR_HOST` (such as `0.0.0.0`, Tailscale IP, or LAN IP); starting without it fails closed with `WEB_UI_AUTH_REQUIRED`.
-- `TWENTYFOUR_TRUST_PROXY=1` — opt in only behind a trusted TLS reverse proxy (Nginx, Caddy, Tailscale Serve, Cloudflare Tunnel) so `X-Forwarded-Proto: https` marks session cookies `Secure` and `X-Forwarded-For` supplies client IPs for login rate limiting.
+- `TWENTYFOUR_TRUST_PROXY=1` — opt in only behind a trusted TLS reverse proxy (Nginx, Caddy, Tailscale Serve, Cloudflare Tunnel) so `X-Forwarded-Proto: https` marks session cookies `Secure`, `X-Forwarded-Host` validates proxied same-origin requests against loopback daemons (`127.0.0.1` + `authToken`), and `X-Forwarded-For` supplies client IPs for login rate limiting.
 
 Authentication and browser hardening:
 

@@ -159,6 +159,7 @@ const TOAST_DEDUP_WINDOW_MS = 4000;
 const DESKTOP_NOTIF_DEDUP_WINDOW_MS = 10_000;
 const recentToastKeys = new Map<string, number>();
 const recentDesktopNotifKeys = new Map<string, number>();
+let sessionExpiryHandling = false;
 
 const DESKTOP_NOTIFY_ALERT_KINDS: ReadonlySet<Alert['kind']> = new Set([
   'merge_ready',
@@ -541,15 +542,16 @@ export function resolveInitialDaemonUrl(): string {
     return DEFAULT_DAEMON_URL;
   }
 
-  // 2. Saved user override in localStorage (Web browser mode only)
+  // 2. Opt-in daemon-hosted remote/local Web UI always binds to its serving origin first
+  // so stale localStorage overrides never redirect same-origin Cookie/WS traffic elsewhere.
+  if (isHostedWebOrigin(window.location)) {
+    return window.location.origin.replace(/\/+$/, '');
+  }
+
+  // 3. Saved user override in localStorage (local Vite dev / browser mode only)
   const saved = readStorage(STORAGE_KEYS.daemonUrl);
   if (saved && saved.trim()) {
     return saved.trim().replace(/\/+$/, '');
-  }
-
-  // 3. Opt-in daemon-hosted remote/local Web UI automatically binds to its serving origin
-  if (isHostedWebOrigin(window.location)) {
-    return window.location.origin.replace(/\/+$/, '');
   }
 
   return DEFAULT_DAEMON_URL;
@@ -970,6 +972,7 @@ export interface AppState {
   setWsStatus: (status: WsConnectionStatus) => void;
   fetchAuthSession: () => Promise<AuthSessionResponse | null>;
   logoutWebSession: (options?: { reload?: boolean }) => Promise<void>;
+  handleSessionExpired: (options?: { reload?: boolean }) => boolean;
   fetchHealth: () => Promise<DaemonHealth | null>;
   fetchAdapters: (refresh?: boolean) => Promise<void>;
   fetchAdapterModels: (adapterId: AdapterId, refresh?: boolean) => Promise<void>;
@@ -1223,6 +1226,7 @@ export function resetWorkspaceSync(): void {
   toastDismissTimers.clear();
   recentToastKeys.clear();
   recentDesktopNotifKeys.clear();
+  sessionExpiryHandling = false;
   pendingLocalCreateCount = 0;
   if (typeof useAppStore !== 'undefined') {
     const state = useAppStore.getState();
@@ -4485,6 +4489,16 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (wsStatus === 'reconnecting') {
       set({ wsStatus, _wsNeedsResync: true });
+      const { webAuthSession } = get();
+      if (
+        prevStatus !== 'reconnecting' &&
+        webAuthSession?.webUiEnabled &&
+        webAuthSession.authRequired &&
+        webAuthSession.authenticated &&
+        !sessionExpiryHandling
+      ) {
+        void get().fetchAuthSession();
+      }
       return;
     }
 
@@ -4519,16 +4533,62 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     const targetSeq = workspaceTargetSeq;
     try {
+      const prevSession = get().webAuthSession;
       const session = await apiClient.getAuthSession();
       if (targetSeq !== workspaceTargetSeq) return null;
+      if (session.authenticated) {
+        sessionExpiryHandling = false;
+      }
       set({ webAuthSession: session });
+      if (
+        prevSession?.webUiEnabled &&
+        prevSession.authRequired &&
+        prevSession.authenticated &&
+        session.authRequired &&
+        !session.authenticated
+      ) {
+        get().handleSessionExpired();
+      }
       return session;
     } catch {
       return null;
     }
   },
 
+  handleSessionExpired: (options) => {
+    if (sessionExpiryHandling) return false;
+    if (typeof window !== 'undefined' && window.twentyFourHours) {
+      return false;
+    }
+    const state = get();
+    const hostedOrigin =
+      typeof window !== 'undefined' && isHostedWebOrigin(window.location);
+    const isHostedAuthSession =
+      Boolean(state.webAuthSession?.webUiEnabled && state.webAuthSession.authRequired) ||
+      (hostedOrigin && state.webAuthSession === null && !state.authToken.trim());
+    if (!isHostedAuthSession) {
+      return false;
+    }
+    sessionExpiryHandling = true;
+    wsClient.disconnect();
+    set((prev) => ({
+      webAuthSession: prev.webAuthSession
+        ? { ...prev.webAuthSession, authenticated: false }
+        : { authRequired: true, authenticated: false, webUiEnabled: true },
+    }));
+    const shouldReload = options?.reload ?? true;
+    if (shouldReload && hostedOrigin) {
+      try {
+        window.location.reload();
+      } catch {
+        // ignore in non-browser test environments
+      }
+    }
+    return true;
+  },
+
   logoutWebSession: async (options) => {
+    sessionExpiryHandling = true;
     wsClient.disconnect();
     try {
       await apiClient.logout();

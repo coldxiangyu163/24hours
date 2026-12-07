@@ -1,7 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import {
@@ -105,6 +107,36 @@ function openWs(
       resolve({ protocol });
     });
     ws.once('error', reject);
+  });
+}
+
+function openPersistentWs(
+  url: string,
+  opts?: { protocols?: string | string[]; headers?: Record<string, string> },
+): Promise<{
+  ws: WebSocket;
+  closed: Promise<{ code: number; reason: string }>;
+}> {
+  return new Promise((resolveOpen, rejectOpen) => {
+    const ws = opts?.protocols
+      ? new WebSocket(url, opts.protocols, { headers: opts.headers })
+      : new WebSocket(url, { headers: opts?.headers });
+    const closed = new Promise<{ code: number; reason: string }>((resolveClose) => {
+      ws.once('close', (code, reasonBuf) => {
+        resolveClose({ code, reason: reasonBuf.toString('utf8') });
+      });
+    });
+    const onError = (err: Error) => {
+      rejectOpen(err);
+    };
+    ws.once('error', onError);
+    ws.once('open', () => {
+      ws.off('error', onError);
+      ws.on('error', () => {
+        // ignore teardown errors
+      });
+      resolveOpen({ ws, closed });
+    });
   });
 }
 
@@ -273,7 +305,7 @@ describe('Opt-in authenticated remote Web UI hosting, opaque sessions, WS ticket
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Origin: daemon.url,
+        Origin: daemon.url.replace(/^http:/, 'https:'),
         'X-Forwarded-Proto': 'https',
       },
       body: JSON.stringify({ token: secret }),
@@ -337,7 +369,7 @@ describe('Opt-in authenticated remote Web UI hosting, opaque sessions, WS ticket
       method: 'POST',
       headers: {
         Cookie: cookiePair,
-        Origin: daemon.url,
+        Origin: daemon.url.replace(/^http:/, 'https:'),
         'X-Forwarded-Proto': 'https',
       },
     });
@@ -503,5 +535,343 @@ describe('Opt-in authenticated remote Web UI hosting, opaque sessions, WS ticket
       expect(res.body).not.toContain('TOP_SECRET_OUTSIDE_ROOT');
       expect(res.body).not.toContain('SECRET_DOTFILE');
     }
+  });
+
+  it('disconnects active session-bound WS connections with 4001 and invalidates unused tickets on logout and session expiry', async () => {
+    const dataDir = makeTempDir('24h-webui-revoke-');
+    const { webUiDir } = createFakeWebUiDir();
+    let nowMs = 1_700_000_000_000;
+    const secret = 'revoke-session-secret-123';
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      authToken: secret,
+      enableWebUi: true,
+      webUiDir,
+      sessionTtlMs: 60_000,
+      wsTicketTtlMs: 30_000,
+      authNow: () => nowMs,
+      enablePatrolScheduler: false,
+    });
+    handles.push(daemon);
+
+    const wsBase = daemon.url.replace(/^http/, 'ws') + API_ROUTES.WS;
+
+    // Create two independent Cookie sessions (A and B)
+    const loginA = await fetch(`${daemon.url}${API_ROUTES.AUTH_LOGIN}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: daemon.url },
+      body: JSON.stringify({ token: secret }),
+    });
+    expect(loginA.status).toBe(200);
+    const cookieA = extractCookiePair(loginA.headers.get('set-cookie'));
+
+    const loginB = await fetch(`${daemon.url}${API_ROUTES.AUTH_LOGIN}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: daemon.url },
+      body: JSON.stringify({ token: secret }),
+    });
+    expect(loginB.status).toBe(200);
+    const cookieB = extractCookiePair(loginB.headers.get('set-cookie'));
+
+    // Issue two WS tickets from Session A (one active, one unused) and one unused ticket from Session B
+    const ticketA1 = (await (
+      await fetch(`${daemon.url}${API_ROUTES.AUTH_WS_TICKET}`, {
+        method: 'POST',
+        headers: { Cookie: cookieA, Origin: daemon.url },
+      })
+    ).json()) as AuthWsTicketResponse;
+    const ticketA2 = (await (
+      await fetch(`${daemon.url}${API_ROUTES.AUTH_WS_TICKET}`, {
+        method: 'POST',
+        headers: { Cookie: cookieA, Origin: daemon.url },
+      })
+    ).json()) as AuthWsTicketResponse;
+    const ticketB1 = (await (
+      await fetch(`${daemon.url}${API_ROUTES.AUTH_WS_TICKET}`, {
+        method: 'POST',
+        headers: { Cookie: cookieB, Origin: daemon.url },
+      })
+    ).json()) as AuthWsTicketResponse;
+
+    const wsCookieA = await openPersistentWs(wsBase, {
+      headers: { Cookie: cookieA, Origin: daemon.url },
+    });
+    const wsTicketA = await openPersistentWs(wsBase, {
+      protocols: [`${WS_TICKET_SUBPROTOCOL_PREFIX}${ticketA1.ticket}`],
+    });
+    const wsCookieB = await openPersistentWs(wsBase, {
+      headers: { Cookie: cookieB, Origin: daemon.url },
+    });
+    const wsBearer = await openPersistentWs(wsBase, {
+      headers: { Authorization: `Bearer ${secret}` },
+    });
+
+    try {
+      // Logout Session A -> immediately closes BOTH Session A Cookie WS & Session A Ticket WS with 4001
+      const logoutA = await fetch(`${daemon.url}${API_ROUTES.AUTH_LOGOUT}`, {
+        method: 'POST',
+        headers: { Cookie: cookieA, Origin: daemon.url },
+      });
+      expect(logoutA.status).toBe(200);
+
+      const [closedCookieA, closedTicketA] = await Promise.all([
+        wsCookieA.closed,
+        wsTicketA.closed,
+      ]);
+      expect(closedCookieA.code).toBe(4001);
+      expect(closedTicketA.code).toBe(4001);
+
+      // Unused ticket bound to revoked Session A is also invalidated immediately
+      await expect(
+        openWs(wsBase, { protocols: [`${WS_TICKET_SUBPROTOCOL_PREFIX}${ticketA2.ticket}`] }),
+      ).rejects.toThrow();
+
+      // Session B and Bearer connections remain unaffected and live
+      expect(wsCookieB.ws.readyState).toBe(WebSocket.OPEN);
+      expect(wsBearer.ws.readyState).toBe(WebSocket.OPEN);
+
+      // Advance time past Session B TTL -> unused ticketB1 is rejected AND active wsCookieB closes with 4001 on next message
+      nowMs += 61_000;
+      await expect(
+        openWs(wsBase, { protocols: [`${WS_TICKET_SUBPROTOCOL_PREFIX}${ticketB1.ticket}`] }),
+      ).rejects.toThrow();
+
+      wsCookieB.ws.send(JSON.stringify({ type: 'ping', ts: 42 }));
+      const closedCookieB = await wsCookieB.closed;
+      expect(closedCookieB.code).toBe(4001);
+
+      // Bearer-authenticated WS still responds to ping normally
+      const bearerPong = new Promise<string>((resolveMsg) => {
+        wsBearer.ws.once('message', (data) => resolveMsg(data.toString()));
+      });
+      wsBearer.ws.send(JSON.stringify({ type: 'ping', ts: 99 }));
+      expect(JSON.parse(await bearerPong)).toEqual({ type: 'pong', ts: 99 });
+    } finally {
+      wsCookieA.ws.terminate();
+      wsTicketA.ws.terminate();
+      wsCookieB.ws.terminate();
+      wsBearer.ws.terminate();
+    }
+  });
+
+  it('supports reverse proxy to loopback with trustProxy=true (HTTPS Secure Cookie, :443 normalization, HTTP downgrade 403, Sec-Fetch-Site WS check) while keeping non-trustProxy DNS rebinding blocked', async () => {
+    const dataDir = makeTempDir('24h-webui-proxy-');
+    const { webUiDir } = createFakeWebUiDir();
+    const secret = 'proxy-loopback-secret-456';
+
+    const proxiedDaemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      authToken: secret,
+      enableWebUi: true,
+      trustProxy: true,
+      webUiDir,
+      enablePatrolScheduler: false,
+    });
+    handles.push(proxiedDaemon);
+
+    const wsBase = proxiedDaemon.url.replace(/^http/, 'ws') + API_ROUTES.WS;
+
+    // 1. HTTPS reverse proxy with X-Forwarded-Host: 24h.example.com:443 -> Origin: https://24h.example.com succeeds & sets Secure Cookie
+    const proxyLogin = await fetch(`${proxiedDaemon.url}${API_ROUTES.AUTH_LOGIN}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://24h.example.com',
+        'X-Forwarded-Proto': 'https',
+        'X-Forwarded-Host': '24h.example.com:443',
+      },
+      body: JSON.stringify({ token: secret }),
+    });
+    expect(proxyLogin.status).toBe(200);
+    const setCookie = proxyLogin.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain(`${SESSION_COOKIE_NAME}=`);
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Strict');
+    expect(setCookie).toContain('Secure');
+    const cookiePair = extractCookiePair(setCookie);
+
+    // 2. Explicit :443 Origin against host without :443 also normalizes & succeeds
+    const explicitPortLogin = await fetch(`${proxiedDaemon.url}${API_ROUTES.AUTH_LOGIN}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://24h.example.com:443',
+        'X-Forwarded-Proto': 'https',
+        'X-Forwarded-Host': '24h.example.com',
+      },
+      body: JSON.stringify({ token: secret }),
+    });
+    expect(explicitPortLogin.status).toBe(200);
+
+    // 3. HTTP downgrade origin on HTTPS site MUST be rejected with 403
+    const downgradeLogin = await fetch(`${proxiedDaemon.url}${API_ROUTES.AUTH_LOGIN}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'http://24h.example.com',
+        'X-Forwarded-Proto': 'https',
+        'X-Forwarded-Host': '24h.example.com',
+      },
+      body: JSON.stringify({ token: secret }),
+    });
+    expect(downgradeLogin.status).toBe(403);
+
+    // 4. Cookie-authenticated write succeeds with matching HTTPS proxy Origin and rejects HTTP downgrade
+    const proxyWrite = await fetch(`${proxiedDaemon.url}${API_ROUTES.AUTH_WS_TICKET}`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookiePair,
+        Origin: 'https://24h.example.com',
+        'X-Forwarded-Proto': 'https',
+        'X-Forwarded-Host': '24h.example.com:443',
+      },
+    });
+    expect(proxyWrite.status).toBe(200);
+
+    const downgradeWrite = await fetch(`${proxiedDaemon.url}${API_ROUTES.AUTH_WS_TICKET}`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookiePair,
+        Origin: 'http://24h.example.com',
+        'X-Forwarded-Proto': 'https',
+        'X-Forwarded-Host': '24h.example.com',
+      },
+    });
+    expect(downgradeWrite.status).toBe(403);
+
+    // 5. Cookie-authenticated WS succeeds under matching HTTPS proxy headers + Sec-Fetch-Site: same-origin
+    await expect(
+      openWs(wsBase, {
+        headers: {
+          Cookie: cookiePair,
+          Origin: 'https://24h.example.com',
+          'Sec-Fetch-Site': 'same-origin',
+          'X-Forwarded-Proto': 'https',
+          'X-Forwarded-Host': '24h.example.com:443',
+        },
+      }),
+    ).resolves.toBeDefined();
+
+    // 6. Cookie WS rejects HTTP downgrade origin and cross-site / cross-origin Sec-Fetch-Site
+    await expect(
+      openWs(wsBase, {
+        headers: {
+          Cookie: cookiePair,
+          Origin: 'http://24h.example.com',
+          'X-Forwarded-Proto': 'https',
+          'X-Forwarded-Host': '24h.example.com',
+        },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      openWs(wsBase, {
+        headers: {
+          Cookie: cookiePair,
+          Origin: 'https://24h.example.com',
+          'Sec-Fetch-Site': 'cross-site',
+          'X-Forwarded-Proto': 'https',
+          'X-Forwarded-Host': '24h.example.com',
+        },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      openWs(wsBase, {
+        headers: {
+          Cookie: cookiePair,
+          Origin: 'https://24h.example.com',
+          'Sec-Fetch-Site': 'cross-origin',
+          'X-Forwarded-Proto': 'https',
+          'X-Forwarded-Host': '24h.example.com',
+        },
+      }),
+    ).rejects.toThrow();
+
+    // 7. Non-trustProxy loopback daemon MUST still block DNS rebinding (Host == Origin for non-loopback domain)
+    const directDaemon = await startDaemonServer({
+      host: '127.0.0.1',
+      port: 0,
+      dataDir: makeTempDir('24h-webui-direct-'),
+      dbPath: ':memory:',
+      authToken: secret,
+      enableWebUi: true,
+      trustProxy: false,
+      webUiDir,
+      enablePatrolScheduler: false,
+    });
+    handles.push(directDaemon);
+
+    const dnsRebindRes = await rawHttpGet(directDaemon.port, API_ROUTES.HEALTH, {
+      Host: `evil.example.com:${directDaemon.port}`,
+      Origin: `http://evil.example.com:${directDaemon.port}`,
+    });
+    expect(dnsRebindRes.statusCode).toBe(403);
+  });
+
+  it('emits exact sha256 CSP hash for real packages/renderer/index.html inline boot script without unsafe-inline and blocks .map source maps', async () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const realIndexHtmlPath = resolve(here, '../../renderer/index.html');
+    const realHtml = readFileSync(realIndexHtmlPath, 'utf8');
+
+    const webUiDir = makeTempDir('24h-webui-real-csp-');
+    const assetsDir = join(webUiDir, 'assets');
+    mkdirSync(assetsDir, { recursive: true });
+    copyFileSync(realIndexHtmlPath, join(webUiDir, 'index.html'));
+    writeFileSync(join(assetsDir, 'app-1234.js'), 'console.log("ok");\n', 'utf8');
+    writeFileSync(
+      join(assetsDir, 'app-1234.js.map'),
+      JSON.stringify({ version: 3, sources: ['secret/internal.ts'], mappings: 'AAAA' }),
+      'utf8',
+    );
+
+    const secret = 'real-csp-secret-789';
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-webui-real-csp-data-'),
+      dbPath: ':memory:',
+      authToken: secret,
+      enableWebUi: true,
+      webUiDir,
+      enablePatrolScheduler: false,
+    });
+    handles.push(daemon);
+
+    const authHeaders = { Authorization: `Bearer ${secret}` };
+    const rootRes = await fetch(`${daemon.url}/`, { headers: authHeaders });
+    expect(rootRes.status).toBe(200);
+    const body = await rootRes.text();
+    expect(body).toContain('24hours:theme');
+
+    const csp = rootRes.headers.get('content-security-policy') ?? '';
+    const scriptSrcDirective = csp
+      .split(';')
+      .map((s) => s.trim())
+      .find((s) => s.startsWith('script-src '));
+    expect(scriptSrcDirective).toBeTruthy();
+    expect(scriptSrcDirective).toContain("'self'");
+    expect(scriptSrcDirective).not.toContain("'unsafe-inline'");
+
+    // Compute exact W3C CSP SHA-256 hash of the real inline boot script in packages/renderer/index.html
+    const inlineMatch = realHtml.match(/<script>([\s\S]*?)<\/script>/);
+    expect(inlineMatch).toBeTruthy();
+    const expectedHash = createHash('sha256')
+      .update(inlineMatch![1]!.replace(/\r\n?/g, '\n'), 'utf8')
+      .digest('base64');
+    expect(scriptSrcDirective).toContain(`'sha256-${expectedHash}'`);
+
+    // Regular JS asset serves 200, while .map source map MUST be blocked (404)
+    const jsRes = await fetch(`${daemon.url}/assets/app-1234.js`, { headers: authHeaders });
+    expect(jsRes.status).toBe(200);
+
+    const mapRes = await fetch(`${daemon.url}/assets/app-1234.js.map`, { headers: authHeaders });
+    expect(mapRes.status).toBe(404);
+    expect(await mapRes.text()).not.toContain('secret/internal.ts');
   });
 });

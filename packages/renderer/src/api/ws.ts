@@ -20,6 +20,7 @@ type PtyDataListener = (data: string, seq: number, isReplay: boolean, replaySize
 type ServerEventListener = (event: WsServerEvent) => void;
 type ConnectionStatusListener = (status: WsConnectionStatus) => void;
 type PtyStreamingPausedListener = (paused: boolean) => void;
+type AuthFailureListener = (event: { code: number; reason?: string }) => void;
 
 const MAX_PANE_CACHE_BYTES = 256 * 1024;
 
@@ -137,6 +138,7 @@ export class DaemonWsClient {
   private eventListeners = new Set<ServerEventListener>();
   private statusListeners = new Set<ConnectionStatusListener>();
   private ptyStreamingPausedListeners = new Set<PtyStreamingPausedListener>();
+  private authFailureListeners = new Set<AuthFailureListener>();
 
   getStatus(): WsConnectionStatus {
     return this.status;
@@ -206,6 +208,23 @@ export class DaemonWsClient {
     return () => {
       this.eventListeners.delete(listener);
     };
+  }
+
+  onAuthFailure(listener: AuthFailureListener): () => void {
+    this.authFailureListeners.add(listener);
+    return () => {
+      this.authFailureListeners.delete(listener);
+    };
+  }
+
+  private notifyAuthFailure(code: number, reason?: string): void {
+    for (const listener of this.authFailureListeners) {
+      try {
+        listener({ code, ...(reason ? { reason } : {}) });
+      } catch {
+        // ignore listener errors
+      }
+    }
   }
 
   connect(daemonUrl: string, authToken = ''): void {
@@ -556,6 +575,13 @@ export class DaemonWsClient {
         body: '{}',
       });
       if (this.manuallyClosed || seq !== this.connectSeq) return;
+      if (res.status === 401) {
+        this.manuallyClosed = true;
+        this.clearTimers();
+        this.setStatus('disconnected');
+        this.notifyAuthFailure(4001, 'Unauthorized WebSocket ticket request');
+        return;
+      }
       if (!res.ok) {
         this.scheduleReconnect();
         return;
@@ -676,13 +702,22 @@ export class DaemonWsClient {
       // onclose will trigger reconnect
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (this.ws === ws) {
         this.ws = null;
       }
       if (this.pingTimer !== null) {
         window.clearInterval(this.pingTimer);
         this.pingTimer = null;
+      }
+      const closeCode = typeof ev?.code === 'number' ? ev.code : 0;
+      const closeReason = typeof ev?.reason === 'string' && ev.reason ? ev.reason : undefined;
+      if (closeCode === 4001) {
+        this.manuallyClosed = true;
+        this.clearTimers();
+        this.setStatus('disconnected');
+        this.notifyAuthFailure(closeCode, closeReason);
+        return;
       }
       if (!this.manuallyClosed) {
         this.scheduleReconnect();

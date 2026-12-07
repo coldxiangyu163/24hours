@@ -25,6 +25,7 @@ export interface BackgroundWebSocketLike {
   onclose: ((event: unknown) => void) | null;
   send(data: string): void;
   close(): void;
+  terminate?: () => void;
 }
 
 export interface BackgroundWebSocketOptions {
@@ -56,6 +57,11 @@ function defaultCreateWebSocket(
     url,
     options?.headers ? { headers: options.headers } : undefined,
   );
+  // Keep a baseline error listener attached so terminating/closing during CONNECTING
+  // never emits an unhandled Node EventEmitter 'error' event that crashes the process.
+  ws.on('error', () => {
+    // Handled via onerror/onclose lifecycle
+  });
   return ws as unknown as BackgroundWebSocketLike;
 }
 
@@ -125,10 +131,18 @@ export class BackgroundAlertWatcher {
     this.ws = null;
     sock.onopen = null;
     sock.onmessage = null;
-    sock.onerror = null;
     sock.onclose = null;
+    // Keep a silent error sink attached before closing/terminating: Node `ws` emits `'error'`
+    // when aborted while still CONNECTING (`readyState === 0`), which would otherwise crash.
+    sock.onerror = () => {
+      // ignore teardown errors
+    };
     try {
-      sock.close();
+      if (sock.readyState === 0 && typeof sock.terminate === 'function') {
+        sock.terminate();
+      } else {
+        sock.close();
+      }
     } catch {
       // ignore close errors
     }

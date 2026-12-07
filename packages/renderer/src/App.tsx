@@ -8,6 +8,7 @@ import {
   useState,
   type CSSProperties,
 } from 'react';
+import { apiClient } from './api/client';
 import { wsClient } from './api/ws';
 import { LOCALE_STORAGE_KEY, normalizeLocale, useI18n, type TranslationKey } from './i18n';
 import { syncNativeWindowTheme, useAppStore, type SettingsTabId } from './store/appStore';
@@ -513,6 +514,12 @@ export function App() {
   useEffect(() => {
     const unsubStatus = wsClient.onStatus(setWsStatus);
     const unsubEvents = wsClient.onEvent(handleWsEvent);
+    const unsubUnauthorized = apiClient.onUnauthorized(() => {
+      useAppStore.getState().handleSessionExpired();
+    });
+    const unsubWsAuthFailure = wsClient.onAuthFailure(() => {
+      useAppStore.getState().handleSessionExpired();
+    });
 
     const { daemonUrl, authToken } = useAppStore.getState();
     if (!hasDesktopMachinesBridge() && daemonUrl.trim()) {
@@ -523,6 +530,10 @@ export function App() {
     const healthInterval = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void fetchHealth();
+      const sess = useAppStore.getState().webAuthSession;
+      if (sess?.webUiEnabled && sess.authRequired && sess.authenticated) {
+        void fetchAuthSession();
+      }
     }, 15_000);
 
     const handleVisibilityChange = () => {
@@ -531,6 +542,10 @@ export function App() {
         wsClient.setPtyStreamingPaused(false);
       }
       void fetchHealth();
+      const sess = useAppStore.getState().webAuthSession;
+      if (sess?.webUiEnabled && sess.authRequired && sess.authenticated) {
+        void fetchAuthSession();
+      }
     };
 
     if (typeof document !== 'undefined') {
@@ -544,6 +559,8 @@ export function App() {
       window.clearInterval(healthInterval);
       unsubStatus();
       unsubEvents();
+      unsubUnauthorized();
+      unsubWsAuthFailure();
     };
   }, [
     fetchHealth,
