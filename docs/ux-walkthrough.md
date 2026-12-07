@@ -1,5 +1,7 @@
 # 工作台体验走查与改进清单
 
+[English README](../README.md) · [简体中文 README](../README.zh-CN.md) · [Architecture Notes](architecture-notes.md)
+
 走查从一个空实例开始，创建本地 Git 工作区，再沿着任务入队、查看终端与文件、巡检触发、回看结果和调整设置走一遍。以会中断正在运行的工作、丢掉输入、指向错误对象或给出错误操作结果的问题为高优先级。以下改进按实际使用场景排期。
 
 ## 页面和入口

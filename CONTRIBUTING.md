@@ -34,7 +34,12 @@ For tests and browser QA that need a daemon, start an isolated loopback daemon w
 
 ## Platform coverage
 
-Linux has been verified end to end. Pull requests that verify the macOS and Windows desktop builds and native integrations are welcome, including work to verify handle-bound directory enumeration on those platforms.
+Linux has been verified end to end, and CI builds and tests Linux, macOS, and Windows across all five packages. Pull requests that expand manual end-to-end verification and native desktop integrations on macOS and Windows are welcome.
+
+## Security & Release Notes
+
+- Report security vulnerabilities privately following [SECURITY.md](SECURITY.md).
+- Release history is tracked in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
