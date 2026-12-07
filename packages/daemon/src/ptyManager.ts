@@ -3572,8 +3572,13 @@ export class PtyManager {
     }
 
     // 5. Read-only / sandbox enforcement (NEVER bypassed by custom pane.command)
-    if (pane.permissionScope === 'read-only' && preset.readOnlyArgs?.length) {
-      args.push(...preset.readOnlyArgs);
+    //    Explicit autonomous auto-approval is strictly mutually exclusive with read-only scope.
+    if (pane.permissionScope === 'read-only') {
+      if (preset.readOnlyArgs?.length) {
+        args.push(...preset.readOnlyArgs);
+      }
+    } else if (pane.autoApprove === true && preset.autoApproveArgs?.length) {
+      args.push(...preset.autoApproveArgs);
     }
 
     // 6. Model override

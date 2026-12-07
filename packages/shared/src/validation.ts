@@ -247,6 +247,18 @@ function validateWorkspacePanes(value: unknown, errors: string[]): void {
         `panes[${index}].permissionScope must be one of: ${PANE_PERMISSION_SCOPES.join(', ')}.`,
       );
     }
+    if (entry.autoApprove !== undefined && typeof entry.autoApprove !== 'boolean') {
+      errors.push(`panes[${index}].autoApprove must be a boolean.`);
+    } else if (entry.autoApprove === true) {
+      const effectiveScope =
+        entry.permissionScope ??
+        (entry.role === 'review' || entry.role === 'advisor' ? 'read-only' : 'workspace-write');
+      if (effectiveScope === 'read-only') {
+        errors.push(
+          `panes[${index}].autoApprove cannot be enabled when permissionScope is "read-only".`,
+        );
+      }
+    }
     if (entry.autoRestart !== undefined && typeof entry.autoRestart !== 'boolean') {
       errors.push(`panes[${index}].autoRestart must be a boolean.`);
     }
@@ -799,6 +811,16 @@ export function validateCreatePaneRequest(input: unknown): ValidationResult<Crea
   if (input.permissionScope !== undefined && !isPanePermissionScope(input.permissionScope)) {
     errors.push(`permissionScope must be one of: ${PANE_PERMISSION_SCOPES.join(', ')}.`);
   }
+  if (input.autoApprove !== undefined && typeof input.autoApprove !== 'boolean') {
+    errors.push('autoApprove must be a boolean.');
+  } else if (input.autoApprove === true) {
+    const effectiveScope =
+      input.permissionScope ??
+      (input.role === 'review' || input.role === 'advisor' ? 'read-only' : 'workspace-write');
+    if (effectiveScope === 'read-only') {
+      errors.push('autoApprove cannot be enabled when permissionScope is "read-only".');
+    }
+  }
   if (input.args !== undefined && !isStringArray(input.args)) {
     errors.push('args must be an array of strings.');
   }
@@ -874,6 +896,11 @@ export function validateUpdatePaneRequest(input: unknown): ValidationResult<Upda
   }
   if (input.permissionScope !== undefined && !isPanePermissionScope(input.permissionScope)) {
     errors.push(`permissionScope must be one of: ${PANE_PERMISSION_SCOPES.join(', ')}.`);
+  }
+  if (input.autoApprove !== undefined && typeof input.autoApprove !== 'boolean') {
+    errors.push('autoApprove must be a boolean.');
+  } else if (input.permissionScope === 'read-only' && input.autoApprove === true) {
+    errors.push('autoApprove cannot be enabled when permissionScope is "read-only".');
   }
   if (input.autoRestart !== undefined && typeof input.autoRestart !== 'boolean') {
     errors.push('autoRestart must be a boolean.');

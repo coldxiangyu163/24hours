@@ -556,6 +556,16 @@ export const SETTINGS_EN = {
   'settings.squad.autoRestartHint': 'Respawn PTY after unexpected exit',
   'settings.squad.persistent': 'Persistent session',
   'settings.squad.persistentHint': 'Keep CLI state warm across tasks',
+  'settings.squad.autoApprove': 'Autonomous auto-approve',
+  'settings.squad.autoApproveHint':
+    'Passes {flags} to skip interactive tool approval prompts (use only in trusted workspaces)',
+  'settings.squad.autoApproveDisabledReadOnly':
+    'Blocked for read-only panes — switch permission scope to workspace-write to enable',
+  'settings.squad.autoApproveDisabledUnsupported':
+    'Selected adapter ({adapter}) has no autonomous auto-approve flag',
+  'settings.squad.autoApproveBadge': 'Auto-approve',
+  'settings.squad.autoApproveBadgeTitle':
+    'Explicit autonomous auto-approve is enabled for this pane',
   'settings.squad.advanced': 'Advanced',
   'settings.squad.advancedHint': '(Command, Args, CWD, Env, Prompt)',
   'settings.squad.advancedSetCount': '{count} set',

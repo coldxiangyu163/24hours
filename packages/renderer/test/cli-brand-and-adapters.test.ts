@@ -119,7 +119,7 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-describe('CliBrandIcon, adapterPreferences, Magpie AdaptersSection workbench & CliInstallCard icons', () => {
+describe('CliBrandIcon, adapterPreferences, AdaptersSection workbench & CliInstallCard icons', () => {
   let host: HTMLDivElement;
   let root: Root;
 

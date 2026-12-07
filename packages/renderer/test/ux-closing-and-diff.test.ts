@@ -924,6 +924,37 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(host.querySelector('[data-testid="pane-unfocused-veil-pane-max"]')).toBeNull();
       expect(sendResizeSpy).not.toHaveBeenCalled();
     });
+
+    it('renders autoApprove badge on PaneCard ONLY for workspace-write panes and suppresses it on read-only panes', async () => {
+      await act(async () => {
+        root.render(
+          createElement(
+            'div',
+            null,
+            createElement(PaneCard, {
+              config: { ...paneDev, id: 'pane-auto-dev', permissionScope: 'workspace-write', autoApprove: true },
+              runtime: { ...runtimeDevExited, paneId: 'pane-auto-dev', status: 'idle' },
+              workspaceRepoPath: workspaceA.repoPath,
+              draftWaitMs: 15_000,
+              isFocused: true,
+              isMaximized: false,
+              onFocus: () => {},
+            }),
+            createElement(PaneCard, {
+              config: { ...paneDev, id: 'pane-ro-forged', role: 'review', permissionScope: 'read-only', autoApprove: true },
+              runtime: { ...runtimeDevExited, paneId: 'pane-ro-forged', status: 'idle' },
+              workspaceRepoPath: workspaceA.repoPath,
+              draftWaitMs: 15_000,
+              isFocused: false,
+              isMaximized: false,
+              onFocus: () => {},
+            }),
+          ),
+        );
+      });
+      expect(host.querySelector('[data-testid="pane-auto-approve-badge-pane-auto-dev"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="pane-auto-approve-badge-pane-ro-forged"]')).toBeNull();
+    });
   });
 
   describe('4. Form micro-interactions & zh-CN adapter preset mapping', () => {

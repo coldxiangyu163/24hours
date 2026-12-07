@@ -29,6 +29,8 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     systemPromptFlag: '--append-system-prompt',
     systemPromptMode: 'flag',
     readOnlyArgs: ['--permission-mode', 'plan'],
+    // Empirically verified on claude 2.1.x (`claude --help`): bypasses interactive tool permission checks.
+    autoApproveArgs: ['--dangerously-skip-permissions'],
     // Empirically verified on claude 2.1.x: `--settings <file-or-json>` accepts inline JSON or a
     // file path with `{ hooks: { SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest,
     // PostToolUse, Stop } }` strictly scoped to this session without touching ~/.claude/settings.json.
@@ -58,6 +60,9 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     systemPromptMode: 'codex_config',
     systemPromptConfigKey: 'developer_instructions',
     readOnlyArgs: ['-s', 'read-only'],
+    // Empirically verified on codex-cli 0.169.0 (`codex --help` & `codex resume --help`):
+    // skips interactive approval prompts and sandbox restrictions for explicit autonomous Dev runs.
+    autoApproveArgs: ['--dangerously-bypass-approvals-and-sandbox'],
     supportsHooks: true,
     supportsScopedSettingsHooks: false,
     supportsOscStatus: false,
@@ -79,6 +84,8 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     // agent denies file edits (`edit * -> deny`, allowing only plan markdown files).
     // No CLI system-prompt flag exists (`--prompt` is an initial user prompt).
     readOnlyArgs: ['--agent', 'plan'],
+    // Empirically verified on opencode 1.19.5 (`opencode --help`): auto-approves permissions not explicitly denied.
+    autoApproveArgs: ['--auto'],
     supportsHooks: false,
     supportsScopedSettingsHooks: false,
     supportsOscStatus: false,
@@ -90,11 +97,11 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     name: 'Antigravity CLI (agy)',
     description: 'Antigravity interactive agent CLI with autonomous tool approval and OSC status.',
     command: 'agy',
-    // Autonomous workbench default (aligned with glink-autopilot): auto-approve tool calls without
-    // blocking unattended runs on interactive permission prompts, and omit `--sandbox` so managed
-    // panes can always call local `24h` CLI against the loopback daemon. Role boundaries stay
-    // prompt-guided alongside the environment-level git `pre-push` guard.
-    defaultArgs: ['--dangerously-skip-permissions'],
+    // Safe default: empty defaultArgs so no adapter silently bypasses approval prompts.
+    // Explicit autonomous runs opt in via `pane.autoApprove: true` -> `autoApproveArgs`.
+    defaultArgs: [],
+    // Empirically verified on agy 1.5.x (`agy --help`): auto-approves tool calls without prompting.
+    autoApproveArgs: ['--dangerously-skip-permissions'],
     modelFlag: '--model',
     // `-c` is short alias for `--continue` on agy 1.5.x.
     resumeArgs: ['--continue'],
@@ -122,10 +129,11 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     name: 'Oh My Pi (omp)',
     description: 'Oh My Pi interactive agent CLI — fast autonomous Dev & independent Review.',
     command: 'omp',
-    // Autonomous workbench default (aligned with glink-autopilot): `--approval-mode yolo` avoids
-    // unattended permission deadlocks, and full tools remain enabled so Review/Advisor panes can
-    // run `24h` CLI and verification commands while relying on role prompts for read-only discipline.
-    defaultArgs: ['--approval-mode', 'yolo'],
+    // Safe default: empty defaultArgs so no adapter silently bypasses approval prompts.
+    // Explicit autonomous runs opt in via `pane.autoApprove: true` -> `autoApproveArgs`.
+    defaultArgs: [],
+    // Empirically verified on omp 19.x (`omp --help`): `--approval-mode yolo` overrides tools.approvalMode.
+    autoApproveArgs: ['--approval-mode', 'yolo'],
     modelFlag: '--model',
     // Empirically verified on omp 19.1.1: `--continue` continues the previous session.
     // Do NOT use `--restore`, which requires a mandatory session path (`--restore=<value>`).
@@ -176,6 +184,8 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     sessionIdFlag: '--session-id',
     resumeByIdFlag: '--resume',
     readOnlyArgs: ['--approval-mode', 'plan'],
+    // Verified for @google/gemini-cli: `--approval-mode yolo` auto-approves tool calls.
+    autoApproveArgs: ['--approval-mode', 'yolo'],
     supportsHooks: true,
     supportsScopedSettingsHooks: false,
     supportsOscStatus: false,
@@ -411,13 +421,13 @@ export const SQUAD_DUAL_REVIEW_TEMPLATE: SquadTemplate = {
   id: 'squad-4pane-dual-review',
   name: '4-Pane Dual Heterogeneous Review',
   description:
-    '4-pane autonomous squad with Dev (omp) + Advisor (agy) unified intake on the Main tab and two heterogeneous Review panes (omp + agy) on the Review tab.',
+    '4-pane autonomous squad with Dev (claude) + Advisor (claude) unified intake on the Main tab and two heterogeneous Review panes (codex + gemini) on the Review tab.',
   defaultReviewMode: 'advisor_synthesizes',
   panes: [
     {
       name: 'Dev',
       role: 'dev',
-      adapterId: 'omp',
+      adapterId: 'claude',
       tab: 'Main',
       permissionScope: 'workspace-write',
       autoRestart: true,
@@ -427,7 +437,7 @@ export const SQUAD_DUAL_REVIEW_TEMPLATE: SquadTemplate = {
     {
       name: 'Advisor',
       role: 'advisor',
-      adapterId: 'agy',
+      adapterId: 'claude',
       tab: 'Main',
       permissionScope: 'read-only',
       autoRestart: true,
@@ -437,7 +447,7 @@ export const SQUAD_DUAL_REVIEW_TEMPLATE: SquadTemplate = {
     {
       name: 'Review A',
       role: 'review',
-      adapterId: 'omp',
+      adapterId: 'codex',
       tab: 'Review',
       permissionScope: 'read-only',
       autoRestart: true,
@@ -447,7 +457,7 @@ export const SQUAD_DUAL_REVIEW_TEMPLATE: SquadTemplate = {
     {
       name: 'Review B',
       role: 'review',
-      adapterId: 'agy',
+      adapterId: 'gemini',
       tab: 'Review',
       permissionScope: 'read-only',
       autoRestart: true,

@@ -403,7 +403,7 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
       preload: join(mainDir, '../preload/index.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
   mainWindow = win;

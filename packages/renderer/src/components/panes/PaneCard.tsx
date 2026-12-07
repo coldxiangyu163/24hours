@@ -215,6 +215,7 @@ export function PaneCard({
   const roleLabel = getRoleLabel(config.role, locale);
   const isRunning = status !== 'exited';
   const isReadOnly = config.permissionScope === 'read-only';
+  const isAutoApprove = !isReadOnly && config.autoApprove === true;
   const showDistinctRoleLabel =
     config.name.trim().toLowerCase() !== roleLabel.trim().toLowerCase();
 
@@ -375,6 +376,18 @@ export function PaneCard({
               aria-label={t('panes.card.readOnlyAria')}
             >
               <Lock className="h-3 w-3" />
+            </span>
+          )}
+
+          {isAutoApprove && (
+            <span
+              data-testid={`pane-auto-approve-badge-${config.id}`}
+              className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/35 bg-amber-500/12 px-1 py-px text-[0.625rem] font-medium text-amber-700 dark:text-amber-300"
+              title={t('panes.card.autoApproveTitle')}
+              aria-label={t('panes.card.autoApproveAria')}
+            >
+              <Zap className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <span className="hidden @[18rem]:inline">{t('panes.card.autoApproveBadge')}</span>
             </span>
           )}
 

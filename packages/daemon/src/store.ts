@@ -62,6 +62,7 @@ import {
   type WorkspaceConfig,
 } from '@24hours/shared';
 import type { DaemonDatabase } from './db.js';
+import { DaemonHttpError } from './errors.js';
 import { newId } from './execUtil.js';
 
 type Row = Record<string, unknown>;
@@ -199,7 +200,8 @@ function hasPaneExecOrOverrideFields(
       !Array.isArray(p.env) &&
       Object.keys(p.env).length > 0) ||
     (typeof p.systemPrompt === 'string' && p.systemPrompt.trim().length > 0) ||
-    (typeof p.cwd === 'string' && p.cwd.trim().length > 0)
+    (typeof p.cwd === 'string' && p.cwd.trim().length > 0) ||
+    p.autoApprove === true
   );
 }
 
@@ -282,6 +284,9 @@ function mergeTrustedRepoPaneFields(
       rp.cwd.trim().length > 0
     ) {
       next.cwd = rp.cwd.trim();
+    }
+    if (next.autoApprove === undefined && rp.autoApprove === true && next.permissionScope !== 'read-only') {
+      next.autoApprove = true;
     }
 
     merged[matchIdx] = next;
@@ -640,9 +645,13 @@ export class DaemonStore {
         verifyCommands: workspace.verifyCommands,
         autoStartPanes: workspace.autoStartPanes,
         panes: workspace.panes.map(
-          ({ id: _id, workspaceId: _wid, sessionId: _sessionId, tab, ...rest }) => {
+          ({ id: _id, workspaceId: _wid, sessionId: _sessionId, tab, autoApprove, ...rest }) => {
             const normalizedTab = asTrimmedOptionalString(tab);
-            return normalizedTab !== undefined ? { ...rest, tab: normalizedTab } : rest;
+            return {
+              ...rest,
+              ...(autoApprove ? { autoApprove: true } : {}),
+              ...(normalizedTab !== undefined ? { tab: normalizedTab } : {}),
+            };
           },
         ),
         ...(serializedPatrols.length > 0 ? { patrols: serializedPatrols } : {}),
@@ -685,6 +694,7 @@ export class DaemonStore {
       systemPrompt: asOptionalString(row.system_prompt),
       tab: asTrimmedOptionalString(row.tab),
       permissionScope: String(row.permission_scope) as PanePermissionScope,
+      autoApprove: toBool(row.auto_approve),
       autoRestart: toBool(row.auto_restart),
       persistent: toBool(row.persistent),
       sessionId: asTrimmedOptionalString(row.session_id),
@@ -1172,6 +1182,7 @@ export class DaemonStore {
               env: _env,
               systemPrompt: _sp,
               cwd: _cwd,
+              autoApprove: _autoApprove,
               ...safeRest
             }) => safeRest,
           );
@@ -1408,6 +1419,12 @@ export class DaemonStore {
               rpSystemPrompt !== null && isReplaceableSystemPrompt(match.systemPrompt)
                 ? rpSystemPrompt
                 : (match.systemPrompt ?? null);
+            const nextAutoApprove =
+              match.permissionScope === 'read-only'
+                ? 0
+                : match.autoApprove || rp.autoApprove === true
+                  ? 1
+                  : 0;
 
             this.stmt(
                 `UPDATE panes
@@ -1416,6 +1433,7 @@ export class DaemonStore {
                      env_json = COALESCE(env_json, ?),
                      system_prompt = ?,
                      cwd = COALESCE(cwd, ?),
+                     auto_approve = ?,
                      updated_at = ?
                  WHERE workspace_id = ? AND id = ?`,
               )
@@ -1425,6 +1443,7 @@ export class DaemonStore {
                 rpEnv,
                 nextSystemPrompt,
                 rpCwd,
+                nextAutoApprove,
                 now,
                 workspaceId,
                 match.id,
@@ -1642,13 +1661,17 @@ export class DaemonStore {
       .get(workspaceId) as Row | undefined;
     const defaultOrder = Number(existingCountRow?.cnt ?? 0);
     const tab = asTrimmedOptionalString(req.tab);
+    const permissionScope: PanePermissionScope =
+      req.permissionScope ??
+      (req.role === 'review' || req.role === 'advisor' ? 'read-only' : 'workspace-write');
+    const autoApprove = permissionScope === 'read-only' ? false : Boolean(req.autoApprove);
 
     this.stmt(
         `INSERT INTO panes (
           id, workspace_id, name, role, adapter_id, command, args_json, model, cwd,
-          env_json, system_prompt, tab, permission_scope, auto_restart, persistent, sort_order,
+          env_json, system_prompt, tab, permission_scope, auto_approve, auto_restart, persistent, sort_order,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1663,8 +1686,8 @@ export class DaemonStore {
         req.env ? JSON.stringify(req.env) : null,
         req.systemPrompt ?? null,
         tab ?? null,
-        req.permissionScope ??
-          (req.role === 'review' || req.role === 'advisor' ? 'read-only' : 'workspace-write'),
+        permissionScope,
+        autoApprove ? 1 : 0,
         (req.autoRestart ?? true) ? 1 : 0,
         (req.persistent ?? true) ? 1 : 0,
         req.order ?? defaultOrder,
@@ -1724,6 +1747,15 @@ export class DaemonStore {
     const systemPrompt = resolveNullableString(req.systemPrompt, existing.systemPrompt);
     const tab = resolveNullableString(req.tab, existing.tab, { trim: true });
     const permissionScope = req.permissionScope ?? existing.permissionScope;
+    if (req.autoApprove === true && permissionScope === 'read-only') {
+      throw new DaemonHttpError(
+        400,
+        'VALIDATION_ERROR',
+        'autoApprove cannot be enabled when permissionScope is "read-only".',
+      );
+    }
+    const autoApprove =
+      permissionScope === 'read-only' ? false : (req.autoApprove ?? Boolean(existing.autoApprove));
     const autoRestart = req.autoRestart ?? existing.autoRestart;
     const persistent = req.persistent ?? existing.persistent;
     const order = req.order ?? existing.order;
@@ -1732,7 +1764,7 @@ export class DaemonStore {
     const update = this.stmt(
       `UPDATE panes SET
         name = ?, adapter_id = ?, command = ?, args_json = ?, model = ?, cwd = ?,
-        env_json = ?, system_prompt = ?, tab = ?, permission_scope = ?, auto_restart = ?,
+        env_json = ?, system_prompt = ?, tab = ?, permission_scope = ?, auto_approve = ?, auto_restart = ?,
         persistent = ?, session_id = ?, sort_order = ?, updated_at = ?
        WHERE workspace_id = ? AND id = ?`,
     );
@@ -1747,6 +1779,7 @@ export class DaemonStore {
       systemPrompt ?? null,
       tab ?? null,
       permissionScope,
+      autoApprove ? 1 : 0,
       autoRestart ? 1 : 0,
       persistent ? 1 : 0,
       adapterChanged ? null : (existing.sessionId ?? null),

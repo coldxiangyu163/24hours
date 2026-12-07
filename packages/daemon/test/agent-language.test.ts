@@ -346,7 +346,7 @@ describe('Task #67: agentLanguage persistence, dynamic built-in prompt inheritan
     });
 
     try {
-      // 1. Dual-review workspace using SQUAD_DUAL_REVIEW_TEMPLATE + shell pane + codex Review B
+      // 1. Dual-review workspace using SQUAD_DUAL_REVIEW_TEMPLATE + shell pane + flag/codex_config adapters
       const ws = store.createWorkspace({
         name: 'Dual Lang WS',
         repoPath: repoDir,
@@ -354,9 +354,10 @@ describe('Task #67: agentLanguage persistence, dynamic built-in prompt inheritan
         squadTemplateId: SQUAD_DUAL_REVIEW_TEMPLATE.id,
       });
       const devPane = ws.panes.find((p) => p.role === 'dev')!;
-      const reviewAPane = ws.panes.find((p) => p.name === 'Review A')!;
+      const rawReviewAPane = ws.panes.find((p) => p.name === 'Review A')!;
       const reviewBPane = ws.panes.find((p) => p.name === 'Review B')!;
-      // Switch Review B to codex so we exercise codex_config dynamic inheritance
+      // Use flag adapter (`omp`) on Review A and `codex` on Review B to exercise both flag & codex_config inheritance
+      const reviewAPane = store.updatePane(ws.id, rawReviewAPane.id, { adapterId: 'omp' })!;
       const codexReviewB = store.updatePane(ws.id, reviewBPane.id, { adapterId: 'codex' })!;
       const shellPane = store.createPane(ws.id, {
         name: 'Shell',
@@ -367,7 +368,7 @@ describe('Task #67: agentLanguage persistence, dynamic built-in prompt inheritan
         persistent: false,
       })!;
 
-      // Flag adapter (`omp` Dev): inherits dev_dual + zh-CN directive dynamically
+      // Flag adapter (`claude` Dev): inherits dev_dual + zh-CN directive dynamically
       const devSpec = ptyManager.resolveSpawnSpecForPane(devPane);
       const devFlagIdx = devSpec.args.indexOf('--append-system-prompt');
       expect(devFlagIdx).toBeGreaterThanOrEqual(0);
@@ -601,8 +602,8 @@ setTimeout(() => process.exit(0), 200);
     const { workspace: ws } = (await createRes.json()) as { workspace: WorkspaceConfig };
     const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
     const reviewBPane = ws.panes.find((p) => p.name === 'Review B')!;
-    expect(advisorPane.adapterId).toBe('agy');
-    expect(reviewBPane.adapterId).toBe('agy');
+    expect(advisorPane.adapterId).toBe('claude');
+    expect(reviewBPane.adapterId).toBe('gemini');
 
     // Save agentLanguage: 'zh-CN' via PATCH API
     const patchLangRes = await fetch(`${daemon.url}${API_ROUTES.workspace(ws.id)}`, {
@@ -615,7 +616,7 @@ setTimeout(() => process.exit(0), 200);
     const advisorCapture = join(shimDir, 'advisor-capture.json');
     const reviewBCapture = join(shimDir, 'review-b-capture.json');
 
-    // Point Advisor & Review B to the lightweight agy shim (keeping adapterId === 'agy', autoRestart: false)
+    // Configure Advisor & Review B with `adapterId: 'agy'` and point to the lightweight agy shim
     for (const [pane, captureFile] of [
       [advisorPane, advisorCapture],
       [reviewBPane, reviewBCapture],
@@ -624,6 +625,7 @@ setTimeout(() => process.exit(0), 200);
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          adapterId: 'agy',
           command: shimPath,
           autoRestart: false,
           env: { CAPTURE_FILE: captureFile },
