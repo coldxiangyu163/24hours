@@ -2811,6 +2811,59 @@ async function readProcessTreeCwds(pid: number, children: Map<number, number[]>)
   return { cwds: probes.filter((cwd) => typeof cwd === 'string'), incomplete: probes.includes(null) };
 }
 
+async function readDescendantProcessCwds(
+  rootPid: number,
+  children: Map<number, number[]>,
+): Promise<string[]> {
+  const direct = children.get(rootPid);
+  if (!direct || direct.length === 0) return [];
+  const pids: number[] = [];
+  const visited = new Set<number>([rootPid]);
+  const queue: number[] = [...direct];
+  for (let i = 0; i < queue.length && pids.length < 4096; i += 1) {
+    const pid = queue[i]!;
+    if (visited.has(pid)) continue;
+    visited.add(pid);
+    pids.push(pid);
+    const grandChildren = children.get(pid);
+    if (grandChildren) {
+      for (const gc of grandChildren) {
+        if (!visited.has(gc)) queue.push(gc);
+      }
+    }
+  }
+  const cwds = await Promise.all(pids.map((pid) => readProcessCwd(pid)));
+  return cwds.filter((cwd): cwd is string => typeof cwd === 'string');
+}
+
+function usesWorktreeProcessCwd(pane: Pick<PaneConfig, 'adapterId'>): boolean {
+  return pane.adapterId === 'shell';
+}
+
+function isEphemeralTaskWorktreePath(
+  workspace: Pick<WorkspaceConfig, 'repoPath' | 'worktreeBaseDir'> | undefined,
+  candidatePath: string,
+): boolean {
+  if (!workspace?.repoPath || !candidatePath) return false;
+  const canonicalCandidate = realpathOrResolve(candidatePath);
+  const canonicalRepo = realpathOrResolve(workspace.repoPath);
+  const defaultWtRoot = realpathOrResolve(join(workspace.repoPath, '.24hours', 'worktrees'));
+  if (isCanonicalPathInsideOrEqual(canonicalCandidate, defaultWtRoot)) {
+    return true;
+  }
+  const customBase = workspace.worktreeBaseDir?.trim();
+  if (customBase) {
+    const customRoot = realpathOrResolve(resolve(workspace.repoPath, customBase));
+    if (
+      customRoot !== canonicalRepo &&
+      isCanonicalPathInsideOrEqual(canonicalCandidate, customRoot)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function realpathOrResolve(path: string): string {
   try {
     return realpathSync.native(path);
@@ -3077,6 +3130,42 @@ export class PtyManager {
     return timingSafeEqual(a, b);
   }
 
+  private resolveStablePaneBaseCwd(
+    pane: PaneConfig,
+    options?: {
+      workspace?: Pick<WorkspaceConfig, 'repoPath' | 'worktreeBaseDir'>;
+      fallbackRepoPath?: string;
+      requireExists?: boolean;
+    },
+  ): string {
+    const override = pane.cwd?.trim();
+    const needsWorkspaceForOverride = Boolean(override && !usesWorktreeProcessCwd(pane));
+    const ws =
+      options?.workspace ??
+      (needsWorkspaceForOverride ? this.store.getWorkspace(pane.workspaceId) : undefined);
+    const repoFallback =
+      options?.fallbackRepoPath ??
+      ws?.repoPath ??
+      this.store.getWorkspaceScalars(pane.workspaceId)?.repoPath ??
+      '';
+    const allowOverride =
+      Boolean(override) &&
+      (usesWorktreeProcessCwd(pane) || !isEphemeralTaskWorktreePath(ws, override!));
+
+    if (options?.requireExists) {
+      if (allowOverride && override && existsSync(override)) {
+        return resolve(override);
+      }
+      const fallback = repoFallback || process.cwd();
+      return resolve(existsSync(fallback) ? fallback : process.cwd());
+    }
+
+    if (allowOverride && override) {
+      return override;
+    }
+    return repoFallback;
+  }
+
   private getOrCreateSession(pane: PaneConfig): PaneSession {
     let session = this.sessions.get(pane.id);
     if (!session) {
@@ -3131,8 +3220,8 @@ export class PtyManager {
       session.state.adapterId = pane.adapterId;
       session.state.sessionId = pane.sessionId;
     }
-    if (!session.ptyProcess && !session.worktreePath) {
-      session.state.cwd = pane.cwd || this.store.getWorkspaceScalars(pane.workspaceId)?.repoPath || '';
+    if (!session.ptyProcess && (!session.worktreePath || !usesWorktreeProcessCwd(pane))) {
+      session.state.cwd = this.resolveStablePaneBaseCwd(pane);
     }
     return session;
   }
@@ -3149,16 +3238,28 @@ export class PtyManager {
   ): PaneRuntimeState[] {
     const panes = preloadedPanes ?? this.store.listPanes(workspaceId);
     if (panes.length === 0) return [];
-    const fallbackRepoPath = preloadedRepoPath ?? this.store.getWorkspaceScalars(workspaceId)?.repoPath ?? '';
+    const needsFullWorkspace = panes.some(
+      (pane) => Boolean(pane.cwd?.trim()) && !usesWorktreeProcessCwd(pane),
+    );
+    const workspace = needsFullWorkspace ? this.store.getWorkspace(workspaceId) : undefined;
+    const fallbackRepoPath =
+      preloadedRepoPath ??
+      workspace?.repoPath ??
+      this.store.getWorkspaceScalars(workspaceId)?.repoPath ??
+      '';
     return panes.map((pane) => {
+      const stableBaseCwd = this.resolveStablePaneBaseCwd(pane, {
+        workspace,
+        fallbackRepoPath,
+      });
       const existing = this.sessions.get(pane.id);
       if (existing) {
         existing.state.name = pane.name;
         existing.state.role = pane.role;
         existing.state.adapterId = pane.adapterId;
         existing.state.sessionId = pane.sessionId;
-        if (!existing.ptyProcess && !existing.worktreePath) {
-          existing.state.cwd = pane.cwd || fallbackRepoPath;
+        if (!existing.ptyProcess && (!existing.worktreePath || !usesWorktreeProcessCwd(pane))) {
+          existing.state.cwd = stableBaseCwd;
         }
         return { ...existing.state };
       }
@@ -3171,7 +3272,7 @@ export class PtyManager {
         adapterId: pane.adapterId,
         status: 'exited',
         statusSource: 'manual',
-        cwd: pane.cwd || fallbackRepoPath,
+        cwd: stableBaseCwd,
         worktreePath: null,
         sessionId: pane.sessionId,
         cols: savedSize?.cols ?? DEFAULT_PTY_COLS,
@@ -3361,10 +3462,14 @@ export class PtyManager {
   }
 
   /**
-   * Aligns a pane's working directory to `worktreePath`:
+   * Aligns a pane's worktree context to `worktreePath`:
    * - Always tracks `session.worktreePath` & `session.state.worktreePath` & `session.activeBranchName`.
-   * - If stopped, updates `session.state.cwd` so next `startPane` launches directly inside `worktreePath`.
-   * - If running a `shell` pane in another cwd (and human is not actively typing), cleanly relocates via `cd`.
+   * - For persistent Coding Agent CLI panes (`adapterId !== 'shell'`), updates metadata only and keeps
+   *   process `cwd` anchored to the stable trusted repo/pane directory so ephemeral task worktrees never
+   *   trigger repeated folder-trust prompts or merge-cleanup process stops.
+   * - For `shell` panes: if stopped, updates `session.state.cwd` so next `startPane` launches directly
+   *   inside `worktreePath`; if running interactively (and Draft Shield / blocked guard are inactive),
+   *   cleanly relocates via `cd`.
    * - Returns false while the destination is reserved for removal.
    */
   alignPaneWorktree(paneId: string, worktreePath: string, branchName?: string): boolean {
@@ -3387,13 +3492,28 @@ export class PtyManager {
       return false;
     }
 
+    if (!usesWorktreeProcessCwd(pane)) {
+      let cwdChanged = false;
+      if (!session.ptyProcess || session.state.status === 'exited') {
+        const stableCwd = this.resolveStablePaneBaseCwd(pane);
+        if (stableCwd && session.state.cwd !== stableCwd) {
+          session.state.cwd = stableCwd;
+          cwdChanged = true;
+        }
+      }
+      if (wtChanged || cwdChanged) {
+        this.emitStatus(session);
+      }
+      return true;
+    }
+
     const currentCwd = resolve(session.state.cwd);
     if (currentCwd === resolvedWt) {
       if (wtChanged) this.emitStatus(session);
       return true;
     }
 
-    // Stopped pane: update cwd immediately so startPane launches in the worktree
+    // Stopped shell pane: update cwd immediately so startPane launches in the worktree
     if (!session.ptyProcess || session.state.status === 'exited') {
       session.state.cwd = resolvedWt;
       this.emitStatus(session);
@@ -3542,41 +3662,65 @@ export class PtyManager {
     const resolvedWt = realpathOrResolve(worktreePath);
     const resolvedRepo = resolve(repoPath);
     const liveCwds = new Map<NodePty.IPty, string | undefined>();
+    const descendantCwds = new Map<NodePty.IPty, readonly string[]>();
+    const canProbeTree = supportsLiveProcessTreeProbe(process.platform);
     // A PTY may start or restart while another cwd probe is pending. Sample each new
     // process before classification, and never reuse a previous process's cwd for it.
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      const probes: Promise<void>[] = [];
+      const pendingProbes: Array<{ proc: NodePty.IPty; pid: number }> = [];
       for (const session of this.sessions.values()) {
         if (session.workspaceId !== workspaceId) continue;
         const proc = session.ptyProcess;
         const { pid, status } = session.state;
         if (!proc || status === 'exited' || !pid || pid < 0 || !Number.isSafeInteger(pid) || liveCwds.has(proc)) continue;
-        probes.push(readProcessCwd(pid).then((cwd) => { liveCwds.set(proc, cwd); }));
+        pendingProbes.push({ proc, pid });
       }
-      if (probes.length === 0) break;
-      await Promise.all(probes);
+      if (pendingProbes.length === 0) break;
+      const children = canProbeTree ? await readProcessChildren() : undefined;
+      await Promise.all(
+        pendingProbes.map(async ({ proc, pid }) => {
+          const rootCwd = await readProcessCwd(pid);
+          liveCwds.set(proc, rootCwd);
+          if (children) {
+            descendantCwds.set(proc, await readDescendantProcessCwds(pid, children));
+          }
+        }),
+      );
     }
 
     const cwdOccupying: PaneSession[] = [];
+    const descendantOccupying: PaneSession[] = [];
     const metadataOnly: PaneSession[] = [];
     for (const session of this.sessions.values()) {
       if (session.workspaceId !== workspaceId) continue;
-      const liveCwd = session.ptyProcess && session.state.status !== 'exited' ? liveCwds.get(session.ptyProcess) : undefined;
+      const isRunning = Boolean(session.ptyProcess && session.state.status !== 'exited');
+      const liveCwd = isRunning ? liveCwds.get(session.ptyProcess!) : undefined;
       if (isPathInsideOrEqual(liveCwd ?? session.state.cwd, resolvedWt)) {
         cwdOccupying.push(session);
-      } else if (
-        (session.worktreePath && isPathInsideOrEqual(session.worktreePath, resolvedWt)) ||
-        (session.state.worktreePath && session.state.worktreePath !== session.worktreePath &&
-          isPathInsideOrEqual(session.state.worktreePath, resolvedWt))
-      ) {
-        metadataOnly.push(session);
+      } else {
+        const childCwds = isRunning ? descendantCwds.get(session.ptyProcess!) : undefined;
+        if (childCwds?.some((cwd) => isPathInsideOrEqual(cwd, resolvedWt))) {
+          descendantOccupying.push(session);
+        } else if (
+          (session.worktreePath && isPathInsideOrEqual(session.worktreePath, resolvedWt)) ||
+          (session.state.worktreePath &&
+            session.state.worktreePath !== session.worktreePath &&
+            isPathInsideOrEqual(session.state.worktreePath, resolvedWt))
+        ) {
+          metadataOnly.push(session);
+        }
       }
     }
 
-    // Check all running cwd occupants before changing any session.
+    // Check all running cwd occupants and active child subprocess occupants before changing any session.
     const draftWaitMs = this.store.getWorkspace(workspaceId)?.draftWaitMs ?? 15_000;
     const nowMs = Date.now();
     const blockedReasons: string[] = [];
+    for (const session of descendantOccupying) {
+      blockedReasons.push(
+        `pane "${session.state.name}" (${session.paneId}: child subprocess occupies worktree)`,
+      );
+    }
     for (const session of cwdOccupying) {
       const isRunning = Boolean(session.ptyProcess && session.state.status !== 'exited');
       if (!isRunning) continue;
@@ -3955,7 +4099,73 @@ export class PtyManager {
   ): string {
     const ws = this.store.getWorkspace(pane.workspaceId);
 
-    // 1. Explicit pane cwd override
+    // Persistent Coding Agent CLI panes (`adapterId !== 'shell'`) ALWAYS launch in the stable
+    // trusted `pane.cwd || workspace.repoPath` rather than ephemeral `.24hours/worktrees/...`
+    // directories, while still syncing task worktree/branch metadata & env context.
+    if (!usesWorktreeProcessCwd(pane)) {
+      const resolvedCwd = this.resolveStablePaneBaseCwd(pane, {
+        workspace: ws,
+        requireExists: true,
+      });
+      if (purpose !== 'environment') this.assertStartCwdAvailable(resolvedCwd);
+
+      let task: Task | undefined;
+      let resolvedWorktree =
+        session.worktreePath && existsSync(session.worktreePath)
+          ? resolve(session.worktreePath)
+          : undefined;
+
+      if (!resolvedWorktree && session.state.activeTaskId) {
+        const activeTask = this.store.getTaskInWorkspace(pane.workspaceId, session.state.activeTaskId);
+        if (
+          activeTask?.worktreePath &&
+          existsSync(activeTask.worktreePath) &&
+          this.findReservedWorktree(activeTask.worktreePath) === undefined
+        ) {
+          task = activeTask;
+          resolvedWorktree = resolve(activeTask.worktreePath);
+        }
+      }
+
+      if (!resolvedWorktree && pane.role === 'dev' && ws?.worktreeEnabled) {
+        const tasks = this.store.listTasks(pane.workspaceId);
+        task =
+          tasks.find(
+            (t) =>
+              t.assignedPaneId === pane.id &&
+              t.worktreePath &&
+              existsSync(t.worktreePath) &&
+              this.findReservedWorktree(t.worktreePath) === undefined,
+          ) ??
+          tasks.find(
+            (t) =>
+              t.status === 'active' &&
+              t.worktreePath &&
+              existsSync(t.worktreePath) &&
+              this.findReservedWorktree(t.worktreePath) === undefined,
+          );
+        if (task?.worktreePath) {
+          resolvedWorktree = resolve(task.worktreePath);
+        }
+      }
+
+      if (purpose !== 'restartCheck') {
+        if (task && resolvedWorktree) {
+          session.state.activeTaskId = task.id;
+          session.worktreePath = resolvedWorktree;
+          session.state.worktreePath = resolvedWorktree;
+          session.activeBranchName = task.branchName;
+        } else if (session.worktreePath && !existsSync(session.worktreePath)) {
+          session.worktreePath = null;
+          session.state.worktreePath = null;
+          session.activeBranchName = undefined;
+        }
+      }
+
+      return resolvedCwd;
+    }
+
+    // 1. Explicit pane cwd override (`shell` panes)
     const override = pane.cwd?.trim();
     let cwd = override && existsSync(override) ? override : undefined;
     let task: Task | undefined;
@@ -4127,11 +4337,18 @@ export class PtyManager {
 
       const peerSession = this.sessions.get(peer.id);
       let peerCwd = defaultCwd;
-      if (peer.cwd && peer.cwd.trim().length > 0) {
-        peerCwd = resolve(peer.cwd.trim());
-      } else if (peerSession?.worktreePath) {
+      const peerOverride = peer.cwd?.trim();
+      if (
+        peerOverride &&
+        (usesWorktreeProcessCwd(peer) || !isEphemeralTaskWorktreePath(ws, peerOverride))
+      ) {
+        peerCwd = resolve(peerOverride);
+      } else if (usesWorktreeProcessCwd(peer) && peerSession?.worktreePath) {
         peerCwd = resolve(peerSession.worktreePath);
-      } else if (peerSession?.state.cwd) {
+      } else if (
+        peerSession?.state.cwd &&
+        (usesWorktreeProcessCwd(peer) || !isEphemeralTaskWorktreePath(ws, peerSession.state.cwd))
+      ) {
         peerCwd = resolve(peerSession.state.cwd);
       }
 
