@@ -43,6 +43,7 @@ import {
   WEBHOOK_TEMPLATES,
   type DeliveryBlockedErrorCode,
 } from './constants.js';
+import { normalizeCustomMergeCommitMessage } from './mergeCommitMessage.js';
 import {
   INSTALL_TARGETS,
   type CreateHandoffRequest,
@@ -1203,8 +1204,18 @@ export function validateMergeRequest(input: unknown): ValidationResult<MergeTask
   if (input.cleanupWorktree !== undefined && typeof input.cleanupWorktree !== 'boolean') {
     errors.push('cleanupWorktree must be a boolean.');
   }
-  if (input.commitMessage !== undefined && typeof input.commitMessage !== 'string') {
-    errors.push('commitMessage must be a string.');
+  let normalizedCommitMessage: string | undefined;
+  if (input.commitMessage !== undefined) {
+    if (typeof input.commitMessage !== 'string') {
+      errors.push('commitMessage must be a string.');
+    } else {
+      const checked = normalizeCustomMergeCommitMessage(input.commitMessage);
+      if (!checked.ok) {
+        errors.push(`${checked.error}.`);
+      } else {
+        normalizedCommitMessage = checked.message;
+      }
+    }
   }
   if (input.allowUnverified !== undefined && typeof input.allowUnverified !== 'boolean') {
     errors.push('allowUnverified must be a boolean.');
@@ -1214,7 +1225,11 @@ export function validateMergeRequest(input: unknown): ValidationResult<MergeTask
   }
 
   if (errors.length > 0) return { ok: false, errors };
-  return { ok: true, data: input as unknown as MergeTaskRequest };
+  const data: MergeTaskRequest =
+    normalizedCommitMessage !== undefined
+      ? { ...(input as unknown as MergeTaskRequest), commitMessage: normalizedCommitMessage }
+      : (input as unknown as MergeTaskRequest);
+  return { ok: true, data };
 }
 
 export function validateCreatePatrolRequest(

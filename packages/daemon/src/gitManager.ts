@@ -28,6 +28,9 @@ import {
   DEFAULT_WORKTREE_SETUP_TIMEOUT_MS,
   MAX_GIT_COMMITS_LIMIT,
   MAX_WORKTREE_SETUP_COMMAND_LENGTH,
+  analyzeTaskTitleForMergeCommit,
+  buildRecommendedMergeCommitMessage,
+  normalizeCustomMergeCommitMessage,
   validateWorktreeLinkPath,
   type Alert,
   type DiffHunk,
@@ -3887,6 +3890,27 @@ export class GitManager {
     };
   }
 
+  private async readBranchCommitSubjects(
+    repoPath: string,
+    targetRef: string,
+    headRef: string,
+  ): Promise<string[]> {
+    if (!targetRef || !headRef || targetRef === headRef) return [];
+    const res = await this.gitRead(repoPath, [
+      'log',
+      '--no-merges',
+      '-n',
+      '5',
+      '--format=%s',
+      `${targetRef}..${headRef}`,
+    ]);
+    if (res.exitCode !== 0 || !res.stdout.trim()) return [];
+    return res.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  }
+
   async getMergePreview(workspace: WorkspaceConfig, task: Task): Promise<MergePreview> {
     const pending = this.pendingMergeFinalizations.get(task.id);
     if (pending) {
@@ -3902,6 +3926,13 @@ export class GitManager {
       }
       const { headSha, targetBranch, strategy } = result;
       const { verifiedSha, reviewedSha } = verified.task;
+      const commitMessageHint = analyzeTaskTitleForMergeCommit(task.title);
+      const recommendedCommitMessage = buildRecommendedMergeCommitMessage({
+        sourceBranch,
+        taskTitle: task.title,
+        taskSeq: task.seq,
+        taskId: task.id,
+      });
       return {
         taskId: task.id,
         workspaceId: workspace.id,
@@ -3924,6 +3955,8 @@ export class GitManager {
         canFastForward: false,
         conflictFiles: [],
         mergeAuthority: workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY,
+        recommendedCommitMessage,
+        commitMessageHint,
         diffStat: '',
         filesChanged: [],
         warnings: ['Git merge already completed locally. Retry to save the task status and alert acknowledgements.'],
@@ -3936,28 +3969,38 @@ export class GitManager {
     const [headSha, targetSha] = await this.readMergeHeads(branches);
     const mainChanges = this.hasWorkingTreeChanges(repoPath);
 
-    const [hasWorktreeChanges, hasMainRepoChanges, revListRes, ffRes, conflictCheck, diffInfo] =
-      await Promise.all([
-        worktreePath === repoPath ? mainChanges : this.hasWorkingTreeChanges(worktreePath),
-        mainChanges,
-        this.git(repoPath, [
-          'rev-list',
-          '--left-right',
-          '--count',
-          `${targetSha}...${headSha}`,
-        ]),
-        this.git(repoPath, ['merge-base', '--is-ancestor', targetSha, headSha]),
-        sourceBranch === targetBranch
-          ? Promise.resolve<ConflictCheckResult>({
-              conflicts: [],
-              indeterminate: false,
-              error: null,
-            })
-          : this.detectConflicts(repoPath, targetSha, headSha),
-        sourceBranch === targetBranch
-          ? Promise.resolve({ diffStat: '', filesChanged: [] })
-          : this.collectDiffFiles(repoPath, targetSha, headSha),
-      ]);
+    const [
+      hasWorktreeChanges,
+      hasMainRepoChanges,
+      revListRes,
+      ffRes,
+      conflictCheck,
+      diffInfo,
+      branchCommitSubjects,
+    ] = await Promise.all([
+      worktreePath === repoPath ? mainChanges : this.hasWorkingTreeChanges(worktreePath),
+      mainChanges,
+      this.git(repoPath, [
+        'rev-list',
+        '--left-right',
+        '--count',
+        `${targetSha}...${headSha}`,
+      ]),
+      this.git(repoPath, ['merge-base', '--is-ancestor', targetSha, headSha]),
+      sourceBranch === targetBranch
+        ? Promise.resolve<ConflictCheckResult>({
+            conflicts: [],
+            indeterminate: false,
+            error: null,
+          })
+        : this.detectConflicts(repoPath, targetSha, headSha),
+      sourceBranch === targetBranch
+        ? Promise.resolve({ diffStat: '', filesChanged: [] })
+        : this.collectDiffFiles(repoPath, targetSha, headSha),
+      sourceBranch === targetBranch
+        ? Promise.resolve<string[]>([])
+        : this.readBranchCommitSubjects(repoPath, targetSha, headSha),
+    ]);
 
     const conflictFiles = conflictCheck.conflicts;
     const conflictCheckIndeterminate = conflictCheck.indeterminate;
@@ -4015,6 +4058,15 @@ export class GitManager {
       conflictFiles.length === 0 &&
       verificationSatisfied;
 
+    const commitMessageHint = analyzeTaskTitleForMergeCommit(task.title);
+    const recommendedCommitMessage = buildRecommendedMergeCommitMessage({
+      sourceBranch,
+      taskTitle: task.title,
+      taskSeq: task.seq,
+      taskId: task.id,
+      branchCommitSubjects,
+    });
+
     return {
       taskId: task.id,
       workspaceId: workspace.id,
@@ -4038,6 +4090,8 @@ export class GitManager {
       conflictCheckIndeterminate,
       conflictCheckError,
       mergeAuthority: workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY,
+      recommendedCommitMessage,
+      commitMessageHint,
       diffStat: diffInfo.diffStat,
       filesChanged: diffInfo.filesChanged,
       warnings,
@@ -4275,6 +4329,15 @@ export class GitManager {
       );
     }
 
+    let customCommitMessage: string | undefined;
+    if (req.commitMessage !== undefined) {
+      const checked = normalizeCustomMergeCommitMessage(req.commitMessage);
+      if (!checked.ok) {
+        throw new DaemonHttpError(400, 'VALIDATION_ERROR', `${checked.error}.`);
+      }
+      customCommitMessage = checked.message;
+    }
+
     // Ensure main repo is on targetBranch
     const currentMainBranch = await this.getCurrentBranch(repoPath);
     if (currentMainBranch !== targetBranch) {
@@ -4289,7 +4352,20 @@ export class GitManager {
     }
 
     const commitMessage =
-      req.commitMessage?.trim() || `Merge ${sourceBranch}: ${task.title} (${task.id})`;
+      strategy === 'ff-only'
+        ? ''
+        : customCommitMessage ??
+          buildRecommendedMergeCommitMessage({
+            sourceBranch,
+            taskTitle: task.title,
+            taskSeq: task.seq,
+            taskId: task.id,
+            branchCommitSubjects: await this.readBranchCommitSubjects(
+              repoPath,
+              targetBranch,
+              actualHeadSha,
+            ),
+          });
 
     if (strategy === 'ff-only') {
       const mergeRes = await this.git(repoPath, ['merge', '--ff-only', sourceBranch]);
