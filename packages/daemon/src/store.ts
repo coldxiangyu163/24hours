@@ -77,9 +77,10 @@ import { newId } from './execUtil.js';
 
 type Row = Record<string, unknown>;
 
-/** Internal daemon-only carrier pairing a sanitized WebhookTarget with its stored signing secret. */
+/** Internal daemon-only carrier pairing a sanitized WebhookTarget with its stored raw URL and signing secret. */
 export interface WebhookTargetWithSecret {
   target: WebhookTarget;
+  rawUrl: string;
   secret?: string;
 }
 
@@ -3076,7 +3077,7 @@ export class DaemonStore {
     return {
       id: String(row.id),
       name: String(row.name),
-      url: String(row.url),
+      url: maskSensitiveWebhookUrl(String(row.url)),
       template,
       enabled: Boolean(row.enabled),
       alertKinds,
@@ -3094,9 +3095,10 @@ export class DaemonStore {
 
   private mapWebhookTargetWithSecret(row: Row): WebhookTargetWithSecret {
     const target = this.mapWebhookTarget(row);
+    const rawUrl = String(row.url);
     const secret =
       typeof row.secret === 'string' && row.secret.length > 0 ? row.secret : undefined;
-    return { target, secret };
+    return { target, rawUrl, secret };
   }
 
   listWebhookTargets(): WebhookTarget[] {
@@ -3197,7 +3199,7 @@ export class DaemonStore {
 
     const existing = this.mapWebhookTargetWithSecret(existingRow);
     const name = req.name !== undefined ? req.name.trim() : existing.target.name;
-    const url = req.url !== undefined ? req.url.trim() : existing.target.url;
+    const url = req.url !== undefined ? req.url.trim() : existing.rawUrl;
     const template: WebhookTemplate = req.template ?? existing.target.template;
     const enabled = req.enabled ?? existing.target.enabled;
     const allowPrivateHost = req.allowPrivateHost ?? existing.target.allowPrivateHost;

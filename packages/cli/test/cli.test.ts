@@ -29,6 +29,7 @@ import {
   formatBlockedPaneDeliveryError,
   isPaneBlockedForAutomatedDelivery,
   isPaneBufferReadMode,
+  maskSensitiveWebhookUrl,
   validateCreateHandoffRequest,
   validateCreatePatrolRequest,
   validateMergeRequest,
@@ -985,7 +986,10 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       if (pathname === '/api/webhooks') {
         if (method === 'GET') {
           sendJson(200, {
-            webhooks: mockWebhooks.map(({ _secret: _s, ...pub }) => pub),
+            webhooks: mockWebhooks.map(({ _secret: _s, ...pub }) => ({
+              ...pub,
+              url: maskSensitiveWebhookUrl(pub.url),
+            })),
           });
           return;
         }
@@ -1019,7 +1023,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
           };
           mockWebhooks.push(created);
           const { _secret: _s, ...pub } = created;
-          sendJson(201, { webhook: pub });
+          sendJson(201, { webhook: { ...pub, url: maskSensitiveWebhookUrl(pub.url) } });
           return;
         }
       }
@@ -1036,15 +1040,16 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         if (isTest && method === 'POST') {
           const cur = mockWebhooks[idx]!;
           const { _secret: _s, ...pub } = cur;
+          const maskedPub = { ...pub, url: maskSensitiveWebhookUrl(pub.url) };
           if (mockWebhookTestOk) {
-            sendJson(200, { ok: true, statusCode: 200, latencyMs: 14, webhook: { ...pub, lastStatus: 200 } });
+            sendJson(200, { ok: true, statusCode: 200, latencyMs: 14, webhook: { ...maskedPub, lastStatus: 200 } });
           } else {
             sendJson(200, {
               ok: false,
               statusCode: 502,
               latencyMs: 25,
               error: 'HTTP 502',
-              webhook: { ...pub, lastStatus: 502, lastError: 'HTTP 502' },
+              webhook: { ...maskedPub, lastStatus: 502, lastError: 'HTTP 502' },
             });
           }
           return;
@@ -1083,7 +1088,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
           };
           mockWebhooks[idx] = updated;
           const { _secret: _s, ...pub } = updated;
-          sendJson(200, { webhook: pub });
+          sendJson(200, { webhook: { ...pub, url: maskSensitiveWebhookUrl(pub.url) } });
           return;
         }
         if (method === 'DELETE') {
@@ -3358,9 +3363,11 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(added.webhook.workspaceId).toBe('ws-1');
     expect(added.webhook.alertKinds).toEqual(['verify_failed', 'merge_ready']);
     expect(added.webhook.hasSecret).toBe(true);
+    expect(added.webhook.url).toBe('https://api.telegram.org/bot<redacted>/sendMessage');
     expect(addRes.stdout).not.toContain('cli-hmac-secret');
+    expect(addRes.stdout).not.toContain('SECRET_BOT_TOKEN');
 
-    // 2. List masks Telegram bot token in human-readable table and never prints secret
+    // 2. List masks Telegram bot token in both human-readable table AND --json output, never prints secret
     const listHuman = await execCli(['webhooks', 'list'], env);
     expect(listHuman.code).toBe(0);
     expect(listHuman.stdout).toContain('Ops Telegram');
@@ -3370,6 +3377,8 @@ describe('24h CLI end-to-end against local mock daemon', () => {
 
     const listJson = await execCli(['webhooks', 'list', '--json'], env);
     expect(listJson.code).toBe(0);
+    expect(listJson.stdout).not.toContain('SECRET_BOT_TOKEN');
+    expect(listJson.stdout).not.toContain('cli-hmac-secret');
     expect((JSON.parse(listJson.stdout) as { webhooks: WebhookTarget[] }).webhooks).toHaveLength(1);
 
     // 3. Update preserves secret when omitted, and clears secret with --clear-secret

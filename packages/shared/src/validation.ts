@@ -1318,6 +1318,9 @@ export function validateUpdatePatrolRequest(
 // eslint-disable-next-line no-control-regex
 const WEBHOOK_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const TELEGRAM_BOT_TOKEN_PATH_RE = /\/bot\d+:[A-Za-z0-9_-]+/gi;
+const SLACK_WEBHOOK_PATH_RE = /\/services\/[^/?#\s]+\/[^/?#\s]+\/[^/?#\s]+/gi;
+const DISCORD_WEBHOOK_PATH_RE = /(\/api(?:\/v\d+)?\/webhooks\/[^/?#\s]+)\/[^/?#\s]+/gi;
+const FEISHU_WEBHOOK_PATH_RE = /(\/open-apis\/bot\/v\d+\/hook)\/[^/?#\s]+/gi;
 const URL_EMBEDDED_CRED_RE = /^https?:\/\/[^/?#]*@/;
 const BLOCKED_LOCAL_HOSTNAMES = new Set([
   'localhost',
@@ -1331,10 +1334,17 @@ export function isWebhookTemplate(value: unknown): value is WebhookTemplate {
   return typeof value === 'string' && (WEBHOOK_TEMPLATES as readonly string[]).includes(value);
 }
 
+/**
+ * Masks sensitive path tokens in Telegram, Slack, Discord, and Feishu/Lark webhook URLs
+ * as well as embedded HTTP basic-auth credentials, while leaving generic URLs untouched.
+ */
 export function maskSensitiveWebhookUrl(rawUrl: string): string {
   if (!rawUrl) return rawUrl;
   return rawUrl
     .replace(TELEGRAM_BOT_TOKEN_PATH_RE, '/bot<redacted>')
+    .replace(SLACK_WEBHOOK_PATH_RE, '/services/<redacted>')
+    .replace(DISCORD_WEBHOOK_PATH_RE, '$1/<redacted>')
+    .replace(FEISHU_WEBHOOK_PATH_RE, '$1/<redacted>')
     .replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi, '$1<redacted>@');
 }
 

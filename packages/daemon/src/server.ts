@@ -134,6 +134,10 @@ export interface DaemonServerOptions {
   webhookNow?: () => number;
   /** Optional DNS lookup override for WebhookNotifier (for deterministic offline SSRF tests). */
   webhookDnsLookup?: WebhookDnsLookup;
+  /** Optional max concurrent outbound webhook deliveries (defaults to 8). */
+  webhookMaxConcurrentDeliveries?: number;
+  /** Optional max queued outbound webhook deliveries (defaults to 128). */
+  webhookMaxQueuedDeliveries?: number;
 }
 
 export interface DaemonServerHandle {
@@ -811,6 +815,8 @@ export async function startDaemonServer(
     dedupWindowMs: options.webhookDedupWindowMs,
     now: options.webhookNow,
     dnsLookup: options.webhookDnsLookup,
+    maxConcurrentDeliveries: options.webhookMaxConcurrentDeliveries,
+    maxQueuedDeliveries: options.webhookMaxQueuedDeliveries,
   });
 
   const broadcastAlert = (workspaceId: string, alert: Alert): void => {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   BellRing,
@@ -33,6 +33,7 @@ import { useSettingsDraftGuard } from './useSettingsDraftGuard';
 interface WebhookFormDraft {
   editingId: string | null;
   hasExistingSecret: boolean;
+  originalMaskedUrl: string;
   name: string;
   url: string;
   template: WebhookTemplate;
@@ -52,6 +53,7 @@ function createEmptyDraft(): WebhookFormDraft {
   return {
     editingId: null,
     hasExistingSecret: false,
+    originalMaskedUrl: '',
     name: '',
     url: '',
     template: 'generic',
@@ -66,11 +68,13 @@ function createEmptyDraft(): WebhookFormDraft {
 }
 
 function createDraftFromTarget(target: WebhookTarget): WebhookFormDraft {
+  const maskedUrl = maskSensitiveWebhookUrl(target.url);
   return {
     editingId: target.id,
     hasExistingSecret: target.hasSecret,
+    originalMaskedUrl: maskedUrl,
     name: target.name,
-    url: target.url,
+    url: maskedUrl,
     template: target.template,
     chatId: target.chatId ?? '',
     workspaceId: target.workspaceId ?? '',
@@ -87,6 +91,9 @@ export function WebhooksSection() {
   const webhooks = useAppStore((s) => s.webhooks);
   const webhooksLoading = useAppStore((s) => s.webhooksLoading);
   const workspaces = useAppStore((s) => s.workspaces);
+  const daemonUrl = useAppStore((s) => s.daemonUrl);
+  const authToken = useAppStore((s) => s.authToken);
+  const activeMachineId = useAppStore((s) => s.activeMachineId);
   const fetchWebhooks = useAppStore((s) => s.fetchWebhooks);
   const createWebhook = useAppStore((s) => s.createWebhook);
   const updateWebhook = useAppStore((s) => s.updateWebhook);
@@ -101,6 +108,8 @@ export function WebhooksSection() {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, TestWebhookResponse>>({});
   const [deleteTarget, setDeleteTarget] = useState<WebhookTarget | null>(null);
+  const targetConnectionKey = `${daemonUrl}|${authToken}|${activeMachineId}`;
+  const prevConnectionKeyRef = useRef(targetConnectionKey);
 
   useSettingsDraftGuard(draft !== null, () => {
     setDraft(null);
@@ -108,6 +117,13 @@ export function WebhooksSection() {
   });
 
   useEffect(() => {
+    if (prevConnectionKeyRef.current !== targetConnectionKey) {
+      prevConnectionKeyRef.current = targetConnectionKey;
+      setDraft(null);
+      setFormError(null);
+      setTestResults({});
+      setDeleteTarget(null);
+    }
     let active = true;
     fetchWebhooks()
       .then(() => {
@@ -119,7 +135,7 @@ export function WebhooksSection() {
     return () => {
       active = false;
     };
-  }, [fetchWebhooks, t]);
+  }, [fetchWebhooks, targetConnectionKey, t]);
 
   const workspaceNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -172,12 +188,17 @@ export function WebhooksSection() {
       return;
     }
 
-    const urlCheck = validateWebhookUrl(trimmedUrl, {
-      allowPrivateHost: draft.allowPrivateHost,
-    });
-    if (!urlCheck.ok) {
-      setFormError(urlCheck.errors[0] ?? t('settings.saveError'));
-      return;
+    const keepExistingUrlInEdit = Boolean(
+      draft.editingId && (trimmedUrl === '' || trimmedUrl === draft.originalMaskedUrl),
+    );
+    if (!keepExistingUrlInEdit) {
+      const urlCheck = validateWebhookUrl(trimmedUrl, {
+        allowPrivateHost: draft.allowPrivateHost,
+      });
+      if (!urlCheck.ok) {
+        setFormError(urlCheck.errors[0] ?? t('settings.saveError'));
+        return;
+      }
     }
 
     if (draft.template === 'telegram' && !trimmedChatId) {
@@ -191,7 +212,7 @@ export function WebhooksSection() {
       if (draft.editingId) {
         const payload: UpdateWebhookRequest = {
           name: trimmedName,
-          url: trimmedUrl,
+          ...(!keepExistingUrlInEdit ? { url: trimmedUrl } : {}),
           template: draft.template,
           enabled: draft.enabled,
           alertKinds: draft.alertKinds,
@@ -387,14 +408,19 @@ export function WebhooksSection() {
               {t('settings.webhooks.fieldUrl')}
             </label>
             <input
-              type="url"
+              type="text"
               data-testid="webhook-form-url"
               value={draft.url}
               onChange={(e) => setDraft({ ...draft, url: e.target.value })}
               placeholder={t(`settings.webhooks.fieldUrlPlaceholder.${draft.template}`)}
               className={`font-mono-code ${INPUT_CLASS}`}
-              required
+              required={!draft.editingId}
             />
+            {draft.editingId && (
+              <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+                {t('settings.webhooks.fieldUrlKeepHint')}
+              </p>
+            )}
           </div>
 
           {draft.template === 'telegram' && (

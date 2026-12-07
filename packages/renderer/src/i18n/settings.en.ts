@@ -634,6 +634,8 @@ export const SETTINGS_EN = {
   'settings.webhooks.fieldUrlPlaceholder.discord': 'https://discord.com/api/webhooks/123456/token',
   'settings.webhooks.fieldUrlPlaceholder.feishu': 'https://open.feishu.cn/open-apis/bot/v2/hook/xxxx',
   'settings.webhooks.fieldUrlPlaceholder.telegram': 'https://api.telegram.org/bot<token>/sendMessage',
+  'settings.webhooks.fieldUrlKeepHint':
+    'Sensitive tokens are masked. Leave blank or unchanged to keep the saved endpoint URL, or enter a new full URL to replace it.',
   'settings.webhooks.fieldChatId': 'Telegram Chat ID',
   'settings.webhooks.fieldChatIdPlaceholder': 'e.g. -1001234567890 or 123456789',
   'settings.webhooks.fieldChatIdHint': 'Required for Telegram sendMessage delivery.',

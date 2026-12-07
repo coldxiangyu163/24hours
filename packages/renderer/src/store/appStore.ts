@@ -1110,6 +1110,7 @@ let daemonConnectionAttempt = 0;
 let machineSwitchSeq = 0;
 let pendingMachineSwitchTargetId: string | null = null;
 let alertHydrationSeq = 0;
+let webhooksRequestSeq = 0;
 let workspaceListSync: 'startup' | 'reconnect' | undefined;
 // Request starts and live events share a clock for ordering equal server timestamps.
 let workspaceEventSeq = 0;
@@ -1181,6 +1182,7 @@ export function resetWorkspaceSync(): void {
   workspaceTargetSeq = ++workspaceEventSeq;
   workspaceListRequestSeq++;
   alertHydrationSeq++;
+  webhooksRequestSeq++;
   workspaceListSync = undefined;
   workspaceMutationSeq.clear();
   workspaceConfigCommitStartSeq.clear();
@@ -3557,6 +3559,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         workspaces: [],
         workspaceSummaries: {},
         paneStatusSince: {},
+        webhooks: [],
+        webhooksLoading: false,
       }));
     } else if (switchedDaemonInfo !== undefined) {
       set({ daemonInfo: switchedDaemonInfo });
@@ -3662,6 +3666,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                 paneStatusSince: {},
                 unseenCompletedPaneIds: [],
                 activeWorkspaceId: null,
+                webhooks: [],
+                webhooksLoading: false,
               }
             : {}),
         }));
@@ -3758,6 +3764,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         paneStatusSince: {},
         unseenCompletedPaneIds: [],
         activeWorkspaceId: null,
+        webhooks: [],
+        webhooksLoading: false,
       }));
     } else {
       set({
@@ -3965,6 +3973,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                 paneStatusSince: {},
                 unseenCompletedPaneIds: [],
                 activeWorkspaceId: null,
+                webhooks: [],
+                webhooksLoading: false,
               }
             : canConnect
               ? {}
@@ -4137,6 +4147,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           paneStatusSince: {},
           unseenCompletedPaneIds: [],
           activeWorkspaceId: null,
+          webhooks: [],
+          webhooksLoading: false,
         }));
 
         if (seq === machineSwitchSeq) {
@@ -4399,6 +4411,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         paneStatusSince: {},
         unseenCompletedPaneIds: [],
         activeWorkspaceId: null,
+        webhooks: [],
+        webhooksLoading: false,
       }));
       if (canConnect) {
         wsClient.connect(nextUrl, nextToken);
@@ -6141,36 +6155,47 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   fetchWebhooks: async () => {
+    const reqSeq = ++webhooksRequestSeq;
     set({ webhooksLoading: true });
     try {
       const { webhooks } = await apiClient.listWebhooks();
+      if (reqSeq !== webhooksRequestSeq) return get().webhooks;
       set({ webhooks, webhooksLoading: false });
       return webhooks;
     } catch (err) {
-      set({ webhooksLoading: false });
+      if (reqSeq === webhooksRequestSeq) {
+        set({ webhooksLoading: false });
+      }
       throw err;
     }
   },
 
   createWebhook: async (payload) => {
+    const reqSeq = webhooksRequestSeq;
     const { webhook } = await apiClient.createWebhook(payload);
-    set((state) => ({
-      webhooks: [...state.webhooks.filter((w) => w.id !== webhook.id), webhook],
-    }));
+    if (reqSeq === webhooksRequestSeq) {
+      set((state) => ({
+        webhooks: [...state.webhooks.filter((w) => w.id !== webhook.id), webhook],
+      }));
+    }
     return webhook;
   },
 
   updateWebhook: async (webhookId, payload) => {
+    const reqSeq = webhooksRequestSeq;
     const { webhook } = await apiClient.updateWebhook(webhookId, payload);
-    set((state) => ({
-      webhooks: state.webhooks.map((w) => (w.id === webhookId ? webhook : w)),
-    }));
+    if (reqSeq === webhooksRequestSeq) {
+      set((state) => ({
+        webhooks: state.webhooks.map((w) => (w.id === webhookId ? webhook : w)),
+      }));
+    }
     return webhook;
   },
 
   deleteWebhook: async (webhookId) => {
+    const reqSeq = webhooksRequestSeq;
     const { deleted } = await apiClient.deleteWebhook(webhookId);
-    if (deleted) {
+    if (deleted && reqSeq === webhooksRequestSeq) {
       set((state) => ({
         webhooks: state.webhooks.filter((w) => w.id !== webhookId),
       }));
@@ -6179,8 +6204,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   testWebhook: async (webhookId) => {
+    const reqSeq = webhooksRequestSeq;
     const result = await apiClient.testWebhook(webhookId);
-    if (result.webhook) {
+    if (result.webhook && reqSeq === webhooksRequestSeq) {
       const updated = result.webhook;
       set((state) => ({
         webhooks: state.webhooks.map((w) => (w.id === webhookId ? updated : w)),

@@ -2403,9 +2403,30 @@ describe('@24hours/shared contracts', () => {
       }).ok,
     ).toBe(true);
 
-    // Telegram token & embedded credential masking
+    // Telegram, Slack, Discord, Feishu token & embedded credential masking (while generic URL stays untouched)
     expect(
       maskSensitiveWebhookUrl('https://api.telegram.org/bot123456:SECRET_TOKEN_ABC/sendMessage'),
     ).toBe('https://api.telegram.org/bot<redacted>/sendMessage');
+    expect(
+      maskSensitiveWebhookUrl('https://hooks.slack.com/services/T000AAA/B000BBB/SecretSlackToken'),
+    ).toBe('https://hooks.slack.com/services/<redacted>');
+    expect(
+      maskSensitiveWebhookUrl('https://discord.com/api/webhooks/1234567890/SecretDiscordToken'),
+    ).toBe('https://discord.com/api/webhooks/1234567890/<redacted>');
+    expect(
+      maskSensitiveWebhookUrl('https://discord.com/api/v10/webhooks/1234567890/SecretDiscordToken/slack'),
+    ).toBe('https://discord.com/api/v10/webhooks/1234567890/<redacted>/slack');
+    expect(
+      maskSensitiveWebhookUrl('https://open.feishu.cn/open-apis/bot/v2/hook/secret-feishu-uuid'),
+    ).toBe('https://open.feishu.cn/open-apis/bot/v2/hook/<redacted>');
+    expect(
+      maskSensitiveWebhookUrl('https://example.com/hook'),
+    ).toBe('https://example.com/hook');
+    expect(
+      maskSensitiveWebhookUrl('https://example.com/services/status'),
+    ).toBe('https://example.com/services/status');
+    // Idempotent when applied twice
+    const maskedOnce = maskSensitiveWebhookUrl('https://hooks.slack.com/services/T1/B2/Secret3');
+    expect(maskSensitiveWebhookUrl(maskedOnce)).toBe(maskedOnce);
   });
 });

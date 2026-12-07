@@ -121,6 +121,8 @@ describe('Outbound Webhook Alert Notifications (Task #108)', () => {
     webhookDedupWindowMs?: number;
     webhookNow?: () => number;
     webhookDnsLookup?: (hostname: string) => Promise<ResolvedDnsAddress[]>;
+    webhookMaxConcurrentDeliveries?: number;
+    webhookMaxQueuedDeliveries?: number;
   } = {}) {
     const dir = mkdtempSync(join(tmpdir(), '24h-webhooks-'));
     const repoPath = join(dir, 'repo');
@@ -632,5 +634,423 @@ describe('Outbound Webhook Alert Notifications (Task #108)', () => {
     expect(redirectTest.data.statusCode).toBe(302);
     expect(redirectTest.data.error).toMatch(/redirect blocked/i);
     expect(secretTargetHits).toBe(0);
+  });
+
+  it('disables HTTP keep-alive agent so every delivery invokes pinnedLookup on a fresh TCP connection', async () => {
+    const seenSockets = new Set<unknown>();
+    const connectionHeaders: Array<string | undefined> = [];
+    const receiver = await startMockReceiver();
+    cleanups.push(() => receiver.close());
+
+    receiver.setHandler((req, res) => {
+      seenSockets.add(req.socket);
+      connectionHeaders.push(
+        typeof req.headers.connection === 'string' ? req.headers.connection.toLowerCase() : undefined,
+      );
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        Connection: 'keep-alive',
+      });
+      res.end('{"ok":true}');
+    });
+
+    let lookupCalls = 0;
+    const { daemon } = await createIsolatedEnv({
+      webhookDnsLookup: async (hostname) => {
+        expect(hostname).toBe('repin.example.com');
+        lookupCalls += 1;
+        return [{ address: '127.0.0.1', family: 4 }];
+      },
+    });
+
+    const created = await apiJson<WebhookResponse>(daemon, 'POST', '/api/webhooks', {
+      name: 'Repin Hook',
+      url: `http://repin.example.com:${receiver.port}/hook`,
+      allowPrivateHost: true,
+    });
+    expect(created.status).toBe(201);
+
+    const first = await apiJson<TestWebhookResponse>(
+      daemon,
+      'POST',
+      `/api/webhooks/${created.data.webhook.id}/test`,
+      {},
+    );
+    const second = await apiJson<TestWebhookResponse>(
+      daemon,
+      'POST',
+      `/api/webhooks/${created.data.webhook.id}/test`,
+      {},
+    );
+    expect(first.data.ok).toBe(true);
+    expect(second.data.ok).toBe(true);
+    expect(lookupCalls).toBe(2);
+    expect(seenSockets.size).toBe(2);
+    expect(connectionHeaders).toEqual(['close', 'close']);
+  });
+
+  it('enforces bounded concurrency, bounded queue, stop() queue drain, and pre-HTTP re-check after DNS', async () => {
+    const receiver = await startMockReceiver();
+    cleanups.push(() => receiver.close());
+
+    let inFlightNow = 0;
+    let maxObservedInFlight = 0;
+    const releaseWaiters: Array<() => void> = [];
+    receiver.setHandler((_req, res) => {
+      inFlightNow += 1;
+      maxObservedInFlight = Math.max(maxObservedInFlight, inFlightNow);
+      return new Promise<void>((resolveReq) => {
+        releaseWaiters.push(() => {
+          inFlightNow -= 1;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('{"ok":true}');
+          resolveReq();
+        });
+      });
+    });
+
+    // 1. Concurrency cap (2) + Queue cap (2): 6 distinct alerts -> 2 active + 2 queued, 2 dropped safely
+    const { daemon, repoPath } = await createIsolatedEnv({
+      webhookMaxConcurrentDeliveries: 2,
+      webhookMaxQueuedDeliveries: 2,
+      webhookDedupWindowMs: 0,
+    });
+    const ws = daemon.store.createWorkspace({ name: 'BurstRepo', repoPath });
+    daemon.store.createWebhookTarget({
+      name: 'Burst Hook',
+      url: `${receiver.baseUrl}/burst`,
+      allowPrivateHost: true,
+    });
+
+    for (let i = 0; i < 6; i += 1) {
+      daemon.webhookNotifier.notifyAlert(ws.id, {
+        id: `alt_burst_${i}`,
+        workspaceId: ws.id,
+        kind: 'verify_failed',
+        severity: 'error',
+        title: `Burst ${i}`,
+        message: `Message ${i}`,
+        acknowledged: false,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    // Wait briefly until first batch of 2 reaches receiver
+    await new Promise<void>((resolveWait) => {
+      const check = () => {
+        if (releaseWaiters.length >= 2) resolveWait();
+        else setTimeout(check, 5);
+      };
+      check();
+    });
+    expect(maxObservedInFlight).toBe(2);
+    expect(releaseWaiters).toHaveLength(2);
+
+    // Release first 2 -> next 2 queued deliveries start
+    releaseWaiters.splice(0, 2).forEach((fn) => fn());
+    await new Promise<void>((resolveWait) => {
+      const check = () => {
+        if (releaseWaiters.length >= 2) resolveWait();
+        else setTimeout(check, 5);
+      };
+      check();
+    });
+    expect(maxObservedInFlight).toBe(2);
+    releaseWaiters.splice(0, 2).forEach((fn) => fn());
+    await daemon.webhookNotifier.flush();
+    expect(receiver.requests).toHaveLength(4);
+
+    // 2. stop() clears waiting queue so queued deliveries never fire
+    receiver.requests.length = 0;
+    const { daemon: stopDaemon, repoPath: stopRepo } = await createIsolatedEnv({
+      webhookMaxConcurrentDeliveries: 1,
+      webhookMaxQueuedDeliveries: 4,
+      webhookDedupWindowMs: 0,
+    });
+    const stopWs = stopDaemon.store.createWorkspace({ name: 'StopQueueRepo', repoPath: stopRepo });
+    stopDaemon.store.createWebhookTarget({
+      name: 'Stop Queue Hook',
+      url: `${receiver.baseUrl}/stopq`,
+      allowPrivateHost: true,
+    });
+    for (let i = 0; i < 3; i += 1) {
+      stopDaemon.webhookNotifier.notifyAlert(stopWs.id, {
+        id: `alt_stopq_${i}`,
+        workspaceId: stopWs.id,
+        kind: 'pane_exited',
+        severity: 'error',
+        title: `StopQ ${i}`,
+        message: `Msg ${i}`,
+        acknowledged: false,
+        createdAt: new Date().toISOString(),
+      });
+    }
+    await new Promise<void>((resolveWait) => {
+      const check = () => {
+        if (releaseWaiters.length >= 1) resolveWait();
+        else setTimeout(check, 5);
+      };
+      check();
+    });
+    await stopDaemon.stop();
+    releaseWaiters.splice(0).forEach((fn) => fn());
+    // Only the 1st in-flight request ever reached the server; the 2 queued ones were dropped on stop()
+    expect(receiver.requests).toHaveLength(1);
+
+    // 3. Disabling or deleting a target while DNS lookup is pending skips HTTP delivery cleanly
+    receiver.requests.length = 0;
+    receiver.setHandler((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+
+    const dnsResolvers: Array<(addrs: ResolvedDnsAddress[]) => void> = [];
+    const { daemon: dnsDaemon, repoPath: dnsRepo } = await createIsolatedEnv({
+      webhookDnsLookup: () =>
+        new Promise<ResolvedDnsAddress[]>((resolveDns) => {
+          dnsResolvers.push(resolveDns);
+        }),
+    });
+    const dnsWs = dnsDaemon.store.createWorkspace({ name: 'DnsGateRepo', repoPath: dnsRepo });
+    const whDisabledMidDns = dnsDaemon.store.createWebhookTarget({
+      name: 'Disable Mid DNS',
+      url: `http://slow-dns-a.example.com:${receiver.port}/a`,
+      allowPrivateHost: true,
+    });
+    const whDeletedMidDns = dnsDaemon.store.createWebhookTarget({
+      name: 'Delete Mid DNS',
+      url: `http://slow-dns-b.example.com:${receiver.port}/b`,
+      allowPrivateHost: true,
+    });
+
+    dnsDaemon.webhookNotifier.notifyAlert(dnsWs.id, {
+      id: 'alt_dns_race',
+      workspaceId: dnsWs.id,
+      kind: 'merge_ready',
+      severity: 'info',
+      title: 'Merge ready',
+      message: 'Waiting DNS',
+      acknowledged: false,
+      createdAt: new Date().toISOString(),
+    });
+    await new Promise<void>((resolveWait) => {
+      const check = () => {
+        if (dnsResolvers.length >= 2) resolveWait();
+        else setTimeout(check, 5);
+      };
+      check();
+    });
+
+    // Mutate targets BEFORE DNS resolves
+    dnsDaemon.store.updateWebhookTarget(whDisabledMidDns.id, { enabled: false });
+    dnsDaemon.store.deleteWebhookTarget(whDeletedMidDns.id);
+
+    // Release DNS -> pre-HTTP check skips BOTH targets; 0 HTTP requests hit receiver
+    dnsResolvers.splice(0).forEach((resolveDns) =>
+      resolveDns([{ address: '127.0.0.1', family: 4 }]),
+    );
+    await dnsDaemon.webhookNotifier.flush();
+    expect(receiver.requests).toHaveLength(0);
+  });
+
+  it('masks Slack/Discord/Feishu/Telegram token URLs in all API responses while preserving raw URL on PATCH without url', async () => {
+    const receiver = await startMockReceiver();
+    cleanups.push(() => receiver.close());
+    const { daemon } = await createIsolatedEnv();
+
+    const cases = [
+      {
+        name: 'Slack Token',
+        template: 'slack' as const,
+        rawUrl: `${receiver.baseUrl}/services/T111/B222/SECRET_SLACK_TOK`,
+        secretToken: 'SECRET_SLACK_TOK',
+        maskedFragment: '/services/<redacted>',
+      },
+      {
+        name: 'Discord Token',
+        template: 'discord' as const,
+        rawUrl: `${receiver.baseUrl}/api/webhooks/999888/SECRET_DISCORD_TOK`,
+        secretToken: 'SECRET_DISCORD_TOK',
+        maskedFragment: '/api/webhooks/999888/<redacted>',
+      },
+      {
+        name: 'Feishu Token',
+        template: 'feishu' as const,
+        rawUrl: `${receiver.baseUrl}/open-apis/bot/v2/hook/SECRET_FEISHU_TOK`,
+        secretToken: 'SECRET_FEISHU_TOK',
+        maskedFragment: '/open-apis/bot/v2/hook/<redacted>',
+      },
+      {
+        name: 'Telegram Token',
+        template: 'telegram' as const,
+        rawUrl: `${receiver.baseUrl}/bot12345:SECRET_TG_TOK/sendMessage`,
+        chatId: '-100111',
+        secretToken: 'SECRET_TG_TOK',
+        maskedFragment: '/bot<redacted>/sendMessage',
+      },
+      {
+        name: 'Generic Plain',
+        template: 'generic' as const,
+        rawUrl: `${receiver.baseUrl}/hook`,
+        secretToken: null,
+        maskedFragment: '/hook',
+      },
+    ];
+
+    for (const c of cases) {
+      const created = await apiJson<WebhookResponse>(daemon, 'POST', '/api/webhooks', {
+        name: c.name,
+        url: c.rawUrl,
+        template: c.template,
+        ...(c.chatId ? { chatId: c.chatId } : {}),
+        allowPrivateHost: true,
+      });
+      expect(created.status).toBe(201);
+      expect(created.data.webhook.url).toContain(c.maskedFragment);
+      if (c.secretToken) {
+        expect(JSON.stringify(created.data)).not.toContain(c.secretToken);
+      }
+
+      // PATCH omitting `url` keeps the real raw URL in SQLite and still returns masked URL
+      const patched = await apiJson<WebhookResponse>(
+        daemon,
+        'PATCH',
+        `/api/webhooks/${created.data.webhook.id}`,
+        { name: `${c.name} Updated` },
+      );
+      expect(patched.status).toBe(200);
+      expect(patched.data.webhook.url).toContain(c.maskedFragment);
+      if (c.secretToken) {
+        expect(JSON.stringify(patched.data)).not.toContain(c.secretToken);
+      }
+
+      // Test delivery still hits the REAL unmasked path on the receiver!
+      const beforeCount = receiver.requests.length;
+      const tested = await apiJson<TestWebhookResponse>(
+        daemon,
+        'POST',
+        `/api/webhooks/${created.data.webhook.id}/test`,
+        {},
+      );
+      expect(tested.data.ok).toBe(true);
+      expect(receiver.requests).toHaveLength(beforeCount + 1);
+      const actualPath = receiver.requests[receiver.requests.length - 1]!.url;
+      expect(actualPath).toBe(new URL(c.rawUrl).pathname);
+      if (c.secretToken) {
+        expect(JSON.stringify(tested.data)).not.toContain(c.secretToken);
+      }
+    }
+
+    // List API never leaks any provider token
+    const listed = await apiJson<ListWebhooksResponse>(daemon, 'GET', '/api/webhooks');
+    const serializedList = JSON.stringify(listed.data);
+    expect(serializedList).not.toContain('SECRET_SLACK_TOK');
+    expect(serializedList).not.toContain('SECRET_DISCORD_TOK');
+    expect(serializedList).not.toContain('SECRET_FEISHU_TOK');
+    expect(serializedList).not.toContain('SECRET_TG_TOK');
+  });
+
+  it('detects Feishu and Telegram HTTP 200 business-level rejections and redacts secrets in errors', async () => {
+    const receiver = await startMockReceiver();
+    cleanups.push(() => receiver.close());
+    const { daemon } = await createIsolatedEnv();
+
+    const feishuHook = daemon.store.createWebhookTarget({
+      name: 'Feishu Biz',
+      url: `${receiver.baseUrl}/open-apis/bot/v2/hook/feishu-tok-123`,
+      template: 'feishu',
+      secret: 'feishu-hmac-secret',
+      allowPrivateHost: true,
+    });
+    const tgHook = daemon.store.createWebhookTarget({
+      name: 'Telegram Biz',
+      url: `${receiver.baseUrl}/bot777:tg-secret-tok/sendMessage`,
+      template: 'telegram',
+      chatId: '-100222',
+      allowPrivateHost: true,
+    });
+
+    // 1. Feishu HTTP 200 with non-zero `code` -> marked failed, secret redacted
+    receiver.setHandler((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 19021, msg: 'sign match fail feishu-hmac-secret' }));
+    });
+    const feishuCodeFail = await apiJson<TestWebhookResponse>(
+      daemon,
+      'POST',
+      `/api/webhooks/${feishuHook.id}/test`,
+      {},
+    );
+    expect(feishuCodeFail.data.ok).toBe(false);
+    expect(feishuCodeFail.data.statusCode).toBe(200);
+    expect(feishuCodeFail.data.error).toContain('19021');
+    expect(feishuCodeFail.data.error).not.toContain('feishu-hmac-secret');
+    expect(feishuCodeFail.data.webhook?.lastError).toContain('19021');
+
+    // 2. Feishu HTTP 200 with non-zero `StatusCode` -> marked failed
+    receiver.setHandler((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ StatusCode: 19001, StatusMessage: 'invalid hook' }));
+    });
+    const feishuStatusFail = await apiJson<TestWebhookResponse>(
+      daemon,
+      'POST',
+      `/api/webhooks/${feishuHook.id}/test`,
+      {},
+    );
+    expect(feishuStatusFail.data.ok).toBe(false);
+    expect(feishuStatusFail.data.statusCode).toBe(200);
+    expect(feishuStatusFail.data.error).toContain('19001');
+
+    // 3. Feishu HTTP 200 with `code: 0` -> marked ok
+    receiver.setHandler((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, msg: 'success' }));
+    });
+    const feishuOk = await apiJson<TestWebhookResponse>(
+      daemon,
+      'POST',
+      `/api/webhooks/${feishuHook.id}/test`,
+      {},
+    );
+    expect(feishuOk.data.ok).toBe(true);
+    expect(feishuOk.data.webhook?.lastError).toBeUndefined();
+
+    // 4. Telegram HTTP 200 with `ok: false` -> marked failed
+    receiver.setHandler((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: false,
+          error_code: 400,
+          description: 'Bad Request: chat not found for /bot777:tg-secret-tok/sendMessage',
+        }),
+      );
+    });
+    const tgFail = await apiJson<TestWebhookResponse>(
+      daemon,
+      'POST',
+      `/api/webhooks/${tgHook.id}/test`,
+      {},
+    );
+    expect(tgFail.data.ok).toBe(false);
+    expect(tgFail.data.statusCode).toBe(200);
+    expect(tgFail.data.error).toContain('400');
+    expect(tgFail.data.error).toContain('chat not found');
+    expect(tgFail.data.error).not.toContain('tg-secret-tok');
+
+    // 5. Telegram HTTP 200 with `ok: true` -> marked ok
+    receiver.setHandler((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, result: { message_id: 99 } }));
+    });
+    const tgOk = await apiJson<TestWebhookResponse>(
+      daemon,
+      'POST',
+      `/api/webhooks/${tgHook.id}/test`,
+      {},
+    );
+    expect(tgOk.data.ok).toBe(true);
+    expect(tgOk.data.webhook?.lastError).toBeUndefined();
   });
 });

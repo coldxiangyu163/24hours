@@ -198,21 +198,44 @@ describe('Settings WebhooksSection & SettingsView integration', () => {
     expect(createdKinds).not.toContain('pane_exited');
     expect(createdKinds).toContain('merge_ready');
 
-    // 2. Edit existing webhook with hasSecret: true -> blank secret omits `secret` key
+    // 2. Edit existing webhook with masked URL & hasSecret: true -> unchanged URL & blank secret omit both `url` and `secret`
     await click(byId('webhook-edit-whk-1'));
+    expect(byId<HTMLInputElement>('webhook-form-url').value).toBe(
+      'https://hooks.slack.com/services/<redacted>',
+    );
     await fill(byId<HTMLInputElement>('webhook-form-name'), 'Ops Slack Updated');
     await click(byId('webhook-form-submit'));
     expect(updateWebhook).toHaveBeenCalledTimes(1);
     const keepPayload = updateWebhook.mock.calls[0]![1] as Record<string, unknown>;
     expect(keepPayload.name).toBe('Ops Slack Updated');
+    expect('url' in keepPayload).toBe(false);
     expect('secret' in keepPayload).toBe(false);
 
-    // 3. Edit existing webhook and check "Clear saved secret" -> sends `secret: null`
+    // 2b. Edit existing webhook clearing URL to blank ALSO omits `url`; entering a new URL sends `url`
+    await click(byId('webhook-edit-whk-1'));
+    await fill(byId<HTMLInputElement>('webhook-form-url'), '');
+    await click(byId('webhook-form-submit'));
+    expect(updateWebhook).toHaveBeenCalledTimes(2);
+    expect('url' in (updateWebhook.mock.calls[1]![1] as Record<string, unknown>)).toBe(false);
+
+    await click(byId('webhook-edit-whk-1'));
+    await fill(
+      byId<HTMLInputElement>('webhook-form-url'),
+      'https://hooks.slack.com/services/T999/B999/NEW_TOKEN',
+    );
+    await click(byId('webhook-form-submit'));
+    expect(updateWebhook).toHaveBeenCalledTimes(3);
+    expect(updateWebhook.mock.calls[2]![1]).toMatchObject({
+      url: 'https://hooks.slack.com/services/T999/B999/NEW_TOKEN',
+    });
+
+    // 3. Edit existing webhook and check "Clear saved secret" -> sends `secret: null` and omits unchanged `url`
     await click(byId('webhook-edit-whk-1'));
     await click(byId('webhook-form-clear-secret'));
     await click(byId('webhook-form-submit'));
-    expect(updateWebhook).toHaveBeenCalledTimes(2);
-    expect(updateWebhook.mock.calls[1]![1]).toMatchObject({ secret: null });
+    expect(updateWebhook).toHaveBeenCalledTimes(4);
+    expect(updateWebhook.mock.calls[3]![1]).toMatchObject({ secret: null });
+    expect('url' in (updateWebhook.mock.calls[3]![1] as Record<string, unknown>)).toBe(false);
 
     // 4. Inline enable/disable switch
     await click(byId('webhook-toggle-whk-1'));
@@ -229,5 +252,95 @@ describe('Settings WebhooksSection & SettingsView integration', () => {
     expect(byId('confirm-dialog')).toBeTruthy();
     await click(byId('confirm-dialog-confirm'));
     expect(deleteWebhook).toHaveBeenCalledWith('whk-1');
+  });
+
+  it('resets webhooks state on daemon switch and auto-refetches WebhooksSection when daemonUrl changes', async () => {
+    const machineAHook = makeWebhook({ id: 'whk-a', name: 'Machine A Hook' });
+    const machineBHook = makeWebhook({ id: 'whk-b', name: 'Machine B Hook' });
+
+    const fetchWebhooks = vi
+      .fn()
+      .mockResolvedValue([machineBHook])
+      .mockResolvedValueOnce([machineAHook]);
+
+    await act(async () => {
+      useAppStore.setState({
+        locale: 'en',
+        daemonUrl: 'http://127.0.0.1:24042',
+        activeMachineId: 'local',
+        webhooks: [machineAHook],
+        fetchWebhooks,
+      });
+      root.render(createElement(WebhooksSection));
+    });
+
+    expect(fetchWebhooks).toHaveBeenCalledTimes(1);
+    expect(byId('webhook-item-whk-a').textContent).toContain('Machine A Hook');
+
+    // Open an edit draft on Machine A, then switch daemon target -> draft resets & fetchWebhooks re-runs
+    await click(byId('webhook-edit-whk-a'));
+    expect(byId('webhook-form')).toBeTruthy();
+
+    await act(async () => {
+      useAppStore.setState({
+        daemonUrl: 'https://remote-b.example.com:24042',
+        activeMachineId: 'http_b',
+        webhooks: [],
+      });
+    });
+
+    expect(query('webhook-form')).toBeNull();
+    expect(fetchWebhooks).toHaveBeenCalledTimes(2);
+
+    // Verify store-level setDaemonTarget resets stale webhooks when switching to a new daemon URL
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      const urlStr = String(input);
+      if (urlStr.includes('/api/workspaces')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ workspaces: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (urlStr.includes('/api/health')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true, version: '0.1.0', platform: 'linux' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (urlStr.includes('/api/adapters')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ adapters: [], templates: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ webhooks: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      useAppStore.setState({
+        daemonUrl: 'http://127.0.0.1:24042',
+        webhooks: [machineAHook],
+      });
+    });
+    await act(async () => {
+      await useAppStore
+        .getState()
+        .setDaemonTarget('http://127.0.0.1:24999', '', { silent: true, persistToDesktop: false });
+    });
+    expect(useAppStore.getState().webhooks).toEqual([]);
   });
 });

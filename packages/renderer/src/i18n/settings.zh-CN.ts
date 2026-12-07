@@ -609,6 +609,8 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.webhooks.fieldUrlPlaceholder.discord': 'https://discord.com/api/webhooks/123456/token',
   'settings.webhooks.fieldUrlPlaceholder.feishu': 'https://open.feishu.cn/open-apis/bot/v2/hook/xxxx',
   'settings.webhooks.fieldUrlPlaceholder.telegram': 'https://api.telegram.org/bot<token>/sendMessage',
+  'settings.webhooks.fieldUrlKeepHint':
+    '敏感 Token 已脱敏展示；留空或保持不变将保留原回调 URL，输入新 URL 将覆盖更新。',
   'settings.webhooks.fieldChatId': 'Telegram Chat ID',
   'settings.webhooks.fieldChatIdPlaceholder': '例如：-1001234567890 或 123456789',
   'settings.webhooks.fieldChatIdHint': '使用 Telegram sendMessage 模板时必填。',
