@@ -456,6 +456,45 @@ export function PaneCard({
                   </span>
                 )}
 
+                {isRunning && runtime?.needsRestart && (
+                  <button
+                    type="button"
+                    data-testid={`pane-needs-restart-${config.id}`}
+                    disabled={Boolean(pendingAction)}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void paneAction(config.id, 'restart');
+                    }}
+                    title={
+                      status === 'working'
+                        ? t('panes.card.needsRestartWorkingTitle')
+                        : t('panes.card.needsRestartTitle')
+                    }
+                    aria-label={
+                      status === 'working'
+                        ? t('panes.card.needsRestartWorkingTitle')
+                        : t('panes.card.needsRestartTitle')
+                    }
+                    className="focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium leading-tight text-amber-700 transition hover:bg-amber-500/20 disabled:cursor-wait disabled:opacity-50 dark:text-amber-300"
+                  >
+                    <RotateCw
+                      className={`h-2.5 w-2.5 shrink-0 ${pendingAction === 'restart' ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span className="hidden @[22rem]:inline">
+                      {pendingAction === 'restart'
+                        ? t('panes.card.pending.restart')
+                        : t('panes.card.needsRestartBadge')}
+                    </span>
+                    <span className="@[22rem]:hidden">
+                      {pendingAction === 'restart'
+                        ? t('panes.card.pending.restart')
+                        : t('panes.card.needsRestartBadgeShort')}
+                    </span>
+                  </button>
+                )}
+
                 {isRunning && fitMismatchSize && (
                   <button
                     type="button"

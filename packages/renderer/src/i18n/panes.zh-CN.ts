@@ -54,6 +54,11 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.card.activeTaskFallbackTitle': '当前任务：{id} — 点击查看详情',
   'panes.card.stalled': '已卡顿',
   'panes.card.stalledTitle': '终端已超过卡顿超时阈值',
+  'panes.card.needsRestartBadge': '待重启生效',
+  'panes.card.needsRestartBadgeShort': '待重启',
+  'panes.card.needsRestartTitle': '配置已更新 — 点击重启生效（保留会话）',
+  'panes.card.needsRestartWorkingTitle':
+    '配置已更新 — 当前窗格正在执行任务，建议待空闲后点击重启生效（保留会话）',
   'panes.card.startTitle': '启动终端',
   'panes.card.interruptTitle': '中断进程（Ctrl+C / SIGINT）',
   'panes.card.stopTitle': '停止终端',

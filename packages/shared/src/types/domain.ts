@@ -226,6 +226,12 @@ export interface PaneRuntimeState {
   sessionId?: string;
   restartCount: number;
   stalled: boolean;
+  /**
+   * True when this running PTY pane has saved startup-level configuration changes
+   * (adapterId, role, model, command, args, autoApprove, systemPrompt, permissionScope, cwd, env)
+   * that require a restart to take effect. Always false when exited/stopped.
+   */
+  needsRestart?: boolean;
   statusDetail?: string;
 }
 

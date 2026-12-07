@@ -542,6 +542,16 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
     '当前所选适配器（{adapter}）不支持自动免审批参数',
   'settings.squad.autoApproveBadge': '免审批',
   'settings.squad.autoApproveBadgeTitle': '已显式开启自治免审批（跳过交互式工具权限确认）',
+  'settings.squad.needsRestartBadge': '待重启生效',
+  'settings.squad.needsRestartBadgeTitle': '启动期配置已变更 — 重启该窗格后生效（保留会话）',
+  'settings.squad.needsRestartNotice': '配置已更新 — 重启后生效（保留会话）。',
+  'settings.squad.needsRestartSavedIdleNotice':
+    '已保存 — 该窗格当前空闲，可一键立即重启生效（保留会话）。',
+  'settings.squad.needsRestartWorkingNotice':
+    '配置已更新 — 该窗格正在执行任务，不会自动中断；建议待空闲后重启生效（保留会话）。',
+  'settings.squad.restartToApply': '重启生效（保留会话）',
+  'settings.squad.restartNow': '立即重启生效（保留会话）',
+  'settings.squad.restarting': '正在重启…',
   'settings.squad.advanced': '高级选项',
   'settings.squad.advancedHint': '（命令、参数、目录、环境变量、提示词）',
   'settings.squad.advancedSetCount': '已设 {count} 项',
