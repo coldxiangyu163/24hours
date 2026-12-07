@@ -747,7 +747,9 @@ export function MergeGateCard({
         if (!mountedRef.current || seq !== prPreviewSeqRef.current || currentTaskIdRef.current !== targetTaskId) {
           return;
         }
-        setPrPreview(null);
+        if (!opts?.preserveEdits) {
+          setPrPreview(null);
+        }
         setPrPreviewError(err instanceof Error ? err.message : String(err));
       } finally {
         if (mountedRef.current && seq === prPreviewSeqRef.current) {
@@ -816,6 +818,7 @@ export function MergeGateCard({
 
   const canConfirmPrExport = Boolean(
     prPreview &&
+      !prPreviewError &&
       prPreview.ghStatusCode === 'ready' &&
       prRemote.trim().length > 0 &&
       prBase.trim().length > 0 &&
@@ -1663,28 +1666,31 @@ export function MergeGateCard({
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     <span>{t('board.pr.loadingPreview')}</span>
                   </div>
-                ) : prPreviewError ? (
-                  <div
-                    data-testid="pr-export-preview-error"
-                    className="flex items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-rose-600 dark:text-rose-400"
-                  >
-                    <span>{prPreviewError}</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void loadPrPreview({
-                          remote: prRemote,
-                          base: prBase,
-                          preserveEdits: true,
-                        })
-                      }
-                      className="cursor-pointer font-medium underline"
-                    >
-                      {t('board.pr.refreshPreview')}
-                    </button>
-                  </div>
-                ) : prPreview ? (
+                ) : (
                   <>
+                    {prPreviewError && (
+                      <div
+                        data-testid="pr-export-preview-error"
+                        className="flex items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-rose-600 dark:text-rose-400"
+                      >
+                        <span>{prPreviewError}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void loadPrPreview({
+                              remote: prRemote,
+                              base: prBase,
+                              preserveEdits: Boolean(prPreview),
+                            })
+                          }
+                          className="cursor-pointer font-medium underline"
+                        >
+                          {t('board.pr.refreshPreview')}
+                        </button>
+                      </div>
+                    )}
+                    {prPreview && (
+                      <>
                     {/* GitHub CLI readiness & guidance */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span
@@ -1784,7 +1790,7 @@ export function MergeGateCard({
                           onChange={(e) => setPrBase(e.target.value)}
                           onBlur={(e) => {
                             const trimmed = e.currentTarget.value.trim();
-                            if (trimmed && trimmed !== prPreview?.baseBranch) {
+                            if (trimmed && (trimmed !== prPreview?.baseBranch || Boolean(prPreviewError))) {
                               void loadPrPreview({
                                 remote: prRemote,
                                 base: trimmed,
@@ -1928,8 +1934,10 @@ export function MergeGateCard({
                         </span>
                       </button>
                     </div>
+                      </>
+                    )}
                   </>
-                ) : null}
+                )}
               </div>
             )}
           </div>

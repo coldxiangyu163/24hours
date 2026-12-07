@@ -681,9 +681,11 @@ describe('GitHub PR export bypass (offline mocked runner + dual-layer managed-pa
       }
     });
 
-    // Simulate leaked pane guard env in parent process to verify PrExporter strips it cleanly
+    // Simulate leaked pane guard env & GH_REPO hijack in parent process to verify PrExporter strips them
     const prevBlock = process.env[HOOK_ENV_VARS.BLOCK_PUSH];
+    const prevGhRepo = process.env.GH_REPO;
     process.env[HOOK_ENV_VARS.BLOCK_PUSH] = '1';
+    process.env.GH_REPO = 'hijacked-org/hijacked-repo';
     try {
       const exportUrl = `${daemon.url}${API_ROUTES.taskExportPr(workspace.id, task.id)}`;
 
@@ -739,6 +741,7 @@ describe('GitHub PR export bypass (offline mocked runner + dual-layer managed-pa
       expect(pushCmd!.env?.GH_PROMPT_DISABLED).toBe('1');
       expect(pushCmd!.env?.[HOOK_ENV_VARS.BLOCK_PUSH]).toBeUndefined();
       expect(pushCmd!.env?.[HOOK_ENV_VARS.PANE_ID]).toBeUndefined();
+      expect(pushCmd!.env?.GH_REPO).toBeUndefined();
       expect(git(workspace.repoPath, ['config', '--local', '--get', `branch.${branchName}.remote`])).toBe(
         'origin',
       );
@@ -816,6 +819,11 @@ describe('GitHub PR export bypass (offline mocked runner + dual-layer managed-pa
         delete process.env[HOOK_ENV_VARS.BLOCK_PUSH];
       } else {
         process.env[HOOK_ENV_VARS.BLOCK_PUSH] = prevBlock;
+      }
+      if (prevGhRepo === undefined) {
+        delete process.env.GH_REPO;
+      } else {
+        process.env.GH_REPO = prevGhRepo;
       }
       wsClient.close();
     }
@@ -1159,5 +1167,107 @@ describe('GitHub PR export bypass (offline mocked runner + dual-layer managed-pa
     );
     expect(stdinCheck.exitCode).toBe(0);
     expect(stdinCheck.stdout).toBe(String(largeBody.length));
+  });
+
+  it('fails closed BEFORE git push with 400 PR_REMOTE_UNSUPPORTED_URL when selected remote URL cannot be resolved to a GitHub/GHE slug', async () => {
+    const { daemon, workspace, task, headSha, mock } = await setupTaskFixture({
+      runnerBehavior: {
+        remotesOutput: [
+          'origin\tgit@my-ssh-alias:acme/demo.git (fetch)',
+          'origin\tgit@my-ssh-alias:acme/demo.git (push)',
+        ].join('\n'),
+      },
+    });
+
+    const previewUrl = `${daemon.url}${API_ROUTES.taskPrPreview(workspace.id, task.id)}`;
+    const exportUrl = `${daemon.url}${API_ROUTES.taskExportPr(workspace.id, task.id)}`;
+
+    const previewBody = (await (await fetch(previewUrl)).json()) as PrPreviewResponse;
+    expect(previewBody.preview.canExport).toBe(false);
+    expect(previewBody.preview.canExportDraft).toBe(false);
+    expect(
+      previewBody.preview.blockers.some((b) => b.includes('PR_REMOTE_UNSUPPORTED_URL')),
+    ).toBe(true);
+
+    mock.commands.length = 0;
+    const exportRes = await fetch(exportUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedHeadSha: headSha,
+        confirmHumanApproval: true,
+        remote: 'origin',
+      }),
+    });
+    expect(exportRes.status).toBe(400);
+    expect((await exportRes.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: 'PR_REMOTE_UNSUPPORTED_URL' },
+    });
+    expect(mock.commands.some((c) => c.args[0] === 'push')).toBe(false);
+    expect(mock.commands.some((c) => c.args[0] === 'pr' && c.args[1] === 'list')).toBe(false);
+    expect(mock.commands.some((c) => c.args[0] === 'pr' && c.args[1] === 'create')).toBe(false);
+  });
+
+  it('prioritizes remote-tracking refs/remotes/<remote>/<base> over stale local refs/heads/<base> and blocks missing custom baseBranch with BASE_BRANCH_NOT_FOUND', async () => {
+    const { daemon, workspace, task, headSha, mock } = await setupTaskFixture();
+    const previewUrl = `${daemon.url}${API_ROUTES.taskPrPreview(workspace.id, task.id)}`;
+    const exportUrl = `${daemon.url}${API_ROUTES.taskExportPr(workspace.id, task.id)}`;
+
+    // 1. Stale local refs/heads/release at main (would look +1 ahead) vs up-to-date
+    //    refs/remotes/origin/release at headSha (0 ahead) -> remote-tracking MUST win!
+    const mainSha = git(workspace.repoPath, ['rev-parse', 'refs/heads/main']);
+    git(workspace.repoPath, ['branch', 'release', mainSha]);
+    git(workspace.repoPath, ['update-ref', 'refs/remotes/origin/release', headSha]);
+
+    const releasePreview = (
+      await (await fetch(`${previewUrl}?remote=origin&base=release`)).json()
+    ) as PrPreviewResponse;
+    expect(releasePreview.preview.aheadCount).toBe(0);
+    expect(releasePreview.preview.behindCount).toBe(0);
+    expect(releasePreview.preview.canExport).toBe(false);
+    expect(releasePreview.preview.canExportDraft).toBe(false);
+
+    const releaseExport = await fetch(exportUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedHeadSha: headSha,
+        confirmHumanApproval: true,
+        remote: 'origin',
+        baseBranch: 'release',
+      }),
+    });
+    expect(releaseExport.status).toBe(409);
+    expect((await releaseExport.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: 'NO_COMMITS_AHEAD' },
+    });
+
+    // 2. Nonexistent custom baseBranch -> aheadCount=0, BASE_BRANCH_NOT_FOUND blocker, 400 on export & zero push
+    const missingPreview = (
+      await (await fetch(`${previewUrl}?remote=origin&base=does-not-exist`)).json()
+    ) as PrPreviewResponse;
+    expect(missingPreview.preview.aheadCount).toBe(0);
+    expect(missingPreview.preview.canExport).toBe(false);
+    expect(missingPreview.preview.canExportDraft).toBe(false);
+    expect(
+      missingPreview.preview.blockers.some((b) => b.includes('BASE_BRANCH_NOT_FOUND')),
+    ).toBe(true);
+
+    mock.commands.length = 0;
+    const missingExport = await fetch(exportUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedHeadSha: headSha,
+        confirmHumanApproval: true,
+        remote: 'origin',
+        baseBranch: 'does-not-exist',
+      }),
+    });
+    expect(missingExport.status).toBe(400);
+    expect((await missingExport.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: 'BASE_BRANCH_NOT_FOUND' },
+    });
+    expect(mock.commands.some((c) => c.args[0] === 'push')).toBe(false);
   });
 });

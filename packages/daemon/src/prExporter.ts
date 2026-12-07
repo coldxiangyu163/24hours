@@ -76,6 +76,7 @@ function buildPrCommandEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.Pro
   delete cleaned[HOOK_ENV_VARS.HOOK_TOKEN];
   delete cleaned[HOOK_ENV_VARS.BLOCK_PUSH];
   delete cleaned[HOOK_ENV_VARS.BLOCK_GIT_PUSH];
+  delete cleaned.GH_REPO;
   return {
     ...cleaned,
     GIT_TERMINAL_PROMPT: '0',
@@ -467,8 +468,8 @@ export class PrExporter {
     remote?: string,
   ): Promise<{ aheadCount: number; behindCount: number; resolvedRef: string } | undefined> {
     const candidates = [
-      `refs/heads/${baseBranch}`,
       ...(remote ? [`refs/remotes/${remote}/${baseBranch}`] : []),
+      `refs/heads/${baseBranch}`,
     ];
     let resolvedRef: string | undefined;
     for (const candidate of candidates) {
@@ -586,7 +587,7 @@ export class PrExporter {
 
     let aheadCount = mergePreview.aheadCount;
     let behindCount = mergePreview.behindCount;
-    let customBaseNotFoundWarning: string | undefined;
+    let customBaseMissingBlocker: string | undefined;
 
     if (baseBranch !== mergePreview.targetBranch) {
       const customCounts = await this.computeAheadBehindForBase(
@@ -599,9 +600,18 @@ export class PrExporter {
         aheadCount = customCounts.aheadCount;
         behindCount = customCounts.behindCount;
       } else {
-        customBaseNotFoundWarning = `Base branch "${baseBranch}" was not found locally or under ${defaultRemote ?? 'origin'}/${baseBranch}; commit counts are estimated against ${mergePreview.targetBranch}.`;
+        aheadCount = 0;
+        behindCount = 0;
+        customBaseMissingBlocker = `BASE_BRANCH_NOT_FOUND: Base branch "${baseBranch}" was not found under ${defaultRemote ?? 'origin'}/${baseBranch} or locally. Fetch the remote branch or choose an existing base branch.`;
       }
     }
+
+    const selectedRemoteInfo = defaultRemote
+      ? remotes.find((r) => r.name === defaultRemote)
+      : undefined;
+    const selectedRemoteSlug = selectedRemoteInfo
+      ? parseGitHubRepoSlug(selectedRemoteInfo.pushUrl ?? selectedRemoteInfo.fetchUrl)
+      : undefined;
 
     const blockers: string[] = [];
     const warnings: string[] = [];
@@ -613,14 +623,21 @@ export class PrExporter {
     }
     if (remotes.length === 0) {
       blockers.push('No Git remote is configured for this repository.');
+    } else if (selectedRemoteInfo && !selectedRemoteSlug) {
+      blockers.push(
+        `PR_REMOTE_UNSUPPORTED_URL: Selected Git remote "${selectedRemoteInfo.name}" (${selectedRemoteInfo.pushUrl ?? selectedRemoteInfo.fetchUrl ?? 'unknown'}) cannot be resolved to a GitHub/GHE owner/repo slug.`,
+      );
     }
     if (sourceBranch === baseBranch) {
       blockers.push(`Source branch (${sourceBranch}) is identical to base branch (${baseBranch}).`);
     }
+    if (customBaseMissingBlocker) {
+      blockers.push(customBaseMissingBlocker);
+    }
     if (mergePreview.hasWorktreeChanges) {
       blockers.push('Task worktree has uncommitted changes. Commit or stash before pushing.');
     }
-    if (aheadCount <= 0) {
+    if (!customBaseMissingBlocker && aheadCount <= 0) {
       blockers.push('Branch has no commits ahead of base branch.');
     }
     if (!mergePreview.verificationOptional && !mergePreview.shaMatchesVerification) {
@@ -637,9 +654,6 @@ export class PrExporter {
     }
     if (behindCount > 0) {
       warnings.push(`Branch is ${behindCount} commit(s) behind ${baseBranch}.`);
-    }
-    if (customBaseNotFoundWarning) {
-      warnings.push(customBaseNotFoundWarning);
     }
 
     const canExportDraft = blockers.length === 0;
@@ -745,13 +759,25 @@ export class PrExporter {
           'No valid Git remote is configured for this repository.',
         );
       }
-      if (!preview.remotes.some((r) => r.name === remote)) {
+      const selectedRemoteInfo = preview.remotes.find((r) => r.name === remote);
+      if (!selectedRemoteInfo) {
         throw new DaemonHttpError(
           400,
           'INVALID_GIT_REMOTE',
           `Git remote "${remote}" is not configured in this repository.`,
         );
       }
+      const repoSlug = parseGitHubRepoSlug(
+        selectedRemoteInfo.pushUrl ?? selectedRemoteInfo.fetchUrl,
+      );
+      if (!repoSlug) {
+        throw new DaemonHttpError(
+          400,
+          'PR_REMOTE_UNSUPPORTED_URL',
+          `Selected Git remote "${remote}" (${selectedRemoteInfo.pushUrl ?? selectedRemoteInfo.fetchUrl ?? 'unknown'}) cannot be resolved to a GitHub/GHE owner/repo slug. Configure a standard HTTPS or SSH GitHub remote URL before exporting a PR.`,
+        );
+      }
+      const repoArgs = ['--repo', repoSlug];
 
       const baseBranch = req.baseBranch?.trim() || preview.baseBranch;
       if (!isValidGitBranchRefName(baseBranch)) {
@@ -766,6 +792,13 @@ export class PrExporter {
           409,
           'SAME_BRANCH',
           `Source branch (${preview.sourceBranch}) cannot match base branch (${baseBranch}).`,
+        );
+      }
+      if (preview.blockers.some((b) => b.startsWith('BASE_BRANCH_NOT_FOUND:'))) {
+        throw new DaemonHttpError(
+          400,
+          'BASE_BRANCH_NOT_FOUND',
+          `Base branch "${baseBranch}" was not found under ${remote}/${baseBranch} or locally. Fetch the remote branch or choose an existing base branch.`,
         );
       }
 
@@ -805,12 +838,6 @@ export class PrExporter {
 
       const title = req.title?.trim() || preview.suggestedTitle;
       const body = req.body !== undefined ? req.body : preview.suggestedBody;
-
-      const selectedRemoteInfo = preview.remotes.find((r) => r.name === remote);
-      const repoSlug = parseGitHubRepoSlug(
-        selectedRemoteInfo?.pushUrl ?? selectedRemoteInfo?.fetchUrl,
-      );
-      const repoArgs = repoSlug ? ['--repo', repoSlug] : [];
 
       // 1. Query open PRs for this branch BEFORE pushing so we never push unreviewed
       //    commits into an already-open non-draft PR (even when draft: true is requested).

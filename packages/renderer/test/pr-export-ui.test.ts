@@ -627,4 +627,56 @@ describe('GitHub PR export bilingual UI & safe badge rendering', () => {
     });
     expect(query('pr-export-panel')).toBeNull();
   });
+
+  it('displays preview errors inline above the PR form without losing user title/body drafts and recovers cleanly when baseBranch is fixed', async () => {
+    const task = makeTask();
+    vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({ preview: makeMergePreview() });
+    const getPrSpy = vi.spyOn(apiClient, 'getTaskPrPreview');
+    getPrSpy.mockResolvedValueOnce({ preview: makePrPreview({ baseBranch: 'main' }) });
+
+    await act(async () => {
+      root.render(createElement(MergeGateCard, { workspaceId: 'ws-1', task }));
+    });
+    await flush();
+
+    await act(async () => {
+      byId('pr-export-toggle').click();
+    });
+    await flush();
+
+    // Hand-edit title & body drafts before triggering a 400 preview error on an invalid baseBranch
+    await act(async () => {
+      setInputValue(byId<HTMLInputElement>('pr-export-title'), 'My Hand-Crafted PR Title');
+      setInputValue(byId<HTMLTextAreaElement>('pr-export-body'), 'My Hand-Crafted PR Body');
+    });
+
+    getPrSpy.mockRejectedValueOnce(new Error('Base branch name "bad..branch" is not a valid Git branch ref.'));
+    await act(async () => {
+      const baseInput = byId<HTMLInputElement>('pr-export-base');
+      setInputValue(baseInput, 'bad..branch');
+      baseInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    await flush();
+
+    // Error banner renders inline, form stays visible with drafts intact, and confirm button is disabled
+    expect(byId('pr-export-preview-error').textContent).toContain('bad..branch');
+    expect(byId<HTMLInputElement>('pr-export-base').value).toBe('bad..branch');
+    expect(byId<HTMLInputElement>('pr-export-title').value).toBe('My Hand-Crafted PR Title');
+    expect(byId<HTMLTextAreaElement>('pr-export-body').value).toBe('My Hand-Crafted PR Body');
+    expect(byId<HTMLButtonElement>('pr-export-confirm-button').disabled).toBe(true);
+
+    // Fix baseBranch back to 'main' and blur -> clears error, keeps drafts, re-enables confirm button
+    getPrSpy.mockResolvedValueOnce({ preview: makePrPreview({ baseBranch: 'main' }) });
+    await act(async () => {
+      const baseInput = byId<HTMLInputElement>('pr-export-base');
+      setInputValue(baseInput, 'main');
+      baseInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    await flush();
+
+    expect(query('pr-export-preview-error')).toBeNull();
+    expect(byId<HTMLInputElement>('pr-export-title').value).toBe('My Hand-Crafted PR Title');
+    expect(byId<HTMLTextAreaElement>('pr-export-body').value).toBe('My Hand-Crafted PR Body');
+    expect(byId<HTMLButtonElement>('pr-export-confirm-button').disabled).toBe(false);
+  });
 });
