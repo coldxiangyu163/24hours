@@ -299,11 +299,74 @@ export function formatHandoffSummary(
   return parts.join(' | ');
 }
 
+export interface CompactTaskSummary {
+  id: string;
+  workspaceId: string;
+  seq?: number;
+  title: string;
+  status: Task['status'];
+  priority: Task['priority'];
+  source: Task['source'];
+  labels: string[];
+  archived: boolean;
+  assignedPaneId?: string;
+  branchName?: string;
+  conclusion?: string | null;
+  reviewRound: number;
+  maxReviewRounds: number;
+  lastReviewDecision?: ReviewVerdict['decision'];
+  verifiedSha?: string;
+  reviewedSha?: string;
+  mergedSha?: string;
+  prUrl?: string;
+  prNumber?: number;
+  prDraft?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function toCompactTask(task: Task): CompactTaskSummary {
+  const lastReviewDecision =
+    task.lastReviewVerdict?.decision ??
+    (task.reviewVerdicts && task.reviewVerdicts.length > 0
+      ? task.reviewVerdicts[task.reviewVerdicts.length - 1]?.decision
+      : undefined);
+
+  return {
+    id: task.id,
+    workspaceId: task.workspaceId,
+    ...(task.seq !== undefined ? { seq: task.seq } : {}),
+    title: task.title,
+    status: task.status,
+    priority: task.priority,
+    source: task.source,
+    labels: task.labels,
+    archived: task.archived,
+    ...(task.assignedPaneId !== undefined ? { assignedPaneId: task.assignedPaneId } : {}),
+    ...(task.branchName !== undefined ? { branchName: task.branchName } : {}),
+    ...(task.conclusion !== undefined ? { conclusion: task.conclusion } : {}),
+    reviewRound: task.reviewRound,
+    maxReviewRounds: task.maxReviewRounds,
+    ...(lastReviewDecision !== undefined ? { lastReviewDecision } : {}),
+    ...(task.verifiedSha !== undefined ? { verifiedSha: task.verifiedSha } : {}),
+    ...(task.reviewedSha !== undefined ? { reviewedSha: task.reviewedSha } : {}),
+    ...(task.mergedSha !== undefined ? { mergedSha: task.mergedSha } : {}),
+    ...(task.prUrl !== undefined ? { prUrl: task.prUrl } : {}),
+    ...(task.prNumber !== undefined ? { prNumber: task.prNumber } : {}),
+    ...(task.prDraft !== undefined ? { prDraft: task.prDraft } : {}),
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+  };
+}
+
 export function formatTaskRef(task: Pick<Task, 'id' | 'seq'>): string {
   return task.seq !== undefined ? `#${task.seq} (${task.id})` : task.id;
 }
 
-export function formatTasksList(tasks: readonly Task[]): string {
+export function formatTasksList(
+  tasks: readonly (Task | CompactTaskSummary)[],
+  options?: { total?: number; truncated?: boolean },
+): string {
   if (tasks.length === 0) {
     return 'No tasks found.';
   }
@@ -327,7 +390,11 @@ export function formatTasksList(tasks: readonly Task[]): string {
     t.title,
     ...(hasConclusion ? [t.conclusion?.trim() || '-'] : []),
   ]);
-  return renderTable(headers, rows);
+  const table = renderTable(headers, rows);
+  if (options?.truncated && options.total !== undefined && options.total > tasks.length) {
+    return `${table}\nShowing ${tasks.length} of ${options.total} task(s) (truncated by --limit).`;
+  }
+  return table;
 }
 
 export function formatTaskDetail(
