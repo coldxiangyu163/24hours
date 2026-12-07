@@ -4080,3 +4080,142 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(badLimitProc.stderr).toContain('--limit');
   });
 });
+
+describe('24h digest command', () => {
+  it('supports default 12h text output, --since/--json, --send, --help, and exit code 2 on invalid --since', async () => {
+    const calls: Array<{ method: string; url: string; body?: string }> = [];
+    const mockDigest = (sinceHours: number) => ({
+      workspaceId: 'ws-digest',
+      workspaceName: 'Alpha',
+      sinceHours,
+      windowStart: '2026-12-06T20:00:00.000Z',
+      windowEnd: '2026-12-07T08:00:00.000Z',
+      generatedAt: '2026-12-07T08:00:00.000Z',
+      mergedTasks: [],
+      mergedCount: 2,
+      readyTasks: [],
+      readyCount: 1,
+      reviews: {
+        changesRequestedCount: 1,
+        reworkRounds: 1,
+        approvedCount: 2,
+        escalatedCount: 0,
+        affectedTaskCount: 1,
+        reviewFeedbackHandoffCount: 1,
+      },
+      patrols: {
+        totalRuns: 10,
+        quietRuns: 9,
+        dedupedRuns: 4,
+        skippedRuns: 0,
+        zeroTokenSkippedRuns: 9,
+        triggeredRuns: 1,
+        errorRuns: 0,
+        wakeCount: 1,
+        quietRatePct: 90,
+      },
+      unacknowledgedAlerts: [],
+      unacknowledgedAlertCount: 0,
+      enabledWebhookCount: 1,
+      markdown: `# 24hours Morning Digest — Alpha (last ${sinceHours}h)\n- Merged locally: 2`,
+    });
+
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const body = typeof init?.body === 'string' ? init.body : undefined;
+      calls.push({ method, url, body });
+
+      if (url.endsWith('/api/workspaces')) {
+        return new Response(
+          JSON.stringify({
+            workspaces: [{ id: 'ws-digest', name: 'Alpha', repoPath: '/tmp/alpha', panes: [] }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (url.includes('/api/workspaces/ws-digest/digest/send')) {
+        const parsed = body ? (JSON.parse(body) as { sinceHours?: number }) : {};
+        const digest = mockDigest(parsed.sinceHours ?? 12);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            attempted: 1,
+            succeeded: 1,
+            failed: 0,
+            deliveries: [
+              {
+                webhookId: 'wh-1',
+                webhookName: 'Slack',
+                template: 'slack',
+                ok: true,
+                statusCode: 200,
+                latencyMs: 18,
+              },
+            ],
+            digest,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (url.includes('/api/workspaces/ws-digest/digest')) {
+        const parsedUrl = new URL(url);
+        const sinceHours = Number(parsedUrl.searchParams.get('sinceHours') ?? '12');
+        return new Response(JSON.stringify({ digest: mockDigest(sinceHours) }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      return new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: url } }), {
+        status: 404,
+      });
+    };
+
+    const run = async (argv: string[]) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runCli(argv, {
+        env: { TWENTYFOUR_API_URL: 'http://127.0.0.1:24042', TWENTYFOUR_WORKSPACE_ID: 'ws-digest' },
+        stdout: (line) => out.push(line),
+        stderr: (line) => err.push(line),
+        fetchImpl,
+      });
+      return { code, stdout: out.join('\n'), stderr: err.join('\n') };
+    };
+
+    // 1. Help mentions 24h digest
+    const helpRes = await run(['--help']);
+    expect(helpRes.code).toBe(0);
+    expect(helpRes.stdout).toContain('24h digest [--since <hours>]');
+
+    // 2. Default 12h markdown output
+    const defaultRes = await run(['digest']);
+    expect(defaultRes.code).toBe(0);
+    expect(defaultRes.stdout).toContain('# 24hours Morning Digest — Alpha (last 12h)');
+
+    // 3. Explicit --since 24 --json
+    const jsonRes = await run(['digest', '--since', '24', '--json']);
+    expect(jsonRes.code).toBe(0);
+    const parsed = JSON.parse(jsonRes.stdout) as { digest: { sinceHours: number; mergedCount: number } };
+    expect(parsed.digest.sinceHours).toBe(24);
+    expect(parsed.digest.mergedCount).toBe(2);
+
+    // 4. --send pushes to webhook endpoint
+    const sendRes = await run(['digest', '--since', '6', '--send']);
+    expect(sendRes.code).toBe(0);
+    expect(sendRes.stdout).toContain('Digest sent to 1/1 webhook target(s)');
+    expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/digest/send'))).toBe(true);
+
+    // 5. Invalid --since values return exit code 2 (CliUsageError) without hitting daemon
+    const callsBeforeInvalid = calls.length;
+    for (const bad of ['0', '-5', 'abc', '9999']) {
+      const res = await run(['digest', '--since', bad]);
+      expect(res.code, `Expected exit 2 for --since ${bad}`).toBe(2);
+      expect(res.stderr).toContain('--since');
+    }
+    expect(calls.length).toBe(callsBeforeInvalid);
+  });
+});

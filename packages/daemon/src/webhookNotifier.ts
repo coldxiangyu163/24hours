@@ -13,9 +13,12 @@ import {
   validateWebhookUrl,
   type Alert,
   type AlertSeverity,
+  type DigestWebhookDeliveryResult,
+  type SendWorkspaceDigestResponse,
   type TestWebhookResponse,
   type WebhookTarget,
   type WebhookTemplate,
+  type WorkspaceDigest,
 } from '@24hours/shared';
 import { newId } from './execUtil.js';
 import type { DaemonStore, WebhookTargetWithSecret } from './store.js';
@@ -52,6 +55,8 @@ export interface BuildWebhookPayloadOptions {
   secret?: string;
   timestampSec: string;
   isTest?: boolean;
+  eventType?: 'alert.created' | 'webhook.test' | 'digest.sent';
+  digest?: WorkspaceDigest;
 }
 
 interface DeliveryOutcome {
@@ -205,16 +210,26 @@ function formatAlertSummaryText(
   alert: Alert,
   workspaceName?: string,
   isTest = false,
+  eventType?: 'alert.created' | 'webhook.test' | 'digest.sent',
 ): string {
   const severityTag = alert.severity.toUpperCase();
-  const prefix = isTest ? '[24hours][TEST]' : `[24hours][${severityTag}]`;
+  const prefix =
+    eventType === 'digest.sent'
+      ? '[24hours][DIGEST]'
+      : isTest
+        ? '[24hours][TEST]'
+        : `[24hours][${severityTag}]`;
   const lines = [`${prefix} ${alert.title}`];
   const metaParts: string[] = [];
   if (workspaceName) metaParts.push(`Workspace: ${workspaceName}`);
-  metaParts.push(`Kind: ${alert.kind}`);
+  if (eventType !== 'digest.sent') {
+    metaParts.push(`Kind: ${alert.kind}`);
+  }
   if (alert.taskId) metaParts.push(`Task: ${alert.taskId}`);
   if (alert.paneId) metaParts.push(`Pane: ${alert.paneId}`);
-  lines.push(metaParts.join(' | '));
+  if (metaParts.length > 0) {
+    lines.push(metaParts.join(' | '));
+  }
   if (alert.message) {
     lines.push(alert.message);
   }
@@ -229,8 +244,9 @@ export function buildWebhookPayload(
   alert: Alert,
   opts: BuildWebhookPayloadOptions,
 ): Record<string, unknown> {
-  const { workspaceName, secret, timestampSec, isTest = false } = opts;
-  const summaryText = formatAlertSummaryText(alert, workspaceName, isTest);
+  const { workspaceName, secret, timestampSec, isTest = false, eventType, digest } = opts;
+  const resolvedEventType = eventType ?? (isTest ? 'webhook.test' : 'alert.created');
+  const summaryText = formatAlertSummaryText(alert, workspaceName, isTest, resolvedEventType);
 
   switch (target.template) {
     case 'slack': {
@@ -329,6 +345,18 @@ export function buildWebhookPayload(
 
     case 'generic':
     default: {
+      if (resolvedEventType === 'digest.sent' && digest) {
+        return {
+          event: 'digest.sent',
+          test: false,
+          timestamp: digest.generatedAt,
+          workspace: {
+            id: digest.workspaceId,
+            name: digest.workspaceName,
+          },
+          digest,
+        };
+      }
       return {
         event: isTest ? 'webhook.test' : 'alert.created',
         test: isTest,
@@ -494,6 +522,89 @@ export class WebhookNotifier {
       latencyMs: outcome.latencyMs,
       ...(outcome.error ? { error: outcome.error } : {}),
       ...(updatedWebhook ? { webhook: updatedWebhook } : {}),
+    };
+  }
+
+  /**
+   * Delivers a workspace Morning Digest summary to all enabled workspace/global webhooks
+   * (or an optional allowlist of `webhookIds`), reusing the full SSRF, DNS-pinning,
+   * HMAC/Feishu signing, timeout, and error-redaction pipeline.
+   */
+  async sendDigest(
+    workspaceId: string,
+    digest: WorkspaceDigest,
+    options?: { webhookIds?: readonly string[] },
+  ): Promise<SendWorkspaceDigestResponse> {
+    if (this.stopped) {
+      return {
+        ok: false,
+        attempted: 0,
+        succeeded: 0,
+        failed: 0,
+        deliveries: [],
+        digest,
+      };
+    }
+
+    const enabledTargets = this.store.listEnabledWebhookTargetsForWorkspace(workspaceId);
+    const idFilter =
+      options?.webhookIds && options.webhookIds.length > 0
+        ? new Set(options.webhookIds)
+        : null;
+    const selectedTargets = idFilter
+      ? enabledTargets.filter((entry) => idFilter.has(entry.target.id))
+      : enabledTargets;
+
+    const digestAlert: Alert = {
+      id: newId('dig'),
+      workspaceId: digest.workspaceId,
+      kind: 'patrol_triggered',
+      severity: digest.unacknowledgedAlertCount > 0 ? 'warning' : 'info',
+      title: `Morning Digest — ${digest.workspaceName} (${digest.sinceHours}h)`,
+      message: digest.markdown,
+      acknowledged: false,
+      createdAt: digest.generatedAt,
+    };
+
+    const deliveries = await Promise.all(
+      selectedTargets.map(async (entry): Promise<DigestWebhookDeliveryResult> => {
+        const outcome = await this.deliverOnce(entry, digestAlert, {
+          workspaceName: digest.workspaceName,
+          isTest: false,
+          workspaceId,
+          eventType: 'digest.sent',
+          digest,
+        });
+        if (!outcome.skipped) {
+          this.safeRecordResult(entry.target.id, outcome);
+        }
+        return {
+          webhookId: entry.target.id,
+          webhookName: entry.target.name,
+          template: entry.target.template,
+          ok: outcome.ok,
+          ...(outcome.statusCode !== undefined ? { statusCode: outcome.statusCode } : {}),
+          latencyMs: outcome.latencyMs,
+          ...(outcome.error
+            ? { error: outcome.error }
+            : outcome.skipped
+              ? { error: 'Webhook target was disabled or modified during delivery.' }
+              : {}),
+        };
+      }),
+    );
+
+    const attempted = deliveries.length;
+    const succeeded = deliveries.filter((d) => d.ok).length;
+    const failed = attempted - succeeded;
+
+    return {
+      ok: attempted > 0 && failed === 0,
+      attempted,
+      succeeded,
+      failed,
+      deliveries,
+      digest,
     };
   }
 
@@ -717,7 +828,13 @@ export class WebhookNotifier {
   private async deliverOnce(
     entry: WebhookTargetWithSecret,
     alert: Alert,
-    opts: { workspaceName?: string; isTest: boolean; workspaceId?: string },
+    opts: {
+      workspaceName?: string;
+      isTest: boolean;
+      workspaceId?: string;
+      eventType?: 'alert.created' | 'webhook.test' | 'digest.sent';
+      digest?: WorkspaceDigest;
+    },
   ): Promise<DeliveryOutcome> {
     const startMs = this.now();
     const elapsedMs = () => Math.max(0, Math.round(this.now() - startMs));
@@ -758,22 +875,35 @@ export class WebhookNotifier {
       // Re-verify target existence & enabled state right before opening the socket
       // in case it was disabled, deleted, or retargeted while waiting for DNS resolution.
       if (!opts.isTest) {
-        const live = this.loadActiveTargetForAlert(
-          target.id,
-          opts.workspaceId ?? alert.workspaceId,
-          alert,
-        );
-        if (!live || live.rawUrl !== rawUrl) {
-          return { ok: false, latencyMs: elapsedMs(), skipped: true };
+        if (opts.eventType === 'digest.sent') {
+          const live = this.store.getWebhookTargetWithSecret(target.id);
+          const wsMatch =
+            !live?.target.workspaceId ||
+            live.target.workspaceId === (opts.workspaceId ?? alert.workspaceId);
+          if (!live || !live.target.enabled || !wsMatch || live.rawUrl !== rawUrl) {
+            return { ok: false, latencyMs: elapsedMs(), skipped: true };
+          }
+        } else {
+          const live = this.loadActiveTargetForAlert(
+            target.id,
+            opts.workspaceId ?? alert.workspaceId,
+            alert,
+          );
+          if (!live || live.rawUrl !== rawUrl) {
+            return { ok: false, latencyMs: elapsedMs(), skipped: true };
+          }
         }
       }
 
+      const resolvedEventType = opts.eventType ?? (opts.isTest ? 'webhook.test' : 'alert.created');
       const timestampSec = String(Math.floor(this.now() / 1000));
       const payload = buildWebhookPayload(target, alert, {
         workspaceName: opts.workspaceName,
         secret,
         timestampSec,
         isTest: opts.isTest,
+        eventType: resolvedEventType,
+        digest: opts.digest,
       });
       const rawBody = JSON.stringify(payload);
       const bodyBuffer = Buffer.from(rawBody, 'utf8');
@@ -782,7 +912,7 @@ export class WebhookNotifier {
         'Content-Type': 'application/json; charset=utf-8',
         'Content-Length': String(bodyBuffer.byteLength),
         'User-Agent': `24hours-daemon/${APP_VERSION}`,
-        'X-24hours-Event': opts.isTest ? 'webhook.test' : 'alert.created',
+        'X-24hours-Event': resolvedEventType,
         'X-24hours-Delivery': newId('dlv'),
       };
       if (secret && secret.length > 0) {

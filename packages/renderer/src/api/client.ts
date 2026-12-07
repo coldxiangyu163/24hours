@@ -43,6 +43,8 @@ import {
   type RecordReviewResponse,
   type SendPaneMessageRequest,
   type SendPaneMessageResponse,
+  type SendWorkspaceDigestRequest,
+  type SendWorkspaceDigestResponse,
   type SquadTemplate,
   type TaskAttachment,
   type TaskAttachmentSource,
@@ -62,6 +64,7 @@ import {
   type VerifyTaskResponse,
   type WebhookResponse,
   type WorkspaceConfig,
+  type WorkspaceDigestResponse,
   type WorkspaceFileContentQuery,
   type WorkspaceFileContentResponse,
   type WorkspaceFileSearchQuery,
@@ -706,6 +709,34 @@ export class DaemonApiClient {
     return this.request<AlertResponse>(API_ROUTES.alertAck(workspaceId, alertId), {
       method: 'POST',
     });
+  }
+
+  // --- Autonomous Delivery Morning Digest ---
+
+  getWorkspaceDigest(
+    workspaceId: string,
+    sinceHours?: number,
+  ): Promise<WorkspaceDigestResponse> {
+    const query =
+      sinceHours !== undefined
+        ? `?sinceHours=${encodeURIComponent(String(sinceHours))}`
+        : '';
+    return this.request<WorkspaceDigestResponse>(
+      `${API_ROUTES.workspaceDigest(workspaceId)}${query}`,
+    );
+  }
+
+  sendWorkspaceDigest(
+    workspaceId: string,
+    body: SendWorkspaceDigestRequest = {},
+  ): Promise<SendWorkspaceDigestResponse> {
+    return this.request<SendWorkspaceDigestResponse>(
+      API_ROUTES.workspaceDigestSend(workspaceId),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
   }
 
   // --- Remote / Web Attachments ---

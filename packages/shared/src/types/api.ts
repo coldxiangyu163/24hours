@@ -3,6 +3,7 @@ import type {
   AgentLanguage,
   Alert,
   AlertKind,
+  AlertSeverity,
   CliAdapterPreset,
   DaemonHealth,
   DiffHunk,
@@ -125,6 +126,10 @@ export const API_ROUTES = {
   alerts: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/alerts`,
   alertAck: (workspaceId: string, alertId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/alerts/${encodeURIComponent(alertId)}/ack`,
+  workspaceDigest: (workspaceId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/digest`,
+  workspaceDigestSend: (workspaceId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/digest/send`,
   WEBHOOKS: '/api/webhooks',
   webhook: (webhookId: string) => `/api/webhooks/${encodeURIComponent(webhookId)}`,
   webhookTest: (webhookId: string) => `/api/webhooks/${encodeURIComponent(webhookId)}/test`,
@@ -942,6 +947,117 @@ export interface TestWebhookResponse {
   latencyMs: number;
   error?: string;
   webhook?: WebhookTarget;
+}
+
+// --- Autonomous Delivery Morning Digest ---
+
+export interface DigestMergedTaskItem {
+  id: string;
+  seq?: number;
+  title: string;
+  mergedSha?: string;
+  mergedAt: string;
+  conclusion?: string | null;
+}
+
+export interface DigestReadyTaskItem {
+  id: string;
+  seq?: number;
+  title: string;
+  branchName?: string;
+  reviewedSha?: string;
+  verifiedSha?: string;
+  reviewRound: number;
+  conclusion?: string | null;
+  updatedAt: string;
+}
+
+export interface DigestAlertItem {
+  id: string;
+  kind: AlertKind;
+  severity: AlertSeverity;
+  title: string;
+  message: string;
+  taskId?: string;
+  patrolId?: string;
+  createdAt: string;
+}
+
+export interface DigestReviewSummary {
+  /** Total `changes_requested` review verdicts recorded inside the time window. */
+  changesRequestedCount: number;
+  /** Distinct `(taskId, round)` rework rounds triggered by `changes_requested` inside the window. */
+  reworkRounds: number;
+  /** Total `approved` review verdicts recorded inside the time window. */
+  approvedCount: number;
+  /** Total `escalated` review verdicts recorded inside the time window. */
+  escalatedCount: number;
+  /** Distinct tasks with at least one `changes_requested` verdict inside the window. */
+  affectedTaskCount: number;
+  /** Handoffs of kind `review_feedback` recorded inside the window. */
+  reviewFeedbackHandoffCount: number;
+}
+
+export interface DigestPatrolSummary {
+  totalRuns: number;
+  quietRuns: number;
+  /** Subset of quiet runs whose SHA-256 hash matched a prior check (0-token deduped). */
+  dedupedRuns: number;
+  skippedRuns: number;
+  /** Total 0-token non-waking ticks (`quietRuns + skippedRuns`). */
+  zeroTokenSkippedRuns: number;
+  triggeredRuns: number;
+  errorRuns: number;
+  /** Actual agent wake handoffs emitted by patrol runs inside the window. */
+  wakeCount: number;
+  quietRatePct: number | null;
+}
+
+export interface WorkspaceDigest {
+  workspaceId: string;
+  workspaceName: string;
+  sinceHours: number;
+  windowStart: string;
+  windowEnd: string;
+  generatedAt: string;
+  mergedTasks: DigestMergedTaskItem[];
+  mergedCount: number;
+  readyTasks: DigestReadyTaskItem[];
+  readyCount: number;
+  reviews: DigestReviewSummary;
+  patrols: DigestPatrolSummary;
+  unacknowledgedAlerts: DigestAlertItem[];
+  unacknowledgedAlertCount: number;
+  enabledWebhookCount: number;
+  markdown: string;
+}
+
+export interface WorkspaceDigestResponse {
+  digest: WorkspaceDigest;
+}
+
+export interface SendWorkspaceDigestRequest {
+  sinceHours?: number;
+  webhookIds?: string[];
+}
+
+export interface DigestWebhookDeliveryResult {
+  webhookId: string;
+  webhookName: string;
+  template: WebhookTemplate;
+  ok: boolean;
+  statusCode?: number;
+  latencyMs: number;
+  error?: string;
+}
+
+export interface SendWorkspaceDigestResponse {
+  ok: boolean;
+  attempted: number;
+  succeeded: number;
+  failed: number;
+  deliveries: DigestWebhookDeliveryResult[];
+  digest: WorkspaceDigest;
 }
 
 // --- Scoped CLI Hook Events ---

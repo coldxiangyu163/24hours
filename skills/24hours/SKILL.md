@@ -131,6 +131,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h patrols delete <id-or-name> --yes` | Delete a patrol |
 | `24h alerts [list [--all]]` | List unacknowledged alerts (or all with `--all`) |
 | `24h alerts ack <alertId\|all>` | Acknowledge one alert or `all` |
+| `24h digest [--since <hours>] [--send] [--json]` | Show autonomous delivery Morning Digest over the last `N` hours (default `12`; `--send` pushes summary to enabled webhooks) |
 | `24h webhooks [list]` | List configured outbound alert webhooks (`hasSecret` only; never prints secrets) |
 | `24h webhooks add <name> <endpointUrl> [--template <generic\|slack\|discord\|feishu\|telegram>] [--events <k1,k2>] [--secret <s>] [--chat-id <id>] [--allow-private-host] [-w <ws>]` | Add an outbound alert webhook (use positional URL or `--endpoint`; `--url` is global daemon URL) |
 | `24h webhooks update <id\|name> [--name <n>] [--endpoint <url>] [--template <t>] [--events <k1,k2>] [--secret <s>\|--clear-secret] [--chat-id <id>\|--clear-chat-id] [--enable\|--disable] [--allow-private-host\|--disallow-private-host] [-w <ws>\|--global]` | Update webhook target settings (omit `--secret` to preserve; pass `--clear-secret` to clear) |
