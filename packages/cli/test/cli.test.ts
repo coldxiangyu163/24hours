@@ -3570,6 +3570,57 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       expect(requests).toHaveLength(0);
     }
 
+    // 1b. Managed-pane guard & missing --confirm-push MUST fail with ZERO HTTP calls even when
+    //     TWENTYFOUR_WORKSPACE_ID is unset OR -w passes a workspace name (before resolveWorkspaceId)
+    const noWsBlockedEnvs: Array<Record<string, string>> = [
+      { TWENTYFOUR_API_URL: baseUrl, [HOOK_ENV_VARS.PANE_ID]: 'pane-advisor-1', [HOOK_ENV_VARS.PANE_ROLE]: 'advisor' },
+      { TWENTYFOUR_API_URL: baseUrl, [HOOK_ENV_VARS.HOOK_TOKEN]: 'tok-1' },
+      { TWENTYFOUR_API_URL: baseUrl, [HOOK_ENV_VARS.BLOCK_PUSH]: '1' },
+      { TWENTYFOUR_API_URL: baseUrl, [HOOK_ENV_VARS.BLOCK_GIT_PUSH]: '1' },
+    ];
+    for (const noWsEnv of noWsBlockedEnvs) {
+      requests = [];
+      const blockedNoWs = await execCli(
+        ['tasks', 'pr', '#1', '-w', '24hours', '--sha', 'abc1234', '--confirm-push'],
+        noWsEnv,
+      );
+      expect(blockedNoWs.code).toBe(2);
+      expect(blockedNoWs.stderr).toContain(PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE);
+      expect(requests).toHaveLength(0);
+    }
+
+    requests = [];
+    const unconfirmedNoWs = await execCli(
+      ['tasks', 'pr', '#1', '-w', '24hours', '--sha', 'abc1234'],
+      { TWENTYFOUR_API_URL: baseUrl },
+    );
+    expect(unconfirmedNoWs.code).toBe(2);
+    expect(unconfirmedNoWs.stderr).toContain('--confirm-push');
+    expect(requests).toHaveLength(0);
+
+    // 1c. --remote, --base, --body are strictly single-value flags (string, never string[])
+    const singleFlagParsed = parseCliArgs([
+      'tasks',
+      'pr',
+      '#1',
+      '--remote',
+      'origin',
+      '--remote',
+      'upstream',
+      '--base',
+      'main',
+      '--base',
+      'develop',
+      '--body',
+      'first',
+      '--body',
+      'second',
+      '--confirm-push',
+    ]);
+    expect(singleFlagParsed.options.remote).toBe('upstream');
+    expect(singleFlagParsed.options.base).toBe('develop');
+    expect(singleFlagParsed.options.body).toBe('second');
+
     // 2. External terminal MUST pass --confirm-push or --yes
     requests = [];
     const noConfirm = await execCli(['tasks', 'pr', '#1', '--sha', 'abc1234'], baseEnv);

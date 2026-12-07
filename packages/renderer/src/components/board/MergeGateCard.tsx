@@ -349,6 +349,8 @@ export function MergeGateCard({
   const [prExporting, setPrExporting] = useState(false);
   const [prExportError, setPrExportError] = useState<string | null>(null);
   const prPreviewSeqRef = useRef(0);
+  const prTitleDirtyRef = useRef(false);
+  const prBodyDirtyRef = useRef(false);
 
   const mountedRef = useRef(true);
   const currentTaskIdRef = useRef(task.id);
@@ -433,6 +435,9 @@ export function MergeGateCard({
     setPrDraft(false);
     setPrExporting(false);
     setPrExportError(null);
+    prPreviewSeqRef.current += 1;
+    prTitleDirtyRef.current = false;
+    prBodyDirtyRef.current = false;
     resetDiffState();
   }, [task.id, workspaceId, resetDiffState]);
 
@@ -702,16 +707,27 @@ export function MergeGateCard({
     async (opts?: { remote?: string; base?: string; preserveEdits?: boolean }) => {
       const seq = ++prPreviewSeqRef.current;
       const targetTaskId = task.id;
+      const trimmedRemote = opts?.remote?.trim();
+      const trimmedBase = opts?.base?.trim();
+      const queryOpts =
+        trimmedRemote || trimmedBase
+          ? {
+              ...(trimmedRemote ? { remote: trimmedRemote } : {}),
+              ...(trimmedBase ? { base: trimmedBase } : {}),
+            }
+          : undefined;
       setPrLoading(true);
       setPrPreviewError(null);
       try {
-        const res = await apiClient.getTaskPrPreview(workspaceId, targetTaskId, opts);
+        const res = await apiClient.getTaskPrPreview(workspaceId, targetTaskId, queryOpts);
         if (!mountedRef.current || seq !== prPreviewSeqRef.current || currentTaskIdRef.current !== targetTaskId) {
           return;
         }
         const data = res.preview;
         setPrPreview(data);
         if (!opts?.preserveEdits) {
+          prTitleDirtyRef.current = false;
+          prBodyDirtyRef.current = false;
           setPrRemote(data.defaultRemote ?? data.remotes[0]?.name ?? '');
           setPrBase(data.baseBranch);
           setPrTitle(data.suggestedTitle);
@@ -719,6 +735,13 @@ export function MergeGateCard({
           setPrDraft(
             data.existingPrDraft ?? (!data.canExport && data.canExportDraft),
           );
+        } else {
+          if (!prTitleDirtyRef.current) {
+            setPrTitle(data.suggestedTitle);
+          }
+          if (!prBodyDirtyRef.current) {
+            setPrBody(data.suggestedBody);
+          }
         }
       } catch (err) {
         if (!mountedRef.current || seq !== prPreviewSeqRef.current || currentTaskIdRef.current !== targetTaskId) {
@@ -1397,7 +1420,9 @@ export function MergeGateCard({
       {shouldLoadPreview && preview && !effectiveTask.mergedSha && (
         <div
           data-testid="merge-gate-footer"
-          className="shrink-0 border-t border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-2.5 backdrop-blur-sm @[34rem]:px-5 @[34rem]:py-3"
+          className={`shrink-0 border-t border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-2.5 backdrop-blur-sm @[34rem]:px-5 @[34rem]:py-3 ${
+            prPanelOpen ? 'max-h-[65vh] overflow-y-auto' : ''
+          }`}
         >
           {/* Collapsible Merge Options Disclosure */}
           {optionsOpen && !confirmOpen && (
@@ -1631,7 +1656,7 @@ export function MergeGateCard({
             {prPanelOpen && (
               <div
                 data-testid="pr-export-panel"
-                className="mt-2.5 space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 text-xs"
+                className="mt-2.5 max-h-[52vh] space-y-3 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 text-xs"
               >
                 {prLoading && !prPreview ? (
                   <div className="flex items-center gap-2 py-2 text-[var(--text-muted)]">
@@ -1646,7 +1671,13 @@ export function MergeGateCard({
                     <span>{prPreviewError}</span>
                     <button
                       type="button"
-                      onClick={() => void loadPrPreview()}
+                      onClick={() =>
+                        void loadPrPreview({
+                          remote: prRemote,
+                          base: prBase,
+                          preserveEdits: true,
+                        })
+                      }
                       className="cursor-pointer font-medium underline"
                     >
                       {t('board.pr.refreshPreview')}
@@ -1684,7 +1715,13 @@ export function MergeGateCard({
                         type="button"
                         data-testid="pr-export-refresh"
                         disabled={prLoading || prExporting}
-                        onClick={() => void loadPrPreview({ preserveEdits: true })}
+                        onClick={() =>
+                          void loadPrPreview({
+                            remote: prRemote,
+                            base: prBase,
+                            preserveEdits: true,
+                          })
+                        }
                         className="inline-flex cursor-pointer items-center gap-1 text-[0.6875rem] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-50"
                       >
                         <RefreshCw className={`h-3 w-3 ${prLoading ? 'animate-spin' : ''}`} />
@@ -1711,7 +1748,15 @@ export function MergeGateCard({
                           <select
                             data-testid="pr-export-remote"
                             value={prRemote}
-                            onChange={(e) => setPrRemote(e.target.value)}
+                            onChange={(e) => {
+                              const nextRemote = e.target.value;
+                              setPrRemote(nextRemote);
+                              void loadPrPreview({
+                                remote: nextRemote,
+                                base: prBase,
+                                preserveEdits: true,
+                              });
+                            }}
                             className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
                           >
                             {prPreview.remotes.map((r) => (
@@ -1737,6 +1782,29 @@ export function MergeGateCard({
                           data-testid="pr-export-base"
                           value={prBase}
                           onChange={(e) => setPrBase(e.target.value)}
+                          onBlur={(e) => {
+                            const trimmed = e.currentTarget.value.trim();
+                            if (trimmed && trimmed !== prPreview?.baseBranch) {
+                              void loadPrPreview({
+                                remote: prRemote,
+                                base: trimmed,
+                                preserveEdits: true,
+                              });
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const trimmed = e.currentTarget.value.trim();
+                              if (trimmed) {
+                                void loadPrPreview({
+                                  remote: prRemote,
+                                  base: trimmed,
+                                  preserveEdits: true,
+                                });
+                              }
+                            }
+                          }}
                           className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
                         />
                       </div>
@@ -1751,7 +1819,10 @@ export function MergeGateCard({
                         type="text"
                         data-testid="pr-export-title"
                         value={prTitle}
-                        onChange={(e) => setPrTitle(e.target.value)}
+                        onChange={(e) => {
+                          prTitleDirtyRef.current = true;
+                          setPrTitle(e.target.value);
+                        }}
                         className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                       />
                     </div>
@@ -1764,7 +1835,10 @@ export function MergeGateCard({
                         data-testid="pr-export-body"
                         rows={5}
                         value={prBody}
-                        onChange={(e) => setPrBody(e.target.value)}
+                        onChange={(e) => {
+                          prBodyDirtyRef.current = true;
+                          setPrBody(e.target.value);
+                        }}
                         className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[0.6875rem] leading-relaxed text-[var(--text-primary)]"
                       />
                     </div>

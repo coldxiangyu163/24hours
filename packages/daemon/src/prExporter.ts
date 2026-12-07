@@ -29,6 +29,7 @@ export type PrCommandRunner = (
     cwd: string;
     timeoutMs?: number;
     env?: NodeJS.ProcessEnv;
+    input?: string;
   },
 ) => Promise<ExecFileCaptureResult>;
 
@@ -137,10 +138,104 @@ function extractPrUrlFromOutput(stdout: string): string | undefined {
   return undefined;
 }
 
+const REPO_HOST_RE = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/;
+const REPO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * Parses a Git remote URL (HTTPS, HTTP, ssh://, or SCP `git@host:owner/repo(.git)`)
+ * into a validated `gh --repo` slug (`OWNER/REPO` for github.com, or `HOST/OWNER/REPO`
+ * for GitHub Enterprise hosts). Rejects `-`-prefixed segments, traversal, query strings,
+ * and local paths to prevent option injection or wrong-repository targeting.
+ */
+export function parseGitHubRepoSlug(remoteUrl?: string): string | undefined {
+  if (!remoteUrl) return undefined;
+  const trimmed = remoteUrl.trim();
+  // eslint-disable-next-line no-control-regex
+  if (!trimmed || /[\x00-\x1f\x7f\s?#]/.test(trimmed)) return undefined;
+
+  let host = '';
+  let rawPath = '';
+
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1]!.toLowerCase();
+    if (scheme !== 'https' && scheme !== 'http' && scheme !== 'ssh') {
+      return undefined;
+    }
+    // Strip userinfo (including already-redacted `<redacted>@`) before URL parsing.
+    const withoutUserInfo = trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/i, '$1');
+    try {
+      const parsed = new URL(withoutUserInfo);
+      if (parsed.search || parsed.hash) return undefined;
+      host = parsed.hostname;
+      rawPath = parsed.pathname;
+    } catch {
+      return undefined;
+    }
+  } else {
+    // SCP syntax: [user@]host:owner/repo(.git)
+    const scpMatch = /^(?:[^@/\s:]+@)?([^@/\s:]+):([^?\s#]+)$/.exec(trimmed);
+    if (!scpMatch) return undefined;
+    host = scpMatch[1]!;
+    rawPath = scpMatch[2]!;
+  }
+
+  host = host.trim().toLowerCase();
+  if (!host || !host.includes('.') || host.includes('..') || !REPO_HOST_RE.test(host)) {
+    return undefined;
+  }
+
+  const normalizedPath = rawPath.replace(/^\/+/, '').replace(/\/+$/, '');
+  const parts = normalizedPath.split('/');
+  if (parts.length !== 2) return undefined;
+
+  const owner = parts[0]!;
+  const repo = parts[1]!.replace(/\.git$/i, '');
+
+  if (
+    !owner ||
+    !repo ||
+    owner === '.' ||
+    owner === '..' ||
+    repo === '.' ||
+    repo === '..' ||
+    owner.includes('..') ||
+    repo.includes('..') ||
+    !REPO_SEGMENT_RE.test(owner) ||
+    !REPO_SEGMENT_RE.test(repo)
+  ) {
+    return undefined;
+  }
+
+  return host === 'github.com' ? `${owner}/${repo}` : `${host}/${owner}/${repo}`;
+}
+
 interface ParsedGhPrRecord {
   url: string;
   number?: number;
   isDraft: boolean;
+  baseRefName?: string;
+}
+
+function parseSingleGhPrObject(item: unknown): ParsedGhPrRecord | undefined {
+  if (!item || typeof item !== 'object') return undefined;
+  const rec = item as Record<string, unknown>;
+  if (!isSafeHttpUrl(rec.url)) return undefined;
+  const url = rec.url.trim();
+  const num =
+    typeof rec.number === 'number' && Number.isInteger(rec.number) && rec.number > 0
+      ? rec.number
+      : extractPrNumberFromUrl(url);
+  const baseRefName =
+    typeof rec.baseRefName === 'string' && rec.baseRefName.trim().length > 0
+      ? rec.baseRefName.trim()
+      : undefined;
+  return {
+    url,
+    ...(num !== undefined ? { number: num } : {}),
+    isDraft: rec.isDraft === true,
+    ...(baseRefName ? { baseRefName } : {}),
+  };
 }
 
 function parseGhPrJson(stdout: string): ParsedGhPrRecord | undefined {
@@ -153,19 +248,25 @@ function parseGhPrJson(stdout: string): ParsedGhPrRecord | undefined {
     return undefined;
   }
   const item = Array.isArray(parsed) ? parsed[0] : parsed;
-  if (!item || typeof item !== 'object') return undefined;
-  const rec = item as Record<string, unknown>;
-  if (!isSafeHttpUrl(rec.url)) return undefined;
-  const url = rec.url.trim();
-  const num =
-    typeof rec.number === 'number' && Number.isInteger(rec.number) && rec.number > 0
-      ? rec.number
-      : extractPrNumberFromUrl(url);
-  return {
-    url,
-    ...(num !== undefined ? { number: num } : {}),
-    isDraft: rec.isDraft === true,
-  };
+  return parseSingleGhPrObject(item);
+}
+
+function parseGhPrListJson(stdout: string): ParsedGhPrRecord[] {
+  const trimmed = stdout.trim();
+  if (!trimmed) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return [];
+  }
+  const items = Array.isArray(parsed) ? parsed : [parsed];
+  const out: ParsedGhPrRecord[] = [];
+  for (const item of items) {
+    const rec = parseSingleGhPrObject(item);
+    if (rec) out.push(rec);
+  }
+  return out;
 }
 
 function assertExpectedHeadSha(expectedHeadSha: string, actualHeadSha: string): void {
@@ -306,6 +407,7 @@ export class PrExporter {
           cwd: opts.cwd,
           timeoutMs: opts.timeoutMs ?? 30_000,
           env: opts.env,
+          input: opts.input,
         }));
   }
 
@@ -320,7 +422,20 @@ export class PrExporter {
           cwd: opts.cwd,
           timeoutMs: opts.timeoutMs ?? 30_000,
           env: opts.env,
+          input: opts.input,
         }));
+  }
+
+  private runLocalGit(
+    cwd: string,
+    args: string[],
+    timeoutMs = 15_000,
+  ): Promise<ExecFileCaptureResult> {
+    return execFileCapture(this.gitExecutable, args, {
+      cwd,
+      timeoutMs,
+      env: buildPrCommandEnv(),
+    });
   }
 
   private runGit(cwd: string, args: string[], timeoutMs = 30_000): Promise<ExecFileCaptureResult> {
@@ -331,12 +446,53 @@ export class PrExporter {
     });
   }
 
-  private runGh(cwd: string, args: string[], timeoutMs = 20_000): Promise<ExecFileCaptureResult> {
+  private runGh(
+    cwd: string,
+    args: string[],
+    timeoutMs = 20_000,
+    input?: string,
+  ): Promise<ExecFileCaptureResult> {
     return this.commandRunner(this.ghExecutable, args, {
       cwd,
       timeoutMs,
       env: buildPrCommandEnv(),
+      ...(input !== undefined ? { input } : {}),
     });
+  }
+
+  private async computeAheadBehindForBase(
+    repoPath: string,
+    headSha: string,
+    baseBranch: string,
+    remote?: string,
+  ): Promise<{ aheadCount: number; behindCount: number; resolvedRef: string } | undefined> {
+    const candidates = [
+      `refs/heads/${baseBranch}`,
+      ...(remote ? [`refs/remotes/${remote}/${baseBranch}`] : []),
+    ];
+    let resolvedRef: string | undefined;
+    for (const candidate of candidates) {
+      const check = await this.runLocalGit(repoPath, ['rev-parse', '--verify', candidate], 10_000);
+      if (check.exitCode === 0) {
+        resolvedRef = candidate;
+        break;
+      }
+    }
+    if (!resolvedRef) return undefined;
+
+    const countsRes = await this.runLocalGit(
+      repoPath,
+      ['rev-list', '--left-right', '--count', `${resolvedRef}...${headSha}`],
+      10_000,
+    );
+    if (countsRes.exitCode !== 0) return undefined;
+    const match = /^(\d+)\s+(\d+)$/.exec(countsRes.stdout.trim());
+    if (!match) return undefined;
+    return {
+      behindCount: Number.parseInt(match[1]!, 10),
+      aheadCount: Number.parseInt(match[2]!, 10),
+      resolvedRef,
+    };
   }
 
   private async probeGhCli(cwd: string): Promise<{
@@ -428,6 +584,25 @@ export class PrExporter {
 
     const reviewRequiredForReadyPr = workspace.panes.some((p) => p.role === 'review');
 
+    let aheadCount = mergePreview.aheadCount;
+    let behindCount = mergePreview.behindCount;
+    let customBaseNotFoundWarning: string | undefined;
+
+    if (baseBranch !== mergePreview.targetBranch) {
+      const customCounts = await this.computeAheadBehindForBase(
+        workspace.repoPath,
+        mergePreview.headSha,
+        baseBranch,
+        defaultRemote,
+      );
+      if (customCounts) {
+        aheadCount = customCounts.aheadCount;
+        behindCount = customCounts.behindCount;
+      } else {
+        customBaseNotFoundWarning = `Base branch "${baseBranch}" was not found locally or under ${defaultRemote ?? 'origin'}/${baseBranch}; commit counts are estimated against ${mergePreview.targetBranch}.`;
+      }
+    }
+
     const blockers: string[] = [];
     const warnings: string[] = [];
 
@@ -445,7 +620,7 @@ export class PrExporter {
     if (mergePreview.hasWorktreeChanges) {
       blockers.push('Task worktree has uncommitted changes. Commit or stash before pushing.');
     }
-    if (mergePreview.aheadCount <= 0) {
+    if (aheadCount <= 0) {
       blockers.push('Branch has no commits ahead of base branch.');
     }
     if (!mergePreview.verificationOptional && !mergePreview.shaMatchesVerification) {
@@ -460,8 +635,11 @@ export class PrExporter {
     } else if (!mergePreview.shaMatchesReview) {
       warnings.push('Current HEAD SHA does not have a matching review approval.');
     }
-    if (mergePreview.behindCount > 0) {
-      warnings.push(`Branch is ${mergePreview.behindCount} commit(s) behind ${baseBranch}.`);
+    if (behindCount > 0) {
+      warnings.push(`Branch is ${behindCount} commit(s) behind ${baseBranch}.`);
+    }
+    if (customBaseNotFoundWarning) {
+      warnings.push(customBaseNotFoundWarning);
     }
 
     const canExportDraft = blockers.length === 0;
@@ -483,8 +661,8 @@ export class PrExporter {
       baseBranch,
       worktreePath: mergePreview.worktreePath,
       headSha: mergePreview.headSha,
-      aheadCount: mergePreview.aheadCount,
-      behindCount: mergePreview.behindCount,
+      aheadCount,
+      behindCount,
       hasWorktreeChanges: mergePreview.hasWorktreeChanges,
       verifiedSha: mergePreview.verifiedSha,
       reviewedSha: mergePreview.reviewedSha,
@@ -628,11 +806,95 @@ export class PrExporter {
       const title = req.title?.trim() || preview.suggestedTitle;
       const body = req.body !== undefined ? req.body : preview.suggestedBody;
 
-      // 1. Explicit human-confirmed branch push using real git (never pane shim, never --force)
-      const refspec = `refs/heads/${preview.sourceBranch}:refs/heads/${preview.sourceBranch}`;
+      const selectedRemoteInfo = preview.remotes.find((r) => r.name === remote);
+      const repoSlug = parseGitHubRepoSlug(
+        selectedRemoteInfo?.pushUrl ?? selectedRemoteInfo?.fetchUrl,
+      );
+      const repoArgs = repoSlug ? ['--repo', repoSlug] : [];
+
+      // 1. Query open PRs for this branch BEFORE pushing so we never push unreviewed
+      //    commits into an already-open non-draft PR (even when draft: true is requested).
+      const listRes = await this.runGh(
+        workspace.repoPath,
+        [
+          'pr',
+          'list',
+          ...repoArgs,
+          '--head',
+          preview.sourceBranch,
+          '--state',
+          'open',
+          '--json',
+          'number,url,isDraft,baseRefName',
+          '--limit',
+          '20',
+        ],
+        20_000,
+      );
+      if (listRes.exitCode !== 0 && preview.reviewRequiredForReadyPr && !preview.shaMatchesReview) {
+        const detail = sanitizePrCliOutput(
+          listRes.stderr || listRes.stdout || 'gh pr list failed',
+        );
+        throw new DaemonHttpError(
+          502,
+          'GH_PR_LIST_FAILED',
+          `Could not verify existing open PR state before pushing unreviewed commits: ${detail}`,
+        );
+      }
+
+      const openPrs = listRes.exitCode === 0 ? parseGhPrListJson(listRes.stdout) : [];
+      const hasOpenReadyPr = openPrs.some((pr) => !pr.isDraft);
+      if (hasOpenReadyPr && preview.reviewRequiredForReadyPr && !preview.shaMatchesReview) {
+        throw new DaemonHttpError(
+          409,
+          'PR_REVIEW_REQUIRED',
+          'An open non-draft PR already exists for this branch. Pushing unreviewed commits to a ready PR is blocked even when draft=true; complete review for the current HEAD SHA first.',
+        );
+      }
+
+      let existingPr =
+        openPrs.find((pr) => pr.baseRefName === baseBranch) ??
+        openPrs.find((pr) => pr.baseRefName === undefined);
+      let alreadyExisted = Boolean(existingPr);
+
+      // 2. Re-verify clean worktree & immutable branch tip right before pushing so concurrent
+      //    edits or commits cannot slip past verification/review or mismatch prHeadSha.
+      if (preview.worktreePath) {
+        const freshStatusRes = await this.runLocalGit(
+          preview.worktreePath,
+          ['status', '--porcelain'],
+          10_000,
+        );
+        if (freshStatusRes.exitCode !== 0 || freshStatusRes.stdout.trim().length > 0) {
+          throw new DaemonHttpError(
+            409,
+            'WORKTREE_DIRTY',
+            'Task worktree became dirty before push. Commit or stash changes and retry.',
+          );
+        }
+      }
+      const freshHeadRes = await this.runLocalGit(
+        workspace.repoPath,
+        ['rev-parse', '--verify', `refs/heads/${preview.sourceBranch}`],
+        10_000,
+      );
+      const freshHeadSha =
+        freshHeadRes.exitCode === 0 ? freshHeadRes.stdout.trim().toLowerCase() : '';
+      if (!freshHeadSha || freshHeadSha !== preview.headSha.toLowerCase()) {
+        throw new DaemonHttpError(
+          409,
+          'SHA_MISMATCH',
+          `Branch ${preview.sourceBranch} moved before push (expected ${preview.headSha}, actual ${freshHeadSha || 'unknown'}). Re-inspect PR preview before exporting.`,
+          { expectedHeadSha: preview.headSha, actualHeadSha: freshHeadSha || undefined },
+        );
+      }
+
+      // 3. Explicit human-confirmed push pinned to the immutable commit SHA object (never a
+      //    floating branch refspec, never pane shim, never --force).
+      const refspec = `${preview.headSha}:refs/heads/${preview.sourceBranch}`;
       const pushRes = await this.runGit(
         workspace.repoPath,
-        ['push', '-u', '--', remote, refspec],
+        ['push', '--', remote, refspec],
         60_000,
       );
       if (pushRes.exitCode !== 0) {
@@ -640,48 +902,55 @@ export class PrExporter {
         throw new DaemonHttpError(502, 'GIT_PUSH_FAILED', `git push failed: ${detail}`);
       }
 
-      // 2. Check if an open PR already exists for this branch (idempotent backfill/update)
-      const listRes = await this.runGh(
+      // Best-effort upstream tracking only if the local branch tip did not move during push.
+      const postPushHeadRes = await this.runLocalGit(
         workspace.repoPath,
-        [
-          'pr',
-          'list',
-          '--head',
-          preview.sourceBranch,
-          '--base',
-          baseBranch,
-          '--state',
-          'open',
-          '--json',
-          'number,url,isDraft',
-          '--limit',
-          '1',
-        ],
-        20_000,
+        ['rev-parse', '--verify', `refs/heads/${preview.sourceBranch}`],
+        10_000,
       );
-      let existingPr = listRes.exitCode === 0 ? parseGhPrJson(listRes.stdout) : undefined;
-      let alreadyExisted = Boolean(existingPr);
+      if (
+        postPushHeadRes.exitCode === 0 &&
+        postPushHeadRes.stdout.trim().toLowerCase() === preview.headSha.toLowerCase()
+      ) {
+        await this.runLocalGit(
+          workspace.repoPath,
+          ['config', '--local', `branch.${preview.sourceBranch}.remote`, remote],
+          5_000,
+        );
+        await this.runLocalGit(
+          workspace.repoPath,
+          [
+            'config',
+            '--local',
+            `branch.${preview.sourceBranch}.merge`,
+            `refs/heads/${preview.sourceBranch}`,
+          ],
+          5_000,
+        );
+      }
 
       let prUrl: string | undefined = existingPr?.url;
       let prNumber: number | undefined = existingPr?.number;
       let effectiveDraft: boolean = existingPr ? existingPr.isDraft : isDraft;
 
       if (!existingPr) {
-        // 3. Create new PR via gh pr create
+        // 4. Create new PR via gh pr create, passing body over stdin (--body-file -)
+        //    to avoid Windows 32KB command-line length limits.
         const createArgs = [
           'pr',
           'create',
+          ...repoArgs,
           '--base',
           baseBranch,
           '--head',
           preview.sourceBranch,
           '--title',
           title,
-          '--body',
-          body,
+          '--body-file',
+          '-',
           ...(isDraft ? ['--draft'] : []),
         ];
-        const createRes = await this.runGh(workspace.repoPath, createArgs, 30_000);
+        const createRes = await this.runGh(workspace.repoPath, createArgs, 30_000, body);
         if (createRes.exitCode === 0) {
           prUrl = extractPrUrlFromOutput(createRes.stdout);
           prNumber = prUrl ? extractPrNumberFromUrl(prUrl) : undefined;
@@ -689,7 +958,7 @@ export class PrExporter {
           if (!prUrl) {
             const viewRes = await this.runGh(
               workspace.repoPath,
-              ['pr', 'view', preview.sourceBranch, '--json', 'number,url,isDraft'],
+              ['pr', 'view', preview.sourceBranch, ...repoArgs, '--json', 'number,url,isDraft'],
               20_000,
             );
             const viewed = viewRes.exitCode === 0 ? parseGhPrJson(viewRes.stdout) : undefined;
@@ -704,7 +973,7 @@ export class PrExporter {
           if (/already exists/i.test(combinedErr)) {
             const viewRes = await this.runGh(
               workspace.repoPath,
-              ['pr', 'view', preview.sourceBranch, '--json', 'number,url,isDraft'],
+              ['pr', 'view', preview.sourceBranch, ...repoArgs, '--json', 'number,url,isDraft'],
               20_000,
             );
             existingPr = viewRes.exitCode === 0 ? parseGhPrJson(viewRes.stdout) : undefined;

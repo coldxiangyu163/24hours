@@ -1095,6 +1095,87 @@ export async function runCli(
         return data.deleted ? 0 : 1;
       }
 
+      if (sub === 'pr' || sub === 'export-pr') {
+        // HARD GUARDRAIL: Never permit PR export (`git push`) from ANY 24hours-managed pane
+        // (including Dev, Review, and Advisor). Must fail locally BEFORE resolveWorkspaceId
+        // or any HTTP call (even when TWENTYFOUR_WORKSPACE_ID is unset or -w uses a name).
+        const inManagedPane =
+          Boolean(env[HOOK_ENV_VARS.PANE_ID]?.trim()) ||
+          Boolean(env[HOOK_ENV_VARS.HOOK_TOKEN]?.trim()) ||
+          env[HOOK_ENV_VARS.BLOCK_PUSH]?.trim() === '1' ||
+          env[HOOK_ENV_VARS.BLOCK_GIT_PUSH]?.trim() === '1';
+        if (inManagedPane) {
+          throw new CliUsageError(
+            `[${PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE}] "24h tasks pr" is strictly forbidden inside 24hours-managed panes (including Dev, Review, and Advisor). Run it manually from an external human terminal or use the desktop UI.`,
+          );
+        }
+
+        const taskRef = rest[1];
+        if (!taskRef) {
+          throw new CliUsageError(
+            'Usage: 24h tasks pr <id|#N> [--remote origin] [--base main] [--draft] [--title <t>] [--body <b>] [--sha <sha>] --confirm-push',
+          );
+        }
+
+        const confirmed = getBoolOption(options, 'confirm-push') || getBoolOption(options, 'yes');
+        if (!confirmed) {
+          throw new CliUsageError(
+            'Refusing to push branch and export GitHub PR without explicit --confirm-push (or --yes).',
+          );
+        }
+
+        const remote = getStringOption(options, 'remote')?.trim();
+        const baseBranch = getStringOption(options, 'base')?.trim();
+        const title = getStringOption(options, 'title')?.trim();
+        const bodyText = getStringOption(options, 'body');
+        const draft = getBoolOption(options, 'draft');
+        let expectedHeadSha = getStringOption(options, 'sha')?.trim();
+
+        if (remote !== undefined && !isValidGitRemoteName(remote)) {
+          throw new CliUsageError(`Invalid --remote "${remote}".`);
+        }
+        if (baseBranch !== undefined && !isValidGitBranchRefName(baseBranch)) {
+          throw new CliUsageError(`Invalid --base "${baseBranch}".`);
+        }
+        if (expectedHeadSha !== undefined && !isGitSha(expectedHeadSha)) {
+          throw new CliUsageError(
+            `Invalid --sha "${expectedHeadSha}". Expected a 7-40 character hex Git SHA.`,
+          );
+        }
+
+        const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
+
+        if (expectedHeadSha === undefined) {
+          const qs = new URLSearchParams();
+          if (remote) qs.set('remote', remote);
+          if (baseBranch) qs.set('base', baseBranch);
+          const query = qs.size > 0 ? `?${qs.toString()}` : '';
+          const previewRes = await client.request<PrPreviewResponse>(
+            'GET',
+            `${API_ROUTES.taskPrPreview(workspaceId, taskRef)}${query}`,
+          );
+          expectedHeadSha = previewRes.preview.headSha;
+        }
+
+        const payload: ExportTaskPrRequest = {
+          expectedHeadSha,
+          ...(remote ? { remote } : {}),
+          ...(baseBranch ? { baseBranch } : {}),
+          ...(title ? { title } : {}),
+          ...(bodyText !== undefined ? { body: bodyText } : {}),
+          ...(draft ? { draft: true } : {}),
+          confirmHumanApproval: true,
+        };
+
+        const data = await client.request<ExportPrResponse>(
+          'POST',
+          API_ROUTES.taskExportPr(workspaceId, taskRef),
+          payload,
+        );
+        printOutput(globals.json, data, formatPrExportResult(data.result));
+        return data.result.ok ? 0 : 1;
+      }
+
       const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
 
       if (sub === 'list') {
@@ -1495,84 +1576,6 @@ export async function runCli(
         );
         printOutput(globals.json, data, formatPrPreview(data.preview));
         return 0;
-      }
-
-      if (sub === 'pr' || sub === 'export-pr') {
-        // HARD GUARDRAIL: Never permit PR export (`git push`) from ANY 24hours-managed pane
-        // (including Dev, Review, and Advisor). Must fail locally before any HTTP call.
-        const inManagedPane =
-          Boolean(env[HOOK_ENV_VARS.PANE_ID]?.trim()) ||
-          Boolean(env[HOOK_ENV_VARS.HOOK_TOKEN]?.trim()) ||
-          env[HOOK_ENV_VARS.BLOCK_PUSH]?.trim() === '1' ||
-          env[HOOK_ENV_VARS.BLOCK_GIT_PUSH]?.trim() === '1';
-        if (inManagedPane) {
-          throw new CliUsageError(
-            `[${PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE}] "24h tasks pr" is strictly forbidden inside 24hours-managed panes (including Dev, Review, and Advisor). Run it manually from an external human terminal or use the desktop UI.`,
-          );
-        }
-
-        const taskRef = rest[1];
-        if (!taskRef) {
-          throw new CliUsageError(
-            'Usage: 24h tasks pr <id|#N> [--remote origin] [--base main] [--draft] [--title <t>] [--body <b>] [--sha <sha>] --confirm-push',
-          );
-        }
-
-        const confirmed = getBoolOption(options, 'confirm-push') || getBoolOption(options, 'yes');
-        if (!confirmed) {
-          throw new CliUsageError(
-            'Refusing to push branch and export GitHub PR without explicit --confirm-push (or --yes).',
-          );
-        }
-
-        const remote = getStringOption(options, 'remote')?.trim();
-        const baseBranch = getStringOption(options, 'base')?.trim();
-        const title = getStringOption(options, 'title')?.trim();
-        const bodyText = getStringOption(options, 'body');
-        const draft = getBoolOption(options, 'draft');
-        let expectedHeadSha = getStringOption(options, 'sha')?.trim();
-
-        if (remote !== undefined && !isValidGitRemoteName(remote)) {
-          throw new CliUsageError(`Invalid --remote "${remote}".`);
-        }
-        if (baseBranch !== undefined && !isValidGitBranchRefName(baseBranch)) {
-          throw new CliUsageError(`Invalid --base "${baseBranch}".`);
-        }
-        if (expectedHeadSha !== undefined) {
-          if (!isGitSha(expectedHeadSha)) {
-            throw new CliUsageError(
-              `Invalid --sha "${expectedHeadSha}". Expected a 7-40 character hex Git SHA.`,
-            );
-          }
-        } else {
-          const qs = new URLSearchParams();
-          if (remote) qs.set('remote', remote);
-          if (baseBranch) qs.set('base', baseBranch);
-          const query = qs.size > 0 ? `?${qs.toString()}` : '';
-          const previewRes = await client.request<PrPreviewResponse>(
-            'GET',
-            `${API_ROUTES.taskPrPreview(workspaceId, taskRef)}${query}`,
-          );
-          expectedHeadSha = previewRes.preview.headSha;
-        }
-
-        const payload: ExportTaskPrRequest = {
-          expectedHeadSha,
-          ...(remote ? { remote } : {}),
-          ...(baseBranch ? { baseBranch } : {}),
-          ...(title ? { title } : {}),
-          ...(bodyText !== undefined ? { body: bodyText } : {}),
-          ...(draft ? { draft: true } : {}),
-          confirmHumanApproval: true,
-        };
-
-        const data = await client.request<ExportPrResponse>(
-          'POST',
-          API_ROUTES.taskExportPr(workspaceId, taskRef),
-          payload,
-        );
-        printOutput(globals.json, data, formatPrExportResult(data.result));
-        return data.result.ok ? 0 : 1;
       }
 
       throw new CliUsageError(

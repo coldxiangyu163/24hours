@@ -17,8 +17,10 @@ import {
   type VerifyCommand,
   type WsBoardUpdatedEvent,
 } from '@24hours/shared';
+import { execFileCapture } from '../src/execUtil.js';
 import { LATEST_SCHEMA_VERSION, openDaemonDatabase } from '../src/db.js';
 import {
+  parseGitHubRepoSlug,
   parseGitRemotesOutput,
   sanitizePrCliOutput,
   startDaemonServer,
@@ -31,6 +33,7 @@ interface RecordedPrCommand {
   args: string[];
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  input?: string;
 }
 
 const handles: DaemonServerHandle[] = [];
@@ -72,6 +75,7 @@ interface MockPrRunnerBehavior {
   ghCreateStderr?: string;
   ghViewExitCode?: number;
   ghViewStdout?: string;
+  onGhList?: () => void;
 }
 
 function createMockPrRunner(
@@ -81,7 +85,7 @@ function createMockPrRunner(
   commands: RecordedPrCommand[];
   setBehavior: (patch: Partial<MockPrRunnerBehavior>) => void;
 } {
-  const state: Required<MockPrRunnerBehavior> = {
+  const state: Omit<Required<MockPrRunnerBehavior>, 'onGhList'> & { onGhList?: () => void } = {
     remotesOutput: [
       'origin\thttps://user:secret_token@github.com/acme/demo.git (fetch)',
       'origin\thttps://user:secret_token@github.com/acme/demo.git (push)',
@@ -108,7 +112,13 @@ function createMockPrRunner(
   const commands: RecordedPrCommand[] = [];
 
   const runner: PrCommandRunner = async (binary, args, opts) => {
-    commands.push({ binary, args: [...args], cwd: opts.cwd, env: opts.env });
+    commands.push({
+      binary,
+      args: [...args],
+      cwd: opts.cwd,
+      env: opts.env,
+      ...(opts.input !== undefined ? { input: opts.input } : {}),
+    });
 
     const isGh = /(?:^|[\\/])gh(?:\.exe)?$/i.test(binary);
     if (!isGh && args[0] === 'remote' && args[1] === '-v') {
@@ -139,6 +149,7 @@ function createMockPrRunner(
       };
     }
     if (isGh && args[0] === 'pr' && args[1] === 'list') {
+      state.onGhList?.();
       return {
         exitCode: state.ghListExitCode,
         stdout: state.ghListStdout,
@@ -715,36 +726,48 @@ describe('GitHub PR export bypass (offline mocked runner + dual-layer managed-pa
       });
       expect(readyBody.task.prCreatedAt).toBeTruthy();
 
-      // Verify exact git push command and sanitized environment
+      // Verify exact immutable-SHA git push command, sanitized env, and local upstream config
       const pushCmd = mock.commands.find((c) => c.args[0] === 'push');
       expect(pushCmd).toBeDefined();
       expect(pushCmd!.args).toEqual([
         'push',
-        '-u',
         '--',
         'origin',
-        `refs/heads/${branchName}:refs/heads/${branchName}`,
+        `${headSha}:refs/heads/${branchName}`,
       ]);
       expect(pushCmd!.env?.GIT_TERMINAL_PROMPT).toBe('0');
       expect(pushCmd!.env?.GH_PROMPT_DISABLED).toBe('1');
       expect(pushCmd!.env?.[HOOK_ENV_VARS.BLOCK_PUSH]).toBeUndefined();
       expect(pushCmd!.env?.[HOOK_ENV_VARS.PANE_ID]).toBeUndefined();
+      expect(git(workspace.repoPath, ['config', '--local', '--get', `branch.${branchName}.remote`])).toBe(
+        'origin',
+      );
+      expect(git(workspace.repoPath, ['config', '--local', '--get', `branch.${branchName}.merge`])).toBe(
+        `refs/heads/${branchName}`,
+      );
 
-      // Verify gh pr create arguments (ready PR -> no --draft)
+      // Verify gh pr list & gh pr create include --repo acme/demo and pass body over stdin (--body-file -)
+      const listCmd = mock.commands.find((c) => c.args[0] === 'pr' && c.args[1] === 'list');
+      expect(listCmd?.args).toContain('--repo');
+      expect(listCmd?.args).toContain('acme/demo');
+
       const createCmd = mock.commands.find((c) => c.args[0] === 'pr' && c.args[1] === 'create');
       expect(createCmd).toBeDefined();
       expect(createCmd!.args).toEqual([
         'pr',
         'create',
+        '--repo',
+        'acme/demo',
         '--base',
         'main',
         '--head',
         branchName,
         '--title',
         'Custom PR Title',
-        '--body',
-        'Custom PR Body',
+        '--body-file',
+        '-',
       ]);
+      expect(createCmd!.input).toBe('Custom PR Body');
 
       // Verify persisted task & pr_exported TaskEvent
       const storedTask: Task | undefined = daemon.store.getTask(task.id);
@@ -878,5 +901,263 @@ describe('GitHub PR export bypass (offline mocked runner + dual-layer managed-pa
     });
     // Previously persisted valid PR #105 remains intact
     expect(daemon.store.getTask(task.id)?.prUrl).toBe('https://github.com/acme/demo/pull/105');
+  });
+
+  it('parses GitHub/GHE remote slugs safely and passes --repo to gh pr list/create/view across multi-remote setups', async () => {
+    expect(parseGitHubRepoSlug('https://github.com/acme/demo.git')).toBe('acme/demo');
+    expect(parseGitHubRepoSlug('https://<redacted>@github.com/acme/demo')).toBe('acme/demo');
+    expect(parseGitHubRepoSlug('ssh://git@github.com:22/acme/demo.git')).toBe('acme/demo');
+    expect(parseGitHubRepoSlug('git@github.com:acme/demo.git')).toBe('acme/demo');
+    expect(parseGitHubRepoSlug('https://ghe.internal.example/org-1/repo.app.git')).toBe(
+      'ghe.internal.example/org-1/repo.app',
+    );
+    expect(parseGitHubRepoSlug('git@ghe.corp.example:org-1/repo.app.git')).toBe(
+      'ghe.corp.example/org-1/repo.app',
+    );
+    // Reject flag injection, extra segments, queries, and local paths
+    expect(parseGitHubRepoSlug('https://github.com/-evil/demo.git')).toBeUndefined();
+    expect(parseGitHubRepoSlug('git@-evil.com:org/demo.git')).toBeUndefined();
+    expect(parseGitHubRepoSlug('https://github.com/acme/demo/extra')).toBeUndefined();
+    expect(parseGitHubRepoSlug('https://github.com/acme/demo?foo=bar')).toBeUndefined();
+    expect(parseGitHubRepoSlug('/tmp/local-bare.git')).toBeUndefined();
+    expect(parseGitHubRepoSlug('file:///tmp/acme/demo.git')).toBeUndefined();
+
+    const { daemon, workspace, task, branchName, headSha, mock } = await setupTaskFixture({
+      runnerBehavior: {
+        remotesOutput: [
+          'origin\thttps://github.com/fork-user/demo.git (fetch)',
+          'origin\thttps://github.com/fork-user/demo.git (push)',
+          'upstream\tgit@ghe.corp.example:upstream-org/demo.git (fetch)',
+          'upstream\tgit@ghe.corp.example:upstream-org/demo.git (push)',
+        ].join('\n'),
+        ghCreateExitCode: 1,
+        ghCreateStdout: '',
+        ghCreateStderr: 'a pull request already exists',
+        ghViewStdout: JSON.stringify({
+          number: 88,
+          url: 'https://ghe.corp.example/upstream-org/demo/pull/88',
+          isDraft: false,
+        }),
+      },
+    });
+
+    const res = await fetch(`${daemon.url}${API_ROUTES.taskExportPr(workspace.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedHeadSha: headSha,
+        confirmHumanApproval: true,
+        remote: 'upstream',
+        baseBranch: 'main',
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as ExportPrResponse;
+    expect(body.result.remote).toBe('upstream');
+    expect(body.result.prUrl).toBe('https://ghe.corp.example/upstream-org/demo/pull/88');
+
+    const pushCmd = mock.commands.find((c) => c.args[0] === 'push');
+    expect(pushCmd?.args).toEqual(['push', '--', 'upstream', `${headSha}:refs/heads/${branchName}`]);
+
+    const listCmd = mock.commands.find((c) => c.args[0] === 'pr' && c.args[1] === 'list');
+    const createCmd = mock.commands.find((c) => c.args[0] === 'pr' && c.args[1] === 'create');
+    const viewCmd = mock.commands.find((c) => c.args[0] === 'pr' && c.args[1] === 'view');
+    for (const cmd of [listCmd, createCmd, viewCmd]) {
+      expect(cmd).toBeDefined();
+      const idx = cmd!.args.indexOf('--repo');
+      expect(idx).toBeGreaterThan(-1);
+      expect(cmd!.args[idx + 1]).toBe('ghe.corp.example/upstream-org/demo');
+    }
+  });
+
+  it('re-checks clean worktree and exact branch tip before pushing so concurrent commits or dirty edits abort with 409 and zero git push', async () => {
+    // 1. Concurrent new commit arrives right before git push -> 409 SHA_MISMATCH, zero git push
+    const f1 = await setupTaskFixture();
+    f1.mock.setBehavior({
+      onGhList: () => {
+        writeFileSync(join(f1.worktreePath, 'sneaky.ts'), 'export const sneaky = 1;\n', 'utf8');
+        git(f1.worktreePath, ['add', 'sneaky.ts']);
+        git(f1.worktreePath, ['commit', '-m', 'unverified concurrent commit']);
+      },
+    });
+    const movedRes = await fetch(
+      `${f1.daemon.url}${API_ROUTES.taskExportPr(f1.workspace.id, f1.task.id)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedHeadSha: f1.headSha, confirmHumanApproval: true }),
+      },
+    );
+    expect(movedRes.status).toBe(409);
+    expect((await movedRes.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: 'SHA_MISMATCH' },
+    });
+    expect(f1.mock.commands.some((c) => c.args[0] === 'push')).toBe(false);
+
+    // 2. Concurrent dirty file arrives right before git push -> 409 WORKTREE_DIRTY, zero git push
+    const f2 = await setupTaskFixture();
+    f2.mock.setBehavior({
+      onGhList: () => {
+        writeFileSync(join(f2.worktreePath, 'dirty-race.tmp'), 'uncommitted', 'utf8');
+      },
+    });
+    const dirtyRaceRes = await fetch(
+      `${f2.daemon.url}${API_ROUTES.taskExportPr(f2.workspace.id, f2.task.id)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedHeadSha: f2.headSha, confirmHumanApproval: true }),
+      },
+    );
+    expect(dirtyRaceRes.status).toBe(409);
+    expect((await dirtyRaceRes.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: 'WORKTREE_DIRTY' },
+    });
+    expect(f2.mock.commands.some((c) => c.args[0] === 'push')).toBe(false);
+  });
+
+  it('blocks unreviewed draft=true push BEFORE git push with 409 PR_REVIEW_REQUIRED when an open non-draft PR already exists, while allowing updates to an existing draft PR', async () => {
+    const { daemon, workspace, task, headSha, mock } = await setupTaskFixture({
+      withReviewPane: true,
+      runnerBehavior: {
+        ghListStdout: JSON.stringify([
+          {
+            number: 55,
+            url: 'https://github.com/acme/demo/pull/55',
+            isDraft: false,
+            baseRefName: 'main',
+          },
+        ]),
+      },
+    });
+
+    const exportUrl = `${daemon.url}${API_ROUTES.taskExportPr(workspace.id, task.id)}`;
+
+    // Unreviewed HEAD + draft: true + existing open ready PR -> blocked BEFORE git push!
+    const blockedRes = await fetch(exportUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedHeadSha: headSha,
+        confirmHumanApproval: true,
+        draft: true,
+      }),
+    });
+    expect(blockedRes.status).toBe(409);
+    expect((await blockedRes.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: 'PR_REVIEW_REQUIRED' },
+    });
+    expect(mock.commands.some((c) => c.args[0] === 'push')).toBe(false);
+    expect(daemon.store.getTask(task.id)?.prUrl).toBeUndefined();
+
+    // Existing open PR is STILL a draft (isDraft: true) -> draft: true push succeeds cleanly!
+    mock.commands.length = 0;
+    mock.setBehavior({
+      ghListStdout: JSON.stringify([
+        {
+          number: 56,
+          url: 'https://github.com/acme/demo/pull/56',
+          isDraft: true,
+          baseRefName: 'main',
+        },
+      ]),
+    });
+    const allowedDraftRes = await fetch(exportUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedHeadSha: headSha,
+        confirmHumanApproval: true,
+        draft: true,
+      }),
+    });
+    expect(allowedDraftRes.status).toBe(200);
+    expect(mock.commands.some((c) => c.args[0] === 'push')).toBe(true);
+    const allowedBody = (await allowedDraftRes.json()) as ExportPrResponse;
+    expect(allowedBody.result).toMatchObject({
+      ok: true,
+      prNumber: 56,
+      draft: true,
+      alreadyExisted: true,
+    });
+  });
+
+  it('computes ahead/behind against custom local or remote-tracking baseBranch and pipes large >40KB PR bodies via stdin (--body-file -)', async () => {
+    const { daemon, workspace, task, headSha, mock } = await setupTaskFixture();
+    const previewUrl = `${daemon.url}${API_ROUTES.taskPrPreview(workspace.id, task.id)}`;
+    const exportUrl = `${daemon.url}${API_ROUTES.taskExportPr(workspace.id, task.id)}`;
+
+    // 1. Local custom baseBranch at exact same commit as headSha -> aheadCount=0 & 409 NO_COMMITS_AHEAD
+    git(workspace.repoPath, ['branch', 'release', headSha]);
+    const relPreview = (await (await fetch(`${previewUrl}?base=release`)).json()) as PrPreviewResponse;
+    expect(relPreview.preview.baseBranch).toBe('release');
+    expect(relPreview.preview.aheadCount).toBe(0);
+    expect(relPreview.preview.behindCount).toBe(0);
+    expect(relPreview.preview.canExport).toBe(false);
+    expect(relPreview.preview.canExportDraft).toBe(false);
+
+    const relExport = await fetch(exportUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedHeadSha: headSha,
+        confirmHumanApproval: true,
+        baseBranch: 'release',
+      }),
+    });
+    expect(relExport.status).toBe(409);
+    expect((await relExport.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: 'NO_COMMITS_AHEAD' },
+    });
+
+    // 2. Remote-tracking ref refs/remotes/origin/develop ahead of main on a sibling commit
+    const mainSha = git(workspace.repoPath, ['rev-parse', 'refs/heads/main']);
+    git(workspace.repoPath, ['checkout', '-b', 'tmp-develop', mainSha]);
+    writeFileSync(join(workspace.repoPath, 'dev-only.txt'), 'develop branch\n', 'utf8');
+    git(workspace.repoPath, ['add', 'dev-only.txt']);
+    git(workspace.repoPath, ['commit', '-m', 'develop commit']);
+    const devSha = git(workspace.repoPath, ['rev-parse', 'HEAD']);
+    git(workspace.repoPath, ['checkout', 'main']);
+    git(workspace.repoPath, ['update-ref', 'refs/remotes/origin/develop', devSha]);
+    git(workspace.repoPath, ['branch', '-D', 'tmp-develop']);
+
+    const devPreview = (
+      await (await fetch(`${previewUrl}?remote=origin&base=develop`)).json()
+    ) as PrPreviewResponse;
+    expect(devPreview.preview.aheadCount).toBe(1);
+    expect(devPreview.preview.behindCount).toBe(1);
+    expect(devPreview.preview.canExport).toBe(true);
+
+    // 3. Large >40KB PR body passed via stdin (--body-file -), never in argv, plus real execFileCapture stdin check
+    const largeBody = `## Large Report\n\n${'A'.repeat(40_000)}`;
+    const largeRes = await fetch(exportUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedHeadSha: headSha,
+        confirmHumanApproval: true,
+        baseBranch: 'develop',
+        body: largeBody,
+      }),
+    });
+    expect(largeRes.status).toBe(200);
+    const createCmd = mock.commands.find((c) => c.args[0] === 'pr' && c.args[1] === 'create');
+    expect(createCmd?.args).toContain('--body-file');
+    expect(createCmd?.args).toContain('-');
+    expect(createCmd?.args).not.toContain('--body');
+    expect(createCmd?.args.join(' ').length).toBeLessThan(1024);
+    expect(createCmd?.input).toBe(largeBody);
+
+    // Real child-process stdin test via execFileCapture (100% local, zero network)
+    const stdinCheck = await execFileCapture(
+      process.execPath,
+      [
+        '-e',
+        'let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>process.stdout.write(String(d.length)));',
+      ],
+      { input: largeBody, timeoutMs: 10_000 },
+    );
+    expect(stdinCheck.exitCode).toBe(0);
+    expect(stdinCheck.stdout).toBe(String(largeBody.length));
   });
 });

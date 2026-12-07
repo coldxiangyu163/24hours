@@ -274,10 +274,28 @@ describe('GitHub PR export bilingual UI & safe badge rendering', () => {
     expect(byId<HTMLTextAreaElement>('pr-export-body').value).toContain('Auto summary body');
     expect(byId('pr-export-confirm-box').textContent).toContain('24h/pr-export');
 
-    // Edit remote, base, title, body, and toggle Draft PR
+    // Edit remote (triggers preview refresh), base (triggers preview refresh on blur), title, body, and toggle Draft PR
     await act(async () => {
       setInputValue(byId<HTMLSelectElement>('pr-export-remote'), 'upstream');
-      setInputValue(byId<HTMLInputElement>('pr-export-base'), 'develop');
+    });
+    await flush();
+    expect(getPrSpy).toHaveBeenLastCalledWith('ws-1', 'task-pr-1', {
+      remote: 'upstream',
+      base: 'main',
+    });
+
+    await act(async () => {
+      const baseInput = byId<HTMLInputElement>('pr-export-base');
+      setInputValue(baseInput, 'develop');
+      baseInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    await flush();
+    expect(getPrSpy).toHaveBeenLastCalledWith('ws-1', 'task-pr-1', {
+      remote: 'upstream',
+      base: 'develop',
+    });
+
+    await act(async () => {
       setInputValue(byId<HTMLInputElement>('pr-export-title'), 'Draft: PR export bypass');
       setInputValue(byId<HTMLTextAreaElement>('pr-export-body'), 'Edited PR summary');
       byId<HTMLInputElement>('pr-export-draft').click();
@@ -503,5 +521,110 @@ describe('GitHub PR export bilingual UI & safe badge rendering', () => {
     // 5. Bilingual translations exist symmetrically for pr_exported & PR section
     expect(translate('en', 'board.event.pr_exported')).toBe('PR exported');
     expect(translate('zh-CN', 'board.event.pr_exported')).toBe('已导出 PR');
+  });
+
+  it('bounds PR export footer/panel with vertical scroll, refreshes unedited body on base change while preserving manual edits, and ignores stale in-flight previews across task switches', async () => {
+    const task1 = makeTask({ id: 'task-pr-1', title: 'Task One' });
+    const task2 = makeTask({ id: 'task-pr-2', title: 'Task Two', branchName: '24h/task-two' });
+
+    vi.spyOn(apiClient, 'getMergePreview').mockImplementation(async (_ws, tid) => ({
+      preview: makeMergePreview({ taskId: tid }),
+    }));
+
+    let resolveStaleTask1!: (value: { preview: PrPreview }) => void;
+    const getPrSpy = vi.spyOn(apiClient, 'getTaskPrPreview');
+    getPrSpy.mockResolvedValueOnce({
+      preview: makePrPreview({
+        baseBranch: 'main',
+        suggestedTitle: 'Initial Title',
+        suggestedBody: 'Initial auto body (main)',
+      }),
+    });
+
+    await act(async () => {
+      root.render(createElement(MergeGateCard, { workspaceId: 'ws-1', task: task1 }));
+    });
+    await flush();
+
+    // Open PR panel and verify bounded vertical scroll classes on footer & panel
+    await act(async () => {
+      byId('pr-export-toggle').click();
+    });
+    await flush();
+
+    expect(byId('merge-gate-footer').className).toContain('max-h-[65vh]');
+    expect(byId('merge-gate-footer').className).toContain('overflow-y-auto');
+    expect(byId('pr-export-panel').className).toContain('max-h-[52vh]');
+    expect(byId('pr-export-panel').className).toContain('overflow-y-auto');
+    expect(byId<HTMLTextAreaElement>('pr-export-body').value).toBe('Initial auto body (main)');
+
+    // Change base branch while body is UNEDITED -> refreshes preview with { remote, base } and updates auto body
+    getPrSpy.mockResolvedValueOnce({
+      preview: makePrPreview({
+        baseBranch: 'release',
+        suggestedTitle: 'Initial Title',
+        suggestedBody: 'Refreshed auto body (release)',
+      }),
+    });
+    await act(async () => {
+      const baseInput = byId<HTMLInputElement>('pr-export-base');
+      setInputValue(baseInput, 'release');
+      baseInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    await flush();
+
+    expect(getPrSpy).toHaveBeenLastCalledWith('ws-1', 'task-pr-1', {
+      remote: 'origin',
+      base: 'release',
+    });
+    expect(byId<HTMLTextAreaElement>('pr-export-body').value).toBe('Refreshed auto body (release)');
+
+    // Manually edit body, then click Refresh -> passes { remote, base } and preserves user's manual body
+    await act(async () => {
+      setInputValue(byId<HTMLTextAreaElement>('pr-export-body'), 'Hand-edited PR notes');
+    });
+    getPrSpy.mockResolvedValueOnce({
+      preview: makePrPreview({
+        baseBranch: 'release',
+        suggestedTitle: 'Initial Title',
+        suggestedBody: 'Server regenerated body',
+      }),
+    });
+    await act(async () => {
+      byId('pr-export-refresh').click();
+    });
+    await flush();
+    expect(getPrSpy).toHaveBeenLastCalledWith('ws-1', 'task-pr-1', {
+      remote: 'origin',
+      base: 'release',
+    });
+    expect(byId<HTMLTextAreaElement>('pr-export-body').value).toBe('Hand-edited PR notes');
+
+    // Start an in-flight refresh on task1, switch to task2 before it resolves -> stale response is ignored
+    getPrSpy.mockImplementationOnce(
+      () =>
+        new Promise<{ preview: PrPreview }>((resolve) => {
+          resolveStaleTask1 = resolve;
+        }),
+    );
+    await act(async () => {
+      byId('pr-export-refresh').click();
+    });
+    await act(async () => {
+      root.render(createElement(MergeGateCard, { workspaceId: 'ws-1', task: task2 }));
+    });
+    await flush();
+
+    // Resolve stale task1 preview -> task2 must remain closed & unpolluted
+    await act(async () => {
+      resolveStaleTask1({
+        preview: makePrPreview({
+          taskId: 'task-pr-1',
+          suggestedTitle: 'STALE TASK 1 TITLE',
+        }),
+      });
+      await Promise.resolve();
+    });
+    expect(query('pr-export-panel')).toBeNull();
   });
 });

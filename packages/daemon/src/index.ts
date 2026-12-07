@@ -35,6 +35,7 @@ export {
 export {
   PrExporter,
   buildSuggestedPrContent,
+  parseGitHubRepoSlug,
   parseGitRemotesOutput,
   sanitizePrCliOutput,
   type PrCommandRunner,

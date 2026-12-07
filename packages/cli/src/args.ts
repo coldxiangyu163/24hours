@@ -73,9 +73,6 @@ const COMMAND_MULTI_VALUE_FLAGS = new Set([
   '--attach',
   '--events',
   '--alert-kinds',
-  '--remote',
-  '--base',
-  '--body',
 ]);
 
 const COMMAND_BOOLEAN_FLAGS = new Set([
