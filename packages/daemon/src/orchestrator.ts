@@ -1,8 +1,12 @@
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import {
+  DEFAULT_DRAFT_WAIT_MS,
   DEFAULT_MAX_REVIEW_ROUNDS,
+  DEFAULT_MERGE_AUTHORITY,
   DEFAULT_REVIEW_MODE,
   buildHandoffLanguageReminder,
+  isDraftShieldActive,
   isPaneBlockedForAutomatedDelivery,
   shouldEscalateReview,
   type AgentLanguage,
@@ -11,6 +15,7 @@ import {
   type CreateHandoffResponse,
   type HandoffEvent,
   type HandoffKind,
+  type MergeAuthority,
   type PaneConfig,
   type RecordReviewRequest,
   type RecordReviewResponse,
@@ -41,6 +46,33 @@ export interface OrchestratorCallbacks {
   onHandoffCreated?: (workspaceId: string, handoff: HandoffEvent) => void;
   onAlertCreated?: (workspaceId: string, alert: Alert) => void;
   onAlertUpdated?: (workspaceId: string, alert: Alert) => void;
+}
+
+export interface WorkspaceWorkflowChange {
+  reason:
+    | 'workspace_policy_updated'
+    | 'pane_created'
+    | 'pane_updated'
+    | 'pane_deleted'
+    | 'manual';
+  previousReviewMode?: ReviewMode;
+  previousMergeAuthority?: MergeAuthority;
+  previousMaxReviewRounds?: number;
+  changedPane?: {
+    id: string;
+    name: string;
+    previousRole?: PaneConfig['role'];
+    role?: PaneConfig['role'];
+  };
+}
+
+export interface WorkspaceReconciliationResult {
+  workspaceId: string;
+  promotedTaskIds: string[];
+  synthesizedTaskIds: string[];
+  mergeRemindedTaskIds: string[];
+  acknowledgedAlertIds: string[];
+  topologyNotified: boolean;
 }
 
 interface ReviewHead {
@@ -402,6 +434,32 @@ export class Orchestrator {
   }
 
   private readonly taskReviewLocks = new Map<string, Promise<unknown>>();
+  private readonly workspaceReconcileLocks = new Map<string, Promise<unknown>>();
+
+  private async withWorkspaceReconcileLock<T>(
+    workspaceId: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const prev = this.workspaceReconcileLocks.get(workspaceId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      release = resolveGate;
+    });
+    const tail = prev.then(
+      () => gate,
+      () => gate,
+    );
+    this.workspaceReconcileLocks.set(workspaceId, tail);
+    await prev.catch(() => {});
+    try {
+      return await run();
+    } finally {
+      release();
+      if (this.workspaceReconcileLocks.get(workspaceId) === tail) {
+        this.workspaceReconcileLocks.delete(workspaceId);
+      }
+    }
+  }
 
   private async withTaskReviewLock<T>(taskId: string, run: () => Promise<T>): Promise<T> {
     const prev = this.taskReviewLocks.get(taskId) ?? Promise.resolve();
@@ -747,6 +805,7 @@ export class Orchestrator {
           ...task.metadata,
           escalatedToAdvisor: true,
           needsHumanReview: true,
+          ...(capExceeded ? { reviewCapExceeded: true } : {}),
         },
       }, fromPane?.name ?? 'daemon');
 
@@ -917,15 +976,35 @@ export class Orchestrator {
         assignedPaneId = effectiveTarget.id;
       }
 
-      const clearEscalation = !escalated && advisorRework;
+      const advisorReviewDispatch =
+        fromPane?.role === 'advisor' &&
+        requestedTarget.role === 'review' &&
+        !escalated &&
+        task.metadata?.needsHumanReview !== true &&
+        task.metadata?.reviewCapExceeded !== true &&
+        !shouldEscalateReview(task.reviewRound, maxRounds);
+      const clearEscalation = !escalated && (advisorRework || advisorReviewDispatch);
       task = this.updateTaskAndAlerts(task, {
         status: nextStatus,
         assignedPaneId,
         reviewRound: completedRounds,
         ...(escalated
-          ? { metadata: { ...task.metadata, escalatedToAdvisor: true } }
+          ? {
+              metadata: {
+                ...task.metadata,
+                escalatedToAdvisor: true,
+                ...(capExceeded ? { reviewCapExceeded: true } : {}),
+              },
+            }
           : clearEscalation
-            ? { metadata: { ...task.metadata, escalatedToAdvisor: false, needsHumanReview: false } }
+            ? {
+                metadata: {
+                  ...task.metadata,
+                  escalatedToAdvisor: false,
+                  needsHumanReview: false,
+                  ...(task.metadata?.reviewCapExceeded ? { reviewCapExceeded: false } : {}),
+                },
+              }
             : {}),
       }, fromPane?.name ?? 'daemon', clearEscalation);
     }
@@ -1340,7 +1419,11 @@ export class Orchestrator {
 
     const shouldClearStaleEscalation = !escalated && (advisorRework || (
       appliesApproval && consensusReached &&
-      Boolean(task.metadata?.escalatedToAdvisor || task.metadata?.needsHumanReview)
+      Boolean(
+        task.metadata?.escalatedToAdvisor ||
+        task.metadata?.needsHumanReview ||
+        task.metadata?.reviewCapExceeded,
+      )
     ));
 
     const approvalReached = req.decision === 'approved' && consensusReached;
@@ -1359,6 +1442,7 @@ export class Orchestrator {
                 ...task.metadata,
                 escalatedToAdvisor: true,
                 ...(advisorPane ? {} : { needsHumanReview: true }),
+                ...(!manualEscalation ? { reviewCapExceeded: true } : {}),
               },
             }
           : shouldClearStaleEscalation
@@ -1367,6 +1451,7 @@ export class Orchestrator {
                   ...task.metadata,
                   escalatedToAdvisor: false,
                   needsHumanReview: false,
+                  ...(task.metadata?.reviewCapExceeded ? { reviewCapExceeded: false } : {}),
                 },
               }
             : {}),
@@ -1564,5 +1649,591 @@ export class Orchestrator {
       consensusReached,
       pendingReviewerPaneIds,
     };
+  }
+
+  private isAdvisorReadyForGentleNotify(
+    workspace: WorkspaceConfig,
+    advisor: PaneConfig,
+    options: { requireIdle: boolean },
+  ): boolean {
+    if (!this.ptyManager.isPaneRunning(advisor.id)) return false;
+    const state = this.ptyManager.getPaneState(advisor);
+    if (state.status === 'exited') return false;
+    if (isPaneBlockedForAutomatedDelivery(state.status)) return false;
+    const draftWaitMs = workspace.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
+    const nowMs = Date.now();
+    const protectedUntilMs = state.draftProtectedUntil ? Date.parse(state.draftProtectedUntil) : NaN;
+    if (
+      isDraftShieldActive(state.lastHumanInputAt, draftWaitMs, nowMs) ||
+      (Number.isFinite(protectedUntilMs) && protectedUntilMs > nowMs)
+    ) {
+      return false;
+    }
+    if (options.requireIdle && state.status !== 'idle' && state.status !== 'done') {
+      return false;
+    }
+    return true;
+  }
+
+  private describeWorkflowChange(
+    workspace: WorkspaceConfig,
+    change: WorkspaceWorkflowChange,
+  ): { headline: string; summary: string } {
+    const reviewMode = workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+    const mergeAuthority = workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+    const maxReviewRounds = workspace.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
+    const reviewNames = workspace.panes
+      .filter((p) => p.role === 'review')
+      .map((p) => p.name);
+
+    let headline: string;
+    if (change.reason === 'pane_deleted' && change.changedPane) {
+      headline = `Pane removed: ${change.changedPane.name} (${change.changedPane.previousRole ?? 'pane'})`;
+    } else if (change.reason === 'pane_created' && change.changedPane) {
+      headline = `Pane added: ${change.changedPane.name} (${change.changedPane.role ?? 'pane'})`;
+    } else if (change.reason === 'pane_updated' && change.changedPane) {
+      headline = `Pane role changed: ${change.changedPane.name} (${change.changedPane.previousRole ?? 'unknown'} -> ${change.changedPane.role ?? 'unknown'})`;
+    } else if (change.reason === 'workspace_policy_updated') {
+      const diffs: string[] = [];
+      if (change.previousReviewMode !== undefined && change.previousReviewMode !== reviewMode) {
+        diffs.push(`reviewMode: ${change.previousReviewMode} -> ${reviewMode}`);
+      }
+      if (
+        change.previousMergeAuthority !== undefined &&
+        change.previousMergeAuthority !== mergeAuthority
+      ) {
+        diffs.push(`mergeAuthority: ${change.previousMergeAuthority} -> ${mergeAuthority}`);
+      }
+      if (
+        change.previousMaxReviewRounds !== undefined &&
+        change.previousMaxReviewRounds !== maxReviewRounds
+      ) {
+        diffs.push(`maxReviewRounds: ${change.previousMaxReviewRounds} -> ${maxReviewRounds}`);
+      }
+      headline = diffs.length > 0 ? `Policy updated (${diffs.join(', ')})` : 'Workspace policy updated';
+    } else {
+      headline = 'Workspace workflow reconciled';
+    }
+
+    const reviewersLabel = reviewNames.length > 0 ? reviewNames.join(', ') : 'none';
+    const summary = `${headline}. Active squad: reviewMode=${reviewMode}, reviewers=[${reviewersLabel}], mergeAuthority=${mergeAuthority}.`;
+    return { headline, summary };
+  }
+
+  /**
+   * Live-reconciles in-flight `review` and `ready` tasks after workspace policy or squad topology
+   * mutations (`PATCH /workspaces/:id`, `POST`/`PATCH`/`DELETE /panes`), auto-acknowledging stale
+   * `review_escalated` alerts and gently notifying a running, unblocked Advisor outside Draft Shield
+   * without ever interrupting a working Dev pane.
+   */
+  async reconcileWorkspaceWorkflow(
+    workspaceId: string,
+    change: WorkspaceWorkflowChange = { reason: 'manual' },
+  ): Promise<WorkspaceReconciliationResult> {
+    return this.withWorkspaceReconcileLock(workspaceId, () =>
+      this.performWorkspaceReconciliation(workspaceId, change),
+    );
+  }
+
+  private async performWorkspaceReconciliation(
+    workspaceId: string,
+    change: WorkspaceWorkflowChange,
+  ): Promise<WorkspaceReconciliationResult> {
+    const result: WorkspaceReconciliationResult = {
+      workspaceId,
+      promotedTaskIds: [],
+      synthesizedTaskIds: [],
+      mergeRemindedTaskIds: [],
+      acknowledgedAlertIds: [],
+      topologyNotified: false,
+    };
+
+    const initialWorkspace = this.store.getWorkspace(workspaceId);
+    if (!initialWorkspace) return result;
+
+    const { headline: changeHeadline, summary: changeSummary } = this.describeWorkflowChange(
+      initialWorkspace,
+      change,
+    );
+    const languageReminder = buildHandoffLanguageReminder(initialWorkspace.agentLanguage);
+    const mergeReminderCandidates = new Map<string, Task>();
+    let advisorAlreadyNotified = false;
+
+    const unarchivedTasks = this.store.listTasks(workspaceId, { includeArchived: false });
+    const initialMaxRounds = initialWorkspace.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
+    if (
+      change.previousMaxReviewRounds !== undefined &&
+      initialMaxRounds !== change.previousMaxReviewRounds
+    ) {
+      for (const openTask of unarchivedTasks) {
+        if (
+          !openTask.archived &&
+          openTask.status !== 'done' &&
+          openTask.status !== 'review' &&
+          openTask.maxReviewRounds === change.previousMaxReviewRounds
+        ) {
+          const synced = this.store.updateTask(
+            workspaceId,
+            openTask.id,
+            { maxReviewRounds: initialMaxRounds },
+            'daemon',
+          );
+          if (synced) this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', synced);
+        }
+      }
+    }
+
+    const reviewTasks = unarchivedTasks.filter((t) => !t.archived && t.status === 'review');
+
+    for (const candidate of reviewTasks) {
+      try {
+        await this.withTaskReviewLock(candidate.id, () =>
+          this.runTaskOperation(workspaceId, candidate.id, async (lockedTask) => {
+            let task = lockedTask;
+            if (task.archived || task.status !== 'review') return;
+
+            const currentWs = this.store.getWorkspace(workspaceId);
+            if (!currentWs) return;
+
+            const reviewMode = currentWs.reviewMode ?? DEFAULT_REVIEW_MODE;
+            const mergeAuthority = currentWs.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+            const advisorCanMerge = mergeAuthority === 'advisor' || mergeAuthority === 'either';
+            const workspaceMaxRounds = currentWs.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
+            const inheritedWorkspaceCap =
+              change.previousMaxReviewRounds !== undefined &&
+              workspaceMaxRounds !== change.previousMaxReviewRounds &&
+              task.maxReviewRounds === change.previousMaxReviewRounds;
+            const effectiveMaxRounds = inheritedWorkspaceCap
+              ? workspaceMaxRounds
+              : task.maxReviewRounds || workspaceMaxRounds;
+
+            // Sync inherited task maxReviewRounds when workspace policy changes, and clear stale
+            // reviewCapExceeded escalations if raising the cap unblocks this task.
+            if (
+              change.previousMaxReviewRounds !== undefined &&
+              workspaceMaxRounds !== change.previousMaxReviewRounds
+            ) {
+              const capUnblocked =
+                effectiveMaxRounds > change.previousMaxReviewRounds &&
+                (task.metadata?.reviewCapExceeded === true ||
+                  task.metadata?.escalatedToAdvisor === true) &&
+                !shouldEscalateReview(task.reviewRound, effectiveMaxRounds);
+
+              if (inheritedWorkspaceCap || capUnblocked) {
+                const clearAllEscalation = capUnblocked && task.metadata?.needsHumanReview !== true;
+                const updatedCap = updateTaskWithAlerts(
+                  this.store,
+                  workspaceId,
+                  task.id,
+                  {
+                    ...(inheritedWorkspaceCap ? { maxReviewRounds: effectiveMaxRounds } : {}),
+                    ...(capUnblocked
+                      ? {
+                          metadata: {
+                            ...task.metadata,
+                            reviewCapExceeded: false,
+                            ...(clearAllEscalation ? { escalatedToAdvisor: false } : {}),
+                          },
+                        }
+                      : {}),
+                  },
+                  'daemon',
+                  clearAllEscalation,
+                );
+                if (updatedCap) {
+                  task = updatedCap.task;
+                  for (const alert of updatedCap.acknowledgedAlerts) {
+                    result.acknowledgedAlertIds.push(alert.id);
+                    this.callbacks.onAlertUpdated?.(workspaceId, alert);
+                  }
+                  this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', task);
+                }
+              }
+            }
+
+            const head = await this.resolveReviewHead(task, currentWs.repoPath);
+            task = this.store.getTask(task.id) ?? task;
+            if (task.archived || task.status !== 'review') return;
+            if (head.git && hasBoundReviewHead(task) && !head.sha) return;
+
+            const verdicts = this.reviewVerdicts(task);
+            const matchingVerdicts = verdicts.filter((v) => matchesReviewHead(head, v.headSha));
+            if (matchingVerdicts.length === 0) return;
+
+            const requestRound = this.store.getLatestReviewRequestRound(task.id);
+            const latestShaRound = matchingVerdicts.reduce((max, v) => Math.max(max, v.round), 0);
+            const activeRound = Math.max(latestShaRound, task.reviewRound, requestRound);
+            if (latestShaRound < activeRound) return;
+
+            const votesByPane = new Map<string, ReviewVerdict>();
+            for (const vote of matchingVerdicts) {
+              if (vote.round !== activeRound) continue;
+              const prior = votesByPane.get(vote.reviewerPaneId);
+              if (!prior || prior.createdAt <= vote.createdAt) {
+                votesByPane.set(vote.reviewerPaneId, vote);
+              }
+            }
+
+            const survivingReviewPanes = currentWs.panes.filter((p) => p.role === 'review');
+            if (survivingReviewPanes.length === 0) return;
+            const currentAdvisorPane = currentWs.panes.find((p) => p.role === 'advisor');
+
+            const survivingEntries = survivingReviewPanes.map((pane) => ({
+              pane,
+              vote: votesByPane.get(pane.id),
+            }));
+            const allSurvivingApproved = survivingEntries.every(
+              (entry) => entry.vote?.decision === 'approved',
+            );
+            const anySurvivingApproved = survivingEntries.some(
+              (entry) => entry.vote?.decision === 'approved',
+            );
+            const anySurvivingRejection = survivingEntries.some(
+              (entry) => entry.vote !== undefined && entry.vote.decision !== 'approved',
+            );
+
+            const shouldSynthesizeWithAdvisor =
+              reviewMode === 'advisor_synthesizes' && Boolean(currentAdvisorPane);
+
+            if (shouldSynthesizeWithAdvisor) {
+              if (!allSurvivingApproved || !currentAdvisorPane) return;
+
+              const synthesisKey = computeSynthesisKey(
+                activeRound,
+                head.sha,
+                survivingReviewPanes,
+                votesByPane,
+              );
+              const deliveryState = this.store.getSynthesisDeliveryState(
+                task.id,
+                currentAdvisorPane.id,
+                synthesisKey,
+              );
+              if (deliveryState === 'active_or_delivered') {
+                advisorAlreadyNotified = true;
+              } else if (
+                this.isAdvisorReadyForGentleNotify(currentWs, currentAdvisorPane, {
+                  requireIdle: false,
+                })
+              ) {
+                const shaTag = head.sha ? ` @ ${head.sha.slice(0, 8)}` : '';
+                const synthesisText = [
+                  `[Advisor Synthesis R${activeRound}] [Squad Updated] ${changeSummary}`,
+                  `Task "${task.title}" (${task.id}) now has unanimous approval from all surviving reviewers for current HEAD${shaTag}.`,
+                  formatCollectedReviews(survivingReviewPanes, votesByPane),
+                  languageReminder,
+                ].join('\n');
+
+                const handoff = await this.sendToPane(
+                  workspaceId,
+                  currentAdvisorPane.id,
+                  {
+                    text: attachTaskContext(synthesisText, task),
+                    submit: true,
+                    respectDraftShield: true,
+                    allowWhenBlocked: false,
+                    waitForIdle: true,
+                    queueIfStopped: false,
+                    deliveryMode: 'fail_if_stopped',
+                    kind: 'review_approved',
+                    taskId: task.id,
+                  },
+                  {
+                    fromRole: 'daemon',
+                    round: activeRound,
+                    maxRounds: effectiveMaxRounds,
+                    synthesisKey,
+                    skipTaskContextPrefix: true,
+                  },
+                );
+
+                if (
+                  handoff.deliveryStatus !== 'failed' &&
+                  handoff.deliveryStatus !== 'cancelled'
+                ) {
+                  result.synthesizedTaskIds.push(task.id);
+                  advisorAlreadyNotified = true;
+                }
+              }
+
+              // If the task was previously marked needsHumanReview solely due to missing Advisor,
+              // clear the stale human-review alert now that an Advisor pane exists and reviews passed.
+              if (
+                task.metadata?.needsHumanReview === true &&
+                !shouldEscalateReview(task.reviewRound, effectiveMaxRounds)
+              ) {
+                const cleared = updateTaskWithAlerts(
+                  this.store,
+                  workspaceId,
+                  task.id,
+                  {
+                    metadata: {
+                      ...task.metadata,
+                      needsHumanReview: false,
+                      ...(task.metadata?.reviewCapExceeded ? { reviewCapExceeded: false } : {}),
+                    },
+                  },
+                  'daemon',
+                  true,
+                );
+                if (cleared) {
+                  for (const alert of cleared.acknowledgedAlerts) {
+                    result.acknowledgedAlertIds.push(alert.id);
+                    this.callbacks.onAlertUpdated?.(workspaceId, alert);
+                  }
+                  this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', cleared.task);
+                }
+              }
+              return;
+            }
+
+            const satisfiedForReady =
+              reviewMode === 'single'
+                ? anySurvivingApproved && !anySurvivingRejection
+                : allSurvivingApproved;
+            if (!satisfiedForReady) return;
+
+            const approverNames = survivingEntries
+              .filter((entry) => entry.vote?.decision === 'approved')
+              .map((entry) => entry.pane.name)
+              .join(', ');
+            const nextReviewedSha = head.sha ?? task.reviewedSha;
+            const nextRound = Math.max(task.reviewRound, activeRound);
+
+            const saved = this.store.updateTaskWith(
+              workspaceId,
+              task.id,
+              {
+                status: 'ready',
+                reviewRound: nextRound,
+                reviewedSha: nextReviewedSha,
+                metadata: {
+                  ...task.metadata,
+                  escalatedToAdvisor: false,
+                  needsHumanReview: false,
+                  ...(task.metadata?.reviewCapExceeded ? { reviewCapExceeded: false } : {}),
+                },
+              },
+              'daemon',
+              (previous, updated) => {
+                const kinds = resolveStaleAlertKindsForTaskTransition(previous, updated, true, false);
+                const acknowledgedAlerts = this.store.acknowledgeAlertsByTask(
+                  workspaceId,
+                  updated.id,
+                  kinds,
+                );
+                this.store.addTaskEvent({
+                  taskId: updated.id,
+                  workspaceId,
+                  type: 'review_recorded',
+                  actor: 'daemon',
+                  summary: `Live reconciliation promoted task to ready (${changeHeadline}); approved by ${approverNames}${nextReviewedSha ? ` @ ${nextReviewedSha.slice(0, 8)}` : ''}`,
+                  payload: {
+                    liveReconciliation: true,
+                    reason: change.reason,
+                    round: activeRound,
+                    headSha: nextReviewedSha,
+                    reviewMode,
+                    approvers: survivingEntries
+                      .filter((entry) => entry.vote?.decision === 'approved')
+                      .map((entry) => entry.pane.id),
+                  },
+                });
+                const mergeReadyAlert = !updated.archived
+                  ? this.store.createAlert({
+                      workspaceId,
+                      taskId: updated.id,
+                      kind: 'merge_ready',
+                      severity: 'info',
+                      title: `Ready to merge: ${updated.title}`,
+                      message: `Approved by ${approverNames}${nextReviewedSha ? ` at SHA ${nextReviewedSha.slice(0, 8)}` : ''} (${changeHeadline}).`,
+                    })
+                  : undefined;
+                return { task: updated, acknowledgedAlerts, mergeReadyAlert };
+              },
+            );
+
+            if (!saved) return;
+            for (const alert of saved.acknowledgedAlerts) {
+              result.acknowledgedAlertIds.push(alert.id);
+              this.callbacks.onAlertUpdated?.(workspaceId, alert);
+            }
+            if (saved.mergeReadyAlert) {
+              this.callbacks.onAlertCreated?.(workspaceId, saved.mergeReadyAlert);
+            }
+            this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', saved.task);
+            result.promotedTaskIds.push(saved.task.id);
+
+            if (advisorCanMerge && currentAdvisorPane) {
+              mergeReminderCandidates.set(saved.task.id, saved.task);
+            }
+          }),
+        );
+      } catch (err) {
+        if (
+          err instanceof DaemonHttpError &&
+          (err.code === 'TASK_NOT_FOUND' || err.code === 'TASK_TRANSFER_CONFLICT')
+        ) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    // Re-read latest workspace after async review reconciliations
+    const latestWorkspace = this.store.getWorkspace(workspaceId);
+    if (!latestWorkspace) return result;
+
+    const latestReviewMode = latestWorkspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+    const latestMergeAuthority = latestWorkspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+    const latestAdvisorCanMerge =
+      latestMergeAuthority === 'advisor' || latestMergeAuthority === 'either';
+    const advisorPane = latestWorkspace.panes.find((p) => p.role === 'advisor');
+
+    const mergeAuthorityOpenedForAdvisor =
+      latestAdvisorCanMerge && change.previousMergeAuthority === 'human';
+    if (mergeAuthorityOpenedForAdvisor) {
+      for (const task of this.store.listTasks(workspaceId, { includeArchived: false })) {
+        if (!task.archived && task.status === 'ready') {
+          mergeReminderCandidates.set(task.id, task);
+        }
+      }
+    }
+
+    // Gentle merge reminder for ready tasks when Advisor is running, idle, unblocked, outside Draft Shield
+    if (
+      mergeReminderCandidates.size > 0 &&
+      advisorPane &&
+      latestAdvisorCanMerge &&
+      this.isAdvisorReadyForGentleNotify(latestWorkspace, advisorPane, { requireIdle: true })
+    ) {
+      const readyList = [...mergeReminderCandidates.values()].sort(
+        (a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER),
+      );
+      const primaryTask = readyList[0]!;
+      const mergeKey = `reconcile_merge:${createHash('sha256')
+        .update(
+          JSON.stringify([
+            workspaceId,
+            latestMergeAuthority,
+            readyList.map((t) => [t.id, t.reviewedSha ?? t.verifiedSha ?? '']),
+          ]),
+        )
+        .digest('hex')}`;
+
+      const lastMergeKey = this.store.getLatestDeliveredSynthesisKeyByPrefix(
+        workspaceId,
+        advisorPane.id,
+        'reconcile_merge:',
+      );
+      const taskMergeDelivery = this.store.getSynthesisDeliveryState(
+        primaryTask.id,
+        advisorPane.id,
+        mergeKey,
+      );
+
+      if (lastMergeKey === mergeKey || taskMergeDelivery === 'active_or_delivered') {
+        advisorAlreadyNotified = true;
+      } else {
+        const taskLines = readyList.map((t) => {
+          const sha = t.reviewedSha ?? t.verifiedSha;
+          return `- #${t.seq} (${t.id}) ${t.title}${sha ? ` @ ${sha.slice(0, 8)}` : ''}`;
+        });
+        const reminderText = [
+          `[Squad Updated] ${changeSummary}`,
+          `Ready task(s) can now be merged locally by Advisor (mergeAuthority=${latestMergeAuthority}):`,
+          ...taskLines,
+          'Run `24h tasks merge-preview #N --json` and `24h tasks merge #N --sha <headSha> --cleanup` (local-only; never `git push`).',
+          languageReminder,
+        ].join('\n');
+
+        const handoff = await this.sendToPane(
+          workspaceId,
+          advisorPane.id,
+          {
+            text: reminderText,
+            submit: true,
+            respectDraftShield: true,
+            allowWhenBlocked: false,
+            waitForIdle: true,
+            queueIfStopped: false,
+            deliveryMode: 'fail_if_stopped',
+            kind: 'patrol_wake',
+            taskId: primaryTask.id,
+          },
+          {
+            fromRole: 'daemon',
+            synthesisKey: mergeKey,
+            skipTaskContextPrefix: true,
+          },
+        );
+
+        if (handoff.deliveryStatus !== 'failed' && handoff.deliveryStatus !== 'cancelled') {
+          result.mergeRemindedTaskIds.push(...readyList.map((t) => t.id));
+          advisorAlreadyNotified = true;
+        }
+      }
+    }
+
+    // Concise, deduplicated [Squad Updated] topology notification to running Advisor
+    const hasTopologyOrReviewModeChange =
+      change.reason === 'pane_created' ||
+      change.reason === 'pane_deleted' ||
+      (change.reason === 'pane_updated' &&
+        change.changedPane?.previousRole !== change.changedPane?.role) ||
+      (change.reason === 'workspace_policy_updated' &&
+        change.previousReviewMode !== undefined &&
+        change.previousReviewMode !== latestReviewMode);
+
+    if (
+      hasTopologyOrReviewModeChange &&
+      !advisorAlreadyNotified &&
+      advisorPane &&
+      this.isAdvisorReadyForGentleNotify(latestWorkspace, advisorPane, { requireIdle: false })
+    ) {
+      const paneTopology = latestWorkspace.panes
+        .map((p) => [p.id, p.name, p.role] as const)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      const topologyKey = `squad_topology:${createHash('sha256')
+        .update(
+          JSON.stringify([workspaceId, latestReviewMode, latestMergeAuthority, paneTopology]),
+        )
+        .digest('hex')}`;
+
+      const lastTopologyKey = this.store.getLatestDeliveredSynthesisKeyByPrefix(
+        workspaceId,
+        advisorPane.id,
+        'squad_topology:',
+      );
+
+      if (lastTopologyKey !== topologyKey) {
+        const topologyText = `[Squad Updated] ${changeSummary}\n${languageReminder}`;
+        const handoff = await this.sendToPane(
+          workspaceId,
+          advisorPane.id,
+          {
+            text: topologyText,
+            submit: true,
+            respectDraftShield: true,
+            allowWhenBlocked: false,
+            waitForIdle: true,
+            queueIfStopped: false,
+            deliveryMode: 'fail_if_stopped',
+            kind: 'human_note',
+          },
+          {
+            fromRole: 'daemon',
+            synthesisKey: topologyKey,
+            skipTaskContextPrefix: true,
+          },
+        );
+
+        if (handoff.deliveryStatus !== 'failed' && handoff.deliveryStatus !== 'cancelled') {
+          result.topologyNotified = true;
+        }
+      }
+    }
+
+    return result;
   }
 }

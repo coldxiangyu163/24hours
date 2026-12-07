@@ -748,6 +748,8 @@ describe('@24hours/shared contracts', () => {
 
     expect(validateUpdatePaneRequest([]).ok).toBe(false);
     expect(validateUpdatePaneRequest({ name: '' }).ok).toBe(false);
+    expect(validateUpdatePaneRequest({ role: 'review' }).ok).toBe(true);
+    expect(validateUpdatePaneRequest({ role: 'invalid_role' }).ok).toBe(false);
     expect(validateUpdatePaneRequest({ permissionScope: 'admin' }).ok).toBe(false);
     expect(validateUpdatePaneRequest({ args: ['ok', 123] }).ok).toBe(false);
     expect(validateUpdatePaneRequest({ env: { BAD: 123 } }).ok).toBe(false);

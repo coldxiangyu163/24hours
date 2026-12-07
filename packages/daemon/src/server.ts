@@ -15,7 +15,9 @@ import {
   APP_VERSION,
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
+  DEFAULT_MAX_REVIEW_ROUNDS,
   DEFAULT_MERGE_AUTHORITY,
+  DEFAULT_REVIEW_MODE,
   INSTALL_CONFLICT_ERROR_CODE,
   INSTALL_SOURCE_UNAVAILABLE_ERROR_CODE,
   MAX_ATTACHMENT_UPLOAD_BYTES,
@@ -2026,6 +2028,9 @@ export async function startDaemonServer(
             );
             return;
           }
+          const previousReviewMode = workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+          const previousMergeAuthority = workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+          const previousMaxReviewRounds = workspace.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
           const updated = store.updateWorkspace(workspaceId, validated.data);
           if (!updated) {
             sendError(
@@ -2041,6 +2046,25 @@ export async function startDaemonServer(
           advisorWatchdog.syncWorkspace(updated);
           broadcastWorkspaceUpdated(workspaceId, 'updated', updated);
           broadcastBoardUpdated(workspaceId, 'workspace_updated');
+          const nextReviewMode = updated.reviewMode ?? DEFAULT_REVIEW_MODE;
+          const nextMergeAuthority = updated.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+          const nextMaxReviewRounds = updated.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
+          if (
+            previousReviewMode !== nextReviewMode ||
+            previousMergeAuthority !== nextMergeAuthority ||
+            previousMaxReviewRounds !== nextMaxReviewRounds
+          ) {
+            try {
+              await orchestrator.reconcileWorkspaceWorkflow(workspaceId, {
+                reason: 'workspace_policy_updated',
+                previousReviewMode,
+                previousMergeAuthority,
+                previousMaxReviewRounds,
+              });
+            } catch (err) {
+              console.warn(`[24hours-daemon] Live workflow reconciliation failed for ${workspaceId}:`, err);
+            }
+          }
           sendJson(res, 200, { workspace: updated }, corsHeaders);
           return;
         }
@@ -2080,6 +2104,9 @@ export async function startDaemonServer(
           );
           return;
         }
+        const previousReviewMode = workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+        const previousMergeAuthority = workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+        const previousMaxReviewRounds = workspace.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
         const result = store.setWorkspaceRepoConfigTrust(workspaceId, validated.data.trust);
         if (!result) {
           sendError(
@@ -2099,6 +2126,25 @@ export async function startDaemonServer(
         advisorWatchdog.syncWorkspace(result.workspace);
         broadcastWorkspaceUpdated(workspaceId, 'updated', result.workspace);
         broadcastBoardUpdated(workspaceId, 'workspace_updated');
+        const nextReviewMode = result.workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+        const nextMergeAuthority = result.workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+        const nextMaxReviewRounds = result.workspace.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
+        if (
+          previousReviewMode !== nextReviewMode ||
+          previousMergeAuthority !== nextMergeAuthority ||
+          previousMaxReviewRounds !== nextMaxReviewRounds
+        ) {
+          try {
+            await orchestrator.reconcileWorkspaceWorkflow(workspaceId, {
+              reason: 'workspace_policy_updated',
+              previousReviewMode,
+              previousMergeAuthority,
+              previousMaxReviewRounds,
+            });
+          } catch (err) {
+            console.warn(`[24hours-daemon] Live workflow reconciliation failed for ${workspaceId}:`, err);
+          }
+        }
         sendJson(res, 200, { workspace: result.workspace }, corsHeaders);
         return;
       }
@@ -2352,6 +2398,14 @@ export async function startDaemonServer(
               ? ptyManager.startPane(workspaceId, pane.id)
               : ptyManager.getPaneState(pane);
             broadcastBoardUpdated(workspaceId, 'workspace_updated');
+            try {
+              await orchestrator.reconcileWorkspaceWorkflow(workspaceId, {
+                reason: 'pane_created',
+                changedPane: { id: pane.id, name: pane.name, role: pane.role },
+              });
+            } catch (err) {
+              console.warn(`[24hours-daemon] Live workflow reconciliation failed for ${workspaceId}:`, err);
+            }
             sendJson(res, 201, { pane, runtime }, corsHeaders);
             return;
           }
@@ -2417,6 +2471,21 @@ export async function startDaemonServer(
             }
             broadcastWorkspaceUpdated(workspaceId, 'updated', store.getWorkspace(workspaceId));
             broadcastBoardUpdated(workspaceId, 'workspace_updated');
+            if (updated.role !== pane.role) {
+              try {
+                await orchestrator.reconcileWorkspaceWorkflow(workspaceId, {
+                  reason: 'pane_updated',
+                  changedPane: {
+                    id: updated.id,
+                    name: updated.name,
+                    previousRole: pane.role,
+                    role: updated.role,
+                  },
+                });
+              } catch (err) {
+                console.warn(`[24hours-daemon] Live workflow reconciliation failed for ${workspaceId}:`, err);
+              }
+            }
             sendJson(
               res,
               200,
@@ -2435,8 +2504,18 @@ export async function startDaemonServer(
                 broadcastAlertUpdated(workspaceId, alert);
               }
               broadcastWorkspaceUpdated(workspaceId, 'updated', store.getWorkspace(workspaceId));
+              broadcastBoardUpdated(workspaceId, 'workspace_updated');
+              try {
+                await orchestrator.reconcileWorkspaceWorkflow(workspaceId, {
+                  reason: 'pane_deleted',
+                  changedPane: { id: pane.id, name: pane.name, previousRole: pane.role },
+                });
+              } catch (err) {
+                console.warn(`[24hours-daemon] Live workflow reconciliation failed for ${workspaceId}:`, err);
+              }
+            } else {
+              broadcastBoardUpdated(workspaceId, 'workspace_updated');
             }
-            broadcastBoardUpdated(workspaceId, 'workspace_updated');
             sendJson(res, 200, { deleted }, corsHeaders);
             return;
           }

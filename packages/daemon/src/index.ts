@@ -212,7 +212,11 @@ export {
   resolveShortTmpBaseDir,
   type ShortTmpDirManagerOptions,
 } from './shortTmpDir.js';
-export { Orchestrator } from './orchestrator.js';
+export {
+  Orchestrator,
+  type WorkspaceReconciliationResult,
+  type WorkspaceWorkflowChange,
+} from './orchestrator.js';
 export { formatAttachmentsBlock } from './handoffMessage.js';
 export { PatrolEngine } from './patrolEngine.js';
 export {

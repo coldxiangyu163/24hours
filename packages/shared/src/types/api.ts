@@ -631,6 +631,7 @@ export interface CreatePaneRequest {
 
 export interface UpdatePaneRequest {
   name?: string;
+  role?: PaneRole;
   adapterId?: AdapterId;
   command?: string | null;
   args?: string[] | null;
