@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -1007,5 +1007,254 @@ describe('Wave 1 Patrol non-zero exit code & HTTP >= 400 alerting/waking with de
     expect(dirtyRun.outputSnippet).toContain('untracked-file.txt');
     expect(dirtyRun.outputSnippet).not.toContain('FAKE_CMD_OUTPUT');
     expect(existsSync(sentinelFile)).toBe(false);
+  });
+});
+
+describe('Persistent non-shell Agent pane worktree cwd isolation & safe metadata cleanup', () => {
+  it('keeps non-shell persistent Agent panes anchored in repoPath across align, start, restart, auto-restart, and merge cleanup while preserving worktree metadata', async () => {
+    const dataDir = makeTempDir('24h-agent-wt-data-');
+    const repoDir = initTempGitRepo();
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      restartBackoffBaseMs: 50,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    // Executable probe script that accepts any adapter CLI flags (`agy` / `claude`) and records its true process.cwd() + worktree env
+    const agentProbeScript = join(dataDir, 'agent-probe.cjs');
+    const bootLogPath = join(dataDir, 'agent-boots.jsonl');
+    writeFileSync(
+      agentProbeScript,
+      [
+        `#!${process.execPath}`,
+        "const { appendFileSync } = require('node:fs');",
+        "const { spawn } = require('node:child_process');",
+        `const bootLogPath = ${JSON.stringify(bootLogPath)};`,
+        "appendFileSync(bootLogPath, JSON.stringify({ pid: process.pid, cwd: process.cwd(), wt: process.env.TWENTYFOUR_WORKTREE_PATH, branch: process.env.TWENTYFOUR_BRANCH_NAME, task: process.env.TWENTYFOUR_TASK_ID }) + '\\n', 'utf8');",
+        "console.log('AGENT_BOOT_OK:' + process.pid);",
+        'let child = null;',
+        'process.stdin.resume();',
+        "let buf = '';",
+        "process.stdin.on('data', (d) => {",
+        '  buf += d.toString();',
+        "  const lines = buf.split(/[\\r\\n]+/);",
+        "  buf = lines.pop() || '';",
+        '  for (const line of lines) {',
+        "    if (line.startsWith('HOLD_CHILD:')) {",
+        "      const dir = line.slice('HOLD_CHILD:'.length);",
+        "      child = spawn(process.execPath, ['-e', 'console.log(\"CHILD_READY:\" + process.cwd()); setInterval(() => {}, 1000);'], { cwd: dir, stdio: ['ignore', 'inherit', 'inherit'] });",
+        "    } else if (line === 'KILL_CHILD') {",
+        '      if (child) { child.kill(); child = null; }',
+        "      console.log('CHILD_KILLED');",
+        "    } else if (line === 'CRASH_ONCE') {",
+        '      process.exit(1);',
+        '    }',
+        '  }',
+        '});',
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'utf8',
+    );
+    chmodSync(agentProbeScript, 0o755);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Agent Stable Cwd WS',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      draftWaitMs: 20_000,
+      verifyCommands: [],
+      panes: [
+        {
+          name: 'Dev Agy',
+          role: 'dev',
+          adapterId: 'agy',
+          command: agentProbeScript,
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart: true,
+          persistent: true,
+          order: 0,
+        },
+        {
+          name: 'Review Claude',
+          role: 'review',
+          adapterId: 'claude',
+          command: agentProbeScript,
+          args: [],
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: true,
+          order: 1,
+        },
+      ],
+    });
+
+    const devAgy = ws.panes[0]!;
+    const reviewClaude = ws.panes[1]!;
+
+    const task1 = daemon.store.createTask(ws.id, { title: 'Agent task 1', assignedPaneId: devAgy.id })!;
+    const wt1 = await daemon.gitManager.ensureTaskWorktree(ws, task1);
+
+    // 1. Stopped non-shell Agent pane aligned to task worktree keeps cwd === repoDir while binding worktreePath
+    daemon.ptyManager.setActiveTask(devAgy.id, task1.id, {
+      worktreePath: wt1.worktreePath,
+      branchName: wt1.branchName,
+    });
+    expect(daemon.ptyManager.alignPaneWorktree(devAgy.id, wt1.worktreePath, wt1.branchName)).toBe(true);
+    const beforeStart = daemon.ptyManager.getPaneState(devAgy);
+    expect(resolve(beforeStart.cwd)).toBe(resolve(repoDir));
+    expect(beforeStart.worktreePath).toBe(resolve(wt1.worktreePath));
+
+    // 2. startPane launches the actual process in repoDir while injecting TWENTYFOUR_WORKTREE_PATH / BRANCH_NAME / TASK_ID
+    const started = daemon.ptyManager.startPane(ws.id, devAgy.id);
+    expect(started.pid).toBeGreaterThan(0);
+    expect(resolve(started.cwd)).toBe(resolve(repoDir));
+    expect(started.worktreePath).toBe(resolve(wt1.worktreePath));
+
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(devAgy.id, 30).cleanLines.join('\n'),
+      (text) => text.includes(`AGENT_BOOT_OK:${started.pid}`),
+      3_000,
+    );
+    const readBootEntries = () =>
+      readFileSync(bootLogPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              pid: number;
+              cwd: string;
+              wt: string;
+              branch: string;
+              task: string;
+            },
+        );
+    const bootPayload = readBootEntries().find((e) => e.pid === started.pid)!;
+    expect(bootPayload).toBeDefined();
+    expect(realpathSync(bootPayload.cwd)).toBe(realpathSync(repoDir));
+    expect(resolve(bootPayload.wt)).toBe(resolve(wt1.worktreePath));
+    expect(bootPayload.branch).toBe(wt1.branchName);
+    expect(bootPayload.task).toBe(task1.id);
+
+    // 3. restartPane keeps cwd === repoDir and preserves worktreePath binding
+    const restarted = daemon.ptyManager.restartPane(ws.id, devAgy.id);
+    expect(restarted.pid).toBeGreaterThan(0);
+    expect(restarted.pid).not.toBe(started.pid);
+    expect(resolve(restarted.cwd)).toBe(resolve(repoDir));
+    expect(restarted.worktreePath).toBe(resolve(wt1.worktreePath));
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(devAgy.id, 30).cleanLines.join('\n'),
+      (text) => text.includes(`AGENT_BOOT_OK:${restarted.pid}`),
+      3_000,
+    );
+    const restartBoot = readBootEntries().find((e) => e.pid === restarted.pid)!;
+    expect(realpathSync(restartBoot.cwd)).toBe(realpathSync(repoDir));
+    expect(resolve(restartBoot.wt)).toBe(resolve(wt1.worktreePath));
+
+    // 4. Unexpected exit auto-restart also recovers in repoDir (never into ephemeral task worktree)
+    const pidBeforeCrash = restarted.pid!;
+    daemon.ptyManager.writeInput(devAgy.id, 'CRASH_ONCE\r', false);
+    const autoRecovered = await waitFor(
+      () => daemon.ptyManager.getPaneState(devAgy),
+      (s) => Boolean(s.pid && s.pid !== pidBeforeCrash && s.status !== 'exited'),
+      4_000,
+    );
+    expect(resolve(autoRecovered.cwd)).toBe(resolve(repoDir));
+    expect(autoRecovered.worktreePath).toBe(resolve(wt1.worktreePath));
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(devAgy.id, 30).cleanLines.join('\n'),
+      (text) => text.includes(`AGENT_BOOT_OK:${autoRecovered.pid}`),
+      3_000,
+    );
+    const autoBoot = readBootEntries().find((e) => e.pid === autoRecovered.pid)!;
+    expect(realpathSync(autoBoot.cwd)).toBe(realpathSync(repoDir));
+    expect(resolve(autoBoot.wt)).toBe(resolve(wt1.worktreePath));
+
+    // 5. Historical ephemeral `pane.cwd` saved inside `.24hours/worktrees/...` is sanitized back to repoDir
+    const staleClaude = daemon.store.updatePane(ws.id, reviewClaude.id, {
+      cwd: wt1.worktreePath,
+    })!;
+    expect(resolve(daemon.ptyManager.getPaneState(staleClaude).cwd)).toBe(resolve(repoDir));
+    daemon.ptyManager.setActiveTask(staleClaude.id, task1.id, {
+      worktreePath: wt1.worktreePath,
+      branchName: wt1.branchName,
+    });
+    const claudeStarted = daemon.ptyManager.startPane(ws.id, staleClaude.id);
+    expect(resolve(claudeStarted.cwd)).toBe(resolve(repoDir));
+    expect(claudeStarted.worktreePath).toBe(resolve(wt1.worktreePath));
+
+    // 6. Merge cleanup (`releaseWorktreeSessions` + `mergeTask --cleanup`) clears ONLY metadata and
+    // NEVER stops or kills the running non-shell Agent pane (even while working & draft-protected!)
+    daemon.ptyManager.writeInput(devAgy.id, 'drafting in agent', true);
+    daemon.ptyManager.reportStatus(ws.id, devAgy.id, 'working', 'hook');
+    const livePidBeforeMerge = autoRecovered.pid!;
+
+    writeFileSync(join(wt1.worktreePath, 'agent-feature.txt'), 'done\n', 'utf8');
+    git(wt1.worktreePath, ['add', 'agent-feature.txt']);
+    git(wt1.worktreePath, ['commit', '-m', 'feat: agent worktree isolation']);
+    const headSha1 = git(wt1.worktreePath, ['rev-parse', 'HEAD']);
+
+    const { result: merge1 } = await daemon.gitManager.mergeTask(ws, wt1.task, {
+      expectedHeadSha: headSha1,
+      strategy: 'ff-only',
+      confirmHumanApproval: true,
+      cleanupWorktree: true,
+    });
+    expect(merge1.worktreeCleaned).toBe(true);
+    expect(existsSync(wt1.worktreePath)).toBe(false);
+
+    const devAfterMerge = daemon.ptyManager.getPaneState(devAgy);
+    expect(devAfterMerge.pid).toBe(livePidBeforeMerge);
+    expect(devAfterMerge.status).toBe('working');
+    expect(resolve(devAfterMerge.cwd)).toBe(resolve(repoDir));
+    expect(devAfterMerge.worktreePath).toBeNull();
+    expect(devAfterMerge.activeTaskId).toBeUndefined();
+
+    // 7. On Linux/macOS, if the running Agent pane has a live child subprocess inside a worktree,
+    // releaseWorktreeSessions defers cleanup safely without killing the Agent pane; once the child exits, it cleans cleanly.
+    if (process.platform === 'linux' || process.platform === 'darwin') {
+      const task2 = daemon.store.createTask(ws.id, { title: 'Agent task 2', assignedPaneId: devAgy.id })!;
+      const wt2 = await daemon.gitManager.ensureTaskWorktree(ws, task2);
+      daemon.ptyManager.alignPaneWorktree(devAgy.id, wt2.worktreePath, wt2.branchName);
+
+      daemon.ptyManager.writeInput(devAgy.id, `\rHOLD_CHILD:${wt2.worktreePath}\r`, false);
+      const childReadyBuf = await waitFor(
+        () => daemon.ptyManager.getPaneBuffer(devAgy.id, 30).cleanLines.join('\n'),
+        (text) => text.includes('CHILD_READY:'),
+        3_000,
+      );
+      expect(childReadyBuf).toContain('CHILD_READY:');
+
+      const deferred = await daemon.ptyManager.releaseWorktreeSessions(ws.id, wt2.worktreePath, repoDir);
+      expect(deferred.safeToRemove).toBe(false);
+      expect(deferred.warning).toContain(devAgy.id);
+      expect(daemon.ptyManager.getPaneState(devAgy).pid).toBe(livePidBeforeMerge);
+
+      daemon.ptyManager.writeInput(devAgy.id, 'KILL_CHILD\r', false);
+      await waitFor(
+        () => daemon.ptyManager.getPaneBuffer(devAgy.id, 30).cleanLines.join('\n'),
+        (text) => text.includes('CHILD_KILLED'),
+        3_000,
+      );
+      // Small beat for OS process table to reap the killed child
+      const released = await waitFor(
+        () => daemon.ptyManager.releaseWorktreeSessions(ws.id, wt2.worktreePath, repoDir),
+        (res) => res.safeToRemove === true,
+        3_000,
+      );
+      expect(released).toEqual({ safeToRemove: true, relocatedPaneIds: [] });
+      expect(daemon.ptyManager.getPaneState(devAgy)).toMatchObject({
+        pid: livePidBeforeMerge,
+        cwd: resolve(repoDir),
+        worktreePath: null,
+      });
+    }
   });
 });
