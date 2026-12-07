@@ -30,7 +30,19 @@ export {
   inspectRepoWorkspaceConfig,
   type RepoWorkspaceFile,
   type RepoWorkspaceInspection,
+  type WebhookTargetWithSecret,
 } from './store.js';
+export {
+  WebhookNotifier,
+  buildWebhookPayload,
+  computeFeishuSignature,
+  computeWebhookSignature,
+  redactWebhookError,
+  type BuildWebhookPayloadOptions,
+  type ResolvedDnsAddress,
+  type WebhookDnsLookup,
+  type WebhookNotifierOptions,
+} from './webhookNotifier.js';
 export {
   CliScanner,
   buildSearchDirectories,

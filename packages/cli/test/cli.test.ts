@@ -45,6 +45,7 @@ import {
   type Task,
   type TaskDiffResponse,
   type UpdateTaskRequest,
+  type WebhookTarget,
   type WorkspaceConfig,
   type WorkspaceRuntimeSummary,
 } from '@24hours/shared';
@@ -212,6 +213,8 @@ describe('24h CLI end-to-end against local mock daemon', () => {
   let mockTasks: Task[] = [];
   let mockPatrols: PatrolConfig[] = [];
   let mockAlerts: Alert[] = [];
+  let mockWebhooks: Array<WebhookTarget & { _secret?: string }> = [];
+  let mockWebhookTestOk = true;
   let mockDiffResponse: TaskDiffResponse | null = null;
   let mockBufferResponse: {
     lines: string[];
@@ -979,6 +982,117 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         return;
       }
 
+      if (pathname === '/api/webhooks') {
+        if (method === 'GET') {
+          sendJson(200, {
+            webhooks: mockWebhooks.map(({ _secret: _s, ...pub }) => pub),
+          });
+          return;
+        }
+        if (method === 'POST') {
+          const body = parsedBody as {
+            name: string;
+            url: string;
+            template?: WebhookTarget['template'];
+            enabled?: boolean;
+            alertKinds?: WebhookTarget['alertKinds'];
+            workspaceId?: string | null;
+            chatId?: string | null;
+            allowPrivateHost?: boolean;
+            secret?: string | null;
+          };
+          const secretVal = typeof body.secret === 'string' && body.secret.trim() ? body.secret.trim() : undefined;
+          const created: WebhookTarget & { _secret?: string } = {
+            id: `whk-${mockWebhooks.length + 1}`,
+            name: body.name,
+            url: body.url,
+            template: body.template ?? 'generic',
+            enabled: body.enabled ?? true,
+            alertKinds: body.alertKinds ?? ['merge_ready'],
+            workspaceId: body.workspaceId ?? undefined,
+            chatId: body.chatId ?? undefined,
+            allowPrivateHost: body.allowPrivateHost === true,
+            hasSecret: Boolean(secretVal),
+            createdAt: '2026-11-21T10:00:00.000Z',
+            updatedAt: '2026-11-21T10:00:00.000Z',
+            _secret: secretVal,
+          };
+          mockWebhooks.push(created);
+          const { _secret: _s, ...pub } = created;
+          sendJson(201, { webhook: pub });
+          return;
+        }
+      }
+
+      const webhookMatch = /^\/api\/webhooks\/([^/]+)(\/test)?$/.exec(pathname);
+      if (webhookMatch) {
+        const whId = decodeURIComponent(webhookMatch[1]!);
+        const isTest = webhookMatch[2] === '/test';
+        const idx = mockWebhooks.findIndex((w) => w.id === whId);
+        if (idx < 0) {
+          sendJson(404, { error: { code: 'WEBHOOK_NOT_FOUND', message: `Webhook ${whId} not found` } });
+          return;
+        }
+        if (isTest && method === 'POST') {
+          const cur = mockWebhooks[idx]!;
+          const { _secret: _s, ...pub } = cur;
+          if (mockWebhookTestOk) {
+            sendJson(200, { ok: true, statusCode: 200, latencyMs: 14, webhook: { ...pub, lastStatus: 200 } });
+          } else {
+            sendJson(200, {
+              ok: false,
+              statusCode: 502,
+              latencyMs: 25,
+              error: 'HTTP 502',
+              webhook: { ...pub, lastStatus: 502, lastError: 'HTTP 502' },
+            });
+          }
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = parsedBody as Record<string, unknown>;
+          const cur = mockWebhooks[idx]!;
+          const nextSecret =
+            body.secret === undefined
+              ? cur._secret
+              : typeof body.secret === 'string' && body.secret.trim()
+                ? body.secret.trim()
+                : undefined;
+          const updated: WebhookTarget & { _secret?: string } = {
+            ...cur,
+            ...(typeof body.name === 'string' ? { name: body.name } : {}),
+            ...(typeof body.url === 'string' ? { url: body.url } : {}),
+            ...(typeof body.template === 'string'
+              ? { template: body.template as WebhookTarget['template'] }
+              : {}),
+            ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+            ...(Array.isArray(body.alertKinds)
+              ? { alertKinds: body.alertKinds as WebhookTarget['alertKinds'] }
+              : {}),
+            ...(body.workspaceId !== undefined
+              ? { workspaceId: typeof body.workspaceId === 'string' ? body.workspaceId : undefined }
+              : {}),
+            ...(body.chatId !== undefined
+              ? { chatId: typeof body.chatId === 'string' ? body.chatId : undefined }
+              : {}),
+            ...(typeof body.allowPrivateHost === 'boolean'
+              ? { allowPrivateHost: body.allowPrivateHost }
+              : {}),
+            hasSecret: Boolean(nextSecret),
+            _secret: nextSecret,
+          };
+          mockWebhooks[idx] = updated;
+          const { _secret: _s, ...pub } = updated;
+          sendJson(200, { webhook: pub });
+          return;
+        }
+        if (method === 'DELETE') {
+          mockWebhooks.splice(idx, 1);
+          sendJson(200, { deleted: true });
+          return;
+        }
+      }
+
       sendJson(404, { error: { code: 'NOT_FOUND', message: `No mock route for ${method} ${pathname}` } });
     });
 
@@ -1023,6 +1137,8 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     mockSummaries = undefined;
     mockPatrols = [];
     mockAlerts = [];
+    mockWebhooks = [];
+    mockWebhookTestOk = true;
     mockDiffResponse = null;
     mockBufferResponse = {
       lines: ['line 1: tests running', 'line 2: 12 passed'],
@@ -3207,5 +3323,101 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     const skillRes = await execCli(['--skill'], {});
     expect(skillRes.code).toBe(0);
     expect(skillRes.stdout).toContain('--assign <pane>');
+  });
+
+  it('supports 24h webhooks list|add|update|rm|test with --json, secret redaction, --yes guard, and SKILL.md sync', async () => {
+    const env = { TWENTYFOUR_API_URL: baseUrl };
+
+    // 1. Add webhook with template, events, secret, chat-id, allow-private-host
+    const addRes = await execCli(
+      [
+        'webhooks',
+        'add',
+        'Ops Telegram',
+        'https://api.telegram.org/bot12345:SECRET_BOT_TOKEN/sendMessage',
+        '--template',
+        'telegram',
+        '--chat-id',
+        '-1001234',
+        '--events',
+        'verify_failed,merge_ready',
+        '--secret',
+        'cli-hmac-secret',
+        '--allow-private-host',
+        '-w',
+        '24hours',
+        '--json',
+      ],
+      env,
+    );
+    expect(addRes.code).toBe(0);
+    const added = JSON.parse(addRes.stdout) as { webhook: WebhookTarget };
+    expect(added.webhook.id).toBe('whk-1');
+    expect(added.webhook.template).toBe('telegram');
+    expect(added.webhook.chatId).toBe('-1001234');
+    expect(added.webhook.workspaceId).toBe('ws-1');
+    expect(added.webhook.alertKinds).toEqual(['verify_failed', 'merge_ready']);
+    expect(added.webhook.hasSecret).toBe(true);
+    expect(addRes.stdout).not.toContain('cli-hmac-secret');
+
+    // 2. List masks Telegram bot token in human-readable table and never prints secret
+    const listHuman = await execCli(['webhooks', 'list'], env);
+    expect(listHuman.code).toBe(0);
+    expect(listHuman.stdout).toContain('Ops Telegram');
+    expect(listHuman.stdout).toContain('/bot<redacted>/sendMessage');
+    expect(listHuman.stdout).not.toContain('SECRET_BOT_TOKEN');
+    expect(listHuman.stdout).not.toContain('cli-hmac-secret');
+
+    const listJson = await execCli(['webhooks', 'list', '--json'], env);
+    expect(listJson.code).toBe(0);
+    expect((JSON.parse(listJson.stdout) as { webhooks: WebhookTarget[] }).webhooks).toHaveLength(1);
+
+    // 3. Update preserves secret when omitted, and clears secret with --clear-secret
+    const updKeep = await execCli(
+      ['webhooks', 'update', 'Ops Telegram', '--name', 'Ops TG', '--disable', '--json'],
+      env,
+    );
+    expect(updKeep.code).toBe(0);
+    const kept = JSON.parse(updKeep.stdout) as { webhook: WebhookTarget };
+    expect(kept.webhook.name).toBe('Ops TG');
+    expect(kept.webhook.enabled).toBe(false);
+    expect(kept.webhook.hasSecret).toBe(true);
+
+    const updClear = await execCli(
+      ['webhooks', 'update', 'whk-1', '--clear-secret', '--enable', '--global', '--json'],
+      env,
+    );
+    expect(updClear.code).toBe(0);
+    const cleared = JSON.parse(updClear.stdout) as { webhook: WebhookTarget };
+    expect(cleared.webhook.hasSecret).toBe(false);
+    expect(cleared.webhook.enabled).toBe(true);
+    expect(cleared.webhook.workspaceId).toBeUndefined();
+
+    // 4. Test webhook returns exit 0 on ok and exit 1 on failure
+    const testOk = await execCli(['webhooks', 'test', 'Ops TG', '--json'], env);
+    expect(testOk.code).toBe(0);
+    expect(JSON.parse(testOk.stdout)).toMatchObject({ ok: true, statusCode: 200, latencyMs: 14 });
+
+    mockWebhookTestOk = false;
+    const testFail = await execCli(['webhooks', 'test', 'whk-1'], env);
+    expect(testFail.code).toBe(1);
+    expect(testFail.stdout).toContain('FAILED');
+
+    // 5. rm refuses without --yes (exit 2) and deletes with --yes (exit 0)
+    const rmBlocked = await execCli(['webhooks', 'rm', 'whk-1'], env);
+    expect(rmBlocked.code).toBe(2);
+    expect(rmBlocked.stderr).toContain('--yes');
+
+    const rmOk = await execCli(['webhooks', 'rm', 'whk-1', '--yes', '--json'], env);
+    expect(rmOk.code).toBe(0);
+    expect(JSON.parse(rmOk.stdout)).toMatchObject({ webhookId: 'whk-1', deleted: true });
+
+    // 6. Help & SKILL.md stay synced
+    const helpRes = await execCli(['--help'], env);
+    expect(helpRes.code).toBe(0);
+    expect(helpRes.stdout).toContain('24h webhooks');
+    const skillRes = await execCli(['--skill'], {});
+    expect(skillRes.code).toBe(0);
+    expect(skillRes.stdout).toContain('24h webhooks');
   });
 });

@@ -1,0 +1,815 @@
+import { createHmac } from 'node:crypto';
+import { promises as dnsPromises, type LookupAddress } from 'node:dns';
+import { request as httpRequest, type ClientRequest, type IncomingMessage } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { isIP } from 'node:net';
+import {
+  APP_VERSION,
+  DEFAULT_WEBHOOK_DEDUP_WINDOW_MS,
+  DEFAULT_WEBHOOK_TIMEOUT_MS,
+  isPrivateOrLocalHost,
+  isPrivateOrLocalIp,
+  maskSensitiveWebhookUrl,
+  validateWebhookUrl,
+  type Alert,
+  type AlertSeverity,
+  type TestWebhookResponse,
+  type WebhookTarget,
+} from '@24hours/shared';
+import { newId } from './execUtil.js';
+import type { DaemonStore, WebhookTargetWithSecret } from './store.js';
+
+const DEFAULT_ALERT_ID_DEDUP_TTL_MS = 10 * 60_000;
+const DEFAULT_MAX_DEDUP_ENTRIES = 2_000;
+const DEFAULT_MAX_RESPONSE_BYTES = 8_192;
+const MAX_ERROR_LENGTH = 300;
+
+export interface ResolvedDnsAddress {
+  address: string;
+  family: 4 | 6;
+}
+
+export type WebhookDnsLookup = (hostname: string) => Promise<ResolvedDnsAddress[]>;
+
+export interface WebhookNotifierOptions {
+  store: DaemonStore;
+  timeoutMs?: number;
+  dedupWindowMs?: number;
+  alertIdDedupTtlMs?: number;
+  maxDedupEntries?: number;
+  maxResponseBytes?: number;
+  now?: () => number;
+  dnsLookup?: WebhookDnsLookup;
+}
+
+export interface BuildWebhookPayloadOptions {
+  workspaceName?: string;
+  secret?: string;
+  timestampSec: string;
+  isTest?: boolean;
+}
+
+interface DeliveryOutcome {
+  ok: boolean;
+  statusCode?: number;
+  latencyMs: number;
+  error?: string;
+}
+
+const DISCORD_SEVERITY_COLORS: Readonly<Record<AlertSeverity, number>> = {
+  critical: 0xdc2626,
+  error: 0xef4444,
+  warning: 0xf59e0b,
+  info: 0x3b82f6,
+};
+
+/**
+ * Computes the standard 24hours HMAC-SHA256 webhook signature header value:
+ * `sha256=<hex(HMAC-SHA256(secret, "${timestampSec}.${rawBody}"))>`
+ */
+export function computeWebhookSignature(
+  secret: string,
+  timestampSec: string,
+  rawBody: string,
+): string {
+  const digest = createHmac('sha256', secret)
+    .update(`${timestampSec}.${rawBody}`, 'utf8')
+    .digest('hex');
+  return `sha256=${digest}`;
+}
+
+/**
+ * Computes the official Feishu / Lark custom bot signature:
+ * `base64(HMAC-SHA256(key="${timestampSec}\n${secret}", data=""))`
+ */
+export function computeFeishuSignature(secret: string, timestampSec: string): string {
+  return createHmac('sha256', `${timestampSec}\n${secret}`).digest('base64');
+}
+
+/**
+ * Redacts signing secrets, Telegram Bot Token URL paths, and embedded credentials
+ * before logging or persisting delivery errors.
+ */
+export function redactWebhookError(raw: unknown, secret?: string): string {
+  const text =
+    raw instanceof Error
+      ? raw.message || raw.name
+      : typeof raw === 'string'
+        ? raw
+        : String(raw ?? 'Delivery failed');
+  let cleaned = maskSensitiveWebhookUrl(text);
+  if (secret && secret.length > 0) {
+    cleaned = cleaned.split(secret).join('<redacted>');
+  }
+  // eslint-disable-next-line no-control-regex
+  cleaned = cleaned.replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
+  if (!cleaned) return 'Delivery failed';
+  return cleaned.length > MAX_ERROR_LENGTH
+    ? `${cleaned.slice(0, MAX_ERROR_LENGTH - 3)}...`
+    : cleaned;
+}
+
+function truncateText(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, Math.max(0, maxLen - 3))}...`;
+}
+
+function formatAlertSummaryText(
+  alert: Alert,
+  workspaceName?: string,
+  isTest = false,
+): string {
+  const severityTag = alert.severity.toUpperCase();
+  const prefix = isTest ? '[24hours][TEST]' : `[24hours][${severityTag}]`;
+  const lines = [`${prefix} ${alert.title}`];
+  const metaParts: string[] = [];
+  if (workspaceName) metaParts.push(`Workspace: ${workspaceName}`);
+  metaParts.push(`Kind: ${alert.kind}`);
+  if (alert.taskId) metaParts.push(`Task: ${alert.taskId}`);
+  if (alert.paneId) metaParts.push(`Pane: ${alert.paneId}`);
+  lines.push(metaParts.join(' | '));
+  if (alert.message) {
+    lines.push(alert.message);
+  }
+  return truncateText(lines.join('\n'), 3500);
+}
+
+/**
+ * Builds the outbound JSON payload for any of the 5 supported webhook templates.
+ */
+export function buildWebhookPayload(
+  target: WebhookTarget,
+  alert: Alert,
+  opts: BuildWebhookPayloadOptions,
+): Record<string, unknown> {
+  const { workspaceName, secret, timestampSec, isTest = false } = opts;
+  const summaryText = formatAlertSummaryText(alert, workspaceName, isTest);
+
+  switch (target.template) {
+    case 'slack': {
+      const fields: Array<{ type: 'mrkdwn'; text: string }> = [
+        { type: 'mrkdwn', text: `*Severity*\n\`${alert.severity}\`` },
+        { type: 'mrkdwn', text: `*Kind*\n\`${alert.kind}\`` },
+      ];
+      if (workspaceName) {
+        fields.push({ type: 'mrkdwn', text: `*Workspace*\n${workspaceName}` });
+      }
+      if (alert.taskId) {
+        fields.push({ type: 'mrkdwn', text: `*Task*\n\`${alert.taskId}\`` });
+      }
+      return {
+        text: summaryText,
+        blocks: [
+          {
+            type: 'header',
+            text: {
+              type: 'plain_text',
+              text: truncateText(
+                isTest ? `[TEST] ${alert.title}` : `[${alert.severity.toUpperCase()}] ${alert.title}`,
+                150,
+              ),
+              emoji: true,
+            },
+          },
+          {
+            type: 'section',
+            text: {
+              type: 'mrkdwn',
+              text: truncateText(alert.message || alert.title, 2500),
+            },
+            fields,
+          },
+          {
+            type: 'context',
+            elements: [
+              {
+                type: 'mrkdwn',
+                text: `24hours • \`${alert.id}\` • ${alert.createdAt}`,
+              },
+            ],
+          },
+        ],
+      };
+    }
+
+    case 'discord': {
+      const fields: Array<{ name: string; value: string; inline: boolean }> = [
+        { name: 'Severity', value: alert.severity, inline: true },
+        { name: 'Kind', value: alert.kind, inline: true },
+      ];
+      if (workspaceName) {
+        fields.push({ name: 'Workspace', value: truncateText(workspaceName, 256), inline: true });
+      }
+      if (alert.taskId) {
+        fields.push({ name: 'Task', value: alert.taskId, inline: true });
+      }
+      return {
+        content: truncateText(summaryText, 1900),
+        embeds: [
+          {
+            title: truncateText(alert.title, 256),
+            description: truncateText(alert.message || alert.title, 2000),
+            color: DISCORD_SEVERITY_COLORS[alert.severity] ?? DISCORD_SEVERITY_COLORS.info,
+            fields,
+            footer: { text: `24hours • ${alert.id}` },
+            timestamp: alert.createdAt,
+          },
+        ],
+      };
+    }
+
+    case 'feishu': {
+      const payload: Record<string, unknown> = {
+        msg_type: 'text',
+        content: {
+          text: summaryText,
+        },
+      };
+      if (secret && secret.length > 0) {
+        payload.timestamp = timestampSec;
+        payload.sign = computeFeishuSignature(secret, timestampSec);
+      }
+      return payload;
+    }
+
+    case 'telegram': {
+      return {
+        chat_id: target.chatId ?? '',
+        text: summaryText,
+        disable_web_page_preview: true,
+      };
+    }
+
+    case 'generic':
+    default: {
+      return {
+        event: isTest ? 'webhook.test' : 'alert.created',
+        test: isTest,
+        timestamp: alert.createdAt,
+        workspace: {
+          id: alert.workspaceId,
+          ...(workspaceName ? { name: workspaceName } : {}),
+        },
+        alert: {
+          id: alert.id,
+          workspaceId: alert.workspaceId,
+          kind: alert.kind,
+          severity: alert.severity,
+          title: alert.title,
+          message: alert.message,
+          ...(alert.paneId ? { paneId: alert.paneId } : {}),
+          ...(alert.taskId ? { taskId: alert.taskId } : {}),
+          ...(alert.patrolId ? { patrolId: alert.patrolId } : {}),
+          ...(alert.fingerprint ? { fingerprint: alert.fingerprint } : {}),
+          createdAt: alert.createdAt,
+        },
+      };
+    }
+  }
+}
+
+async function defaultDnsLookup(hostname: string): Promise<ResolvedDnsAddress[]> {
+  const records = await dnsPromises.lookup(hostname, { all: true, verbatim: true });
+  return records
+    .filter((rec): rec is LookupAddress => Boolean(rec && typeof rec.address === 'string'))
+    .map((rec) => ({
+      address: rec.address,
+      family: rec.family === 6 ? 6 : 4,
+    }));
+}
+
+function buildBurstDedupKey(targetId: string, alert: Alert): string {
+  if (alert.fingerprint) {
+    return `burst:${targetId}:${alert.workspaceId}:${alert.kind}:fp:${alert.fingerprint}`;
+  }
+  return `burst:${targetId}:${alert.workspaceId}:${alert.kind}:${alert.paneId ?? ''}:${alert.taskId ?? ''}:${alert.patrolId ?? ''}:${alert.title}`;
+}
+
+export class WebhookNotifier {
+  private readonly store: DaemonStore;
+  private readonly timeoutMs: number;
+  private readonly dedupWindowMs: number;
+  private readonly alertIdDedupTtlMs: number;
+  private readonly maxDedupEntries: number;
+  private readonly maxResponseBytes: number;
+  private readonly now: () => number;
+  private readonly dnsLookup: WebhookDnsLookup;
+
+  private readonly dedupCache = new Map<string, number>();
+  private readonly inFlightControllers = new Set<AbortController>();
+  private readonly inFlightPromises = new Set<Promise<void>>();
+  private stopped = false;
+
+  constructor(options: WebhookNotifierOptions) {
+    this.store = options.store;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_WEBHOOK_TIMEOUT_MS;
+    this.dedupWindowMs = options.dedupWindowMs ?? DEFAULT_WEBHOOK_DEDUP_WINDOW_MS;
+    this.alertIdDedupTtlMs = options.alertIdDedupTtlMs ?? DEFAULT_ALERT_ID_DEDUP_TTL_MS;
+    this.maxDedupEntries = options.maxDedupEntries ?? DEFAULT_MAX_DEDUP_ENTRIES;
+    this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+    this.now = options.now ?? (() => Date.now());
+    this.dnsLookup = options.dnsLookup ?? defaultDnsLookup;
+  }
+
+  /**
+   * Fire-and-forget alert notification entrypoint hooked into `broadcastAlert`.
+   * Never throws, never blocks the caller, and never creates secondary alerts.
+   */
+  notifyAlert(workspaceId: string, alert: Alert): void {
+    if (this.stopped) return;
+    let targets: WebhookTargetWithSecret[];
+    let workspaceName: string | undefined;
+    try {
+      targets = this.store.listEnabledWebhookTargetsForWorkspace(workspaceId);
+      if (targets.length === 0) return;
+      workspaceName = this.store.getWorkspace(workspaceId)?.name;
+    } catch {
+      return;
+    }
+
+    for (const entry of targets) {
+      const { target } = entry;
+      if (target.alertKinds.length > 0 && !target.alertKinds.includes(alert.kind)) {
+        continue;
+      }
+      if (this.shouldSuppressDuplicate(target.id, alert)) {
+        continue;
+      }
+      this.trackDelivery(
+        this.deliverAndRecord(entry, alert, { workspaceName, isTest: false }),
+      );
+    }
+  }
+
+  /**
+   * Sends a synchronous-awaitable synthetic test notification for `POST /api/webhooks/:id/test`.
+   * Bypasses deduplication and returns delivery status, latency, and redacted error if failed.
+   */
+  async testWebhook(webhookId: string): Promise<TestWebhookResponse | undefined> {
+    if (this.stopped) {
+      return { ok: false, latencyMs: 0, error: 'Daemon is shutting down.' };
+    }
+    const entry = this.store.getWebhookTargetWithSecret(webhookId);
+    if (!entry) return undefined;
+
+    const workspaceName = entry.target.workspaceId
+      ? this.store.getWorkspace(entry.target.workspaceId)?.name
+      : undefined;
+    const nowIso = new Date(this.now()).toISOString();
+    const sampleAlert: Alert = {
+      id: newId('test'),
+      workspaceId: entry.target.workspaceId ?? 'global',
+      kind: entry.target.alertKinds[0] ?? 'patrol_triggered',
+      severity: 'info',
+      title: '24hours Test Notification',
+      message: `Test webhook delivery for "${entry.target.name}".`,
+      acknowledged: false,
+      createdAt: nowIso,
+    };
+
+    const outcome = await this.deliverOnce(entry, sampleAlert, {
+      workspaceName,
+      isTest: true,
+    });
+    const updatedWebhook = this.safeRecordResult(entry.target.id, outcome);
+
+    return {
+      ok: outcome.ok,
+      ...(outcome.statusCode !== undefined ? { statusCode: outcome.statusCode } : {}),
+      latencyMs: outcome.latencyMs,
+      ...(outcome.error ? { error: outcome.error } : {}),
+      ...(updatedWebhook ? { webhook: updatedWebhook } : {}),
+    };
+  }
+
+  clearTarget(targetId: string): void {
+    const alertPrefix = `alert:${targetId}:`;
+    const burstPrefix = `burst:${targetId}:`;
+    for (const key of this.dedupCache.keys()) {
+      if (key.startsWith(alertPrefix) || key.startsWith(burstPrefix)) {
+        this.dedupCache.delete(key);
+      }
+    }
+  }
+
+  async flush(): Promise<void> {
+    while (this.inFlightPromises.size > 0) {
+      await Promise.allSettled([...this.inFlightPromises]);
+    }
+  }
+
+  stop(): void {
+    this.stopped = true;
+    for (const controller of [...this.inFlightControllers]) {
+      try {
+        controller.abort();
+      } catch {
+        // ignore abort errors
+      }
+    }
+    this.inFlightControllers.clear();
+    this.dedupCache.clear();
+  }
+
+  private trackDelivery(promise: Promise<void>): void {
+    const wrapped = promise
+      .catch(() => {
+        // Never allow unhandled rejections from background webhook delivery
+      })
+      .finally(() => {
+        this.inFlightPromises.delete(wrapped);
+      });
+    this.inFlightPromises.add(wrapped);
+  }
+
+  private pruneDedupCache(nowMs: number): void {
+    for (const [key, expiresAt] of this.dedupCache.entries()) {
+      if (expiresAt <= nowMs) {
+        this.dedupCache.delete(key);
+      }
+    }
+    while (this.dedupCache.size >= this.maxDedupEntries) {
+      const oldestKey = this.dedupCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.dedupCache.delete(oldestKey);
+    }
+  }
+
+  private shouldSuppressDuplicate(targetId: string, alert: Alert): boolean {
+    const nowMs = this.now();
+    if (this.dedupCache.size >= Math.floor(this.maxDedupEntries / 2)) {
+      this.pruneDedupCache(nowMs);
+    }
+
+    const alertKey = `alert:${targetId}:${alert.id}`;
+    const alertExpiry = this.dedupCache.get(alertKey);
+    if (alertExpiry !== undefined && alertExpiry > nowMs) {
+      return true;
+    }
+
+    const burstKey = buildBurstDedupKey(targetId, alert);
+    const burstExpiry = this.dedupCache.get(burstKey);
+    if (burstExpiry !== undefined && burstExpiry > nowMs) {
+      return true;
+    }
+
+    if (this.dedupCache.size + 2 > this.maxDedupEntries) {
+      this.pruneDedupCache(nowMs);
+    }
+    this.dedupCache.set(alertKey, nowMs + this.alertIdDedupTtlMs);
+    if (this.dedupWindowMs > 0) {
+      this.dedupCache.set(burstKey, nowMs + this.dedupWindowMs);
+    }
+    return false;
+  }
+
+  private async deliverAndRecord(
+    entry: WebhookTargetWithSecret,
+    alert: Alert,
+    opts: { workspaceName?: string; isTest: boolean },
+  ): Promise<void> {
+    const outcome = await this.deliverOnce(entry, alert, opts);
+    this.safeRecordResult(entry.target.id, outcome);
+  }
+
+  private safeRecordResult(
+    targetId: string,
+    outcome: DeliveryOutcome,
+  ): WebhookTarget | undefined {
+    if (this.stopped) return undefined;
+    try {
+      return this.store.recordWebhookDeliveryResult(targetId, {
+        ok: outcome.ok,
+        statusCode: outcome.statusCode,
+        error: outcome.error,
+        deliveredAt: new Date(this.now()).toISOString(),
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async resolvePinnedAddress(
+    parsedUrl: URL,
+    allowPrivateHost: boolean,
+    signal: AbortSignal,
+  ): Promise<ResolvedDnsAddress> {
+    const rawHost = parsedUrl.hostname.replace(/^\[|\]$/g, '');
+    const ipFamily = isIP(rawHost);
+    if (ipFamily === 4 || ipFamily === 6) {
+      if (!allowPrivateHost && isPrivateOrLocalIp(rawHost)) {
+        throw new Error('Blocked private, loopback, link-local, or metadata IP address.');
+      }
+      return { address: rawHost, family: ipFamily };
+    }
+
+    if (!allowPrivateHost && isPrivateOrLocalHost(rawHost)) {
+      throw new Error('Blocked private, loopback, link-local, or metadata hostname.');
+    }
+
+    const records = await new Promise<ResolvedDnsAddress[]>((resolveLookup, rejectLookup) => {
+      if (signal.aborted) {
+        rejectLookup(new Error('Webhook request aborted during DNS lookup.'));
+        return;
+      }
+      const onAbort = () => {
+        rejectLookup(new Error('Webhook request aborted during DNS lookup.'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      this.dnsLookup(rawHost).then(
+        (res) => {
+          signal.removeEventListener('abort', onAbort);
+          resolveLookup(res);
+        },
+        (err) => {
+          signal.removeEventListener('abort', onAbort);
+          rejectLookup(err);
+        },
+      );
+    });
+
+    if (!Array.isArray(records) || records.length === 0) {
+      throw new Error('DNS lookup returned no IP addresses.');
+    }
+
+    if (!allowPrivateHost) {
+      for (const rec of records) {
+        if (isPrivateOrLocalIp(rec.address)) {
+          throw new Error(
+            'Blocked private, loopback, link-local, or metadata IP resolved via DNS.',
+          );
+        }
+      }
+    }
+
+    return records[0]!;
+  }
+
+  private async deliverOnce(
+    entry: WebhookTargetWithSecret,
+    alert: Alert,
+    opts: { workspaceName?: string; isTest: boolean },
+  ): Promise<DeliveryOutcome> {
+    const startMs = this.now();
+    const elapsedMs = () => Math.max(0, Math.round(this.now() - startMs));
+    const { target, secret } = entry;
+
+    if (this.stopped) {
+      return { ok: false, latencyMs: 0, error: 'Daemon is shutting down.' };
+    }
+
+    const urlValidation = validateWebhookUrl(target.url, {
+      allowPrivateHost: target.allowPrivateHost,
+    });
+    if (!urlValidation.ok) {
+      return {
+        ok: false,
+        latencyMs: elapsedMs(),
+        error: redactWebhookError(urlValidation.errors.join('; '), secret),
+      };
+    }
+    const parsedUrl = urlValidation.data;
+
+    const controller = new AbortController();
+    this.inFlightControllers.add(controller);
+    let timedOut = false;
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.timeoutMs);
+    timeoutTimer.unref?.();
+
+    try {
+      const pinned = await this.resolvePinnedAddress(
+        parsedUrl,
+        target.allowPrivateHost,
+        controller.signal,
+      );
+
+      const timestampSec = String(Math.floor(this.now() / 1000));
+      const payload = buildWebhookPayload(target, alert, {
+        workspaceName: opts.workspaceName,
+        secret,
+        timestampSec,
+        isTest: opts.isTest,
+      });
+      const rawBody = JSON.stringify(payload);
+      const bodyBuffer = Buffer.from(rawBody, 'utf8');
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': String(bodyBuffer.byteLength),
+        'User-Agent': `24hours-daemon/${APP_VERSION}`,
+        'X-24hours-Event': opts.isTest ? 'webhook.test' : 'alert.created',
+        'X-24hours-Delivery': newId('dlv'),
+      };
+      if (secret && secret.length > 0) {
+        headers['X-24hours-Timestamp'] = timestampSec;
+        headers['X-24hours-Signature-256'] = computeWebhookSignature(
+          secret,
+          timestampSec,
+          rawBody,
+        );
+      }
+
+      const rawHost = parsedUrl.hostname.replace(/^\[|\]$/g, '');
+      const isHttps = parsedUrl.protocol === 'https:';
+      const defaultPort = isHttps ? 443 : 80;
+      const port = parsedUrl.port ? Number(parsedUrl.port) : defaultPort;
+      const path = `${parsedUrl.pathname || '/'}${parsedUrl.search}`;
+
+      const pinnedLookup = (
+        _hostname: string,
+        lookupOpts:
+          | { all?: boolean }
+          | ((
+              err: NodeJS.ErrnoException | null,
+              address?: string | LookupAddress[],
+              family?: number,
+            ) => void),
+        cb?: (
+          err: NodeJS.ErrnoException | null,
+          address?: string | LookupAddress[],
+          family?: number,
+        ) => void,
+      ) => {
+        const callback = typeof lookupOpts === 'function' ? lookupOpts : cb!;
+        const wantAll =
+          typeof lookupOpts === 'object' && lookupOpts !== null && lookupOpts.all === true;
+        if (wantAll) {
+          callback(null, [{ address: pinned.address, family: pinned.family }]);
+        } else {
+          callback(null, pinned.address, pinned.family);
+        }
+      };
+
+      const outcome = await new Promise<DeliveryOutcome>((resolveOutcome) => {
+        let settled = false;
+        const finish = (res: DeliveryOutcome) => {
+          if (settled) return;
+          settled = true;
+          resolveOutcome(res);
+        };
+
+        let req: ClientRequest;
+        const handleResponse = (res: IncomingMessage) => {
+          const statusCode = res.statusCode ?? 0;
+
+          // Explicitly block all 3xx redirects (equivalent to redirect: 'manual' treated as failure)
+          if (statusCode >= 300 && statusCode < 400) {
+            finish({
+              ok: false,
+              statusCode,
+              latencyMs: elapsedMs(),
+              error: `HTTP ${statusCode} redirect blocked (redirects are disabled).`,
+            });
+            res.destroy();
+            return;
+          }
+
+          let bytesRead = 0;
+          const finishFromStatus = () => {
+            if (statusCode >= 200 && statusCode < 300) {
+              finish({ ok: true, statusCode, latencyMs: elapsedMs() });
+            } else {
+              finish({
+                ok: false,
+                statusCode,
+                latencyMs: elapsedMs(),
+                error: `HTTP ${statusCode}`,
+              });
+            }
+          };
+
+          res.on('data', (chunk: Buffer) => {
+            bytesRead += chunk.length;
+            if (bytesRead > this.maxResponseBytes && !settled) {
+              finishFromStatus();
+              res.destroy();
+            }
+          });
+          res.on('end', () => {
+            finishFromStatus();
+          });
+          res.on('close', () => {
+            if (!settled) {
+              finish({
+                ok: false,
+                statusCode: statusCode || undefined,
+                latencyMs: elapsedMs(),
+                error: timedOut
+                  ? `Webhook request timed out after ${this.timeoutMs}ms.`
+                  : 'Webhook response closed before completion.',
+              });
+            }
+          });
+          res.on('error', (err) => {
+            if (!settled) {
+              finish({
+                ok: false,
+                statusCode: statusCode || undefined,
+                latencyMs: elapsedMs(),
+                error: timedOut
+                  ? `Webhook request timed out after ${this.timeoutMs}ms.`
+                  : redactWebhookError(err, secret),
+              });
+            }
+          });
+        };
+
+        try {
+          if (isHttps) {
+            req = httpsRequest(
+              {
+                protocol: 'https:',
+                hostname: rawHost,
+                port,
+                path,
+                method: 'POST',
+                headers,
+                signal: controller.signal,
+                lookup: pinnedLookup as never,
+                ...(isIP(rawHost) === 0 ? { servername: rawHost } : {}),
+              },
+              handleResponse,
+            );
+          } else {
+            req = httpRequest(
+              {
+                protocol: 'http:',
+                hostname: rawHost,
+                port,
+                path,
+                method: 'POST',
+                headers,
+                signal: controller.signal,
+                lookup: pinnedLookup as never,
+              },
+              handleResponse,
+            );
+          }
+        } catch (err) {
+          finish({
+            ok: false,
+            latencyMs: elapsedMs(),
+            error: redactWebhookError(err, secret),
+          });
+          return;
+        }
+
+        req.on('error', (err) => {
+          if (settled) return;
+          if (timedOut) {
+            finish({
+              ok: false,
+              latencyMs: elapsedMs(),
+              error: `Webhook request timed out after ${this.timeoutMs}ms.`,
+            });
+            return;
+          }
+          if (this.stopped) {
+            finish({
+              ok: false,
+              latencyMs: elapsedMs(),
+              error: 'Webhook request aborted (daemon shutting down).',
+            });
+            return;
+          }
+          finish({
+            ok: false,
+            latencyMs: elapsedMs(),
+            error: redactWebhookError(err, secret),
+          });
+        });
+
+        req.end(bodyBuffer);
+      });
+
+      return outcome;
+    } catch (err) {
+      if (timedOut) {
+        return {
+          ok: false,
+          latencyMs: elapsedMs(),
+          error: `Webhook request timed out after ${this.timeoutMs}ms.`,
+        };
+      }
+      if (this.stopped) {
+        return {
+          ok: false,
+          latencyMs: elapsedMs(),
+          error: 'Webhook request aborted (daemon shutting down).',
+        };
+      }
+      return {
+        ok: false,
+        latencyMs: elapsedMs(),
+        error: redactWebhookError(err, secret),
+      };
+    } finally {
+      clearTimeout(timeoutTimer);
+      this.inFlightControllers.delete(controller);
+    }
+  }
+}

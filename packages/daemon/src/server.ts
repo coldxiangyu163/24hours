@@ -31,6 +31,7 @@ import {
   validateCreatePaneRequest,
   validateCreatePatrolRequest,
   validateCreateTaskRequest,
+  validateCreateWebhookRequest,
   validateCreateWorkspaceRequest,
   validateInspectRepoRequest,
   validateInstallCliAndSkillsRequest,
@@ -42,6 +43,7 @@ import {
   validateUpdatePaneRequest,
   validateUpdatePatrolRequest,
   validateUpdateTaskRequest,
+  validateUpdateWebhookRequest,
   validateUpdateWorkspaceRequest,
   type Alert,
   type ApiErrorResponse,
@@ -89,6 +91,7 @@ import { DaemonStore, getPanePermissionAlertFingerprint } from './store.js';
 import { updateTaskWithAlerts } from './taskAlerts.js';
 import type { PaneSnapshot } from './terminalMirror.js';
 import { listWorkspaceFiles, readWorkspaceFileContent, searchWorkspaceFiles } from './workspaceFiles.js';
+import { WebhookNotifier, type WebhookDnsLookup } from './webhookNotifier.js';
 
 export interface DaemonServerOptions {
   host?: string;
@@ -123,6 +126,14 @@ export interface DaemonServerOptions {
   installOptions?: InspectCliAndSkillsOptions;
   /** Optional override for binary attachment upload limit (defaults to `MAX_ATTACHMENT_UPLOAD_BYTES`). */
   maxAttachmentUploadBytes?: number;
+  /** Optional outbound webhook HTTP timeout override in ms (defaults to `DEFAULT_WEBHOOK_TIMEOUT_MS`). */
+  webhookTimeoutMs?: number;
+  /** Optional outbound webhook burst dedup window override in ms (defaults to `DEFAULT_WEBHOOK_DEDUP_WINDOW_MS`). */
+  webhookDedupWindowMs?: number;
+  /** Optional wall-clock override for WebhookNotifier (for deterministic tests). */
+  webhookNow?: () => number;
+  /** Optional DNS lookup override for WebhookNotifier (for deterministic offline SSRF tests). */
+  webhookDnsLookup?: WebhookDnsLookup;
 }
 
 export interface DaemonServerHandle {
@@ -137,6 +148,7 @@ export interface DaemonServerHandle {
   orchestrator: Orchestrator;
   patrolEngine: PatrolEngine;
   advisorWatchdog: AdvisorWatchdog;
+  webhookNotifier: WebhookNotifier;
   dataDir: string;
   host: string;
   port: number;
@@ -793,6 +805,14 @@ export async function startDaemonServer(
     });
   };
 
+  const webhookNotifier = new WebhookNotifier({
+    store,
+    timeoutMs: options.webhookTimeoutMs,
+    dedupWindowMs: options.webhookDedupWindowMs,
+    now: options.webhookNow,
+    dnsLookup: options.webhookDnsLookup,
+  });
+
   const broadcastAlert = (workspaceId: string, alert: Alert): void => {
     broadcastWorkspace(workspaceId, {
       type: 'alert:created',
@@ -800,6 +820,7 @@ export async function startDaemonServer(
       alert,
       ts: new Date().toISOString(),
     });
+    webhookNotifier.notifyAlert(workspaceId, alert);
   };
 
   const broadcastAlertUpdated = (workspaceId: string, alert: Alert): void => {
@@ -1359,6 +1380,108 @@ export async function startDaemonServer(
           return;
         }
         throw err;
+      }
+    }
+
+    // 4d. Outbound webhook targets (daemon-global with optional workspace scoping)
+    if (pathname === API_ROUTES.WEBHOOKS) {
+      if (method === 'GET') {
+        sendJson(res, 200, { webhooks: store.listWebhookTargets() }, corsHeaders);
+        return;
+      }
+      if (method === 'POST') {
+        const raw = await readJsonBody(req);
+        const validated = validateCreateWebhookRequest(raw);
+        if (!validated.ok) {
+          sendError(
+            res,
+            400,
+            'VALIDATION_ERROR',
+            validated.errors.join('; '),
+            validated.errors,
+            corsHeaders,
+          );
+          return;
+        }
+        const webhook = store.createWebhookTarget(validated.data);
+        sendJson(res, 201, { webhook }, corsHeaders);
+        return;
+      }
+    }
+
+    if (parts[0] === 'api' && parts[1] === 'webhooks' && parts.length >= 3) {
+      const webhookId = parts[2]!;
+      if (parts.length === 3 && method === 'GET') {
+        const webhook = store.getWebhookTarget(webhookId);
+        if (!webhook) {
+          sendError(
+            res,
+            404,
+            'WEBHOOK_NOT_FOUND',
+            `Webhook ${webhookId} not found.`,
+            undefined,
+            corsHeaders,
+          );
+          return;
+        }
+        sendJson(res, 200, { webhook }, corsHeaders);
+        return;
+      }
+
+      if (parts.length === 3 && method === 'PATCH') {
+        const raw = await readJsonBody(req);
+        const validated = validateUpdateWebhookRequest(raw);
+        if (!validated.ok) {
+          sendError(
+            res,
+            400,
+            'VALIDATION_ERROR',
+            validated.errors.join('; '),
+            validated.errors,
+            corsHeaders,
+          );
+          return;
+        }
+        const updated = store.updateWebhookTarget(webhookId, validated.data);
+        if (!updated) {
+          sendError(
+            res,
+            404,
+            'WEBHOOK_NOT_FOUND',
+            `Webhook ${webhookId} not found.`,
+            undefined,
+            corsHeaders,
+          );
+          return;
+        }
+        sendJson(res, 200, { webhook: updated }, corsHeaders);
+        return;
+      }
+
+      if (parts.length === 3 && method === 'DELETE') {
+        const deleted = store.deleteWebhookTarget(webhookId);
+        if (deleted) {
+          webhookNotifier.clearTarget(webhookId);
+        }
+        sendJson(res, 200, { deleted }, corsHeaders);
+        return;
+      }
+
+      if (parts.length === 4 && parts[3] === 'test' && method === 'POST') {
+        const result = await webhookNotifier.testWebhook(webhookId);
+        if (!result) {
+          sendError(
+            res,
+            404,
+            'WEBHOOK_NOT_FOUND',
+            `Webhook ${webhookId} not found.`,
+            undefined,
+            corsHeaders,
+          );
+          return;
+        }
+        sendJson(res, 200, result, corsHeaders);
+        return;
       }
     }
 
@@ -3153,6 +3276,7 @@ export async function startDaemonServer(
     orchestrator,
     patrolEngine,
     advisorWatchdog,
+    webhookNotifier,
     dataDir,
     host,
     port: actualPort,
@@ -3163,6 +3287,7 @@ export async function startDaemonServer(
         if (batch.timer) clearTimeout(batch.timer);
       }
       pendingPtyBatches.clear();
+      webhookNotifier.stop();
       advisorWatchdog.stop();
       patrolEngine.stop();
       ptyManager.stopAll();

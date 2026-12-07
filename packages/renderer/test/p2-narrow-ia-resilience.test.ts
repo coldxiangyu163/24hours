@@ -236,6 +236,7 @@ describe('P2 narrow-viewport IA and error resilience', () => {
       'settings-tab-mobile-workspaces',
       'settings-tab-mobile-adapters',
       'settings-tab-mobile-daemon',
+      'settings-tab-mobile-webhooks',
     ]);
     expect(
       Array.from(

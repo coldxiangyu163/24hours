@@ -11,6 +11,7 @@ import {
   type CreatePaneResponse,
   type CreatePatrolRequest,
   type CreateTaskRequest,
+  type CreateWebhookRequest,
   type CreateWorkspaceRequest,
   type DaemonHealth,
   type DeleteResponse,
@@ -23,6 +24,7 @@ import {
   type ListPanesResponse,
   type ListPatrolsResponse,
   type ListTasksResponse,
+  type ListWebhooksResponse,
   type ListWorkspacesResponse,
   type MergePreviewResponse,
   type MergeTaskRequest,
@@ -41,15 +43,18 @@ import {
   type TaskDetailResponse,
   type TaskDiffResponse,
   type TaskResponse,
+  type TestWebhookResponse,
   type TransferTaskRequest,
   type TransferTaskResponse,
   type TrustRepoConfigRequest,
   type UpdatePaneRequest,
   type UpdatePatrolRequest,
   type UpdateTaskRequest,
+  type UpdateWebhookRequest,
   type UpdateWorkspaceRequest,
   type UploadAttachmentResponse,
   type VerifyTaskResponse,
+  type WebhookResponse,
   type WorkspaceConfig,
   type WorkspaceFileContentQuery,
   type WorkspaceFileContentResponse,
@@ -708,6 +713,39 @@ export class DaemonApiClient {
       { method: 'HEAD', headers },
     );
     return { ok: res.ok, status: res.status };
+  }
+
+  // --- Outbound Webhooks ---
+
+  listWebhooks(): Promise<ListWebhooksResponse> {
+    return this.request<ListWebhooksResponse>(API_ROUTES.WEBHOOKS, { cache: 'no-store' });
+  }
+
+  createWebhook(payload: CreateWebhookRequest): Promise<WebhookResponse> {
+    return this.request<WebhookResponse>(API_ROUTES.WEBHOOKS, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  updateWebhook(webhookId: string, payload: UpdateWebhookRequest): Promise<WebhookResponse> {
+    return this.request<WebhookResponse>(API_ROUTES.webhook(webhookId), {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  deleteWebhook(webhookId: string): Promise<DeleteResponse> {
+    return this.request<DeleteResponse>(API_ROUTES.webhook(webhookId), {
+      method: 'DELETE',
+    });
+  }
+
+  testWebhook(webhookId: string): Promise<TestWebhookResponse> {
+    return this.request<TestWebhookResponse>(API_ROUTES.webhookTest(webhookId), {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
   }
 }
 

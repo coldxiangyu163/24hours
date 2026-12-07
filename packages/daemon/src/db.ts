@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 16 as const;
+export const LATEST_SCHEMA_VERSION = 17 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -572,6 +572,33 @@ const MIGRATIONS: readonly SchemaMigration[] = [
         'auto_approve_source',
         `TEXT NOT NULL DEFAULT 'default'`,
       );
+    },
+  },
+  {
+    version: 17,
+    name: 'webhook_targets',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS webhook_targets (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          url TEXT NOT NULL,
+          template TEXT NOT NULL DEFAULT 'generic',
+          enabled INTEGER NOT NULL DEFAULT 1,
+          alert_kinds_json TEXT NOT NULL DEFAULT '[]',
+          workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
+          chat_id TEXT,
+          allow_private_host INTEGER NOT NULL DEFAULT 0,
+          secret TEXT,
+          last_delivered_at TEXT,
+          last_status INTEGER,
+          last_error TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_webhook_targets_enabled_ws
+          ON webhook_targets(enabled, workspace_id);
+      `);
     },
   },
 ];

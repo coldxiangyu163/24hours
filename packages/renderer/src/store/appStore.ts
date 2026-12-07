@@ -17,6 +17,7 @@ import {
   type CreatePaneRequest,
   type CreatePatrolRequest,
   type CreateTaskRequest,
+  type CreateWebhookRequest,
   type CreateWorkspaceRequest,
   type CustomizableShortcutId,
   type DaemonHealth,
@@ -33,12 +34,15 @@ import {
   type ShortcutOverrides,
   type SquadTemplate,
   type Task,
+  type TestWebhookResponse,
   type TransferTaskRequest,
   type TransferTaskResponse,
   type UpdatePaneRequest,
   type UpdatePatrolRequest,
   type UpdateTaskRequest,
+  type UpdateWebhookRequest,
   type UpdateWorkspaceRequest,
+  type WebhookTarget,
   type WorkspaceConfig,
   type WorkspaceRuntimeSummary,
   type WorkspaceSnapshotResponse,
@@ -124,6 +128,7 @@ export type SettingsTabId =
   | 'workspaces'
   | 'adapters'
   | 'daemon'
+  | 'webhooks'
   | 'squad'
   | 'policy';
 
@@ -831,6 +836,8 @@ export interface AppState {
   patrols: PatrolConfig[];
   recentPatrolRuns: PatrolRun[];
   alerts: Alert[];
+  webhooks: WebhookTarget[];
+  webhooksLoading: boolean;
 
   // Actions: UI
   setTheme: (presetId: ThemePresetId) => void;
@@ -985,6 +992,12 @@ export interface AppState {
 
   ackAlert: (alertId: string, workspaceId?: string) => Promise<void>;
   ackAllAlerts: () => Promise<void>;
+
+  fetchWebhooks: () => Promise<WebhookTarget[]>;
+  createWebhook: (payload: CreateWebhookRequest) => Promise<WebhookTarget>;
+  updateWebhook: (webhookId: string, payload: UpdateWebhookRequest) => Promise<WebhookTarget>;
+  deleteWebhook: (webhookId: string) => Promise<boolean>;
+  testWebhook: (webhookId: string) => Promise<TestWebhookResponse>;
 }
 
 const initialDaemonUrl = resolveInitialDaemonUrl();
@@ -2639,6 +2652,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   patrols: [],
   recentPatrolRuns: [],
   alerts: [],
+  webhooks: [],
+  webhooksLoading: false,
 
   setTheme: (presetId) => get().setThemePreset(presetId),
 
@@ -6123,5 +6138,54 @@ export const useAppStore = create<AppState>((set, get) => ({
       (a) => !a.acknowledged,
     );
     await Promise.all(unacked.map((a) => get().ackAlert(a.id, a.workspaceId)));
+  },
+
+  fetchWebhooks: async () => {
+    set({ webhooksLoading: true });
+    try {
+      const { webhooks } = await apiClient.listWebhooks();
+      set({ webhooks, webhooksLoading: false });
+      return webhooks;
+    } catch (err) {
+      set({ webhooksLoading: false });
+      throw err;
+    }
+  },
+
+  createWebhook: async (payload) => {
+    const { webhook } = await apiClient.createWebhook(payload);
+    set((state) => ({
+      webhooks: [...state.webhooks.filter((w) => w.id !== webhook.id), webhook],
+    }));
+    return webhook;
+  },
+
+  updateWebhook: async (webhookId, payload) => {
+    const { webhook } = await apiClient.updateWebhook(webhookId, payload);
+    set((state) => ({
+      webhooks: state.webhooks.map((w) => (w.id === webhookId ? webhook : w)),
+    }));
+    return webhook;
+  },
+
+  deleteWebhook: async (webhookId) => {
+    const { deleted } = await apiClient.deleteWebhook(webhookId);
+    if (deleted) {
+      set((state) => ({
+        webhooks: state.webhooks.filter((w) => w.id !== webhookId),
+      }));
+    }
+    return deleted;
+  },
+
+  testWebhook: async (webhookId) => {
+    const result = await apiClient.testWebhook(webhookId);
+    if (result.webhook) {
+      const updated = result.webhook;
+      set((state) => ({
+        webhooks: state.webhooks.map((w) => (w.id === webhookId ? updated : w)),
+      }));
+    }
+    return result;
   },
 }));
