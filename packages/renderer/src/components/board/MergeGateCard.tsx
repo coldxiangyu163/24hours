@@ -9,6 +9,7 @@ import {
   Copy,
   GitBranch,
   GitMerge,
+  GitPullRequest,
   Loader2,
   Lock,
   Play,
@@ -22,9 +23,11 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_MERGE_AUTHORITY,
+  isSafeHttpUrl,
   type MergeAuthority,
   type MergePreview,
   type MergeStrategy,
+  type PrPreview,
   type Task,
   type TaskDiffFile,
   type TaskDiffResponse,
@@ -36,6 +39,7 @@ import { shortSha } from '../../utils/format';
 import { useCopyFeedback } from '../common/CopyButton';
 import { Switch } from '../common/Switch';
 import { UnifiedDiffViewer, type UnifiedDiffLine } from '../common/UnifiedDiffViewer';
+import { TaskPrBadge } from './TaskPrBadge';
 
 export interface MergePreviewSummary {
   filesCount: number;
@@ -103,6 +107,7 @@ interface MergeGateCardProps {
   workspaceId: string;
   task: Task;
   onMerged: (updatedTask: Task) => void;
+  onPrExported?: (updatedTask: Task) => void;
   onPreviewSummary?: (summary: MergePreviewSummary | null) => void;
 }
 
@@ -306,6 +311,7 @@ export function MergeGateCard({
   workspaceId,
   task,
   onMerged,
+  onPrExported,
   onPreviewSummary,
 }: MergeGateCardProps) {
   const { t } = useI18n();
@@ -329,6 +335,20 @@ export function MergeGateCard({
   const [merging, setMerging] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [verifiedTaskOverride, setVerifiedTaskOverride] = useState<Task | null>(null);
+
+  // Explicit human-only GitHub PR Export bypass state (strictly separate from Local Merge Gate)
+  const [prPanelOpen, setPrPanelOpen] = useState(false);
+  const [prPreview, setPrPreview] = useState<PrPreview | null>(null);
+  const [prLoading, setPrLoading] = useState(false);
+  const [prPreviewError, setPrPreviewError] = useState<string | null>(null);
+  const [prRemote, setPrRemote] = useState('');
+  const [prBase, setPrBase] = useState('');
+  const [prTitle, setPrTitle] = useState('');
+  const [prBody, setPrBody] = useState('');
+  const [prDraft, setPrDraft] = useState(false);
+  const [prExporting, setPrExporting] = useState(false);
+  const [prExportError, setPrExportError] = useState<string | null>(null);
+  const prPreviewSeqRef = useRef(0);
 
   const mountedRef = useRef(true);
   const currentTaskIdRef = useRef(task.id);
@@ -402,6 +422,17 @@ export function MergeGateCard({
     setConfirmOpen(false);
     setOptionsOpen(false);
     setVerifying(false);
+    setPrPanelOpen(false);
+    setPrPreview(null);
+    setPrLoading(false);
+    setPrPreviewError(null);
+    setPrRemote('');
+    setPrBase('');
+    setPrTitle('');
+    setPrBody('');
+    setPrDraft(false);
+    setPrExporting(false);
+    setPrExportError(null);
     resetDiffState();
   }, [task.id, workspaceId, resetDiffState]);
 
@@ -666,6 +697,107 @@ export function MergeGateCard({
       }
     }
   };
+
+  const loadPrPreview = useCallback(
+    async (opts?: { remote?: string; base?: string; preserveEdits?: boolean }) => {
+      const seq = ++prPreviewSeqRef.current;
+      const targetTaskId = task.id;
+      setPrLoading(true);
+      setPrPreviewError(null);
+      try {
+        const res = await apiClient.getTaskPrPreview(workspaceId, targetTaskId, opts);
+        if (!mountedRef.current || seq !== prPreviewSeqRef.current || currentTaskIdRef.current !== targetTaskId) {
+          return;
+        }
+        const data = res.preview;
+        setPrPreview(data);
+        if (!opts?.preserveEdits) {
+          setPrRemote(data.defaultRemote ?? data.remotes[0]?.name ?? '');
+          setPrBase(data.baseBranch);
+          setPrTitle(data.suggestedTitle);
+          setPrBody(data.suggestedBody);
+          setPrDraft(
+            data.existingPrDraft ?? (!data.canExport && data.canExportDraft),
+          );
+        }
+      } catch (err) {
+        if (!mountedRef.current || seq !== prPreviewSeqRef.current || currentTaskIdRef.current !== targetTaskId) {
+          return;
+        }
+        setPrPreview(null);
+        setPrPreviewError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (mountedRef.current && seq === prPreviewSeqRef.current) {
+          setPrLoading(false);
+        }
+      }
+    },
+    [task.id, workspaceId],
+  );
+
+  const handleTogglePrPanel = () => {
+    const nextOpen = !prPanelOpen;
+    setPrPanelOpen(nextOpen);
+    setPrExportError(null);
+    if (nextOpen) {
+      setConfirmOpen(false);
+      void loadPrPreview();
+    }
+  };
+
+  const handleConfirmExportPr = async () => {
+    if (!prPreview || prLoading || prExporting) return;
+    const targetTaskId = task.id;
+    setPrExporting(true);
+    setPrExportError(null);
+    try {
+      const res = await apiClient.exportTaskPr(workspaceId, targetTaskId, {
+        expectedHeadSha: prPreview.headSha,
+        ...(prRemote.trim() ? { remote: prRemote.trim() } : {}),
+        ...(prBase.trim() ? { baseBranch: prBase.trim() } : {}),
+        ...(prTitle.trim() ? { title: prTitle.trim() } : {}),
+        body: prBody,
+        draft: prDraft,
+        confirmHumanApproval: true,
+      });
+      if (!mountedRef.current) return;
+      useAppStore.setState((s) => ({
+        tasks: s.tasks.map((item) => (item.id === res.task.id ? res.task : item)),
+      }));
+      if (currentTaskIdRef.current !== targetTaskId) return;
+      setVerifiedTaskOverride(res.task);
+      onPrExported?.(res.task);
+      pushToast({
+        title: res.result.alreadyExisted
+          ? t('board.pr.toast.syncedTitle')
+          : t('board.pr.toast.createdTitle'),
+        description: res.result.prUrl ?? `${res.result.remote}/${res.result.baseBranch}`,
+        tone: 'success',
+      });
+      await loadPrPreview({ remote: prRemote, base: prBase, preserveEdits: true });
+    } catch (err) {
+      if (!mountedRef.current || currentTaskIdRef.current !== targetTaskId) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setPrExportError(msg);
+      pushToast({
+        title: t('board.pr.toast.failedTitle'),
+        description: msg,
+        tone: 'error',
+      });
+    } finally {
+      if (mountedRef.current && currentTaskIdRef.current === targetTaskId) {
+        setPrExporting(false);
+      }
+    }
+  };
+
+  const canConfirmPrExport = Boolean(
+    prPreview &&
+      prPreview.ghStatusCode === 'ready' &&
+      prRemote.trim().length > 0 &&
+      prBase.trim().length > 0 &&
+      (prDraft ? prPreview.canExportDraft : prPreview.canExport),
+  );
 
   const effectiveMergeAuthority: MergeAuthority =
     preview?.mergeAuthority ?? activeWorkspace?.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
@@ -1457,6 +1589,276 @@ export function MergeGateCard({
               </div>
             </div>
           )}
+
+          {/* Separated Human-Explicit GitHub PR Export Bypass (clearly distinct from Local Merge Gate) */}
+          <div
+            data-testid="pr-export-section"
+            className="mt-2.5 border-t border-dashed border-[var(--border-subtle)] pt-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+                  <GitPullRequest className="h-3.5 w-3.5 shrink-0 text-violet-500" aria-hidden="true" />
+                  <span>{t('board.pr.sectionTitle')}</span>
+                </span>
+                {effectiveTask.prUrl && isSafeHttpUrl(effectiveTask.prUrl) && (
+                  <TaskPrBadge task={effectiveTask} testId="merge-gate-pr-badge" />
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-testid="pr-export-toggle"
+                aria-expanded={prPanelOpen}
+                onClick={handleTogglePrPanel}
+                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-violet-500/35 bg-violet-500/[0.08] px-2.5 text-xs font-medium text-violet-700 transition hover:bg-violet-500/[0.15] dark:text-violet-300"
+              >
+                <GitPullRequest className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>
+                  {prPanelOpen
+                    ? t('board.pr.toggleClose')
+                    : effectiveTask.prUrl
+                      ? t('board.pr.toggleUpdate')
+                      : t('board.pr.toggleOpen')}
+                </span>
+              </button>
+            </div>
+
+            <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+              {t('board.pr.sectionSubtitle')}
+            </p>
+
+            {prPanelOpen && (
+              <div
+                data-testid="pr-export-panel"
+                className="mt-2.5 space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 text-xs"
+              >
+                {prLoading && !prPreview ? (
+                  <div className="flex items-center gap-2 py-2 text-[var(--text-muted)]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>{t('board.pr.loadingPreview')}</span>
+                  </div>
+                ) : prPreviewError ? (
+                  <div
+                    data-testid="pr-export-preview-error"
+                    className="flex items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-rose-600 dark:text-rose-400"
+                  >
+                    <span>{prPreviewError}</span>
+                    <button
+                      type="button"
+                      onClick={() => void loadPrPreview()}
+                      className="cursor-pointer font-medium underline"
+                    >
+                      {t('board.pr.refreshPreview')}
+                    </button>
+                  </div>
+                ) : prPreview ? (
+                  <>
+                    {/* GitHub CLI readiness & guidance */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span
+                        data-testid="pr-export-gh-status"
+                        className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[0.6875rem] font-medium ${
+                          prPreview.ghStatusCode === 'ready'
+                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {prPreview.ghStatusCode === 'ready' ? (
+                          <>
+                            <CheckCircle2 className="h-3 w-3 shrink-0" />
+                            <span>{t('board.pr.ghReady', { version: prPreview.ghVersion ?? 'gh' })}</span>
+                          </>
+                        ) : (
+                          <>
+                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                            <span>
+                              {prPreview.ghStatusCode === 'GH_CLI_NOT_FOUND'
+                                ? t('board.pr.ghNotFound')
+                                : t('board.pr.ghAuthRequired')}
+                            </span>
+                          </>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="pr-export-refresh"
+                        disabled={prLoading || prExporting}
+                        onClick={() => void loadPrPreview({ preserveEdits: true })}
+                        className="inline-flex cursor-pointer items-center gap-1 text-[0.6875rem] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${prLoading ? 'animate-spin' : ''}`} />
+                        <span>{t('board.pr.refreshPreview')}</span>
+                      </button>
+                    </div>
+
+                    {prPreview.ghGuidance && (
+                      <div
+                        data-testid="pr-export-gh-guidance"
+                        className="rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[0.6875rem] text-amber-800 dark:text-amber-200"
+                      >
+                        {prPreview.ghGuidance}
+                      </div>
+                    )}
+
+                    {/* Remote & Base branch */}
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+                          {t('board.pr.fieldRemote')}
+                        </label>
+                        {prPreview.remotes.length > 0 ? (
+                          <select
+                            data-testid="pr-export-remote"
+                            value={prRemote}
+                            onChange={(e) => setPrRemote(e.target.value)}
+                            className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
+                          >
+                            {prPreview.remotes.map((r) => (
+                              <option key={r.name} value={r.name}>
+                                {r.name}
+                                {r.pushUrl ? ` (${r.pushUrl})` : ''}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[0.6875rem] text-amber-700 dark:text-amber-300">
+                            {t('board.pr.noRemotes')}
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+                          {t('board.pr.fieldBase')}
+                        </label>
+                        <input
+                          type="text"
+                          data-testid="pr-export-base"
+                          value={prBase}
+                          onChange={(e) => setPrBase(e.target.value)}
+                          className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
+                        />
+                      </div>
+                    </div>
+
+                    {/* PR Title & Auto-generated Body */}
+                    <div>
+                      <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+                        {t('board.pr.fieldTitle')}
+                      </label>
+                      <input
+                        type="text"
+                        data-testid="pr-export-title"
+                        value={prTitle}
+                        onChange={(e) => setPrTitle(e.target.value)}
+                        className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+                        {t('board.pr.fieldBody')}
+                      </label>
+                      <textarea
+                        data-testid="pr-export-body"
+                        rows={5}
+                        value={prBody}
+                        onChange={(e) => setPrBody(e.target.value)}
+                        className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[0.6875rem] leading-relaxed text-[var(--text-primary)]"
+                      />
+                    </div>
+
+                    {/* Draft PR switch */}
+                    <div className="flex items-start justify-between gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-2.5 py-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-[var(--text-primary)]">
+                          {t('board.pr.fieldDraft')}
+                        </div>
+                        <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                          {t('board.pr.fieldDraftHint')}
+                        </p>
+                      </div>
+                      <Switch
+                        checked={prDraft}
+                        onChange={setPrDraft}
+                        data-testid="pr-export-draft"
+                        aria-label={t('board.pr.fieldDraft')}
+                        size="sm"
+                      />
+                    </div>
+
+                    {/* Blockers / Warnings */}
+                    {prPreview.blockers.length > 0 && (
+                      <ul
+                        data-testid="pr-export-blockers"
+                        className="space-y-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-[0.6875rem] text-rose-700 dark:text-rose-300"
+                      >
+                        {prPreview.blockers.map((b, idx) => (
+                          <li key={idx}>• {b}</li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {prPreview.warnings.length > 0 && (
+                      <ul
+                        data-testid="pr-export-warnings"
+                        className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[0.6875rem] text-amber-800 dark:text-amber-200"
+                      >
+                        {prPreview.warnings.map((w, idx) => (
+                          <li key={idx}>• {w}</li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {prExportError && (
+                      <div
+                        data-testid="pr-export-error"
+                        className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-[0.6875rem] text-rose-700 dark:text-rose-300"
+                      >
+                        {prExportError}
+                      </div>
+                    )}
+
+                    {/* Explicit remote-push confirmation footer */}
+                    <div
+                      data-testid="pr-export-confirm-box"
+                      className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-violet-500/30 bg-violet-500/[0.08] px-3 py-2"
+                    >
+                      <span className="min-w-0 flex-1 text-[0.6875rem] leading-relaxed text-[var(--text-primary)]">
+                        {t('board.pr.pushWarning', {
+                          branch: prPreview.sourceBranch,
+                          remote: prRemote || prPreview.defaultRemote || 'origin',
+                          base: prBase || prPreview.baseBranch,
+                          sha: shortSha(prPreview.headSha),
+                        })}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="pr-export-confirm-button"
+                        disabled={!canConfirmPrExport || prExporting || prLoading}
+                        onClick={() => void handleConfirmExportPr()}
+                        className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-violet-600 px-3 text-xs font-semibold text-white transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        {prExporting ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <GitPullRequest className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {prExporting
+                            ? t('board.pr.exporting')
+                            : prDraft
+                              ? t('board.pr.confirmDraftButton')
+                              : t('board.pr.confirmButton')}
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </section>

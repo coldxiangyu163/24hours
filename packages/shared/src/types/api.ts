@@ -6,6 +6,8 @@ import type {
   CliAdapterPreset,
   DaemonHealth,
   DiffHunk,
+  ExportPrRequest,
+  ExportPrResult,
   HandoffEvent,
   HandoffKind,
   MergeAuthority,
@@ -21,6 +23,7 @@ import type {
   PatrolConfig,
   PatrolKind,
   PatrolRun,
+  PrPreview,
   RepoConfigTrustSummary,
   ReviewMode,
   ReviewVerdict,
@@ -105,6 +108,10 @@ export const API_ROUTES = {
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/merge-preview`,
   taskMerge: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/merge`,
+  taskPrPreview: (workspaceId: string, taskId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/pr-preview`,
+  taskExportPr: (workspaceId: string, taskId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/export-pr`,
   handoffs: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/handoffs`,
   patrols: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/patrols`,
   patrol: (workspaceId: string, patrolId: string) =>
@@ -803,6 +810,17 @@ export type MergeTaskRequest = MergeRequest;
 
 export interface MergeTaskResponse {
   result: MergeResult;
+  task: Task;
+}
+
+export interface PrPreviewResponse {
+  preview: PrPreview;
+}
+
+export type ExportTaskPrRequest = ExportPrRequest;
+
+export interface ExportPrResponse {
+  result: ExportPrResult;
   task: Task;
 }
 

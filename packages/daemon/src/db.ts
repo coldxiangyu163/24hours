@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 17 as const;
+export const LATEST_SCHEMA_VERSION = 18 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -599,6 +599,20 @@ const MIGRATIONS: readonly SchemaMigration[] = [
         CREATE INDEX IF NOT EXISTS idx_webhook_targets_enabled_ws
           ON webhook_targets(enabled, workspace_id);
       `);
+    },
+  },
+  {
+    version: 18,
+    name: 'task_pr_metadata',
+    up: (db) => {
+      if (!hasTable(db, 'tasks')) return;
+      addColumnIfMissing(db, 'tasks', 'pr_url', 'TEXT');
+      addColumnIfMissing(db, 'tasks', 'pr_number', 'INTEGER');
+      addColumnIfMissing(db, 'tasks', 'pr_draft', 'INTEGER');
+      addColumnIfMissing(db, 'tasks', 'pr_head_sha', 'TEXT');
+      addColumnIfMissing(db, 'tasks', 'pr_remote', 'TEXT');
+      addColumnIfMissing(db, 'tasks', 'pr_base_branch', 'TEXT');
+      addColumnIfMissing(db, 'tasks', 'pr_created_at', 'TEXT');
     },
   },
 ];

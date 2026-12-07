@@ -3,12 +3,14 @@ import {
   type Alert,
   type CliAdapterPreset,
   type DaemonHealth,
+  type ExportPrResult,
   type HandoffEvent,
   type MergePreview,
   type MergeResult,
   type PaneRuntimeState,
   type PatrolConfig,
   type PatrolRun,
+  type PrPreview,
   type ReviewVerdict,
   type SquadTemplate,
   type Task,
@@ -608,6 +610,74 @@ export function formatWebhookTestResult(
     return `${header}\n  Error: ${result.error}`;
   }
   return header;
+}
+
+export function formatPrPreview(preview: PrPreview): string {
+  const lines = [
+    `GitHub PR Preview for ${preview.taskId}`,
+    `  Branch:        ${preview.sourceBranch} -> ${preview.baseBranch}`,
+    `  HEAD SHA:      ${preview.headSha}`,
+    `  Ahead/Behind:  +${preview.aheadCount} / -${preview.behindCount}`,
+    `  Worktree:      ${preview.hasWorktreeChanges ? 'DIRTY (uncommitted changes)' : 'clean'}`,
+    `  GitHub CLI:    ${
+      preview.ghAvailable
+        ? preview.ghAuthenticated
+          ? `ready (${preview.ghVersion ?? 'gh'})`
+          : `NOT AUTHENTICATED (${preview.ghStatusCode})`
+        : `NOT FOUND (${preview.ghStatusCode})`
+    }`,
+    `  Remotes:       ${
+      preview.remotes.length > 0
+        ? preview.remotes.map((r) => (r.name === preview.defaultRemote ? `${r.name} (default)` : r.name)).join(', ')
+        : '(none)'
+    }`,
+    `  Verified:      ${
+      preview.verificationOptional
+        ? 'optional'
+        : preview.shaMatchesVerification
+          ? `yes (${preview.verifiedSha?.slice(0, 7)})`
+          : 'no'
+    }`,
+    `  Reviewed:      ${
+      preview.shaMatchesReview
+        ? `yes (${preview.reviewedSha?.slice(0, 7)})`
+        : preview.reviewRequiredForReadyPr
+          ? 'no (Draft PR allowed)'
+          : 'no'
+    }`,
+    `  Ready / Draft: ${preview.canExport ? 'ready' : 'blocked'} / ${preview.canExportDraft ? 'ready' : 'blocked'}`,
+    `  Title:         ${preview.suggestedTitle}`,
+  ];
+  if (preview.existingPrUrl) {
+    lines.push(
+      `  Existing PR:   ${preview.existingPrNumber ? `#${preview.existingPrNumber} ` : ''}${preview.existingPrDraft ? '[Draft] ' : ''}${preview.existingPrUrl}`,
+    );
+  }
+  if (preview.ghGuidance) {
+    lines.push(`  Guidance:      ${preview.ghGuidance}`);
+  }
+  if (preview.blockers.length > 0) {
+    lines.push('  Blockers:');
+    for (const b of preview.blockers) lines.push(`    - ${b}`);
+  }
+  if (preview.warnings.length > 0) {
+    lines.push('  Warnings:');
+    for (const w of preview.warnings) lines.push(`    - ${w}`);
+  }
+  return lines.join('\n');
+}
+
+export function formatPrExportResult(result: ExportPrResult): string {
+  if (!result.ok) {
+    return `GitHub PR export FAILED (${result.errorCode ?? 'ERROR'}): ${result.error ?? 'Unknown error'}`;
+  }
+  const verb = result.alreadyExisted ? 'Synced existing' : 'Created';
+  const draftTag = result.draft ? 'Draft ' : '';
+  const numTag = result.prNumber !== undefined ? `#${result.prNumber} ` : '';
+  return [
+    `${verb} ${draftTag}PR ${numTag}(${result.remote}/${result.baseBranch} <- ${result.sourceBranch} @ ${result.headSha.slice(0, 7)})`,
+    ...(result.prUrl ? [`  URL: ${result.prUrl}`] : []),
+  ].join('\n');
 }
 
 export function formatSkillInstallResult(result: InstallSkillResult): string {

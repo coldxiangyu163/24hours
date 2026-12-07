@@ -62,6 +62,9 @@ const COMMAND_VALUE_FLAGS = new Set([
   '--chat-id',
   '--events',
   '--alert-kinds',
+  '--remote',
+  '--base',
+  '--body',
 ]);
 
 const COMMAND_MULTI_VALUE_FLAGS = new Set([
@@ -70,6 +73,9 @@ const COMMAND_MULTI_VALUE_FLAGS = new Set([
   '--attach',
   '--events',
   '--alert-kinds',
+  '--remote',
+  '--base',
+  '--body',
 ]);
 
 const COMMAND_BOOLEAN_FLAGS = new Set([
@@ -97,6 +103,8 @@ const COMMAND_BOOLEAN_FLAGS = new Set([
   '--allow-private-host',
   '--disallow-private-host',
   '--global',
+  '--draft',
+  '--confirm-push',
 ]);
 
 const SHORT_FLAG_ALIASES: Readonly<Record<string, string>> = {

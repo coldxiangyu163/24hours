@@ -311,6 +311,20 @@ export interface Task {
   reviewedSha?: string;
   /** Commit SHA created on the target branch after human-approved merge. */
   mergedSha?: string;
+  /** Exported GitHub Pull Request URL (`http:` or `https:` only). */
+  prUrl?: string;
+  /** Exported GitHub Pull Request number. */
+  prNumber?: number;
+  /** True when the exported Pull Request is a Draft PR. */
+  prDraft?: boolean;
+  /** Exact Git HEAD SHA exported to the Pull Request. */
+  prHeadSha?: string;
+  /** Git remote name pushed to when exporting the Pull Request (e.g. `origin`). */
+  prRemote?: string;
+  /** Target base branch of the Pull Request (e.g. `main`). */
+  prBaseBranch?: string;
+  /** ISO timestamp when the Pull Request was exported or synced. */
+  prCreatedAt?: string;
   lastVerifyResult?: VerifyRunResult;
   lastReviewVerdict?: ReviewVerdict;
   /** Per-round / per-SHA multi-reviewer verdicts recorded for this task. */
@@ -333,6 +347,7 @@ export type TaskEventType =
   | 'review_recorded'
   | 'escalated'
   | 'merged'
+  | 'pr_exported'
   | 'archived'
   | 'unarchived'
   | 'comment';
@@ -557,6 +572,76 @@ export interface MergePreview {
   diffStat: string;
   filesChanged: MergeDiffFile[];
   warnings: string[];
+}
+
+export type PrCliReadinessCode = 'ready' | 'GH_CLI_NOT_FOUND' | 'GH_AUTH_REQUIRED';
+
+export interface PrRemoteInfo {
+  name: string;
+  pushUrl?: string;
+  fetchUrl?: string;
+}
+
+export interface PrPreview {
+  taskId: string;
+  workspaceId: string;
+  sourceBranch: string;
+  baseBranch: string;
+  worktreePath: string;
+  headSha: string;
+  aheadCount: number;
+  behindCount: number;
+  hasWorktreeChanges: boolean;
+  verifiedSha?: string;
+  reviewedSha?: string;
+  shaMatchesVerification: boolean;
+  shaMatchesReview: boolean;
+  verificationOptional: boolean;
+  reviewRequiredForReadyPr: boolean;
+  ghAvailable: boolean;
+  ghVersion?: string;
+  ghAuthenticated: boolean;
+  ghStatusCode: PrCliReadinessCode;
+  ghGuidance?: string;
+  remotes: PrRemoteInfo[];
+  defaultRemote?: string;
+  suggestedTitle: string;
+  suggestedBody: string;
+  existingPrUrl?: string;
+  existingPrNumber?: number;
+  existingPrDraft?: boolean;
+  canExport: boolean;
+  canExportDraft: boolean;
+  blockers: string[];
+  warnings: string[];
+}
+
+export interface ExportPrRequest {
+  expectedHeadSha: string;
+  remote?: string;
+  baseBranch?: string;
+  title?: string;
+  body?: string;
+  draft?: boolean;
+  /** Must be explicitly true — confirms human-initiated remote push & PR creation. */
+  confirmHumanApproval: true;
+  /** Never permitted on PR export; declared so daemon detects & rejects pane callers with 403. */
+  callerPaneId?: string;
+}
+
+export interface ExportPrResult {
+  ok: boolean;
+  prUrl?: string;
+  prNumber?: number;
+  draft: boolean;
+  alreadyExisted: boolean;
+  remote: string;
+  sourceBranch: string;
+  baseBranch: string;
+  headSha: string;
+  pushed: boolean;
+  errorCode?: string;
+  error?: string;
 }
 
 /**

@@ -1,0 +1,507 @@
+// @vitest-environment happy-dom
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  GH_AUTH_REQUIRED_ERROR_CODE,
+  GH_CLI_NOT_FOUND_ERROR_CODE,
+  type MergePreview,
+  type PrPreview,
+  type Task,
+  type WorkspaceConfig,
+} from '@24hours/shared';
+import { apiClient } from '../src/api/client';
+import { BoardArchiveView, matchesArchiveSearch } from '../src/components/board/BoardArchiveView';
+import { MergeGateCard } from '../src/components/board/MergeGateCard';
+import { TaskCard } from '../src/components/board/TaskCard';
+import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
+import { TaskPrBadge } from '../src/components/board/TaskPrBadge';
+import { translate } from '../src/i18n';
+import { useAppStore } from '../src/store/appStore';
+
+const timestamp = '2026-12-07T12:00:00.000Z';
+const initialState = useAppStore.getState();
+
+let host: HTMLDivElement;
+let root: Root;
+
+function makeWorkspace(id = 'ws-1', name = 'PR Squad'): WorkspaceConfig {
+  return {
+    id,
+    name,
+    repoPath: `/tmp/${id}`,
+    defaultBranch: 'main',
+    worktreeEnabled: true,
+    maxReviewRounds: 2,
+    draftWaitMs: 15_000,
+    stallTimeoutMs: 600_000,
+    verifyCommands: [],
+    autoStartPanes: false,
+    patrols: [],
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    panes: [
+      {
+        id: 'pane-dev',
+        workspaceId: id,
+        name: 'Dev',
+        role: 'dev',
+        adapterId: 'shell',
+        permissionScope: 'workspace-write',
+        autoRestart: false,
+        persistent: false,
+        order: 0,
+      },
+    ],
+  };
+}
+
+function makeTask(overrides: Partial<Task> = {}): Task {
+  return {
+    id: 'task-pr-1',
+    workspaceId: 'ws-1',
+    seq: 12,
+    title: 'Add GitHub PR export bypass',
+    description: 'Explicit human push and PR creation outside managed panes.',
+    status: 'ready',
+    priority: 'high',
+    source: 'manual',
+    labels: ['pr-export'],
+    branchName: '24h/pr-export',
+    worktreePath: '/tmp/ws-1/.24hours/worktrees/task-pr-1',
+    archived: false,
+    reviewRound: 1,
+    maxReviewRounds: 2,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    ...overrides,
+  };
+}
+
+function makeMergePreview(overrides: Partial<MergePreview> = {}): MergePreview {
+  return {
+    taskId: 'task-pr-1',
+    workspaceId: 'ws-1',
+    sourceBranch: '24h/pr-export',
+    targetBranch: 'main',
+    worktreePath: '/tmp/ws-1/.24hours/worktrees/task-pr-1',
+    headSha: 'abc1234def5678901234567890abcdef12345678',
+    targetSha: '1112223334445556667778889990001112223334',
+    verifiedSha: 'abc1234def5678901234567890abcdef12345678',
+    reviewedSha: 'abc1234def5678901234567890abcdef12345678',
+    shaMatchesVerification: true,
+    shaMatchesReview: true,
+    verificationOptional: false,
+    canMerge: true,
+    hasWorktreeChanges: false,
+    hasMainRepoChanges: false,
+    aheadCount: 2,
+    behindCount: 0,
+    canFastForward: true,
+    conflictFiles: [],
+    mergeAuthority: 'human',
+    diffStat: ' 1 file changed, 10 insertions(+)',
+    filesChanged: [{ path: 'src/pr.ts', insertions: 10, deletions: 0, status: 'A' }],
+    warnings: [],
+    ...overrides,
+  };
+}
+
+function makePrPreview(overrides: Partial<PrPreview> = {}): PrPreview {
+  return {
+    taskId: 'task-pr-1',
+    workspaceId: 'ws-1',
+    sourceBranch: '24h/pr-export',
+    baseBranch: 'main',
+    worktreePath: '/tmp/ws-1/.24hours/worktrees/task-pr-1',
+    headSha: 'abc1234def5678901234567890abcdef12345678',
+    aheadCount: 2,
+    behindCount: 0,
+    hasWorktreeChanges: false,
+    verifiedSha: 'abc1234def5678901234567890abcdef12345678',
+    reviewedSha: 'abc1234def5678901234567890abcdef12345678',
+    shaMatchesVerification: true,
+    shaMatchesReview: true,
+    verificationOptional: false,
+    reviewRequiredForReadyPr: false,
+    ghAvailable: true,
+    ghVersion: 'gh version 2.65.0',
+    ghAuthenticated: true,
+    ghStatusCode: 'ready',
+    remotes: [
+      {
+        name: 'origin',
+        fetchUrl: 'https://github.com/acme/demo.git',
+        pushUrl: 'https://github.com/acme/demo.git',
+      },
+      {
+        name: 'upstream',
+        fetchUrl: 'https://github.com/upstream/demo.git',
+        pushUrl: 'https://github.com/upstream/demo.git',
+      },
+    ],
+    defaultRemote: 'origin',
+    suggestedTitle: 'Add GitHub PR export bypass',
+    suggestedBody: '## Summary\n\nAuto summary body',
+    canExport: true,
+    canExportDraft: true,
+    blockers: [],
+    warnings: [],
+    ...overrides,
+  };
+}
+
+function byId<T extends HTMLElement = HTMLElement>(id: string): T {
+  const el = host.querySelector<T>(`[data-testid="${id}"]`);
+  if (!el) throw new Error(`Missing [data-testid="${id}"]`);
+  return el;
+}
+
+function query<T extends HTMLElement = HTMLElement>(id: string): T | null {
+  return host.querySelector<T>(`[data-testid="${id}"]`);
+}
+
+function setInputValue(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string): void {
+  const proto =
+    el instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : el instanceof HTMLSelectElement
+        ? HTMLSelectElement.prototype
+        : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+  if (!setter) throw new Error('Missing native value setter');
+  setter.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+async function flush(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+}
+
+describe('GitHub PR export bilingual UI & safe badge rendering', () => {
+  beforeEach(() => {
+    const ws = makeWorkspace();
+    useAppStore.setState({
+      ...initialState,
+      locale: 'en',
+      workspaces: [ws],
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      tasks: [],
+      panes: [],
+      handoffs: [],
+      alerts: [],
+    });
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    vi.restoreAllMocks();
+    useAppStore.setState(initialState);
+  });
+
+  it('keeps PR export collapsed on mount, loads preview on demand, edits fields, and submits human-confirmed Draft PR export (en & zh-CN)', async () => {
+    const task = makeTask();
+    const getMergeSpy = vi
+      .spyOn(apiClient, 'getMergePreview')
+      .mockResolvedValue({ preview: makeMergePreview() });
+    const getPrSpy = vi
+      .spyOn(apiClient, 'getTaskPrPreview')
+      .mockResolvedValue({ preview: makePrPreview() });
+    const exportSpy = vi.spyOn(apiClient, 'exportTaskPr').mockResolvedValue({
+      result: {
+        ok: true,
+        prUrl: 'https://github.com/acme/demo/pull/42',
+        prNumber: 42,
+        draft: true,
+        alreadyExisted: false,
+        remote: 'upstream',
+        sourceBranch: '24h/pr-export',
+        baseBranch: 'develop',
+        headSha: 'abc1234def5678901234567890abcdef12345678',
+        pushed: true,
+      },
+      task: makeTask({
+        prUrl: 'https://github.com/acme/demo/pull/42',
+        prNumber: 42,
+        prDraft: true,
+        prHeadSha: 'abc1234def5678901234567890abcdef12345678',
+        prRemote: 'upstream',
+        prBaseBranch: 'develop',
+        prCreatedAt: timestamp,
+      }),
+    });
+    const onPrExported = vi.fn();
+
+    await act(async () => {
+      root.render(
+        createElement(MergeGateCard, {
+          workspaceId: 'ws-1',
+          task,
+          onPrExported,
+        }),
+      );
+    });
+    await flush();
+
+    // Local merge preview loaded, PR preview NOT fetched until user explicitly opens it
+    expect(getMergeSpy).toHaveBeenCalledTimes(1);
+    expect(getPrSpy).toHaveBeenCalledTimes(0);
+    expect(byId('pr-export-section')).toBeTruthy();
+    expect(query('pr-export-panel')).toBeNull();
+
+    // Open PR export panel
+    await act(async () => {
+      byId('pr-export-toggle').click();
+    });
+    await flush();
+
+    expect(getPrSpy).toHaveBeenCalledTimes(1);
+    expect(byId('pr-export-panel')).toBeTruthy();
+    expect(byId('pr-export-gh-status').textContent).toContain('GitHub CLI ready (gh version 2.65.0)');
+    expect(byId<HTMLInputElement>('pr-export-title').value).toBe('Add GitHub PR export bypass');
+    expect(byId<HTMLTextAreaElement>('pr-export-body').value).toContain('Auto summary body');
+    expect(byId('pr-export-confirm-box').textContent).toContain('24h/pr-export');
+
+    // Edit remote, base, title, body, and toggle Draft PR
+    await act(async () => {
+      setInputValue(byId<HTMLSelectElement>('pr-export-remote'), 'upstream');
+      setInputValue(byId<HTMLInputElement>('pr-export-base'), 'develop');
+      setInputValue(byId<HTMLInputElement>('pr-export-title'), 'Draft: PR export bypass');
+      setInputValue(byId<HTMLTextAreaElement>('pr-export-body'), 'Edited PR summary');
+      byId<HTMLInputElement>('pr-export-draft').click();
+    });
+
+    // Switch locale to zh-CN and verify localized button & push warning text
+    await act(async () => {
+      useAppStore.setState({ locale: 'zh-CN' });
+    });
+    expect(byId('pr-export-confirm-button').textContent).toContain('确认推送并导出 Draft PR');
+    expect(byId('pr-export-confirm-box').textContent).toContain('人工显式确认');
+
+    // Submit explicit human-confirmed PR export
+    await act(async () => {
+      byId('pr-export-confirm-button').click();
+    });
+    await flush();
+
+    expect(exportSpy).toHaveBeenCalledWith('ws-1', 'task-pr-1', {
+      expectedHeadSha: 'abc1234def5678901234567890abcdef12345678',
+      confirmHumanApproval: true,
+      remote: 'upstream',
+      baseBranch: 'develop',
+      title: 'Draft: PR export bypass',
+      body: 'Edited PR summary',
+      draft: true,
+    });
+    expect(onPrExported).toHaveBeenCalledTimes(1);
+  });
+
+  it('displays gh missing / auth-required guidance and disables confirmation when gh is unready', async () => {
+    const task = makeTask();
+    vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({ preview: makeMergePreview() });
+    const getPrSpy = vi.spyOn(apiClient, 'getTaskPrPreview').mockResolvedValue({
+      preview: makePrPreview({
+        ghAvailable: false,
+        ghAuthenticated: false,
+        ghStatusCode: GH_CLI_NOT_FOUND_ERROR_CODE,
+        ghGuidance: 'Install GitHub CLI (https://cli.github.com/)',
+        canExport: false,
+        canExportDraft: false,
+        blockers: ['GH_CLI_NOT_FOUND: Install GitHub CLI'],
+      }),
+    });
+
+    await act(async () => {
+      root.render(createElement(MergeGateCard, { workspaceId: 'ws-1', task }));
+    });
+    await flush();
+
+    await act(async () => {
+      byId('pr-export-toggle').click();
+    });
+    await flush();
+
+    expect(byId('pr-export-gh-status').textContent).toContain('GitHub CLI (gh) not installed');
+    expect(byId('pr-export-gh-guidance').textContent).toContain('cli.github.com');
+    expect(byId<HTMLButtonElement>('pr-export-confirm-button').disabled).toBe(true);
+
+    // Refresh when gh is installed but unauthenticated
+    getPrSpy.mockResolvedValueOnce({
+      preview: makePrPreview({
+        ghAvailable: true,
+        ghAuthenticated: false,
+        ghStatusCode: GH_AUTH_REQUIRED_ERROR_CODE,
+        ghGuidance: 'Run "gh auth login" in an external terminal.',
+        canExport: false,
+        canExportDraft: false,
+        blockers: ['GH_AUTH_REQUIRED: Run gh auth login'],
+      }),
+    });
+    await act(async () => {
+      byId('pr-export-refresh').click();
+    });
+    await flush();
+
+    expect(byId('pr-export-gh-status').textContent).toContain('GitHub CLI login required');
+    expect(byId('pr-export-gh-guidance').textContent).toContain('gh auth login');
+    expect(byId<HTMLButtonElement>('pr-export-confirm-button').disabled).toBe(true);
+  });
+
+  it('renders safe external PR badges in TaskPrBadge, TaskCard, BoardArchiveView, and TaskDetailDrawer while blocking unsafe javascript: URLs', async () => {
+    const safeTask = makeTask({
+      prUrl: 'https://github.com/acme/demo/pull/42',
+      prNumber: 42,
+      prDraft: true,
+      prHeadSha: 'abc1234def5678',
+      prRemote: 'origin',
+      prBaseBranch: 'main',
+      prCreatedAt: timestamp,
+    });
+    const unsafeTask = makeTask({
+      id: 'task-xss',
+      seq: 13,
+      prUrl: 'javascript:alert(1)',
+      prNumber: 99,
+      prDraft: false,
+    });
+
+    // Archive search matches pr#42
+    expect(matchesArchiveSearch(safeTask, 'pr#42')).toBe(true);
+
+    // 1. Direct TaskPrBadge safe vs unsafe
+    await act(async () => {
+      root.render(
+        createElement(
+          'div',
+          null,
+          createElement(TaskPrBadge, { task: safeTask, testId: 'safe-pr-badge' }),
+          createElement(TaskPrBadge, { task: unsafeTask, testId: 'unsafe-pr-badge' }),
+        ),
+      );
+    });
+    const safeLink = byId<HTMLAnchorElement>('safe-pr-badge');
+    expect(safeLink.getAttribute('href')).toBe('https://github.com/acme/demo/pull/42');
+    expect(safeLink.getAttribute('target')).toBe('_blank');
+    expect(safeLink.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(safeLink.textContent).toContain('PR #42');
+    expect(safeLink.textContent).toContain('Draft');
+    expect(query('unsafe-pr-badge')).toBeNull();
+
+    // 2. TaskCard renders PR badge safely in both active/ready AND done variants, and hides unsafe URLs
+    await act(async () => {
+      root.render(
+        createElement(
+          'div',
+          null,
+          createElement(TaskCard, {
+            task: safeTask,
+            panes: [],
+            isSelected: false,
+            hasDevPane: false,
+            hasReviewPane: false,
+            onClick: () => {},
+          }),
+          createElement(TaskCard, {
+            task: { ...safeTask, id: 'task-pr-done', status: 'done' },
+            panes: [],
+            isSelected: false,
+            hasDevPane: false,
+            hasReviewPane: false,
+            onClick: () => {},
+          }),
+          createElement(TaskCard, {
+            task: unsafeTask,
+            panes: [],
+            isSelected: false,
+            hasDevPane: false,
+            hasReviewPane: false,
+            onClick: () => {},
+          }),
+        ),
+      );
+    });
+    const cardPrLink = byId<HTMLAnchorElement>('task-pr-badge-task-pr-1');
+    expect(cardPrLink.getAttribute('href')).toBe('https://github.com/acme/demo/pull/42');
+    expect(cardPrLink.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(byId<HTMLAnchorElement>('task-pr-badge-task-pr-done').getAttribute('href')).toBe(
+      'https://github.com/acme/demo/pull/42',
+    );
+    expect(query('task-pr-badge-task-xss')).toBeNull();
+
+    // 3. BoardArchiveView renders PR badge as a sibling (not nested inside button)
+    await act(async () => {
+      root.render(
+        createElement(BoardArchiveView, {
+          workspaceId: 'ws-1',
+          tasks: [
+            { ...safeTask, archived: true },
+            { ...unsafeTask, archived: true },
+          ],
+          nowMs: Date.now(),
+          selectedTaskId: null,
+          search: '',
+          onSearchChange: () => {},
+          statusFilter: 'all',
+          onStatusFilterChange: () => {},
+          sourceFilter: 'all',
+          onSourceFilterChange: () => {},
+          onClearFilters: () => {},
+          onSelectTask: () => {},
+          onRestoreTask: () => {},
+        }),
+      );
+    });
+    const archivePr = byId<HTMLAnchorElement>('archive-row-pr-task-pr-1');
+    expect(archivePr.getAttribute('href')).toBe('https://github.com/acme/demo/pull/42');
+    expect(archivePr.closest('button')).toBeNull();
+    expect(query('archive-row-pr-task-xss')).toBeNull();
+
+    // 4. TaskDetailDrawer shows PR badge in MergeGateCard (changes tab) & Overview property grid,
+    //    and hides the entire PR row for unsafe javascript: URLs
+    vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({ preview: makeMergePreview() });
+    vi.spyOn(apiClient, 'getTaskDetail').mockImplementation(async (_wsId, taskId) => ({
+      task: taskId === safeTask.id ? safeTask : unsafeTask,
+      events: [],
+      handoffs: [],
+    }));
+    await act(async () => {
+      root.render(createElement(TaskDetailDrawer, { task: safeTask, onClose: () => {} }));
+    });
+    await flush();
+    expect(byId<HTMLAnchorElement>('merge-gate-pr-badge').getAttribute('href')).toBe(
+      'https://github.com/acme/demo/pull/42',
+    );
+    await act(async () => {
+      byId('drawer-tab-overview').click();
+    });
+    const drawerLink = byId<HTMLAnchorElement>('drawer-pr-link');
+    expect(drawerLink.getAttribute('href')).toBe('https://github.com/acme/demo/pull/42');
+
+    await act(async () => {
+      root.render(createElement(TaskDetailDrawer, { task: unsafeTask, onClose: () => {} }));
+    });
+    await flush();
+    await act(async () => {
+      byId('drawer-tab-overview').click();
+    });
+    expect(query('drawer-pr-link')).toBeNull();
+    const dtLabels = Array.from(host.querySelectorAll('dt')).map((el) => el.textContent);
+    expect(dtLabels).not.toContain(translate('en', 'board.pr.drawerField'));
+
+    // 5. Bilingual translations exist symmetrically for pr_exported & PR section
+    expect(translate('en', 'board.event.pr_exported')).toBe('PR exported');
+    expect(translate('zh-CN', 'board.event.pr_exported')).toBe('已导出 PR');
+  });
+});

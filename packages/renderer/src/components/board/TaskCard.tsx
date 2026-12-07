@@ -43,6 +43,7 @@ import {
   shortSha,
 } from '../../utils/format';
 import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
+import { TaskPrBadge } from './TaskPrBadge';
 
 interface TaskCardProps {
   task: Task;
@@ -577,6 +578,7 @@ export const TaskCard = memo(function TaskCard({
                 <span>{shortSha(task.mergedSha)}</span>
               </span>
             )}
+            <TaskPrBadge task={task} testId={`task-pr-badge-${task.id}`} compact />
             {task.source === 'patrol' && (
               <Radar
                 aria-label={t('board.source.patrol')}
@@ -770,6 +772,7 @@ export const TaskCard = memo(function TaskCard({
             </span>
           )}
           <PriorityIndicator priority={task.priority} locale={locale} t={t} />
+          <TaskPrBadge task={task} testId={`task-pr-badge-${task.id}`} compact />
         </div>
 
         <div className="relative ml-auto flex shrink-0 items-center justify-end gap-1">

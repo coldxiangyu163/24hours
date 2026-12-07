@@ -20,6 +20,7 @@ import type { Task, TaskPriority, TaskSource, TaskStatus } from '@24hours/shared
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { BoardSourceFilter } from '../../store/appStore';
 import { formatRelativeTime, getTaskStatusLabel, shortSha } from '../../utils/format';
+import { TaskPrBadge } from './TaskPrBadge';
 
 export type ArchiveStatusFilter = 'all' | 'done' | 'archived';
 export type ArchiveTimeGroupId = 'today' | 'yesterday' | 'thisWeek' | 'earlier';
@@ -139,7 +140,7 @@ export function groupArchiveTasksByTime(
 
 function buildArchiveSearchHaystack(task: Task): string {
   const seqToken = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
-  return `${task.id} ${seqToken} ${task.title} ${task.conclusion ?? ''} ${task.mergedSha ?? ''} ${task.reviewedSha ?? ''} ${task.branchName ?? ''} ${task.description} ${task.labels.join(' ')}`.toLowerCase();
+  return `${task.id} ${seqToken} ${task.title} ${task.conclusion ?? ''} ${task.mergedSha ?? ''} ${task.reviewedSha ?? ''} ${task.branchName ?? ''} ${task.prNumber ? `pr#${task.prNumber} #${task.prNumber}` : ''} ${task.description} ${task.labels.join(' ')}`.toLowerCase();
 }
 
 export function matchesArchiveSearch(task: Task, rawQuery: string): boolean {
@@ -752,6 +753,8 @@ export function BoardArchiveView({
                               </span>
                             </span>
                           </button>
+
+                          <TaskPrBadge task={task} testId={`archive-row-pr-${task.id}`} compact />
 
                           {/* Fixed-slot lightweight restore/unarchive control: zero layout shift, hover/focus on desktop & always visible on touch */}
                           <button

@@ -21,6 +21,7 @@ import {
   MAX_ATTACHMENT_UPLOAD_BYTES,
   MAX_GIT_COMMITS_LIMIT,
   PANE_BUFFER_READ_MODES,
+  PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
   SQUAD_TEMPLATES,
   isPaneBufferReadMode,
   isPaneStatus,
@@ -33,6 +34,7 @@ import {
   validateCreateTaskRequest,
   validateCreateWebhookRequest,
   validateCreateWorkspaceRequest,
+  validateExportPrRequest,
   validateInspectRepoRequest,
   validateInstallCliAndSkillsRequest,
   validateMergeRequest,
@@ -91,6 +93,7 @@ import { DaemonStore, getPanePermissionAlertFingerprint } from './store.js';
 import { updateTaskWithAlerts } from './taskAlerts.js';
 import type { PaneSnapshot } from './terminalMirror.js';
 import { listWorkspaceFiles, readWorkspaceFileContent, searchWorkspaceFiles } from './workspaceFiles.js';
+import { PrExporter, type PrCommandRunner } from './prExporter.js';
 import { WebhookNotifier, type WebhookDnsLookup } from './webhookNotifier.js';
 
 export interface DaemonServerOptions {
@@ -138,6 +141,8 @@ export interface DaemonServerOptions {
   webhookMaxConcurrentDeliveries?: number;
   /** Optional max queued outbound webhook deliveries (defaults to 128). */
   webhookMaxQueuedDeliveries?: number;
+  /** Optional injectable command runner for GitHub PR preview/export (`git` & `gh`) used in offline tests. */
+  prCommandRunner?: PrCommandRunner;
 }
 
 export interface DaemonServerHandle {
@@ -149,6 +154,7 @@ export interface DaemonServerHandle {
   shortTmpDirManager: ShortTmpDirManager;
   ptyManager: PtyManager;
   gitManager: GitManager;
+  prExporter: PrExporter;
   orchestrator: Orchestrator;
   patrolEngine: PatrolEngine;
   advisorWatchdog: AdvisorWatchdog;
@@ -1143,6 +1149,13 @@ export async function startDaemonServer(
       onAlertCreated: (workspaceId, alert) => broadcastAlert(workspaceId, alert),
       onAlertUpdated: broadcastAlertUpdated,
     },
+  });
+
+  const prExporter = new PrExporter({
+    store,
+    gitManager,
+    commandRunner: options.prCommandRunner,
+    onBoardUpdated: (workspaceId, reason, task) => broadcastBoardUpdated(workspaceId, reason, task),
   });
 
   const patrolEngine = new PatrolEngine({
@@ -2505,6 +2518,59 @@ export async function startDaemonServer(
             sendJson(res, 200, { preview }, corsHeaders);
             return;
           }
+          if (action === 'pr-preview' && method === 'GET') {
+            const remoteParam = url.searchParams.get('remote')?.trim() || undefined;
+            const baseParam = url.searchParams.get('base')?.trim() || undefined;
+            const preview = await prExporter.getPrPreview(workspace, task, {
+              ...(remoteParam ? { remote: remoteParam } : {}),
+              ...(baseParam ? { baseBranch: baseParam } : {}),
+            });
+            sendJson(res, 200, { preview }, corsHeaders);
+            return;
+          }
+          if (action === 'export-pr' && method === 'POST') {
+            const raw = await readJsonBody(req);
+
+            // HARD SECURITY BOUNDARY: Never allow ANY managed pane (including Dev, Review, and Advisor)
+            // to trigger remote `git push` / GitHub PR export via the daemon API.
+            const hasHeaderPaneId = req.headers['x-pane-id'] !== undefined;
+            const hasHeaderHookToken = req.headers['x-hook-token'] !== undefined;
+            const hasBodyCallerPaneId =
+              typeof raw === 'object' &&
+              raw !== null &&
+              'callerPaneId' in raw &&
+              (raw as Record<string, unknown>).callerPaneId !== undefined;
+            if (hasHeaderPaneId || hasHeaderHookToken || hasBodyCallerPaneId) {
+              sendError(
+                res,
+                403,
+                PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
+                'GitHub PR export (remote git push) is strictly forbidden from any 24hours-managed pane, including Advisor. Execute manually from an external human terminal or the desktop UI.',
+                undefined,
+                corsHeaders,
+              );
+              return;
+            }
+
+            const validated = validateExportPrRequest(raw);
+            if (!validated.ok) {
+              sendError(
+                res,
+                400,
+                'VALIDATION_ERROR',
+                validated.errors.join('; '),
+                validated.errors,
+                corsHeaders,
+              );
+              return;
+            }
+
+            const exported = await orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
+              prExporter.exportPr(workspace, currentTask, validated.data),
+            );
+            sendJson(res, 200, exported, corsHeaders);
+            return;
+          }
           if (action === 'merge' && method === 'POST') {
             const raw = await readJsonBody(req);
             const validated = validateMergeRequest(raw);
@@ -3279,6 +3345,7 @@ export async function startDaemonServer(
     shortTmpDirManager,
     ptyManager,
     gitManager,
+    prExporter,
     orchestrator,
     patrolEngine,
     advisorWatchdog,

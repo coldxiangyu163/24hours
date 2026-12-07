@@ -25,6 +25,8 @@ import {
   DEFAULT_SQUAD_TEMPLATE,
   DEFAULT_WORKTREE_SETUP_TIMEOUT_MS,
   DELIVERY_BLOCKED_ERROR_CODES,
+  GH_AUTH_REQUIRED_ERROR_CODE,
+  GH_CLI_NOT_FOUND_ERROR_CODE,
   HOOK_ENV_VARS,
   INSTALL_CONFLICT_ERROR_CODE,
   INSTALL_SOURCE_UNAVAILABLE_ERROR_CODE,
@@ -42,6 +44,7 @@ import {
   PANE_BUFFER_READ_MODES,
   PANE_STATUSES,
   PANE_WAITING_INPUT_ERROR_CODE,
+  PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
   REVIEW_MODES,
   SQUAD_DUAL_REVIEW_TEMPLATE,
   formatNativeShortcutsDialog,
@@ -66,8 +69,11 @@ import {
   isPrivateOrLocalHost,
   isPrivateOrLocalIp,
   isReviewMode,
+  isSafeHttpUrl,
   isValidAdvisorWatchdogCooldownSeconds,
   isValidAdvisorWatchdogIntervalSeconds,
+  isValidGitBranchRefName,
+  isValidGitRemoteName,
   isWebhookTemplate,
   isWsClientMessage,
   isWsServerEvent,
@@ -87,6 +93,7 @@ import {
   validateCreateTaskRequest,
   validateCreateWebhookRequest,
   validateCreateWorkspaceRequest,
+  validateExportPrRequest,
   validateInspectRepoRequest,
   validateInstallCliAndSkillsRequest,
   validateMergeRequest,
@@ -2428,5 +2435,98 @@ describe('@24hours/shared contracts', () => {
     // Idempotent when applied twice
     const maskedOnce = maskSensitiveWebhookUrl('https://hooks.slack.com/services/T1/B2/Secret3');
     expect(maskSensitiveWebhookUrl(maskedOnce)).toBe(maskedOnce);
+  });
+
+  it('validates safe PR URLs, git remote/branch names, and human-explicit ExportPrRequest payloads', () => {
+    expect(PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE).toBe('PR_EXPORT_FORBIDDEN_IN_PANE');
+    expect(GH_CLI_NOT_FOUND_ERROR_CODE).toBe('GH_CLI_NOT_FOUND');
+    expect(GH_AUTH_REQUIRED_ERROR_CODE).toBe('GH_AUTH_REQUIRED');
+    expect(API_ROUTES.taskPrPreview('ws-1', 'task#1')).toBe('/api/workspaces/ws-1/tasks/task%231/pr-preview');
+    expect(API_ROUTES.taskExportPr('ws-1', 'task#1')).toBe('/api/workspaces/ws-1/tasks/task%231/export-pr');
+
+    // Safe HTTP/HTTPS PR URL check
+    expect(isSafeHttpUrl('https://github.com/org/repo/pull/42')).toBe(true);
+    expect(isSafeHttpUrl('http://ghe.internal.example/org/repo/pull/7')).toBe(true);
+    expect(isSafeHttpUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeHttpUrl('data:text/html,<script>alert(1)</script>')).toBe(false);
+    expect(isSafeHttpUrl('file:///etc/passwd')).toBe(false);
+    expect(isSafeHttpUrl('https://user:pass@github.com/org/repo/pull/42')).toBe(false);
+    expect(isSafeHttpUrl('https://github.com/org/repo/pull/42\nEvil')).toBe(false);
+    expect(isSafeHttpUrl('')).toBe(false);
+
+    // Git remote name validation (blocks option injection and illegal chars)
+    expect(isValidGitRemoteName('origin')).toBe(true);
+    expect(isValidGitRemoteName('upstream_2.0')).toBe(true);
+    expect(isValidGitRemoteName('-u')).toBe(false);
+    expect(isValidGitRemoteName('--upload-pack=evil')).toBe(false);
+    expect(isValidGitRemoteName('origin/bad')).toBe(false);
+    expect(isValidGitRemoteName('origin bad')).toBe(false);
+    expect(isValidGitRemoteName('..')).toBe(false);
+
+    // Git branch ref validation
+    expect(isValidGitBranchRefName('main')).toBe(true);
+    expect(isValidGitBranchRefName('24h/p0-4-merge-gate-github-pr-611078')).toBe(true);
+    expect(isValidGitBranchRefName('-flag')).toBe(false);
+    expect(isValidGitBranchRefName('feature..bad')).toBe(false);
+    expect(isValidGitBranchRefName('feature@{1}')).toBe(false);
+    expect(isValidGitBranchRefName('branch.lock')).toBe(false);
+    expect(isValidGitBranchRefName('has space')).toBe(false);
+    expect(isValidGitBranchRefName('/leading')).toBe(false);
+    expect(isValidGitBranchRefName('trailing/')).toBe(false);
+
+    // ExportPrRequest validation
+    expect(
+      validateExportPrRequest({
+        expectedHeadSha: 'abcdef1',
+      }).ok,
+    ).toBe(false); // missing confirmHumanApproval: true
+    expect(
+      validateExportPrRequest({
+        expectedHeadSha: 'abcdef1',
+        confirmHumanApproval: false,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateExportPrRequest({
+        expectedHeadSha: 'not-a-sha!',
+        confirmHumanApproval: true,
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateExportPrRequest({
+        expectedHeadSha: 'abcdef1234',
+        confirmHumanApproval: true,
+        remote: '--upload-pack=evil',
+      }).ok,
+    ).toBe(false);
+    expect(
+      validateExportPrRequest({
+        expectedHeadSha: 'abcdef1234',
+        confirmHumanApproval: true,
+        baseBranch: '-evil',
+      }).ok,
+    ).toBe(false);
+
+    const valid = validateExportPrRequest({
+      expectedHeadSha: 'a1b2c3d4e5f60718293a',
+      confirmHumanApproval: true,
+      remote: 'origin',
+      baseBranch: 'main',
+      title: '  Add PR export  ',
+      body: 'Summary body',
+      draft: true,
+    });
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.data).toEqual({
+        expectedHeadSha: 'a1b2c3d4e5f60718293a',
+        confirmHumanApproval: true,
+        remote: 'origin',
+        baseBranch: 'main',
+        title: 'Add PR export',
+        body: 'Summary body',
+        draft: true,
+      });
+    }
   });
 });
