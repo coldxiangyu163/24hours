@@ -1,0 +1,81 @@
+{
+  "name": "Dual-Review Engineering Squad",
+  "defaultBranch": "main",
+  "worktreeEnabled": true,
+  "shortTmpDirEnabled": true,
+  "blockGitPush": true,
+  "maxReviewRounds": 2,
+  "reviewMode": "advisor_synthesizes",
+  "mergeAuthority": "human",
+  "agentLanguage": "auto",
+  "draftWaitMs": 15000,
+  "stallTimeoutMs": 600000,
+  "autoStartPanes": true,
+  "verifyCommands": [
+    {
+      "id": "typecheck",
+      "name": "Typecheck",
+      "command": "pnpm typecheck",
+      "timeoutMs": 180000
+    },
+    {
+      "id": "test",
+      "name": "Unit Tests",
+      "command": "pnpm test",
+      "timeoutMs": 300000
+    }
+  ],
+  "panes": [
+    {
+      "name": "Dev",
+      "role": "dev",
+      "adapterId": "claude",
+      "tab": "Main",
+      "permissionScope": "workspace-write",
+      "autoRestart": true,
+      "persistent": true,
+      "order": 0
+    },
+    {
+      "name": "Advisor",
+      "role": "advisor",
+      "adapterId": "claude",
+      "tab": "Main",
+      "permissionScope": "read-only",
+      "autoRestart": true,
+      "persistent": true,
+      "order": 1
+    },
+    {
+      "name": "Review A",
+      "role": "review",
+      "adapterId": "codex",
+      "tab": "Review",
+      "permissionScope": "read-only",
+      "autoRestart": true,
+      "persistent": true,
+      "order": 2
+    },
+    {
+      "name": "Review B",
+      "role": "review",
+      "adapterId": "gemini",
+      "tab": "Review",
+      "permissionScope": "read-only",
+      "autoRestart": true,
+      "persistent": true,
+      "order": 3
+    }
+  ],
+  "patrols": [
+    {
+      "name": "Working Tree Hygiene",
+      "enabled": false,
+      "kind": "git_status",
+      "intervalSeconds": 600,
+      "createTaskOnTrigger": false,
+      "wakePaneOnTrigger": false,
+      "dedupWindowSeconds": 1800
+    }
+  ]
+}

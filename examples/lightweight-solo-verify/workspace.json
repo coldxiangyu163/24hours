@@ -1,0 +1,43 @@
+{
+  "name": "Lightweight Dev + Review Squad",
+  "defaultBranch": "main",
+  "worktreeEnabled": true,
+  "shortTmpDirEnabled": true,
+  "blockGitPush": true,
+  "maxReviewRounds": 2,
+  "reviewMode": "single",
+  "mergeAuthority": "human",
+  "agentLanguage": "auto",
+  "draftWaitMs": 15000,
+  "autoStartPanes": true,
+  "verifyCommands": [
+    {
+      "id": "verify",
+      "name": "Quick Verify",
+      "command": "npm test",
+      "timeoutMs": 180000
+    }
+  ],
+  "panes": [
+    {
+      "name": "Dev",
+      "role": "dev",
+      "adapterId": "claude",
+      "tab": "Main",
+      "permissionScope": "workspace-write",
+      "autoRestart": true,
+      "persistent": true,
+      "order": 0
+    },
+    {
+      "name": "Review",
+      "role": "review",
+      "adapterId": "codex",
+      "tab": "Main",
+      "permissionScope": "read-only",
+      "autoRestart": true,
+      "persistent": true,
+      "order": 1
+    }
+  ]
+}
