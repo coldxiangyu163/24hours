@@ -883,6 +883,9 @@ export function validateUpdatePaneRequest(input: unknown): ValidationResult<Upda
   if (input.name !== undefined && !isNonEmptyString(input.name)) {
     errors.push('name must be a non-empty string.');
   }
+  if (input.role !== undefined && !isPaneRole(input.role)) {
+    errors.push(`role must be one of: ${PANE_ROLES.join(', ')}.`);
+  }
   if (input.adapterId !== undefined && !isNonEmptyString(input.adapterId)) {
     errors.push('adapterId must be a non-empty string.');
   }

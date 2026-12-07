@@ -1880,6 +1880,7 @@ export class DaemonStore {
 
     const now = new Date().toISOString();
     const name = req.name !== undefined ? req.name.trim() : existing.name;
+    const role = req.role ?? existing.role;
     const adapterId = req.adapterId ?? existing.adapterId;
     const command = resolveNullableString(req.command, existing.command, { trim: true });
     const args = req.args === undefined ? existing.args : (req.args ?? undefined);
@@ -1926,13 +1927,14 @@ export class DaemonStore {
 
     const update = this.stmt(
       `UPDATE panes SET
-        name = ?, adapter_id = ?, command = ?, args_json = ?, model = ?, cwd = ?,
+        name = ?, role = ?, adapter_id = ?, command = ?, args_json = ?, model = ?, cwd = ?,
         env_json = ?, system_prompt = ?, tab = ?, permission_scope = ?, auto_approve = ?, auto_approve_source = ?, auto_restart = ?,
         persistent = ?, session_id = ?, sort_order = ?, updated_at = ?
        WHERE workspace_id = ? AND id = ?`,
     );
     this.writeWorkspaceChild(workspaceId, () => Number(update.run(
       name,
+      role,
       adapterId,
       command ?? null,
       args ? JSON.stringify(args) : null,
@@ -2641,6 +2643,22 @@ export class DaemonStore {
       .get(taskId, advisorPaneId, synthesisKey) as { active: number | null };
     if (row.active === null) return 'none';
     return row.active === 1 ? 'active_or_delivered' : 'failed_only';
+  }
+
+  getLatestDeliveredSynthesisKeyByPrefix(
+    workspaceId: string,
+    toPaneId: string,
+    prefix: string,
+  ): string | undefined {
+    const row = this.stmt(
+      `SELECT synthesis_key FROM handoffs
+       WHERE workspace_id = ? AND to_pane_id = ?
+         AND synthesis_key LIKE ?
+         AND delivery_status NOT IN ('failed', 'cancelled')
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT 1`,
+    ).get(workspaceId, toPaneId, `${prefix}%`) as { synthesis_key?: string } | undefined;
+    return row?.synthesis_key;
   }
 
   countHandoffs(

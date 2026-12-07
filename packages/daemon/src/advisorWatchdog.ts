@@ -3,9 +3,11 @@ import {
   DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   DEFAULT_ADVISOR_WATCHDOG_SILENCE_MS,
   DEFAULT_DRAFT_WAIT_MS,
+  DEFAULT_MAX_REVIEW_ROUNDS,
   DEFAULT_MERGE_AUTHORITY,
   MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   isDraftShieldActive,
+  shouldEscalateReview,
   type Alert,
   type AlertKind,
   type HandoffEvent,
@@ -373,10 +375,11 @@ export class AdvisorWatchdog {
   }
 
   private hasActiveBlockingAlerts(
-    workspaceId: string,
+    workspace: WorkspaceConfig,
     paneStates: readonly PaneRuntimeState[],
     unarchivedTasks: readonly Task[],
   ): boolean {
+    const workspaceId = workspace.id;
     const candidates = this.store.listUnacknowledgedAlertsByKinds(
       workspaceId,
       ADVISOR_WATCHDOG_BLOCKING_ALERT_KINDS,
@@ -384,11 +387,12 @@ export class AdvisorWatchdog {
     if (candidates.length === 0) return false;
 
     const paneById = new Map(paneStates.map((pane) => [pane.paneId, pane]));
-    const openTaskIds = new Set(
+    const openTasksById = new Map(
       unarchivedTasks
         .filter((task) => !task.archived && task.status !== 'done')
-        .map((task) => task.id),
+        .map((task) => [task.id, task] as const),
     );
+    const openTaskIds = new Set(openTasksById.keys());
 
     let hasBlockingAlert = false;
     for (const alert of candidates) {
@@ -426,12 +430,35 @@ export class AdvisorWatchdog {
       }
 
       if (alert.kind === 'review_escalated') {
-        if (!alert.taskId || openTaskIds.has(alert.taskId)) {
+        if (!alert.taskId) {
           hasBlockingAlert = true;
           continue;
         }
-        const acked = this.store.acknowledgeAlert(workspaceId, alert.id);
-        if (acked) this.onAlertUpdated?.(workspaceId, acked);
+        const openTask = openTasksById.get(alert.taskId);
+        if (!openTask) {
+          const acked = this.store.acknowledgeAlert(workspaceId, alert.id);
+          if (acked) this.onAlertUpdated?.(workspaceId, acked);
+          continue;
+        }
+
+        const effectiveMaxRounds =
+          openTask.maxReviewRounds || workspace.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
+        const requiresHuman = openTask.metadata?.needsHumanReview === true;
+        const capDeadlock =
+          openTask.metadata?.reviewCapExceeded === true ||
+          shouldEscalateReview(openTask.reviewRound, effectiveMaxRounds);
+        const targetPane = alert.paneId ? paneById.get(alert.paneId) : undefined;
+        const routedToLiveAdvisor =
+          targetPane !== undefined && targetPane.role === 'advisor' && this.isPaneAlive(targetPane);
+
+        if (requiresHuman || capDeadlock || !routedToLiveAdvisor) {
+          hasBlockingAlert = true;
+          continue;
+        }
+
+        // Routine handoff/escalation already routed to a live Advisor (not needsHumanReview and
+        // not a maxReviewRounds deadlock): allow Guard 6 to pass so AdvisorWatchdog can still
+        // nudge the live Advisor instead of stalling indefinitely.
         continue;
       }
 
@@ -641,7 +668,7 @@ export class AdvisorWatchdog {
       }
 
       // Guard 6: Skip while live unacknowledged human-blocking alerts still require intervention
-      if (this.hasActiveBlockingAlerts(workspaceId, paneStates, tasks)) {
+      if (this.hasActiveBlockingAlerts(workspace, paneStates, tasks)) {
         return {
           outcome: 'skipped',
           workspaceId,
