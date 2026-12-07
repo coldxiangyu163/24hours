@@ -417,6 +417,16 @@ export const BOARD_EN = {
   'board.merge.options.strategySquash': 'Squash merge',
   'board.merge.options.commitMessage': 'Commit Message (optional)',
   'board.merge.options.commitMessagePlaceholder': 'Default merge commit message',
+  'board.merge.commitMessage.label': 'Merge Commit Message',
+  'board.merge.commitMessage.reset': 'Reset to recommended',
+  'board.merge.commitMessage.ffOnlyNotice':
+    'Fast-forward (ff-only) updates the target branch pointer directly — no merge commit message is needed.',
+  'board.merge.commitMessage.hint':
+    'Task title was {reasons} — auto-condensed into a technical commit subject. Edit inline before merging if needed.',
+  'board.merge.commitMessage.reason.overlong': 'overlong',
+  'board.merge.commitMessage.reason.multiline': 'multi-line',
+  'board.merge.commitMessage.reason.colloquial': 'conversational',
+  'board.merge.commitMessage.reasonSeparator': ', ',
   'board.merge.options.cleanupWorktree': 'Clean up task worktree after merge',
   'board.merge.allowUnverified': 'Allow unverified SHA',
   'board.merge.disabledAdvisorOnlyTitle':

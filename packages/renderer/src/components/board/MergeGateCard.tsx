@@ -10,10 +10,12 @@ import {
   GitBranch,
   GitMerge,
   GitPullRequest,
+  Info,
   Loader2,
   Lock,
   Play,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
@@ -23,8 +25,11 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_MERGE_AUTHORITY,
+  buildRecommendedMergeCommitMessage,
   isSafeHttpUrl,
+  normalizeCustomMergeCommitMessage,
   type MergeAuthority,
+  type MergeCommitMessageHintReason,
   type MergePreview,
   type MergeStrategy,
   type PrPreview,
@@ -328,6 +333,7 @@ export function MergeGateCard({
 
   const [strategy, setStrategy] = useState<MergeStrategy>('merge');
   const [commitMessage, setCommitMessage] = useState('');
+  const commitMessageDirtyRef = useRef(false);
   const [cleanupWorktree, setCleanupWorktree] = useState(true);
   const [unverifiedHead, setUnverifiedHead] = useState<string | null>(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -419,6 +425,7 @@ export function MergeGateCard({
     setRawPreviewError(null);
     setStrategy('merge');
     setCommitMessage('');
+    commitMessageDirtyRef.current = false;
     setCleanupWorktree(true);
     setUnverifiedHead(null);
     setConfirmOpen(false);
@@ -467,6 +474,17 @@ export function MergeGateCard({
       setPreview(data);
       setUnverifiedHead((allowed) => allowed === data.headSha ? allowed : null);
       if (data.pendingFinalizationStrategy) setStrategy(data.pendingFinalizationStrategy);
+      if (!commitMessageDirtyRef.current) {
+        const nextRecommended =
+          data.recommendedCommitMessage?.trim() ||
+          buildRecommendedMergeCommitMessage({
+            sourceBranch: data.sourceBranch,
+            taskTitle: task.title,
+            taskSeq: task.seq,
+            taskId: task.id,
+          });
+        setCommitMessage(nextRecommended);
+      }
       onPreviewSummary?.({
         filesCount: data.filesChanged.length,
         canMerge: data.canMerge,
@@ -623,15 +641,57 @@ export function MergeGateCard({
     }
   };
 
+  const recommendedCommitMessage = preview
+    ? preview.recommendedCommitMessage?.trim() ||
+      buildRecommendedMergeCommitMessage({
+        sourceBranch: preview.sourceBranch,
+        taskTitle: effectiveTask.title,
+        taskSeq: effectiveTask.seq,
+        taskId: effectiveTask.id,
+      })
+    : '';
+
+  const isCommitMessageEdited =
+    strategy !== 'ff-only' &&
+    Boolean(recommendedCommitMessage) &&
+    commitMessage !== recommendedCommitMessage;
+
+  const customCommitMessageCheck =
+    strategy !== 'ff-only' && commitMessage.trim().length > 0
+      ? normalizeCustomMergeCommitMessage(commitMessage)
+      : null;
+
+  const commitMessageError =
+    customCommitMessageCheck && !customCommitMessageCheck.ok
+      ? customCommitMessageCheck.error
+      : null;
+
+  const formatCommitMessageHintReasons = (reasons: MergeCommitMessageHintReason[]): string => {
+    const keyMap: Record<MergeCommitMessageHintReason, TranslationKey> = {
+      overlong: 'board.merge.commitMessage.reason.overlong',
+      multiline: 'board.merge.commitMessage.reason.multiline',
+      colloquial: 'board.merge.commitMessage.reason.colloquial',
+    };
+    return reasons
+      .map((reason) => t(keyMap[reason]))
+      .join(t('board.merge.commitMessage.reasonSeparator'));
+  };
+
   const handleConfirmMerge = async () => {
-    if (!preview || !confirmOpen || loading || verifying || merging) return;
+    if (!preview || !confirmOpen || loading || verifying || merging || commitMessageError) return;
     const seq = previewSeqRef.current;
+    const resolvedCommitMessage =
+      strategy === 'ff-only' || Boolean(preview.pendingFinalizationStrategy)
+        ? undefined
+        : customCommitMessageCheck && customCommitMessageCheck.ok
+          ? customCommitMessageCheck.message
+          : undefined;
     setMerging(true);
     try {
       const res = await apiClient.mergeTask(workspaceId, task.id, {
         expectedHeadSha: preview.headSha,
         strategy,
-        commitMessage: strategy === 'ff-only' ? undefined : commitMessage.trim() || undefined,
+        commitMessage: resolvedCommitMessage,
         cleanupWorktree,
         allowUnverified: preview.verificationOptional ? undefined : allowUnverified,
         confirmHumanApproval: true,
@@ -1447,38 +1507,105 @@ export function MergeGateCard({
                     <option value="squash">{t('board.merge.options.strategySquash')}</option>
                   </select>
                 </div>
-                <div className="space-y-1">
-                  <label htmlFor="task-merge-message" className="block text-[0.6875rem] font-medium text-[var(--text-muted)]">
-                    {t('board.merge.options.commitMessage')}
-                  </label>
-                  <input
-                    id="task-merge-message"
-                    type="text"
-                    value={commitMessage}
-                    disabled={advisorOnlyAuthority || pendingFinalization || strategy === 'ff-only'}
-                    onChange={(e) => setCommitMessage(e.target.value)}
-                    placeholder={t('board.merge.options.commitMessagePlaceholder')}
-                    className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none disabled:opacity-50"
-                  />
+                <div className="flex items-end pb-1">
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      id="merge-cleanup-worktree-switch"
+                      size="sm"
+                      disabled={advisorOnlyAuthority || pendingFinalization}
+                      checked={cleanupWorktree}
+                      onChange={setCleanupWorktree}
+                      aria-label={t('board.merge.options.cleanupWorktree')}
+                    />
+                    <label
+                      htmlFor="merge-cleanup-worktree-switch"
+                      className="cursor-pointer text-xs text-[var(--text-secondary)] select-none"
+                    >
+                      {t('board.merge.options.cleanupWorktree')}
+                    </label>
+                  </div>
                 </div>
               </div>
+            </div>
+          )}
 
-              <div className="flex items-center gap-2 pt-0.5">
-                <Switch
-                  id="merge-cleanup-worktree-switch"
-                  size="sm"
-                  disabled={advisorOnlyAuthority || pendingFinalization}
-                  checked={cleanupWorktree}
-                  onChange={setCleanupWorktree}
-                  aria-label={t('board.merge.options.cleanupWorktree')}
-                />
+          {/* Inline Recommended Merge Commit Message (visible & editable before confirming merge) */}
+          {!pendingFinalization && (
+            <div
+              data-testid="merge-commit-message-section"
+              className="mb-3 space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-3 py-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label
-                  htmlFor="merge-cleanup-worktree-switch"
-                  className="cursor-pointer text-xs text-[var(--text-secondary)] select-none"
+                  htmlFor="task-merge-message"
+                  className="text-[0.6875rem] font-medium text-[var(--text-secondary)]"
                 >
-                  {t('board.merge.options.cleanupWorktree')}
+                  {t('board.merge.commitMessage.label')}
                 </label>
+                {strategy !== 'ff-only' && isCommitMessageEdited && (
+                  <button
+                    type="button"
+                    data-testid="merge-commit-message-reset"
+                    disabled={advisorOnlyAuthority || merging}
+                    onClick={() => {
+                      commitMessageDirtyRef.current = false;
+                      setCommitMessage(recommendedCommitMessage);
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                    <span>{t('board.merge.commitMessage.reset')}</span>
+                  </button>
+                )}
               </div>
+
+              {strategy === 'ff-only' ? (
+                <p
+                  data-testid="merge-commit-message-ff-notice"
+                  className="rounded-md border border-dashed border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5 text-[0.6875rem] text-[var(--text-muted)]"
+                >
+                  {t('board.merge.commitMessage.ffOnlyNotice')}
+                </p>
+              ) : (
+                <>
+                  <textarea
+                    id="task-merge-message"
+                    data-testid="merge-commit-message-input"
+                    rows={2}
+                    value={commitMessage}
+                    disabled={advisorOnlyAuthority || merging}
+                    onChange={(e) => {
+                      commitMessageDirtyRef.current = true;
+                      setCommitMessage(e.target.value);
+                    }}
+                    placeholder={
+                      recommendedCommitMessage || t('board.merge.options.commitMessagePlaceholder')
+                    }
+                    className="font-mono-code w-full resize-y rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-2.5 py-1.5 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:bg-[var(--bg-surface)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                  />
+                  {commitMessageError && (
+                    <p
+                      data-testid="merge-commit-message-error"
+                      className="text-[0.6875rem] font-medium text-rose-600 dark:text-rose-400"
+                    >
+                      {commitMessageError}
+                    </p>
+                  )}
+                  {preview.commitMessageHint && preview.commitMessageHint.reasons.length > 0 && (
+                    <div
+                      data-testid="merge-commit-message-hint"
+                      className="flex items-start gap-1.5 rounded-md border border-sky-500/20 bg-sky-500/[0.06] px-2 py-1 text-[0.6875rem] leading-snug text-sky-800 dark:border-sky-400/20 dark:bg-sky-400/[0.07] dark:text-sky-300"
+                    >
+                      <Info className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>
+                        {t('board.merge.commitMessage.hint', {
+                          reasons: formatCommitMessageHintReasons(preview.commitMessageHint.reasons),
+                        })}
+                      </span>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
 
@@ -1605,7 +1732,7 @@ export function MergeGateCard({
                 <button
                   type="button"
                   data-testid="confirm-merge-button"
-                  disabled={!approvalEnabled}
+                  disabled={!approvalEnabled || Boolean(commitMessageError)}
                   onClick={() => void handleConfirmMerge()}
                   className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:opacity-50"
                 >

@@ -475,6 +475,15 @@ export function formatMergePreview(preview: MergePreview): string {
     `  Worktree:     ${preview.worktreePath}`,
   ];
 
+  if (preview.recommendedCommitMessage) {
+    lines.push(`  Commit Msg:   ${preview.recommendedCommitMessage}`);
+  }
+  if (preview.commitMessageHint && preview.commitMessageHint.reasons.length > 0) {
+    lines.push(
+      `  Msg Hint:     task title condensed (${preview.commitMessageHint.reasons.join(', ')})`,
+    );
+  }
+
   if (preview.warnings.length > 0) {
     lines.push('', 'Warnings:');
     for (const w of preview.warnings) {

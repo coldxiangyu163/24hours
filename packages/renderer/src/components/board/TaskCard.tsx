@@ -1073,6 +1073,7 @@ export const TaskCard = memo(function TaskCard({
                         type="button"
                         data-testid={`task-confirm-merge-${task.id}`}
                         disabled={mergePhase.kind === 'merging'}
+                        title={mergePhase.preview.recommendedCommitMessage || undefined}
                         onClick={(e) => {
                           e.stopPropagation();
                           void handleConfirmInlineMerge(mergePhase.preview);

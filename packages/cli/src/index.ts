@@ -26,6 +26,7 @@ import {
   isValidGitBranchRefName,
   isValidGitRemoteName,
   isWebhookTemplate,
+  normalizeCustomMergeCommitMessage,
   stripAnsi,
   validateDigestSinceHours,
   type AlertKind,
@@ -1553,7 +1554,15 @@ export async function runCli(
 
         const cleanupWorktree = getBoolOption(options, 'cleanup');
         const allowUnverified = getBoolOption(options, 'allow-unverified') ? true : undefined;
-        const commitMessage = getStringOption(options, 'message');
+        const rawCommitMessage = getStringOption(options, 'message');
+        let commitMessage: string | undefined;
+        if (rawCommitMessage !== undefined) {
+          const checked = normalizeCustomMergeCommitMessage(rawCommitMessage);
+          if (!checked.ok) {
+            throw new CliUsageError(`Invalid --message: ${checked.error}.`);
+          }
+          commitMessage = checked.message;
+        }
         const callerPaneId = resolvePaneId(env);
         const hasPaneEnv = Boolean(callerPaneId || resolveHookToken(env));
 

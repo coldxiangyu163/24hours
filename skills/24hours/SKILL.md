@@ -121,8 +121,8 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h tasks diff <id\|#N> [--file <path>] [--max-lines <n>]` | Inspect bounded unified diff for task branch/worktree |
 | `24h tasks verify <id\|#N>` | Run workspace verification commands in task worktree |
 | `24h tasks review <id\|#N> <approved\|changes_requested\|escalated> <summary...> [--sha <sha>]` | Record SHA-bound review verdict |
-| `24h tasks merge-preview <id\|#N>` | Inspect branch, HEAD SHA, conflicts & `mergeAuthority` |
-| `24h tasks merge <id\|#N> --sha <sha> [--strategy merge\|squash\|ff-only] [--cleanup] [--message]` | Execute local-only SHA-bound merge |
+| `24h tasks merge-preview <id\|#N>` | Inspect branch, HEAD SHA, conflicts, `mergeAuthority` & recommended commit message |
+| `24h tasks merge <id\|#N> --sha <sha> [--strategy merge\|squash\|ff-only] [--cleanup] [--message <msg>]` | Execute local-only SHA-bound merge (defaults to recommended technical commit message; `--message` overrides for non-`ff-only`) |
 | `24h tasks pr-preview <id\|#N> [--remote <r>] [--base <b>]` | Read-only GitHub PR readiness preview (`gh` auth, remotes, HEAD SHA, structured PR summary) |
 | `24h tasks pr <id\|#N> [--remote origin] [--base main] [--draft] [--title <t>] [--body <b>] [--sha <sha>] --confirm-push` | **External human terminal ONLY** (forbidden inside any managed pane, including Advisor): push task branch and create/sync GitHub PR |
 | `24h patrols [list]` | List configured 0-token background patrols & last outcomes |

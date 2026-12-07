@@ -77,7 +77,12 @@ import {
   isWebhookTemplate,
   isWsClientMessage,
   isWsServerEvent,
+  MAX_MERGE_COMMIT_MESSAGE_LENGTH,
+  MAX_MERGE_COMMIT_SUBJECT_LENGTH,
+  analyzeTaskTitleForMergeCommit,
+  buildRecommendedMergeCommitMessage,
   maskSensitiveWebhookUrl,
+  normalizeCustomMergeCommitMessage,
   normalizeWorktreeLinkPaths,
   parseWsClientMessage,
   parseWsServerEvent,
@@ -233,6 +238,26 @@ describe('@24hours/shared contracts', () => {
     expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', strategy: 'rebase' }).ok).toBe(false);
     expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', cleanupWorktree: 'yes' }).ok).toBe(false);
     expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', commitMessage: 123 }).ok).toBe(false);
+    expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', commitMessage: '' }).ok).toBe(false);
+    expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', commitMessage: '   \n\t  ' }).ok).toBe(false);
+    expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', commitMessage: 'bad\x00null' }).ok).toBe(false);
+    expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', commitMessage: 'bad\x07bell' }).ok).toBe(false);
+    expect(
+      validateMergeRequest({
+        expectedHeadSha: 'abcdef1',
+        commitMessage: 'x'.repeat(MAX_MERGE_COMMIT_MESSAGE_LENGTH + 1),
+      }).ok,
+    ).toBe(false);
+    const multilineMerge = validateMergeRequest({
+      expectedHeadSha: 'abcdef1',
+      commitMessage: '  Merge 24h/fix: Fix redirect\r\n\r\nPreserve query params.  ',
+    });
+    expect(multilineMerge.ok).toBe(true);
+    if (multilineMerge.ok) {
+      expect(multilineMerge.data.commitMessage).toBe(
+        'Merge 24h/fix: Fix redirect\n\nPreserve query params.',
+      );
+    }
     expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', allowUnverified: 'yes' }).ok).toBe(false);
     expect(validateMergeRequest({ expectedHeadSha: 'abcdef1', allowUnverifiedSha: 'yes' }).ok).toBe(false);
   });
@@ -2528,5 +2553,84 @@ describe('@24hours/shared contracts', () => {
         draft: true,
       });
     }
+  });
+
+  it('generates concise single-line merge commit subjects and detects overlong, multiline, and colloquial titles', () => {
+    // 1. Clean technical English & Chinese titles produce no hint
+    expect(analyzeTaskTitleForMergeCommit('Fix OAuth callback redirect')).toBeNull();
+    expect(analyzeTaskTitleForMergeCommit('支持 Merge Gate 推荐合并提交信息与内联编辑')).toBeNull();
+    expect(
+      buildRecommendedMergeCommitMessage({
+        sourceBranch: '24h/fix-login-redirect',
+        taskTitle: 'Fix OAuth callback redirect',
+      }),
+    ).toBe('Merge 24h/fix-login-redirect: Fix OAuth callback redirect');
+
+    // 2. Detects multiline, overlong, and colloquial Chinese/English titles
+    const zhHint = analyzeTaskTitleForMergeCommit(
+      '帮我赶紧把登录页的回调跳转修一下，最好顺便加上完整的单元测试、集成测试并且排查所有历史遗留状态同步与错误提示边界逻辑，谢谢！！！\n另外移动端按钮样式和窄屏布局也顺便看下',
+    );
+    expect(zhHint).not.toBeNull();
+    expect(zhHint?.reasons).toEqual(expect.arrayContaining(['multiline', 'overlong', 'colloquial']));
+
+    const overlongTechHint = analyzeTaskTitleForMergeCommit(
+      'Refactor MergeGate commit message pipeline across shared daemon renderer and cli packages with full regression coverage',
+    );
+    expect(overlongTechHint?.reasons).toEqual(['overlong']);
+
+    const enHint = analyzeTaskTitleForMergeCommit('Please help me fix the login timeout asap!!!');
+    expect(enHint?.reasons).toEqual(['colloquial']);
+
+    // 3. Prefers clean branch commit subject when task title is colloquial
+    const fromBranchCommit = buildRecommendedMergeCommitMessage({
+      sourceBranch: '24h/fix-auth',
+      taskTitle: '帮我赶紧修一下登录报错，谢谢！！！\n顺便看下样式',
+      branchCommitSubjects: [
+        'Merge branch main into 24h/fix-auth',
+        'fix(auth): preserve callback query params',
+      ],
+    });
+    expect(fromBranchCommit).toBe('Merge 24h/fix-auth: fix(auth): preserve callback query params');
+    expect(fromBranchCommit.length).toBeLessThanOrEqual(MAX_MERGE_COMMIT_SUBJECT_LENGTH);
+    expect(fromBranchCommit).not.toMatch(/[\r\n\u0000-\u001F\u007F]/);
+
+    // 4. Strips conversational wrappers and control characters when no branch commits provided
+    const cleanedNoCommits = buildRecommendedMergeCommitMessage({
+      sourceBranch: '24h/fix-auth',
+      taskTitle: 'Please help me fix\x00 login timeout asap!!!\nSecond line ignored',
+    });
+    expect(cleanedNoCommits).toBe('Merge 24h/fix-auth: fix login timeout');
+    expect(cleanedNoCommits).not.toMatch(/[\r\n\u0000-\u001F\u007F]/);
+
+    // 5. Bounds long branch + long title cleanly within max length
+    const bounded = buildRecommendedMergeCommitMessage({
+      sourceBranch: '24h/very-long-branch-name-for-merge-gate-refactor-123456',
+      taskTitle:
+        'Refactor MergeGate commit message pipeline across shared daemon renderer and cli packages with full regression coverage',
+    });
+    expect(bounded.length).toBeLessThanOrEqual(MAX_MERGE_COMMIT_SUBJECT_LENGTH);
+    expect(bounded).toContain('...');
+    expect(bounded).not.toMatch(/[\r\n\u0000-\u001F\u007F]/);
+
+    // 6. Falls back cleanly when title is empty
+    expect(
+      buildRecommendedMergeCommitMessage({
+        sourceBranch: '24h/empty-title',
+        taskTitle: '   \n\t ',
+        taskSeq: 115,
+      }),
+    ).toBe('Merge 24h/empty-title (task 115)');
+
+    // 7. Custom commit message normalization preserves multiline and rejects invalid inputs
+    expect(normalizeCustomMergeCommitMessage('feat: custom\r\n\r\nBody line')).toEqual({
+      ok: true,
+      message: 'feat: custom\n\nBody line',
+    });
+    expect(normalizeCustomMergeCommitMessage('   \n  ').ok).toBe(false);
+    expect(normalizeCustomMergeCommitMessage('bad\u0000char').ok).toBe(false);
+    expect(normalizeCustomMergeCommitMessage('bad\u001bansi').ok).toBe(false);
+    expect(
+      normalizeCustomMergeCommitMessage('a'.repeat(MAX_MERGE_COMMIT_MESSAGE_LENGTH + 1)).ok,
+    ).toBe(false);
   });
 });

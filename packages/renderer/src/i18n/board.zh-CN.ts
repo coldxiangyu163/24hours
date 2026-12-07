@@ -407,6 +407,16 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.merge.options.strategySquash': '压缩合并 (Squash)',
   'board.merge.options.commitMessage': '提交信息（可选）',
   'board.merge.options.commitMessagePlaceholder': '默认合并提交信息',
+  'board.merge.commitMessage.label': '合并提交信息',
+  'board.merge.commitMessage.reset': '重置为推荐值',
+  'board.merge.commitMessage.ffOnlyNotice':
+    '仅快进（ff-only）会直接推进目标分支指针，不会生成新的合并提交，无需提交信息。',
+  'board.merge.commitMessage.hint':
+    '任务标题{reasons}，已自动精简为技术型合并提交信息；合并前可直接内联编辑。',
+  'board.merge.commitMessage.reason.overlong': '过长',
+  'board.merge.commitMessage.reason.multiline': '包含多行',
+  'board.merge.commitMessage.reason.colloquial': '偏口语化',
+  'board.merge.commitMessage.reasonSeparator': '、',
   'board.merge.options.cleanupWorktree': '合并后清理 Worktree',
   'board.merge.allowUnverified': '允许未校验 SHA',
   'board.merge.disabledAdvisorOnlyTitle': '当前合并权限为仅顾问自主合并，人工按钮已禁用',

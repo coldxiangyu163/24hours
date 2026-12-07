@@ -18,6 +18,7 @@ import type {
   TASK_SOURCES,
   WEBHOOK_TEMPLATES,
 } from '../constants.js';
+import type { MergeCommitMessageHint } from '../mergeCommitMessage.js';
 
 export type TaskStatus = (typeof KANBAN_COLUMNS)[number];
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
@@ -569,6 +570,10 @@ export interface MergePreview {
   conflictCheckError?: string | null;
   /** Effective workspace merge authority governing who may execute this merge. */
   mergeAuthority?: MergeAuthority;
+  /** Concise, single-line technical merge commit subject recommended for this branch. */
+  recommendedCommitMessage?: string;
+  /** Optional non-blocking hint indicating the task title was condensed (overlong, multiline, or colloquial). */
+  commitMessageHint?: MergeCommitMessageHint | null;
   diffStat: string;
   filesChanged: MergeDiffFile[];
   warnings: string[];

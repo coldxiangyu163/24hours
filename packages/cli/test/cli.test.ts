@@ -837,6 +837,8 @@ describe('24h CLI end-to-end against local mock daemon', () => {
             canFastForward: false,
             conflictFiles: [],
             mergeAuthority: 'either',
+            recommendedCommitMessage: 'Merge 24h/fix-login-redirect: Fix OAuth callback redirect',
+            commitMessageHint: null,
             diffStat: ' 2 files changed, 42 insertions(+), 7 deletions(-)',
             filesChanged: [
               { path: 'src/auth.ts', insertions: 30, deletions: 5, status: 'M' },
@@ -2026,6 +2028,30 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     );
     expect(badStrategy.code).toBe(2);
     expect(badStrategy.stderr).toContain('Invalid --strategy');
+
+    // 4. Invalid --message (whitespace-only or control characters) fails fast with exit code 2
+    requests = [];
+    const blankMessage = await execCli(
+      ['tasks', 'merge', 'task-1', '--sha', 'abc1234', '--message', '   \n\t  '],
+      {
+        TWENTYFOUR_API_URL: baseUrl,
+        [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+      },
+    );
+    expect(blankMessage.code).toBe(2);
+    expect(blankMessage.stderr).toContain('Invalid --message');
+    expect(requests).toHaveLength(0);
+
+    const ctrlMessage = await execCli(
+      ['tasks', 'merge', 'task-1', '--sha', 'abc1234', '-m', 'bad\x07bell'],
+      {
+        TWENTYFOUR_API_URL: baseUrl,
+        [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+      },
+    );
+    expect(ctrlMessage.code).toBe(2);
+    expect(ctrlMessage.stderr).toContain('Invalid --message');
+    expect(requests).toHaveLength(0);
   });
 
   it('supports tasks update, archive / --unarchive, conclude, and merge-preview cleanly', async () => {
@@ -2115,17 +2141,22 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(previewRes.stdout).toContain('Ahead/Behind: +3 / -1');
     expect(previewRes.stdout).toContain('Authority:    either');
     expect(previewRes.stdout).toContain('Conflicts:    clean (0 conflicts)');
+    expect(previewRes.stdout).toContain(
+      'Commit Msg:   Merge 24h/fix-login-redirect: Fix OAuth callback redirect',
+    );
     expect(previewRes.stdout).toContain('src/auth.ts');
 
     mockMergePreviewOverride = {
       conflictCheckIndeterminate: true,
       conflictCheckError: 'git merge-tree --write-tree unsupported on Git 2.34',
+      commitMessageHint: { reasons: ['overlong', 'colloquial'], originalLength: 92 },
       warnings: ['Conflict check indeterminate: git < 2.38'],
       canMerge: false,
     };
     const indetPreviewRes = await execCli(['tasks', 'merge-preview', 'task-1'], env);
     expect(indetPreviewRes.code).toBe(0);
     expect(indetPreviewRes.stdout).toContain('INDETERMINATE (git merge-tree --write-tree unsupported on Git 2.34)');
+    expect(indetPreviewRes.stdout).toContain('Msg Hint:     task title condensed (overlong, colloquial)');
     expect(indetPreviewRes.stdout).toContain('Can Merge: no');
   });
 
