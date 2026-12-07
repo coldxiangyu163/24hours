@@ -13,6 +13,7 @@ import {
   MERGE_STRATEGIES,
   PANE_BUFFER_READ_MODES,
   PATROL_KINDS,
+  PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
   TASK_PRIORITIES,
   WEBHOOK_TEMPLATES,
   isAlertKind,
@@ -22,6 +23,8 @@ import {
   isPaneBufferReadMode,
   isTaskPriority,
   isTaskStatus,
+  isValidGitBranchRefName,
+  isValidGitRemoteName,
   isWebhookTemplate,
   stripAnsi,
   type AlertKind,
@@ -34,6 +37,8 @@ import {
   type CreateWorkspaceRequest,
   type DaemonHealth,
   type DeleteResponse,
+  type ExportPrResponse,
+  type ExportTaskPrRequest,
   type GetAdaptersResponse,
   type HandoffEvent,
   type HandoffKind,
@@ -53,6 +58,7 @@ import {
   type PatrolKind,
   type PatrolResponse,
   type PatrolRunResponse,
+  type PrPreviewResponse,
   type RecordReviewRequest,
   type RecordReviewResponse,
   type SendPaneMessageRequest,
@@ -104,6 +110,8 @@ import {
   formatPaneStatus,
   formatPatrolRun,
   formatPatrolsList,
+  formatPrExportResult,
+  formatPrPreview,
   formatReviewResult,
   formatSkillInstallResult,
   formatTaskDetail,
@@ -218,7 +226,7 @@ export function buildHelpText(baseUrl: string): string {
     '      Send a tracked handoff (auto-resolves active task; blocks waiting_input/blocked targets unless --force; enforces review-round cap).',
     '  24h escalate <reason...> [--task <id|#N>] [--if-idle] [--force] [--queue]',
     '      Escalate to the workspace Advisor pane, or flag for human review if no Advisor pane is configured.',
-    '  24h tasks [list | show <id|#N> | create <title> | update <id|#N> | move <id|#N> <status> | archive <id|#N> | conclude <id|#N> <summary...> | diff <id|#N> | verify <id|#N> | review <id|#N> <decision> <summary...> | merge-preview <id|#N> | merge <id|#N> --sha <sha>]',
+    '  24h tasks [list | show <id|#N> | create <title> | update <id|#N> | move <id|#N> <status> | archive <id|#N> | conclude <id|#N> <summary...> | diff <id|#N> | verify <id|#N> | review <id|#N> <decision> <summary...> | merge-preview <id|#N> | merge <id|#N> --sha <sha> | pr-preview <id|#N> | pr <id|#N> --confirm-push]',
     '      Manage 5-state Kanban tasks (inbox | active | review | ready | done).',
     '      create:        --desc <text> --priority <low|medium|high|urgent> --status <col> --conclusion <text> --label <l> --attach <path> --assign <pane>',
     '      update:        --title <text> --desc <text> --priority <p> --status <col> --conclusion <text> --label <l> --attach <path> --assign <pane>',
@@ -228,6 +236,8 @@ export function buildHelpText(baseUrl: string): string {
     '      review:        <decision> is approved | changes_requested | escalated (--reviewer <id> --sha <sha>)',
     '      merge-preview: inspect branch, HEAD SHA, ahead/behind, conflicts, and mergeAuthority',
     '      merge:         --sha <sha> [--strategy merge|squash|ff-only] [--cleanup] [--message <msg>]',
+    '      pr-preview:    inspect GitHub CLI readiness, remotes, HEAD SHA, and auto-generated PR summary (read-only)',
+    '      pr / export-pr: [--remote origin] [--base main] [--draft] [--title <t>] [--body <b>] [--sha <sha>] --confirm-push (EXTERNAL HUMAN TERMINAL ONLY; forbidden in any managed pane)',
     '  24h tasks delete <id|#N> --yes [--workspace <id|name>] [--json]',
     '      Permanently delete the task record. Pass --yes to confirm.',
     "      24h tasks delete '#12' --yes",
@@ -1085,6 +1095,87 @@ export async function runCli(
         return data.deleted ? 0 : 1;
       }
 
+      if (sub === 'pr' || sub === 'export-pr') {
+        // HARD GUARDRAIL: Never permit PR export (`git push`) from ANY 24hours-managed pane
+        // (including Dev, Review, and Advisor). Must fail locally BEFORE resolveWorkspaceId
+        // or any HTTP call (even when TWENTYFOUR_WORKSPACE_ID is unset or -w uses a name).
+        const inManagedPane =
+          Boolean(env[HOOK_ENV_VARS.PANE_ID]?.trim()) ||
+          Boolean(env[HOOK_ENV_VARS.HOOK_TOKEN]?.trim()) ||
+          env[HOOK_ENV_VARS.BLOCK_PUSH]?.trim() === '1' ||
+          env[HOOK_ENV_VARS.BLOCK_GIT_PUSH]?.trim() === '1';
+        if (inManagedPane) {
+          throw new CliUsageError(
+            `[${PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE}] "24h tasks pr" is strictly forbidden inside 24hours-managed panes (including Dev, Review, and Advisor). Run it manually from an external human terminal or use the desktop UI.`,
+          );
+        }
+
+        const taskRef = rest[1];
+        if (!taskRef) {
+          throw new CliUsageError(
+            'Usage: 24h tasks pr <id|#N> [--remote origin] [--base main] [--draft] [--title <t>] [--body <b>] [--sha <sha>] --confirm-push',
+          );
+        }
+
+        const confirmed = getBoolOption(options, 'confirm-push') || getBoolOption(options, 'yes');
+        if (!confirmed) {
+          throw new CliUsageError(
+            'Refusing to push branch and export GitHub PR without explicit --confirm-push (or --yes).',
+          );
+        }
+
+        const remote = getStringOption(options, 'remote')?.trim();
+        const baseBranch = getStringOption(options, 'base')?.trim();
+        const title = getStringOption(options, 'title')?.trim();
+        const bodyText = getStringOption(options, 'body');
+        const draft = getBoolOption(options, 'draft');
+        let expectedHeadSha = getStringOption(options, 'sha')?.trim();
+
+        if (remote !== undefined && !isValidGitRemoteName(remote)) {
+          throw new CliUsageError(`Invalid --remote "${remote}".`);
+        }
+        if (baseBranch !== undefined && !isValidGitBranchRefName(baseBranch)) {
+          throw new CliUsageError(`Invalid --base "${baseBranch}".`);
+        }
+        if (expectedHeadSha !== undefined && !isGitSha(expectedHeadSha)) {
+          throw new CliUsageError(
+            `Invalid --sha "${expectedHeadSha}". Expected a 7-40 character hex Git SHA.`,
+          );
+        }
+
+        const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
+
+        if (expectedHeadSha === undefined) {
+          const qs = new URLSearchParams();
+          if (remote) qs.set('remote', remote);
+          if (baseBranch) qs.set('base', baseBranch);
+          const query = qs.size > 0 ? `?${qs.toString()}` : '';
+          const previewRes = await client.request<PrPreviewResponse>(
+            'GET',
+            `${API_ROUTES.taskPrPreview(workspaceId, taskRef)}${query}`,
+          );
+          expectedHeadSha = previewRes.preview.headSha;
+        }
+
+        const payload: ExportTaskPrRequest = {
+          expectedHeadSha,
+          ...(remote ? { remote } : {}),
+          ...(baseBranch ? { baseBranch } : {}),
+          ...(title ? { title } : {}),
+          ...(bodyText !== undefined ? { body: bodyText } : {}),
+          ...(draft ? { draft: true } : {}),
+          confirmHumanApproval: true,
+        };
+
+        const data = await client.request<ExportPrResponse>(
+          'POST',
+          API_ROUTES.taskExportPr(workspaceId, taskRef),
+          payload,
+        );
+        printOutput(globals.json, data, formatPrExportResult(data.result));
+        return data.result.ok ? 0 : 1;
+      }
+
       const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
 
       if (sub === 'list') {
@@ -1460,8 +1551,35 @@ export async function runCli(
         return data.result.ok ? 0 : 1;
       }
 
+      if (sub === 'pr-preview') {
+        const taskRef = rest[1];
+        if (!taskRef) {
+          throw new CliUsageError(
+            'Usage: 24h tasks pr-preview <id|#N> [--remote <name>] [--base <branch>]',
+          );
+        }
+        const remote = getStringOption(options, 'remote')?.trim();
+        const base = getStringOption(options, 'base')?.trim();
+        if (remote !== undefined && !isValidGitRemoteName(remote)) {
+          throw new CliUsageError(`Invalid --remote "${remote}".`);
+        }
+        if (base !== undefined && !isValidGitBranchRefName(base)) {
+          throw new CliUsageError(`Invalid --base "${base}".`);
+        }
+        const qs = new URLSearchParams();
+        if (remote) qs.set('remote', remote);
+        if (base) qs.set('base', base);
+        const query = qs.size > 0 ? `?${qs.toString()}` : '';
+        const data = await client.request<PrPreviewResponse>(
+          'GET',
+          `${API_ROUTES.taskPrPreview(workspaceId, taskRef)}${query}`,
+        );
+        printOutput(globals.json, data, formatPrPreview(data.preview));
+        return 0;
+      }
+
       throw new CliUsageError(
-        `Unknown tasks subcommand "${sub}". Use: list | show | create | update | move | archive | delete | conclude | diff | verify | review | merge-preview | merge`,
+        `Unknown tasks subcommand "${sub}". Use: list | show | create | update | move | archive | delete | conclude | diff | verify | review | merge-preview | merge | pr-preview | pr`,
       );
     }
 

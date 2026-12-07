@@ -23,6 +23,7 @@ import {
   isAlertKind,
   isMergeAuthority,
   isReviewMode,
+  isSafeHttpUrl,
   isTaskStatus,
   isValidAdvisorWatchdogCooldownSeconds,
   isValidAdvisorWatchdogIntervalSeconds,
@@ -918,6 +919,21 @@ export class DaemonStore {
       verifiedSha: asOptionalString(row.verified_sha),
       reviewedSha: asOptionalString(row.reviewed_sha),
       mergedSha: asOptionalString(row.merged_sha),
+      ...(isSafeHttpUrl(row.pr_url) ? { prUrl: row.pr_url.trim() } : {}),
+      ...(typeof row.pr_number === 'number' && Number.isInteger(row.pr_number) && row.pr_number > 0
+        ? { prNumber: row.pr_number }
+        : {}),
+      ...(row.pr_draft !== null && row.pr_draft !== undefined
+        ? { prDraft: toBool(row.pr_draft) }
+        : {}),
+      ...(asOptionalString(row.pr_head_sha) ? { prHeadSha: asOptionalString(row.pr_head_sha) } : {}),
+      ...(asOptionalString(row.pr_remote) ? { prRemote: asOptionalString(row.pr_remote) } : {}),
+      ...(asOptionalString(row.pr_base_branch)
+        ? { prBaseBranch: asOptionalString(row.pr_base_branch) }
+        : {}),
+      ...(asOptionalString(row.pr_created_at)
+        ? { prCreatedAt: asOptionalString(row.pr_created_at) }
+        : {}),
       lastVerifyResult: row.last_verify_result_json
         ? parseJson<VerifyRunResult | undefined>(row.last_verify_result_json, undefined)
         : undefined,
@@ -2361,6 +2377,85 @@ export class DaemonStore {
     }
 
     return this.getTask(resolvedTaskId)!;
+  }
+
+  recordTaskPrExport(
+    workspaceId: string,
+    taskId: string,
+    pr: {
+      prUrl: string;
+      prNumber?: number;
+      prDraft: boolean;
+      prHeadSha: string;
+      prRemote: string;
+      prBaseBranch: string;
+      prCreatedAt?: string;
+      alreadyExisted?: boolean;
+      actor?: string;
+    },
+  ): Task {
+    const existing = this.getTaskInWorkspace(workspaceId, taskId);
+    if (!existing) {
+      throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
+    }
+    const cleanUrl = pr.prUrl.trim();
+    if (!isSafeHttpUrl(cleanUrl)) {
+      throw new DaemonHttpError(
+        400,
+        'INVALID_PR_URL',
+        'PR URL must be a valid http:// or https:// URL without credentials.',
+      );
+    }
+    const prNumber =
+      typeof pr.prNumber === 'number' && Number.isInteger(pr.prNumber) && pr.prNumber > 0
+        ? pr.prNumber
+        : null;
+    const now = new Date().toISOString();
+    const prCreatedAt = pr.prCreatedAt ?? existing.prCreatedAt ?? now;
+
+    this.writeWorkspaceChild(workspaceId, () =>
+      Number(
+        this.stmt(
+          `UPDATE tasks
+           SET pr_url = ?, pr_number = ?, pr_draft = ?, pr_head_sha = ?,
+               pr_remote = ?, pr_base_branch = ?, pr_created_at = ?, updated_at = ?
+           WHERE workspace_id = ? AND id = ?`,
+        ).run(
+          cleanUrl,
+          prNumber,
+          pr.prDraft ? 1 : 0,
+          pr.prHeadSha,
+          pr.prRemote,
+          pr.prBaseBranch,
+          prCreatedAt,
+          now,
+          workspaceId,
+          existing.id,
+        ).changes,
+      ) > 0,
+    );
+
+    const actionVerb = pr.alreadyExisted ? 'Synced existing' : 'Exported';
+    const draftTag = pr.prDraft ? 'Draft ' : '';
+    const numberTag = prNumber !== null ? ` #${prNumber}` : '';
+    this.addTaskEvent({
+      taskId: existing.id,
+      workspaceId,
+      type: 'pr_exported',
+      actor: pr.actor ?? 'human',
+      summary: `${actionVerb} ${draftTag}PR${numberTag} (${pr.prRemote}/${pr.prBaseBranch} @ ${pr.prHeadSha.slice(0, 7)})`,
+      payload: {
+        prUrl: cleanUrl,
+        ...(prNumber !== null ? { prNumber } : {}),
+        prDraft: pr.prDraft,
+        prHeadSha: pr.prHeadSha,
+        prRemote: pr.prRemote,
+        prBaseBranch: pr.prBaseBranch,
+        alreadyExisted: Boolean(pr.alreadyExisted),
+      },
+    });
+
+    return this.getTaskInWorkspace(workspaceId, existing.id)!;
   }
 
   deleteTask(workspaceId: string, taskRef: string): boolean {

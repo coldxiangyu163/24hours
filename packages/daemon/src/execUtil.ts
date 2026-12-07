@@ -39,8 +39,95 @@ export async function execFileCapture(
     killSignal?: NodeJS.Signals;
     maxBuffer?: number;
     windowsVerbatimArguments?: boolean;
+    input?: string;
   } = {},
 ): Promise<ExecFileCaptureResult> {
+  if (options.input !== undefined) {
+    const maxBuffer = options.maxBuffer ?? 8 * 1024 * 1024;
+    const timeoutMs = options.timeoutMs ?? 30_000;
+    const killSignal = options.killSignal ?? 'SIGTERM';
+
+    return new Promise<ExecFileCaptureResult>((resolve) => {
+      const child = spawn(file, args, {
+        cwd: options.cwd,
+        env: options.env,
+        windowsHide: true,
+        windowsVerbatimArguments: options.windowsVerbatimArguments,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+
+      const stdoutChunks: Buffer[] = [];
+      const stderrChunks: Buffer[] = [];
+      let stdoutBytes = 0;
+      let stderrBytes = 0;
+      let settled = false;
+      let bufferExceeded = false;
+
+      const finish = (exitCode: number, fallbackErr?: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+        const stderr = Buffer.concat(stderrChunks).toString('utf8') || fallbackErr || '';
+        resolve({ stdout, stderr, exitCode });
+      };
+
+      const timer = setTimeout(() => {
+        try {
+          child.kill(killSignal);
+        } catch {
+          // ignore
+        }
+        finish(1, `Command timed out after ${timeoutMs}ms`);
+      }, Math.max(50, timeoutMs));
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        if (bufferExceeded) return;
+        stdoutBytes += chunk.length;
+        if (stdoutBytes > maxBuffer) {
+          bufferExceeded = true;
+          try {
+            child.kill(killSignal);
+          } catch {
+            // ignore
+          }
+          finish(1, 'stdout maxBuffer exceeded');
+          return;
+        }
+        stdoutChunks.push(chunk);
+      });
+
+      child.stderr?.on('data', (chunk: Buffer) => {
+        if (bufferExceeded) return;
+        stderrBytes += chunk.length;
+        if (stderrBytes > maxBuffer) {
+          bufferExceeded = true;
+          try {
+            child.kill(killSignal);
+          } catch {
+            // ignore
+          }
+          finish(1, 'stderr maxBuffer exceeded');
+          return;
+        }
+        stderrChunks.push(chunk);
+      });
+
+      child.stdin?.on('error', () => {
+        // Ignore EPIPE when child exits before reading full stdin
+      });
+      child.stdin?.end(options.input, 'utf8');
+
+      child.on('error', (err) => {
+        finish(1, err.message);
+      });
+
+      child.on('close', (code) => {
+        finish(typeof code === 'number' ? code : 1);
+      });
+    });
+  }
+
   try {
     const { stdout, stderr } = await execFileAsync(file, args, {
       cwd: options.cwd,

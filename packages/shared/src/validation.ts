@@ -7,6 +7,11 @@ import {
   KANBAN_COLUMNS,
   MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   MAX_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+  MAX_GIT_BRANCH_NAME_LENGTH,
+  MAX_GIT_REMOTE_NAME_LENGTH,
+  MAX_PR_BODY_LENGTH,
+  MAX_PR_TITLE_LENGTH,
+  MAX_PR_URL_LENGTH,
   MAX_PTY_COLS,
   MAX_PTY_ROWS,
   MAX_WEBHOOK_CHAT_ID_LENGTH,
@@ -43,6 +48,7 @@ import {
   type CreateTaskRequest,
   type CreateWebhookRequest,
   type CreateWorkspaceRequest,
+  type ExportTaskPrRequest,
   type InspectRepoRequest,
   type InstallCliAndSkillsRequest,
   type InstallTarget,
@@ -1700,6 +1706,115 @@ export function validateUpdateWebhookRequest(
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as UpdateWebhookRequest };
+}
+
+// --- GitHub PR Export Validation ---
+
+const GIT_REMOTE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+// eslint-disable-next-line no-control-regex
+const GIT_REF_FORBIDDEN_RE = /[\x00-\x1f\x7f\s~^:?*[\]\\]/;
+
+/**
+ * Returns true strictly for safe `http://` or `https://` URLs with no embedded credentials
+ * or control characters (used to validate persisted `prUrl` and UI external links).
+ */
+export function isSafeHttpUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_PR_URL_LENGTH) return false;
+  if (WEBHOOK_CONTROL_CHAR_RE.test(trimmed) || /\s/.test(trimmed)) return false;
+  if (URL_EMBEDDED_CRED_RE.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.username !== '' || parsed.password !== '') return false;
+    return parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function isValidGitRemoteName(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_GIT_REMOTE_NAME_LENGTH) return false;
+  if (trimmed.startsWith('-')) return false;
+  if (!GIT_REMOTE_NAME_RE.test(trimmed)) return false;
+  if (trimmed.includes('..') || trimmed.includes('//') || trimmed.endsWith('/')) return false;
+  return true;
+}
+
+export function isValidGitBranchRefName(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_GIT_BRANCH_NAME_LENGTH) return false;
+  if (trimmed.startsWith('-') || trimmed.startsWith('/') || trimmed.startsWith('.')) return false;
+  if (trimmed.endsWith('/') || trimmed.endsWith('.') || trimmed.endsWith('.lock')) return false;
+  if (
+    trimmed.includes('..') ||
+    trimmed.includes('//') ||
+    trimmed.includes('@{') ||
+    trimmed.includes('/.')
+  ) {
+    return false;
+  }
+  if (GIT_REF_FORBIDDEN_RE.test(trimmed)) return false;
+  return true;
+}
+
+export function validateExportPrRequest(
+  input: unknown,
+): ValidationResult<ExportTaskPrRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const errors: string[] = [];
+
+  if (!isGitSha(input.expectedHeadSha)) {
+    errors.push('expectedHeadSha must be a 7-40 character hexadecimal Git SHA.');
+  }
+  if (input.confirmHumanApproval !== true) {
+    errors.push('confirmHumanApproval must be explicitly set to true for remote PR export.');
+  }
+  if (input.remote !== undefined && !isValidGitRemoteName(input.remote)) {
+    errors.push('remote must be a valid Git remote name (cannot start with "-" or contain spaces).');
+  }
+  if (input.baseBranch !== undefined && !isValidGitBranchRefName(input.baseBranch)) {
+    errors.push('baseBranch must be a valid Git branch name.');
+  }
+  if (input.title !== undefined) {
+    if (!isNonEmptyString(input.title)) {
+      errors.push('title must be a non-empty string.');
+    } else if (input.title.trim().length > MAX_PR_TITLE_LENGTH) {
+      errors.push(`title must be at most ${MAX_PR_TITLE_LENGTH} characters.`);
+    } else if (/[\x00-\x1f\x7f]/.test(input.title)) {
+      errors.push('title must not contain control characters or newlines.');
+    }
+  }
+  if (input.body !== undefined) {
+    if (typeof input.body !== 'string') {
+      errors.push('body must be a string.');
+    } else if (input.body.length > MAX_PR_BODY_LENGTH) {
+      errors.push(`body must be at most ${MAX_PR_BODY_LENGTH} characters.`);
+    } else if (input.body.includes('\0')) {
+      errors.push('body must not contain null bytes.');
+    }
+  }
+  if (input.draft !== undefined && typeof input.draft !== 'boolean') {
+    errors.push('draft must be a boolean.');
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  const data: ExportTaskPrRequest = {
+    expectedHeadSha: (input.expectedHeadSha as string).trim(),
+    confirmHumanApproval: true,
+    ...(typeof input.remote === 'string' ? { remote: input.remote.trim() } : {}),
+    ...(typeof input.baseBranch === 'string' ? { baseBranch: input.baseBranch.trim() } : {}),
+    ...(typeof input.title === 'string' ? { title: input.title.trim() } : {}),
+    ...(typeof input.body === 'string' ? { body: input.body } : {}),
+    ...(typeof input.draft === 'boolean' ? { draft: input.draft } : {}),
+  };
+  return { ok: true, data };
 }
 
 // --- WebSocket Runtime Guards ---

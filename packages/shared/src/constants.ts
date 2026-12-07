@@ -156,6 +156,15 @@ export type DeliveryBlockedErrorCode =
 export const INSTALL_CONFLICT_ERROR_CODE = 'INSTALL_CONFLICT' as const;
 export const INSTALL_SOURCE_UNAVAILABLE_ERROR_CODE = 'INSTALL_SOURCE_UNAVAILABLE' as const;
 
+export const PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE = 'PR_EXPORT_FORBIDDEN_IN_PANE' as const;
+export const GH_CLI_NOT_FOUND_ERROR_CODE = 'GH_CLI_NOT_FOUND' as const;
+export const GH_AUTH_REQUIRED_ERROR_CODE = 'GH_AUTH_REQUIRED' as const;
+export const MAX_PR_TITLE_LENGTH = 256 as const;
+export const MAX_PR_BODY_LENGTH = 65_536 as const;
+export const MAX_PR_URL_LENGTH = 2048 as const;
+export const MAX_GIT_REMOTE_NAME_LENGTH = 128 as const;
+export const MAX_GIT_BRANCH_NAME_LENGTH = 256 as const;
+
 export const PATROL_KINDS = ['command', 'git_status', 'http_poll', 'issue_poll'] as const;
 export const PATROL_OUTCOMES = ['quiet', 'triggered', 'error', 'skipped'] as const;
 

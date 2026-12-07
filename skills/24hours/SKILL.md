@@ -9,7 +9,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 
 ## Core Rules
 
-1. **Never run `git push`**: `24hours` merges locally via the SHA-bound Merge Gate (`24h tasks merge --sha <sha>`). Pushing to remotes is strictly a human action.
+1. **Never run `git push` or `24h tasks pr`**: `24hours` merges locally via the SHA-bound Merge Gate (`24h tasks merge --sha <sha>`). Remote pushes and GitHub PR export (`24h tasks pr`) are strictly external human-only actions and are hard-blocked inside every managed pane (including Dev, Review, and Advisor) at both CLI and daemon API layers.
 2. **Always pass `--json` when scripting or chaining outputs** so fields (`id`, `headSha`, `paneId`, `deliveryStatus`) can be parsed deterministically.
 3. **Workspace auto-resolution order**:
    1. Explicit `-w <id-or-name>` / `--workspace <id-or-name>`
@@ -123,6 +123,8 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h tasks review <id\|#N> <approved\|changes_requested\|escalated> <summary...> [--sha <sha>]` | Record SHA-bound review verdict |
 | `24h tasks merge-preview <id\|#N>` | Inspect branch, HEAD SHA, conflicts & `mergeAuthority` |
 | `24h tasks merge <id\|#N> --sha <sha> [--strategy merge\|squash\|ff-only] [--cleanup] [--message]` | Execute local-only SHA-bound merge |
+| `24h tasks pr-preview <id\|#N> [--remote <r>] [--base <b>]` | Read-only GitHub PR readiness preview (`gh` auth, remotes, HEAD SHA, structured PR summary) |
+| `24h tasks pr <id\|#N> [--remote origin] [--base main] [--draft] [--title <t>] [--body <b>] [--sha <sha>] --confirm-push` | **External human terminal ONLY** (forbidden inside any managed pane, including Advisor): push task branch and create/sync GitHub PR |
 | `24h patrols [list]` | List configured 0-token background patrols & last outcomes |
 | `24h patrols create <name> --kind <command\|http_poll\|git_status\|issue_poll> [--pane <p>] [--cmd <c>] [--endpoint <url>] [--interval <s>] [--prompt <t>]` | Create a patrol (`--endpoint` avoids global `--url` conflict) |
 | `24h patrols run\|enable\|disable <id-or-name>` | Trigger immediately or toggle patrol schedule |

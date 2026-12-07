@@ -33,6 +33,15 @@ export {
   type WebhookTargetWithSecret,
 } from './store.js';
 export {
+  PrExporter,
+  buildSuggestedPrContent,
+  parseGitHubRepoSlug,
+  parseGitRemotesOutput,
+  sanitizePrCliOutput,
+  type PrCommandRunner,
+  type PrExporterOptions,
+} from './prExporter.js';
+export {
   WebhookNotifier,
   buildWebhookPayload,
   computeFeishuSignature,

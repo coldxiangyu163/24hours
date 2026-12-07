@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import {
   KANBAN_COLUMNS,
+  isSafeHttpUrl,
   shouldEscalateReview,
   type HandoffEvent,
   type PaneRole,
@@ -77,6 +78,7 @@ import { DrawerShell } from '../common/DrawerShell';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
+import { TaskPrBadge } from './TaskPrBadge';
 import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
 import { resolveTaskTargetPane } from './TaskCard';
@@ -113,6 +115,7 @@ const TASK_EVENT_TYPE_KEYS: Record<TaskEventType, TranslationKey> = {
   review_recorded: 'board.event.review_recorded',
   escalated: 'board.event.escalated',
   merged: 'board.event.merged',
+  pr_exported: 'board.event.pr_exported',
   archived: 'board.event.archived',
   unarchived: 'board.event.unarchived',
   transferred_from: 'board.event.transferred_from',
@@ -1812,6 +1815,20 @@ export function TaskDetailDrawer({
                 </>
               )}
 
+              {task.prUrl && isSafeHttpUrl(task.prUrl) && (
+                <>
+                  <dt className="text-[var(--text-muted)]">{t('board.pr.drawerField')}</dt>
+                  <dd className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <TaskPrBadge task={task} testId="drawer-pr-link" />
+                    {task.prHeadSha && (
+                      <code className="font-mono-code rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] text-[var(--text-muted)]">
+                        {shortSha(task.prHeadSha)}
+                      </code>
+                    )}
+                  </dd>
+                </>
+              )}
+
               <dt className="text-[var(--text-muted)]">{t('board.field.assignedPane')}</dt>
               <dd className="flex min-w-0 items-center gap-1.5">
                 {assignedPane ? (
@@ -2117,6 +2134,12 @@ export function TaskDetailDrawer({
               onMerged={(mergedTask) => {
                 useAppStore.setState((s) => ({
                   tasks: s.tasks.map((t) => (t.id === mergedTask.id ? mergedTask : t)),
+                }));
+                void loadDetail();
+              }}
+              onPrExported={(updatedTask) => {
+                useAppStore.setState((s) => ({
+                  tasks: s.tasks.map((t) => (t.id === updatedTask.id ? updatedTask : t)),
                 }));
                 void loadDetail();
               }}

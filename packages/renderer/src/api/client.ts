@@ -15,6 +15,8 @@ import {
   type CreateWorkspaceRequest,
   type DaemonHealth,
   type DeleteResponse,
+  type ExportPrResponse,
+  type ExportTaskPrRequest,
   type GetAdapterModelsResponse,
   type InspectRepoResponse,
   type InstallCliAndSkillsRequest,
@@ -33,6 +35,7 @@ import {
   type PaneRuntimeResponse,
   type PatrolResponse,
   type PatrolRunResponse,
+  type PrPreviewResponse,
   type RecordReviewRequest,
   type RecordReviewResponse,
   type SendPaneMessageRequest,
@@ -559,6 +562,32 @@ export class DaemonApiClient {
     payload: MergeTaskRequest,
   ): Promise<MergeTaskResponse> {
     return this.request<MergeTaskResponse>(API_ROUTES.taskMerge(workspaceId, taskId), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  getTaskPrPreview(
+    workspaceId: string,
+    taskId: string,
+    opts?: { remote?: string; base?: string },
+  ): Promise<PrPreviewResponse> {
+    const params = new URLSearchParams();
+    if (opts?.remote?.trim()) params.set('remote', opts.remote.trim());
+    if (opts?.base?.trim()) params.set('base', opts.base.trim());
+    const qs = params.toString();
+    return this.request<PrPreviewResponse>(
+      `${API_ROUTES.taskPrPreview(workspaceId, taskId)}${qs ? `?${qs}` : ''}`,
+      { cache: 'no-store' },
+    );
+  }
+
+  exportTaskPr(
+    workspaceId: string,
+    taskId: string,
+    payload: ExportTaskPrRequest,
+  ): Promise<ExportPrResponse> {
+    return this.request<ExportPrResponse>(API_ROUTES.taskExportPr(workspaceId, taskId), {
       method: 'POST',
       body: JSON.stringify(payload),
     });

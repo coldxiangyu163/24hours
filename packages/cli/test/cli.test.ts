@@ -21,10 +21,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   APP_VERSION,
   CLI_ADAPTER_LIST,
+  GH_CLI_NOT_FOUND_ERROR_CODE,
   HOOK_ENV_VARS,
   PANE_BLOCKED_ERROR_CODE,
   PANE_BUFFER_READ_MODES,
   PANE_WAITING_INPUT_ERROR_CODE,
+  PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
   SQUAD_TEMPLATES,
   formatBlockedPaneDeliveryError,
   isPaneBlockedForAutomatedDelivery,
@@ -32,17 +34,20 @@ import {
   maskSensitiveWebhookUrl,
   validateCreateHandoffRequest,
   validateCreatePatrolRequest,
+  validateExportPrRequest,
   validateMergeRequest,
   validateSendPaneMessageRequest,
   validateUpdateTaskRequest,
   type Alert,
   type DaemonHealth,
+  type ExportPrRequest,
   type HandoffDeliveryStatus,
   type MergePreview,
   type MergeTaskRequest,
   type PaneRuntimeState,
   type PatrolConfig,
   type PatrolRun,
+  type PrPreview,
   type Task,
   type TaskDiffResponse,
   type UpdateTaskRequest,
@@ -230,6 +235,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     error?: string | null;
   } | null = null;
   let mockMergePreviewOverride: Partial<MergePreview> | null = null;
+  let mockPrPreviewOverride: Partial<PrPreview> | null = null;
 
   function findMockTask(rawSegment: string): Task | undefined {
     const decoded = decodeURIComponent(rawSegment);
@@ -843,6 +849,105 @@ describe('24h CLI end-to-end against local mock daemon', () => {
           return;
         }
 
+        if (method === 'GET' && subAction === '/pr-preview') {
+          if (!matchedTask) {
+            sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${rawTaskSegment} not found` } });
+            return;
+          }
+          const preview: PrPreview = {
+            taskId: matchedTask.id,
+            workspaceId: 'ws-1',
+            sourceBranch: matchedTask.branchName ?? '24h/fix-login-redirect',
+            baseBranch: query.base ?? 'main',
+            worktreePath: '/repo/.24hours/worktrees/task-1',
+            headSha: 'abc1234def5678901234567890abcdef12345678',
+            aheadCount: 3,
+            behindCount: 0,
+            hasWorktreeChanges: false,
+            verifiedSha: 'abc1234def5678901234567890abcdef12345678',
+            reviewedSha: 'abc1234def5678901234567890abcdef12345678',
+            shaMatchesVerification: true,
+            shaMatchesReview: true,
+            verificationOptional: false,
+            reviewRequiredForReadyPr: true,
+            ghAvailable: true,
+            ghVersion: 'gh version 2.65.0',
+            ghAuthenticated: true,
+            ghStatusCode: 'ready',
+            remotes: [
+              {
+                name: 'origin',
+                fetchUrl: 'https://github.com/acme/demo.git',
+                pushUrl: 'https://github.com/acme/demo.git',
+              },
+            ],
+            defaultRemote: query.remote ?? 'origin',
+            suggestedTitle: matchedTask.title,
+            suggestedBody: '## Summary\n\nAuto-generated summary',
+            canExport: true,
+            canExportDraft: true,
+            blockers: [],
+            warnings: [],
+            ...(mockPrPreviewOverride ?? {}),
+          };
+          sendJson(200, { preview });
+          return;
+        }
+
+        if (method === 'POST' && subAction === '/export-pr') {
+          if (!matchedTask) {
+            sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${rawTaskSegment} not found` } });
+            return;
+          }
+          if (req.headers['x-pane-id'] !== undefined || req.headers['x-hook-token'] !== undefined) {
+            sendJson(403, {
+              error: {
+                code: PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
+                message: 'PR export forbidden from managed panes.',
+              },
+            });
+            return;
+          }
+          const validated = validateExportPrRequest(parsedBody);
+          if (!validated.ok) {
+            sendJson(400, {
+              error: { code: 'VALIDATION_ERROR', message: validated.errors.join('; ') },
+            });
+            return;
+          }
+          const body = parsedBody as ExportPrRequest;
+          const isDraft = body.draft === true;
+          const prUrl = 'https://github.com/acme/demo/pull/42';
+          const updatedTask: Task = {
+            ...matchedTask,
+            prUrl,
+            prNumber: 42,
+            prDraft: isDraft,
+            prHeadSha: body.expectedHeadSha,
+            prRemote: body.remote ?? 'origin',
+            prBaseBranch: body.baseBranch ?? 'main',
+            prCreatedAt: '2026-11-21T10:30:00.000Z',
+          };
+          const idx = mockTasks.findIndex((t) => t.id === matchedTask.id);
+          if (idx >= 0) mockTasks[idx] = updatedTask;
+          sendJson(200, {
+            result: {
+              ok: true,
+              prUrl,
+              prNumber: 42,
+              draft: isDraft,
+              alreadyExisted: false,
+              remote: body.remote ?? 'origin',
+              sourceBranch: matchedTask.branchName ?? '24h/fix-login-redirect',
+              baseBranch: body.baseBranch ?? 'main',
+              headSha: body.expectedHeadSha,
+              pushed: true,
+            },
+            task: updatedTask,
+          });
+          return;
+        }
+
         if (method === 'POST' && subAction === '/merge') {
           if (!matchedTask) {
             sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${rawTaskSegment} not found` } });
@@ -1151,6 +1256,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     };
     mockNextDelivery = null;
     mockMergePreviewOverride = null;
+    mockPrPreviewOverride = null;
   });
 
   it('prints help and version without network calls', async () => {
@@ -3428,5 +3534,199 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     const skillRes = await execCli(['--skill'], {});
     expect(skillRes.code).toBe(0);
     expect(skillRes.stdout).toContain('24h webhooks');
+  });
+
+  it('hard-blocks 24h tasks pr / export-pr inside ANY managed pane (including Advisor) with zero HTTP calls, and supports external human pr-preview & PR export', async () => {
+    const baseEnv = {
+      TWENTYFOUR_API_URL: baseUrl,
+      [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+    };
+
+    // 1. Managed-pane guard blocks ALL 4 env markers (including Advisor) BEFORE any HTTP call
+    const blockedEnvs: Array<Record<string, string>> = [
+      { ...baseEnv, [HOOK_ENV_VARS.PANE_ID]: 'pane-dev-1', [HOOK_ENV_VARS.PANE_ROLE]: 'dev' },
+      { ...baseEnv, [HOOK_ENV_VARS.PANE_ID]: 'pane-review-1', [HOOK_ENV_VARS.PANE_ROLE]: 'review' },
+      { ...baseEnv, [HOOK_ENV_VARS.PANE_ID]: 'pane-advisor-1', [HOOK_ENV_VARS.PANE_ROLE]: 'advisor' },
+      { ...baseEnv, [HOOK_ENV_VARS.HOOK_TOKEN]: 'secret-pane-hook-token' },
+      { ...baseEnv, [HOOK_ENV_VARS.BLOCK_PUSH]: '1' },
+      { ...baseEnv, [HOOK_ENV_VARS.BLOCK_GIT_PUSH]: '1' },
+    ];
+    for (const blockedEnv of blockedEnvs) {
+      requests = [];
+      const resPr = await execCli(
+        ['tasks', 'pr', '#1', '--sha', 'abc1234', '--confirm-push'],
+        blockedEnv,
+      );
+      expect(resPr.code).toBe(2);
+      expect(resPr.stderr).toContain(PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE);
+      expect(requests).toHaveLength(0);
+
+      const resAlias = await execCli(
+        ['tasks', 'export-pr', '#1', '--sha', 'abc1234', '--yes'],
+        blockedEnv,
+      );
+      expect(resAlias.code).toBe(2);
+      expect(resAlias.stderr).toContain(PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE);
+      expect(requests).toHaveLength(0);
+    }
+
+    // 1b. Managed-pane guard & missing --confirm-push MUST fail with ZERO HTTP calls even when
+    //     TWENTYFOUR_WORKSPACE_ID is unset OR -w passes a workspace name (before resolveWorkspaceId)
+    const noWsBlockedEnvs: Array<Record<string, string>> = [
+      { TWENTYFOUR_API_URL: baseUrl, [HOOK_ENV_VARS.PANE_ID]: 'pane-advisor-1', [HOOK_ENV_VARS.PANE_ROLE]: 'advisor' },
+      { TWENTYFOUR_API_URL: baseUrl, [HOOK_ENV_VARS.HOOK_TOKEN]: 'tok-1' },
+      { TWENTYFOUR_API_URL: baseUrl, [HOOK_ENV_VARS.BLOCK_PUSH]: '1' },
+      { TWENTYFOUR_API_URL: baseUrl, [HOOK_ENV_VARS.BLOCK_GIT_PUSH]: '1' },
+    ];
+    for (const noWsEnv of noWsBlockedEnvs) {
+      requests = [];
+      const blockedNoWs = await execCli(
+        ['tasks', 'pr', '#1', '-w', '24hours', '--sha', 'abc1234', '--confirm-push'],
+        noWsEnv,
+      );
+      expect(blockedNoWs.code).toBe(2);
+      expect(blockedNoWs.stderr).toContain(PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE);
+      expect(requests).toHaveLength(0);
+    }
+
+    requests = [];
+    const unconfirmedNoWs = await execCli(
+      ['tasks', 'pr', '#1', '-w', '24hours', '--sha', 'abc1234'],
+      { TWENTYFOUR_API_URL: baseUrl },
+    );
+    expect(unconfirmedNoWs.code).toBe(2);
+    expect(unconfirmedNoWs.stderr).toContain('--confirm-push');
+    expect(requests).toHaveLength(0);
+
+    // 1c. --remote, --base, --body are strictly single-value flags (string, never string[])
+    const singleFlagParsed = parseCliArgs([
+      'tasks',
+      'pr',
+      '#1',
+      '--remote',
+      'origin',
+      '--remote',
+      'upstream',
+      '--base',
+      'main',
+      '--base',
+      'develop',
+      '--body',
+      'first',
+      '--body',
+      'second',
+      '--confirm-push',
+    ]);
+    expect(singleFlagParsed.options.remote).toBe('upstream');
+    expect(singleFlagParsed.options.base).toBe('develop');
+    expect(singleFlagParsed.options.body).toBe('second');
+
+    // 2. External terminal MUST pass --confirm-push or --yes
+    requests = [];
+    const noConfirm = await execCli(['tasks', 'pr', '#1', '--sha', 'abc1234'], baseEnv);
+    expect(noConfirm.code).toBe(2);
+    expect(noConfirm.stderr).toContain('--confirm-push');
+    expect(requests).toHaveLength(0);
+
+    // 3. pr-preview works cleanly in human & --json modes (including GH_CLI_NOT_FOUND guidance)
+    requests = [];
+    const previewHuman = await execCli(
+      ['tasks', 'pr-preview', '#1', '--remote', 'origin', '--base', 'main'],
+      baseEnv,
+    );
+    expect(previewHuman.code).toBe(0);
+    expect(previewHuman.stdout).toContain('24h/fix-login-redirect -> main');
+    expect(previewHuman.stdout).toContain('GitHub CLI:    ready (gh version 2.65.0)');
+    expect(previewHuman.stdout).toContain('Ready / Draft: ready / ready');
+    expect(requests[0]?.pathname).toBe('/api/workspaces/ws-1/tasks/%231/pr-preview');
+    expect(requests[0]?.query).toEqual({ remote: 'origin', base: 'main' });
+
+    mockPrPreviewOverride = {
+      ghAvailable: false,
+      ghAuthenticated: false,
+      ghStatusCode: GH_CLI_NOT_FOUND_ERROR_CODE,
+      ghGuidance: 'Install GitHub CLI (https://cli.github.com/)',
+      canExport: false,
+      canExportDraft: false,
+      blockers: ['GH_CLI_NOT_FOUND: Install GitHub CLI'],
+    };
+    const previewMissingGh = await execCli(['tasks', 'pr-preview', '#1', '--json'], baseEnv);
+    expect(previewMissingGh.code).toBe(0);
+    expect(JSON.parse(previewMissingGh.stdout)).toMatchObject({
+      preview: {
+        ghStatusCode: GH_CLI_NOT_FOUND_ERROR_CODE,
+        canExport: false,
+      },
+    });
+    mockPrPreviewOverride = null;
+
+    // 4. External human PR export with explicit --sha & --confirm-push & --draft
+    requests = [];
+    const exportDraft = await execCli(
+      [
+        'tasks',
+        'pr',
+        '#1',
+        '--remote',
+        'origin',
+        '--base',
+        'main',
+        '--title',
+        'Fix redirect',
+        '--body',
+        'Detailed PR body',
+        '--draft',
+        '--sha',
+        'abc1234def5678',
+        '--confirm-push',
+        '--json',
+      ],
+      baseEnv,
+    );
+    expect(exportDraft.code).toBe(0);
+    expect(JSON.parse(exportDraft.stdout)).toMatchObject({
+      result: {
+        ok: true,
+        prUrl: 'https://github.com/acme/demo/pull/42',
+        prNumber: 42,
+        draft: true,
+      },
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.pathname).toBe('/api/workspaces/ws-1/tasks/%231/export-pr');
+    expect(requests[0]?.headers['x-pane-id']).toBeUndefined();
+    expect(requests[0]?.body).toEqual({
+      expectedHeadSha: 'abc1234def5678',
+      confirmHumanApproval: true,
+      remote: 'origin',
+      baseBranch: 'main',
+      title: 'Fix redirect',
+      body: 'Detailed PR body',
+      draft: true,
+    });
+
+    // 5. Alias export-pr with --yes and omitted --sha auto-fetches headSha via pr-preview first
+    requests = [];
+    const exportAutoSha = await execCli(['tasks', 'export-pr', '#1', '--yes'], baseEnv);
+    expect(exportAutoSha.code).toBe(0);
+    expect(exportAutoSha.stdout).toContain('Created PR #42');
+    expect(exportAutoSha.stdout).toContain('https://github.com/acme/demo/pull/42');
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.pathname).toBe('/api/workspaces/ws-1/tasks/%231/pr-preview');
+    expect(requests[1]?.pathname).toBe('/api/workspaces/ws-1/tasks/%231/export-pr');
+    expect(requests[1]?.body).toMatchObject({
+      expectedHeadSha: 'abc1234def5678901234567890abcdef12345678',
+      confirmHumanApproval: true,
+    });
+
+    // 6. Help & SKILL.md stay synced with pr-preview & external-human-only pr
+    const helpRes = await execCli(['--help'], baseEnv);
+    expect(helpRes.code).toBe(0);
+    expect(helpRes.stdout).toContain('pr-preview:');
+    expect(helpRes.stdout).toContain('pr / export-pr:');
+    const skillRes = await execCli(['--skill'], {});
+    expect(skillRes.code).toBe(0);
+    expect(skillRes.stdout).toContain('tasks pr-preview');
+    expect(skillRes.stdout).toContain('24h tasks pr');
   });
 });
