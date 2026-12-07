@@ -96,6 +96,7 @@ export {
 export { buildShellSpawnSpec } from './execUtil.js';
 export {
   PtyManager,
+  computePaneStartupConfigSignature,
   OscStreamParser,
   BracketedPasteTracker,
   EraseSavedLinesFilter,

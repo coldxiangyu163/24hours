@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { shallow } from 'zustand/shallow';
-import { ChevronRight, FolderGit2, Pencil, Plus, Save, Trash2, X, Zap } from 'lucide-react';
+import { ChevronRight, FolderGit2, Pencil, Plus, RotateCw, Save, Trash2, X, Zap } from 'lucide-react';
 import {
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
@@ -606,6 +606,8 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
   const createPane = useAppStore((s) => s.createPane);
   const updatePane = useAppStore((s) => s.updatePane);
   const deletePane = useAppStore((s) => s.deletePane);
+  const paneAction = useAppStore((s) => s.paneAction);
+  const pendingPaneActions = useAppStore((s) => s.pendingPaneActions);
   const pendingSquadNewPane = useAppStore((s) => s.pendingSquadNewPane);
   const consumePendingSquadNewPane = useAppStore((s) => s.consumePendingSquadNewPane);
   const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
@@ -620,6 +622,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
   const [envIssue, setEnvIssue] = useState<EnvParseIssue | null>(null);
   const [envFocusSeq, setEnvFocusSeq] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [justSavedPaneId, setJustSavedPaneId] = useState<string | null>(null);
   const envInputRef = useRef<HTMLTextAreaElement>(null);
   const pendingEnvSelectionRef = useRef<{ startOffset: number; endOffset: number } | null>(null);
 
@@ -681,6 +684,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
 
   const startEditor = (id: string, values: PaneFormState, opener: HTMLButtonElement | null) => {
     openerRef.current = opener;
+    setJustSavedPaneId(null);
     setEditingPaneId(id);
     setInitialForm(values);
     setForm(values);
@@ -795,7 +799,8 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
           startImmediately: true,
         });
       } else if (editingPaneId) {
-        await updatePane(editingPaneId, {
+        const savedPaneId = editingPaneId;
+        await updatePane(savedPaneId, {
           name: form.name.trim(),
           adapterId: form.adapterId,
           command: form.command.trim() || null,
@@ -810,6 +815,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
           persistent: form.persistent,
           systemPrompt: form.systemPrompt.trim() || null,
         });
+        setJustSavedPaneId(savedPaneId);
       }
       closeEditor();
     } catch (error) {
@@ -911,6 +917,9 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
           const status: PaneStatus = rt?.status ?? 'exited';
           const statusMeta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
           const shortStatusLabel = statusLabels[status] ?? statusMeta.label;
+          const isRunning = status !== 'exited';
+          const needsRestart = isRunning && rt?.needsRestart === true;
+          const pendingPaneAction = pendingPaneActions[pane.id];
           const isEditing = editingPaneId === pane.id;
           const envCount = pane.env ? Object.keys(pane.env).length : 0;
           const customPrompt = pane.systemPrompt?.trim() ?? '';
@@ -948,7 +957,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                     {roleMeta.shortLabel}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="flex min-w-0 items-center gap-1.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
                         {pane.name}
                       </span>
@@ -960,6 +969,16 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                         >
                           <Zap className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                           <span>{t('settings.squad.autoApproveBadge')}</span>
+                        </span>
+                      )}
+                      {needsRestart && (
+                        <span
+                          data-testid={`squad-pane-needs-restart-${pane.id}`}
+                          title={t('settings.squad.needsRestartBadgeTitle')}
+                          className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-500/35 bg-amber-500/12 px-1.5 py-px text-[0.625rem] font-medium leading-4 text-amber-700 dark:text-amber-300"
+                        >
+                          <RotateCw className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                          <span>{t('settings.squad.needsRestartBadge')}</span>
                         </span>
                       )}
                     </div>
@@ -1062,6 +1081,49 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                   </button>
                 </div>
               </div>
+
+              {/* Inline pending-restart strip (restrained, non-disruptive, narrow-safe) */}
+              {needsRestart && !isEditing && (
+                <div
+                  data-testid={`squad-pane-restart-bar-${pane.id}`}
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-500/20 bg-amber-500/[0.06] px-4 py-2 text-[0.6875rem] text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/[0.07] dark:text-amber-200"
+                >
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                    {status === 'working'
+                      ? t('settings.squad.needsRestartWorkingNotice')
+                      : justSavedPaneId === pane.id && (status === 'idle' || status === 'done')
+                        ? t('settings.squad.needsRestartSavedIdleNotice')
+                        : t('settings.squad.needsRestartNotice')}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`squad-pane-restart-${pane.id}`}
+                    disabled={Boolean(pendingPaneAction)}
+                    onClick={() => {
+                      if (justSavedPaneId === pane.id) setJustSavedPaneId(null);
+                      void paneAction(pane.id, 'restart');
+                    }}
+                    className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[0.6875rem] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/50 disabled:cursor-wait disabled:opacity-50 ${
+                      status === 'working'
+                        ? 'border border-amber-500/35 bg-[var(--bg-surface)] text-amber-800 hover:bg-amber-500/12 dark:text-amber-200'
+                        : 'border border-amber-500/40 bg-amber-500/15 text-amber-900 hover:bg-amber-500/25 dark:text-amber-100'
+                    }`}
+                  >
+                    <RotateCw
+                      className={`h-3 w-3 shrink-0 ${pendingPaneAction === 'restart' ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {pendingPaneAction === 'restart'
+                        ? t('settings.squad.restarting')
+                        : justSavedPaneId === pane.id && (status === 'idle' || status === 'done')
+                          ? t('settings.squad.restartNow')
+                          : t('settings.squad.restartToApply')}
+                    </span>
+                  </button>
+                </div>
+              )}
 
               {/* Inline Accordion Editor directly under the clicked pane row */}
               {isEditing && (

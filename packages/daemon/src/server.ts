@@ -2469,6 +2469,7 @@ export async function startDaemonServer(
             if (updated.adapterId !== pane.adapterId) {
               ptyManager.purgePaneSessionFiles(paneId);
             }
+            const runtime = ptyManager.syncPaneConfig(updated);
             broadcastWorkspaceUpdated(workspaceId, 'updated', store.getWorkspace(workspaceId));
             broadcastBoardUpdated(workspaceId, 'workspace_updated');
             if (updated.role !== pane.role) {
@@ -2489,7 +2490,7 @@ export async function startDaemonServer(
             sendJson(
               res,
               200,
-              { pane: updated, runtime: ptyManager.getPaneState(updated) },
+              { pane: updated, runtime },
               corsHeaders,
             );
             return;

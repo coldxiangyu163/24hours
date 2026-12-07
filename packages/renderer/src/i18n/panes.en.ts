@@ -55,6 +55,12 @@ export const PANES_EN = {
   'panes.card.activeTaskFallbackTitle': 'Active task: {id} — click to inspect',
   'panes.card.stalled': 'Stalled',
   'panes.card.stalledTitle': 'Pane exceeded stall timeout',
+  'panes.card.needsRestartBadge': 'Restart to apply',
+  'panes.card.needsRestartBadgeShort': 'Restart',
+  'panes.card.needsRestartTitle':
+    'Configuration updated — click to restart pane and apply changes (preserves session)',
+  'panes.card.needsRestartWorkingTitle':
+    'Configuration updated while pane is working — wait until idle or click to restart and apply (preserves session)',
   'panes.card.startTitle': 'Start pane',
   'panes.card.interruptTitle': 'Interrupt (Ctrl+C)',
   'panes.card.stopTitle': 'Stop pane',

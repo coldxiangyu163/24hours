@@ -20,7 +20,7 @@ import { readlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type * as NodePty from 'node-pty';
 import {
@@ -2059,6 +2059,7 @@ interface PaneSession {
   removing?: boolean;
   hasLaunchedBefore: boolean;
   lastLaunch?: { seq: number; cwd: string };
+  launchedConfigSignature?: string;
   worktreePath: string | null;
   activeBranchName?: string;
   activeShortTmpDir?: string;
@@ -2087,6 +2088,46 @@ interface PaneSession {
   pendingDeliveries: Set<PendingDelivery>;
   submitQueue: Set<PendingDelivery>;
   stoppedQueue: PendingDelivery[];
+}
+
+/**
+ * Computes a deterministic SHA-256 signature of startup-level pane configuration fields
+ * that affect a spawned PTY process (`adapterId`, `role`, `model`, `command`, `args`,
+ * `autoApprove`, `systemPrompt`, `permissionScope`, `cwd`, `env`).
+ * Non-startup metadata (`name`, `tab`, `autoRestart`, `persistent`, `order`, `sessionId`)
+ * is intentionally excluded so editing those fields never flags a running pane as needing restart.
+ */
+export function computePaneStartupConfigSignature(
+  pane: Pick<
+    PaneConfig,
+    | 'adapterId'
+    | 'role'
+    | 'model'
+    | 'command'
+    | 'args'
+    | 'autoApprove'
+    | 'systemPrompt'
+    | 'permissionScope'
+    | 'cwd'
+    | 'env'
+  >,
+): string {
+  const envEntries = pane.env
+    ? Object.entries(pane.env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    : [];
+  const normalized = {
+    adapterId: pane.adapterId,
+    role: pane.role,
+    model: pane.model?.trim() || '',
+    command: pane.command?.trim() || '',
+    args: Array.isArray(pane.args) ? pane.args : [],
+    autoApprove: pane.permissionScope === 'read-only' ? false : pane.autoApprove === true,
+    systemPrompt: pane.systemPrompt?.trim() || '',
+    permissionScope: pane.permissionScope,
+    cwd: pane.cwd?.trim() || '',
+    env: envEntries,
+  };
+  return createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
 }
 
 const PROTECTED_RUNTIME_ENV_KEYS = new Set<string>([
@@ -3188,6 +3229,7 @@ export class PtyManager {
           rows: savedSize?.rows ?? DEFAULT_PTY_ROWS,
           restartCount: 0,
           stalled: false,
+          needsRestart: false,
         },
         scrollback: new ScrollbackBuffer(),
         savedSize,
@@ -3219,11 +3261,55 @@ export class PtyManager {
       session.state.role = pane.role;
       session.state.adapterId = pane.adapterId;
       session.state.sessionId = pane.sessionId;
+      session.state.needsRestart = this.computeSessionNeedsRestart(session, pane);
     }
     if (!session.ptyProcess && (!session.worktreePath || !usesWorktreeProcessCwd(pane))) {
       session.state.cwd = this.resolveStablePaneBaseCwd(pane);
     }
     return session;
+  }
+
+  private computeSessionNeedsRestart(session: PaneSession, pane: PaneConfig): boolean {
+    if (!session.ptyProcess || session.state.status === 'exited' || !session.launchedConfigSignature) {
+      return false;
+    }
+    return computePaneStartupConfigSignature(pane) !== session.launchedConfigSignature;
+  }
+
+  /**
+   * Recomputes derived runtime state (including `needsRestart`) after `PATCH /panes/:paneId`
+   * and broadcasts `pty:status` when the running pane's effective state changed.
+   */
+  syncPaneConfig(pane: PaneConfig): PaneRuntimeState {
+    const session = this.sessions.get(pane.id);
+    if (!session) {
+      return this.getPaneState(pane);
+    }
+    const prevNeedsRestart = Boolean(session.state.needsRestart);
+    const prevName = session.state.name;
+    const prevRole = session.state.role;
+    const prevAdapterId = session.state.adapterId;
+    const prevCwd = session.state.cwd;
+
+    session.state.name = pane.name;
+    session.state.role = pane.role;
+    session.state.adapterId = pane.adapterId;
+    session.state.sessionId = pane.sessionId;
+    if (!session.ptyProcess && (!session.worktreePath || !usesWorktreeProcessCwd(pane))) {
+      session.state.cwd = this.resolveStablePaneBaseCwd(pane);
+    }
+    session.state.needsRestart = this.computeSessionNeedsRestart(session, pane);
+
+    if (
+      session.state.needsRestart !== prevNeedsRestart ||
+      session.state.name !== prevName ||
+      session.state.role !== prevRole ||
+      session.state.adapterId !== prevAdapterId ||
+      session.state.cwd !== prevCwd
+    ) {
+      this.emitStatus(session);
+    }
+    return { ...session.state };
   }
 
   getPaneState(pane: PaneConfig): PaneRuntimeState {
@@ -3258,6 +3344,7 @@ export class PtyManager {
         existing.state.role = pane.role;
         existing.state.adapterId = pane.adapterId;
         existing.state.sessionId = pane.sessionId;
+        existing.state.needsRestart = this.computeSessionNeedsRestart(existing, pane);
         if (!existing.ptyProcess && (!existing.worktreePath || !usesWorktreeProcessCwd(pane))) {
           existing.state.cwd = stableBaseCwd;
         }
@@ -3279,6 +3366,7 @@ export class PtyManager {
         rows: savedSize?.rows ?? DEFAULT_PTY_ROWS,
         restartCount: 0,
         stalled: false,
+        needsRestart: false,
       };
     });
   }
@@ -4556,6 +4644,7 @@ export class PtyManager {
 
     session.hasLaunchedBefore = true;
     session.lastLaunch = { seq: launchSeq, cwd };
+    session.launchedConfigSignature = computePaneStartupConfigSignature(pane);
 
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
@@ -4576,6 +4665,7 @@ export class PtyManager {
       exitedAt: undefined,
       exitCode: undefined,
       stalled: false,
+      needsRestart: false,
       statusDetail: undefined,
     };
 
@@ -4907,6 +4997,7 @@ export class PtyManager {
     }
 
     session.ptyProcess = undefined;
+    session.launchedConfigSignature = undefined;
     session.idleSinceMs = undefined;
     this.flushPaneSize(session);
     session.mirror?.hibernate();
@@ -4921,6 +5012,7 @@ export class PtyManager {
     session.state.exitedAt = new Date().toISOString();
     session.state.exitCode = exitCode;
     session.state.stalled = false;
+    session.state.needsRestart = false;
     session.state.status = 'exited';
     session.state.statusSource = 'exit';
 
@@ -4998,6 +5090,7 @@ export class PtyManager {
 
     const proc = session.ptyProcess;
     session.ptyProcess = undefined;
+    session.launchedConfigSignature = undefined;
     session.idleSinceMs = undefined;
     session.bracketedPaste.reset();
     session.queryParser.reset();
@@ -5023,6 +5116,7 @@ export class PtyManager {
     session.state.statusSource = 'manual';
     session.state.exitedAt = new Date().toISOString();
     session.state.stalled = false;
+    session.state.needsRestart = false;
     this.cancelPendingDeliveries(session, 'Pane stopped');
     this.emitStatus(session);
 

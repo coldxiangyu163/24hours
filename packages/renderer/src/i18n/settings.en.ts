@@ -567,6 +567,18 @@ export const SETTINGS_EN = {
   'settings.squad.autoApproveBadge': 'Auto-approve',
   'settings.squad.autoApproveBadgeTitle':
     'Explicit autonomous auto-approve is enabled for this pane',
+  'settings.squad.needsRestartBadge': 'Restart to apply',
+  'settings.squad.needsRestartBadgeTitle':
+    'Startup settings changed — restart this pane to apply changes (preserves session)',
+  'settings.squad.needsRestartNotice':
+    'Config updated — restart this pane to apply changes (preserves session).',
+  'settings.squad.needsRestartSavedIdleNotice':
+    'Saved — this pane is idle. Restart now to apply changes (preserves session).',
+  'settings.squad.needsRestartWorkingNotice':
+    'Config updated while pane is working — will not auto-interrupt. Restart once idle to apply (preserves session).',
+  'settings.squad.restartToApply': 'Restart to apply (keep session)',
+  'settings.squad.restartNow': 'Restart now (keep session)',
+  'settings.squad.restarting': 'Restarting…',
   'settings.squad.advanced': 'Advanced',
   'settings.squad.advancedHint': '(Command, Args, CWD, Env, Prompt)',
   'settings.squad.advancedSetCount': '{count} set',
