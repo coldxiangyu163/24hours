@@ -2,29 +2,91 @@
 
 [English](README.md) | 简体中文
 
-以常驻终端窗格为核心、兼容多种 CLI、本地优先的自治多 Agent 桌面工作台。
+**本地优先（Local-First）的自治多 Agent 研发小队治理工作台** —— 异构单/双审、Advisor 汇总裁决、SHA 绑定本地 Merge Gate、硬禁 `git push`、0-Token 巡检、Advisor Watchdog 与 Draft Shield。
 
-[MIT 许可证](LICENSE) · [CI](.github/workflows/ci.yml) · [参与贡献](CONTRIBUTING.md)
+[MIT 许可证](LICENSE) · [CI](.github/workflows/ci.yml) · [发布流水线](.github/workflows/release.yml) · [变更日志](CHANGELOG.md) · [安全策略](SECURITY.md) · [参与贡献](CONTRIBUTING.md)
 
-**Linux：已验证** · **macOS / Windows：实验性支持，欢迎提交 PR**
+**Linux (x64)：已验证** · **macOS (arm64) 与 Windows (x64)：CI 验证通过并提供预编译安装包**
 
-<!-- Screenshot / demo placeholder -->
+---
 
-## 功能
+<!-- 视觉展示与 60~90 秒过夜自举 Demo 展示位
+素材发布后可直接替换为正式截图与录制文件：
+  - 桌面工作台主界面截图（多常驻 PTY 分屏 + 5 列看板 + Merge Gate 伴读栏）
+  - 60~90 秒真实过夜自举 Demo 视频 / GIF（inbox -> Dev -> 异构评审 -> Advisor -> SHA 绑定本地 Merge Gate -> Morning Digest 战报）
+-->
 
-- **按角色搭配编码 CLI。** 在同一工作区使用 Claude Code（`claude`）、Codex（`codex`）、Gemini CLI（`gemini`）或 OpenCode（`opencode`），为 Dev、Review A、Review B 和 Advisor 分别选择 CLI。内置适配器还包括 `pi`、`omp`、`agy` 和可配置的 `shell`。
-- **跨任务保留终端上下文。** 常驻 `node-pty` 窗格运行真实的交互会话。Daemon 用 `@xterm/headless` 镜像各窗格的屏幕，切换标签页或分屏时按可用尺寸回放快照。窗格重启后沿用上一次稳定的尺寸。
-- **从收件箱走到本地合并。** 看板依次经过 `inbox` → `active` → `review` → `ready` → `done`，并提供 `archived` 筛选。Git Worktree 隔离改动。Draft Shield 默认提供 15 秒的人工输入保护窗口。双审模板默认由 Advisor 裁决，评审轮数上限默认为两轮。本地合并门禁将批准绑定到所检查的 Git SHA。`git push` 由人工执行。
-- **在终端旁检查工作。** 在伴读栏打开**变更**查看工作树 diff，打开**文件**只读浏览和预览，或打开**合并门禁**检查任务提交。可在八套主题中选择，并分别调整界面和终端字号。
-- **用静默巡检关注变化。** 后台检查使用输出哈希去重，无变化时消耗零模型 token。
+> **界面预览与 60~90 秒真实过夜自举 Demo（展示位预留）**
+> - **桌面工作台总览**：常驻分屏终端（`Dev` / `Review A` / `Review B` / `Advisor`）、5 状态任务看板、并排**变更 / 文件 / 合并门禁**伴读栏，以及 11 套界面与终端联动主题。
+> - **60~90 秒过夜自举完整闭环**：
+>   1. 将任务投入 `inbox`（手动建卡、`24h` CLI，或由 0-Token GitHub Issue / CI 巡检自动创建）。
+>   2. `Dev` 在隔离 Git Worktree 中编码实现，并执行可复现的 `verifyCommands`。
+>   3. 异构 `Review A` / `Review B` 针对精确 HEAD SHA 独立审查，`Advisor` 汇总裁决或介入争议升级。
+>   4. 通过本地 **Merge Gate** 以精简技术型提交信息合入 `main`（所有 Agent 窗格永久硬禁 `git push`），并在次日通过 **Morning Digest**（`24h digest`）汇总交付战报。
 
-在 `AGENTS.md` 中提供项目指令，并配置可确定复现的校验命令。同一套串行流程也可用于整理文档或做编辑审校，每个任务完成校验、评审和合并后再分派下一个任务。
+---
 
-## 快速开始
+## 为什么选择 24hours？
 
-准备 Git、Node.js 24 或更新版本（[`.nvmrc`](.nvmrc) 固定为 `24.21.0`）和 pnpm `10.26.0` 或更新版本，以支持工作区的 `allowBuilds` 设置及 `node-pty` 安装。CI 使用 pnpm `12.11.2`。先为窗格配置至少一个编码 CLI，也可以用 `shell` 适配器起步。
+许多优秀工具定位为**平行会话驾驶舱**（如 Orca、Herdr、T3 Code），擅长在同一界面内并行启动与切换多个交互式编码会话。
 
-在本仓库根目录安装依赖、构建并启动桌面应用。
+**24hours** 聚焦于另一条核心路径：**端到端的自治交付治理闭环** —— 让多 Agent 研发小队能在无人盯屏甚至过夜状态下，安全地产出经过校验与异构审查的改动，同时守住本地合并与远端推送边界。
+
+| 对比维度 | 平行会话驾驶舱（如 Orca / Herdr / T3 Code） | 24hours 研发小队治理工作台 |
+| --- | --- | --- |
+| 核心定位 | 多会话高效并行与人工快速切换 | 端到端交付治理闭环（`inbox` → `active` → `review` → `ready` → `done`） |
+| 质量保障 | 主要依赖人工逐个检查会话结果 | 异构单/双审（`single`、`dual_consensus`、`advisor_synthesizes`）+ 确定性 `verifyCommands` + 有界评审轮次 |
+| 合并与推送边界 | 由人或 Agent 直接执行 Git 操作 | SHA 绑定本地 **Merge Gate** + 推荐技术型提交信息生成与编辑；所有受管窗格硬禁 `git push` 与 `24h tasks pr` |
+| 无人值守监督 | 人工轮询或手动催促会话 | **0-Token 巡检**（输出哈希去重）+ 受保护的 **Advisor Watchdog** + **Draft Shield**（默认 15 秒人工输入防打断）+ **Morning Digest** |
+| 仓库复用与安全 | 本地会话级配置 | 声明式 [`.24hours/workspace.json`](examples/README.md) 蓝图与 fail-closed `repoConfigTrusted` 信任审核机制 |
+
+---
+
+## 核心能力
+
+- **异构多 CLI 研发小队与自动搭配推荐**：在同一工作区按角色混搭不同编码 CLI 与模型，内置 **8 种适配器**（`claude`、`codex`、`gemini`、`opencode`、`agy`、`omp`、`pi` 及可配置 `shell`）与 **4 套团队模板**（`squad-3pane`、`squad-4pane-dual-review`、`squad-2pane`、`squad-solo`）；新建工作区时会自动探测本机已安装 CLI，为 Dev / Review / Advisor 推荐异构组合。
+- **常驻 PTY 窗格与并排伴读工作台**：由 Daemon 持有长生命周期 `node-pty` 会话，刷新或重启 UI 不丢上下文，并借助 `@xterm/headless` 快照按尺寸精准回放；在终端旁随时打开**变更**、**文件**（三端路径校验浏览）与**合并门禁**。内置 **11 套主题**（9 套深色：`everforest-dark`、`tokyo-night`、`catppuccin-mocha`、`nord`、`gruvbox-dark`、`graphite`、`moss`、`dark`、`obsidian`；2 套浅色：`light`、`everforest-light`），支持界面/终端字号独立调节与中英双语（`en` / `zh-CN`）对称切换。
+- **SHA 绑定本地 Merge Gate 与精简合并提交信息**：每个任务在独立 Git Worktree 中隔离开发；校验结果、评审结论与合并批准全部绑定到精确分支 HEAD SHA。Merge Gate 自动生成精简、单行、技术型的推荐合并提交信息（当任务标题过长、包含多行或偏口语化时给出非阻塞提示），并支持合并前直接内联编辑或一键重置，再执行仅本地的 `merge` / `squash` / `ff-only` 合并。
+- **硬禁 `git push` 与人工显式 GitHub PR 导出**：所有受管窗格（包括 Dev、Review 与 Advisor）默认硬禁 `git push`（`blockGitPush` 默认 `true`），并在 CLI 与 Daemon API 双层永久禁止调用 `24h tasks pr`。需要推送远端提 PR 时，由人工在桌面端 Merge Gate 或外部终端显式执行 `24h tasks pr --confirm-push`。
+- **声明式 `.24hours/workspace.json` 蓝图与 `repoConfigTrusted` 安全审核**：将团队拓扑、`verifyCommands` 与 `patrols` 沉淀在仓库 `<repo>/.24hours/workspace.json` 中（可直接复制 [`examples/`](examples/README.md) 模板）。克隆陌生仓库时默认 fail-closed（`repoConfigTrusted: false`）：仅读取安全布局元数据，任何可执行命令、提示词覆盖、放宽 `blockGitPush` 或后台巡检均保持暂停，直到人工确认信任后才生效。
+- **0-Token 巡检、Advisor Watchdog、出站 Webhook 与 Morning Digest 战报**：内置 **6 套 0-Token 巡检预设**，覆盖 **GitHub Issue 标签巡检**（`issue_poll`）、**CI / 回归失败监控**、**Git 工作树监控**、脚本探针、HTTP 端点探针与 TODO 检查，输出未变化时消耗零模型 token；支持 5 种出站 Webhook 模板（`generic`、`slack`、`discord`、`feishu`、`telegram`）、守护式 **Advisor Watchdog** 与 **Draft Shield**，以及一键生成并推送过夜交付战报的 `24h digest`。
+- **内置 SSH 远程主机管理与 Opt-in 远程 Web UI**：桌面端内置远程主机管理（支持导入 `~/.ssh/config` 主机并自动维护 SSH 端口转发隧道，或直连远端 Daemon URL），也支持显式开启安全加固的远程/移动端 Web UI（`TWENTYFOUR_ENABLE_WEB_UI=1` + 强制 `TWENTYFOUR_AUTH_TOKEN`）。
+
+---
+
+## 安装与快速开始
+
+### 方式一：预编译三端安装包与一键安装脚本
+
+通过 [`.github/workflows/release.yml`](.github/workflows/release.yml) 发布的版本提供三端安装包与 `SHA256SUMS.txt` 校验清单：
+
+- **Linux (`x64`)**：`.AppImage`、`.deb`
+- **macOS (`arm64`)**：`.dmg`、`.zip`
+- **Windows (`x64`)**：`.exe`（NSIS 安装器）、`.zip`
+
+使用仓库自带跨平台脚本一键下载并校验 SHA-256：
+
+```bash
+# Linux / macOS（加 --dry-run 可仅预览解析出的下载地址而不写入磁盘）
+bash scripts/install.sh --version latest
+# 常用参数：--format deb | AppImage | dmg | zip，--repo <owner/repo>
+```
+
+```powershell
+# Windows PowerShell（加 -DryRun 可仅预览解析出的下载地址）
+.\scripts\install.ps1 -Version latest
+# 常用参数：-Format exe | zip，-Repo <owner/repo>
+```
+
+> **macOS 未签名安装包首次解锁说明**：当前预编译 macOS 安装包尚未进行 Apple 公证签名。如首次打开 `24hours.app` 被 Gatekeeper 拦截，请执行一次以下命令移除隔离属性后重新打开（或右键点击 → **打开**）：
+>
+> ```bash
+> xattr -cr "/Applications/24hours.app"
+> ```
+
+### 方式二：从源码构建运行
+
+环境要求：Git、Node.js `>= 24`（[`.nvmrc`](.nvmrc) 固定为 `24.21.0`）、pnpm `>= 10.26.0`（CI 使用 `12.11.2`）。本机配置至少一个编码 CLI，或先以 `shell` 适配器体验。
 
 ```bash
 pnpm install
@@ -32,110 +94,147 @@ pnpm build
 pnpm start
 ```
 
-1. 点击**新建工作区**，填写**工作区名称**和要处理的项目的 **Git 仓库路径**。
-2. 选择**团队模板**，为各角色分配可用的 CLI。只需一个终端时，选择**单 Dev 终端**，将适配器设为**交互式 Shell**。
-3. 勾选**立即启动终端**，点击**创建并启动团队**。然后用顶栏的 **+ 任务**添加第一个任务。
+1. 点击**新建工作区**，填写**工作区名称**与目标 **Git 仓库路径**。
+2. 确认**团队模板**与自动推荐的异构 CLI 分配（若只需单个终端体验，可选**单 Dev 终端** + **交互式 Shell**）；若仓库带有 `.24hours/workspace.json`，按需审阅并确认信任。
+3. 勾选**立即启动终端**，点击**创建并启动团队**，通过顶栏 **+ 任务**创建首个任务。
 
-开发时使用 `pnpm dev`。要在后台启动已构建的应用，运行 `pnpm app:start`（`bash scripts/24hours.sh start`）。
+开发调试运行 `pnpm dev`；在 Linux/macOS 后台启动已构建应用可运行 `pnpm app:start`（`bash scripts/24hours.sh start`）。
 
-**文件**的目录浏览依赖经验证的 Linux `/proc/self/fd` 目录句柄。在原生目录句柄支持到位之前，macOS 和 Windows 上的目录列表请求会被拒绝，返回 `403 PATH_UNVERIFIED`。
+---
 
-## `24h` 命令行
+## `24h` 命令行与 Agent Skill
 
-运行 `pnpm install:cli` 将 `24h` 链接到 `~/.local/bin/24h`。运行 `pnpm install:skill` 将 [24hours Agent Skill](skills/24hours/SKILL.md) 安装到检测到的本地 Agent 技能目录。
-
-受管理的窗格已在 `PATH` 中提供 `24h` 启动器，并注入有作用域的变量 `TWENTYFOUR_API_URL`、`TWENTYFOUR_WORKSPACE_ID`、`TWENTYFOUR_PANE_ID` 和 `TWENTYFOUR_HOOK_TOKEN`。在窗格或工作区内的终端里，可以查看窗格状态和可用适配器、读取 Dev 的终端历史，以及检查任务看板。
+在本地安装 `24h`（链接至 `~/.local/bin/24h`）并同步标准 [24hours Agent Skill](skills/24hours/SKILL.md) 到检测到的 Agent 技能目录：
 
 ```bash
+pnpm install:cli
+pnpm install:skill
+```
+
+所有受管窗格均已自动注入 `24h` 到 `PATH` 及作用域环境变量（`TWENTYFOUR_API_URL`、`TWENTYFOUR_WORKSPACE_ID`、`TWENTYFOUR_PANE_ID`、`TWENTYFOUR_HOOK_TOKEN`）。常用命令：
+
+```bash
+# 查看团队与适配器状态
 24h status
 24h adapters
 24h read dev --lines 80
-24h tasks list --json
+
+# 精简查看任务看板（在多任务场景下大幅节省 Agent token）
+24h tasks list --limit 20 --compact
 24h tasks show '#1'
+
+# SHA 绑定本地 Merge Gate（自动推荐技术型提交信息，也支持自定义覆盖）
+24h tasks merge-preview '#1'
+24h tasks merge '#1' --sha <headSha> --cleanup
+24h tasks merge '#1' --sha <headSha> --strategy squash --message "feat(auth): preserve OAuth redirect query"
+
+# 人工显式导出 GitHub PR（仅限外部终端执行；所有受管窗格硬禁）
+24h tasks pr-preview '#1'
+24h tasks pr '#1' --remote origin --base main --confirm-push
+
+# Morning Digest 过夜交付战报与出站 Webhook
+24h digest --since 12
+24h digest --since 12 --send
+24h webhooks list
 ```
 
-## 远程 Daemon
+完整命令与参数说明见 [skills/24hours/SKILL.md](skills/24hours/SKILL.md)。
 
-Electron 和 `24h` 可以连接本地 Daemon，也可以连接 24/7 运行的远程主机。远程工作区的 `repoPath` 指向 Daemon 主机上的 Git 仓库，窗格中的 CLI 也在该主机上运行。
+---
 
-Daemon 默认监听 `127.0.0.1:24042`，通过 `/api/*` 提供 HTTP API，通过 `/ws` 提供 WebSocket 连接。访问 `/` 会返回 `404 WEB_UI_DISABLED`。先在主机上构建项目，绑定到网络接口时设置 Bearer 令牌。绑定到非回环地址且未设置令牌时，Daemon 会记录告警。
+## 声明式工作区蓝图（`.24hours/workspace.json`）
 
-`TWENTYFOUR_HOST` 和 `TWENTYFOUR_AUTH_TOKEN` 仅在启动新实例时生效。`pnpm start:daemon` 会复用目标端口上健康的 Daemon。如果该端口已有 Daemon 在运行，先停止旧实例，或用 `TWENTYFOUR_PORT` 指定空闲端口。下文的 URL 使用你选定的端口。
+可直接将 [`examples/`](examples/README.md) 中的蓝图复制到任意仓库，版本化沉淀团队角色、校验命令与巡检规则：
 
 ```bash
-TWENTYFOUR_HOST=0.0.0.0 TWENTYFOUR_AUTH_TOKEN="replace-with-your-token" pnpm start:daemon
+mkdir -p /path/to/your-repo/.24hours
+cp examples/dual-review-engineering/workspace.json /path/to/your-repo/.24hours/workspace.json
 ```
 
-确认 `/api/health` 返回 `"authEnabled": true`。下面两次对 `/api/workspaces` 的请求应分别返回 `401`（无令牌）和 `200`（携带配置的 Bearer 令牌）。
+内置蓝图示例：
+- [`examples/dual-review-engineering/workspace.json`](examples/dual-review-engineering/workspace.json) — 4 窗格异构双审研发小队（`Dev`、`Advisor`、`Review A`、`Review B`）+ `verifyCommands` + `git_status` 巡检
+- [`examples/lightweight-solo-verify/workspace.json`](examples/lightweight-solo-verify/workspace.json) — 2 窗格轻量 `Dev` + 独立 `Review` 小队
+- [`examples/editorial-content-review/workspace.json`](examples/editorial-content-review/workspace.json) — 4 窗格文档/内容编辑审校小队（`Writer`、`Managing Editor`、`Fact Checker`、`Style Editor`）
+
+完整字段说明与 `repoConfigTrusted` 安全模型请查阅 [`examples/README.md`](examples/README.md)。
+
+---
+
+## 远程主机、SSH 隧道与 Opt-in 远程 Web UI
+
+Electron 桌面端与 `24h` CLI 既可连接本机 Daemon，也可连接 24/7 运行的远端主机（仓库与编码 CLI 运行在远端 Daemon 宿主机上）。
+
+### 内置 SSH 远程主机管理（Electron）
+
+在**设置与环境 → 服务与远程**（或侧栏主机切换入口）中即可直接管理多台远程主机：支持直连 HTTPS/HTTP 地址 + Bearer 令牌，也支持**内置 SSH 端口转发**（自动解析导入 `~/.ssh/config` 主机并维护断线重连）。
+
+### 独立远端 Daemon 与 Opt-in 远程 Web UI
+
+Daemon 默认仅监听 `127.0.0.1:24042` 并仅暴露 `/api/*` 与 `/ws`（访问 `/` 返回 `404 WEB_UI_DISABLED`）。绑定到非回环网卡时务必设置强口令 `TWENTYFOUR_AUTH_TOKEN`：
+
+```bash
+# 仅启动远端 Daemon API
+TWENTYFOUR_HOST=0.0.0.0 TWENTYFOUR_AUTH_TOKEN="replace-with-strong-token" pnpm start:daemon
+
+# 显式开启加固版远程 / 移动端 Web UI（非回环绑定强制要求 TWENTYFOUR_AUTH_TOKEN）
+TWENTYFOUR_HOST=0.0.0.0 TWENTYFOUR_ENABLE_WEB_UI=1 TWENTYFOUR_AUTH_TOKEN="replace-with-strong-token" pnpm start:daemon
+```
+
+验证健康检查与鉴权生效：
 
 ```bash
 daemon_url="http://<host>:24042"
-daemon_token="replace-with-your-token"
+daemon_token="replace-with-strong-token"
 curl -fsS "$daemon_url/api/health"
-curl -sS -o /dev/null -w '%{http_code}\n' "$daemon_url/api/workspaces"
-curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $daemon_token" "$daemon_url/api/workspaces"
+curl -sS -o /dev/null -w '%{http_code}\n' "$daemon_url/api/workspaces"                                        # 预期 401
+curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $daemon_token" "$daemon_url/api/workspaces" # 预期 200
 ```
 
-### 从 Electron 或 `24h` 连接
+如需在不开放远端端口的前提下手动转发，可建立 SSH 回环隧道（`ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:24043:127.0.0.1:24042 user@host`），再以 `TWENTYFOUR_REMOTE_URL="http://127.0.0.1:24043"` 启动 Electron 或使用 `24h --url "http://127.0.0.1:24043"`。部署在 Nginx、Caddy、Tailscale Serve 或 Cloudflare Tunnel 后方时，请设置 `TWENTYFOUR_TRUST_PROXY=1` 并转发 `/ws` 的 WebSocket 升级请求；Cookie / CSRF / CSP 加固细节见 [docs/architecture-notes.md](docs/architecture-notes.md#remote-hosted-web-ui-opt-in)。
 
-进入**设置与环境 → 服务与远程 → 目标服务地址**，填写主机 URL 和令牌，再点击**连接**切换当前会话。要在重启后继续使用远端目标，每次启动已构建的桌面客户端时设置 `TWENTYFOUR_REMOTE_URL` 和 `TWENTYFOUR_AUTH_TOKEN`。
+---
 
-```bash
-TWENTYFOUR_REMOTE_URL="http://<host>:24042" TWENTYFOUR_AUTH_TOKEN="replace-with-your-token" pnpm start:electron
-```
-
-可以通过命令行参数向 `24h` 传入 URL 和令牌，也可以设置 `TWENTYFOUR_API_URL` 和 `TWENTYFOUR_AUTH_TOKEN` 环境变量。先运行 `workspaces list` 验证连接并查找工作区，再用列表中的 ID 或名称替换 `<id-or-name>`，查看该工作区的窗格状态。
-
-```bash
-24h --url "http://<host>:24042" --token "replace-with-your-token" workspaces list
-24h --url "http://<host>:24042" --token "replace-with-your-token" --workspace "<id-or-name>" status
-```
-
-### 网络接入方式
-
-在私有网络中可使用 Tailscale 或 WireGuard 地址。要让主机上的 Daemon 保持绑定在回环地址，将其端口转发到客户端的空闲回环端口。此示例使用本机端口 `24043` 和 Daemon 端口 `24042`。
-
-```bash
-ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:24043:127.0.0.1:24042 user@host
-```
-
-隧道建立后，设置 `TWENTYFOUR_REMOTE_URL="http://127.0.0.1:24043"` 并启动 Electron。`24h` 使用 `--url "http://127.0.0.1:24043"` 连接。如果 Daemon 要求认证，为 Electron 设置 `TWENTYFOUR_AUTH_TOKEN`，并通过 `--token` 或 `TWENTYFOUR_AUTH_TOKEN` 将同一令牌传给 `24h`。
-
-使用 Caddy 或 Nginx 时，通过 HTTPS 提供端点，并转发 `/ws` 的 WebSocket 升级请求。
-
-## 软件包
+## 软件包与常用脚本
 
 | 软件包 | 职责 |
 | --- | --- |
-| [`@24hours/shared`](packages/shared) | 领域类型、API 与 WebSocket 契约、CLI 预设、团队模板和校验 |
-| [`@24hours/daemon`](packages/daemon) | HTTP 和 WebSocket 服务、SQLite、PTY、Git Worktree 及编排 |
-| [`@24hours/cli`](packages/cli) | 供 Agent 窗格和外部终端使用的 `24h` 控制客户端 |
-| [`@24hours/renderer`](packages/renderer) | 基于 React、Tailwind CSS、Zustand 和 xterm.js 的桌面界面 |
-| [`@24hours/electron`](packages/electron) | 原生桌面外壳及 Daemon 连接 |
-
-## 脚本
+| [`@24hours/shared`](packages/shared) | 领域类型、API 与 WebSocket 契约、CLI/巡检/团队预设、合并提交信息工具与校验 |
+| [`@24hours/daemon`](packages/daemon) | 本地优先 HTTP/WebSocket Daemon、`node:sqlite`、`node-pty`、Git Worktree、Merge Gate、PR 导出、Webhook、巡检与编排引擎 |
+| [`@24hours/cli`](packages/cli) | 供受管 Agent 窗格与外部终端使用的 `24h` 控制客户端 |
+| [`@24hours/renderer`](packages/renderer) | 基于 React、Tailwind CSS v4、Zustand 与 xterm.js 的 UI（11 套主题与中英双语 i18n） |
+| [`@24hours/electron`](packages/electron) | 原生桌面外壳、内置 SSH 远程主机管理、系统托盘、菜单与崩溃恢复 |
 
 | 命令 | 用途 |
 | --- | --- |
-| `pnpm dev`、`pnpm dev:daemon`、`pnpm dev:electron` | 分别以开发模式启动两个组件、仅启动 Daemon 或仅启动 Electron |
-| `pnpm start`、`pnpm start:detach` | 在前台或后台启动已构建的应用 |
-| `pnpm start:daemon`、`pnpm start:electron` | 仅启动已构建的 Daemon 或 Electron 应用 |
-| `pnpm app:start`、`pnpm app:stop`、`pnpm app:restart` | 用 Bash 生命周期脚本在后台启动、停止或重启应用 |
-| `pnpm app:restart:ui` | 重启 Electron，保持 Daemon 和 PTY 窗格运行 |
-| `pnpm app:status`、`pnpm app:logs` | 查看进程状态或应用日志 |
-| `pnpm build` | 构建全部五个软件包 |
-| `pnpm typecheck` | 构建 shared 和 daemon，再对五个软件包执行类型检查 |
-| `pnpm test` | 构建 shared 后运行 Vitest 测试套件 |
-| `pnpm smoke:toolchain` | 在普通 Node、Electron Node 模式和 Electron 主进程中执行实际的 PTY 和 SQLite 操作 |
-| `pnpm install:cli`、`pnpm install:skill` | 在本地安装 `24h` 命令或 Agent Skill |
-| `pnpm rebuild:electron` | 为 Electron 重新构建 `node-pty` |
-| `pnpm package:linux`、`pnpm package:win`、`pnpm package:mac` | 构建并分别打包 AppImage 和 deb、NSIS 和 zip、dmg 和 zip |
-| `pnpm clean` | 运行各软件包的清理脚本 |
+| `pnpm dev`、`pnpm dev:daemon`、`pnpm dev:electron` | 分别以开发模式启动全部组件、仅 Daemon 或仅 Electron |
+| `pnpm start`、`pnpm start:detach` | 在前台或后台启动已构建的 Daemon 与 Electron |
+| `pnpm app:start`、`pnpm app:stop`、`pnpm app:restart`、`pnpm app:restart:ui` | 通过 `scripts/24hours.sh` 管理后台桌面进程生命周期 |
+| `pnpm typecheck`、`pnpm test`、`pnpm test:win`、`pnpm build` | 标准 5 包验证门禁（`test:win` 面向 Windows 测试子集） |
+| `pnpm smoke:toolchain` | 在普通 Node、Electron Node 模式与 Electron 主进程中验证真实 PTY 与 `node:sqlite` |
+| `pnpm install:cli`、`pnpm install:skill` | 安装 `24h` 至 `~/.local/bin/24h` 并在本地链接 Agent Skill |
+| `pnpm package:linux`、`pnpm package:mac`、`pnpm package:win` | 通过 `electron-builder` 打包三端桌面安装产物 |
 
-## 文档
+---
 
-- [架构说明与已验证的工具链](docs/architecture-notes.md)
+## 致谢与灵感来源（Acknowledgments & Inspiration）
+
+24hours 立足于繁荣的开源生态，并在终端工艺、工作区交互与多 Agent 协作体验上深受以下优秀项目启发：
+
+- **[Ghostty](https://github.com/ghostty-org/ghostty)** — 在终端排版、配色协调与低延迟原生手感上的标杆实践。
+- **Herdr**、**Orca** 与 **T3 Code** — 在多 Agent 会话驾驶舱与 Worktree 工作流上的前沿探索，促使我们更清晰地聚焦研发治理闭环。
+- **[xterm.js](https://github.com/xtermjs/xterm.js)** 与 **[node-pty](https://github.com/microsoft/node-pty)** — 可靠的终端仿真、无头屏幕快照回放与跨平台 PTY 会话基座。
+- 以及 Electron、SQLite、Vite 与各大编码 CLI 社区（`claude`、`codex`、`gemini`、`opencode`、`agy`、`omp`、`pi`）。
+
+---
+
+## 文档与社区
+
+- [架构说明与已验证工具链](docs/architecture-notes.md)
+- [工作台体验走查与改进清单](docs/ux-walkthrough.md)
+- [声明式工作区蓝图（`examples/`）](examples/README.md)
+- [24hours Agent Skill 与 `24h` 命令行参考](skills/24hours/SKILL.md)
+- [工程手册（`AGENTS.md`）](AGENTS.md)
 - [贡献指南](CONTRIBUTING.md)
-- [工程手册](AGENTS.md)
-- [24hours Agent Skill 与 CLI 参考](skills/24hours/SKILL.md)
+- [安全策略](SECURITY.md)
+- [变更日志](CHANGELOG.md)
 - [MIT 许可证](LICENSE)

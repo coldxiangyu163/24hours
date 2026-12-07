@@ -57,7 +57,7 @@ Authentication and browser hardening:
 
 ## Verified toolchain and ABI matrix
 
-Verified on Linux x64 (Arch/Omarchy, Wayland/XWayland). [`pnpm smoke:toolchain`](../scripts/verify-toolchain.mjs) checks real PTY and SQLite operations in plain Node, Electron Node mode, and Electron main mode.
+Verified on Linux x64 (Wayland/XWayland), with automated CI verification across Linux, macOS, and Windows. [`pnpm smoke:toolchain`](../scripts/verify-toolchain.mjs) checks real PTY and SQLite operations in plain Node, Electron Node mode, and Electron main mode.
 
 | Component | Verified version | Notes |
 | --- | --- | --- |
