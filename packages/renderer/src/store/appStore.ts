@@ -451,9 +451,9 @@ export function reorderWorkspaceList<T extends { id: string }>(
   return next;
 }
 
-function pruneSavedWorkspaceOrder(
+function syncSavedWorkspaceOrder(
   state: Pick<AppState, 'activeMachineId' | 'daemonUrl'>,
-  validWorkspaceIds: ReadonlySet<string>,
+  orderedWorkspaceIds: readonly string[],
 ): void {
   if (!state.daemonUrl.trim() && state.activeMachineId === LOCAL_MACHINE_ID) {
     return;
@@ -461,9 +461,11 @@ function pruneSavedWorkspaceOrder(
   const targetKey = resolveWorkspaceOrderTargetKey(state);
   const savedOrder = loadWorkspaceOrder(targetKey);
   if (savedOrder.length === 0) return;
-  const pruned = savedOrder.filter((id) => validWorkspaceIds.has(id));
-  if (pruned.length !== savedOrder.length) {
-    saveWorkspaceOrder(targetKey, pruned);
+  const changed =
+    savedOrder.length !== orderedWorkspaceIds.length ||
+    savedOrder.some((id, index) => id !== orderedWorkspaceIds[index]);
+  if (changed) {
+    saveWorkspaceOrder(targetKey, orderedWorkspaceIds);
   }
 }
 
@@ -1834,12 +1836,21 @@ function applyWorkspaceConfig(state: AppState, workspace: WorkspaceConfig, updat
   }
   const now = Date.now();
   for (const paneId of paneIds) paneStatusSince[paneId] ??= now;
-  const workspaces = state.workspaces.some((item) => item.id === id)
-    ? state.workspaces.map((item) => item.id === id ? workspace : item)
-    : applyWorkspaceOrder(
-        [...state.workspaces, workspace],
-        loadWorkspaceOrder(resolveWorkspaceOrderTargetKey(state)),
-      );
+  const alreadyListed = state.workspaces.some((item) => item.id === id);
+  let workspaces: WorkspaceConfig[];
+  if (alreadyListed) {
+    workspaces = state.workspaces.map((item) => (item.id === id ? workspace : item));
+  } else {
+    const targetKey = resolveWorkspaceOrderTargetKey(state);
+    const savedOrder = loadWorkspaceOrder(targetKey);
+    workspaces = applyWorkspaceOrder([...state.workspaces, workspace], savedOrder);
+    if (savedOrder.length > 0 && !savedOrder.includes(id)) {
+      saveWorkspaceOrder(targetKey, [
+        ...savedOrder,
+        ...workspaces.map((item) => item.id),
+      ]);
+    }
+  }
   const displayedUpdate = displayed && (updateDisplayed || state.activeWorkspaceId === id);
   const displayedSelection = displayedUpdate ? workspacePaneSelection(state, workspace, false) : undefined;
   const displayedUnseen = displayedUpdate
@@ -2001,7 +2012,10 @@ function applyWorkspaceList(
     }
   }
   const validWorkspaceIds = new Set(orderedWorkspaces.map((workspace) => workspace.id));
-  pruneSavedWorkspaceOrder(state, validWorkspaceIds);
+  syncSavedWorkspaceOrder(
+    state,
+    orderedWorkspaces.map((workspace) => workspace.id),
+  );
   const workspacesById = new Map(orderedWorkspaces.map((workspace) => [workspace.id, workspace]));
   const warmWorkspaceIds = state.warmWorkspaceIds.filter((id) => validWorkspaceIds.has(id));
   const warmWorkspaceSnapshots: Record<string, WarmWorkspaceStageSnapshot> = {};

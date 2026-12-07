@@ -161,8 +161,10 @@ function hasWorkspaceDragMime(dataTransfer: DataTransfer | null | undefined): bo
   return Array.from(dataTransfer.types).includes(WORKSPACE_DRAG_MIME);
 }
 
-function resolveWorkspaceDropEdge(clientY: number, element: HTMLElement): WorkspaceDropEdge {
-  const rect = element.getBoundingClientRect();
+function resolveWorkspaceDropEdge(clientY: number, groupElement: HTMLElement): WorkspaceDropEdge {
+  const headerRow =
+    groupElement.querySelector<HTMLElement>('[data-testid^="workspace-row-"]') ?? groupElement;
+  const rect = headerRow.getBoundingClientRect();
   return clientY < rect.top + rect.height / 2 ? 'before' : 'after';
 }
 
@@ -513,6 +515,9 @@ export function SidebarRail({
     workspaceId: string;
     top: number;
     left: number;
+    triggerTop: number;
+    triggerBottom: number;
+    triggerLeft: number;
   } | null>(null);
   const [renamingWorkspaceId, setRenamingWorkspaceId] = useState<string | null>(null);
   const [renameWorkspaceDraft, setRenameWorkspaceDraft] = useState('');
@@ -533,6 +538,7 @@ export function SidebarRail({
   const pendingExpandWorkspaceRef = useRef<string | null>(null);
   const draggingWorkspaceIdRef = useRef<string | null>(null);
   const suppressClickAfterDragRef = useRef(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
   const pendingFocusWorkspaceOptionRef = useRef<string | null>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
@@ -581,19 +587,34 @@ export function SidebarRail({
   );
   const taskById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
 
+  const clearSuppressClickTimer = () => {
+    if (suppressClickTimerRef.current !== null) {
+      window.clearTimeout(suppressClickTimerRef.current);
+      suppressClickTimerRef.current = null;
+    }
+  };
+
   const clearWorkspaceDragState = (suppressImmediateClick = false) => {
+    clearSuppressClickTimer();
     draggingWorkspaceIdRef.current = null;
     setDraggingWorkspaceId(null);
     setWorkspaceDropTarget(null);
     if (suppressImmediateClick) {
       suppressClickAfterDragRef.current = true;
-      queueMicrotask(() => {
+      suppressClickTimerRef.current = window.setTimeout(() => {
+        suppressClickTimerRef.current = null;
         suppressClickAfterDragRef.current = false;
-      });
+      }, 0);
     } else {
       suppressClickAfterDragRef.current = false;
     }
   };
+
+  useEffect(() => {
+    return () => {
+      clearSuppressClickTimer();
+    };
+  }, []);
 
   useEffect(() => {
     const currentDragId = draggingWorkspaceIdRef.current;
@@ -923,8 +944,10 @@ export function SidebarRail({
     closeDrawer();
   };
 
+  const openMenuWorkspaceId = workspaceMenuState?.workspaceId ?? null;
+
   useEffect(() => {
-    if (!workspaceMenuState) return;
+    if (!openMenuWorkspaceId) return;
     const rafId = window.requestAnimationFrame(() => {
       const firstItem = workspaceMenuRef.current?.querySelector<HTMLButtonElement>(
         '[role="menuitem"]:enabled:not([tabindex="-1"])',
@@ -932,7 +955,43 @@ export function SidebarRail({
       firstItem?.focus();
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [workspaceMenuState]);
+  }, [openMenuWorkspaceId]);
+
+  useLayoutEffect(() => {
+    if (!workspaceMenuState || !workspaceMenuRef.current) return;
+    const menuRect = workspaceMenuRef.current.getBoundingClientRect();
+    if (menuRect.height <= 0 && menuRect.width <= 0) return;
+    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 720;
+    const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const margin = 8;
+    const gap = 4;
+    const fitsBelow =
+      workspaceMenuState.triggerBottom + gap + menuRect.height <= viewportH - margin;
+    const preferredTop = fitsBelow
+      ? workspaceMenuState.triggerBottom + gap
+      : workspaceMenuState.triggerTop - menuRect.height - gap;
+    const clampedTop = Math.max(
+      margin,
+      Math.min(preferredTop, Math.max(margin, viewportH - menuRect.height - margin)),
+    );
+    const clampedLeft = Math.max(
+      margin,
+      Math.min(
+        workspaceMenuState.triggerLeft,
+        Math.max(margin, viewportW - menuRect.width - margin),
+      ),
+    );
+    if (
+      Math.abs(clampedTop - workspaceMenuState.top) > 0.5 ||
+      Math.abs(clampedLeft - workspaceMenuState.left) > 0.5
+    ) {
+      setWorkspaceMenuState((prev) =>
+        prev && prev.workspaceId === workspaceMenuState.workspaceId
+          ? { ...prev, top: clampedTop, left: clampedLeft }
+          : prev,
+      );
+    }
+  }, [workspaceMenuState, effectiveWorkspaces.length, locale]);
 
   const handleDrawerOrMenuTab = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Tab' || window.matchMedia?.('(min-width: 48rem)')?.matches) return;
@@ -973,7 +1032,7 @@ export function SidebarRail({
     const viewportH = typeof window !== 'undefined' ? window.innerHeight : 720;
     const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const top =
-      rect.bottom + 4 + menuHeightEstimate > viewportH
+      rect.bottom + 4 + menuHeightEstimate > viewportH - 8
         ? Math.max(8, rect.top - menuHeightEstimate - 4)
         : rect.bottom + 4;
     const left = Math.max(8, Math.min(rect.left, viewportW - menuWidth - 8));
@@ -981,7 +1040,14 @@ export function SidebarRail({
     setWorkspaceMenuState((prev) =>
       toggleIfOpen && prev?.workspaceId === workspaceId
         ? null
-        : { workspaceId, top, left },
+        : {
+            workspaceId,
+            top,
+            left,
+            triggerTop: rect.top,
+            triggerBottom: rect.bottom,
+            triggerLeft: rect.left,
+          },
     );
   };
 
@@ -1440,7 +1506,67 @@ export function SidebarRail({
               };
 
               return (
-                <div key={ws.id}>
+                <div
+                  key={ws.id}
+                  data-testid={`workspace-group-${ws.id}`}
+                  className="relative"
+                  onDragOver={(e: ReactDragEvent<HTMLDivElement>) => {
+                    const activeDragId = draggingWorkspaceIdRef.current;
+                    const hasCustomMime = hasWorkspaceDragMime(e.dataTransfer);
+                    if (!activeDragId && !hasCustomMime) return;
+                    e.preventDefault();
+                    if (e.dataTransfer) {
+                      e.dataTransfer.dropEffect = 'move';
+                    }
+                    if (activeDragId === ws.id) {
+                      setWorkspaceDropTarget((prev) => (prev ? null : prev));
+                      return;
+                    }
+                    const nextEdge = resolveWorkspaceDropEdge(e.clientY, e.currentTarget);
+                    setWorkspaceDropTarget((prev) =>
+                      prev?.workspaceId === ws.id && prev.edge === nextEdge
+                        ? prev
+                        : { workspaceId: ws.id, edge: nextEdge },
+                    );
+                  }}
+                  onDragLeave={(e: ReactDragEvent<HTMLDivElement>) => {
+                    const related = e.relatedTarget as Node | null;
+                    if (related && e.currentTarget.contains(related)) return;
+                    setWorkspaceDropTarget((prev) =>
+                      prev?.workspaceId === ws.id ? null : prev,
+                    );
+                  }}
+                  onDrop={(e: ReactDragEvent<HTMLDivElement>) => {
+                    const activeDragId = draggingWorkspaceIdRef.current;
+                    const hasCustomMime = hasWorkspaceDragMime(e.dataTransfer);
+                    if (!activeDragId && !hasCustomMime) return;
+                    e.preventDefault();
+                    let mimeId = '';
+                    try {
+                      mimeId = e.dataTransfer?.getData(WORKSPACE_DRAG_MIME) ?? '';
+                    } catch {
+                      mimeId = '';
+                    }
+                    const fromId = mimeId || activeDragId;
+                    const edge = resolveWorkspaceDropEdge(e.clientY, e.currentTarget);
+                    clearWorkspaceDragState(true);
+                    if (fromId && fromId !== ws.id) {
+                      reorderWorkspaces(fromId, ws.id, edge);
+                    }
+                  }}
+                >
+                  {dropEdge && (
+                    <span
+                      aria-hidden="true"
+                      data-testid={`workspace-drop-indicator-${ws.id}`}
+                      data-drop-edge={dropEdge}
+                      className={`pointer-events-none absolute ${
+                        effectiveCollapsed ? 'inset-x-1' : 'inset-x-1.5'
+                      } z-10 h-0.5 rounded-full bg-[var(--accent-fg)] forced-colors:bg-[Highlight] ${
+                        dropEdge === 'before' ? 'top-0' : 'bottom-0'
+                      }`}
+                    />
+                  )}
                   <div
                     data-testid={`workspace-row-${ws.id}`}
                     draggable={canDragWorkspace}
@@ -1453,6 +1579,7 @@ export function SidebarRail({
                       if (workspaceMenuState) {
                         setWorkspaceMenuState(null);
                       }
+                      clearSuppressClickTimer();
                       draggingWorkspaceIdRef.current = ws.id;
                       suppressClickAfterDragRef.current = true;
                       setDraggingWorkspaceId(ws.id);
@@ -1466,50 +1593,6 @@ export function SidebarRail({
                         }
                       }
                     }}
-                    onDragOver={(e: ReactDragEvent<HTMLDivElement>) => {
-                      const activeDragId = draggingWorkspaceIdRef.current;
-                      const hasCustomMime = hasWorkspaceDragMime(e.dataTransfer);
-                      if (!activeDragId && !hasCustomMime) return;
-                      e.preventDefault();
-                      if (e.dataTransfer) {
-                        e.dataTransfer.dropEffect = 'move';
-                      }
-                      if (activeDragId === ws.id) {
-                        setWorkspaceDropTarget((prev) => (prev ? null : prev));
-                        return;
-                      }
-                      const nextEdge = resolveWorkspaceDropEdge(e.clientY, e.currentTarget);
-                      setWorkspaceDropTarget((prev) =>
-                        prev?.workspaceId === ws.id && prev.edge === nextEdge
-                          ? prev
-                          : { workspaceId: ws.id, edge: nextEdge },
-                      );
-                    }}
-                    onDragLeave={(e: ReactDragEvent<HTMLDivElement>) => {
-                      const related = e.relatedTarget as Node | null;
-                      if (related && e.currentTarget.contains(related)) return;
-                      setWorkspaceDropTarget((prev) =>
-                        prev?.workspaceId === ws.id ? null : prev,
-                      );
-                    }}
-                    onDrop={(e: ReactDragEvent<HTMLDivElement>) => {
-                      const activeDragId = draggingWorkspaceIdRef.current;
-                      const hasCustomMime = hasWorkspaceDragMime(e.dataTransfer);
-                      if (!activeDragId && !hasCustomMime) return;
-                      e.preventDefault();
-                      let mimeId = '';
-                      try {
-                        mimeId = e.dataTransfer?.getData(WORKSPACE_DRAG_MIME) ?? '';
-                      } catch {
-                        mimeId = '';
-                      }
-                      const fromId = mimeId || activeDragId;
-                      const edge = resolveWorkspaceDropEdge(e.clientY, e.currentTarget);
-                      clearWorkspaceDragState(true);
-                      if (fromId && fromId !== ws.id) {
-                        reorderWorkspaces(fromId, ws.id, edge);
-                      }
-                    }}
                     onDragEnd={() => {
                       clearWorkspaceDragState(true);
                     }}
@@ -1519,18 +1602,6 @@ export function SidebarRail({
                         : 'mac-titlebar-no-drag win-titlebar-no-drag relative flex items-stretch gap-0.5 transition-opacity duration-150'
                     }${isDraggingRow ? ' opacity-50' : ''}`}
                   >
-                    {dropEdge && (
-                      <span
-                        aria-hidden="true"
-                        data-testid={`workspace-drop-indicator-${ws.id}`}
-                        data-drop-edge={dropEdge}
-                        className={`pointer-events-none absolute ${
-                          effectiveCollapsed ? 'inset-x-1' : 'inset-x-1.5'
-                        } z-10 h-0.5 rounded-full bg-[var(--accent-fg)] forced-colors:bg-[Highlight] ${
-                          dropEdge === 'before' ? 'top-0' : 'bottom-0'
-                        }`}
-                      />
-                    )}
                     {isRenaming ? (
                       <form
                         onSubmit={(e) => {
@@ -2214,7 +2285,7 @@ export function SidebarRail({
           aria-label={t('shell.workspaceActionsAria', { workspace: activeMenuWorkspace.name })}
           onKeyDown={handleWorkspaceMenuKeyDown}
           style={{ top: workspaceMenuState.top, left: workspaceMenuState.left }}
-          className="fixed z-[75] w-48 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl"
+          className="fixed z-[75] max-h-[calc(100dvh-16px)] w-48 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl"
         >
           <button
             type="button"

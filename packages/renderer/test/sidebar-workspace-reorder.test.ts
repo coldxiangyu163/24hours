@@ -274,7 +274,7 @@ describe('workspace order persistence helpers & store actions', () => {
     expect(useAppStore.getState().workspaces.map((w) => w.id)).toEqual(['gamma', 'alpha', 'beta']);
     expect(useAppStore.getState().workspaces[1]?.name).toBe('Alpha Prime');
 
-    // New workspace via createWorkspace appends to the end
+    // New workspace via createWorkspace appends to the end AND persists into existing custom order
     vi.spyOn(apiClient, 'createWorkspace').mockResolvedValueOnce(delta);
     vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockResolvedValueOnce({
       workspace: delta,
@@ -296,6 +296,7 @@ describe('workspace order persistence helpers & store actions', () => {
       'beta',
       'delta',
     ]);
+    expect(loadWorkspaceOrder(targetKey)).toEqual(['gamma', 'alpha', 'beta', 'delta']);
 
     // WS delete removes beta and prunes it from persisted localStorage
     useAppStore.getState().handleWsEvent({
@@ -305,9 +306,9 @@ describe('workspace order persistence helpers & store actions', () => {
       ts: '2026-01-03T00:00:00.000Z',
     });
     expect(useAppStore.getState().workspaces.map((w) => w.id)).toEqual(['gamma', 'alpha', 'delta']);
-    expect(loadWorkspaceOrder(targetKey)).toEqual(['gamma', 'alpha']);
+    expect(loadWorkspaceOrder(targetKey)).toEqual(['gamma', 'alpha', 'delta']);
 
-    // Refresh from daemon preserves saved order and prunes any ghost IDs
+    // Refresh from daemon preserves saved order, prunes any ghost IDs, and keeps newly discovered workspaces persisted
     saveWorkspaceOrder(targetKey, ['ghost-id', 'gamma', 'alpha']);
     vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValueOnce({
       workspaces: [renamedAlpha, delta, gamma],
@@ -315,10 +316,78 @@ describe('workspace order persistence helpers & store actions', () => {
     });
     await useAppStore.getState().refreshWorkspaceSummaries();
     expect(useAppStore.getState().workspaces.map((w) => w.id)).toEqual(['gamma', 'alpha', 'delta']);
-    expect(loadWorkspaceOrder(targetKey)).toEqual(['gamma', 'alpha']);
+    expect(loadWorkspaceOrder(targetKey)).toEqual(['gamma', 'alpha', 'delta']);
     expect(localStorage.getItem(getWorkspaceOrderStorageKey(targetKey))).toBe(
-      JSON.stringify(['gamma', 'alpha']),
+      JSON.stringify(['gamma', 'alpha', 'delta']),
     );
+  });
+
+  it('persists multiple newly added workspaces after custom reorder so refresh keeps exact order and Alt+4/Alt+5', async () => {
+    const epsilon = makeWorkspace('epsilon', 'Epsilon');
+    const targetKey = resolveWorkspaceOrderTargetKey({
+      activeMachineId: 'local',
+      daemonUrl: 'http://127.0.0.1:24042',
+    });
+
+    // Establish custom order: [gamma, alpha, beta]
+    useAppStore.getState().reorderWorkspaces('gamma', 'alpha', 'before');
+    expect(useAppStore.getState().workspaces.map((w) => w.id)).toEqual(['gamma', 'alpha', 'beta']);
+
+    // Sequentially add Delta then Epsilon via createWorkspace / WS created
+    vi.spyOn(apiClient, 'createWorkspace').mockResolvedValueOnce(delta);
+    vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockResolvedValueOnce({
+      workspace: delta,
+      panes: [],
+      tasks: [],
+      handoffs: [],
+      patrols: [],
+      recentPatrolRuns: [],
+      alerts: [],
+    });
+    await useAppStore.getState().createWorkspace({
+      name: delta.name,
+      repoPath: delta.repoPath,
+      defaultBranch: 'main',
+    });
+
+    useAppStore.getState().handleWsEvent({
+      type: 'workspace:updated',
+      workspaceId: epsilon.id,
+      action: 'created',
+      workspace: epsilon,
+      ts: '2026-01-04T00:00:00.000Z',
+    });
+
+    const beforeReloadIds = useAppStore.getState().workspaces.map((w) => w.id);
+    expect(beforeReloadIds).toEqual(['gamma', 'alpha', 'beta', 'delta', 'epsilon']);
+    expect(loadWorkspaceOrder(targetKey)).toEqual(['gamma', 'alpha', 'beta', 'delta', 'epsilon']);
+
+    // Simulate full page reload where server returns workspaces in updated_at DESC order (Epsilon before Delta)
+    resetWorkspaceSync();
+    useAppStore.setState({ workspaces: [] });
+    vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValueOnce({
+      workspaces: [epsilon, delta, gamma, beta, alpha],
+      summaries: {},
+    });
+    await useAppStore.getState().refreshWorkspaceSummaries();
+
+    const afterReloadIds = useAppStore.getState().workspaces.map((w) => w.id);
+    expect(afterReloadIds).toEqual(beforeReloadIds);
+    expect(afterReloadIds).toEqual(['gamma', 'alpha', 'beta', 'delta', 'epsilon']);
+
+    // Alt+4 -> delta, Alt+5 -> epsilon remain strictly aligned after reload
+    const alt4 = resolveGlobalAppShortcut(
+      { key: '4', code: 'Digit4', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      false,
+    );
+    const alt5 = resolveGlobalAppShortcut(
+      { key: '5', code: 'Digit5', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      false,
+    );
+    expect(alt4).toEqual({ type: 'select-workspace', index: 3 });
+    expect(alt5).toEqual({ type: 'select-workspace', index: 4 });
+    expect(useAppStore.getState().workspaces[3]?.id).toBe('delta');
+    expect(useAppStore.getState().workspaces[4]?.id).toBe('epsilon');
   });
 });
 
@@ -625,4 +694,158 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
       expect(el('sidebar-workspace-menu-move-down-beta').textContent).toContain(expectedDown);
     },
   );
+
+  it('drops onto an expanded workspace child-pane area with no dead zone and renders after-indicator at the outer group bottom', () => {
+    render();
+    // Alpha is active and expanded by default, showing live-agent-alpha-dev below workspace-row-alpha
+    const alphaGroup = el('workspace-group-alpha');
+    const alphaRow = el('workspace-row-alpha');
+    const alphaChildPane = el('live-agent-alpha-dev');
+    const gammaRow = el('workspace-row-gamma');
+    expect(alphaChildPane.getAttribute('draggable')).not.toBe('true');
+    mockRowRect(alphaRow, 100, 32); // midpoint = 116
+    mockRowRect(gammaRow, 240, 32);
+
+    const dt = createMockDataTransfer();
+    dispatchDragEvent(gammaRow, 'dragstart', { dataTransfer: dt });
+
+    // Hover lower half of alpha header row -> indicator renders inside outer workspace-group-alpha, not inside workspace-row-alpha
+    dispatchDragEvent(alphaRow, 'dragover', { dataTransfer: dt, clientY: 124 });
+    const indicatorOnHeader = el('workspace-drop-indicator-alpha');
+    expect(indicatorOnHeader.getAttribute('data-drop-edge')).toBe('after');
+    expect(indicatorOnHeader.parentElement).toBe(alphaGroup);
+    expect(alphaRow.contains(indicatorOnHeader)).toBe(false);
+
+    // Moving from header row into expanded child pane does not clear the indicator (no dead zone)
+    dispatchDragEvent(alphaRow, 'dragleave', {
+      dataTransfer: dt,
+      clientY: 160,
+      relatedTarget: alphaChildPane,
+    });
+    expect(document.querySelector('[data-testid="workspace-drop-indicator-alpha"]')).not.toBeNull();
+
+    // Dragging directly over the expanded child pane area keeps edge='after' and drop succeeds
+    const overChild = dispatchDragEvent(alphaChildPane, 'dragover', {
+      dataTransfer: dt,
+      clientY: 176,
+    });
+    expect(overChild.defaultPrevented).toBe(true);
+    expect(el('workspace-drop-indicator-alpha').getAttribute('data-drop-edge')).toBe('after');
+    expect(el('workspace-drop-indicator-alpha').parentElement).toBe(alphaGroup);
+
+    dispatchDragEvent(alphaChildPane, 'drop', { dataTransfer: dt, clientY: 176 });
+    expect(renderedWorkspaceOrder()).toEqual(['alpha', 'gamma', 'beta']);
+    expect(document.querySelector('[data-testid^="workspace-drop-indicator-"]')).toBeNull();
+  });
+
+  it('suppresses synthetic click immediately after drop until the macrotask timer clears', () => {
+    vi.useFakeTimers();
+    try {
+      render();
+      const alphaRow = el('workspace-row-alpha');
+      const gammaRow = el('workspace-row-gamma');
+      mockRowRect(alphaRow, 100, 32);
+      mockRowRect(gammaRow, 164, 32);
+
+      const dt = createMockDataTransfer();
+      dispatchDragEvent(gammaRow, 'dragstart', { dataTransfer: dt });
+      dispatchDragEvent(alphaRow, 'drop', { dataTransfer: dt, clientY: 108 });
+      expect(renderedWorkspaceOrder()).toEqual(['gamma', 'alpha', 'beta']);
+
+      // Immediate synthetic click in the same turn is ignored
+      act(() => el('workspace-option-gamma').click());
+      expect(navigateToWorkspace).not.toHaveBeenCalled();
+
+      // After setTimeout(..., 0) runs, normal clicks resume immediately
+      act(() => {
+        vi.advanceTimersByTime(0);
+      });
+      act(() => el('workspace-option-gamma').click());
+      expect(navigateToWorkspace).toHaveBeenCalledWith('gamma', expect.any(Function));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('measures real workspace menu height in a short viewport (640px) and flips/clamps so bottom <= viewportH - 8', () => {
+    const prevInnerHeight = window.innerHeight;
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerHeight', { value: 640, configurable: true });
+    Object.defineProperty(window, 'innerWidth', { value: 960, configurable: true });
+    try {
+      render();
+      const trigger = el('sidebar-workspace-menu-trigger-gamma') as HTMLButtonElement;
+      // Position trigger near the lower area where an initial 196px estimate fits below (426 + 4 + 196 = 626 <= 632)
+      // while a real 18px-font menu height of 244px would overflow (426 + 4 + 244 = 674 > 632).
+      vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+        top: 400,
+        bottom: 426,
+        left: 180,
+        right: 204,
+        width: 24,
+        height: 26,
+        x: 180,
+        y: 400,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+      const measuredHeight = 244;
+      const protoSpy = vi
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: HTMLElement) {
+          if (this.getAttribute('data-testid') === 'sidebar-workspace-menu-gamma') {
+            return {
+              top: 0,
+              bottom: measuredHeight,
+              left: 0,
+              right: 192,
+              width: 192,
+              height: measuredHeight,
+              x: 0,
+              y: 0,
+              toJSON: () => ({}),
+            } as DOMRect;
+          }
+          if (this === trigger) {
+            return {
+              top: 400,
+              bottom: 426,
+              left: 180,
+              right: 204,
+              width: 24,
+              height: 26,
+              x: 180,
+              y: 400,
+              toJSON: () => ({}),
+            } as DOMRect;
+          }
+          return {
+            top: 0,
+            bottom: 0,
+            left: 0,
+            right: 0,
+            width: 0,
+            height: 0,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          } as DOMRect;
+        });
+
+      act(() => trigger.click());
+      protoSpy.mockRestore();
+
+      const menu = el('sidebar-workspace-menu-gamma');
+      const top = Number.parseFloat(menu.style.top);
+      expect(top).toBeGreaterThanOrEqual(8);
+      expect(top + measuredHeight).toBeLessThanOrEqual(640 - 8);
+      // Should flip cleanly above triggerTop (400 - 244 - 4 = 152)
+      expect(top).toBe(152);
+      expect(menu.className).toContain('max-h-[calc(100dvh-16px)]');
+      expect(menu.className).toContain('overflow-y-auto');
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { value: prevInnerHeight, configurable: true });
+      Object.defineProperty(window, 'innerWidth', { value: prevInnerWidth, configurable: true });
+    }
+  });
 });
