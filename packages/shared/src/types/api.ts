@@ -50,6 +50,10 @@ export type { TaskDiffResponse };
  */
 export const API_ROUTES = {
   HEALTH: '/api/health',
+  AUTH_LOGIN: '/api/auth/login',
+  AUTH_LOGOUT: '/api/auth/logout',
+  AUTH_SESSION: '/api/auth/session',
+  AUTH_WS_TICKET: '/api/auth/ws-ticket',
   ADAPTERS: '/api/adapters',
   adapterModels: (adapterId: AdapterId) => `/api/adapters/${encodeURIComponent(adapterId)}/models`,
   CLI_INSTALL_STATUS: '/api/install/status',
@@ -135,6 +139,26 @@ export interface ApiErrorResponse {
 }
 
 // --- Health & Catalog ---
+
+export interface AuthLoginRequest {
+  token: string;
+}
+
+export interface AuthSessionResponse {
+  authRequired: boolean;
+  authenticated: boolean;
+  webUiEnabled: boolean;
+}
+
+export interface AuthLogoutResponse {
+  ok: boolean;
+}
+
+export interface AuthWsTicketResponse {
+  ticket: string;
+  expiresAt: string;
+  ttlMs: number;
+}
 
 export type GetHealthResponse = DaemonHealth;
 

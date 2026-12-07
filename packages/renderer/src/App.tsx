@@ -165,6 +165,7 @@ export function App() {
   const warmWorkspaceSnapshots = useAppStore((s) => s.warmWorkspaceSnapshots);
 
   const fetchHealth = useAppStore((s) => s.fetchHealth);
+  const fetchAuthSession = useAppStore((s) => s.fetchAuthSession);
   const fetchAdapters = useAppStore((s) => s.fetchAdapters);
   const fetchWorkspaces = useAppStore((s) => s.fetchWorkspaces);
   const setWsStatus = useAppStore((s) => s.setWsStatus);
@@ -516,7 +517,7 @@ export function App() {
     const { daemonUrl, authToken } = useAppStore.getState();
     if (!hasDesktopMachinesBridge() && daemonUrl.trim()) {
       wsClient.connect(daemonUrl, authToken);
-      void Promise.all([fetchHealth(), fetchAdapters(), fetchWorkspaces()]);
+      void Promise.all([fetchHealth(), fetchAuthSession(), fetchAdapters(), fetchWorkspaces()]);
     }
 
     const healthInterval = window.setInterval(() => {
@@ -546,6 +547,7 @@ export function App() {
     };
   }, [
     fetchHealth,
+    fetchAuthSession,
     fetchAdapters,
     fetchWorkspaces,
     setWsStatus,

@@ -1,8 +1,31 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { WebSocket as NodeWebSocket } from 'ws';
 import { resolveDefaultDataDir } from '@24hours/shared';
 import { startDaemonServer } from './server.js';
+
+export { NodeWebSocket };
+export {
+  WebAuthSessionManager,
+  buildSessionClearCookieHeader,
+  buildSessionSetCookieHeader,
+  buildWebSecurityHeaders,
+  extractWsTicketSubprotocol,
+  generateLoginNonce,
+  isCookieWriteCsrfSafe,
+  isCookieWsOriginSafe,
+  isLoginRequestOriginSafe,
+  isRequestSecure,
+  isStaticAssetRequestPath,
+  parseSessionCookie,
+  renderWebLoginHtml,
+  resolveClientIp,
+  resolveDefaultWebUiDir,
+  resolveSafeWebUiFile,
+  type ResolvedWebUiFile,
+  type WebAuthSessionManagerOptions,
+} from './webUi.js';
 
 export {
   LATEST_SCHEMA_VERSION,

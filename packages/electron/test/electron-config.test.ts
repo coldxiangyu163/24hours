@@ -562,6 +562,7 @@ describe('BackgroundAlertWatcher (low-memory tray notification bridge)', () => {
     const sockets: Array<
       BackgroundWebSocketLike & {
         url: string;
+        headers?: Record<string, string>;
         sent: string[];
         closed: boolean;
       }
@@ -572,9 +573,10 @@ describe('BackgroundAlertWatcher (low-memory tray notification bridge)', () => {
       onNotify: (title, body, target) => {
         notifications.push({ title, body, target });
       },
-      createWebSocket: (url) => {
+      createWebSocket: (url, options) => {
         const sock = {
           url,
+          headers: options?.headers,
           readyState: 1,
           sent: [] as string[],
           closed: false,
@@ -598,7 +600,9 @@ describe('BackgroundAlertWatcher (low-memory tray notification bridge)', () => {
     expect(watcher.isRunning()).toBe(true);
     expect(sockets).toHaveLength(1);
     const sock = sockets[0]!;
-    expect(sock.url).toBe('ws://127.0.0.1:24042/ws?token=secret-token');
+    expect(sock.url).toBe('ws://127.0.0.1:24042/ws');
+    expect(sock.url).not.toContain('token=');
+    expect(sock.headers).toEqual({ Authorization: 'Bearer secret-token' });
 
     sock.onopen?.({});
     expect(sock.sent.map((raw) => JSON.parse(raw))).toEqual([

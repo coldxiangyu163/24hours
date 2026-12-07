@@ -1,7 +1,9 @@
 import {
   API_ROUTES,
+  WS_TICKET_SUBPROTOCOL_PREFIX,
   isValidPtySize,
   parseWsServerEvent,
+  type AuthWsTicketResponse,
   type TerminalDisplayFacts,
   type WsClientMessage,
   type WsServerEvent,
@@ -103,13 +105,10 @@ export class BoundedChunkBuffer {
   }
 }
 
-function buildWsUrl(daemonUrl: string, authToken: string): string {
+export function buildWsUrl(daemonUrl: string): string {
   const normalized = daemonUrl.replace(/\/+$/, '');
   const wsBase = normalized.replace(/^http:\/\//i, 'ws://').replace(/^https:\/\//i, 'wss://');
-  const tokenParam = authToken.trim()
-    ? `?token=${encodeURIComponent(authToken.trim())}`
-    : '';
-  return `${wsBase}${API_ROUTES.WS}${tokenParam}`;
+  return `${wsBase}${API_ROUTES.WS}`;
 }
 
 export class DaemonWsClient {
@@ -121,6 +120,7 @@ export class DaemonWsClient {
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
   private manuallyClosed = false;
+  private connectSeq = 0;
 
   private subscribedWorkspaceId: string | null = null;
   private ptyListeners = new Map<string, Set<PtyDataListener>>();
@@ -223,6 +223,7 @@ export class DaemonWsClient {
     this.authToken = authToken;
     this.manuallyClosed = false;
     this.reconnectAttempt = 0;
+    this.connectSeq += 1;
     this.clearTimers();
     this.closeSocketOnly();
     this.openSocket(false);
@@ -230,6 +231,7 @@ export class DaemonWsClient {
 
   disconnect(): void {
     this.manuallyClosed = true;
+    this.connectSeq += 1;
     this.clearTimers();
     this.closeSocketOnly();
     this.paneCache.clear();
@@ -515,14 +517,67 @@ export class DaemonWsClient {
     if (!this.daemonUrl) return;
     this.setStatus(isReconnect ? 'reconnecting' : 'connecting');
 
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(buildWsUrl(this.daemonUrl, this.authToken));
-    } catch {
-      this.scheduleReconnect();
+    const seq = this.connectSeq;
+    const trimmedToken = this.authToken.trim();
+    const wsUrl = buildWsUrl(this.daemonUrl);
+
+    if (!trimmedToken) {
+      // Same-origin hosted Web UI (authenticated via HttpOnly session Cookie) or unauthenticated loopback
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        this.scheduleReconnect();
+        return;
+      }
+      this.attachSocket(ws);
       return;
     }
 
+    // Cross-origin / desktop Bearer token path: exchange Bearer for a one-time short-lived
+    // WS ticket and pass it via Sec-WebSocket-Protocol (NEVER via ?token= URL query).
+    void this.openAuthenticatedSocket(seq, this.daemonUrl, wsUrl, trimmedToken);
+  }
+
+  private async openAuthenticatedSocket(
+    seq: number,
+    daemonUrl: string,
+    wsUrl: string,
+    bearerToken: string,
+  ): Promise<void> {
+    try {
+      const res = await fetch(`${daemonUrl}${API_ROUTES.AUTH_WS_TICKET}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${bearerToken}`,
+        },
+        body: '{}',
+      });
+      if (this.manuallyClosed || seq !== this.connectSeq) return;
+      if (!res.ok) {
+        this.scheduleReconnect();
+        return;
+      }
+      const data = (await res.json().catch(() => null)) as Partial<AuthWsTicketResponse> | null;
+      const ticket = typeof data?.ticket === 'string' ? data.ticket.trim() : '';
+      if (!ticket || this.manuallyClosed || seq !== this.connectSeq) {
+        if (!this.manuallyClosed && seq === this.connectSeq) {
+          this.scheduleReconnect();
+        }
+        return;
+      }
+      const ws = new WebSocket(wsUrl, [`${WS_TICKET_SUBPROTOCOL_PREFIX}${ticket}`]);
+      this.attachSocket(ws);
+    } catch {
+      if (!this.manuallyClosed && seq === this.connectSeq) {
+        this.scheduleReconnect();
+      }
+    }
+  }
+
+  private attachSocket(ws: WebSocket): void {
     this.ws = ws;
 
     ws.onopen = () => {

@@ -4,6 +4,9 @@ import {
   type AdapterId,
   type AlertResponse,
   type ApiErrorResponse,
+  type AuthLogoutResponse,
+  type AuthSessionResponse,
+  type AuthWsTicketResponse,
   type CliInstallStatusResponse,
   type CreateHandoffRequest,
   type CreateHandoffResponse,
@@ -147,6 +150,7 @@ export class DaemonApiClient {
 
     const res = await fetch(`${this.baseUrl}${path}`, {
       ...init,
+      credentials: init.credentials ?? 'same-origin',
       headers,
     });
 
@@ -166,7 +170,32 @@ export class DaemonApiClient {
     return data as T;
   }
 
-  // --- Health & Adapters ---
+  // --- Health, Auth & Adapters ---
+
+  getAuthSession(): Promise<AuthSessionResponse> {
+    return this.request<AuthSessionResponse>(API_ROUTES.AUTH_SESSION, { cache: 'no-store' });
+  }
+
+  login(token: string): Promise<AuthSessionResponse> {
+    return this.request<AuthSessionResponse>(API_ROUTES.AUTH_LOGIN, {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  }
+
+  logout(): Promise<AuthLogoutResponse> {
+    return this.request<AuthLogoutResponse>(API_ROUTES.AUTH_LOGOUT, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
+
+  createWsTicket(): Promise<AuthWsTicketResponse> {
+    return this.request<AuthWsTicketResponse>(API_ROUTES.AUTH_WS_TICKET, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
 
   getHealth(): Promise<DaemonHealth> {
     return this.request<DaemonHealth>(API_ROUTES.HEALTH);
@@ -712,7 +741,7 @@ export class DaemonApiClient {
     }
     const res = await fetch(
       `${this.baseUrl}${API_ROUTES.ATTACHMENTS_CONTENT}?path=${encodeURIComponent(filePath)}`,
-      { method: 'GET', headers },
+      { method: 'GET', credentials: 'same-origin', headers },
     );
     if (!res.ok) {
       const contentType = res.headers.get('content-type') ?? '';
@@ -739,7 +768,7 @@ export class DaemonApiClient {
     }
     const res = await fetch(
       `${this.baseUrl}${API_ROUTES.ATTACHMENTS_CONTENT}?path=${encodeURIComponent(filePath)}`,
-      { method: 'HEAD', headers },
+      { method: 'HEAD', credentials: 'same-origin', headers },
     );
     return { ok: res.ok, status: res.status };
   }

@@ -112,6 +112,9 @@ export const SHELL_EN = {
   'topbar.changesTitle': 'Toggle Diff & Merge companion drawer ({shortcut})',
   'topbar.files': 'Files',
   'topbar.filesTitle': 'Toggle Files drawer ({shortcut})',
+  'topbar.alertsTitle': 'Alerts & Escalations',
+  'topbar.logout': 'Sign Out',
+  'topbar.logoutTitle': 'Sign out of this hosted Web UI session',
   'companion.ariaLabel': 'Workspace companion drawer',
 
   // Command palette & global modals

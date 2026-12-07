@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
   InstallConflictError,
@@ -23,6 +23,9 @@ import {
   PANE_BUFFER_READ_MODES,
   PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
   SQUAD_TEMPLATES,
+  WEB_UI_AUTH_REQUIRED_ERROR_CODE,
+  WEB_UI_DISABLED_ERROR_CODE,
+  WS_TICKET_SUBPROTOCOL_PREFIX,
   isPaneBufferReadMode,
   isPaneStatus,
   isTaskStatus,
@@ -49,6 +52,8 @@ import {
   validateUpdateWorkspaceRequest,
   type Alert,
   type ApiErrorResponse,
+  type AuthLogoutResponse,
+  type AuthSessionResponse,
   type BoardUpdateReason,
   type DaemonHealth,
   type GetAdaptersResponse,
@@ -94,6 +99,24 @@ import { updateTaskWithAlerts } from './taskAlerts.js';
 import type { PaneSnapshot } from './terminalMirror.js';
 import { listWorkspaceFiles, readWorkspaceFileContent, searchWorkspaceFiles } from './workspaceFiles.js';
 import { PrExporter, type PrCommandRunner } from './prExporter.js';
+import {
+  WebAuthSessionManager,
+  buildSessionClearCookieHeader,
+  buildSessionSetCookieHeader,
+  buildWebSecurityHeaders,
+  extractWsTicketSubprotocol,
+  generateLoginNonce,
+  isCookieWriteCsrfSafe,
+  isCookieWsOriginSafe,
+  isLoginRequestOriginSafe,
+  isRequestSecure,
+  isStaticAssetRequestPath,
+  parseSessionCookie,
+  renderWebLoginHtml,
+  resolveClientIp,
+  resolveDefaultWebUiDir,
+  resolveSafeWebUiFile,
+} from './webUi.js';
 import { WebhookNotifier, type WebhookDnsLookup } from './webhookNotifier.js';
 
 export interface DaemonServerOptions {
@@ -143,6 +166,22 @@ export interface DaemonServerOptions {
   webhookMaxQueuedDeliveries?: number;
   /** Optional injectable command runner for GitHub PR preview/export (`git` & `gh`) used in offline tests. */
   prCommandRunner?: PrCommandRunner;
+  /** Explicit opt-in flag for serving the authenticated remote Web UI (default `false`; also `TWENTYFOUR_ENABLE_WEB_UI=1`). */
+  enableWebUi?: boolean;
+  /** Optional directory containing built renderer static assets (`TWENTYFOUR_WEB_UI_DIR`). */
+  webUiDir?: string;
+  /** Trust reverse-proxy `X-Forwarded-Proto` / `X-Forwarded-For` headers (`TWENTYFOUR_TRUST_PROXY=1`). */
+  trustProxy?: boolean;
+  /** Optional HttpOnly session TTL override in ms (defaults to 12 hours). */
+  sessionTtlMs?: number;
+  /** Optional one-time WS ticket TTL override in ms (defaults to 30 seconds). */
+  wsTicketTtlMs?: number;
+  /** Optional login failure rate-limit threshold per IP window (defaults to 5). */
+  loginRateLimitMaxFailures?: number;
+  /** Optional login failure rate-limit window in ms (defaults to 60_000). */
+  loginRateLimitWindowMs?: number;
+  /** Optional deterministic wall-clock override for auth sessions, tickets, and rate limits. */
+  authNow?: () => number;
 }
 
 export interface DaemonServerHandle {
@@ -163,6 +202,8 @@ export interface DaemonServerHandle {
   host: string;
   port: number;
   url: string;
+  webUiEnabled: boolean;
+  webUiDir?: string;
   stop(): Promise<void>;
 }
 
@@ -444,19 +485,19 @@ function discardPtySubscription(client: WsClientState, paneId: string): void {
 
 function safeTokenEquals(a: string | undefined, b: string | undefined): boolean {
   if (!a || !b) return false;
-  const bufA = Buffer.from(a, 'utf8');
-  const bufB = Buffer.from(b, 'utf8');
-  if (bufA.length !== bufB.length) return false;
-  return timingSafeEqual(bufA, bufB);
+  // Hash to fixed 32-byte digests before timingSafeEqual so token length cannot leak via timing.
+  const digestA = createHash('sha256').update(a, 'utf8').digest();
+  const digestB = createHash('sha256').update(b, 'utf8').digest();
+  return timingSafeEqual(digestA, digestB);
 }
 
-function extractBearerToken(req: IncomingMessage, url: URL): string | undefined {
+function extractBearerToken(req: IncomingMessage): string | undefined {
   const authHeader = req.headers.authorization;
   if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
-    return authHeader.slice(7).trim();
+    const token = authHeader.slice(7).trim();
+    return token.length > 0 ? token : undefined;
   }
-  const queryToken = url.searchParams.get('token');
-  return queryToken ? queryToken.trim() : undefined;
+  return undefined;
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
@@ -558,6 +599,53 @@ export async function startDaemonServer(
   const rawAuthToken = options.authToken ?? process.env.TWENTYFOUR_AUTH_TOKEN;
   const authToken = rawAuthToken && rawAuthToken.trim().length > 0 ? rawAuthToken.trim() : undefined;
   const authEnabled = Boolean(authToken);
+  const envEnableWebUi = (process.env.TWENTYFOUR_ENABLE_WEB_UI ?? '').trim().toLowerCase();
+  const enableWebUi =
+    options.enableWebUi ?? (envEnableWebUi === '1' || envEnableWebUi === 'true');
+  const envTrustProxy = (process.env.TWENTYFOUR_TRUST_PROXY ?? '').trim().toLowerCase();
+  const trustProxy =
+    options.trustProxy ?? (envTrustProxy === '1' || envTrustProxy === 'true');
+
+  // FAIL-CLOSED GUARD: Opt-in hosted Web UI bound to a non-loopback address MUST require authToken.
+  if (enableWebUi && !isLoopbackHost(host) && !authEnabled) {
+    const message =
+      `[${WEB_UI_AUTH_REQUIRED_ERROR_CODE}] Refusing to start hosted Web UI on non-loopback host "${host}" without TWENTYFOUR_AUTH_TOKEN. Configure authToken before exposing Web UI remotely.`;
+    console.error(`[24hours-daemon] ERROR: ${message}`);
+    throw new DaemonHttpError(500, WEB_UI_AUTH_REQUIRED_ERROR_CODE, message);
+  }
+
+  const rawWebUiDir = options.webUiDir ?? process.env.TWENTYFOUR_WEB_UI_DIR;
+  const resolvedWebUiDir = enableWebUi
+    ? rawWebUiDir && rawWebUiDir.trim().length > 0
+      ? rawWebUiDir.trim()
+      : resolveDefaultWebUiDir()
+    : undefined;
+
+  const webAuth = new WebAuthSessionManager({
+    sessionTtlMs: options.sessionTtlMs,
+    wsTicketTtlMs: options.wsTicketTtlMs,
+    loginRateLimitMaxFailures: options.loginRateLimitMaxFailures,
+    loginRateLimitWindowMs: options.loginRateLimitWindowMs,
+    now: options.authNow,
+  });
+
+  const authenticateHttpRequest = (
+    req: IncomingMessage,
+  ): { authenticated: boolean; method: 'none' | 'bearer' | 'cookie'; sessionId?: string } => {
+    if (!authToken) {
+      return { authenticated: true, method: 'none' };
+    }
+    const bearer = extractBearerToken(req);
+    if (safeTokenEquals(bearer, authToken)) {
+      return { authenticated: true, method: 'bearer' };
+    }
+    const cookieSessionId = parseSessionCookie(req.headers.cookie);
+    if (cookieSessionId && webAuth.validateSession(cookieSessionId)) {
+      return { authenticated: true, method: 'cookie', sessionId: cookieSessionId };
+    }
+    return { authenticated: false, method: 'none' };
+  };
+
   const insecureNonLoopback = !isLoopbackHost(host) && !authEnabled;
   const securityWarnings: string[] = [];
   if (insecureNonLoopback) {
@@ -1246,7 +1334,7 @@ export async function startDaemonServer(
         typeof req.headers['x-hook-token'] === 'string'
           ? req.headers['x-hook-token'].trim()
           : undefined;
-      const providedToken = body.hookToken ?? headerHookToken ?? extractBearerToken(req, url);
+      const providedToken = body.hookToken ?? headerHookToken ?? extractBearerToken(req);
 
       const paneExists = store.getPaneInWorkspace(body.workspaceId, body.paneId);
       if (!paneExists) {
@@ -1267,20 +1355,163 @@ export async function startDaemonServer(
       return;
     }
 
-    // 3. Optional bearer authToken gate for all remaining /api/* endpoints
-    if (authToken) {
-      const token = extractBearerToken(req, url);
-      if (!safeTokenEquals(token, authToken)) {
+    // 2.5 Auth session, login & logout endpoints (zero token echo, Cache-Control: no-store)
+    const reqHost = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+    const noStoreHeaders: Record<string, string> = {
+      ...corsHeaders,
+      'Cache-Control': 'no-store',
+    };
+
+    if (method === 'GET' && pathname === API_ROUTES.AUTH_SESSION) {
+      const authState = authenticateHttpRequest(req);
+      const payload: AuthSessionResponse = {
+        authRequired: authEnabled,
+        authenticated: authState.authenticated,
+        webUiEnabled: enableWebUi,
+      };
+      sendJson(res, 200, payload, noStoreHeaders);
+      return;
+    }
+
+    if (method === 'POST' && pathname === API_ROUTES.AUTH_LOGIN) {
+      if (!isLoginRequestOriginSafe(req, reqHost)) {
         sendError(
           res,
-          401,
-          'UNAUTHORIZED',
-          'Missing or invalid Bearer token.',
+          403,
+          'ORIGIN_FORBIDDEN',
+          'Cross-origin login requests are not allowed.',
           undefined,
-          corsHeaders,
+          noStoreHeaders,
         );
         return;
       }
+      if (!authToken) {
+        const payload: AuthSessionResponse = {
+          authRequired: false,
+          authenticated: true,
+          webUiEnabled: enableWebUi,
+        };
+        sendJson(res, 200, payload, noStoreHeaders);
+        return;
+      }
+
+      const clientIp = resolveClientIp(req, trustProxy);
+      const rateLimit = webAuth.checkLoginRateLimit(clientIp);
+      if (!rateLimit.allowed) {
+        sendError(
+          res,
+          429,
+          'RATE_LIMITED',
+          'Too many failed login attempts. Please wait before trying again.',
+          { retryAfterSeconds: rateLimit.retryAfterSeconds },
+          {
+            ...noStoreHeaders,
+            'Retry-After': String(rateLimit.retryAfterSeconds ?? 60),
+          },
+        );
+        return;
+      }
+
+      const rawBody = await readJsonBody(req);
+      const submittedToken =
+        rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && typeof (rawBody as { token?: unknown }).token === 'string'
+          ? (rawBody as { token: string }).token.trim()
+          : '';
+      if (!safeTokenEquals(submittedToken, authToken)) {
+        webAuth.recordLoginFailure(clientIp);
+        sendError(
+          res,
+          401,
+          'INVALID_CREDENTIALS',
+          'Invalid authentication token.',
+          undefined,
+          noStoreHeaders,
+        );
+        return;
+      }
+
+      webAuth.clearLoginFailures(clientIp);
+      const sessionId = webAuth.createSession();
+      const setCookie = buildSessionSetCookieHeader(sessionId, {
+        maxAgeSeconds: webAuth.sessionMaxAgeSeconds,
+        secure: isRequestSecure(req, trustProxy),
+      });
+      const payload: AuthSessionResponse = {
+        authRequired: true,
+        authenticated: true,
+        webUiEnabled: enableWebUi,
+      };
+      sendJson(res, 200, payload, {
+        ...noStoreHeaders,
+        'Set-Cookie': setCookie,
+      });
+      return;
+    }
+
+    if (method === 'POST' && pathname === API_ROUTES.AUTH_LOGOUT) {
+      const authState = authenticateHttpRequest(req);
+      const cookieSessionId = parseSessionCookie(req.headers.cookie);
+      if (cookieSessionId && authState.method !== 'bearer' && !isCookieWriteCsrfSafe(req, reqHost)) {
+        sendError(
+          res,
+          403,
+          'CSRF_FORBIDDEN',
+          'Cross-origin or missing same-origin CSRF header on logout request.',
+          undefined,
+          noStoreHeaders,
+        );
+        return;
+      }
+      if (cookieSessionId) {
+        webAuth.revokeSession(cookieSessionId);
+      }
+      const clearCookie = buildSessionClearCookieHeader({
+        secure: isRequestSecure(req, trustProxy),
+      });
+      const payload: AuthLogoutResponse = { ok: true };
+      sendJson(res, 200, payload, {
+        ...noStoreHeaders,
+        'Set-Cookie': clearCookie,
+      });
+      return;
+    }
+
+    // 3. Optional Bearer or opaque HttpOnly session Cookie auth + CSRF gate for all remaining /api/* endpoints
+    const authState = authenticateHttpRequest(req);
+    if (authToken && !authState.authenticated) {
+      sendError(
+        res,
+        401,
+        'UNAUTHORIZED',
+        'Missing or invalid authentication credentials.',
+        undefined,
+        corsHeaders,
+      );
+      return;
+    }
+    if (
+      authState.method === 'cookie' &&
+      method !== 'GET' &&
+      method !== 'HEAD' &&
+      method !== 'OPTIONS' &&
+      !isCookieWriteCsrfSafe(req, reqHost)
+    ) {
+      sendError(
+        res,
+        403,
+        'CSRF_FORBIDDEN',
+        'Cookie-authenticated write requests require a matching same-origin Origin or Sec-Fetch-Site header.',
+        undefined,
+        noStoreHeaders,
+      );
+      return;
+    }
+
+    // 3.5 One-time short-lived WebSocket handshake ticket (authenticated via Bearer or Cookie+CSRF)
+    if (method === 'POST' && pathname === API_ROUTES.AUTH_WS_TICKET) {
+      const ticketPayload = webAuth.issueWsTicket();
+      sendJson(res, 200, ticketPayload, noStoreHeaders);
+      return;
     }
 
     // 4. Adapters catalog & rescan
@@ -2993,16 +3224,122 @@ export async function startDaemonServer(
 
     const url = parseRequestUrl(req.url, reqHost, host);
 
-    // Web SPA hosting is intentionally disabled; daemon serves API (/api/*) and WebSocket (/ws) only
+    // Non-/api, non-/ws routes: disabled by default (404 WEB_UI_DISABLED), or authenticated static Web UI when opted in.
     if (!url.pathname.startsWith('/api') && url.pathname !== API_ROUTES.WS) {
-      sendError(
-        res,
-        404,
-        'WEB_UI_DISABLED',
-        '24hours runs as a native desktop app; the web UI is disabled on the daemon API server.',
-        undefined,
-        corsHeaders,
-      );
+      if (!enableWebUi) {
+        sendError(
+          res,
+          404,
+          WEB_UI_DISABLED_ERROR_CODE,
+          '24hours runs as a native desktop app; the web UI is disabled on the daemon API server.',
+          undefined,
+          corsHeaders,
+        );
+        return;
+      }
+
+      if (method !== 'GET' && method !== 'HEAD') {
+        sendError(
+          res,
+          405,
+          'METHOD_NOT_ALLOWED',
+          'Only GET and HEAD requests are supported for Web UI assets.',
+          undefined,
+          buildWebSecurityHeaders({ isHtml: true }),
+        );
+        return;
+      }
+
+      // Always reject traversal / dotfile / NUL / backslash patterns before any HTML/auth branch
+      const precheck = resolveSafeWebUiFile(resolvedWebUiDir, req.url, url.pathname);
+      if (precheck.kind === 'forbidden') {
+        sendError(
+          res,
+          403,
+          'FORBIDDEN',
+          precheck.reason,
+          undefined,
+          buildWebSecurityHeaders({ isHtml: true }),
+        );
+        return;
+      }
+
+      const webAuthState = authenticateHttpRequest(req);
+      if (authEnabled && !webAuthState.authenticated) {
+        if (isStaticAssetRequestPath(url.pathname)) {
+          sendError(
+            res,
+            401,
+            'UNAUTHORIZED',
+            'Authentication required to access Web UI static assets.',
+            undefined,
+            buildWebSecurityHeaders({ isHtml: true }),
+          );
+          return;
+        }
+        const nonce = generateLoginNonce();
+        const html = renderWebLoginHtml(nonce);
+        const bodyBuf = Buffer.from(html, 'utf8');
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': String(bodyBuf.byteLength),
+          ...buildWebSecurityHeaders({ isHtml: true, loginNonce: nonce }),
+        });
+        res.end(method === 'HEAD' ? undefined : bodyBuf);
+        return;
+      }
+
+      if (precheck.kind === 'not_built') {
+        sendError(
+          res,
+          503,
+          'WEB_UI_NOT_BUILT',
+          'Web UI assets not found. Run "pnpm build" or set TWENTYFOUR_WEB_UI_DIR to the built renderer dist directory.',
+          undefined,
+          buildWebSecurityHeaders({ isHtml: true }),
+        );
+        return;
+      }
+      if (precheck.kind === 'not_found') {
+        sendError(
+          res,
+          404,
+          'NOT_FOUND',
+          `Static asset "${url.pathname}" not found.`,
+          undefined,
+          buildWebSecurityHeaders({ isHtml: true }),
+        );
+        return;
+      }
+
+      res.writeHead(200, {
+        'Content-Type': precheck.contentType,
+        'Content-Length': String(precheck.size),
+        ...buildWebSecurityHeaders({
+          isHtml: precheck.isHtml,
+          isHashedAsset: precheck.isHashedAsset,
+        }),
+      });
+      if (method === 'HEAD') {
+        res.end();
+        return;
+      }
+      const stream = createReadStream(precheck.filePath);
+      stream.on('error', () => {
+        if (!res.headersSent) {
+          sendError(
+            res,
+            500,
+            'ASSET_READ_FAILED',
+            'Failed to read static Web UI asset.',
+            undefined,
+            buildWebSecurityHeaders({ isHtml: true }),
+          );
+        } else if (!res.writableEnded) {
+          res.destroy();
+        }
+      });
+      stream.pipe(res);
       return;
     }
 
@@ -3044,6 +3381,14 @@ export async function startDaemonServer(
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: WS_MAX_PAYLOAD_BYTES,
+    handleProtocols: (protocols) => {
+      for (const proto of protocols) {
+        if (proto.startsWith(WS_TICKET_SUBPROTOCOL_PREFIX)) {
+          return proto;
+        }
+      }
+      return false;
+    },
   });
 
   const wsAliveMap = new WeakMap<WebSocket, boolean>();
@@ -3089,8 +3434,26 @@ export async function startDaemonServer(
     }
 
     if (authToken) {
-      const provided = extractBearerToken(req, url);
-      if (!safeTokenEquals(provided, authToken)) {
+      // NEVER accept URL query `?token=`: accept Authorization Bearer, same-origin HttpOnly
+      // session Cookie, or single-use Sec-WebSocket-Protocol WS ticket only.
+      const providedBearer = extractBearerToken(req);
+      let wsAuthenticated = safeTokenEquals(providedBearer, authToken);
+
+      if (!wsAuthenticated && isCookieWsOriginSafe(originHeader, reqHost)) {
+        const cookieSessionId = parseSessionCookie(req.headers.cookie);
+        if (cookieSessionId && webAuth.validateSession(cookieSessionId)) {
+          wsAuthenticated = true;
+        }
+      }
+
+      if (!wsAuthenticated) {
+        const extractedTicket = extractWsTicketSubprotocol(req.headers['sec-websocket-protocol']);
+        if (extractedTicket && webAuth.consumeWsTicket(extractedTicket.ticket)) {
+          wsAuthenticated = true;
+        }
+      }
+
+      if (!wsAuthenticated) {
         socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
         socket.destroy();
         return;
@@ -3354,7 +3717,10 @@ export async function startDaemonServer(
     host,
     port: actualPort,
     url: actualUrl,
+    webUiEnabled: enableWebUi,
+    ...(resolvedWebUiDir ? { webUiDir: resolvedWebUiDir } : {}),
     async stop() {
+      webAuth.clear();
       clearInterval(wsHeartbeatTimer);
       for (const batch of pendingPtyBatches.values()) {
         if (batch.timer) clearTimeout(batch.timer);

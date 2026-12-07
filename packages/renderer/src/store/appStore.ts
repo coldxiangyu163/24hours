@@ -13,6 +13,7 @@ import {
   validateShortcutBinding,
   type AdapterId,
   type Alert,
+  type AuthSessionResponse,
   type CreateHandoffRequest,
   type CreatePaneRequest,
   type CreatePatrolRequest,
@@ -515,6 +516,19 @@ export function resolveDesktopDaemonTarget(
   };
 }
 
+export function isHostedWebOrigin(
+  loc?: Pick<Location, 'protocol' | 'origin' | 'hostname' | 'port'>,
+): boolean {
+  if (!loc) return false;
+  if (loc.protocol !== 'http:' && loc.protocol !== 'https:') return false;
+  if (!loc.origin || loc.origin === 'null') return false;
+  const host = loc.hostname.toLowerCase();
+  const isLocalDevPort =
+    (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1') &&
+    (loc.port === '5173' || loc.port === '3000' || loc.port === '');
+  return !isLocalDevPort;
+}
+
 export function resolveInitialDaemonUrl(): string {
   if (typeof window === 'undefined') return DEFAULT_DAEMON_URL;
 
@@ -531,6 +545,11 @@ export function resolveInitialDaemonUrl(): string {
   const saved = readStorage(STORAGE_KEYS.daemonUrl);
   if (saved && saved.trim()) {
     return saved.trim().replace(/\/+$/, '');
+  }
+
+  // 3. Opt-in daemon-hosted remote/local Web UI automatically binds to its serving origin
+  if (isHostedWebOrigin(window.location)) {
+    return window.location.origin.replace(/\/+$/, '');
   }
 
   return DEFAULT_DAEMON_URL;
@@ -804,6 +823,7 @@ export interface AppState {
   sshConfigPath: string;
   machineSwitching: boolean;
   health: DaemonHealth | null;
+  webAuthSession: AuthSessionResponse | null;
   wsStatus: WsConnectionStatus;
   /** Internal flag tracking whether WS disconnected/reconnected and needs a workspace resync on connect. */
   _wsNeedsResync: boolean;
@@ -948,6 +968,8 @@ export interface AppState {
   reconnectMachine: (options?: { silent?: boolean }) => Promise<SelectMachineResult | null>;
   handleMachineStateChange: (event: MachineStateChangeEvent) => void;
   setWsStatus: (status: WsConnectionStatus) => void;
+  fetchAuthSession: () => Promise<AuthSessionResponse | null>;
+  logoutWebSession: (options?: { reload?: boolean }) => Promise<void>;
   fetchHealth: () => Promise<DaemonHealth | null>;
   fetchAdapters: (refresh?: boolean) => Promise<void>;
   fetchAdapterModels: (adapterId: AdapterId, refresh?: boolean) => Promise<void>;
@@ -2626,6 +2648,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sshConfigPath: '',
   machineSwitching: false,
   health: null,
+  webAuthSession: null,
   wsStatus: 'disconnected',
   _wsNeedsResync: false,
   adapters: [],
@@ -4486,6 +4509,50 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ wsStatus, _wsNeedsResync: false });
 
     if (shouldRefresh) void loadWorkspaceList('reconnect');
+  },
+
+  fetchAuthSession: async () => {
+    const state = get();
+    if (!state.daemonUrl.trim() || isDesktopMachineDisconnected(state)) {
+      set({ webAuthSession: null });
+      return null;
+    }
+    const targetSeq = workspaceTargetSeq;
+    try {
+      const session = await apiClient.getAuthSession();
+      if (targetSeq !== workspaceTargetSeq) return null;
+      set({ webAuthSession: session });
+      return session;
+    } catch {
+      return null;
+    }
+  },
+
+  logoutWebSession: async (options) => {
+    wsClient.disconnect();
+    try {
+      await apiClient.logout();
+    } catch {
+      // ignore logout transport failure so local state still clears
+    }
+    set((state) => ({
+      webAuthSession: state.webAuthSession
+        ? { ...state.webAuthSession, authenticated: false }
+        : null,
+    }));
+    const shouldReload = options?.reload ?? true;
+    if (
+      shouldReload &&
+      typeof window !== 'undefined' &&
+      !window.twentyFourHours &&
+      isHostedWebOrigin(window.location)
+    ) {
+      try {
+        window.location.reload();
+      } catch {
+        // ignore in non-browser test environments
+      }
+    }
   },
 
   fetchHealth: async () => {
