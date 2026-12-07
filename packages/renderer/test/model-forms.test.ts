@@ -741,7 +741,8 @@ describe('workspace pane model overrides', () => {
     // Switch back to codex, enable autoApprove, and submit -> updatePane receives autoApprove: true
     await selectAdapter('pane-form-adapter', 'codex');
     expect(toggle().disabled).toBe(false);
-    expect(hint()).toContain('--dangerously-bypass-approvals-and-sandbox');
+    expect(hint()).toContain('-a never');
+    expect(hint().toLowerCase()).toContain('restart');
     await click('pane-form-auto-approve');
     expect(toggle().getAttribute('aria-checked')).toBe('true');
     await click('pane-form-submit');

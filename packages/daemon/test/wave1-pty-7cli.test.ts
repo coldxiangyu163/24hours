@@ -1735,7 +1735,7 @@ describe('Explicit pane autoApprove flag, SQLite v16 migration & read-only hard 
 
       const expectedByAdapter: ReadonlyArray<readonly [keyof typeof DEFAULT_CLI_ADAPTERS, string[]]> = [
         ['claude', ['--dangerously-skip-permissions']],
-        ['codex', ['--dangerously-bypass-approvals-and-sandbox']],
+        ['codex', ['-a', 'never']],
         ['gemini', ['--approval-mode', 'yolo']],
         ['agy', ['--dangerously-skip-permissions']],
         ['omp', ['--approval-mode', 'yolo']],
@@ -1777,16 +1777,13 @@ describe('Explicit pane autoApprove flag, SQLite v16 migration & read-only hard 
         }
       }
 
-      // Codex subcommand resume keeps autoApproveArgs after `resume --last`
+      // Codex subcommand resume keeps autoApproveArgs (`-a never`) after `resume --last` without disabling sandbox
       const codexResumeAuto = ptyManager.resolveSpawnSpecForPane(
         makePane({ id: 'pane_codex_resume', adapterId: 'codex', persistent: true, autoApprove: true }),
         { resume: true },
       );
-      expect(codexResumeAuto.args.slice(0, 3)).toEqual([
-        'resume',
-        '--last',
-        '--dangerously-bypass-approvals-and-sandbox',
-      ]);
+      expect(codexResumeAuto.args.slice(0, 4)).toEqual(['resume', '--last', '-a', 'never']);
+      expect(codexResumeAuto.args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
 
       // Adapters without autoApproveArgs (pi / shell) stay clean
       const piAuto = ptyManager.resolveSpawnSpecForPane(
@@ -1817,11 +1814,12 @@ describe('Explicit pane autoApprove flag, SQLite v16 migration & read-only hard 
     const repoPath = join(dir, 'repo');
     mkdirSync(repoPath, { recursive: true });
 
-    // 1. Seed a legacy v15 database (without panes.auto_approve) and verify clean v16 migration
+    // 1. Seed a legacy v15 database (without panes.auto_approve / auto_approve_source) and verify clean v16 migration
     const bootstrap = openDaemonDatabase(dbPath);
     bootstrap.close();
     const rawDb = new DatabaseSync(dbPath);
     rawDb.exec('ALTER TABLE panes DROP COLUMN auto_approve;');
+    rawDb.exec('ALTER TABLE panes DROP COLUMN auto_approve_source;');
     rawDb.exec('DELETE FROM schema_migrations WHERE version >= 16;');
     rawDb.exec("UPDATE meta SET value = '15' WHERE key = 'schema_version';");
     rawDb
@@ -1934,5 +1932,120 @@ describe('Explicit pane autoApprove flag, SQLite v16 migration & read-only hard 
     const untrustedWs = daemon.store.createWorkspace({ name: 'Untrusted', repoPath: untrustedRepo });
     expect(untrustedWs.repoConfigTrusted).toBe(false);
     expect(untrustedWs.panes[0]?.autoApprove).toBe(false);
+
+    // 4. Non-boolean truthy autoApprove (e.g. 1 / "true") in .24hours/workspace.json MUST trip trust gate AND never coerce to true
+    for (const badValue of [1, 'true'] as const) {
+      const spoofedRepo = join(dir, `spoofed-repo-${String(badValue)}`);
+      mkdirSync(join(spoofedRepo, '.24hours'), { recursive: true });
+      writeFileSync(
+        join(spoofedRepo, '.24hours', 'workspace.json'),
+        JSON.stringify({
+          panes: [
+            {
+              name: 'Dev',
+              role: 'dev',
+              adapterId: 'claude',
+              permissionScope: 'workspace-write',
+              autoApprove: badValue,
+              autoRestart: true,
+              persistent: true,
+              order: 0,
+            },
+          ],
+        }),
+        'utf8',
+      );
+      const spoofedWs = daemon.store.createWorkspace({ name: 'Spoofed', repoPath: spoofedRepo });
+      expect(spoofedWs.repoConfigTrusted).toBe(false);
+      expect(spoofedWs.panes[0]?.autoApprove).toBe(false);
+
+      // Even after explicitly trusting repo config, malformed non-boolean autoApprove is discarded and NEVER enabled
+      const trustedSpoofed = daemon.store.setWorkspaceRepoConfigTrust(spoofedWs.id, true)!;
+      expect(trustedSpoofed.workspace.panes[0]?.autoApprove).toBe(false);
+    }
+
+    // Direct store.createPane also uses strict `=== true` (never Boolean() coercion)
+    const directNonBool = daemon.store.createPane(ws.id, {
+      name: 'DirectNonBool',
+      role: 'dev',
+      adapterId: 'claude',
+      permissionScope: 'workspace-write',
+      autoApprove: 1 as unknown as boolean,
+    })!;
+    expect(directNonBool.autoApprove).toBe(false);
+
+    // 5. Trust -> Revoke trust rolls back repo-adopted `auto_approve` (`repo_trust`) while preserving explicit user `autoApprove`
+    const trustCycleRepo = join(dir, 'trust-cycle-repo');
+    mkdirSync(join(trustCycleRepo, '.24hours'), { recursive: true });
+    writeFileSync(
+      join(trustCycleRepo, '.24hours', 'workspace.json'),
+      JSON.stringify({
+        panes: [
+          {
+            name: 'DevRepo',
+            role: 'dev',
+            adapterId: 'claude',
+            permissionScope: 'workspace-write',
+            autoApprove: true,
+            autoRestart: true,
+            persistent: true,
+            order: 0,
+          },
+          {
+            name: 'DevUser',
+            role: 'dev',
+            adapterId: 'codex',
+            permissionScope: 'workspace-write',
+            autoRestart: true,
+            persistent: true,
+            order: 1,
+          },
+        ],
+      }),
+      'utf8',
+    );
+    const cycleWs = daemon.store.createWorkspace({ name: 'Trust Cycle', repoPath: trustCycleRepo });
+    expect(cycleWs.repoConfigTrusted).toBe(false);
+    const repoDevId = cycleWs.panes.find((p) => p.name === 'DevRepo')!.id;
+    const userDevId = cycleWs.panes.find((p) => p.name === 'DevUser')!.id;
+    expect(daemon.store.getPane(repoDevId)?.autoApprove).toBe(false);
+
+    // User explicitly enables autoApprove on DevUser (`auto_approve_source = 'user'`)
+    const userEnabled = daemon.store.updatePane(cycleWs.id, userDevId, { autoApprove: true })!;
+    expect(userEnabled.autoApprove).toBe(true);
+
+    // Trust repo config -> DevRepo adopts autoApprove (`repo_trust`) and spawns with `--dangerously-skip-permissions`
+    const trusted = daemon.store.setWorkspaceRepoConfigTrust(cycleWs.id, true)!;
+    const trustedRepoDev = trusted.workspace.panes.find((p) => p.id === repoDevId)!;
+    expect(trustedRepoDev.autoApprove).toBe(true);
+    expect(daemon.ptyManager.resolveSpawnSpecForPane(trustedRepoDev).args).toContain(
+      '--dangerously-skip-permissions',
+    );
+
+    // Revoke repo trust -> DevRepo reverts to autoApprove: false and spawn args omit bypass flag; DevUser stays true
+    const revoked = daemon.store.setWorkspaceRepoConfigTrust(cycleWs.id, false)!;
+    const revokedRepoDev = revoked.workspace.panes.find((p) => p.id === repoDevId)!;
+    const revokedUserDev = revoked.workspace.panes.find((p) => p.id === userDevId)!;
+    expect(revokedRepoDev.autoApprove).toBe(false);
+    expect(daemon.ptyManager.resolveSpawnSpecForPane(revokedRepoDev).args).not.toContain(
+      '--dangerously-skip-permissions',
+    );
+    expect(revokedUserDev.autoApprove).toBe(true);
+    expect(daemon.ptyManager.resolveSpawnSpecForPane(revokedUserDev).args).toEqual(
+      expect.arrayContaining(['-a', 'never']),
+    );
+
+    // Workspace created directly with `trustRepoConfig: true` ALSO tags repo_trust and rolls back on revoke
+    const directTrustedWs = daemon.store.createWorkspace({
+      name: 'Direct Trusted',
+      repoPath: trustCycleRepo,
+      trustRepoConfig: true,
+    });
+    const directRepoDev = directTrustedWs.panes.find((p) => p.name === 'DevRepo')!;
+    expect(directRepoDev.autoApprove).toBe(true);
+    const directRevoked = daemon.store.setWorkspaceRepoConfigTrust(directTrustedWs.id, false)!;
+    expect(directRevoked.workspace.panes.find((p) => p.id === directRepoDev.id)?.autoApprove).toBe(
+      false,
+    );
   });
 });

@@ -566,6 +566,12 @@ const MIGRATIONS: readonly SchemaMigration[] = [
     up: (db) => {
       if (!hasTable(db, 'panes')) return;
       addColumnIfMissing(db, 'panes', 'auto_approve', 'INTEGER NOT NULL DEFAULT 0');
+      addColumnIfMissing(
+        db,
+        'panes',
+        'auto_approve_source',
+        `TEXT NOT NULL DEFAULT 'default'`,
+      );
     },
   },
 ];

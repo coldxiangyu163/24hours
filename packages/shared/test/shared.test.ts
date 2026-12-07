@@ -361,9 +361,7 @@ describe('@24hours/shared contracts', () => {
     expect(DEFAULT_CLI_ADAPTERS.codex.systemPromptMode).toBe('codex_config');
     expect(DEFAULT_CLI_ADAPTERS.codex.systemPromptConfigKey).toBe('developer_instructions');
     expect(DEFAULT_CLI_ADAPTERS.codex.readOnlyArgs).toEqual(['-s', 'read-only']);
-    expect(DEFAULT_CLI_ADAPTERS.codex.autoApproveArgs).toEqual([
-      '--dangerously-bypass-approvals-and-sandbox',
-    ]);
+    expect(DEFAULT_CLI_ADAPTERS.codex.autoApproveArgs).toEqual(['-a', 'never']);
 
     // agy: empty defaultArgs, opt-in autoApproveArgs, --add-dir rule_dir prompt injection
     expect(DEFAULT_CLI_ADAPTERS.agy.defaultArgs).toEqual([]);

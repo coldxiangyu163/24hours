@@ -534,7 +534,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.squad.persistentHint': '跨任务保持 CLI 会话上下文',
   'settings.squad.autoApprove': '自治免审批（跳过权限确认）',
   'settings.squad.autoApproveHint':
-    '启动时传入 {flags} 跳过交互式工具权限确认（请仅在受控工作区开启）',
+    '启动时传入 {flags} 跳过交互式审批确认（可能放行外部操作，受 CLI 自身策略约束；请仅在受控工作区开启）。权限与免审批修改将在下次重启窗格时生效。',
   'settings.squad.autoApproveDisabledReadOnly':
     '只读窗格已强制禁用 — 需将权限范围切换为 workspace-write 后方可开启',
   'settings.squad.autoApproveDisabledUnsupported':

@@ -50,6 +50,54 @@ interface DecryptedTokenResult {
   value: string | undefined;
   wasPlaintext: boolean;
   undecryptable: boolean;
+  sourceCiphertext?: string;
+}
+
+interface EncryptedTokenSnapshot {
+  plainText: string;
+  ciphertext: string;
+}
+
+// Per-object internal metadata so `saveDesktopConfig` distinguishes:
+// 1. Untouched targets loaded while keyring was locked/unavailable (preserve disk ciphertext even if keyring later unlocks);
+// 2. Previously decrypted targets whose plaintext has not changed (preserve ciphertext if keyring temporarily becomes unavailable);
+// 3. Targets explicitly cleared by `upsertMachineInConfig` / `normalizeDaemonTargetConfig` / `syncConfigWithLegacyDaemonTarget`
+//    (always erase disk ciphertext even while keyring is locked).
+const loadedUndecryptableCiphertexts = new WeakMap<object, string>();
+const loadedEncryptedSnapshots = new WeakMap<object, EncryptedTokenSnapshot>();
+const explicitlyClearedTokenTargets = new WeakSet<object>();
+
+function recordDecryptedTokenMetadata(target: object, result: DecryptedTokenResult): void {
+  if (result.undecryptable && result.sourceCiphertext) {
+    loadedUndecryptableCiphertexts.set(target, result.sourceCiphertext);
+    loadedEncryptedSnapshots.delete(target);
+  } else if (result.value && result.sourceCiphertext) {
+    loadedEncryptedSnapshots.set(target, {
+      plainText: result.value,
+      ciphertext: result.sourceCiphertext,
+    });
+    loadedUndecryptableCiphertexts.delete(target);
+  }
+}
+
+function copyTokenMetadataIfUnchanged(
+  from: object | undefined,
+  to: object,
+  sameTarget: boolean,
+  nextToken: string | undefined,
+): void {
+  if (!from || !sameTarget) return;
+  if (nextToken) {
+    const snap = loadedEncryptedSnapshots.get(from);
+    if (snap && snap.plainText === nextToken) {
+      loadedEncryptedSnapshots.set(to, snap);
+    }
+  } else {
+    const undecryptable = loadedUndecryptableCiphertexts.get(from);
+    if (undecryptable) {
+      loadedUndecryptableCiphertexts.set(to, undecryptable);
+    }
+  }
 }
 
 function decryptPersistedAuthToken(
@@ -69,10 +117,10 @@ function decryptPersistedAuthToken(
   const encoded = trimmed.slice(ENCRYPTED_TOKEN_PREFIX.length);
   const cipherBuffer = Buffer.from(encoded, 'base64');
   if (cipherBuffer.length === 0) {
-    return { value: undefined, wasPlaintext: false, undecryptable: true };
+    return { value: undefined, wasPlaintext: false, undecryptable: true, sourceCiphertext: trimmed };
   }
   if (!tokenCrypto.isEncryptionAvailable()) {
-    return { value: undefined, wasPlaintext: false, undecryptable: true };
+    return { value: undefined, wasPlaintext: false, undecryptable: true, sourceCiphertext: trimmed };
   }
   try {
     const plain = tokenCrypto.decryptString(cipherBuffer).trim();
@@ -80,9 +128,10 @@ function decryptPersistedAuthToken(
       value: plain || undefined,
       wasPlaintext: false,
       undecryptable: false,
+      sourceCiphertext: trimmed,
     };
   } catch {
-    return { value: undefined, wasPlaintext: false, undecryptable: true };
+    return { value: undefined, wasPlaintext: false, undecryptable: true, sourceCiphertext: trimmed };
   }
 }
 
@@ -103,32 +152,80 @@ function isUndecryptableCiphertext(
 }
 
 function serializeAuthTokenForDisk(
+  slotObj: object,
   plain: string | undefined,
   fallbackDiskToken: string | undefined,
   tokenCrypto: TokenStorageCrypto,
+  extraSnapshot?: EncryptedTokenSnapshot,
+  extraUndecryptableCiphertext?: string,
 ): string | undefined {
   const trimmed = typeof plain === 'string' ? plain.trim() : '';
   if (trimmed) {
     if (isEncryptedAuthToken(trimmed)) {
       return trimmed;
     }
+    const snapshot = loadedEncryptedSnapshots.get(slotObj) ?? extraSnapshot;
     if (tokenCrypto.isEncryptionAvailable()) {
       try {
         const encrypted = tokenCrypto.encryptString(trimmed);
-        return `${ENCRYPTED_TOKEN_PREFIX}${encrypted.toString('base64')}`;
+        const ciphertext = `${ENCRYPTED_TOKEN_PREFIX}${encrypted.toString('base64')}`;
+        loadedEncryptedSnapshots.set(slotObj, { plainText: trimmed, ciphertext });
+        loadedUndecryptableCiphertexts.delete(slotObj);
+        return ciphertext;
       } catch {
-        // Fall through to safe degraded write if OS keyring fails unexpectedly
+        // Keyring encrypt failed unexpectedly: preserve existing ciphertext if token unchanged
+        if (snapshot && snapshot.plainText === trimmed && isEncryptedAuthToken(snapshot.ciphertext)) {
+          return snapshot.ciphertext;
+        }
       }
+    } else if (
+      snapshot &&
+      snapshot.plainText === trimmed &&
+      isEncryptedAuthToken(snapshot.ciphertext)
+    ) {
+      // Keyring temporarily unavailable after decrypting into memory:
+      // keep existing `enc:v1:...` ciphertext on disk instead of downgrading to plaintext.
+      return snapshot.ciphertext;
     }
     return trimmed;
   }
 
-  // Never wipe out an existing encrypted token on disk that cannot currently be decrypted
-  // (e.g. headless session or locked OS keyring saving window bounds / unrelated settings).
+  // Explicit user clear via upsertMachineInConfig / setDaemonTarget ALWAYS erases disk ciphertext.
+  if (explicitlyClearedTokenTargets.has(slotObj)) {
+    return undefined;
+  }
+
+  // Untouched target loaded while keyring was locked/unavailable: preserve ciphertext even if keyring recovered later.
+  const loadedUndecryptable = loadedUndecryptableCiphertexts.get(slotObj);
+  if (loadedUndecryptable && isEncryptedAuthToken(fallbackDiskToken)) {
+    return fallbackDiskToken;
+  }
+  if (extraUndecryptableCiphertext && isEncryptedAuthToken(extraUndecryptableCiphertext)) {
+    return extraUndecryptableCiphertext;
+  }
+
+  // If the connection target changed, `fallbackDiskToken` is undefined — never inherit another host's token.
+  if (!fallbackDiskToken) {
+    return undefined;
+  }
+
+  // Fallback for cloned configs saving unrelated fields while keyring is still unavailable/locked.
   if (isUndecryptableCiphertext(fallbackDiskToken, tokenCrypto)) {
     return fallbackDiskToken;
   }
   return undefined;
+}
+
+interface ExistingDiskMachine {
+  id: string;
+  kind?: string;
+  host?: string;
+  port?: number;
+  url?: string;
+  sshTarget?: string;
+  sshPort?: number;
+  remotePort?: number;
+  authToken?: string;
 }
 
 interface ExistingDiskTokens {
@@ -139,11 +236,11 @@ interface ExistingDiskTokens {
     port?: number;
     authToken?: string;
   };
-  machinesById: Map<string, string>;
+  machinesById: Map<string, ExistingDiskMachine>;
 }
 
 function readExistingDiskTokens(configPath: string): ExistingDiskTokens {
-  const result: ExistingDiskTokens = { machinesById: new Map<string, string>() };
+  const result: ExistingDiskTokens = { machinesById: new Map<string, ExistingDiskMachine>() };
   try {
     if (!existsSync(configPath)) return result;
     const raw = readFileSync(configPath, 'utf8');
@@ -169,18 +266,28 @@ function readExistingDiskTokens(configPath: string): ExistingDiskTokens {
       for (const entry of parsed.machines) {
         if (!entry || typeof entry !== 'object') continue;
         const rec = entry as Record<string, unknown>;
-        const id =
-          rec.id === LOCAL_MACHINE_ID || rec.kind === 'local'
-            ? LOCAL_MACHINE_ID
-            : typeof rec.id === 'string'
-              ? rec.id.trim()
-              : '';
+        const isLocal = rec.id === LOCAL_MACHINE_ID || rec.kind === 'local';
+        const id = isLocal
+          ? LOCAL_MACHINE_ID
+          : typeof rec.id === 'string'
+            ? rec.id.trim()
+            : '';
         const tok =
           typeof rec.authToken === 'string' && rec.authToken.trim()
             ? rec.authToken.trim()
             : undefined;
         if (id && tok) {
-          result.machinesById.set(id, tok);
+          result.machinesById.set(id, {
+            id,
+            kind: isLocal ? 'local' : typeof rec.kind === 'string' ? rec.kind : undefined,
+            host: typeof rec.host === 'string' ? rec.host.trim() : undefined,
+            port: parseValidPort(rec.port),
+            url: typeof rec.url === 'string' ? rec.url.trim().replace(/\/+$/, '') : undefined,
+            sshTarget: typeof rec.sshTarget === 'string' ? rec.sshTarget.trim() : undefined,
+            sshPort: parseValidPort(rec.sshPort),
+            remotePort: parseValidPort(rec.remotePort),
+            authToken: tok,
+          });
         }
       }
     }
@@ -208,6 +315,72 @@ function daemonMatchesDiskTarget(
   return currentHost === diskHost && currentPort === diskPort;
 }
 
+function machineMatchesDiskTarget(
+  machine: MachineProfile,
+  disk: ExistingDiskMachine | undefined,
+): boolean {
+  if (!disk?.authToken) return false;
+  if (disk.kind !== machine.kind) return false;
+  if (machine.kind === 'http') {
+    const currentUrl = machine.url.trim().replace(/\/+$/, '');
+    return Boolean(currentUrl) && currentUrl === (disk.url ?? '');
+  }
+  if (machine.kind === 'ssh') {
+    return (
+      machine.sshTarget.trim() === (disk.sshTarget ?? '') &&
+      (machine.sshPort ?? undefined) === (disk.sshPort ?? undefined) &&
+      (machine.remotePort ?? DEFAULT_DAEMON_PORT) === (disk.remotePort ?? DEFAULT_DAEMON_PORT)
+    );
+  }
+  const currentHost = machine.host?.trim() || DEFAULT_DAEMON_HOST;
+  const diskHost = disk.host || DEFAULT_DAEMON_HOST;
+  const currentPort = parseValidPort(machine.port) ?? DEFAULT_DAEMON_PORT;
+  const diskPort = disk.port ?? DEFAULT_DAEMON_PORT;
+  return currentHost === diskHost && currentPort === diskPort;
+}
+
+function machineMatchesDaemonTarget(machine: MachineProfile, daemon: DaemonTargetConfig): boolean {
+  if (daemon.mode === 'remote' && machine.kind === 'http') {
+    const currentUrl = machine.url.trim().replace(/\/+$/, '');
+    return Boolean(currentUrl) && currentUrl === (daemon.url ?? '').trim().replace(/\/+$/, '');
+  }
+  if (daemon.mode === 'local' && machine.kind === 'local') {
+    return (
+      (machine.host?.trim() || DEFAULT_DAEMON_HOST) === (daemon.host?.trim() || DEFAULT_DAEMON_HOST) &&
+      (parseValidPort(machine.port) ?? DEFAULT_DAEMON_PORT) ===
+        (parseValidPort(daemon.port) ?? DEFAULT_DAEMON_PORT)
+    );
+  }
+  return false;
+}
+
+function findMatchingMachineSnapshotForDaemon(
+  config: DesktopConfig,
+): EncryptedTokenSnapshot | undefined {
+  const daemonPlain = config.daemon.authToken?.trim();
+  if (!daemonPlain) return undefined;
+  for (const machine of config.machines) {
+    const snap = loadedEncryptedSnapshots.get(machine);
+    if (!snap || snap.plainText !== daemonPlain) continue;
+    if (machineMatchesDaemonTarget(machine, config.daemon)) {
+      return snap;
+    }
+  }
+  return undefined;
+}
+
+function findMatchingMachineUndecryptableForDaemon(config: DesktopConfig): string | undefined {
+  if (config.daemon.authToken?.trim()) return undefined;
+  for (const machine of config.machines) {
+    const cipher = loadedUndecryptableCiphertexts.get(machine);
+    if (!cipher) continue;
+    if (machineMatchesDaemonTarget(machine, config.daemon)) {
+      return cipher;
+    }
+  }
+  return undefined;
+}
+
 function prepareConfigForDisk(
   config: DesktopConfig,
   existingDisk: ExistingDiskTokens,
@@ -217,9 +390,12 @@ function prepareConfigForDisk(
     ? existingDisk.daemon?.authToken
     : undefined;
   const serializedDaemonToken = serializeAuthTokenForDisk(
+    config.daemon,
     config.daemon.authToken,
     daemonFallback,
     tokenCrypto,
+    findMatchingMachineSnapshotForDaemon(config),
+    findMatchingMachineUndecryptableForDaemon(config),
   );
   const daemon: DaemonTargetConfig = {
     ...config.daemon,
@@ -231,17 +407,21 @@ function prepareConfigForDisk(
   }
 
   const machines: MachineProfile[] = config.machines.map((machine) => {
-    let fallbackToken = existingDisk.machinesById.get(machine.id);
+    const diskEntry = existingDisk.machinesById.get(machine.id);
+    let fallbackToken = machineMatchesDiskTarget(machine, diskEntry)
+      ? diskEntry?.authToken
+      : undefined;
     if (
       !fallbackToken &&
       machine.id === MIGRATED_REMOTE_MACHINE_ID &&
       machine.kind === 'http' &&
       existingDisk.daemon?.mode === 'remote' &&
-      existingDisk.daemon.url === machine.url.replace(/\/+$/, '')
+      existingDisk.daemon.url === machine.url.trim().replace(/\/+$/, '')
     ) {
       fallbackToken = existingDisk.daemon.authToken;
     }
     const serializedToken = serializeAuthTokenForDisk(
+      machine,
       machine.authToken,
       fallbackToken,
       tokenCrypto,
@@ -390,13 +570,17 @@ export function normalizeDaemonTargetConfig(
     if (parsed.port && parseValidPort(parsed.port) === undefined) {
       throw new Error('Remote daemon port must be an integer between 1 and 65535.');
     }
-    return {
+    const result: DaemonTargetConfig = {
       mode: 'remote',
       url: rawUrl.replace(/\/+$/, ''),
       authToken,
       host: explicitHost || fallbackHost,
       port: explicitPort ?? fallbackPort,
     };
+    if (!authToken) {
+      explicitlyClearedTokenTargets.add(result);
+    }
+    return result;
   }
 
   let urlHost: string | undefined;
@@ -428,13 +612,17 @@ export function normalizeDaemonTargetConfig(
     }
   }
 
-  return {
+  const localResult: DaemonTargetConfig = {
     mode: 'local',
     url: undefined,
     authToken,
     host: explicitHost || urlHost || fallbackHost,
     port: explicitPort ?? urlPort ?? fallbackPort,
   };
+  if (!authToken) {
+    explicitlyClearedTokenTargets.add(localResult);
+  }
+  return localResult;
 }
 
 const MACHINE_ID_RE = /^[a-zA-Z0-9._-]{1,64}$/;
@@ -625,12 +813,11 @@ export function normalizeMachineSaveInput(
   };
 }
 
-function hasMachineConnectionChanged(
+function hasMachineTargetChanged(
   prev: MachineProfile | undefined,
   next: SshMachineProfile | HttpMachineProfile,
 ): boolean {
   if (!prev || prev.kind !== next.kind) return true;
-  if ((prev.authToken ?? undefined) !== (next.authToken ?? undefined)) return true;
   if (prev.kind === 'ssh' && next.kind === 'ssh') {
     return (
       prev.sshTarget !== next.sshTarget ||
@@ -642,6 +829,14 @@ function hasMachineConnectionChanged(
     return prev.url !== next.url;
   }
   return true;
+}
+
+function hasMachineConnectionChanged(
+  prev: MachineProfile | undefined,
+  next: SshMachineProfile | HttpMachineProfile,
+): boolean {
+  if (hasMachineTargetChanged(prev, next)) return true;
+  return (prev?.authToken ?? undefined) !== (next.authToken ?? undefined);
 }
 
 export interface UpsertMachineConfigResult {
@@ -660,6 +855,14 @@ export function upsertMachineInConfig(
   const existing = rawId ? current.machines.find((m) => m.id === rawId) : undefined;
   const normalized = normalizeMachineSaveInput(input, existing, existingIds);
 
+  const sameTarget = Boolean(existing && !hasMachineTargetChanged(existing, normalized));
+  if (!normalized.authToken) {
+    // Explicit machine save with empty/absent authToken clears any persisted ciphertext.
+    explicitlyClearedTokenTargets.add(normalized);
+  } else {
+    copyTokenMetadataIfUnchanged(existing, normalized, sameTarget, normalized.authToken);
+  }
+
   const nextMachines = existing
     ? current.machines.map((m) => (m.id === normalized.id ? normalized : m))
     : [...current.machines, normalized];
@@ -672,6 +875,11 @@ export function upsertMachineInConfig(
       url: normalized.url,
       authToken: normalized.authToken,
     };
+    if (!normalized.authToken) {
+      explicitlyClearedTokenTargets.add(nextDaemon);
+    } else {
+      copyTokenMetadataIfUnchanged(existing, nextDaemon, sameTarget, normalized.authToken);
+    }
   }
 
   return {
@@ -721,6 +929,9 @@ export function removeMachineFromConfig(
         authToken: localMachine?.authToken,
       }
     : current.daemon;
+  if (wasActive && localMachine) {
+    copyTokenMetadataIfUnchanged(localMachine, nextDaemon, true, nextDaemon.authToken);
+  }
 
   return {
     config: {
@@ -755,11 +966,24 @@ export function syncConfigWithLegacyDaemonTarget(
       port: nextTarget.port ?? localMachine?.port ?? DEFAULT_DAEMON_PORT,
       ...(nextTarget.authToken ? { authToken: nextTarget.authToken } : {}),
     };
+    const nextDaemon: DaemonTargetConfig = { ...nextTarget };
+    const sameLocalTarget = Boolean(
+      localMachine &&
+        localMachine.host === updatedLocal.host &&
+        localMachine.port === updatedLocal.port,
+    );
+    if (!nextTarget.authToken) {
+      explicitlyClearedTokenTargets.add(updatedLocal);
+      explicitlyClearedTokenTargets.add(nextDaemon);
+    } else {
+      copyTokenMetadataIfUnchanged(localMachine, updatedLocal, sameLocalTarget, updatedLocal.authToken);
+      copyTokenMetadataIfUnchanged(localMachine, nextDaemon, sameLocalTarget, nextDaemon.authToken);
+    }
     const remoteMachines = current.machines.filter((m) => m.id !== LOCAL_MACHINE_ID);
     return {
       config: {
         ...current,
-        daemon: nextTarget,
+        daemon: nextDaemon,
         machines: [updatedLocal, ...remoteMachines],
         activeMachineId: LOCAL_MACHINE_ID,
       },
@@ -793,6 +1017,18 @@ export function syncConfigWithLegacyDaemonTarget(
     delete nextHttp.authToken;
   }
 
+  const nextDaemon: DaemonTargetConfig = {
+    ...nextTarget,
+    url: normalizedUrl,
+  };
+  if (!nextTarget.authToken) {
+    explicitlyClearedTokenTargets.add(nextHttp);
+    explicitlyClearedTokenTargets.add(nextDaemon);
+  } else if (existingHttp) {
+    copyTokenMetadataIfUnchanged(existingHttp, nextHttp, true, nextHttp.authToken);
+    copyTokenMetadataIfUnchanged(existingHttp, nextDaemon, true, nextDaemon.authToken);
+  }
+
   const nextMachines = existingHttp
     ? current.machines.map((m) => (m.id === existingHttp.id ? nextHttp : m))
     : [...current.machines, nextHttp];
@@ -800,10 +1036,7 @@ export function syncConfigWithLegacyDaemonTarget(
   return {
     config: {
       ...current,
-      daemon: {
-        ...nextTarget,
-        url: normalizedUrl,
-      },
+      daemon: nextDaemon,
       machines: nextMachines,
       activeMachineId: nextHttp.id,
     },
@@ -815,10 +1048,14 @@ function parsePersistedMachines(
   rawMachines: unknown,
   rawActiveMachineId: unknown,
   daemon: DaemonTargetConfig,
+  decryptedDaemonToken: DecryptedTokenResult,
   tokenCrypto: TokenStorageCrypto,
 ): { machines: MachineProfile[]; activeMachineId: string; sawPlaintextToken: boolean } {
   let sawPlaintextToken = false;
   const defaultLocal = createLocalMachineProfile(daemon);
+  if (daemon.mode === 'local') {
+    recordDecryptedTokenMetadata(defaultLocal, decryptedDaemonToken);
+  }
 
   // Legacy desktop-config.json without `machines`: losslessly migrate active remote URL to an HTTP machine.
   if (!Array.isArray(rawMachines)) {
@@ -832,6 +1069,7 @@ function parsePersistedMachines(
           url: normalizedUrl,
           ...(daemon.authToken ? { authToken: daemon.authToken } : {}),
         };
+        recordDecryptedTokenMetadata(migrated, decryptedDaemonToken);
         return {
           machines: [defaultLocal, migrated],
           activeMachineId: migrated.id,
@@ -874,6 +1112,9 @@ function parsePersistedMachines(
           port: savedPort,
           ...(decryptedLocal.value ? { authToken: decryptedLocal.value } : {}),
         };
+        recordDecryptedTokenMetadata(localProfile, decryptedLocal);
+      } else if (!decryptedDaemonToken.sourceCiphertext && decryptedLocal.sourceCiphertext) {
+        recordDecryptedTokenMetadata(localProfile, decryptedLocal);
       }
       continue;
     }
@@ -904,6 +1145,7 @@ function parsePersistedMachines(
       if (typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt)) {
         normalized.updatedAt = candidate.updatedAt;
       }
+      recordDecryptedTokenMetadata(normalized, decryptedMachineToken);
       seenIds.add(normalized.id);
       remoteMachines.push(normalized);
     } catch {
@@ -1049,6 +1291,7 @@ export function loadDesktopConfig(
           ? Math.floor(daemonRaw.port)
           : DEFAULT_DAEMON_PORT,
     };
+    recordDecryptedTokenMetadata(daemon, decryptedDaemonToken);
 
     const winRaw = parsed.window ?? DEFAULT_WINDOW_STATE;
     const window: WindowBoundsState = {
@@ -1084,6 +1327,7 @@ export function loadDesktopConfig(
       parsed.machines,
       parsed.activeMachineId,
       daemon,
+      decryptedDaemonToken,
       tokenCrypto,
     );
 

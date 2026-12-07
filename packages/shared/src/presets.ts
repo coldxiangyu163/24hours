@@ -61,8 +61,8 @@ export const DEFAULT_CLI_ADAPTERS: Readonly<Record<KnownAdapterId, CliAdapterPre
     systemPromptConfigKey: 'developer_instructions',
     readOnlyArgs: ['-s', 'read-only'],
     // Empirically verified on codex-cli 0.169.0 (`codex --help` & `codex resume --help`):
-    // skips interactive approval prompts and sandbox restrictions for explicit autonomous Dev runs.
-    autoApproveArgs: ['--dangerously-bypass-approvals-and-sandbox'],
+    // skips interactive approval prompts without silently disabling Codex sandboxing.
+    autoApproveArgs: ['-a', 'never'],
     supportsHooks: true,
     supportsScopedSettingsHooks: false,
     supportsOscStatus: false,
