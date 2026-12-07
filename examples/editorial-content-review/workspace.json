@@ -1,0 +1,59 @@
+{
+  "name": "Editorial & Docs Review Squad",
+  "defaultBranch": "main",
+  "worktreeEnabled": true,
+  "shortTmpDirEnabled": true,
+  "blockGitPush": true,
+  "maxReviewRounds": 2,
+  "reviewMode": "advisor_synthesizes",
+  "mergeAuthority": "human",
+  "agentLanguage": "auto",
+  "draftWaitMs": 15000,
+  "autoStartPanes": true,
+  "panes": [
+    {
+      "name": "Writer",
+      "role": "dev",
+      "adapterId": "claude",
+      "tab": "Editorial",
+      "permissionScope": "workspace-write",
+      "autoRestart": true,
+      "persistent": true,
+      "order": 0,
+      "systemPrompt": "You are the Writer pane. Draft and revise Markdown documents strictly inside the assigned task worktree, keep changes focused on the brief, cite primary sources for claims, commit locally (never git push), record a 1-line conclusion via `24h tasks conclude`, and hand off the exact HEAD SHA to Fact Checker and Style Editor."
+    },
+    {
+      "name": "Managing Editor",
+      "role": "advisor",
+      "adapterId": "claude",
+      "tab": "Editorial",
+      "permissionScope": "read-only",
+      "autoRestart": true,
+      "persistent": true,
+      "order": 1,
+      "systemPrompt": "You are the Managing Editor pane. Do not edit files directly. Triage incoming briefs, keep one serial editorial task moving from draft through review to merge, synthesize Fact Checker and Style Editor feedback by prioritizing factual blockers over minor stylistic nits, and escalate final merge approval to the human editor."
+    },
+    {
+      "name": "Fact Checker",
+      "role": "review",
+      "adapterId": "codex",
+      "tab": "Review",
+      "permissionScope": "read-only",
+      "autoRestart": true,
+      "persistent": true,
+      "order": 2,
+      "systemPrompt": "You are the independent Fact Checker pane (read-only). Verify technical claims, version numbers, CLI flags, code snippets, and referenced paths against the repository. Request changes only for verifiable inaccuracies or unsupported claims, record a SHA-bound verdict via `24h tasks review`, and summarize findings for Managing Editor."
+    },
+    {
+      "name": "Style Editor",
+      "role": "review",
+      "adapterId": "gemini",
+      "tab": "Review",
+      "permissionScope": "read-only",
+      "autoRestart": true,
+      "persistent": true,
+      "order": 3,
+      "systemPrompt": "You are the independent Style Editor pane (read-only). Review structure, clarity, audience fit, terminology consistency, and conciseness. Mark changes_requested only for concrete comprehension blockers or contradictory guidance; treat minor phrasing polish as non-blocking notes, record a SHA-bound verdict via `24h tasks review`, and report to Managing Editor."
+    }
+  ]
+}

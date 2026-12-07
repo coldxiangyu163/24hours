@@ -27,6 +27,7 @@ import {
   DEFAULT_ADAPTER_PREFERENCES,
   arrangeAdapters,
 } from '../../utils/adapterPreferences';
+import { recommendSquadPaneAdapters } from '../../utils/cliRecommendation';
 import { ROLE_META, type DetectedAdapter } from '../../utils/format';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { toVerifyCommandConfigs } from '../../utils/verifyCommands';
@@ -277,19 +278,35 @@ export function WorkspaceCreatorForm({
 
   const selectedTemplate =
     availableTemplates.find((tmpl) => tmpl.id === templateId) ?? availableTemplates[0];
+  const cliRecommendation = useMemo(
+    () =>
+      recommendSquadPaneAdapters(
+        selectedTemplate?.panes ?? [],
+        adapters,
+        adapterPreferences,
+      ),
+    [selectedTemplate, adapters, adapterPreferences],
+  );
   const paneDrafts = useMemo(() => {
-    const fallback = orderedAdapters.find((a) => a.detected && a.id !== 'shell')?.id ?? 'shell';
-    return (selectedTemplate?.panes ?? []).map((pane, idx) => {
+    return cliRecommendation.panes.map((pane, idx) => {
       const override = paneOverrides.get(`${selectedTemplate?.id}/${idx}`);
-      if (override && (orderedAdapters.length === 0 || orderedAdapters.some((a) => a.id === override.adapterId))) {
+      if (
+        override &&
+        (orderedAdapters.length === 0 ||
+          orderedAdapters.some((a) => a.id === override.adapterId))
+      ) {
         return { ...pane, adapterId: override.adapterId, model: override.model };
       }
-      if (orderedAdapters.length === 0 || orderedAdapters.some((a) => a.id === pane.adapterId && a.detected)) {
-        return pane;
-      }
-      return { ...pane, adapterId: fallback, model: undefined };
+      return pane;
     });
-  }, [selectedTemplate, orderedAdapters, paneOverrides]);
+  }, [cliRecommendation.panes, selectedTemplate?.id, orderedAdapters, paneOverrides]);
+  const hasActiveTemplateOverrides = useMemo(() => {
+    const prefix = `${selectedTemplate?.id}/`;
+    for (const key of paneOverrides.keys()) {
+      if (key.startsWith(prefix)) return true;
+    }
+    return false;
+  }, [paneOverrides, selectedTemplate?.id]);
 
   const canBrowseDirectory = Boolean(
     typeof window !== 'undefined' && window.twentyFourHours?.pickDirectory,
@@ -343,6 +360,17 @@ export function WorkspaceCreatorForm({
     setPanesManuallyEdited(true);
     const key = `${selectedTemplate?.id}/${idx}`;
     setPaneOverrides((previous) => new Map(previous).set(key, override));
+  };
+
+  const handleResetCliRecommendation = () => {
+    const prefix = `${selectedTemplate?.id}/`;
+    setPaneOverrides((previous) => {
+      const next = new Map(previous);
+      for (const key of next.keys()) {
+        if (key.startsWith(prefix)) next.delete(key);
+      }
+      return next;
+    });
   };
 
   const trimmedRepoPath = repoPath.trim();
@@ -489,6 +517,42 @@ export function WorkspaceCreatorForm({
     },
     [adapterNameById, t],
   );
+
+  const recommendationNote = useMemo(() => {
+    if (useTrustedRepoPanes || hasActiveTemplateOverrides) return null;
+    const primaryCliId =
+      cliRecommendation.uniqueAssignedAgentIds[0] ??
+      cliRecommendation.detectedAgentIds[0];
+    switch (cliRecommendation.strategy) {
+      case 'heterogeneous':
+        return t('newWorkspace.recommendationHeterogeneous', {
+          count: cliRecommendation.uniqueAssignedAgentIds.length,
+        });
+      case 'single_cli':
+        return primaryCliId
+          ? t('newWorkspace.recommendationSingleCli', {
+              cli: resolvePaneRuntimeName(primaryCliId),
+            })
+          : null;
+      case 'single_role':
+        return primaryCliId
+          ? t('newWorkspace.recommendationSingleRole', {
+              cli: resolvePaneRuntimeName(primaryCliId),
+            })
+          : null;
+      case 'shell_fallback':
+        return t('newWorkspace.recommendationShellFallback');
+      case 'unscanned':
+      default:
+        return null;
+    }
+  }, [
+    useTrustedRepoPanes,
+    hasActiveTemplateOverrides,
+    cliRecommendation,
+    resolvePaneRuntimeName,
+    t,
+  ]);
 
   const selectedTemplateCopyKeys = selectedTemplate
     ? TEMPLATE_COPY_KEYS[selectedTemplate.id]
@@ -844,25 +908,35 @@ export function WorkspaceCreatorForm({
                 : t('newWorkspace.launchPreviewRepoPanesStopped')}
             </span>
           ) : (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-medium text-[var(--text-primary)]">
-                {autoStartPanes
-                  ? t('newWorkspace.launchPreviewStarting', { count: paneDrafts.length })
-                  : t('newWorkspace.launchPreviewStopped', { count: paneDrafts.length })}
-              </span>
-              {paneDrafts.map((pane, idx) => (
-                <span
-                  key={`${pane.role}-${pane.name}-${idx}`}
-                  data-testid="workspace-launch-preview-pane"
-                  className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.65625rem] text-[var(--text-primary)]"
-                >
-                  <CliBrandIcon id={pane.adapterId} size="xs" />
-                  <span className="font-semibold">{pane.name}</span>
-                  <span className="text-[var(--text-muted)]">
-                    ({resolvePaneRuntimeName(pane.adapterId)})
-                  </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-[var(--text-primary)]">
+                  {autoStartPanes
+                    ? t('newWorkspace.launchPreviewStarting', { count: paneDrafts.length })
+                    : t('newWorkspace.launchPreviewStopped', { count: paneDrafts.length })}
                 </span>
-              ))}
+                {paneDrafts.map((pane, idx) => (
+                  <span
+                    key={`${pane.role}-${pane.name}-${idx}`}
+                    data-testid="workspace-launch-preview-pane"
+                    className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.65625rem] text-[var(--text-primary)]"
+                  >
+                    <CliBrandIcon id={pane.adapterId} size="xs" />
+                    <span className="font-semibold">{pane.name}</span>
+                    <span className="text-[var(--text-muted)]">
+                      ({resolvePaneRuntimeName(pane.adapterId)})
+                    </span>
+                  </span>
+                ))}
+              </div>
+              {recommendationNote && (
+                <p
+                  data-testid="workspace-cli-recommendation-note"
+                  className="mt-1.5 text-[0.65625rem] text-[var(--text-muted)]"
+                >
+                  {recommendationNote}
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -958,11 +1032,23 @@ export function WorkspaceCreatorForm({
                 <div className="text-xs font-medium text-[var(--text-secondary)]">
                   {t('newWorkspace.roleCliMapping')}
                 </div>
-                <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
-                  {t('newWorkspace.detectedLocally', {
-                    count: adapters.filter((a) => a.detected).length,
-                  })}
-                </span>
+                <div className="flex items-center gap-2">
+                  {hasActiveTemplateOverrides && (
+                    <button
+                      type="button"
+                      data-testid="workspace-reset-cli-recommendation"
+                      onClick={handleResetCliRecommendation}
+                      className="focus-ring cursor-pointer text-[0.6875rem] font-medium text-[var(--accent-fg)] hover:underline"
+                    >
+                      {t('newWorkspace.recommendationReset')}
+                    </button>
+                  )}
+                  <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
+                    {t('newWorkspace.detectedLocally', {
+                      count: adapters.filter((a) => a.detected).length,
+                    })}
+                  </span>
+                </div>
               </div>
               <div className="space-y-2">
                 {paneDrafts.map((pane, idx) => {

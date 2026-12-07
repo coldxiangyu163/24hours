@@ -287,6 +287,14 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'newWorkspace.reviewMode.advisor_synthesizes': 'Advisor 综合',
   'newWorkspace.roleCliMapping': '角色 → 本地 CLI 运行时',
   'newWorkspace.detectedLocally': '本地已检测到 {count} 个',
+  'newWorkspace.recommendationHeterogeneous':
+    '已按本机检测到的 {count} 个 CLI 自动搭配异构开发与复核运行时。',
+  'newWorkspace.recommendationSingleCli':
+    '本机仅检测到 1 个 CLI（{cli}），已自动复用到各角色；安装第二个 CLI 后可开启异构复核。',
+  'newWorkspace.recommendationSingleRole': '已按本机可用 CLI 自动匹配 {cli}。',
+  'newWorkspace.recommendationShellFallback':
+    '本机暂未检测到编码 CLI，已自动回退交互式 Shell（可在下方随时修改）。',
+  'newWorkspace.recommendationReset': '恢复自动推荐',
   'newWorkspace.adapterReady': '已就绪',
   'newWorkspace.adapterNotFound': '未安装',
   'newWorkspace.cliRuntimeSrOnly': '{name} 的 CLI 运行时',

@@ -292,6 +292,14 @@ export const SHELL_EN = {
   'newWorkspace.reviewMode.advisor_synthesizes': 'advisor synthesizes',
   'newWorkspace.roleCliMapping': 'Role → Local CLI Runtime',
   'newWorkspace.detectedLocally': '{count} detected locally',
+  'newWorkspace.recommendationHeterogeneous':
+    'Auto-matched {count} local CLIs so Dev and Review use different runtimes.',
+  'newWorkspace.recommendationSingleCli':
+    '1 local CLI detected ({cli}) — reused across roles; install a second CLI anytime for cross-CLI review.',
+  'newWorkspace.recommendationSingleRole': 'Auto-matched {cli} from your local CLIs.',
+  'newWorkspace.recommendationShellFallback':
+    'No coding CLI detected locally — using Interactive Shell for now (editable below).',
+  'newWorkspace.recommendationReset': 'Reset to auto-match',
   'newWorkspace.adapterReady': 'ready',
   'newWorkspace.adapterNotFound': 'not found',
   'newWorkspace.cliRuntimeSrOnly': '{name} CLI runtime',
