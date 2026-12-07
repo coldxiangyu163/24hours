@@ -50,9 +50,6 @@ importers:
       '@24hours/shared':
         specifier: workspace:*
         version: link:../shared
-      '@xterm/addon-serialize':
-        specifier: ^0.14.0
-        version: 0.14.0
       '@xterm/headless':
         specifier: ^6.0.0
         version: 6.0.0
@@ -66,6 +63,9 @@ importers:
       '@types/ws':
         specifier: ^8.18.2
         version: 8.18.2
+      '@xterm/addon-serialize':
+        specifier: ^0.14.0
+        version: 0.14.0
 
   packages/electron:
     dependencies:

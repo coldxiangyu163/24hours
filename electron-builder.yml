@@ -46,12 +46,6 @@ files:
       - 'package.json'
       - 'lib-headless/xterm-headless.js'
       - 'lib-headless/xterm-headless.mjs'
-  - from: packages/daemon/node_modules/@xterm/addon-serialize
-    to: node_modules/@xterm/addon-serialize
-    filter:
-      - 'package.json'
-      - 'lib/addon-serialize.js'
-      - 'lib/addon-serialize.mjs'
   - from: packages/daemon/node_modules/ws
     to: node_modules/ws
     filter:
@@ -132,7 +126,7 @@ linux:
         - x64
         - arm64
   category: Development
-  maintainer: 24hours <dev@24hours.local>
+  maintainer: 24hours Contributors <maintainers@24hours.app>
   artifactName: '${productName}-${version}-linux-${arch}.${ext}'
   desktop:
     entry:

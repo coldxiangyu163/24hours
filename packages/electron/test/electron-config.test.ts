@@ -1,4 +1,5 @@
 import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1263,5 +1264,110 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
     );
     expect(nerdLicense).toMatch(/The MIT License/i);
     expect(nerdLicense).toMatch(/SIL OPEN FONT LICENSE Version 1\.1/i);
+  });
+
+  it('validates 3-platform CI & Release workflows, cleans addon-serialize from production packaging, and removes .local maintainer placeholder', () => {
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+    const rootRequire = createRequire(join(repoRoot, 'package.json'));
+    const ebRequire = createRequire(rootRequire.resolve('electron-builder'));
+    const ablRequire = createRequire(ebRequire.resolve('app-builder-lib'));
+    const yaml = ablRequire('js-yaml') as { load: (src: string) => unknown };
+
+    // 1. electron-builder.yml: no @xterm/addon-serialize mapping, no dev@24hours.local placeholder
+    const builderRaw = readFileSync(join(repoRoot, 'electron-builder.yml'), 'utf8');
+    expect(builderRaw).not.toContain('addon-serialize');
+    expect(builderRaw).not.toContain('dev@24hours.local');
+    const builderDoc = yaml.load(builderRaw) as {
+      files: Array<string | { from?: string; to?: string }>;
+      linux: { maintainer: string };
+    };
+    expect(
+      builderDoc.files.some(
+        (entry) => typeof entry === 'object' && entry?.from?.includes('addon-serialize'),
+      ),
+    ).toBe(false);
+    expect(builderDoc.linux.maintainer).toMatch(/^[^<>]+<[^<>\s@]+@[^<>\s@.]+\.[^<>\s@]+>$/);
+    expect(builderDoc.linux.maintainer).not.toMatch(/\.local\b/i);
+
+    // 2. packages/daemon/package.json: @xterm/addon-serialize moved out of production dependencies into devDependencies
+    const daemonPkg = JSON.parse(
+      readFileSync(join(repoRoot, 'packages/daemon/package.json'), 'utf8'),
+    ) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    expect(daemonPkg.dependencies?.['@xterm/addon-serialize']).toBeUndefined();
+    expect(daemonPkg.devDependencies?.['@xterm/addon-serialize']).toBeDefined();
+
+    // 3. .github/workflows/ci.yml: 3-platform matrix with fail-fast: false and 5-package verification
+    const ciRaw = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+    const ciDoc = yaml.load(ciRaw) as {
+      permissions: { contents: string };
+      jobs: {
+        verify: {
+          strategy: { 'fail-fast': boolean; matrix: { os: string[] } };
+          steps: Array<{ run?: string }>;
+        };
+      };
+    };
+    expect(ciDoc.permissions.contents).toBe('read');
+    expect(ciDoc.jobs.verify.strategy['fail-fast']).toBe(false);
+    expect(ciDoc.jobs.verify.strategy.matrix.os).toEqual([
+      'ubuntu-latest',
+      'macos-latest',
+      'windows-latest',
+    ]);
+    const ciRuns = ciDoc.jobs.verify.steps.map((s) => s.run ?? '').join('\n');
+    expect(ciRuns).toContain('pnpm install --frozen-lockfile');
+    expect(ciRuns).toContain('pnpm typecheck');
+    expect(ciRuns).toContain('pnpm test');
+    expect(ciRuns).toContain('pnpm build');
+
+    // 4. .github/workflows/release.yml: v* tag + workflow_dispatch, verify -> native-arch package (--publish never) -> SHA256SUMS + release job (contents: write)
+    const releaseRaw = readFileSync(join(repoRoot, '.github/workflows/release.yml'), 'utf8');
+    const releaseDoc = yaml.load(releaseRaw) as {
+      on: { push?: { tags?: string[] }; workflow_dispatch?: unknown };
+      permissions: { contents: string };
+      jobs: {
+        verify: { strategy: { 'fail-fast': boolean; matrix: { os: string[] } } };
+        package: {
+          needs: string;
+          strategy: {
+            'fail-fast': boolean;
+            matrix: { include: Array<{ os: string; artifact: string; builder_args: string }> };
+          };
+          steps: Array<{ run?: string }>;
+        };
+        release: {
+          needs: string;
+          permissions: { contents: string };
+          steps: Array<{ run?: string; if?: string }>;
+        };
+      };
+    };
+    expect(releaseDoc.on.push?.tags).toContain('v*');
+    expect('workflow_dispatch' in releaseDoc.on).toBe(true);
+    expect(releaseDoc.permissions.contents).toBe('read');
+    expect(releaseDoc.jobs.verify.strategy['fail-fast']).toBe(false);
+    expect(releaseDoc.jobs.verify.strategy.matrix.os).toEqual([
+      'ubuntu-latest',
+      'macos-latest',
+      'windows-latest',
+    ]);
+    expect(releaseDoc.jobs.package.needs).toBe('verify');
+    expect(releaseDoc.jobs.package.strategy['fail-fast']).toBe(false);
+    expect(releaseDoc.jobs.package.strategy.matrix.include).toEqual([
+      { os: 'ubuntu-latest', artifact: 'linux-x64', builder_args: '--linux AppImage deb --x64' },
+      { os: 'macos-latest', artifact: 'macos-arm64', builder_args: '--mac dmg zip --arm64' },
+      { os: 'windows-latest', artifact: 'windows-x64', builder_args: '--win nsis zip --x64' },
+    ]);
+    const packageRuns = releaseDoc.jobs.package.steps.map((s) => s.run ?? '').join('\n');
+    expect(packageRuns).toContain('electron-builder');
+    expect(packageRuns).toContain('--publish never');
+    expect(releaseDoc.jobs.release.needs).toBe('package');
+    expect(releaseDoc.jobs.release.permissions.contents).toBe('write');
+    const releaseRuns = releaseDoc.jobs.release.steps.map((s) => s.run ?? '').join('\n');
+    expect(releaseRuns).toContain('SHA256SUMS.txt');
+    expect(releaseRuns).toContain('gh release');
   });
 });
