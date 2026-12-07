@@ -681,11 +681,13 @@ describe('GitHub PR export bypass (offline mocked runner + dual-layer managed-pa
       }
     });
 
-    // Simulate leaked pane guard env & GH_REPO hijack in parent process to verify PrExporter strips them
+    // Simulate leaked pane guard env, GH_REPO hijack, & enterprise GH_HOST in parent process
     const prevBlock = process.env[HOOK_ENV_VARS.BLOCK_PUSH];
     const prevGhRepo = process.env.GH_REPO;
+    const prevGhHost = process.env.GH_HOST;
     process.env[HOOK_ENV_VARS.BLOCK_PUSH] = '1';
     process.env.GH_REPO = 'hijacked-org/hijacked-repo';
+    process.env.GH_HOST = 'ghe.enterprise.internal';
     try {
       const exportUrl = `${daemon.url}${API_ROUTES.taskExportPr(workspace.id, task.id)}`;
 
@@ -749,10 +751,11 @@ describe('GitHub PR export bypass (offline mocked runner + dual-layer managed-pa
         `refs/heads/${branchName}`,
       );
 
-      // Verify gh pr list & gh pr create include --repo acme/demo and pass body over stdin (--body-file -)
+      // Verify gh pr list & gh pr create include full-host --repo github.com/acme/demo
+      // (immune to GH_HOST=ghe.enterprise.internal) and pass body over stdin (--body-file -)
       const listCmd = mock.commands.find((c) => c.args[0] === 'pr' && c.args[1] === 'list');
       expect(listCmd?.args).toContain('--repo');
-      expect(listCmd?.args).toContain('acme/demo');
+      expect(listCmd?.args).toContain('github.com/acme/demo');
 
       const createCmd = mock.commands.find((c) => c.args[0] === 'pr' && c.args[1] === 'create');
       expect(createCmd).toBeDefined();
@@ -760,7 +763,7 @@ describe('GitHub PR export bypass (offline mocked runner + dual-layer managed-pa
         'pr',
         'create',
         '--repo',
-        'acme/demo',
+        'github.com/acme/demo',
         '--base',
         'main',
         '--head',
@@ -824,6 +827,11 @@ describe('GitHub PR export bypass (offline mocked runner + dual-layer managed-pa
         delete process.env.GH_REPO;
       } else {
         process.env.GH_REPO = prevGhRepo;
+      }
+      if (prevGhHost === undefined) {
+        delete process.env.GH_HOST;
+      } else {
+        process.env.GH_HOST = prevGhHost;
       }
       wsClient.close();
     }
@@ -911,11 +919,11 @@ describe('GitHub PR export bypass (offline mocked runner + dual-layer managed-pa
     expect(daemon.store.getTask(task.id)?.prUrl).toBe('https://github.com/acme/demo/pull/105');
   });
 
-  it('parses GitHub/GHE remote slugs safely and passes --repo to gh pr list/create/view across multi-remote setups', async () => {
-    expect(parseGitHubRepoSlug('https://github.com/acme/demo.git')).toBe('acme/demo');
-    expect(parseGitHubRepoSlug('https://<redacted>@github.com/acme/demo')).toBe('acme/demo');
-    expect(parseGitHubRepoSlug('ssh://git@github.com:22/acme/demo.git')).toBe('acme/demo');
-    expect(parseGitHubRepoSlug('git@github.com:acme/demo.git')).toBe('acme/demo');
+  it('parses GitHub/GHE remote slugs safely with explicit host and passes --repo to gh pr list/create/view across multi-remote setups', async () => {
+    expect(parseGitHubRepoSlug('https://github.com/acme/demo.git')).toBe('github.com/acme/demo');
+    expect(parseGitHubRepoSlug('https://<redacted>@github.com/acme/demo')).toBe('github.com/acme/demo');
+    expect(parseGitHubRepoSlug('ssh://git@github.com:22/acme/demo.git')).toBe('github.com/acme/demo');
+    expect(parseGitHubRepoSlug('git@github.com:acme/demo.git')).toBe('github.com/acme/demo');
     expect(parseGitHubRepoSlug('https://ghe.internal.example/org-1/repo.app.git')).toBe(
       'ghe.internal.example/org-1/repo.app',
     );
@@ -1267,6 +1275,35 @@ describe('GitHub PR export bypass (offline mocked runner + dual-layer managed-pa
     expect(missingExport.status).toBe(400);
     expect((await missingExport.json()) as { error: { code: string } }).toMatchObject({
       error: { code: 'BASE_BRANCH_NOT_FOUND' },
+    });
+    expect(mock.commands.some((c) => c.args[0] === 'push')).toBe(false);
+
+    // 3. Even when baseBranch === defaultBranch ('main'), refs/remotes/<selectedRemote>/main
+    //    overrides a stale local refs/heads/main (when remote already includes headSha -> aheadCount=0 & 409)
+    git(workspace.repoPath, ['update-ref', 'refs/remotes/origin/main', headSha]);
+    const remoteMainPreview = (
+      await (await fetch(`${previewUrl}?remote=origin&base=main`)).json()
+    ) as PrPreviewResponse;
+    expect(remoteMainPreview.preview.baseBranch).toBe('main');
+    expect(remoteMainPreview.preview.aheadCount).toBe(0);
+    expect(remoteMainPreview.preview.behindCount).toBe(0);
+    expect(remoteMainPreview.preview.canExport).toBe(false);
+    expect(remoteMainPreview.preview.canExportDraft).toBe(false);
+
+    mock.commands.length = 0;
+    const remoteMainExport = await fetch(exportUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expectedHeadSha: headSha,
+        confirmHumanApproval: true,
+        remote: 'origin',
+        baseBranch: 'main',
+      }),
+    });
+    expect(remoteMainExport.status).toBe(409);
+    expect((await remoteMainExport.json()) as { error: { code: string } }).toMatchObject({
+      error: { code: 'NO_COMMITS_AHEAD' },
     });
     expect(mock.commands.some((c) => c.args[0] === 'push')).toBe(false);
   });

@@ -144,9 +144,10 @@ const REPO_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /**
  * Parses a Git remote URL (HTTPS, HTTP, ssh://, or SCP `git@host:owner/repo(.git)`)
- * into a validated `gh --repo` slug (`OWNER/REPO` for github.com, or `HOST/OWNER/REPO`
- * for GitHub Enterprise hosts). Rejects `-`-prefixed segments, traversal, query strings,
- * and local paths to prevent option injection or wrong-repository targeting.
+ * into a validated full-host `gh --repo` slug (`HOST/OWNER/REPO`, including `github.com/OWNER/REPO`
+ * so `GH_HOST` in the environment can never hijack target host resolution). Rejects `-`-prefixed
+ * segments, traversal, query strings, and local paths to prevent option injection or
+ * wrong-repository targeting.
  */
 export function parseGitHubRepoSlug(remoteUrl?: string): string | undefined {
   if (!remoteUrl) return undefined;
@@ -208,7 +209,7 @@ export function parseGitHubRepoSlug(remoteUrl?: string): string | undefined {
     return undefined;
   }
 
-  return host === 'github.com' ? `${owner}/${repo}` : `${host}/${owner}/${repo}`;
+  return `${host}/${owner}/${repo}`;
 }
 
 interface ParsedGhPrRecord {
@@ -466,10 +467,11 @@ export class PrExporter {
     headSha: string,
     baseBranch: string,
     remote?: string,
+    remoteOnly = false,
   ): Promise<{ aheadCount: number; behindCount: number; resolvedRef: string } | undefined> {
     const candidates = [
       ...(remote ? [`refs/remotes/${remote}/${baseBranch}`] : []),
-      `refs/heads/${baseBranch}`,
+      ...(!remoteOnly ? [`refs/heads/${baseBranch}`] : []),
     ];
     let resolvedRef: string | undefined;
     for (const candidate of candidates) {
@@ -603,6 +605,18 @@ export class PrExporter {
         aheadCount = 0;
         behindCount = 0;
         customBaseMissingBlocker = `BASE_BRANCH_NOT_FOUND: Base branch "${baseBranch}" was not found under ${defaultRemote ?? 'origin'}/${baseBranch} or locally. Fetch the remote branch or choose an existing base branch.`;
+      }
+    } else if (defaultRemote) {
+      const remoteDefaultCounts = await this.computeAheadBehindForBase(
+        workspace.repoPath,
+        mergePreview.headSha,
+        baseBranch,
+        defaultRemote,
+        true,
+      );
+      if (remoteDefaultCounts) {
+        aheadCount = remoteDefaultCounts.aheadCount;
+        behindCount = remoteDefaultCounts.behindCount;
       }
     }
 
