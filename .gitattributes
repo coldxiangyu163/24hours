@@ -1,0 +1,39 @@
+# Default text handling: normalize line endings on commit
+* text=auto
+
+# POSIX shell scripts must always check out with LF across all platforms
+*.sh text eol=lf
+
+# Keep source, styles, markup, config, workflow, and docs LF for deterministic tooling & tests
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.svg text eol=lf
+
+# Windows batch scripts keep CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.exe binary
+*.dmg binary
+*.AppImage binary

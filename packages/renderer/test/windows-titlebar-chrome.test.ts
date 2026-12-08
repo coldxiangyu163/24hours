@@ -604,7 +604,7 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     }
 
     // CSS contract check for LTR/RTL env() insets, unified 40px height lock across uiFontSize 11..18, visible 4px scrollbar budget, and drawer top offset
-    const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
+    const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8').replace(/\r\n/g, '\n');
     expect(css).toContain('.win-titlebar-drag');
     expect(css).toContain('.shell-titlebar-header');
     expect(css).toContain('.win-titlebar-header');
