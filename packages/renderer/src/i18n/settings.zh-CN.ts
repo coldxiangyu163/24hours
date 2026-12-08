@@ -526,6 +526,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.squad.fieldAdapter': 'CLI 适配器',
   'settings.squad.fieldModel': '模型覆盖',
   'settings.squad.adapterDefault': '使用适配器默认',
+  'settings.squad.adapterDefaultLabel': '适配器默认',
   'settings.squad.fieldPermissionScope': '权限范围',
   'settings.squad.fieldTabGroup': '标签分组',
   'settings.squad.fieldTabPlaceholder': '默认分组',

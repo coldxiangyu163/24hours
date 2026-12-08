@@ -550,6 +550,7 @@ export const SETTINGS_EN = {
   'settings.squad.fieldAdapter': 'CLI Adapter',
   'settings.squad.fieldModel': 'Model Override',
   'settings.squad.adapterDefault': 'Adapter default',
+  'settings.squad.adapterDefaultLabel': 'Adapter default',
   'settings.squad.fieldPermissionScope': 'Permission Scope',
   'settings.squad.fieldTabGroup': 'Tab Group',
   'settings.squad.fieldTabPlaceholder': 'Default tab',

@@ -766,4 +766,74 @@ describe('workspace pane model overrides', () => {
       }),
     );
   });
+
+  it('shows subtle Adapter default / 适配器默认 label for non-shell panes without model override while keeping explicit models and shell unchanged', async () => {
+    const wsWithRuntimeCases: WorkspaceConfig = {
+      ...workspace,
+      panes: [
+        {
+          ...workspace.panes[0]!,
+          id: 'explicit',
+          name: 'Explicit',
+          adapterId: 'claude',
+          model: 'claude-opus-4-6',
+          order: 0,
+        },
+        {
+          ...workspace.panes[0]!,
+          id: 'default-agent',
+          name: 'Default Agent',
+          adapterId: 'codex',
+          model: undefined,
+          command: '/usr/local/bin/codex',
+          order: 1,
+        },
+        {
+          ...workspace.panes[0]!,
+          id: 'blank-model',
+          name: 'Blank Model',
+          adapterId: 'gemini',
+          model: '   ',
+          order: 2,
+        },
+        {
+          ...workspace.panes[1]!,
+          id: 'shell-pane',
+          name: 'Shell',
+          adapterId: 'shell',
+          model: undefined,
+          order: 3,
+        },
+      ],
+    };
+
+    for (const [locale, expectedDefault] of [
+      ['en', 'Adapter default'],
+      ['zh-CN', '适配器默认'],
+    ] as const) {
+      useAppStore.setState({ locale, activeWorkspace: wsWithRuntimeCases });
+      await mount(createElement(SquadSection));
+
+      const explicitEl = field('squad-pane-runtime-explicit');
+      expect(explicitEl.textContent).toBe('claude · claude-opus-4-6');
+      expect(explicitEl.getAttribute('title')).toBe('claude · claude-opus-4-6');
+      expect(explicitEl.querySelector('.text-\\[var\\(--text-faint\\)\\]')).toBeNull();
+
+      const defaultEl = field('squad-pane-runtime-default-agent');
+      expect(defaultEl.textContent).toBe(`codex · ${expectedDefault}`);
+      expect(defaultEl.getAttribute('title')).toBe(`codex · ${expectedDefault} · cmd: /usr/local/bin/codex`);
+      const faintLabel = defaultEl.querySelector('.text-\\[var\\(--text-faint\\)\\]');
+      expect(faintLabel?.textContent).toBe(` · ${expectedDefault}`);
+
+      const blankEl = field('squad-pane-runtime-blank-model');
+      expect(blankEl.textContent).toBe(`gemini · ${expectedDefault}`);
+      expect(blankEl.getAttribute('title')).toBe(`gemini · ${expectedDefault}`);
+      expect(blankEl.querySelector('.text-\\[var\\(--text-faint\\)\\]')?.textContent).toBe(` · ${expectedDefault}`);
+
+      const shellEl = field('squad-pane-runtime-shell-pane');
+      expect(shellEl.textContent).toBe('shell');
+      expect(shellEl.getAttribute('title')).toBe('shell');
+      expect(shellEl.querySelector('.text-\\[var\\(--text-faint\\)\\]')).toBeNull();
+    }
+  });
 });

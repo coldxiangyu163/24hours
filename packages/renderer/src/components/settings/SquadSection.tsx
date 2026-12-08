@@ -917,7 +917,16 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                 })
               : undefined;
 
-          const runtimeLabel = `${pane.adapterId}${pane.model ? ` · ${pane.model}` : ''}`;
+          const explicitModel = pane.model?.trim() ?? '';
+          const defaultModelLabel =
+            pane.adapterId !== 'shell' && !explicitModel
+              ? t('settings.squad.adapterDefaultLabel')
+              : '';
+          const runtimeLabel = explicitModel
+            ? `${pane.adapterId} · ${explicitModel}`
+            : defaultModelLabel
+              ? `${pane.adapterId} · ${defaultModelLabel}`
+              : pane.adapterId;
           const scopeParts: string[] = [pane.permissionScope];
           if (pane.tab) scopeParts.push(t('settings.squad.tabTag', { tab: pane.tab }));
           if (envCount > 0) scopeParts.push(t('settings.squad.envTag', { count: envCount }));
@@ -995,13 +1004,23 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                 {/* Col 2: Runtime & Model */}
                 <div className="col-span-2 min-w-0 pl-12 @[45rem]:col-span-1 @[45rem]:pl-0">
                   <span
+                    data-testid={`squad-pane-runtime-${pane.id}`}
                     className="font-mono-code inline-flex max-w-full items-center gap-1.5 text-[0.6875rem] text-[var(--text-secondary)]"
                     title={
                       pane.command ? `${runtimeLabel} · cmd: ${pane.command}` : runtimeLabel
                     }
                   >
                     <CliBrandIcon id={pane.adapterId} size="xs" />
-                    <span className="truncate">{runtimeLabel}</span>
+                    <span className="truncate">
+                      {pane.adapterId}
+                      {explicitModel ? (
+                        ` · ${explicitModel}`
+                      ) : defaultModelLabel ? (
+                        <span className="font-sans text-[var(--text-faint)]">
+                          {` · ${defaultModelLabel}`}
+                        </span>
+                      ) : null}
+                    </span>
                   </span>
                 </div>
 
