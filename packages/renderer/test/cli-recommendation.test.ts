@@ -195,24 +195,24 @@ describe('WorkspaceCreatorForm smart CLI recommendation UI', () => {
       await act(async () => {
         host.querySelector<HTMLButtonElement>('[data-testid="workspace-customize-toggle"]')!.click();
       });
-      const devSelect = host.querySelector<HTMLSelectElement>('[data-testid="role-adapter-dev"]')!;
-      const reviewSelect = host.querySelector<HTMLSelectElement>('[data-testid="role-adapter-review"]')!;
-      expect(devSelect.value).toBe('claude');
-      expect(reviewSelect.value).toBe('gemini');
+      const devSelect = host.querySelector<HTMLButtonElement>('[data-testid="role-adapter-dev"]')!;
+      const reviewSelect = host.querySelector<HTMLButtonElement>('[data-testid="role-adapter-review"]')!;
+      expect(devSelect.dataset.value).toBe('claude');
+      expect(reviewSelect.dataset.value).toBe('gemini');
 
       // Manual override hides recommendation note and exposes reset button
+      await act(async () => reviewSelect.click());
       await act(async () => {
-        reviewSelect.value = 'claude';
-        reviewSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        document.querySelector<HTMLElement>('[data-testid="role-adapter-review-option-claude"]')!.click();
       });
-      expect(reviewSelect.value).toBe('claude');
+      expect(reviewSelect.dataset.value).toBe('claude');
       expect(host.querySelector('[data-testid="workspace-cli-recommendation-note"]')).toBeNull();
       const resetBtn = host.querySelector<HTMLButtonElement>('[data-testid="workspace-reset-cli-recommendation"]')!;
       expect(resetBtn).not.toBeNull();
 
       // Clicking reset restores heterogeneous auto-match
       await act(async () => resetBtn.click());
-      expect(reviewSelect.value).toBe('gemini');
+      expect(reviewSelect.dataset.value).toBe('gemini');
       expect(host.querySelector('[data-testid="workspace-cli-recommendation-note"]')).not.toBeNull();
 
       // Trusted repo panes still take precedence over auto-recommended template panes

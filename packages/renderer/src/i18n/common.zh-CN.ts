@@ -89,6 +89,14 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'modelPicker.invalid': '自定义 ID 仅限可打印字符，不能含空白或以连字符开头。',
   'modelPicker.error': '无法从守护进程加载模型，请刷新重试。',
 
+  // CliAdapterPicker
+  'cliPicker.groupDetected': '已检测',
+  'cliPicker.groupMissing': '未安装',
+  'cliPicker.notInstalled': '未安装',
+  'cliPicker.ready': '已就绪',
+  'cliPicker.pinned': '置顶',
+  'cliPicker.unlisted': '不在适配器列表',
+
   // Desktop notifications (appStore.ts)
   'notif.paneWaitingInputTitle': '{name} 等待输入',
   'notif.paneWaitingInputFallbackBody': '交互式终端需要你输入或确认。',

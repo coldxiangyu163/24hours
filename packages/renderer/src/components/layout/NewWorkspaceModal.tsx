@@ -29,6 +29,7 @@ import {
 } from '../../utils/adapterPreferences';
 import { recommendSquadPaneAdapters } from '../../utils/cliRecommendation';
 import { ROLE_META, type DetectedAdapter } from '../../utils/format';
+import { CliAdapterPicker, type CliAdapterPickerOption } from '../common/CliAdapterPicker';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { toVerifyCommandConfigs } from '../../utils/verifyCommands';
 import { ModalShell } from '../common/ModalShell';
@@ -127,6 +128,17 @@ export function cleanAdapterVersion(
   return v || null;
 }
 
+const FALLBACK_PICKER_ADAPTERS: readonly CliAdapterPickerOption[] = [
+  { id: 'claude', name: 'Claude Code' },
+  { id: 'codex', name: 'Codex CLI' },
+  { id: 'agy', name: 'Antigravity CLI (agy)' },
+  { id: 'omp', name: 'Oh My Pi (omp)' },
+  { id: 'opencode', name: 'OpenCode' },
+  { id: 'gemini', name: 'Gemini CLI' },
+  { id: 'pi', name: 'Pi Agent' },
+  { id: 'shell', name: 'Interactive Shell' },
+];
+
 export function formatAdapterOptionLabel(
   adapter: Pick<DetectedAdapter, 'id' | 'name' | 'version' | 'detected'>,
   locale: Locale = 'en',
@@ -156,6 +168,15 @@ export function WorkspaceCreatorForm({
   const orderedAdapters = useMemo(
     () => arrangeAdapters(adapters, adapterPreferences).pickerOrder,
     [adapters, adapterPreferences],
+  );
+  // Adapter detection may still be loading; keep the built-in runtimes selectable meanwhile.
+  const pickerAdapters = useMemo<readonly CliAdapterPickerOption[]>(
+    () => orderedAdapters.length > 0
+      ? orderedAdapters
+      : FALLBACK_PICKER_ADAPTERS.map((adapter) => adapter.id === 'shell'
+        ? { ...adapter, name: t('newWorkspace.interactiveShell') }
+        : adapter),
+    [orderedAdapters, t],
   );
   const templates = useAppStore((s) => s.templates);
   const createWorkspace = useAppStore((s) => s.createWorkspace);
@@ -1083,39 +1104,18 @@ export function WorkspaceCreatorForm({
                         <label htmlFor={adapterFieldId} className="sr-only">
                           {t('newWorkspace.cliRuntimeSrOnly', { name: pane.name })}
                         </label>
-                        <div className="flex items-center gap-1.5">
-                          <CliBrandIcon id={pane.adapterId} size="sm" framed />
-                          <select
-                            id={adapterFieldId}
-                            name={`paneAdapter-${idx}`}
-                            data-testid={`role-adapter-${roleSuffix}`}
-                            value={pane.adapterId}
-                            onChange={(e) => {
-                              const adapterId = e.target.value;
-                              if (adapterId !== pane.adapterId) handlePaneOverride(idx, { adapterId });
-                            }}
-                            className="min-w-0 flex-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
-                          >
-                            {orderedAdapters.length > 0 ? (
-                              orderedAdapters.map((a) => (
-                                <option key={a.id} value={a.id}>
-                                  {formatAdapterOptionLabel(a, locale)}
-                                </option>
-                              ))
-                            ) : (
-                              <>
-                                <option value="claude">Claude Code</option>
-                                <option value="codex">Codex CLI</option>
-                                <option value="agy">Antigravity CLI (agy)</option>
-                                <option value="omp">Oh My Pi (omp)</option>
-                                <option value="opencode">OpenCode</option>
-                                <option value="gemini">Gemini CLI</option>
-                                <option value="pi">Pi Agent</option>
-                                <option value="shell">{t('newWorkspace.interactiveShell')}</option>
-                              </>
-                            )}
-                          </select>
-                        </div>
+                        <CliAdapterPicker
+                          id={adapterFieldId}
+                          name={`paneAdapter-${idx}`}
+                          testId={`role-adapter-${roleSuffix}`}
+                          label={t('newWorkspace.cliRuntimeSrOnly', { name: pane.name })}
+                          value={pane.adapterId}
+                          adapters={pickerAdapters}
+                          pinnedIds={adapterPreferences.pinnedIds}
+                          onChange={(adapterId) => {
+                            if (adapterId !== pane.adapterId) handlePaneOverride(idx, { adapterId });
+                          }}
+                        />
                       </div>
 
                       <div className="min-w-0 @[33rem]:col-span-4">

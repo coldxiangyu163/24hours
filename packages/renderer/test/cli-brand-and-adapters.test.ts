@@ -256,16 +256,30 @@ describe('CliBrandIcon, adapterPreferences, AdaptersSection workbench & CliInsta
     act(() => root.render(createElement(SquadSection)));
     expect(host.querySelector('[data-testid="squad-pane-pane-dev"] [data-cli-icon="claude"]')).not.toBeNull();
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="add-pane-button"]')!.click());
-    const squadSelect = host.querySelector<HTMLSelectElement>('[data-testid="pane-form-adapter"]')!;
-    expect([...squadSelect.options].map((o) => o.value)).toEqual(['codex', 'agy', 'claude', 'opencode', 'shell']);
-    expect(squadSelect.value).toBe('codex');
+    const squadPicker = host.querySelector<HTMLButtonElement>('[data-testid="pane-form-adapter"]')!;
+    expect(squadPicker.getAttribute('role')).toBe('combobox');
+    expect(squadPicker.dataset.value).toBe('codex');
+    expect(squadPicker.querySelector('[data-cli-icon="codex"]')).not.toBeNull();
+    act(() => squadPicker.click());
+    const squadOptions = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+    // Detected runtimes keep pickerOrder (pinned codex/agy first; hidden shell last), then not-installed ones.
+    expect(squadOptions.map((o) => o.dataset.value)).toEqual(['codex', 'agy', 'claude', 'shell', 'opencode']);
+    expect(squadOptions.map((o) => o.querySelector('[data-cli-icon]')?.getAttribute('data-cli-icon'))).toEqual([
+      'codex', 'agy', 'claude', 'shell', 'opencode',
+    ]);
+    expect(document.querySelector('[data-cli-picker-pinned="codex"]')).not.toBeNull();
+    expect(document.querySelector('[data-cli-picker-pinned="claude"]')).toBeNull();
+    act(() => squadPicker.click());
 
     act(() => root.unmount());
     root = createRoot(host);
     act(() => root.render(createElement(NewWorkspaceModal)));
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="workspace-customize-toggle"]')!.click());
-    const wsSelect = document.body.querySelector<HTMLSelectElement>('[data-testid="role-adapter-dev"]')!;
-    expect([...wsSelect.options].map((o) => o.value)).toEqual(['codex', 'agy', 'claude', 'opencode', 'shell']);
+    const wsPicker = document.body.querySelector<HTMLButtonElement>('[data-testid="role-adapter-dev"]')!;
+    act(() => wsPicker.click());
+    expect([...document.querySelectorAll<HTMLElement>('[role="option"]')].map((o) => o.dataset.value)).toEqual([
+      'codex', 'agy', 'claude', 'shell', 'opencode',
+    ]);
   });
 
   it('supports in-place progressive details, capability explanations, pin/reorder/hide/restore, search, and clean accessibility in AdaptersSection', () => {

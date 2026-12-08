@@ -87,6 +87,14 @@ export const COMMON_EN = {
   'modelPicker.invalid': 'Custom IDs use printable characters without whitespace or a leading hyphen.',
   'modelPicker.error': 'Could not load models from the daemon. Refresh to try again.',
 
+  // CliAdapterPicker
+  'cliPicker.groupDetected': 'Detected',
+  'cliPicker.groupMissing': 'Not installed',
+  'cliPicker.notInstalled': 'Not installed',
+  'cliPicker.ready': 'Ready',
+  'cliPicker.pinned': 'Pinned',
+  'cliPicker.unlisted': 'Not in adapter list',
+
   // Desktop notifications (appStore.ts)
   'notif.paneWaitingInputTitle': '{name} waiting for input',
   'notif.paneWaitingInputFallbackBody': 'Interactive pane requires your input.',

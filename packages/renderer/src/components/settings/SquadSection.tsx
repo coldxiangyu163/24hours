@@ -31,10 +31,10 @@ import {
   ROLE_META,
   type DetectedAdapter,
 } from '../../utils/format';
+import { CliAdapterPicker } from '../common/CliAdapterPicker';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { ModelCombobox } from '../common/ModelCombobox';
 import { Switch } from '../common/Switch';
-import { formatCompactAdapterVersion } from '../common/formatVersion';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { useSettingsDraftGuard } from './useSettingsDraftGuard';
 
@@ -97,21 +97,13 @@ export function suggestSmartTabForRole(
   return '';
 }
 
-function formatAdapterSelectLabel(adapter: DetectedAdapter): string {
-  const glyph = adapter.detected ? '● ' : '○ ';
-  const ver = formatCompactAdapterVersion(adapter.name, adapter.version);
-  if (ver) {
-    return `${glyph}${adapter.name} · ${ver}`;
-  }
-  return `${glyph}${adapter.name} (${adapter.id})`;
-}
-
 interface PaneInlineEditorProps {
   mode: 'new' | 'edit';
   existingPanes: readonly PaneConfig[];
   form: PaneFormState;
   setForm: (next: PaneFormState) => void;
   adapters: readonly DetectedAdapter[];
+  pinnedAdapterIds: readonly string[];
   advancedOpen: boolean;
   setAdvancedOpen: (open: boolean) => void;
   formError: string | null;
@@ -129,6 +121,7 @@ function PaneInlineEditor({
   form,
   setForm,
   adapters,
+  pinnedAdapterIds,
   advancedOpen,
   setAdvancedOpen,
   formError,
@@ -256,39 +249,29 @@ function PaneInlineEditor({
             <label htmlFor="pane-edit-adapter" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
               {t('settings.squad.fieldAdapter')}
             </label>
-            <div className="flex items-center gap-2">
-              <CliBrandIcon id={form.adapterId} size="sm" framed />
-              <select
-                id="pane-edit-adapter"
-                data-testid="pane-form-adapter"
-                value={form.adapterId}
-                onChange={(e) => {
-                  const adapterId = e.target.value;
-                  if (adapterId !== form.adapterId) {
-                    const nextAdapter = adapters.find((a) => a.id === adapterId);
-                    const nextArgs =
-                      nextAdapter?.autoApproveArgs !== undefined
-                        ? nextAdapter.autoApproveArgs
-                        : getAdapterPreset(adapterId)?.autoApproveArgs;
-                    const nextSupportsAutoApprove = Boolean(nextArgs && nextArgs.length > 0);
-                    setForm({
-                      ...form,
-                      adapterId,
-                      model: '',
-                      ...(nextSupportsAutoApprove ? {} : { autoApprove: false }),
-                    });
-                  }
-                }}
-                className={`${INPUT_CLASS} min-w-0 flex-1`}
-              >
-                {!adapters.some((adapter) => adapter.id === form.adapterId) && <option value={form.adapterId}>{form.adapterId}</option>}
-                {adapters.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {formatAdapterSelectLabel(a)}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <CliAdapterPicker
+              id="pane-edit-adapter"
+              testId="pane-form-adapter"
+              label={t('settings.squad.fieldAdapter')}
+              value={form.adapterId}
+              adapters={adapters}
+              pinnedIds={pinnedAdapterIds}
+              onChange={(adapterId) => {
+                if (adapterId === form.adapterId) return;
+                const nextAdapter = adapters.find((a) => a.id === adapterId);
+                const nextArgs =
+                  nextAdapter?.autoApproveArgs !== undefined
+                    ? nextAdapter.autoApproveArgs
+                    : getAdapterPreset(adapterId)?.autoApproveArgs;
+                const nextSupportsAutoApprove = Boolean(nextArgs && nextArgs.length > 0);
+                setForm({
+                  ...form,
+                  adapterId,
+                  model: '',
+                  ...(nextSupportsAutoApprove ? {} : { autoApprove: false }),
+                });
+              }}
+            />
           </div>
         </div>
 
@@ -890,6 +873,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
             form={form}
             setForm={setForm}
             adapters={orderedAdapters}
+            pinnedAdapterIds={adapterPreferences.pinnedIds}
             advancedOpen={advancedOpen}
             setAdvancedOpen={setAdvancedOpen}
             formError={displayedFormError}
@@ -1134,6 +1118,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                     form={form}
                     setForm={setForm}
                     adapters={orderedAdapters}
+                    pinnedAdapterIds={adapterPreferences.pinnedIds}
                     advancedOpen={advancedOpen}
                     setAdvancedOpen={setAdvancedOpen}
                     formError={displayedFormError}

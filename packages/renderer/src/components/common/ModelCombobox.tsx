@@ -4,6 +4,7 @@ import { Check, ChevronDown, RefreshCw, X } from 'lucide-react';
 import { isValidModelSelector, type AdapterId, type AdapterModelOption } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { placePopup } from './placePopup';
 import { rankModelOptions } from './rankModelOptions';
 
 interface ModelComboboxProps {
@@ -28,33 +29,6 @@ interface Search {
 type Choice = Pick<AdapterModelOption, 'id' | 'label' | 'provider'>;
 const EMPTY_MODELS: readonly AdapterModelOption[] = [];
 const ACTION_CLASS = 'model-picker-action flex size-7 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-60';
-
-function placePopup(anchor: HTMLElement, popup: HTMLElement): boolean {
-  const rect = anchor.getBoundingClientRect();
-  const viewport = window.visualViewport;
-  const viewLeft = viewport?.offsetLeft ?? 0;
-  const viewTop = viewport?.offsetTop ?? 0;
-  const viewWidth = viewport?.width ?? window.innerWidth;
-  const viewBottom = viewTop + (viewport?.height ?? window.innerHeight);
-  const viewRight = viewLeft + viewWidth;
-  if (rect.bottom < viewTop || rect.top > viewBottom || rect.right < viewLeft || rect.left > viewRight) {
-    return false;
-  }
-
-  const margin = 8;
-  const gap = 4;
-  const width = Math.max(0, Math.min(Math.max(rect.width, 320), viewWidth - margin * 2));
-  const below = viewBottom - rect.bottom - gap - margin;
-  const above = rect.top - viewTop - gap - margin;
-  const maxHeight = 320;
-  const openAbove = below < maxHeight && above > below;
-  popup.style.width = `${width}px`;
-  popup.style.left = `${Math.max(viewLeft + margin, Math.min(rect.left, viewRight - margin - width))}px`;
-  popup.style.maxHeight = `${Math.max(0, Math.min(maxHeight, openAbove ? above : below))}px`;
-  popup.style.top = openAbove ? 'auto' : `${rect.bottom + gap}px`;
-  popup.style.bottom = openAbove ? `${window.innerHeight - rect.top + gap}px` : 'auto';
-  return true;
-}
 
 export function ModelCombobox({
   adapterId, value, onChange, id, name, label, contextLabel, testId, placeholder,
