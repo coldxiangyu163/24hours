@@ -1,0 +1,468 @@
+import {
+  DEFAULT_MERGE_AUTHORITY,
+  PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
+  isTaskStatus,
+  validateCreateHandoffRequest,
+  validateCreateTaskRequest,
+  validateExportPrRequest,
+  validateMergeRequest,
+  validateRecordReviewRequest,
+  validateTransferTaskRequest,
+  validateUpdateTaskRequest,
+} from '@24hours/shared';
+import { updateTaskWithAlerts } from '../../taskAlerts.js';
+import {
+  TASK_IDEMPOTENCY_KEY_MAX_LEN,
+  parsePositiveIntQueryParam,
+  type DaemonRouteContext,
+  type WorkspaceRouteContext,
+} from '../context.js';
+import { readJsonBody, sendError, sendJson } from '../webUiAuth.js';
+
+export async function handleWorkspaceTasksRoutes(
+  ctx: DaemonRouteContext,
+  wsCtx: WorkspaceRouteContext,
+): Promise<boolean> {
+  const { req, res, url, method, parts, corsHeaders, workspaceId, workspace } = wsCtx;
+  const section = parts[3];
+
+  if (section !== 'tasks') {
+    return false;
+  }
+
+  if (parts.length === 4) {
+    if (method === 'GET') {
+      const includeArchived = url.searchParams.get('includeArchived') === 'true';
+      const statusParam = url.searchParams.get('status');
+      const status = statusParam && isTaskStatus(statusParam) ? statusParam : undefined;
+      sendJson(
+        res,
+        200,
+        { tasks: ctx.store.listTasks(workspaceId, { includeArchived, status }) },
+        corsHeaders,
+      );
+      return true;
+    }
+    if (method === 'POST') {
+      const raw = await readJsonBody(req);
+      const validated = validateCreateTaskRequest(raw);
+      if (!validated.ok) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          validated.errors.join('; '),
+          validated.errors,
+          corsHeaders,
+        );
+        return true;
+      }
+      const rawHeaderKey = req.headers['idempotency-key'];
+      const headerKeyStr = Array.isArray(rawHeaderKey) ? rawHeaderKey[0] : rawHeaderKey;
+      const trimmedHeaderKey = typeof headerKeyStr === 'string' ? headerKeyStr.trim() : undefined;
+      if (
+        headerKeyStr !== undefined &&
+        (!trimmedHeaderKey ||
+          trimmedHeaderKey.length > TASK_IDEMPOTENCY_KEY_MAX_LEN ||
+          /[\p{C}\s]/u.test(trimmedHeaderKey))
+      ) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          `Idempotency-Key header must be a non-empty token of at most ${TASK_IDEMPOTENCY_KEY_MAX_LEN} characters without whitespace.`,
+          undefined,
+          corsHeaders,
+        );
+        return true;
+      }
+      const bodyKey = validated.data.clientRequestId?.trim();
+      if (trimmedHeaderKey && bodyKey && trimmedHeaderKey !== bodyKey) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Idempotency-Key header does not match clientRequestId.',
+          undefined,
+          corsHeaders,
+        );
+        return true;
+      }
+      const idempotencyKey = trimmedHeaderKey || bodyKey;
+      if (idempotencyKey) {
+        const existingTask = ctx.taskIdempotencyCache.lookup(workspaceId, idempotencyKey);
+        if (existingTask) {
+          sendJson(res, 200, { task: existingTask }, corsHeaders);
+          return true;
+        }
+      }
+      const task = ctx.store.createTask(workspaceId, validated.data);
+      if (!task) {
+        sendError(
+          res,
+          404,
+          'WORKSPACE_NOT_FOUND',
+          `Workspace ${workspaceId} not found.`,
+          undefined,
+          corsHeaders,
+        );
+        return true;
+      }
+      if (idempotencyKey) {
+        ctx.taskIdempotencyCache.record(workspaceId, idempotencyKey, task.id);
+      }
+      ctx.wsHub.broadcastBoardUpdated(workspaceId, 'task_created', task);
+      sendJson(res, 201, { task }, corsHeaders);
+      return true;
+    }
+  }
+
+  const taskRef = parts[4];
+  if (!taskRef) {
+    sendError(res, 404, 'NOT_FOUND', 'Task ID required.', undefined, corsHeaders);
+    return true;
+  }
+  const task = ctx.store.resolveTask(workspaceId, taskRef);
+  if (!task) {
+    sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskRef} not found.`, undefined, corsHeaders);
+    return true;
+  }
+  const taskId = task.id;
+
+  if (parts.length === 5) {
+    if (method === 'GET') {
+      sendJson(
+        res,
+        200,
+        {
+          task,
+          events: ctx.store.listTaskEvents(taskId),
+          handoffs: ctx.store.listHandoffs(workspaceId, { taskId }),
+        },
+        corsHeaders,
+      );
+      return true;
+    }
+    if (method === 'PATCH') {
+      const raw = await readJsonBody(req);
+      const validated = validateUpdateTaskRequest(raw);
+      if (!validated.ok) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          validated.errors.join('; '),
+          validated.errors,
+          corsHeaders,
+        );
+        return true;
+      }
+      const result = updateTaskWithAlerts(ctx.store, workspaceId, taskId, validated.data);
+      if (!result) {
+        sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`, undefined, corsHeaders);
+        return true;
+      }
+      const { task: updated, acknowledgedAlerts } = result;
+      for (const alert of acknowledgedAlerts) ctx.wsHub.broadcastAlertUpdated(workspaceId, alert);
+      if (updated.status === 'done' || updated.archived) {
+        ctx.ptyManager.clearActiveTaskForTaskId(workspaceId, taskId);
+      }
+      ctx.wsHub.broadcastBoardUpdated(workspaceId, 'task_updated', updated);
+      sendJson(res, 200, { task: updated }, corsHeaders);
+      return true;
+    }
+    if (method === 'DELETE') {
+      if (!ctx.orchestrator.deleteTask(task)) {
+        sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskRef} not found.`, undefined, corsHeaders);
+        return true;
+      }
+      sendJson(res, 200, { deleted: true }, corsHeaders);
+      return true;
+    }
+  }
+
+  if (parts.length === 6) {
+    const action = parts[5];
+    if (action === 'transfer' && method === 'POST') {
+      const validated = validateTransferTaskRequest(await readJsonBody(req));
+      if (!validated.ok) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          validated.errors.join('; '),
+          validated.errors,
+          corsHeaders,
+        );
+        return true;
+      }
+      const result = await ctx.orchestrator.transferTask(workspaceId, taskId, validated.data);
+      sendJson(res, 200, result, corsHeaders);
+      return true;
+    }
+    if (action === 'handoff' && method === 'POST') {
+      const raw = await readJsonBody(req);
+      const validated = validateCreateHandoffRequest(raw);
+      if (!validated.ok) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          validated.errors.join('; '),
+          validated.errors,
+          corsHeaders,
+        );
+        return true;
+      }
+      const result = await ctx.orchestrator.handoffTask(workspaceId, taskId, validated.data);
+      sendJson(res, 200, result, corsHeaders);
+      return true;
+    }
+    if (action === 'verify' && method === 'POST') {
+      const result = await ctx.orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
+        ctx.gitManager.verifyTask(workspace, currentTask),
+      );
+      sendJson(res, 200, result, corsHeaders);
+      return true;
+    }
+    if (action === 'review' && method === 'POST') {
+      const raw = await readJsonBody(req);
+      const validated = validateRecordReviewRequest(raw);
+      if (!validated.ok) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          validated.errors.join('; '),
+          validated.errors,
+          corsHeaders,
+        );
+        return true;
+      }
+      const result = await ctx.orchestrator.recordReview(workspaceId, taskId, validated.data);
+      sendJson(res, 200, result, corsHeaders);
+      return true;
+    }
+    if (action === 'diff' && method === 'GET') {
+      const fileParam = url.searchParams.get('file');
+      const file = fileParam && fileParam.trim().length > 0 ? fileParam.trim() : undefined;
+
+      const maxBytes = parsePositiveIntQueryParam(url, 'maxBytes', 2 * 1024 * 1024);
+      const maxLines = parsePositiveIntQueryParam(url, 'maxLines', 50_000);
+
+      const diff = await ctx.gitManager.getTaskDiff(workspace, task, {
+        file,
+        maxBytes,
+        maxLines,
+      });
+      sendJson(res, 200, diff, corsHeaders);
+      return true;
+    }
+    if (action === 'merge-preview' && method === 'GET') {
+      const preview = await ctx.gitManager.getMergePreview(workspace, task);
+      sendJson(res, 200, { preview }, corsHeaders);
+      return true;
+    }
+    if (action === 'pr-preview' && method === 'GET') {
+      const remoteParam = url.searchParams.get('remote')?.trim() || undefined;
+      const baseParam = url.searchParams.get('base')?.trim() || undefined;
+      const preview = await ctx.prExporter.getPrPreview(workspace, task, {
+        ...(remoteParam ? { remote: remoteParam } : {}),
+        ...(baseParam ? { baseBranch: baseParam } : {}),
+      });
+      sendJson(res, 200, { preview }, corsHeaders);
+      return true;
+    }
+    if (action === 'export-pr' && method === 'POST') {
+      const raw = await readJsonBody(req);
+
+      // HARD SECURITY BOUNDARY: Never allow ANY managed pane (including Dev, Review, and Advisor)
+      // to trigger remote `git push` / GitHub PR export via the daemon API.
+      const hasHeaderPaneId = req.headers['x-pane-id'] !== undefined;
+      const hasHeaderHookToken = req.headers['x-hook-token'] !== undefined;
+      const hasBodyCallerPaneId =
+        typeof raw === 'object' &&
+        raw !== null &&
+        'callerPaneId' in raw &&
+        (raw as Record<string, unknown>).callerPaneId !== undefined;
+      if (hasHeaderPaneId || hasHeaderHookToken || hasBodyCallerPaneId) {
+        sendError(
+          res,
+          403,
+          PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
+          'GitHub PR export (remote git push) is strictly forbidden from any 24hours-managed pane, including Advisor. Execute manually from an external human terminal or the desktop UI.',
+          undefined,
+          corsHeaders,
+        );
+        return true;
+      }
+
+      const validated = validateExportPrRequest(raw);
+      if (!validated.ok) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          validated.errors.join('; '),
+          validated.errors,
+          corsHeaders,
+        );
+        return true;
+      }
+
+      const exported = await ctx.orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
+        ctx.prExporter.exportPr(workspace, currentTask, validated.data),
+      );
+      sendJson(res, 200, exported, corsHeaders);
+      return true;
+    }
+    if (action === 'merge' && method === 'POST') {
+      const raw = await readJsonBody(req);
+      const validated = validateMergeRequest(raw);
+      if (!validated.ok) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          validated.errors.join('; '),
+          validated.errors,
+          corsHeaders,
+        );
+        return true;
+      }
+
+      const hasHeaderPaneId = req.headers['x-pane-id'] !== undefined;
+      const hasHeaderHookToken = req.headers['x-hook-token'] !== undefined;
+      const hasBodyCallerPaneId = validated.data.callerPaneId !== undefined;
+      const hasPaneIdentityClaim = hasHeaderPaneId || hasHeaderHookToken || hasBodyCallerPaneId;
+
+      const headerPaneId =
+        typeof req.headers['x-pane-id'] === 'string' ? req.headers['x-pane-id'].trim() : '';
+      const headerHookToken =
+        typeof req.headers['x-hook-token'] === 'string' ? req.headers['x-hook-token'].trim() : '';
+      const bodyCallerPaneId =
+        typeof validated.data.callerPaneId === 'string' ? validated.data.callerPaneId.trim() : '';
+
+      const effectiveAuthority = workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+
+      if (hasPaneIdentityClaim) {
+        if (headerPaneId && bodyCallerPaneId && headerPaneId !== bodyCallerPaneId) {
+          sendError(
+            res,
+            403,
+            'MERGE_FORBIDDEN_ROLE',
+            'Conflicting X-Pane-Id header and callerPaneId body field.',
+            undefined,
+            corsHeaders,
+          );
+          return true;
+        }
+
+        const callerPaneId = headerPaneId || bodyCallerPaneId;
+        if (!callerPaneId || !headerHookToken) {
+          sendError(
+            res,
+            403,
+            'MERGE_FORBIDDEN_ROLE',
+            'Agent merge calls require valid X-Pane-Id and X-Hook-Token credentials.',
+            undefined,
+            corsHeaders,
+          );
+          return true;
+        }
+
+        const callerPane = ctx.store.getPaneInWorkspace(workspaceId, callerPaneId);
+        if (!callerPane) {
+          sendError(
+            res,
+            403,
+            'MERGE_FORBIDDEN_ROLE',
+            `Caller pane ${callerPaneId} not found in workspace ${workspaceId}.`,
+            undefined,
+            corsHeaders,
+          );
+          return true;
+        }
+
+        if (!ctx.ptyManager.verifyHookToken(workspaceId, callerPane.id, headerHookToken)) {
+          sendError(
+            res,
+            403,
+            'MERGE_FORBIDDEN_ROLE',
+            `Invalid or missing X-Hook-Token for pane ${callerPane.id}.`,
+            undefined,
+            corsHeaders,
+          );
+          return true;
+        }
+
+        // Agents with non-advisor roles (dev, review, custom) may NEVER self-merge
+        if (callerPane.role !== 'advisor') {
+          sendError(
+            res,
+            403,
+            'MERGE_FORBIDDEN_ROLE',
+            `Pane "${callerPane.name}" has role "${callerPane.role}" and is forbidden from merging.`,
+            undefined,
+            corsHeaders,
+          );
+          return true;
+        }
+
+        if (effectiveAuthority === 'human') {
+          sendError(
+            res,
+            403,
+            'MERGE_FORBIDDEN_ROLE',
+            `Workspace mergeAuthority is "human"; Advisor pane "${callerPane.name}" is not authorized to merge.`,
+            undefined,
+            corsHeaders,
+          );
+          return true;
+        }
+
+        const result = await ctx.orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
+          ctx.gitManager.mergeTask(workspace, currentTask, validated.data, {
+            actor: 'advisor',
+            actorPaneId: callerPane.id,
+          }),
+        );
+        sendJson(res, 200, result, corsHeaders);
+        return true;
+      }
+
+      // Human caller (no pane headers / callerPaneId)
+      if (effectiveAuthority === 'advisor') {
+        sendError(
+          res,
+          403,
+          'MERGE_FORBIDDEN_ROLE',
+          'Workspace mergeAuthority is configured as "advisor"; only a verified Advisor pane may execute merges.',
+          undefined,
+          corsHeaders,
+        );
+        return true;
+      }
+
+      if (validated.data.confirmHumanApproval !== true) {
+        sendError(
+          res,
+          400,
+          'HUMAN_APPROVAL_REQUIRED',
+          'Merge requires explicit confirmHumanApproval: true.',
+          undefined,
+          corsHeaders,
+        );
+        return true;
+      }
+
+      const result = await ctx.orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
+        ctx.gitManager.mergeTask(workspace, currentTask, validated.data, { actor: 'human' }),
+      );
+      sendJson(res, 200, result, corsHeaders);
+      return true;
+    }
+  }
+
+  return false;
+}
