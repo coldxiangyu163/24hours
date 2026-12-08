@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   CliAdapterPicker,
   buildCliAdapterPickerSections,
@@ -161,7 +161,13 @@ describe('CliAdapterPicker', () => {
     const groups = [...document.querySelectorAll<HTMLElement>('[role="group"]')];
     expect(groups.map((g) => g.dataset.cliPickerGroup)).toEqual(['detected', 'missing']);
     expect(groups[0].textContent).toContain('Detected');
-    expect(groups[1].className).toContain('opacity-75');
+    // No group-wide opacity: muted metadata keeps WCAG AA contrast in light themes.
+    expect(groups[1].className).not.toContain('opacity');
+    const geminiRow = document.querySelector<HTMLElement>('[data-value="gemini"]')!;
+    expect(geminiRow.querySelector('[data-cli-icon-frame="gemini"]')?.className).toContain('opacity-75');
+    expect(geminiRow.querySelector('[data-cli-icon-frame="gemini"]')?.className).toContain('forced-colors:opacity-100');
+    expect(geminiRow.querySelector('.font-medium')?.className).toContain('text-[var(--text-secondary)]');
+    expect(document.querySelector('[data-value="codex"] [data-cli-icon-frame]')?.className).not.toContain('opacity-75');
     expect(document.getElementById(groups[1].getAttribute('aria-labelledby')!)?.textContent).toContain('Not installed');
 
     const codex = document.querySelector<HTMLElement>('[data-value="codex"]')!;
@@ -215,6 +221,45 @@ describe('CliAdapterPicker', () => {
     await press(' ');
     expect(onChange).toHaveBeenLastCalledWith('shell');
     expect(trigger().dataset.value).toBe('shell');
+  });
+
+  it('cycles same-letter typeahead within the window and still builds multi-character prefixes', async () => {
+    let now = 10_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    onTestFinished(() => clock.mockRestore());
+    await render(createElement(Harness, { initial: 'shell' }));
+    await act(async () => trigger().focus());
+
+    // The first key opens the list without discarding its typeahead buffer.
+    await press('c');
+    expect(trigger().getAttribute('aria-expanded')).toBe('true');
+    expect(activeValue()).toBe('codex');
+    now += 100;
+    await press('c');
+    expect(activeValue()).toBe('claude');
+    now += 100;
+    await press('c');
+    expect(activeValue()).toBe('codex');
+    now += 100;
+    await press('c');
+    expect(activeValue()).toBe('claude');
+
+    now += 1_000;
+    await press('c');
+    expect(activeValue()).toBe('codex');
+    now += 100;
+    await press('l');
+    expect(activeValue()).toBe('claude');
+    now += 1_000;
+    await press('c');
+    expect(activeValue()).toBe('codex');
+    now += 100;
+    await press('o');
+    expect(activeValue()).toBe('codex');
+    now += 100;
+    await press('d');
+    expect(activeValue()).toBe('codex');
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('consumes Escape inside a dialog without letting the outer modal close, and closes on Tab', async () => {

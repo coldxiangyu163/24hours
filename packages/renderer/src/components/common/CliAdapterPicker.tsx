@@ -203,19 +203,20 @@ export function CliAdapterPicker({
     return disabled || Boolean(buttonRef.current?.matches(':disabled'));
   }
 
-  function openList(index?: number) {
+  function openList(index?: number, keepTypeahead = false) {
     if (isUnavailable() || entries.length === 0) return;
     const current = entries.findIndex((entry) => entry.id === value);
-    typeahead.current = { text: '', at: 0 };
+    // A typeahead key that opens the list must keep its buffer for the next keystroke.
+    if (!keepTypeahead) typeahead.current = { text: '', at: 0 };
     setActiveIndex(index ?? Math.max(0, current));
     setPointerActive(false);
     setOpenState(true);
   }
 
-  function moveTo(index: number) {
+  function moveTo(index: number, keepTypeahead = false) {
     if (!entries.length) return;
     if (!open) {
-      openList(index);
+      openList(index, keepTypeahead);
       return;
     }
     setPointerActive(false);
@@ -234,15 +235,18 @@ export function CliAdapterPicker({
   function findTypeaheadMatch(key: string): number {
     const now = Date.now();
     const previous = typeahead.current;
-    const text = (now - previous.at < TYPEAHEAD_RESET_MS ? previous.text : '') + key.toLowerCase();
+    const char = key.toLowerCase();
+    const text = (now - previous.at < TYPEAHEAD_RESET_MS ? previous.text : '') + char;
     typeahead.current = { text, at: now };
+    // WAI-ARIA listbox typeahead: repeating one character (`c`, `c`, `c`) keeps a single-character
+    // query and cycles through rows sharing it; distinct characters build a prefix (`co`).
+    const query = [...text].every((typed) => typed === char) ? char : text;
     const origin = open ? activeIndex : entries.findIndex((entry) => entry.id === value);
-    // A repeated single character cycles through rows sharing that first letter.
-    const start = text.length === 1 ? origin + 1 : Math.max(origin, 0);
+    const start = query.length === 1 ? origin + 1 : Math.max(origin, 0);
     for (let step = 0; step < entries.length; step += 1) {
       const index = (start + step + entries.length) % entries.length;
       const entry = entries[index];
-      if (entry.name.toLowerCase().startsWith(text) || entry.id.toLowerCase().startsWith(text)) {
+      if (entry.name.toLowerCase().startsWith(query) || entry.id.toLowerCase().startsWith(query)) {
         return index;
       }
     }
@@ -296,7 +300,7 @@ export function CliAdapterPicker({
           const match = findTypeaheadMatch(event.key);
           if (match >= 0) {
             event.preventDefault();
-            moveTo(match);
+            moveTo(match, true);
           }
         }
     }
@@ -309,6 +313,8 @@ export function CliAdapterPicker({
   function renderEntry(entry: CliAdapterPickerEntry, index: number): ReactNode {
     const state = describeAdapterState(entry, t);
     const meta = entry.unlisted ? state : [entry.id, state].filter(Boolean).join(' · ');
+    // De-emphasize only the icon and name so metadata keeps full-strength muted contrast.
+    const missing = entry.detected === false;
     return (
       <div
         key={entry.id}
@@ -331,10 +337,16 @@ export function CliAdapterPicker({
         onClick={() => choose(index)}
         className="model-picker-option cli-adapter-picker-option flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-[var(--text-primary)]"
       >
-        <CliBrandIcon id={entry.id} size="sm" framed status={getCliAdapterStatus(entry)} />
+        <CliBrandIcon
+          id={entry.id}
+          size="sm"
+          framed
+          status={getCliAdapterStatus(entry)}
+          className={missing ? 'opacity-75 forced-colors:opacity-100' : undefined}
+        />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate font-medium">{entry.name}</span>
+            <span className={`truncate font-medium ${missing ? 'text-[var(--text-secondary)]' : ''}`}>{entry.name}</span>
             {pinned.has(entry.id) && (
               <span
                 data-cli-picker-pinned={entry.id}
@@ -424,7 +436,7 @@ export function CliAdapterPicker({
                   role="group"
                   aria-labelledby={headingId}
                   data-cli-picker-group={section.key}
-                  className={section.key === 'missing' ? 'mt-1 border-t border-[var(--border-subtle)] pt-1 opacity-75 forced-colors:opacity-100' : undefined}
+                  className={section.key === 'missing' ? 'mt-1 border-t border-[var(--border-subtle)] pt-1' : undefined}
                 >
                   <div
                     id={headingId}
