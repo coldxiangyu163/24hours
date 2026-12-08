@@ -64,16 +64,22 @@
 - **macOS (`arm64`)**：`.dmg`、`.zip`
 - **Windows (`x64`)**：`.exe`（NSIS 安装器）、`.zip`
 
-使用仓库自带跨平台脚本一键下载并校验 SHA-256：
+可通过远端单行命令自动下载并校验 SHA-256（也可在本地克隆仓库后直接执行脚本）：
 
 ```bash
-# Linux / macOS（加 --dry-run 可仅预览解析出的下载地址而不写入磁盘）
+# Linux / macOS — 远端一键安装
+curl -fsSL https://raw.githubusercontent.com/coldxiangyu163/24hours/main/scripts/install.sh | bash
+
+# 或在本地仓库目录执行（加 --dry-run 可仅预览解析出的下载地址而不写入磁盘）
 bash scripts/install.sh --version latest
 # 常用参数：--format deb | AppImage | dmg | zip，--repo <owner/repo>
 ```
 
 ```powershell
-# Windows PowerShell（加 -DryRun 可仅预览解析出的下载地址）
+# Windows PowerShell — 远端一键安装
+irm https://raw.githubusercontent.com/coldxiangyu163/24hours/main/scripts/install.ps1 | iex
+
+# 或在本地仓库目录执行（加 -DryRun 可仅预览解析出的下载地址）
 .\scripts\install.ps1 -Version latest
 # 常用参数：-Format exe | zip，-Repo <owner/repo>
 ```

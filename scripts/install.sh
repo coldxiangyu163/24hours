@@ -7,7 +7,7 @@ set -euo pipefail
 #   - macOS: 24hours-<ver>-mac-<arm64|x64>.dmg | .zip
 #   - Checksums: SHA256SUMS.txt
 
-DEFAULT_REPO="24hours-app/24hours"
+DEFAULT_REPO="coldxiangyu163/24hours"
 REPO="${TWENTYFOUR_REPO:-$DEFAULT_REPO}"
 VERSION="${TWENTYFOUR_VERSION:-latest}"
 FORMAT="${TWENTYFOUR_FORMAT:-}"
@@ -25,7 +25,7 @@ Download and verify a 24hours GitHub Release package for Linux or macOS.
 
 Options:
   --version <ver|latest>   Release version (e.g. 0.1.0, v0.1.0, or latest; default: latest)
-  --repo <owner/repo>      GitHub repository slug (default: $TWENTYFOUR_REPO or 24hours-app/24hours)
+  --repo <owner/repo>      GitHub repository slug (default: $TWENTYFOUR_REPO or coldxiangyu163/24hours)
   --format <fmt>           Package format: Linux (AppImage, deb) | macOS (dmg, zip)
   --install-dir <dir>      Target directory (default: ~/.local/bin for AppImage, ~/Downloads otherwise)
   --os <linux|mac>         Override detected OS (or env TWENTYFOUR_INSTALL_OS)
@@ -36,8 +36,8 @@ Options:
 
 Examples:
   bash scripts/install.sh --dry-run --version 0.1.0
-  bash scripts/install.sh --repo owner/24hours --version v0.1.0 --format deb
-  TWENTYFOUR_REPO=owner/24hours bash scripts/install.sh --os mac --arch arm64 --format dmg --dry-run
+  bash scripts/install.sh --repo coldxiangyu163/24hours --version v0.1.0 --format deb
+  TWENTYFOUR_REPO=coldxiangyu163/24hours bash scripts/install.sh --os mac --arch arm64 --format dmg --dry-run
 EOF
 }
 
