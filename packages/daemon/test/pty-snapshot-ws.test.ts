@@ -275,20 +275,53 @@ describe('PTY snapshot subscriptions', () => {
     expect(dataEvents(client.events)).toEqual([]);
 
     release.resolve();
-    await client.flush();
+    await Promise.all([client.flush(), observer.flush()]);
     const replay = {
       type: 'pty:data', workspaceId, paneId, data: snapshot.data, seq: 0,
       snapshotSeq: snapshot.seq, cols: snapshot.cols, rows: snapshot.rows, ts: expect.any(String),
     };
-    const pending = dataEvents(observer.events).filter((event) => event.seq > snapshot.seq);
-    expect(dataEvents(client.events)).toEqual([replay, ...pending]);
+    // Live subscribers (observer) micro-batch rapid PTY chunks within WS_PTY_BATCH_WINDOW_MS while
+    // pending replay subscribers (client) flush exact per-chunk events after snapshot.seq. Compare
+    // contiguous sequence coverage and byte-exact stream parity rather than accidental batch framing.
+    const expectContiguousAfterBoundary = (
+      received: readonly WsPtyDataEvent[],
+      expected: readonly WsPtyDataEvent[],
+    ) => {
+      expect(expected.length).toBeGreaterThan(0);
+      expect(received.length).toBeGreaterThan(0);
+      let prevSeq = snapshot.seq;
+      for (const event of received) {
+        expect(event).toMatchObject({
+          type: 'pty:data', workspaceId, paneId, ts: expect.any(String),
+        });
+        const firstSeq = event.firstSeq ?? event.seq;
+        expect(firstSeq).toBe(prevSeq + 1);
+        expect(event.seq).toBeGreaterThanOrEqual(firstSeq);
+        prevSeq = event.seq;
+      }
+      expect(prevSeq).toBe(expected.at(-1)!.seq);
+      expect(received.map((event) => event.data).join('')).toBe(
+        expected.map((event) => event.data).join(''),
+      );
+    };
 
+    const pending = dataEvents(observer.events).filter((event) => event.seq > snapshot.seq);
+    const clientAfterRelease = dataEvents(client.events);
+    expect(clientAfterRelease[0]).toEqual(replay);
+    expectContiguousAfterBoundary(clientAfterRelease.slice(1), pending);
+
+    const clientLiveStart = clientAfterRelease.length;
+    const observerLiveStart = dataEvents(observer.events).length;
     await emit('AFTER_REPLAY');
-    await client.flush();
-    expect(dataEvents(client.events)).toEqual([
-      replay,
-      ...dataEvents(observer.events).filter((event) => event.seq > snapshot.seq),
-    ]);
+    await Promise.all([client.flush(), observer.flush()]);
+    // Once promoted to live, client receives the exact same live frames as observer.
+    expect(dataEvents(client.events).slice(clientLiveStart)).toEqual(
+      dataEvents(observer.events).slice(observerLiveStart),
+    );
+    expectContiguousAfterBoundary(
+      dataEvents(client.events).slice(1),
+      dataEvents(observer.events).filter((event) => event.seq > snapshot.seq),
+    );
   });
 
   it('keeps the live sequence increasing when the pane restarts on the same subscription', async () => {

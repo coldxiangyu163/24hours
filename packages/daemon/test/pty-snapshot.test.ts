@@ -9,6 +9,7 @@ import { LATEST_SCHEMA_VERSION, listSchemaMigrations, openDaemonDatabase } from 
 import { PtyManager } from '../src/ptyManager.js';
 import { CliScanner } from '../src/scanner.js';
 import { DaemonStore } from '../src/store.js';
+import { TerminalEscapeTail } from '../src/terminalEscapeTail.js';
 import { MIRROR_SCROLLBACK_LINES, TerminalMirror } from '../src/terminalMirror.js';
 
 let root: string;
@@ -464,5 +465,104 @@ describe('stable pane dimensions', () => {
     expect(second.manager.startPane(workspace.id, pane.id)).toMatchObject({ cols: 112, rows: 39 });
     await vi.waitFor(() => expect(second.manager.getPaneRawScrollback(pane.id)).toContain('START_GRID:112x39'));
     expect(await second.manager.getPaneSnapshot(pane.id)).toMatchObject({ cols: 112, rows: 39 });
+  });
+});
+
+describe('TerminalEscapeTail 8-bit C1 controls, cancellation, and truncation', () => {
+  it('tracks 8-bit CSI (0x9b), DCS (0x90), OSC (0x9d), and SOS/PM/APC (0x98/0x9e/0x9f) state transitions', () => {
+    // 1. 0x9b (CSI): entry -> param -> intermediate -> final, CsiIgnore, and embedded C0 execution
+    const csi = new TerminalEscapeTail();
+    csi.accept('plain\x9b38;5;');
+    expect(csi.pending).toBe('\x9b38;5;');
+    expect(csi.executesC0).toBe(true);
+    csi.accept('1 '); // intermediate (0x20) keeps CSI open
+    expect(csi.pending).toBe('\x9b38;5;1 ');
+    csi.accept('\r'); // embedded C0 executes immediately and is stripped from pending tail
+    expect(csi.pending).toBe('\x9b38;5;1 ');
+    csi.accept('q'); // final byte returns to Ground
+    expect(csi.pending).toBe('');
+
+    // Malformed CSI (private marker after param) enters CsiIgnore where >= 0xa0 stays ignored until final byte
+    csi.accept('\x9b1?');
+    expect(csi.pending).toBe('\x9b1?');
+    expect(csi.executesC0).toBe(true);
+    csi.accept('\u00a0');
+    expect(csi.pending).toBe('\x9b1?\u00a0');
+    csi.accept('m');
+    expect(csi.pending).toBe('');
+
+    // High byte >= 0xa0 in normal CsiParam returns to Ground (unlike CsiIgnore)
+    csi.accept('\x9b1\u00a0');
+    expect(csi.pending).toBe('');
+
+    // 2. 0x90 (DCS): entry -> param -> intermediate -> data -> terminated by 8-bit ST (0x9c)
+    const dcs = new TerminalEscapeTail();
+    dcs.accept('\x901$qpayload\u00a0');
+    expect(dcs.pending).toBe('\x901$qpayload\u00a0');
+    expect(dcs.executesC0).toBe(false);
+    dcs.accept('\x9c');
+    expect(dcs.pending).toBe('');
+
+    // Malformed DCS enters DcsIgnore and stays open until ST
+    dcs.accept('\x901?ignored');
+    expect(dcs.pending).toBe('\x901?ignored');
+    dcs.accept('\x9c');
+    expect(dcs.pending).toBe('');
+
+    // 3. 0x9d (OSC): open across high bytes, terminated by BEL (0x07) or 8-bit ST (0x9c)
+    const osc = new TerminalEscapeTail();
+    osc.accept('\x9d2;title\u00a0part');
+    expect(osc.pending).toBe('\x9d2;title\u00a0part');
+    expect(osc.executesC0).toBe(false);
+    osc.accept('\x07');
+    expect(osc.pending).toBe('');
+
+    osc.accept('\x9d0;st-title');
+    expect(osc.pending).toBe('\x9d0;st-title');
+    osc.accept('\x9c');
+    expect(osc.pending).toBe('');
+
+    // 4. Other 8-bit C1 ignored strings: SOS (0x98), PM (0x9e), APC (0x9f)
+    for (const lead of ['\x98', '\x9e', '\x9f']) {
+      const ignored = new TerminalEscapeTail();
+      ignored.accept(`${lead}body`);
+      expect(ignored.pending).toBe(`${lead}body`);
+      expect(ignored.executesC0).toBe(false);
+      ignored.accept('\x9c');
+      expect(ignored.pending).toBe('');
+    }
+  });
+
+  it('aborts open sequences on CAN (0x18), SUB (0x1a), and C1 controls (0x80-0x9f), replaces on new introducer, and enforces the 4096-char cap', () => {
+    const sequences = ['\x9b31;', '\x90$qdata', '\x9d2;title', '\x1b('];
+    // CAN (0x18), SUB (0x1a), and non-introducer C1 controls across 0x80..0x9f reset state to Ground
+    for (const opener of sequences) {
+      for (const terminator of ['\x18', '\x1a', '\x80', '\x85', '\x9a', '\x9c']) {
+        const tail = new TerminalEscapeTail();
+        tail.accept(opener);
+        expect(tail.pending).toBe(opener);
+        tail.accept(terminator);
+        expect(tail.pending, `opener=${JSON.stringify(opener)} terminator=${JSON.stringify(terminator)}`).toBe('');
+      }
+    }
+
+    // A new C1 introducer starts a replacement sequence and discards the previous partial tail
+    const replaced = new TerminalEscapeTail();
+    replaced.accept('\x9d2;abandoned\x9b32');
+    expect(replaced.pending).toBe('\x9b32');
+    replaced.accept('m');
+    expect(replaced.pending).toBe('');
+
+    // Retention limit: exactly 4096 chars retained; 4097 chars returns null until terminated
+    const exactLimit = new TerminalEscapeTail();
+    const maxPayload = `\x9d${'a'.repeat(4_095)}`;
+    exactLimit.accept(maxPayload);
+    expect(exactLimit.pending).toBe(maxPayload);
+    exactLimit.accept('b'); // crosses 4096 -> null
+    expect(exactLimit.pending).toBeNull();
+    exactLimit.accept('more'); // stays null while open
+    expect(exactLimit.pending).toBeNull();
+    exactLimit.accept('\x9c'); // C1 ST resets cleanly back to Ground
+    expect(exactLimit.pending).toBe('');
   });
 });

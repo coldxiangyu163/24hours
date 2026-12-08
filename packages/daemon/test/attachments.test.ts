@@ -1,8 +1,15 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { API_ROUTES, MAX_ATTACHMENT_UPLOAD_BYTES, type UploadAttachmentResponse } from '@24hours/shared';
+import {
+  buildAttachmentContentDisposition,
+  resolveAllowedAttachmentFile,
+  sanitizeAttachmentFileName,
+  saveUploadedAttachment,
+} from '../src/attachments.js';
+import { DaemonHttpError } from '../src/errors.js';
 import { startDaemonServer, type DaemonServerHandle } from '../src/server.js';
 
 describe('Daemon attachment upload & strictly scoped content API', () => {
@@ -272,5 +279,152 @@ describe('Daemon attachment upload & strictly scoped content API', () => {
       { headers: { Authorization: `Bearer ${authToken}` } },
     );
     expect(missingRes.status).toBe(404);
+  });
+
+  it('directly guards filename sanitization, Content-Disposition escaping, upload size bounds, and path resolution invariants', () => {
+    const expectHttpError = (fn: () => unknown, statusCode: number, code: string, messagePattern?: RegExp) => {
+      let caught: unknown;
+      try {
+        fn();
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(DaemonHttpError);
+      const err = caught as DaemonHttpError;
+      expect(err.statusCode).toBe(statusCode);
+      expect(err.code).toBe(code);
+      if (messagePattern) expect(err.message).toMatch(messagePattern);
+    };
+
+    // 1. sanitizeAttachmentFileName: filters '.' and '..' path segments & empty trailing segments
+    const stamp = '20261208-120000';
+    const shortId = 'deadbeef';
+    expect(sanitizeAttachmentFileName('foo/report.txt/.', 'text/plain', 'local', stamp, shortId)).toEqual({
+      displayName: 'report.txt',
+      diskName: `att-${stamp}-${shortId}-report.txt`,
+    });
+    expect(sanitizeAttachmentFileName('foo/report.txt/..', 'text/plain', 'local', stamp, shortId)).toEqual({
+      displayName: 'report.txt',
+      diskName: `att-${stamp}-${shortId}-report.txt`,
+    });
+    expect(sanitizeAttachmentFileName('foo\\report.txt/', 'text/plain', 'local', stamp, shortId)).toEqual({
+      displayName: 'report.txt',
+      diskName: `att-${stamp}-${shortId}-report.txt`,
+    });
+    expect(sanitizeAttachmentFileName('../.././..', 'text/plain', 'local', stamp, shortId)).toEqual({
+      displayName: `file-${shortId}.txt`,
+      diskName: `att-${stamp}-${shortId}-file-${shortId}.txt`,
+    });
+    expect(sanitizeAttachmentFileName('./../.', 'image/png', 'clipboard', stamp, shortId)).toEqual({
+      displayName: `clip-${stamp}-${shortId}.png`,
+      diskName: `clip-${stamp}-${shortId}.png`,
+    });
+
+    // 2. buildAttachmentContentDisposition: strips control chars, escapes quotes/slashes, encodes RFC 5987 chars
+    const trickyDisposition = buildAttachmentContentDisposition('bad"name\\sub/dir\r\n\x00\x1f\x7f(1)\'*.txt');
+    expect(trickyDisposition).toBe(
+      `attachment; filename="bad_name_sub_dir(1)'*.txt"; filename*=UTF-8''bad_name_sub_dir%281%29%27%2A.txt`,
+    );
+    expect(trickyDisposition).not.toMatch(/[\r\n\x00-\x1f\x7f]/);
+
+    const nonAsciiDisposition = buildAttachmentContentDisposition('截图 "测试"\\v1.png');
+    expect(nonAsciiDisposition).toBe(
+      `attachment; filename="__ _____v1.png"; filename*=UTF-8''%E6%88%AA%E5%9B%BE%20_%E6%B5%8B%E8%AF%95__v1.png`,
+    );
+    expect(buildAttachmentContentDisposition('\r\n \x00 \x7f')).toBe(
+      `attachment; filename="attachment"; filename*=UTF-8''attachment`,
+    );
+
+    // 3. saveUploadedAttachment: empty buffer, > maxBytes rejected, == maxBytes allowed
+    const dataDir = makeTempDir('24h-att-unit-');
+    expectHttpError(
+      () => saveUploadedAttachment(dataDir, Buffer.alloc(0), { name: 'empty.txt', maxBytes: 16 }),
+      400,
+      'EMPTY_ATTACHMENT',
+    );
+    expectHttpError(
+      () => saveUploadedAttachment(dataDir, Buffer.alloc(17, 0x41), { name: 'too-big.txt', maxBytes: 16 }),
+      413,
+      'PAYLOAD_TOO_LARGE',
+    );
+    const exactMax = saveUploadedAttachment(dataDir, Buffer.alloc(16, 0x42), {
+      name: 'exact.bin',
+      maxBytes: 16,
+    });
+    expect(exactMax.sizeBytes).toBe(16);
+    expect(readFileSync(exactMax.path).length).toBe(16);
+
+    const savedClip = saveUploadedAttachment(dataDir, Buffer.from([0x89, 0x50, 0x4e, 0x47]), {
+      name: 'clip.png',
+      mimeType: 'image/png',
+      source: 'clipboard',
+    });
+
+    // 4. resolveAllowedAttachmentFile: null byte, relative path, root/sibling/traversal escape, non-file, symlink escape
+    const attachmentsDir = join(resolve(dataDir), 'attachments');
+    const siblingDir = `${attachmentsDir}-evil`;
+    mkdirSync(siblingDir, { recursive: true });
+    const siblingFile = join(siblingDir, 'escape.txt');
+    writeFileSync(siblingFile, 'outside', 'utf8');
+    const nestedDir = join(attachmentsDir, 'subdir');
+    mkdirSync(nestedDir, { recursive: true });
+    const symlinkEscape = join(attachmentsDir, 'link-escape.txt');
+    symlinkSync(siblingFile, symlinkEscape);
+
+    // Valid files in BOTH attachments/ and clipboard/ resolve cleanly
+    const resolvedAtt = resolveAllowedAttachmentFile(dataDir, exactMax.path);
+    expect(resolvedAtt.realPath).toBe(realpathSync(exactMax.path));
+    expect(resolvedAtt.safeInline).toBe(false);
+    const resolvedClip = resolveAllowedAttachmentFile(dataDir, savedClip.path);
+    expect(resolvedClip.realPath).toBe(realpathSync(savedClip.path));
+    expect(resolvedClip.safeInline).toBe(true);
+
+    // Missing/blank path -> 400 VALIDATION_ERROR
+    for (const missing of [undefined, null, '', '   ']) {
+      expectHttpError(() => resolveAllowedAttachmentFile(dataDir, missing), 400, 'VALIDATION_ERROR');
+    }
+    // Null byte -> 403 FORBIDDEN_ATTACHMENT_PATH
+    expectHttpError(
+      () => resolveAllowedAttachmentFile(dataDir, `${exactMax.path}\0.png`),
+      403,
+      'FORBIDDEN_ATTACHMENT_PATH',
+      /not allowed/i,
+    );
+    // Relative path -> 403 FORBIDDEN_ATTACHMENT_PATH (specifically rejected as non-absolute)
+    expectHttpError(
+      () => resolveAllowedAttachmentFile(dataDir, 'attachments/exact.bin'),
+      403,
+      'FORBIDDEN_ATTACHMENT_PATH',
+      /must be absolute/i,
+    );
+    // Root directory itself, sibling prefix directory, and parent traversal -> 403 outside allowed directories
+    for (const escaped of [attachmentsDir, siblingFile, join(attachmentsDir, '..', 'outside.txt')]) {
+      expectHttpError(
+        () => resolveAllowedAttachmentFile(dataDir, escaped),
+        403,
+        'FORBIDDEN_ATTACHMENT_PATH',
+        /outside allowed/i,
+      );
+    }
+    // Subdirectory inside allowed root -> passes lexical & realpath containment, rejected by stats.isFile()
+    expectHttpError(
+      () => resolveAllowedAttachmentFile(dataDir, nestedDir),
+      403,
+      'FORBIDDEN_ATTACHMENT_PATH',
+      /not a regular file/i,
+    );
+    // Symlink inside allowed root pointing outside -> rejected by realpathSync containment
+    expectHttpError(
+      () => resolveAllowedAttachmentFile(dataDir, symlinkEscape),
+      403,
+      'FORBIDDEN_ATTACHMENT_PATH',
+      /symlink escapes/i,
+    );
+    // Missing regular file inside allowed root -> 404 ATTACHMENT_NOT_FOUND
+    expectHttpError(
+      () => resolveAllowedAttachmentFile(dataDir, join(attachmentsDir, 'missing.txt')),
+      404,
+      'ATTACHMENT_NOT_FOUND',
+    );
   });
 });
