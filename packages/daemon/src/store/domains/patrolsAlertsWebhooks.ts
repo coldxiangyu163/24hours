@@ -1,0 +1,715 @@
+import {
+  DEFAULT_PATROL_DEDUP_SECONDS,
+  MAX_WEBHOOK_TARGETS,
+  validateWebhookUrl,
+  type Alert,
+  type AlertKind,
+  type CreatePatrolRequest,
+  type CreateWebhookRequest,
+  type PatrolConfig,
+  type PatrolOutcome,
+  type PatrolRun,
+  type UpdatePatrolRequest,
+  type UpdateWebhookRequest,
+  type WebhookTarget,
+  type WebhookTemplate,
+} from '@24hours/shared';
+import { DaemonHttpError } from '../../errors.js';
+import { newId } from '../../execUtil.js';
+import {
+  getPanePermissionAlertFingerprint,
+  type CreateAlertRecordInput,
+  type StoreContext,
+} from '../context.js';
+import {
+  asTrimmedOptionalString,
+  mapAlert,
+  mapPatrol,
+  mapPatrolRun,
+  mapWebhookTarget,
+  mapWebhookTargetWithSecret,
+  normalizeWebhookAlertKinds,
+  resolveNullableString,
+  sanitizeStoredWebhookError,
+  type Row,
+  type WebhookTargetWithSecret,
+} from '../rowMappers.js';
+
+// --- Patrols & Patrol Runs ---
+
+export function insertPatrolRow(
+  ctx: StoreContext,
+  workspaceId: string,
+  req: CreatePatrolRequest,
+): PatrolConfig {
+  const id = newId('pat');
+  const now = new Date().toISOString();
+  ctx.stmt(
+      `INSERT INTO patrols (
+        id, workspace_id, name, enabled, kind, interval_seconds, command, url,
+        target_pane_id, create_task_on_trigger, wake_pane_on_trigger, prompt_template,
+        dedup_window_seconds, timeout_ms, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      workspaceId,
+      req.name.trim(),
+      (req.enabled ?? true) ? 1 : 0,
+      req.kind,
+      req.intervalSeconds,
+      req.command ?? null,
+      req.url ?? null,
+      req.targetPaneId ?? null,
+      (req.createTaskOnTrigger ?? true) ? 1 : 0,
+      (req.wakePaneOnTrigger ?? true) ? 1 : 0,
+      req.promptTemplate ?? null,
+      req.dedupWindowSeconds ?? DEFAULT_PATROL_DEDUP_SECONDS,
+      req.timeoutMs ?? null,
+      now,
+      now,
+    );
+  return getPatrol(ctx, id)!;
+}
+
+export function listPatrols(ctx: StoreContext, workspaceId: string): PatrolConfig[] {
+  const rows = ctx.stmt('SELECT * FROM patrols WHERE workspace_id = ? ORDER BY created_at ASC')
+    .all(workspaceId) as Row[];
+  return rows.map((row) => mapPatrol(row));
+}
+
+export function listAllEnabledPatrols(ctx: StoreContext): PatrolConfig[] {
+  const rows = ctx.stmt('SELECT * FROM patrols WHERE enabled = 1 ORDER BY created_at ASC')
+    .all() as Row[];
+  return rows.map((row) => mapPatrol(row));
+}
+
+export function getPatrol(ctx: StoreContext, patrolId: string): PatrolConfig | undefined {
+  const row = ctx.stmt('SELECT * FROM patrols WHERE id = ?').get(patrolId) as
+    | Row
+    | undefined;
+  return row ? mapPatrol(row) : undefined;
+}
+
+export function getPatrolInWorkspace(
+  ctx: StoreContext,
+  workspaceId: string,
+  patrolId: string,
+): PatrolConfig | undefined {
+  const row = ctx.stmt('SELECT * FROM patrols WHERE workspace_id = ? AND id = ?')
+    .get(workspaceId, patrolId) as Row | undefined;
+  return row ? mapPatrol(row) : undefined;
+}
+
+export function createPatrol(
+  ctx: StoreContext,
+  workspaceId: string,
+  req: CreatePatrolRequest,
+): PatrolConfig | undefined {
+  if (!ctx.getWorkspace(workspaceId)) return undefined;
+  return ctx.writeWorkspaceChild(workspaceId, () => insertPatrolRow(ctx, workspaceId, req));
+}
+
+export function updatePatrol(
+  ctx: StoreContext,
+  workspaceId: string,
+  patrolId: string,
+  req: UpdatePatrolRequest,
+): PatrolConfig | undefined {
+  const existing = getPatrolInWorkspace(ctx, workspaceId, patrolId);
+  if (!existing) return undefined;
+
+  const now = new Date().toISOString();
+  const name = req.name !== undefined ? req.name.trim() : existing.name;
+  const enabled = req.enabled ?? existing.enabled;
+  const intervalSeconds = req.intervalSeconds ?? existing.intervalSeconds;
+  const command = resolveNullableString(req.command, existing.command, { trim: true });
+  const url = resolveNullableString(req.url, existing.url, { trim: true });
+  const targetPaneId = resolveNullableString(req.targetPaneId, existing.targetPaneId, {
+    trim: true,
+  });
+  const createTaskOnTrigger = req.createTaskOnTrigger ?? existing.createTaskOnTrigger;
+  const wakePaneOnTrigger = req.wakePaneOnTrigger ?? existing.wakePaneOnTrigger;
+  const promptTemplate = resolveNullableString(req.promptTemplate, existing.promptTemplate);
+  const dedupWindowSeconds = req.dedupWindowSeconds ?? existing.dedupWindowSeconds;
+  const timeoutMs = req.timeoutMs === undefined ? existing.timeoutMs : (req.timeoutMs ?? undefined);
+
+  const update = ctx.stmt(
+    `UPDATE patrols SET
+      name = ?, enabled = ?, interval_seconds = ?, command = ?, url = ?,
+      target_pane_id = ?, create_task_on_trigger = ?, wake_pane_on_trigger = ?,
+      prompt_template = ?, dedup_window_seconds = ?, timeout_ms = ?, updated_at = ?
+     WHERE workspace_id = ? AND id = ?`,
+  );
+  ctx.writeWorkspaceChild(workspaceId, () => Number(update.run(
+    name,
+    enabled ? 1 : 0,
+    intervalSeconds,
+    command ?? null,
+    url ?? null,
+    targetPaneId ?? null,
+    createTaskOnTrigger ? 1 : 0,
+    wakePaneOnTrigger ? 1 : 0,
+    promptTemplate ?? null,
+    dedupWindowSeconds,
+    timeoutMs ?? null,
+    now,
+    workspaceId,
+    patrolId,
+  ).changes) > 0);
+
+  return getPatrol(ctx, patrolId)!;
+}
+
+export function updatePatrolLastRun(
+  ctx: StoreContext,
+  patrolId: string,
+  patch: {
+    lastRunAt: string;
+    lastOutcome: PatrolOutcome;
+    lastOutputHash?: string | null;
+  },
+): PatrolConfig | undefined {
+  const existing = getPatrol(ctx, patrolId);
+  if (!existing) return undefined;
+
+  const nextHash =
+    patch.lastOutputHash !== undefined
+      ? patch.lastOutputHash
+      : (existing.lastOutputHash ?? null);
+
+  ctx.stmt(
+      `UPDATE patrols SET last_run_at = ?, last_outcome = ?, last_output_hash = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(patch.lastRunAt, patch.lastOutcome, nextHash, new Date().toISOString(), patrolId);
+
+  return getPatrol(ctx, patrolId)!;
+}
+
+export function deletePatrol(ctx: StoreContext, workspaceId: string, patrolId: string): boolean {
+  const remove = ctx.stmt('DELETE FROM patrols WHERE workspace_id = ? AND id = ?');
+  return ctx.writeWorkspaceChild(workspaceId, () => Number(remove.run(workspaceId, patrolId).changes) > 0);
+}
+
+export function addPatrolRun(ctx: StoreContext, run: Omit<PatrolRun, 'id'>): PatrolRun {
+  const id = newId('prun');
+  ctx.stmt(
+      `INSERT INTO patrol_runs (
+        id, patrol_id, workspace_id, outcome, output_hash, output_snippet,
+        exit_code, duration_ms, triggered_task_id, triggered_handoff_id,
+        error, started_at, finished_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      run.patrolId,
+      run.workspaceId,
+      run.outcome,
+      run.outputHash ?? null,
+      run.outputSnippet ?? null,
+      run.exitCode ?? null,
+      run.durationMs,
+      run.triggeredTaskId ?? null,
+      run.triggeredHandoffId ?? null,
+      run.error ?? null,
+      run.startedAt,
+      run.finishedAt,
+    );
+
+  return { id, ...run };
+}
+
+export function listPatrolRuns(ctx: StoreContext, workspaceId: string, limit = 50): PatrolRun[] {
+  const rows = ctx.stmt(
+      'SELECT * FROM patrol_runs WHERE workspace_id = ? ORDER BY started_at DESC LIMIT ?',
+    )
+    .all(workspaceId, limit) as Row[];
+  return rows.map((row) => mapPatrolRun(row));
+}
+
+export function listPatrolRunsSince(
+  ctx: StoreContext,
+  workspaceId: string,
+  sinceIso: string,
+  untilIso?: string,
+): PatrolRun[] {
+  const rows = (
+    untilIso
+      ? ctx.stmt(
+          'SELECT * FROM patrol_runs WHERE workspace_id = ? AND finished_at >= ? AND finished_at <= ? ORDER BY started_at DESC',
+        ).all(workspaceId, sinceIso, untilIso)
+      : ctx.stmt(
+          'SELECT * FROM patrol_runs WHERE workspace_id = ? AND finished_at >= ? ORDER BY started_at DESC',
+        ).all(workspaceId, sinceIso)
+  ) as Row[];
+  return rows.map((row) => mapPatrolRun(row));
+}
+
+export function findRecentTriggeredRunByHash(
+  ctx: StoreContext,
+  patrolId: string,
+  outputHash: string,
+  sinceIso: string,
+): PatrolRun | undefined {
+  const row = ctx.stmt(
+      `SELECT * FROM patrol_runs
+       WHERE patrol_id = ? AND outcome = 'triggered' AND output_hash = ? AND started_at >= ?
+       ORDER BY started_at DESC LIMIT 1`,
+    )
+    .get(patrolId, outputHash, sinceIso) as Row | undefined;
+  return row ? mapPatrolRun(row) : undefined;
+}
+
+export function findRecentRunByHash(
+  ctx: StoreContext,
+  patrolId: string,
+  outputHash: string,
+  sinceIso: string,
+  outcomes: readonly PatrolOutcome[] = ['triggered', 'error'],
+): PatrolRun | undefined {
+  const placeholders = outcomes.map(() => '?').join(', ');
+  const row = ctx.stmt(
+      `SELECT * FROM patrol_runs
+       WHERE patrol_id = ? AND outcome IN (${placeholders}) AND output_hash = ? AND started_at >= ?
+       ORDER BY started_at DESC LIMIT 1`,
+    )
+    .get(patrolId, ...outcomes, outputHash, sinceIso) as Row | undefined;
+  return row ? mapPatrolRun(row) : undefined;
+}
+
+// --- Alerts ---
+
+export function findUnacknowledgedAlertByFingerprint(
+  ctx: StoreContext,
+  workspaceId: string,
+  fingerprint: string,
+): Alert | undefined {
+  const row = ctx.stmt(
+      `SELECT * FROM alerts
+       WHERE workspace_id = ? AND fingerprint = ? AND acknowledged = 0
+       ORDER BY created_at DESC LIMIT 1`,
+    )
+    .get(workspaceId, fingerprint) as Row | undefined;
+  return row ? mapAlert(row) : undefined;
+}
+
+export function createAlert(ctx: StoreContext, input: CreateAlertRecordInput): Alert {
+  const id = newId('alt');
+  const createdAt = new Date().toISOString();
+  ctx.stmt(
+    `INSERT INTO alerts (
+        id, workspace_id, kind, severity, title, message, pane_id, task_id, patrol_id,
+        acknowledged, fingerprint, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+  ).run(
+    id,
+    input.workspaceId,
+    input.kind,
+    input.severity,
+    input.title,
+    input.message,
+    input.paneId ?? null,
+    input.taskId ?? null,
+    input.patrolId ?? null,
+    input.fingerprint ?? null,
+    createdAt,
+  );
+
+  if (input.paneId && input.kind === 'human_input_needed' && !input.taskId) {
+    ctx.panesWithPermissionAlerts.add(input.paneId);
+  }
+
+  return {
+    id,
+    workspaceId: input.workspaceId,
+    kind: input.kind,
+    severity: input.severity,
+    title: input.title,
+    message: input.message,
+    paneId: input.paneId || undefined,
+    taskId: input.taskId || undefined,
+    patrolId: input.patrolId || undefined,
+    acknowledged: false,
+    fingerprint: input.fingerprint || undefined,
+    createdAt,
+    acknowledgedAt: undefined,
+  };
+}
+
+export function upsertUnacknowledgedAlertByFingerprint(
+  ctx: StoreContext,
+  input: CreateAlertRecordInput & { fingerprint: string },
+): { alert: Alert; created: boolean } {
+  return ctx.runInTransaction(() => {
+    const existing = findUnacknowledgedAlertByFingerprint(ctx, input.workspaceId, input.fingerprint);
+    if (existing) {
+      const updatedAt = new Date().toISOString();
+      const res = ctx.stmt(
+        `UPDATE alerts
+         SET kind = ?, severity = ?, title = ?, message = ?, pane_id = ?, task_id = ?, patrol_id = ?, created_at = ?
+         WHERE workspace_id = ? AND id = ? AND acknowledged = 0`,
+      ).run(
+        input.kind,
+        input.severity,
+        input.title,
+        input.message,
+        input.paneId ?? null,
+        input.taskId ?? null,
+        input.patrolId ?? null,
+        updatedAt,
+        input.workspaceId,
+        existing.id,
+      );
+      if (Number(res.changes ?? 0) > 0) {
+        if (input.paneId && input.kind === 'human_input_needed' && !input.taskId) {
+          ctx.panesWithPermissionAlerts.add(input.paneId);
+        }
+        const refreshed = getAlert(ctx, existing.id);
+        if (refreshed) return { alert: refreshed, created: false };
+      }
+    }
+    return { alert: createAlert(ctx, input), created: true };
+  });
+}
+
+export function getAlert(ctx: StoreContext, alertId: string): Alert | undefined {
+  const row = ctx.stmt('SELECT * FROM alerts WHERE id = ?').get(alertId) as
+    | Row
+    | undefined;
+  return row ? mapAlert(row) : undefined;
+}
+
+export function listAlerts(
+  ctx: StoreContext,
+  workspaceId: string,
+  opts: { unacknowledgedOnly?: boolean; limit?: number } = {},
+): Alert[] {
+  const limit = opts.limit ?? 100;
+  const sql = opts.unacknowledgedOnly
+    ? 'SELECT * FROM alerts WHERE workspace_id = ? AND acknowledged = 0 ORDER BY created_at DESC LIMIT ?'
+    : 'SELECT * FROM alerts WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?';
+  const rows = ctx.stmt(sql).all(workspaceId, limit) as Row[];
+  return rows.map((row) => mapAlert(row));
+}
+
+export function countUnacknowledgedAlerts(ctx: StoreContext, workspaceId: string): number {
+  const row = ctx.stmt(
+      'SELECT COUNT(*) AS cnt FROM alerts WHERE workspace_id = ? AND acknowledged = 0',
+    )
+    .get(workspaceId) as { cnt?: unknown } | undefined;
+  return Number(row?.cnt ?? 0);
+}
+
+export function listUnacknowledgedAlertsByKinds(
+  ctx: StoreContext,
+  workspaceId: string,
+  kinds: readonly AlertKind[],
+): Alert[] {
+  if (kinds.length === 0) return [];
+  const placeholders = kinds.map(() => '?').join(', ');
+  const rows = ctx.stmt(
+      `SELECT * FROM alerts
+       WHERE workspace_id = ? AND acknowledged = 0 AND kind IN (${placeholders})
+       ORDER BY created_at DESC`,
+    )
+    .all(workspaceId, ...kinds) as Row[];
+  return rows.map((row) => mapAlert(row));
+}
+
+export function hasUnacknowledgedAlertKinds(
+  ctx: StoreContext,
+  workspaceId: string,
+  kinds: readonly AlertKind[],
+): boolean {
+  if (kinds.length === 0) return false;
+  const placeholders = kinds.map(() => '?').join(', ');
+  const row = ctx.stmt(
+      `SELECT 1 AS found FROM alerts WHERE workspace_id = ? AND acknowledged = 0 AND kind IN (${placeholders}) LIMIT 1`,
+    )
+    .get(workspaceId, ...kinds) as { found: number } | undefined;
+  return Boolean(row);
+}
+
+export function acknowledgeAlert(
+  ctx: StoreContext,
+  workspaceId: string,
+  alertId: string,
+): Alert | undefined {
+  const row = ctx.stmt('SELECT * FROM alerts WHERE workspace_id = ? AND id = ?')
+    .get(workspaceId, alertId) as Row | undefined;
+  if (!row) return undefined;
+
+  const now = new Date().toISOString();
+  const updatedRows = ctx.stmt(
+    'UPDATE alerts SET acknowledged = 1, acknowledged_at = ? WHERE workspace_id = ? AND id = ? RETURNING *',
+  ).all(now, workspaceId, alertId) as Row[];
+  const updatedRow = updatedRows[0];
+  if (!updatedRow) return undefined;
+  const mapped = mapAlert(updatedRow);
+  if (mapped.paneId && mapped.kind === 'human_input_needed' && !mapped.taskId) {
+    ctx.prunePanePermissionTrackingIfClear(workspaceId, mapped.paneId);
+  }
+  return mapped;
+}
+
+export function acknowledgeAlertsByTask(
+  ctx: StoreContext,
+  workspaceId: string,
+  taskId: string,
+  kinds?: readonly AlertKind[],
+): Alert[] {
+  if (kinds?.length === 0) return [];
+
+  const kindFilter = kinds ? ` AND kind IN (${kinds.map(() => '?').join(', ')})` : '';
+  const now = new Date().toISOString();
+  const rows = ctx.stmt(
+      `UPDATE alerts SET acknowledged = 1, acknowledged_at = ?
+       WHERE workspace_id = ? AND task_id = ? AND acknowledged = 0${kindFilter}
+       RETURNING *`,
+    )
+    .all(now, workspaceId, taskId, ...(kinds ?? [])) as Row[];
+  return rows.map((row) => mapAlert(row));
+}
+
+export function acknowledgePanePermissionAlerts(
+  ctx: StoreContext,
+  workspaceId: string,
+  paneId: string,
+): Alert[] {
+  if (!ctx.panesWithPermissionAlerts.has(paneId)) {
+    return [];
+  }
+  const fingerprint = getPanePermissionAlertFingerprint(paneId);
+  const now = new Date().toISOString();
+  const rows = ctx.stmt(
+      `UPDATE alerts SET acknowledged = 1, acknowledged_at = ?
+       WHERE workspace_id = ? AND pane_id = ? AND kind = 'human_input_needed'
+         AND task_id IS NULL AND acknowledged = 0
+         AND (fingerprint = ? OR (fingerprint IS NULL AND title LIKE 'Input requested:%'))
+       RETURNING *`,
+    )
+    .all(now, workspaceId, paneId, fingerprint) as Row[];
+  ctx.panesWithPermissionAlerts.delete(paneId);
+  return rows.map((row) => mapAlert(row));
+}
+
+// --- Outbound Webhook Targets ---
+
+export function listWebhookTargets(ctx: StoreContext): WebhookTarget[] {
+  const rows = ctx.stmt('SELECT * FROM webhook_targets ORDER BY created_at ASC, id ASC').all() as Row[];
+  return rows.map((row) => mapWebhookTarget(row));
+}
+
+export function getWebhookTarget(ctx: StoreContext, id: string): WebhookTarget | undefined {
+  const row = ctx.stmt('SELECT * FROM webhook_targets WHERE id = ?').get(id) as Row | undefined;
+  return row ? mapWebhookTarget(row) : undefined;
+}
+
+export function getWebhookTargetWithSecret(
+  ctx: StoreContext,
+  id: string,
+): WebhookTargetWithSecret | undefined {
+  const row = ctx.stmt('SELECT * FROM webhook_targets WHERE id = ?').get(id) as Row | undefined;
+  return row ? mapWebhookTargetWithSecret(row) : undefined;
+}
+
+export function listEnabledWebhookTargetsForWorkspace(
+  ctx: StoreContext,
+  workspaceId: string,
+): WebhookTargetWithSecret[] {
+  const rows = ctx.stmt(
+    `SELECT * FROM webhook_targets
+     WHERE enabled = 1 AND (workspace_id IS NULL OR workspace_id = ?)
+     ORDER BY created_at ASC, id ASC`,
+  ).all(workspaceId) as Row[];
+  return rows.map((row) => mapWebhookTargetWithSecret(row));
+}
+
+export function createWebhookTarget(
+  ctx: StoreContext,
+  req: CreateWebhookRequest,
+): WebhookTarget {
+  const countRow = ctx.stmt('SELECT COUNT(*) AS cnt FROM webhook_targets').get() as {
+    cnt: number;
+  };
+  if (Number(countRow.cnt) >= MAX_WEBHOOK_TARGETS) {
+    throw new DaemonHttpError(
+      400,
+      'VALIDATION_ERROR',
+      `Maximum number of webhook targets (${MAX_WEBHOOK_TARGETS}) reached.`,
+    );
+  }
+
+  const name = req.name.trim();
+  const url = req.url.trim();
+  const template: WebhookTemplate = req.template ?? 'generic';
+  const enabled = req.enabled ?? true;
+  const allowPrivateHost = req.allowPrivateHost === true;
+  const chatId = asTrimmedOptionalString(req.chatId);
+  const workspaceId = asTrimmedOptionalString(req.workspaceId);
+  const secret = asTrimmedOptionalString(req.secret);
+  const alertKinds = normalizeWebhookAlertKinds(req.alertKinds);
+
+  const urlCheck = validateWebhookUrl(url, { allowPrivateHost });
+  if (!urlCheck.ok) {
+    throw new DaemonHttpError(400, 'VALIDATION_ERROR', urlCheck.errors.join('; '));
+  }
+  if (template === 'telegram' && !chatId) {
+    throw new DaemonHttpError(
+      400,
+      'VALIDATION_ERROR',
+      'chatId is required when template is "telegram".',
+    );
+  }
+  if (workspaceId && !ctx.getWorkspace(workspaceId)) {
+    throw new DaemonHttpError(
+      404,
+      'WORKSPACE_NOT_FOUND',
+      `Workspace ${workspaceId} not found.`,
+    );
+  }
+
+  const id = newId('whk');
+  const now = new Date().toISOString();
+  ctx.stmt(
+    `INSERT INTO webhook_targets (
+       id, name, url, template, enabled, alert_kinds_json, workspace_id, chat_id,
+       allow_private_host, secret, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    name,
+    url,
+    template,
+    enabled ? 1 : 0,
+    JSON.stringify(alertKinds),
+    workspaceId ?? null,
+    chatId ?? null,
+    allowPrivateHost ? 1 : 0,
+    secret ?? null,
+    now,
+    now,
+  );
+
+  return getWebhookTarget(ctx, id)!;
+}
+
+export function updateWebhookTarget(
+  ctx: StoreContext,
+  id: string,
+  req: UpdateWebhookRequest,
+): WebhookTarget | undefined {
+  const existingRow = ctx.stmt('SELECT * FROM webhook_targets WHERE id = ?').get(id) as
+    | Row
+    | undefined;
+  if (!existingRow) return undefined;
+
+  const existing = mapWebhookTargetWithSecret(existingRow);
+  const name = req.name !== undefined ? req.name.trim() : existing.target.name;
+  const url = req.url !== undefined ? req.url.trim() : existing.rawUrl;
+  const template: WebhookTemplate = req.template ?? existing.target.template;
+  const enabled = req.enabled ?? existing.target.enabled;
+  const allowPrivateHost = req.allowPrivateHost ?? existing.target.allowPrivateHost;
+  const alertKinds =
+    req.alertKinds !== undefined
+      ? normalizeWebhookAlertKinds(req.alertKinds)
+      : existing.target.alertKinds;
+  const workspaceId =
+    req.workspaceId === undefined
+      ? existing.target.workspaceId
+      : asTrimmedOptionalString(req.workspaceId);
+  const chatId =
+    req.chatId === undefined ? existing.target.chatId : asTrimmedOptionalString(req.chatId);
+
+  // Omitting `secret` preserves the stored secret; passing null or empty string clears it.
+  let secret: string | undefined;
+  if (req.secret === undefined) {
+    secret = existing.secret;
+  } else if (req.secret === null) {
+    secret = undefined;
+  } else {
+    secret = asTrimmedOptionalString(req.secret);
+  }
+
+  const urlCheck = validateWebhookUrl(url, { allowPrivateHost });
+  if (!urlCheck.ok) {
+    throw new DaemonHttpError(400, 'VALIDATION_ERROR', urlCheck.errors.join('; '));
+  }
+  if (template === 'telegram' && !chatId) {
+    throw new DaemonHttpError(
+      400,
+      'VALIDATION_ERROR',
+      'chatId is required when template is "telegram".',
+    );
+  }
+  if (workspaceId && !ctx.getWorkspace(workspaceId)) {
+    throw new DaemonHttpError(
+      404,
+      'WORKSPACE_NOT_FOUND',
+      `Workspace ${workspaceId} not found.`,
+    );
+  }
+
+  const now = new Date().toISOString();
+  ctx.stmt(
+    `UPDATE webhook_targets
+     SET name = ?, url = ?, template = ?, enabled = ?, alert_kinds_json = ?,
+         workspace_id = ?, chat_id = ?, allow_private_host = ?, secret = ?, updated_at = ?
+     WHERE id = ?`,
+  ).run(
+    name,
+    url,
+    template,
+    enabled ? 1 : 0,
+    JSON.stringify(alertKinds),
+    workspaceId ?? null,
+    chatId ?? null,
+    allowPrivateHost ? 1 : 0,
+    secret ?? null,
+    now,
+    id,
+  );
+
+  return getWebhookTarget(ctx, id);
+}
+
+export function deleteWebhookTarget(ctx: StoreContext, id: string): boolean {
+  const res = ctx.stmt('DELETE FROM webhook_targets WHERE id = ?').run(id);
+  return Number(res.changes) > 0;
+}
+
+export function recordWebhookDeliveryResult(
+  ctx: StoreContext,
+  id: string,
+  result: {
+    ok: boolean;
+    statusCode?: number;
+    error?: string;
+    deliveredAt?: string;
+  },
+): WebhookTarget | undefined {
+  const existingRow = ctx.stmt('SELECT * FROM webhook_targets WHERE id = ?').get(id) as
+    | Row
+    | undefined;
+  if (!existingRow) return undefined;
+
+  const existing = mapWebhookTargetWithSecret(existingRow);
+  const now = result.deliveredAt ?? new Date().toISOString();
+  const lastDeliveredAt = result.ok ? now : (existing.target.lastDeliveredAt ?? null);
+  const lastStatus =
+    typeof result.statusCode === 'number' && Number.isFinite(result.statusCode)
+      ? Math.floor(result.statusCode)
+      : null;
+  const lastError = result.ok
+    ? null
+    : sanitizeStoredWebhookError(result.error ?? 'Delivery failed', existing.secret);
+
+  ctx.stmt(
+    `UPDATE webhook_targets
+     SET last_delivered_at = ?, last_status = ?, last_error = ?, updated_at = ?
+     WHERE id = ?`,
+  ).run(lastDeliveredAt, lastStatus, lastError, now, id);
+
+  return getWebhookTarget(ctx, id);
+}
