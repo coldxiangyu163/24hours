@@ -399,15 +399,17 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
 });
 
 describe('TopBar view-scoped denoise & CommandPalette workspace navigation (#83)', () => {
-  it('shows Squad menu & independent Changes/Files buttons only in panes, auto-closes Squad menu, and demotes New Task in settings/patrols', async () => {
+  it('keeps Squad menu in panes & board (without split-compare in board), scopes Changes/Files to panes, auto-closes menu on view changes, and demotes New Task in settings/patrols', async () => {
     const wsA = makeWorkspace('ws-a');
     const wsB = makeWorkspace('ws-b');
+    const comparePaneId = wsA.panes[1]!.id;
     useAppStore.setState({
       locale: 'en',
       activeWorkspaceId: wsA.id,
       activeWorkspace: wsA,
       workspaces: [wsA, wsB],
       activeView: 'panes',
+      splitComparePaneId: comparePaneId,
       panes: [makeRuntime(wsA, 'dev', 'working')],
       tasks: [],
       handoffs: [],
@@ -423,23 +425,51 @@ describe('TopBar view-scoped denoise & CommandPalette workspace navigation (#83)
       );
     });
 
-    // Panes view: Squad menu + separate Changes & Files buttons + primary accent New Task
+    // Panes view: Squad menu (with activeComparePane highlight + compare items) + separate Changes & Files buttons + primary accent New Task
     expect(byId('topbar-changes-toggle').nextElementSibling).toBe(byId('topbar-files-toggle'));
     expect(byId('topbar-new-task').getAttribute('data-emphasis')).toBe('primary');
     expect(byId('topbar-new-task').classList.contains('bg-[var(--accent)]')).toBe(true);
+    expect(byId('topbar-squad-menu-trigger').classList.contains('bg-[var(--accent-soft)]')).toBe(true);
     await click(byId('topbar-squad-menu-trigger'));
     expect(byId('topbar-squad-menu')).toBeTruthy();
+    expect(query(`compare-option-${comparePaneId}`)).not.toBeNull();
+    expect(query('topbar-split-compare-clear')).not.toBeNull();
 
-    // Leaving panes -> Squad menu closes and companion buttons + Squad menu disappear; Board keeps primary New Task
+    // Switching panes -> board: open menu auto-closes, companion toggles hide, Squad menu trigger stays visible without compare highlight
     await act(async () => useAppStore.getState().setActiveView('board'));
     expect(query('topbar-squad-menu')).toBeNull();
-    expect(query('topbar-squad-menu-trigger')).toBeNull();
+    expect(byId('topbar-squad-menu-trigger')).toBeTruthy();
+    expect(byId('topbar-squad-menu-trigger').classList.contains('bg-[var(--accent-soft)]')).toBe(false);
     expect(query('topbar-changes-toggle')).toBeNull();
     expect(query('topbar-files-toggle')).toBeNull();
     expect(byId('topbar-new-task').getAttribute('data-emphasis')).toBe('primary');
     expect(byId('topbar-new-task').classList.contains('bg-[var(--accent)]')).toBe(true);
 
-    // Settings & Patrols -> New Task demoted to secondary emphasis
+    // Opening Squad menu in board shows squad/tab actions without split-compare entries
+    await click(byId('topbar-squad-menu-trigger'));
+    expect(byId('topbar-squad-menu')).toBeTruthy();
+    expect(byId('start-all-panes')).toBeTruthy();
+    expect(byId('stop-all-panes')).toBeTruthy();
+    expect(byId('topbar-group-by-role')).toBeTruthy();
+    expect(byId('topbar-add-pane')).toBeTruthy();
+    expect(byId('topbar-manage-squad')).toBeTruthy();
+    expect(container.querySelector('[data-testid^="compare-option-"]')).toBeNull();
+    expect(query('topbar-split-compare-clear')).toBeNull();
+
+    // Switching board -> panes auto-closes open Squad menu and restores compare highlight
+    await act(async () => useAppStore.getState().setActiveView('panes'));
+    expect(query('topbar-squad-menu')).toBeNull();
+    expect(byId('topbar-squad-menu-trigger').classList.contains('bg-[var(--accent-soft)]')).toBe(true);
+
+    // Triggering Manage Squad from board cleanly closes menu and enters settings
+    await act(async () => useAppStore.getState().setActiveView('board'));
+    await click(byId('topbar-squad-menu-trigger'));
+    await click(byId('topbar-manage-squad'));
+    expect(useAppStore.getState().activeView).toBe('settings');
+    expect(query('topbar-squad-menu')).toBeNull();
+    expect(query('topbar-squad-menu-trigger')).toBeNull();
+
+    // Settings & Patrols -> Squad menu & companion buttons hidden, New Task demoted to secondary emphasis
     for (const view of ['settings', 'patrols'] as const) {
       await act(async () => useAppStore.getState().setActiveView(view));
       expect(query('topbar-squad-menu-trigger')).toBeNull();
