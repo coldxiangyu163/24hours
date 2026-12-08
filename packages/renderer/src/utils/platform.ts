@@ -18,9 +18,30 @@ export const WINDOWS_TERMINAL_FONT_FAMILY =
   "'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', 'Consolas', 'Symbols Nerd Font Mono', 'Symbols Nerd Font', 'Segoe UI Symbol', 'Segoe UI Emoji', 'Sarasa Mono SC', 'Noto Sans Mono CJK SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Source Han Sans CN', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei', ui-monospace, monospace";
 
 /**
- * Resolves the active OS platform (`win32` | `darwin` | `linux`), prioritizing
- * the Electron preload bridge (`window.twentyFourHours.platform`) and falling back
- * to `navigator.platform` / `navigator.userAgent` in web mode.
+ * Classifies a `navigator.platform` value (`Win32`, `MacIntel`, `Linux x86_64`, `X11; Linux x64`,
+ * `iPhone`, …). Returns `undefined` for empty or unrecognized values so callers can fall back.
+ * `\bWin` keeps `Darwin` from being misread as Windows.
+ */
+function classifyNavigatorPlatform(value: string): RendererPlatform | undefined {
+  if (/\bWin/i.test(value)) return 'win32';
+  if (/Mac|Darwin|iPhone|iPad|iPod/i.test(value)) return 'darwin';
+  if (/Linux|X11/i.test(value)) return 'linux';
+  return undefined;
+}
+
+function classifyUserAgent(value: string): RendererPlatform | undefined {
+  if (/\bWin(?:32|64|dows|CE)\b/i.test(value)) return 'win32';
+  if (/Mac|iPhone|iPad|iPod|Darwin/i.test(value)) return 'darwin';
+  if (/Linux|X11/i.test(value)) return 'linux';
+  return undefined;
+}
+
+/**
+ * Resolves the active OS platform (`win32` | `darwin` | `linux`) with strict priority:
+ * 1. the Electron preload bridge (`window.twentyFourHours.platform`);
+ * 2. a recognized non-empty `navigator.platform`;
+ * 3. `navigator.userAgent`, consulted only when `navigator.platform` is empty or unrecognized.
+ * Falls back to `linux` when nothing matches.
  */
 export function detectRendererPlatform(options?: {
   bridge?: Pick<TwentyFourHoursBridge, 'platform'> | undefined;
@@ -40,16 +61,11 @@ export function detectRendererPlatform(options?: {
 
   const navPlatform =
     options?.navigatorPlatform ?? (typeof navigator !== 'undefined' ? navigator.platform : '');
-  const ua = options?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
-  const combined = `${navPlatform} ${ua}`;
+  const fromPlatform = navPlatform ? classifyNavigatorPlatform(navPlatform) : undefined;
+  if (fromPlatform) return fromPlatform;
 
-  if (/\bWin(?:32|64|dows|CE)\b/i.test(combined)) {
-    return 'win32';
-  }
-  if (/Mac|iPhone|iPad|iPod|Darwin/i.test(combined)) {
-    return 'darwin';
-  }
-  return 'linux';
+  const ua = options?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  return (ua ? classifyUserAgent(ua) : undefined) ?? 'linux';
 }
 
 export function applyRendererPlatformAttribute(

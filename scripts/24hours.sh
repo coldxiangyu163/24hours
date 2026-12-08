@@ -79,7 +79,13 @@ find_electron_pids() {
 wait_pids_exit() {
   local timeout_s="$1"
   shift
-  local pids=("$@")
+  local pids=()
+  if [[ "$#" -gt 0 ]]; then
+    pids=("$@")
+  fi
+  if [[ "${#pids[@]}" -eq 0 ]]; then
+    return 0
+  fi
   local deadline=$((SECONDS + timeout_s))
   while (( SECONDS < deadline )); do
     local alive=0
@@ -100,8 +106,17 @@ wait_pids_exit() {
 stop_electron_tree() {
   local main_pids=()
   local all_pids=()
-  mapfile -t main_pids < <(find_electron_main_pids)
-  mapfile -t all_pids < <(find_electron_pids)
+  local pid=""
+  while IFS= read -r pid || [[ -n "$pid" ]]; do
+    if [[ -n "$pid" ]]; then
+      main_pids+=("$pid")
+    fi
+  done < <(find_electron_main_pids)
+  while IFS= read -r pid || [[ -n "$pid" ]]; do
+    if [[ -n "$pid" ]]; then
+      all_pids+=("$pid")
+    fi
+  done < <(find_electron_pids)
 
   if [[ "${#all_pids[@]}" -eq 0 ]]; then
     echo "[24hours] Electron UI: not running"
@@ -123,7 +138,11 @@ stop_electron_tree() {
   fi
 
   local stubborn=()
-  mapfile -t stubborn < <(find_electron_pids)
+  while IFS= read -r pid || [[ -n "$pid" ]]; do
+    if [[ -n "$pid" ]]; then
+      stubborn+=("$pid")
+    fi
+  done < <(find_electron_pids)
   if [[ "${#stubborn[@]}" -gt 0 ]]; then
     echo "[24hours] Electron UI: forcing exit for remaining PIDs: ${stubborn[*]}"
     kill -KILL "${stubborn[@]}" 2>/dev/null || true
@@ -134,7 +153,10 @@ stop_electron_tree() {
 stop_pid_group() {
   local label="$1"
   shift
-  local pids=("$@")
+  local pids=()
+  if [[ "$#" -gt 0 ]]; then
+    pids=("$@")
+  fi
   if [[ "${#pids[@]}" -eq 0 ]]; then
     echo "[24hours] ${label}: not running"
     return 0
@@ -164,14 +186,19 @@ stop_pid_group() {
 do_stop() {
   local scope="$1" # all | ui | daemon
   local d_pids=()
+  local pid=""
 
   if [[ "$scope" == "all" || "$scope" == "ui" ]]; then
     stop_electron_tree
   fi
 
   if [[ "$scope" == "all" || "$scope" == "daemon" ]]; then
-    mapfile -t d_pids < <(find_daemon_pids)
-    stop_pid_group "Daemon" "${d_pids[@]}"
+    while IFS= read -r pid || [[ -n "$pid" ]]; do
+      if [[ -n "$pid" ]]; then
+        d_pids+=("$pid")
+      fi
+    done < <(find_daemon_pids)
+    stop_pid_group "Daemon" ${d_pids[@]+"${d_pids[@]}"}
   fi
 }
 
@@ -202,7 +229,11 @@ dir_has_newer_files() {
   shift 2
   [[ -d "$src_dir" && -f "$ref_file" ]] || return 1
   local hit=""
-  hit="$(find "$src_dir" -type f "$@" -newer "$ref_file" 2>/dev/null || true)"
+  if [[ "$#" -gt 0 ]]; then
+    hit="$(find "$src_dir" -type f "$@" -newer "$ref_file" 2>/dev/null || true)"
+  else
+    hit="$(find "$src_dir" -type f -newer "$ref_file" 2>/dev/null || true)"
+  fi
   [[ -n "$hit" ]]
 }
 
@@ -288,14 +319,23 @@ do_start() {
     flags+=(--detach)
   fi
 
-  (cd "$ROOT_DIR" && node scripts/start-desktop.mjs "${flags[@]}")
+  (cd "$ROOT_DIR" && node scripts/start-desktop.mjs ${flags[@]+"${flags[@]}"})
 }
 
 do_status() {
   local d_pids=()
   local e_pids=()
-  mapfile -t d_pids < <(find_daemon_pids)
-  mapfile -t e_pids < <(find_electron_pids)
+  local pid=""
+  while IFS= read -r pid || [[ -n "$pid" ]]; do
+    if [[ -n "$pid" ]]; then
+      d_pids+=("$pid")
+    fi
+  done < <(find_daemon_pids)
+  while IFS= read -r pid || [[ -n "$pid" ]]; do
+    if [[ -n "$pid" ]]; then
+      e_pids+=("$pid")
+    fi
+  done < <(find_electron_pids)
 
   echo "24hours Workbench Status (repo: ${ROOT_DIR})"
   if [[ "${#d_pids[@]}" -gt 0 ]]; then
@@ -332,7 +372,8 @@ do_status() {
 do_logs() {
   local target="all"
   local follow=0
-  for arg in "$@"; do
+  local arg=""
+  for arg; do
     case "$arg" in
       -f|--follow) follow=1 ;;
       daemon|electron|all) target="$arg" ;;
@@ -352,8 +393,11 @@ do_logs() {
   esac
 
   local existing=()
-  for f in "${files[@]}"; do
-    [[ -f "$f" ]] && existing+=("$f")
+  local f=""
+  for f in ${files[@]+"${files[@]}"}; do
+    if [[ -f "$f" ]]; then
+      existing+=("$f")
+    fi
   done
 
   if [[ "${#existing[@]}" -eq 0 ]]; then
@@ -382,7 +426,7 @@ main() {
       exit 0
       ;;
     logs)
-      do_logs "$@"
+      do_logs ${1+"$@"}
       exit 0
       ;;
     start|stop|restart)
@@ -397,8 +441,9 @@ main() {
   local scope="all"
   local foreground=0
   local run_build=0
+  local arg=""
 
-  for arg in "$@"; do
+  for arg; do
     case "$arg" in
       --ui|--electron-only) scope="ui" ;;
       --daemon|--daemon-only) scope="daemon" ;;
@@ -431,4 +476,4 @@ main() {
   do_start "$scope" "$foreground"
 }
 
-main "$@"
+main ${1+"$@"}

@@ -52,13 +52,18 @@
         var platform =
           window.twentyFourHours && window.twentyFourHours.platform;
         if (platform !== 'win32' && platform !== 'darwin' && platform !== 'linux') {
-          var combined =
-            ((typeof navigator !== 'undefined' && navigator.platform) || '') +
-            ' ' +
-            ((typeof navigator !== 'undefined' && navigator.userAgent) || '');
-          if (/\bWin(?:32|64|dows|CE)\b/i.test(combined)) {
+          // Same priority as detectRendererPlatform(): navigator.platform first, userAgent only as fallback.
+          var navPlatform = (typeof navigator !== 'undefined' && navigator.platform) || '';
+          var ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+          if (/\bWin/i.test(navPlatform)) {
             platform = 'win32';
-          } else if (/Mac|iPhone|iPad|iPod|Darwin/i.test(combined)) {
+          } else if (/Mac|Darwin|iPhone|iPad|iPod/i.test(navPlatform)) {
+            platform = 'darwin';
+          } else if (/Linux|X11/i.test(navPlatform)) {
+            platform = 'linux';
+          } else if (/\bWin(?:32|64|dows|CE)\b/i.test(ua)) {
+            platform = 'win32';
+          } else if (/Mac|iPhone|iPad|iPod|Darwin/i.test(ua)) {
             platform = 'darwin';
           } else {
             platform = 'linux';

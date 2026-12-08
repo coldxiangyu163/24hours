@@ -90,27 +90,76 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
   });
 
   it('detects platform from Electron bridge with web fallback and sets data-platform pre-paint and at runtime', () => {
+    // Deterministic Vitest setup pins default host navigator to Linux so macOS/Windows runners never leak host OS
+    expect(navigator.platform).toBe('Linux x86_64');
+    expect(detectRendererPlatform()).toBe('linux');
+
+    // Priority 1: Electron preload bridge always wins over navigatorPlatform / userAgent
     expect(detectRendererPlatform({ bridge: { platform: 'win32' }, navigatorPlatform: 'MacIntel' })).toBe('win32');
     expect(detectRendererPlatform({ bridge: { platform: 'darwin' }, navigatorPlatform: 'Win32' })).toBe('darwin');
     expect(detectRendererPlatform({ bridge: { platform: 'linux' }, navigatorPlatform: 'Win32' })).toBe('linux');
 
+    // Priority 2: Recognized non-empty navigatorPlatform wins over conflicting userAgent
+    const winUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
+    const macUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36';
     expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: 'Win32', userAgent: '' })).toBe('win32');
+    expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: 'Win32', userAgent: macUa })).toBe('win32');
+    expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: 'MacIntel', userAgent: '' })).toBe('darwin');
+    expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: 'MacIntel', userAgent: winUa })).toBe('darwin');
+    expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: 'Darwin', userAgent: winUa })).toBe('darwin');
+    expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: 'Linux x86_64', userAgent: '' })).toBe('linux');
+    expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: 'Linux x86_64', userAgent: macUa })).toBe('linux');
+    expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: 'Linux x86_64', userAgent: winUa })).toBe('linux');
+    expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: 'X11; Linux x64', userAgent: macUa })).toBe('linux');
+
+    // Even when global navigator.userAgent carries Windows or macOS, passing navigatorPlatform alone still takes precedence
+    const uaSpy = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(winUa);
+    try {
+      expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: 'MacIntel' })).toBe('darwin');
+      expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: 'Linux x86_64' })).toBe('linux');
+    } finally {
+      uaSpy.mockRestore();
+    }
+
+    // Priority 3: userAgent fallback is consulted only when navigatorPlatform is empty or unrecognized
+    expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: '', userAgent: winUa })).toBe('win32');
     expect(
       detectRendererPlatform({
         bridge: undefined,
         navigatorPlatform: '',
-        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+        userAgent: 'Mozilla/5.0 (win32) AppleWebKit/537.36 (KHTML, like Gecko) jsdom/31.0.1',
       }),
     ).toBe('win32');
-    expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: 'MacIntel', userAgent: '' })).toBe('darwin');
+    expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: '', userAgent: macUa })).toBe('darwin');
     // Ensure "Darwin" does not accidentally match "win"
     expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: '', userAgent: 'Darwin/24.0' })).toBe('darwin');
-    expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: 'Linux x86_64', userAgent: '' })).toBe('linux');
+    expect(
+      detectRendererPlatform({
+        bridge: undefined,
+        navigatorPlatform: '',
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
+      }),
+    ).toBe('linux');
+    expect(
+      detectRendererPlatform({
+        bridge: undefined,
+        navigatorPlatform: 'FreeBSD amd64',
+        userAgent: winUa,
+      }),
+    ).toBe('win32');
+    expect(
+      detectRendererPlatform({
+        bridge: undefined,
+        navigatorPlatform: 'FreeBSD amd64',
+        userAgent: macUa,
+      }),
+    ).toBe('darwin');
+    expect(detectRendererPlatform({ bridge: undefined, navigatorPlatform: '', userAgent: '' })).toBe('linux');
 
     expect(applyRendererPlatformAttribute(document, 'win32')).toBe('win32');
     expect(document.documentElement.dataset.platform).toBe('win32');
 
-    // Verify index.html pre-paint script sets data-platform across win32, darwin, and linux
+    // Verify index.html pre-paint script sets data-platform across win32, darwin, and linux via bridge
     for (const expected of ['win32', 'darwin', 'linux'] as const) {
       const page = new JSDOM(indexHtml, {
         url: 'https://renderer.test/',
@@ -124,6 +173,36 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       });
       try {
         expect(page.window.document.documentElement.dataset.platform).toBe(expected);
+      } finally {
+        page.window.close();
+      }
+    }
+
+    // Verify index.html pre-paint script honors navigator.platform before userAgent when no Electron bridge exists
+    const webCases: ReadonlyArray<{ platform: string; userAgent: string; expected: 'win32' | 'darwin' | 'linux' }> = [
+      { platform: 'MacIntel', userAgent: winUa, expected: 'darwin' },
+      { platform: 'Linux x86_64', userAgent: macUa, expected: 'linux' },
+      { platform: 'Win32', userAgent: macUa, expected: 'win32' },
+      { platform: '', userAgent: winUa, expected: 'win32' },
+      { platform: '', userAgent: 'Darwin/24.0', expected: 'darwin' },
+    ];
+    for (const tc of webCases) {
+      const page = new JSDOM(indexHtml, {
+        url: 'https://renderer.test/',
+        runScripts: 'dangerously',
+        beforeParse(win) {
+          Object.defineProperty(win.navigator, 'platform', {
+            configurable: true,
+            get: () => tc.platform,
+          });
+          Object.defineProperty(win.navigator, 'userAgent', {
+            configurable: true,
+            get: () => tc.userAgent,
+          });
+        },
+      });
+      try {
+        expect(page.window.document.documentElement.dataset.platform).toBe(tc.expected);
       } finally {
         page.window.close();
       }
@@ -184,7 +263,7 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       expect(nonWinFont.indexOf("'Microsoft YaHei'")).toBeLessThan(nonWinFont.indexOf('ui-monospace'));
     }
 
-    const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
+    const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8').replace(/\r\n/g, '\n');
     // Default macOS/Linux smoothing & .font-mono-code preserve Geist / JetBrains Mono + CJK fallbacks
     expect(css).toContain('-webkit-font-smoothing: antialiased;');
     expect(css).toMatch(

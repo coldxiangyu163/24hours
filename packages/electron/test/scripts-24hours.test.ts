@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -178,5 +178,69 @@ describe('scripts/24hours.sh stale build warning', () => {
     expect(res.status).toBe(0);
     expect(res.stderr).not.toContain('WARNING');
     expect(res.stdout).toContain('Building all packages');
+  });
+});
+
+describe('scripts/24hours.sh macOS Bash 3.2 compatibility and set -u empty-array safety', () => {
+  it('avoids Bash 4+ builtins (mapfile, readarray, namerefs, associative arrays) and passes bash -n', () => {
+    const source = readFileSync(SOURCE_SCRIPT, 'utf8');
+    const codeLines = source
+      .split(/\r?\n/)
+      .filter((line) => !line.trimStart().startsWith('#'))
+      .join('\n');
+
+    expect(codeLines).not.toMatch(/\bmapfile\b/);
+    expect(codeLines).not.toMatch(/\breadarray\b/);
+    expect(codeLines).not.toMatch(/\b(?:local|declare|typeset)\s+-[a-zA-Z]*[nA]\b/);
+
+    const syntax = spawnSync('bash', ['-n', SOURCE_SCRIPT], { encoding: 'utf8' });
+    expect(syntax.status, syntax.stderr).toBe(0);
+  });
+
+  it('handles stop, start --fg, logs, and status cleanly with empty and populated PID arrays under set -euo pipefail', () => {
+    const { repoRoot, binDir, startLogPath } = createFixtureRepo();
+    const isolatedTmp = mkdtempSync(join(tmpdir(), '24h-sh-logs-'));
+    tempDirs.push(isolatedTmp);
+
+    // Stub curl so `status` never contacts a real host daemon
+    writeFileSync(join(binDir, 'curl'), '#!/usr/bin/env bash\nexit 7\n', 'utf8');
+    chmodSync(join(binDir, 'curl'), 0o755);
+
+    const isolatedEnv = {
+      TMPDIR: isolatedTmp,
+      TWENTYFOUR_PORT: '1',
+    };
+
+    // 1. Empty PID arrays across stop (--ui / --daemon / all) and status
+    for (const args of [['stop'], ['stop', '--ui'], ['stop', '--daemon'], ['status'], ['logs']]) {
+      const res = runScript(repoRoot, binDir, args, isolatedEnv);
+      expect(res.status, `args=${args.join(' ')} stderr=${res.stderr}`).toBe(0);
+      expect(res.stderr).not.toContain('unbound variable');
+      expect(res.stderr).not.toContain('command not found');
+    }
+
+    // 2. Empty flags array on `start --fg` passes zero extra arguments (no stray empty string)
+    const fgStart = runScript(repoRoot, binDir, ['start', '--fg'], isolatedEnv);
+    expect(fgStart.status, fgStart.stderr).toBe(0);
+    expect(readFileSync(startLogPath, 'utf8').trim()).toBe('[]');
+
+    // 3. Populated PID lines (including blank lines and trailing line without newline) are parsed by `status`
+    const realRepoRoot = realpathSync(repoRoot);
+    writeFileSync(
+      join(binDir, 'ps'),
+      `#!/usr/bin/env bash
+printf '  42001 node %s/packages/daemon/dist/index.js\\n' ${JSON.stringify(realRepoRoot)}
+printf '\\n'
+printf '  42002 %s/packages/electron/out/main/index.js\\n' ${JSON.stringify(realRepoRoot)}
+printf '  42003 %s/node_modules/electron/dist/electron --type=renderer' ${JSON.stringify(realRepoRoot)}
+`,
+      'utf8',
+    );
+    chmodSync(join(binDir, 'ps'), 0o755);
+
+    const populatedStatus = runScript(repoRoot, binDir, ['status'], isolatedEnv);
+    expect(populatedStatus.status, populatedStatus.stderr).toBe(0);
+    expect(populatedStatus.stdout).toContain('Daemon PIDs:   42001');
+    expect(populatedStatus.stdout).toContain('Electron PIDs: 42002 42003');
   });
 });

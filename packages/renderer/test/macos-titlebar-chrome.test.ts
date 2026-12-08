@@ -511,7 +511,7 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
       page.window.close();
     }
 
-    const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
+    const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8').replace(/\r\n/g, '\n');
     expect(css).toContain('.mac-titlebar-drag');
     expect(css).toContain('.shell-titlebar-header,\n.mac-titlebar-header,\n.win-titlebar-header');
     expect(css).toContain('height: 40px;');
