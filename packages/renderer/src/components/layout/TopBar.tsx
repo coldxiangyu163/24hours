@@ -351,11 +351,10 @@ export function TopBar({
   const changingPane = squadMenuOpen && orderedConfigs.some((pane) => pendingPaneActions[pane.id]);
 
   const isPrimaryNewTaskView = activeView === 'panes' || activeView === 'board';
+  const showSquadMenu = activeView === 'panes' || activeView === 'board';
 
   useEffect(() => {
-    if (activeView !== 'panes') {
-      setSquadMenuOpen(false);
-    }
+    setSquadMenuOpen(false);
   }, [activeView]);
 
   useEffect(() => {
@@ -691,8 +690,8 @@ export function TopBar({
             </button>
           </div>
 
-          {/* Compact Squad & Tab Organization Menu (only in live terminal view) */}
-          {activeView === 'panes' && (
+          {/* Compact Squad & Tab Organization Menu (in live terminal & board views) */}
+          {showSquadMenu && (
           <div ref={squadMenuRef} className="mac-titlebar-no-drag shrink-0 md:@[32rem]:relative">
             <button
               type="button"
@@ -704,7 +703,7 @@ export function TopBar({
               className={`focus-ring inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors ${
                 squadMenuOpen
                   ? 'bg-[var(--bg-surface)]/90 text-[var(--text-primary)]'
-                  : activeComparePane
+                  : activeView === 'panes' && activeComparePane
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
                     : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
               }`}
