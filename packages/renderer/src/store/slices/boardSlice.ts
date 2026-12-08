@@ -1,0 +1,341 @@
+import { apiClient, ApiClientError } from '../../api/client';
+import { translate } from '../../i18n/translate';
+import {
+  buildHandoffDeliveryToast,
+  displayedWorkspaceId,
+  getErrorMessage,
+  isDisplayedWorkspace,
+  syncState,
+  upsertHandoffState,
+} from '../syncRuntime';
+import type { AppSliceCreator, AppState } from '../types';
+
+export type BoardSlice = Pick<
+  AppState,
+  | 'boardFilterPreset'
+  | 'selectedTaskId'
+  | 'tasks'
+  | 'handoffs'
+  | 'handoffsTotal'
+  | 'setSelectedTaskId'
+  | 'openBoardWithFilters'
+  | 'consumeBoardFilterPreset'
+  | 'loadMoreHandoffs'
+  | 'createTask'
+  | 'updateTask'
+  | 'deleteTask'
+  | 'transferTask'
+  | 'handoffTask'
+  | 'recordReview'
+>;
+
+export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
+  boardFilterPreset: null,
+  selectedTaskId: null,
+  tasks: [],
+  handoffs: [],
+  handoffsTotal: null,
+
+  setSelectedTaskId: (selectedTaskId) => {
+    ++syncState.navigationSeq;
+    set({ selectedTaskId });
+  },
+
+  openBoardWithFilters: (filters) => {
+    get().requestSettingsNavigation(() => {
+      const wid = displayedWorkspaceId(get());
+      if (!wid) return;
+      ++syncState.navigationSeq;
+      set((state) => ({
+        activeView: 'board',
+        boardFilterPreset: {
+          workspaceId: wid,
+          ...(filters.source !== undefined ? { source: filters.source } : {}),
+          ...(filters.status !== undefined ? { status: filters.status } : {}),
+          seq: (state.boardFilterPreset?.seq ?? 0) + 1,
+        },
+      }));
+    });
+  },
+
+  consumeBoardFilterPreset: (seq) => {
+    set((state) => (state.boardFilterPreset?.seq === seq ? { boardFilterPreset: null } : state));
+  },
+
+  loadMoreHandoffs: async (pageSize = 50) => {
+    const wid = displayedWorkspaceId(get());
+    if (!wid || syncState.loadMoreHandoffsInFlight.has(wid)) return { loaded: 0, hasMore: false };
+    const reqTargetSeq = syncState.workspaceTargetSeq;
+    const currentHandoffs = get().handoffs;
+    const tailId = currentHandoffs[currentHandoffs.length - 1]?.id;
+    syncState.loadMoreHandoffsInFlight.add(wid);
+    try {
+      const res = await apiClient.listHandoffs(
+        wid,
+        tailId ? { limit: pageSize, beforeId: tailId } : { limit: pageSize, offset: 0 },
+      );
+      if (reqTargetSeq !== syncState.workspaceTargetSeq || !isDisplayedWorkspace(get(), wid)) {
+        return { loaded: 0, hasMore: false };
+      }
+      let newlyAdded = 0;
+      let totalAfter = res.total;
+      set((state) => {
+        const existingIds = new Set(state.handoffs.map((item) => item.id));
+        const appended = res.handoffs.filter((item) => !existingIds.has(item.id));
+        newlyAdded = appended.length;
+        const merged = appended.length > 0 ? [...state.handoffs, ...appended] : state.handoffs;
+        const nextTotal =
+          typeof res.total === 'number'
+            ? Math.max(res.total, merged.length)
+            : state.handoffsTotal !== null
+              ? Math.max(state.handoffsTotal, merged.length)
+              : null;
+        totalAfter = nextTotal ?? undefined;
+        return {
+          handoffs: merged,
+          handoffsTotal: nextTotal,
+        };
+      });
+      const currentLen = get().handoffs.length;
+      const hasMore =
+        typeof res.hasMore === 'boolean'
+          ? res.hasMore
+          : typeof totalAfter === 'number'
+            ? currentLen < totalAfter
+            : newlyAdded > 0 && res.handoffs.length >= pageSize;
+      return { loaded: newlyAdded, hasMore };
+    } finally {
+      syncState.loadMoreHandoffsInFlight.delete(wid);
+    }
+  },
+
+  createTask: async (payload, workspaceId) => {
+    const openingWorkspaceId = displayedWorkspaceId(get());
+    const wid = workspaceId ?? openingWorkspaceId;
+    if (!wid) return null;
+    try {
+      const { task } = await apiClient.createTask(wid, payload);
+      const displayed = isDisplayedWorkspace(get(), wid);
+      if (displayed) {
+        set((state) => ({
+          tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)],
+        }));
+      }
+      if (!displayed || openingWorkspaceId !== wid) void get().refreshWorkspaceSummaries();
+      // Implicit callers may chain a handoff onto the currently displayed workspace.
+      if (!displayed && !workspaceId) return null;
+      get().pushToast({
+        title: translate(get().locale, 'toast.task.createdTitle'),
+        description: task.title,
+        tone: 'success',
+      });
+      return task;
+    } catch (err) {
+      get().pushToast({
+        title: translate(get().locale, 'toast.task.createFailed'),
+        description: getErrorMessage(err),
+        tone: 'error',
+      });
+      return null;
+    }
+  },
+
+  updateTask: async (taskId, payload) => {
+    const wid = displayedWorkspaceId(get());
+    if (!wid) return null;
+    try {
+      const { task } = await apiClient.updateTask(wid, taskId, payload);
+      if (!isDisplayedWorkspace(get(), wid)) return null;
+      set((state) => ({
+        tasks: state.tasks.map((t) => (t.id === task.id ? task : t)),
+      }));
+      return task;
+    } catch (err) {
+      get().pushToast({
+        title: translate(get().locale, 'toast.task.updateFailed'),
+        description: getErrorMessage(err),
+        tone: 'error',
+      });
+      return null;
+    }
+  },
+
+  deleteTask: async (taskId) => {
+    const wid = displayedWorkspaceId(get());
+    if (!wid) return;
+    try {
+      await apiClient.deleteTask(wid, taskId);
+      if (!isDisplayedWorkspace(get(), wid)) return;
+      set((state) => ({
+        tasks: state.tasks.filter((t) => t.id !== taskId),
+        selectedTaskId: state.selectedTaskId === taskId ? null : state.selectedTaskId,
+      }));
+      get().pushToast({
+        title: translate(get().locale, 'toast.task.deletedTitle'),
+        tone: 'info',
+      });
+    } catch (err) {
+      get().pushToast({
+        title: translate(get().locale, 'toast.task.deleteFailed'),
+        description: getErrorMessage(err),
+        tone: 'error',
+      });
+      throw err;
+    }
+  },
+
+  transferTask: async (taskId, payload) => {
+    const sourceWorkspaceId = displayedWorkspaceId(get());
+    if (!sourceWorkspaceId) {
+      throw new ApiClientError(404, 'WORKSPACE_NOT_FOUND', 'No workspace is selected.');
+    }
+
+    const result = await apiClient.transferTask(sourceWorkspaceId, taskId, payload);
+    const { task, deletedSourceTaskId, handoff } = result;
+    set((state) => {
+      if (isDisplayedWorkspace(state, sourceWorkspaceId)) {
+        return {
+          tasks: state.tasks.filter((item) => item.id !== deletedSourceTaskId),
+          selectedTaskId:
+            state.selectedTaskId === deletedSourceTaskId ? null : state.selectedTaskId,
+        };
+      }
+      if (isDisplayedWorkspace(state, task.workspaceId)) {
+        return {
+          tasks: [task, ...state.tasks.filter((item) => item.id !== task.id)],
+          ...(handoff ? upsertHandoffState(state, handoff, { isKnownNew: true }) : {}),
+        };
+      }
+      return state;
+    });
+    void get().refreshWorkspaceSummaries();
+
+    const { locale, workspaces } = get();
+    const workspace =
+      workspaces.find((item) => item.id === task.workspaceId)?.name ?? task.workspaceId;
+    get().pushToast({
+      title: translate(locale, 'toast.task.transferredTitle', { workspace }),
+      description: task.title,
+      tone: 'success',
+      dedupKey: `task-transfer:${task.id}`,
+    });
+    if (handoff && handoff.deliveryStatus !== 'delivered') {
+      get().pushToast(
+        buildHandoffDeliveryToast(locale, handoff, task.title, { isTaskHandoff: true }),
+      );
+    } else if (payload.dispatchToAdvisor && !handoff) {
+      get().pushToast({
+        title: translate(locale, 'toast.task.transferNotDispatched'),
+        tone: 'warning',
+      });
+    }
+    return result;
+  },
+
+  handoffTask: async (taskId, payload, workspaceId) => {
+    const wid = workspaceId ?? displayedWorkspaceId(get());
+    if (!wid) return false;
+    try {
+      const res = await apiClient.handoffTask(wid, taskId, payload);
+      const displayed = isDisplayedWorkspace(get(), wid);
+      if (displayed) {
+        set((state) => ({
+          tasks: state.tasks.map((t) => (t.id === res.task.id ? res.task : t)),
+          ...upsertHandoffState(state, res.handoff, { isKnownNew: true }),
+        }));
+      } else if (!workspaceId) {
+        return false;
+      }
+      const toast = buildHandoffDeliveryToast(
+        get().locale,
+        res.handoff,
+        res.handoff.message.slice(0, 100),
+        {
+          isTaskHandoff: true,
+          escalated: res.escalated,
+          manualEscalation: payload.kind === 'advisor_escalation',
+        },
+      );
+      get().pushToast({
+        ...toast,
+        dedupKey:
+          res.handoff.deliveryStatus === 'failed'
+            ? `handoff-fail:${res.handoff.id}`
+            : res.escalated
+              ? `escalation:${taskId}`
+              : `handoff:${res.handoff.id}`,
+      });
+      return res.handoff.deliveryStatus !== 'failed';
+    } catch (err) {
+      get().pushToast({
+        title: translate(get().locale, 'toast.task.handoffFailed'),
+        description: getErrorMessage(err),
+        tone: 'error',
+      });
+      return false;
+    }
+  },
+
+  recordReview: async (taskId, payload) => {
+    const wid = displayedWorkspaceId(get());
+    if (!wid) return false;
+    try {
+      const res = await apiClient.recordReview(wid, taskId, payload);
+      if (!isDisplayedWorkspace(get(), wid)) return false;
+      set((state) => ({
+        tasks: state.tasks.map((t) => (t.id === res.task.id ? res.task : t)),
+        ...(res.handoff ? upsertHandoffState(state, res.handoff, { isKnownNew: true }) : {}),
+      }));
+      const locale = get().locale;
+      const notifyFailed = res.handoff?.deliveryStatus === 'failed';
+      const notifyQueued =
+        res.handoff?.deliveryStatus === 'queued' ||
+        res.handoff?.deliveryStatus === 'waiting_draft_shield' ||
+        res.handoff?.deliveryStatus === 'waiting_idle';
+      const escalatedWithoutAdvisor = res.escalated && !res.handoff;
+      const decisionLabel =
+        res.verdict.decision === 'approved'
+          ? translate(locale, 'toast.review.decision.approved')
+          : res.verdict.decision === 'changes_requested'
+            ? translate(locale, 'toast.review.decision.changes_requested')
+            : res.verdict.decision === 'escalated'
+              ? translate(locale, 'toast.review.decision.escalated')
+              : String(res.verdict.decision).replace('_', ' ');
+      const queuedStatusLabel =
+        res.handoff?.deliveryStatus === 'queued'
+          ? translate(locale, 'toast.review.deliveryStatus.queued')
+          : res.handoff?.deliveryStatus === 'waiting_draft_shield'
+            ? translate(locale, 'toast.review.deliveryStatus.waiting_draft_shield')
+            : res.handoff?.deliveryStatus === 'waiting_idle'
+              ? translate(locale, 'toast.review.deliveryStatus.waiting_idle')
+              : (res.handoff?.deliveryStatus.replace(/_/g, ' ') ?? '');
+      get().pushToast({
+        title: escalatedWithoutAdvisor
+          ? translate(locale, 'toast.review.humanNeeded')
+          : res.escalated
+            ? translate(locale, 'toast.review.escalated')
+            : translate(locale, 'toast.review.recorded', { decision: decisionLabel }),
+        description: notifyFailed
+          ? translate(locale, 'toast.review.notifyFailed', {
+              reason:
+                res.handoff?.deliveryError ||
+                res.handoff?.error ||
+                translate(locale, 'toast.review.paneMayBeStopped'),
+            })
+          : notifyQueued
+            ? translate(locale, 'toast.review.notifyQueued', { status: queuedStatusLabel })
+            : res.verdict.summary.slice(0, 90),
+        tone: notifyFailed ? 'error' : res.escalated || notifyQueued ? 'warning' : 'success',
+        dedupKey: res.escalated ? `escalation:${taskId}` : `review:${taskId}:${res.verdict.round}`,
+      });
+      return true;
+    } catch (err) {
+      get().pushToast({
+        title: translate(get().locale, 'toast.review.recordFailed'),
+        description: getErrorMessage(err),
+        tone: 'error',
+      });
+      return false;
+    }
+  },
+});
