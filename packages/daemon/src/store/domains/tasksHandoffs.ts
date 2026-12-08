@@ -1,0 +1,876 @@
+import {
+  isSafeHttpUrl,
+  isTaskStatus,
+  type Alert,
+  type CreateTaskRequest,
+  type HandoffDeliveryStatus,
+  type HandoffEvent,
+  type HandoffKind,
+  type Task,
+  type TaskAttachment,
+  type TaskEvent,
+  type TaskEventType,
+  type TaskStatus,
+  type WorkspaceConfig,
+} from '@24hours/shared';
+import { DaemonHttpError } from '../../errors.js';
+import { newId } from '../../execUtil.js';
+import type {
+  CreateHandoffRecordInput,
+  InternalTaskUpdatePatch,
+  StoreContext,
+} from '../context.js';
+import {
+  asTrimmedOptionalString,
+  mapHandoff,
+  mapTask,
+  mapTaskEvent,
+  normalizeAttachments,
+  parseJson,
+  resolveNullableString,
+  type Row,
+} from '../rowMappers.js';
+
+// --- Tasks & Task Events ---
+
+export function listTasks(
+  ctx: StoreContext,
+  workspaceId: string,
+  opts: { includeArchived?: boolean; status?: TaskStatus } = {},
+): Task[] {
+  const clauses = ['workspace_id = ?'];
+  const params: Array<string | number> = [workspaceId];
+
+  if (!opts.includeArchived) {
+    clauses.push('archived = 0');
+  }
+  if (opts.status) {
+    clauses.push('status = ?');
+    params.push(opts.status);
+  }
+
+  const rows = ctx.stmt(`SELECT * FROM tasks WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`)
+    .all(...params) as Row[];
+  return rows.map((row) => mapTask(row));
+}
+
+export function* attachmentPaths(ctx: StoreContext): IterableIterator<string> {
+  const rows = ctx.stmt(`
+      SELECT attachments_json FROM tasks WHERE attachments_json <> '[]'
+      UNION ALL
+      SELECT attachments_json FROM handoffs
+      WHERE attachments_json <> '[]' AND delivery_status NOT IN ('cancelled', 'failed')
+    `)
+    .iterate();
+  for (const row of rows) {
+    const attachments = parseJson<TaskAttachment[]>(row.attachments_json, []);
+    if (!Array.isArray(attachments)) continue;
+    for (const attachment of attachments) {
+      const path = typeof attachment?.path === 'string' ? attachment.path.trim() : '';
+      if (path) yield path;
+    }
+  }
+}
+
+export function getTask(ctx: StoreContext, taskId: string): Task | undefined {
+  const row = ctx.stmt('SELECT * FROM tasks WHERE id = ?').get(taskId) as Row | undefined;
+  return row ? mapTask(row) : undefined;
+}
+
+/**
+ * Resolves a task inside `workspaceId` by either exact `task.id` OR workspace-scoped
+ * short sequence reference (`#1`, `1`, `#12`, `12`).
+ */
+export function resolveTask(
+  ctx: StoreContext,
+  workspaceId: string,
+  taskRef: string,
+): Task | undefined {
+  const trimmed = taskRef.trim();
+  if (!trimmed) return undefined;
+
+  const byId = ctx.stmt('SELECT * FROM tasks WHERE workspace_id = ? AND id = ?')
+    .get(workspaceId, trimmed) as Row | undefined;
+  if (byId) return mapTask(byId);
+
+  const seqMatch = trimmed.match(/^#?([1-9]\d*)$/);
+  if (seqMatch) {
+    const seq = Number.parseInt(seqMatch[1], 10);
+    if (Number.isSafeInteger(seq) && seq > 0) {
+      const bySeq = ctx.stmt('SELECT * FROM tasks WHERE workspace_id = ? AND seq = ? LIMIT 1')
+        .get(workspaceId, seq) as Row | undefined;
+      if (bySeq) return mapTask(bySeq);
+    }
+  }
+
+  return undefined;
+}
+
+export function getTaskInWorkspace(
+  ctx: StoreContext,
+  workspaceId: string,
+  taskRef: string,
+): Task | undefined {
+  return ctx.resolveTask(workspaceId, taskRef);
+}
+
+export function findTaskByFingerprint(
+  ctx: StoreContext,
+  workspaceId: string,
+  fingerprint: string,
+): Task | undefined {
+  const row = ctx.stmt(
+      'SELECT * FROM tasks WHERE workspace_id = ? AND fingerprint = ? AND archived = 0 ORDER BY created_at DESC LIMIT 1',
+    )
+    .get(workspaceId, fingerprint) as Row | undefined;
+  return row ? mapTask(row) : undefined;
+}
+
+export function createTask(
+  ctx: StoreContext,
+  workspaceId: string,
+  req: CreateTaskRequest,
+  actor = 'user',
+): Task | undefined {
+  const workspace = ctx.getWorkspace(workspaceId);
+  if (!workspace) return undefined;
+  return ctx.runInTransaction(() => insertTask(ctx, workspace, req.title.trim(), req, actor));
+}
+
+function insertTask(
+  ctx: StoreContext,
+  workspace: WorkspaceConfig,
+  title: string,
+  req: Omit<CreateTaskRequest, 'title'>,
+  actor: string,
+): Task {
+  const workspaceId = workspace.id;
+
+  const id = newId('task');
+  const now = new Date().toISOString();
+  const status: TaskStatus = req.status && isTaskStatus(req.status) ? req.status : 'inbox';
+  const maxReviewRounds = req.maxReviewRounds ?? workspace.maxReviewRounds;
+  const conclusion = asTrimmedOptionalString(req.conclusion) ?? null;
+
+  const seqRows = ctx.stmt(
+      `UPDATE workspaces
+       SET last_task_seq = MAX(
+         last_task_seq,
+         COALESCE((SELECT MAX(seq) FROM tasks WHERE workspace_id = workspaces.id), 0)
+       ) + 1
+       WHERE id = ?
+       RETURNING last_task_seq`,
+    )
+    .all(workspaceId) as Row[];
+  const seqRow = seqRows[0];
+  if (!seqRow) throw new Error(`Workspace ${workspaceId} disappeared during task creation.`);
+  const seq = Number(seqRow.last_task_seq);
+
+  const attachments = normalizeAttachments(req.attachments);
+  ctx.stmt(
+      `INSERT INTO tasks (
+        id, workspace_id, seq, title, description, conclusion, status, priority, source, source_ref,
+        labels_json, attachments_json, archived, assigned_pane_id, branch_name, worktree_path,
+        review_round, max_review_rounds, review_verdicts_json, fingerprint, metadata_json,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, 0, ?, NULL, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      workspaceId,
+      seq,
+      title,
+      req.description ?? '',
+      conclusion,
+      status,
+      req.priority ?? 'medium',
+      req.source ?? 'manual',
+      req.sourceRef ?? null,
+      JSON.stringify(req.labels ?? []),
+      JSON.stringify(attachments),
+      req.assignedPaneId ?? null,
+      req.branchName ?? null,
+      maxReviewRounds,
+      req.fingerprint ?? null,
+      req.metadata ? JSON.stringify(req.metadata) : null,
+      now,
+      now,
+    );
+
+  addTaskEvent(ctx, {
+    taskId: id,
+    workspaceId,
+    type: 'created',
+    actor,
+    summary: `Task created in ${status}`,
+  });
+
+  return getTask(ctx, id)!;
+}
+
+export function transferTask(
+  ctx: StoreContext,
+  sourceWorkspace: WorkspaceConfig,
+  checkedSource: Task,
+  targetWorkspaceId: string,
+):
+  | { source: Task; task: Task; acknowledgedAlerts: Alert[] }
+  | 'source_missing'
+  | 'source_changed'
+  | 'target_missing' {
+  return ctx.runInTransaction(() => {
+    // The async Git and PTY checks apply only to this exact row and checkout association.
+    const source = getTask(ctx, checkedSource.id);
+    if (!source || source.workspaceId !== sourceWorkspace.id) return 'source_missing';
+    const currentWorkspace = ctx.getWorkspace(source.workspaceId);
+    if (!currentWorkspace) return 'source_missing';
+    if (
+      source.branchName !== checkedSource.branchName ||
+      source.worktreePath !== checkedSource.worktreePath ||
+      currentWorkspace.repoPath !== sourceWorkspace.repoPath ||
+      currentWorkspace.defaultBranch !== sourceWorkspace.defaultBranch ||
+      currentWorkspace.worktreeBaseDir !== sourceWorkspace.worktreeBaseDir
+    ) {
+      return 'source_changed';
+    }
+
+    const destination = ctx.getWorkspace(targetWorkspaceId);
+    if (!destination) return 'target_missing';
+    const task = insertTask(
+      ctx,
+      destination,
+      source.title,
+      {
+        description: source.description,
+        priority: source.priority,
+        source: source.source,
+        sourceRef: source.sourceRef,
+        labels: source.labels,
+        attachments: source.attachments,
+      },
+      'user',
+    );
+    addTaskEvent(ctx, {
+      taskId: task.id,
+      workspaceId: destination.id,
+      type: 'transferred_from',
+      actor: 'user',
+      summary: `Transferred from ${currentWorkspace.name} (${source.seq === undefined ? source.id : `#${source.seq}`})`,
+      payload: {
+        sourceWorkspaceId: source.workspaceId,
+        sourceTaskId: source.id,
+        sourceTaskSeq: source.seq,
+      },
+    });
+    const acknowledgedAlerts = ctx.acknowledgeAlertsByTask(source.workspaceId, source.id);
+    if (!deleteTaskById(ctx, source.workspaceId, source.id)) {
+      throw new Error(`Could not delete source task ${source.id} during transfer.`);
+    }
+    return { source, task, acknowledgedAlerts };
+  });
+}
+
+export function updateTask(
+  ctx: StoreContext,
+  workspaceId: string,
+  taskRef: string,
+  patch: InternalTaskUpdatePatch,
+  actor = 'user',
+): Task | undefined {
+  return updateTaskWith(ctx, workspaceId, taskRef, patch, actor, (_previous, updated) => updated);
+}
+
+/** Run synchronous database writes alongside the task update and return their result after commit. */
+export function updateTaskWith<T>(
+  ctx: StoreContext,
+  workspaceId: string,
+  taskRef: string,
+  patch: InternalTaskUpdatePatch,
+  actor: string,
+  afterUpdate: (previous: Task, updated: Task) => T,
+): T | undefined {
+  return ctx.runInTransaction(() => {
+    const previous = ctx.resolveTask(workspaceId, taskRef);
+    if (!previous) return undefined;
+    return afterUpdate(previous, writeTask(ctx, previous, patch, actor));
+  });
+}
+
+function writeTask(
+  ctx: StoreContext,
+  existing: Task,
+  patch: InternalTaskUpdatePatch,
+  actor: string,
+): Task {
+  const { id: resolvedTaskId, workspaceId } = existing;
+
+  const now = new Date().toISOString();
+  const title = patch.title !== undefined ? patch.title.trim() : existing.title;
+  const description = patch.description !== undefined ? patch.description : existing.description;
+  let conclusion: string | null;
+  if (patch.conclusion === undefined) {
+    conclusion = existing.conclusion ?? null;
+  } else if (patch.conclusion === null) {
+    conclusion = null;
+  } else {
+    const trimmed = patch.conclusion.trim();
+    conclusion = trimmed.length > 0 ? trimmed : null;
+  }
+  const status = patch.status !== undefined ? patch.status : existing.status;
+  const priority = patch.priority !== undefined ? patch.priority : existing.priority;
+  const labels = patch.labels !== undefined ? patch.labels : existing.labels;
+  const attachments =
+    patch.attachments !== undefined
+      ? normalizeAttachments(patch.attachments)
+      : (existing.attachments ?? []);
+  const archived = patch.archived !== undefined ? patch.archived : existing.archived;
+  const assignedPaneId = resolveNullableString(patch.assignedPaneId, existing.assignedPaneId, {
+    trim: true,
+  });
+  const branchName = resolveNullableString(patch.branchName, existing.branchName, {
+    trim: true,
+  });
+  const worktreePath = resolveNullableString(patch.worktreePath, existing.worktreePath, {
+    trim: true,
+  });
+  const reviewRound = patch.reviewRound !== undefined ? patch.reviewRound : existing.reviewRound;
+  const maxReviewRounds =
+    patch.maxReviewRounds !== undefined ? patch.maxReviewRounds : existing.maxReviewRounds;
+  const verifiedSha = resolveNullableString(patch.verifiedSha, existing.verifiedSha, {
+    trim: true,
+  });
+  const reviewedSha = resolveNullableString(patch.reviewedSha, existing.reviewedSha, {
+    trim: true,
+  });
+  const mergedSha = resolveNullableString(patch.mergedSha, existing.mergedSha, { trim: true });
+  const lastVerifyResult =
+    patch.lastVerifyResult !== undefined
+      ? (patch.lastVerifyResult ?? undefined)
+      : existing.lastVerifyResult;
+  const lastReviewVerdict =
+    patch.lastReviewVerdict !== undefined
+      ? (patch.lastReviewVerdict ?? undefined)
+      : existing.lastReviewVerdict;
+  const reviewVerdicts =
+    patch.reviewVerdicts !== undefined
+      ? (patch.reviewVerdicts ?? undefined)
+      : existing.reviewVerdicts;
+  const metadata =
+    patch.metadata === undefined ? existing.metadata : (patch.metadata ?? undefined);
+
+  ctx.stmt(
+      `UPDATE tasks SET
+        title = ?, description = ?, conclusion = ?, status = ?, priority = ?, labels_json = ?,
+        attachments_json = ?, archived = ?, assigned_pane_id = ?, branch_name = ?, worktree_path = ?,
+        review_round = ?, max_review_rounds = ?, verified_sha = ?, reviewed_sha = ?,
+        merged_sha = ?, last_verify_result_json = ?, last_review_verdict_json = ?,
+        review_verdicts_json = ?, metadata_json = ?, updated_at = ?
+       WHERE workspace_id = ? AND id = ?`,
+    )
+    .run(
+      title,
+      description,
+      conclusion,
+      status,
+      priority,
+      JSON.stringify(labels),
+      JSON.stringify(attachments),
+      archived ? 1 : 0,
+      assignedPaneId ?? null,
+      branchName ?? null,
+      worktreePath ?? null,
+      reviewRound,
+      maxReviewRounds,
+      verifiedSha ?? null,
+      reviewedSha ?? null,
+      mergedSha ?? null,
+      lastVerifyResult ? JSON.stringify(lastVerifyResult) : null,
+      lastReviewVerdict ? JSON.stringify(lastReviewVerdict) : null,
+      reviewVerdicts ? JSON.stringify(reviewVerdicts) : null,
+      metadata ? JSON.stringify(metadata) : null,
+      now,
+      workspaceId,
+      resolvedTaskId,
+    );
+
+  if (status !== existing.status) {
+    addTaskEvent(ctx, {
+      taskId: resolvedTaskId,
+      workspaceId,
+      type: 'status_changed',
+      actor,
+      summary: `Moved from ${existing.status} to ${status}`,
+      payload: { from: existing.status, to: status },
+    });
+  }
+  if (archived !== existing.archived) {
+    addTaskEvent(ctx, {
+      taskId: resolvedTaskId,
+      workspaceId,
+      type: archived ? 'archived' : 'unarchived',
+      actor,
+      summary: archived ? 'Task archived' : 'Task unarchived',
+    });
+  }
+  if (assignedPaneId !== existing.assignedPaneId && assignedPaneId) {
+    addTaskEvent(ctx, {
+      taskId: resolvedTaskId,
+      workspaceId,
+      type: 'assigned',
+      actor,
+      summary: `Assigned to pane ${assignedPaneId}`,
+      payload: { assignedPaneId },
+    });
+  }
+
+  return getTask(ctx, resolvedTaskId)!;
+}
+
+export function recordTaskPrExport(
+  ctx: StoreContext,
+  workspaceId: string,
+  taskId: string,
+  pr: {
+    prUrl: string;
+    prNumber?: number;
+    prDraft: boolean;
+    prHeadSha: string;
+    prRemote: string;
+    prBaseBranch: string;
+    prCreatedAt?: string;
+    alreadyExisted?: boolean;
+    actor?: string;
+  },
+): Task {
+  const existing = getTaskInWorkspace(ctx, workspaceId, taskId);
+  if (!existing) {
+    throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
+  }
+  const cleanUrl = pr.prUrl.trim();
+  if (!isSafeHttpUrl(cleanUrl)) {
+    throw new DaemonHttpError(
+      400,
+      'INVALID_PR_URL',
+      'PR URL must be a valid http:// or https:// URL without credentials.',
+    );
+  }
+  const prNumber =
+    typeof pr.prNumber === 'number' && Number.isInteger(pr.prNumber) && pr.prNumber > 0
+      ? pr.prNumber
+      : null;
+  const now = new Date().toISOString();
+  const prCreatedAt = pr.prCreatedAt ?? existing.prCreatedAt ?? now;
+
+  ctx.writeWorkspaceChild(workspaceId, () =>
+    Number(
+      ctx.stmt(
+        `UPDATE tasks
+         SET pr_url = ?, pr_number = ?, pr_draft = ?, pr_head_sha = ?,
+             pr_remote = ?, pr_base_branch = ?, pr_created_at = ?, updated_at = ?
+         WHERE workspace_id = ? AND id = ?`,
+      ).run(
+        cleanUrl,
+        prNumber,
+        pr.prDraft ? 1 : 0,
+        pr.prHeadSha,
+        pr.prRemote,
+        pr.prBaseBranch,
+        prCreatedAt,
+        now,
+        workspaceId,
+        existing.id,
+      ).changes,
+    ) > 0,
+  );
+
+  const actionVerb = pr.alreadyExisted ? 'Synced existing' : 'Exported';
+  const draftTag = pr.prDraft ? 'Draft ' : '';
+  const numberTag = prNumber !== null ? ` #${prNumber}` : '';
+  addTaskEvent(ctx, {
+    taskId: existing.id,
+    workspaceId,
+    type: 'pr_exported',
+    actor: pr.actor ?? 'human',
+    summary: `${actionVerb} ${draftTag}PR${numberTag} (${pr.prRemote}/${pr.prBaseBranch} @ ${pr.prHeadSha.slice(0, 7)})`,
+    payload: {
+      prUrl: cleanUrl,
+      ...(prNumber !== null ? { prNumber } : {}),
+      prDraft: pr.prDraft,
+      prHeadSha: pr.prHeadSha,
+      prRemote: pr.prRemote,
+      prBaseBranch: pr.prBaseBranch,
+      alreadyExisted: Boolean(pr.alreadyExisted),
+    },
+  });
+
+  return getTaskInWorkspace(ctx, workspaceId, existing.id)!;
+}
+
+export function deleteTask(ctx: StoreContext, workspaceId: string, taskRef: string): boolean {
+  return deleteTaskWithAlerts(ctx, workspaceId, taskRef).deleted;
+}
+
+export function deleteTaskWithAlerts(
+  ctx: StoreContext,
+  workspaceId: string,
+  taskRef: string,
+): { deleted: boolean; acknowledgedAlerts: Alert[] } {
+  return ctx.runInTransaction(
+    () => {
+      const task = ctx.resolveTask(workspaceId, taskRef);
+      if (!task) return { deleted: false, acknowledgedAlerts: [] };
+
+      const acknowledgedAlerts = ctx.acknowledgeAlertsByTask(workspaceId, task.id);
+      const deleted = deleteTaskById(ctx, workspaceId, task.id);
+      return { deleted, acknowledgedAlerts: deleted ? acknowledgedAlerts : [] };
+    },
+    ({ deleted }) => deleted,
+  );
+}
+
+function deleteTaskById(ctx: StoreContext, workspaceId: string, taskId: string): boolean {
+  const res = ctx.stmt('DELETE FROM tasks WHERE workspace_id = ? AND id = ?')
+    .run(workspaceId, taskId);
+  return Number(res.changes ?? 0) > 0;
+}
+
+export function addTaskEvent(
+  ctx: StoreContext,
+  input: {
+    taskId: string;
+    workspaceId: string;
+    type: TaskEventType;
+    actor: string;
+    summary: string;
+    payload?: Record<string, unknown>;
+  },
+): TaskEvent {
+  const id = newId('evt');
+  const createdAt = new Date().toISOString();
+  ctx.stmt(
+      `INSERT INTO task_events (id, task_id, workspace_id, type, actor, summary, payload_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      input.taskId,
+      input.workspaceId,
+      input.type,
+      input.actor,
+      input.summary,
+      input.payload ? JSON.stringify(input.payload) : null,
+      createdAt,
+    );
+
+  return {
+    id,
+    taskId: input.taskId,
+    workspaceId: input.workspaceId,
+    type: input.type,
+    actor: input.actor,
+    summary: input.summary,
+    payload: input.payload,
+    createdAt,
+  };
+}
+
+export function listTaskEvents(ctx: StoreContext, taskId: string, limit = 100): TaskEvent[] {
+  const rows = ctx.stmt('SELECT * FROM task_events WHERE task_id = ? ORDER BY created_at ASC LIMIT ?')
+    .all(taskId, limit) as Row[];
+  return rows.map((row) => mapTaskEvent(row));
+}
+
+export function getLatestTaskEvent(
+  ctx: StoreContext,
+  taskId: string,
+  type: TaskEventType,
+): TaskEvent | undefined {
+  const row = ctx.stmt(
+    'SELECT * FROM task_events WHERE task_id = ? AND type = ? ORDER BY rowid DESC LIMIT 1',
+  ).get(taskId, type) as Row | undefined;
+  return row ? mapTaskEvent(row) : undefined;
+}
+
+export function listTaskEventsSince(
+  ctx: StoreContext,
+  workspaceId: string,
+  type: string,
+  sinceIso: string,
+  untilIso?: string,
+): TaskEvent[] {
+  const rows = (
+    untilIso
+      ? ctx.stmt(
+          'SELECT * FROM task_events WHERE workspace_id = ? AND type = ? AND created_at >= ? AND created_at <= ? ORDER BY created_at DESC',
+        ).all(workspaceId, type, sinceIso, untilIso)
+      : ctx.stmt(
+          'SELECT * FROM task_events WHERE workspace_id = ? AND type = ? AND created_at >= ? ORDER BY created_at DESC',
+        ).all(workspaceId, type, sinceIso)
+  ) as Row[];
+  return rows.map((row) => mapTaskEvent(row));
+}
+
+export function hasTaskEventOfType(ctx: StoreContext, taskId: string, type: string): boolean {
+  const row = ctx.stmt(
+      'SELECT 1 AS found FROM task_events WHERE task_id = ? AND type = ? LIMIT 1',
+    )
+    .get(taskId, type) as { found?: number } | undefined;
+  return Boolean(row?.found);
+}
+
+// --- Handoffs ---
+
+export function createHandoff(ctx: StoreContext, input: CreateHandoffRecordInput): HandoffEvent {
+  const id = newId('hof');
+  const createdAt = new Date().toISOString();
+  const deliveryStatus: HandoffDeliveryStatus = input.deliveryStatus ?? 'queued';
+  const effectiveError = input.deliveryError ?? input.error ?? null;
+
+  const attachments = normalizeAttachments(input.attachments);
+  ctx.stmt(
+      `INSERT INTO handoffs (
+        id, workspace_id, task_id, from_pane_id, from_role, to_pane_id, to_role,
+        kind, message, attachments_json, round, synthesis_key, max_rounds, escalated_to_advisor, delivery_status,
+        respect_draft_shield, wait_for_idle, delivered_at, error, delivery_error, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      input.workspaceId,
+      input.taskId ?? null,
+      input.fromPaneId ?? null,
+      input.fromRole ?? null,
+      input.toPaneId,
+      input.toRole,
+      input.kind,
+      input.message,
+      JSON.stringify(attachments),
+      input.round ?? null,
+      input.synthesisKey ?? null,
+      input.maxRounds ?? null,
+      input.escalatedToAdvisor ? 1 : 0,
+      deliveryStatus,
+      (input.respectDraftShield ?? true) ? 1 : 0,
+      (input.waitForIdle ?? false) ? 1 : 0,
+      input.deliveredAt ?? null,
+      effectiveError,
+      effectiveError,
+      createdAt,
+    );
+
+  return getHandoff(ctx, id)!;
+}
+
+export function getHandoff(ctx: StoreContext, id: string): HandoffEvent | undefined {
+  const row = ctx.stmt('SELECT * FROM handoffs WHERE id = ?').get(id) as Row | undefined;
+  return row ? mapHandoff(row) : undefined;
+}
+
+export function updateHandoff(
+  ctx: StoreContext,
+  id: string,
+  patch: {
+    deliveryStatus?: HandoffDeliveryStatus;
+    deliveredAt?: string;
+    error?: string | null;
+    deliveryError?: string | null;
+  },
+): HandoffEvent | undefined {
+  const existing = getHandoff(ctx, id);
+  if (!existing) return undefined;
+
+  const nextStatus = patch.deliveryStatus ?? existing.deliveryStatus;
+  const nextDeliveredAt =
+    patch.deliveredAt !== undefined ? patch.deliveredAt : (existing.deliveredAt ?? null);
+
+  let nextError: string | null;
+  if (patch.deliveryError !== undefined) {
+    nextError = patch.deliveryError;
+  } else if (patch.error !== undefined) {
+    nextError = patch.error;
+  } else if (nextStatus === 'delivered') {
+    nextError = null;
+  } else {
+    nextError = existing.deliveryError ?? existing.error ?? null;
+  }
+
+  ctx.stmt(
+      `UPDATE handoffs SET delivery_status = ?, delivered_at = ?, error = ?, delivery_error = ? WHERE id = ?`,
+    )
+    .run(nextStatus, nextDeliveredAt, nextError, nextError, id);
+
+  return getHandoff(ctx, id);
+}
+
+export function getLatestReviewRequestRound(
+  ctx: StoreContext,
+  taskId: string,
+  toPaneId?: string,
+): number {
+  const row = ctx.stmt(
+      `SELECT MAX(round) AS round FROM handoffs
+       WHERE task_id = ? AND to_role = 'review'
+         AND (kind = 'review_request' OR (from_role = 'dev' AND kind <> 'review_approved'))
+         AND delivery_status NOT IN ('failed', 'cancelled') AND (? IS NULL OR to_pane_id = ?)`,
+    )
+    .get(taskId, toPaneId ?? null, toPaneId ?? null) as Row;
+  return Number(row.round ?? 0);
+}
+
+export function getSynthesisDeliveryState(
+  ctx: StoreContext,
+  taskId: string,
+  advisorPaneId: string,
+  synthesisKey: string,
+): 'active_or_delivered' | 'failed_only' | 'none' {
+  const row = ctx.stmt(
+      `SELECT MAX(delivery_status NOT IN ('failed', 'cancelled')) AS active
+       FROM handoffs WHERE task_id = ? AND to_pane_id = ? AND synthesis_key = ?`,
+    )
+    .get(taskId, advisorPaneId, synthesisKey) as { active: number | null };
+  if (row.active === null) return 'none';
+  return row.active === 1 ? 'active_or_delivered' : 'failed_only';
+}
+
+export function getLatestDeliveredSynthesisKeyByPrefix(
+  ctx: StoreContext,
+  workspaceId: string,
+  toPaneId: string,
+  prefix: string,
+): string | undefined {
+  const row = ctx.stmt(
+    `SELECT synthesis_key FROM handoffs
+     WHERE workspace_id = ? AND to_pane_id = ?
+       AND synthesis_key LIKE ?
+       AND delivery_status NOT IN ('failed', 'cancelled')
+     ORDER BY created_at DESC, rowid DESC
+     LIMIT 1`,
+  ).get(workspaceId, toPaneId, `${prefix}%`) as { synthesis_key?: string } | undefined;
+  return row?.synthesis_key;
+}
+
+export function countHandoffs(
+  ctx: StoreContext,
+  workspaceId: string,
+  opts: { taskId?: string } = {},
+): number {
+  if (opts.taskId) {
+    const row = ctx.stmt('SELECT COUNT(*) AS count FROM handoffs WHERE workspace_id = ? AND task_id = ?')
+      .get(workspaceId, opts.taskId) as { count: number } | undefined;
+    return row?.count ?? 0;
+  }
+  const row = ctx.stmt('SELECT COUNT(*) AS count FROM handoffs WHERE workspace_id = ?')
+    .get(workspaceId) as { count: number } | undefined;
+  return row?.count ?? 0;
+}
+
+export function listHandoffs(
+  ctx: StoreContext,
+  workspaceId: string,
+  opts: { taskId?: string; limit?: number; offset?: number; beforeId?: string } = {},
+): HandoffEvent[] {
+  const rawLimit = opts.limit ?? 100;
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(501, Math.floor(rawLimit))) : 100;
+  const beforeId = opts.beforeId?.trim() || undefined;
+  if (beforeId) {
+    const cursor = opts.taskId
+      ? (ctx.stmt(
+            'SELECT created_at, rowid FROM handoffs WHERE workspace_id = ? AND task_id = ? AND id = ?',
+          )
+          .get(workspaceId, opts.taskId, beforeId) as
+          | { created_at: string; rowid: number }
+          | undefined)
+      : (ctx.stmt('SELECT created_at, rowid FROM handoffs WHERE workspace_id = ? AND id = ?')
+          .get(workspaceId, beforeId) as { created_at: string; rowid: number } | undefined);
+    if (!cursor) return [];
+    if (opts.taskId) {
+      const rows = ctx.stmt(
+          `SELECT * FROM handoffs
+           WHERE workspace_id = ?
+             AND task_id = ?
+             AND (created_at < ? OR (created_at = ? AND rowid < ?))
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT ?`,
+        )
+        .all(
+          workspaceId,
+          opts.taskId,
+          cursor.created_at,
+          cursor.created_at,
+          cursor.rowid,
+          limit,
+        ) as Row[];
+      return rows.map((row) => mapHandoff(row));
+    }
+    const rows = ctx.stmt(
+        `SELECT * FROM handoffs
+         WHERE workspace_id = ?
+           AND (created_at < ? OR (created_at = ? AND rowid < ?))
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT ?`,
+      )
+      .all(workspaceId, cursor.created_at, cursor.created_at, cursor.rowid, limit) as Row[];
+    return rows.map((row) => mapHandoff(row));
+  }
+
+  const rawOffset = opts.offset ?? 0;
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+  if (opts.taskId) {
+    const rows = ctx.stmt(
+        'SELECT * FROM handoffs WHERE workspace_id = ? AND task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?',
+      )
+      .all(workspaceId, opts.taskId, limit, offset) as Row[];
+    return rows.map((row) => mapHandoff(row));
+  }
+  const rows = ctx.stmt(
+      'SELECT * FROM handoffs WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?',
+    )
+    .all(workspaceId, limit, offset) as Row[];
+  return rows.map((row) => mapHandoff(row));
+}
+
+/**
+ * Queries the timestamp of the most recent delivered Advisor watchdog wake in a workspace
+ * directly in SQLite so ordinary handoff volume never truncates cooldown persistence.
+ */
+export function getLatestAdvisorWatchdogWakeAt(
+  ctx: StoreContext,
+  workspaceId: string,
+  messagePrefix: string,
+): string | undefined {
+  const row = ctx.stmt(
+      `SELECT COALESCE(delivered_at, created_at) AS wake_at
+       FROM handoffs
+       WHERE workspace_id = ?
+         AND from_role = 'daemon'
+         AND kind = 'patrol_wake'
+         AND to_role = 'advisor'
+         AND delivery_status = 'delivered'
+         AND substr(message, 1, ?) = ?
+       ORDER BY COALESCE(delivered_at, created_at) DESC
+       LIMIT 1`,
+    )
+    .get(workspaceId, messagePrefix.length, messagePrefix) as
+    | { wake_at: string | null }
+    | undefined;
+  return row?.wake_at ?? undefined;
+}
+
+export function countHandoffsSince(
+  ctx: StoreContext,
+  workspaceId: string,
+  kind: HandoffKind,
+  sinceIso: string,
+  untilIso?: string,
+): number {
+  const row = (
+    untilIso
+      ? ctx.stmt(
+          'SELECT COUNT(*) AS cnt FROM handoffs WHERE workspace_id = ? AND kind = ? AND created_at >= ? AND created_at <= ?',
+        ).get(workspaceId, kind, sinceIso, untilIso)
+      : ctx.stmt(
+          'SELECT COUNT(*) AS cnt FROM handoffs WHERE workspace_id = ? AND kind = ? AND created_at >= ?',
+        ).get(workspaceId, kind, sinceIso)
+  ) as { cnt?: unknown } | undefined;
+  return Number(row?.cnt ?? 0);
+}
