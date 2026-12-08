@@ -126,7 +126,7 @@ linux:
         - x64
         - arm64
   category: Development
-  maintainer: 24hours Contributors <maintainers@24hours.app>
+  maintainer: coldxiangyu163 <134986317+coldxiangyu163@users.noreply.github.com>
   artifactName: '${productName}-${version}-linux-${arch}.${ext}'
   desktop:
     entry:

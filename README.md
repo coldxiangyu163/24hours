@@ -64,16 +64,22 @@ Tagged releases (built by [`.github/workflows/release.yml`](.github/workflows/re
 - **macOS (`arm64`)**: `.dmg`, `.zip`
 - **Windows (`x64`)**: `.exe` (NSIS installer), `.zip`
 
-Install and verify checksums automatically using the bundled cross-platform installer scripts:
+Install and verify checksums automatically with a single command (or run the bundled scripts locally from a cloned checkout):
 
 ```bash
-# Linux / macOS (add --dry-run to preview resolved asset URL without downloading)
+# Linux / macOS — remote one-line installer
+curl -fsSL https://raw.githubusercontent.com/coldxiangyu163/24hours/main/scripts/install.sh | bash
+
+# Or from a local checkout (add --dry-run to preview resolved asset URL without downloading)
 bash scripts/install.sh --version latest
 # Examples: --format deb | AppImage | dmg | zip, --repo <owner/repo>
 ```
 
 ```powershell
-# Windows PowerShell (add -DryRun to preview resolved asset URL without downloading)
+# Windows PowerShell — remote one-line installer
+irm https://raw.githubusercontent.com/coldxiangyu163/24hours/main/scripts/install.ps1 | iex
+
+# Or from a local checkout (add -DryRun to preview resolved asset URL without downloading)
 .\scripts\install.ps1 -Version latest
 # Examples: -Format exe | zip, -Repo <owner/repo>
 ```

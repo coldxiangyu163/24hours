@@ -12,12 +12,12 @@ Aligns with electron-builder.yml and .github/workflows/release.yml artifact nami
 .\scripts\install.ps1 -Version 0.1.0 -DryRun
 
 .EXAMPLE
-.\scripts\install.ps1 -Repo owner/24hours -Version v0.1.0 -Format zip -DryRun
+.\scripts\install.ps1 -Repo coldxiangyu163/24hours -Version v0.1.0 -Format zip -DryRun
 #>
 [CmdletBinding()]
 param(
   [string]$Version = $(if ($env:TWENTYFOUR_VERSION) { $env:TWENTYFOUR_VERSION } else { 'latest' }),
-  [string]$Repo = $(if ($env:TWENTYFOUR_REPO) { $env:TWENTYFOUR_REPO } else { '24hours-app/24hours' }),
+  [string]$Repo = $(if ($env:TWENTYFOUR_REPO) { $env:TWENTYFOUR_REPO } else { 'coldxiangyu163/24hours' }),
   [string]$Format = $(if ($env:TWENTYFOUR_FORMAT) { $env:TWENTYFOUR_FORMAT } else { 'exe' }),
   [string]$InstallDir = $(if ($env:TWENTYFOUR_INSTALL_DIR) { $env:TWENTYFOUR_INSTALL_DIR } else { '' }),
   [string]$Arch = $(if ($env:TWENTYFOUR_INSTALL_ARCH) { $env:TWENTYFOUR_INSTALL_ARCH } else { '' }),
@@ -37,7 +37,7 @@ Download and verify a 24hours GitHub Release package for Windows.
 
 Options:
   -Version <ver|latest>   Release version (e.g. 0.1.0, v0.1.0, or latest; default: latest)
-  -Repo <owner/repo>      GitHub repository slug (default: $env:TWENTYFOUR_REPO or 24hours-app/24hours)
+  -Repo <owner/repo>      GitHub repository slug (default: $env:TWENTYFOUR_REPO or coldxiangyu163/24hours)
   -Format <exe|nsis|zip>  Package format: exe (NSIS installer) or zip (portable archive)
   -InstallDir <dir>       Target download directory (default: ~/Downloads)
   -Arch <x64>             Override detected architecture (or env TWENTYFOUR_INSTALL_ARCH)

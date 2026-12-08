@@ -3,6 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
+  "homepage": "https://github.com/coldxiangyu163/24hours",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/coldxiangyu163/24hours.git"
+  },
+  "bugs": {
+    "url": "https://github.com/coldxiangyu163/24hours/issues"
+  },
   "description": "Cross-platform, light-code, pane-native autonomous multi-agent desktop workbench",
   "keywords": ["24hours", "multi-agent", "workbench", "terminal", "pty", "electron", "kanban", "git-worktree", "cli"],
   "type": "module",

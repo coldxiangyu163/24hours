@@ -45,7 +45,11 @@ describe('Release install scripts alignment & offline dry-run', () => {
     expect(builderYml).toContain("artifactName: '${productName}-${version}-mac-${arch}.${ext}'");
     expect(builderYml).toContain("artifactName: '${productName}-${version}-win-${arch}.${ext}'");
 
+    const sh = readFileSync(INSTALL_SH, 'utf8');
+    expect(sh).toContain('DEFAULT_REPO="coldxiangyu163/24hours"');
+
     const ps1 = readFileSync(INSTALL_PS1, 'utf8');
+    expect(ps1).toContain("'coldxiangyu163/24hours'");
     expect(ps1).toContain('$Version');
     expect(ps1).toContain('$Repo');
     expect(ps1).toContain('$Format');
@@ -83,25 +87,27 @@ describe('Release install scripts alignment & offline dry-run', () => {
         PATH: '/usr/bin:/bin',
       };
 
-      // 1. Linux x86_64 default -> AppImage + ~/.local/bin
+      // 1. Linux x86_64 default repo & format -> coldxiangyu163/24hours + AppImage + ~/.local/bin
       const linuxDefault = spawnSync(
         'bash',
-        [INSTALL_SH, '--repo', 'acme/24hours', '--version', '0.1.0', '--os', 'Linux', '--arch', 'x86_64', '--dry-run'],
+        [INSTALL_SH, '--version', '0.1.0', '--os', 'Linux', '--arch', 'x86_64', '--dry-run'],
         { encoding: 'utf8', env: offlineEnv },
       );
       expect(linuxDefault.status, linuxDefault.stderr).toBe(0);
       const linuxKv = parseKeyValues(linuxDefault.stdout);
       expect(linuxKv).toMatchObject({
         DRY_RUN: 'true',
-        REPO: 'acme/24hours',
+        REPO: 'coldxiangyu163/24hours',
         OS: 'linux',
         ARCH: 'x64',
         FORMAT: 'AppImage',
         TAG: 'v0.1.0',
         VERSION: '0.1.0',
         ASSET: '24hours-0.1.0-linux-x64.AppImage',
-        DOWNLOAD_URL: 'https://github.com/acme/24hours/releases/download/v0.1.0/24hours-0.1.0-linux-x64.AppImage',
-        CHECKSUMS_URL: 'https://github.com/acme/24hours/releases/download/v0.1.0/SHA256SUMS.txt',
+        DOWNLOAD_URL:
+          'https://github.com/coldxiangyu163/24hours/releases/download/v0.1.0/24hours-0.1.0-linux-x64.AppImage',
+        CHECKSUMS_URL:
+          'https://github.com/coldxiangyu163/24hours/releases/download/v0.1.0/SHA256SUMS.txt',
         INSTALL_DIR: '/tmp/24h-install-home/.local/bin',
       });
       expect(linuxDefault.stdout).not.toContain('xattr -cr');
@@ -194,8 +200,6 @@ describe('Release install scripts alignment & offline dry-run', () => {
           '-NonInteractive',
           '-File',
           INSTALL_PS1,
-          '-Repo',
-          'acme/24hours',
           '-Version',
           'v0.1.0',
           '-Arch',
@@ -204,20 +208,22 @@ describe('Release install scripts alignment & offline dry-run', () => {
           'nsis',
           '-DryRun',
         ],
-        { encoding: 'utf8' },
+        { encoding: 'utf8', env: { ...process.env, TWENTYFOUR_REPO: '' } },
       );
       expect(exeRun.status, exeRun.stderr).toBe(0);
       expect(parseKeyValues(exeRun.stdout)).toMatchObject({
         DRY_RUN: 'true',
-        REPO: 'acme/24hours',
+        REPO: 'coldxiangyu163/24hours',
         OS: 'win',
         ARCH: 'x64',
         FORMAT: 'exe',
         TAG: 'v0.1.0',
         VERSION: '0.1.0',
         ASSET: '24hours-0.1.0-win-x64.exe',
-        DOWNLOAD_URL: 'https://github.com/acme/24hours/releases/download/v0.1.0/24hours-0.1.0-win-x64.exe',
-        CHECKSUMS_URL: 'https://github.com/acme/24hours/releases/download/v0.1.0/SHA256SUMS.txt',
+        DOWNLOAD_URL:
+          'https://github.com/coldxiangyu163/24hours/releases/download/v0.1.0/24hours-0.1.0-win-x64.exe',
+        CHECKSUMS_URL:
+          'https://github.com/coldxiangyu163/24hours/releases/download/v0.1.0/SHA256SUMS.txt',
       });
 
       const zipRun = spawnSync(
