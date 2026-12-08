@@ -340,6 +340,160 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
       db.close();
     }
   });
+
+  it('enforces inclusive [windowStart, now] boundaries, newest-first mergedTasks/readyTasks sorting, and maxAlerts default of 20', () => {
+    const db = openDaemonDatabase(':memory:');
+    const store = new DaemonStore(db);
+    try {
+      const ws = store.createWorkspace({ name: 'Boundary Sort Repo', repoPath: createTempDir('24h-dig-bounds-') });
+      const nowMs = Date.parse('2026-12-07T08:00:00.000Z');
+      const windowStartIso = '2026-12-06T20:00:00.000Z';
+      const beforeStartIso = '2026-12-06T19:59:59.999Z';
+      const atEndIso = '2026-12-07T08:00:00.000Z';
+      const afterEndIso = '2026-12-07T08:00:00.001Z';
+
+      // 1. Inclusive review verdict boundaries: exactly windowStart & now are included; 1ms outside are excluded
+      const boundaryTask = store.createTask(ws.id, { title: 'Verdict Boundary Task' });
+      store.updateTask(ws.id, boundaryTask.id, {
+        status: 'active',
+        reviewVerdicts: [
+          {
+            round: 1,
+            decision: 'changes_requested',
+            reviewerPaneId: 'rev-a',
+            summary: '1ms before windowStart',
+            createdAt: beforeStartIso,
+          },
+          {
+            round: 2,
+            decision: 'changes_requested',
+            reviewerPaneId: 'rev-a',
+            summary: 'Exactly at windowStart',
+            createdAt: windowStartIso,
+          },
+          {
+            round: 3,
+            decision: 'approved',
+            reviewerPaneId: 'rev-b',
+            summary: 'Exactly at now',
+            createdAt: atEndIso,
+          },
+          {
+            round: 4,
+            decision: 'escalated',
+            reviewerPaneId: 'rev-b',
+            summary: 'Escalated at now',
+            createdAt: atEndIso,
+          },
+          {
+            round: 5,
+            decision: 'escalated',
+            reviewerPaneId: 'rev-a',
+            summary: '1ms after now',
+            createdAt: afterEndIso,
+          },
+        ],
+      });
+
+      // 2. Merged tasks combine event-backed merges and fallback done+mergedSha tasks, verifying exact
+      //    [windowStart, now] boundaries AND newest-first descending sort across both sources.
+      const createFallbackMerged = (title: string, sha: string, updatedAt: string) => {
+        const t = store.createTask(ws.id, { title });
+        store.updateTask(ws.id, t.id, { status: 'done', mergedSha: sha });
+        db.db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(updatedAt, t.id);
+        return t;
+      };
+      createFallbackMerged('Merged Before Window', '0000000000000000000000000000000000000001', beforeStartIso);
+      // Event-backed merge is inserted into mergedByTaskId BEFORE fallback merges, yet has an older mergedAt
+      // than mergedNewest -> digest's mergedTasks comparator MUST reorder newest-first.
+      const mergedMiddle = store.createTask(ws.id, { title: 'Merged Middle (event)' });
+      store.updateTask(ws.id, mergedMiddle.id, {
+        status: 'done',
+        mergedSha: '0000000000000000000000000000000000000002',
+      });
+      db.db
+        .prepare(
+          `INSERT INTO task_events (id, task_id, workspace_id, type, actor, summary, payload_json, created_at)
+           VALUES (?, ?, ?, 'merged', 'human', 'Merged middle', ?, ?)`,
+        )
+        .run(
+          'ev-m-mid',
+          mergedMiddle.id,
+          ws.id,
+          JSON.stringify({ mergedSha: '0000000000000000000000000000000000000002' }),
+          '2026-12-07T02:00:00.000Z',
+        );
+      const mergedOldest = createFallbackMerged(
+        'Merged At Start',
+        '0000000000000000000000000000000000000003',
+        windowStartIso,
+      );
+      const mergedNewest = createFallbackMerged(
+        'Merged At End',
+        '0000000000000000000000000000000000000004',
+        atEndIso,
+      );
+      createFallbackMerged('Merged After Window', '0000000000000000000000000000000000000005', afterEndIso);
+
+      // 3. Ready tasks must sort chronologically newest-first via Date.parse (even when SQLite's
+      //    lexicographic ORDER BY updated_at DESC puts +08:00 ahead of a later UTC instant).
+      const createReady = (title: string, updatedAt: string) => {
+        const t = store.createTask(ws.id, { title });
+        store.updateTask(ws.id, t.id, { status: 'ready' });
+        db.db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(updatedAt, t.id);
+        return t;
+      };
+      const readyMiddle = createReady('Ready Middle', '2026-12-07T09:00:00+08:00'); // 01:00:00Z
+      const readyNewest = createReady('Ready Newest', '2026-12-07T06:00:00.000Z'); // 06:00:00Z
+      const readyOldest = createReady('Ready Oldest', '2026-12-06T21:00:00.000Z'); // 21:00:00Z prev day
+
+      // 4. 25 unacknowledged alerts verify default maxAlerts = 20 cap + markdown overflow summary
+      for (let i = 1; i <= 25; i += 1) {
+        store.createAlert({
+          workspaceId: ws.id,
+          kind: 'patrol_triggered',
+          severity: 'warning',
+          title: `Alert ${i}`,
+          message: `Message ${i}`,
+        });
+      }
+
+      const digest = buildWorkspaceDigest(store, ws.id, { sinceHours: 12, nowMs })!;
+      expect(digest.windowStart).toBe(windowStartIso);
+      expect(digest.windowEnd).toBe(atEndIso);
+
+      expect(digest.reviews).toEqual({
+        changesRequestedCount: 1,
+        reworkRounds: 1,
+        approvedCount: 1,
+        escalatedCount: 1,
+        affectedTaskCount: 1,
+        reviewFeedbackHandoffCount: 0,
+      });
+
+      expect(digest.mergedTasks.map((item) => item.id)).toEqual([
+        mergedNewest.id,
+        mergedMiddle.id,
+        mergedOldest.id,
+      ]);
+      expect(digest.readyTasks.map((item) => item.id)).toEqual([
+        readyNewest.id,
+        readyMiddle.id,
+        readyOldest.id,
+      ]);
+
+      expect(digest.unacknowledgedAlertCount).toBe(25);
+      expect(digest.unacknowledgedAlerts).toHaveLength(20);
+      expect(digest.markdown).toContain('and 5 more unacknowledged alert(s).');
+
+      const capped = buildWorkspaceDigest(store, ws.id, { sinceHours: 12, nowMs, maxAlerts: 3 })!;
+      expect(capped.unacknowledgedAlertCount).toBe(25);
+      expect(capped.unacknowledgedAlerts).toHaveLength(3);
+      expect(capped.markdown).toContain('and 22 more unacknowledged alert(s).');
+    } finally {
+      db.close();
+    }
+  });
 });
 
 describe('Daemon HTTP digest endpoints & WebhookNotifier.sendDigest (loopback only)', () => {

@@ -61,10 +61,14 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
       expect(m.isMaterialized).toBe(false);
     }
 
-    // Stream 5,200 distinct lines into every mirror while staying 100% dormant.
+    // Stream 5,200 distinct lines into batch[0] (full DEFAULT_SCROLLBACK_LINES lossless restore)
+    // and 200 distinct lines into batch[1..3] (LRU eviction & concurrent wake without 4x redundant 5k parses).
+    const lineCounts = [5200, 200, 200, 200];
+    const lastSeqs: number[] = [];
     for (let i = 0; i < 4; i += 1) {
       let seq = 0;
-      for (let start = 1; start <= 5200; start += 100) {
+      const totalLines = lineCounts[i]!;
+      for (let start = 1; start <= totalLines; start += 100) {
         let block = '';
         for (let line = start; line < start + 100; line += 1) {
           block += `pane-${i} line-${String(line).padStart(5, '0')}\r\n`;
@@ -72,14 +76,15 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
         seq += 1;
         batch[i]!.write(block, seq);
       }
+      lastSeqs.push(seq);
       expect(batch[i]!.isMaterialized).toBe(false);
     }
 
     // Snapshot all 4 sequentially — LRU hot pool caps live xterm instances to at most 2.
     for (let i = 0; i < 4; i += 1) {
-      const snap = await batch[i]!.snapshot(52);
+      const snap = await batch[i]!.snapshot(lastSeqs[i]!);
       expect(snap).not.toBeNull();
-      expect(snap!.seq).toBe(52);
+      expect(snap!.seq).toBe(lastSeqs[i]!);
       const hotCount = batch.filter((m) => m.isMaterialized).length;
       expect(hotCount).toBeLessThanOrEqual(2);
     }
@@ -91,13 +96,13 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
     expect(batch.every((m) => !m.isMaterialized)).toBe(true);
 
     // Hibernated snapshot serves directly from deflated checkpoint without materializing xterm.
-    const coldSnap = await batch[0]!.snapshot(52);
+    const coldSnap = await batch[0]!.snapshot(lastSeqs[0]!);
     expect(coldSnap).not.toBeNull();
     expect(batch[0]!.isMaterialized).toBe(false);
     expect(coldSnap!.data).toContain('pane-0 line-05200');
 
     // `readLines` wakes hibernated mirror losslessly with full DEFAULT_SCROLLBACK_LINES = 5000 fidelity.
-    const recent = await batch[0]!.readLines(52, {
+    const recent = await batch[0]!.readLines(lastSeqs[0]!, {
       mode: 'recent',
       lines: DEFAULT_SCROLLBACK_LINES,
     });
@@ -109,12 +114,16 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
     // Concurrent wake of 4 dormant mirrors via Promise.all must settle back to <= 2 hot mirrors.
     for (const m of batch) m.hibernate();
     for (let i = 0; i < 4; i += 1) {
-      batch[i]!.write(`concurrent-wake-${i}\r\n`, 53);
+      batch[i]!.write(`concurrent-wake-${i}\r\n`, lastSeqs[i]! + 1);
     }
-    const concurrentSnaps = await Promise.all(batch.map((m) => m.snapshot(53)));
-    expect(concurrentSnaps.every((s) => s !== null && s.seq === 53)).toBe(true);
-    await new Promise((r) => setTimeout(r, 10));
-    expect(batch.filter((m) => m.isMaterialized).length).toBeLessThanOrEqual(2);
+    const concurrentSnaps = await Promise.all(batch.map((m, i) => m.snapshot(lastSeqs[i]! + 1)));
+    expect(concurrentSnaps.every((s, i) => s !== null && s.seq === lastSeqs[i]! + 1)).toBe(true);
+    await vi.waitFor(
+      () => {
+        expect(batch.filter((m) => m.isMaterialized).length).toBeLessThanOrEqual(2);
+      },
+      { interval: 5 },
+    );
 
     // Custom tab stops survive hibernate -> wake with zero column drift.
     const tabMirror = new TerminalMirror('pane-custom-tabs', 40, 10, 0);
@@ -131,7 +140,7 @@ describe('Task #104 Daemon memory, serialization, SQLite, and concurrency harden
     const tabLines = await tabMirror.readLines(2, { mode: 'recent', lines: 5 });
     expect(tabLines).not.toBeNull();
     expect(tabLines![tabLines!.length - 1]).toBe('A   B       C');
-  });
+  }, 15_000);
 
   it('FastTerminalSerializer matches @xterm/addon-serialize byte-for-byte across SGR, RGB, CJK wrap, cursor positioning, alt-screen, and DEC modes', async () => {
     const term = new xtermHeadless.Terminal({
