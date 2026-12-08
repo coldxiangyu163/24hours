@@ -127,12 +127,14 @@ async function type(testId: string, value: string) {
 }
 
 async function selectAdapter(testId: string, adapterId: string) {
-  const select = field<HTMLSelectElement>(testId);
+  const trigger = field<HTMLButtonElement>(testId);
   await act(async () => {
-    select.focus();
-    select.value = adapterId;
-    select.dispatchEvent(new Event('change', { bubbles: true }));
+    trigger.focus();
+    trigger.click();
   });
+  const option = document.querySelector<HTMLElement>(`[data-testid="${testId}-option-${adapterId}"]`);
+  if (!option) throw new Error(`Missing ${adapterId} option for ${testId}`);
+  await act(async () => option.click());
 }
 
 async function key(target: Element, key: string, init: KeyboardEventInit = {}) {
@@ -571,7 +573,7 @@ describe('workspace pane model overrides', () => {
     });
     await mount(createElement(NewWorkspaceModal));
     await nameWorkspace();
-    expect(field<HTMLSelectElement>('role-adapter-dev').value).toBe('claude');
+    expect(field('role-adapter-dev').dataset.value).toBe('claude');
     expect(field<HTMLInputElement>('role-model-dev').value).toBe('');
     expect(field<HTMLInputElement>('role-model-review').disabled).toBe(true);
     expect(field<HTMLInputElement>('role-model-review').value).toBe('');
@@ -616,7 +618,7 @@ describe('workspace pane model overrides', () => {
     expect(payload.squadTemplateId).toBeUndefined();
   });
 
-  it('ignores IME Escape and lets a model popup consume Escape before dismissing the modal', async () => {
+  it('ignores IME Escape and lets model and CLI adapter popups consume Escape before dismissing the modal', async () => {
     useAppStore.setState({ newWorkspaceModalOpen: true });
     await mount(createElement(NewWorkspaceModal));
     await expandCustomize();
@@ -632,6 +634,14 @@ describe('workspace pane model overrides', () => {
     expect(model.getAttribute('aria-expanded')).toBe('true');
     await key(model, 'Escape');
     expect(model.getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    const adapterPicker = field<HTMLButtonElement>('role-adapter-review');
+    await act(async () => adapterPicker.focus());
+    await key(adapterPicker, 'ArrowDown');
+    expect(adapterPicker.getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('[role="dialog"] [role="listbox"] [data-cli-icon]')).not.toBeNull();
+    await key(adapterPicker, 'Escape');
+    expect(adapterPicker.getAttribute('aria-expanded')).toBe('false');
     expect(host.querySelector('[role="dialog"]')).not.toBeNull();
     await key(document.activeElement!, 'Escape');
     expect(host.querySelector('[role="dialog"]')).toBeNull();

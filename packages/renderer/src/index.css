@@ -457,6 +457,10 @@ body,
     min-width: 44px;
     min-height: 44px;
   }
+
+  .cli-adapter-picker-option {
+    min-height: 44px;
+  }
 }
 
 /* Archive row quick-restore stays quiet at rest on desktop, reveals on hover/focus,
