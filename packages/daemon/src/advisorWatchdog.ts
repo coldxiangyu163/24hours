@@ -115,7 +115,9 @@ interface WorkspaceTimerEntry {
 
 interface WatchdogProgressSnapshot {
   latestNonWatchdogHandoffId?: string;
+  latestNonWatchdogHandoffCreatedAtMs?: number;
   latestNonWatchdogTaskEventId?: string;
+  latestNonWatchdogTaskEventCreatedAtMs?: number;
   maxHumanInputMs?: number;
   maxNonAdvisorOutputMs?: number;
 }
@@ -218,6 +220,37 @@ function hasProgressSinceLastWake(
       current.maxNonAdvisorOutputMs > prev.progressSnapshot.maxNonAdvisorOutputMs)
   ) {
     return true;
+  }
+  return false;
+}
+
+function hasProgressAfterPersistedAlert(
+  alert: Alert,
+  unarchivedTasks: readonly Task[],
+  current: WatchdogProgressSnapshot,
+): boolean {
+  const alertCreatedMs = parseTimestampMs(alert.createdAt);
+  if (alertCreatedMs === undefined) return false;
+  if (current.maxHumanInputMs !== undefined && current.maxHumanInputMs > alertCreatedMs) {
+    return true;
+  }
+  if (
+    current.latestNonWatchdogHandoffCreatedAtMs !== undefined &&
+    current.latestNonWatchdogHandoffCreatedAtMs > alertCreatedMs
+  ) {
+    return true;
+  }
+  if (
+    current.latestNonWatchdogTaskEventCreatedAtMs !== undefined &&
+    current.latestNonWatchdogTaskEventCreatedAtMs > alertCreatedMs
+  ) {
+    return true;
+  }
+  for (const task of unarchivedTasks) {
+    const updatedMs = parseTimestampMs(task.updatedAt);
+    if (updatedMs !== undefined && updatedMs > alertCreatedMs) {
+      return true;
+    }
   }
   return false;
 }
@@ -452,34 +485,67 @@ export class AdvisorWatchdog {
     paneStates: readonly PaneRuntimeState[],
     advisorPaneId: string,
   ): WatchdogProgressSnapshot {
-    const latestNonWatchdogHandoffId =
-      typeof this.store.getLatestNonWatchdogHandoffId === 'function'
-        ? this.store.getLatestNonWatchdogHandoffId(workspaceId, ADVISOR_WATCHDOG_MESSAGE_PREFIX)
-        : undefined;
-    const latestNonWatchdogTaskEventId =
-      typeof this.store.getLatestNonWatchdogTaskEventId === 'function'
-        ? this.store.getLatestNonWatchdogTaskEventId(workspaceId)
-        : undefined;
+    const latestHandoff =
+      typeof this.store.getLatestNonWatchdogHandoff === 'function'
+        ? this.store.getLatestNonWatchdogHandoff(workspaceId, ADVISOR_WATCHDOG_MESSAGE_PREFIX)
+        : typeof this.store.getLatestNonWatchdogHandoffId === 'function'
+          ? {
+              id: this.store.getLatestNonWatchdogHandoffId(
+                workspaceId,
+                ADVISOR_WATCHDOG_MESSAGE_PREFIX,
+              ),
+              createdAt: undefined,
+            }
+          : undefined;
+    const latestTaskEvent =
+      typeof this.store.getLatestNonWatchdogTaskEvent === 'function'
+        ? this.store.getLatestNonWatchdogTaskEvent(workspaceId, ADVISOR_WATCHDOG_MESSAGE_PREFIX)
+        : typeof this.store.getLatestNonWatchdogTaskEventId === 'function'
+          ? {
+              id: this.store.getLatestNonWatchdogTaskEventId(
+                workspaceId,
+                ADVISOR_WATCHDOG_MESSAGE_PREFIX,
+              ),
+              createdAt: undefined,
+            }
+          : undefined;
     return {
-      latestNonWatchdogHandoffId,
-      latestNonWatchdogTaskEventId,
+      latestNonWatchdogHandoffId: latestHandoff?.id,
+      latestNonWatchdogHandoffCreatedAtMs: parseTimestampMs(latestHandoff?.createdAt),
+      latestNonWatchdogTaskEventId: latestTaskEvent?.id,
+      latestNonWatchdogTaskEventCreatedAtMs: parseTimestampMs(latestTaskEvent?.createdAt),
       maxHumanInputMs: computeMaxHumanInputMs(paneStates),
       maxNonAdvisorOutputMs: computeMaxNonAdvisorOutputMs(paneStates, advisorPaneId),
     };
   }
 
-  private resetIneffectiveWakeState(workspaceId: string): void {
-    const hadState = this.ineffectiveWakeState.delete(workspaceId);
-    if (!hadState) return;
-    if (typeof this.store.acknowledgeAlertsByFingerprint === 'function') {
-      const acked = this.store.acknowledgeAlertsByFingerprint(
-        workspaceId,
-        getAdvisorWatchdogEscalationAlertFingerprint(workspaceId),
-      );
-      for (const alert of acked) {
-        this.onAlertUpdated?.(workspaceId, alert);
-      }
+  private findUnacknowledgedWatchdogEscalationAlert(workspaceId: string): Alert | undefined {
+    if (typeof this.store.listUnacknowledgedAlertsByKinds !== 'function') {
+      return undefined;
     }
+    const fingerprint = getAdvisorWatchdogEscalationAlertFingerprint(workspaceId);
+    const alerts = this.store.listUnacknowledgedAlertsByKinds(workspaceId, ['human_input_needed']);
+    return alerts.find((alert) => alert.fingerprint === fingerprint);
+  }
+
+  private acknowledgeWatchdogEscalationAlerts(workspaceId: string): void {
+    if (typeof this.store.acknowledgeAlertsByFingerprint !== 'function') return;
+    const acked = this.store.acknowledgeAlertsByFingerprint(
+      workspaceId,
+      getAdvisorWatchdogEscalationAlertFingerprint(workspaceId),
+    );
+    for (const alert of acked) {
+      this.onAlertUpdated?.(workspaceId, alert);
+    }
+  }
+
+  private resetIneffectiveWakeState(
+    workspaceId: string,
+    options: { acknowledgePersisted?: boolean } = {},
+  ): void {
+    const hadState = this.ineffectiveWakeState.delete(workspaceId);
+    if (!hadState && !options.acknowledgePersisted) return;
+    this.acknowledgeWatchdogEscalationAlerts(workspaceId);
   }
 
   async tickAll(): Promise<AdvisorWatchdogTickResult[]> {
@@ -731,6 +797,14 @@ export class AdvisorWatchdog {
           observedHumanInputMs > trackedBeforeGuards.progressSnapshot.maxHumanInputMs)
       ) {
         this.resetIneffectiveWakeState(workspaceId);
+      } else if (!trackedBeforeGuards && observedHumanInputMs !== undefined) {
+        const persistedAlert = this.findUnacknowledgedWatchdogEscalationAlert(workspaceId);
+        const alertCreatedMs = persistedAlert
+          ? parseTimestampMs(persistedAlert.createdAt)
+          : undefined;
+        if (alertCreatedMs !== undefined && observedHumanInputMs > alertCreatedMs) {
+          this.acknowledgeWatchdogEscalationAlerts(workspaceId);
+        }
       }
       const runningAdvisors = paneStates.filter(
         (pane) => pane.role === 'advisor' && this.isPaneAlive(pane),
@@ -819,7 +893,7 @@ export class AdvisorWatchdog {
       }
 
       if (!selectedAdvisor || actionableTasks.length === 0) {
-        this.resetIneffectiveWakeState(workspaceId);
+        this.resetIneffectiveWakeState(workspaceId, { acknowledgePersisted: true });
         return {
           outcome: 'skipped',
           workspaceId,
@@ -847,7 +921,7 @@ export class AdvisorWatchdog {
       });
 
       if (workingAssociatedPanes.length > 0) {
-        this.resetIneffectiveWakeState(workspaceId);
+        this.resetIneffectiveWakeState(workspaceId, { acknowledgePersisted: true });
         return {
           outcome: 'skipped',
           workspaceId,
@@ -857,7 +931,8 @@ export class AdvisorWatchdog {
         };
       }
 
-      // Detect new task/pane progress or human input since the last watchdog wake and reset count
+      // Detect new task/pane progress or human input since the last watchdog wake (or since
+      // a persisted watchdog stall alert across restarts) and reset count / auto-ack stale alert.
       const blockingSignature = computeBlockingSignature(
         actionableTasks,
         paneStates,
@@ -873,7 +948,15 @@ export class AdvisorWatchdog {
         prevIneffectiveState &&
         hasProgressSinceLastWake(prevIneffectiveState, blockingSignature, progressSnapshot)
       ) {
-        this.resetIneffectiveWakeState(workspaceId);
+        this.resetIneffectiveWakeState(workspaceId, { acknowledgePersisted: true });
+      } else if (!prevIneffectiveState) {
+        const persistedAlert = this.findUnacknowledgedWatchdogEscalationAlert(workspaceId);
+        if (
+          persistedAlert &&
+          hasProgressAfterPersistedAlert(persistedAlert, tasks, progressSnapshot)
+        ) {
+          this.acknowledgeWatchdogEscalationAlerts(workspaceId);
+        }
       }
 
       // Guard 6: Skip while live unacknowledged human-blocking alerts still require intervention
@@ -953,6 +1036,7 @@ export class AdvisorWatchdog {
           },
           {
             fromRole: 'daemon',
+            taskEventActor: 'advisor-watchdog',
             skipTaskContextPrefix: true,
           },
         );

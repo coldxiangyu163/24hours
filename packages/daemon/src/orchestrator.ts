@@ -82,6 +82,7 @@ interface ReviewHead {
 
 interface SendToPaneContext {
   fromRole?: HandoffEvent['fromRole'];
+  taskEventActor?: string;
   round?: number;
   synthesisKey?: string;
   maxRounds?: number;
@@ -300,6 +301,7 @@ export class Orchestrator {
     });
 
     let emittedViaCallback = false;
+    const deliveryEventActor = extra.taskEventActor ?? 'daemon';
     const initialResult = this.ptyManager.sendAutomatedMessage({
       workspaceId,
       paneId: toPane.id,
@@ -330,7 +332,7 @@ export class Orchestrator {
               taskId: info.taskId,
               workspaceId,
               type: 'handoff',
-              actor: 'daemon',
+              actor: deliveryEventActor,
               summary: `Degraded single-line fallback sent to ${info.paneName} (${info.handoffId}) -> ${info.fallbackPath}`,
               payload: {
                 handoffId: info.handoffId,
@@ -363,7 +365,7 @@ export class Orchestrator {
               taskId: existingTask.id,
               workspaceId,
               type: 'handoff',
-              actor: 'daemon',
+              actor: deliveryEventActor,
               summary: `Delivery unacknowledged by ${info.paneName} after degraded fallback (${info.handoffId})`,
               payload: {
                 handoffId: info.handoffId,

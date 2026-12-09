@@ -856,13 +856,13 @@ export function getLatestAdvisorWatchdogWakeAt(
   return row?.wake_at ?? undefined;
 }
 
-export function getLatestNonWatchdogHandoffId(
+export function getLatestNonWatchdogHandoff(
   ctx: StoreContext,
   workspaceId: string,
   watchdogMessagePrefix: string,
-): string | undefined {
+): { id: string; createdAt: string } | undefined {
   const row = ctx.stmt(
-      `SELECT id
+      `SELECT id, created_at
        FROM handoffs
        WHERE workspace_id = ?
          AND NOT (
@@ -875,25 +875,66 @@ export function getLatestNonWatchdogHandoffId(
        LIMIT 1`,
     )
     .get(workspaceId, watchdogMessagePrefix.length, watchdogMessagePrefix) as
-    | { id: string }
+    | { id: string; created_at: string }
     | undefined;
-  return row?.id;
+  return row ? { id: row.id, createdAt: row.created_at } : undefined;
+}
+
+export function getLatestNonWatchdogHandoffId(
+  ctx: StoreContext,
+  workspaceId: string,
+  watchdogMessagePrefix: string,
+): string | undefined {
+  return getLatestNonWatchdogHandoff(ctx, workspaceId, watchdogMessagePrefix)?.id;
+}
+
+export function getLatestNonWatchdogTaskEvent(
+  ctx: StoreContext,
+  workspaceId: string,
+  watchdogMessagePrefix?: string,
+): { id: string; createdAt: string } | undefined {
+  const row = (
+    watchdogMessagePrefix
+      ? ctx.stmt(
+          `SELECT te.id, te.created_at
+           FROM task_events te
+           WHERE te.workspace_id = ?
+             AND COALESCE(te.actor, '') != 'advisor-watchdog'
+             AND NOT (
+               te.type = 'handoff'
+               AND te.payload_json IS NOT NULL
+               AND json_valid(te.payload_json) = 1
+               AND EXISTS (
+                 SELECT 1 FROM handoffs h
+                 WHERE h.workspace_id = te.workspace_id
+                   AND h.id = json_extract(te.payload_json, '$.handoffId')
+                   AND h.from_role = 'daemon'
+                   AND h.kind = 'patrol_wake'
+                   AND h.to_role = 'advisor'
+                   AND substr(h.message, 1, ?) = ?
+               )
+             )
+           ORDER BY te.created_at DESC, te.rowid DESC
+           LIMIT 1`,
+        ).get(workspaceId, watchdogMessagePrefix.length, watchdogMessagePrefix)
+      : ctx.stmt(
+          `SELECT id, created_at
+           FROM task_events
+           WHERE workspace_id = ?
+             AND COALESCE(actor, '') != 'advisor-watchdog'
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT 1`,
+        ).get(workspaceId)
+  ) as { id: string; created_at: string } | undefined;
+  return row ? { id: row.id, createdAt: row.created_at } : undefined;
 }
 
 export function getLatestNonWatchdogTaskEventId(
   ctx: StoreContext,
   workspaceId: string,
+  watchdogMessagePrefix?: string,
 ): string | undefined {
-  const row = ctx.stmt(
-      `SELECT id
-       FROM task_events
-       WHERE workspace_id = ?
-         AND COALESCE(actor, '') != 'advisor-watchdog'
-       ORDER BY created_at DESC, rowid DESC
-       LIMIT 1`,
-    )
-    .get(workspaceId) as { id: string } | undefined;
-  return row?.id;
+  return getLatestNonWatchdogTaskEvent(ctx, workspaceId, watchdogMessagePrefix)?.id;
 }
 
 export function countHandoffsSince(

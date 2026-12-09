@@ -504,6 +504,17 @@ export class DaemonStore {
     return tasksHandoffs.getLatestAdvisorWatchdogWakeAt(this.ctx, workspaceId, messagePrefix);
   }
 
+  getLatestNonWatchdogHandoff(
+    workspaceId: string,
+    watchdogMessagePrefix: string,
+  ): { id: string; createdAt: string } | undefined {
+    return tasksHandoffs.getLatestNonWatchdogHandoff(
+      this.ctx,
+      workspaceId,
+      watchdogMessagePrefix,
+    );
+  }
+
   getLatestNonWatchdogHandoffId(
     workspaceId: string,
     watchdogMessagePrefix: string,
@@ -515,8 +526,26 @@ export class DaemonStore {
     );
   }
 
-  getLatestNonWatchdogTaskEventId(workspaceId: string): string | undefined {
-    return tasksHandoffs.getLatestNonWatchdogTaskEventId(this.ctx, workspaceId);
+  getLatestNonWatchdogTaskEvent(
+    workspaceId: string,
+    watchdogMessagePrefix?: string,
+  ): { id: string; createdAt: string } | undefined {
+    return tasksHandoffs.getLatestNonWatchdogTaskEvent(
+      this.ctx,
+      workspaceId,
+      watchdogMessagePrefix,
+    );
+  }
+
+  getLatestNonWatchdogTaskEventId(
+    workspaceId: string,
+    watchdogMessagePrefix?: string,
+  ): string | undefined {
+    return tasksHandoffs.getLatestNonWatchdogTaskEventId(
+      this.ctx,
+      workspaceId,
+      watchdogMessagePrefix,
+    );
   }
 
   countHandoffsSince(
