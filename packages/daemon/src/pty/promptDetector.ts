@@ -59,6 +59,9 @@ const AUTH_NOT_SIGNED_IN_LINE_RE =
   /^(?:welcome to [a-z0-9 ._()-]{1,40}[.!]\s+)?(?:you are (?:currently )?not (?:signed|logged) in|not (?:signed|logged) in|authentication required|sign[- ]?in required|login required|session expired[,!.]?\s+(?:please\s+)?(?:sign|log)\s*in(?:\s+again)?|please\s+(?:sign|log)\s*in\s+to\s+continue|sign in with [a-z0-9 ._+-]{2,30}\s+to\s+(?:use|continue)(?:\s+[^`'"/]{0,60})?)[.!]?$/i;
 const AUTH_INPUT_PROMPT_LINE_RE =
   /^(?:[?？]\s+)?(?:(?:enter|paste)\s+(?:the\s+|your\s+)?(?:authorization|auth|verification|one-time|device|login|sign[- ]?in)\s+code(?:\s+here)?(?:\s+if\s+prompted)?\s*[:>❯›?]|paste\s+code\s+here\s+if\s+prompted\s*[:>❯›?]?|(?:enter|paste)\s+(?:your\s+)?(?:(?:gemini|openai|anthropic|claude|google|openrouter|provider)\s+)?api\s+key(?:\s*\([^)]{1,80}\))?(?:\s+and\s+press\s+enter)?\s*[:>❯›?]|enter\s+(?:your\s+)?google\s+cloud\s+project(?:\s+id)?\s*[:>❯›?])$/i;
+const AUTH_INPUT_PROMPT_WITH_VALUE_RE =
+  /^(?:[?？]\s+)?(?:(?:enter|paste)\s+(?:the\s+|your\s+)?(?:authorization|auth|verification|one-time|device|login|sign[- ]?in)\s+code(?:\s+here)?(?:\s+if\s+prompted)?\s*[:>❯›?]|paste\s+code\s+here\s+if\s+prompted\s*[:>❯›?]|(?:enter|paste)\s+(?:your\s+)?(?:(?:gemini|openai|anthropic|claude|google|openrouter|provider)\s+)?api\s+key(?:\s*\([^)]{1,80}\))?(?:\s+and\s+press\s+enter)?\s*[:>❯›?]|enter\s+(?:your\s+)?google\s+cloud\s+project(?:\s+id)?\s*[:>❯›?])\s+\S.{0,200}$/i;
+const MASKED_SECRET_ECHO_RE = /^[•●*·]{2,128}$/;
 const AUTH_WAITING_BROWSER_LINE_RE =
   /^(?:waiting\s+for\s+(?:auth|authentication|login|sign[- ]?in|authorization|browser\s+(?:auth|authentication|login|sign[- ]?in))(?:\.{0,3}|…)?(?:\s*\([^)]{1,60}\))?|press\s+enter\s+to\s+(?:open\s+(?:the\s+|your\s+)?browser(?:\s+to\s+(?:sign\s+in|log\s+in|authenticate))?|(?:sign\s+in|log\s+in|authenticate)(?:\s+in\s+(?:the\s+|your\s+)?browser)?)[.!]?)$/i;
 const AUTH_URL_OR_DEVICE_HEADER_RE =
@@ -721,7 +724,7 @@ function matchPromptHeaderLine(rawLine: string): PromptHeaderMatch | null {
   return null;
 }
 
-function isIdleInputBarLine(rawLine: string): boolean {
+export function isIdleInputBarLine(rawLine: string): boolean {
   const trimmed = rawLine.trim();
   if (!trimmed) return false;
   const stripped = trimmed
@@ -735,7 +738,22 @@ function isIdleInputBarLine(rawLine: string): boolean {
   return false;
 }
 
-function isInteractivePromptOptionLine(rawLine: string, authContext = false): boolean {
+export function endsWithIdleInputBar(cleanText: string): boolean {
+  if (!cleanText) return false;
+  const lines = cleanText.split(/\r\n|\r|\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed || PURE_BOX_OR_DIVIDER_RE.test(trimmed)) continue;
+    if (isIdleInputBarLine(trimmed)) return true;
+    if (isTuiIdleStatusChromeLine(trimmed)) continue;
+    const unwrapped = unwrapClosedBoxLine(trimmed);
+    if (unwrapped && isTuiIdleStatusChromeLine(unwrapped.text)) continue;
+    return false;
+  }
+  return false;
+}
+
+export function isInteractivePromptOptionLine(rawLine: string, authContext = false): boolean {
   const unwrapped = unwrapClosedBoxLine(rawLine);
   if (!unwrapped) return false;
   const collapsed = unwrapped.text.replace(/\s+/g, ' ').trim();
@@ -792,6 +810,7 @@ function isInteractivePromptContinuationLine(
     if (AUTH_CONTINUATION_LINE_RE.test(collapsed)) return true;
     if (AUTH_NOT_SIGNED_IN_LINE_RE.test(collapsed)) return true;
     if (AUTH_URL_OR_DEVICE_HEADER_RE.test(collapsed)) return true;
+    if (AUTH_INPUT_PROMPT_WITH_VALUE_RE.test(collapsed)) return true;
   }
   const nestedHeader = matchPromptHeaderLine(trimmed);
   if (nestedHeader && !nestedHeader.isOptionPairFirst && !nestedHeader.isAuthOptionPairFirst) {
@@ -930,6 +949,10 @@ function hasValidSelectedNumberedOption(lines: readonly string[]): boolean {
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (!trimmed || PURE_BOX_OR_DIVIDER_RE.test(trimmed)) continue;
+    // Never cross a Markdown code fence boundary when scanning trailing modal lines
+    if (updateFenceState(rawLine, null).isFenceLine) {
+      break;
+    }
     const unwrapped = unwrapClosedBoxLine(trimmed);
     const collapsed = unwrapped?.text.replace(/\s+/g, ' ').trim() ?? '';
     const angleNum = extractAngleBracketOptionNumber(trimmed);
@@ -949,9 +972,46 @@ function hasValidSelectedNumberedOption(lines: readonly string[]): boolean {
   return hasSelected;
 }
 
+function isHumanAuthInputEchoLine(
+  rawLine: string,
+  typedInput?: string,
+  submittedInput?: string,
+): boolean {
+  const candidates = [typedInput?.trim() ?? '', submittedInput?.trim() ?? ''].filter(Boolean);
+  if (candidates.length === 0) return false;
+  const unwrapped = unwrapClosedBoxLine(rawLine);
+  if (!unwrapped) return false;
+  const collapsed = unwrapped.text.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return false;
+  const strippedCursor = collapsed.replace(/^[❯>›]\s*/, '').trim();
+  if (!strippedCursor) return false;
+
+  if (MASKED_SECRET_ECHO_RE.test(strippedCursor)) {
+    return true;
+  }
+
+  for (const candidate of candidates) {
+    if (
+      strippedCursor === candidate ||
+      candidate.startsWith(strippedCursor) ||
+      (candidate.length >= 2 &&
+        (strippedCursor.endsWith(`: ${candidate}`) || strippedCursor.endsWith(`> ${candidate}`)))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface PtyWaitingRecoveryOptions {
+  typedAuthInput?: string;
+  submittedAuthInput?: string;
+}
+
 export function classifyPtyWaitingRecovery(
   cleanPromptChunk: string,
   currentDetail?: string,
+  options: PtyWaitingRecoveryOptions = {},
 ): 'idle' | 'working' | 'hold' {
   if (!cleanPromptChunk) return 'hold';
   const lines = cleanPromptChunk.split(/\r\n|\r|\n/);
@@ -988,6 +1048,13 @@ export function classifyPtyWaitingRecovery(
             (AUTH_URL_LINE_RE.test(collapsed) ||
               (prevWasAuthUrl && AUTH_WRAPPED_URL_CONT_RE.test(collapsed))),
         );
+      continue;
+    }
+    if (
+      authContext &&
+      isHumanAuthInputEchoLine(trimmed, options.typedAuthInput, options.submittedAuthInput)
+    ) {
+      prevWasAuthUrl = false;
       continue;
     }
     if (chunkHasSelectedNumbered) {
@@ -1053,6 +1120,10 @@ export function detectInteractivePromptWaiting(cleanText: string): string | unde
       prevWasAuthUrl = false;
       continue;
     }
+    if (updateFenceState(rawLine, null).isFenceLine) {
+      // Real interactive CLI modals never open a Markdown code fence between header and options
+      return undefined;
+    }
     if (isIdleInputBarLine(trimmed)) {
       return undefined;
     }
@@ -1114,17 +1185,23 @@ export function detectInteractivePromptWaiting(cleanText: string): string | unde
       continue;
     }
     // Allow up to 2 short command/context preview lines immediately under a permission/auth header
-    // ONLY when an explicit modal option/hint line follows them.
-    const remainingHasModalOption = trailingLines
-      .slice(i + 1)
-      .some((later) => {
-        const laterUnwrapped = unwrapClosedBoxLine(later);
-        const laterCollapsed = laterUnwrapped?.text.replace(/\s+/g, ' ').trim() ?? '';
-        return (
-          isInteractivePromptOptionLine(later, isAuth) ||
-          (laterCollapsed.length > 0 && isModalHintLine(laterCollapsed))
-        );
-      });
+    // ONLY when an explicit modal option/hint line follows them before any Markdown code fence.
+    let remainingHasModalOption = false;
+    for (let k = i + 1; k < trailingLines.length; k += 1) {
+      const later = trailingLines[k]!;
+      if (updateFenceState(later, null).isFenceLine) {
+        break;
+      }
+      const laterUnwrapped = unwrapClosedBoxLine(later);
+      const laterCollapsed = laterUnwrapped?.text.replace(/\s+/g, ' ').trim() ?? '';
+      if (
+        isInteractivePromptOptionLine(later, isAuth) ||
+        (laterCollapsed.length > 0 && isModalHintLine(laterCollapsed))
+      ) {
+        remainingHasModalOption = true;
+        break;
+      }
+    }
     if (
       remainingHasModalOption &&
       trailingContentCount < 2 &&

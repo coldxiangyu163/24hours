@@ -1199,6 +1199,12 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
       `\`\`\`\n${agyLoginOption1}`,
       `~~~\n${agyLoginOption1}`,
       '```text\nDo you trust the contents of this project?\n❯ 1. Yes, I trust this folder',
+      // Header outside fence immediately followed by a fenced code block containing options
+      'Select login method:\n```text\n> 1. Google OAuth\n  2. Use a Google Cloud project',
+      'Select login method:\n~~~\n> 1. Google OAuth\n  2. Use a Google Cloud project',
+      'Select login method:\nFor example:\n```text\n> 1. Google OAuth\n  2. Use a Google Cloud project',
+      'Do you trust the contents of this project?\n```text\n❯ 1. Yes, I trust this folder\n  2. No, exit',
+      'Do you want to proceed?\nExample:\n```\n❯ 1. Yes\n  2. No',
       // Historical login screen superseded by idle input bar, post-login output, or fenced code block end
       `${agyLoginOption1}\n❯\nclaude-opus-4-6 · 90% context left`,
       `${agyLoginOption1}\n│ > Type a message... │`,
@@ -1882,5 +1888,300 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
         .listAlerts(ws.id, { unacknowledgedOnly: true })
         .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
     ).toHaveLength(0);
+  });
+
+  it('coalesces split cross-chunk OSC idle/done + login prompts without leaking bytes or churning alerts, and buffers split auth continuations and GCP project ID human echo', async () => {
+    const dataDir = makeTempDir('24h-auth-r2-');
+    const repoDir = initTempGitRepo('24h-auth-r2-repo-');
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      silenceIdleMs: 220,
+      enablePatrolScheduler: false,
+    });
+    handles.push(daemon);
+
+    const r2HarnessScript = `
+      process.stdin.setRawMode?.(true);
+      process.stdin.resume();
+      const write = (s) => process.stdout.write(s);
+      let gcpInputMode = false;
+      let gcpBuf = '';
+      let receivedRaw = '';
+      write('R2_HARNESS_BOOT\\r\\n');
+
+      process.stdin.on('data', (chunk) => {
+        const str = chunk.toString();
+        receivedRaw += str;
+        if (gcpInputMode) {
+          if (str.includes('\\r') || str.includes('\\n')) {
+            const pre = str.split(/[\\r\\n]/, 1)[0] || '';
+            if (pre) {
+              gcpBuf += pre;
+              write(pre);
+            }
+            gcpInputMode = false;
+            // Echo submitted input line cleanly without completing auth yet
+            write('\\r\\n' + gcpBuf + '\\r\\n');
+            return;
+          }
+          gcpBuf += str;
+          write(str);
+          return;
+        }
+        if (str === '1') {
+          // Deterministic 3-chunk split: OSC idle -> header -> options (12ms apart)
+          write('\\x1b]7501;idle\\x07');
+          setTimeout(() => {
+            write('Welcome to the Antigravity CLI. You are currently not signed in.\\r\\nSelect login method:\\r\\n');
+          }, 12);
+          setTimeout(() => {
+            write('> 1. Google OAuth\\r\\n  2. Use a Google Cloud project\\r\\n');
+          }, 24);
+          return;
+        }
+        if (str === '2') {
+          // Deterministic 2-chunk split while already waiting: OSC idle + header -> options (12ms apart)
+          write('\\x1b]7501;idle\\x07Welcome to the Antigravity CLI. You are currently not signed in.\\r\\nSelect login method:\\r\\n');
+          setTimeout(() => {
+            write('> 1. Google OAuth\\r\\n  2. Use a Google Cloud project\\r\\n');
+          }, 12);
+          return;
+        }
+        if (str === '3') {
+          // Split browser-waiting continuation: 'Opening your ' -> 20ms -> 'browser to sign in...\\r\\n'
+          write('Opening your ');
+          setTimeout(() => {
+            write('browser to sign in...\\r\\n');
+          }, 20);
+          return;
+        }
+        if (str === '4') {
+          // GCP project ID input prompt with interactive echo
+          gcpInputMode = true;
+          gcpBuf = '';
+          write('Enter your Google Cloud project ID: ');
+          return;
+        }
+        if (str === '5') {
+          // Auth succeeds and displays bare idle prompt WITHOUT trailing newline
+          write('Authenticated with Google Cloud project ' + gcpBuf + '\\r\\n❯ ');
+          return;
+        }
+        if (str === '6') {
+          // Genuine OSC done with NO login prompt following -> coalesces cleanly and delivers queued handoff
+          write('\\x1b]7501;done\\x07Turn completed cleanly\\r\\n');
+          return;
+        }
+        if (str === 'D') {
+          write('R2_STDIN_DUMP:' + JSON.stringify(receivedRaw) + '\\r\\n');
+          return;
+        }
+        if (str.includes('DELIVER_AFTER_OSC_DONE_OK')) {
+          write('OSC_DONE_HANDOFF_RECEIVED\\r\\n');
+        }
+      });
+      setInterval(() => {}, 1000);
+    `;
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Auth R2 Split-Chunk & Echo WS',
+      repoPath: repoDir,
+      draftWaitMs: 0,
+      panes: [
+        {
+          name: 'Auth R2 Pane',
+          role: 'dev',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: ['-e', r2HarnessScript],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+      ],
+    });
+
+    const pane = ws.panes[0]!;
+    daemon.ptyManager.startPane(ws.id, pane.id);
+    const hookToken = daemon.ptyManager.getPaneHookToken(pane.id)!;
+
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 20).cleanLines.join('\n'),
+      (text) => text.includes('R2_HARNESS_BOOT'),
+    );
+    await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+
+    // 1. Deterministic 3-chunk split (Chunk 1: OSC idle alone, Chunk 2: header, Chunk 3: options)
+    //    while a `waiting_idle` handoff is queued -> lands directly in waiting_input with 0 leaked bytes!
+    daemon.ptyManager.handleHookEvent({
+      workspaceId: ws.id,
+      paneId: pane.id,
+      hookToken,
+      event: 'PreToolUse',
+    });
+    const splitQueueRes = await fetch(`${daemon.url}${API_ROUTES.paneSend(ws.id, pane.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: 'SPLIT_OSC_ZERO_BYTE_SENTINEL',
+        respectDraftShield: false,
+        waitForIdle: true,
+      }),
+    });
+    const { handoff: splitQueuedHandoff } = (await splitQueueRes.json()) as {
+      handoff: HandoffEvent;
+    };
+    expect(splitQueuedHandoff.deliveryStatus).toBe('waiting_idle');
+
+    daemon.ptyManager.writeInput(pane.id, '1', false);
+    const failedSplit = await waitFor(
+      () => daemon.store.getHandoff(splitQueuedHandoff.id),
+      (h) => h?.deliveryStatus === 'failed',
+      3_000,
+    );
+    expect(failedSplit?.deliveryStatus).toBe('failed');
+    expect(failedSplit?.deliveryError).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+    expect(daemon.ptyManager.getPaneState(pane).status).toBe('waiting_input');
+
+    const splitAlerts = await waitFor(
+      () =>
+        daemon.store
+          .listAlerts(ws.id, { unacknowledgedOnly: true })
+          .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+      (alerts) => alerts.length === 1,
+      2_000,
+    );
+    const stableAlertId = splitAlerts[0]!.id;
+
+    // 2. Deterministic 2-chunk split redraw (Chunk 1: OSC idle + header, Chunk 2: options)
+    //    while already waiting_input -> keeps exact same alert.id with 0 churn!
+    daemon.ptyManager.writeInput(pane.id, '2', false);
+    await new Promise((r) => setTimeout(r, 140));
+    expect(daemon.ptyManager.getPaneState(pane).status).toBe('waiting_input');
+    const alertsAfterSplitRedraw = daemon.store
+      .listAlerts(ws.id, { unacknowledgedOnly: true })
+      .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id);
+    expect(alertsAfterSplitRedraw).toHaveLength(1);
+    expect(alertsAfterSplitRedraw[0]!.id).toBe(stableAlertId);
+
+    // 3. Split browser-waiting continuation (`Opening your ` + `browser to sign in...\r\n`)
+    //    MUST NOT unlock to working/idle even past silenceIdleMs!
+    daemon.ptyManager.writeInput(pane.id, '3', false);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 30).cleanLines.join('\n'),
+      (text) => text.includes('browser to sign in...'),
+      2_000,
+    );
+    await new Promise((r) => setTimeout(r, 450));
+    expect(daemon.ptyManager.getPaneState(pane).status).toBe('waiting_input');
+    expect(
+      daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id)[0]?.id,
+    ).toBe(stableAlertId);
+
+    // 4. GCP project ID input prompt + human typing echo (`example-project`) + Enter echo
+    //    MUST stay waiting_input and continue blocking automated sends until auth completes!
+    daemon.ptyManager.writeInput(pane.id, '4', false);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 30).cleanLines.join('\n'),
+      (text) => text.includes('Enter your Google Cloud project ID:'),
+      2_000,
+    );
+    daemon.ptyManager.writeInput(pane.id, 'example-', true);
+    await new Promise((r) => setTimeout(r, 50));
+    daemon.ptyManager.writeInput(pane.id, 'project', true);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 30).cleanLines.join('\n'),
+      (text) => text.includes('example-project'),
+      2_000,
+    );
+    expect(daemon.ptyManager.getPaneState(pane).status).toBe('waiting_input');
+
+    // Pressing Enter to submit project ID echoes the submitted line; MUST stay waiting_input
+    daemon.ptyManager.writeInput(pane.id, '\r', true);
+    await new Promise((r) => setTimeout(r, 350));
+    expect(daemon.ptyManager.getPaneState(pane).status).toBe('waiting_input');
+
+    // Automated send while waiting for GCP auth result MUST remain blocked with PANE_WAITING_INPUT
+    const blockedGcpSend = await fetch(`${daemon.url}${API_ROUTES.paneSend(ws.id, pane.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: 'BLOCKED_DURING_GCP_PROJECT_AUTH',
+        respectDraftShield: false,
+      }),
+    });
+    const blockedGcpBody = (await blockedGcpSend.json()) as { handoff: HandoffEvent };
+    expect(blockedGcpBody.handoff.deliveryStatus).toBe('failed');
+    expect(blockedGcpBody.handoff.deliveryError).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+
+    // 5. Completing GCP auth with bare `❯ ` (no trailing newline) cleanly self-heals to idle & acks alert
+    daemon.ptyManager.writeInput(pane.id, '5', false);
+    const healedGcp = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+    expect(healedGcp.status).toBe('idle');
+    expect(healedGcp.statusDetail).toBeUndefined();
+    expect(
+      daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+    ).toHaveLength(0);
+
+    // Verify 0 bytes of SPLIT_OSC_ZERO_BYTE_SENTINEL or BLOCKED_DURING_GCP_PROJECT_AUTH ever reached PTY stdin
+    daemon.ptyManager.writeInput(pane.id, 'D', false);
+    const r2Dump = await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 40).cleanLines.join('\n'),
+      (text) => text.includes('R2_STDIN_DUMP:'),
+      2_000,
+    );
+    expect(r2Dump).not.toContain('SPLIT_OSC_ZERO_BYTE_SENTINEL');
+    expect(r2Dump).not.toContain('BLOCKED_DURING_GCP_PROJECT_AUTH');
+
+    // 6. Genuine OSC `done` with queued `waiting_idle` (and no trailing login prompt) commits after
+    //    the short coalesce window and delivers the queued handoff cleanly!
+    daemon.ptyManager.handleHookEvent({
+      workspaceId: ws.id,
+      paneId: pane.id,
+      hookToken,
+      event: 'PreToolUse',
+    });
+    const genuineDoneRes = await fetch(`${daemon.url}${API_ROUTES.paneSend(ws.id, pane.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: 'DELIVER_AFTER_OSC_DONE_OK',
+        respectDraftShield: false,
+        waitForIdle: true,
+      }),
+    });
+    const { handoff: genuineDoneHandoff } = (await genuineDoneRes.json()) as {
+      handoff: HandoffEvent;
+    };
+    expect(genuineDoneHandoff.deliveryStatus).toBe('waiting_idle');
+
+    daemon.ptyManager.writeInput(pane.id, '6', false);
+    const deliveredAfterOscDone = await waitFor(
+      () => daemon.store.getHandoff(genuineDoneHandoff.id),
+      (h) => h?.deliveryStatus === 'delivered',
+      3_000,
+    );
+    expect(deliveredAfterOscDone?.deliveryStatus).toBe('delivered');
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 40).cleanLines.join('\n'),
+      (text) => text.includes('OSC_DONE_HANDOFF_RECEIVED'),
+      2_000,
+    );
   });
 });

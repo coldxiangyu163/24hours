@@ -78,7 +78,10 @@ import {
   appendRecentPromptText,
   classifyPtyWaitingRecovery,
   detectInteractivePromptWaiting,
+  endsWithIdleInputBar,
   extractCleanPromptChunk,
+  isIdleInputBarLine,
+  isInteractivePromptOptionLine,
 } from './pty/promptDetector.js';
 import {
   AGY_DEFAULT_AUTOMATED_WRITE_CHUNK_BYTES,
@@ -327,6 +330,17 @@ interface DeliveryVerificationState {
 
 type PaneDimensions = Pick<PaneRuntimeState, 'cols' | 'rows'>;
 
+const OSC_IDLE_PROMPT_COALESCE_MS = 60;
+const AUTH_WAITING_LINE_BUF_LIMIT = 2_048;
+const AUTH_TYPED_LINE_LIMIT = 512;
+const AUTH_INPUT_ECHO_GRACE_MS = 2_500;
+
+interface PendingOscIdleCoalesce {
+  status: 'idle' | 'done';
+  detail?: string;
+  timer: NodeJS.Timeout;
+}
+
 interface PaneSession {
   paneId: string;
   workspaceId: string;
@@ -362,6 +376,10 @@ interface PaneSession {
   idleSinceMs?: number;
   recentCleanText: string;
   trustPromptAlerted: boolean;
+  pendingOscIdle?: PendingOscIdleCoalesce;
+  authWaitingLineBuf: string;
+  authTypedLine: string;
+  lastSubmittedAuthInput?: { text: string; atMs: number };
   logFilePath?: string;
   silenceTimer?: NodeJS.Timeout;
   draftShieldTimer?: NodeJS.Timeout;
@@ -794,6 +812,8 @@ export class PtyManager {
         lastDraftStatusBroadcastAt: 0,
         recentCleanText: '',
         trustPromptAlerted: false,
+        authWaitingLineBuf: '',
+        authTypedLine: '',
         pendingDeliveries: new Set(),
         submitQueue: new Set(),
         stoppedQueue: [],
@@ -1432,12 +1452,47 @@ export class PtyManager {
     });
   }
 
+  private clearPendingOscIdle(session: PaneSession): void {
+    if (session.pendingOscIdle) {
+      clearTimeout(session.pendingOscIdle.timer);
+      session.pendingOscIdle = undefined;
+    }
+  }
+
+  private clearAuthWaitingBuffers(session: PaneSession): void {
+    session.authWaitingLineBuf = '';
+    session.authTypedLine = '';
+    session.lastSubmittedAuthInput = undefined;
+  }
+
+  private recordHumanAuthInput(session: PaneSession, rawData: string): void {
+    if (!rawData) return;
+    // Strip ANSI escape sequences (e.g. arrow keys, bracketed paste framing) before inspecting typed chars
+    const stripped = stripAnsi(rawData);
+    const beforeNewline = stripped.split(/[\r\n]/, 1)[0] ?? '';
+    for (const ch of beforeNewline) {
+      const code = ch.charCodeAt(0);
+      if (code === 0x7f || code === 0x08) {
+        // Backspace / DEL
+        session.authTypedLine = session.authTypedLine.slice(0, -1);
+      } else if (code === 0x15 || code === 0x03) {
+        // Ctrl+U / Ctrl+C clears current line
+        session.authTypedLine = '';
+      } else if (code >= 0x20 && code !== 0x7f) {
+        if (session.authTypedLine.length < AUTH_TYPED_LINE_LIMIT) {
+          session.authTypedLine += ch;
+        }
+      }
+    }
+  }
+
   private updateStatus(
     session: PaneSession,
     status: PaneStatus,
     source: StatusSignalSource,
     detail?: string,
   ): void {
+    this.clearPendingOscIdle(session);
     const prevStatus = session.state.status;
     const clearStaleWaitingDetail =
       prevStatus === 'waiting_input' && status !== 'waiting_input' && detail === undefined;
@@ -1456,6 +1511,9 @@ export class PtyManager {
     session.state.status = status;
     session.state.statusSource = source;
     session.state.statusDetail = nextDetail;
+    if (status !== 'waiting_input' || nextDetail !== AUTH_LOGIN_PROMPT_DETAIL) {
+      this.clearAuthWaitingBuffers(session);
+    }
     if (status === 'idle' || status === 'done') {
       if (prevStatus !== status || session.idleSinceMs === undefined) {
         session.idleSinceMs = Date.now();
@@ -2159,6 +2217,8 @@ export class PtyManager {
 
     session.manualStop = false;
     this.clearActiveInputCleanup(session);
+    this.clearPendingOscIdle(session);
+    this.clearAuthWaitingBuffers(session);
     session.oscParser.reset();
     session.queryParser.reset();
     session.pendingProtocolReplies.length = 0;
@@ -2328,6 +2388,7 @@ export class PtyManager {
     const oscFeed = session.oscParser.feedWithTrailing(chunk);
     const oscSignals = oscFeed.signals;
     if (oscSignals.length > 0) {
+      this.clearPendingOscIdle(session);
       const hasExplicitActivity = oscSignals.some(
         (sig) => sig.status === 'working' || sig.status === 'done',
       );
@@ -2368,27 +2429,53 @@ export class PtyManager {
         // Land/stay directly in waiting_input WITHOUT pulsing idle/done first (which would
         // prematurely drain waiting_idle queues or churn/re-create human_input_needed alerts).
         session.recentCleanText = appendRecentPromptText('', postOscCleanChunk);
-        const prevStatus = session.state.status;
-        const prevSource = session.state.statusSource;
-        const prevDetail = session.state.statusDetail;
-        const alreadyWaitingSame =
-          prevStatus === 'waiting_input' &&
-          prevSource === 'pty_activity' &&
-          prevDetail === postOscPromptDetail;
-        if (!alreadyWaitingSame) {
-          this.updateStatus(session, 'waiting_input', 'pty_activity', postOscPromptDetail);
-          if (!session.trustPromptAlerted || prevDetail !== postOscPromptDetail) {
-            session.trustPromptAlerted = true;
-            const pane = this.store.getPane(session.paneId);
-            this.callbacks.onPermissionRequest?.({
-              workspaceId: session.workspaceId,
-              paneId: session.paneId,
-              paneName: pane?.name ?? session.state.name,
-              detail: postOscPromptDetail,
-            });
-          }
-        }
+        this.applyPostOscDetectedPromptWaiting(session, postOscPromptDetail);
         return;
+      }
+
+      if (
+        (latest.status === 'idle' || latest.status === 'done') &&
+        !endsWithIdleInputBar(postOscCleanChunk)
+      ) {
+        const hasWaitingIdleDelivery =
+          [...session.pendingDeliveries].some((p) => p.waitForIdle) ||
+          [...session.submitQueue].some((p) => p.waitForIdle);
+        const shouldCoalesce =
+          hasWaitingIdleDelivery ||
+          session.state.status === 'waiting_input' ||
+          postOscCleanChunk.trim().length > 0;
+        if (shouldCoalesce) {
+          // Real PTY / n_tty often splits `OSC idle/done` and the immediately following login
+          // screen (or header + options) across adjacent `onData` chunks. Hold commitment for
+          // a short bounded window so a trailing interactive prompt lands directly in
+          // waiting_input with zero leaked waiting_idle bytes and zero alert ID churn.
+          session.recentCleanText = postOscCleanChunk
+            ? appendRecentPromptText('', postOscCleanChunk)
+            : '';
+          const oscStatus = latest.status;
+          const oscDetail = latest.detail;
+          const timer = setTimeout(() => {
+            if (session.pendingOscIdle?.timer !== timer) return;
+            session.pendingOscIdle = undefined;
+            if (
+              this.stopped ||
+              session.removing ||
+              !session.ptyProcess ||
+              session.state.status === 'exited'
+            ) {
+              return;
+            }
+            const latePromptDetail = detectInteractivePromptWaiting(session.recentCleanText);
+            if (latePromptDetail) {
+              this.applyPostOscDetectedPromptWaiting(session, latePromptDetail);
+              return;
+            }
+            this.updateStatus(session, oscStatus, 'osc', oscDetail);
+          }, OSC_IDLE_PROMPT_COALESCE_MS);
+          timer.unref();
+          session.pendingOscIdle = { status: oscStatus, detail: oscDetail, timer };
+          return;
+        }
       }
 
       this.updateStatus(session, latest.status, 'osc', latest.detail);
@@ -2481,6 +2568,23 @@ export class PtyManager {
       session.recentCleanText = appendRecentPromptText(session.recentCleanText, cleanPromptChunk);
     }
 
+    if (session.pendingOscIdle) {
+      const coalescedPromptDetail = detectInteractivePromptWaiting(session.recentCleanText);
+      if (coalescedPromptDetail) {
+        this.clearPendingOscIdle(session);
+        this.applyPostOscDetectedPromptWaiting(session, coalescedPromptDetail);
+        return;
+      }
+      if (endsWithIdleInputBar(cleanPromptChunk)) {
+        const pending = session.pendingOscIdle;
+        this.clearPendingOscIdle(session);
+        this.updateStatus(session, pending.status, 'osc', pending.detail);
+        return;
+      }
+      // Keep waiting inside the bounded OSC coalesce window for any trailing login/auth option lines.
+      return;
+    }
+
     if (!isProtectedWaitingSource) {
       if (this.applyDetectedInteractivePromptWaiting(session)) {
         return;
@@ -2491,13 +2595,60 @@ export class PtyManager {
         session.state.status === 'waiting_input' &&
         session.state.statusSource === 'pty_activity'
       ) {
-        // Hold steady across benign TUI footer/border/modal redraws and resizes,
-        // but self-heal when an idle input bar or substantive continuation output arrives.
-        const recovery = classifyPtyWaitingRecovery(cleanPromptChunk, session.state.statusDetail);
+        const isAuthWaiting = session.state.statusDetail === AUTH_LOGIN_PROMPT_DETAIL;
+        let recoveryInput = cleanPromptChunk;
+        if (isAuthWaiting) {
+          // Buffer incomplete line fragments (e.g. split `Opening your ` + `browser to sign in...\r\n`,
+          // or uncommitted human-typed echo like `example-project` without newline) until either a
+          // newline completes the line or an idle input bar / modal option appears on the tail.
+          const combinedBuf = `${session.authWaitingLineBuf}${cleanPromptChunk}`;
+          const lastNewlineIdx = combinedBuf.lastIndexOf('\n');
+          if (lastNewlineIdx === -1) {
+            const boundedTail =
+              combinedBuf.length > AUTH_WAITING_LINE_BUF_LIMIT
+                ? combinedBuf.slice(-AUTH_WAITING_LINE_BUF_LIMIT)
+                : combinedBuf;
+            session.authWaitingLineBuf = boundedTail;
+            if (!isIdleInputBarLine(boundedTail)) {
+              return;
+            }
+            recoveryInput = boundedTail;
+            session.authWaitingLineBuf = '';
+          } else {
+            const completePart = combinedBuf.slice(0, lastNewlineIdx);
+            const incompleteTail = combinedBuf.slice(lastNewlineIdx + 1);
+            const boundedTail =
+              incompleteTail.length > AUTH_WAITING_LINE_BUF_LIMIT
+                ? incompleteTail.slice(-AUTH_WAITING_LINE_BUF_LIMIT)
+                : incompleteTail;
+            if (isIdleInputBarLine(boundedTail) || isInteractivePromptOptionLine(boundedTail, true)) {
+              recoveryInput = `${completePart}\n${boundedTail}`;
+              session.authWaitingLineBuf = '';
+            } else {
+              recoveryInput = completePart;
+              session.authWaitingLineBuf = boundedTail;
+            }
+          }
+        }
+
+        const freshSubmittedAuth =
+          isAuthWaiting &&
+          session.lastSubmittedAuthInput &&
+          nowMs - session.lastSubmittedAuthInput.atMs <= AUTH_INPUT_ECHO_GRACE_MS
+            ? session.lastSubmittedAuthInput.text
+            : undefined;
+        // Hold steady across benign TUI footer/border/modal redraws, resizes, split auth
+        // continuations, and human-typed auth input echo, while self-healing cleanly when an
+        // idle input bar or substantive complete post-login line arrives.
+        const recovery = classifyPtyWaitingRecovery(recoveryInput, session.state.statusDetail, {
+          typedAuthInput: isAuthWaiting ? session.authTypedLine : undefined,
+          submittedAuthInput: freshSubmittedAuth,
+        });
         if (recovery === 'idle') {
           session.trustPromptAlerted = false;
           session.state.statusDetail = undefined;
           session.recentCleanText = '';
+          this.clearAuthWaitingBuffers(session);
           this.updateStatus(session, 'idle', 'pty_activity');
           return;
         }
@@ -2505,6 +2656,7 @@ export class PtyManager {
           session.trustPromptAlerted = false;
           session.state.statusDetail = undefined;
           session.recentCleanText = cleanPromptChunk;
+          this.clearAuthWaitingBuffers(session);
           this.updateStatus(session, 'working', 'pty_activity');
           this.scheduleSilenceIdle(session);
           return;
@@ -2521,6 +2673,31 @@ export class PtyManager {
       return;
     }
     this.promotePtyActivityWorkingIfEligible(session, nowMs);
+  }
+
+  private applyPostOscDetectedPromptWaiting(session: PaneSession, promptDetail: string): void {
+    const prevStatus = session.state.status;
+    const prevSource = session.state.statusSource;
+    const prevDetail = session.state.statusDetail;
+    const prevAlerted = session.trustPromptAlerted;
+    const alreadyWaitingSame =
+      prevStatus === 'waiting_input' &&
+      prevSource === 'pty_activity' &&
+      prevDetail === promptDetail;
+    if (alreadyWaitingSame) {
+      return;
+    }
+    this.updateStatus(session, 'waiting_input', 'pty_activity', promptDetail);
+    if (!prevAlerted || prevDetail !== promptDetail) {
+      session.trustPromptAlerted = true;
+      const pane = this.store.getPane(session.paneId);
+      this.callbacks.onPermissionRequest?.({
+        workspaceId: session.workspaceId,
+        paneId: session.paneId,
+        paneName: pane?.name ?? session.state.name,
+        detail: promptDetail,
+      });
+    }
   }
 
   private applyDetectedInteractivePromptWaiting(session: PaneSession): boolean {
@@ -2634,6 +2811,8 @@ export class PtyManager {
     }
     this.capturePaneSessionFromLog(session);
     this.clearSessionCaptureTimer(session);
+    this.clearPendingOscIdle(session);
+    this.clearAuthWaitingBuffers(session);
     if (session.silenceTimer) {
       clearTimeout(session.silenceTimer);
       session.silenceTimer = undefined;
@@ -2719,6 +2898,8 @@ export class PtyManager {
 
     this.capturePaneSessionFromLog(session);
     this.clearSessionCaptureTimer(session);
+    this.clearPendingOscIdle(session);
+    this.clearAuthWaitingBuffers(session);
 
     if (session.restartTimer) {
       clearTimeout(session.restartTimer);
@@ -2812,6 +2993,8 @@ export class PtyManager {
       if (session.sizeSaveTimer) clearTimeout(session.sizeSaveTimer);
       this.disposeMirror(session);
       this.clearSessionCaptureTimer(session);
+      this.clearPendingOscIdle(session);
+      this.clearAuthWaitingBuffers(session);
       if (session.restartTimer) clearTimeout(session.restartTimer);
       if (session.silenceTimer) clearTimeout(session.silenceTimer);
       if (session.draftShieldTimer) {
@@ -3015,14 +3198,28 @@ export class PtyManager {
     const isProtocolReply = isTerminalProtocolResponse(data);
     let needsPostWriteFlushAndDrain = false;
     if (!isProtocolReply) {
+      this.clearPendingOscIdle(session);
+      const isAuthWaiting =
+        session.state.status === 'waiting_input' &&
+        session.state.statusSource === 'pty_activity' &&
+        session.state.statusDetail === AUTH_LOGIN_PROMPT_DETAIL;
+      if (isAuthWaiting && fromHuman) {
+        this.recordHumanAuthInput(session, data);
+      }
       if (data.includes('\r') || data.includes('\n')) {
         session.lastPromptSubmitAtMs = Date.now();
         session.lastResizeAfterSubmit = false;
         session.recentCleanText = '';
-        if (
+        if (isAuthWaiting) {
+          const submitted = session.authTypedLine.trim();
+          session.lastSubmittedAuthInput = submitted
+            ? { text: submitted, atMs: Date.now() }
+            : undefined;
+          session.authTypedLine = '';
+          session.authWaitingLineBuf = '';
+        } else if (
           session.state.status === 'waiting_input' &&
-          session.state.statusSource === 'pty_activity' &&
-          session.state.statusDetail !== AUTH_LOGIN_PROMPT_DETAIL
+          session.state.statusSource === 'pty_activity'
         ) {
           // Trust-folder & single-step permission prompts resolve immediately on Enter;
           // multi-step CLI authentication (e.g. pressing Enter on Google OAuth to open a browser)
