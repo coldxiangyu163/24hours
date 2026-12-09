@@ -312,7 +312,7 @@ describe('CliAdapterPicker', () => {
   it('keeps an unknown saved adapter as a leading fallback option', async () => {
     await render(createElement(Harness, { initial: 'my-custom-cli' }));
     expect(trigger().textContent).toContain('my-custom-cli');
-    expect(host.querySelector('[data-testid="picker-state"]')?.textContent).toBe('Not in adapter list');
+    expect(host.querySelector('[data-testid="picker-state"]')?.textContent).toBe('Custom CLI');
     await act(async () => trigger().click());
     expect(options()[0].dataset.value).toBe('my-custom-cli');
     expect(document.querySelector('[data-value="my-custom-cli"] [data-cli-picker-check]')).not.toBeNull();

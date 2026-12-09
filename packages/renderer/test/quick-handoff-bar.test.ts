@@ -119,7 +119,7 @@ describe('terminal status bar', () => {
   it('shows branch, worktree, and running panes and jumps from each attention badge', async () => {
     const status = byId('panes-status-bar');
     expect(status.textContent).toContain('release');
-    expect(status.textContent).toContain('worktree');
+    expect(status.textContent).toContain('Isolated');
     expect(status.textContent).toContain('2/3 running');
 
     for (const [badge, label, pane] of [

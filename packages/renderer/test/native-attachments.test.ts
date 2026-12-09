@@ -240,7 +240,7 @@ describe('Desktop-native attachments & desktop-only UI', () => {
     expect(modalHtml).toContain('data-testid="new-task-attachments-add-button"');
 
     const daemonHtml = renderToStaticMarkup(createElement(DaemonConnectionSection));
-    expect(daemonHtml).toContain('Daemon API 端点');
+    expect(daemonHtml).toContain('服务连接地址');
     expect(daemonHtml).not.toContain('data-testid="copy-auth-url"');
     expect(daemonHtml).not.toContain('Web 界面');
   });

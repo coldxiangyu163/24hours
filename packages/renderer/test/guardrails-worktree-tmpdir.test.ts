@@ -110,9 +110,9 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
     expect(linkPathsInput.value).toBe('');
     expect(setupInput.value).toBe('');
     expect(query('guardrails-dirty-bar')).toBeNull();
-    expect(host.textContent).toContain('Auto-isolate short TMPDIR');
-    expect(host.textContent).toContain('Worktree Pre-warm Link Paths');
-    expect(host.textContent).toContain('Worktree Setup Command');
+    expect(host.textContent).toContain('Auto-isolate short temp directory');
+    expect(host.textContent).toContain('Pre-warmed Dependency Directories');
+    expect(host.textContent).toContain('New Task Setup Command');
     expect(host.textContent).toContain('packages/app/node_modules');
     expect(host.textContent).toContain('avoid writable build outputs');
 
@@ -133,11 +133,11 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
     await act(async () => {
       useAppStore.setState({ locale: 'zh-CN' });
     });
-    expect(host.textContent).toContain('自动隔离短 TMPDIR');
-    expect(host.textContent).toContain('Worktree 预热硬链接路径');
-    expect(host.textContent).toContain('Worktree 初始化命令');
+    expect(host.textContent).toContain('自动隔离短临时目录');
+    expect(host.textContent).toContain('加速复用的依赖目录');
+    expect(host.textContent).toContain('新任务初始化命令');
     expect(host.textContent).toContain('勿填可写构建产物');
-    expect(get('guardrails-worktree-link-paths-error').textContent).toContain('无效的预热路径');
+    expect(get('guardrails-worktree-link-paths-error').textContent).toContain('无效的依赖目录路径');
 
     // Fix to valid comma/newline-separated paths, set setup command, toggle short TMPDIR off
     await act(async () => {
@@ -217,10 +217,10 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
     };
 
     expect(formatPausedRepoConfigFields(summary, 'en')).toEqual([
-      'worktreeSetupCommand (executes on new task worktrees)',
+      'task environment setup script',
     ]);
     expect(formatPausedRepoConfigFields(summary, 'zh-CN')).toEqual([
-      'Worktree 初始化命令（worktreeSetupCommand）',
+      '任务环境初始化脚本',
     ]);
 
     useAppStore.setState({
@@ -233,14 +233,14 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
 
     await act(async () => root.render(createElement(UntrustedRepoConfigBanner)));
     expect(get('untrusted-repo-config-banner').textContent).toContain(
-      'worktreeSetupCommand (executes on new task worktrees)',
+      'task environment setup script',
     );
 
     await act(async () => {
       useAppStore.setState({ locale: 'zh-CN' });
     });
     expect(get('untrusted-repo-config-banner').textContent).toContain(
-      'Worktree 初始化命令（worktreeSetupCommand）',
+      '任务环境初始化脚本',
     );
   });
 

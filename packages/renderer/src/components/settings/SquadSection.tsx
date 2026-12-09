@@ -26,6 +26,7 @@ import {
   type EnvParseIssue,
 } from '../../utils/args';
 import {
+  getPermissionScopeLabel,
   getRoleLabel,
   PANE_STATUS_META,
   ROLE_META,
@@ -316,7 +317,7 @@ function PaneInlineEditor({
             >
               {PANE_PERMISSION_SCOPES.map((s) => (
                 <option key={s} value={s}>
-                  {s}
+                  {getPermissionScopeLabel(s, locale)}
                 </option>
               ))}
             </select>
@@ -927,7 +928,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
             : defaultModelLabel
               ? `${pane.adapterId} · ${defaultModelLabel}`
               : pane.adapterId;
-          const scopeParts: string[] = [pane.permissionScope];
+          const scopeParts: string[] = [getPermissionScopeLabel(pane.permissionScope, locale)];
           if (pane.tab) scopeParts.push(t('settings.squad.tabTag', { tab: pane.tab }));
           if (envCount > 0) scopeParts.push(t('settings.squad.envTag', { count: envCount }));
           const scopeSummary = scopeParts.join(' · ');
@@ -993,7 +994,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                     ) : pane.cwd ? (
                       <p
                         className="font-mono-code truncate text-[0.6875rem] text-[var(--text-faint)]"
-                        title={`cwd: ${pane.cwd}`}
+                        title={pane.cwd}
                       >
                         {pane.cwd}
                       </p>
@@ -1007,7 +1008,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                     data-testid={`squad-pane-runtime-${pane.id}`}
                     className="font-mono-code inline-flex max-w-full items-center gap-1.5 text-[0.6875rem] text-[var(--text-secondary)]"
                     title={
-                      pane.command ? `${runtimeLabel} · cmd: ${pane.command}` : runtimeLabel
+                      pane.command ? `${runtimeLabel} · ${pane.command}` : runtimeLabel
                     }
                   >
                     <CliBrandIcon id={pane.adapterId} size="xs" />
@@ -1028,7 +1029,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                 <div className="col-span-2 min-w-0 pl-12 @[45rem]:col-span-1 @[45rem]:pl-0">
                   <span
                     className="tabular-nums block truncate text-[0.6875rem] text-[var(--text-muted)]"
-                    title={pane.cwd ? `${scopeSummary} · cwd: ${pane.cwd}` : scopeSummary}
+                    title={pane.cwd ? `${scopeSummary} · ${pane.cwd}` : scopeSummary}
                   >
                     {scopeSummary}
                   </span>

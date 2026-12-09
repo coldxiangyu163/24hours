@@ -362,7 +362,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(enHtml).toContain('data-testid="general-advanced-toggle"');
     expect(enHtml).toContain('aria-expanded="false"');
     expect(enHtml).toContain('data-testid="general-advanced-summary"');
-    expect(enHtml).toContain('Renderer: Auto');
+    expect(enHtml).toContain('Drawing: Auto');
     expect(enHtml).not.toContain('data-testid="terminal-renderer-auto"');
     // Web mode omits tray toggles
     expect(enHtml).not.toContain('data-testid="tray-close-toggle"');
@@ -445,7 +445,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(enHtml).toContain('data-testid="guardrails-advanced-toggle"');
     expect(enHtml).toContain('aria-expanded="false"');
     expect(enHtml).toContain('data-testid="guardrails-advanced-summary"');
-    expect(enHtml).toContain('Single · 2 rounds · 15s shield · 10m watchdog');
+    expect(enHtml).toContain('Single · 2 rounds · 15s shield · 10m stall alert');
     // All L3 advanced fields (including worktree setup/paths, tmpdir, git push, watchdog intervals) hidden while collapsed
     expect(enHtml).not.toContain('data-testid="guardrails-review-mode"');
     expect(enHtml).not.toContain('data-testid="guardrails-max-rounds"');
@@ -472,12 +472,12 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     const zhHtml = renderToStaticMarkup(createElement(GuardrailsSection));
     expect(zhHtml).toContain('策略与合并');
     expect(zhHtml).toContain('工作区与 Git');
-    expect(zhHtml).toContain('Worktree 隔离');
+    expect(zhHtml).toContain('独立目录隔离');
     expect(zhHtml).toContain('合并权限');
     expect(zhHtml).toContain('校验命令');
     expect(zhHtml).toContain('高级护栏与调优');
     expect(zhHtml).toContain('aria-expanded="false"');
-    expect(zhHtml).toContain('双人共识 · 4 轮 · 30s 防打断 · 看门狗关闭');
+    expect(zhHtml).toContain('双人共识 · 4 轮 · 30s 防打断 · 卡顿检测关闭');
     expect(zhHtml).toContain('危险操作');
   });
 
@@ -497,6 +497,11 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(squadHtml).toContain('2 个窗格');
     expect(squadHtml).toContain('添加窗格');
     expect(squadHtml).toContain('窗格与角色');
+    expect(squadHtml).toContain('CLI 与模型');
+    expect(squadHtml).toContain('可写工作区');
+    expect(squadHtml).toContain('仅只读');
+    expect(squadHtml).not.toContain('>workspace-write<');
+    expect(squadHtml).not.toContain('>read-only<');
   });
 
   it('shortens home-directory binary paths with ~/ while keeping full absolute path in tooltip', () => {
@@ -535,22 +540,22 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
   it('localizes DaemonConnectionSection wsStatus and renders consistent 3-card headings', () => {
     useAppStore.setState({ locale: 'zh-CN', wsStatus: 'connected' });
     const zhConnected = renderToStaticMarkup(createElement(DaemonConnectionSection));
-    expect(zhConnected).toContain('已连接 · WS 已连接');
+    expect(zhConnected).toContain('已连接 · 实时同步已连接');
     expect(zhConnected).not.toContain('WS connected');
-    expect(zhConnected).toContain('Daemon API 端点');
+    expect(zhConnected).toContain('服务连接地址');
     expect(zhConnected).toContain('目标服务地址');
     expect(zhConnected).toContain('运行诊断');
 
     useAppStore.setState({ locale: 'zh-CN', wsStatus: 'reconnecting' });
     const zhReconnecting = renderToStaticMarkup(createElement(DaemonConnectionSection));
-    expect(zhReconnecting).toContain('已连接 · WS 重连中');
+    expect(zhReconnecting).toContain('已连接 · 实时同步重连中');
 
     useAppStore.setState({ locale: 'en', wsStatus: 'connected' });
     const enConnected = renderToStaticMarkup(createElement(DaemonConnectionSection));
-    expect(enConnected).toContain('Connected · WS connected');
-    expect(enConnected).toContain('Daemon API Endpoint');
-    expect(enConnected).toContain('Target Daemon');
-    expect(enConnected).toContain('Runtime Diagnostics');
+    expect(enConnected).toContain('Connected · Live sync connected');
+    expect(enConnected).toContain('Service Endpoint');
+    expect(enConnected).toContain('Target Service');
+    expect(enConnected).toContain('Service Diagnostics');
   });
 
   it('renders every configured patrol in the workbench', () => {
@@ -781,5 +786,85 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
       openTaskCount: 0,
       enabledPatrolCount: 0,
     });
+  });
+
+  it('keeps user-facing bilingual dictionaries free of internal engineering jargon and localizes permission scopes & CLI capability badges', async () => {
+    const { getAdapterBadges, getPermissionScopeLabel } = await import('../src/utils/format');
+
+    // Permission scopes localize cleanly in both locales while stored enum values stay unchanged
+    expect(getPermissionScopeLabel('read-only', 'zh-CN')).toBe('仅只读');
+    expect(getPermissionScopeLabel('workspace-write', 'zh-CN')).toBe('可写工作区');
+    expect(getPermissionScopeLabel('full', 'zh-CN')).toBe('完全访问');
+    expect(getPermissionScopeLabel('read-only', 'en')).toBe('Read-only');
+    expect(getPermissionScopeLabel('workspace-write', 'en')).toBe('Workspace write');
+    expect(getPermissionScopeLabel('full', 'en')).toBe('Full access');
+
+    // CLI capability badges preserve stable ids while localizing visible labels
+    const fullCaps = { capabilities: { hooks: true, resume: true, osc: true, readOnly: true } };
+    expect(getAdapterBadges(fullCaps, 'zh-CN').map((b) => [b.id, b.label])).toEqual([
+      ['hooks', '状态感知'],
+      ['resume', '断点续聊'],
+      ['osc', '实时状态'],
+      ['readOnly', '支持只读'],
+    ]);
+    expect(getAdapterBadges(fullCaps, 'en').map((b) => [b.id, b.label])).toEqual([
+      ['hooks', 'Status hooks'],
+      ['resume', 'Session resume'],
+      ['osc', 'Live status'],
+      ['readOnly', 'Read-only mode'],
+    ]);
+
+    // AdaptersSection renders localized fallback badge for shell instead of raw "pty"
+    useAppStore.setState({
+      locale: 'zh-CN',
+      adapters: [
+        {
+          id: 'shell',
+          name: 'Shell',
+          command: 'bash',
+          description: 'Interactive shell',
+          detected: true,
+          capabilities: { hooks: false, osc: false, resume: false, readOnly: false },
+        },
+      ],
+    });
+    const shellHtml = renderToStaticMarkup(
+      createElement(AdaptersSection, { initialExpandedIds: ['shell'] }),
+    );
+    expect(shellHtml).toContain('标准终端');
+    expect(shellHtml).not.toContain('>pty<');
+
+    // All user-facing values in EN & ZH-CN dictionaries remain free of banned engineering jargon
+    const bannedPatterns: RegExp[] = [
+      /\bdaemon\b/i,
+      /守护进程/,
+      /\bPTY\b/,
+      /\bHEAD SHA\b/i,
+      /\bMerge Gate\b/i,
+      /\bff-only\b/i,
+      /API\s*基址/,
+      /渲染窗口/,
+      /卡死看门狗/,
+      /零\s*Token/i,
+      /0-Token/i,
+      /CLI\s*适配器/,
+      /workspace-write/,
+      /osc-7501/i,
+      /worktreeSetupCommand/,
+      /advisorWatchdogEnabled/,
+      /autoStartPanes/,
+      /通用\s*JSON/,
+      /Generic JSON/,
+    ];
+    for (const [locale, dict] of [
+      ['en', EN_MESSAGES],
+      ['zh-CN', ZH_CN_MESSAGES],
+    ] as const) {
+      for (const [key, value] of Object.entries(dict)) {
+        for (const pattern of bannedPatterns) {
+          expect(value, `${locale}["${key}"] matched banned jargon ${pattern}`).not.toMatch(pattern);
+        }
+      }
+    }
   });
 });

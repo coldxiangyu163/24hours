@@ -658,7 +658,7 @@ describe('pending Merge Gate finalization', () => {
       await click('refresh-merge-preview');
       const approve = byId<HTMLButtonElement>('merge-approve-start');
       expect(approve.disabled).toBe(false);
-      expect(approve.textContent).toContain('Squash Merge Locally');
+      expect(approve.textContent).toContain('Squash into One Commit & Merge');
       await click('merge-approve-start');
       await click('confirm-merge-button');
       expect(byId('merge-gate-merged-banner')).toBeTruthy();

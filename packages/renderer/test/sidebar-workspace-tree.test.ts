@@ -135,9 +135,15 @@ describe('sidebar workspace tree', () => {
     expect(betaGroup.hasAttribute('inert')).toBe(true);
     expect(betaGroup.getAttribute('aria-hidden')).toBe('true');
     expect(betaGroup.classList.contains('grid-rows-[0fr]')).toBe(true);
-    // Worktree flag lives only in tooltip; expanded workspace row omits persistent `wt` badge
+    // Isolated directory flag lives only in tooltip; expanded workspace row omits persistent `wt` badge
     expect(item('workspace-option-alpha').textContent).not.toContain('wt');
-    expect(item('workspace-option-alpha').title).toContain('· worktree');
+    expect(item('workspace-option-alpha').title).toContain('· Isolated');
+    expect(item('workspace-option-alpha').title).not.toContain('worktree');
+
+    act(() => useAppStore.setState({ locale: 'zh-CN' }));
+    expect(item('workspace-option-alpha').title).toContain('· 独立目录');
+    expect(item('workspace-option-alpha').title).not.toContain('worktree');
+    act(() => useAppStore.setState({ locale: 'en' }));
 
     // Whole-row click collapses currently selected Alpha; ArrowRight expands unselected Beta in place
     click('workspace-option-alpha');
@@ -481,7 +487,7 @@ describe('sidebar workspace tree', () => {
       wsStatus: 'reconnecting',
     }));
     expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(4);
-    expect(item('daemon-status').textContent).toContain('WS reconnecting');
+    expect(item('daemon-status').textContent).toContain('Reconnecting…');
     click('daemon-status');
     expect(openSettingsTab).toHaveBeenCalledWith('daemon');
 
@@ -490,7 +496,7 @@ describe('sidebar workspace tree', () => {
       health: { ok: false, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
       wsStatus: 'connected',
     }));
-    expect(item('daemon-status').textContent).toContain('Daemon offline');
+    expect(item('daemon-status').textContent).toContain('Service offline');
 
     // Recovering to healthy hides daemon-status back to the 3-row minimal footer even on remote URL
     act(() => useAppStore.setState({

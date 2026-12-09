@@ -259,11 +259,17 @@ describe('format.ts English copy & adapter capability badges', () => {
       expect(badges.some((b) => b.label.toLowerCase().includes('worktree'))).toBe(false);
     }
 
-    const claudeLabels = getAdapterBadges(adapters[0]).map((b) => b.label);
-    expect(claudeLabels).toEqual(['hooks', 'resume', 'read-only']);
+    const claudeBadges = getAdapterBadges(adapters[0], 'en');
+    expect(claudeBadges.map((b) => b.id)).toEqual(['hooks', 'resume', 'readOnly']);
+    expect(claudeBadges.map((b) => b.label)).toEqual(['Status hooks', 'Session resume', 'Read-only mode']);
 
-    const codexLabels = getAdapterBadges(adapters[1]).map((b) => b.label);
-    expect(codexLabels).toEqual(['osc-7501']);
+    const claudeZhLabels = getAdapterBadges(adapters[0], 'zh-CN').map((b) => b.label);
+    expect(claudeZhLabels).toEqual(['状态感知', '断点续聊', '支持只读']);
+
+    const codexBadges = getAdapterBadges(adapters[1], 'en');
+    expect(codexBadges.map((b) => b.id)).toEqual(['osc']);
+    expect(codexBadges.map((b) => b.label)).toEqual(['Live status']);
+    expect(getAdapterBadges(adapters[1], 'zh-CN').map((b) => b.label)).toEqual(['实时状态']);
   });
 });
 

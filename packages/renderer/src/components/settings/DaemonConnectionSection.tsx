@@ -159,7 +159,7 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
             data-testid="daemon-diagnostics-pty-status"
             className="font-mono-code shrink-0 rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-600 dark:text-rose-400"
           >
-            PTY {t('settings.daemon.ptyOff')}
+            {t('settings.daemon.ptyOff')}
           </span>
         )}
       </button>
@@ -184,7 +184,7 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
               {t('settings.daemon.diagStoragePty')}
             </div>
             <div className="font-mono-code tabular-nums mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
-              {health.sqliteDriver} · PTY{' '}
+              {health.sqliteDriver} ·{' '}
               {health.ptyReady ? t('settings.daemon.ptyReady') : t('settings.daemon.ptyOff')}
             </div>
           </div>

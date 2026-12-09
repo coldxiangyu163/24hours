@@ -238,7 +238,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(html).not.toContain('src="/favicon.svg"');
     expect(html).toContain(`${APP_NAME}`);
     expect(html).toContain(`v${APP_VERSION}`);
-    expect(html).toContain('Electron Desktop · Electron 45.4.1 · Chrome 136.0.0 · Node 24.21.0');
+    expect(html).toContain('Desktop App · Electron 45.4.1 · Chrome 136.0.0 · Node 24.21.0');
     expect(html).toContain('Ctrl+K');
     expect(html).toContain('Ctrl+Shift+K');
     expect(html).toContain('Ctrl+Shift+A');
@@ -260,7 +260,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(zhElectronHtml).not.toContain('src="./favicon.svg"');
     expect(zhElectronHtml).not.toContain('src="/favicon.svg"');
     expect(zhElectronHtml).toContain(
-      'Electron 桌面端 · Electron 45.4.1 · Chrome 136.0.0 · Node 24.21.0',
+      '桌面客户端 · Electron 45.4.1 · Chrome 136.0.0 · Node 24.21.0',
     );
     expect(zhElectronHtml).toContain('全局导航');
     expect(zhElectronHtml).toContain('终端窗格');
@@ -390,7 +390,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     // macOS & Linux shortcut grouping helper
     const macSections = buildShortcutSections({ isMac: true, locale: 'en' });
     expect(macSections.map((s) => s.id)).toEqual(['navigation', 'terminal', 'desktop']);
-    expect(macSections[0].rows.find((r) => r.label === 'Runtimes & Config')?.keys).toEqual(['⌘,']);
+    expect(macSections[0].rows.find((r) => r.label === 'Settings')?.keys).toEqual(['⌘,']);
     expect(
       macSections[0].rows.find((r) => r.id === 'switch_top_tab')?.keys,
     ).toEqual(['⌘1–9']);

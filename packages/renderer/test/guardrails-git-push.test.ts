@@ -173,10 +173,10 @@ describe('GuardrailsSection blockGitPush switch and SecurityBanners disablesBloc
     };
 
     expect(formatPausedRepoConfigFields(summary, 'en')).toEqual([
-      'blockGitPush: false (disables managed git push guardrail)',
+      'disable managed git push protection',
     ]);
     expect(formatPausedRepoConfigFields(summary, 'zh-CN')).toEqual([
-      '关闭托管终端 git push 护栏（blockGitPush: false）',
+      '关闭托管终端 git push 保护',
     ]);
 
     useAppStore.setState({
@@ -190,14 +190,14 @@ describe('GuardrailsSection blockGitPush switch and SecurityBanners disablesBloc
 
     await act(async () => root.render(createElement(UntrustedRepoConfigBanner)));
     expect(get('untrusted-repo-config-banner').textContent).toContain(
-      'blockGitPush: false (disables managed git push guardrail)',
+      'disable managed git push protection',
     );
 
     await act(async () => {
       useAppStore.setState({ locale: 'zh-CN' });
     });
     expect(get('untrusted-repo-config-banner').textContent).toContain(
-      '关闭托管终端 git push 护栏（blockGitPush: false）',
+      '关闭托管终端 git push 保护',
     );
   });
 });

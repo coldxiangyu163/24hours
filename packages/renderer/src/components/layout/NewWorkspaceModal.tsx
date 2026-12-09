@@ -779,11 +779,6 @@ export function WorkspaceCreatorForm({
               />
               <span>
                 {t('newWorkspace.trustCheckboxPrefix')}
-                <code className="font-mono-code">command</code>/
-                <code className="font-mono-code">args</code>/
-                <code className="font-mono-code">env</code>/
-                <code className="font-mono-code">systemPrompt</code>/
-                <code className="font-mono-code">cwd</code>
                 {t('newWorkspace.trustCheckboxSuffix')}
               </span>
             </label>

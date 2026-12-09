@@ -449,11 +449,11 @@ describe('Task #99: Settings → Shortcuts UI, recording, validation, conflict r
     expect(byId('shortcut-error-new_task').textContent).toContain('Ctrl');
     expect(byId('shortcut-bind-new_task').dataset.recording).toBe('true');
 
-    // 3. Reject single Ctrl+letter PTY control key -> inline error
+    // 3. Reject single Ctrl+letter terminal control shortcut -> inline error
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', ctrlKey: true, bubbles: true }));
     });
-    expect(byId('shortcut-error-new_task').textContent).toContain('PTY');
+    expect(byId('shortcut-error-new_task').textContent).toContain('终端控制快捷键');
 
     // 4. Reject browser-reserved Ctrl+Shift+T -> inline error
     await act(async () => {

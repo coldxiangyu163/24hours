@@ -1509,7 +1509,7 @@ export function SidebarRail({
                 aggregate ? ` · ${aggregate.label}` : ''
               }`;
               const tooltip = `${workspaceLabel}\n${ws.defaultBranch}${
-                ws.worktreeEnabled ? ' · worktree' : ''
+                ws.worktreeEnabled ? ` · ${t('topbar.worktreeTag')}` : ''
               } · ${ws.repoPath}`;
               const agentsId = `workspace-agents-${ws.id}`;
               const workspaceParams = { workspace: ws.name };

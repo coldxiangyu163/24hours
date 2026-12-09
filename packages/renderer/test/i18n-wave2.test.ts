@@ -58,7 +58,7 @@ import { SETTINGS_ZH_CN } from '../src/i18n/settings.zh-CN';
 import { SHELL_EN } from '../src/i18n/shell.en';
 import { SHELL_ZH_CN } from '../src/i18n/shell.zh-CN';
 import { BoardView } from '../src/components/board/BoardView';
-import { MergeGateCard } from '../src/components/board/MergeGateCard';
+import { MergeGateCard, localizeMergeWarning } from '../src/components/board/MergeGateCard';
 import {
   resolveReviewSubmitRouting,
   TaskDetailDrawer,
@@ -382,18 +382,18 @@ describe('Wave 2 localized format.ts helpers, routing hints & CopyButton', () =>
     }
 
     const patrolKinds: Array<[PatrolKind, string, string]> = [
-      ['command', 'Command Probe', '命令探测'],
-      ['http_poll', 'HTTP Poll', 'HTTP 轮询'],
-      ['git_status', 'Git / Watchdog', 'Git / 状态监控'],
-      ['issue_poll', 'Issue Poller', 'Issue 轮询'],
+      ['command', 'Command Check', '命令检查'],
+      ['http_poll', 'Endpoint Check', '接口检查'],
+      ['git_status', 'Git Status Monitor', 'Git 状态监控'],
+      ['issue_poll', 'Issue Check', 'Issue 检查'],
     ];
     for (const [kind, en, zh] of patrolKinds) {
       expect(getPatrolKindLabel(kind, 'en')).toBe(en);
       expect(getPatrolKindLabel(kind, 'zh-CN')).toBe(zh);
     }
 
-    expect(getPatrolOutcomeMeta('quiet', 'en').label).toBe('quiet · 0 tokens');
-    expect(getPatrolOutcomeMeta('quiet', 'zh-CN').label).toBe('静默 · 0 token');
+    expect(getPatrolOutcomeMeta('quiet', 'en').label).toBe('quiet · no AI used');
+    expect(getPatrolOutcomeMeta('quiet', 'zh-CN').label).toBe('静默 · 未消耗额度');
     expect(getPatrolOutcomeMeta('triggered', 'en').label).toBe('triggered');
     expect(getPatrolOutcomeMeta('triggered', 'zh-CN').label).toBe('已触发');
     expect(getPatrolOutcomeMeta('error', 'en').label).toBe('error');
@@ -666,7 +666,7 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(changesHtml).toContain('data-drawer-mode="changes"');
     expect(changesHtml).toContain('>差异</span>');
     expect(changesHtml).toContain('>提交</span>');
-    expect(changesHtml).toContain('>合并门禁</span>');
+    expect(changesHtml).toContain('>本地合并</span>');
     expect(changesHtml).not.toContain('data-testid="changes-tab-files"');
 
     useAppStore.setState({ focusedPaneId: 'p-rev', changesDrawerOpen: true, companionDrawerTab: 'files' });
@@ -838,20 +838,20 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).toContain('data-testid="patrols-inbox-findings-link"');
     expect(html).toContain('1 条待分拣发现');
     expect(html).toContain('24h 巡检与触发器');
-    expect(html).toContain('默认静默 · 无变化时零 Token 消耗');
+    expect(html).toContain('默认静默 · 无变化时不消耗 AI 额度');
     expect(html).not.toContain('SHA-256 输出哈希');
     expect(html).toContain('新建巡检');
-    expect(html).toContain('零 Token 静默率');
+    expect(html).toContain('静默跳过率');
     expect(html).toContain('Agent 唤醒');
     expect(html).toContain('启用巡检');
     expect(html).toContain('运行健康');
     expect(html).toContain('全部正常');
     expect(html).toContain('已配置巡检');
-    expect(html).toContain('命令探测');
-    expect(html).toContain('Git / 状态监控');
+    expect(html).toContain('命令检查');
+    expect(html).toContain('Git 状态监控');
     expect(html).toContain('每 5m');
     expect(html).toContain('去重 30m');
-    expect(html).toContain('静默 · 0 tok');
+    expect(html).toContain('静默跳过');
     expect(html).toContain('已触发');
     expect(html).toContain('>运行<');
     expect(html).toContain('近期巡检记录');
@@ -898,11 +898,11 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(modalHtml).toContain('快速预设');
     expect(modalHtml).toContain('巡检名称');
     expect(modalHtml).toContain('巡检类型');
-    expect(modalHtml).toContain('命令探测');
-    expect(modalHtml).toContain('HTTP 轮询');
-    expect(modalHtml).toContain('Git / 状态监控');
-    expect(modalHtml).toContain('Issue 轮询');
-    expect(modalHtml).toContain('轮询频率');
+    expect(modalHtml).toContain('命令检查');
+    expect(modalHtml).toContain('接口检查');
+    expect(modalHtml).toContain('Git 状态监控');
+    expect(modalHtml).toContain('Issue 检查');
+    expect(modalHtml).toContain('检查频率');
     expect(modalHtml).toContain('data-testid="patrol-modal-advanced-toggle"');
     expect(modalHtml).toContain('aria-expanded="false"');
     expect(modalHtml).toContain('高级选项');
@@ -935,10 +935,10 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     );
 
     expect(inboxHtml).toContain('data-testid="merge-gate-card"');
-    expect(inboxHtml).toContain('合并门禁');
+    expect(inboxHtml).toContain('本地合并');
     expect(inboxHtml).toContain('仅本地合并');
     expect(inboxHtml).toContain('仅人工');
-    expect(inboxHtml).toContain('请先将此任务派发给 Dev，以创建独立 Worktree 与任务分支');
+    expect(inboxHtml).toContain('请先将此任务派发给 Dev，以创建独立任务目录与任务分支');
     expect(inboxHtml).not.toContain('>Merge Gate<');
     expect(inboxHtml).not.toContain('>Local only<');
     expect(inboxHtml).not.toContain('>Human Only<');
@@ -965,5 +965,61 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(mergedHtml).toContain('已本地合并至目标分支，提交 ');
     expect(mergedHtml).toContain('abcdef1');
     expect(mergedHtml).not.toContain('Merged locally');
+
+    // localizeMergeWarning covers all known daemon preview warning templates symmetrically and preserves unknown fallback
+    const warningCases: Array<[string, string, string]> = [
+      [
+        'Source branch (24h/feat) is identical to target branch (main).',
+        'Task branch (24h/feat) is identical to target branch (main).',
+        '任务分支（24h/feat）与目标分支（main）相同。',
+      ],
+      [
+        'No new commits to merge onto target branch.',
+        'No new commits to merge onto the target branch.',
+        '当前分支暂无可合入目标分支的新提交。',
+      ],
+      [
+        'Task worktree has uncommitted changes.',
+        'Task directory has uncommitted changes.',
+        '任务目录有未提交改动。',
+      ],
+      [
+        'Main repository checkout has uncommitted changes.',
+        'Main repository has uncommitted changes.',
+        '主仓库有未提交改动。',
+      ],
+      [
+        'Current HEAD SHA has not passed workspace verification.',
+        'Current commit has not passed workspace verification.',
+        '当前提交尚未通过工作区校验。',
+      ],
+      [
+        'Current HEAD SHA does not have a matching review approval.',
+        'Current commit does not have a matching review approval.',
+        '当前提交尚未获得对应的评审通过记录。',
+      ],
+      [
+        'Potential merge conflicts in: a.ts, b.ts',
+        'Potential merge conflicts in: a.ts, b.ts',
+        '以下文件可能存在合并冲突：a.ts, b.ts',
+      ],
+      [
+        'Merge conflict pre-check is indeterminate (Git >= 2.38 required for merge-tree --write-tree): git too old. Review diff carefully before merging.',
+        'Merge conflict pre-check is indeterminate (requires Git 2.38 or newer): git too old. Review the diff carefully before merging.',
+        '无法确定是否存在合并冲突（冲突预检需要 Git 2.38 及以上版本）：git too old。合并前请仔细检查变更差异。',
+      ],
+      [
+        'Git merge already completed locally. Retry to save the task status and alert acknowledgements.',
+        'Local merge already completed. Retry to save the task status and alert acknowledgements.',
+        '本地合并已完成，请重试以保存任务状态与告警已读记录。',
+      ],
+    ];
+    for (const [raw, expectedEn, expectedZh] of warningCases) {
+      expect(localizeMergeWarning(raw, 'en')).toBe(expectedEn);
+      expect(localizeMergeWarning(raw, 'zh-CN')).toBe(expectedZh);
+    }
+    expect(localizeMergeWarning('Custom git failure output', 'zh-CN')).toBe(
+      'Custom git failure output',
+    );
   });
 });

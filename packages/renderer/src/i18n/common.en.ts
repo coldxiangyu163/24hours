@@ -44,14 +44,26 @@ export const COMMON_EN = {
   'fmt.handoffDelivery.failed': 'Failed',
   'fmt.handoffDelivery.cancelled': 'Cancelled',
 
+  // format.ts — Permission scopes
+  'fmt.permissionScope.readOnly': 'Read-only',
+  'fmt.permissionScope.workspaceWrite': 'Workspace write',
+  'fmt.permissionScope.fullAccess': 'Full access',
+
+  // format.ts — CLI capability badges
+  'fmt.adapterBadge.hooks': 'Status hooks',
+  'fmt.adapterBadge.resume': 'Session resume',
+  'fmt.adapterBadge.osc': 'Live status',
+  'fmt.adapterBadge.readOnly': 'Read-only mode',
+  'fmt.adapterBadge.pty': 'Interactive terminal',
+
   // format.ts — Patrol kinds
-  'fmt.patrolKind.command': 'Command Probe',
-  'fmt.patrolKind.http_poll': 'HTTP Poll',
-  'fmt.patrolKind.git_status': 'Git / Watchdog',
-  'fmt.patrolKind.issue_poll': 'Issue Poller',
+  'fmt.patrolKind.command': 'Command Check',
+  'fmt.patrolKind.http_poll': 'Endpoint Check',
+  'fmt.patrolKind.git_status': 'Git Status Monitor',
+  'fmt.patrolKind.issue_poll': 'Issue Check',
 
   // format.ts — Patrol outcomes
-  'fmt.patrolOutcome.quiet': 'quiet · 0 tokens',
+  'fmt.patrolOutcome.quiet': 'quiet · no AI used',
   'fmt.patrolOutcome.triggered': 'triggered',
   'fmt.patrolOutcome.error': 'error',
   'fmt.patrolOutcome.skipped': 'skipped',
@@ -71,7 +83,7 @@ export const COMMON_EN = {
   'copyBtn.failedHint': 'Clipboard unavailable. Select and copy the full text manually.',
 
   // ModelCombobox
-  'modelPicker.default': 'Adapter default',
+  'modelPicker.default': 'Default model',
   'modelPicker.search': 'Search models or enter an ID',
   'modelPicker.clear': 'Clear model override',
   'modelPicker.refresh': 'Refresh models',
@@ -85,7 +97,7 @@ export const COMMON_EN = {
   'modelPicker.empty': 'No models listed. Enter a custom model ID.',
   'modelPicker.noMatches': 'No matching models.',
   'modelPicker.invalid': 'Custom IDs use printable characters without whitespace or a leading hyphen.',
-  'modelPicker.error': 'Could not load models from the daemon. Refresh to try again.',
+  'modelPicker.error': 'Could not load models from the service. Refresh to try again.',
 
   // CliAdapterPicker
   'cliPicker.groupDetected': 'Detected',
@@ -93,7 +105,7 @@ export const COMMON_EN = {
   'cliPicker.notInstalled': 'Not installed',
   'cliPicker.ready': 'Ready',
   'cliPicker.pinned': 'Pinned',
-  'cliPicker.unlisted': 'Not in adapter list',
+  'cliPicker.unlisted': 'Custom CLI',
 
   // Desktop notifications (appStore.ts)
   'notif.paneWaitingInputTitle': '{name} waiting for input',
@@ -103,10 +115,10 @@ export const COMMON_EN = {
   'notif.readyToMergeTitle': 'Ready to Merge: {task}',
   'notif.readyToMergeFallbackBody': 'Verified & reviewed — ready for local merge.',
 
-  // Toasts — Daemon & Adapters (appStore.ts)
-  'toast.daemon.targetUpdated': 'Daemon target updated',
+  // Toasts — Service & Local CLIs (appStore.ts)
+  'toast.daemon.targetUpdated': 'Service target updated',
   'toast.adapters.scanComplete': 'CLI scan complete',
-  'toast.adapters.scanCompleteDesc': '{count} of {total} local runtimes detected.',
+  'toast.adapters.scanCompleteDesc': '{count} of {total} local CLIs detected.',
   'toast.adapters.scanFailed': 'Failed to scan CLIs',
 
   // Toasts — Workspaces & Repo Trust (appStore.ts)
@@ -191,7 +203,7 @@ export const COMMON_EN = {
   'toast.patrol.updateFailed': 'Failed to update patrol',
   'toast.patrol.deletedTitle': 'Patrol deleted',
   'toast.patrol.deleteFailed': 'Failed to delete patrol',
-  'toast.patrol.runQuiet': 'Patrol quiet (0 tokens)',
+  'toast.patrol.runQuiet': 'Patrol quiet (no AI quota used)',
   'toast.patrol.runTriggered': 'Patrol triggered',
   'toast.patrol.runSkipped': 'Patrol skipped',
   'toast.patrol.runError': 'Patrol error',

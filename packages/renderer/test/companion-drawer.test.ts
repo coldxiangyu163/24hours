@@ -253,7 +253,7 @@ describe('terminal companion drawer', () => {
     // Switch directly to 3-tab Git Changes review mode via TopBar Changes button
     await click(changesToggle);
     expect(panel.getAttribute('data-drawer-mode')).toBe('changes');
-    expect(panel.getAttribute('aria-label')).toBe('Changes and Merge Gate companion drawer');
+    expect(panel.getAttribute('aria-label')).toBe('Changes and Local Merge companion drawer');
     expectPressed(true, false);
     expect(item(changesTab).getAttribute('aria-selected')).toBe('true');
     expect(item(changesTab).textContent).toBe('Diff');
@@ -392,7 +392,7 @@ describe('terminal companion drawer', () => {
     await act(() => useAppStore.setState({ panes: [{ ...runtime, worktreePath: '/repo/new-task' }] }));
     const nextRequest = request.mock.lastCall?.[1];
     expect(nextRequest?.paneId).toBe(config.id);
-    expect(item(drawer).textContent).toContain('Inspecting working tree');
+    expect(item(drawer).textContent).toContain('Inspecting workspace changes');
     expect(item(drawer).textContent).not.toContain(worktreeChanges.branch);
     expect(item(drawer).textContent).not.toContain('line from the old worktree');
     expect(host.querySelector('[data-testid="changes-clean-state"]')).toBeNull();

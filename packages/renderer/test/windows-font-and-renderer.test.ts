@@ -639,10 +639,10 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     expect(normalizeTerminalRendererMode('invalid')).toBe('auto');
     expect(normalizeTerminalRendererMode(null)).toBe('auto');
 
-    // Symmetric i18n keys exist in both EN and ZH-CN and describe Windows HiDPI (>= 125%) WebGL vs 100% DOM ClearType
+    // Symmetric i18n keys exist in both EN and ZH-CN and describe Windows HiDPI (>= 125%) vs 100% compatibility mode
     expect(Object.keys(SETTINGS_ZH_CN).sort()).toEqual(Object.keys(SETTINGS_EN).sort());
-    expect(SETTINGS_EN['settings.general.terminalRenderer']).toBe('Terminal Renderer');
-    expect(SETTINGS_ZH_CN['settings.general.terminalRenderer']).toBe('终端渲染器');
+    expect(SETTINGS_EN['settings.general.terminalRenderer']).toBe('Terminal Drawing Mode');
+    expect(SETTINGS_ZH_CN['settings.general.terminalRenderer']).toBe('终端绘制模式');
     expect(SETTINGS_EN['settings.general.terminalRendererHint']).toContain('125%');
     expect(SETTINGS_EN['settings.general.terminalRendererHint']).toContain('100%');
     expect(SETTINGS_ZH_CN['settings.general.terminalRendererHint']).toContain('125%');
@@ -670,6 +670,8 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     expect(domBtn).not.toBeNull();
 
     expect(autoBtn.textContent).toBe('自动');
+    expect(webglBtn.textContent).toBe('硬件加速 (WebGL)');
+    expect(domBtn.textContent).toBe('兼容模式 (DOM)');
     expect(autoBtn.getAttribute('aria-pressed')).toBe('true');
     expect(webglBtn.getAttribute('aria-pressed')).toBe('false');
     expect(domBtn.getAttribute('aria-pressed')).toBe('false');
@@ -688,8 +690,8 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     // Switch locale to English and confirm labels switch symmetrically
     act(() => useAppStore.setState({ locale: 'en' }));
     expect(autoBtn.textContent).toBe('Auto');
-    expect(webglBtn.textContent).toBe('WebGL');
-    expect(domBtn.textContent).toBe('DOM');
+    expect(webglBtn.textContent).toBe('Hardware (WebGL)');
+    expect(domBtn.textContent).toBe('Compatibility (DOM)');
 
     // Expandable tray-suspend-toggle is also housed inside L3 when Electron desktop bridge exists
     const prevBridge = window.twentyFourHours;
