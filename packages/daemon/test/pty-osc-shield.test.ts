@@ -7,6 +7,7 @@ import WebSocket from 'ws';
 import {
   API_ROUTES,
   HOOK_ENV_VARS,
+  PANE_WAITING_INPUT_ERROR_CODE,
   type Alert,
   type HandoffEvent,
   type PaneBufferResponse,
@@ -16,6 +17,7 @@ import {
 import {
   OscStreamParser,
   ScrollbackBuffer,
+  classifyPtyWaitingRecovery,
   collapseCarriageReturns,
   detectInteractivePromptWaiting,
   isTerminalProtocolResponse,
@@ -1011,5 +1013,479 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
       expect(state.statusSource).toBe(source);
       expect(state.statusDetail).toBe(`Explicit ${source} approval required`);
     }
+  });
+
+  it('detects CLI login/authentication prompts across major adapters with strict anti-false-positive guards', () => {
+    const AUTH_DETAIL = 'CLI sign-in / authentication prompt awaiting input';
+
+    // Exact Antigravity CLI (agy) not-signed-in repro — option 1 and option 2 selected
+    const agyLoginOption1 = [
+      'Welcome to the Antigravity CLI. You are currently not signed in.',
+      'Select login method:',
+      '> 1. Google OAuth',
+      '  2. Use a Google Cloud project',
+    ].join('\n');
+    const agyLoginOption2 = [
+      'Welcome to the Antigravity CLI. You are currently not signed in.',
+      'Select login method:',
+      '  1. Google OAuth',
+      '> 2. Use a Google Cloud project',
+    ].join('\n');
+    expect(detectInteractivePromptWaiting(agyLoginOption1)).toBe(AUTH_DETAIL);
+    expect(detectInteractivePromptWaiting(agyLoginOption2)).toBe(AUTH_DETAIL);
+    // Standalone auth option pair (e.g. header scrolled off during differential redraws)
+    expect(
+      detectInteractivePromptWaiting('  1. Google OAuth\n> 2. Use a Google Cloud project'),
+    ).toBe(AUTH_DETAIL);
+    // Custom vendor options under Select login method with option 2 selected
+    expect(
+      detectInteractivePromptWaiting(
+        'Select login method:\n  1. Corporate SSO\n> 2. Hardware Security Key',
+      ),
+    ).toBe(AUTH_DETAIL);
+
+    // Claude Code login selector + OAuth paste-code screen
+    expect(
+      detectInteractivePromptWaiting(
+        [
+          'Claude Code can be used with your Claude subscription or billed based on API usage through your Console account.',
+          '',
+          'Select login method:',
+          '',
+          '❯ 1. Claude account with subscription',
+          '     Pro, Max, Team, or Enterprise',
+          '  2. Anthropic Console account',
+          '     API usage billing',
+        ].join('\n'),
+      ),
+    ).toBe(AUTH_DETAIL);
+    expect(
+      detectInteractivePromptWaiting(
+        [
+          "Browser didn't open? Use the url below to sign in (c to copy)",
+          'https://claude.ai/oauth/authorize?code=true&client_id=abc123',
+          'Paste code here if prompted >',
+        ].join('\n'),
+      ),
+    ).toBe(AUTH_DETAIL);
+
+    // Codex CLI login selector + device-code flow
+    expect(
+      detectInteractivePromptWaiting(
+        [
+          'Sign in with ChatGPT to use Codex as part of your paid plan',
+          'or connect an API key for usage-based billing',
+          '',
+          '› 1. Sign in with ChatGPT',
+          '  2. Sign in with Device Code',
+          '  3. Provide your own API key',
+          '',
+          'Press Enter to continue',
+        ].join('\n'),
+      ),
+    ).toBe(AUTH_DETAIL);
+    expect(
+      detectInteractivePromptWaiting(
+        [
+          'Follow these steps to sign in with ChatGPT using device code authorization:',
+          '1. Open this link in your browser and sign in to your account',
+          '   https://auth.openai.com/codex/device',
+          '2. Enter this one-time code (expires in 15 minutes)',
+          '   ABCD-EFGH',
+          'Press Esc to cancel',
+        ].join('\n'),
+      ),
+    ).toBe(AUTH_DETAIL);
+
+    // Gemini CLI boxed authentication dialog + waiting screen
+    expect(
+      detectInteractivePromptWaiting(
+        [
+          '╭────────────────────────────────────────────────────────────────────╮',
+          '│ Get started                                                        │',
+          '│                                                                    │',
+          '│ How would you like to authenticate for this project?               │',
+          '│                                                                    │',
+          '│ ● 1. Login with Google                                             │',
+          '│   2. Use Gemini API Key                                            │',
+          '│   3. Vertex AI                                                     │',
+          '│                                                                    │',
+          '│ (Use Enter to select)                                              │',
+          '│                                                                    │',
+          '│ Terms of Services and Privacy Notice for Gemini CLI                │',
+          '│ https://github.com/google-gemini/gemini-cli/blob/main/docs/tos.md  │',
+          '╰────────────────────────────────────────────────────────────────────╯',
+        ].join('\n'),
+      ),
+    ).toBe(AUTH_DETAIL);
+    expect(
+      detectInteractivePromptWaiting('Waiting for auth... (Press ESC or CTRL+C to cancel)'),
+    ).toBe(AUTH_DETAIL);
+
+    // OpenCode / generic auth method selector, unnumbered selector, wrapped OAuth URL, and API key entry
+    expect(
+      detectInteractivePromptWaiting(
+        'Select authentication method:\n❯ 1. OAuth\n  2. API key\nEnter to confirm · Esc to cancel',
+      ),
+    ).toBe(AUTH_DETAIL);
+    expect(
+      detectInteractivePromptWaiting('Select login method:\n❯ Login with Google\n  Use API key'),
+    ).toBe(AUTH_DETAIL);
+    expect(
+      detectInteractivePromptWaiting('Enter your API key:\nPress Esc to cancel'),
+    ).toBe(AUTH_DETAIL);
+    expect(
+      detectInteractivePromptWaiting(
+        [
+          'Please visit this URL to authorize this application:',
+          'https://accounts.google.com/o/oauth2/v2/auth?client_id=1234567890&response_type=code',
+          '&scope=openid%20email&redirect_uri=http%3A%2F%2Flocalhost%3A12345%2Fcallback',
+          'Enter the authorization code:',
+        ].join('\n'),
+      ),
+    ).toBe(AUTH_DETAIL);
+
+    // Strict anti-false-positive matrix: prose, quotes, lists, code, diffs, regexes, and superseded history
+    const authFalsePositives = [
+      // Bare status/header without accompanying interactive auth options or input prompt
+      'You are currently not signed in.',
+      'Welcome to the Antigravity CLI. You are currently not signed in.',
+      'Select login method:',
+      // Normal replies discussing auth / login / OAuth / API keys
+      'The user is currently not signed in and should choose Google OAuth after Select login method.',
+      'Configure your API key or login via Google OAuth before running the CLI.',
+      '● Google OAuth is configured in src/auth.ts\nAPI key fallback is disabled in production.',
+      // Single-sided vertical bar quotes & Markdown tables
+      '│ Welcome to the Antigravity CLI. You are currently not signed in.\n│ Select login method:\n│ > 1. Google OAuth\n│   2. Use a Google Cloud project',
+      '┃ Select login method:\n┃ > 1. Google OAuth\n┃   2. Use a Google Cloud project',
+      '| Select login method:\n| > 1. Google OAuth\n|   2. Use a Google Cloud project',
+      '| Pattern | Select login method: |',
+      // Markdown blockquotes
+      '> Welcome to the Antigravity CLI. You are currently not signed in.\n> Select login method:\n> > 1. Google OAuth\n>   2. Use a Google Cloud project',
+      '> Select login method:\n> 1. Google OAuth\n> 2. Use a Google Cloud project',
+      '> 1. Google OAuth\n> 2. Use a Google Cloud project',
+      '> Select login method:\n> 1. Google OAuth\n  2. Use a Google Cloud project',
+      'Select login method:\n> 1. Google OAuth\n> 2. Use a Google Cloud project',
+      '> Enter your API key:',
+      '> Waiting for authentication...',
+      // Plain lists, diffs, code snippets, regex literals, config lines, non-auth URLs
+      '1. Google OAuth\n2. Use a Google Cloud project',
+      '- Select login method:\n- 1. Google OAuth\n- 2. Use a Google Cloud project',
+      '+ Select login method:\n+ > 1. Google OAuth\n+   2. Use a Google Cloud project',
+      'const header = "Select login method:";\nconst option = "> 1. Google OAuth";',
+      "expect(detectInteractivePromptWaiting('Select login method:\\n> 1. Google OAuth')).toBeDefined();",
+      'The detector checks /^select login method:$/i and /google oauth/i in promptDetector.ts',
+      '315: Select login method:',
+      'API key: sk-proj-example-redacted',
+      'Open this URL in your browser:\nhttp://localhost:3000',
+      'Select login method:\n1. 已完成代码排查并准备运行测试',
+      // Historical login screen superseded by idle input bar, post-login output, or fenced code block end
+      `${agyLoginOption1}\n❯\nclaude-opus-4-6 · 90% context left`,
+      `${agyLoginOption1}\n│ > Type a message... │`,
+      `${agyLoginOption1}\nSuccessfully signed in as dev@example.com`,
+      `${agyLoginOption1}\n● Reading packages/daemon/src/pty/promptDetector.ts`,
+      `\`\`\`\n${agyLoginOption1}\n\`\`\``,
+    ];
+    for (const sample of authFalsePositives) {
+      expect(
+        detectInteractivePromptWaiting(sample),
+        `expected auth false positive to be ignored: ${sample}`,
+      ).toBeUndefined();
+    }
+
+    // Recovery classification: option toggling & waiting ticks hold steady; idle bar / output recover
+    expect(
+      classifyPtyWaitingRecovery(
+        '  1. Google OAuth\n> 2. Use a Google Cloud project',
+        AUTH_DETAIL,
+      ),
+    ).toBe('hold');
+    expect(
+      classifyPtyWaitingRecovery(
+        '  1. Corporate SSO\n> 2. Hardware Security Key',
+        AUTH_DETAIL,
+      ),
+    ).toBe('hold');
+    expect(
+      classifyPtyWaitingRecovery('Waiting for authentication...', AUTH_DETAIL),
+    ).toBe('hold');
+    expect(
+      classifyPtyWaitingRecovery(
+        'Successfully signed in as dev@example.com\n❯\n',
+        AUTH_DETAIL,
+      ),
+    ).toBe('idle');
+    expect(
+      classifyPtyWaitingRecovery(
+        'Successfully signed in as dev@example.com\nLoading workspace...\n',
+        AUTH_DETAIL,
+      ),
+    ).toBe('working');
+  });
+
+  it('transitions CLI login screens to waiting_input with deduplicated alerts across startup/done/OSC paths, holds across arrow navigation, blocks sends, and self-heals cleanly', async () => {
+    const dataDir = makeTempDir('24h-auth-wait-');
+    const repoDir = initTempGitRepo('24h-auth-wait-repo-');
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      silenceIdleMs: 250,
+      enablePatrolScheduler: false,
+    });
+    handles.push(daemon);
+
+    const authHarnessScript = `
+      process.stdin.setRawMode?.(true);
+      process.stdin.resume();
+      const write = (s) => process.stdout.write(s);
+      const renderLogin = (selected) => {
+        const line1 = selected === 1 ? '> 1. Google OAuth' : '  1. Google OAuth';
+        const line2 = selected === 2 ? '> 2. Use a Google Cloud project' : '  2. Use a Google Cloud project';
+        write(
+          'Welcome to the Antigravity CLI. You are currently not signed in.\\r\\n' +
+          'Select login method:\\r\\n' +
+          line1 + '\\r\\n' +
+          line2 + '\\r\\n',
+        );
+      };
+      // Boot directly into Antigravity CLI sign-in screen
+      renderLogin(1);
+
+      let lineBuf = '';
+      process.stdin.on('data', (chunk) => {
+        const str = chunk.toString();
+        // Arrow Down / Arrow Up differential option redraws (no Enter!)
+        if (str === '\\x1b[B') {
+          write('\\x1b[3;1H  1. Google OAuth\\x1b[4;1H> 2. Use a Google Cloud project');
+          return;
+        }
+        if (str === '\\x1b[A') {
+          write('\\x1b[3;1H> 1. Google OAuth\\x1b[4;1H  2. Use a Google Cloud project');
+          return;
+        }
+        // Single-byte non-Enter triggers so writeInput(\\r) never masks recovery / OSC transitions
+        if (str === 'C') {
+          write('Successfully signed in as dev@example.com\\r\\n❯\\r\\n');
+          return;
+        }
+        if (str === 'O') {
+          write('\\x1b]7501;idle\\x07');
+          return;
+        }
+        if (str === 'L') {
+          renderLogin(1);
+          return;
+        }
+        lineBuf += str;
+        const parts = lineBuf.split(/[\\r\\n]+/);
+        lineBuf = parts.pop() || '';
+        for (const cmd of parts) {
+          if (cmd === 'OSC_DONE_THEN_LOGIN') {
+            write('\\x1b]7501;done\\x07Turn completed\\r\\n');
+            setTimeout(() => renderLogin(1), 60);
+          } else if (cmd === 'OSC_IDLE_SAME_CHUNK_LOGIN') {
+            write(
+              '\\x1b]7501;idle\\x07Welcome to the Antigravity CLI. You are currently not signed in.\\r\\n' +
+              'Select login method:\\r\\n' +
+              '> 1. Google OAuth\\r\\n' +
+              '  2. Use a Google Cloud project\\r\\n',
+            );
+          } else if (cmd === 'PROSE_AUTH_DISCUSSION') {
+            write(
+              'We investigated why agy printed "not signed in" with Select login method and Google OAuth.\\r\\n' +
+              '│ Select login method:\\r\\n' +
+              '│ > 1. Google OAuth\\r\\n' +
+              '> 1. Google OAuth\\r\\n' +
+              '> 2. Use a Google Cloud project\\r\\n' +
+              '❯\\r\\n' +
+              'PROSE_AUTH_OK\\r\\n',
+            );
+          }
+        }
+      });
+      setInterval(() => {}, 1000);
+    `;
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Auth Prompt Lifecycle WS',
+      repoPath: repoDir,
+      draftWaitMs: 0,
+      panes: [
+        {
+          name: 'Agy Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: ['-e', authHarnessScript],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+      ],
+    });
+
+    const pane = ws.panes[0]!;
+    daemon.ptyManager.startPane(ws.id, pane.id);
+
+    // 1. Startup directly into Antigravity sign-in screen -> waiting_input + 1 deduplicated human_input_needed alert
+    const bootWaiting = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'waiting_input' && s.statusSource === 'pty_activity',
+      3_000,
+    );
+    expect(bootWaiting.status).toBe('waiting_input');
+    expect(bootWaiting.statusDetail).toBe('CLI sign-in / authentication prompt awaiting input');
+
+    const initialAlerts = await waitFor(
+      () =>
+        daemon.store
+          .listAlerts(ws.id, { unacknowledgedOnly: true })
+          .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+      (alerts) => alerts.length === 1,
+      2_000,
+    );
+    expect(initialAlerts).toHaveLength(1);
+    expect(initialAlerts[0]!.message).toContain('sign-in');
+
+    // 2. Automated send MUST be rejected with PANE_WAITING_INPUT while awaiting sign-in
+    const blockedSendRes = await fetch(`${daemon.url}${API_ROUTES.paneSend(ws.id, pane.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'echo should-not-run', respectDraftShield: false }),
+    });
+    expect(blockedSendRes.status).toBe(200);
+    const blockedBody = (await blockedSendRes.json()) as { handoff: HandoffEvent };
+    expect(blockedBody.handoff.deliveryStatus).toBe('failed');
+    expect(blockedBody.handoff.deliveryError).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+    expect(blockedBody.handoff.deliveryError).toContain(
+      'CLI sign-in / authentication prompt awaiting input',
+    );
+
+    // 3. Arrow-key option toggling (differential redraws) keeps waiting_input steady with NO duplicate alerts
+    daemon.ptyManager.writeInput(pane.id, '\x1b[B', true);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 20).cleanLines.join('\n'),
+      (text) => text.includes('> 2. Use a Google Cloud project'),
+      2_000,
+    );
+    daemon.ptyManager.writeInput(pane.id, '\x1b[A', true);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(daemon.ptyManager.getPaneState(pane).status).toBe('waiting_input');
+    expect(
+      daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+    ).toHaveLength(1);
+
+    // 4. Completing login WITHOUT Enter (e.g. browser OAuth callback -> idle bar) cleanly self-heals to idle, clears statusDetail & acks alert
+    daemon.ptyManager.writeInput(pane.id, 'C', false);
+    const afterLogin = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+    expect(afterLogin.status).toBe('idle');
+    expect(afterLogin.statusDetail).toBeUndefined();
+    expect(
+      daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+    ).toHaveLength(0);
+
+    // 5. Normal discussion/quotes mentioning auth/login/OAuth MUST NOT trigger waiting_input or alerts
+    daemon.ptyManager.writeInput(pane.id, 'PROSE_AUTH_DISCUSSION\r', false);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 30).cleanLines.join('\n'),
+      (text) => text.includes('PROSE_AUTH_OK'),
+      2_000,
+    );
+    const afterProse = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+    expect(afterProse.status).toBe('idle');
+    expect(
+      daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+    ).toHaveLength(0);
+
+    // 6. Dropping to login screen AFTER explicit OSC `done` transitions cleanly to waiting_input + fresh alert
+    daemon.ptyManager.writeInput(pane.id, 'OSC_DONE_THEN_LOGIN\r', false);
+    const afterDoneLogin = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'waiting_input' && s.statusSource === 'pty_activity',
+      3_000,
+    );
+    expect(afterDoneLogin.statusDetail).toBe('CLI sign-in / authentication prompt awaiting input');
+    const secondAlerts = await waitFor(
+      () =>
+        daemon.store
+          .listAlerts(ws.id, { unacknowledgedOnly: true })
+          .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+      (alerts) => alerts.length === 1,
+      2_000,
+    );
+    expect(secondAlerts).toHaveLength(1);
+
+    // Explicit OSC `idle` without Enter or detail recovers cleanly, clears stale statusDetail, and acks alert
+    daemon.ptyManager.writeInput(pane.id, 'O', false);
+    const afterOscIdle = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle' && s.statusSource === 'osc',
+      3_000,
+    );
+    expect(afterOscIdle.statusDetail).toBeUndefined();
+    expect(
+      daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+    ).toHaveLength(0);
+
+    // 7. Dropping to login screen AFTER explicit `Stop` hook (`idle`/`hook`) transitions to waiting_input + alert
+    const hookToken = daemon.ptyManager.getPaneHookToken(pane.id)!;
+    daemon.ptyManager.handleHookEvent({
+      workspaceId: ws.id,
+      paneId: pane.id,
+      hookToken,
+      event: 'Stop',
+    });
+    expect(daemon.ptyManager.getPaneState(pane).statusSource).toBe('hook');
+    daemon.ptyManager.writeInput(pane.id, 'L', false);
+    const afterHookLogin = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'waiting_input' && s.statusSource === 'pty_activity',
+      3_000,
+    );
+    expect(afterHookLogin.statusDetail).toBe('CLI sign-in / authentication prompt awaiting input');
+    expect(
+      daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+    ).toHaveLength(1);
+    daemon.ptyManager.writeInput(pane.id, 'C', false);
+    await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+
+    // 8. Same-chunk OSC `idle` + login screen ALSO transitions immediately to waiting_input + alert
+    daemon.ptyManager.writeInput(pane.id, 'OSC_IDLE_SAME_CHUNK_LOGIN\r', false);
+    const sameChunkWaiting = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'waiting_input' && s.statusSource === 'pty_activity',
+      3_000,
+    );
+    expect(sameChunkWaiting.statusDetail).toBe('CLI sign-in / authentication prompt awaiting input');
+    expect(
+      daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+    ).toHaveLength(1);
   });
 });

@@ -184,6 +184,7 @@ export {
 } from './pty/oscParser.js';
 
 export {
+  classifyPtyWaitingRecovery,
   collapseCarriageReturns,
   detectInteractivePromptWaiting,
   isTuiIdleStatusChromeLine,
@@ -1437,17 +1438,23 @@ export class PtyManager {
     detail?: string,
   ): void {
     const prevStatus = session.state.status;
+    const clearStaleWaitingDetail =
+      prevStatus === 'waiting_input' && status !== 'waiting_input' && detail === undefined;
+    const nextDetail =
+      detail !== undefined
+        ? detail
+        : clearStaleWaitingDetail
+          ? undefined
+          : session.state.statusDetail;
     const changed =
       prevStatus !== status ||
       session.state.statusSource !== source ||
-      (detail !== undefined && session.state.statusDetail !== detail) ||
+      session.state.statusDetail !== nextDetail ||
       session.state.stalled;
 
     session.state.status = status;
     session.state.statusSource = source;
-    if (detail !== undefined) {
-      session.state.statusDetail = detail;
-    }
+    session.state.statusDetail = nextDetail;
     if (status === 'idle' || status === 'done') {
       if (prevStatus !== status || session.idleSinceMs === undefined) {
         session.idleSinceMs = Date.now();
@@ -1462,10 +1469,12 @@ export class PtyManager {
         session.silenceTimer = undefined;
       }
     }
+    if (status !== 'waiting_input') {
+      session.trustPromptAlerted = false;
+    }
     if (source === 'hook' || source === 'osc' || source === 'manual') {
       session.lastExplicitStatusAtMs = Date.now();
       if (status !== 'waiting_input') {
-        session.trustPromptAlerted = false;
         session.recentCleanText = '';
       }
     }
@@ -2340,6 +2349,20 @@ export class PtyManager {
       }
       const latest = oscSignals[oscSignals.length - 1];
       this.updateStatus(session, latest.status, 'osc', latest.detail);
+      if (
+        latest.status === 'idle' ||
+        latest.status === 'working' ||
+        latest.status === 'done'
+      ) {
+        const cleanPromptChunk = extractCleanPromptChunk(chunk);
+        if (cleanPromptChunk) {
+          session.recentCleanText = appendRecentPromptText(
+            session.recentCleanText,
+            cleanPromptChunk,
+          );
+          this.applyDetectedInteractivePromptWaiting(session);
+        }
+      }
       return;
     }
 
@@ -2423,32 +2446,19 @@ export class PtyManager {
       session.recentCleanText = appendRecentPromptText(session.recentCleanText, cleanPromptChunk);
     }
 
-    if (!isExplicitSignal && !isProtectedWaitingSource) {
-      const trustPromptDetail = detectInteractivePromptWaiting(session.recentCleanText);
-      if (trustPromptDetail) {
-        if (session.state.status === 'idle' || session.state.status === 'working') {
-          this.updateStatus(session, 'waiting_input', 'pty_activity', trustPromptDetail);
-          if (!session.trustPromptAlerted) {
-            session.trustPromptAlerted = true;
-            const pane = this.store.getPane(session.paneId);
-            this.callbacks.onPermissionRequest?.({
-              workspaceId: session.workspaceId,
-              paneId: session.paneId,
-              paneName: pane?.name ?? session.state.name,
-              detail: trustPromptDetail,
-            });
-          }
-        }
+    if (!isProtectedWaitingSource) {
+      if (this.applyDetectedInteractivePromptWaiting(session)) {
         return;
       }
 
       if (
+        !isExplicitSignal &&
         session.state.status === 'waiting_input' &&
         session.state.statusSource === 'pty_activity'
       ) {
         // Hold steady across benign TUI footer/border/modal redraws and resizes,
         // but self-heal when an idle input bar or substantive continuation output arrives.
-        const recovery = classifyPtyWaitingRecovery(cleanPromptChunk);
+        const recovery = classifyPtyWaitingRecovery(cleanPromptChunk, session.state.statusDetail);
         if (recovery === 'idle') {
           session.trustPromptAlerted = false;
           session.state.statusDetail = undefined;
@@ -2476,6 +2486,50 @@ export class PtyManager {
       return;
     }
     this.promotePtyActivityWorkingIfEligible(session, nowMs);
+  }
+
+  private applyDetectedInteractivePromptWaiting(session: PaneSession): boolean {
+    if (
+      session.state.status === 'waiting_input' &&
+      session.state.statusSource !== 'pty_activity'
+    ) {
+      return false;
+    }
+    const promptDetail = detectInteractivePromptWaiting(session.recentCleanText);
+    if (!promptDetail) {
+      return false;
+    }
+    if (
+      session.state.status === 'idle' ||
+      session.state.status === 'working' ||
+      session.state.status === 'done'
+    ) {
+      this.updateStatus(session, 'waiting_input', 'pty_activity', promptDetail);
+      if (!session.trustPromptAlerted) {
+        session.trustPromptAlerted = true;
+        const pane = this.store.getPane(session.paneId);
+        this.callbacks.onPermissionRequest?.({
+          workspaceId: session.workspaceId,
+          paneId: session.paneId,
+          paneName: pane?.name ?? session.state.name,
+          detail: promptDetail,
+        });
+      }
+    } else if (
+      session.state.status === 'waiting_input' &&
+      session.state.statusSource === 'pty_activity' &&
+      session.state.statusDetail !== promptDetail
+    ) {
+      this.updateStatus(session, 'waiting_input', 'pty_activity', promptDetail);
+      const pane = this.store.getPane(session.paneId);
+      this.callbacks.onPermissionRequest?.({
+        workspaceId: session.workspaceId,
+        paneId: session.paneId,
+        paneName: pane?.name ?? session.state.name,
+        detail: promptDetail,
+      });
+    }
+    return true;
   }
 
   private promotePtyActivityWorkingIfEligible(session: PaneSession, nowMs: number): void {
