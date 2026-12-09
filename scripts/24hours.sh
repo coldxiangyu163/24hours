@@ -14,7 +14,9 @@
 set -euo pipefail
 
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
-ROOT_DIR="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd -P)"
+PLATFORM="$(uname -s)"
+SYSTEMD_UNIT="${TWENTYFOUR_SYSTEMD_UNIT:-24hours-daemon.service}"
 
 HOST="${TWENTYFOUR_HOST:-127.0.0.1}"
 PORT="${TWENTYFOUR_PORT:-24042}"
@@ -49,15 +51,81 @@ Options:
   --daemon              Operate on standalone daemon only
   --build, -b           Run `pnpm build` before starting/restarting (never stops old app if build fails)
   --fg, --foreground    Run in foreground instead of detached background mode
+
+Environment:
+  TWENTYFOUR_SYSTEMD_UNIT Override the Linux user service name (default: 24hours-daemon.service)
+  TWENTYFOUR_SYSTEMD_HEALTH_TIMEOUT_S Seconds to wait for daemon health before launching UI (default: 15)
 EOF
 }
 
+systemd_daemon_info() {
+  [[ "$PLATFORM" == "Linux" ]] && command -v systemctl >/dev/null 2>&1 || return 1
+
+  local properties=""
+  properties="$(systemctl --user show \
+    --property=LoadState --property=WorkingDirectory --property=UnitFileState \
+    --property=ActiveState --property=MainPID -- "$SYSTEMD_UNIT" 2>/dev/null)" || return 1
+
+  local load_state="" working_dir="" unit_file_state="" active_state="" main_pid=""
+  local key="" value=""
+  while IFS='=' read -r key value; do
+    case "$key" in
+      LoadState) load_state="$value" ;;
+      WorkingDirectory) working_dir="$value" ;;
+      UnitFileState) unit_file_state="$value" ;;
+      ActiveState) active_state="$value" ;;
+      MainPID) main_pid="$value" ;;
+    esac
+  done <<< "$properties"
+
+  [[ "$load_state" == "loaded" && "$working_dir" == /* ]] || return 1
+  case "$unit_file_state:$active_state" in
+    enabled:*|enabled-runtime:*|*:active|*:activating|*:reloading) ;;
+    *) return 1 ;;
+  esac
+  working_dir="$(cd -- "$working_dir" 2>/dev/null && pwd -P)" || return 1
+  [[ "$working_dir" == "$ROOT_DIR" ]] || return 1
+
+  printf '%s %s\n' "${active_state:-unknown}" "${main_pid:-0}"
+}
+
+process_cwd() {
+  local pid="$1"
+  case "$PLATFORM" in
+    Linux) readlink -f "/proc/$pid/cwd" 2>/dev/null ;;
+    Darwin)
+      command -v lsof >/dev/null 2>&1 || return 1
+      local cwd=""
+      cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | awk '/^n\// { print substr($0, 2) }')" || return 1
+      [[ -n "$cwd" ]] || return 1
+      (cd -- "$cwd" 2>/dev/null && pwd -P)
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 find_daemon_pids() {
-  ps -eo pid=,args= | awk -v root="$ROOT_DIR" -v self="$$" -v parent="$PPID" '
-    $1 != self && $1 != parent && index($0, root "/packages/daemon/dist/index.js") > 0 {
-      print $1
-    }
-  '
+  local pid="" path_kind=""
+  while read -r pid path_kind; do
+    if [[ "$path_kind" == "absolute" ]] || [[ "$(process_cwd "$pid")" == "$ROOT_DIR" ]]; then
+      printf '%s\n' "$pid"
+    fi
+  done < <(
+    ps -eo pid=,args= | awk -v root="$ROOT_DIR" -v self="$$" -v parent="$PPID" '
+      $1 == self || $1 == parent { next }
+      index($0, root "/packages/daemon/dist/index.js") > 0 {
+        print $1, "absolute"
+        next
+      }
+      $2 ~ /(^|\/)node(js)?$/ {
+        entry = 3
+        while (entry <= NF && $entry ~ /^-/) entry++
+        if ($entry == "packages/daemon/dist/index.js" || $entry == "./packages/daemon/dist/index.js") {
+          print $1, "relative"
+        }
+      }
+    '
+  )
 }
 
 find_electron_main_pids() {
@@ -322,15 +390,50 @@ do_start() {
   (cd "$ROOT_DIR" && node scripts/start-desktop.mjs ${flags[@]+"${flags[@]}"})
 }
 
+fetch_daemon_health() {
+  command -v curl >/dev/null 2>&1 || return 1
+  local curl_args=(-fsS --max-time 1.5)
+  if [[ -n "${TWENTYFOUR_AUTH_TOKEN:-}" ]]; then
+    curl_args+=(-H "Authorization: Bearer ${TWENTYFOUR_AUTH_TOKEN}")
+  fi
+  curl "${curl_args[@]}" "$HEALTH_URL" 2>/dev/null
+}
+
+wait_for_daemon_health() {
+  local timeout_s="${TWENTYFOUR_SYSTEMD_HEALTH_TIMEOUT_S:-15}"
+  if [[ ! "$timeout_s" =~ ^[1-9][0-9]*$ ]]; then
+    echo "[24hours] TWENTYFOUR_SYSTEMD_HEALTH_TIMEOUT_S must be a positive integer." >&2
+    return 1
+  fi
+  local deadline=$((SECONDS + timeout_s))
+  local health_json="" ready_pattern='"ok"[[:space:]]*:[[:space:]]*true[[:space:]]*[,}]'
+  while (( SECONDS < deadline )); do
+    if health_json="$(fetch_daemon_health)" && [[ "$health_json" =~ $ready_pattern ]]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "[24hours] Daemon did not become healthy at ${HEALTH_URL} within ${timeout_s}s." >&2
+  return 1
+}
+
 do_status() {
   local d_pids=()
   local e_pids=()
   local pid=""
-  while IFS= read -r pid || [[ -n "$pid" ]]; do
-    if [[ -n "$pid" ]]; then
-      d_pids+=("$pid")
+  local systemd_info="" systemd_state="" main_pid=""
+  if systemd_info="$(systemd_daemon_info)"; then
+    read -r systemd_state main_pid <<< "$systemd_info"
+    if [[ "$main_pid" =~ ^[1-9][0-9]*$ ]]; then
+      d_pids+=("$main_pid")
     fi
-  done < <(find_daemon_pids)
+  else
+    while IFS= read -r pid || [[ -n "$pid" ]]; do
+      if [[ -n "$pid" ]]; then
+        d_pids+=("$pid")
+      fi
+    done < <(find_daemon_pids)
+  fi
   while IFS= read -r pid || [[ -n "$pid" ]]; do
     if [[ -n "$pid" ]]; then
       e_pids+=("$pid")
@@ -343,6 +446,9 @@ do_status() {
   else
     echo "  Daemon PIDs:   (not running)"
   fi
+  if [[ -n "$systemd_state" ]]; then
+    echo "  Daemon service: ${SYSTEMD_UNIT} (systemd --user, ${systemd_state})"
+  fi
 
   if [[ "${#e_pids[@]}" -gt 0 ]]; then
     echo "  Electron PIDs: ${e_pids[*]}"
@@ -351,13 +457,7 @@ do_status() {
   fi
 
   local health_json=""
-  if command -v curl >/dev/null 2>&1; then
-    local curl_args=(-fsS --max-time 1.5)
-    if [[ -n "${TWENTYFOUR_AUTH_TOKEN:-}" ]]; then
-      curl_args+=(-H "Authorization: Bearer ${TWENTYFOUR_AUTH_TOKEN}")
-    fi
-    health_json="$(curl "${curl_args[@]}" "$HEALTH_URL" 2>/dev/null || true)"
-  fi
+  health_json="$(fetch_daemon_health || true)"
 
   if [[ -n "$health_json" ]]; then
     echo "  Daemon API:    healthy (${HEALTH_URL})"
@@ -457,23 +557,34 @@ main() {
     esac
   done
 
-  if [[ "$cmd" == "stop" ]]; then
+  if [[ "$cmd" != "stop" ]]; then
+    # Build BEFORE stopping old processes so a failed build never kills your running app
+    if [[ "$run_build" -eq 1 ]]; then
+      do_build
+    else
+      TOOL_CMD_NAME="$cmd" warn_if_stale_build "$scope"
+    fi
+  fi
+
+  if [[ "$scope" != "ui" && "$foreground" -eq 0 ]] && systemd_daemon_info >/dev/null; then
+    if [[ "$scope" == "all" && "$cmd" != "start" ]]; then
+      stop_electron_tree
+    fi
+    echo "[24hours] systemd user service: ${cmd} ${SYSTEMD_UNIT}"
+    systemctl --user "$cmd" -- "$SYSTEMD_UNIT"
+    if [[ "$scope" == "all" && "$cmd" != "stop" ]]; then
+      wait_for_daemon_health || return 1
+      do_start "ui" 0
+    fi
+    return
+  fi
+
+  if [[ "$cmd" == "stop" || "$cmd" == "restart" ]]; then
     do_stop "$scope"
-    exit 0
   fi
-
-  # Build BEFORE stopping old processes so a failed build never kills your running app
-  if [[ "$run_build" -eq 1 ]]; then
-    do_build
-  else
-    TOOL_CMD_NAME="$cmd" warn_if_stale_build "$scope"
+  if [[ "$cmd" != "stop" ]]; then
+    do_start "$scope" "$foreground"
   fi
-
-  if [[ "$cmd" == "restart" ]]; then
-    do_stop "$scope"
-  fi
-
-  do_start "$scope" "$foreground"
 }
 
 main ${1+"$@"}
