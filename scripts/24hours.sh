@@ -54,6 +54,7 @@ Options:
 
 Environment:
   TWENTYFOUR_SYSTEMD_UNIT Override the Linux user service name (default: 24hours-daemon.service)
+  TWENTYFOUR_SYSTEMD_HEALTH_TIMEOUT_S Seconds to wait for daemon health before launching UI (default: 15)
 EOF
 }
 
@@ -389,6 +390,33 @@ do_start() {
   (cd "$ROOT_DIR" && node scripts/start-desktop.mjs ${flags[@]+"${flags[@]}"})
 }
 
+fetch_daemon_health() {
+  command -v curl >/dev/null 2>&1 || return 1
+  local curl_args=(-fsS --max-time 1.5)
+  if [[ -n "${TWENTYFOUR_AUTH_TOKEN:-}" ]]; then
+    curl_args+=(-H "Authorization: Bearer ${TWENTYFOUR_AUTH_TOKEN}")
+  fi
+  curl "${curl_args[@]}" "$HEALTH_URL" 2>/dev/null
+}
+
+wait_for_daemon_health() {
+  local timeout_s="${TWENTYFOUR_SYSTEMD_HEALTH_TIMEOUT_S:-15}"
+  if [[ ! "$timeout_s" =~ ^[1-9][0-9]*$ ]]; then
+    echo "[24hours] TWENTYFOUR_SYSTEMD_HEALTH_TIMEOUT_S must be a positive integer." >&2
+    return 1
+  fi
+  local deadline=$((SECONDS + timeout_s))
+  local health_json="" ready_pattern='"ok"[[:space:]]*:[[:space:]]*true[[:space:]]*[,}]'
+  while (( SECONDS < deadline )); do
+    if health_json="$(fetch_daemon_health)" && [[ "$health_json" =~ $ready_pattern ]]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "[24hours] Daemon did not become healthy at ${HEALTH_URL} within ${timeout_s}s." >&2
+  return 1
+}
+
 do_status() {
   local d_pids=()
   local e_pids=()
@@ -429,13 +457,7 @@ do_status() {
   fi
 
   local health_json=""
-  if command -v curl >/dev/null 2>&1; then
-    local curl_args=(-fsS --max-time 1.5)
-    if [[ -n "${TWENTYFOUR_AUTH_TOKEN:-}" ]]; then
-      curl_args+=(-H "Authorization: Bearer ${TWENTYFOUR_AUTH_TOKEN}")
-    fi
-    health_json="$(curl "${curl_args[@]}" "$HEALTH_URL" 2>/dev/null || true)"
-  fi
+  health_json="$(fetch_daemon_health || true)"
 
   if [[ -n "$health_json" ]]; then
     echo "  Daemon API:    healthy (${HEALTH_URL})"
@@ -551,6 +573,7 @@ main() {
     echo "[24hours] systemd user service: ${cmd} ${SYSTEMD_UNIT}"
     systemctl --user "$cmd" -- "$SYSTEMD_UNIT"
     if [[ "$scope" == "all" && "$cmd" != "stop" ]]; then
+      wait_for_daemon_health || return 1
       do_start "ui" 0
     fi
     return

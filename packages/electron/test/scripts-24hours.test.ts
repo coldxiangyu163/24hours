@@ -50,6 +50,7 @@ function createFixtureRepo(): {
   writeFileSync(
     join(repoRoot, 'scripts', 'start-desktop.mjs'),
     `import { appendFileSync } from 'node:fs';
+if (process.env.STUB_LIFECYCLE_LOG) appendFileSync(process.env.STUB_LIFECYCLE_LOG, 'launcher\\n');
 appendFileSync(${JSON.stringify(startLogPath)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 process.exit(Number(process.env.STUB_START_EXIT ?? '0'));
 `,
@@ -68,7 +69,8 @@ exit 0
 
   // Every lifecycle test uses isolated process, network and user-service commands.
   writeStub(binDir, 'ps', 'exit 0');
-  writeStub(binDir, 'curl', 'exit 7');
+  writeStub(binDir, 'curl', `[[ "\${STUB_HEALTH_READY:-0}" == "1" ]] || exit 7
+printf '{"ok":true}\\n'`);
   writeStub(binDir, 'uname', 'printf "%s\\n" "${STUB_PLATFORM:-Linux}"');
   writeStub(binDir, 'systemctl', `
 printf '%s\\n' "$*" >> "$(dirname "$0")/../systemctl.log"
@@ -114,10 +116,14 @@ function runScript(
   return spawnSync('bash', [join(repoRoot, 'scripts', '24hours.sh'), ...args], {
     cwd: repoRoot,
     encoding: 'utf8',
+    timeout: 10_000,
     env: {
       ...process.env,
       PATH: `${binDir}:${process.env.PATH ?? ''}`,
       TWENTYFOUR_SYSTEMD_UNIT: '24hours-daemon.service',
+      TWENTYFOUR_SYSTEMD_HEALTH_TIMEOUT_S: '2',
+      STUB_HEALTH_READY: '0',
+      STUB_LIFECYCLE_LOG: '',
       STUB_SYSTEMD_PROPERTIES: '',
       STUB_SYSTEMD_EXIT: '0',
       STUB_PLATFORM: 'Linux',
@@ -303,6 +309,7 @@ describe('scripts/24hours.sh systemd user services and relative daemon paths', (
       const res = runScript(repoRoot, binDir, [cmd, ...scope], {
         TWENTYFOUR_SYSTEMD_UNIT: unit,
         STUB_SYSTEMD_PROPERTIES: systemdProperties(`${repoRoot}/./`, properties),
+        STUB_HEALTH_READY: cmd !== 'stop' && scope.length === 0 ? '1' : '0',
       });
       expect(res.status, res.stderr).toBe(0);
       const calls = readFileSync(systemdLogPath, 'utf8').trim().split('\n');
@@ -314,6 +321,57 @@ describe('scripts/24hours.sh systemd user services and relative daemon paths', (
         cmd !== 'stop' && scope.length === 0 ? '["--electron-only","--detach"]' : '',
       );
     }
+  });
+
+  it('waits for daemon health after systemd restart before launching Electron', () => {
+    const { repoRoot, binDir, startLogPath, systemdLogPath } = createFixtureRepo();
+    writeStub(binDir, 'curl', `
+log="$(dirname "$0")/../systemctl.log"
+[[ "$*" == *"Authorization: Bearer fixture-token"* && "$*" == *"http://127.0.0.1:1/api/health" ]] || exit 2
+case "$(grep -c '^health:' "$log" || true)" in
+  0) echo 'health:unreachable' >> "$log"; exit 7 ;;
+  1) echo 'health:unready' >> "$log"; printf '{"ok":false}\\n' ;;
+  *) echo 'health:ready' >> "$log"; printf '{"ok": true}\\n' ;;
+esac`);
+    const res = runScript(repoRoot, binDir, ['restart'], {
+      STUB_SYSTEMD_PROPERTIES: systemdProperties(repoRoot),
+      STUB_LIFECYCLE_LOG: systemdLogPath,
+      TWENTYFOUR_HOST: '127.0.0.1',
+      TWENTYFOUR_PORT: '1',
+      TWENTYFOUR_AUTH_TOKEN: 'fixture-token',
+      TWENTYFOUR_SYSTEMD_HEALTH_TIMEOUT_S: '5',
+    });
+    expect(res.status, res.stderr).toBe(0);
+    const events = readFileSync(systemdLogPath, 'utf8').trim().split('\n');
+    expect(events[0]).toMatch(/^--user show /);
+    expect(events.slice(1)).toEqual([
+      '--user restart -- 24hours-daemon.service',
+      'health:unreachable',
+      'health:unready',
+      'health:ready',
+      'launcher',
+    ]);
+    expect(readFileSync(startLogPath, 'utf8').trim()).toBe('["--electron-only","--detach"]');
+  });
+
+  it('fails without launching Electron when systemd daemon health times out', () => {
+    const { repoRoot, binDir, startLogPath, systemdLogPath } = createFixtureRepo();
+    writeStub(binDir, 'curl', `
+echo 'health:unreachable' >> "$(dirname "$0")/../systemctl.log"
+exit 7`);
+    const res = runScript(repoRoot, binDir, ['restart'], {
+      STUB_SYSTEMD_PROPERTIES: systemdProperties(repoRoot),
+      STUB_LIFECYCLE_LOG: systemdLogPath,
+      TWENTYFOUR_SYSTEMD_HEALTH_TIMEOUT_S: '1',
+    });
+    expect(res.status, res.stderr).toBe(1);
+    expect(res.stderr).toContain('Daemon did not become healthy');
+    expect(res.stderr).toContain('within 1s');
+    expect(readFileSync(startLogPath, 'utf8')).toBe('');
+    const events = readFileSync(systemdLogPath, 'utf8').trim().split('\n');
+    expect(events[1]).toBe('--user restart -- 24hours-daemon.service');
+    expect(events.length).toBeGreaterThan(2);
+    expect(events.slice(2).every((event) => event === 'health:unreachable')).toBe(true);
   });
 
   it.each([
