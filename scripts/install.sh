@@ -3,9 +3,10 @@ set -euo pipefail
 
 # Cross-platform GitHub Release installer for 24hours (Linux & macOS).
 # Artifact naming aligns with electron-builder.yml and .github/workflows/release.yml:
-#   - Linux: 24hours-<ver>-linux-<x64|arm64>.AppImage | .deb
-#   - macOS: 24hours-<ver>-mac-<arm64|x64>.dmg | .zip
-#   - Checksums: SHA256SUMS.txt
+#   - Linux AppImage: 24hours-<ver>-linux-<x86_64|arm64>.AppImage
+#   - Linux deb:      24hours-<ver>-linux-<amd64|arm64>.deb
+#   - macOS:          24hours-<ver>-mac-<arm64|x64>.dmg | .zip
+#   - Checksums:      SHA256SUMS.txt
 
 DEFAULT_REPO="coldxiangyu163/24hours"
 REPO="${TWENTYFOUR_REPO:-$DEFAULT_REPO}"
@@ -183,6 +184,21 @@ normalize_format() {
   fi
 }
 
+resolve_asset_arch() {
+  local target_os="$1"
+  local target_arch="$2"
+  local target_format="$3"
+  if [[ "$target_os" == "linux" && "$target_arch" == "x64" ]]; then
+    case "$target_format" in
+      AppImage) printf 'x86_64' ;;
+      deb) printf 'amd64' ;;
+      *) printf '%s' "$target_arch" ;;
+    esac
+  else
+    printf '%s' "$target_arch"
+  fi
+}
+
 validate_repo() {
   local slug="$1"
   if [[ ! "$slug" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$ ]] || [[ "$slug" == *".."* ]] || [[ "${slug#*/}" == "." ]]; then
@@ -286,6 +302,7 @@ validate_version "$VERSION"
 TARGET_OS="$(normalize_os "$OVERRIDE_OS")"
 TARGET_ARCH="$(normalize_arch "$OVERRIDE_ARCH")"
 TARGET_FORMAT="$(normalize_format "$TARGET_OS" "$FORMAT")"
+ASSET_ARCH="$(resolve_asset_arch "$TARGET_OS" "$TARGET_ARCH" "$TARGET_FORMAT")"
 
 if [[ -z "$INSTALL_DIR" ]]; then
   if [[ "$TARGET_OS" == "linux" && "$TARGET_FORMAT" == "AppImage" ]]; then
@@ -299,14 +316,14 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   if [[ "$VERSION" == "latest" ]]; then
     TAG="latest"
     RESOLVED_VERSION="<latest>"
-    ASSET_NAME="24hours-<version>-${TARGET_OS}-${TARGET_ARCH}.${TARGET_FORMAT}"
+    ASSET_NAME="24hours-<version>-${TARGET_OS}-${ASSET_ARCH}.${TARGET_FORMAT}"
     DOWNLOAD_URL="https://github.com/${REPO}/releases/download/<tag>/${ASSET_NAME}"
     CHECKSUMS_URL="https://github.com/${REPO}/releases/latest/download/SHA256SUMS.txt"
     RELEASE_API_URL="https://api.github.com/repos/${REPO}/releases/latest"
   else
     RESOLVED_VERSION="${VERSION#v}"
     TAG="v${RESOLVED_VERSION}"
-    ASSET_NAME="24hours-${RESOLVED_VERSION}-${TARGET_OS}-${TARGET_ARCH}.${TARGET_FORMAT}"
+    ASSET_NAME="24hours-${RESOLVED_VERSION}-${TARGET_OS}-${ASSET_ARCH}.${TARGET_FORMAT}"
     DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET_NAME}"
     CHECKSUMS_URL="https://github.com/${REPO}/releases/download/${TAG}/SHA256SUMS.txt"
     RELEASE_API_URL=""
@@ -344,7 +361,7 @@ else
   TAG="v${RESOLVED_VERSION}"
 fi
 
-ASSET_NAME="24hours-${RESOLVED_VERSION}-${TARGET_OS}-${TARGET_ARCH}.${TARGET_FORMAT}"
+ASSET_NAME="24hours-${RESOLVED_VERSION}-${TARGET_OS}-${ASSET_ARCH}.${TARGET_FORMAT}"
 DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET_NAME}"
 CHECKSUMS_URL="https://github.com/${REPO}/releases/download/${TAG}/SHA256SUMS.txt"
 
