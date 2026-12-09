@@ -10,35 +10,42 @@
 
 ---
 
-<!-- 视觉展示与 60~90 秒过夜自举 Demo 展示位
-素材发布后可直接替换为正式截图与录制文件：
-  - 桌面工作台主界面截图（多常驻 PTY 分屏 + 5 列看板 + Merge Gate 伴读栏）
-  - 60~90 秒真实过夜自举 Demo 视频 / GIF（inbox -> Dev -> 异构评审 -> Advisor -> SHA 绑定本地 Merge Gate -> Morning Digest 战报）
--->
+<p align="center">
+  <img src="docs/assets/demo-overnight-governance.gif" alt="24hours 完整闭环演示：常驻分屏终端、硬禁 git push 护栏、异构双审、SHA 绑定本地 Merge Gate、0-Token 巡检与 Morning Digest 战报" width="100%" />
+</p>
 
-> **界面预览与 60~90 秒真实过夜自举 Demo（展示位预留）**
-> - **桌面工作台总览**：常驻分屏终端（`Dev` / `Review A` / `Review B` / `Advisor`）、5 状态任务看板、并排**变更 / 文件 / 合并门禁**伴读栏，以及 11 套界面与终端联动主题。
-> - **60~90 秒过夜自举完整闭环**：
->   1. 将任务投入 `inbox`（手动建卡、`24h` CLI，或由 0-Token GitHub Issue / CI 巡检自动创建）。
->   2. `Dev` 在隔离 Git Worktree 中编码实现，并执行可复现的 `verifyCommands`。
->   3. 异构 `Review A` / `Review B` 针对精确 HEAD SHA 独立审查，`Advisor` 汇总裁决或介入争议升级。
->   4. 通过本地 **Merge Gate** 以精简技术型提交信息合入 `main`（所有 Agent 窗格永久硬禁 `git push`），并在次日通过 **Morning Digest**（`24h digest`）汇总交付战报。
+<details>
+<summary><strong>高清截图预览：工作台与 Merge Gate · 治理看板 · Morning Digest 战报 · 移动端远程 Web UI</strong></summary>
+
+<br />
+
+| 常驻分屏终端与 SHA 绑定 Merge Gate | 5 状态研发治理看板 |
+| :---: | :---: |
+| ![常驻分屏终端、硬禁 git push 护栏与 SHA 绑定 Merge Gate](docs/assets/workbench-panes-merge-gate.png) | ![研发治理看板：巡检发现、评审进度与待合并卡片](docs/assets/kanban-governance-board.png) |
+
+| Morning Digest 自治战报与 0-Token 巡检 | Opt-in 移动端远程 Web UI（Merge Gate） |
+| :---: | :---: |
+| ![Morning Digest 过夜交付战报与 0-Token 静默率](docs/assets/patrols-morning-digest.png) | <img src="docs/assets/mobile-web-merge-gate.png" alt="移动端响应式 Web UI 展示 SHA 绑定 Merge Gate 审批" width="240" /> |
+
+</details>
 
 ---
 
 ## 为什么选择 24hours？
 
-许多优秀工具定位为**平行会话驾驶舱**（如 Orca、Herdr、T3 Code），擅长在同一界面内并行启动与切换多个交互式编码会话。
+目前主流的多 Agent 编程工具大致分为两类：
+- **平行会话驾驶舱**（如 Orca、Herdr、T3 Code）：擅长在同一界面内并发启动、监控并手动切换多个交互会话。
+- **Push-first PR 车队平台**（如 Orchestrator.inc 与各类云端 PR 执行器）：擅长按任务拉起一次性 Worker，直接 `git push` 开 PR 并依托远端 GitHub CI / PR 评论完成迭代。
 
-**24hours** 聚焦于另一条核心路径：**端到端的自治交付治理闭环** —— 让多 Agent 研发小队能在无人盯屏甚至过夜状态下，安全地产出经过校验与异构审查的改动，同时守住本地合并与远端推送边界。
+**24hours** 刻意选择了另一条**零账号、零云中继、纯本地优先（Local-First）**的治理路线：在你的本机或私有 SSH 主机上维持一支**常驻分权小队**，环境级硬禁所有 Agent 推送远端，在本地完成确定性校验、异构双审与精确 SHA 合并门禁，把 `git push` 永久留给人类亲自确认。
 
-| 对比维度 | 平行会话驾驶舱（如 Orca / Herdr / T3 Code） | 24hours 研发小队治理工作台 |
-| --- | --- | --- |
-| 核心定位 | 多会话高效并行与人工快速切换 | 端到端交付治理闭环（`inbox` → `active` → `review` → `ready` → `done`） |
-| 质量保障 | 主要依赖人工逐个检查会话结果 | 异构单/双审（`single`、`dual_consensus`、`advisor_synthesizes`）+ 确定性 `verifyCommands` + 有界评审轮次 |
-| 合并与推送边界 | 由人或 Agent 直接执行 Git 操作 | SHA 绑定本地 **Merge Gate** + 推荐技术型提交信息生成与编辑；所有受管窗格硬禁 `git push` 与 `24h tasks pr` |
-| 无人值守监督 | 人工轮询或手动催促会话 | **0-Token 巡检**（输出哈希去重）+ 受保护的 **Advisor Watchdog** + **Draft Shield**（默认 15 秒人工输入防打断）+ **Morning Digest** |
-| 仓库复用与安全 | 本地会话级配置 | 声明式 [`.24hours/workspace.json`](examples/README.md) 蓝图与 fail-closed `repoConfigTrusted` 信任审核机制 |
+| 对比维度 | 平行会话驾驶舱（如 Orca / Herdr / T3 Code） | Push-first PR 车队（如 Orchestrator.inc） | 24hours 研发小队治理工作台 |
+| --- | --- | --- | --- |
+| 核心模型 | 多会话并发与人工快速切换 | 按任务拉起一次性 Worker，围绕远端 GitHub PR / CI 闭环 | **常驻固定角色小队**（`Dev` / `Review A` / `Review B` / `Advisor`）持续保留上下文并走本地状态机（`inbox` → `active` → `review` → `ready` → `done`） |
+| 账号、云与远端依赖 | 本地优先或可选云同步 | 移动端、远程主机与云端 Worker 依赖账号/中继；强绑定 GitHub PR 流程 | **100% 零账号、零云中继、零遥测**；无需 GitHub 远端亦可完整离线/内网运转（可选自托管 SSH 与 Cookie Web UI） |
+| 合并与推送安全边界 | 由人或 Agent 直接执行 Git 操作 | Worker 直接推送分支并创建/更新远端 PR | **环境级硬禁 `git push`**（PATH shim）+ SHA 绑定**本地 Merge Gate**；所有受管窗格双层永久禁 `git push` 与 `24h tasks pr` |
+| 评审与裁决机制 | 主要依赖人工逐个检查会话结果 | 自动化 PR Reviewer 评论与 CI 失败回流 | 确定性**异构单/双审**（`single`、`dual_consensus`、`advisor_synthesizes`）、有界轮次、Advisor 升级仲裁与 **Draft Shield**（15 秒人工输入保护） |
+| 适用场景与后台巡检 | 编程会话与人工触发 | 软件 PR 流水线与事件回流 | **编程 + 非编程多角色流水线通吃**（文档、编辑审校、研究等，经由 [`.24hours/workspace.json`](examples/README.md) 声明）+ **0-Token 巡检** + **Morning Digest** |
 
 ---
 
@@ -227,7 +234,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $daemon_toke
 24hours 立足于繁荣的开源生态，并在终端工艺、工作区交互与多 Agent 协作体验上深受以下优秀项目启发：
 
 - **[Ghostty](https://github.com/ghostty-org/ghostty)** — 在终端排版、配色协调与低延迟原生手感上的标杆实践。
-- **Herdr**、**Orca** 与 **T3 Code** — 在多 Agent 会话驾驶舱与 Worktree 工作流上的前沿探索，促使我们更清晰地聚焦研发治理闭环。
+- **Herdr**、**Orca**、**T3 Code** 与 **Orchestrator.inc** — 在多 Agent 会话驾驶舱、Worktree 体验与车队编排上的前沿探索，促使我们更清晰地聚焦零云端、纯本地优先的研发治理闭环。
 - **[xterm.js](https://github.com/xtermjs/xterm.js)** 与 **[node-pty](https://github.com/microsoft/node-pty)** — 可靠的终端仿真、无头屏幕快照回放与跨平台 PTY 会话基座。
 - 以及 Electron、SQLite、Vite 与各大编码 CLI 社区（`claude`、`codex`、`gemini`、`opencode`、`agy`、`omp`、`pi`）。
 

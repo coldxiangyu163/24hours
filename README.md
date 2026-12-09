@@ -10,35 +10,42 @@ English | [简体中文](README.zh-CN.md)
 
 ---
 
-<!-- Visual Showcase & 60–90s Overnight Self-Hosting Demo Slots
-Replace the callouts below with final captured assets once published:
-  - Desktop workspace screenshot (split persistent PTY panes + Kanban + Merge Gate companion drawer)
-  - 60–90s real overnight self-hosting demo video / GIF (inbox -> Dev -> heterogeneous Review -> Advisor -> SHA-bound local Merge Gate -> Morning Digest)
--->
+<p align="center">
+  <img src="docs/assets/demo-overnight-governance.gif" alt="24hours end-to-end walkthrough: split persistent PTY panes, hard git push guard, heterogeneous dual review, SHA-bound local Merge Gate, 0-token patrols, and Morning Digest" width="100%" />
+</p>
 
-> **Visual Showcase & 60–90s Overnight Self-Hosting Demo (Slots Reserved)**
-> - **Desktop Workbench Preview**: Split persistent terminal panes (`Dev` / `Review A` / `Review B` / `Advisor`), 5-column Kanban board, side-by-side **Changes / Files / Merge Gate** companion drawer, and 11 coordinated workspace + terminal themes.
-> - **60–90s Overnight Self-Hosting Walkthrough**:
->   1. Queue tasks into `inbox` (manually, via `24h`, or via a 0-token GitHub Issue / CI patrol).
->   2. `Dev` implements in an isolated Git worktree and runs deterministic `verifyCommands`.
->   3. Heterogeneous `Review A` / `Review B` inspect the exact HEAD SHA; `Advisor` synthesizes verdicts or resolves escalations.
->   4. Local **Merge Gate** merges onto `main` with a clean technical commit message (`git push` stays hard-blocked for all agent panes) and summarizes results in the **Morning Digest** (`24h digest`).
+<details>
+<summary><strong>Screenshots: Workbench & Merge Gate · Governance Kanban · Morning Digest · Mobile Web UI</strong></summary>
+
+<br />
+
+| Split Persistent PTY Panes & SHA-Bound Merge Gate | 5-State Governance Kanban Board |
+| :---: | :---: |
+| ![Split persistent PTY panes with hard git push guard and SHA-bound Merge Gate](docs/assets/workbench-panes-merge-gate.png) | ![Governance Kanban board with patrol findings, review verdicts, and ready-to-merge card](docs/assets/kanban-governance-board.png) |
+
+| Morning Digest & 0-Token Patrols | Opt-In Remote Mobile Web UI (Merge Gate) |
+| :---: | :---: |
+| ![Morning Digest autonomous delivery summary and 0-token patrol quiet rate](docs/assets/patrols-morning-digest.png) | <img src="docs/assets/mobile-web-merge-gate.png" alt="Mobile responsive Web UI showing SHA-bound Merge Gate approval" width="240" /> |
+
+</details>
 
 ---
 
 ## Why 24hours?
 
-Many developer tools excel as **parallel session cockpits** (such as Orca, Herdr, and T3 Code) — letting you run multiple interactive coding agents side by side in separate tabs or worktrees.
+Most multi-agent coding tools fall into two camps:
+- **Parallel session cockpits** (e.g. Orca, Herdr, T3 Code) — great for running and switching across many concurrent sessions manually.
+- **Push-first PR fleets** (e.g. Orchestrator.inc and cloud PR runners) — great for spawning ephemeral per-task workers that push feature branches straight to GitHub and iterate via remote PR/CI loops.
 
-**24hours** targets a different primary problem: **governed autonomous delivery end to end**, so a multi-agent squad can safely ship verified, reviewed work overnight without human babysitting or unguarded remote pushes.
+**24hours** takes a deliberately different, **zero-cloud, zero-account, local-first governance** approach: keep a **persistent role-isolated squad** running on your own machine or private SSH host, block remote `git push` unconditionally for every agent, verify and dual-review changes locally against the exact HEAD SHA, and let a human stay in sole control of pushing upstream.
 
-| Dimension | Parallel Session Cockpits (e.g. Orca / Herdr / T3 Code) | 24hours Governance Workbench |
-| --- | --- | --- |
-| Primary focus | Fast multi-session parallelism & manual switching | End-to-end governance loop (`inbox` → `active` → `review` → `ready` → `done`) |
-| Quality control | Operator inspects individual sessions | Heterogeneous single/dual review (`single`, `dual_consensus`, `advisor_synthesizes`) + deterministic `verifyCommands` + bounded review rounds |
-| Merge & push boundary | User or agent runs Git commands directly | SHA-bound local **Merge Gate** + clean merge commit generation/editing; `git push` and `24h tasks pr` hard-blocked in every managed pane |
-| Unattended supervision | Manual polling or per-session prompting | **0-Token Patrols** (hash-deduplicated) + guarded **Advisor Watchdog** + **Draft Shield** (default 15 s human typing guard) + **Morning Digest** |
-| Repo portability & safety | Local session setup | Declarative [`.24hours/workspace.json`](examples/README.md) blueprints with fail-closed `repoConfigTrusted` auditing |
+| Dimension | Parallel Session Cockpits (e.g. Orca / Herdr / T3 Code) | Push-First PR Fleets (e.g. Orchestrator.inc) | 24hours Governance Workbench |
+| --- | --- | --- | --- |
+| Primary model | Concurrent sessions & fast manual switching | Ephemeral per-task workers driving remote GitHub PR / CI loops | **Persistent role squad** (`Dev` / `Review A` / `Review B` / `Advisor`) in a local governance loop (`inbox` → `active` → `review` → `ready` → `done`) |
+| Accounts, cloud & remote dependency | Local-first or optional sync | Account/relay for mobile, remote hosts & cloud agents; GitHub PR-centric | **100% zero-account, zero-cloud, zero-telemetry**; works fully offline or on air-gapped/private repos (optional self-hosted SSH & Cookie Web UI) |
+| Merge & push safety | Operator or agent runs Git commands directly | Workers push branches and open/update remote PRs | **Hard `git push` isolation** (PATH shim) + SHA-bound **local Merge Gate**; `git push` & `24h tasks pr` permanently blocked in managed panes |
+| Review & arbitration | Operator inspects sessions manually | Automated PR reviewer comments & CI fix loops | Deterministic **heterogeneous single/dual review** (`single`, `dual_consensus`, `advisor_synthesizes`), bounded rounds, Advisor escalation & **Draft Shield** (15 s typing guard) |
+| Scope & background supervision | Coding sessions & manual prompts | Software PR pipelines & webhook reactions | **Code + non-coding workflows** (docs, editorial, research via [`.24hours/workspace.json`](examples/README.md)) + **0-Token Patrols** + **Morning Digest** |
 
 ---
 
@@ -227,7 +234,7 @@ For manual SSH port forwarding without opening a host firewall port, forward a l
 24hours builds on a rich open-source ecosystem and draws craft inspiration from projects pushing terminal ergonomics and multi-agent developer workflows forward:
 
 - **[Ghostty](https://github.com/ghostty-org/ghostty)** — terminal typography, color harmony, and low-latency native feel.
-- **Herdr**, **Orca**, and **T3 Code** — pioneering multi-agent session cockpits and worktree-centric developer UX that sharpened our focus on governance loops.
+- **Herdr**, **Orca**, **T3 Code**, and **Orchestrator.inc** — pioneering multi-agent session cockpits, worktree UX, and fleet orchestration that sharpened our focus on zero-cloud, local-first governance loops.
 - **[xterm.js](https://github.com/xtermjs/xterm.js)** and **[node-pty](https://github.com/microsoft/node-pty)** — reliable terminal emulation, headless screen snapshots, and cross-platform PTY sessions.
 - The broader Electron, SQLite, Vite, and coding CLI communities (`claude`, `codex`, `gemini`, `opencode`, `agy`, `omp`, `pi`).
 
