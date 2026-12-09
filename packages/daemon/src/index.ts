@@ -144,6 +144,7 @@ export {
   hasExplicitUuidSessionOnDisk,
   injectGitHooksPathEnv,
   formatAutomatedPtyPayload,
+  shouldBracketAutomatedPtyPayload,
   splitAutomatedPtyPayload,
   isSubstantiveNonEchoOutput,
   isTuiIdleStatusChromeLine,

@@ -89,14 +89,17 @@ import {
   DEFAULT_INLINE_AUTOMATED_MAX_BYTES,
   DEFAULT_INLINE_AUTOMATED_MAX_LINES,
   MAX_DEGRADED_POINTER_BYTES,
+  MAX_OMP_ECHOED_ENTER_RETRIES,
+  MAX_OMP_UNSEEN_ENTER_RETRIES,
   MAX_VERIFICATION_COALESCE_BYTES,
+  analyzeVerificationOutput,
   buildDegradedHandoffPointerPrompt,
   buildProactiveHandoffPointerPrompt,
   computePromptSubmitDelayMs,
   extractVisibleTextForVerification,
   formatAutomatedPtyPayload,
+  isOmpOrPiAdapter,
   isPotentialTuiStatusFragment,
-  isSubstantiveNonEchoOutput,
   persistHandoffFallbackFile,
   resolveHandoffFallbackFilePath,
   shouldOffloadAutomatedDeliveryToFile,
@@ -200,6 +203,7 @@ export {
   isSubstantiveNonEchoOutput,
   persistHandoffFallbackFile,
   resolveHandoffFallbackFilePath,
+  shouldBracketAutomatedPtyPayload,
   shouldOffloadAutomatedDeliveryToFile,
   splitAutomatedPtyPayload,
   type AutomatedSendOptions,
@@ -269,6 +273,9 @@ interface PendingDelivery {
   fallbackPath?: string;
   originalPending?: PendingDelivery;
   unacknowledgedReported?: boolean;
+  echoText?: string;
+  sawPromptEcho?: boolean;
+  echoContinuationTail?: string;
   onUpdate: (update: AutomatedSendUpdate) => void;
   onFallbackRetry?: (info: DeliveryFallbackRetryInfo) => void;
   onDeliveryUnacknowledged?: (info: DeliveryUnacknowledgedInfo) => void;
@@ -296,7 +303,12 @@ interface ActiveInputCleanup {
 interface DeliveryVerificationState {
   pending: PendingDelivery;
   proc: NodePty.IPty;
+  adapterId: string;
   attempt: 'primary' | 'fallback';
+  startExplicitActivitySeq: number;
+  enterRetryCount: number;
+  sawPromptEcho: boolean;
+  echoContinuationTail: string;
   fallbackPath?: string;
   echoReference: string;
   timer: NodeJS.Timeout;
@@ -2344,6 +2356,23 @@ export class PtyManager {
     if (session.activeWrite || session.activeSubmitPending || session.activeInputCleanup) {
       // Unconditionally suppress pty_activity idle->working flips while paste/settle/cleanup
       // is in flight before Enter; explicit OSC/hook and interactive trust prompt detection remain active.
+      // Track prompt echo & cross-chunk wrapped tail while waiting to submit so post-Enter
+      // verification knows whether the prompt is already buffered inside the TUI input box.
+      const inFlightPending = session.activeWrite?.pending ?? session.activeSubmitPending;
+      if (inFlightPending?.echoText && !withinResizeGrace) {
+        const extracted = extractVisibleTextForVerification(chunk);
+        if (extracted) {
+          const analysis = analyzeVerificationOutput(
+            extracted,
+            inFlightPending.echoText,
+            inFlightPending.echoContinuationTail ?? '',
+          );
+          if (analysis.matchedEcho) {
+            inFlightPending.sawPromptEcho = true;
+            inFlightPending.echoContinuationTail = analysis.nextContinuationTail;
+          }
+        }
+      }
       suppressedPasteEcho = true;
     } else if (session.deliveryVerification) {
       if (withinResizeGrace) {
@@ -3496,7 +3525,11 @@ export class PtyManager {
     // A new automated delivery supersedes any prior post-submit verification window.
     this.clearDeliveryVerification(session);
 
-    const payload = formatAutomatedPtyPayload(deliveryText, bracketedPasteEnabled);
+    pending.echoText = deliveryText;
+    pending.sawPromptEcho = false;
+    pending.echoContinuationTail = '';
+
+    const payload = formatAutomatedPtyPayload(deliveryText, bracketedPasteEnabled, adapterId);
     const chunkBytes = this.resolveAutomatedWriteChunkBytes(adapterId);
     const chunks = splitAutomatedPtyPayload(payload, chunkBytes);
     let submitDelayMs: number | undefined;
@@ -3995,9 +4028,23 @@ export class PtyManager {
       return false;
     }
 
-    const isSubstantive = isSubstantiveNonEchoOutput(extracted, verification.echoReference);
-    if (!isSubstantive) {
-      // Non-substantive (echo or idle status chrome). Keep buffering briefly ONLY if this is an
+    const analysis = analyzeVerificationOutput(
+      extracted,
+      verification.echoReference,
+      verification.echoContinuationTail,
+    );
+    if (!analysis.substantive) {
+      if (analysis.matchedEcho) {
+        verification.sawPromptEcho = true;
+        verification.echoContinuationTail = analysis.nextContinuationTail;
+        if (verification.coalesceTimer) {
+          clearTimeout(verification.coalesceTimer);
+          verification.coalesceTimer = undefined;
+        }
+        verification.pendingChunkBuf = '';
+        return false;
+      }
+      // Non-substantive idle status chrome. Keep buffering briefly ONLY if this is an
       // un-terminated potential status fragment (e.g. `tokens:` waiting for ` 12,345`), otherwise reset.
       if (isPotentialTuiStatusFragment(combinedRaw, extracted)) {
         verification.pendingChunkBuf = combinedRaw;
@@ -4059,7 +4106,19 @@ export class PtyManager {
     }
 
     const extracted = extractVisibleTextForVerification(buffered);
-    if (!extracted || !isSubstantiveNonEchoOutput(extracted, verification.echoReference)) {
+    if (!extracted) {
+      return;
+    }
+    const analysis = analyzeVerificationOutput(
+      extracted,
+      verification.echoReference,
+      verification.echoContinuationTail,
+    );
+    if (!analysis.substantive) {
+      if (analysis.matchedEcho) {
+        verification.sawPromptEcho = true;
+        verification.echoContinuationTail = analysis.nextContinuationTail;
+      }
       return;
     }
 
@@ -4098,7 +4157,12 @@ export class PtyManager {
     const verification: DeliveryVerificationState = {
       pending,
       proc,
+      adapterId,
       attempt,
+      startExplicitActivitySeq,
+      enterRetryCount: 0,
+      sawPromptEcho: Boolean(pending.sawPromptEcho),
+      echoContinuationTail: pending.echoContinuationTail ?? '',
       fallbackPath: pending.fallbackPath,
       echoReference: echoText,
       timer: undefined as unknown as NodeJS.Timeout,
@@ -4132,14 +4196,28 @@ export class PtyManager {
       const buffered = verification.pendingChunkBuf;
       verification.pendingChunkBuf = '';
       const extracted = extractVisibleTextForVerification(buffered);
-      if (extracted && isSubstantiveNonEchoOutput(extracted, verification.echoReference)) {
-        this.clearDeliveryVerification(session);
-        this.promotePtyActivityWorkingIfEligible(session, Date.now());
-        return;
+      if (extracted) {
+        const analysis = analyzeVerificationOutput(
+          extracted,
+          verification.echoReference,
+          verification.echoContinuationTail,
+        );
+        if (analysis.substantive) {
+          this.clearDeliveryVerification(session);
+          this.promotePtyActivityWorkingIfEligible(session, Date.now());
+          return;
+        }
+        if (analysis.matchedEcho) {
+          verification.sawPromptEcho = true;
+          verification.echoContinuationTail = analysis.nextContinuationTail;
+        }
       }
     }
     session.deliveryVerification = undefined;
 
+    if (session.explicitActivitySeq !== verification.startExplicitActivitySeq) {
+      return;
+    }
     const status = session.state.status;
     if (status === 'exited' || status === 'working') {
       return;
@@ -4149,7 +4227,12 @@ export class PtyManager {
     }
     if (verification.pending.respectDraftShield) {
       const draftWaitMs = this.store.getWorkspaceScalars(session.workspaceId)?.draftWaitMs ?? 15_000;
-      if (getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs) > 0) {
+      const nowMs = Date.now();
+      if (
+        getDraftShieldRemainingMs(session.state.lastHumanInputAt, draftWaitMs, nowMs) > 0 ||
+        (typeof session.state.draftProtectedUntil === 'string' &&
+          Date.parse(session.state.draftProtectedUntil) > nowMs)
+      ) {
         return;
       }
     }
@@ -4162,6 +4245,42 @@ export class PtyManager {
       return;
     }
 
+    if (isOmpOrPiAdapter(verification.adapterId)) {
+      if (verification.attempt === 'primary') {
+        const echoedOffloadPointer =
+          verification.sawPromptEcho && Boolean(verification.fallbackPath);
+        const maxEnterRetries = echoedOffloadPointer
+          ? MAX_OMP_ECHOED_ENTER_RETRIES
+          : MAX_OMP_UNSEEN_ENTER_RETRIES;
+        if (verification.enterRetryCount < maxEnterRetries) {
+          this.dispatchEnterRetry(session, verification);
+          return;
+        }
+        if (echoedOffloadPointer) {
+          const original = verification.pending.originalPending ?? verification.pending;
+          const paneName = this.store.getPane(session.paneId)?.name ?? session.state.name;
+          this.reportDeliveryUnacknowledged(
+            session,
+            original,
+            verification.fallbackPath,
+            `Automated delivery ${original.handoffId} was not acknowledged by pane "${paneName}" (${session.paneId}) after ${verification.enterRetryCount} bounded Enter retry attempts (${verification.fallbackPath}).`,
+          );
+          return;
+        }
+        this.dispatchDegradedFallback(session, verification);
+        return;
+      }
+
+      if (verification.sawPromptEcho && verification.enterRetryCount < MAX_OMP_UNSEEN_ENTER_RETRIES) {
+        this.dispatchEnterRetry(session, verification);
+        return;
+      }
+
+      const original = verification.pending.originalPending ?? verification.pending;
+      this.reportDeliveryUnacknowledged(session, original, verification.fallbackPath);
+      return;
+    }
+
     if (verification.attempt === 'primary') {
       this.dispatchDegradedFallback(session, verification);
       return;
@@ -4169,6 +4288,61 @@ export class PtyManager {
 
     const original = verification.pending.originalPending ?? verification.pending;
     this.reportDeliveryUnacknowledged(session, original, verification.fallbackPath);
+  }
+
+  /**
+   * Sends a single bounded `\r` submit nudge for `omp`/`pi` panes whose prompt remained
+   * unacknowledged (e.g. swallowed Enter after autocomplete dismissal or composer render lag),
+   * avoiding duplicate prompt concatenation while re-arming post-submit verification.
+   */
+  private dispatchEnterRetry(
+    session: PaneSession,
+    verification: DeliveryVerificationState,
+  ): void {
+    const original = verification.pending.originalPending ?? verification.pending;
+    try {
+      verification.proc.write('\r');
+    } catch (err) {
+      const msg = `Failed to send bounded Enter retry for ${original.handoffId} to pane ${session.paneId}: ${String(err)}`;
+      this.reportDeliveryUnacknowledged(session, original, verification.fallbackPath, msg);
+      return;
+    }
+    session.lastPromptSubmitAtMs = Date.now();
+    session.lastResizeAfterSubmit = false;
+
+    if (
+      this.stopped ||
+      session.removing ||
+      session.ptyProcess !== verification.proc ||
+      session.explicitActivitySeq !== verification.startExplicitActivitySeq ||
+      session.state.status === 'exited' ||
+      session.state.status === 'working' ||
+      (!verification.pending.allowWhenBlocked &&
+        isPaneBlockedForAutomatedDelivery(session.state.status))
+    ) {
+      return;
+    }
+
+    const nextVerification: DeliveryVerificationState = {
+      pending: verification.pending,
+      proc: verification.proc,
+      adapterId: verification.adapterId,
+      attempt: verification.attempt,
+      startExplicitActivitySeq: verification.startExplicitActivitySeq,
+      enterRetryCount: verification.enterRetryCount + 1,
+      sawPromptEcho: verification.sawPromptEcho,
+      echoContinuationTail: '',
+      fallbackPath: verification.fallbackPath,
+      echoReference: verification.echoReference,
+      timer: undefined as unknown as NodeJS.Timeout,
+      pendingChunkBuf: '',
+    };
+    const timer = setTimeout(() => {
+      this.handleDeliveryVerificationTimeout(session, nextVerification);
+    }, this.deliveryVerifyMs);
+    timer.unref();
+    nextVerification.timer = timer;
+    session.deliveryVerification = nextVerification;
   }
 
   private dispatchDegradedFallback(

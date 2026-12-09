@@ -64,11 +64,18 @@ const MODAL_TRUST_DISCLAIMER_RE =
   /^(?:(?:claude(?:\s+code)?|codex|gemini(?:\s+cli)?|opencode|antigravity|trusting\s+this\s+(?:folder|project|directory))\s+(?:may|can|will|allows?)\s+|accessing\s+(?:workspace|folder|directory|project)\s*:)/i;
 
 export const PURE_CLOCK_RE = /^\d{1,2}:\d{2}(?::\d{2})?$/;
-export const PUA_ICON_RE = /[\uE000-\uF8FF]/g;
+export const PUA_ICON_RE = /[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]/gu;
+const HAS_PUA_ICON_RE = /[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]/u;
 export const BOX_DRAWING_NO_PIPE_RE = /[\u2500-\u2501\u2504-\u257F]/g;
 export const LEADING_ASSISTANT_BULLET_RE = /^[●•◆◇]\s/;
-const LEADING_TUI_FOOTER_GLYPH_RE = /^[⏵▸▹▶›»⏸⏱⚡💡ⓘℹ\s]+/;
-const TRAILING_TUI_FOOTER_GLYPH_RE = /[⏵▸▹▶›»⏸⏱⚡💡ⓘℹ\s]+$/;
+// Decorative glyphs used in interactive TUI footers/status bars (never assistant bullets `●`/`•`).
+const TUI_FOOTER_GLYPH_CLASS =
+  '⏵▸▹▶›»⏸⏱⚡💡ⓘℹ◉◎○◌◐◑◒◓⬢⎇⑂◫⟲↻⤵⤴⚙\u{1F4C1}\u{1F333}\u{1FA99}\u{1F4B2}\u{1F4BE}\u{1F465}\u{1F9E0}\uFE0F';
+const LEADING_TUI_FOOTER_GLYPH_RE = new RegExp(`^[${TUI_FOOTER_GLYPH_CLASS}\\s]+`, 'u');
+const TRAILING_TUI_FOOTER_GLYPH_RE = new RegExp(`[${TUI_FOOTER_GLYPH_CLASS}\\s]+$`, 'u');
+const HAS_TUI_BRANCH_ICON_RE = /[\u2442\u2387\u{1F4C1}\u{1F333}]/u;
+const HAS_TUI_MODEL_OR_PROVIDER_ICON_RE = /[\u25C9\u25CE\u25CB\u25CC\u25D0-\u25D3\u2B22\u26A1]/u;
+const STANDALONE_TUI_BRAND_ICON_RE = /^π$/u;
 
 const TUI_TIP_LINE_RE =
   /^tip:\s+.*(?:(?:^|\s)\/[a-z][a-z0-9_-]*\b|\b(?:ctrl|alt|cmd|meta|opt|shift)\s*\+|\b(?:shift\+tab|esc(?:ape)?)\b|\?\s+for\b|--[a-z][a-z0-9-]*|\b(?:shortcuts|plan mode|auto-accept|approval mode)\b)/i;
@@ -84,7 +91,7 @@ const RESETS_IN_RE =
   /^(?:resets?|renews?|refreshes?)\s+(?:in\s+)?\d+\s*[dhms](?:\s*\d+\s*[dhms])*$/i;
 const BARE_TELEMETRY_PREFIX_RE =
   /^(?:context(?:\s+left)?|ctx|tokens?|quota|usage|limit|resets?(?:\s+in)?|cost|spend)\s*:$/i;
-const COMPOUND_DURATION_RE = /^\d+\s*[dh]\s*\d+\s*[hm](?:\s*\d+\s*[ms])?$/i;
+const COMPOUND_DURATION_RE = /^(?:\d+\s*[dh]\s*\d+\s*[hm](?:\s*\d+\s*[ms])?|\d+\s*m\s*\d+\s*s)$/i;
 
 const STRONG_MODE_SEGMENT_RE =
   /^(?:accept[- ]edits?(?:\s+on|\s+off)?|accepting\s+edits?|auto[- ]accept(?:\s+edits?)?(?:\s+on|\s+off)?|auto[- ]approve(?:\s+on|\s+off)?|auto[- ]edit(?:\s+on|\s+off)?|review[- ]edits?|ask[- ]before[- ]edits?|bypass\s+permissions(?:\s+on|\s+off)?|dangerously\s+skip\s+permissions|full[- ]auto|yolo(?:\s+mode)?|plan\s+mode(?:\s+on|\s+off)?|normal\s+mode|edit\s+mode|build\s+mode|agent\s+mode|ask\s+mode|default\s+mode|safe\s+mode|no\s+sandbox|sandbox(?:\s+on|\s+off)?|workspace-write|read-only|danger-full-access)$/i;
@@ -171,15 +178,17 @@ const NAMED_METRIC_LABEL_TOKENS = new Set([
 
 const METRIC_PCT_TOKEN_RE = /^[~≈]?\d+(?:\.\d+)?%$/;
 const METRIC_SCALED_RATIO_TOKEN_RE =
-  /^[~≈]?(?:\d+(?:[.,]\d+)?[kKmMbB]\/\d+(?:[.,]\d+)?[kKmMbB]?|\d+(?:[.,]\d+)?\/\d+(?:[.,]\d+)?[kKmMbB])$/;
+  /^[~≈]?(?:\d+(?:[.,]\d+)?[kKmMbB]\/\d+(?:[.,]\d+)?[kKmMbB]?|\d+(?:[.,]\d+)?%?\/\d+(?:[.,]\d+)?[kKmMbB])$/;
 const METRIC_PLAIN_RATIO_TOKEN_RE = /^[~≈]?\d+(?:[.,]\d+)?\/\d+(?:[.,]\d+)?$/;
 const METRIC_KM_TOKEN_RE = /^[~≈↑↓↗↘]?\d+(?:[.,]\d+)?[kKmMbB]$/;
 const METRIC_DURATION_TOKEN_RE = /^\d+[dhms](?:\d+[dhms])*$/i;
 const METRIC_COST_TOKEN_RE = /^\$\d+(?:\.\d+)?$/;
 const METRIC_BAR_TOKEN_RE = /^[█▓▒░▆▅▄▃▂▁■□▪▫▰▱↑↓↗↘←→~≈-]+$/;
 const METRIC_PLAIN_INT_RE = /^[↑↓]?\d{1,3}(?:,\d{3})*$/;
+const SUPPORTING_PROVIDER_SEGMENT_RE =
+  /^(?:chatgpt(?:\s+(?:plus|pro|team|enterprise))?|openai|anthropic|claude\s+(?:pro|max|api|code)|google(?:\s+(?:ai|cloud|gemini))?|vertex(?:\s+ai)?|bedrock|aws\s+bedrock|(?:github\s+)?copilot|openrouter|groq|xai|deepseek|moonshot|zhipu|minimax|mistral|ollama|lm\s*studio|azure(?:\s+openai)?|fireworks|together|cerebras|antigravity|\(sub\))$/i;
 const SUPPORTING_BRANCH_OR_PATH_RE =
-  /^(?:~\/[^\s]{0,80}|\/[^\s]{1,80}|[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+){0,3}\*?)(?:\s*\([a-zA-Z0-9._/@-]+\*?\))?$/;
+  /^(?:~(?:\/[^\s]{0,220})?|\/[^\s]{1,220}|[A-Za-z]:\\[^\s]{0,220}|(?:…|\.\.\.)\/[^\s]{1,220}|[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+){0,4}\*?)(?:\s*\([a-zA-Z0-9._/@-]+\*?\)|\s+(?:[+*~?!±↑↓]\d*|[+-]\d+)){0,4}$/;
 
 function isMetricLabelToken(rawToken: string): { isLabel: boolean; isNamedMetric: boolean } {
   const cleaned = rawToken.replace(/:$/, '').toLowerCase();
@@ -199,7 +208,7 @@ function isQuotaOrMetricSegment(segment: string): boolean {
   if (BARE_TELEMETRY_PREFIX_RE.test(segment)) return true;
   const unwrapped = segment
     .replace(/\(([^()]*)\)/g, ' $1 ')
-    .replace(/(\d(?:[.,]\d+)?[kKmMbB]?)\s*\/\s*(\d(?:[.,]\d+)?[kKmMbB]?)/g, '$1/$2')
+    .replace(/(\d(?:[.,]\d+)?(?:[kKmMbB]|%)?)\s*\/\s*(\d(?:[.,]\d+)?[kKmMbB]?)/g, '$1/$2')
     .replace(/\s+/g, ' ')
     .trim();
   if (!unwrapped) return false;
@@ -255,15 +264,26 @@ function isShortcutHintSegment(segment: string): boolean {
   return parts.length > 0 && parts.every((part) => SHORTCUT_HINT_RE.test(part));
 }
 
-export type StatusSegmentKind = 'strong' | 'model' | 'effort' | 'mode' | 'branch' | 'none';
+export type StatusSegmentKind =
+  | 'strong'
+  | 'model'
+  | 'effort'
+  | 'mode'
+  | 'provider'
+  | 'branch'
+  | 'icon'
+  | 'none';
 
 export function classifyTuiStatusSegment(rawSegment: string): StatusSegmentKind {
-  const segment = rawSegment
+  const trimmedRaw = rawSegment.trim();
+  if (!trimmedRaw) return 'none';
+  const segment = trimmedRaw
     .replace(LEADING_TUI_FOOTER_GLYPH_RE, '')
     .replace(TRAILING_TUI_FOOTER_GLYPH_RE, '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!segment) return 'none';
+  if (!segment) return 'icon';
+  if (STANDALONE_TUI_BRAND_ICON_RE.test(segment)) return 'icon';
 
   // Check trailing parenthesized chrome hint, e.g. `bypass permissions on (shift+tab to cycle)`
   const parenMatch = /^(.+?)\s*\(([^()]+)\)$/.exec(segment);
@@ -298,6 +318,7 @@ export function classifyTuiStatusSegment(rawSegment: string): StatusSegmentKind 
   if (MODEL_NAME_SEGMENT_RE.test(segment)) return 'model';
   if (SUPPORTING_EFFORT_SEGMENT_RE.test(segment)) return 'effort';
   if (SUPPORTING_MODE_SEGMENT_RE.test(segment)) return 'mode';
+  if (SUPPORTING_PROVIDER_SEGMENT_RE.test(segment)) return 'provider';
   if (SUPPORTING_BRANCH_OR_PATH_RE.test(segment)) return 'branch';
   return 'none';
 }
@@ -305,15 +326,17 @@ export function classifyTuiStatusSegment(rawSegment: string): StatusSegmentKind 
 /**
  * Recognizes non-substantive TUI idle bottom-bar / footer / status redraws across interactive
  * Agent CLIs (shortcut hints, Tip lines, mode/model/effort footers, quota/context/token/countdown
- * bars, and Nerd-Font/PUA status cells) while never matching genuine assistant output.
+ * bars, omp Unicode/NerdFont status lines, and Nerd-Font/PUA status cells) while never matching
+ * genuine assistant output.
  */
 export function isTuiIdleStatusChromeLine(cleanedLine: string): boolean {
   const trimmed = cleanedLine.trim();
   if (!trimmed) return false;
   if (LEADING_ASSISTANT_BULLET_RE.test(trimmed)) return false;
 
-  const hadPuaIcon = PUA_ICON_RE.test(trimmed);
-  PUA_ICON_RE.lastIndex = 0;
+  const hadPuaIcon = HAS_PUA_ICON_RE.test(trimmed);
+  const hadBranchIcon = HAS_TUI_BRANCH_ICON_RE.test(trimmed);
+  const hadModelOrProviderIcon = HAS_TUI_MODEL_OR_PROVIDER_ICON_RE.test(trimmed);
 
   const stripped = trimmed
     .replace(BOX_DRAWING_NO_PIPE_RE, ' ')
@@ -346,13 +369,29 @@ export function isTuiIdleStatusChromeLine(cleanedLine: string): boolean {
   if (kinds.length === 1) {
     const only = kinds[0]!;
     if (only === 'strong') return true;
-    return hadPuaIcon && (only === 'model' || only === 'effort' || only === 'mode' || only === 'branch');
+    if (
+      hadPuaIcon &&
+      (only === 'model' ||
+        only === 'effort' ||
+        only === 'mode' ||
+        only === 'provider' ||
+        only === 'branch')
+    ) {
+      return true;
+    }
+    if (only === 'branch' && hadBranchIcon) return true;
+    if ((only === 'model' || only === 'provider') && hadModelOrProviderIcon) return true;
+    return false;
   }
 
   if (kinds.includes('strong')) return true;
   const hasModel = kinds.includes('model');
   const hasEffortOrMode = kinds.includes('effort') || kinds.includes('mode');
-  return hasModel && hasEffortOrMode;
+  const hasProvider = kinds.includes('provider');
+  if (hasModel && (hasEffortOrMode || hasProvider)) return true;
+  if ((hadPuaIcon || hadModelOrProviderIcon) && (hasModel || hasProvider)) return true;
+  if ((hadPuaIcon || hadBranchIcon) && kinds.includes('branch')) return true;
+  return false;
 }
 
 function unwrapClosedBoxLine(rawLine: string): { text: string; isBoxed: boolean } | null {
