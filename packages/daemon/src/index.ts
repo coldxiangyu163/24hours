@@ -103,6 +103,7 @@ export {
   ScrollbackBuffer,
   RESIZE_REDRAW_GRACE_MS,
   isTerminalProtocolResponse,
+  classifyPtyWaitingRecovery,
   detectInteractivePromptWaiting,
   collapseCarriageReturns,
   ensureCliShim,

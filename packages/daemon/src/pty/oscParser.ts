@@ -5,6 +5,16 @@ export interface OscStatusSignal {
   detail?: string;
 }
 
+export interface OscFeedResult {
+  signals: OscStatusSignal[];
+  /**
+   * Raw substring strictly following the last recognized status OSC sequence in the current
+   * chunk (excluding any incomplete carried trailing OSC prefix). Empty when no status OSC
+   * matched or no visible bytes followed the last recognized status OSC.
+   */
+  trailingRawAfterLastSignal: string;
+}
+
 const OSC_PATTERN = /\x1b\](\d+);([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
 const DEC_PRIVATE_MODE_PATTERN = /\x1b\[\?([0-9;]+)([hl])/g;
 const INCOMPLETE_DEC_PRIVATE_MODE_TAIL_RE = /\x1b(?:\[(?:\?[0-9;]*)?)?$/;
@@ -197,9 +207,13 @@ export class OscStreamParser {
   private carry = '';
 
   feed(chunk: string): OscStatusSignal[] {
-    if (!chunk) return [];
+    return this.feedWithTrailing(chunk).signals;
+  }
+
+  feedWithTrailing(chunk: string): OscFeedResult {
+    if (!chunk) return { signals: [], trailingRawAfterLastSignal: '' };
     if (this.carry.length === 0 && chunk.indexOf('\x1b') === -1) {
-      return [];
+      return { signals: [], trailingRawAfterLastSignal: '' };
     }
     const input = this.carry ? this.carry + chunk : chunk;
     this.carry = '';
@@ -207,6 +221,7 @@ export class OscStreamParser {
     const signals: OscStatusSignal[] = [];
     OSC_PATTERN.lastIndex = 0;
     let lastMatchEnd = 0;
+    let lastSignalEndInInput = -1;
     let match: RegExpExecArray | null;
 
     while ((match = OSC_PATTERN.exec(input)) !== null) {
@@ -222,19 +237,31 @@ export class OscStreamParser {
       } else if (code === 777) {
         signal = parseOsc777Payload(payload);
       }
-      if (signal) signals.push(signal);
+      if (signal) {
+        signals.push(signal);
+        lastSignalEndInInput = lastMatchEnd;
+      }
     }
 
     // Preserve any incomplete trailing OSC sequence for the next chunk (bounded to 512 bytes)
+    const remainderStart = lastMatchEnd;
     const remainder = lastMatchEnd === 0 ? input : input.slice(lastMatchEnd);
+    let carryStartInInput = input.length;
     const escIdx = remainder.lastIndexOf('\x1b]');
     if (escIdx !== -1 && remainder.length - escIdx <= 512) {
       this.carry = detachSlicedString(remainder.slice(escIdx));
+      carryStartInInput = remainderStart + escIdx;
     } else if (remainder.endsWith('\x1b')) {
       this.carry = '\x1b';
+      carryStartInInput = input.length - 1;
     }
 
-    return signals;
+    const trailingRawAfterLastSignal =
+      lastSignalEndInInput >= 0 && lastSignalEndInInput < carryStartInInput
+        ? input.slice(lastSignalEndInInput, carryStartInInput)
+        : '';
+
+    return { signals, trailingRawAfterLastSignal };
   }
 
   reset(): void {
