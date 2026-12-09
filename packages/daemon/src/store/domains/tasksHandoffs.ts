@@ -856,6 +856,46 @@ export function getLatestAdvisorWatchdogWakeAt(
   return row?.wake_at ?? undefined;
 }
 
+export function getLatestNonWatchdogHandoffId(
+  ctx: StoreContext,
+  workspaceId: string,
+  watchdogMessagePrefix: string,
+): string | undefined {
+  const row = ctx.stmt(
+      `SELECT id
+       FROM handoffs
+       WHERE workspace_id = ?
+         AND NOT (
+           from_role = 'daemon'
+           AND kind = 'patrol_wake'
+           AND to_role = 'advisor'
+           AND substr(message, 1, ?) = ?
+         )
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT 1`,
+    )
+    .get(workspaceId, watchdogMessagePrefix.length, watchdogMessagePrefix) as
+    | { id: string }
+    | undefined;
+  return row?.id;
+}
+
+export function getLatestNonWatchdogTaskEventId(
+  ctx: StoreContext,
+  workspaceId: string,
+): string | undefined {
+  const row = ctx.stmt(
+      `SELECT id
+       FROM task_events
+       WHERE workspace_id = ?
+         AND COALESCE(actor, '') != 'advisor-watchdog'
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT 1`,
+    )
+    .get(workspaceId) as { id: string } | undefined;
+  return row?.id;
+}
+
 export function countHandoffsSince(
   ctx: StoreContext,
   workspaceId: string,

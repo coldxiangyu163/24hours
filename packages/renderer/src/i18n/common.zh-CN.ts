@@ -33,6 +33,7 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'fmt.handoffKind.review_request': '请求评审',
   'fmt.handoffKind.review_feedback': '修改意见',
   'fmt.handoffKind.review_approved': '评审通过',
+  'fmt.handoffKind.advisor_report': '顾问汇报',
   'fmt.handoffKind.advisor_escalation': '升级顾问',
   'fmt.handoffKind.advisor_guidance': '顾问意见',
   'fmt.handoffKind.human_note': '人工备注',

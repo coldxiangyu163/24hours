@@ -52,7 +52,9 @@ export {
   type RepoWorkspaceInspection,
 } from './store/repoConfig.js';
 export {
+  ADVISOR_WATCHDOG_ESCALATION_ALERT_FINGERPRINT_PREFIX,
   PANE_PERMISSION_ALERT_FINGERPRINT_PREFIX,
+  getAdvisorWatchdogEscalationAlertFingerprint,
   getPanePermissionAlertFingerprint,
   type CreateAlertRecordInput,
   type CreateHandoffRecordInput,
@@ -502,6 +504,21 @@ export class DaemonStore {
     return tasksHandoffs.getLatestAdvisorWatchdogWakeAt(this.ctx, workspaceId, messagePrefix);
   }
 
+  getLatestNonWatchdogHandoffId(
+    workspaceId: string,
+    watchdogMessagePrefix: string,
+  ): string | undefined {
+    return tasksHandoffs.getLatestNonWatchdogHandoffId(
+      this.ctx,
+      workspaceId,
+      watchdogMessagePrefix,
+    );
+  }
+
+  getLatestNonWatchdogTaskEventId(workspaceId: string): string | undefined {
+    return tasksHandoffs.getLatestNonWatchdogTaskEventId(this.ctx, workspaceId);
+  }
+
   countHandoffsSince(
     workspaceId: string,
     kind: HandoffKind,
@@ -659,6 +676,10 @@ export class DaemonStore {
     kinds?: readonly AlertKind[],
   ): Alert[] {
     return patrolsAlertsWebhooks.acknowledgeAlertsByTask(this.ctx, workspaceId, taskId, kinds);
+  }
+
+  acknowledgeAlertsByFingerprint(workspaceId: string, fingerprint: string): Alert[] {
+    return patrolsAlertsWebhooks.acknowledgeAlertsByFingerprint(this.ctx, workspaceId, fingerprint);
   }
 
   acknowledgePanePermissionAlerts(workspaceId: string, paneId: string): Alert[] {

@@ -682,7 +682,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
             deliveryMode?: string;
           };
           const target = mockPanes.find((p) => p.paneId === body.toPaneId);
-          const escalated = body.kind === 'advisor_escalation' || body.toPaneId === 'p-adv';
+          const escalated = body.kind === 'advisor_escalation';
           const hasAdvisorPane = mockPanes.some((p) => p.role === 'advisor');
           const queueRequested =
             body.queueIfStopped === true || body.deliveryMode === 'queue_if_stopped';
@@ -1396,6 +1396,86 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       kind: 'review_request',
       message: 'Ready for round 2',
       waitForIdle: true,
+    });
+
+    requests = [];
+    const devReportRes = await execCli(
+      ['handoff', 'advisor', 'Dev', 'done', 'and', 'verified', '--task', 'task-1'],
+      {
+        TWENTYFOUR_API_URL: baseUrl,
+        [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+        [HOOK_ENV_VARS.PANE_ID]: 'p-dev',
+        [HOOK_ENV_VARS.PANE_ROLE]: 'dev',
+      },
+    );
+    expect(devReportRes.code).toBe(0);
+    expect(devReportRes.stdout).toContain('kind=advisor_report');
+    expect(devReportRes.stdout).not.toContain('ESCALATED_TO_ADVISOR');
+    const devReportReq = requests.find(
+      (r) => r.pathname === '/api/workspaces/ws-1/tasks/task-1/handoff',
+    );
+    expect(devReportReq?.body).toMatchObject({
+      fromPaneId: 'p-dev',
+      toPaneId: 'p-adv',
+      kind: 'advisor_report',
+      message: 'Dev done and verified',
+    });
+
+    requests = [];
+    const reviewReportRes = await execCli(
+      ['handoff', 'advisor', 'Review', 'approved', 'for', 'task-1', '--task', 'task-1'],
+      {
+        TWENTYFOUR_API_URL: baseUrl,
+        [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+        [HOOK_ENV_VARS.PANE_ID]: 'p-rev',
+        [HOOK_ENV_VARS.PANE_ROLE]: 'review',
+      },
+    );
+    expect(reviewReportRes.code).toBe(0);
+    expect(reviewReportRes.stdout).toContain('kind=advisor_report');
+    expect(reviewReportRes.stdout).not.toContain('ESCALATED_TO_ADVISOR');
+    const reviewReportReq = requests.find(
+      (r) => r.pathname === '/api/workspaces/ws-1/tasks/task-1/handoff',
+    );
+    expect(reviewReportReq?.body).toMatchObject({
+      fromPaneId: 'p-rev',
+      toPaneId: 'p-adv',
+      kind: 'advisor_report',
+      message: 'Review approved for task-1',
+    });
+
+    requests = [];
+    const explicitEscRes = await execCli(
+      [
+        'handoff',
+        'advisor',
+        'Scope',
+        'conflict',
+        'needs',
+        'decision',
+        '--task',
+        'task-1',
+        '--kind',
+        'advisor_escalation',
+      ],
+      {
+        TWENTYFOUR_API_URL: baseUrl,
+        [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+        [HOOK_ENV_VARS.PANE_ID]: 'p-dev',
+        [HOOK_ENV_VARS.PANE_ROLE]: 'dev',
+      },
+    );
+    expect(explicitEscRes.code).toBe(0);
+    expect(explicitEscRes.stdout).toContain('kind=advisor_escalation');
+    expect(explicitEscRes.stdout).toContain('ESCALATED_TO_ADVISOR');
+    const explicitEscReq = requests.find(
+      (r) => r.pathname === '/api/workspaces/ws-1/tasks/task-1/handoff',
+    );
+    expect(explicitEscReq?.body).toMatchObject({
+      fromPaneId: 'p-dev',
+      toPaneId: 'p-adv',
+      kind: 'advisor_escalation',
+      message: 'Scope conflict needs decision',
     });
 
     requests = [];

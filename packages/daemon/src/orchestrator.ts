@@ -875,6 +875,10 @@ export class Orchestrator {
       effectiveMessage = `[Advisor Escalation] Task "${task.title}" (${task.id}): ${req.message}\n${languageReminder}`;
     } else if (capExceeded) {
       effectiveMessage = `[Escalation R${reviewRound}/${maxRounds}] Task "${task.title}" (${task.id}) exceeded max review rounds (${maxRounds}). Original handoff: ${req.message}\n${languageReminder}`;
+    } else if (effectiveKind === 'advisor_report') {
+      effectiveMessage = req.message.includes(languageReminder)
+        ? req.message
+        : `${req.message}\n${languageReminder}`;
     } else {
       effectiveMessage = req.message;
     }

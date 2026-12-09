@@ -47,6 +47,12 @@ export function getPanePermissionAlertFingerprint(paneId: string): string {
   return `${PANE_PERMISSION_ALERT_FINGERPRINT_PREFIX}${paneId}`;
 }
 
+export const ADVISOR_WATCHDOG_ESCALATION_ALERT_FINGERPRINT_PREFIX = 'advisor_watchdog_stalled:';
+
+export function getAdvisorWatchdogEscalationAlertFingerprint(workspaceId: string): string {
+  return `${ADVISOR_WATCHDOG_ESCALATION_ALERT_FINGERPRINT_PREFIX}${workspaceId}`;
+}
+
 export interface CreateAlertRecordInput {
   workspaceId: string;
   kind: AlertKind;

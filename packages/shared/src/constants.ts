@@ -60,6 +60,7 @@ export const DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS = 600 as const;
 export const MIN_ADVISOR_WATCHDOG_COOLDOWN_SECONDS = 60 as const;
 export const MAX_ADVISOR_WATCHDOG_COOLDOWN_SECONDS = 86_400 as const;
 export const DEFAULT_ADVISOR_WATCHDOG_SILENCE_MS = 60_000 as const;
+export const DEFAULT_ADVISOR_WATCHDOG_MAX_INEFFECTIVE_WAKES = 3 as const;
 
 /** OSC code used for structured pane status signaling (compatible with Herdr OSC 7501). */
 export const OSC_STATUS_CODE = 7501 as const;
@@ -132,6 +133,7 @@ export const HANDOFF_KINDS = [
   'review_request',
   'review_feedback',
   'review_approved',
+  'advisor_report',
   'advisor_escalation',
   'advisor_guidance',
   'human_note',

@@ -35,7 +35,7 @@ import {
 import { resolveCliAttachments, type CliCommandContext } from './context.js';
 
 function inferHandoffKind(toPane: PaneRuntimeState, fromRole?: string): HandoffKind {
-  if (toPane.role === 'advisor') return 'advisor_escalation';
+  if (toPane.role === 'advisor') return 'advisor_report';
   if (toPane.role === 'review') return 'review_request';
   if (fromRole === 'review') return 'review_feedback';
   if (fromRole === 'advisor') return 'advisor_guidance';

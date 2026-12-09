@@ -472,6 +472,21 @@ export function acknowledgeAlertsByTask(
   return rows.map((row) => mapAlert(row));
 }
 
+export function acknowledgeAlertsByFingerprint(
+  ctx: StoreContext,
+  workspaceId: string,
+  fingerprint: string,
+): Alert[] {
+  const now = new Date().toISOString();
+  const rows = ctx.stmt(
+      `UPDATE alerts SET acknowledged = 1, acknowledged_at = ?
+       WHERE workspace_id = ? AND fingerprint = ? AND acknowledged = 0
+       RETURNING *`,
+    )
+    .all(now, workspaceId, fingerprint) as Row[];
+  return rows.map((row) => mapAlert(row));
+}
+
 export function acknowledgePanePermissionAlerts(
   ctx: StoreContext,
   workspaceId: string,

@@ -31,6 +31,7 @@ export const COMMON_EN = {
   'fmt.handoffKind.review_request': 'Review Req',
   'fmt.handoffKind.review_feedback': 'Feedback',
   'fmt.handoffKind.review_approved': 'Approved',
+  'fmt.handoffKind.advisor_report': 'Advisor Report',
   'fmt.handoffKind.advisor_escalation': 'Escalation',
   'fmt.handoffKind.advisor_guidance': 'Advisor Note',
   'fmt.handoffKind.human_note': 'Human Note',

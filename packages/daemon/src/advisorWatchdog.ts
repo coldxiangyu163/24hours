@@ -1,6 +1,7 @@
 import {
   DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+  DEFAULT_ADVISOR_WATCHDOG_MAX_INEFFECTIVE_WAKES,
   DEFAULT_ADVISOR_WATCHDOG_SILENCE_MS,
   DEFAULT_DRAFT_WAIT_MS,
   DEFAULT_MAX_REVIEW_ROUNDS,
@@ -20,7 +21,11 @@ import {
 } from '@24hours/shared';
 import type { Orchestrator } from './orchestrator.js';
 import type { PtyManager } from './ptyManager.js';
-import type { DaemonStore } from './store.js';
+import {
+  ADVISOR_WATCHDOG_ESCALATION_ALERT_FINGERPRINT_PREFIX,
+  getAdvisorWatchdogEscalationAlertFingerprint,
+  type DaemonStore,
+} from './store.js';
 
 export const ADVISOR_WATCHDOG_MESSAGE_PREFIX = '[Advisor Watchdog]';
 
@@ -61,6 +66,7 @@ export type AdvisorWatchdogSkipReason =
   | 'no_actionable_tasks'
   | 'team_working'
   | 'human_blocked_alert'
+  | 'ineffective_wake_cap_reached'
   | 'delivery_deferred'
   | 'delivery_failed';
 
@@ -80,6 +86,7 @@ export type AdvisorWatchdogTickResult =
       advisorPaneId?: string;
       blockingPaneIds?: string[];
       handoff?: HandoffEvent;
+      alert?: Alert;
       error?: string;
     };
 
@@ -93,13 +100,126 @@ export interface AdvisorWatchdogOptions {
   now?: () => number;
   /** Minimum continuous silence required for the Advisor pane before waking (default `60_000`ms). */
   silenceThresholdMs?: number;
-  /** Optional callback invoked when Guard 6 auto-acknowledges stale blocking alerts. */
+  /** Max consecutive ineffective `patrol_wake` deliveries for the same stalled state before raising a deduplicated `human_input_needed` alert (default `3`). */
+  maxIneffectiveWakes?: number;
+  /** Optional callback invoked when the watchdog creates an escalation alert. */
+  onAlertCreated?: (workspaceId: string, alert: Alert) => void;
+  /** Optional callback invoked when Guard 6 auto-acknowledges stale blocking alerts or updates an escalation alert. */
   onAlertUpdated?: (workspaceId: string, alert: Alert) => void;
 }
 
 interface WorkspaceTimerEntry {
   intervalMs: number;
   timer: NodeJS.Timeout;
+}
+
+interface WatchdogProgressSnapshot {
+  latestNonWatchdogHandoffId?: string;
+  latestNonWatchdogTaskEventId?: string;
+  maxHumanInputMs?: number;
+  maxNonAdvisorOutputMs?: number;
+}
+
+interface IneffectiveWakeState {
+  blockingSignature: string;
+  progressSnapshot: WatchdogProgressSnapshot;
+  consecutiveCount: number;
+  escalated: boolean;
+}
+
+function computeMaxTimestampMs(
+  values: readonly (number | undefined)[],
+): number | undefined {
+  let max: number | undefined;
+  for (const val of values) {
+    if (val !== undefined && (max === undefined || val > max)) {
+      max = val;
+    }
+  }
+  return max;
+}
+
+function computeMaxHumanInputMs(paneStates: readonly PaneRuntimeState[]): number | undefined {
+  return computeMaxTimestampMs(paneStates.map((pane) => parseTimestampMs(pane.lastHumanInputAt)));
+}
+
+function computeMaxNonAdvisorOutputMs(
+  paneStates: readonly PaneRuntimeState[],
+  advisorPaneId: string,
+): number | undefined {
+  return computeMaxTimestampMs(
+    paneStates
+      .filter((pane) => pane.paneId !== advisorPaneId && pane.role !== 'advisor')
+      .map((pane) => parseTimestampMs(pane.lastOutputAt)),
+  );
+}
+
+function computeBlockingSignature(
+  actionableTasks: readonly Task[],
+  paneStates: readonly PaneRuntimeState[],
+  selectedAdvisor: PaneRuntimeState,
+): string {
+  const taskPart = actionableTasks.map((task) => [
+    task.id,
+    task.status,
+    task.assignedPaneId ?? '',
+    task.reviewRound,
+    task.verifiedSha ?? '',
+    task.reviewedSha ?? '',
+    task.mergedSha ?? '',
+    task.conclusion ?? '',
+    task.updatedAt,
+    task.metadata?.escalatedToAdvisor === true ? 1 : 0,
+    task.metadata?.needsHumanReview === true ? 1 : 0,
+  ]);
+  const otherPanesPart = paneStates
+    .filter((pane) => pane.paneId !== selectedAdvisor.paneId)
+    .slice()
+    .sort((a, b) => a.paneId.localeCompare(b.paneId))
+    .map((pane) => [
+      pane.paneId,
+      pane.role,
+      pane.status,
+      pane.stalled ? 1 : 0,
+      pane.activeTaskId ?? '',
+      pane.restartCount,
+      pane.startedAt ?? '',
+    ]);
+  const advisorPart = [
+    selectedAdvisor.paneId,
+    selectedAdvisor.restartCount,
+    selectedAdvisor.startedAt ?? '',
+  ];
+  return JSON.stringify({ tasks: taskPart, panes: otherPanesPart, advisor: advisorPart });
+}
+
+function hasProgressSinceLastWake(
+  prev: IneffectiveWakeState,
+  blockingSignature: string,
+  current: WatchdogProgressSnapshot,
+): boolean {
+  if (prev.blockingSignature !== blockingSignature) return true;
+  if (prev.progressSnapshot.latestNonWatchdogHandoffId !== current.latestNonWatchdogHandoffId) {
+    return true;
+  }
+  if (prev.progressSnapshot.latestNonWatchdogTaskEventId !== current.latestNonWatchdogTaskEventId) {
+    return true;
+  }
+  if (
+    current.maxHumanInputMs !== undefined &&
+    (prev.progressSnapshot.maxHumanInputMs === undefined ||
+      current.maxHumanInputMs > prev.progressSnapshot.maxHumanInputMs)
+  ) {
+    return true;
+  }
+  if (
+    current.maxNonAdvisorOutputMs !== undefined &&
+    (prev.progressSnapshot.maxNonAdvisorOutputMs === undefined ||
+      current.maxNonAdvisorOutputMs > prev.progressSnapshot.maxNonAdvisorOutputMs)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function parseTimestampMs(value: string | undefined): number | undefined {
@@ -229,9 +349,12 @@ export class AdvisorWatchdog {
   private readonly schedulerEnabled: boolean;
   private readonly now: () => number;
   private readonly silenceThresholdMs: number;
+  private readonly maxIneffectiveWakes: number;
+  private readonly onAlertCreated?: (workspaceId: string, alert: Alert) => void;
   private readonly onAlertUpdated?: (workspaceId: string, alert: Alert) => void;
   private readonly timers = new Map<string, WorkspaceTimerEntry>();
   private readonly lastWakeAtMs = new Map<string, number>();
+  private readonly ineffectiveWakeState = new Map<string, IneffectiveWakeState>();
   private readonly inFlight = new Set<string>();
   private stopped = false;
 
@@ -245,6 +368,11 @@ export class AdvisorWatchdog {
       0,
       options.silenceThresholdMs ?? DEFAULT_ADVISOR_WATCHDOG_SILENCE_MS,
     );
+    this.maxIneffectiveWakes =
+      options.maxIneffectiveWakes !== undefined && Number.isFinite(options.maxIneffectiveWakes)
+        ? Math.max(1, Math.floor(options.maxIneffectiveWakes))
+        : DEFAULT_ADVISOR_WATCHDOG_MAX_INEFFECTIVE_WAKES;
+    this.onAlertCreated = options.onAlertCreated;
     this.onAlertUpdated = options.onAlertUpdated;
   }
 
@@ -263,6 +391,7 @@ export class AdvisorWatchdog {
     }
     this.timers.clear();
     this.lastWakeAtMs.clear();
+    this.ineffectiveWakeState.clear();
   }
 
   syncWorkspace(workspace: WorkspaceConfig): void {
@@ -295,6 +424,7 @@ export class AdvisorWatchdog {
   removeWorkspace(workspaceId: string): void {
     this.clearWorkspaceTimer(workspaceId);
     this.lastWakeAtMs.delete(workspaceId);
+    this.ineffectiveWakeState.delete(workspaceId);
   }
 
   hasTimer(workspaceId: string): boolean {
@@ -311,6 +441,45 @@ export class AdvisorWatchdog {
 
   getLastWakeAtMs(workspaceId: string): number | undefined {
     return this.lastWakeAtMs.get(workspaceId);
+  }
+
+  getIneffectiveWakeCount(workspaceId: string): number {
+    return this.ineffectiveWakeState.get(workspaceId)?.consecutiveCount ?? 0;
+  }
+
+  private captureProgressSnapshot(
+    workspaceId: string,
+    paneStates: readonly PaneRuntimeState[],
+    advisorPaneId: string,
+  ): WatchdogProgressSnapshot {
+    const latestNonWatchdogHandoffId =
+      typeof this.store.getLatestNonWatchdogHandoffId === 'function'
+        ? this.store.getLatestNonWatchdogHandoffId(workspaceId, ADVISOR_WATCHDOG_MESSAGE_PREFIX)
+        : undefined;
+    const latestNonWatchdogTaskEventId =
+      typeof this.store.getLatestNonWatchdogTaskEventId === 'function'
+        ? this.store.getLatestNonWatchdogTaskEventId(workspaceId)
+        : undefined;
+    return {
+      latestNonWatchdogHandoffId,
+      latestNonWatchdogTaskEventId,
+      maxHumanInputMs: computeMaxHumanInputMs(paneStates),
+      maxNonAdvisorOutputMs: computeMaxNonAdvisorOutputMs(paneStates, advisorPaneId),
+    };
+  }
+
+  private resetIneffectiveWakeState(workspaceId: string): void {
+    const hadState = this.ineffectiveWakeState.delete(workspaceId);
+    if (!hadState) return;
+    if (typeof this.store.acknowledgeAlertsByFingerprint === 'function') {
+      const acked = this.store.acknowledgeAlertsByFingerprint(
+        workspaceId,
+        getAdvisorWatchdogEscalationAlertFingerprint(workspaceId),
+      );
+      for (const alert of acked) {
+        this.onAlertUpdated?.(workspaceId, alert);
+      }
+    }
   }
 
   async tickAll(): Promise<AdvisorWatchdogTickResult[]> {
@@ -395,8 +564,17 @@ export class AdvisorWatchdog {
     const openTaskIds = new Set(openTasksById.keys());
 
     let hasBlockingAlert = false;
+    const hasTrackedIneffectiveState = this.ineffectiveWakeState.has(workspaceId);
     for (const alert of candidates) {
       if (alert.kind === 'human_input_needed') {
+        if (
+          hasTrackedIneffectiveState &&
+          alert.fingerprint?.startsWith(ADVISOR_WATCHDOG_ESCALATION_ALERT_FINGERPRINT_PREFIX)
+        ) {
+          // Handled explicitly by the ineffective-wake cap guard so progress/human input can
+          // reset the stall episode cleanly and repeated ticks report `ineffective_wake_cap_reached`.
+          continue;
+        }
         if (!alert.paneId) {
           // Workspace-level or gitManager (merge conflict / worktree cleanup) alert: always blocks.
           hasBlockingAlert = true;
@@ -544,6 +722,16 @@ export class AdvisorWatchdog {
       }
 
       const paneStates = this.ptyManager.listWorkspacePaneStates(workspaceId);
+      const observedHumanInputMs = computeMaxHumanInputMs(paneStates);
+      const trackedBeforeGuards = this.ineffectiveWakeState.get(workspaceId);
+      if (
+        trackedBeforeGuards &&
+        observedHumanInputMs !== undefined &&
+        (trackedBeforeGuards.progressSnapshot.maxHumanInputMs === undefined ||
+          observedHumanInputMs > trackedBeforeGuards.progressSnapshot.maxHumanInputMs)
+      ) {
+        this.resetIneffectiveWakeState(workspaceId);
+      }
       const runningAdvisors = paneStates.filter(
         (pane) => pane.role === 'advisor' && this.isPaneAlive(pane),
       );
@@ -631,6 +819,7 @@ export class AdvisorWatchdog {
       }
 
       if (!selectedAdvisor || actionableTasks.length === 0) {
+        this.resetIneffectiveWakeState(workspaceId);
         return {
           outcome: 'skipped',
           workspaceId,
@@ -658,6 +847,7 @@ export class AdvisorWatchdog {
       });
 
       if (workingAssociatedPanes.length > 0) {
+        this.resetIneffectiveWakeState(workspaceId);
         return {
           outcome: 'skipped',
           workspaceId,
@@ -665,6 +855,25 @@ export class AdvisorWatchdog {
           advisorPaneId: selectedAdvisor.paneId,
           blockingPaneIds: workingAssociatedPanes.map((pane) => pane.paneId),
         };
+      }
+
+      // Detect new task/pane progress or human input since the last watchdog wake and reset count
+      const blockingSignature = computeBlockingSignature(
+        actionableTasks,
+        paneStates,
+        selectedAdvisor,
+      );
+      const progressSnapshot = this.captureProgressSnapshot(
+        workspaceId,
+        paneStates,
+        selectedAdvisor.paneId,
+      );
+      const prevIneffectiveState = this.ineffectiveWakeState.get(workspaceId);
+      if (
+        prevIneffectiveState &&
+        hasProgressSinceLastWake(prevIneffectiveState, blockingSignature, progressSnapshot)
+      ) {
+        this.resetIneffectiveWakeState(workspaceId);
       }
 
       // Guard 6: Skip while live unacknowledged human-blocking alerts still require intervention
@@ -677,8 +886,49 @@ export class AdvisorWatchdog {
         };
       }
 
-      // All 6 guards passed -> send guarded patrol_wake handoff to Advisor
+      // Guard 7: Cap consecutive ineffective patrol_wake deliveries for the same stalled signature
+      // and escalate once via a fingerprint-deduplicated human_input_needed alert.
       const primaryTask = actionableTasks[0]!;
+      const activeIneffectiveState = this.ineffectiveWakeState.get(workspaceId);
+      if (
+        activeIneffectiveState &&
+        activeIneffectiveState.consecutiveCount >= this.maxIneffectiveWakes
+      ) {
+        if (!activeIneffectiveState.escalated) {
+          const fingerprint = getAdvisorWatchdogEscalationAlertFingerprint(workspaceId);
+          const { alert, created } = this.store.upsertUnacknowledgedAlertByFingerprint({
+            workspaceId,
+            kind: 'human_input_needed',
+            severity: 'warning',
+            title: `Advisor watchdog stalled: ${workspace.name}`,
+            message: `Advisor (${selectedAdvisor.name}) received ${activeIneffectiveState.consecutiveCount} consecutive watchdog wake(s) with no task or pane progress (${actionableTasks.length} actionable task(s), e.g. ${formatTaskRef(primaryTask)}: ${primaryTask.title}). Auto-wake paused until human input or new progress.`,
+            paneId: selectedAdvisor.paneId,
+            taskId: primaryTask.id,
+            fingerprint,
+          });
+          if (created) {
+            this.onAlertCreated?.(workspaceId, alert);
+          } else {
+            this.onAlertUpdated?.(workspaceId, alert);
+          }
+          activeIneffectiveState.escalated = true;
+          return {
+            outcome: 'skipped',
+            workspaceId,
+            reason: 'ineffective_wake_cap_reached',
+            advisorPaneId: selectedAdvisor.paneId,
+            alert,
+          };
+        }
+        return {
+          outcome: 'skipped',
+          workspaceId,
+          reason: 'ineffective_wake_cap_reached',
+          advisorPaneId: selectedAdvisor.paneId,
+        };
+      }
+
+      // All guards passed -> send guarded patrol_wake handoff to Advisor
       const idleInProgressPanes = this.findIdleInProgressPanes(
         actionableTasks,
         paneStates,
@@ -738,6 +988,12 @@ export class AdvisorWatchdog {
 
       if (!this.stopped && this.store.getWorkspaceScalars(workspaceId)) {
         this.lastWakeAtMs.set(workspaceId, nowMs);
+        this.ineffectiveWakeState.set(workspaceId, {
+          blockingSignature,
+          progressSnapshot,
+          consecutiveCount: (activeIneffectiveState?.consecutiveCount ?? 0) + 1,
+          escalated: false,
+        });
       }
 
       try {

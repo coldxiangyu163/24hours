@@ -60,7 +60,9 @@ export {
 } from './digest.js';
 export {
   DaemonStore,
+  ADVISOR_WATCHDOG_ESCALATION_ALERT_FINGERPRINT_PREFIX,
   PANE_PERMISSION_ALERT_FINGERPRINT_PREFIX,
+  getAdvisorWatchdogEscalationAlertFingerprint,
   getPanePermissionAlertFingerprint,
   inspectRepoWorkspaceConfig,
   type RepoWorkspaceFile,
