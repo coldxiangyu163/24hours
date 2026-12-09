@@ -8,14 +8,14 @@ export const SETTINGS_EN = {
   'settings.tab.general': 'General',
   'settings.tab.shortcuts': 'Shortcuts',
   'settings.tab.workspaces': 'Workspaces',
-  'settings.tab.adapters': 'Agent CLIs',
-  'settings.tab.daemon': 'Daemon & Remote',
+  'settings.tab.adapters': 'Local CLIs',
+  'settings.tab.daemon': 'Service & Remote',
   'settings.tab.webhooks': 'Webhooks',
   'settings.tab.squad': 'Squad & Roles',
   'settings.tab.policy': 'Policy & Merge',
-  'settings.status.daemonLive': 'Daemon live',
-  'settings.status.daemonReconnecting': 'Daemon reconnecting',
-  'settings.status.daemonOffline': 'Daemon offline',
+  'settings.status.daemonLive': 'Service online',
+  'settings.status.daemonReconnecting': 'Service reconnecting',
+  'settings.status.daemonOffline': 'Service offline',
   'settings.discardDialogTitle': 'Discard unsaved changes?',
   'settings.discardDialogDesc': 'You have unsaved changes in {section}. Discard them to continue.',
   'settings.discardDialogConfirm': 'Discard changes',
@@ -40,7 +40,7 @@ export const SETTINGS_EN = {
   'settings.workspaces.activeBadge': 'Active',
   'settings.workspaces.copyPathTitle': 'Click to copy: {path}',
   'settings.workspaces.copied': 'Copied',
-  'settings.workspaces.worktreePill': 'Worktree',
+  'settings.workspaces.worktreePill': 'Isolated',
   'settings.workspaces.mergeShort.human': 'Human only',
   'settings.workspaces.mergeShort.advisor': 'Advisor',
   'settings.workspaces.mergeShort.either': 'Human / Advisor',
@@ -68,7 +68,7 @@ export const SETTINGS_EN = {
   'settings.workspaces.noMatchesReset': 'Reset filter',
   'settings.workspaces.deleteDialogTitle': 'Remove Workspace',
   'settings.workspaces.deleteDialogDesc':
-    'Remove "{name}" from 24hours? Its panes, tasks, and patrol schedules will be removed from the daemon database. Your local Git files will not be deleted.',
+    'Remove "{name}" from 24hours? Its panes, tasks, and patrol schedules will be removed from 24hours local records. Your local Git files will not be deleted.',
   'settings.workspaces.deleteDialogRunningWarning':
     'Warning: {count} active Agent pane(s) are currently running in this workspace and will be stopped immediately. ',
   'settings.workspaces.deleteConfirm': 'Remove Workspace',
@@ -145,22 +145,22 @@ export const SETTINGS_EN = {
     'Automatically lifts low-contrast ANSI foreground colors. Default: Off (1:1).',
   'settings.general.terminalMinContrastOff': 'Off',
   'settings.general.resetTerminalMinContrast': 'Reset minimum contrast to Off',
-  'settings.general.terminalRenderer': 'Terminal Renderer',
+  'settings.general.terminalRenderer': 'Terminal Drawing Mode',
   'settings.general.terminalRendererHint':
-    'Choose how terminal text is drawn. Auto uses WebGL on macOS, Linux, and Windows HiDPI displays (125% and above), and falls back to ClearType DOM rendering on low-DPI (100%) Windows screens.',
+    'Choose how terminal text is drawn. Auto uses hardware acceleration on macOS, Linux, and Windows HiDPI displays (125% and above), and falls back to compatibility mode on 100% Windows screens.',
   'settings.general.terminalRendererAuto': 'Auto',
-  'settings.general.terminalRendererWebgl': 'WebGL',
-  'settings.general.terminalRendererDom': 'DOM',
+  'settings.general.terminalRendererWebgl': 'Hardware (WebGL)',
+  'settings.general.terminalRendererDom': 'Compatibility (DOM)',
   'settings.general.desktopShortcuts': 'Desktop & Shortcuts',
   'settings.general.minimizeToTray': 'Minimize to tray on close',
   'settings.general.minimizeToTrayHint':
-    'Keep the daemon, patrols, and live agent panes running in the system tray.',
+    'Keep the background service, patrols, and live agent panes running in the system tray.',
   'settings.general.trayEnabledToast': 'Minimize to tray enabled (24/7 mode)',
   'settings.general.trayDisabledToast': 'Window close will quit app',
   'settings.general.trayErrorToast': 'Failed to update tray preference',
   'settings.general.suspendInTray': 'Low-memory tray mode',
   'settings.general.suspendInTrayHint':
-    'Release the renderer window after 30s hidden in tray to save ~250 MB RAM while keeping daemon, panes, patrols, and notifications running.',
+    'Release interface memory after 30s hidden in tray to save ~250 MB RAM while keeping the background service, panes, patrols, and notifications running.',
   'settings.general.suspendEnabledToast': 'Low-memory tray mode enabled (suspends UI after 30s hidden)',
   'settings.general.suspendDisabledToast': 'Low-memory tray mode disabled (keeps UI warm in background)',
   'settings.general.suspendErrorToast': 'Failed to update low-memory tray mode',
@@ -172,18 +172,18 @@ export const SETTINGS_EN = {
   'settings.general.launchAtLoginErrorToast': 'Failed to update launch-at-login preference',
   'settings.general.shortcutsAndVersion': 'Keyboard Shortcuts & Version',
   'settings.general.shortcutsHint':
-    'View global hotkeys, terminal bindings, and runtime build info.',
+    'View global hotkeys, terminal bindings, and app version.',
   'settings.general.keyboardShortcuts': 'Keyboard Shortcuts',
   'settings.general.version': '24hours v{version}',
   'settings.general.advancedPerf': 'Advanced performance & compatibility',
-  'settings.general.summaryRenderer': 'Renderer: {mode}',
+  'settings.general.summaryRenderer': 'Drawing: {mode}',
   'settings.general.summaryTraySuspendOn': 'Tray sleep: On',
   'settings.general.summaryTraySuspendOff': 'Tray sleep: Off',
   'settings.general.summaryTraySuspendPaused': 'Tray sleep: Paused',
 
   // Shortcuts section
   'settings.shortcuts.subtitle':
-    'Click any shortcut keycap to rebind. Terminal PTY control keys and reserved system shortcuts stay protected.',
+    'Click any shortcut keycap to rebind. Terminal control shortcuts and reserved system shortcuts stay protected.',
   'settings.shortcuts.searchPlaceholder': 'Filter shortcuts by command or key…',
   'settings.shortcuts.clearSearch': 'Clear filter',
   'settings.shortcuts.resetAll': 'Reset all to defaults',
@@ -207,9 +207,9 @@ export const SETTINGS_EN = {
   'settings.shortcuts.errorMissingModifier':
     'Include the primary modifier ({mod}) so normal typing and terminal input are never interrupted.',
   'settings.shortcuts.errorCtrlOnMac':
-    'Ctrl chords are reserved for terminal PTYs on macOS. Use ⌘ instead.',
+    'Ctrl chords are reserved for terminal control shortcuts on macOS. Use ⌘ instead.',
   'settings.shortcuts.errorTerminalConflict':
-    'Reserved for terminal PTY control keys (such as Ctrl+C/D/Z/L/R). Combine with Shift or Alt instead.',
+    'Reserved for terminal control shortcuts (such as Ctrl+C/D/Z/L/R). Combine with Shift or Alt instead.',
   'settings.shortcuts.errorSystemReserved':
     'Reserved by the browser or desktop window manager and cannot be reassigned.',
   'settings.shortcuts.errorFixedShortcut':
@@ -219,48 +219,48 @@ export const SETTINGS_EN = {
 
   // Policy & Merge section
   'settings.policy.subtitle':
-    'Manage worktree isolation, merge authority and verification for {name}.',
+    'Manage isolated task directories, merge authority, and verification for {name}.',
   'settings.policy.workspaceGit': 'Workspace & Git',
   'settings.policy.workspaceName': 'Workspace Name',
   'settings.policy.defaultBranch': 'Default Target Branch',
-  'settings.policy.worktreeIsolation': 'Worktree Isolation',
+  'settings.policy.worktreeIsolation': 'Isolated Task Directories',
   'settings.policy.worktreeIsolationHint':
-    'Isolate coding panes in a dedicated Git worktree per task branch.',
+    'Isolate coding panes in a dedicated directory per task branch (powered by Git worktrees).',
   'settings.policy.agentLanguage': 'Agent Output Language',
   'settings.policy.agentLanguageHint':
     'Controls the output language for agent reports, task conclusions, review summaries, and handoffs. Applies to newly started or restarted panes.',
   'settings.policy.agentLanguage.auto': 'Follow task language (Default)',
   'settings.policy.agentLanguage.zhCN': '简体中文',
   'settings.policy.agentLanguage.en': 'English',
-  'settings.policy.worktreeLinkPaths': 'Worktree Pre-warm Link Paths',
+  'settings.policy.worktreeLinkPaths': 'Pre-warmed Dependency Directories',
   'settings.policy.worktreeLinkPathsHint':
-    'Repository-relative POSIX paths (comma or newline separated, max 20) for relocatable dependency directories (e.g. node_modules, packages/app/node_modules). Uses CoW reflink when supported or hard-links; avoid writable build outputs (e.g. dist) or path-bound .venv (create via Worktree Setup Command instead).',
+    'Repository-relative paths (comma or newline separated, max 20) for reusable dependency folders (e.g. node_modules, packages/app/node_modules). Uses copy-on-write or hard links for fast setup; avoid writable build outputs (e.g. dist) or path-bound .venv (create via New Task Setup Command instead).',
   'settings.policy.worktreeLinkPathsPlaceholder': 'node_modules',
-  'settings.policy.worktreeLinkPathInvalid': 'Invalid link path: {detail}',
-  'settings.policy.worktreeSetupCommand': 'Worktree Setup Command',
+  'settings.policy.worktreeLinkPathInvalid': 'Invalid dependency path: {detail}',
+  'settings.policy.worktreeSetupCommand': 'New Task Setup Command',
   'settings.policy.worktreeSetupCommandHint':
-    'Optional shell command run once inside a newly created task worktree, protected by timeout and repository trust boundaries.',
+    'Optional shell command run once inside a newly created task directory, protected by timeout and repository trust boundaries.',
   'settings.policy.worktreeSetupCommandPlaceholder': 'pnpm install --offline --frozen-lockfile',
   'settings.policy.worktreeSetupCommandTooLong':
     'Setup command must be at most {max} characters.',
-  'settings.policy.shortTmpDir': 'Auto-isolate short TMPDIR',
+  'settings.policy.shortTmpDir': 'Auto-isolate short temp directory',
   'settings.policy.shortTmpDirHint':
-    'Allocates a dedicated <tmpdir>/24h-xxxxxx (0700) temporary directory per task/pane to avoid the 108-byte Chromium/Electron socket limit. Applies to newly started or restarted panes.',
+    'Allocates a dedicated <tmpdir>/24h-xxxxxx (0700) short temporary directory per task/pane to avoid the 108-byte OS socket path limit. Applies to newly started or restarted panes.',
   'settings.policy.blockGitPush': 'Block git push in managed panes',
   'settings.policy.blockGitPushHint':
-    'Intercepts git push and send-pack at the managed PTY environment level without touching .git/hooks/ or Husky. Applies to newly started or restarted panes.',
+    'Intercepts git push and send-pack inside managed terminals without touching .git/hooks/ or Husky. Applies to newly started or restarted panes.',
   'settings.policy.blockGitPushDisabledWarning':
     'Managed push guardrail is disabled. After restarting panes, agents running inside managed terminals will be able to execute git push directly.',
-  'settings.policy.worktreeBaseDir': 'Worktree Base Directory (optional)',
+  'settings.policy.worktreeBaseDir': 'Task Directories Location (optional)',
   'settings.policy.worktreeBaseDirHint':
-    'Custom parent folder for task worktrees; defaults to .24hours/worktrees.',
+    'Custom parent folder for isolated task directories; defaults to .24hours/worktrees.',
   'settings.policy.autoStartPanes': 'Auto-start Squad Panes',
   'settings.policy.autoStartPanesHint':
-    'Launch configured CLI panes automatically when this workspace boots.',
-  'settings.policy.advisorWatchdogSection': 'Advisor Auto-Recovery',
-  'settings.policy.advisorWatchdog': 'Advisor Idle Auto-Wake Watchdog',
+    'Launch configured local CLI panes automatically when this workspace boots.',
+  'settings.policy.advisorWatchdogSection': 'Advisor Auto-Wake',
+  'settings.policy.advisorWatchdog': 'Idle Auto-Resume',
   'settings.policy.advisorWatchdogHint':
-    'On by default (0 tokens when idle). Periodically checks for stalled in-flight work and wakes an idle Advisor pane with a concise status summary.',
+    'On by default (uses no AI quota when idle). Periodically checks for stalled in-flight work and wakes an idle Advisor pane with a concise status summary.',
   'settings.policy.advisorWatchdogBoundary':
     'Guardrails: only monitors unarchived active, review, Advisor-mergeable ready tasks, and inbox tasks explicitly assigned to Advisor (requires Advisor idle >= 60s, outside Draft Shield, no actively working dev/review pane, and no unacknowledged human-blocking alert). Never starts or touches unassigned inbox drafts.',
   'settings.policy.advisorWatchdogInterval': 'Check Interval',
@@ -275,22 +275,22 @@ export const SETTINGS_EN = {
     'Minimum wait between consecutive Advisor wakes (integer {min}–{max} sec, default 600).',
   'settings.policy.advisorWatchdogCooldownError':
     'Wake cooldown must be an integer between {min} and {max} seconds.',
-  'settings.policy.mergeGate': 'Merge Gate & Verification',
+  'settings.policy.mergeGate': 'Local Merge & Verification',
   'settings.policy.mergeAuthority': 'Merge Authority',
   'settings.policy.mergeAuthorityHint':
-    'Control who may execute SHA-bound local merges (remote push is never run).',
+    'Control who may execute verified local merges (remote push is never run).',
   'settings.policy.mergeAuthority.human': 'Human Only (Default)',
   'settings.policy.mergeAuthority.advisor': 'Advisor Autonomous',
   'settings.policy.mergeAuthority.either': 'Human or Advisor',
   'settings.policy.mergeAuthorityDesc.human':
     'Only explicit human approval in UI or CLI can execute local merges. Remote git push is never run.',
   'settings.policy.mergeAuthorityDesc.advisor':
-    'Verified Advisor pane may execute local SHA-bound merges autonomously; human UI merge button is disabled. Dev/Review panes stay blocked, and remote git push is never run.',
+    'Verified Advisor pane may execute verified local merges autonomously; human UI merge button is disabled. Dev/Review panes stay blocked, and remote git push is never run.',
   'settings.policy.mergeAuthorityDesc.either':
-    'Both explicit human confirmation and a verified Advisor pane may execute local SHA-bound merges. Dev/Review panes stay blocked, and remote git push is never run.',
+    'Both explicit human confirmation and a verified Advisor pane may execute verified local merges. Dev/Review panes stay blocked, and remote git push is never run.',
   'settings.policy.verifyCommands': 'Verify Commands',
   'settings.policy.verifyCommandsHint':
-    'Deterministic checks required before SHA-bound merges; leave empty for agent-led checks.',
+    'Checks required before local merges; leave empty for agent-led checks.',
   'settings.policy.addCommand': 'Add Command',
   'settings.policy.verifyStepName': 'Step Name',
   'settings.policy.verifyShellCommand': 'Shell Command',
@@ -323,7 +323,7 @@ export const SETTINGS_EN = {
   'settings.policy.reviewModeDesc.single':
     'A single independent Review pane approves or requests changes.',
   'settings.policy.reviewModeDesc.dual_consensus':
-    'Every configured Review pane must approve the same HEAD SHA before merge.',
+    'Every configured Review pane must approve the same commit before merge.',
   'settings.policy.reviewModeDesc.advisor_synthesizes':
     'Collects verdicts from all Review panes and routes to Advisor for final synthesis.',
   'settings.policy.maxReviewRounds': 'Max Review Rounds',
@@ -332,14 +332,14 @@ export const SETTINGS_EN = {
   'settings.policy.draftShield': 'Human-Typing Shield',
   'settings.policy.draftShieldUnit': 'sec',
   'settings.policy.draftShieldHint': 'Pauses queued handoffs while typing',
-  'settings.policy.stallWatchdog': 'Stall Watchdog',
+  'settings.policy.stallWatchdog': 'Stall Detection',
   'settings.policy.stallWatchdogUnit': 'min',
-  'settings.policy.stallWatchdogDisabled': 'Disabled (watchdog off)',
+  'settings.policy.stallWatchdogDisabled': 'Disabled (stall detection off)',
   'settings.policy.stallWatchdogHint': 'Set 0 to disable',
   'settings.policy.summaryRounds': '{count} rounds',
   'settings.policy.summaryShield': '{seconds}s shield',
-  'settings.policy.summaryWatchdog': '{minutes}m watchdog',
-  'settings.policy.summaryWatchdogOff': 'watchdog off',
+  'settings.policy.summaryWatchdog': '{minutes}m stall alert',
+  'settings.policy.summaryWatchdogOff': 'stall alert off',
   'settings.policy.summaryPushUnblocked': 'git push allowed',
   'settings.policy.unsavedChanges': 'Unsaved policy changes',
   'settings.policy.reset': 'Reset',
@@ -351,50 +351,50 @@ export const SETTINGS_EN = {
   'settings.policy.deleteWorkspace': 'Delete Workspace',
   'settings.policy.deleteDialogTitle': 'Delete Workspace',
   'settings.policy.deleteDialogDesc':
-    'Remove "{name}" from 24hours? Active PTY panes, tasks, and patrol schedules for this workspace will be stopped and removed from the daemon database. Your Git repository on disk will not be deleted.',
+    'Remove "{name}" from 24hours? Active terminal panes, tasks, and patrol schedules for this workspace will be stopped and removed from 24hours local records. Your Git repository on disk will not be deleted.',
   'settings.policy.cancel': 'Cancel',
 
-  // Daemon & Remote section
+  // Service & Remote section
   'settings.daemon.subtitle':
-    'Connect this workbench to a local daemon or a remote host over LAN or Tailscale.',
-  'settings.daemon.connected': 'Connected · WS {status}',
+    'Connect this workbench to your local service or a remote host over LAN or Tailscale.',
+  'settings.daemon.connected': 'Connected · Live sync {status}',
   'settings.daemon.wsConnected': 'connected',
   'settings.daemon.wsReconnecting': 'reconnecting',
   'settings.daemon.wsDisconnected': 'disconnected',
   'settings.daemon.disconnected': 'Disconnected',
-  'settings.daemon.remoteAccessCardTitle': 'Daemon API Endpoint',
-  'settings.daemon.apiEndpoint': 'Current API base URL',
-  'settings.daemon.copyBaseUrl': 'Copy Endpoint',
+  'settings.daemon.remoteAccessCardTitle': 'Service Endpoint',
+  'settings.daemon.apiEndpoint': 'Current service address',
+  'settings.daemon.copyBaseUrl': 'Copy Address',
   'settings.daemon.copied': 'Copied',
   'settings.daemon.copy': 'Copy',
   'settings.daemon.copyFailed': 'Copy failed',
-  'settings.daemon.loopbackToggle': 'Loopback only — how to connect from another desktop app over LAN / Tailscale',
+  'settings.daemon.loopbackToggle': 'Local access only — how to connect from another device over LAN / Tailscale',
   'settings.daemon.loopbackDesc':
-    'Bound to {url} (local machine only). Restart the daemon bound to all interfaces with a bearer token, then connect from another 24hours desktop app or CLI via your LAN / Tailscale IP:',
-  'settings.daemon.targetCardTitle': 'Target Daemon',
-  'settings.daemon.diagnosticsCardTitle': 'Runtime Diagnostics',
-  'settings.daemon.urlLabelElectron': 'Daemon URL (Local or Remote Host)',
+    'Bound to {url} (local machine only). Restart the background service bound to all interfaces with an auth token, then connect from another 24hours desktop app or CLI via your LAN / Tailscale IP:',
+  'settings.daemon.targetCardTitle': 'Target Service',
+  'settings.daemon.diagnosticsCardTitle': 'Service Diagnostics',
+  'settings.daemon.urlLabelElectron': 'Service URL (Local or Remote Host)',
   'settings.daemon.tokenLabel': 'Auth Token (optional)',
-  'settings.daemon.tokenPlaceholder': 'Bearer token for remote LAN',
+  'settings.daemon.tokenPlaceholder': 'Token for remote LAN access',
   'settings.daemon.connect': 'Connect',
   'settings.daemon.connecting': 'Connecting...',
   'settings.daemon.alreadyConnected': 'Connected',
-  'settings.daemon.invalidUrl': 'Enter an HTTP or HTTPS base URL, such as http://localhost:24042. Put credentials in the token field and omit the query and fragment.',
+  'settings.daemon.invalidUrl': 'Enter an HTTP or HTTPS service URL, such as http://localhost:24042. Put credentials in the token field and omit the query and fragment.',
   'settings.daemon.connectionFailed': 'Couldn’t connect. Check the address and token, then retry.',
-  'settings.daemon.newHostToken': 'Enter this daemon’s token if it requires one.',
+  'settings.daemon.newHostToken': 'Enter this service’s token if it requires one.',
   'settings.daemon.diagPlatform': 'Platform',
-  'settings.daemon.diagStoragePty': 'Storage & PTY',
-  'settings.daemon.diagPidUptime': 'PID / Uptime',
+  'settings.daemon.diagStoragePty': 'Storage & Terminal Engine',
+  'settings.daemon.diagPidUptime': 'Process ID / Uptime',
   'settings.daemon.diagClient': 'Client',
-  'settings.daemon.ptyReady': 'ready',
-  'settings.daemon.ptyOff': 'off',
-  'settings.daemon.clientElectron': 'Electron Desktop',
+  'settings.daemon.ptyReady': 'Terminal ready',
+  'settings.daemon.ptyOff': 'Terminal off',
+  'settings.daemon.clientElectron': 'Desktop App',
   'settings.daemon.clientBrowser': 'Web browser',
 
-  // Agent CLIs section
+  // Local CLIs section
   'settings.adapters.detectedCount': '{detected}/{total} detected',
   'settings.adapters.subtitle':
-    'The connected daemon discovers agent CLIs on its host’s PATH and in user shims.',
+    'The connected service discovers local CLIs on its host’s PATH and in user directories.',
   'settings.adapters.rescan': 'Rescan',
   'settings.adapters.scanning': 'Scanning...',
   'settings.adapters.searchPlaceholder': 'Filter CLIs by name, command, or capability…',
@@ -422,10 +422,10 @@ export const SETTINGS_EN = {
   'settings.adapters.cap.resume':
     'Resumes prior CLI conversation context across pane restarts.',
   'settings.adapters.cap.osc':
-    'Native terminal OSC-7501 status and notification signaling.',
+    'Supports native live terminal status and notification reporting.',
   'settings.adapters.cap.readOnly':
     'Enforces read-only sandbox restrictions for independent review panes.',
-  'settings.adapters.cap.pty': 'Standard interactive PTY terminal runtime.',
+  'settings.adapters.cap.pty': 'Standard interactive terminal environment.',
   'settings.adapters.install.claude': 'Install Claude Code CLI globally via npm:',
   'settings.adapters.install.codex': 'Install OpenAI Codex CLI globally via npm:',
   'settings.adapters.install.opencode': 'Install OpenCode CLI via install script:',
@@ -435,7 +435,7 @@ export const SETTINGS_EN = {
   'settings.adapters.install.pi': 'Install Pi coding agent CLI globally via npm:',
   'settings.adapters.install.gemini': 'Install Google Gemini CLI globally via npm:',
   'settings.adapters.install.shell': 'Ensure bash, zsh, or PowerShell is available on PATH.',
-  'settings.adapters.colRuntime': 'Runtime',
+  'settings.adapters.colRuntime': 'Local CLI',
   'settings.adapters.colVersion': 'Version',
   'settings.adapters.colBinaryPath': 'Binary Path',
   'settings.adapters.colCapabilities': 'Capabilities',
@@ -445,14 +445,14 @@ export const SETTINGS_EN = {
   'settings.adapters.clickToCopy': 'Click to copy: {path}',
   'settings.adapters.loadError': 'Couldn’t load the CLI list. Rescan to try again.',
   'settings.adapters.empty':
-    'No CLI adapters registered. Click Rescan to check your local environment.',
+    'No local CLIs registered. Click Rescan to check your environment.',
   'settings.adapters.desc.claude':
-    'Anthropic Claude Code interactive terminal agent with session-scoped --settings hooks.',
+    'Anthropic Claude Code interactive terminal agent with session-level status hooks.',
   'settings.adapters.desc.codex':
-    'OpenAI Codex interactive CLI with sandbox modes and TOML config overrides.',
-  'settings.adapters.desc.opencode': 'OpenCode multi-provider interactive TUI coding agent.',
+    'OpenAI Codex interactive CLI with sandbox modes and custom configuration.',
+  'settings.adapters.desc.opencode': 'OpenCode multi-provider interactive terminal coding agent.',
   'settings.adapters.desc.agy':
-    'Antigravity interactive agent CLI with autonomous tool approval and OSC status.',
+    'Antigravity interactive agent CLI with autonomous tool approval and live status.',
   'settings.adapters.desc.omp':
     'Oh My Pi interactive agent CLI — fast autonomous Dev & independent Review.',
   'settings.adapters.desc.pi':
@@ -460,12 +460,12 @@ export const SETTINGS_EN = {
   'settings.adapters.desc.gemini':
     'Google Gemini CLI interactive agent with plan approval mode and session resume.',
   'settings.adapters.desc.shell':
-    'Cross-platform interactive shell (bash/zsh on POSIX, PowerShell/cmd on Windows).',
+    'Cross-platform interactive shell (bash/zsh on macOS/Linux, PowerShell/cmd on Windows).',
 
   // CLI & Agent Skills installer card
   'settings.cliInstall.title': '24h CLI & Agent Skills',
   'settings.cliInstall.subtitle':
-    'Install the CLI and agent skills on the daemon host at {url}. Managed panes already include 24h.',
+    'Install the CLI and agent skills on the service host at {url}. Managed panes already include 24h.',
   'settings.cliInstall.packagedBadge': 'Packaged',
   'settings.cliInstall.refresh': 'Refresh',
   'settings.cliInstall.refreshing': 'Checking...',
@@ -500,7 +500,7 @@ export const SETTINGS_EN = {
   'settings.cliInstall.action.overwrite': 'Overwrite...',
   'settings.cliInstall.action.synced': 'Synced',
   'settings.cliInstall.conflictTitle': 'Existing files detected — confirm overwrite',
-  'settings.cliInstall.unknownConflict': 'The daemon reported a file conflict without identifying every path. Refresh the installation status before trying again.',
+  'settings.cliInstall.unknownConflict': 'The service reported a file conflict without identifying every path. Refresh the installation status before trying again.',
   'settings.cliInstall.conflictDesc':
     'The following path(s) already exist and will not be overwritten automatically. Review them before replacing:',
   'settings.cliInstall.conflictCancel': 'Cancel',
@@ -521,7 +521,7 @@ export const SETTINGS_EN = {
   'settings.squad.addPane': 'Add Pane',
   'settings.squad.nameRequired': 'Enter a pane name.',
   'settings.squad.colPaneRole': 'Pane & Role',
-  'settings.squad.colRuntimeModel': 'Runtime & Model',
+  'settings.squad.colRuntimeModel': 'CLI & Model',
   'settings.squad.colScopeGroup': 'Scope & Group',
   'settings.squad.colStatus': 'Status',
   'settings.squad.colActions': 'Actions',
@@ -547,24 +547,24 @@ export const SETTINGS_EN = {
   'settings.squad.fieldName': 'Pane Name',
   'settings.squad.fieldNamePlaceholder': 'e.g. Reviewer',
   'settings.squad.fieldRole': 'Role',
-  'settings.squad.fieldAdapter': 'CLI Adapter',
+  'settings.squad.fieldAdapter': 'Local CLI',
   'settings.squad.fieldModel': 'Model Override',
-  'settings.squad.adapterDefault': 'Adapter default',
-  'settings.squad.adapterDefaultLabel': 'Adapter default',
+  'settings.squad.adapterDefault': 'Default model',
+  'settings.squad.adapterDefaultLabel': 'Default model',
   'settings.squad.fieldPermissionScope': 'Permission Scope',
   'settings.squad.fieldTabGroup': 'Tab Group',
   'settings.squad.fieldTabPlaceholder': 'Default tab',
   'settings.squad.autoRestart': 'Auto-restart',
-  'settings.squad.autoRestartHint': 'Respawn PTY after unexpected exit',
+  'settings.squad.autoRestartHint': 'Restart terminal after unexpected exit',
   'settings.squad.persistent': 'Persistent session',
   'settings.squad.persistentHint': 'Keep CLI state warm across tasks',
   'settings.squad.autoApprove': 'Autonomous auto-approve',
   'settings.squad.autoApproveHint':
     'Passes {flags} to skip interactive approval prompts (may allow external actions subject to CLI policy; use only in trusted workspaces). Permission and auto-approve changes take effect on next pane restart.',
   'settings.squad.autoApproveDisabledReadOnly':
-    'Blocked for read-only panes — switch permission scope to workspace-write to enable. Permission changes take effect on the next pane restart.',
+    'Blocked for read-only panes — switch permission scope to Workspace write to enable. Permission changes take effect on the next pane restart.',
   'settings.squad.autoApproveDisabledUnsupported':
-    'Selected adapter ({adapter}) has no autonomous auto-approve flag',
+    'Selected CLI ({adapter}) has no autonomous auto-approve flag',
   'settings.squad.autoApproveBadge': 'Auto-approve',
   'settings.squad.autoApproveBadgeTitle':
     'Explicit autonomous auto-approve is enabled for this pane',
@@ -581,13 +581,13 @@ export const SETTINGS_EN = {
   'settings.squad.restartNow': 'Restart now (keep session)',
   'settings.squad.restarting': 'Restarting…',
   'settings.squad.advanced': 'Advanced',
-  'settings.squad.advancedHint': '(Command, Args, CWD, Env, Prompt)',
+  'settings.squad.advancedHint': '(Command, Args, Directory, Env, Prompt)',
   'settings.squad.advancedSetCount': '{count} set',
-  'settings.squad.fieldCommand': 'Custom Command Override',
+  'settings.squad.fieldCommand': 'Custom Launch Command',
   'settings.squad.fieldArgs': 'Extra Args (shell-quoted)',
   'settings.squad.fieldArgsPlaceholder': 'e.g. --sandbox --prompt "focus on tests"',
-  'settings.squad.fieldCwd': 'Working Directory Override (cwd)',
-  'settings.squad.fieldCwdPlaceholder': 'Defaults to workspace repo or isolated task worktree',
+  'settings.squad.fieldCwd': 'Custom Working Directory',
+  'settings.squad.fieldCwdPlaceholder': 'Defaults to workspace repo or isolated task directory',
   'settings.squad.fieldEnv': 'Pane Environment Variables (KEY=VALUE, one per line)',
   'settings.squad.envError.missingEquals':
     'Line {line}: missing “=”. Enter one KEY=VALUE pair per line (e.g. NODE_ENV=development).',
@@ -607,18 +607,18 @@ export const SETTINGS_EN = {
   'settings.squad.saving': 'Saving...',
   'settings.squad.deleteDialogTitle': 'Remove Pane',
   'settings.squad.deleteDialogDesc':
-    'Remove the "{name}" ({role}) pane from this squad? Its active PTY session will be stopped.',
+    'Remove the "{name}" ({role}) pane from this squad? Its active terminal session will be stopped.',
 
   // Outbound Webhooks section
   'settings.webhooks.title': 'Outbound Webhooks',
   'settings.webhooks.subtitle':
-    'Push alerts asynchronously to Slack, Discord, Feishu, Telegram, or custom HTTP endpoints.',
+    'Push alerts asynchronously to Slack, Discord, Feishu, Telegram, or custom JSON endpoints.',
   'settings.webhooks.addButton': 'Add Webhook',
   'settings.webhooks.refreshButton': 'Refresh',
   'settings.webhooks.emptyTitle': 'No outbound webhooks yet',
   'settings.webhooks.emptyDesc':
-    'Configure Slack, Discord, Feishu, Telegram, or generic JSON endpoints to receive daemon alerts automatically.',
-  'settings.webhooks.loadError': 'Could not load webhooks from daemon.',
+    'Configure Slack, Discord, Feishu, Telegram, or a custom JSON endpoint to receive alerts automatically.',
+  'settings.webhooks.loadError': 'Could not load webhooks from the service.',
   'settings.webhooks.scopeGlobal': 'All workspaces',
   'settings.webhooks.badgeSigned': 'Signed',
   'settings.webhooks.badgePrivateHost': 'Private host',
@@ -659,7 +659,7 @@ export const SETTINGS_EN = {
   'settings.webhooks.fieldSecretPlaceholderNew': 'Optional HMAC-SHA256 secret (also used for Feishu sign)',
   'settings.webhooks.fieldSecretPlaceholderKeep': 'Leave blank to keep existing saved secret',
   'settings.webhooks.fieldSecretHint':
-    'Stored write-only on daemon. Attaches X-24hours-Timestamp & X-24hours-Signature-256 headers (and Feishu timestamp/sign).',
+    'Stored write-only on the service. Attaches X-24hours-Timestamp & X-24hours-Signature-256 headers (and Feishu timestamp/sign).',
   'settings.webhooks.clearSecret': 'Clear saved secret',
   'settings.webhooks.allowPrivateHost': 'Allow private / loopback hosts',
   'settings.webhooks.allowPrivateHostHint':
@@ -673,7 +673,7 @@ export const SETTINGS_EN = {
   'settings.webhooks.deleteDialogTitle': 'Remove Webhook',
   'settings.webhooks.deleteDialogDesc':
     'Remove the "{name}" outbound webhook? Alert delivery to this endpoint will stop immediately.',
-  'settings.webhooks.template.generic': 'Generic JSON',
+  'settings.webhooks.template.generic': 'Custom JSON Endpoint',
   'settings.webhooks.template.slack': 'Slack',
   'settings.webhooks.template.discord': 'Discord',
   'settings.webhooks.template.feishu': 'Feishu / Lark',

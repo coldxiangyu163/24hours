@@ -726,7 +726,13 @@ describe('workspace pane model overrides', () => {
     expect(hint()).toContain('--dangerously-skip-permissions');
 
     // Switching permissionScope to read-only immediately unchecks & disables autoApprove with explanation
+    // Option values preserve exact stored enums while display labels are localized
     const scopeSelect = field<HTMLSelectElement>('pane-form-permission-scope');
+    expect(Array.from(scopeSelect.options).map((o) => [o.value, o.textContent])).toEqual([
+      ['workspace-write', 'Workspace write'],
+      ['read-only', 'Read-only'],
+      ['full', 'Full access'],
+    ]);
     await act(async () => {
       scopeSelect.value = 'read-only';
       scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
@@ -808,8 +814,8 @@ describe('workspace pane model overrides', () => {
     };
 
     for (const [locale, expectedDefault] of [
-      ['en', 'Adapter default'],
-      ['zh-CN', '适配器默认'],
+      ['en', 'Default model'],
+      ['zh-CN', '默认模型'],
     ] as const) {
       useAppStore.setState({ locale, activeWorkspace: wsWithRuntimeCases });
       await mount(createElement(SquadSection));
@@ -821,7 +827,7 @@ describe('workspace pane model overrides', () => {
 
       const defaultEl = field('squad-pane-runtime-default-agent');
       expect(defaultEl.textContent).toBe(`codex · ${expectedDefault}`);
-      expect(defaultEl.getAttribute('title')).toBe(`codex · ${expectedDefault} · cmd: /usr/local/bin/codex`);
+      expect(defaultEl.getAttribute('title')).toBe(`codex · ${expectedDefault} · /usr/local/bin/codex`);
       const faintLabel = defaultEl.querySelector('.text-\\[var\\(--text-faint\\)\\]');
       expect(faintLabel?.textContent).toBe(` · ${expectedDefault}`);
 

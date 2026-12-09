@@ -95,7 +95,7 @@ describe('GuardrailsSection Advisor Idle Auto-Wake Watchdog & SecurityBanners', 
     expect(watchdogSwitch.getAttribute('aria-checked')).toBe('false');
     expect(query('guardrails-advisor-watchdog-interval')).toBeNull();
     expect(query('guardrails-advisor-watchdog-cooldown')).toBeNull();
-    expect(host.textContent).toContain('Advisor Idle Auto-Wake Watchdog');
+    expect(host.textContent).toContain('Idle Auto-Resume');
     expect(get('guardrails-advisor-watchdog-boundary').textContent).toContain(
       'Never starts or touches unassigned inbox drafts',
     );
@@ -144,11 +144,11 @@ describe('GuardrailsSection Advisor Idle Auto-Wake Watchdog & SecurityBanners', 
     await act(async () => {
       useAppStore.setState({ locale: 'zh-CN' });
     });
-    expect(host.textContent).toContain('Advisor 空闲巡检自愈');
+    expect(host.textContent).toContain('空闲自动续推');
     expect(host.textContent).toContain('检查间隔');
     expect(host.textContent).toContain('唤醒冷却');
     expect(get('guardrails-advisor-watchdog-boundary').textContent).toContain(
-      '绝不擅自启动或触碰未指派的 inbox 草稿',
+      '绝不擅自启动或触碰未指派的待分配草稿',
     );
     expect(get('guardrails-advisor-watchdog-cooldown-error').textContent).toContain(
       '唤醒冷却必须为 60 到 86400 之间的整数秒',
@@ -263,12 +263,12 @@ describe('GuardrailsSection Advisor Idle Auto-Wake Watchdog & SecurityBanners', 
     await act(async () => root.render(createElement(GuardrailsSection)));
     const watchdogSwitch = get<HTMLButtonElement>('guardrails-advisor-watchdog-switch');
     expect(watchdogSwitch.getAttribute('aria-checked')).toBe('true');
-    expect(host.textContent).toContain('On by default (0 tokens when idle)');
+    expect(host.textContent).toContain('On by default (uses no AI quota when idle)');
 
     await act(async () => {
       useAppStore.setState({ locale: 'zh-CN' });
     });
-    expect(host.textContent).toContain('默认开启（空闲 0 Token）');
+    expect(host.textContent).toContain('默认开启（无变化时不消耗 AI 额度）');
 
     await act(async () => {
       watchdogSwitch.click();
@@ -295,10 +295,10 @@ describe('GuardrailsSection Advisor Idle Auto-Wake Watchdog & SecurityBanners', 
     };
 
     expect(formatPausedRepoConfigFields(summary, 'en')).toEqual([
-      'advisorWatchdogEnabled: true (auto-wakes idle Advisor pane)',
+      'enable Advisor auto-wake',
     ]);
     expect(formatPausedRepoConfigFields(summary, 'zh-CN')).toEqual([
-      '启用 Advisor 空闲巡检自愈（advisorWatchdogEnabled: true）',
+      '开启顾问自动唤醒',
     ]);
 
     useAppStore.setState({
@@ -311,14 +311,14 @@ describe('GuardrailsSection Advisor Idle Auto-Wake Watchdog & SecurityBanners', 
 
     await act(async () => root.render(createElement(UntrustedRepoConfigBanner)));
     expect(get('untrusted-repo-config-banner').textContent).toContain(
-      'advisorWatchdogEnabled: true (auto-wakes idle Advisor pane)',
+      'enable Advisor auto-wake',
     );
 
     await act(async () => {
       useAppStore.setState({ locale: 'zh-CN' });
     });
     expect(get('untrusted-repo-config-banner').textContent).toContain(
-      '启用 Advisor 空闲巡检自愈（advisorWatchdogEnabled: true）',
+      '开启顾问自动唤醒',
     );
   });
 });

@@ -481,7 +481,7 @@ describe('sidebar workspace tree', () => {
       wsStatus: 'reconnecting',
     }));
     expect((item('sidebar-footer').firstElementChild as HTMLElement).children).toHaveLength(4);
-    expect(item('daemon-status').textContent).toContain('WS reconnecting');
+    expect(item('daemon-status').textContent).toContain('Reconnecting…');
     click('daemon-status');
     expect(openSettingsTab).toHaveBeenCalledWith('daemon');
 
@@ -490,7 +490,7 @@ describe('sidebar workspace tree', () => {
       health: { ok: false, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
       wsStatus: 'connected',
     }));
-    expect(item('daemon-status').textContent).toContain('Daemon offline');
+    expect(item('daemon-status').textContent).toContain('Service offline');
 
     // Recovering to healthy hides daemon-status back to the 3-row minimal footer even on remote URL
     act(() => useAppStore.setState({

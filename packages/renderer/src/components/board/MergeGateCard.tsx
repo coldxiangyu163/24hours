@@ -147,10 +147,10 @@ const MERGE_AUTHORITY_BADGE: Record<
   },
 };
 
-const STRATEGY_LABELS: Record<MergeStrategy, string> = {
-  merge: '--no-ff',
-  'ff-only': 'ff-only',
-  squash: 'Squash',
+const STRATEGY_LABEL_KEYS: Record<MergeStrategy, TranslationKey> = {
+  merge: 'board.merge.options.strategyShortMerge',
+  'ff-only': 'board.merge.options.strategyShortFfOnly',
+  squash: 'board.merge.options.strategyShortSquash',
 };
 
 function isBinaryInDiffStat(diffStat: string | undefined, filePath: string): boolean {
@@ -1312,7 +1312,9 @@ export function MergeGateCard({
                       <div className="font-semibold">{t('board.merge.advisorNotice.title')}</div>
                       <p className="mt-0.5 leading-relaxed">
                         {t('board.merge.advisorNotice.part1')}
-                        <code className="font-mono-code">mergeAuthority: advisor</code>
+                        <span className="font-medium">
+                          {t('settings.policy.mergeAuthority.advisor')}
+                        </span>
                         {t('board.merge.advisorNotice.part2')}
                         <code className="font-mono-code">24h tasks merge</code>
                         {t('board.merge.advisorNotice.part3')}
@@ -1626,8 +1628,8 @@ export function MergeGateCard({
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                   <span>{t('board.merge.options.button')}</span>
-                  <span className="font-mono-code rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
-                    {STRATEGY_LABELS[strategy]}
+                  <span className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                    {t(STRATEGY_LABEL_KEYS[strategy])}
                   </span>
                 </button>
 

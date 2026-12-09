@@ -46,14 +46,26 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'fmt.handoffDelivery.failed': '投递失败',
   'fmt.handoffDelivery.cancelled': '已取消',
 
+  // format.ts — Permission scopes
+  'fmt.permissionScope.readOnly': '仅只读',
+  'fmt.permissionScope.workspaceWrite': '可写工作区',
+  'fmt.permissionScope.fullAccess': '完全访问',
+
+  // format.ts — CLI capability badges
+  'fmt.adapterBadge.hooks': '状态感知',
+  'fmt.adapterBadge.resume': '断点续聊',
+  'fmt.adapterBadge.osc': '实时状态',
+  'fmt.adapterBadge.readOnly': '支持只读',
+  'fmt.adapterBadge.pty': '标准终端',
+
   // format.ts — Patrol kinds
-  'fmt.patrolKind.command': '命令探测',
-  'fmt.patrolKind.http_poll': 'HTTP 轮询',
-  'fmt.patrolKind.git_status': 'Git / 状态监控',
-  'fmt.patrolKind.issue_poll': 'Issue 轮询',
+  'fmt.patrolKind.command': '命令检查',
+  'fmt.patrolKind.http_poll': '接口检查',
+  'fmt.patrolKind.git_status': 'Git 状态监控',
+  'fmt.patrolKind.issue_poll': 'Issue 检查',
 
   // format.ts — Patrol outcomes
-  'fmt.patrolOutcome.quiet': '静默 · 0 token',
+  'fmt.patrolOutcome.quiet': '静默 · 未消耗额度',
   'fmt.patrolOutcome.triggered': '已触发',
   'fmt.patrolOutcome.error': '异常',
   'fmt.patrolOutcome.skipped': '已跳过',
@@ -73,7 +85,7 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'copyBtn.failedHint': '剪贴板不可用，请手动选中完整内容复制。',
 
   // ModelCombobox
-  'modelPicker.default': '使用适配器默认模型',
+  'modelPicker.default': '使用默认模型',
   'modelPicker.search': '搜索模型或输入 ID',
   'modelPicker.clear': '清除模型覆盖',
   'modelPicker.refresh': '刷新模型列表',
@@ -87,7 +99,7 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'modelPicker.empty': '暂无可列出的模型，可输入自定义模型 ID。',
   'modelPicker.noMatches': '未找到匹配的模型。',
   'modelPicker.invalid': '自定义 ID 仅限可打印字符，不能含空白或以连字符开头。',
-  'modelPicker.error': '无法从守护进程加载模型，请刷新重试。',
+  'modelPicker.error': '无法从后台服务加载模型，请刷新重试。',
 
   // CliAdapterPicker
   'cliPicker.groupDetected': '已检测',
@@ -95,7 +107,7 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'cliPicker.notInstalled': '未安装',
   'cliPicker.ready': '已就绪',
   'cliPicker.pinned': '置顶',
-  'cliPicker.unlisted': '不在适配器列表',
+  'cliPicker.unlisted': '自定义 CLI',
 
   // Desktop notifications (appStore.ts)
   'notif.paneWaitingInputTitle': '{name} 等待输入',
@@ -105,10 +117,10 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'notif.readyToMergeTitle': '待合并：{task}',
   'notif.readyToMergeFallbackBody': '校验与评审已通过 — 可执行本地合并。',
 
-  // Toasts — Daemon & Adapters (appStore.ts)
-  'toast.daemon.targetUpdated': '已切换 Daemon 地址',
+  // Toasts — Service & Local CLIs (appStore.ts)
+  'toast.daemon.targetUpdated': '已切换服务地址',
   'toast.adapters.scanComplete': 'CLI 扫描完成',
-  'toast.adapters.scanCompleteDesc': '已检测到 {count}/{total} 个本地运行时。',
+  'toast.adapters.scanCompleteDesc': '已检测到 {count}/{total} 个本地 CLI。',
   'toast.adapters.scanFailed': '扫描本地 CLI 失败',
 
   // Toasts — Workspaces & Repo Trust (appStore.ts)
@@ -191,7 +203,7 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'toast.patrol.updateFailed': '更新巡检失败',
   'toast.patrol.deletedTitle': '巡检已删除',
   'toast.patrol.deleteFailed': '删除巡检失败',
-  'toast.patrol.runQuiet': '巡检静默（0 token）',
+  'toast.patrol.runQuiet': '巡检静默（未消耗额度）',
   'toast.patrol.runTriggered': '巡检已触发',
   'toast.patrol.runSkipped': '巡检已跳过',
   'toast.patrol.runError': '巡检运行异常',

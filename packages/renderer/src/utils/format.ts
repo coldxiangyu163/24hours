@@ -3,6 +3,7 @@ import type {
   CliAdapterPreset,
   HandoffDeliveryStatus,
   HandoffKind,
+  PanePermissionScope,
   PaneRole,
   PaneStatus,
   PatrolKind,
@@ -42,33 +43,34 @@ const MONOCHROME_BADGE_CLASS =
  */
 export function getAdapterBadges(
   adapter: Pick<DetectedAdapter, 'capabilities'>,
+  locale: Locale = 'en',
 ): AdapterBadge[] {
   const badges: AdapterBadge[] = [];
   if (adapter.capabilities.hooks) {
     badges.push({
       id: 'hooks',
-      label: 'hooks',
+      label: translate(locale, 'fmt.adapterBadge.hooks'),
       className: MONOCHROME_BADGE_CLASS,
     });
   }
   if (adapter.capabilities.resume) {
     badges.push({
       id: 'resume',
-      label: 'resume',
+      label: translate(locale, 'fmt.adapterBadge.resume'),
       className: MONOCHROME_BADGE_CLASS,
     });
   }
   if (adapter.capabilities.osc) {
     badges.push({
       id: 'osc',
-      label: 'osc-7501',
+      label: translate(locale, 'fmt.adapterBadge.osc'),
       className: MONOCHROME_BADGE_CLASS,
     });
   }
   if (adapter.capabilities.readOnly) {
     badges.push({
       id: 'readOnly',
-      label: 'read-only',
+      label: translate(locale, 'fmt.adapterBadge.readOnly'),
       className: MONOCHROME_BADGE_CLASS,
     });
   }
@@ -317,10 +319,16 @@ export const HANDOFF_DELIVERY_META: Record<
 };
 
 export const PATROL_KIND_LABELS: Record<PatrolKind, string> = {
-  command: 'Command Probe',
-  http_poll: 'HTTP Poll',
-  git_status: 'Git / Watchdog',
-  issue_poll: 'Issue Poller',
+  command: 'Command Check',
+  http_poll: 'Endpoint Check',
+  git_status: 'Git Status Monitor',
+  issue_poll: 'Issue Check',
+};
+
+const PERMISSION_SCOPE_KEYS: Record<PanePermissionScope, TranslationKey> = {
+  'read-only': 'fmt.permissionScope.readOnly',
+  'workspace-write': 'fmt.permissionScope.workspaceWrite',
+  full: 'fmt.permissionScope.fullAccess',
 };
 
 const ROLE_KEYS: Record<PaneRole, TranslationKey> = {
@@ -380,6 +388,14 @@ const PATROL_KIND_KEYS: Record<PatrolKind, TranslationKey> = {
   git_status: 'fmt.patrolKind.git_status',
   issue_poll: 'fmt.patrolKind.issue_poll',
 };
+
+export function getPermissionScopeLabel(
+  scope: PanePermissionScope,
+  locale: Locale = 'en',
+): string {
+  const key = PERMISSION_SCOPE_KEYS[scope];
+  return key ? translate(locale, key) : String(scope);
+}
 
 export function getRoleLabel(role: PaneRole, locale: Locale = 'en'): string {
   const key = ROLE_KEYS[role];

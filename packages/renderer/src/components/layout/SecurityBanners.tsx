@@ -141,19 +141,12 @@ export function UntrustedRepoConfigBanner() {
                     {pausedFields.join(', ')}
                   </span>
                   {t('banners.untrustedPlusAutoStart')}
-                  <code className="font-mono-code">autoStartPanes</code>
                   {t('banners.untrustedPlusAutoStartEnd')}
                 </>
               ) : (
                 <>
                   {t('banners.untrustedFallbackPrefix')}
-                  <code className="font-mono-code">command</code>/
-                  <code className="font-mono-code">args</code>/
-                  <code className="font-mono-code">env</code>/
-                  <code className="font-mono-code">systemPrompt</code>/
-                  <code className="font-mono-code">cwd</code>
                   {t('banners.untrustedFallbackMid')}
-                  <code className="font-mono-code">autoStartPanes</code>
                   {t('banners.untrustedFallbackEnd')}
                 </>
               )}{' '}

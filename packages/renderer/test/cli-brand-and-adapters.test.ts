@@ -302,7 +302,12 @@ describe('CliBrandIcon, adapterPreferences, AdaptersSection workbench & CliInsta
     expect(host.querySelector('[data-testid="adapter-details-claude"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="adapter-path-claude-text"]')?.textContent).toBe('~/.local/bin/claude');
     const hooksCap = host.querySelector<HTMLElement>('[data-testid="adapter-cap-claude-hooks"]')!;
-    expect(hooksCap.getAttribute('title')).toContain('钩子');
+    expect(hooksCap.textContent).toContain('状态感知');
+    expect(hooksCap.getAttribute('title')).toContain('状态感知');
+    const resumeCap = host.querySelector<HTMLElement>('[data-testid="adapter-cap-claude-resume"]')!;
+    expect(resumeCap.textContent).toContain('断点续聊');
+    const readOnlyCap = host.querySelector<HTMLElement>('[data-testid="adapter-cap-claude-readOnly"]')!;
+    expect(readOnlyCap.textContent).toContain('支持只读');
 
     // Expand undetected OpenCode -> shows friendly install guide & copyable command
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="adapter-toggle-opencode"]')!.click());

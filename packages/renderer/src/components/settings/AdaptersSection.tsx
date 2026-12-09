@@ -119,7 +119,7 @@ function AdapterRow({
 }: AdapterRowProps) {
   const { locale, t } = useI18n();
   const compactVersion = formatCompactAdapterVersion(adapter.name, adapter.version);
-  const badges = getAdapterBadges(adapter);
+  const badges = getAdapterBadges(adapter, locale);
   const displayPath = adapter.binaryPath ? formatDisplayBinaryPath(adapter.binaryPath) : null;
   const description = getLocalizedAdapterDescription(adapter, locale);
   const installHintKey = Object.hasOwn(ADAPTER_INSTALL_HINT_KEYS, adapter.id)
@@ -135,7 +135,7 @@ function AdapterRow({
           label: badge.label,
           tip: t(CAPABILITY_DESC_KEYS[badge.id]),
         }))
-      : [{ id: 'pty', label: 'pty', tip: t(CAPABILITY_DESC_KEYS.pty) }];
+      : [{ id: 'pty', label: translate(locale, 'fmt.adapterBadge.pty'), tip: t(CAPABILITY_DESC_KEYS.pty) }];
 
   const pinLabel = isPinned ? t('settings.adapters.unpin') : t('settings.adapters.pin');
 
@@ -531,8 +531,8 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
   const matchesSearch = (adapter: DetectedAdapter): boolean => {
     if (!hasSearch) return true;
     const desc = getLocalizedAdapterDescription(adapter, locale);
-    const capText = getAdapterBadges(adapter)
-      .map((b) => b.label)
+    const capText = getAdapterBadges(adapter, locale)
+      .map((b) => `${b.id} ${b.label}`)
       .join(' ');
     const haystack = `${adapter.name} ${adapter.id} ${adapter.command} ${desc} ${capText}`.toLowerCase();
     return haystack.includes(trimmedQuery);

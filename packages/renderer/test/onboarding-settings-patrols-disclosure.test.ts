@@ -325,8 +325,8 @@ describe('Task #84 Part 2: SettingsView Tools & connections disclosure & DaemonC
       expect(mobileToggle.getAttribute('aria-expanded')).toBe('false');
       expect(query('settings-tab-daemon')).toBeNull();
       // Active sub-page name is indicated on the collapsed toggle, content & draft stay mounted
-      expect(byId('settings-tools-active-label').textContent).toBe('Daemon & Remote');
-      expect(byId('settings-mobile-tools-active-label').textContent).toContain('Daemon & Remote');
+      expect(byId('settings-tools-active-label').textContent).toBe('Service & Remote');
+      expect(byId('settings-mobile-tools-active-label').textContent).toContain('Service & Remote');
       // Mobile app nav row wraps rather than clipping Tools & connections off to the right on narrow viewports
       const mobileAppRow = mobileToggle.parentElement!;
       expect(mobileAppRow.classList.contains('flex-wrap')).toBe(true);
@@ -381,12 +381,12 @@ describe('Task #84 Part 2: SettingsView Tools & connections disclosure & DaemonC
       expect(query('daemon-diagnostics-panel')).toBeNull();
       expect(query('daemon-diagnostics-pty-status')).toBeNull();
 
-      // When ptyReady is false, collapsed header explicitly shows PTY off status
+      // When ptyReady is false, collapsed header explicitly shows terminal off status
       await act(async () => {
         useAppStore.setState({ health: makeHealth({ ptyReady: false }) });
       });
       const ptyWarn = byId('daemon-diagnostics-pty-status');
-      expect(ptyWarn.textContent).toContain('PTY');
+      expect(ptyWarn.textContent).not.toContain('PTY');
       expect(ptyWarn.textContent).toContain(translate(locale, 'settings.daemon.ptyOff'));
 
       // Expanding reveals platform, node, sqlite, PTY, PID, uptime, and client
