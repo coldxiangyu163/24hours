@@ -58,7 +58,7 @@ import { SETTINGS_ZH_CN } from '../src/i18n/settings.zh-CN';
 import { SHELL_EN } from '../src/i18n/shell.en';
 import { SHELL_ZH_CN } from '../src/i18n/shell.zh-CN';
 import { BoardView } from '../src/components/board/BoardView';
-import { MergeGateCard } from '../src/components/board/MergeGateCard';
+import { MergeGateCard, localizeMergeWarning } from '../src/components/board/MergeGateCard';
 import {
   resolveReviewSubmitRouting,
   TaskDetailDrawer,
@@ -965,5 +965,61 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(mergedHtml).toContain('已本地合并至目标分支，提交 ');
     expect(mergedHtml).toContain('abcdef1');
     expect(mergedHtml).not.toContain('Merged locally');
+
+    // localizeMergeWarning covers all known daemon preview warning templates symmetrically and preserves unknown fallback
+    const warningCases: Array<[string, string, string]> = [
+      [
+        'Source branch (24h/feat) is identical to target branch (main).',
+        'Task branch (24h/feat) is identical to target branch (main).',
+        '任务分支（24h/feat）与目标分支（main）相同。',
+      ],
+      [
+        'No new commits to merge onto target branch.',
+        'No new commits to merge onto the target branch.',
+        '当前分支暂无可合入目标分支的新提交。',
+      ],
+      [
+        'Task worktree has uncommitted changes.',
+        'Task directory has uncommitted changes.',
+        '任务目录有未提交改动。',
+      ],
+      [
+        'Main repository checkout has uncommitted changes.',
+        'Main repository has uncommitted changes.',
+        '主仓库有未提交改动。',
+      ],
+      [
+        'Current HEAD SHA has not passed workspace verification.',
+        'Current commit has not passed workspace verification.',
+        '当前提交尚未通过工作区校验。',
+      ],
+      [
+        'Current HEAD SHA does not have a matching review approval.',
+        'Current commit does not have a matching review approval.',
+        '当前提交尚未获得对应的评审通过记录。',
+      ],
+      [
+        'Potential merge conflicts in: a.ts, b.ts',
+        'Potential merge conflicts in: a.ts, b.ts',
+        '以下文件可能存在合并冲突：a.ts, b.ts',
+      ],
+      [
+        'Merge conflict pre-check is indeterminate (Git >= 2.38 required for merge-tree --write-tree): git too old. Review diff carefully before merging.',
+        'Merge conflict pre-check is indeterminate (requires Git 2.38 or newer): git too old. Review the diff carefully before merging.',
+        '无法确定是否存在合并冲突（冲突预检需要 Git 2.38 及以上版本）：git too old。合并前请仔细检查变更差异。',
+      ],
+      [
+        'Git merge already completed locally. Retry to save the task status and alert acknowledgements.',
+        'Local merge already completed. Retry to save the task status and alert acknowledgements.',
+        '本地合并已完成，请重试以保存任务状态与告警已读记录。',
+      ],
+    ];
+    for (const [raw, expectedEn, expectedZh] of warningCases) {
+      expect(localizeMergeWarning(raw, 'en')).toBe(expectedEn);
+      expect(localizeMergeWarning(raw, 'zh-CN')).toBe(expectedZh);
+    }
+    expect(localizeMergeWarning('Custom git failure output', 'zh-CN')).toBe(
+      'Custom git failure output',
+    );
   });
 });

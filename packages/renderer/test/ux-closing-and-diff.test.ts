@@ -19,7 +19,7 @@ import {
 import { App } from '../src/App';
 import { apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
-import { MergeGateCard } from '../src/components/board/MergeGateCard';
+import { MergeGateCard, localizeMergeWarning } from '../src/components/board/MergeGateCard';
 import { NewTaskModal } from '../src/components/board/NewTaskModal';
 import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
 import { UnifiedDiffViewer } from '../src/components/common/UnifiedDiffViewer';
@@ -1241,8 +1241,10 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(host.querySelector('[data-testid="drawer-inline-saved"]')).toBeNull();
     });
 
-    it('localizes all 8 built-in adapter preset descriptions in zh-CN while gracefully falling back for custom descriptions', async () => {
+    it('localizes all 8 built-in adapter preset descriptions in both zh-CN and en while gracefully falling back for custom descriptions', async () => {
       vi.spyOn(apiClient, 'getCliInstallStatus').mockRejectedValue(new Error('skip network'));
+
+      // zh-CN
       useAppStore.setState({ locale: 'zh-CN' });
       await act(async () => {
         root.render(createElement(AdaptersSection));
@@ -1259,19 +1261,37 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
         expect(zhText).toContain(localized);
       }
 
-      // Custom / modified adapter descriptions fall back gracefully
-      expect(
-        getLocalizedAdapterDescription(
-          { id: 'custom-cli', description: 'My custom internal CLI' },
-          'zh-CN',
-        ),
-      ).toBe('My custom internal CLI');
-      expect(
-        getLocalizedAdapterDescription(
-          { id: 'claude', description: 'User customized Claude description' },
-          'zh-CN',
-        ),
-      ).toBe('User customized Claude description');
+      // en: built-in presets also use polished settings.en.ts copy instead of raw presets.ts jargon
+      useAppStore.setState({ locale: 'en' });
+      await act(async () => {
+        root.render(createElement(AdaptersSection));
+        await Promise.resolve();
+      });
+      const enText = host.textContent ?? '';
+      expect(enText).toContain(
+        getLocalizedAdapterDescription({ id: 'claude', description: DEFAULT_CLI_ADAPTERS.claude.description }, 'en'),
+      );
+      expect(enText).not.toContain('--settings hooks');
+      expect(enText).not.toContain('TOML config overrides');
+      expect(enText).not.toContain('TUI coding agent');
+      expect(enText).not.toContain('OSC status');
+      expect(enText).not.toContain('on POSIX');
+
+      // Custom / modified adapter descriptions fall back gracefully in both locales
+      for (const locale of ['zh-CN', 'en'] as const) {
+        expect(
+          getLocalizedAdapterDescription(
+            { id: 'custom-cli', description: 'My custom internal CLI' },
+            locale,
+          ),
+        ).toBe('My custom internal CLI');
+        expect(
+          getLocalizedAdapterDescription(
+            { id: 'claude', description: 'User customized Claude description' },
+            locale,
+          ),
+        ).toBe('User customized Claude description');
+      }
     });
   });
 
@@ -1460,6 +1480,52 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(byId('unified-diff-viewer')).toBeTruthy();
       expect(host.querySelectorAll('[data-diff-gutter="old"]').length).toBe(3);
       expect(host.innerHTML).not.toContain('max-h-72');
+
+      // Known daemon merge preview warnings are localized in renderer without mutating daemon API strings
+      vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({
+        preview: {
+          ...preview,
+          canMerge: false,
+          hasWorktreeChanges: true,
+          shaMatchesVerification: false,
+          shaMatchesReview: false,
+          warnings: [
+            'Task worktree has uncommitted changes.',
+            'Current HEAD SHA has not passed workspace verification.',
+            'Current HEAD SHA does not have a matching review approval.',
+            'Custom unknown git diagnostic',
+          ],
+        },
+      });
+      useAppStore.setState({ locale: 'zh-CN' });
+      await act(async () => {
+        byId('refresh-merge-preview').click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const zhCardText = byId('merge-gate-card').textContent ?? '';
+      expect(zhCardText).toContain('任务目录有未提交改动。');
+      expect(zhCardText).toContain('当前提交尚未通过工作区校验。');
+      expect(zhCardText).toContain('当前提交尚未获得对应的评审通过记录。');
+      expect(zhCardText).toContain('Custom unknown git diagnostic');
+      expect(zhCardText).not.toContain('Task worktree has uncommitted changes.');
+      expect(zhCardText).not.toContain('Current HEAD SHA');
+
+      useAppStore.setState({ locale: 'en' });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const enCardText = byId('merge-gate-card').textContent ?? '';
+      expect(enCardText).toContain('Task directory has uncommitted changes.');
+      expect(enCardText).toContain('Current commit has not passed workspace verification.');
+      expect(enCardText).toContain('Current commit does not have a matching review approval.');
+      expect(enCardText).not.toContain('Task worktree has uncommitted changes.');
+      expect(enCardText).not.toContain('Current HEAD SHA');
+
+      // Unknown dynamic warnings preserve verbatim fallback via localizeMergeWarning
+      expect(localizeMergeWarning('Unrecognized git warning', 'zh-CN')).toBe(
+        'Unrecognized git warning',
+      );
     });
 
     it('keeps ChangesCompanionDrawer working-tree integration green via UnifiedDiffViewer', async () => {

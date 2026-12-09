@@ -38,7 +38,13 @@ import {
   type TaskDiffResponse,
 } from '@24hours/shared';
 import { apiClient, ApiClientError } from '../../api/client';
-import { useI18n, type TranslationKey, type TranslationParams } from '../../i18n';
+import {
+  translate,
+  useI18n,
+  type Locale,
+  type TranslationKey,
+  type TranslationParams,
+} from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
 import { useCopyFeedback } from '../common/CopyButton';
@@ -296,6 +302,48 @@ function InlineFileDiff({
   );
 }
 
+const EXACT_MERGE_WARNING_KEYS: Readonly<Record<string, TranslationKey>> = {
+  'No new commits to merge onto target branch.': 'board.merge.warning.noCommits',
+  'Task worktree has uncommitted changes.': 'board.merge.warning.worktreeDirty',
+  'Main repository checkout has uncommitted changes.': 'board.merge.warning.mainRepoDirty',
+  'Current HEAD SHA has not passed workspace verification.': 'board.merge.warning.unverified',
+  'Current HEAD SHA does not have a matching review approval.': 'board.merge.warning.unreviewed',
+  'Git merge already completed locally. Retry to save the task status and alert acknowledgements.':
+    'board.merge.warning.pendingFinalization',
+};
+
+const SAME_BRANCH_WARNING_RE = /^Source branch \((.+)\) is identical to target branch \((.+)\)\.$/;
+const POTENTIAL_CONFLICTS_WARNING_RE = /^Potential merge conflicts in: (.+)$/;
+const CONFLICT_INDETERMINATE_WARNING_RE =
+  /^Merge conflict pre-check is indeterminate \(Git >= 2\.38 required for merge-tree --write-tree\): (.+)\. Review diff carefully before merging\.$/;
+
+export function localizeMergeWarning(warning: string, locale: Locale): string {
+  const exactKey = EXACT_MERGE_WARNING_KEYS[warning];
+  if (exactKey) {
+    return translate(locale, exactKey);
+  }
+  const sameBranchMatch = SAME_BRANCH_WARNING_RE.exec(warning);
+  if (sameBranchMatch) {
+    return translate(locale, 'board.merge.warning.sameBranch', {
+      source: sameBranchMatch[1]!,
+      target: sameBranchMatch[2]!,
+    });
+  }
+  const conflictsMatch = POTENTIAL_CONFLICTS_WARNING_RE.exec(warning);
+  if (conflictsMatch) {
+    return translate(locale, 'board.merge.warning.potentialConflicts', {
+      files: conflictsMatch[1]!,
+    });
+  }
+  const indeterminateMatch = CONFLICT_INDETERMINATE_WARNING_RE.exec(warning);
+  if (indeterminateMatch) {
+    return translate(locale, 'board.merge.warning.conflictIndeterminate', {
+      detail: indeterminateMatch[1]!,
+    });
+  }
+  return warning;
+}
+
 export function getMergeGateDisplayState(
   task: Pick<Task, 'status' | 'branchName' | 'mergedSha'>,
 ): {
@@ -319,7 +367,7 @@ export function MergeGateCard({
   onPrExported,
   onPreviewSummary,
 }: MergeGateCardProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -942,7 +990,10 @@ export function MergeGateCard({
         return t('board.merge.blocker.unverified');
       }
     }
-    return preview.warnings[0] || t('board.merge.blocker.generic');
+    return (
+      (preview.warnings[0] ? localizeMergeWarning(preview.warnings[0], locale) : null) ||
+      t('board.merge.blocker.generic')
+    );
   })();
   const approvalEnabled = canApproveMerge && !loading && !verifying && !merging;
   const isCleanTree = preview
@@ -1289,7 +1340,7 @@ export function MergeGateCard({
                     {preview.warnings.map((w, i) => (
                       <div key={i} className="flex items-start gap-1.5">
                         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
-                        <span>{w}</span>
+                        <span>{localizeMergeWarning(w, locale)}</span>
                       </div>
                     ))}
                     {preview.conflictFiles.length > 0 && (

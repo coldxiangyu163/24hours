@@ -431,6 +431,17 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.merge.blocker.mainDirty': '请先提交主仓库中的修改，或使用 git stash 保存修改',
   'board.merge.blocker.unverified': '请先运行校验，或开启「跳过验证直接合并」',
   'board.merge.blocker.generic': '请先解决合并检查告警后再合并',
+  'board.merge.warning.sameBranch': '任务分支（{source}）与目标分支（{target}）相同。',
+  'board.merge.warning.noCommits': '当前分支暂无可合入目标分支的新提交。',
+  'board.merge.warning.worktreeDirty': '任务目录有未提交改动。',
+  'board.merge.warning.mainRepoDirty': '主仓库有未提交改动。',
+  'board.merge.warning.unverified': '当前提交尚未通过工作区校验。',
+  'board.merge.warning.unreviewed': '当前提交尚未获得对应的评审通过记录。',
+  'board.merge.warning.potentialConflicts': '以下文件可能存在合并冲突：{files}',
+  'board.merge.warning.conflictIndeterminate':
+    '无法确定是否存在合并冲突（冲突预检需要 Git 2.38 及以上版本）：{detail}。合并前请仔细检查变更差异。',
+  'board.merge.warning.pendingFinalization':
+    '本地合并已完成，请重试以保存任务状态与告警已读记录。',
   'board.merge.diff.loadFile': '单独加载此文件的差异',
   'board.merge.diff.revisionChanged': '分支版本已变化，正在刷新合并预览。',
   'board.merge.delegatedToAdvisor': '已授权 Advisor 合并',

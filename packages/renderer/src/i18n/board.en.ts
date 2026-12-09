@@ -442,6 +442,17 @@ export const BOARD_EN = {
   'board.merge.blocker.mainDirty': 'Clean or stash main repository edits first',
   'board.merge.blocker.unverified': 'Run Verify or enable "Merge without verification"',
   'board.merge.blocker.generic': 'Resolve merge check warnings before merging',
+  'board.merge.warning.sameBranch': 'Task branch ({source}) is identical to target branch ({target}).',
+  'board.merge.warning.noCommits': 'No new commits to merge onto the target branch.',
+  'board.merge.warning.worktreeDirty': 'Task directory has uncommitted changes.',
+  'board.merge.warning.mainRepoDirty': 'Main repository has uncommitted changes.',
+  'board.merge.warning.unverified': 'Current commit has not passed workspace verification.',
+  'board.merge.warning.unreviewed': 'Current commit does not have a matching review approval.',
+  'board.merge.warning.potentialConflicts': 'Potential merge conflicts in: {files}',
+  'board.merge.warning.conflictIndeterminate':
+    'Merge conflict pre-check is indeterminate (requires Git 2.38 or newer): {detail}. Review the diff carefully before merging.',
+  'board.merge.warning.pendingFinalization':
+    'Local merge already completed. Retry to save the task status and alert acknowledgements.',
   'board.merge.diff.loadFile': 'Load this file’s diff',
   'board.merge.diff.revisionChanged': 'A branch changed. Refreshing the merge preview.',
   'board.merge.delegatedToAdvisor': 'Merge Delegated to Advisor',

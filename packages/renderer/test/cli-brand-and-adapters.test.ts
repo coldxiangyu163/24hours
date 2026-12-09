@@ -335,7 +335,7 @@ describe('CliBrandIcon, adapterPreferences, AdaptersSection workbench & CliInsta
     act(() => restoreBtn.click());
     expect(host.querySelector('[data-testid="adapters-hidden-toggle"]')).toBeNull();
 
-    // Search filters list & clear restores
+    // Search filters list & clear restores (including legacy capability aliases read-only / osc-7501 & localized labels)
     const searchInput = host.querySelector<HTMLInputElement>('[data-testid="adapters-search-input"]')!;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     act(() => {
@@ -344,6 +344,39 @@ describe('CliBrandIcon, adapterPreferences, AdaptersSection workbench & CliInsta
     });
     expect(host.querySelector('[data-testid="adapter-card-codex"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="adapter-card-claude"]')).toBeNull();
+
+    // Legacy capability alias "read-only" still matches in zh-CN
+    act(() => {
+      setter.call(searchInput, 'read-only');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="adapter-card-claude"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="adapter-card-codex"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="adapter-card-agy"]')).toBeNull();
+
+    // Localized capability label "支持只读" also matches in zh-CN
+    act(() => {
+      setter.call(searchInput, '支持只读');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="adapter-card-claude"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="adapter-card-agy"]')).toBeNull();
+
+    // Legacy capability alias "osc-7501" matches in both zh-CN and en
+    act(() => {
+      setter.call(searchInput, 'osc-7501');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="adapter-card-agy"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="adapter-card-claude"]')).toBeNull();
+    act(() => {
+      useAppStore.setState({ locale: 'en' });
+    });
+    expect(host.querySelector('[data-testid="adapter-card-agy"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="adapter-card-claude"]')).toBeNull();
+    act(() => {
+      useAppStore.setState({ locale: 'zh-CN' });
+    });
 
     act(() => {
       setter.call(searchInput, 'nonexistent-cli-xyz');

@@ -66,11 +66,17 @@ const CAPABILITY_DESC_KEYS: Readonly<Record<AdapterBadge['id'] | 'pty', Translat
   pty: 'settings.adapters.cap.pty',
 };
 
+const CAPABILITY_SEARCH_ALIASES: Readonly<Record<AdapterBadge['id'], string>> = {
+  hooks: 'hooks',
+  resume: 'resume',
+  osc: 'osc-7501',
+  readOnly: 'read-only',
+};
+
 export function getLocalizedAdapterDescription(
   adapter: Pick<DetectedAdapter, 'id' | 'description'>,
   locale: Locale,
 ): string {
-  if (locale !== 'zh-CN') return adapter.description;
   if (!Object.hasOwn(DEFAULT_CLI_ADAPTERS, adapter.id)) return adapter.description;
   const preset = DEFAULT_CLI_ADAPTERS[adapter.id as keyof typeof ADAPTER_DESCRIPTION_KEYS];
   const current = adapter.description.trim();
@@ -531,9 +537,13 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
   const matchesSearch = (adapter: DetectedAdapter): boolean => {
     if (!hasSearch) return true;
     const desc = getLocalizedAdapterDescription(adapter, locale);
-    const capText = getAdapterBadges(adapter, locale)
-      .map((b) => `${b.id} ${b.label}`)
-      .join(' ');
+    const badges = getAdapterBadges(adapter, locale);
+    const capText =
+      badges.length > 0
+        ? badges
+            .map((b) => `${b.id} ${CAPABILITY_SEARCH_ALIASES[b.id]} ${b.label}`)
+            .join(' ')
+        : `pty ${translate(locale, 'fmt.adapterBadge.pty')}`;
     const haystack = `${adapter.name} ${adapter.id} ${adapter.command} ${desc} ${capText}`.toLowerCase();
     return haystack.includes(trimmedQuery);
   };
