@@ -2877,4 +2877,312 @@ describe('Task #135: omp bracketed single-line submit, status-bar/wrapped-echo f
       fx.close();
     }
   });
+
+  it('does not swallow genuine standalone short replies (OK/Done) after partial pre-submit echo, preventing duplicate Enter or fallback', () => {
+    vi.useFakeTimers();
+
+    const cases = [
+      {
+        name: 'plain OK with CRLF',
+        prompt: 'Please reply with OK',
+        partialEcho: '› Please reply with ',
+        reply: 'OK\r\n',
+      },
+      {
+        name: 'plain Done with CRLF',
+        prompt: 'Please reply with Done',
+        partialEcho: '› Please reply with ',
+        reply: 'Done\r\n',
+      },
+      {
+        name: 'CSI-positioned standalone OK reply',
+        prompt: 'Please reply with OK',
+        partialEcho: '\x1b[40;1H\x1b[2K› Please reply with ',
+        reply: '\x1b[10;1H\x1b[2KOK\r\n',
+      },
+      {
+        name: 'CSI-positioned bullet reply',
+        prompt: 'Please reply with OK',
+        partialEcho: '\x1b[40;1H\x1b[2K› Please reply with ',
+        reply: '\x1b[10;1H• OK\r\n',
+      },
+    ];
+
+    for (const c of cases) {
+      const retries: DeliveryFallbackRetryInfo[] = [];
+      const unacks: DeliveryUnacknowledgedInfo[] = [];
+      const fx = createMockPtyFixture({
+        adapterId: 'omp',
+        deliveryVerifyMs: 200,
+        onDeliveryFallbackRetry: (info) => retries.push(info),
+        onDeliveryUnacknowledged: (info) => unacks.push(info),
+      });
+      try {
+        fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'idle', 'pty_activity');
+        vi.advanceTimersByTime(600);
+
+        fx.ptyManager.sendAutomatedMessage({
+          workspaceId: fx.workspace.id,
+          paneId: fx.pane.id,
+          handoffId: `hof_short_reply_${c.name.replace(/\W+/g, '_')}`,
+          taskId: 'task_135',
+          text: c.prompt,
+          submit: true,
+          respectDraftShield: false,
+          onUpdate: vi.fn(),
+        });
+
+        // Pre-submit partial echo leaves word-boundary tail ('OK' / 'Done')
+        vi.advanceTimersByTime(20);
+        fx.emitOutput(c.partialEcho);
+        expect(fx.session.state.status).toBe('idle');
+
+        // Primary Enter fires -> verification arms
+        vi.advanceTimersByTime(60);
+        expect(fx.writes).toEqual([c.prompt, '\r']);
+        expect(fx.session.deliveryVerification).toBeDefined();
+
+        // Agent genuinely replies with standalone short word -> MUST clear verification immediately
+        vi.advanceTimersByTime(20);
+        fx.emitOutput(c.reply);
+        expect(fx.session.deliveryVerification, `case "${c.name}" must confirm reply`).toBeUndefined();
+        expect(fx.session.state.status, `case "${c.name}" must transition to working`).toBe(
+          'working',
+        );
+
+        // Zero duplicate \r, zero degraded fallback, zero unack alert
+        vi.advanceTimersByTime(2_000);
+        expect(fx.writes, `case "${c.name}" must not send duplicate \\r`).toEqual([c.prompt, '\r']);
+        expect(retries).toHaveLength(0);
+        expect(unacks).toHaveLength(0);
+      } finally {
+        fx.close();
+      }
+    }
+  });
+
+  it('preserves wrapped echoContinuationTail across bounded Enter retries so post-retry tail redraws still settle to failed with alert', () => {
+    vi.useFakeTimers();
+    const retries: DeliveryFallbackRetryInfo[] = [];
+    const unacks: DeliveryUnacknowledgedInfo[] = [];
+    const updates: AutomatedSendUpdate[] = [];
+    const fx = createMockPtyFixture({
+      adapterId: 'omp',
+      deliveryVerifyMs: 180,
+      onDeliveryFallbackRetry: (info) => retries.push(info),
+      onDeliveryUnacknowledged: (info) => unacks.push(info),
+    });
+    try {
+      fx.session.bracketedPaste.feed(BRACKETED_PASTE.DISABLE);
+      fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+
+      fx.ptyManager.sendAutomatedMessage({
+        workspaceId: fx.workspace.id,
+        paneId: fx.pane.id,
+        handoffId: 'hof_omp_retry_tail_keep',
+        taskId: 'task_135',
+        text: Array.from({ length: 16 }, (_, i) => `Retry tail preservation line ${i + 1}`).join(
+          '\n',
+        ),
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => updates.push(u),
+      });
+
+      const sentPointer = fx.writes[0]!;
+      const splitPoint = sentPointer.length - 5; // leaves mid-token tail e.g. `ep.md`
+      const row1 = sentPointer.slice(0, splitPoint);
+      const row2 = sentPointer.slice(splitPoint);
+
+      // Before Enter: only Row 1 echoed (Row 2 has NOT been redrawn yet)
+      vi.advanceTimersByTime(20);
+      fx.emitOutput(`\x1b[40;1H\x1b[2K› ${row1}`);
+      expect(fx.session.state.status).toBe('idle');
+
+      // Primary Enter fires -> verification arms
+      vi.advanceTimersByTime(60);
+      expect(fx.writes).toEqual([sentPointer, '\r']);
+      expect(fx.session.deliveryVerification).toBeDefined();
+
+      // Verify window 1 expires -> bounded \r retry #1 fires (must retain continuation tail!)
+      vi.advanceTimersByTime(200);
+      expect(fx.writes).toEqual([sentPointer, '\r', '\r']);
+      expect(fx.session.deliveryVerification).toBeDefined();
+      expect(fx.session.state.status).toBe('idle');
+
+      // Short wrapped tail arrives ONLY AFTER retry #1 (both CSI non-framed mid-token & box-framed)
+      vi.advanceTimersByTime(30);
+      fx.emitOutput(`\x1b[41;1H\x1b[2K  ${row2}`);
+      expect(fx.session.deliveryVerification).toBeDefined();
+      expect(fx.session.state.status).toBe('idle');
+
+      // Verify window 2 expires -> bounded \r retry #2 fires; repeated tail diff-redraw stays filtered
+      vi.advanceTimersByTime(170);
+      expect(fx.writes).toEqual([sentPointer, '\r', '\r', '\r']);
+      fx.emitOutput(`\x1b[41;1H\x1b[2K│ ${row2} │`);
+      expect(fx.session.deliveryVerification).toBeDefined();
+      expect(fx.session.state.status).toBe('idle');
+
+      // Verify window 3 expires -> explicitly fails with unacknowledged alert (zero duplicate pointer)
+      vi.advanceTimersByTime(200);
+      expect(fx.writes).toEqual([sentPointer, '\r', '\r', '\r']);
+      expect(retries).toHaveLength(0);
+      expect(unacks).toHaveLength(1);
+      expect(unacks[0]!.handoffId).toBe('hof_omp_retry_tail_keep');
+      expect(updates[updates.length - 1]?.deliveryStatus).toBe('failed');
+      expect(fx.session.state.status).toBe('idle');
+    } finally {
+      fx.close();
+    }
+  });
+
+  it('handles cross-platform spaced paths in omp status-bar chrome and single-line pointer bracketing without false-matching prose', () => {
+    const spacedMacPointer =
+      '[24h handoff hof_mac_135 (task_135)] Read and execute full handoff instructions in: /Volumes/Work/Library/Application Support/24hours/handoffs/hof_mac_135.md';
+    const spacedWinPointer =
+      '[24h handoff hof_win_135 (task_135)] Read and execute full handoff instructions in: C:\\Users\\Jane Doe\\AppData\\Local\\24hours\\handoffs\\hof_win_135.md';
+    const spacedTildePointer =
+      '[24h handoff hof_tilde_135] Read and execute full handoff in: ~/My Projects/24hours/handoffs/hof_tilde_135.md';
+
+    // 1. Spaced macOS Application Support / Windows / tilde handoff pointers MUST wrap in Bracketed Paste on omp/pi
+    for (const adapterId of ['omp', 'pi'] as const) {
+      for (const ptr of [spacedMacPointer, spacedWinPointer, spacedTildePointer]) {
+        expect(shouldBracketAutomatedPtyPayload(ptr, true, adapterId), ptr).toBe(true);
+        expect(formatAutomatedPtyPayload(ptr, true, adapterId)).toBe(
+          `${BRACKETED_PASTE.START}${ptr}${BRACKETED_PASTE.END}`,
+        );
+        expect(
+          computePromptSubmitDelayMs({
+            adapterId,
+            baseDelayMs: 60,
+            text: ptr,
+            bracketedPasteEnabled: true,
+          }),
+        ).toBeGreaterThanOrEqual(120);
+      }
+
+      // Quoted bash commands & trailing prose after a path MUST remain unbracketed
+      expect(
+        shouldBracketAutomatedPtyPayload(
+          'printf \'%s\' HUMAN_ENTER_CLEAN > "/tmp/24h/human-enter-result.txt"',
+          true,
+          adapterId,
+        ),
+      ).toBe(false);
+      expect(
+        shouldBracketAutomatedPtyPayload('Review /tmp/foo and summarize', true, adapterId),
+      ).toBe(false);
+    }
+
+    // 2. Spaced cross-platform working directories in omp status bars MUST be recognized as idle chrome
+    const spacedChromeLines = [
+      'π · ◉ GPT-6.2 Sol · ChatGPT ⚡ · 📁 ~/My Projects/24hours · ⑂ main · ◫ 39.7%/500K ⟲ · $9.51',
+      'π · ◉ GPT-6.2 Sol · ChatGPT ⚡ · 📁 ~/Library/Application Support/24hours · ⑂ main · ◫ 39.7%/500K ⟲ · $9.51',
+      'π · ◉ GPT-6.2 Sol · ChatGPT ⚡ · 📁 C:\\Users\\Jane Doe\\Projects\\24hours · ⑂ main · ◫ 39.7%/500K ⟲ · $9.51',
+      'π · ◉ GPT-6.2 Sol · ChatGPT ⚡ · 📁 /Volumes/My Drive/Work Projects/24hours · ⑂ main · ◫ 39.7%/500K ⟲ · $9.51',
+      '📁 ~/My Projects/24hours (main)',
+      '📁 C:\\Users\\Jane Doe\\Projects\\24hours',
+    ];
+    for (const line of spacedChromeLines) {
+      expect(isTuiIdleStatusChromeLine(line), `expected spaced path chrome: ${line}`).toBe(true);
+      expect(isSubstantiveNonEchoOutput(line, spacedMacPointer)).toBe(false);
+    }
+
+    // 3. Prose containing icons or slash words and un-iconed standalone paths MUST NOT be suppressed
+    const nonChromeLines = [
+      '📁 Found 3 files',
+      '📁 Found 3 files in ~/My Projects/24hours',
+      '/help shows available commands here',
+      '~/My Projects/24hours',
+      'C:\\Users\\Jane Doe\\Projects\\24hours',
+    ];
+    for (const line of nonChromeLines) {
+      expect(isTuiIdleStatusChromeLine(line), `must NOT classify as chrome: ${line}`).toBe(false);
+      expect(isSubstantiveNonEchoOutput(line, spacedMacPointer)).toBe(true);
+    }
+  });
+
+  it('never appends a duplicate degraded pointer when a short inline omp prompt was already echoed, settling cleanly to failed + alert after bounded Enter retries', () => {
+    vi.useFakeTimers();
+    const retries: DeliveryFallbackRetryInfo[] = [];
+    const unacks: DeliveryUnacknowledgedInfo[] = [];
+    const updates: AutomatedSendUpdate[] = [];
+    const fx = createMockPtyFixture({
+      adapterId: 'omp',
+      deliveryVerifyMs: 150,
+      onDeliveryFallbackRetry: (info) => retries.push(info),
+      onDeliveryUnacknowledged: (info) => unacks.push(info),
+    });
+    try {
+      fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'idle', 'pty_activity');
+      vi.advanceTimersByTime(600);
+
+      const inlinePrompt = 'Review the changes in ./README.md';
+      const res = fx.ptyManager.sendAutomatedMessage({
+        workspaceId: fx.workspace.id,
+        paneId: fx.pane.id,
+        handoffId: 'hof_omp_inline_echoed',
+        taskId: 'task_135',
+        text: inlinePrompt,
+        submit: true,
+        respectDraftShield: false,
+        onUpdate: (u) => updates.push(u),
+      });
+      expect(res.deliveryStatus).toBe('delivered');
+      expect(fx.writes).toHaveLength(1);
+      expect(fx.writes[0]).toBe(`${BRACKETED_PASTE.START}${inlinePrompt}${BRACKETED_PASTE.END}`);
+
+      // omp echoes the inline prompt in its input box + status bar before Enter fires
+      vi.advanceTimersByTime(30);
+      fx.emitOutput(
+        `\x1b[40;1H\x1b[2K› ${inlinePrompt}\r\n` +
+          'π · ◉ GPT-6.2 Sol · ChatGPT ⚡ · 📁 ~/My Projects/24hours · ⑂ main · ◫ 39.7%/500K ⟲ · $9.51\r\n',
+      );
+      expect(fx.session.state.status).toBe('idle');
+
+      // Advance past 120ms bracketed single-line settle -> primary \r fires
+      vi.advanceTimersByTime(110);
+      expect(fx.writes).toEqual([
+        `${BRACKETED_PASTE.START}${inlinePrompt}${BRACKETED_PASTE.END}`,
+        '\r',
+      ]);
+      expect(fx.session.deliveryVerification).toBeDefined();
+
+      // omp keeps swallowing Enter and redrawing status bar -> retry #1, retry #2, then explicit failed + alert
+      vi.advanceTimersByTime(160);
+      expect(fx.writes).toHaveLength(3);
+      expect(fx.writes[2]).toBe('\r');
+      fx.emitOutput(
+        '\x1b[43;1H\x1b[2Kπ · ◉ GPT-6.2 Sol · ChatGPT ⚡ · 📁 ~/My Projects/24hours · ⑂ main · ◫ 39.7%/500K ⟲ · $9.51',
+      );
+
+      vi.advanceTimersByTime(160);
+      expect(fx.writes).toHaveLength(4);
+      expect(fx.writes[3]).toBe('\r');
+
+      vi.advanceTimersByTime(180);
+      // Strictly NO degraded fallback pointer written onto the echoed inline prompt, NO fallback file created
+      expect(fx.writes).toEqual([
+        `${BRACKETED_PASTE.START}${inlinePrompt}${BRACKETED_PASTE.END}`,
+        '\r',
+        '\r',
+        '\r',
+      ]);
+      expect(retries).toHaveLength(0);
+      expect(unacks).toHaveLength(1);
+      expect(unacks[0]!.handoffId).toBe('hof_omp_inline_echoed');
+      expect(unacks[0]!.fallbackPath).toBeUndefined();
+      expect(updates[updates.length - 1]?.deliveryStatus).toBe('failed');
+      expect(existsSync(join(resolve(fx.dataDir), 'handoffs', 'hof_omp_inline_echoed.md'))).toBe(
+        false,
+      );
+
+      // Strictly bounded: never retries again
+      vi.advanceTimersByTime(1_000);
+      expect(fx.writes).toHaveLength(4);
+    } finally {
+      fx.close();
+    }
+  });
 });

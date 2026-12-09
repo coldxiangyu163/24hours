@@ -9,6 +9,7 @@ import {
 import { sanitizePathSegment } from './platformHelpers.js';
 import {
   BOX_DRAWING_NO_PIPE_RE,
+  CSI_ERASE_LINE_RE,
   HAS_CSI_CURSOR_RE,
   LEADING_ASSISTANT_BULLET_RE,
   PUA_ICON_RE,
@@ -37,11 +38,17 @@ export const MAX_OMP_UNSEEN_ENTER_RETRIES = 1;
 const ALPHA_NUM_RE = /[\p{L}\p{N}]/u;
 const PASTE_COLLAPSE_BADGE_RE = /^\[(?:pasted\b[^\]]*|\d+\s+lines?\s+pasted[^\]]*)\]$/i;
 const MIN_SUBSTRING_ECHO_CHARS = 10;
-// Matches trailing tokens at the cursor that trigger omp/pi live autocomplete (`W()` in omp
-// autocomplete.ts / tokens.ts): unquoted file paths (`/`, `./`, `../`, `~/`, `C:\`), slash
-// commands, `@mentions`, `#refs`, `^models`, `:tags`, and `scheme://` URIs.
+const TUI_INPUT_LINE_FRAME_RE =
+  /^(?:[╭╮╰╯┌┐└┘─━═│┃║▏▎▍▌┆┇┊┋|>❯›»]|.*[╭╮╰╯┌┐└┘─━═│┃║▏▎▍▌┆┇┊┋|])$/;
+const BOX_BORDER_OR_DIVIDER_CHAR_RE = /[╭╮╰╯┌┐└┘├┤┬┴┼─━═│┃║▏▎▍▌]/;
+const CONTINUATION_PATH_OR_ID_CHAR_RE = /[./\\_:[\]@-]/;
+// Matches unspaced trailing tokens at the cursor that trigger omp/pi live autocomplete (`W()` in
+// omp autocomplete.ts / tokens.ts): unquoted paths, slash commands, `@mentions`, `#refs`, `^models`,
+// `:tags`, and `scheme://` URIs.
 const OMP_PI_SINGLE_LINE_AUTOCOMPLETE_TRIGGER_RE =
   /(?:^\s*\/\S*|(?:^|[\s=])(?:\/|\.\/|\.\.\/|~\/|[A-Za-z]:[\\/])[^\s"']*|(?:^|[\s"'`(<=])(?:@\S*|#\S*|\^\S*|:[a-zA-Z0-9_+-]*|[a-z][a-z0-9+.-]*:\/{1,2}\S*))$/;
+const OMP_PI_ROOTED_PATH_START_RE = /(?:^|[\s=])((?:\/|\.\/|\.\.\/|~\/|[A-Za-z]:[\\/]))/g;
+const OMP_PI_SPACED_PATH_SEGMENT_RE = /^[^\s/\\"']+(?: [^\s/\\"']+){0,3}$/;
 const PARTIAL_TELEMETRY_PREFIX_RE =
   /^(?:(?:context(?:\s+left)?|ctx|tokens?|quota|usage|limit|resets?(?:\s+in)?|cost|spend)\s*:?|(?:resets?|renews?|refreshes?)\s+in|tip:|(?:press\s+)?(?:\?|(?:(?:ctrl|alt|cmd|meta|opt|shift)\s*\+\s*)[a-z0-9+]*|esc(?:ape)?|tab|enter)(?:\s+(?:to|for))?)$/i;
 
@@ -49,6 +56,12 @@ export interface VerificationOutputAnalysis {
   substantive: boolean;
   matchedEcho: boolean;
   nextContinuationTail: string;
+  nextContinuationMidToken: boolean;
+}
+
+export interface AnalyzeVerificationOutputOptions {
+  continuationMidToken?: boolean;
+  rawChunk?: string;
 }
 
 export function isOmpOrPiAdapter(adapterId?: string): boolean {
@@ -56,12 +69,63 @@ export function isOmpOrPiAdapter(adapterId?: string): boolean {
   return normalized === 'omp' || normalized === 'pi';
 }
 
+function hasTrailingSpacedRootedPath(text: string): boolean {
+  if (!text || /[\s"']$/.test(text)) return false;
+
+  let lastStart = -1;
+  OMP_PI_ROOTED_PATH_START_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = OMP_PI_ROOTED_PATH_START_RE.exec(text)) !== null) {
+    lastStart = match.index + match[0].length - match[1]!.length;
+  }
+  if (lastStart < 0) return false;
+
+  const candidate = text.slice(lastStart);
+  if (!candidate.includes(' ') || candidate.length > 300) return false;
+  if (/["']| {2}/.test(candidate)) return false;
+
+  const isHomeOrDrive = candidate.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(candidate);
+  const lastSpaceIdx = candidate.lastIndexOf(' ');
+  const finalToken = candidate.slice(lastSpaceIdx + 1);
+  if (
+    !isHomeOrDrive &&
+    !finalToken.includes('/') &&
+    !finalToken.includes('\\') &&
+    !/\.[a-zA-Z0-9]{1,8}$/.test(finalToken)
+  ) {
+    return false;
+  }
+
+  let rest: string;
+  if (candidate.startsWith('~/')) {
+    rest = candidate.slice(2);
+  } else if (/^[A-Za-z]:[\\/]/.test(candidate)) {
+    rest = candidate.slice(3);
+  } else if (candidate.startsWith('./')) {
+    rest = candidate.slice(2);
+  } else if (candidate.startsWith('../')) {
+    rest = candidate.slice(3);
+  } else if (candidate.startsWith('/')) {
+    rest = candidate.slice(1);
+  } else {
+    return false;
+  }
+
+  const normalized = rest.replace(/[\\/]+$/, '');
+  if (!normalized) return false;
+  const parts = normalized.split(/[\\/]/);
+  if (parts.length > 24) return false;
+  if (!isHomeOrDrive && parts.length < 2) return false;
+  return parts.every((part) => part.length > 0 && OMP_PI_SPACED_PATH_SEGMENT_RE.test(part));
+}
+
 /**
  * Determines whether an automated PTY payload should be wrapped in DEC mode 2004 Bracketed Paste
  * markers (`\x1b[200~...\x1b[201~`). Multiline payloads always use Bracketed Paste when enabled.
- * For `omp`/`pi`, single-line payloads containing autocomplete trigger characters (`/`, `\`, `@`,
- * `#`, `:`, `^` — including single-line handoff file pointers ending in `/.../hof_xxx.md`) are
- * also wrapped so the TUI composer treats them as pasted text (`paste: true`) rather than live
+ * For `omp`/`pi`, single-line payloads whose trailing cursor token would trigger interactive
+ * autocomplete (paths — including macOS `Application Support` / spaced Windows `dataDir` handoff
+ * pointers — slash commands, `@mentions`, `#refs`, `^models`, `:tags`, `scheme://` URIs) are also
+ * wrapped so the TUI composer treats them as pasted text (`paste: true`) rather than live
  * keystrokes that open an autocomplete popup and swallow the trailing Enter key.
  */
 export function shouldBracketAutomatedPtyPayload(
@@ -71,7 +135,10 @@ export function shouldBracketAutomatedPtyPayload(
 ): boolean {
   if (!bracketedPasteEnabled) return false;
   if (text.includes('\n') || text.includes('\r')) return true;
-  return isOmpOrPiAdapter(adapterId) && OMP_PI_SINGLE_LINE_AUTOCOMPLETE_TRIGGER_RE.test(text);
+  if (!isOmpOrPiAdapter(adapterId)) return false;
+  return (
+    OMP_PI_SINGLE_LINE_AUTOCOMPLETE_TRIGGER_RE.test(text) || hasTrailingSpacedRootedPath(text)
+  );
 }
 
 export interface ShouldOffloadAutomatedDeliveryOptions {
@@ -392,7 +459,7 @@ export function isPotentialTuiStatusFragment(rawChunk: string, extractedText: st
       const kind = classifyTuiStatusSegment(seg);
       if (kind === 'none') {
         if (!PARTIAL_TELEMETRY_PREFIX_RE.test(seg)) return false;
-      } else if (kind === 'branch' && !hasCsiPositioning && !/[\/~*(]/.test(seg)) {
+      } else if (kind === 'branch' && !hasCsiPositioning && !/[\/\\~*(]/.test(seg)) {
         // Never defer bare single-word responses like `OK` or `Done`.
         return false;
       }
@@ -410,9 +477,16 @@ export function analyzeVerificationOutput(
   visibleChunk: string,
   submittedText: string,
   echoContinuationTail = '',
+  options?: AnalyzeVerificationOutputOptions,
 ): VerificationOutputAnalysis {
+  const initialMidToken = options?.continuationMidToken === true;
   if (!visibleChunk) {
-    return { substantive: false, matchedEcho: false, nextContinuationTail: echoContinuationTail };
+    return {
+      substantive: false,
+      matchedEcho: false,
+      nextContinuationTail: echoContinuationTail,
+      nextContinuationMidToken: initialMidToken,
+    };
   }
   const cleanSubmitted = stripAnsi(submittedText)
     .replaceAll(BRACKETED_PASTE.START, '')
@@ -425,42 +499,109 @@ export function analyzeVerificationOutput(
     if (subLine) submittedLines.add(subLine);
   }
 
-  const cleanedLines: string[] = [];
+  let chunkHasTuiChromeOrBorder = false;
+  const cleanedEntries: Array<{ raw: string; cleaned: string }> = [];
   for (const rawLine of visibleChunk.split(/\r?\n/)) {
+    const trimmedRaw = rawLine.trim();
     const cleaned = normalizePromptLineForEcho(rawLine);
-    if (!cleaned) continue;
+    if (!cleaned) {
+      if (trimmedRaw && BOX_BORDER_OR_DIVIDER_CHAR_RE.test(trimmedRaw)) {
+        chunkHasTuiChromeOrBorder = true;
+      }
+      continue;
+    }
     if (PASTE_COLLAPSE_BADGE_RE.test(cleaned)) continue;
-    if (!ALPHA_NUM_RE.test(cleaned)) continue;
+    if (!ALPHA_NUM_RE.test(cleaned)) {
+      if (BOX_BORDER_OR_DIVIDER_CHAR_RE.test(trimmedRaw)) {
+        chunkHasTuiChromeOrBorder = true;
+      }
+      continue;
+    }
     if (PURE_CLOCK_RE.test(cleaned)) continue;
-    if (isTuiIdleStatusChromeLine(rawLine) || isTuiIdleStatusChromeLine(cleaned)) continue;
-    cleanedLines.push(cleaned);
+    if (isTuiIdleStatusChromeLine(rawLine) || isTuiIdleStatusChromeLine(cleaned)) {
+      chunkHasTuiChromeOrBorder = true;
+      continue;
+    }
+    cleanedEntries.push({ raw: rawLine, cleaned });
   }
 
-  if (cleanedLines.length === 0) {
-    return { substantive: false, matchedEcho: false, nextContinuationTail: echoContinuationTail };
+  if (cleanedEntries.length === 0) {
+    return {
+      substantive: false,
+      matchedEcho: false,
+      nextContinuationTail: echoContinuationTail,
+      nextContinuationMidToken: initialMidToken,
+    };
   }
   if (!normSubmitted) {
-    return { substantive: true, matchedEcho: false, nextContinuationTail: '' };
+    return {
+      substantive: true,
+      matchedEcho: false,
+      nextContinuationTail: '',
+      nextContinuationMidToken: false,
+    };
   }
 
-  const computeContinuationTail = (compactMatch: string): string => {
-    if (compactMatch.length < MIN_SUBSTRING_ECHO_CHARS) return '';
-    const idx = compactSubmitted.indexOf(compactMatch);
-    if (idx < 0) return '';
-    const endIdx = idx + compactMatch.length;
-    return endIdx < compactSubmitted.length ? compactSubmitted.slice(endIdx) : '';
+  const hasCsiRedraw = Boolean(
+    options?.rawChunk &&
+      (HAS_CSI_CURSOR_RE.test(options.rawChunk) || CSI_ERASE_LINE_RE.test(options.rawChunk)),
+  );
+
+  const isCompactOffsetMidToken = (compactOffset: number): boolean => {
+    if (compactOffset <= 0 || compactOffset >= compactSubmitted.length) return false;
+    let nonWsSeen = 0;
+    let normPos = 0;
+    while (normPos < normSubmitted.length && nonWsSeen < compactOffset) {
+      if (!/\s/.test(normSubmitted[normPos]!)) {
+        nonWsSeen += 1;
+      }
+      normPos += 1;
+    }
+    return normPos < normSubmitted.length && !/\s/.test(normSubmitted[normPos]!);
   };
 
-  const matchLineEcho = (line: string): { matched: boolean; tail: string } => {
+  const computeContinuation = (compactMatch: string): { tail: string; midToken: boolean } => {
+    if (compactMatch.length < MIN_SUBSTRING_ECHO_CHARS) return { tail: '', midToken: false };
+    const idx = compactSubmitted.indexOf(compactMatch);
+    if (idx < 0) return { tail: '', midToken: false };
+    const endIdx = idx + compactMatch.length;
+    if (endIdx >= compactSubmitted.length) return { tail: '', midToken: false };
+    return {
+      tail: compactSubmitted.slice(endIdx),
+      midToken: isCompactOffsetMidToken(endIdx),
+    };
+  };
+
+  // Only allow short cross-chunk continuation-tail matches when the incoming chunk carries
+  // TUI input-box / cursor-redraw context (and never swallow plain standalone replies like `OK\r\n`
+  // or `Done\r\n`, or assistant-bullet lines like `• OK`).
+  const canMatchContinuationTail = (
+    entriesSlice: ReadonlyArray<{ raw: string; cleaned: string }>,
+    spanCompact: string,
+    tailMidToken: boolean,
+  ): boolean => {
+    if (entriesSlice.some((entry) => LEADING_ASSISTANT_BULLET_RE.test(entry.raw.trim()))) {
+      return false;
+    }
+    const lineHasFrame = entriesSlice.some((entry) =>
+      TUI_INPUT_LINE_FRAME_RE.test(entry.raw.trim()),
+    );
+    if (lineHasFrame) return true;
+    if (!hasCsiRedraw && !chunkHasTuiChromeOrBorder) return false;
+    return tailMidToken || CONTINUATION_PATH_OR_ID_CHAR_RE.test(spanCompact);
+  };
+
+  const matchLineEcho = (line: string): { matched: boolean; tail: string; midToken: boolean } => {
     if (line === normSubmitted || submittedLines.has(line)) {
-      return { matched: true, tail: '' };
+      return { matched: true, tail: '', midToken: false };
     }
     const compactLine = line.replace(/\s+/g, '');
     if (
       compactLine.length >= MIN_SUBSTRING_ECHO_CHARS &&
       (normSubmitted.includes(line) || compactSubmitted.includes(compactLine))
     ) {
-      return { matched: true, tail: computeContinuationTail(compactLine) };
+      const cont = computeContinuation(compactLine);
+      return { matched: true, tail: cont.tail, midToken: cont.midToken };
     }
     if (
       line.startsWith('...') ||
@@ -480,57 +621,81 @@ export function analyzeVerificationOutput(
           (compactCore.length >= MIN_SUBSTRING_ECHO_CHARS &&
             (normSubmitted.includes(core) || compactSubmitted.includes(compactCore))))
       ) {
-        return { matched: true, tail: '' };
+        return { matched: true, tail: '', midToken: false };
       }
     }
-    return { matched: false, tail: '' };
+    return { matched: false, tail: '', midToken: false };
   };
 
   // Soft-wrapped or ANSI-cursor-glued echo across consecutive rows (or continuation from prior chunk)
+  const cleanedLines = cleanedEntries.map((entry) => entry.cleaned);
   const joined = cleanedLines.join(' ');
   const compactJoined = joined.replace(/\s+/g, '');
   if (joined === normSubmitted) {
-    return { substantive: false, matchedEcho: true, nextContinuationTail: '' };
+    return {
+      substantive: false,
+      matchedEcho: true,
+      nextContinuationTail: '',
+      nextContinuationMidToken: false,
+    };
   }
   if (
     compactJoined.length >= MIN_SUBSTRING_ECHO_CHARS &&
     (normSubmitted.includes(joined) || compactSubmitted.includes(compactJoined))
   ) {
+    const cont = computeContinuation(compactJoined);
     return {
       substantive: false,
       matchedEcho: true,
-      nextContinuationTail: computeContinuationTail(compactJoined),
+      nextContinuationTail: cont.tail,
+      nextContinuationMidToken: cont.midToken,
     };
   }
   if (
     echoContinuationTail &&
     compactJoined.length > 0 &&
-    echoContinuationTail.startsWith(compactJoined)
+    echoContinuationTail.startsWith(compactJoined) &&
+    canMatchContinuationTail(cleanedEntries, compactJoined, initialMidToken)
   ) {
+    const nextTail = echoContinuationTail.slice(compactJoined.length);
     return {
       substantive: false,
       matchedEcho: true,
-      nextContinuationTail: echoContinuationTail.slice(compactJoined.length),
+      nextContinuationTail: nextTail,
+      nextContinuationMidToken:
+        nextTail.length > 0 ? isCompactOffsetMidToken(compactSubmitted.length - nextTail.length) : false,
     };
   }
 
   // Greedy multi-row wrapped echo matcher (handles 2–4 soft-wrapped rows + cropped redraws + mixed tails)
   let activeTail = echoContinuationTail;
+  let activeMidToken = initialMidToken;
   let lastMatchedTail = '';
+  let lastMatchedMidToken = false;
   let i = 0;
-  while (i < cleanedLines.length) {
+  while (i < cleanedEntries.length) {
     let matchedSpan = false;
-    const maxSpan = Math.min(4, cleanedLines.length - i);
+    const maxSpan = Math.min(4, cleanedEntries.length - i);
 
     if (activeTail) {
       for (let spanLen = maxSpan; spanLen >= 1; spanLen -= 1) {
-        const spanCompact = cleanedLines
-          .slice(i, i + spanLen)
+        const entrySlice = cleanedEntries.slice(i, i + spanLen);
+        const spanCompact = entrySlice
+          .map((entry) => entry.cleaned)
           .join('')
           .replace(/\s+/g, '');
-        if (spanCompact.length > 0 && activeTail.startsWith(spanCompact)) {
+        if (
+          spanCompact.length > 0 &&
+          activeTail.startsWith(spanCompact) &&
+          canMatchContinuationTail(entrySlice, spanCompact, activeMidToken)
+        ) {
           activeTail = activeTail.slice(spanCompact.length);
+          activeMidToken =
+            activeTail.length > 0
+              ? isCompactOffsetMidToken(compactSubmitted.length - activeTail.length)
+              : false;
           lastMatchedTail = activeTail;
+          lastMatchedMidToken = activeMidToken;
           i += spanLen;
           matchedSpan = true;
           break;
@@ -551,9 +716,14 @@ export function analyzeVerificationOutput(
         (spanCompact.length >= MIN_SUBSTRING_ECHO_CHARS &&
           (normSubmitted.includes(spanSpaced) || compactSubmitted.includes(spanCompact)))
       ) {
-        lastMatchedTail =
-          spanSpaced === normSubmitted ? '' : computeContinuationTail(spanCompact);
-        activeTail = lastMatchedTail;
+        const cont =
+          spanSpaced === normSubmitted
+            ? { tail: '', midToken: false }
+            : computeContinuation(spanCompact);
+        lastMatchedTail = cont.tail;
+        lastMatchedMidToken = cont.midToken;
+        activeTail = cont.tail;
+        activeMidToken = cont.midToken;
         i += spanLen;
         matchedSpan = true;
         break;
@@ -564,15 +734,27 @@ export function analyzeVerificationOutput(
     const lineMatch = matchLineEcho(cleanedLines[i]!);
     if (lineMatch.matched) {
       lastMatchedTail = lineMatch.tail;
+      lastMatchedMidToken = lineMatch.midToken;
       activeTail = lineMatch.tail;
+      activeMidToken = lineMatch.midToken;
       i += 1;
       continue;
     }
 
-    return { substantive: true, matchedEcho: false, nextContinuationTail: '' };
+    return {
+      substantive: true,
+      matchedEcho: false,
+      nextContinuationTail: '',
+      nextContinuationMidToken: false,
+    };
   }
 
-  return { substantive: false, matchedEcho: true, nextContinuationTail: lastMatchedTail };
+  return {
+    substantive: false,
+    matchedEcho: true,
+    nextContinuationTail: lastMatchedTail,
+    nextContinuationMidToken: lastMatchedMidToken,
+  };
 }
 
 /**

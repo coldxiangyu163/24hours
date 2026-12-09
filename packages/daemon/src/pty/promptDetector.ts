@@ -14,7 +14,7 @@ const CSI_CURSOR_OR_NEWLINE_RE = /\r\n|\r|\n|\x1b\[(\d*)(?:;(\d*))?([HfABCDEFG])
 // eslint-disable-next-line no-control-regex
 export const HAS_CSI_CURSOR_RE = /\x1b\[\d*(?:;\d*)?[HfABCDEFG]/;
 // eslint-disable-next-line no-control-regex
-const CSI_ERASE_LINE_RE = /\x1b\[(?:0?K|2K)/;
+export const CSI_ERASE_LINE_RE = /\x1b\[(?:0?K|2K)/;
 
 const TRUST_PROMPT_DETAIL = 'Trust folder prompt awaiting confirmation';
 const TOOL_PERMISSION_PROMPT_DETAIL = 'Tool permission prompt awaiting confirmation';
@@ -187,8 +187,54 @@ const METRIC_BAR_TOKEN_RE = /^[█▓▒░▆▅▄▃▂▁■□▪▫▰▱�
 const METRIC_PLAIN_INT_RE = /^[↑↓]?\d{1,3}(?:,\d{3})*$/;
 const SUPPORTING_PROVIDER_SEGMENT_RE =
   /^(?:chatgpt(?:\s+(?:plus|pro|team|enterprise))?|openai|anthropic|claude\s+(?:pro|max|api|code)|google(?:\s+(?:ai|cloud|gemini))?|vertex(?:\s+ai)?|bedrock|aws\s+bedrock|(?:github\s+)?copilot|openrouter|groq|xai|deepseek|moonshot|zhipu|minimax|mistral|ollama|lm\s*studio|azure(?:\s+openai)?|fireworks|together|cerebras|antigravity|\(sub\))$/i;
-const SUPPORTING_BRANCH_OR_PATH_RE =
-  /^(?:~(?:\/[^\s]{0,220})?|\/[^\s]{1,220}|[A-Za-z]:\\[^\s]{0,220}|(?:…|\.\.\.)\/[^\s]{1,220}|[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+){0,4}\*?)(?:\s*\([a-zA-Z0-9._/@-]+\*?\)|\s+(?:[+*~?!±↑↓]\d*|[+-]\d+)){0,4}$/;
+const ROOTED_PATH_SEGMENT_RE = /^[^\s/\\()]+(?: [^\s/\\()]+){0,3}$/;
+const PLAIN_BRANCH_OR_RELPATH_RE =
+  /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+){0,4}\*?(?:\s*\([a-zA-Z0-9._/@-]+\*?\)|\s+(?:[+*~?!±↑↓]\d*|[+-]\d+)){0,4}$/;
+const TRAILING_BRANCH_META_RE =
+  /(?:\s*\([a-zA-Z0-9._/@-]+\*?\)|\s+(?:[+*~?!±↑↓]\d*|[+-]\d+)){1,4}$/;
+
+function isSupportingRootedPath(candidate: string): boolean {
+  if (!candidate || candidate.length > 240) return false;
+  if (candidate === '~') return true;
+
+  let rest: string;
+  let allowSingleSegmentSpaces = true;
+  if (candidate.startsWith('~/') || candidate.startsWith('~\\')) {
+    rest = candidate.slice(2);
+  } else if (/^[A-Za-z]:[\\/]/.test(candidate)) {
+    rest = candidate.slice(3);
+  } else if (candidate.startsWith('…/') || candidate.startsWith('…\\')) {
+    rest = candidate.slice(2);
+  } else if (candidate.startsWith('.../') || candidate.startsWith('...\\')) {
+    rest = candidate.slice(4);
+  } else if (candidate.startsWith('/')) {
+    rest = candidate.slice(1);
+    // Reject single-slash command prose like `/help shows available commands` while
+    // allowing single-segment `/tmp` or multi-segment `/Volumes/Work/My Projects/24hours`.
+    allowSingleSegmentSpaces = false;
+  } else {
+    return false;
+  }
+
+  if (!rest) return candidate !== '/';
+  const normalized = rest.replace(/[\\/]+$/, '');
+  if (!normalized) return true;
+  const parts = normalized.split(/[\\/]/);
+  if (parts.length > 24) return false;
+  if (parts.length === 1 && !allowSingleSegmentSpaces && parts[0]!.includes(' ')) {
+    return false;
+  }
+  return parts.every((part) => part.length > 0 && ROOTED_PATH_SEGMENT_RE.test(part));
+}
+
+function isSupportingBranchOrPathSegment(segment: string): boolean {
+  if (PLAIN_BRANCH_OR_RELPATH_RE.test(segment)) return true;
+  const withoutTrailingBranchMeta = segment.replace(TRAILING_BRANCH_META_RE, '').trim();
+  return (
+    isSupportingRootedPath(segment) ||
+    (withoutTrailingBranchMeta !== segment && isSupportingRootedPath(withoutTrailingBranchMeta))
+  );
+}
 
 function isMetricLabelToken(rawToken: string): { isLabel: boolean; isNamedMetric: boolean } {
   const cleaned = rawToken.replace(/:$/, '').toLowerCase();
@@ -319,7 +365,7 @@ export function classifyTuiStatusSegment(rawSegment: string): StatusSegmentKind 
   if (SUPPORTING_EFFORT_SEGMENT_RE.test(segment)) return 'effort';
   if (SUPPORTING_MODE_SEGMENT_RE.test(segment)) return 'mode';
   if (SUPPORTING_PROVIDER_SEGMENT_RE.test(segment)) return 'provider';
-  if (SUPPORTING_BRANCH_OR_PATH_RE.test(segment)) return 'branch';
+  if (isSupportingBranchOrPathSegment(segment)) return 'branch';
   return 'none';
 }
 

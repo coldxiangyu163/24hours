@@ -276,6 +276,9 @@ interface PendingDelivery {
   echoText?: string;
   sawPromptEcho?: boolean;
   echoContinuationTail?: string;
+  echoContinuationMidToken?: boolean;
+  lastWrappedEchoTail?: string;
+  lastWrappedEchoMidToken?: boolean;
   onUpdate: (update: AutomatedSendUpdate) => void;
   onFallbackRetry?: (info: DeliveryFallbackRetryInfo) => void;
   onDeliveryUnacknowledged?: (info: DeliveryUnacknowledgedInfo) => void;
@@ -309,6 +312,9 @@ interface DeliveryVerificationState {
   enterRetryCount: number;
   sawPromptEcho: boolean;
   echoContinuationTail: string;
+  echoContinuationMidToken: boolean;
+  lastWrappedEchoTail: string;
+  lastWrappedEchoMidToken: boolean;
   fallbackPath?: string;
   echoReference: string;
   timer: NodeJS.Timeout;
@@ -2366,10 +2372,13 @@ export class PtyManager {
             extracted,
             inFlightPending.echoText,
             inFlightPending.echoContinuationTail ?? '',
+            {
+              continuationMidToken: inFlightPending.echoContinuationMidToken,
+              rawChunk: chunk,
+            },
           );
           if (analysis.matchedEcho) {
-            inFlightPending.sawPromptEcho = true;
-            inFlightPending.echoContinuationTail = analysis.nextContinuationTail;
+            this.recordMatchedPromptEcho(inFlightPending, analysis);
           }
         }
       }
@@ -3528,6 +3537,9 @@ export class PtyManager {
     pending.echoText = deliveryText;
     pending.sawPromptEcho = false;
     pending.echoContinuationTail = '';
+    pending.echoContinuationMidToken = false;
+    pending.lastWrappedEchoTail = '';
+    pending.lastWrappedEchoMidToken = false;
 
     const payload = formatAutomatedPtyPayload(deliveryText, bracketedPasteEnabled, adapterId);
     const chunkBytes = this.resolveAutomatedWriteChunkBytes(adapterId);
@@ -4006,6 +4018,31 @@ export class PtyManager {
     return Math.min(40, Math.max(10, Math.floor(this.deliveryVerifyMs / 5)));
   }
 
+  private recordMatchedPromptEcho(
+    target: {
+      sawPromptEcho?: boolean;
+      echoContinuationTail?: string;
+      echoContinuationMidToken?: boolean;
+      lastWrappedEchoTail?: string;
+      lastWrappedEchoMidToken?: boolean;
+    },
+    analysis: {
+      nextContinuationTail: string;
+      nextContinuationMidToken: boolean;
+    },
+  ): void {
+    target.sawPromptEcho = true;
+    target.echoContinuationTail = analysis.nextContinuationTail;
+    target.echoContinuationMidToken = analysis.nextContinuationMidToken;
+    if (
+      analysis.nextContinuationTail &&
+      (analysis.nextContinuationMidToken || /[./\\_:[\]@-]/.test(analysis.nextContinuationTail))
+    ) {
+      target.lastWrappedEchoTail = analysis.nextContinuationTail;
+      target.lastWrappedEchoMidToken = analysis.nextContinuationMidToken;
+    }
+  }
+
   /**
    * Evaluates a PTY output chunk against an armed `deliveryVerification`.
    * Returns `true` when substantive non-echo output is immediately confirmed (clearing verification),
@@ -4032,11 +4069,14 @@ export class PtyManager {
       extracted,
       verification.echoReference,
       verification.echoContinuationTail,
+      {
+        continuationMidToken: verification.echoContinuationMidToken,
+        rawChunk: combinedRaw,
+      },
     );
     if (!analysis.substantive) {
       if (analysis.matchedEcho) {
-        verification.sawPromptEcho = true;
-        verification.echoContinuationTail = analysis.nextContinuationTail;
+        this.recordMatchedPromptEcho(verification, analysis);
         if (verification.coalesceTimer) {
           clearTimeout(verification.coalesceTimer);
           verification.coalesceTimer = undefined;
@@ -4113,11 +4153,14 @@ export class PtyManager {
       extracted,
       verification.echoReference,
       verification.echoContinuationTail,
+      {
+        continuationMidToken: verification.echoContinuationMidToken,
+        rawChunk: buffered,
+      },
     );
     if (!analysis.substantive) {
       if (analysis.matchedEcho) {
-        verification.sawPromptEcho = true;
-        verification.echoContinuationTail = analysis.nextContinuationTail;
+        this.recordMatchedPromptEcho(verification, analysis);
       }
       return;
     }
@@ -4163,6 +4206,9 @@ export class PtyManager {
       enterRetryCount: 0,
       sawPromptEcho: Boolean(pending.sawPromptEcho),
       echoContinuationTail: pending.echoContinuationTail ?? '',
+      echoContinuationMidToken: Boolean(pending.echoContinuationMidToken),
+      lastWrappedEchoTail: pending.lastWrappedEchoTail ?? '',
+      lastWrappedEchoMidToken: Boolean(pending.lastWrappedEchoMidToken),
       fallbackPath: pending.fallbackPath,
       echoReference: echoText,
       timer: undefined as unknown as NodeJS.Timeout,
@@ -4201,6 +4247,10 @@ export class PtyManager {
           extracted,
           verification.echoReference,
           verification.echoContinuationTail,
+          {
+            continuationMidToken: verification.echoContinuationMidToken,
+            rawChunk: buffered,
+          },
         );
         if (analysis.substantive) {
           this.clearDeliveryVerification(session);
@@ -4208,8 +4258,7 @@ export class PtyManager {
           return;
         }
         if (analysis.matchedEcho) {
-          verification.sawPromptEcho = true;
-          verification.echoContinuationTail = analysis.nextContinuationTail;
+          this.recordMatchedPromptEcho(verification, analysis);
         }
       }
     }
@@ -4247,23 +4296,23 @@ export class PtyManager {
 
     if (isOmpOrPiAdapter(verification.adapterId)) {
       if (verification.attempt === 'primary') {
-        const echoedOffloadPointer =
-          verification.sawPromptEcho && Boolean(verification.fallbackPath);
-        const maxEnterRetries = echoedOffloadPointer
+        const maxEnterRetries = verification.sawPromptEcho
           ? MAX_OMP_ECHOED_ENTER_RETRIES
           : MAX_OMP_UNSEEN_ENTER_RETRIES;
         if (verification.enterRetryCount < maxEnterRetries) {
           this.dispatchEnterRetry(session, verification);
           return;
         }
-        if (echoedOffloadPointer) {
+        if (verification.sawPromptEcho) {
           const original = verification.pending.originalPending ?? verification.pending;
           const paneName = this.store.getPane(session.paneId)?.name ?? session.state.name;
           this.reportDeliveryUnacknowledged(
             session,
             original,
             verification.fallbackPath,
-            `Automated delivery ${original.handoffId} was not acknowledged by pane "${paneName}" (${session.paneId}) after ${verification.enterRetryCount} bounded Enter retry attempts (${verification.fallbackPath}).`,
+            `Automated delivery ${original.handoffId} was not acknowledged by pane "${paneName}" (${session.paneId}) after ${verification.enterRetryCount} bounded Enter retry attempts${
+              verification.fallbackPath ? ` (${verification.fallbackPath})` : ''
+            }.`,
           );
           return;
         }
@@ -4323,6 +4372,14 @@ export class PtyManager {
       return;
     }
 
+    // Preserve the active wrapped-echo continuation context across Enter retries for the same
+    // payload so late or repeated diff-redraws of a short wrapped tail still filter as echo.
+    const nextContinuationTail =
+      verification.echoContinuationTail || verification.lastWrappedEchoTail;
+    const nextContinuationMidToken = verification.echoContinuationTail
+      ? verification.echoContinuationMidToken
+      : verification.lastWrappedEchoMidToken;
+
     const nextVerification: DeliveryVerificationState = {
       pending: verification.pending,
       proc: verification.proc,
@@ -4331,7 +4388,10 @@ export class PtyManager {
       startExplicitActivitySeq: verification.startExplicitActivitySeq,
       enterRetryCount: verification.enterRetryCount + 1,
       sawPromptEcho: verification.sawPromptEcho,
-      echoContinuationTail: '',
+      echoContinuationTail: nextContinuationTail,
+      echoContinuationMidToken: nextContinuationMidToken,
+      lastWrappedEchoTail: verification.lastWrappedEchoTail,
+      lastWrappedEchoMidToken: verification.lastWrappedEchoMidToken,
       fallbackPath: verification.fallbackPath,
       echoReference: verification.echoReference,
       timer: undefined as unknown as NodeJS.Timeout,
