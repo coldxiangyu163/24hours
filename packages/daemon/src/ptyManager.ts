@@ -83,6 +83,7 @@ import {
   AGY_DEFAULT_AUTOMATED_WRITE_CHUNK_BYTES,
   CANCEL_INPUT_CLEANUP_PRE_DELAY_MS,
   CANCEL_INPUT_CLEANUP_SETTLE_MS,
+  CONTINUATION_PATH_OR_ID_CHAR_RE,
   DEFAULT_AUTOMATED_WRITE_CHUNK_BYTES,
   DEFAULT_AUTOMATED_WRITE_CHUNK_DELAY_MS,
   DEFAULT_DELIVERY_VERIFY_MS,
@@ -2368,12 +2369,13 @@ export class PtyManager {
       if (inFlightPending?.echoText && !withinResizeGrace) {
         const extracted = extractVisibleTextForVerification(chunk);
         if (extracted) {
+          const cont = this.resolveVerificationContinuation(inFlightPending);
           const analysis = analyzeVerificationOutput(
             extracted,
             inFlightPending.echoText,
-            inFlightPending.echoContinuationTail ?? '',
+            cont.tail,
             {
-              continuationMidToken: inFlightPending.echoContinuationMidToken,
+              continuationMidToken: cont.midToken,
               rawChunk: chunk,
             },
           );
@@ -4018,6 +4020,24 @@ export class PtyManager {
     return Math.min(40, Math.max(10, Math.floor(this.deliveryVerifyMs / 5)));
   }
 
+  private resolveVerificationContinuation(target: {
+    echoContinuationTail?: string;
+    echoContinuationMidToken?: boolean;
+    lastWrappedEchoTail?: string;
+    lastWrappedEchoMidToken?: boolean;
+  }): { tail: string; midToken: boolean } {
+    if (target.echoContinuationTail) {
+      return {
+        tail: target.echoContinuationTail,
+        midToken: Boolean(target.echoContinuationMidToken),
+      };
+    }
+    return {
+      tail: target.lastWrappedEchoTail ?? '',
+      midToken: Boolean(target.lastWrappedEchoMidToken),
+    };
+  }
+
   private recordMatchedPromptEcho(
     target: {
       sawPromptEcho?: boolean;
@@ -4036,7 +4056,8 @@ export class PtyManager {
     target.echoContinuationMidToken = analysis.nextContinuationMidToken;
     if (
       analysis.nextContinuationTail &&
-      (analysis.nextContinuationMidToken || /[./\\_:[\]@-]/.test(analysis.nextContinuationTail))
+      (analysis.nextContinuationMidToken ||
+        CONTINUATION_PATH_OR_ID_CHAR_RE.test(analysis.nextContinuationTail))
     ) {
       target.lastWrappedEchoTail = analysis.nextContinuationTail;
       target.lastWrappedEchoMidToken = analysis.nextContinuationMidToken;
@@ -4065,12 +4086,13 @@ export class PtyManager {
       return false;
     }
 
+    const cont = this.resolveVerificationContinuation(verification);
     const analysis = analyzeVerificationOutput(
       extracted,
       verification.echoReference,
-      verification.echoContinuationTail,
+      cont.tail,
       {
-        continuationMidToken: verification.echoContinuationMidToken,
+        continuationMidToken: cont.midToken,
         rawChunk: combinedRaw,
       },
     );
@@ -4149,12 +4171,13 @@ export class PtyManager {
     if (!extracted) {
       return;
     }
+    const cont = this.resolveVerificationContinuation(verification);
     const analysis = analyzeVerificationOutput(
       extracted,
       verification.echoReference,
-      verification.echoContinuationTail,
+      cont.tail,
       {
-        continuationMidToken: verification.echoContinuationMidToken,
+        continuationMidToken: cont.midToken,
         rawChunk: buffered,
       },
     );
@@ -4197,6 +4220,7 @@ export class PtyManager {
 
     this.clearDeliveryVerification(session);
     const attempt: 'primary' | 'fallback' = pending.isDegradedFallback ? 'fallback' : 'primary';
+    const initialCont = this.resolveVerificationContinuation(pending);
     const verification: DeliveryVerificationState = {
       pending,
       proc,
@@ -4205,8 +4229,8 @@ export class PtyManager {
       startExplicitActivitySeq,
       enterRetryCount: 0,
       sawPromptEcho: Boolean(pending.sawPromptEcho),
-      echoContinuationTail: pending.echoContinuationTail ?? '',
-      echoContinuationMidToken: Boolean(pending.echoContinuationMidToken),
+      echoContinuationTail: initialCont.tail,
+      echoContinuationMidToken: initialCont.midToken,
       lastWrappedEchoTail: pending.lastWrappedEchoTail ?? '',
       lastWrappedEchoMidToken: Boolean(pending.lastWrappedEchoMidToken),
       fallbackPath: pending.fallbackPath,
@@ -4243,12 +4267,13 @@ export class PtyManager {
       verification.pendingChunkBuf = '';
       const extracted = extractVisibleTextForVerification(buffered);
       if (extracted) {
+        const cont = this.resolveVerificationContinuation(verification);
         const analysis = analyzeVerificationOutput(
           extracted,
           verification.echoReference,
-          verification.echoContinuationTail,
+          cont.tail,
           {
-            continuationMidToken: verification.echoContinuationMidToken,
+            continuationMidToken: cont.midToken,
             rawChunk: buffered,
           },
         );
@@ -4374,11 +4399,7 @@ export class PtyManager {
 
     // Preserve the active wrapped-echo continuation context across Enter retries for the same
     // payload so late or repeated diff-redraws of a short wrapped tail still filter as echo.
-    const nextContinuationTail =
-      verification.echoContinuationTail || verification.lastWrappedEchoTail;
-    const nextContinuationMidToken = verification.echoContinuationTail
-      ? verification.echoContinuationMidToken
-      : verification.lastWrappedEchoMidToken;
+    const nextCont = this.resolveVerificationContinuation(verification);
 
     const nextVerification: DeliveryVerificationState = {
       pending: verification.pending,
@@ -4388,8 +4409,8 @@ export class PtyManager {
       startExplicitActivitySeq: verification.startExplicitActivitySeq,
       enterRetryCount: verification.enterRetryCount + 1,
       sawPromptEcho: verification.sawPromptEcho,
-      echoContinuationTail: nextContinuationTail,
-      echoContinuationMidToken: nextContinuationMidToken,
+      echoContinuationTail: nextCont.tail,
+      echoContinuationMidToken: nextCont.midToken,
       lastWrappedEchoTail: verification.lastWrappedEchoTail,
       lastWrappedEchoMidToken: verification.lastWrappedEchoMidToken,
       fallbackPath: verification.fallbackPath,

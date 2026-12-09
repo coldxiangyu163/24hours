@@ -187,7 +187,7 @@ const METRIC_BAR_TOKEN_RE = /^[█▓▒░▆▅▄▃▂▁■□▪▫▰▱�
 const METRIC_PLAIN_INT_RE = /^[↑↓]?\d{1,3}(?:,\d{3})*$/;
 const SUPPORTING_PROVIDER_SEGMENT_RE =
   /^(?:chatgpt(?:\s+(?:plus|pro|team|enterprise))?|openai|anthropic|claude\s+(?:pro|max|api|code)|google(?:\s+(?:ai|cloud|gemini))?|vertex(?:\s+ai)?|bedrock|aws\s+bedrock|(?:github\s+)?copilot|openrouter|groq|xai|deepseek|moonshot|zhipu|minimax|mistral|ollama|lm\s*studio|azure(?:\s+openai)?|fireworks|together|cerebras|antigravity|\(sub\))$/i;
-const ROOTED_PATH_SEGMENT_RE = /^[^\s/\\()]+(?: [^\s/\\()]+){0,3}$/;
+const ROOTED_PATH_SEGMENT_RE = /^[^\s/\\():;?!—–]+(?: [^\s/\\():;?!—–]+){0,3}$/;
 const PLAIN_BRANCH_OR_RELPATH_RE =
   /^[a-zA-Z0-9._-]+(?:\/[a-zA-Z0-9._-]+){0,4}\*?(?:\s*\([a-zA-Z0-9._/@-]+\*?\)|\s+(?:[+*~?!±↑↓]\d*|[+-]\d+)){0,4}$/;
 const TRAILING_BRANCH_META_RE =

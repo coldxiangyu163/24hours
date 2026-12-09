@@ -41,7 +41,8 @@ const MIN_SUBSTRING_ECHO_CHARS = 10;
 const TUI_INPUT_LINE_FRAME_RE =
   /^(?:[╭╮╰╯┌┐└┘─━═│┃║▏▎▍▌┆┇┊┋|>❯›»]|.*[╭╮╰╯┌┐└┘─━═│┃║▏▎▍▌┆┇┊┋|])$/;
 const BOX_BORDER_OR_DIVIDER_CHAR_RE = /[╭╮╰╯┌┐└┘├┤┬┴┼─━═│┃║▏▎▍▌]/;
-const CONTINUATION_PATH_OR_ID_CHAR_RE = /[./\\_:[\]@-]/;
+const ASCII_TOKEN_OR_PATH_CHAR_RE = /[A-Za-z0-9._/\\-]/;
+export const CONTINUATION_PATH_OR_ID_CHAR_RE = /[\/\\_:[\]@-]|\.[A-Za-z0-9]/;
 // Matches unspaced trailing tokens at the cursor that trigger omp/pi live autocomplete (`W()` in
 // omp autocomplete.ts / tokens.ts): unquoted paths, slash commands, `@mentions`, `#refs`, `^models`,
 // `:tags`, and `scheme://` URIs.
@@ -551,13 +552,18 @@ export function analyzeVerificationOutput(
     if (compactOffset <= 0 || compactOffset >= compactSubmitted.length) return false;
     let nonWsSeen = 0;
     let normPos = 0;
+    let prevChar = '';
     while (normPos < normSubmitted.length && nonWsSeen < compactOffset) {
-      if (!/\s/.test(normSubmitted[normPos]!)) {
+      const ch = normSubmitted[normPos]!;
+      if (!/\s/.test(ch)) {
         nonWsSeen += 1;
+        prevChar = ch;
       }
       normPos += 1;
     }
-    return normPos < normSubmitted.length && !/\s/.test(normSubmitted[normPos]!);
+    if (normPos >= normSubmitted.length) return false;
+    const nextChar = normSubmitted[normPos]!;
+    return ASCII_TOKEN_OR_PATH_CHAR_RE.test(prevChar) && ASCII_TOKEN_OR_PATH_CHAR_RE.test(nextChar);
   };
 
   const computeContinuation = (compactMatch: string): { tail: string; midToken: boolean } => {
