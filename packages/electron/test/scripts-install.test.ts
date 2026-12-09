@@ -47,6 +47,7 @@ describe('Release install scripts alignment & offline dry-run', () => {
 
     const sh = readFileSync(INSTALL_SH, 'utf8');
     expect(sh).toContain('DEFAULT_REPO="coldxiangyu163/24hours"');
+    expect(sh).toContain('resolve_asset_arch');
 
     const ps1 = readFileSync(INSTALL_PS1, 'utf8');
     expect(ps1).toContain("'coldxiangyu163/24hours'");
@@ -87,7 +88,7 @@ describe('Release install scripts alignment & offline dry-run', () => {
         PATH: '/usr/bin:/bin',
       };
 
-      // 1. Linux x86_64 default repo & format -> coldxiangyu163/24hours + AppImage + ~/.local/bin
+      // 1. Linux x86_64 default repo & format -> coldxiangyu163/24hours + AppImage (x86_64 asset) + ~/.local/bin
       const linuxDefault = spawnSync(
         'bash',
         [INSTALL_SH, '--version', '0.1.0', '--os', 'Linux', '--arch', 'x86_64', '--dry-run'],
@@ -103,16 +104,75 @@ describe('Release install scripts alignment & offline dry-run', () => {
         FORMAT: 'AppImage',
         TAG: 'v0.1.0',
         VERSION: '0.1.0',
-        ASSET: '24hours-0.1.0-linux-x64.AppImage',
+        ASSET: '24hours-0.1.0-linux-x86_64.AppImage',
         DOWNLOAD_URL:
-          'https://github.com/coldxiangyu163/24hours/releases/download/v0.1.0/24hours-0.1.0-linux-x64.AppImage',
+          'https://github.com/coldxiangyu163/24hours/releases/download/v0.1.0/24hours-0.1.0-linux-x86_64.AppImage',
         CHECKSUMS_URL:
           'https://github.com/coldxiangyu163/24hours/releases/download/v0.1.0/SHA256SUMS.txt',
         INSTALL_DIR: '/tmp/24h-install-home/.local/bin',
       });
       expect(linuxDefault.stdout).not.toContain('xattr -cr');
 
-      // 2. Linux aarch64 + deb via TWENTYFOUR_REPO env
+      // 1b. Linux x64 + deb -> amd64 asset + ~/Downloads
+      const linuxX64Deb = spawnSync(
+        'bash',
+        [INSTALL_SH, '--version', '0.1.0', '--os', 'linux', '--arch', 'x64', '--format', 'deb', '--dry-run'],
+        { encoding: 'utf8', env: offlineEnv },
+      );
+      expect(linuxX64Deb.status, linuxX64Deb.stderr).toBe(0);
+      expect(parseKeyValues(linuxX64Deb.stdout)).toMatchObject({
+        DRY_RUN: 'true',
+        REPO: 'coldxiangyu163/24hours',
+        OS: 'linux',
+        ARCH: 'x64',
+        FORMAT: 'deb',
+        TAG: 'v0.1.0',
+        VERSION: '0.1.0',
+        ASSET: '24hours-0.1.0-linux-amd64.deb',
+        DOWNLOAD_URL:
+          'https://github.com/coldxiangyu163/24hours/releases/download/v0.1.0/24hours-0.1.0-linux-amd64.deb',
+        CHECKSUMS_URL:
+          'https://github.com/coldxiangyu163/24hours/releases/download/v0.1.0/SHA256SUMS.txt',
+        INSTALL_DIR: '/tmp/24h-install-home/Downloads',
+      });
+
+      // 1c. Linux x64 AppImage latest --dry-run (offline) preserves x86_64 asset arch
+      const linuxLatest = spawnSync(
+        'bash',
+        [INSTALL_SH, '--os', 'linux', '--arch', 'x64', '--format', 'AppImage', '--dry-run'],
+        { encoding: 'utf8', env: offlineEnv },
+      );
+      expect(linuxLatest.status, linuxLatest.stderr).toBe(0);
+      expect(parseKeyValues(linuxLatest.stdout)).toMatchObject({
+        OS: 'linux',
+        ARCH: 'x64',
+        FORMAT: 'AppImage',
+        TAG: 'latest',
+        ASSET: '24hours-<version>-linux-x86_64.AppImage',
+        DOWNLOAD_URL:
+          'https://github.com/coldxiangyu163/24hours/releases/download/<tag>/24hours-<version>-linux-x86_64.AppImage',
+      });
+
+      // 2. Linux arm64 + AppImage -> arm64 asset
+      const linuxArmAppImage = spawnSync(
+        'bash',
+        [INSTALL_SH, '--version', '0.1.0', '--os', 'linux', '--arch', 'arm64', '--format', 'AppImage', '--dry-run'],
+        { encoding: 'utf8', env: offlineEnv },
+      );
+      expect(linuxArmAppImage.status, linuxArmAppImage.stderr).toBe(0);
+      expect(parseKeyValues(linuxArmAppImage.stdout)).toMatchObject({
+        OS: 'linux',
+        ARCH: 'arm64',
+        FORMAT: 'AppImage',
+        TAG: 'v0.1.0',
+        VERSION: '0.1.0',
+        ASSET: '24hours-0.1.0-linux-arm64.AppImage',
+        DOWNLOAD_URL:
+          'https://github.com/coldxiangyu163/24hours/releases/download/v0.1.0/24hours-0.1.0-linux-arm64.AppImage',
+        INSTALL_DIR: '/tmp/24h-install-home/.local/bin',
+      });
+
+      // 2b. Linux aarch64 + deb via TWENTYFOUR_REPO env -> arm64 asset
       const linuxDeb = spawnSync(
         'bash',
         [INSTALL_SH, '--version', 'v0.2.3-rc.1', '--os', 'linux', '--arch', 'aarch64', '--format', 'deb', '--dry-run'],
@@ -168,6 +228,8 @@ describe('Release install scripts alignment & offline dry-run', () => {
         FORMAT: 'zip',
         TAG: 'latest',
         ASSET: '24hours-<version>-mac-x64.zip',
+        DOWNLOAD_URL:
+          'https://github.com/acme/24hours/releases/download/<tag>/24hours-<version>-mac-x64.zip',
         CHECKSUMS_URL: 'https://github.com/acme/24hours/releases/latest/download/SHA256SUMS.txt',
         RELEASE_API_URL: 'https://api.github.com/repos/acme/24hours/releases/latest',
       });
