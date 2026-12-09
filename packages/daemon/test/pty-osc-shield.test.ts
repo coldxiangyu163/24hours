@@ -566,6 +566,201 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
     }
   });
 
+  const AGY_PERMISSION_PREVIEW = [
+    'Requesting permission for:',
+    `   24h status && echo "=== Task #138 ===" && 24h tasks show '#138' && echo "=== Review A ===" &&`,
+    '24h read "Review A" --lines 25',
+  ].join('\n');
+  const AGY_PERMISSION_HEADER = `${AGY_PERMISSION_PREVIEW}\n\nRun this command?\n`;
+  const AGY_PERMISSION_OPTIONS = [
+    '1. Yes, run command',
+    "2. Yes, and always allow in this conversation for commands that start with '24h'",
+    "3. Yes, and always allow for commands that start with '24h' (Persist to settings.json)",
+    '4. No, cancel',
+  ];
+  const AGY_PERMISSION_HINTS = [
+    '  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command',
+    'esc to cancel                                                     accept-edits · Gemini 4 Neon · xhigh',
+  ];
+  const AGY_PERMISSION_DETAIL = 'Tool permission prompt awaiting confirmation';
+
+  function renderAgyPermissionBody(selected: number): string {
+    return [
+      ...AGY_PERMISSION_OPTIONS.map((option, index) => `${index + 1 === selected ? '> ' : '  '}${option}`),
+      '',
+      ...AGY_PERMISSION_HINTS,
+    ].join('\n');
+  }
+
+  it('recognizes the agy command permission screen and holds waiting across option and footer redraws', () => {
+    for (const selected of [1, 2, 3, 4]) {
+      const body = renderAgyPermissionBody(selected);
+      expect(detectInteractivePromptWaiting(AGY_PERMISSION_HEADER + body)).toBe(AGY_PERMISSION_DETAIL);
+      expect(classifyPtyWaitingRecovery(body, AGY_PERMISSION_DETAIL)).toBe('hold');
+    }
+    for (const hint of [...AGY_PERMISSION_HINTS, '↑/↓ Navigate', 'tab Amend', 'ctrl+g edit/expand command']) {
+      expect(classifyPtyWaitingRecovery(hint, AGY_PERMISSION_DETAIL)).toBe('hold');
+    }
+
+    const screen = AGY_PERMISSION_HEADER + renderAgyPermissionBody(1);
+    const splitAt = screen.indexOf(' && 24h tasks show');
+    const partial = appendRecentPromptText('', screen.slice(0, splitAt));
+    expect(detectInteractivePromptWaiting(partial)).toBeUndefined();
+    expect(detectInteractivePromptWaiting(appendRecentPromptText(partial, screen.slice(splitAt)))).toBe(
+      AGY_PERMISSION_DETAIL,
+    );
+
+    for (const [output, recovery] of [
+      ['● Running command...', 'working'],
+      ['Command cancelled\n>\naccept-edits · Gemini 4 Neon · xhigh', 'idle'],
+    ] as const) {
+      expect(detectInteractivePromptWaiting(`${screen}\n${output}`)).toBeUndefined();
+      expect(classifyPtyWaitingRecovery(output, AGY_PERMISSION_DETAIL)).toBe(recovery);
+    }
+  });
+
+  it('ignores agy permission text in quotes, fences, ordinary replies, and logs', () => {
+    const screen = AGY_PERMISSION_HEADER + renderAgyPermissionBody(1);
+    const unclosedFence = appendRecentPromptText(`\`\`\`text\n${'log line\n'.repeat(42)}`, screen);
+    for (const sample of [
+      'Requesting permission for:',
+      AGY_PERMISSION_PREVIEW,
+      `The CLI displays "Run this command?" and "Requesting permission for:".\n${AGY_PERMISSION_HINTS[0]}`,
+      `[debug] Requesting permission for: git status\n[debug] Run this command?\n${AGY_PERMISSION_HINTS[0]}`,
+      `Run this command?\nSee the documentation for keyboard shortcuts.\n${AGY_PERMISSION_HINTS[0]}`,
+      `Run this command?\n1. Yes, run command\n2. No, cancel\n${AGY_PERMISSION_HINTS[0]}`,
+      screen.split('\n').map((line) => `> ${line}`).join('\n'),
+      screen.split('\n').map((line) => `│ ${line}`).join('\n'),
+      `\`\`\`text\n${screen}\n\`\`\``,
+      `~~~text\n${screen}`,
+      unclosedFence,
+      `Run this command?\n\`\`\`text\n${renderAgyPermissionBody(1)}`,
+    ]) {
+      expect(detectInteractivePromptWaiting(sample), sample).toBeUndefined();
+    }
+  });
+
+  it('raises and clears one permission alert for the split agy screen across arrow navigation, cancellation, and approval', async () => {
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir: makeTempDir('24h-agy-permission-'),
+      dbPath: ':memory:',
+      silenceIdleMs: 250,
+      enablePatrolScheduler: false,
+      enableAdvisorWatchdog: false,
+    });
+    handles.push(daemon);
+
+    const screen = AGY_PERMISSION_HEADER + renderAgyPermissionBody(1);
+    const splitAt = screen.indexOf(' && 24h tasks show');
+    const harnessScript = `
+      process.stdin.setRawMode?.(true);
+      process.stdin.resume();
+      const write = (s) => process.stdout.write(s.replace(/\\n/g, '\\r\\n'));
+      const bodies = ${JSON.stringify([1, 2, 3, 4].map(renderAgyPermissionBody))};
+      let selected = 0;
+      write(${JSON.stringify(screen.slice(0, splitAt))});
+      process.stdin.on('data', (chunk) => {
+        const key = chunk.toString();
+        if (key === 'S') {
+          write(${JSON.stringify(screen.slice(splitAt) + '\n')});
+        } else if (key === '\\x1b[B') {
+          selected = (selected + 1) % bodies.length;
+          write('\\x1b[6;1H' + bodies[selected] + '\\n');
+        } else if (key === '\\x1b') {
+          write('\\nCommand cancelled\\n>\\naccept-edits · Gemini 4 Neon · xhigh\\n');
+        } else if (key === 'P') {
+          selected = 0;
+          write(${JSON.stringify('\n' + screen + '\n')});
+        } else if (key === '\\r') {
+          write('\\n● Running command...\\n');
+        }
+      });
+    `;
+    const ws = daemon.store.createWorkspace({
+      name: 'Agy Permission Lifecycle',
+      repoPath: initTempGitRepo('24h-agy-permission-repo-'),
+      draftWaitMs: 0,
+      panes: [
+        {
+          name: 'Agy Dev',
+          role: 'dev',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: ['-e', harnessScript],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+      ],
+    });
+    const pane = ws.panes[0]!;
+    const state = () => daemon.ptyManager.getPaneState(pane);
+    const buffer = () => daemon.ptyManager.getPaneBuffer(pane.id, 40).cleanLines.join('\n');
+    const alerts = (unacknowledgedOnly = true) =>
+      daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly })
+        .filter((alert) => alert.kind === 'human_input_needed' && alert.paneId === pane.id);
+
+    daemon.ptyManager.startPane(ws.id, pane.id);
+    expect(await waitFor(buffer, (text) => text.includes('echo "=== Task #138 ==="'))).toContain(
+      'echo "=== Task #138 ==="',
+    );
+    expect(state().status).not.toBe('waiting_input');
+    expect(alerts()).toHaveLength(0);
+
+    daemon.ptyManager.writeInput(pane.id, 'S', false);
+    expect(await waitFor(buffer, (text) => text.includes('Gemini 4 Neon · xhigh'))).toContain(
+      'Gemini 4 Neon · xhigh',
+    );
+    expect(state()).toMatchObject({
+      status: 'waiting_input',
+      statusSource: 'pty_activity',
+      statusDetail: AGY_PERMISSION_DETAIL,
+    });
+    const initialAlerts = alerts();
+    expect(initialAlerts).toEqual([expect.objectContaining({ message: AGY_PERMISSION_DETAIL })]);
+
+    // Repeated arrow-key redraws outgrow the initial prompt's trailing content limit.
+    for (const selected of [2, 3]) {
+      daemon.ptyManager.writeInput(pane.id, '\x1b[B', true);
+      const marker = `> ${AGY_PERMISSION_OPTIONS[selected - 1]}`;
+      const redrawn = await waitFor(buffer, (text) =>
+        text.includes(marker) && text.lastIndexOf('Gemini 4 Neon · xhigh') > text.lastIndexOf(marker),
+      );
+      expect(redrawn).toContain(marker);
+      expect(redrawn.lastIndexOf('Gemini 4 Neon · xhigh')).toBeGreaterThan(redrawn.lastIndexOf(marker));
+      expect(state().status).toBe('waiting_input');
+      expect(alerts()).toEqual([expect.objectContaining({ id: initialAlerts[0]!.id })]);
+      expect(alerts(false)).toHaveLength(1);
+    }
+
+    daemon.ptyManager.writeInput(pane.id, '\x1b', true);
+    const cancelled = await waitFor(state, (current) => current.status === 'idle');
+    expect(cancelled.status).toBe('idle');
+    expect(cancelled.statusDetail).toBeUndefined();
+    expect(alerts()).toHaveLength(0);
+
+    daemon.ptyManager.writeInput(pane.id, 'P', false);
+    expect(await waitFor(state, (current) => current.status === 'waiting_input')).toMatchObject({
+      status: 'waiting_input',
+      statusDetail: AGY_PERMISSION_DETAIL,
+    });
+    const reopenedAlerts = alerts();
+    expect(reopenedAlerts).toHaveLength(1);
+    expect(reopenedAlerts[0]!.id).not.toBe(initialAlerts[0]!.id);
+    daemon.ptyManager.writeInput(pane.id, '\r', true);
+    expect(state().status).toBe('working');
+    expect(await waitFor(buffer, (text) => text.includes('● Running command...'))).toContain(
+      '● Running command...',
+    );
+    const approved = await waitFor(state, (current) => current.status === 'idle');
+    expect(approved.status).toBe('idle');
+    expect(approved.statusDetail).toBeUndefined();
+    expect(alerts()).toHaveLength(0);
+  });
+
   it('filters terminal protocol replies from Draft Shield, suppresses SIGWINCH resize flicker, and detects + clears trust prompt waiting_input on real PTY', async () => {
     const dataDir = makeTempDir('24h-hygiene-');
     const repoDir = initTempGitRepo('24h-hygiene-repo-');
