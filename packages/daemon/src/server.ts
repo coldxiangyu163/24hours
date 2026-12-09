@@ -97,6 +97,8 @@ export interface DaemonServerOptions {
   advisorWatchdogNow?: () => number;
   /** Optional continuous silence threshold override for AdvisorWatchdog (defaults to 60_000ms). */
   advisorWatchdogSilenceMs?: number;
+  /** Optional max consecutive ineffective wakes before AdvisorWatchdog pauses & alerts (defaults to 3). */
+  advisorWatchdogMaxIneffectiveWakes?: number;
   /** Auto-start panes for workspaces configured with `autoStartPanes: true` on daemon startup (default `true`). */
   enableAutoStartPanes?: boolean;
   /** Optional isolated parent directory for 24hours short TMPDIR allocations. */
@@ -375,6 +377,8 @@ export async function startDaemonServer(
     schedulerEnabled: options.enableAdvisorWatchdog ?? true,
     now: options.advisorWatchdogNow,
     silenceThresholdMs: options.advisorWatchdogSilenceMs,
+    maxIneffectiveWakes: options.advisorWatchdogMaxIneffectiveWakes,
+    onAlertCreated: wsHub.broadcastAlert,
     onAlertUpdated: wsHub.broadcastAlertUpdated,
   });
 

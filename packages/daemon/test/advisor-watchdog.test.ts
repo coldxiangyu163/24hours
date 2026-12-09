@@ -2,12 +2,14 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import {
+  BRACKETED_PASTE,
   DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   DEFAULT_ADVISOR_WATCHDOG_ENABLED,
   DEFAULT_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
+  DEFAULT_ADVISOR_WATCHDOG_MAX_INEFFECTIVE_WAKES,
   type Alert,
   type WorkspaceConfig,
   type WsServerEvent,
@@ -17,6 +19,7 @@ import {
   AdvisorWatchdog,
   DaemonStore,
   LATEST_SCHEMA_VERSION,
+  getAdvisorWatchdogEscalationAlertFingerprint,
   getPanePermissionAlertFingerprint,
   listSchemaMigrations,
   openDaemonDatabase,
@@ -1882,5 +1885,670 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
         1_000,
       ),
     ).toBe(true);
+  });
+
+  it('caps consecutive ineffective patrol_wake deliveries, raises one fingerprint-deduplicated human_input_needed alert, and resets on new progress or human input', async () => {
+    const root = createTempDir('24h-t137-cap-');
+    const repoDir = join(root, 'repo');
+    const dataDir = join(root, 'data');
+    initGitRepo(repoDir);
+
+    let fakeNowMs = Date.now();
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+      enableAdvisorWatchdog: false,
+      advisorWatchdogNow: () => fakeNowMs,
+      advisorWatchdogMaxIneffectiveWakes: DEFAULT_ADVISOR_WATCHDOG_MAX_INEFFECTIVE_WAKES,
+      silenceIdleMs: 120,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Watchdog Ineffective Cap Squad',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      mergeAuthority: 'advisor',
+      draftWaitMs: 150,
+      advisorWatchdogEnabled: true,
+      advisorWatchdogCooldownSeconds: 60,
+      panes: [
+        makeQuietNodePane('Advisor', 'advisor', 0),
+        makeQuietNodePane('Dev', 'dev', 1),
+      ],
+    });
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+
+    daemon.ptyManager.startPane(ws.id, advisorPane.id);
+    daemon.ptyManager.startPane(ws.id, devPane.id);
+    daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'manual');
+
+    const task = daemon.store.createTask(ws.id, {
+      title: 'Stalled active task',
+      status: 'active',
+      assignedPaneId: devPane.id,
+    })!;
+
+    const wsUrl = daemon.url.replace(/^http/, 'ws') + '/ws';
+    const client = new WebSocket(wsUrl);
+    const wsEvents: WsServerEvent[] = [];
+    client.on('message', (raw) => {
+      try {
+        wsEvents.push(JSON.parse(raw.toString()) as WsServerEvent);
+      } catch {
+        // ignore
+      }
+    });
+    await new Promise<void>((resolve, reject) => {
+      client.once('open', () => resolve());
+      client.once('error', reject);
+    });
+    client.send(JSON.stringify({ type: 'workspace:subscribe', workspaceId: ws.id }));
+
+    try {
+      const baseActivityMs = Math.max(
+        Date.parse(daemon.ptyManager.getPaneState(advisorPane).startedAt ?? '0'),
+        daemon.ptyManager.getPaneIdleSinceMs(advisorPane.id) ?? 0,
+      );
+      fakeNowMs = baseActivityMs + 120_000;
+
+      const countPatrolWakes = () =>
+        daemon.store.listHandoffs(ws.id).filter((h) => h.kind === 'patrol_wake').length;
+
+      // 1. First 3 consecutive wakes on the exact same stalled signature all succeed (`woke`)
+      for (let i = 1; i <= DEFAULT_ADVISOR_WATCHDOG_MAX_INEFFECTIVE_WAKES; i += 1) {
+        const res = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+        expect(res.outcome).toBe('woke');
+        expect(daemon.advisorWatchdog.getIneffectiveWakeCount(ws.id)).toBe(i);
+        expect(
+          await waitForCondition(
+            () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+            1_000,
+          ),
+        ).toBe(true);
+        fakeNowMs += 120_000;
+        daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+      }
+      expect(countPatrolWakes()).toBe(3);
+      expect(
+        daemon.store.listAlerts(ws.id).filter((a) => a.kind === 'human_input_needed'),
+      ).toHaveLength(0);
+
+      // 2. 4th tick hits the cap: STOPS patrol_wake and raises ONE deduplicated human_input_needed alert
+      const capped1 = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(capped1).toMatchObject({
+        outcome: 'skipped',
+        reason: 'ineffective_wake_cap_reached',
+        advisorPaneId: advisorPane.id,
+      });
+      expect(countPatrolWakes()).toBe(3);
+
+      const expectedFingerprint = getAdvisorWatchdogEscalationAlertFingerprint(ws.id);
+      const alertsAfterCap1 = daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed');
+      expect(alertsAfterCap1).toHaveLength(1);
+      expect(alertsAfterCap1[0]!.fingerprint).toBe(expectedFingerprint);
+      const firstEscalationAlertId = alertsAfterCap1[0]!.id;
+
+      expect(
+        await waitForCondition(
+          () =>
+            wsEvents.some(
+              (ev) => ev.type === 'alert:created' && ev.alert.id === firstEscalationAlertId,
+            ),
+          1_000,
+        ),
+      ).toBe(true);
+
+      // 3. Subsequent ticks while still stalled MUST NOT send more patrol_wakes or create duplicate alerts
+      fakeNowMs += 120_000;
+      const capped2 = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(capped2).toMatchObject({
+        outcome: 'skipped',
+        reason: 'ineffective_wake_cap_reached',
+      });
+      fakeNowMs += 120_000;
+      const capped3 = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(capped3).toMatchObject({
+        outcome: 'skipped',
+        reason: 'ineffective_wake_cap_reached',
+      });
+      expect(countPatrolWakes()).toBe(3);
+      const alertsAfterCap3 = daemon.store
+        .listAlerts(ws.id)
+        .filter((a) => a.kind === 'human_input_needed');
+      expect(alertsAfterCap3).toHaveLength(1);
+      expect(alertsAfterCap3[0]!.id).toBe(firstEscalationAlertId);
+
+      // 4. New task progress (status update) resets counter, auto-acknowledges stale alert, and allows waking again
+      daemon.store.updateTask(ws.id, task.id, { status: 'review' });
+      fakeNowMs += 120_000;
+      const wakeAfterProgress = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(wakeAfterProgress.outcome).toBe('woke');
+      expect(daemon.advisorWatchdog.getIneffectiveWakeCount(ws.id)).toBe(1);
+      expect(daemon.store.getAlert(firstEscalationAlertId)!.acknowledged).toBe(true);
+      expect(countPatrolWakes()).toBe(4);
+      expect(
+        await waitForCondition(
+          () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+          1_000,
+        ),
+      ).toBe(true);
+
+      // 5. Drive to cap a second time (wakes #2 and #3 on the new review stall -> 4th tick caps)
+      for (let i = 2; i <= DEFAULT_ADVISOR_WATCHDOG_MAX_INEFFECTIVE_WAKES; i += 1) {
+        fakeNowMs += 120_000;
+        daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+        const wake = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+        expect(wake.outcome).toBe('woke');
+        expect(daemon.advisorWatchdog.getIneffectiveWakeCount(ws.id)).toBe(i);
+        expect(
+          await waitForCondition(
+            () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+            1_000,
+          ),
+        ).toBe(true);
+      }
+      fakeNowMs += 120_000;
+      daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+      const secondCap = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(secondCap).toMatchObject({
+        outcome: 'skipped',
+        reason: 'ineffective_wake_cap_reached',
+      });
+      const secondUnacked = daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed');
+      expect(secondUnacked).toHaveLength(1);
+      const secondAlertId = secondUnacked[0]!.id;
+      expect(secondAlertId).not.toBe(firstEscalationAlertId);
+
+      // 6. Human input resets counter & auto-acknowledges stale watchdog alert cleanly
+      daemon.ptyManager.writeInput(advisorPane.id, 'check status', true);
+      const humanInputAtMs = Date.parse(
+        daemon.ptyManager.getPaneState(advisorPane).lastHumanInputAt!,
+      );
+      fakeNowMs = Math.max(fakeNowMs, humanInputAtMs) + 50;
+      const afterHumanDraft = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(afterHumanDraft.outcome).toBe('skipped');
+      expect(daemon.advisorWatchdog.getIneffectiveWakeCount(ws.id)).toBe(0);
+      expect(daemon.store.getAlert(secondAlertId)!.acknowledged).toBe(true);
+
+      // Wait for real wall-clock Draft Shield (150ms) and any deferred delivery to settle
+      await new Promise((resolve) => setTimeout(resolve, 220));
+      expect(
+        await waitForCondition(
+          () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+          1_000,
+        ),
+      ).toBe(true);
+      daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+      const postHumanMs = Math.max(
+        fakeNowMs,
+        Date.parse(daemon.ptyManager.getPaneState(advisorPane).lastHumanInputAt ?? '0'),
+        Date.parse(daemon.ptyManager.getPaneState(advisorPane).lastOutputAt ?? '0'),
+      );
+      fakeNowMs = postHumanMs + 120_000;
+      const wakeAfterHuman = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(wakeAfterHuman.outcome).toBe('woke');
+      expect(daemon.advisorWatchdog.getIneffectiveWakeCount(ws.id)).toBe(1);
+      expect(
+        await waitForCondition(
+          () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+          1_000,
+        ),
+      ).toBe(true);
+
+      // 7. New non-watchdog handoff (e.g. routine advisor_report) resets ineffective wake count cleanly
+      await daemon.orchestrator.handoffTask(ws.id, task.id, {
+        fromPaneId: devPane.id,
+        toPaneId: advisorPane.id,
+        kind: 'advisor_report',
+        message: 'Dev made progress and reported to Advisor.',
+      });
+      expect(
+        await waitForCondition(
+          () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+          1_000,
+        ),
+      ).toBe(true);
+      fakeNowMs += 120_000;
+      daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+      const wakeAfterHandoff = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(wakeAfterHandoff.outcome).toBe('woke');
+      // Counter was reset from 1 -> 0 by the new non-watchdog handoff before this wake bumped it back to 1
+      expect(daemon.advisorWatchdog.getIneffectiveWakeCount(ws.id)).toBe(1);
+      expect(
+        await waitForCondition(
+          () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+          1_000,
+        ),
+      ).toBe(true);
+
+      // 8. Team becoming actively working (`team_working`) also resets the counter to 0
+      daemon.ptyManager.reportStatus(ws.id, devPane.id, 'working', 'manual');
+      fakeNowMs += 120_000;
+      daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+      const duringTeamWork = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(duringTeamWork).toMatchObject({
+        outcome: 'skipped',
+        reason: 'team_working',
+      });
+      expect(daemon.advisorWatchdog.getIneffectiveWakeCount(ws.id)).toBe(0);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('attributes watchdog patrol_wake delivery fallback/unacknowledged task events to advisor-watchdog on non-shell CLI adapters so ineffective wakes still reach cap and alert', async () => {
+    const root = createTempDir('24h-t137-nonshell-');
+    const repoDir = join(root, 'repo');
+    const dataDir = join(root, 'data');
+    initGitRepo(repoDir);
+
+    let fakeNowMs = Date.now();
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+      enableAdvisorWatchdog: false,
+      advisorWatchdogNow: () => fakeNowMs,
+      advisorWatchdogMaxIneffectiveWakes: DEFAULT_ADVISOR_WATCHDOG_MAX_INEFFECTIVE_WAKES,
+      automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 2,
+      deliveryVerifyMs: 50,
+      silenceIdleMs: 120,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Non-Shell Advisor Watchdog Squad',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      mergeAuthority: 'advisor',
+      draftWaitMs: 0,
+      advisorWatchdogEnabled: true,
+      advisorWatchdogCooldownSeconds: 60,
+      panes: [
+        {
+          name: 'AgyAdvisor',
+          role: 'advisor',
+          adapterId: 'agy',
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+        makeQuietNodePane('Dev', 'dev', 1),
+      ],
+    });
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+
+    // Attach silent mock PTY to the non-shell `agy` Advisor pane so real armDeliveryVerification ->
+    // onFallbackRetry -> onDeliveryUnacknowledged timers execute deterministically.
+    daemon.ptyManager.getPaneState(advisorPane);
+    const advisorSession = daemon.ptyManager['sessions'].get(advisorPane.id)!;
+    const writes: string[] = [];
+    advisorSession.ptyProcess = {
+      pid: process.pid,
+      write: (chunk: string) => {
+        writes.push(chunk);
+      },
+      kill: vi.fn(),
+      resize: vi.fn(),
+    } as unknown as NonNullable<typeof advisorSession.ptyProcess>;
+    advisorSession.state.pid = process.pid;
+    advisorSession.state.startedAt = new Date().toISOString();
+    advisorSession.bracketedPaste.feed(BRACKETED_PASTE.ENABLE);
+    daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'osc');
+
+    daemon.ptyManager.startPane(ws.id, devPane.id);
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'manual');
+
+    const task = daemon.store.createTask(ws.id, {
+      title: 'Unresponsive non-shell advisor task',
+      status: 'active',
+      assignedPaneId: devPane.id,
+    })!;
+
+    const baseActivityMs = Math.max(
+      Date.parse(daemon.ptyManager.getPaneState(advisorPane).startedAt ?? '0'),
+      daemon.ptyManager.getPaneIdleSinceMs(advisorPane.id) ?? 0,
+    );
+    fakeNowMs = baseActivityMs + 120_000;
+
+    const wakeHandoffIds: string[] = [];
+    for (let i = 1; i <= DEFAULT_ADVISOR_WATCHDOG_MAX_INEFFECTIVE_WAKES; i += 1) {
+      const wake = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(wake.outcome).toBe('woke');
+      if (wake.outcome !== 'woke') throw new Error('Expected woke outcome');
+      const handoffId = wake.handoff.id;
+      wakeHandoffIds.push(handoffId);
+      expect(daemon.advisorWatchdog.getIneffectiveWakeCount(ws.id)).toBe(i);
+
+      // Wait for primary verify -> degraded fallback retry -> fallback verify -> unacknowledged
+      const sawFallbackAndUnack = await waitForCondition(() => {
+        const events = daemon.store.listTaskEvents(task.id);
+        const hasFallback = events.some(
+          (ev) => ev.payload?.handoffId === handoffId && ev.payload?.degradedFallback === true,
+        );
+        const hasUnack = events.some(
+          (ev) => ev.payload?.handoffId === handoffId && ev.payload?.unacknowledged === true,
+        );
+        return (
+          hasFallback &&
+          hasUnack &&
+          !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id)
+        );
+      }, 3_000);
+      expect(sawFallbackAndUnack).toBe(true);
+
+      const handoffEvents = daemon.store
+        .listTaskEvents(task.id)
+        .filter((ev) => ev.payload?.handoffId === handoffId);
+      const fallbackEv = handoffEvents.find((ev) => ev.payload?.degradedFallback === true);
+      const unackEv = handoffEvents.find((ev) => ev.payload?.unacknowledged === true);
+      expect(fallbackEv?.actor).toBe('advisor-watchdog');
+      expect(unackEv?.actor).toBe('advisor-watchdog');
+
+      fakeNowMs += 120_000;
+      daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'osc');
+    }
+
+    // Defense-in-depth: even a legacy daemon-actor fallback event referencing a watchdog patrol_wake
+    // handoff MUST NOT count as non-watchdog task progress.
+    const legacyFallbackEvent = daemon.store.addTaskEvent({
+      taskId: task.id,
+      workspaceId: ws.id,
+      type: 'handoff',
+      actor: 'daemon',
+      summary: 'Legacy fallback event tied to watchdog wake',
+      payload: {
+        handoffId: wakeHandoffIds[0]!,
+        paneId: advisorPane.id,
+        degradedFallback: true,
+      },
+    });
+    expect(
+      daemon.store.getLatestNonWatchdogTaskEvent(ws.id, ADVISOR_WATCHDOG_MESSAGE_PREFIX)?.id,
+    ).not.toBe(legacyFallbackEvent.id);
+
+    // 4th tick MUST hit the ineffective-wake cap and raise one deduplicated human_input_needed alert
+    const capped = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+    expect(capped).toMatchObject({
+      outcome: 'skipped',
+      reason: 'ineffective_wake_cap_reached',
+      advisorPaneId: advisorPane.id,
+    });
+    expect(
+      daemon.store.listHandoffs(ws.id).filter((h) => h.kind === 'patrol_wake'),
+    ).toHaveLength(DEFAULT_ADVISOR_WATCHDOG_MAX_INEFFECTIVE_WAKES);
+    const escalationAlerts = daemon.store
+      .listAlerts(ws.id, { unacknowledgedOnly: true })
+      .filter((a) => a.kind === 'human_input_needed');
+    expect(escalationAlerts).toHaveLength(1);
+    expect(escalationAlerts[0]!.fingerprint).toBe(
+      getAdvisorWatchdogEscalationAlertFingerprint(ws.id),
+    );
+    expect(
+      daemon.store.listAlerts(ws.id).some((a) => a.kind === 'pane_stalled'),
+    ).toBe(true);
+
+    // External non-watchdog `daemon` task event (e.g. verification/merge) MUST still count as progress
+    const externalDaemonEvent = daemon.store.addTaskEvent({
+      taskId: task.id,
+      workspaceId: ws.id,
+      type: 'verified',
+      actor: 'daemon',
+      summary: 'Task HEAD verified cleanly',
+      payload: { sha: 'abc1234' },
+    });
+    expect(
+      daemon.store.getLatestNonWatchdogTaskEvent(ws.id, ADVISOR_WATCHDOG_MESSAGE_PREFIX)?.id,
+    ).toBe(externalDaemonEvent.id);
+
+    fakeNowMs += 120_000;
+    const resumedWake = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+    expect(resumedWake.outcome).toBe('woke');
+    expect(daemon.advisorWatchdog.getIneffectiveWakeCount(ws.id)).toBe(1);
+    expect(daemon.store.getAlert(escalationAlerts[0]!.id)!.acknowledged).toBe(true);
+    expect(writes.length).toBeGreaterThan(0);
+  });
+
+  it('keeps persisted watchdog escalation alert blocking across stop()+start() when no progress occurred, and auto-acknowledges it on real progress or human input without bypassing independent blockers', async () => {
+    const root = createTempDir('24h-t137-restart-');
+    const repoDir = join(root, 'repo');
+    const dataDir = join(root, 'data');
+    initGitRepo(repoDir);
+
+    let fakeNowMs = Date.now();
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+      enableAdvisorWatchdog: false,
+      advisorWatchdogNow: () => fakeNowMs,
+      advisorWatchdogMaxIneffectiveWakes: DEFAULT_ADVISOR_WATCHDOG_MAX_INEFFECTIVE_WAKES,
+      silenceIdleMs: 120,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Restart Recovery Squad',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      mergeAuthority: 'advisor',
+      draftWaitMs: 150,
+      advisorWatchdogEnabled: true,
+      advisorWatchdogCooldownSeconds: 60,
+      panes: [
+        makeQuietNodePane('Advisor', 'advisor', 0),
+        makeQuietNodePane('Dev', 'dev', 1),
+      ],
+    });
+    const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
+    const devPane = ws.panes.find((p) => p.role === 'dev')!;
+
+    daemon.ptyManager.startPane(ws.id, advisorPane.id);
+    daemon.ptyManager.startPane(ws.id, devPane.id);
+    daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+    daemon.ptyManager.reportStatus(ws.id, devPane.id, 'idle', 'manual');
+
+    const task = daemon.store.createTask(ws.id, {
+      title: 'Stalled task across watchdog restart',
+      status: 'active',
+      assignedPaneId: devPane.id,
+    })!;
+
+    const wsUrl = daemon.url.replace(/^http/, 'ws') + '/ws';
+    const client = new WebSocket(wsUrl);
+    const wsEvents: WsServerEvent[] = [];
+    client.on('message', (raw) => {
+      try {
+        wsEvents.push(JSON.parse(raw.toString()) as WsServerEvent);
+      } catch {
+        // ignore
+      }
+    });
+    await new Promise<void>((resolve, reject) => {
+      client.once('open', () => resolve());
+      client.once('error', reject);
+    });
+    client.send(JSON.stringify({ type: 'workspace:subscribe', workspaceId: ws.id }));
+
+    const countPatrolWakes = () =>
+      daemon.store.listHandoffs(ws.id).filter((h) => h.kind === 'patrol_wake').length;
+
+    const driveToCap = async (initialCount = 0): Promise<Alert> => {
+      for (let i = initialCount + 1; i <= DEFAULT_ADVISOR_WATCHDOG_MAX_INEFFECTIVE_WAKES; i += 1) {
+        fakeNowMs += 120_000;
+        daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+        const res = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+        expect(res.outcome).toBe('woke');
+        expect(daemon.advisorWatchdog.getIneffectiveWakeCount(ws.id)).toBe(i);
+        expect(
+          await waitForCondition(
+            () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+            1_000,
+          ),
+        ).toBe(true);
+      }
+      fakeNowMs += 120_000;
+      daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+      const capped = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(capped).toMatchObject({
+        outcome: 'skipped',
+        reason: 'ineffective_wake_cap_reached',
+      });
+      const persisted = daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .find(
+          (a) =>
+            a.kind === 'human_input_needed' &&
+            a.fingerprint === getAdvisorWatchdogEscalationAlertFingerprint(ws.id),
+        );
+      expect(persisted).toBeDefined();
+      return persisted!;
+    };
+
+    try {
+      const baseActivityMs = Math.max(
+        Date.parse(daemon.ptyManager.getPaneState(advisorPane).startedAt ?? '0'),
+        daemon.ptyManager.getPaneIdleSinceMs(advisorPane.id) ?? 0,
+      );
+      fakeNowMs = baseActivityMs;
+
+      // 1. Reach cap -> persisted watchdog escalation alert1
+      const alert1 = await driveToCap(0);
+      expect(countPatrolWakes()).toBe(3);
+
+      // 2. Simulate daemon restart / watchdog stop()+start() clearing in-memory ineffectiveWakeState
+      daemon.advisorWatchdog.stop();
+      daemon.advisorWatchdog.start();
+      expect(daemon.advisorWatchdog.getIneffectiveWakeCount(ws.id)).toBe(0);
+
+      // 2a. With NO progress after restart, persisted alert MUST stay unacknowledged and block wakes (no wake storm)
+      fakeNowMs += 120_000;
+      expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({
+        outcome: 'skipped',
+        reason: 'human_blocked_alert',
+      });
+      fakeNowMs += 120_000;
+      expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({
+        outcome: 'skipped',
+        reason: 'human_blocked_alert',
+      });
+      expect(countPatrolWakes()).toBe(3);
+      expect(daemon.store.getAlert(alert1.id)!.acknowledged).toBe(false);
+
+      // 2b. Once real task progress occurs after alert1.createdAt, watchdog auto-acks alert1 and resumes waking
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      daemon.store.updateTask(ws.id, task.id, {
+        status: 'review',
+        conclusion: 'Implemented fix and moved to review',
+      });
+      fakeNowMs += 120_000;
+      const wakeAfterRestartProgress = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(wakeAfterRestartProgress.outcome).toBe('woke');
+      expect(daemon.advisorWatchdog.getIneffectiveWakeCount(ws.id)).toBe(1);
+      expect(daemon.store.getAlert(alert1.id)!.acknowledged).toBe(true);
+      expect(
+        await waitForCondition(
+          () =>
+            wsEvents.some(
+              (ev) =>
+                ev.type === 'alert:updated' &&
+                ev.alert.id === alert1.id &&
+                ev.alert.acknowledged === true,
+            ),
+          1_000,
+        ),
+      ).toBe(true);
+      expect(
+        await waitForCondition(
+          () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+          1_000,
+        ),
+      ).toBe(true);
+
+      // 3. Drive to cap again -> alert2, restart watchdog, add independent human_input_needed blocker
+      const alert2 = await driveToCap(1);
+      daemon.advisorWatchdog.stop();
+      daemon.advisorWatchdog.start();
+      const independentAlert = daemon.store.createAlert({
+        workspaceId: ws.id,
+        kind: 'human_input_needed',
+        severity: 'error',
+        title: 'Manual conflict resolution required',
+        message: 'Resolve merge conflict before continuing',
+      });
+
+      // 3a. Human input after alert2.createdAt auto-acks alert2 ONLY while keeping independentAlert active
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      daemon.ptyManager.writeInput(advisorPane.id, 'investigating', true);
+      const humanInputAtMs = Date.parse(
+        daemon.ptyManager.getPaneState(advisorPane).lastHumanInputAt!,
+      );
+      fakeNowMs = humanInputAtMs + 50;
+      const tickDuringDraft = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(tickDuringDraft).toMatchObject({
+        outcome: 'skipped',
+        reason: 'draft_shield_active',
+      });
+      expect(daemon.store.getAlert(alert2.id)!.acknowledged).toBe(true);
+      expect(daemon.store.getAlert(independentAlert.id)!.acknowledged).toBe(false);
+
+      // After Draft Shield + silence expire, independentAlert MUST still block Guard 6
+      await new Promise((resolve) => setTimeout(resolve, 220));
+      daemon.ptyManager.reportStatus(ws.id, advisorPane.id, 'idle', 'manual');
+      fakeNowMs =
+        Math.max(
+          Date.now(),
+          Date.parse(daemon.ptyManager.getPaneState(advisorPane).lastHumanInputAt ?? '0'),
+          Date.parse(daemon.ptyManager.getPaneState(advisorPane).lastOutputAt ?? '0'),
+        ) + 120_000;
+      expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({
+        outcome: 'skipped',
+        reason: 'human_blocked_alert',
+      });
+
+      // Once independentAlert is acknowledged, watchdog resumes waking cleanly
+      daemon.store.acknowledgeAlert(ws.id, independentAlert.id);
+      const wakeAfterIndependentCleared = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(wakeAfterIndependentCleared.outcome).toBe('woke');
+      expect(daemon.advisorWatchdog.getIneffectiveWakeCount(ws.id)).toBe(1);
+      expect(
+        await waitForCondition(
+          () => !daemon.ptyManager.hasPendingAutomatedDeliveries(advisorPane.id),
+          1_000,
+        ),
+      ).toBe(true);
+
+      // 4. Drive to cap a third time -> alert3, restart watchdog, team_working clears alert3 cleanly
+      const alert3 = await driveToCap(1);
+      daemon.advisorWatchdog.stop();
+      daemon.advisorWatchdog.start();
+      daemon.ptyManager.reportStatus(ws.id, devPane.id, 'working', 'manual');
+      fakeNowMs += 120_000;
+      const teamWorkingTick = await daemon.advisorWatchdog.tickWorkspace(ws.id);
+      expect(teamWorkingTick).toMatchObject({
+        outcome: 'skipped',
+        reason: 'team_working',
+      });
+      expect(daemon.store.getAlert(alert3.id)!.acknowledged).toBe(true);
+    } finally {
+      client.close();
+    }
   });
 });

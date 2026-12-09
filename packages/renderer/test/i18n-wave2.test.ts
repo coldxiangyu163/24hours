@@ -358,6 +358,7 @@ describe('Wave 2 localized format.ts helpers, routing hints & CopyButton', () =>
       ['review_request', 'Review Req', '请求评审'],
       ['review_feedback', 'Feedback', '修改意见'],
       ['review_approved', 'Approved', '评审通过'],
+      ['advisor_report', 'Advisor Report', '顾问汇报'],
       ['advisor_escalation', 'Escalation', '升级顾问'],
       ['advisor_guidance', 'Advisor Note', '顾问意见'],
       ['human_note', 'Human Note', '人工备注'],

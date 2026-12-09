@@ -595,4 +595,99 @@ describe('task alert lifecycle', () => {
     await targetClient.flush();
     expect(targetClient.updates()).toEqual([]);
   });
+
+  it('delivers routine Dev/Review advisor_report handoffs with task context & language reminder without creating review_escalated alerts or escalatedToAdvisor metadata, while preserving true escalation alerts', async () => {
+    const f = await fixture();
+    const { store, orchestrator } = f.daemon;
+
+    // 1. Routine Dev -> Advisor report on an active task
+    const activeTask = f.task('active');
+    const devReport = await orchestrator.handoffTask(f.workspace.id, activeTask.id, {
+      fromPaneId: f.dev.id,
+      toPaneId: f.advisor.id,
+      kind: 'advisor_report',
+      message: 'Implemented fix and verified all checks.',
+    });
+    expect(devReport.escalated).toBe(false);
+    expect(devReport.handoff.kind).toBe('advisor_report');
+    expect(devReport.handoff.escalatedToAdvisor).toBe(false);
+    expect(devReport.handoff.message).toContain(`Task: ${activeTask.id}`);
+    expect(devReport.handoff.message).toContain('Implemented fix and verified all checks.');
+    expect(devReport.handoff.message).toMatch(/language|reply|Respond/i);
+    expect(devReport.handoff.message).not.toContain('[Advisor Escalation]');
+    expect(devReport.task.status).toBe('active');
+    expect(devReport.task.metadata?.escalatedToAdvisor).not.toBe(true);
+    expect(
+      store.listAlerts(f.workspace.id).filter((a) => a.kind === 'review_escalated'),
+    ).toEqual([]);
+    expect(
+      store.listTaskEvents(activeTask.id).some((e) => e.type === 'escalated'),
+    ).toBe(false);
+    expect(
+      store.listTaskEvents(activeTask.id).some((e) => e.type === 'handoff'),
+    ).toBe(true);
+
+    // 2. Routine Review -> Advisor report on a ready task MUST NOT demote ready -> review or raise review_escalated
+    const readyTask = f.task('ready');
+    const reviewReport = await orchestrator.handoffTask(f.workspace.id, readyTask.id, {
+      fromPaneId: f.reviewA.id,
+      toPaneId: f.advisor.id,
+      kind: 'advisor_report',
+      message: 'Review approved for ready task.',
+    });
+    expect(reviewReport.escalated).toBe(false);
+    expect(reviewReport.handoff.kind).toBe('advisor_report');
+    expect(reviewReport.handoff.escalatedToAdvisor).toBe(false);
+    expect(reviewReport.task.status).toBe('ready');
+    expect(reviewReport.task.metadata?.escalatedToAdvisor).not.toBe(true);
+    expect(
+      store.listAlerts(f.workspace.id).filter((a) => a.kind === 'review_escalated'),
+    ).toEqual([]);
+
+    // 3. Explicit advisor_escalation STILL escalates, marks escalatedToAdvisor, records escalated event & raises review_escalated alert
+    const explicitEsc = await orchestrator.handoffTask(f.workspace.id, activeTask.id, {
+      fromPaneId: f.dev.id,
+      toPaneId: f.advisor.id,
+      kind: 'advisor_escalation',
+      message: 'Scope ambiguity requires Advisor decision.',
+    });
+    expect(explicitEsc.escalated).toBe(true);
+    expect(explicitEsc.handoff.kind).toBe('advisor_escalation');
+    expect(explicitEsc.handoff.escalatedToAdvisor).toBe(true);
+    expect(explicitEsc.task.status).toBe('review');
+    expect(explicitEsc.task.metadata?.escalatedToAdvisor).toBe(true);
+    expect(
+      store
+        .listAlerts(f.workspace.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'review_escalated' && a.taskId === activeTask.id),
+    ).toHaveLength(1);
+    expect(
+      store.listTaskEvents(activeTask.id).some((e) => e.type === 'escalated'),
+    ).toBe(true);
+
+    // 4. Review-round cap exceeded (fixture sets maxReviewRounds: 3) STILL auto-escalates with review_escalated alert
+    const capTask = f.task('review');
+    for (let round = 1; round <= 2; round += 1) {
+      const bounce = await orchestrator.handoffTask(f.workspace.id, capTask.id, {
+        fromPaneId: f.reviewA.id,
+        toPaneId: f.dev.id,
+        kind: 'review_feedback',
+        message: `Round ${round} feedback.`,
+      });
+      expect(bounce.escalated).toBe(false);
+    }
+    const capBounce = await orchestrator.handoffTask(f.workspace.id, capTask.id, {
+      fromPaneId: f.reviewA.id,
+      toPaneId: f.dev.id,
+      kind: 'review_feedback',
+      message: 'Third round still blocked.',
+    });
+    expect(capBounce.escalated).toBe(true);
+    expect(capBounce.handoff.kind).toBe('advisor_escalation');
+    expect(
+      store
+        .listAlerts(f.workspace.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'review_escalated' && a.taskId === capTask.id),
+    ).toHaveLength(1);
+  });
 });
