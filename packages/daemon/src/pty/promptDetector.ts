@@ -101,6 +101,12 @@ const MODAL_PLAIN_OPTION_RE =
   /^(?:yes(?:,?\s+(?:i trust this folder|i trust this project|trust (?:this|parent) folder|proceed|run(?: this)? command|allow(?:\s+once|\s+always)?|trust))?|no(?:,?\s+(?:exit|cancel|don't trust|do not trust))?|allow\s+(?:once|always)|deny|reject|cancel|exit|trust(?:\s+this\s+(?:folder|project))?|don't\s+trust|\[[yYnN]\/[yYnN]\]|\([yYnN]\/[yYnN]\)|\(yes\/no\))$/i;
 const MODAL_HINT_LINE_RE =
   /^(?:(?:press\s+|use\s+)?enter\s+to\s+(?:confirm|select|continue|submit|open(?:\s+\S+)?)|(?:press\s+)?esc(?:ape)?(?:\s+or\s+ctrl\+c)?\s+to\s+(?:cancel|exit|dismiss)|(?:use\s+)?(?:↑\/↓|up\/down|arrow\s+keys?)\s+to\s+(?:navigate|select|move)|tab\s+to\s+(?:switch|cycle)|space\s+to\s+toggle|(?:press\s+)?ctrl\+c\s+to\s+(?:cancel|exit))(?:\s*(?:[·•|,-]|and|or)\s*(?:(?:press\s+|use\s+)?enter\s+to\s+\S+(?:\s+\S+)?|(?:press\s+)?esc(?:ape)?(?:\s+or\s+ctrl\+c)?\s+to\s+\S+(?:\s+\S+)?|(?:↑\/↓|up\/down|arrow\s+keys?)\s+to\s+\S+(?:\s+\S+)?|tab\s+to\s+\S+(?:\s+\S+)?|(?:press\s+)?ctrl\+c\s+to\s+\S+(?:\s+\S+)?))*$/i;
+const COMPACT_PERMISSION_HINT_SEGMENT_PATTERN =
+  '(?:(?:↑/↓|up/down)\\s+(?:to\\s+)?navigate|tab\\s+(?:to\\s+)?amend|ctrl\\+g\\s+(?:to\\s+)?edit/expand\\s+command)';
+const COMPACT_PERMISSION_HINT_LINE_RE = new RegExp(
+  `^${COMPACT_PERMISSION_HINT_SEGMENT_PATTERN}(?:\\s*[·•|]\\s*${COMPACT_PERMISSION_HINT_SEGMENT_PATTERN})*$`,
+  'i',
+);
 const MODAL_PATH_LINE_RE = /^(?:~\/|\/|[A-Za-z]:\\|\.\.?\/)\S+$/;
 const MODAL_META_FIELD_RE =
   /^(?:folder|directory|workspace|project|path|command|tool|action|target|cwd|working directory)\s*:\s*\S/i;
@@ -589,12 +595,16 @@ interface ParsedAuthOption {
   optionNumber: number | null;
 }
 
-function isModalHintLine(collapsed: string): boolean {
+function isModalHintLine(collapsed: string, permissionPicker = false): boolean {
   const inner =
     collapsed.startsWith('(') && collapsed.endsWith(')')
       ? collapsed.slice(1, -1).trim()
       : collapsed;
-  return inner.length > 0 && MODAL_HINT_LINE_RE.test(inner);
+  // Compact agy key labels require permission picker context before extending a prompt.
+  return (
+    MODAL_HINT_LINE_RE.test(inner) ||
+    (permissionPicker && COMPACT_PERMISSION_HINT_LINE_RE.test(inner))
+  );
 }
 
 function parseAuthOptionCandidate(rawLine: string): ParsedAuthOption | null {
@@ -782,7 +792,7 @@ export function isInteractivePromptOptionLine(rawLine: string, authContext = fal
 
 function isInteractivePromptContinuationLine(
   rawLine: string,
-  options: { authContext?: boolean; prevWasAuthUrl?: boolean } = {},
+  options: { authContext?: boolean; prevWasAuthUrl?: boolean; permissionPicker?: boolean } = {},
 ): boolean {
   const trimmed = rawLine.trim();
   if (!trimmed) return true;
@@ -799,7 +809,7 @@ function isInteractivePromptContinuationLine(
   if (!collapsed || PURE_BOX_OR_DIVIDER_RE.test(collapsed)) return true;
   if (isTuiIdleStatusChromeLine(collapsed)) return true;
   if (isInteractivePromptOptionLine(trimmed, options.authContext)) return true;
-  if (isModalHintLine(collapsed)) return true;
+  if (isModalHintLine(collapsed, options.permissionPicker)) return true;
   if (MODAL_PATH_LINE_RE.test(collapsed)) return true;
   if (MODAL_META_FIELD_RE.test(collapsed)) return true;
   if (MODAL_TRUST_DISCLAIMER_RE.test(collapsed)) return true;
@@ -1019,6 +1029,8 @@ export function classifyPtyWaitingRecovery(
   const relevantLines = lastPrompt ? lines.slice(lastPrompt.index + 1) : lines;
   const authContext =
     currentDetail === AUTH_LOGIN_PROMPT_DETAIL || lastPrompt?.kind === 'auth';
+  const permissionPicker =
+    currentDetail === TOOL_PERMISSION_PROMPT_DETAIL || lastPrompt?.kind === 'permission';
   const chunkHasSelectedNumbered = authContext && hasValidSelectedNumberedOption(relevantLines);
 
   let seenIdleInputBar = false;
@@ -1040,7 +1052,9 @@ export function classifyPtyWaitingRecovery(
     }
     const unwrapped = unwrapClosedBoxLine(trimmed);
     const collapsed = unwrapped?.text.replace(/\s+/g, ' ').trim() ?? '';
-    if (isInteractivePromptContinuationLine(trimmed, { authContext, prevWasAuthUrl })) {
+    if (
+      isInteractivePromptContinuationLine(trimmed, { authContext, prevWasAuthUrl, permissionPicker })
+    ) {
       prevWasAuthUrl =
         authContext &&
         Boolean(
@@ -1107,6 +1121,8 @@ export function detectInteractivePromptWaiting(cleanText: string): string | unde
   const isAuth = lastMatch.kind === 'auth';
   const trailingLines = lines.slice(lastMatch.index + 1);
   const trailingHasSelectedNumbered = isAuth && hasValidSelectedNumberedOption(trailingLines);
+  const permissionPicker =
+    lastMatch.kind === 'permission' && hasValidSelectedNumberedOption(trailingLines);
   let trailingContentCount = 0;
   let lastMatchedOptionNumber: number | null = null;
   let hasAuthEvidence = !lastMatch.requiresAuthEvidence;
@@ -1147,7 +1163,13 @@ export function detectInteractivePromptWaiting(cleanText: string): string | unde
     } else {
       prevAngleOptionNum = null;
     }
-    if (isInteractivePromptContinuationLine(trimmed, { authContext: isAuth, prevWasAuthUrl })) {
+    if (
+      isInteractivePromptContinuationLine(trimmed, {
+        authContext: isAuth,
+        prevWasAuthUrl,
+        permissionPicker,
+      })
+    ) {
       const optNum = extractModalOptionNumber(trimmed);
       if (optNum !== null) {
         lastMatchedOptionNumber = optNum;
