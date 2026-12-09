@@ -9,6 +9,7 @@ import {
 import { sanitizePathSegment } from './platformHelpers.js';
 import {
   BOX_DRAWING_NO_PIPE_RE,
+  CSI_ERASE_LINE_RE,
   HAS_CSI_CURSOR_RE,
   LEADING_ASSISTANT_BULLET_RE,
   PUA_ICON_RE,
@@ -31,12 +32,115 @@ export const DEFAULT_INLINE_AUTOMATED_MAX_LINES = 12;
 export const CANCEL_INPUT_CLEANUP_PRE_DELAY_MS = 40;
 export const CANCEL_INPUT_CLEANUP_SETTLE_MS = 60;
 export const MAX_VERIFICATION_COALESCE_BYTES = 2048;
+export const MAX_OMP_ECHOED_ENTER_RETRIES = 2;
+export const MAX_OMP_UNSEEN_ENTER_RETRIES = 1;
 
 const ALPHA_NUM_RE = /[\p{L}\p{N}]/u;
 const PASTE_COLLAPSE_BADGE_RE = /^\[(?:pasted\b[^\]]*|\d+\s+lines?\s+pasted[^\]]*)\]$/i;
 const MIN_SUBSTRING_ECHO_CHARS = 10;
+const TUI_INPUT_LINE_FRAME_RE =
+  /^(?:[╭╮╰╯┌┐└┘─━═│┃║▏▎▍▌┆┇┊┋|>❯›»]|.*[╭╮╰╯┌┐└┘─━═│┃║▏▎▍▌┆┇┊┋|])$/;
+const BOX_BORDER_OR_DIVIDER_CHAR_RE = /[╭╮╰╯┌┐└┘├┤┬┴┼─━═│┃║▏▎▍▌]/;
+const ASCII_TOKEN_OR_PATH_CHAR_RE = /[A-Za-z0-9._/\\-]/;
+export const CONTINUATION_PATH_OR_ID_CHAR_RE = /[\/\\_:[\]@-]|\.[A-Za-z0-9]/;
+// Matches unspaced trailing tokens at the cursor that trigger omp/pi live autocomplete (`W()` in
+// omp autocomplete.ts / tokens.ts): unquoted paths, slash commands, `@mentions`, `#refs`, `^models`,
+// `:tags`, and `scheme://` URIs.
+const OMP_PI_SINGLE_LINE_AUTOCOMPLETE_TRIGGER_RE =
+  /(?:^\s*\/\S*|(?:^|[\s=])(?:\/|\.\/|\.\.\/|~\/|[A-Za-z]:[\\/])[^\s"']*|(?:^|[\s"'`(<=])(?:@\S*|#\S*|\^\S*|:[a-zA-Z0-9_+-]*|[a-z][a-z0-9+.-]*:\/{1,2}\S*))$/;
+const OMP_PI_ROOTED_PATH_START_RE = /(?:^|[\s=])((?:\/|\.\/|\.\.\/|~\/|[A-Za-z]:[\\/]))/g;
+const OMP_PI_SPACED_PATH_SEGMENT_RE = /^[^\s/\\"']+(?: [^\s/\\"']+){0,3}$/;
 const PARTIAL_TELEMETRY_PREFIX_RE =
   /^(?:(?:context(?:\s+left)?|ctx|tokens?|quota|usage|limit|resets?(?:\s+in)?|cost|spend)\s*:?|(?:resets?|renews?|refreshes?)\s+in|tip:|(?:press\s+)?(?:\?|(?:(?:ctrl|alt|cmd|meta|opt|shift)\s*\+\s*)[a-z0-9+]*|esc(?:ape)?|tab|enter)(?:\s+(?:to|for))?)$/i;
+
+export interface VerificationOutputAnalysis {
+  substantive: boolean;
+  matchedEcho: boolean;
+  nextContinuationTail: string;
+  nextContinuationMidToken: boolean;
+}
+
+export interface AnalyzeVerificationOutputOptions {
+  continuationMidToken?: boolean;
+  rawChunk?: string;
+}
+
+export function isOmpOrPiAdapter(adapterId?: string): boolean {
+  const normalized = adapterId?.trim().toLowerCase();
+  return normalized === 'omp' || normalized === 'pi';
+}
+
+function hasTrailingSpacedRootedPath(text: string): boolean {
+  if (!text || /[\s"']$/.test(text)) return false;
+
+  let lastStart = -1;
+  OMP_PI_ROOTED_PATH_START_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = OMP_PI_ROOTED_PATH_START_RE.exec(text)) !== null) {
+    lastStart = match.index + match[0].length - match[1]!.length;
+  }
+  if (lastStart < 0) return false;
+
+  const candidate = text.slice(lastStart);
+  if (!candidate.includes(' ') || candidate.length > 300) return false;
+  if (/["']| {2}/.test(candidate)) return false;
+
+  const isHomeOrDrive = candidate.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(candidate);
+  const lastSpaceIdx = candidate.lastIndexOf(' ');
+  const finalToken = candidate.slice(lastSpaceIdx + 1);
+  if (
+    !isHomeOrDrive &&
+    !finalToken.includes('/') &&
+    !finalToken.includes('\\') &&
+    !/\.[a-zA-Z0-9]{1,8}$/.test(finalToken)
+  ) {
+    return false;
+  }
+
+  let rest: string;
+  if (candidate.startsWith('~/')) {
+    rest = candidate.slice(2);
+  } else if (/^[A-Za-z]:[\\/]/.test(candidate)) {
+    rest = candidate.slice(3);
+  } else if (candidate.startsWith('./')) {
+    rest = candidate.slice(2);
+  } else if (candidate.startsWith('../')) {
+    rest = candidate.slice(3);
+  } else if (candidate.startsWith('/')) {
+    rest = candidate.slice(1);
+  } else {
+    return false;
+  }
+
+  const normalized = rest.replace(/[\\/]+$/, '');
+  if (!normalized) return false;
+  const parts = normalized.split(/[\\/]/);
+  if (parts.length > 24) return false;
+  if (!isHomeOrDrive && parts.length < 2) return false;
+  return parts.every((part) => part.length > 0 && OMP_PI_SPACED_PATH_SEGMENT_RE.test(part));
+}
+
+/**
+ * Determines whether an automated PTY payload should be wrapped in DEC mode 2004 Bracketed Paste
+ * markers (`\x1b[200~...\x1b[201~`). Multiline payloads always use Bracketed Paste when enabled.
+ * For `omp`/`pi`, single-line payloads whose trailing cursor token would trigger interactive
+ * autocomplete (paths — including macOS `Application Support` / spaced Windows `dataDir` handoff
+ * pointers — slash commands, `@mentions`, `#refs`, `^models`, `:tags`, `scheme://` URIs) are also
+ * wrapped so the TUI composer treats them as pasted text (`paste: true`) rather than live
+ * keystrokes that open an autocomplete popup and swallow the trailing Enter key.
+ */
+export function shouldBracketAutomatedPtyPayload(
+  text: string,
+  bracketedPasteEnabled: boolean,
+  adapterId?: string,
+): boolean {
+  if (!bracketedPasteEnabled) return false;
+  if (text.includes('\n') || text.includes('\r')) return true;
+  if (!isOmpOrPiAdapter(adapterId)) return false;
+  return (
+    OMP_PI_SINGLE_LINE_AUTOCOMPLETE_TRIGGER_RE.test(text) || hasTrailingSpacedRootedPath(text)
+  );
+}
 
 export interface ShouldOffloadAutomatedDeliveryOptions {
   adapterId: string;
@@ -94,12 +198,16 @@ export interface AutomatedSendOptions {
 }
 
 /**
- * Formats an automated PTY payload, wrapping multiline text in Bracketed Paste markers
- * (`\x1b[200~...\x1b[201~`) whenever the target TUI has enabled DEC mode 2004.
+ * Formats an automated PTY payload, wrapping multiline text — and `omp`/`pi` single-line payloads
+ * that would otherwise trigger interactive autocomplete (such as file-pointer handoffs) — in
+ * Bracketed Paste markers (`\x1b[200~...\x1b[201~`) whenever DEC mode 2004 is enabled.
  */
-export function formatAutomatedPtyPayload(text: string, bracketedPasteEnabled: boolean): string {
-  const isMultiline = text.includes('\n') || text.includes('\r');
-  if (!bracketedPasteEnabled || !isMultiline) {
+export function formatAutomatedPtyPayload(
+  text: string,
+  bracketedPasteEnabled: boolean,
+  adapterId?: string,
+): string {
+  if (!shouldBracketAutomatedPtyPayload(text, bracketedPasteEnabled, adapterId)) {
     return text;
   }
   const normalized = text
@@ -295,8 +403,8 @@ export function extractVisibleTextForVerification(rawChunk: string): string {
 function normalizePromptLineForEcho(rawLine: string): string {
   // Strip only terminal input-prompt / box-border glyphs (never assistant bullets like `•` or `●`).
   return rawLine
-    .replace(/^[>❯$#%│┃|\s]+/, '')
-    .replace(/[│┃|\s]+$/, '')
+    .replace(/^[╭╮╰╯┌┐└┘─━═│┃║▏▎▍▌┆┇┊┋|>❯›»$#%\s]+/, '')
+    .replace(/[╭╮╰╯┌┐└┘─━═│┃║▏▎▍▌┆┇┊┋|\s]+$/, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -337,8 +445,8 @@ export function isPotentialTuiStatusFragment(rawChunk: string, extractedText: st
     const stripped = line
       .replace(BOX_DRAWING_NO_PIPE_RE, ' ')
       .replace(PUA_ICON_RE, ' ')
-      .replace(/^[>❯$#%│┃|\s]+/, '')
-      .replace(/[│┃|\s]+$/, '')
+      .replace(/^[>❯›»$#%│┃║▏▎▍▌|\s]+/, '')
+      .replace(/[│┃║▏▎▍▌|\s]+$/, '')
       .trim();
     if (!stripped) continue;
 
@@ -352,7 +460,7 @@ export function isPotentialTuiStatusFragment(rawChunk: string, extractedText: st
       const kind = classifyTuiStatusSegment(seg);
       if (kind === 'none') {
         if (!PARTIAL_TELEMETRY_PREFIX_RE.test(seg)) return false;
-      } else if (kind === 'branch' && !hasCsiPositioning && !/[\/~*(]/.test(seg)) {
+      } else if (kind === 'branch' && !hasCsiPositioning && !/[\/\\~*(]/.test(seg)) {
         // Never defer bare single-word responses like `OK` or `Done`.
         return false;
       }
@@ -362,12 +470,25 @@ export function isPotentialTuiStatusFragment(rawChunk: string, extractedText: st
 }
 
 /**
- * Determines whether visible PTY output (already stripped of ANSI escapes) represents
- * substantive non-echo agent output rather than TUI border/clock/paste-badge/status-bar redraws
- * or terminal echo of the submitted prompt itself.
+ * Classifies visible PTY output (already stripped of ANSI escapes) against the submitted prompt
+ * and optional cross-chunk soft-wrap continuation tail, distinguishing terminal echo / TUI
+ * border/clock/paste-badge/status-bar redraws from genuine substantive agent output.
  */
-export function isSubstantiveNonEchoOutput(visibleChunk: string, submittedText: string): boolean {
-  if (!visibleChunk) return false;
+export function analyzeVerificationOutput(
+  visibleChunk: string,
+  submittedText: string,
+  echoContinuationTail = '',
+  options?: AnalyzeVerificationOutputOptions,
+): VerificationOutputAnalysis {
+  const initialMidToken = options?.continuationMidToken === true;
+  if (!visibleChunk) {
+    return {
+      substantive: false,
+      matchedEcho: false,
+      nextContinuationTail: echoContinuationTail,
+      nextContinuationMidToken: initialMidToken,
+    };
+  }
   const cleanSubmitted = stripAnsi(submittedText)
     .replaceAll(BRACKETED_PASTE.START, '')
     .replaceAll(BRACKETED_PASTE.END, '');
@@ -379,31 +500,125 @@ export function isSubstantiveNonEchoOutput(visibleChunk: string, submittedText: 
     if (subLine) submittedLines.add(subLine);
   }
 
-  const cleanedLines: string[] = [];
+  let chunkHasTuiChromeOrBorder = false;
+  const cleanedEntries: Array<{ raw: string; cleaned: string }> = [];
   for (const rawLine of visibleChunk.split(/\r?\n/)) {
+    const trimmedRaw = rawLine.trim();
     const cleaned = normalizePromptLineForEcho(rawLine);
-    if (!cleaned) continue;
+    if (!cleaned) {
+      if (trimmedRaw && BOX_BORDER_OR_DIVIDER_CHAR_RE.test(trimmedRaw)) {
+        chunkHasTuiChromeOrBorder = true;
+      }
+      continue;
+    }
     if (PASTE_COLLAPSE_BADGE_RE.test(cleaned)) continue;
-    if (!ALPHA_NUM_RE.test(cleaned)) continue;
+    if (!ALPHA_NUM_RE.test(cleaned)) {
+      if (BOX_BORDER_OR_DIVIDER_CHAR_RE.test(trimmedRaw)) {
+        chunkHasTuiChromeOrBorder = true;
+      }
+      continue;
+    }
     if (PURE_CLOCK_RE.test(cleaned)) continue;
-    if (isTuiIdleStatusChromeLine(rawLine) || isTuiIdleStatusChromeLine(cleaned)) continue;
-    cleanedLines.push(cleaned);
+    if (isTuiIdleStatusChromeLine(rawLine) || isTuiIdleStatusChromeLine(cleaned)) {
+      chunkHasTuiChromeOrBorder = true;
+      continue;
+    }
+    cleanedEntries.push({ raw: rawLine, cleaned });
   }
 
-  if (cleanedLines.length === 0) return false;
-  if (!normSubmitted) return true;
+  if (cleanedEntries.length === 0) {
+    return {
+      substantive: false,
+      matchedEcho: false,
+      nextContinuationTail: echoContinuationTail,
+      nextContinuationMidToken: initialMidToken,
+    };
+  }
+  if (!normSubmitted) {
+    return {
+      substantive: true,
+      matchedEcho: false,
+      nextContinuationTail: '',
+      nextContinuationMidToken: false,
+    };
+  }
 
-  const isLineEcho = (line: string): boolean => {
-    if (line === normSubmitted || submittedLines.has(line)) return true;
+  const hasCsiRedraw = Boolean(
+    options?.rawChunk &&
+      (HAS_CSI_CURSOR_RE.test(options.rawChunk) || CSI_ERASE_LINE_RE.test(options.rawChunk)),
+  );
+
+  const isCompactOffsetMidToken = (compactOffset: number): boolean => {
+    if (compactOffset <= 0 || compactOffset >= compactSubmitted.length) return false;
+    let nonWsSeen = 0;
+    let normPos = 0;
+    let prevChar = '';
+    while (normPos < normSubmitted.length && nonWsSeen < compactOffset) {
+      const ch = normSubmitted[normPos]!;
+      if (!/\s/.test(ch)) {
+        nonWsSeen += 1;
+        prevChar = ch;
+      }
+      normPos += 1;
+    }
+    if (normPos >= normSubmitted.length) return false;
+    const nextChar = normSubmitted[normPos]!;
+    return ASCII_TOKEN_OR_PATH_CHAR_RE.test(prevChar) && ASCII_TOKEN_OR_PATH_CHAR_RE.test(nextChar);
+  };
+
+  const computeContinuation = (compactMatch: string): { tail: string; midToken: boolean } => {
+    if (compactMatch.length < MIN_SUBSTRING_ECHO_CHARS) return { tail: '', midToken: false };
+    const idx = compactSubmitted.indexOf(compactMatch);
+    if (idx < 0) return { tail: '', midToken: false };
+    const endIdx = idx + compactMatch.length;
+    if (endIdx >= compactSubmitted.length) return { tail: '', midToken: false };
+    return {
+      tail: compactSubmitted.slice(endIdx),
+      midToken: isCompactOffsetMidToken(endIdx),
+    };
+  };
+
+  // Only allow short cross-chunk continuation-tail matches when the incoming chunk carries
+  // TUI input-box / cursor-redraw context (and never swallow plain standalone replies like `OK\r\n`
+  // or `Done\r\n`, or assistant-bullet lines like `• OK`).
+  const canMatchContinuationTail = (
+    entriesSlice: ReadonlyArray<{ raw: string; cleaned: string }>,
+    spanCompact: string,
+    tailMidToken: boolean,
+  ): boolean => {
+    if (entriesSlice.some((entry) => LEADING_ASSISTANT_BULLET_RE.test(entry.raw.trim()))) {
+      return false;
+    }
+    const lineHasFrame = entriesSlice.some((entry) =>
+      TUI_INPUT_LINE_FRAME_RE.test(entry.raw.trim()),
+    );
+    if (lineHasFrame) return true;
+    if (!hasCsiRedraw && !chunkHasTuiChromeOrBorder) return false;
+    return tailMidToken || CONTINUATION_PATH_OR_ID_CHAR_RE.test(spanCompact);
+  };
+
+  const matchLineEcho = (line: string): { matched: boolean; tail: string; midToken: boolean } => {
+    if (line === normSubmitted || submittedLines.has(line)) {
+      return { matched: true, tail: '', midToken: false };
+    }
     const compactLine = line.replace(/\s+/g, '');
     if (
       compactLine.length >= MIN_SUBSTRING_ECHO_CHARS &&
       (normSubmitted.includes(line) || compactSubmitted.includes(compactLine))
     ) {
-      return true;
+      const cont = computeContinuation(compactLine);
+      return { matched: true, tail: cont.tail, midToken: cont.midToken };
     }
-    if (line.endsWith('...') || line.endsWith('…')) {
-      const core = line.replace(/(?:\.\.\.|…)+$/, '').trim();
+    if (
+      line.startsWith('...') ||
+      line.startsWith('…') ||
+      line.endsWith('...') ||
+      line.endsWith('…')
+    ) {
+      const core = line
+        .replace(/^(?:\.\.\.|…)+/, '')
+        .replace(/(?:\.\.\.|…)+$/, '')
+        .trim();
       const compactCore = core.replace(/\s+/g, '');
       if (
         core.length > 0 &&
@@ -412,50 +627,149 @@ export function isSubstantiveNonEchoOutput(visibleChunk: string, submittedText: 
           (compactCore.length >= MIN_SUBSTRING_ECHO_CHARS &&
             (normSubmitted.includes(core) || compactSubmitted.includes(compactCore))))
       ) {
-        return true;
+        return { matched: true, tail: '', midToken: false };
       }
     }
-    return false;
+    return { matched: false, tail: '', midToken: false };
   };
 
-  // Soft-wrapped or ANSI-cursor-glued echo across consecutive rows
+  // Soft-wrapped or ANSI-cursor-glued echo across consecutive rows (or continuation from prior chunk)
+  const cleanedLines = cleanedEntries.map((entry) => entry.cleaned);
   const joined = cleanedLines.join(' ');
   const compactJoined = joined.replace(/\s+/g, '');
+  if (joined === normSubmitted) {
+    return {
+      substantive: false,
+      matchedEcho: true,
+      nextContinuationTail: '',
+      nextContinuationMidToken: false,
+    };
+  }
   if (
-    joined === normSubmitted ||
-    (compactJoined.length >= MIN_SUBSTRING_ECHO_CHARS &&
-      (normSubmitted.includes(joined) || compactSubmitted.includes(compactJoined)))
+    compactJoined.length >= MIN_SUBSTRING_ECHO_CHARS &&
+    (normSubmitted.includes(joined) || compactSubmitted.includes(compactJoined))
   ) {
-    return false;
+    const cont = computeContinuation(compactJoined);
+    return {
+      substantive: false,
+      matchedEcho: true,
+      nextContinuationTail: cont.tail,
+      nextContinuationMidToken: cont.midToken,
+    };
+  }
+  if (
+    echoContinuationTail &&
+    compactJoined.length > 0 &&
+    echoContinuationTail.startsWith(compactJoined) &&
+    canMatchContinuationTail(cleanedEntries, compactJoined, initialMidToken)
+  ) {
+    const nextTail = echoContinuationTail.slice(compactJoined.length);
+    return {
+      substantive: false,
+      matchedEcho: true,
+      nextContinuationTail: nextTail,
+      nextContinuationMidToken:
+        nextTail.length > 0 ? isCompactOffsetMidToken(compactSubmitted.length - nextTail.length) : false,
+    };
   }
 
-  // Check pairwise wrapped echoes (e.g. a long line split by terminal column width across two rows)
+  // Greedy multi-row wrapped echo matcher (handles 2–4 soft-wrapped rows + cropped redraws + mixed tails)
+  let activeTail = echoContinuationTail;
+  let activeMidToken = initialMidToken;
+  let lastMatchedTail = '';
+  let lastMatchedMidToken = false;
   let i = 0;
-  while (i < cleanedLines.length) {
-    const line = cleanedLines[i]!;
-    if (isLineEcho(line)) {
+  while (i < cleanedEntries.length) {
+    let matchedSpan = false;
+    const maxSpan = Math.min(4, cleanedEntries.length - i);
+
+    if (activeTail) {
+      for (let spanLen = maxSpan; spanLen >= 1; spanLen -= 1) {
+        const entrySlice = cleanedEntries.slice(i, i + spanLen);
+        const spanCompact = entrySlice
+          .map((entry) => entry.cleaned)
+          .join('')
+          .replace(/\s+/g, '');
+        if (
+          spanCompact.length > 0 &&
+          activeTail.startsWith(spanCompact) &&
+          canMatchContinuationTail(entrySlice, spanCompact, activeMidToken)
+        ) {
+          activeTail = activeTail.slice(spanCompact.length);
+          activeMidToken =
+            activeTail.length > 0
+              ? isCompactOffsetMidToken(compactSubmitted.length - activeTail.length)
+              : false;
+          lastMatchedTail = activeTail;
+          lastMatchedMidToken = activeMidToken;
+          i += spanLen;
+          matchedSpan = true;
+          break;
+        }
+      }
+      if (matchedSpan) continue;
+    }
+
+    for (let spanLen = maxSpan; spanLen >= 2; spanLen -= 1) {
+      const spanSlice = cleanedLines.slice(i, i + spanLen);
+      const spanSpaced = spanSlice.join(' ');
+      const spanGlued = spanSlice.join('');
+      const spanCompact = spanGlued.replace(/\s+/g, '');
+      if (
+        spanSpaced === normSubmitted ||
+        submittedLines.has(spanSpaced) ||
+        submittedLines.has(spanGlued) ||
+        (spanCompact.length >= MIN_SUBSTRING_ECHO_CHARS &&
+          (normSubmitted.includes(spanSpaced) || compactSubmitted.includes(spanCompact)))
+      ) {
+        const cont =
+          spanSpaced === normSubmitted
+            ? { tail: '', midToken: false }
+            : computeContinuation(spanCompact);
+        lastMatchedTail = cont.tail;
+        lastMatchedMidToken = cont.midToken;
+        activeTail = cont.tail;
+        activeMidToken = cont.midToken;
+        i += spanLen;
+        matchedSpan = true;
+        break;
+      }
+    }
+    if (matchedSpan) continue;
+
+    const lineMatch = matchLineEcho(cleanedLines[i]!);
+    if (lineMatch.matched) {
+      lastMatchedTail = lineMatch.tail;
+      lastMatchedMidToken = lineMatch.midToken;
+      activeTail = lineMatch.tail;
+      activeMidToken = lineMatch.midToken;
       i += 1;
       continue;
     }
-    if (i + 1 < cleanedLines.length) {
-      const pairSpaced = `${line} ${cleanedLines[i + 1]!}`;
-      const pairGlued = `${line}${cleanedLines[i + 1]!}`;
-      const pairCompact = pairGlued.replace(/\s+/g, '');
-      if (
-        pairSpaced === normSubmitted ||
-        submittedLines.has(pairSpaced) ||
-        submittedLines.has(pairGlued) ||
-        (pairCompact.length >= MIN_SUBSTRING_ECHO_CHARS &&
-          (normSubmitted.includes(pairSpaced) || compactSubmitted.includes(pairCompact)))
-      ) {
-        i += 2;
-        continue;
-      }
-    }
-    return true;
+
+    return {
+      substantive: true,
+      matchedEcho: false,
+      nextContinuationTail: '',
+      nextContinuationMidToken: false,
+    };
   }
 
-  return false;
+  return {
+    substantive: false,
+    matchedEcho: true,
+    nextContinuationTail: lastMatchedTail,
+    nextContinuationMidToken: lastMatchedMidToken,
+  };
+}
+
+/**
+ * Determines whether visible PTY output (already stripped of ANSI escapes) represents
+ * substantive non-echo agent output rather than TUI border/clock/paste-badge/status-bar redraws
+ * or terminal echo of the submitted prompt itself.
+ */
+export function isSubstantiveNonEchoOutput(visibleChunk: string, submittedText: string): boolean {
+  return analyzeVerificationOutput(visibleChunk, submittedText).substantive;
 }
 
 /** Time to let a paste settle before sending the automated Enter key. */
@@ -471,11 +785,13 @@ export function computePromptSubmitDelayMs({
   bracketedPasteEnabled: boolean;
 }): number {
   const bracketedMultiline = bracketedPasteEnabled && (text.includes('\n') || text.includes('\r'));
+  const bracketedSingleLine =
+    !bracketedMultiline && shouldBracketAutomatedPtyPayload(text, bracketedPasteEnabled, adapterId);
   if (baseDelayMs <= 0 && !bracketedMultiline) return 0;
 
   const byteThreshold = bracketedPasteEnabled ? 256 : 1_024;
   const extraBytes = Math.max(0, Buffer.byteLength(text, 'utf8') - byteThreshold);
-  if (!bracketedMultiline && extraBytes === 0) return baseDelayMs;
+  if (!bracketedMultiline && !bracketedSingleLine && extraBytes === 0) return baseDelayMs;
 
   const maxDelayMs =
     adapterId === 'agy' ? AGY_MAX_PROMPT_SUBMIT_DELAY_MS : MAX_PROMPT_SUBMIT_DELAY_MS;
@@ -485,8 +801,10 @@ export function computePromptSubmitDelayMs({
     const pasteMinimumMs =
       adapterId === 'agy'
         ? 220
-        : adapterId === 'omp' || adapterId === 'pi'
-          ? 150
+        : isOmpOrPiAdapter(adapterId)
+          ? bracketedMultiline || extraBytes > 0
+            ? 150
+            : 120
           : 80;
     minimumDelayMs = Math.max(baseDelayMs, pasteMinimumMs);
   }
