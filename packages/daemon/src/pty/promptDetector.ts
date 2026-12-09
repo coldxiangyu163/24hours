@@ -18,7 +18,7 @@ export const CSI_ERASE_LINE_RE = /\x1b\[(?:0?K|2K)/;
 
 const TRUST_PROMPT_DETAIL = 'Trust folder prompt awaiting confirmation';
 const TOOL_PERMISSION_PROMPT_DETAIL = 'Tool permission prompt awaiting confirmation';
-const AUTH_LOGIN_PROMPT_DETAIL = 'CLI sign-in / authentication prompt awaiting input';
+export const AUTH_LOGIN_PROMPT_DETAIL = 'CLI sign-in / authentication prompt awaiting input';
 
 type PromptKind = 'trust' | 'permission' | 'auth';
 
@@ -62,7 +62,7 @@ const AUTH_INPUT_PROMPT_LINE_RE =
 const AUTH_WAITING_BROWSER_LINE_RE =
   /^(?:waiting\s+for\s+(?:auth|authentication|login|sign[- ]?in|authorization|browser\s+(?:auth|authentication|login|sign[- ]?in))(?:\.{0,3}|…)?(?:\s*\([^)]{1,60}\))?|press\s+enter\s+to\s+(?:open\s+(?:the\s+|your\s+)?browser(?:\s+to\s+(?:sign\s+in|log\s+in|authenticate))?|(?:sign\s+in|log\s+in|authenticate)(?:\s+in\s+(?:the\s+|your\s+)?browser)?)[.!]?)$/i;
 const AUTH_URL_OR_DEVICE_HEADER_RE =
-  /^(?:(?:please\s+)?(?:open|visit)\s+(?:this|the\s+following)\s+(?:url|link)\s+(?:in\s+your\s+browser\s+)?to\s+(?:sign\s+in|log\s+in|authenticate|authorize)(?:\s+[^`'"/]{0,40})?[:.]?|browser\s+didn't\s+open\?\s+(?:use|open|visit)\s+the\s+(?:url|link)\s+below\s+to\s+(?:sign\s+in|log\s+in|authenticate)(?:\s*\([^)]{1,30}\))?[:.]?|if\s+(?:the\s+)?(?:browser|link)\s+didn't\s+open(?:\s+automatically)?,\s+(?:open|visit)\s+(?:this|the\s+following)\s+(?:url|link)(?:\s+to\s+(?:sign\s+in|log\s+in|authenticate|authorize))?[:.]?|finish\s+signing\s+in\s+via\s+your\s+browser[.!]?|follow\s+these\s+steps\s+to\s+(?:sign\s+in|log\s+in|authenticate)(?:\s+[^`'"/]{0,60})?[:.]?)$/i;
+  /^(?:(?:please\s+)?(?:open|visit)\s+(?:this|the\s+following)\s+(?:url|link)\s+(?:in\s+your\s+browser\s+)?to\s+(?:sign\s+in|log\s+in|authenticate|authorize)(?:\s+[^`'"/]{0,40})?[:.]?|browser\s+didn't\s+open\?\s+(?:use|open|visit)\s+the\s+(?:url|link)\s+below\s+to\s+(?:sign\s+in|log\s+in|authenticate)(?:\s*\([^)]{1,30}\))?[:.]?|if\s+(?:the\s+|your\s+)?(?:browser|link)\s+didn't\s+open(?:\s+automatically)?,?\s*(?:(?:open|visit)\s+(?:this|the\s+following)\s+(?:url|link)(?:\s+to\s+(?:sign\s+in|log\s+in|authenticate|authorize))?|visit(?:\s+this\s+(?:url|link))?)[:.]?|finish\s+signing\s+in\s+via\s+your\s+browser[.!]?|follow\s+these\s+steps\s+to\s+(?:sign\s+in|log\s+in|authenticate)(?:\s+[^`'"/]{0,60})?[:.]?)$/i;
 
 const MODAL_AUTH_CHOICE_LABEL_RE =
   /^(?:(?:sign\s+in|log\s*in|authenticate|connect)\s+with\s+[a-z0-9._+-]+(?:\s+[a-z0-9._+-]+){0,3}|(?:use|provide|enter|paste|set)\s+(?:a\s+|an\s+|your\s+(?:own\s+)?)?(?:google\s+cloud(?:\s+project)?|gcp\s+project|(?:gemini|openai|anthropic|claude|google|openrouter|provider|own)?\s*api\s+key|vertex\s+ai|aws\s+bedrock|oauth|device\s+code|sso|browser(?:\s+login)?|token|subscription)|google\s+oauth|google\s+cloud(?:\s+project)?|vertex\s+ai|aws\s+bedrock|anthropic\s+console(?:\s+account)?|claude\s+(?:account(?:\s+with\s+subscription)?|pro|max|subscription|console)|chatgpt(?:\s+(?:account|subscription|plus|pro))?|openai(?:\s+(?:account|api\s+key))?|gemini\s+api\s+key|device\s+code|browser\s+(?:login|sign[- ]?in|auth)|api\s+key|oauth|sso)(?:\s*\([^)]{1,36}\))?$/i;
@@ -79,7 +79,9 @@ const AUTH_WRAPPED_URL_CONT_RE = /^[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=%-]{12,}$/;
 const AUTH_DEVICE_CODE_LINE_RE =
   /^(?:(?:(?:one-time|verification|device|user|auth(?:orization)?)\s+)?code\s*:\s*[A-Z0-9]{3,8}(?:-[A-Z0-9]{3,8})+|[A-Z0-9]{4,5}-[A-Z0-9]{4,5})$/i;
 const AUTH_CONTINUATION_LINE_RE =
-  /^(?:(?:\d+[.)]\s+)?(?:open|visit)\s+(?:this|the\s+following)\s+(?:url|link)\b.{0,100}|(?:\d+[.)]\s+)?enter\s+(?:this|the)\s+(?:one-time|verification|device|auth(?:orization)?)\s+code\b.{0,80}|opening\s+(?:the\s+|your\s+)?browser\b.{0,60}|terms\s+of\s+service(?:s)?\s+and\s+privacy\s+notice\b.{0,60}|(?:pro,\s*max\b|api\s+usage\s+billing\b|pay[- ]as[- ]you[- ]go\b|billed\s+based\s+on\s+api\s+usage\b|or\s+connect\s+an\s+api\s+key\b|please\s+enter\s+your\s+(?:[a-z]+\s+)?api\s+key\b).{0,100})$/i;
+  /^(?:(?:\d+[.)]\s+)?(?:open|visit)\s+(?:this|the\s+following)\s+(?:url|link)\b.{0,100}|(?:\d+[.)]\s+)?enter\s+(?:this|the)\s+(?:one-time|verification|device|auth(?:orization)?)\s+code\b.{0,80}|opening\s+(?:the\s+|your\s+)?browser\b.{0,80}|(?:please\s+)?complete\s+(?:auth|authentication|login|sign[- ]?in)\b.{0,80}|terms\s+of\s+service(?:s)?\s+and\s+privacy\s+notice\b.{0,60}|(?:pro,\s*max\b|api\s+usage\s+billing\b|pay[- ]as[- ]you[- ]go\b|billed\s+based\s+on\s+api\s+usage\b|or\s+connect\s+an\s+api\s+key\b|please\s+enter\s+your\s+(?:[a-z]+\s+)?api\s+key\b).{0,100})$/i;
+const FENCE_OPEN_RE = /^(`{3,}|~{3,})(.*)$/;
+const ACTIVE_RADIO_CHECKBOX_RE = /^(?:\[[xX*]\]|\([*•●]\))\s+\S/;
 
 const IDLE_INPUT_PROMPT_ONLY_RE = /^[>❯›»]$/;
 const IDLE_INPUT_PLACEHOLDER_RE =
@@ -479,7 +481,13 @@ export function isTuiIdleStatusChromeLine(cleanedLine: string): boolean {
   return false;
 }
 
-function unwrapClosedBoxLine(rawLine: string): { text: string; isBoxed: boolean } | null {
+interface UnwrappedBoxLine {
+  text: string;
+  isBoxed: boolean;
+  isUnicodeBoxed: boolean;
+}
+
+function unwrapClosedBoxLine(rawLine: string): UnwrappedBoxLine | null {
   const trimmed = rawLine.trim();
   if (!trimmed) return null;
   const closedMatch = CLOSED_BOX_LINE_RE.exec(trimmed);
@@ -491,13 +499,84 @@ function unwrapClosedBoxLine(rawLine: string): { text: string; isBoxed: boolean 
       return null;
     }
     const unwrapped = inner.trim();
-    return unwrapped ? { text: unwrapped, isBoxed: true } : null;
+    return unwrapped ? { text: unwrapped, isBoxed: true, isUnicodeBoxed: border !== '|' } : null;
   }
   // Reject single-sided vertical bar quotes / log gutters (`│ ...`, `┃ ...`, `| ...`)
   if (SINGLE_SIDED_QUOTE_PREFIX_RE.test(trimmed)) {
     return null;
   }
-  return { text: trimmed, isBoxed: false };
+  return { text: trimmed, isBoxed: false, isUnicodeBoxed: false };
+}
+
+interface FenceState {
+  char: '`' | '~';
+  len: number;
+}
+
+function updateFenceState(
+  rawLine: string,
+  current: FenceState | null,
+): { next: FenceState | null; isFenceLine: boolean } {
+  const trimmed = rawLine.trim();
+  if (!trimmed) return { next: current, isFenceLine: false };
+  const match = FENCE_OPEN_RE.exec(trimmed);
+  if (!match) return { next: current, isFenceLine: false };
+  const marker = match[1]!;
+  const rest = match[2]!.trim();
+  const char = marker[0] as '`' | '~';
+  const len = marker.length;
+
+  if (current) {
+    if (char === current.char && len >= current.len && rest.length === 0) {
+      return { next: null, isFenceLine: true };
+    }
+    return { next: current, isFenceLine: false };
+  }
+
+  // Opening backtick fence cannot contain backticks in its info string (rejects inline ```code```)
+  if (char === '`' && rest.includes('`')) {
+    return { next: null, isFenceLine: false };
+  }
+  return { next: { char, len }, isFenceLine: true };
+}
+
+function computeTrailingFenceState(text: string): FenceState | null {
+  if (!text) return null;
+  let activeFence: FenceState | null = null;
+  for (const line of text.split('\n')) {
+    activeFence = updateFenceState(line, activeFence).next;
+  }
+  return activeFence;
+}
+
+function isActiveInteractiveAuthEvidenceLine(
+  trimmed: string,
+  unwrapped: UnwrappedBoxLine | null,
+  collapsed: string,
+): boolean {
+  if (!collapsed) return false;
+  if (
+    !collapsed.startsWith('○') &&
+    (MODAL_SELECTED_NUMBERED_OPTION_RE.test(collapsed) ||
+      MODAL_AUTH_SELECTOR_OPTION_RE.test(collapsed) ||
+      MODAL_SELECTOR_OPTION_RE.test(collapsed) ||
+      ACTIVE_RADIO_CHECKBOX_RE.test(collapsed))
+  ) {
+    return true;
+  }
+  if (unwrapped?.isUnicodeBoxed && isInteractivePromptOptionLine(trimmed, true)) {
+    return true;
+  }
+  if (
+    isModalHintLine(collapsed) ||
+    AUTH_URL_LINE_RE.test(collapsed) ||
+    AUTH_DEVICE_CODE_LINE_RE.test(collapsed) ||
+    AUTH_INPUT_PROMPT_LINE_RE.test(collapsed) ||
+    AUTH_WAITING_BROWSER_LINE_RE.test(collapsed)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 interface ParsedAuthOption {
@@ -730,8 +809,14 @@ interface MatchedPromptLocation {
 
 function findLastPromptMatchInLines(lines: readonly string[]): MatchedPromptLocation | null {
   let matched: MatchedPromptLocation | null = null;
+  let activeFence: FenceState | null = null;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
+    const fence = updateFenceState(line, activeFence);
+    activeFence = fence.next;
+    if (fence.isFenceLine || activeFence !== null) {
+      continue;
+    }
     const hit = matchPromptHeaderLine(line);
     if (!hit) continue;
     if (hit.isOptionPairFirst) {
@@ -739,6 +824,7 @@ function findLastPromptMatchInLines(lines: readonly string[]): MatchedPromptLoca
       let foundAlways = false;
       let checked = 0;
       for (let j = i + 1; j < lines.length && checked < 2; j += 1) {
+        if (updateFenceState(lines[j]!, null).isFenceLine) break;
         const nextLine = lines[j]!.trim();
         if (!nextLine || PURE_BOX_OR_DIVIDER_RE.test(nextLine)) continue;
         checked += 1;
@@ -764,6 +850,7 @@ function findLastPromptMatchInLines(lines: readonly string[]): MatchedPromptLoca
       let foundAuthSibling = false;
       let checked = 0;
       for (let j = i + 1; j < lines.length && checked < 2; j += 1) {
+        if (updateFenceState(lines[j]!, null).isFenceLine) break;
         const nextLine = lines[j]!.trim();
         if (!nextLine || PURE_BOX_OR_DIVIDER_RE.test(nextLine)) continue;
         checked += 1;
@@ -796,15 +883,35 @@ function findLastPromptMatchInLines(lines: readonly string[]): MatchedPromptLoca
 export function appendRecentPromptText(prev: string, chunkText: string): string {
   if (!chunkText) return prev;
   let combined = prev ? `${prev}${chunkText}` : chunkText;
+  let discardedPrefix = '';
   const lines = combined.split('\n');
   if (lines.length > RECENT_PROMPT_MAX_LINES) {
-    combined = lines.slice(-RECENT_PROMPT_MAX_LINES).join('\n');
+    const cutIdx = lines.length - RECENT_PROMPT_MAX_LINES;
+    discardedPrefix = lines.slice(0, cutIdx).join('\n');
+    combined = lines.slice(cutIdx).join('\n');
   }
   if (combined.length > RECENT_PROMPT_TEXT_LIMIT) {
-    const cut = combined.slice(-RECENT_PROMPT_TEXT_LIMIT);
+    const rawCutPos = combined.length - RECENT_PROMPT_TEXT_LIMIT;
+    const cut = combined.slice(rawCutPos);
     const firstNewline = cut.indexOf('\n');
-    combined =
-      firstNewline >= 0 && firstNewline < cut.length - 1 ? cut.slice(firstNewline + 1) : cut;
+    if (firstNewline >= 0 && firstNewline < cut.length - 1) {
+      const charCutPos = rawCutPos + firstNewline + 1;
+      discardedPrefix = discardedPrefix
+        ? `${discardedPrefix}\n${combined.slice(0, charCutPos)}`
+        : combined.slice(0, charCutPos);
+      combined = cut.slice(firstNewline + 1);
+    } else {
+      discardedPrefix = discardedPrefix
+        ? `${discardedPrefix}\n${combined.slice(0, rawCutPos)}`
+        : combined.slice(0, rawCutPos);
+      combined = cut;
+    }
+  }
+  if (discardedPrefix) {
+    const openFenceAtCut = computeTrailingFenceState(discardedPrefix);
+    if (openFenceAtCut) {
+      combined = `${openFenceAtCut.char.repeat(openFenceAtCut.len)}\n${combined}`;
+    }
   }
   return combined;
 }
@@ -835,7 +942,7 @@ function hasValidSelectedNumberedOption(lines: readonly string[]): boolean {
     } else {
       prevAngleNum = null;
     }
-    if (collapsed && MODAL_SELECTED_NUMBERED_OPTION_RE.test(collapsed)) {
+    if (collapsed && !collapsed.startsWith('○') && MODAL_SELECTED_NUMBERED_OPTION_RE.test(collapsed)) {
       hasSelected = true;
     }
   }
@@ -974,16 +1081,7 @@ export function detectInteractivePromptWaiting(cleanText: string): string | unde
       if (optNum !== null) {
         lastMatchedOptionNumber = optNum;
       }
-      if (
-        isAuth &&
-        (isInteractivePromptOptionLine(trimmed, true) ||
-          (collapsed &&
-            (isModalHintLine(collapsed) ||
-              AUTH_URL_LINE_RE.test(collapsed) ||
-              AUTH_DEVICE_CODE_LINE_RE.test(collapsed) ||
-              AUTH_INPUT_PROMPT_LINE_RE.test(collapsed) ||
-              AUTH_WAITING_BROWSER_LINE_RE.test(collapsed))))
-      ) {
+      if (isAuth && isActiveInteractiveAuthEvidenceLine(trimmed, unwrapped, collapsed)) {
         hasAuthEvidence = true;
       }
       prevWasAuthUrl =
@@ -1009,9 +1107,6 @@ export function detectInteractivePromptWaiting(cleanText: string): string | unde
         (trailingHasSelectedNumbered && seqOptNum >= 1 && seqOptNum <= 9))
     ) {
       lastMatchedOptionNumber = seqOptNum;
-      if (isAuth) {
-        hasAuthEvidence = true;
-      }
       trailingContentCount += 1;
       if (trailingContentCount > MAX_ACTIVE_PROMPT_TRAILING_CONTENT_LINES) {
         return undefined;

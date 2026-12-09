@@ -24,6 +24,7 @@ import {
   startDaemonServer,
   type DaemonServerHandle,
 } from '../src/index.js';
+import { appendRecentPromptText } from '../src/pty/promptDetector.js';
 
 const handles: DaemonServerHandle[] = [];
 const tempDirs: string[] = [];
@@ -1122,7 +1123,7 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
       detectInteractivePromptWaiting('Waiting for auth... (Press ESC or CTRL+C to cancel)'),
     ).toBe(AUTH_DETAIL);
 
-    // OpenCode / generic auth method selector, unnumbered selector, wrapped OAuth URL, and API key entry
+    // OpenCode / generic auth method selector, unnumbered selector, boxed modal, wrapped OAuth URL, and API key entry
     expect(
       detectInteractivePromptWaiting(
         'Select authentication method:\n❯ 1. OAuth\n  2. API key\nEnter to confirm · Esc to cancel',
@@ -1130,6 +1131,17 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
     ).toBe(AUTH_DETAIL);
     expect(
       detectInteractivePromptWaiting('Select login method:\n❯ Login with Google\n  Use API key'),
+    ).toBe(AUTH_DETAIL);
+    expect(
+      detectInteractivePromptWaiting(
+        [
+          '╭────────────────────────────────────────╮',
+          '│ Select login method:                   │',
+          '│ 1. Google OAuth                        │',
+          '│ 2. Use a Google Cloud project          │',
+          '╰────────────────────────────────────────╯',
+        ].join('\n'),
+      ),
     ).toBe(AUTH_DETAIL);
     expect(
       detectInteractivePromptWaiting('Enter your API key:\nPress Esc to cancel'),
@@ -1170,6 +1182,9 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
       '> Waiting for authentication...',
       // Plain lists, diffs, code snippets, regex literals, config lines, non-auth URLs
       '1. Google OAuth\n2. Use a Google Cloud project',
+      'Select login method:\n1. Google OAuth\n2. Use a Google Cloud project',
+      'Select login method:\nAvailable options:\n1. Google OAuth\n2. Use a Google Cloud project',
+      'Select login method:\n○ 1. Google OAuth\n○ 2. Use a Google Cloud project',
       '- Select login method:\n- 1. Google OAuth\n- 2. Use a Google Cloud project',
       '+ Select login method:\n+ > 1. Google OAuth\n+   2. Use a Google Cloud project',
       'const header = "Select login method:";\nconst option = "> 1. Google OAuth";',
@@ -1179,6 +1194,11 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
       'API key: sk-proj-example-redacted',
       'Open this URL in your browser:\nhttp://localhost:3000',
       'Select login method:\n1. 已完成代码排查并准备运行测试',
+      // Unclosed streaming fenced code blocks (backticks and tildes) containing login/trust prompts
+      `Here is the repro output:\n\`\`\`text\n${agyLoginOption1}`,
+      `\`\`\`\n${agyLoginOption1}`,
+      `~~~\n${agyLoginOption1}`,
+      '```text\nDo you trust the contents of this project?\n❯ 1. Yes, I trust this folder',
       // Historical login screen superseded by idle input bar, post-login output, or fenced code block end
       `${agyLoginOption1}\n❯\nclaude-opus-4-6 · 90% context left`,
       `${agyLoginOption1}\n│ > Type a message... │`,
@@ -1193,7 +1213,20 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
       ).toBeUndefined();
     }
 
-    // Recovery classification: option toggling & waiting ticks hold steady; idle bar / output recover
+    // Rolling 40-line buffer preserves fence parity across truncation for both unclosed & closed long code blocks
+    const longFiller = Array.from({ length: 42 }, (_, idx) => `log line ${idx + 1}`).join('\n');
+    const longUnclosedCode = appendRecentPromptText(
+      `\`\`\`text\n${longFiller}\n`,
+      `${agyLoginOption1}\n`,
+    );
+    expect(detectInteractivePromptWaiting(longUnclosedCode)).toBeUndefined();
+    const afterLongClosedCode = appendRecentPromptText(
+      appendRecentPromptText(`\`\`\`text\n${longFiller}\n`, '```\n'),
+      `${agyLoginOption1}\n`,
+    );
+    expect(detectInteractivePromptWaiting(afterLongClosedCode)).toBe(AUTH_DETAIL);
+
+    // Recovery classification: option toggling & browser-waiting lines hold steady; idle bar / output recover
     expect(
       classifyPtyWaitingRecovery(
         '  1. Google OAuth\n> 2. Use a Google Cloud project',
@@ -1203,6 +1236,15 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
     expect(
       classifyPtyWaitingRecovery(
         '  1. Corporate SSO\n> 2. Hardware Security Key',
+        AUTH_DETAIL,
+      ),
+    ).toBe('hold');
+    expect(
+      classifyPtyWaitingRecovery('Opening your browser to sign in...\n', AUTH_DETAIL),
+    ).toBe('hold');
+    expect(
+      classifyPtyWaitingRecovery(
+        "If your browser didn't open, visit:\nhttps://accounts.google.com/o/oauth2/v2/auth?client_id=123\n",
         AUTH_DETAIL,
       ),
     ).toBe('hold');
@@ -1487,5 +1529,358 @@ describe('PTY Signal Hygiene: protocol reply filter, resize redraw suppression, 
         .listAlerts(ws.id, { unacknowledgedOnly: true })
         .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
     ).toHaveLength(1);
+  });
+
+  it('guards streaming fenced code blocks, enforces same-chunk OSC ordering with zero-byte waiting_idle protection, and preserves auth waiting across multi-step Enter browser sign-in', async () => {
+    const dataDir = makeTempDir('24h-auth-r1-');
+    const repoDir = initTempGitRepo('24h-auth-r1-repo-');
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      silenceIdleMs: 220,
+      enablePatrolScheduler: false,
+    });
+    handles.push(daemon);
+
+    const r1HarnessScript = `
+      process.stdin.setRawMode?.(true);
+      process.stdin.resume();
+      const write = (s) => process.stdout.write(s);
+      const loginBlock =
+        'Welcome to the Antigravity CLI. You are currently not signed in.\\r\\n' +
+        'Select login method:\\r\\n' +
+        '> 1. Google OAuth\\r\\n' +
+        '  2. Use a Google Cloud project\\r\\n';
+      let receivedRaw = '';
+      let waitingBrowserEnter = false;
+      write('R1_HARNESS_BOOT\\r\\n');
+
+      process.stdin.on('data', (chunk) => {
+        const str = chunk.toString();
+        receivedRaw += str;
+        if (waitingBrowserEnter && (str === '\\r' || str === '\\n')) {
+          waitingBrowserEnter = false;
+          write('Opening your browser to sign in...\\r\\n');
+          return;
+        }
+        if (str === 'F') {
+          // Stream unclosed fenced code block containing exact login screen
+          write('Repro output:\\r\\n\`\`\`text\\r\\n' + loginBlock);
+          return;
+        }
+        if (str === 'E') {
+          // Close the streamed fenced code block
+          write('\`\`\`\\r\\nFENCE_CLOSED_OK\\r\\n');
+          return;
+        }
+        if (str === 'A') {
+          // Login screen strictly BEFORE OSC idle in the same chunk -> superseded by OSC idle
+          waitingBrowserEnter = false;
+          write(loginBlock + '\\x1b]7501;idle\\x07');
+          return;
+        }
+        if (str === 'B') {
+          // OSC idle strictly BEFORE new login screen in the same chunk -> direct waiting_input (0 leaked bytes)
+          write('\\x1b]7501;idle\\x07' + loginBlock);
+          return;
+        }
+        if (str === 'M') {
+          // Multi-step OAuth flow: show login picker and await Enter -> browser open silence
+          waitingBrowserEnter = true;
+          write(loginBlock);
+          return;
+        }
+        if (str === 'C') {
+          // Browser OAuth callback completes -> idle input bar
+          write('Successfully signed in as dev@example.com\\r\\n❯\\r\\n');
+          return;
+        }
+        if (str === 'D') {
+          write('RECEIVED_CHECK:' + JSON.stringify(receivedRaw) + '\\r\\n');
+          return;
+        }
+        if (str.includes('QUEUED_AFTER_FENCE_OK')) {
+          write('DELIVERED_AFTER_FENCE_OK\\r\\n');
+        }
+      });
+      setInterval(() => {}, 1000);
+    `;
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Auth R1 Guardrails WS',
+      repoPath: repoDir,
+      draftWaitMs: 0,
+      panes: [
+        {
+          name: 'Auth Guard Pane',
+          role: 'dev',
+          adapterId: 'shell',
+          command: process.execPath,
+          args: ['-e', r1HarnessScript],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+      ],
+    });
+
+    const pane = ws.panes[0]!;
+    daemon.ptyManager.startPane(ws.id, pane.id);
+    const hookToken = daemon.ptyManager.getPaneHookToken(pane.id)!;
+
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 20).cleanLines.join('\n'),
+      (text) => text.includes('R1_HARNESS_BOOT'),
+    );
+    await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+
+    // 1. Streaming unclosed fenced code block under `hook working` MUST NOT trigger waiting_input
+    //    or interrupt a queued `waiting_idle` handoff.
+    daemon.ptyManager.handleHookEvent({
+      workspaceId: ws.id,
+      paneId: pane.id,
+      hookToken,
+      event: 'PreToolUse',
+    });
+    expect(daemon.ptyManager.getPaneState(pane).status).toBe('working');
+
+    const fenceWaitSendRes = await fetch(`${daemon.url}${API_ROUTES.paneSend(ws.id, pane.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: 'QUEUED_AFTER_FENCE_OK',
+        respectDraftShield: false,
+        waitForIdle: true,
+      }),
+    });
+    expect(fenceWaitSendRes.status).toBe(200);
+    const { handoff: fenceQueuedHandoff } = (await fenceWaitSendRes.json()) as {
+      handoff: HandoffEvent;
+    };
+    expect(fenceQueuedHandoff.deliveryStatus).toBe('waiting_idle');
+
+    // Stream unclosed fenced login block
+    daemon.ptyManager.writeInput(pane.id, 'F', false);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 30).cleanLines.join('\n'),
+      (text) => text.includes('2. Use a Google Cloud project'),
+      2_000,
+    );
+    expect(daemon.ptyManager.getPaneState(pane).status).toBe('working');
+    expect(
+      daemon.store.listAlerts(ws.id).filter((a) => a.kind === 'human_input_needed'),
+    ).toHaveLength(0);
+    expect(daemon.store.getHandoff(fenceQueuedHandoff.id)?.deliveryStatus).toBe('waiting_idle');
+
+    // Close fence, then Stop hook releases waiting_idle handoff cleanly
+    daemon.ptyManager.writeInput(pane.id, 'E', false);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 30).cleanLines.join('\n'),
+      (text) => text.includes('FENCE_CLOSED_OK'),
+      2_000,
+    );
+    daemon.ptyManager.handleHookEvent({
+      workspaceId: ws.id,
+      paneId: pane.id,
+      hookToken,
+      event: 'Stop',
+    });
+    const deliveredAfterFence = await waitFor(
+      () => daemon.store.getHandoff(fenceQueuedHandoff.id),
+      (h) => h?.deliveryStatus === 'delivered',
+      3_000,
+    );
+    expect(deliveredAfterFence?.deliveryStatus).toBe('delivered');
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 30).cleanLines.join('\n'),
+      (text) => text.includes('DELIVERED_AFTER_FENCE_OK'),
+      2_000,
+    );
+
+    // 2. Same-chunk OSC ordering — Direction A: while actively waiting on a login screen,
+    //    receiving old login screen strictly BEFORE OSC idle in the same chunk MUST treat
+    //    the login screen as superseded, clear statusDetail, and acknowledge the alert.
+    daemon.ptyManager.writeInput(pane.id, 'M', false);
+    await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'waiting_input' && s.statusSource === 'pty_activity',
+      3_000,
+    );
+    await waitFor(
+      () =>
+        daemon.store
+          .listAlerts(ws.id, { unacknowledgedOnly: true })
+          .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+      (alerts) => alerts.length === 1,
+      2_000,
+    );
+    daemon.ptyManager.writeInput(pane.id, 'A', false);
+    const afterLoginThenOsc = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle' && s.statusSource === 'osc',
+      3_000,
+    );
+    expect(afterLoginThenOsc.status).toBe('idle');
+    expect(afterLoginThenOsc.statusDetail).toBeUndefined();
+    expect(
+      daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+    ).toHaveLength(0);
+
+    // 3. Same-chunk OSC ordering — Direction B: OSC idle BEFORE login screen while a `waiting_idle`
+    //    handoff is queued -> transitions directly to waiting_input with ZERO leaked PTY bytes and
+    //    deduplicates alerts across repeated same-chunk redraws without ack/re-create churn.
+    daemon.ptyManager.handleHookEvent({
+      workspaceId: ws.id,
+      paneId: pane.id,
+      hookToken,
+      event: 'PreToolUse',
+    });
+    const zeroByteRes = await fetch(`${daemon.url}${API_ROUTES.paneSend(ws.id, pane.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: 'ZERO_BYTE_LEAK_GUARD_SENTINEL',
+        respectDraftShield: false,
+        waitForIdle: true,
+      }),
+    });
+    expect(zeroByteRes.status).toBe(200);
+    const { handoff: zeroByteHandoff } = (await zeroByteRes.json()) as {
+      handoff: HandoffEvent;
+    };
+    expect(zeroByteHandoff.deliveryStatus).toBe('waiting_idle');
+
+    daemon.ptyManager.writeInput(pane.id, 'B', false);
+    const failedZeroByte = await waitFor(
+      () => daemon.store.getHandoff(zeroByteHandoff.id),
+      (h) => h?.deliveryStatus === 'failed',
+      3_000,
+    );
+    expect(failedZeroByte?.deliveryStatus).toBe('failed');
+    expect(failedZeroByte?.deliveryError).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+    expect(daemon.ptyManager.getPaneState(pane).status).toBe('waiting_input');
+
+    const firstOscLoginAlerts = await waitFor(
+      () =>
+        daemon.store
+          .listAlerts(ws.id, { unacknowledgedOnly: true })
+          .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+      (alerts) => alerts.length === 1,
+      2_000,
+    );
+    const firstAlertId = firstOscLoginAlerts[0]!.id;
+    const totalAlertsBeforeRedraw = daemon.store
+      .listAlerts(ws.id)
+      .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id).length;
+
+    // Repeated same-chunk OSC idle + login screen redraws MUST keep the exact same alert ID (0 churn)
+    daemon.ptyManager.writeInput(pane.id, 'B', false);
+    daemon.ptyManager.writeInput(pane.id, 'B', false);
+    await new Promise((r) => setTimeout(r, 150));
+    const alertsAfterRedraw = daemon.store
+      .listAlerts(ws.id, { unacknowledgedOnly: true })
+      .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id);
+    expect(alertsAfterRedraw).toHaveLength(1);
+    expect(alertsAfterRedraw[0]!.id).toBe(firstAlertId);
+    expect(
+      daemon.store
+        .listAlerts(ws.id)
+        .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+    ).toHaveLength(totalAlertsBeforeRedraw);
+
+    // Verify 0 bytes of ZERO_BYTE_LEAK_GUARD_SENTINEL ever reached PTY stdin
+    daemon.ptyManager.writeInput(pane.id, 'D', false);
+    const stdinDump = await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 40).cleanLines.join('\n'),
+      (text) => text.includes('RECEIVED_CHECK:'),
+      2_000,
+    );
+    expect(stdinDump).not.toContain('ZERO_BYTE_LEAK_GUARD_SENTINEL');
+
+    // Recover cleanly via login completion before testing multi-step Enter flow
+    daemon.ptyManager.writeInput(pane.id, 'C', false);
+    await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+
+    // 4. Multi-step auth Enter flow: press Enter on Google OAuth -> CLI prints
+    //    `Opening your browser to sign in...` and stays silent well past `silenceIdleMs` (220ms).
+    //    Pane MUST stay waiting_input with the active alert and keep blocking automated handoffs
+    //    until login actually completes.
+    daemon.ptyManager.writeInput(pane.id, 'M', false);
+    await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'waiting_input' && s.statusSource === 'pty_activity',
+      3_000,
+    );
+    const multiStepAlerts = await waitFor(
+      () =>
+        daemon.store
+          .listAlerts(ws.id, { unacknowledgedOnly: true })
+          .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+      (alerts) => alerts.length === 1,
+      2_000,
+    );
+    const multiStepAlertId = multiStepAlerts[0]!.id;
+
+    // Human presses Enter to select Google OAuth
+    daemon.ptyManager.writeInput(pane.id, '\r', true);
+    await waitFor(
+      () => daemon.ptyManager.getPaneBuffer(pane.id, 30).cleanLines.join('\n'),
+      (text) => text.includes('Opening your browser to sign in...'),
+      2_000,
+    );
+
+    // Wait > 2.5x silenceIdleMs (600ms > 220ms) while browser OAuth is still in progress
+    await new Promise((r) => setTimeout(r, 600));
+    const duringBrowserWait = daemon.ptyManager.getPaneState(pane);
+    expect(duringBrowserWait.status).toBe('waiting_input');
+    expect(duringBrowserWait.statusDetail).toBe(
+      'CLI sign-in / authentication prompt awaiting input',
+    );
+    const stillActiveAlerts = daemon.store
+      .listAlerts(ws.id, { unacknowledgedOnly: true })
+      .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id);
+    expect(stillActiveAlerts).toHaveLength(1);
+    expect(stillActiveAlerts[0]!.id).toBe(multiStepAlertId);
+
+    // Automated send while browser OAuth is still open MUST remain blocked
+    const blockedDuringBrowser = await fetch(`${daemon.url}${API_ROUTES.paneSend(ws.id, pane.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: 'SHOULD_STAY_BLOCKED_DURING_BROWSER_OAUTH',
+        respectDraftShield: false,
+      }),
+    });
+    const blockedDuringBody = (await blockedDuringBrowser.json()) as { handoff: HandoffEvent };
+    expect(blockedDuringBody.handoff.deliveryStatus).toBe('failed');
+    expect(blockedDuringBody.handoff.deliveryError).toContain(PANE_WAITING_INPUT_ERROR_CODE);
+
+    // Once browser OAuth completes and idle prompt appears, pane cleanly self-heals & acks alert
+    daemon.ptyManager.writeInput(pane.id, 'C', false);
+    const healedAfterBrowser = await waitFor(
+      () => daemon.ptyManager.getPaneState(pane),
+      (s) => s.status === 'idle',
+      3_000,
+    );
+    expect(healedAfterBrowser.status).toBe('idle');
+    expect(healedAfterBrowser.statusDetail).toBeUndefined();
+    expect(
+      daemon.store
+        .listAlerts(ws.id, { unacknowledgedOnly: true })
+        .filter((a) => a.kind === 'human_input_needed' && a.paneId === pane.id),
+    ).toHaveLength(0);
   });
 });

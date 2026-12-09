@@ -72,6 +72,7 @@ import {
   normalizeStatusWord,
 } from './pty/oscParser.js';
 import {
+  AUTH_LOGIN_PROMPT_DETAIL,
   CONTROL_CHARS_RE,
   HAS_CSI_CURSOR_RE,
   appendRecentPromptText,
@@ -2324,7 +2325,8 @@ export class PtyManager {
       nowMs - session.lastResizeAtMs < this.resizeRedrawGraceMs &&
       resizedAfterLastPrompt;
 
-    const oscSignals = session.oscParser.feed(chunk);
+    const oscFeed = session.oscParser.feedWithTrailing(chunk);
+    const oscSignals = oscFeed.signals;
     if (oscSignals.length > 0) {
       const hasExplicitActivity = oscSignals.some(
         (sig) => sig.status === 'working' || sig.status === 'done',
@@ -2332,36 +2334,69 @@ export class PtyManager {
       if (hasExplicitActivity) {
         session.explicitActivitySeq += 1;
       }
+      const latest = oscSignals[oscSignals.length - 1]!;
+      const canProbePostOscPrompt =
+        latest.status === 'idle' || latest.status === 'working' || latest.status === 'done';
+      const postOscCleanChunk = canProbePostOscPrompt
+        ? extractCleanPromptChunk(oscFeed.trailingRawAfterLastSignal)
+        : '';
+      const postOscPromptDetail =
+        canProbePostOscPrompt && postOscCleanChunk
+          ? detectInteractivePromptWaiting(postOscCleanChunk)
+          : undefined;
+
       if (session.deliveryVerification) {
-        const clearsViaSignal = oscSignals.some(
-          (sig) =>
-            sig.status === 'working' ||
-            sig.status === 'done' ||
-            sig.status === 'waiting_input' ||
-            sig.status === 'blocked' ||
-            sig.status === 'exited',
-        );
+        const clearsViaSignal =
+          Boolean(postOscPromptDetail) ||
+          oscSignals.some(
+            (sig) =>
+              sig.status === 'working' ||
+              sig.status === 'done' ||
+              sig.status === 'waiting_input' ||
+              sig.status === 'blocked' ||
+              sig.status === 'exited',
+          );
         if (clearsViaSignal) {
           this.clearDeliveryVerification(session);
         } else if (!withinResizeGrace) {
           this.evaluateDeliveryVerificationChunk(session, session.deliveryVerification, chunk);
         }
       }
-      const latest = oscSignals[oscSignals.length - 1];
-      this.updateStatus(session, latest.status, 'osc', latest.detail);
-      if (
-        latest.status === 'idle' ||
-        latest.status === 'working' ||
-        latest.status === 'done'
-      ) {
-        const cleanPromptChunk = extractCleanPromptChunk(chunk);
-        if (cleanPromptChunk) {
-          session.recentCleanText = appendRecentPromptText(
-            session.recentCleanText,
-            cleanPromptChunk,
-          );
-          this.applyDetectedInteractivePromptWaiting(session);
+
+      if (postOscPromptDetail) {
+        // An interactive prompt arrived strictly AFTER the last valid OSC signal in this chunk.
+        // Land/stay directly in waiting_input WITHOUT pulsing idle/done first (which would
+        // prematurely drain waiting_idle queues or churn/re-create human_input_needed alerts).
+        session.recentCleanText = appendRecentPromptText('', postOscCleanChunk);
+        const prevStatus = session.state.status;
+        const prevSource = session.state.statusSource;
+        const prevDetail = session.state.statusDetail;
+        const alreadyWaitingSame =
+          prevStatus === 'waiting_input' &&
+          prevSource === 'pty_activity' &&
+          prevDetail === postOscPromptDetail;
+        if (!alreadyWaitingSame) {
+          this.updateStatus(session, 'waiting_input', 'pty_activity', postOscPromptDetail);
+          if (!session.trustPromptAlerted || prevDetail !== postOscPromptDetail) {
+            session.trustPromptAlerted = true;
+            const pane = this.store.getPane(session.paneId);
+            this.callbacks.onPermissionRequest?.({
+              workspaceId: session.workspaceId,
+              paneId: session.paneId,
+              paneName: pane?.name ?? session.state.name,
+              detail: postOscPromptDetail,
+            });
+          }
         }
+        return;
+      }
+
+      this.updateStatus(session, latest.status, 'osc', latest.detail);
+      if (canProbePostOscPrompt && postOscCleanChunk) {
+        // Keep only visible text strictly AFTER the OSC signal so a split multi-chunk
+        // prompt starting right after OSC idle/done can complete on the next chunk, while
+        // any prompt text BEFORE the OSC signal is discarded as superseded.
+        session.recentCleanText = appendRecentPromptText('', postOscCleanChunk);
       }
       return;
     }
@@ -2986,8 +3021,13 @@ export class PtyManager {
         session.recentCleanText = '';
         if (
           session.state.status === 'waiting_input' &&
-          session.state.statusSource === 'pty_activity'
+          session.state.statusSource === 'pty_activity' &&
+          session.state.statusDetail !== AUTH_LOGIN_PROMPT_DETAIL
         ) {
+          // Trust-folder & single-step permission prompts resolve immediately on Enter;
+          // multi-step CLI authentication (e.g. pressing Enter on Google OAuth to open a browser)
+          // keeps waiting_input steady until subsequent PTY output (idle bar / substantive post-login
+          // output / explicit OSC or hook) confirms recovery.
           session.trustPromptAlerted = false;
           session.state.statusDetail = undefined;
           this.updateStatus(session, 'working', 'pty_activity');
