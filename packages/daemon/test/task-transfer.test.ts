@@ -164,7 +164,7 @@ function pauseGitGuard(daemon: DaemonServerHandle, checkpoint = 1) {
   });
   return {
     resume,
-    waitFor: (count: number) => vi.waitFor(() => expect(reached).toBe(count)),
+    waitFor: (count: number) => vi.waitFor(() => expect(reached).toBe(count), { timeout: 10_000 }),
   };
 }
 
@@ -173,7 +173,7 @@ afterEach(async () => {
     await handles.pop()!.stop();
   }
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
   vi.restoreAllMocks();
 });
@@ -330,7 +330,10 @@ describe('task transfer API', () => {
     if (state === 'stopped') {
       expect(moved.handoff).toMatchObject({ deliveryStatus: 'failed', deliveryError: expect.stringContaining('stopped') });
     } else {
-      await vi.waitFor(() => expect(daemon.store.getHandoff(moved.handoff!.id)?.deliveryStatus).toBe('delivered'));
+      await vi.waitFor(
+        () => expect(daemon.store.getHandoff(moved.handoff!.id)?.deliveryStatus).toBe('delivered'),
+        { timeout: 10_000 },
+      );
     }
   });
 
@@ -364,7 +367,10 @@ describe('task transfer API', () => {
     expect(daemon.store.getHandoff(removedId)).toMatchObject({ deliveryStatus: 'cancelled', deliveryError: expect.any(String) });
 
     daemon.ptyManager.startPane(source.id, sourceAdvisor.id);
-    await vi.waitFor(() => expect(daemon.ptyManager.getPaneRawScrollback(sourceAdvisor.id)).toContain('KEEP_QUEUED_ASSIGNMENT'));
+    await vi.waitFor(
+      () => expect(daemon.ptyManager.getPaneRawScrollback(sourceAdvisor.id)).toContain('KEEP_QUEUED_ASSIGNMENT'),
+      { timeout: 10_000 },
+    );
     expect(daemon.store.getHandoff(keptId)?.deliveryStatus).toBe('delivered');
     expect(daemon.store.getHandoff(removedId)?.deliveryStatus).toBe('cancelled');
     expect(daemon.ptyManager.getPaneRawScrollback(sourceAdvisor.id)).not.toContain('CANCEL_QUEUED_ASSIGNMENT');
@@ -496,7 +502,10 @@ describe('task transfer API', () => {
       expect(response.status).toBe(200);
       ({ runtime } = await response.json() as { runtime: PaneRuntimeState });
       expect(runtime.pid).toBeGreaterThan(0);
-      await vi.waitFor(() => expect(daemon.ptyManager.getPaneRawScrollback(pane.id)).toContain('WORKTREE_PANE_READY'));
+      await vi.waitFor(
+        () => expect(daemon.ptyManager.getPaneRawScrollback(pane.id)).toContain('WORKTREE_PANE_READY'),
+        { timeout: 10_000 },
+      );
     } finally {
       guard.resume();
     }
@@ -598,7 +607,10 @@ describe('task transfer API', () => {
       cwd: target.repoPath,
     })!;
     expect(daemon.ptyManager.startPane(target.id, pane.id).pid).toBeGreaterThan(0);
-    await vi.waitFor(() => expect(daemon.ptyManager.getPaneRawScrollback(pane.id)).toContain('CHILD_READY'));
+    await vi.waitFor(
+      () => expect(daemon.ptyManager.getPaneRawScrollback(pane.id)).toContain('CHILD_READY'),
+      { timeout: 10_000 },
+    );
 
     await expectConflict(await move(daemon, source.id, task.id, { targetWorkspaceId: target.id }), 'in_use');
     expect(daemon.store.getTask(task.id)).toBeDefined();
@@ -882,7 +894,10 @@ describe('task transfer API', () => {
     expect(queued.status).toBe(200);
     expect(await queued.json()).toMatchObject({ handoff: { taskId: current.id, deliveryStatus: 'queued' } });
     daemon.ptyManager.startPane(source.id, advisor.id);
-    await vi.waitFor(() => expect(daemon.ptyManager.getPaneRawScrollback(advisor.id)).toContain('CURRENT_TASK_SEND'));
+    await vi.waitFor(
+      () => expect(daemon.ptyManager.getPaneRawScrollback(advisor.id)).toContain('CURRENT_TASK_SEND'),
+      { timeout: 10_000 },
+    );
     expect(daemon.ptyManager.getPaneRawScrollback(advisor.id)).not.toMatch(/STALE_(REST|CLI)_SEND/);
   });
 

@@ -132,7 +132,8 @@ afterEach(async () => {
     await handles.pop()!.stop();
   }
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    // Retry transient ENOTEMPTY on macOS when exiting zsh shells flush `.zsh_sessions`.
+    rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
