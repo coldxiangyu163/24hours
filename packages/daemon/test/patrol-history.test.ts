@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { PatrolOutcome, PatrolRun } from '@24hours/shared';
+import { PATROL_SEEN_LINES_LIMIT, type PatrolOutcome, type PatrolRun } from '@24hours/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openDaemonDatabase, runMigrations, type DaemonDatabase } from '../src/db.js';
 import { buildWorkspaceDigest } from '../src/digest.js';
@@ -163,5 +163,45 @@ describe('patrol history', () => {
     expect(new DaemonStore(db).listPatrols(workspaceId)[0]).toMatchObject({
       lastOutcome: 'quiet', lastRunAt: isoAt(0), lastTriggeredAt: latestTrigger.finishedAt,
     });
+  });
+
+  it('migrates v19 patrols with snapshot defaults and preserves seen rows when rerun', () => {
+    const { db, store, workspaceId, patrolId } = createHistoryFixture();
+    db.db.exec(`
+      DROP TABLE patrol_seen_lines;
+      ALTER TABLE patrols DROP COLUMN diff_mode;
+      DELETE FROM schema_migrations WHERE version = 20;
+    `);
+    expect(runMigrations(db.db)).toBe(20);
+    expect(store.getPatrol(patrolId)?.diffMode).toBe('snapshot');
+    store.updatePatrol(workspaceId, patrolId, { diffMode: 'new_lines' });
+    const at = isoAt(0);
+    store.addPatrolRun({ patrolId, workspaceId, outcome: 'triggered', durationMs: 0, startedAt: at, finishedAt: at }, NOW_MS, new Set(['line']));
+
+    db.db.exec('DELETE FROM schema_migrations WHERE version = 20');
+    expect(runMigrations(db.db)).toBe(20);
+    const reloaded = new DaemonStore(db);
+    expect(reloaded.getPatrol(patrolId)?.diffMode).toBe('new_lines');
+    expect(reloaded.getPatrolSeenLineHashes(patrolId)).toEqual(new Set(['line']));
+    expect(reloaded.deletePatrol(workspaceId, patrolId)).toBe(true);
+    expect(reloaded.getPatrolSeenLineHashes(patrolId).size).toBe(0);
+  });
+
+  it('evicts the oldest absent lines and keeps an active line refreshed in the same clock tick', () => {
+    const { store, workspaceId, patrolId } = createHistoryFixture();
+    store.updatePatrol(workspaceId, patrolId, { diffMode: 'new_lines' });
+    const at = isoAt(0);
+    const observe = (lines: string[], outcome: PatrolOutcome = 'triggered') => store.addPatrolRun({
+      patrolId, workspaceId, outcome, durationMs: 0, startedAt: at, finishedAt: at,
+    }, NOW_MS, new Set(lines));
+    observe(['active']);
+    observe(Array.from({ length: PATROL_SEEN_LINES_LIMIT - 1 }, (_, i) => `closed-${i}`));
+    observe(['active'], 'quiet');
+    observe(['recent']);
+
+    const retained = store.getPatrolSeenLineHashes(patrolId);
+    expect(retained.size).toBe(PATROL_SEEN_LINES_LIMIT);
+    expect(retained.has('active')).toBe(true);
+    expect(retained.has('recent')).toBe(true);
   });
 });

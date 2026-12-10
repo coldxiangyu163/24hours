@@ -159,6 +159,9 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
         translate(locale, 'patrols.modal.preset.githubIssuePoll.label'),
       );
       expect(host.querySelector<HTMLSelectElement>('#patrol-kind-select')?.value).toBe('issue_poll');
+      const mode = host.querySelector<HTMLSelectElement>('#patrol-diff-mode-select')!;
+      expect(mode.value).toBe('new_lines');
+      expect(mode.selectedOptions[0]?.textContent).toBe(translate(locale, 'patrols.modal.diffNewLines'));
       expect(host.querySelector<HTMLInputElement>('#patrol-command-input')?.value).toContain(
         'gh issue list --label agent-ready --state open --limit 100 --json number,title,url --template ',
       );
@@ -172,6 +175,8 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
         translate(locale, 'patrols.modal.preset.ciFailureWatch.label'),
       );
       expect(host.querySelector<HTMLSelectElement>('#patrol-kind-select')?.value).toBe('command');
+      expect(mode.value).toBe('snapshot');
+      expect(mode.selectedOptions[0]?.textContent).toBe(translate(locale, 'patrols.modal.diffSnapshot'));
       expect(host.querySelector<HTMLInputElement>('#patrol-command-input')?.value).toContain(
         'gh run list --status failure --limit 5 --json databaseId,workflowName,headBranch,displayTitle,url,createdAt',
       );
@@ -190,6 +195,7 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
           translate(locale, `patrols.modal.preset.${key}.label`),
         );
         expect(host.querySelector<HTMLSelectElement>('#patrol-kind-select')?.value).toBe('issue_poll');
+        expect(mode.value).toBe('new_lines');
         expect(host.querySelector<HTMLInputElement>('#patrol-command-input')?.value).toContain(
           `${command} --state open --limit 100`,
         );

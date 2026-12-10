@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 19 as const;
+export const LATEST_SCHEMA_VERSION = 20 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -655,6 +655,23 @@ const MIGRATIONS: readonly SchemaMigration[] = [
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS idx_patrol_run_rollups_workspace_finished
           ON patrol_run_rollups(workspace_id, finished_at);
+      `);
+    },
+  },
+  {
+    version: 20,
+    name: 'patrol_diff_mode_and_seen_lines',
+    up: (db) => {
+      addColumnIfMissing(db, 'patrols', 'diff_mode', "TEXT NOT NULL DEFAULT 'snapshot'");
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS patrol_seen_lines (
+          patrol_id TEXT NOT NULL REFERENCES patrols(id) ON DELETE CASCADE,
+          line_hash TEXT NOT NULL,
+          seen_at INTEGER NOT NULL,
+          PRIMARY KEY (patrol_id, line_hash)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_patrol_seen_lines_recent
+          ON patrol_seen_lines(patrol_id, seen_at DESC, line_hash);
       `);
     },
   },

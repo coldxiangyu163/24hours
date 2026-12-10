@@ -10,6 +10,7 @@ import type {
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
   PANE_STATUSES,
+  PATROL_DIFF_MODES,
   PATROL_DRY_RUN_REASONS,
   PATROL_KINDS,
   PATROL_OUTCOMES,
@@ -53,6 +54,7 @@ export type HandoffKind = (typeof HANDOFF_KINDS)[number];
 export type HandoffDeliveryStatus = (typeof HANDOFF_DELIVERY_STATUSES)[number];
 
 export type PatrolKind = (typeof PATROL_KINDS)[number];
+export type PatrolDiffMode = (typeof PATROL_DIFF_MODES)[number];
 export type PatrolOutcome = (typeof PATROL_OUTCOMES)[number];
 
 export type AlertSeverity = (typeof ALERT_SEVERITIES)[number];
@@ -403,7 +405,7 @@ export interface HandoffEvent {
 
 /**
  * Quiet-by-default background Patrol / Trigger configuration.
- * Only wakes an agent pane or creates a task when output is non-empty and changed (output-hash dedup).
+ * Triggers on changed output or previously unseen lines, depending on the selected mode.
  */
 export interface PatrolConfig {
   id: string;
@@ -411,6 +413,8 @@ export interface PatrolConfig {
   name: string;
   enabled: boolean;
   kind: PatrolKind;
+  /** Defaults to 'snapshot' when omitted. */
+  diffMode?: PatrolDiffMode;
   intervalSeconds: number;
   command?: string;
   url?: string;

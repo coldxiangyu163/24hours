@@ -146,6 +146,27 @@ describe('patrol workflows', () => {
     expect(host.querySelector('[data-testid="patrol-item-issues"]')?.textContent).not.toContain('https://example.test/issues');
   });
 
+  it('saves a trigger mode change and treats changing only the mode as an unsaved edit', async () => {
+    const edited = { ...issues, diffMode: 'new_lines' as const };
+    const update = vi.spyOn(apiClient, 'updatePatrol').mockResolvedValue({ patrol: edited });
+    renderPage([issues]);
+    await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Edit Issues"]')!.click(); });
+    const mode = host.querySelector<HTMLSelectElement>('#patrol-diff-mode-select')!;
+    expect(mode.value).toBe('snapshot');
+    await act(async () => {
+      mode.value = 'new_lines';
+      mode.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await click('patrol-cancel-button');
+    expect(button('confirm-dialog-cancel').textContent).toBe(translate('en', 'patrols.modal.discardDialog.keepEditing'));
+    await click('confirm-dialog-cancel');
+    expect(mode.value).toBe('new_lines');
+    await click('patrol-submit-button');
+    expect(update).toHaveBeenCalledWith(workspace.id, issues.id, expect.objectContaining({ diffMode: 'new_lines' }));
+    expect(host.querySelector('[data-testid="patrol-item-issues"]')?.textContent)
+      .toContain(translate('en', 'patrols.card.newLinesOnly'));
+  });
+
   it('keeps independent manual runs pending and leaves the newly inspected run in view', async () => {
     const first = Promise.withResolvers<PatrolRunResponse>();
     const second = Promise.withResolvers<PatrolRunResponse>();

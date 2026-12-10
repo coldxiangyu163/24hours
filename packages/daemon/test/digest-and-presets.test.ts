@@ -47,6 +47,7 @@ describe('0-Token open-source patrol presets', () => {
       const preset = PATROL_STARTER_PRESETS.find((p) => p.id === id);
       expect(preset).toMatchObject({
         kind: 'issue_poll',
+        diffMode: 'new_lines',
         createTaskOnTrigger: wakes,
         wakePaneOnTrigger: wakes,
       });
@@ -69,6 +70,7 @@ describe('0-Token open-source patrol presets', () => {
       const check = validateCreatePatrolRequest({
         name: preset.name,
         kind: preset.kind,
+        diffMode: preset.diffMode,
         intervalSeconds: preset.intervalSeconds,
         command: preset.command,
         url: preset.url,

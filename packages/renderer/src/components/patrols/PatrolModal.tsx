@@ -22,6 +22,7 @@ import {
   type PatrolStarterPresetId,
   type WorkspaceConfig,
   type PatrolConfig,
+  type PatrolDiffMode,
   type PatrolKind,
 } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
@@ -41,6 +42,7 @@ interface PatrolModalProps {
 interface PatrolFormSnapshot {
   name: string;
   kind: PatrolKind;
+  diffMode: PatrolDiffMode;
   intervalInput: string;
   dedupInput: string;
   command: string;
@@ -56,6 +58,7 @@ function arePatrolSnapshotsEqual(a: PatrolFormSnapshot, b: PatrolFormSnapshot): 
   return (
     a.name === b.name &&
     a.kind === b.kind &&
+    a.diffMode === b.diffMode &&
     a.intervalInput === b.intervalInput &&
     a.dedupInput === b.dedupInput &&
     a.command === b.command &&
@@ -83,6 +86,7 @@ interface StarterPreset {
   labelKey: TranslationKey;
   promptKey: TranslationKey;
   kind: PatrolKind;
+  diffMode: PatrolDiffMode;
   intervalSeconds: number;
   icon: ComponentType<{ className?: string }>;
   command?: string;
@@ -151,6 +155,7 @@ const STARTER_PRESET_UI: Readonly<
 const STARTER_PRESETS: readonly StarterPreset[] = PATROL_STARTER_PRESETS.map((preset) => ({
   id: preset.id,
   kind: preset.kind,
+  diffMode: preset.diffMode ?? 'snapshot',
   intervalSeconds: preset.intervalSeconds,
   command: preset.command,
   url: preset.url,
@@ -199,6 +204,7 @@ function PatrolForm({
   const [baselineSnapshot, setBaselineSnapshot] = useState<PatrolFormSnapshot>(() => ({
     name: editingPatrol?.name ?? '',
     kind: editingPatrol?.kind ?? 'command',
+    diffMode: editingPatrol?.diffMode ?? 'snapshot',
     intervalInput: String(editingPatrol?.intervalSeconds ?? 300),
     dedupInput: String(editingPatrol?.dedupWindowSeconds ?? DEFAULT_PATROL_DEDUP_SECONDS),
     command: editingPatrol?.command ?? '',
@@ -213,6 +219,7 @@ function PatrolForm({
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [name, setName] = useState(editingPatrol?.name ?? '');
   const [kind, setKind] = useState<PatrolKind>(editingPatrol?.kind ?? 'command');
+  const [diffMode, setDiffMode] = useState<PatrolDiffMode>(editingPatrol?.diffMode ?? 'snapshot');
   const [intervalInput, setIntervalInput] = useState(String(editingPatrol?.intervalSeconds ?? 300));
   const [dedupInput, setDedupInput] = useState(String(editingPatrol?.dedupWindowSeconds ?? DEFAULT_PATROL_DEDUP_SECONDS));
   const [command, setCommand] = useState(editingPatrol?.command ?? '');
@@ -239,6 +246,7 @@ function PatrolForm({
   const currentSnapshot: PatrolFormSnapshot = {
     name,
     kind,
+    diffMode,
     intervalInput,
     dedupInput,
     command,
@@ -281,6 +289,7 @@ function PatrolForm({
     setValidationError(null);
     setName(nextName);
     setKind(preset.kind);
+    setDiffMode(preset.diffMode);
     setIntervalInput(nextInterval);
     setCommand(nextCommand);
     setUrl(nextUrl);
@@ -290,6 +299,7 @@ function PatrolForm({
     setBaselineSnapshot({
       name: nextName,
       kind: preset.kind,
+      diffMode: preset.diffMode,
       intervalInput: nextInterval,
       dedupInput,
       command: nextCommand,
@@ -371,6 +381,7 @@ function PatrolForm({
         await updatePatrol(editingPatrol.id, {
           name: name.trim(),
           enabled,
+          diffMode,
           intervalSeconds,
           dedupWindowSeconds,
           command: safeCommand,
@@ -385,6 +396,7 @@ function PatrolForm({
           name: name.trim(),
           enabled,
           kind,
+          diffMode,
           intervalSeconds,
           dedupWindowSeconds,
           command: safeCommand ?? undefined,
@@ -462,8 +474,14 @@ function PatrolForm({
         </button>
       </div>
 
-      <form ref={formRef} onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-col">
-        <fieldset disabled={submitting} className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-5 [overflow-wrap:anywhere]">
+      <form
+        id="patrol-config-form"
+        ref={formRef}
+        onSubmit={handleSubmit}
+        noValidate
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+      >
+        <fieldset disabled={submitting} className="min-w-0 space-y-4 p-5 [overflow-wrap:anywhere]">
           {!editingPatrol && (
             <div>
               <div className="mb-2 flex items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-muted)]">
@@ -645,6 +663,34 @@ function PatrolForm({
               />
             </div>
           )}
+
+          <div>
+            <label
+              htmlFor="patrol-diff-mode-select"
+              className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+            >
+              {t('patrols.modal.diffModeLabel')}
+            </label>
+            <select
+              id="patrol-diff-mode-select"
+              value={diffMode}
+              aria-describedby={diffMode === 'new_lines' ? 'patrol-diff-mode-hint' : undefined}
+              onChange={(e) => {
+                setDiffMode(e.target.value as PatrolDiffMode);
+                setSelectedPresetId(null);
+                setValidationError(null);
+              }}
+              className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
+            >
+              <option value="snapshot">{t('patrols.modal.diffSnapshot')}</option>
+              <option value="new_lines">{t('patrols.modal.diffNewLines')}</option>
+            </select>
+            {diffMode === 'new_lines' && (
+              <p id="patrol-diff-mode-hint" className="mt-1.5 text-[0.6875rem] leading-snug text-[var(--text-muted)]">
+                {t('patrols.modal.diffNewLinesHint')}
+              </p>
+            )}
+          </div>
 
           {/* Cadence Quick Presets + Numeric Interval, Dedup, and Target Pane */}
           <div className="space-y-2.5">
@@ -891,6 +937,7 @@ function PatrolForm({
             )}
           </div>
         </fieldset>
+      </form>
 
         <div className="shrink-0 space-y-2 border-t border-[var(--border-subtle)] px-5 py-3">
           {validationError && (
@@ -917,6 +964,7 @@ function PatrolForm({
             </button>
             <button
               type="submit"
+              form="patrol-config-form"
               data-testid="patrol-submit-button"
               disabled={submitting}
               className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
@@ -932,7 +980,6 @@ function PatrolForm({
             </button>
           </div>
         </div>
-      </form>
       </ModalShell>
 
       <ConfirmDialog

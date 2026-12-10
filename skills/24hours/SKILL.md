@@ -126,7 +126,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h tasks pr-preview <id\|#N> [--remote <r>] [--base <b>]` | Read-only GitHub PR readiness preview (`gh` auth, remotes, HEAD SHA, structured PR summary) |
 | `24h tasks pr <id\|#N> [--remote origin] [--base main] [--draft] [--title <t>] [--body <b>] [--sha <sha>] --confirm-push` | **External human terminal ONLY** (forbidden inside any managed pane, including Advisor): push task branch and create/sync GitHub PR |
 | `24h patrols [list]` | List configured 0-token background patrols & last outcomes |
-| `24h patrols create <name> --kind <command\|http_poll\|git_status\|issue_poll> [--pane <p>] [--cmd <c>] [--endpoint <url>] [--interval <s>] [--prompt <t>]` | Create a patrol (`--endpoint` avoids global `--url` conflict) |
+| `24h patrols create <name> --kind <command\|http_poll\|git_status\|issue_poll> [--diff-mode <snapshot\|new_lines>] [--pane <p>] [--cmd <c>] [--endpoint <url>] [--interval <s>] [--prompt <t>]` | Create a patrol. The default mode `snapshot` checks the entire output. Use `new_lines` for up to 2,000 distinct non-empty lines per result. Use `--endpoint` for HTTP probes. |
 | `24h patrols run\|enable\|disable <id-or-name>` | Trigger immediately or toggle patrol schedule |
 | `24h patrols delete <id-or-name> --yes` | Delete a patrol |
 | `24h alerts [list [--all]]` | List unacknowledged alerts (or all with `--all`) |

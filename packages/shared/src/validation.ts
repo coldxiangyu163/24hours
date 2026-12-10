@@ -35,6 +35,7 @@ import {
   PANE_ROLES,
   PANE_STATUSES,
   PANE_WAITING_INPUT_ERROR_CODE,
+  PATROL_DIFF_MODES,
   PATROL_DRY_RUN_REASONS,
   PATROL_KINDS,
   PATROL_OUTCOMES,
@@ -83,6 +84,7 @@ import {
   type PanePermissionScope,
   type PaneRole,
   type PaneStatus,
+  type PatrolDiffMode,
   type PatrolKind,
   type PatrolOutcome,
   type ReviewMode,
@@ -331,6 +333,10 @@ export function isHandoffKind(value: unknown): value is HandoffKind {
 
 export function isPatrolKind(value: unknown): value is PatrolKind {
   return typeof value === 'string' && (PATROL_KINDS as readonly string[]).includes(value);
+}
+
+export function isPatrolDiffMode(value: unknown): value is PatrolDiffMode {
+  return typeof value === 'string' && (PATROL_DIFF_MODES as readonly string[]).includes(value);
 }
 
 export function isPatrolOutcome(value: unknown): value is PatrolOutcome {
@@ -1249,6 +1255,9 @@ export function validateCreatePatrolRequest(
   if (!isPatrolKind(input.kind)) {
     errors.push(`kind must be one of: ${PATROL_KINDS.join(', ')}.`);
   }
+  if (input.diffMode !== undefined && !isPatrolDiffMode(input.diffMode)) {
+    errors.push(`diffMode must be one of: ${PATROL_DIFF_MODES.join(', ')}.`);
+  }
   if (!isPositiveInt(input.intervalSeconds) || input.intervalSeconds < 5) {
     errors.push('intervalSeconds must be an integer >= 5.');
   }
@@ -1296,6 +1305,9 @@ export function validateUpdatePatrolRequest(
   }
   if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
     errors.push('enabled must be a boolean.');
+  }
+  if (input.diffMode !== undefined && !isPatrolDiffMode(input.diffMode)) {
+    errors.push(`diffMode must be one of: ${PATROL_DIFF_MODES.join(', ')}.`);
   }
   if (
     input.intervalSeconds !== undefined &&
