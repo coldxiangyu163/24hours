@@ -2,6 +2,7 @@ import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { posix as pathPosix, win32 as pathWin32 } from 'node:path';
 import {
+  ADAPTER_MODELS_FALLBACK_TTL_MS,
   ADAPTER_MODELS_TTL_MS,
   CLI_ADAPTER_LIST,
   resolvePlatformShell,
@@ -11,6 +12,7 @@ import {
 } from '@24hours/shared';
 import { execFileCapture } from './execUtil.js';
 import { discoverAdapterModels, getModelCatalog } from './modelDiscovery.js';
+import { mergeEnvWithPrependedPath } from './pty/platformHelpers.js';
 
 export interface DetectedCliAdapter extends CliAdapterPreset {
   available: boolean;
@@ -102,6 +104,19 @@ export function buildSearchDirectories(
   }
 
   return dirs;
+}
+
+export function buildModelDiscoveryEnv(
+  executable: string,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): NodeJS.ProcessEnv {
+  const pathMod = platform === 'win32' ? pathWin32 : pathPosix;
+  const binDir = pathMod.dirname(executable);
+  const normalize = (path: string) => platform === 'win32' ? path.toLowerCase() : path;
+  const dirs = buildSearchDirectories(platform, env, home).filter((dir) => normalize(dir) !== normalize(binDir));
+  return mergeEnvWithPrependedPath(env, [{ PATH: dirs.join(pathMod.delimiter) }], binDir, platform);
 }
 
 function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean {
@@ -229,7 +244,7 @@ export class CliScanner {
   private cached: DetectedCliAdapter[] | null = null;
   private cachedAtMs = 0;
   private readonly modelCache = new Map<AdapterId, { result: GetAdapterModelsResponse; expiresAt: number }>();
-  private readonly modelRequests = new Map<AdapterId, Promise<GetAdapterModelsResponse>>();
+  private readonly modelRequests = new Map<AdapterId, { promise: Promise<GetAdapterModelsResponse>; refresh: boolean }>();
 
   constructor(options: { cacheTtlMs?: number; probeTimeoutMs?: number } = {}) {
     this.cacheTtlMs = options.cacheTtlMs ?? 60_000;
@@ -240,6 +255,7 @@ export class CliScanner {
     this.cached = null;
     this.cachedAtMs = 0;
     this.modelCache.clear();
+    this.modelRequests.clear();
   }
 
   async scan(options: { refresh?: boolean } = {}): Promise<DetectedCliAdapter[]> {
@@ -312,21 +328,26 @@ export class CliScanner {
     }
 
     const pending = this.modelRequests.get(adapterId);
-    if (pending) return pending;
+    if (pending && (!options.refresh || pending.refresh)) return pending.promise;
     const cached = this.modelCache.get(adapterId);
     if (!options.refresh && cached && Date.now() < cached.expiresAt) {
       return Promise.resolve({ ...cached.result, cached: true });
     }
 
-    const request = discoverAdapterModels(catalog, (command) => this.resolveCommand(command))
+    const request = discoverAdapterModels(catalog, (command) => this.resolveCommand(command), buildModelDiscoveryEnv)
       .then((list) => {
         const completedAt = Date.now();
         const result = { ...list, adapterId, checkedAt: new Date(completedAt).toISOString(), cached: false };
-        this.modelCache.set(adapterId, { result, expiresAt: completedAt + ADAPTER_MODELS_TTL_MS });
+        if (this.modelRequests.get(adapterId)?.promise === request) {
+          const ttl = result.source === 'fallback' ? ADAPTER_MODELS_FALLBACK_TTL_MS : ADAPTER_MODELS_TTL_MS;
+          this.modelCache.set(adapterId, { result, expiresAt: completedAt + ttl });
+        }
         return result;
       })
-      .finally(() => { this.modelRequests.delete(adapterId); });
-    this.modelRequests.set(adapterId, request);
+      .finally(() => {
+        if (this.modelRequests.get(adapterId)?.promise === request) this.modelRequests.delete(adapterId);
+      });
+    this.modelRequests.set(adapterId, { promise: request, refresh: Boolean(options.refresh) });
     return request;
   }
 

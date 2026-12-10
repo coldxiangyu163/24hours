@@ -314,7 +314,7 @@ describe('ModelCombobox', () => {
     expect(popup.isConnected).toBe(false);
   });
 
-  it.each<Locale>(['en', 'zh-CN'])('reports loading, CLI, fallback, empty, and transport failures in %s', async (locale) => {
+  it.each<Locale>(['en', 'zh-CN'])('reports loading, CLI, fallback reasons, empty, and transport failures in %s', async (locale) => {
     useAppStore.setState({ locale });
     await mount();
     await open();
@@ -322,10 +322,26 @@ describe('ModelCombobox', () => {
     expect(status()).toBe(translate(locale, 'modelPicker.cli'));
     await updateEntry({ loading: true });
     expect(status()).toBe(translate(locale, 'modelPicker.loading'));
-    expect(button(translate(locale, 'modelPicker.refresh')).disabled).toBe(true);
+    const refresh = button(translate(locale, 'modelPicker.refresh'));
+    expect(refresh.disabled).toBe(false);
+    fetchModels.mockClear();
+    await act(async () => refresh.click());
+    expect(fetchModels).toHaveBeenCalledWith('codex', true);
+    await updateEntry({ loading: true, refreshing: true });
+    expect(refresh.disabled).toBe(true);
     const fallback = catalog('codex', [ { ...codex[0], source: 'fallback' } ], 'fallback');
     await updateEntry(fallback);
     expect(status()).toBe(translate(locale, 'modelPicker.fallback'));
+    for (const [fallbackReason, key] of [
+      ['unsupported', 'modelPicker.fallbackUnsupported'],
+      ['not_found', 'modelPicker.fallbackNotFound'],
+      ['failed', 'modelPicker.fallbackFailed'],
+    ] as const) {
+      await updateEntry({ ...fallback, result: { ...fallback.result!, fallbackReason } });
+      expect(status()).toBe(translate(locale, key));
+      expect(refresh.disabled).toBe(false);
+      expect(options()).toHaveLength(1);
+    }
     await updateEntry({ ...fallback, error: 'connection lost' });
     expect(status()).toBe(translate(locale, 'modelPicker.error'));
     expect(options()).toHaveLength(1);

@@ -1,4 +1,4 @@
-import { ADAPTER_MODELS_TTL_MS, SQUAD_TEMPLATES } from '@24hours/shared';
+import { ADAPTER_MODELS_FALLBACK_TTL_MS, ADAPTER_MODELS_TTL_MS, SQUAD_TEMPLATES } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { translate } from '../../i18n/translate';
 import {
@@ -129,7 +129,7 @@ export const createWorkspacesSlice: AppSliceCreator<WorkspacesSlice> = (set, get
   fetchAdapterModels: (adapterId, refresh = false) => {
     if (!adapterId || adapterId === 'shell') return Promise.resolve();
     const pending = syncState.pendingModelRequests.get(adapterId);
-    if (pending) return pending;
+    if (pending && (!refresh || pending.refresh)) return pending.promise;
     const previous = get().adapterModels.get(adapterId);
     if (!refresh && (previous?.expiresAt ?? 0) > Date.now()) return Promise.resolve();
 
@@ -141,7 +141,8 @@ export const createWorkspacesSlice: AppSliceCreator<WorkspacesSlice> = (set, get
         (result): AdapterModelsState => ({
           result,
           loading: false,
-          expiresAt: Math.min(Date.now(), Date.parse(result.checkedAt)) + ADAPTER_MODELS_TTL_MS,
+          expiresAt: Math.min(Date.now(), Date.parse(result.checkedAt)) +
+            (result.source === 'fallback' ? ADAPTER_MODELS_FALLBACK_TTL_MS : ADAPTER_MODELS_TTL_MS),
         }),
         (err): AdapterModelsState => ({
           result: previous?.result,
@@ -151,12 +152,12 @@ export const createWorkspacesSlice: AppSliceCreator<WorkspacesSlice> = (set, get
       )
       .then((entry) => {
         // A daemon or credential switch invalidates even an outstanding request for the same adapter.
-        if (syncState.pendingModelRequests.get(adapterId) !== request) return;
+        if (syncState.pendingModelRequests.get(adapterId)?.promise !== request) return;
         syncState.pendingModelRequests.delete(adapterId);
         update(entry);
       });
-    syncState.pendingModelRequests.set(adapterId, request);
-    update({ ...previous, loading: true, error: undefined });
+    syncState.pendingModelRequests.set(adapterId, { promise: request, refresh });
+    update({ ...previous, loading: true, refreshing: refresh, error: undefined });
     return request;
   },
 

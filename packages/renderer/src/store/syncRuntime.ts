@@ -85,7 +85,7 @@ export const syncState = {
   recentToastKeys: new Map<string, number>(),
   recentDesktopNotifKeys: new Map<string, number>(),
   sessionExpiryHandling: false,
-  pendingModelRequests: new Map<AdapterId, Promise<void>>(),
+  pendingModelRequests: new Map<AdapterId, { promise: Promise<void>; refresh: boolean }>(),
   // List requests supersede one another. Live mutations only supersede affected records.
   workspaceListRequestSeq: 0,
   daemonConnectionAttempt: 0,

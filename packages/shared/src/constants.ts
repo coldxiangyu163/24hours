@@ -17,6 +17,7 @@ export const DEFAULT_DAEMON_HOST = '127.0.0.1' as const;
 export const DEFAULT_DAEMON_PORT = 24042 as const;
 export const DEFAULT_DAEMON_URL = `http://${DEFAULT_DAEMON_HOST}:${DEFAULT_DAEMON_PORT}` as const;
 export const ADAPTER_MODELS_TTL_MS = 5 * 60_000;
+export const ADAPTER_MODELS_FALLBACK_TTL_MS = 20_000;
 
 /** Default human-typing shield duration in milliseconds (15 seconds). */
 export const DEFAULT_DRAFT_WAIT_MS = 15_000 as const;

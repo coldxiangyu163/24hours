@@ -49,6 +49,12 @@ files:
     to: node_modules/semver
     filter:
       - '**/*'
+  - from: packages/daemon/node_modules/smol-toml
+    to: node_modules/smol-toml
+    filter:
+      - 'package.json'
+      - 'LICENSE'
+      - 'dist/**/*'
   - from: packages/daemon/node_modules/@xterm/headless
     to: node_modules/@xterm/headless
     filter:

@@ -188,7 +188,15 @@ export function ModelCombobox({
   if (!entry?.loading && entry?.error) status = 'modelPicker.error';
   else if (!entry?.loading && entry?.result) {
     if (!models.length || entry.result.source === 'none') status = 'modelPicker.empty';
-    else status = entry.result.source === 'cli' ? 'modelPicker.cli' : 'modelPicker.fallback';
+    else if (entry.result.source === 'cli') status = 'modelPicker.cli';
+    else {
+      switch (entry.result.fallbackReason) {
+        case 'unsupported': status = 'modelPicker.fallbackUnsupported'; break;
+        case 'not_found': status = 'modelPicker.fallbackNotFound'; break;
+        case 'failed': status = 'modelPicker.fallbackFailed'; break;
+        default: status = 'modelPicker.fallback';
+      }
+    }
   }
   const noMatches = Boolean(query.trim() && !matches.length && models.length);
   const invalidCustom = Boolean(query && !validQuery && !matches.length);
@@ -258,7 +266,7 @@ export function ModelCombobox({
           type="button"
           aria-label={refreshLabel}
           title={refreshLabel}
-          disabled={entry?.loading}
+          disabled={entry?.refreshing}
           className={ACTION_CLASS}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
