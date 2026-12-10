@@ -42,7 +42,9 @@ import {
   PANE_STATUS_META,
   shortSha,
 } from '../../utils/format';
+import { Badge, type BadgeTone } from '../ui/badge';
 import { Button } from '../ui/button';
+import { Tooltip } from '../ui/tooltip';
 import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
 import { TaskPrBadge } from './TaskPrBadge';
 
@@ -264,16 +266,13 @@ function PriorityIndicator({
   const priorityLabel = getPriorityLabel(priority, locale);
   const priorityTitle = t('board.card.priorityTitle', { priority: priorityLabel });
 
+  // 优先级不是状态，不用状态色（D19）：紧急用中性徽标，高用次要文字加竖条，低用最弱的文字
   if (priority === 'urgent') {
     return (
-      <span
-        data-testid="task-priority-urgent"
-        title={priorityTitle}
-        className="inline-flex shrink-0 items-center gap-0.5 rounded-sm bg-rose-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-rose-700 ring-1 ring-inset ring-rose-500/20 dark:bg-rose-400/14 dark:text-rose-300 dark:ring-rose-400/22"
-      >
-        <AlertCircle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+      <Badge data-testid="task-priority-urgent" title={priorityTitle}>
+        <AlertCircle aria-hidden="true" />
         <span>{priorityLabel}</span>
-      </span>
+      </Badge>
     );
   }
 
@@ -282,9 +281,9 @@ function PriorityIndicator({
       <span
         data-testid="task-priority-high"
         title={priorityTitle}
-        className="inline-flex shrink-0 items-center gap-1 text-[0.65625rem] font-medium leading-none text-amber-700 dark:text-amber-400"
+        className="inline-flex shrink-0 items-center gap-1 text-12 font-medium text-[var(--text-secondary)]"
       >
-        <span className="h-2.5 w-[2px] rounded-full bg-amber-500/90 dark:bg-amber-400/90" aria-hidden="true" />
+        <span className="h-2.5 w-[2px] rounded-full bg-[var(--text-muted)]" aria-hidden="true" />
         <span>{priorityLabel}</span>
       </span>
     );
@@ -295,9 +294,9 @@ function PriorityIndicator({
       data-testid="task-priority-low"
       title={priorityTitle}
       aria-label={priorityTitle}
-      className="inline-flex shrink-0 items-center gap-0.5 text-[0.625rem] leading-none text-[var(--text-faint)]"
+      className="inline-flex shrink-0 items-center gap-0.5 text-12 text-[var(--text-faint)]"
     >
-      <ArrowDown className="h-2.5 w-2.5 shrink-0 opacity-75" aria-hidden="true" />
+      <ArrowDown className="size-3 shrink-0" aria-hidden="true" />
       <span>{priorityLabel}</span>
     </span>
   );
@@ -323,7 +322,7 @@ export function summarizeLatestRoundVerdicts(
 ): {
   label: string;
   tooltip: string;
-  toneClass: string;
+  tone: BadgeTone;
 } {
   const latestRound = verdicts.reduce((max, v) => Math.max(max, v.round), 0);
   const sameRound = verdicts.filter((v) => v.round === latestRound);
@@ -371,8 +370,7 @@ export function summarizeLatestRoundVerdicts(
     return {
       label: t('board.card.verdictPending', { approved: 0, total: expectedSeats }),
       tooltip: tooltipLines.join('\n'),
-      toneClass:
-        'bg-sky-500/[0.10] text-sky-700 ring-1 ring-inset ring-sky-500/18 dark:bg-sky-400/[0.10] dark:text-sky-300 dark:ring-sky-400/20',
+      tone: 'info',
     };
   }
 
@@ -409,14 +407,9 @@ export function summarizeLatestRoundVerdicts(
       label = `✓ ${approvedCount}/${Math.max(1, roundVerdicts.length)}`;
     }
 
-    const toneClass =
-      escalatedCount > 0
-        ? 'bg-rose-500/[0.10] text-rose-700 ring-1 ring-inset ring-rose-500/20 dark:bg-rose-400/[0.11] dark:text-rose-300 dark:ring-rose-400/22'
-        : changesCount > 0
-          ? 'bg-amber-500/[0.08] text-amber-800 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-400/[0.09] dark:text-amber-300 dark:ring-amber-400/20'
-          : 'bg-emerald-500/[0.10] text-emerald-700 ring-1 ring-inset ring-emerald-500/18 dark:bg-emerald-400/[0.10] dark:text-emerald-300 dark:ring-emerald-400/20';
+    const tone: BadgeTone = escalatedCount > 0 ? 'danger' : changesCount > 0 ? 'warn' : 'ok';
 
-    return { label, tooltip: tooltipLines.join('\n'), toneClass };
+    return { label, tooltip: tooltipLines.join('\n'), tone };
   }
 
   // Multi-review (`dual_consensus` | `advisor_synthesizes`) with >= 2 review panes:
@@ -443,37 +436,32 @@ export function summarizeLatestRoundVerdicts(
   }
 
   let label: string;
-  let toneClass: string;
+  let tone: BadgeTone;
   if (advisorApproved) {
     label = seatApprovedCount > 0 ? `✓ ${seatApprovedCount}/${expectedSeats}` : '✓';
-    toneClass =
-      'bg-emerald-500/[0.10] text-emerald-700 ring-1 ring-inset ring-emerald-500/18 dark:bg-emerald-400/[0.10] dark:text-emerald-300 dark:ring-emerald-400/20';
+    tone = 'ok';
   } else if (totalEscalated > 0) {
     const parts: string[] = [];
     if (seatApprovedCount > 0) parts.push(`${seatApprovedCount}✓`);
     if (totalChanges > 0) parts.push(`${totalChanges}✗`);
     parts.push(`${totalEscalated}!`);
     label = parts.join(' ');
-    toneClass =
-      'bg-rose-500/[0.10] text-rose-700 ring-1 ring-inset ring-rose-500/20 dark:bg-rose-400/[0.11] dark:text-rose-300 dark:ring-rose-400/22';
+    tone = 'danger';
   } else if (totalChanges > 0) {
     label = seatApprovedCount > 0 ? `${seatApprovedCount}✓ ${totalChanges}✗` : `${totalChanges}✗`;
-    toneClass =
-      'bg-amber-500/[0.08] text-amber-800 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-400/[0.09] dark:text-amber-300 dark:ring-amber-400/20';
+    tone = 'warn';
   } else if (seatApprovedCount < expectedSeats) {
     label = t('board.card.verdictPending', {
       approved: seatApprovedCount,
       total: expectedSeats,
     });
-    toneClass =
-      'bg-sky-500/[0.10] text-sky-700 ring-1 ring-inset ring-sky-500/18 dark:bg-sky-400/[0.10] dark:text-sky-300 dark:ring-sky-400/20';
+    tone = 'info';
   } else {
     label = `✓ ${seatApprovedCount}/${expectedSeats}`;
-    toneClass =
-      'bg-emerald-500/[0.10] text-emerald-700 ring-1 ring-inset ring-emerald-500/18 dark:bg-emerald-400/[0.10] dark:text-emerald-300 dark:ring-emerald-400/20';
+    tone = 'ok';
   }
 
-  return { label, tooltip: tooltipLines.join('\n'), toneClass };
+  return { label, tooltip: tooltipLines.join('\n'), tone };
 }
 
 export const TaskCard = memo(function TaskCard({
@@ -552,12 +540,13 @@ export const TaskCard = memo(function TaskCard({
         onClick={() => onClick(task.id)}
         onDragStart={handleDragStart}
         onDragEnd={() => onDragEnd?.()}
-        className={`group flex w-full min-w-0 cursor-grab flex-col gap-1 overflow-hidden rounded-lg border px-3 py-2 text-left transition-[border-color,background-color,box-shadow] duration-150 select-none active:cursor-grabbing forced-colors:border-[CanvasText] ${
+        // 临时：Card / cardClass 没有选中态，也不能换成拖拽光标，卡片外框先保持手写（选中态仍是强调色描边）
+        className={`group flex w-full min-w-0 cursor-grab flex-col gap-1 overflow-hidden rounded-lg border px-3 py-2 text-left transition-[border-color,background-color,box-shadow] duration-150 ease-[var(--ease)] select-none active:cursor-grabbing forced-colors:border-[CanvasText] ${
           isSelected
             ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/35 forced-colors:border-[Highlight]'
             : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)]'
         } ${task.archived ? 'opacity-70' : ''} ${
-          isDragging ? 'opacity-50 shadow-lg ring-1 ring-[var(--accent-border)]' : ''
+          isDragging ? 'opacity-50 shadow-[var(--shadow-card-hover)] ring-1 ring-[var(--accent-border)]' : ''
         }`}
       >
         <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-2 gap-y-1">
@@ -565,7 +554,7 @@ export const TaskCard = memo(function TaskCard({
             {typeof task.seq === 'number' && (
               <span
                 data-testid={`task-seq-${task.id}`}
-                className="font-mono-code tabular-nums shrink-0 text-[0.65625rem] text-[var(--text-muted)]"
+                className="font-mono-code tabular-nums shrink-0 text-11 text-[var(--text-muted)]"
               >
                 #{task.seq}
               </span>
@@ -573,9 +562,9 @@ export const TaskCard = memo(function TaskCard({
             {task.mergedSha && (
               <span
                 title={t('board.card.mergedAtTitle', { sha: shortSha(task.mergedSha) })}
-                className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 text-[0.625rem] text-[var(--text-muted)]"
+                className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 text-11 text-[var(--text-muted)]"
               >
-                <CheckCircle2 className="h-3 w-3 shrink-0 text-sky-500/80" />
+                <CheckCircle2 aria-hidden="true" className="size-3 shrink-0 text-[var(--info-fg)]" />
                 <span>{shortSha(task.mergedSha)}</span>
               </span>
             )}
@@ -583,19 +572,19 @@ export const TaskCard = memo(function TaskCard({
             {task.source === 'patrol' && (
               <Radar
                 aria-label={t('board.source.patrol')}
-                className="h-2.5 w-2.5 shrink-0 text-[var(--text-faint)]"
+                className="size-3 shrink-0 text-[var(--text-faint)]"
               />
             )}
             {task.archived && (
               <Archive
                 aria-label={t('board.archived')}
-                className="h-2.5 w-2.5 shrink-0 text-[var(--text-faint)]"
+                className="size-3 shrink-0 text-[var(--text-faint)]"
               />
             )}
           </div>
           <div className="relative ml-auto flex shrink-0 items-center justify-end gap-1">
             <span
-              className={`tabular-nums whitespace-nowrap text-[0.625rem] text-[var(--text-muted)] transition-opacity duration-150 motion-reduce:transition-none ${
+              className={`tabular-nums whitespace-nowrap text-12 text-[var(--text-muted)] transition-opacity duration-150 ${
                 actionsMenu
                   ? 'group-hover:opacity-0 group-focus-within:opacity-0 group-has-[[aria-expanded="true"]]:opacity-0 pointer-coarse:opacity-100'
                   : ''
@@ -607,8 +596,8 @@ export const TaskCard = memo(function TaskCard({
           </div>
         </div>
 
-        <h4 className="text-xs font-medium leading-[1.45] text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
-          <button type="button" className="line-clamp-2 w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight]">
+        <h4 className="text-12 font-medium text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
+          <button type="button" className="focus-ring line-clamp-2 w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere]">
             {task.title}
           </button>
         </h4>
@@ -734,15 +723,14 @@ export const TaskCard = memo(function TaskCard({
         count: attachmentCount,
         names: (task.attachments ?? []).map((a) => a.name).join(', '),
       })}
-      className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-0.5 text-[0.65625rem] text-[var(--text-faint)]"
+      className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-0.5 text-11 text-[var(--text-faint)]"
     >
-      <Paperclip className="h-2.5 w-2.5 shrink-0 opacity-80" aria-hidden="true" />
+      <Paperclip className="size-3 shrink-0" aria-hidden="true" />
       <span>{attachmentCount}</span>
     </span>
   ) : null;
 
-  // 透明底按钮向左抵消内边距，让文字和卡片内容左对齐
-  const routineCtaPlacement = 'min-w-0 max-w-full -ml-2';
+  const routineCtaPlacement = 'min-w-0 max-w-full';
   const quickAdvisorProps = {
     'data-testid': `task-quick-advisor-${task.id}`,
     'data-advisor-working': advisorWorking ? 'true' : 'false',
@@ -762,13 +750,15 @@ export const TaskCard = memo(function TaskCard({
       onClick={() => onClick(task.id)}
       onDragStart={handleDragStart}
       onDragEnd={() => onDragEnd?.()}
-      className={`group relative flex w-full min-w-0 cursor-grab flex-col gap-2.5 overflow-hidden rounded-[10px] border p-3.5 text-left transition-[border-color,background-color,box-shadow,translate,transform] duration-150 ease-out select-none active:cursor-grabbing hover:-translate-y-[1px] motion-reduce:hover:translate-y-0 forced-colors:border-[CanvasText] ${
+      // 临时：Card / cardClass 没有选中态，也不能换成拖拽光标，卡片外框先保持手写（选中态仍是强调色描边）。
+      // 悬停不上移（D24）；待合并的卡片照 Card 的 tone 在顶部画 ok 状态条
+      className={`group relative flex w-full min-w-0 cursor-grab flex-col gap-2.5 overflow-hidden rounded-[10px] border p-3.5 text-left transition-[border-color,background-color,box-shadow] duration-150 ease-[var(--ease)] select-none active:cursor-grabbing forced-colors:border-[CanvasText] ${
+        isReady ? 'inset-shadow-[0_2px_0_0_var(--ok-dot)]' : ''
+      } ${
         isSelected
           ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/40 shadow-[var(--shadow-card-hover)] forced-colors:border-[Highlight]'
-          : isReady
-            ? 'border-emerald-500/28 bg-[var(--bg-surface)] shadow-[inset_0_2px_0_0_rgb(16_185_129/0.48),var(--shadow-card)] hover:border-emerald-500/45 hover:shadow-[inset_0_2px_0_0_rgb(16_185_129/0.68),var(--shadow-card-hover)]'
-            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] hover:border-[var(--border-default)] hover:shadow-[var(--shadow-card-hover)]'
-      } ${isDragging ? 'opacity-50 shadow-lg ring-1 ring-[var(--accent-border)]' : ''}`}
+          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] hover:border-[var(--border-default)] hover:shadow-[var(--shadow-card-hover)]'
+      } ${isDragging ? 'opacity-50 shadow-[var(--shadow-card-hover)] ring-1 ring-[var(--accent-border)]' : ''}`}
     >
       {/* Zone 1: Quiet Eyebrow */}
       <div className="flex min-h-5 items-center justify-between gap-2">
@@ -776,7 +766,7 @@ export const TaskCard = memo(function TaskCard({
           {typeof task.seq === 'number' && (
             <span
               data-testid={`task-seq-${task.id}`}
-              className="font-mono-code tabular-nums shrink-0 text-[0.6875rem] font-medium text-[var(--text-faint)]"
+              className="font-mono-code tabular-nums shrink-0 text-11 font-medium text-[var(--text-faint)]"
             >
               #{task.seq}
             </span>
@@ -787,7 +777,7 @@ export const TaskCard = memo(function TaskCard({
 
         <div className="relative ml-auto flex shrink-0 items-center justify-end gap-1">
           <span
-            className={`tabular-nums whitespace-nowrap text-[0.65625rem] text-[var(--text-faint)] transition-opacity duration-150 motion-reduce:transition-none ${
+            className={`tabular-nums whitespace-nowrap text-12 text-[var(--text-faint)] transition-opacity duration-150 ${
               actionsMenu
                 ? 'group-hover:opacity-0 group-focus-within:opacity-0 group-has-[[aria-expanded="true"]]:opacity-0 pointer-coarse:opacity-100'
                 : ''
@@ -801,10 +791,10 @@ export const TaskCard = memo(function TaskCard({
 
       {/* Zone 2: Hero Title + Flush-Aligned Summary (tight 6px intra-group rhythm) */}
       <div className="min-w-0 space-y-1.5">
-        <h4 className="text-[0.875rem] font-medium leading-[1.5] text-[var(--text-primary)]">
+        <h4 className="text-14 font-medium text-[var(--text-primary)]">
           <button
             type="button"
-            className="block w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere] transition-colors group-hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight]"
+            className="focus-ring block w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere]"
           >
             {task.title}
           </button>
@@ -813,18 +803,18 @@ export const TaskCard = memo(function TaskCard({
         {trimmedConclusion ? (
           <p
             data-testid="task-card-conclusion"
-            className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[0.75rem] leading-[1.6] text-[var(--text-secondary)]"
+            className="line-clamp-2 break-words [overflow-wrap:anywhere] text-12 text-[var(--text-secondary)]"
           >
             {escalated && (
               <AlertTriangle
                 aria-hidden="true"
-                className="mr-1 inline-block h-3 w-3 align-[-2px] text-rose-500/75 dark:text-rose-400/75"
+                className="mr-1 inline-block size-3 align-[-2px] text-[var(--danger-fg)]"
               />
             )}
             {!escalated && isReady && (
               <CheckCircle2
                 aria-hidden="true"
-                className="mr-1 inline-block h-3 w-3 align-[-2px] text-emerald-600 dark:text-emerald-400"
+                className="mr-1 inline-block size-3 align-[-2px] text-[var(--ok-fg)]"
               />
             )}
             {trimmedConclusion}
@@ -833,7 +823,7 @@ export const TaskCard = memo(function TaskCard({
           showDistinctDescription && (
             <p
               data-testid="task-card-description"
-              className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[0.75rem] leading-[1.6] text-[var(--text-muted)]"
+              className="line-clamp-2 break-words [overflow-wrap:anywhere] text-12 text-[var(--text-muted)]"
             >
               {trimmedDescription}
             </p>
@@ -869,19 +859,14 @@ export const TaskCard = memo(function TaskCard({
                           detail,
                         })
                       : t('board.card.paneRuntimeTitle', { name: rt.name, status: statusText });
-                    const pillToneClass =
-                      rt.status === 'blocked'
-                        ? 'bg-rose-500/[0.09] text-rose-700/90 ring-1 ring-inset ring-rose-500/20 dark:bg-rose-400/[0.09] dark:text-rose-300/90 dark:ring-rose-400/20'
-                        : rt.status === 'waiting_input'
-                          ? 'bg-amber-500/[0.08] text-amber-800/90 ring-1 ring-inset ring-amber-500/18 dark:bg-amber-400/[0.08] dark:text-amber-300/90 dark:ring-amber-400/18'
-                          : rt.status === 'exited'
-                            ? 'bg-[var(--bg-elevated)]/55 text-[var(--text-muted)] ring-1 ring-inset ring-[var(--border-subtle)]'
-                            : 'bg-[var(--bg-elevated)]/70 text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-subtle)] hover:bg-[var(--bg-hover)]/80 hover:text-[var(--text-primary)]';
+                    // 临时：PANE_STATUS_META 还没有 tone，胶囊的状态色在这里按窗格状态取；圆点仍用它的 dotClass（带运行中的呼吸动画）
+                    const pillTone: BadgeTone =
+                      rt.status === 'blocked' ? 'danger' : rt.status === 'waiting_input' ? 'warn' : 'neutral';
 
-                    const content = (
-                      <>
-                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} aria-hidden="true" />
-                        <span className="max-w-20 truncate font-medium">{rt.name}</span>
+                    const pill = (
+                      <Badge tone={pillTone} className="max-w-full">
+                        <span className={`size-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} aria-hidden="true" />
+                        <span className="max-w-20 truncate">{rt.name}</span>
                         <span aria-hidden="true" className="opacity-45">·</span>
                         <span className="whitespace-nowrap">{statusLabel}</span>
                         {duration && (
@@ -892,7 +877,7 @@ export const TaskCard = memo(function TaskCard({
                             {duration}
                           </span>
                         )}
-                      </>
+                      </Badge>
                     );
 
                     return onJumpToPane ? (
@@ -906,9 +891,9 @@ export const TaskCard = memo(function TaskCard({
                           e.stopPropagation();
                           onJumpToPane(rt.paneId);
                         }}
-                        className={`focus-ring inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.65625rem] leading-tight transition hover:brightness-95 dark:hover:brightness-110 forced-colors:border forced-colors:border-[ButtonText] ${pillToneClass}`}
+                        className="focus-ring inline-flex max-w-full cursor-pointer rounded-sm"
                       >
-                        {content}
+                        {pill}
                       </button>
                     ) : (
                       <span
@@ -916,9 +901,9 @@ export const TaskCard = memo(function TaskCard({
                         data-testid={`task-pane-runtime-${task.id}-${rt.paneId}`}
                         data-pane-status={rt.status}
                         title={tooltip}
-                        className={`inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.65625rem] leading-tight ${pillToneClass}`}
+                        className="inline-flex max-w-full"
                       >
-                        {content}
+                        {pill}
                       </span>
                     );
                   })}
@@ -926,28 +911,24 @@ export const TaskCard = memo(function TaskCard({
               )}
 
               {escalated ? (
-                <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded-md bg-rose-500/[0.08] px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-700/90 ring-1 ring-inset ring-rose-500/18 dark:bg-rose-400/[0.09] dark:text-rose-300/90 dark:ring-rose-400/18">
-                  <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                <Badge tone="danger">
+                  <AlertTriangle aria-hidden="true" />
                   <span>
                     {t('board.card.escalatedRound', {
                       round: task.reviewRound,
                       max: task.maxReviewRounds,
                     })}
                   </span>
-                </span>
+                </Badge>
               ) : showVerdictChip && verdictSummary ? (
-                <span
-                  data-testid="task-card-verdicts"
-                  title={verdictSummary.tooltip}
-                  className={`font-mono-code tabular-nums inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[0.65625rem] font-medium leading-tight ${verdictSummary.toneClass}`}
-                >
+                <Badge data-testid="task-card-verdicts" title={verdictSummary.tooltip} tone={verdictSummary.tone}>
                   {verdictSummary.label}
-                </span>
+                </Badge>
               ) : (
                 showReviewRoundFallback && (
-                  <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center rounded-md bg-amber-500/[0.08] px-1.5 py-0.5 text-[0.65625rem] font-medium leading-tight text-amber-800 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-400/[0.09] dark:text-amber-300 dark:ring-amber-400/20">
+                  <Badge tone="warn">
                     R{task.reviewRound}/{task.maxReviewRounds}
-                  </span>
+                  </Badge>
                 )
               )}
 
@@ -955,9 +936,9 @@ export const TaskCard = memo(function TaskCard({
                 <span
                   title={t('board.card.verifyFailedTitle')}
                   aria-label={t('board.card.verifyFailedAria')}
-                  className="inline-flex shrink-0 items-center text-rose-600 dark:text-rose-400"
+                  className="inline-flex shrink-0 items-center text-[var(--danger-fg)]"
                 >
-                  <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <XCircle className="size-3.5" aria-hidden="true" />
                 </span>
               )}
 
@@ -965,16 +946,16 @@ export const TaskCard = memo(function TaskCard({
                 <span
                   title={t('board.card.verifiedAtTitle', { sha: shortSha(task.verifiedSha) })}
                   aria-label={t('board.card.verifiedAria')}
-                  className="inline-flex shrink-0 items-center text-emerald-600 dark:text-emerald-400"
+                  className="inline-flex shrink-0 items-center text-[var(--ok-fg)]"
                 >
-                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  <ShieldCheck className="size-3.5" aria-hidden="true" />
                 </span>
               )}
 
               {!inlineAttachmentsInFooter && attachmentIndicator}
 
               {visibleLabels.map((label) => (
-                <span key={label} className="truncate text-[0.65625rem] text-[var(--text-faint)]">
+                <span key={label} className="truncate text-12 text-[var(--text-faint)]">
                   #{label}
                 </span>
               ))}
@@ -1032,22 +1013,18 @@ export const TaskCard = memo(function TaskCard({
                   </Button>
                 )}
 
-                {showQuickAdvisor && (advisorWorking ? (
-                  <Button variant="secondary" size="sm" className={routineCtaPlacement} {...quickAdvisorProps}>
+                {showQuickAdvisor && (
+                  // 顾问空闲时，请示升级任务是这张卡上的强调操作；顾问正忙时降为 secondary。升级状态由上方的 danger 徽标表达
+                  <Button
+                    variant={advisorWorking ? 'secondary' : 'tinted'}
+                    size="sm"
+                    className={routineCtaPlacement}
+                    {...quickAdvisorProps}
+                  >
                     <Compass aria-hidden="true" />
                     <span className="truncate">{t('board.card.askAdvisor')}</span>
                   </Button>
-                ) : (
-                  // 顾问空闲时用玫红底提示升级任务待请示，属于状态色，不走 Button 档位
-                  <button
-                    type="button"
-                    {...quickAdvisorProps}
-                    className="inline-flex h-6.5 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-rose-500/25 bg-rose-500/[0.08] px-2.5 text-left text-[0.71875rem] font-medium text-rose-700 transition-[background-color,border-color,color] hover:border-rose-500/40 hover:bg-rose-500/[0.14] dark:border-rose-400/25 dark:bg-rose-400/[0.09] dark:text-rose-300 dark:hover:bg-rose-400/[0.16] forced-colors:border-[ButtonText]"
-                  >
-                    <Compass className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{t('board.card.askAdvisor')}</span>
-                  </button>
-                ))}
+                )}
 
                 {showQuickVerdict && (
                   <Button
@@ -1094,25 +1071,28 @@ export const TaskCard = memo(function TaskCard({
                               })}
                         </span>
                       </Button>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        iconOnly
-                        data-testid={`task-cancel-merge-${task.id}`}
-                        disabled={mergePhase.kind === 'merging'}
-                        title={t('common.cancel')}
-                        aria-label={t('common.cancel')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setMergePhase({ kind: 'idle' });
-                        }}
-                      >
-                        <X aria-hidden="true" />
-                      </Button>
+                      <Tooltip content={t('common.cancel')}>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          iconOnly
+                          data-testid={`task-cancel-merge-${task.id}`}
+                          disabled={mergePhase.kind === 'merging'}
+                          aria-label={t('common.cancel')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMergePhase({ kind: 'idle' });
+                          }}
+                        >
+                          <X aria-hidden="true" />
+                        </Button>
+                      </Tooltip>
                     </div>
                   ) : (
-                    <button
-                      type="button"
+                    // 待合并卡片的主操作，用 tinted；确认阶段换成上面的「确认合并」，同一时刻只有一个
+                    <Button
+                      variant="tinted"
+                      size="sm"
                       data-testid={`task-quick-merge-${task.id}`}
                       disabled={mergePhase.kind === 'checking'}
                       title={t('board.card.mergeGate')}
@@ -1120,19 +1100,19 @@ export const TaskCard = memo(function TaskCard({
                         e.stopPropagation();
                         void handleStartInlineMerge();
                       }}
-                      className="inline-flex h-6.5 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 text-left text-[0.71875rem] font-medium text-emerald-700 transition-[background-color,border-color,color] hover:border-emerald-500/50 hover:bg-emerald-500/20 disabled:opacity-60 dark:border-emerald-400/30 dark:bg-emerald-400/12 dark:text-emerald-300 dark:hover:bg-emerald-400/20 forced-colors:border-[ButtonText]"
+                      className={routineCtaPlacement}
                     >
                       {mergePhase.kind === 'checking' ? (
-                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+                        <Loader2 className="animate-spin" aria-hidden="true" />
                       ) : (
-                        <GitMerge className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <GitMerge aria-hidden="true" />
                       )}
                       <span className="truncate">
                         {mergePhase.kind === 'checking'
                           ? t('board.card.mergeChecking')
                           : t('board.card.mergeMain', { branch: defaultBranch })}
                       </span>
-                    </button>
+                    </Button>
                   ))}
               </div>
 

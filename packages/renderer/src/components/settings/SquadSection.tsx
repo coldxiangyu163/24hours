@@ -35,7 +35,17 @@ import {
 import { CliAdapterPicker } from '../common/CliAdapterPicker';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { ModelCombobox } from '../common/ModelCombobox';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { Card } from '../ui/card';
+import { EmptyState } from '../ui/empty-state';
+import { Field } from '../ui/field';
+import { Input, Textarea } from '../ui/input';
+import { Select, type SelectOption } from '../ui/listbox';
+import { Notice } from '../ui/notice';
+import { PageHeader } from '../ui/page-header';
 import { Switch } from '../ui/switch';
+import { Tooltip } from '../ui/tooltip';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { useSettingsDraftGuard } from './useSettingsDraftGuard';
 import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
@@ -73,9 +83,6 @@ const EMPTY_FORM: PaneFormState = {
   persistent: true,
   systemPrompt: '',
 };
-
-const INPUT_CLASS =
-  'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/20 disabled:opacity-60';
 
 /**
  * When a workspace already uses explicit tab groups, suggests the matching group tab
@@ -161,51 +168,48 @@ function PaneInlineEditor({
     form.systemPrompt.trim(),
   ].filter(Boolean).length;
 
+  const roleOptions: SelectOption<PaneRole>[] = PANE_ROLES.map((r) => ({
+    value: r,
+    label: `${getRoleLabel(r, locale)} (${ROLE_META[r].shortLabel})`,
+  }));
+  const scopeOptions: SelectOption<PanePermissionScope>[] = PANE_PERMISSION_SCOPES.map((s) => ({
+    value: s,
+    label: getPermissionScopeLabel(s, locale),
+  }));
+
   return (
     <form
       data-testid="pane-editor-form"
       onSubmit={onSubmit}
       aria-busy={saving}
-      className="border-l-2 border-l-[var(--accent)] bg-[var(--bg-elevated)]/45 px-4 py-4"
+      className="border-l-2 border-l-[var(--border-strong)] bg-[var(--bg-elevated)]/45 px-4 py-4"
     >
       <fieldset disabled={saving} className="min-w-0 space-y-4">
       <div className="flex items-center justify-between gap-2">
-        <h4 className="text-xs font-semibold [overflow-wrap:anywhere] text-[var(--text-primary)]">
+        <h2 className="text-13 font-semibold [overflow-wrap:anywhere] text-[var(--text-primary)]">
           {mode === 'new'
             ? t('settings.squad.editorNewTitle')
             : t('settings.squad.editorEditTitle', {
                 name: form.name || t('settings.squad.untitled'),
               })}
-        </h4>
-        <button
-          type="button"
-          onClick={onCancel}
-          aria-label={t('settings.squad.closePaneEditor')}
-          className="shrink-0 cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        </h2>
+        <Button size="sm" iconOnly onClick={onCancel} aria-label={t('settings.squad.closePaneEditor')}>
+          <X aria-hidden="true" />
+        </Button>
       </div>
 
       {formError && (
-        <div
-          data-testid="pane-form-error"
-          role="alert"
-          className="rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs [overflow-wrap:anywhere] text-rose-600 dark:text-rose-300"
-        >
+        <Notice tone="danger" data-testid="pane-form-error" className="[overflow-wrap:anywhere]">
           {formError}
-        </div>
+        </Notice>
       )}
 
       {/* Basics */}
       <div className="space-y-3">
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3">
-          <div>
-            <label htmlFor="pane-edit-name" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-              {t('settings.squad.fieldName')}
-            </label>
-            <input
-              id="pane-edit-name"
+          <Field id="pane-edit-name" label={t('settings.squad.fieldName')}>
+            <Input
+              size="lg"
               autoFocus
               type="text"
               required
@@ -213,20 +217,16 @@ function PaneInlineEditor({
               value={form.name}
               onChange={(e) => setForm({ ...form, name: e.target.value })}
               placeholder={t('settings.squad.fieldNamePlaceholder')}
-              className={INPUT_CLASS}
             />
-          </div>
+          </Field>
 
-          <div>
-            <label htmlFor="pane-edit-role" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-              {t('settings.squad.fieldRole')}
-            </label>
-            <select
-              id="pane-edit-role"
+          <Field label={t('settings.squad.fieldRole')}>
+            <Select
+              size="lg"
               disabled={mode !== 'new'}
               value={form.role}
-              onChange={(e) => {
-                const nextRole = e.target.value as PaneRole;
+              options={roleOptions}
+              onChange={(nextRole) => {
                 const prevSuggested = suggestSmartTabForRole(form.role, existingPanes);
                 const nextSuggested = suggestSmartTabForRole(nextRole, existingPanes);
                 const shouldSyncTab =
@@ -237,20 +237,11 @@ function PaneInlineEditor({
                   ...(shouldSyncTab ? { tab: nextSuggested } : {}),
                 });
               }}
-              className={INPUT_CLASS}
-            >
-              {PANE_ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {getRoleLabel(r, locale)} ({ROLE_META[r].shortLabel})
-                </option>
-              ))}
-            </select>
-          </div>
+            />
+          </Field>
 
-          <div>
-            <label htmlFor="pane-edit-adapter" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-              {t('settings.squad.fieldAdapter')}
-            </label>
+          {/* CliAdapterPicker、ModelCombobox 不读 Field 的上下文，id 显式传给两边 */}
+          <Field id="pane-edit-adapter" label={t('settings.squad.fieldAdapter')}>
             <CliAdapterPicker
               id="pane-edit-adapter"
               testId="pane-form-adapter"
@@ -274,17 +265,11 @@ function PaneInlineEditor({
                 });
               }}
             />
-          </div>
+          </Field>
         </div>
 
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3">
-          <div>
-            <label
-              htmlFor={modelFieldId}
-              className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]"
-            >
-              {modelLabel}
-            </label>
+          <Field id={modelFieldId} label={modelLabel}>
             <ModelCombobox
               id={modelFieldId}
               name="model"
@@ -296,125 +281,101 @@ function PaneInlineEditor({
               onChange={(model) => setForm({ ...form, model })}
               placeholder={t('settings.squad.adapterDefault')}
             />
-          </div>
+          </Field>
 
-          <div>
-            <label htmlFor="pane-edit-scope" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-              {t('settings.squad.fieldPermissionScope')}
-            </label>
-            <select
-              id="pane-edit-scope"
+          <Field label={t('settings.squad.fieldPermissionScope')}>
+            <Select
+              size="lg"
               data-testid="pane-form-permission-scope"
               value={form.permissionScope}
-              onChange={(e) => {
-                const nextScope = e.target.value as PanePermissionScope;
+              options={scopeOptions}
+              onChange={(nextScope) => {
                 setForm({
                   ...form,
                   permissionScope: nextScope,
                   ...(nextScope === 'read-only' ? { autoApprove: false } : {}),
                 });
               }}
-              className={INPUT_CLASS}
-            >
-              {PANE_PERMISSION_SCOPES.map((s) => (
-                <option key={s} value={s}>
-                  {getPermissionScopeLabel(s, locale)}
-                </option>
-              ))}
-            </select>
-          </div>
+            />
+          </Field>
 
-          <div>
-            <label htmlFor="pane-edit-tab" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-              {t('settings.squad.fieldTabGroup')}
-            </label>
-            <input
-              id="pane-edit-tab"
+          <Field label={t('settings.squad.fieldTabGroup')}>
+            <Input
+              size="lg"
               type="text"
               maxLength={64}
               data-testid="pane-form-tab"
               value={form.tab}
               onChange={(e) => setForm({ ...form, tab: e.target.value })}
               placeholder={t('settings.squad.fieldTabPlaceholder')}
-              className={INPUT_CLASS}
             />
-          </div>
+          </Field>
         </div>
 
         {/* Unified Switch toggles */}
         <div className="grid grid-cols-1 gap-2.5 pt-1 @[26rem]:grid-cols-2">
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--text-primary)]">
-                {t('settings.squad.autoRestart')}
-              </div>
-              <div className="text-[0.6875rem] text-[var(--text-muted)]">
-                {t('settings.squad.autoRestartHint')}
-              </div>
-            </div>
-            <Switch
-              size="sm"
-              checked={form.autoRestart}
-              onChange={(checked) => setForm({ ...form, autoRestart: checked })}
-              aria-label={t('settings.squad.autoRestart')}
-            />
-          </div>
+          <Card density="compact">
+            <Field
+              layout="row"
+              label={t('settings.squad.autoRestart')}
+              description={t('settings.squad.autoRestartHint')}
+            >
+              <Switch
+                size="sm"
+                checked={form.autoRestart}
+                onChange={(checked) => setForm({ ...form, autoRestart: checked })}
+              />
+            </Field>
+          </Card>
 
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--text-primary)]">
-                {t('settings.squad.persistent')}
-              </div>
-              <div className="text-[0.6875rem] text-[var(--text-muted)]">
-                {t('settings.squad.persistentHint')}
-              </div>
-            </div>
-            <Switch
-              size="sm"
-              checked={form.persistent}
-              onChange={(checked) => setForm({ ...form, persistent: checked })}
-              aria-label={t('settings.squad.persistent')}
-            />
-          </div>
+          <Card density="compact">
+            <Field
+              layout="row"
+              label={t('settings.squad.persistent')}
+              description={t('settings.squad.persistentHint')}
+            >
+              <Switch
+                size="sm"
+                checked={form.persistent}
+                onChange={(checked) => setForm({ ...form, persistent: checked })}
+              />
+            </Field>
+          </Card>
 
-          <div
-            className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 @[26rem]:col-span-2 ${
-              autoApproveChecked
-                ? 'border-amber-500/40 bg-amber-500/8'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
-            }`}
-          >
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
-                <Zap
-                  className={`h-3.5 w-3.5 shrink-0 ${
-                    autoApproveChecked ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--text-muted)]'
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>{t('settings.squad.autoApprove')}</span>
-              </div>
-              <div
-                data-testid="pane-form-auto-approve-hint"
-                className="text-[0.6875rem] text-[var(--text-muted)] [overflow-wrap:anywhere]"
-              >
-                {autoApproveHint}
-              </div>
-            </div>
-            <Switch
-              size="sm"
-              data-testid="pane-form-auto-approve"
-              checked={autoApproveChecked}
-              disabled={autoApproveDisabled}
-              title={autoApproveHint}
-              onChange={(checked) => {
-                if (!autoApproveDisabled) {
-                  setForm({ ...form, autoApprove: checked });
-                }
-              }}
-              aria-label={t('settings.squad.autoApprove')}
-            />
-          </div>
+          {/* 免审批是有风险的开关：打开时卡片顶部画 warn 状态条，图标跟着换成 warn 色 */}
+          <Card density="compact" tone={autoApproveChecked ? 'warn' : undefined} className="@[26rem]:col-span-2">
+            <Field
+              layout="row"
+              label={
+                <span className="inline-flex items-center gap-1.5">
+                  <Zap
+                    className={`size-3.5 shrink-0 ${
+                      autoApproveChecked ? 'text-[var(--warn-fg)]' : 'text-[var(--text-muted)]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>{t('settings.squad.autoApprove')}</span>
+                </span>
+              }
+              description={
+                <span data-testid="pane-form-auto-approve-hint" className="[overflow-wrap:anywhere]">
+                  {autoApproveHint}
+                </span>
+              }
+            >
+              <Switch
+                size="sm"
+                data-testid="pane-form-auto-approve"
+                checked={autoApproveChecked}
+                disabled={autoApproveDisabled}
+                onChange={(checked) => {
+                  if (!autoApproveDisabled) {
+                    setForm({ ...form, autoApprove: checked });
+                  }
+                }}
+              />
+            </Field>
+          </Card>
         </div>
       </div>
 
@@ -426,141 +387,106 @@ function PaneInlineEditor({
           aria-expanded={advancedOpen}
           aria-controls="pane-editor-advanced"
           onClick={() => setAdvancedOpen(!advancedOpen)}
-          className="inline-flex cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-1 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+          className="focus-ring inline-flex cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md text-left text-12 font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
         >
           <ChevronRight
-            className={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-150 ${
+            aria-hidden="true"
+            className={`size-3.5 text-[var(--text-muted)] transition-transform duration-150 ${
               advancedOpen ? 'rotate-90' : ''
             }`}
           />
           <span>{t('settings.squad.advanced')}</span>
-          <span className="text-[0.6875rem] font-normal text-[var(--text-muted)]">
-            {t('settings.squad.advancedHint')}
-          </span>
+          <span className="font-normal text-[var(--text-muted)]">{t('settings.squad.advancedHint')}</span>
           {advancedConfiguredCount > 0 && (
-            <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
-              {t('settings.squad.advancedSetCount', { count: advancedConfiguredCount })}
-            </span>
+            <Badge>{t('settings.squad.advancedSetCount', { count: advancedConfiguredCount })}</Badge>
           )}
         </button>
 
         {advancedOpen && (
           <div id="pane-editor-advanced" className="mt-3 space-y-3">
             <div className="grid grid-cols-1 gap-3 @[26rem]:grid-cols-2">
-              <div>
-                <label htmlFor="pane-edit-command" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                  {t('settings.squad.fieldCommand')}
-                </label>
-                <input
-                  id="pane-edit-command"
+              <Field label={t('settings.squad.fieldCommand')}>
+                <Input
+                  size="lg"
                   type="text"
                   value={form.command}
                   onChange={(e) => setForm({ ...form, command: e.target.value })}
                   placeholder={t('settings.squad.adapterDefault')}
-                  className={`font-mono-code ${INPUT_CLASS}`}
+                  className="font-mono-code"
                 />
-              </div>
+              </Field>
 
-              <div>
-                <label htmlFor="pane-edit-args" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                  {t('settings.squad.fieldArgs')}
-                </label>
-                <input
-                  id="pane-edit-args"
+              <Field label={t('settings.squad.fieldArgs')}>
+                <Input
+                  size="lg"
                   type="text"
                   data-testid="pane-form-args"
                   value={form.argsText}
                   onChange={(e) => setForm({ ...form, argsText: e.target.value })}
                   placeholder={t('settings.squad.fieldArgsPlaceholder')}
-                  className={`font-mono-code ${INPUT_CLASS}`}
+                  className="font-mono-code"
                 />
-              </div>
+              </Field>
             </div>
 
-            <div>
-              <label htmlFor="pane-edit-cwd" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                {t('settings.squad.fieldCwd')}
-              </label>
-              <input
-                id="pane-edit-cwd"
+            <Field label={t('settings.squad.fieldCwd')}>
+              <Input
+                size="lg"
                 type="text"
                 data-testid="pane-form-cwd"
                 value={form.cwd}
                 onChange={(e) => setForm({ ...form, cwd: e.target.value })}
                 placeholder={t('settings.squad.fieldCwdPlaceholder')}
-                className={`font-mono-code ${INPUT_CLASS}`}
+                className="font-mono-code"
               />
-            </div>
+            </Field>
 
-            <div>
-              <label htmlFor="pane-edit-env" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                {t('settings.squad.fieldEnv')}
-              </label>
-              <textarea
+            <Field
+              label={t('settings.squad.fieldEnv')}
+              error={
+                envError ? (
+                  <span data-testid="pane-form-env-error" className="[overflow-wrap:anywhere]">
+                    {envError}
+                  </span>
+                ) : undefined
+              }
+            >
+              <Textarea
                 ref={envInputRef}
-                id="pane-edit-env"
+                size="lg"
                 rows={3}
                 data-testid="pane-form-env"
                 value={form.envText}
-                aria-invalid={Boolean(envError) || undefined}
-                aria-describedby={envError ? 'pane-edit-env-error' : undefined}
                 onChange={(e) => onEnvTextChange(e.target.value)}
                 placeholder={'NODE_ENV=development\nDEBUG=app:*'}
-                className={`font-mono-code leading-relaxed ${INPUT_CLASS} ${
-                  envError ? 'border-rose-500/70 focus:border-rose-500 focus-visible:ring-rose-500/25' : ''
-                }`}
+                className="font-mono-code"
               />
-              {envError && (
-                <p
-                  id="pane-edit-env-error"
-                  data-testid="pane-form-env-error"
-                  className="mt-1 text-[0.6875rem] [overflow-wrap:anywhere] text-rose-600 dark:text-rose-300"
-                >
-                  {envError}
-                </p>
-              )}
-            </div>
+            </Field>
 
-            <div>
-              <label htmlFor="pane-edit-prompt" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                {t('settings.squad.fieldPrompt')}
-              </label>
-              <textarea
-                id="pane-edit-prompt"
+            <Field
+              label={t('settings.squad.fieldPrompt')}
+              description={<span data-testid="pane-form-prompt-hint">{t('settings.squad.fieldPromptHint')}</span>}
+            >
+              <Textarea
+                size="lg"
                 rows={3}
                 data-testid="pane-form-prompt"
                 value={form.systemPrompt}
                 onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })}
                 placeholder={t('settings.squad.fieldPromptPlaceholder')}
-                className={`leading-relaxed ${INPUT_CLASS}`}
               />
-              <p
-                data-testid="pane-form-prompt-hint"
-                className="mt-1 text-[0.6875rem] text-[var(--text-muted)]"
-              >
-                {t('settings.squad.fieldPromptHint')}
-              </p>
-            </div>
+            </Field>
           </div>
         )}
       </div>
 
       {/* Actions */}
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-        >
+        <Button size="lg" onClick={onCancel}>
           {t('settings.squad.cancel')}
-        </button>
-        <button
-          type="submit"
-          data-testid="pane-form-submit"
-          disabled={saving}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <Save className="h-3.5 w-3.5" />
+        </Button>
+        <Button variant="tinted" size="lg" type="submit" data-testid="pane-form-submit" disabled={saving}>
+          <Save aria-hidden="true" />
           <span>
             {saving
               ? t('settings.squad.saving')
@@ -568,12 +494,13 @@ function PaneInlineEditor({
                 ? t('settings.squad.createPane')
                 : t('settings.squad.savePane')}
           </span>
-        </button>
+        </Button>
       </div>
       </fieldset>
     </form>
   );
 }
+
 
 export function SquadSection() {
   const workspace = useAppStore((s) => s.activeWorkspace);
@@ -825,45 +752,47 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
     }
   };
 
+
   return (
     <section id="settings-squad" data-testid="squad-section" className="space-y-5">
-      <div className="min-w-0">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h3 className="shrink-0 text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
-            {t('settings.tab.squad')}
-          </h3>
-          <span
-            data-testid="squad-workspace-scope-badge"
-            title={activeWorkspace.name}
-            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] lg:@[46rem]/settings:hidden"
-          >
-            <FolderGit2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span className="truncate">{activeWorkspace.name}</span>
+      <PageHeader
+        title={
+          <span className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="shrink-0">{t('settings.tab.squad')}</span>
+            {/* 窄屏收起侧栏后，在标题旁标出当前工作区 */}
+            <Badge
+              data-testid="squad-workspace-scope-badge"
+              title={activeWorkspace.name}
+              className="min-w-0 max-w-full lg:@[46rem]/settings:hidden"
+            >
+              <FolderGit2 aria-hidden="true" />
+              <span className="truncate">{activeWorkspace.name}</span>
+            </Badge>
+            <Badge className="tabular-nums">
+              {orderedPanes.length === 1
+                ? t('settings.squad.paneCountSingle', { count: orderedPanes.length })
+                : t('settings.squad.paneCountPlural', { count: orderedPanes.length })}
+            </Badge>
           </span>
-          <span className="font-mono-code tabular-nums shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-            {orderedPanes.length === 1
-              ? t('settings.squad.paneCountSingle', { count: orderedPanes.length })
-              : t('settings.squad.paneCountPlural', { count: orderedPanes.length })}
-          </span>
-        </div>
-        <p className="mt-1 text-xs [overflow-wrap:anywhere] text-[var(--text-muted)]">
-          {t('settings.squad.subtitle', { name: activeWorkspace.name })}
-        </p>
-      </div>
+        }
+        subtitle={
+          <span className="[overflow-wrap:anywhere]">{t('settings.squad.subtitle', { name: activeWorkspace.name })}</span>
+        }
+      />
 
       <div className={settingsToolbarClass}>
         <div className={settingsToolbarEndClass}>
-          <button
-            type="button"
+          <Button
+            variant="tinted"
+            size="lg"
             data-testid="add-pane-button"
             ref={addButtonRef}
             disabled={saving}
             onClick={openNew}
-            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus aria-hidden="true" />
             <span>{t('settings.squad.addPane')}</span>
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -891,7 +820,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
         )}
 
         {/* Table Header */}
-        <div className="hidden bg-[var(--bg-elevated)]/50 px-4 py-2 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)] @[45rem]:grid @[45rem]:grid-cols-[minmax(0,1.85fr)_minmax(11.5625rem,1.45fr)_minmax(9.0625rem,1.2fr)_4.75rem_4rem] @[45rem]:gap-3">
+        <div className="hidden bg-[var(--bg-elevated)]/50 px-4 py-2 text-12 font-medium text-[var(--text-muted)] @[45rem]:grid @[45rem]:grid-cols-[minmax(0,1.85fr)_minmax(11.5625rem,1.45fr)_minmax(9.0625rem,1.2fr)_4.75rem_4rem] @[45rem]:gap-3">
           <span>{t('settings.squad.colPaneRole')}</span>
           <span>{t('settings.squad.colRuntimeModel')}</span>
           <span>{t('settings.squad.colScopeGroup')}</span>
@@ -935,11 +864,12 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
           if (pane.tab) scopeParts.push(t('settings.squad.tabTag', { tab: pane.tab }));
           if (envCount > 0) scopeParts.push(t('settings.squad.envTag', { count: envCount }));
           const scopeSummary = scopeParts.join(' · ');
+          const justSavedIdle = justSavedPaneId === pane.id && (status === 'idle' || status === 'done');
 
           return (
             <div key={pane.id} data-testid={`squad-pane-${pane.id}`}>
               <div
-                className={`group grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 px-4 py-2.5 transition @[45rem]:grid-cols-[minmax(0,1.85fr)_minmax(11.5625rem,1.45fr)_minmax(9.0625rem,1.2fr)_4.75rem_4rem] @[45rem]:items-center @[45rem]:gap-3 ${
+                className={`group grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 px-4 py-2.5 transition-colors @[45rem]:grid-cols-[minmax(0,1.85fr)_minmax(11.5625rem,1.45fr)_minmax(9.0625rem,1.2fr)_4.75rem_4rem] @[45rem]:items-center @[45rem]:gap-3 ${
                   isEditing
                     ? 'bg-[var(--bg-elevated)]/60'
                     : 'hover:bg-[var(--bg-elevated)]/40'
@@ -947,58 +877,49 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
               >
                 {/* Col 1: Fixed-width monochrome role chip + Pane Name + 1-line truncated prompt */}
                 <div className="col-span-2 flex min-w-0 items-start gap-2.5 @[45rem]:col-span-1 @[45rem]:items-center">
-                  <span
-                    className={`font-mono-code inline-flex w-10 shrink-0 items-center justify-center rounded border py-0.5 text-[0.625rem] font-medium uppercase tracking-wider ${roleMeta.badgeClass}`}
-                    title={getRoleLabel(pane.role, locale)}
-                  >
+                  <Badge title={getRoleLabel(pane.role, locale)} className="w-10 justify-center font-mono-code">
                     {roleMeta.shortLabel}
-                  </span>
+                  </Badge>
                   <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                      <span className="truncate text-12 font-semibold text-[var(--text-primary)]">
                         {pane.name}
                       </span>
                       {pane.autoApprove && pane.permissionScope !== 'read-only' && (
-                        <span
+                        <Badge
+                          tone="warn"
                           data-testid={`squad-pane-auto-approve-${pane.id}`}
                           title={t('settings.squad.autoApproveBadgeTitle')}
-                          className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/35 bg-amber-500/12 px-1.5 py-px text-[0.625rem] font-medium leading-4 text-amber-700 dark:text-amber-300"
                         >
-                          <Zap className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                          <Zap aria-hidden="true" />
                           <span>{t('settings.squad.autoApproveBadge')}</span>
-                        </span>
+                        </Badge>
                       )}
                       {needsRestart && (
-                        <span
+                        <Badge
+                          tone="warn"
                           data-testid={`squad-pane-needs-restart-${pane.id}`}
                           title={t('settings.squad.needsRestartBadgeTitle')}
-                          className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-500/35 bg-amber-500/12 px-1.5 py-px text-[0.625rem] font-medium leading-4 text-amber-700 dark:text-amber-300"
                         >
-                          <RotateCw className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                          <RotateCw aria-hidden="true" />
                           <span>{t('settings.squad.needsRestartBadge')}</span>
-                        </span>
+                        </Badge>
                       )}
                     </div>
                     {customPrompt ? (
-                      <p
-                        className="truncate text-[0.6875rem] text-[var(--text-muted)]"
-                        title={customPrompt}
-                      >
+                      <p className="truncate text-12 text-[var(--text-muted)]" title={customPrompt}>
                         {customPrompt}
                       </p>
                     ) : inheritedDefaultPrompt ? (
                       <p
                         data-testid={`squad-pane-inherited-prompt-${pane.id}`}
-                        className="truncate text-[0.6875rem] italic text-[var(--text-faint)]"
+                        className="truncate text-12 italic text-[var(--text-faint)]"
                         title={inheritedDefaultPrompt}
                       >
                         {t('settings.squad.inheritedDefaultPrompt')}
                       </p>
                     ) : pane.cwd ? (
-                      <p
-                        className="font-mono-code truncate text-[0.6875rem] text-[var(--text-faint)]"
-                        title={pane.cwd}
-                      >
+                      <p className="font-mono-code truncate text-12 text-[var(--text-faint)]" title={pane.cwd}>
                         {pane.cwd}
                       </p>
                     ) : null}
@@ -1009,7 +930,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                 <div className="col-span-2 min-w-0 pl-12 @[45rem]:col-span-1 @[45rem]:pl-0">
                   <span
                     data-testid={`squad-pane-runtime-${pane.id}`}
-                    className="font-mono-code inline-flex max-w-full items-center gap-1.5 text-[0.6875rem] text-[var(--text-secondary)]"
+                    className="font-mono-code inline-flex max-w-full items-center gap-1.5 text-12 text-[var(--text-secondary)]"
                     title={
                       pane.command ? `${runtimeLabel} · ${pane.command}` : runtimeLabel
                     }
@@ -1031,20 +952,20 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                 {/* Col 3: Scope & Group */}
                 <div className="col-span-2 min-w-0 pl-12 @[45rem]:col-span-1 @[45rem]:pl-0">
                   <span
-                    className="tabular-nums block truncate text-[0.6875rem] text-[var(--text-muted)]"
+                    className="tabular-nums block truncate text-12 text-[var(--text-muted)]"
                     title={pane.cwd ? `${scopeSummary} · ${pane.cwd}` : scopeSummary}
                   >
                     {scopeSummary}
                   </span>
                 </div>
 
-                {/* Col 4: Live Status */}
+                {/* Col 4: Live Status（颜色取 PANE_STATUS_META，它还没有 tone，暂用它的类名） */}
                 <div className="flex min-w-0 items-center pl-12 @[45rem]:pl-0">
                   <span
-                    className="inline-flex min-w-0 items-center gap-1.5 text-[0.6875rem] [overflow-wrap:anywhere]"
+                    className="inline-flex min-w-0 items-center gap-1.5 text-12 [overflow-wrap:anywhere]"
                     title={shortStatusLabel}
                   >
-                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
+                    <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
                     <span className={statusMeta.textClass}>{shortStatusLabel}</span>
                   </span>
                 </div>
@@ -1057,79 +978,72 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                       : 'opacity-100 @[45rem]:opacity-50 @[45rem]:group-hover:opacity-100 @[45rem]:group-focus-within:opacity-100'
                   }`}
                 >
-                  <button
-                    type="button"
-                    data-testid={`edit-pane-${pane.id}`}
-                    disabled={saving}
-                    onClick={(e) => isEditing ? requestSettingsNavigation(closeEditor) : openEdit(pane, e.currentTarget)}
-                    aria-label={t('settings.squad.editPaneAria', { name: pane.name })}
-                    aria-expanded={isEditing}
-                    title={
-                      isEditing ? t('settings.squad.closeEditor') : t('settings.squad.editPane')
-                    }
-                    className={`cursor-pointer rounded-md p-1.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
-                      isEditing
-                        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-[var(--border-default)]'
-                        : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid={`delete-pane-${pane.id}`}
-                    disabled={saving}
-                    onClick={() => { setDeleteError(null); setPendingDeletePane(pane); }}
-                    aria-label={t('settings.squad.removePaneAria', { name: pane.name })}
-                    title={t('settings.squad.removePane')}
-                    className="cursor-pointer rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  <Tooltip content={isEditing ? t('settings.squad.closeEditor') : t('settings.squad.editPane')}>
+                    <Button
+                      size="sm"
+                      iconOnly
+                      data-testid={`edit-pane-${pane.id}`}
+                      disabled={saving}
+                      onClick={(e) => isEditing ? requestSettingsNavigation(closeEditor) : openEdit(pane, e.currentTarget)}
+                      aria-label={t('settings.squad.editPaneAria', { name: pane.name })}
+                      aria-expanded={isEditing}
+                    >
+                      <Pencil aria-hidden="true" />
+                    </Button>
+                  </Tooltip>
+                  <Tooltip content={t('settings.squad.removePane')}>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      iconOnly
+                      data-testid={`delete-pane-${pane.id}`}
+                      disabled={saving}
+                      onClick={() => { setDeleteError(null); setPendingDeletePane(pane); }}
+                      aria-label={t('settings.squad.removePaneAria', { name: pane.name })}
+                    >
+                      <Trash2 aria-hidden="true" />
+                    </Button>
+                  </Tooltip>
                 </div>
               </div>
 
-              {/* Inline pending-restart strip (restrained, non-disruptive, narrow-safe) */}
+              {/* Inline pending-restart notice (restrained, non-disruptive, narrow-safe) */}
               {needsRestart && !isEditing && (
-                <div
+                <Notice
+                  tone="warn"
                   data-testid={`squad-pane-restart-bar-${pane.id}`}
-                  role="status"
-                  className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-500/20 bg-amber-500/[0.06] px-4 py-2 text-[0.6875rem] text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/[0.07] dark:text-amber-200"
+                  className="mx-4 mb-2.5 [overflow-wrap:anywhere]"
+                  action={
+                    <Button
+                      variant={justSavedIdle ? 'tinted' : 'secondary'}
+                      size="sm"
+                      data-testid={`squad-pane-restart-${pane.id}`}
+                      disabled={Boolean(pendingPaneAction)}
+                      onClick={() => {
+                        if (justSavedPaneId === pane.id) setJustSavedPaneId(null);
+                        void paneAction(pane.id, 'restart');
+                      }}
+                    >
+                      <RotateCw
+                        className={pendingPaneAction === 'restart' ? 'animate-spin' : undefined}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {pendingPaneAction === 'restart'
+                          ? t('settings.squad.restarting')
+                          : justSavedIdle
+                            ? t('settings.squad.restartNow')
+                            : t('settings.squad.restartToApply')}
+                      </span>
+                    </Button>
+                  }
                 >
-                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                    {status === 'working'
-                      ? t('settings.squad.needsRestartWorkingNotice')
-                      : justSavedPaneId === pane.id && (status === 'idle' || status === 'done')
-                        ? t('settings.squad.needsRestartSavedIdleNotice')
-                        : t('settings.squad.needsRestartNotice')}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid={`squad-pane-restart-${pane.id}`}
-                    disabled={Boolean(pendingPaneAction)}
-                    onClick={() => {
-                      if (justSavedPaneId === pane.id) setJustSavedPaneId(null);
-                      void paneAction(pane.id, 'restart');
-                    }}
-                    className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-[0.6875rem] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/50 disabled:cursor-wait disabled:opacity-50 ${
-                      status === 'working'
-                        ? 'border border-amber-500/35 bg-[var(--bg-surface)] text-amber-800 hover:bg-amber-500/12 dark:text-amber-200'
-                        : 'border border-amber-500/40 bg-amber-500/15 text-amber-900 hover:bg-amber-500/25 dark:text-amber-100'
-                    }`}
-                  >
-                    <RotateCw
-                      className={`h-3 w-3 shrink-0 ${pendingPaneAction === 'restart' ? 'animate-spin' : ''}`}
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {pendingPaneAction === 'restart'
-                        ? t('settings.squad.restarting')
-                        : justSavedPaneId === pane.id && (status === 'idle' || status === 'done')
-                          ? t('settings.squad.restartNow')
-                          : t('settings.squad.restartToApply')}
-                    </span>
-                  </button>
-                </div>
+                  {status === 'working'
+                    ? t('settings.squad.needsRestartWorkingNotice')
+                    : justSavedIdle
+                      ? t('settings.squad.needsRestartSavedIdleNotice')
+                      : t('settings.squad.needsRestartNotice')}
+                </Notice>
               )}
 
               {/* Inline Accordion Editor directly under the clicked pane row */}
@@ -1159,10 +1073,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
         })}
 
         {orderedPanes.length === 0 && editingPaneId !== 'new' && (
-          <div className="px-4 py-6 text-center text-xs text-[var(--text-muted)]">
-            {t('settings.squad.emptyPrefix')} <strong>{t('settings.squad.addPane')}</strong>{' '}
-            {t('settings.squad.emptySuffix')}
-          </div>
+          <EmptyState title={t('settings.squad.emptyTitle')} description={t('settings.squad.emptyHint')} />
         )}
       </div>
 

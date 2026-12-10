@@ -544,7 +544,7 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
     fireKey(patrolInput, 'Escape');
     expect(closePatrol).toHaveBeenCalledTimes(1);
 
-    // 2. TransferTaskModal (<dialog>) ignores IME-composing Escape AND subsequent native cancel event
+    // 2. TransferTaskModal (Dialog, aria-modal div) ignores IME-composing Escape and closes on normal Escape
     const closeTransfer = vi.fn();
     act(() =>
       root.render(
@@ -556,15 +556,14 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
         }),
       ),
     );
-    const transferDialog = host.querySelector<HTMLDialogElement>('[data-testid="transfer-task-modal"]')!;
+    const transferDialog = host.querySelector<HTMLElement>('[data-testid="transfer-task-modal"]')!;
     const selectEl = host.querySelector<HTMLSelectElement>('[data-testid="transfer-task-workspace-select"]')!;
-    expect(transferDialog.open).toBe(true);
+    expect(transferDialog.getAttribute('role')).toBe('dialog');
+    expect(transferDialog.getAttribute('aria-modal')).toBe('true');
     expect(document.activeElement).toBe(selectEl);
 
     fireKey(selectEl, 'Escape', { isComposing: true });
-    act(() => {
-      transferDialog.dispatchEvent(new Event('cancel', { cancelable: true }));
-    });
+    fireKey(window, 'Escape', { isComposing: true });
     fireKey(selectEl, 'Escape', { keyCode: 229 });
     expect(closeTransfer).not.toHaveBeenCalled();
 

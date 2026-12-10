@@ -131,15 +131,9 @@ function makeTask(overrides: Partial<Task> = {}): Task {
   };
 }
 
-function setInputValue(
-  el: HTMLInputElement | HTMLSelectElement,
-  value: string,
-) {
-  const proto = el instanceof HTMLSelectElement
-    ? HTMLSelectElement.prototype
-    : HTMLInputElement.prototype;
-  Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
-  el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+function setInputValue(el: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
@@ -150,6 +144,27 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
     const el = host.querySelector<T>(`[data-testid="${testId}"]`);
     if (!el) throw new Error(`Missing [data-testid="${testId}"]`);
     return el;
+  };
+
+  /** 顶栏小队菜单（Menu 挂在 body 上）里的项，按角色和文字找。 */
+  const squadMenuItem = (text: string): HTMLElement => {
+    const menu = document.querySelector<HTMLElement>('[data-testid="topbar-squad-menu"]');
+    const item = Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]') ?? []).find(
+      (node) => node.textContent?.includes(text),
+    );
+    if (!item) throw new Error(`Missing squad menu item ${text}`);
+    return item;
+  };
+
+  /** 共用 Select 选值：先点开触发键，再点弹层（挂在 body 上）里对应 data-value 的选项。 */
+  const chooseOption = async (testId: string, value: string) => {
+    await act(async () => {
+      byId(testId).click();
+    });
+    await act(async () => {
+      document.querySelector<HTMLElement>(`[data-testid="${testId}-listbox"] [data-value="${value}"]`)!.click();
+      await Promise.resolve();
+    });
   };
 
   beforeEach(() => {
@@ -472,9 +487,9 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       await act(async () => {
         byId('topbar-squad-menu-trigger').click();
       });
-      expect(byId('topbar-add-pane')).toBeTruthy();
+      const addPane = squadMenuItem('Add Pane');
       await act(async () => {
-        byId('topbar-add-pane').click();
+        addPane.click();
       });
 
       expect(useAppStore.getState()).toMatchObject({
@@ -500,7 +515,7 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       await act(async () => {
         byId('topbar-squad-menu-trigger').click();
       });
-      expect(byId('topbar-add-pane').textContent).toContain('Add Pane');
+      expect(squadMenuItem('Add Pane').getAttribute('role')).toBe('menuitem');
     });
   });
 
@@ -617,7 +632,9 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
         expect(indexCss).toContain('@container pane-empty (width < 18rem)');
         expect(indexCss).toContain('@container pane-empty (height < 9.5rem)');
         expect(indexCss).toContain('@container pane-empty (height < 9.5rem) and (width < 18rem)');
-        expect(indexCss).toContain('.pane-empty-cta');
+        // CTA 是 Button，尺寸由组件统一，容器查询不再改它的内边距
+        expect(indexCss).not.toContain('.pane-empty-cta');
+        expect(byId(`pane-empty-start-${paneDev.id}`).dataset.variant).toBe('tinted');
         expect(byId(`pane-empty-start-${paneDev.id}`).getAttribute('title')).toContain('Dev');
 
         await act(async () => {
@@ -1073,7 +1090,7 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       })));
       const requestStop = async () => {
         await act(async () => byId('topbar-squad-menu-trigger').click());
-        await act(async () => byId('stop-all-panes').click());
+        await act(async () => squadMenuItem('Stop All').click());
       };
       await requestStop();
       expect(document.activeElement).toBe(byId('confirm-dialog-cancel'));
@@ -1105,19 +1122,21 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       await act(async () => {
         byId('topbar-squad-menu-trigger').click();
       });
-      const menu = byId('topbar-squad-menu');
-      expect(menu.contains(byId(`compare-option-${paneAdvisor.id}`))).toBe(true);
+      const compareOption = squadMenuItem(paneAdvisor.name);
+      expect(compareOption.getAttribute('role')).toBe('menuitemradio');
+      expect(compareOption.getAttribute('aria-checked')).toBe('false');
 
       await act(async () => {
-        byId(`compare-option-${paneAdvisor.id}`).click();
+        compareOption.click();
       });
       expect(useAppStore.getState().splitComparePaneId).toBe(paneAdvisor.id);
 
       await act(async () => {
         byId('topbar-squad-menu-trigger').click();
       });
+      expect(squadMenuItem(paneAdvisor.name).getAttribute('aria-checked')).toBe('true');
       await act(async () => {
-        byId('topbar-split-compare-clear').click();
+        squadMenuItem('Exit side-by-side compare').click();
       });
       expect(useAppStore.getState().splitComparePaneId).toBeNull();
     });
@@ -1152,10 +1171,7 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
 
       // Changing priority displays "Saved" feedback and auto-clears after 1500ms
       expect(host.querySelector('[data-testid="drawer-inline-saved"]')).toBeNull();
-      await act(async () => {
-        setInputValue(byId<HTMLSelectElement>('drawer-priority-select'), 'urgent');
-        await Promise.resolve();
-      });
+      await chooseOption('drawer-priority-select', 'urgent');
       expect(byId('drawer-inline-saved').textContent).toContain('Saved');
 
       await act(async () => {
@@ -1196,14 +1212,12 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       });
 
       // Trigger priority update on task-1, then immediately switch to task-2 before response arrives
-      await act(async () => {
-        setInputValue(byId<HTMLSelectElement>('drawer-priority-select'), 'urgent');
-      });
+      await chooseOption('drawer-priority-select', 'urgent');
       await act(async () => {
         root.render(createElement(TaskDetailDrawer, { task: task2, onClose: () => {} }));
         await Promise.resolve();
       });
-      expect(byId<HTMLSelectElement>('drawer-priority-select').value).toBe('low');
+      expect(byId('drawer-priority-select').getAttribute('data-value')).toBe('low');
 
       // Resolving the delayed task-1 response must NOT flash "Saved" on task-2
       await act(async () => {
@@ -1212,12 +1226,10 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
         await Promise.resolve();
       });
       expect(host.querySelector('[data-testid="drawer-inline-saved"]')).toBeNull();
-      expect(byId<HTMLSelectElement>('drawer-priority-select').value).toBe('low');
+      expect(byId('drawer-priority-select').getAttribute('data-value')).toBe('low');
 
       // Trigger failure on task-2, then unmount/close drawer before rejection resolves
-      await act(async () => {
-        setInputValue(byId<HTMLSelectElement>('drawer-priority-select'), 'high');
-      });
+      await chooseOption('drawer-priority-select', 'high');
       await act(async () => {
         root.render(null);
       });

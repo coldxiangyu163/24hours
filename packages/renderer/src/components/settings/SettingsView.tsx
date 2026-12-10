@@ -17,6 +17,11 @@ import { countCustomizedShortcuts } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore, type SettingsTabId } from '../../store/appStore';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { CountBadge, StatusDot } from '../ui/badge';
+import { Button } from '../ui/button';
+import { ListRow } from '../ui/list-row';
+import { SectionLabel } from '../ui/page-header';
+import { Tooltip } from '../ui/tooltip';
 import { AdaptersSection } from './AdaptersSection';
 import { DaemonConnectionSection } from './DaemonConnectionSection';
 import { GeneralSection } from './GeneralSection';
@@ -220,110 +225,68 @@ export function SettingsView({
     if (selected?.getClientRects().length) selected.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [activeTab]);
 
+  // 两个数之比（已检测 / 全部）不是单个计数，用 11 号等宽数字，不套 CountBadge
+  const ratio = (part: number, total: number) => (
+    <span className="shrink-0 text-11 tabular-nums text-[var(--text-muted)]">
+      {part}/{total}
+    </span>
+  );
+
   const renderBadge = (id: SettingsTabId) => {
-    if (id === 'shortcuts' && customizedShortcutCount > 0) {
-      return (
-        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]">
-          {customizedShortcutCount}
-        </span>
-      );
-    }
-    if (id === 'workspaces') {
-      return (
-        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]">
-          {workspaces.length}
-        </span>
-      );
-    }
-    if (id === 'adapters') {
-      return (
-        <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-muted)]">
-          {detectedCount}/{adapters.length}
-        </span>
-      );
-    }
+    if (id === 'shortcuts' && customizedShortcutCount > 0) return <CountBadge count={customizedShortcutCount} />;
+    if (id === 'workspaces') return <CountBadge count={workspaces.length} />;
+    if (id === 'adapters') return ratio(detectedCount, adapters.length);
     if (id === 'daemon') {
       return (
-        <span
-          aria-label={
+        <StatusDot
+          tone={isOnline && isWsLive ? 'ok' : isOnline ? 'warn' : 'danger'}
+          label={
             isOnline
               ? isWsLive
                 ? t('settings.status.daemonLive')
                 : t('settings.status.daemonReconnecting')
               : t('settings.status.daemonOffline')
           }
-          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-            isOnline && isWsLive
-              ? 'bg-emerald-500'
-              : isOnline
-                ? 'bg-amber-500 animate-pulse'
-                : 'bg-rose-500'
-          }`}
+          // 重连中闪烁：StatusDot 还没有进行中的呼吸动画，先在这里加
+          className={isOnline && !isWsLive ? 'animate-pulse' : undefined}
         />
       );
     }
     if (id === 'webhooks' && webhooks.length > 0) {
-      const enabledCount = webhooks.filter((w) => w.enabled).length;
-      return (
-        <span className="font-mono-code tabular-nums shrink-0 text-[0.625rem] text-[var(--text-muted)]">
-          {enabledCount}/{webhooks.length}
-        </span>
-      );
+      return ratio(webhooks.filter((w) => w.enabled).length, webhooks.length);
     }
-    if (id === 'squad') {
-      return (
-        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]">
-          {paneCount}
-        </span>
-      );
-    }
-    if (id === 'policy' && verifyCount > 0) {
-      return (
-        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]">
-          {verifyCount}
-        </span>
-      );
-    }
+    if (id === 'squad') return <CountBadge count={paneCount} />;
+    if (id === 'policy' && verifyCount > 0) return <CountBadge count={verifyCount} />;
     return null;
   };
 
-  // 侧栏导航项照 AffectUI App Shell：30 高、13 号字；当前项只铺底色、加字重，不加描边和色条，
-  // 蓝色只留给键盘焦点。页签和“工具与连接”分组按钮共用这一份。
-  const railItemClass = (active: boolean) =>
-    `focus-ring group relative flex min-h-[1.875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-[0.3125rem] text-left text-13 transition ${
-      active
-        ? 'bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]'
-        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
-    }`;
-  const railGroupLabelClass = 'px-2 pb-1 text-xs font-medium text-[var(--text-faint)]';
-
+  // 侧栏导航项用 ListRow（compact 28 高）：当前项是中性的选中底、加字重，不加描边和色条，蓝色只留给键盘焦点
   const renderRailButton = (item: NavItem) => {
     const Icon = item.icon;
     const active = activeTab === item.id;
     return (
-      <button
+      <ListRow
         key={item.id}
-        type="button"
+        density="compact"
+        selected={active}
         data-testid={`settings-tab-${item.id}`}
         onClick={() => handleSelectTab(item.id)}
         aria-current={active ? 'page' : undefined}
-        className={railItemClass(active)}
       >
-        <span className="flex min-w-0 items-center gap-2">
-          <Icon
-            className={`h-3.5 w-3.5 shrink-0 ${
-              active
-                ? 'text-[var(--text-primary)]'
-                : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
-            }`}
-            aria-hidden="true"
-          />
-          <span className="truncate">{item.label}</span>
-        </span>
+        <Icon className="size-3.5" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{item.label}</span>
         {renderBadge(item.id)}
-      </button>
+      </ListRow>
     );
   };
+
+  // 窄屏的导航胶囊：可换行的一排，不是分段托盘，也不是列表行；当前项同分段选项的浮起款，中性
+  const mobilePillClass = (active: boolean) =>
+    `focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-12 transition-colors duration-150 ease-[var(--ease)] ${
+      active
+        ? 'border-[var(--border-default)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-card)]'
+        : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+    }`;
 
   const renderMobilePill = (item: NavItem) => {
     const Icon = item.icon;
@@ -335,13 +298,9 @@ export function SettingsView({
         data-testid={`settings-tab-mobile-${item.id}`}
         onClick={() => handleSelectTab(item.id)}
         aria-current={active ? 'page' : undefined}
-        className={`focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
-          active
-            ? 'border-[var(--border-default)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
-            : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-        }`}
+        className={mobilePillClass(active)}
       >
-        <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+        <Icon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
         <span>{item.label}</span>
         {renderBadge(item.id)}
       </button>
@@ -355,16 +314,11 @@ export function SettingsView({
     >
       {/* 设置是浮层：右上角常驻关闭，Esc 和点外侧也能关。各页面的新建按钮放在表格上方，右上角只留给关闭 */}
       <div className="absolute right-3 top-3 z-[1]">
-        <button
-          type="button"
-          data-testid="settings-close"
-          aria-label={t('common.close')}
-          title={`${t('common.close')} (Esc)`}
-          onClick={closeSettings}
-          className="focus-ring inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-        >
-          <X className="size-4" aria-hidden="true" />
-        </button>
+        <Tooltip content={`${t('common.close')} (Esc)`}>
+          <Button size="lg" iconOnly data-testid="settings-close" aria-label={t('common.close')} onClick={closeSettings}>
+            <X aria-hidden="true" />
+          </Button>
+        </Tooltip>
       </div>
       {/* Grouped horizontal tab pills when the settings canvas is narrow */}
       <nav
@@ -379,12 +333,9 @@ export function SettingsView({
           aria-labelledby={`${mobileGroupId}-app`}
           className="min-w-0 space-y-1"
         >
-          <div
-            id={`${mobileGroupId}-app`}
-            className="text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]"
-          >
+          <SectionLabel as="div" id={`${mobileGroupId}-app`}>
             {t('settings.group.app')}
-          </div>
+          </SectionLabel>
           <div className="flex flex-wrap items-center gap-1 pb-0.5">
             {primaryAppNavItems.map(renderMobilePill)}
             <button
@@ -393,25 +344,21 @@ export function SettingsView({
               aria-expanded={toolsExpanded}
               aria-controls={mobileToolsPanelId}
               onClick={() => setToolsExpanded((prev) => !prev)}
-              className={`focus-ring inline-flex max-w-full cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border px-2.5 py-1 text-left text-xs transition ${
-                !toolsExpanded && activeToolsItem
-                  ? 'border-[var(--border-default)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
-                  : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-              }`}
+              className={`${mobilePillClass(!toolsExpanded && Boolean(activeToolsItem))} max-w-full flex-wrap gap-y-0.5 text-left`}
             >
-              <Wrench className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+              <Wrench className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
               <span>{t('settings.group.toolsAndConnections')}</span>
               {!toolsExpanded && activeToolsItem && (
                 <span
                   data-testid="settings-mobile-tools-active-label"
-                  className="text-[0.6875rem] font-normal text-[var(--text-muted)]"
+                  className="text-12 font-normal text-[var(--text-muted)]"
                 >
                   · {activeToolsItem.label}
                 </span>
               )}
               <ChevronRight
                 aria-hidden="true"
-                className={`h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform ${
+                className={`size-3 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
                   toolsExpanded ? 'rotate-90' : ''
                 }`}
               />
@@ -435,10 +382,7 @@ export function SettingsView({
             aria-labelledby={`${mobileGroupId}-workspace`}
             className="min-w-0 space-y-1 border-t border-[var(--border-subtle)]/70 pt-1.5"
           >
-            <div
-              id={`${mobileGroupId}-workspace`}
-              className="flex min-w-0 items-center gap-1.5 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]"
-            >
+            <SectionLabel as="div" id={`${mobileGroupId}-workspace`} className="flex min-w-0 items-center gap-1.5">
               <span className="shrink-0">{t('settings.group.workspace')}</span>
               <span aria-hidden="true" className="shrink-0 opacity-60">
                 ·
@@ -446,11 +390,11 @@ export function SettingsView({
               <span
                 data-testid="settings-mobile-workspace-name"
                 title={activeWorkspace.name}
-                className="min-w-0 truncate normal-case tracking-normal text-[var(--text-secondary)]"
+                className="min-w-0 truncate"
               >
                 {activeWorkspace.name}
               </span>
-            </div>
+            </SectionLabel>
             <div className="flex flex-wrap items-center gap-1 pb-0.5">
               {workspaceNavItems.map(renderMobilePill)}
             </div>
@@ -464,7 +408,7 @@ export function SettingsView({
         className="col-start-1 row-span-full hidden w-48 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-2.5 py-4 sm:py-5 lg:@[46rem]/settings:block"
       >
         <div className="mb-3.5 px-2">
-          <h2 className="text-sm font-semibold leading-6 tracking-[-0.015em] text-[var(--text-primary)]">
+          <h2 className="text-14 font-semibold text-[var(--text-primary)]">
             {t('settings.title')}
           </h2>
         </div>
@@ -472,9 +416,9 @@ export function SettingsView({
         <nav className="space-y-4">
           {/* Group 1: App */}
           <div className="space-y-0.5">
-            <div className={railGroupLabelClass}>
+            <SectionLabel as="div" className="px-2 pb-1">
               {t('settings.group.app')}
-            </div>
+            </SectionLabel>
             {primaryAppNavItems.map(renderRailButton)}
             <button
               type="button"
@@ -482,24 +426,22 @@ export function SettingsView({
               aria-expanded={toolsExpanded}
               aria-controls={desktopToolsPanelId}
               onClick={() => setToolsExpanded((prev) => !prev)}
-              className={railItemClass(!toolsExpanded && Boolean(activeToolsItem))}
+              // 折叠且停在其中一页时多一行当前页名：ListRow 定高放不下两行，这里照它的配色另写
+              className={`focus-ring-inset flex min-h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-13 transition-colors duration-150 ease-[var(--ease)] pointer-coarse:min-h-11 ${
+                !toolsExpanded && activeToolsItem
+                  ? 'bg-[var(--bg-selected)] font-medium text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
             >
               <span className="flex min-w-0 flex-col">
                 <span className="flex min-w-0 items-center gap-2">
-                  <Wrench
-                    className={`h-3.5 w-3.5 shrink-0 ${
-                      !toolsExpanded && activeToolsItem
-                        ? 'text-[var(--text-primary)]'
-                        : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
-                    }`}
-                    aria-hidden="true"
-                  />
+                  <Wrench className="size-3.5 shrink-0" aria-hidden="true" />
                   <span className="truncate">{t('settings.group.toolsAndConnections')}</span>
                 </span>
                 {!toolsExpanded && activeToolsItem && (
                   <span
                     data-testid="settings-tools-active-label"
-                    className="truncate pl-[1.375rem] text-xs font-normal text-[var(--text-muted)]"
+                    className="truncate pl-[1.375rem] text-12 font-normal text-[var(--text-muted)]"
                   >
                     {activeToolsItem.label}
                   </span>
@@ -507,7 +449,7 @@ export function SettingsView({
               </span>
               <ChevronRight
                 aria-hidden="true"
-                className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+                className={`size-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
                   toolsExpanded ? 'rotate-90' : ''
                 }`}
               />
@@ -526,12 +468,9 @@ export function SettingsView({
           {/* Group 2: Active Workspace */}
           {activeWorkspace && workspaceNavItems.length > 0 && (
             <div className="space-y-0.5">
-              <div
-                className={`truncate ${railGroupLabelClass}`}
-                title={activeWorkspace.name}
-              >
+              <SectionLabel as="div" className="truncate px-2 pb-1" title={activeWorkspace.name}>
                 {activeWorkspace.name}
-              </div>
+              </SectionLabel>
               {workspaceNavItems.map(renderRailButton)}
             </div>
           )}

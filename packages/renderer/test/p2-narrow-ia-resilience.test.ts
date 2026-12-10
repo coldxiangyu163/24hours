@@ -14,6 +14,7 @@ import { AdaptersSection } from '../src/components/settings/AdaptersSection';
 import { CliInstallCard } from '../src/components/settings/CliInstallCard';
 import { SettingsView } from '../src/components/settings/SettingsView';
 import { WorkspacesSection } from '../src/components/settings/WorkspacesSection';
+import { translate } from '../src/i18n';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 
 const TS = '2026-06-01T00:00:00.000Z';
@@ -387,14 +388,17 @@ describe('P2 narrow-viewport IA and error resilience', () => {
 
     // Bottom Done bar is retired (100% height for active lanes); top switcher toggles full-screen Archive view
     expect(host.querySelector('[data-testid="kanban-col-done"]')).toBeNull();
-    expect(byTestId('board-view-tab-board').getAttribute('aria-selected')).toBe('true');
-    expect(byTestId('board-view-count-archive').textContent).toBe('1');
+    // 看板 / 归档页签按 data-value 找；计数是页签里的最后一个元素
+    const viewTab = (mode: 'board' | 'archive') =>
+      byTestId('board-view-switcher').querySelector<HTMLButtonElement>(`[data-value="${mode}"]`)!;
+    expect(viewTab('board').getAttribute('aria-selected')).toBe('true');
+    expect(viewTab('archive').lastElementChild?.textContent).toBe('1');
 
     await act(async () => {
-      byTestId('board-view-tab-archive').click();
+      viewTab('archive').click();
     });
 
-    expect(byTestId('board-view-tab-archive').getAttribute('aria-selected')).toBe('true');
+    expect(viewTab('archive').getAttribute('aria-selected')).toBe('true');
     const archiveView = byTestId('board-archive-view');
     expect(archiveView.textContent).toContain(doneTask.title);
   });
@@ -431,8 +435,12 @@ describe('P2 narrow-viewport IA and error resilience', () => {
     await act(async () => {
       actionsBtn.click();
     });
+    // 菜单项不带 testid，按角色和名称找
+    const deleteItem = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+      (item) => item.textContent?.trim() === translate(useAppStore.getState().locale, 'board.drawer.deleteTask'),
+    );
     await act(async () => {
-      byTestId('task-delete-button').click();
+      deleteItem!.click();
     });
 
     // 1st attempt fails -> dialog MUST stay open with task title, role="alert" error, cancel button, and Retry label

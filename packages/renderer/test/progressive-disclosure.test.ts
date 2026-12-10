@@ -118,8 +118,28 @@ function queryAll<T extends HTMLElement = HTMLElement>(testId: string): T[] {
   return Array.from(container.querySelectorAll<T>(`[data-testid="${testId}"]`));
 }
 
+/** 任务详情抽屉的页签，按 SegmentedControl 输出的 data-value 找。 */
+function drawerTab(value: 'overview' | 'changes' | 'activity'): HTMLElement {
+  const tab = document.querySelector<HTMLElement>(`[data-testid="drawer-tabs"] [role="tab"][data-value="${value}"]`);
+  if (!tab) throw new Error(`Missing drawer tab ${value}`);
+  return tab;
+}
+
 function click(el: HTMLElement) {
   return act(() => el.click());
+}
+
+/** 顶栏小队菜单（Menu 挂在 body 上），按 testId 找菜单本身。 */
+const squadMenu = () => document.querySelector<HTMLElement>('[data-testid="topbar-squad-menu"]');
+
+/** 菜单项按角色和文字找（Menu 的项不带 testId）。 */
+function menuItem(key: Parameters<typeof translate>[1]): HTMLElement | null {
+  const label = translate('en', key);
+  return (
+    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')).find((item) =>
+      item.textContent?.includes(label),
+    ) ?? null
+  );
 }
 
 function fill(control: HTMLInputElement | HTMLTextAreaElement, value: string) {
@@ -306,14 +326,14 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
   it('opens ready tasks to Changes & Merge, offers Review & Merge on Overview, and checks archived first', async () => {
     const readyTask = makeTask({ id: 'ready-1', status: 'ready' });
     await renderDrawer(readyTask);
-    expect(byId('drawer-tab-changes').getAttribute('aria-selected')).toBe('true');
+    expect(drawerTab('changes').getAttribute('aria-selected')).toBe('true');
 
     // Manually switch to Overview -> primary button returns to Changes tab
-    await click(byId('drawer-tab-overview'));
+    await click(drawerTab('overview'));
     const mergeBtn = byId('task-review-and-merge');
     expect(mergeBtn.getAttribute('data-variant')).toBe('tinted');
     await click(mergeBtn);
-    expect(byId('drawer-tab-changes').getAttribute('aria-selected')).toBe('true');
+    expect(drawerTab('changes').getAttribute('aria-selected')).toBe('true');
 
     // Archived ready task: checked BEFORE stage -> opens Overview with no primary workflow button
     const archivedReady = makeTask({
@@ -330,7 +350,7 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
       },
     });
     await renderDrawer(archivedReady);
-    expect(byId('drawer-tab-overview').getAttribute('aria-selected')).toBe('true');
+    expect(drawerTab('overview').getAttribute('aria-selected')).toBe('true');
     expect(byId('task-conclusion-card').textContent).toContain('Archived summary');
     expect(query('task-review-and-merge')).toBeNull();
     expect(query('task-dispatch-dev')).toBeNull();
@@ -436,43 +456,46 @@ describe('TopBar view-scoped denoise & CommandPalette workspace navigation (#83)
     // Panes view: Squad menu (with activeComparePane highlight + compare items) + separate Changes & Files buttons + global tinted New Task
     expect(byId('topbar-changes-toggle').nextElementSibling).toBe(byId('topbar-files-toggle'));
     expectGlobalNewTaskStyle();
-    expect(byId('topbar-squad-menu-trigger').classList.contains('bg-[var(--accent-soft)]')).toBe(true);
+    // 对比中的面板由页签自己标出（选中底），「更多」键不再用强调色表示状态（D7）
+    expect(byId('topbar-squad-menu-trigger').getAttribute('data-variant')).toBe('secondary');
     await click(byId('topbar-squad-menu-trigger'));
-    expect(byId('topbar-squad-menu')).toBeTruthy();
-    expect(query(`compare-option-${comparePaneId}`)).not.toBeNull();
-    expect(query('topbar-split-compare-clear')).not.toBeNull();
+    expect(squadMenu()).toBeTruthy();
+    const compareName = wsA.panes[1]!.name;
+    expect(
+      Array.from(squadMenu()!.querySelectorAll('[role="menuitemradio"]')).find((item) => item.textContent?.includes(compareName))
+        ?.getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(menuItem('topbar.compareExitTitle')).not.toBeNull();
 
-    // Switching panes -> board: open menu auto-closes, companion toggles hide, Squad menu trigger stays visible without compare highlight
+    // Switching panes -> board: open menu auto-closes, companion toggles hide, Squad menu trigger stays visible
     await act(async () => useAppStore.getState().setActiveView('board'));
-    expect(query('topbar-squad-menu')).toBeNull();
+    expect(squadMenu()).toBeNull();
     expect(byId('topbar-squad-menu-trigger')).toBeTruthy();
-    expect(byId('topbar-squad-menu-trigger').classList.contains('bg-[var(--accent-soft)]')).toBe(false);
     expect(query('topbar-changes-toggle')).toBeNull();
     expect(query('topbar-files-toggle')).toBeNull();
     expectGlobalNewTaskStyle();
 
     // Opening Squad menu in board shows squad/tab actions without split-compare entries
     await click(byId('topbar-squad-menu-trigger'));
-    expect(byId('topbar-squad-menu')).toBeTruthy();
-    expect(byId('start-all-panes')).toBeTruthy();
-    expect(byId('stop-all-panes')).toBeTruthy();
-    expect(byId('topbar-group-by-role')).toBeTruthy();
-    expect(byId('topbar-add-pane')).toBeTruthy();
-    expect(byId('topbar-manage-squad')).toBeTruthy();
-    expect(container.querySelector('[data-testid^="compare-option-"]')).toBeNull();
-    expect(query('topbar-split-compare-clear')).toBeNull();
+    expect(squadMenu()).toBeTruthy();
+    expect(menuItem('panes.startAll')).toBeTruthy();
+    expect(menuItem('panes.stopAll')).toBeTruthy();
+    expect(menuItem('topbar.groupByRole')).toBeTruthy();
+    expect(menuItem('settings.squad.addPane')).toBeTruthy();
+    expect(menuItem('panes.manageSquadTitle')).toBeTruthy();
+    expect(squadMenu()!.querySelector('[role="menuitemradio"]')).toBeNull();
+    expect(menuItem('topbar.compareExitTitle')).toBeNull();
 
-    // Switching board -> panes auto-closes open Squad menu and restores compare highlight
+    // Switching board -> panes auto-closes open Squad menu
     await act(async () => useAppStore.getState().setActiveView('panes'));
-    expect(query('topbar-squad-menu')).toBeNull();
-    expect(byId('topbar-squad-menu-trigger').classList.contains('bg-[var(--accent-soft)]')).toBe(true);
+    expect(squadMenu()).toBeNull();
 
     // Triggering Manage Squad from board cleanly closes menu and enters settings
     await act(async () => useAppStore.getState().setActiveView('board'));
     await click(byId('topbar-squad-menu-trigger'));
-    await click(byId('topbar-manage-squad'));
+    await click(menuItem('panes.manageSquadTitle')!);
     expect(useAppStore.getState().activeView).toBe('settings');
-    expect(query('topbar-squad-menu')).toBeNull();
+    expect(squadMenu()).toBeNull();
     expect(query('topbar-squad-menu-trigger')).toBeNull();
 
     // Settings & Patrols (a settings tab) -> Squad menu & companion buttons hidden, New Task keeps the same global style
@@ -489,13 +512,13 @@ describe('TopBar view-scoped denoise & CommandPalette workspace navigation (#83)
 
     // Returning to panes keeps Squad menu closed; opening it then switching workspace auto-closes it
     await act(async () => useAppStore.getState().setActiveView('panes'));
-    expect(query('topbar-squad-menu')).toBeNull();
+    expect(squadMenu()).toBeNull();
     await click(byId('topbar-squad-menu-trigger'));
-    expect(byId('topbar-squad-menu')).toBeTruthy();
+    expect(squadMenu()).toBeTruthy();
     await act(async () => {
       useAppStore.setState({ activeWorkspaceId: wsB.id, activeWorkspace: wsB });
     });
-    expect(query('topbar-squad-menu')).toBeNull();
+    expect(squadMenu()).toBeNull();
   });
 
   it('switches workspace via CommandPalette using navigateToWorkspace and enters panes view', async () => {
@@ -589,17 +612,18 @@ describe('QuickHandoffBar exception-first ordering & activity disclosure (#83)',
     await act(async () => {
       useAppStore.setState({ handoffs: [makeHandoff('ho-1')], handoffsTotal: 1 });
     });
+    // 时间线是挂在 body 上的 Popover，按整个文档查
+    const timeline = () => document.querySelector<HTMLElement>('[data-testid="handoff-timeline"]');
     const toggle = byId<HTMLButtonElement>('toggle-handoff-timeline');
     await click(toggle);
-    expect(byId('handoff-timeline')).toBeTruthy();
+    expect(timeline()).toBeTruthy();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
 
-    // Count drops to 0 while expanded -> toggle stays visible so user can close it, then hides once closed
+    // Count drops to 0 while expanded -> the timeline closes together with its toggle (no orphaned popup)
     await act(async () => {
       useAppStore.setState({ handoffs: [], handoffsTotal: 0 });
     });
-    expect(byId('toggle-handoff-timeline')).toBeTruthy();
-    await click(byId('toggle-handoff-timeline'));
-    expect(query('handoff-timeline')).toBeNull();
+    expect(timeline()).toBeNull();
     expect(query('toggle-handoff-timeline')).toBeNull();
 
     // Reopen with handoffs then switch workspace -> timeline automatically collapses
@@ -607,7 +631,7 @@ describe('QuickHandoffBar exception-first ordering & activity disclosure (#83)',
       useAppStore.setState({ handoffs: [makeHandoff('ho-2')], handoffsTotal: 1 });
     });
     await click(byId('toggle-handoff-timeline'));
-    expect(byId('handoff-timeline')).toBeTruthy();
+    expect(timeline()).toBeTruthy();
     await act(async () => {
       useAppStore.setState({
         activeWorkspaceId: wsB.id,
@@ -619,7 +643,7 @@ describe('QuickHandoffBar exception-first ordering & activity disclosure (#83)',
         handoffsTotal: 0,
       });
     });
-    expect(query('handoff-timeline')).toBeNull();
+    expect(timeline()).toBeNull();
     expect(query('toggle-handoff-timeline')).toBeNull();
     // Quiet bar preserves locked min-h-7 & branch/running summary
     expect(byId('panes-status-bar').classList.contains('min-h-7')).toBe(true);

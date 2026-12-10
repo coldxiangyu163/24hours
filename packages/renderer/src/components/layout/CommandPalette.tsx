@@ -17,14 +17,12 @@ import {
   Radar,
   RefreshCw,
   RotateCw,
-  Search,
   Settings,
   SlidersHorizontal,
   Square,
   Sun,
   Terminal,
   Type,
-  X,
 } from 'lucide-react';
 import {
   getEffectiveShortcutLabel,
@@ -42,6 +40,14 @@ import { isImeComposingEvent } from '../../utils/shortcuts';
 import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { ModalShell } from '../common/ModalShell';
+import { EmptyState } from '../ui/empty-state';
+import { SearchInput } from '../ui/input';
+import { ListRow } from '../ui/list-row';
+import { SectionLabel } from '../ui/page-header';
+
+// 快捷键与按键提示：等宽、小号、带框
+const KBD_CLASS =
+  'font-mono-code inline-flex shrink-0 items-center justify-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-11 text-[var(--text-secondary)]';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -66,12 +72,13 @@ export interface PaletteItem {
   run: () => void;
 }
 
+// 任务状态圆点取状态令牌：进行中 info、待评审 warn、可合并 ok，已完成是淡一档的 ok
 const TASK_STATUS_DOT: Record<TaskStatus, string> = {
   inbox: 'bg-[var(--text-muted)]',
-  active: 'bg-sky-500',
-  review: 'bg-amber-500',
-  ready: 'bg-emerald-500',
-  done: 'bg-emerald-500/50',
+  active: 'bg-[var(--info-dot)]',
+  review: 'bg-[var(--warn-dot)]',
+  ready: 'bg-[var(--ok-dot)]',
+  done: 'bg-[var(--ok-dot)]/50',
 };
 
 const TASK_STATUS_ORDER: Record<TaskStatus, number> = {
@@ -297,7 +304,7 @@ function renderHighlightedTitle(title: string, rawQuery: string): ReactNode {
   return (
     <>
       {title.slice(0, idx)}
-      <mark className="rounded-xs bg-[var(--accent-soft)] px-0.5 text-[var(--accent-fg)]">
+      <mark className="rounded-sm bg-[var(--accent-soft)] px-0.5 text-[var(--accent-fg)]">
         {title.slice(idx, idx + q.length)}
       </mark>
       {title.slice(idx + q.length)}
@@ -630,7 +637,7 @@ function CommandPaletteBody({
           keywords: `jump pane ${pane.role} ${pane.name} ${pane.adapterId} ${pane.tab ?? ''} ${hasUnseenDone ? 'unseen done completed 未读 完成' : ''} focus terminal 跳转 终端`,
           icon: Terminal,
           cliBrandId: pane.adapterId,
-          statusDotClass: hasUnseenDone ? 'bg-emerald-500 ring-2 ring-emerald-500/35' : statusMeta.dotClass,
+          statusDotClass: hasUnseenDone ? 'bg-[var(--ok-dot)]' : statusMeta.dotClass,
           run: () => jumpToPane(pane.id),
         });
       }
@@ -771,7 +778,8 @@ function CommandPaletteBody({
         keywords: `switch workspace repo project ${ws.defaultBranch} 切换 工作区 仓库`,
         shortcut: idx < 9 ? `Alt+${idx + 1}` : undefined,
         icon: FolderGit2,
-        statusDotClass: isCurrent ? 'bg-[var(--accent)]' : undefined,
+        // 当前主题是选中态，用中性的主文字色（D7）
+        statusDotClass: isCurrent ? 'bg-[var(--text-primary)]' : undefined,
         run: () => void navigateToWorkspace(ws.id, () => setActiveView('panes')),
       });
     });
@@ -897,75 +905,55 @@ function CommandPaletteBody({
       initialFocusRef={inputRef}
       testId="command-palette"
       ariaLabel={t('palette.title')}
-      backdropClassName="z-50 flex items-start justify-center bg-black/50 px-3 pt-[10vh] backdrop-blur-xs sm:px-4"
-      panelClassName="flex max-h-[76vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
+      // 命令面板贴在上方：结果随输入变多变少时，输入框的位置不跳
+      backdropClassName="z-[var(--z-overlay)] flex items-start justify-center bg-[var(--scrim)] px-3 pt-[10vh] backdrop-blur-xs sm:px-4"
+      panelClassName="flex max-h-[76vh] w-full max-w-xl flex-col overflow-hidden rounded-xl bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-pop)] forced-colors:border forced-colors:border-[CanvasText]"
     >
-      {/* Search Input */}
-      <div className="flex shrink-0 items-center gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-        <Search className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-        <input
-          ref={inputRef}
-          type="text"
-          role="combobox"
-          data-testid="command-palette-input"
-          aria-label={t('palette.title')}
-          aria-autocomplete="list"
-          aria-haspopup="listbox"
-          aria-expanded={open}
-          aria-controls={listboxId}
-          aria-activedescendant={activeOptionId}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onCompositionStart={() => {
-            imeComposingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            imeComposingRef.current = false;
-          }}
-          onKeyDown={(e) => {
-            if (imeComposingRef.current || isImeComposingEvent(e.nativeEvent)) return;
-            if (e.key === 'ArrowDown') {
-              e.preventDefault();
-              if (filtered.length > 0) {
-                setSelectedIndex((idx) => (Math.min(Math.max(idx, 0), filtered.length - 1) + 1) % filtered.length);
-              }
-            } else if (e.key === 'ArrowUp') {
-              e.preventDefault();
-              if (filtered.length > 0) {
-                setSelectedIndex(
-                  (idx) =>
-                    (Math.min(Math.max(idx, 0), filtered.length - 1) - 1 + filtered.length) %
-                    filtered.length,
-                );
-              }
-            } else if (e.key === 'Enter') {
-              e.preventDefault();
-              if (activeIndex >= 0) {
-                executeItem(filtered[activeIndex]);
-              }
+      <SearchInput
+        ref={inputRef}
+        variant="popover"
+        role="combobox"
+        data-testid="command-palette-input"
+        aria-label={t('palette.title')}
+        aria-autocomplete="list"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={listboxId}
+        aria-activedescendant={activeOptionId}
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        onCompositionStart={() => {
+          imeComposingRef.current = true;
+        }}
+        onCompositionEnd={() => {
+          imeComposingRef.current = false;
+        }}
+        onKeyDown={(e) => {
+          if (imeComposingRef.current || isImeComposingEvent(e.nativeEvent)) return;
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (filtered.length > 0) {
+              setSelectedIndex((idx) => (Math.min(Math.max(idx, 0), filtered.length - 1) + 1) % filtered.length);
             }
-          }}
-          placeholder={t('palette.placeholder')}
-          className="min-w-0 flex-1 bg-transparent text-[0.8125rem] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none"
-        />
-        {query && (
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              setQuery('');
-              inputRef.current?.focus();
-            }}
-            className="focus-ring rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-            aria-label={t('palette.clearSearch')}
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        )}
-        <kbd className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)] sm:inline-block">
-          Esc
-        </kbd>
-      </div>
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (filtered.length > 0) {
+              setSelectedIndex(
+                (idx) =>
+                  (Math.min(Math.max(idx, 0), filtered.length - 1) - 1 + filtered.length) %
+                  filtered.length,
+              );
+            }
+          } else if (e.key === 'Enter') {
+            e.preventDefault();
+            if (activeIndex >= 0) {
+              executeItem(filtered[activeIndex]);
+            }
+          }
+        }}
+        placeholder={t('palette.placeholder')}
+        className="shrink-0"
+      />
 
         <div
           ref={listRef}
@@ -975,9 +963,7 @@ function CommandPaletteBody({
           className="min-h-0 flex-1 overflow-y-auto p-1.5"
         >
           {filtered.length === 0 ? (
-            <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
-              {t('palette.noMatches', { query })}
-            </div>
+            <EmptyState kind="no-results" title={t('palette.noMatches', { query })} className="px-4" />
           ) : (
             filtered.map((item, idx) => {
               const Icon = item.icon;
@@ -988,95 +974,77 @@ function CommandPaletteBody({
               return (
                 <div key={item.id} role="presentation">
                   {showCategory && (
-                    <div
-                      role="presentation"
-                      className={`px-2.5 pb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)] ${
-                        idx === 0 ? 'pt-1' : 'pt-2.5'
-                      }`}
-                    >
+                    <SectionLabel as="div" role="presentation" className={`px-2 pb-1 ${idx === 0 ? 'pt-1' : 'pt-2.5'}`}>
                       {item.category}
-                    </div>
+                    </SectionLabel>
                   )}
-                  <button
-                    type="button"
+                  <ListRow
                     id={`${listboxId}-option-${idx}`}
                     role="option"
-                    aria-selected={isSelected}
+                    selected={isSelected}
                     tabIndex={-1}
                     data-palette-index={idx}
                     data-testid={`command-item-${item.id}`}
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => executeItem(item)}
-                    className={`focus-ring-inset relative flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1 text-left transition ${
-                      isSelected
-                        ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70'
-                    }`}
+                    className="justify-between"
                   >
-                    {isSelected && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
-                      />
-                    )}
                     <div className="flex min-w-0 flex-1 items-center gap-2">
                       {item.cliBrandId ? (
                         <CliBrandIcon id={item.cliBrandId} size="sm" />
                       ) : (
                         <Icon
-                          className={`h-3.5 w-3.5 shrink-0 ${
+                          aria-hidden="true"
+                          className={`size-3.5 shrink-0 ${
                             isSelected ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
                           }`}
                         />
                       )}
                       {item.statusDotClass && (
                         <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.statusDotClass}`}
+                          aria-hidden="true"
+                          className={`size-1.5 shrink-0 rounded-full ${item.statusDotClass}`}
                         />
                       )}
                       <div className="flex min-w-0 items-baseline overflow-hidden">
-                        <span className="max-w-full shrink-0 text-[0.78125rem] font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">
+                        <span className="min-w-0 shrink truncate font-medium text-[var(--text-primary)]">
                           {renderHighlightedTitle(item.title, query)}
                         </span>
                         {item.subtitle && (
-                          <span className="ml-2 min-w-0 truncate text-[0.6875rem] text-[var(--text-faint)]">
+                          <span className="ml-2 min-w-0 truncate text-12 font-normal text-[var(--text-faint)]">
                             {item.subtitle}
                           </span>
                         )}
                       </div>
                     </div>
-                    {item.shortcut && (
-                      <kbd className="font-mono-code shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)]">
-                        {item.shortcut}
-                      </kbd>
-                    )}
-                  </button>
+                    {item.shortcut && <kbd className={KBD_CLASS}>{item.shortcut}</kbd>}
+                  </ListRow>
                 </div>
               );
             })
           )}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3.5 py-1.5 text-[0.625rem] text-[var(--text-muted)]">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3.5 py-1.5 text-12 text-[var(--text-muted)]">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="inline-flex items-center gap-1">
-              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
+              <kbd className={KBD_CLASS}>
                 ↑
               </kbd>
-              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
+              <kbd className={KBD_CLASS}>
                 ↓
               </kbd>
               <span>{t('palette.footerNavigate')}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
+              <kbd className={KBD_CLASS}>
                 ↵
               </kbd>
               <span>{t('palette.footerSelect')}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
+              <kbd className={KBD_CLASS}>
                 Esc
               </kbd>
               <span>{t('common.close')}</span>
@@ -1087,7 +1055,7 @@ function CommandPaletteBody({
             aria-live="polite"
             aria-atomic="true"
             data-testid="command-palette-status"
-            className="font-mono-code tabular-nums"
+            className="tabular-nums"
           >
             {t('palette.commandCount', { count: filtered.length })}
             {filtered.length === 0 && query.trim() && (

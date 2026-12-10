@@ -12,6 +12,7 @@ import {
   type CliBrandId,
 } from '../src/components/common/CliBrandIcon';
 import { NewWorkspaceModal } from '../src/components/layout/NewWorkspaceModal';
+import { translate } from '../src/i18n';
 import { AdaptersSection } from '../src/components/settings/AdaptersSection';
 import { CliInstallCard } from '../src/components/settings/CliInstallCard';
 import { SquadSection } from '../src/components/settings/SquadSection';
@@ -417,9 +418,9 @@ describe('CliBrandIcon, adapterPreferences, AdaptersSection workbench & CliInsta
     const installCopyBtn = host.querySelector<HTMLButtonElement>(
       '[data-testid="adapter-install-copy-pi"]',
     )!;
-    expect(installCopyBtn.className).toContain('min-h-11');
-    expect(installCopyBtn.className).toContain('min-w-11');
-    expect(installCopyBtn.className).toContain('[@media(pointer:coarse)]:min-h-11');
+    // 触屏 44 的点击区由 Button 统一提供，这里只确认它是组件里的 sm 按钮
+    expect(installCopyBtn.dataset.variant).toBe('secondary');
+    expect(installCopyBtn.dataset.size).toBe('sm');
 
     // Hide shell & codex
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="adapter-hide-shell"]')!.click());
@@ -432,10 +433,10 @@ describe('CliBrandIcon, adapterPreferences, AdaptersSection workbench & CliInsta
       setter.call(searchInput, 'shell');
       searchInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    const clearBtn = host.querySelector<HTMLButtonElement>('[data-testid="adapters-search-clear"]')!;
-    expect(clearBtn.className).toContain('min-h-11');
-    expect(clearBtn.className).toContain('min-w-11');
-    expect(clearBtn.className).toContain('[@media(pointer:coarse)]:min-h-11');
+    // 清除键由 SearchInput 提供：组件里的 sm 图标按钮，触屏 44 的点击区由 Button 统一放大
+    const clearBtn = searchInput.parentElement!.querySelector<HTMLButtonElement>('button')!;
+    expect(clearBtn.getAttribute('aria-label')).toBe(translate(useAppStore.getState().locale, 'common.clearSearch'));
+    expect(clearBtn.dataset.size).toBe('sm');
 
     const hiddenToggle = host.querySelector<HTMLButtonElement>('[data-testid="adapters-hidden-toggle"]')!;
     expect(hiddenToggle.getAttribute('aria-expanded')).toBe('true');

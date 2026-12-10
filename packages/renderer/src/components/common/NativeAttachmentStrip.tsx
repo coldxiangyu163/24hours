@@ -23,6 +23,7 @@ import {
   type ResolvedAttachmentThumbnail,
 } from '../../utils/nativeAttachments';
 import { Button } from '../ui/button';
+import { Tooltip } from '../ui/tooltip';
 
 export interface NativeAttachmentStripProps {
   attachments: readonly TaskAttachment[];
@@ -71,15 +72,19 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
   const sizeLabel = formatAttachmentSize(attachment.sizeBytes);
   const missing = !thumb.exists;
   const isRemote = Boolean(thumb.remote);
+  const revealLabel = isRemote
+    ? t('board.attachments.copyRemotePath')
+    : t('board.attachments.revealInFolder');
 
   return (
     <div
       data-testid={`attachment-chip-${attachment.id}`}
-      className={`group relative inline-flex max-w-full items-center gap-1.5 rounded-md border transition ${
+      data-missing={missing || undefined}
+      className={`group relative inline-flex max-w-full items-center gap-1.5 rounded-md border transition-colors duration-150 ease-[var(--ease)] ${
         compact ? 'h-8 pl-1 pr-1.5' : 'h-11 pl-1.5 pr-2'
       } ${
         missing
-          ? 'border-dashed border-amber-500/45 bg-amber-500/[0.06] text-[var(--text-muted)]'
+          ? 'border-dashed border-[var(--warn-border)] bg-[var(--warn-bg)] text-[var(--text-muted)]'
           : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65 text-[var(--text-primary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)]'
       }`}
     >
@@ -93,42 +98,42 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
               ? t('board.attachments.openRemoteTitle', { path: attachment.path })
               : t('board.attachments.openTitle', { path: attachment.path })
         }
-        className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left focus-visible:outline-none"
+        className="focus-ring flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm text-left"
       >
         {attachment.kind === 'image' && thumb.dataUrl ? (
           <img
             src={thumb.dataUrl}
             alt={attachment.name}
-            className={`shrink-0 rounded object-cover ring-1 ring-black/10 dark:ring-white/10 ${
-              compact ? 'h-6 w-6' : 'h-8 w-8'
+            className={`shrink-0 rounded-sm object-cover ring-1 ring-[var(--border-subtle)] ${
+              compact ? 'size-6' : 'size-8'
             }`}
           />
         ) : (
           <span
-            className={`inline-flex shrink-0 items-center justify-center rounded bg-[var(--bg-surface)] text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)] ${
-              compact ? 'h-6 w-6' : 'h-8 w-8'
+            className={`inline-flex shrink-0 items-center justify-center rounded-sm bg-[var(--bg-surface)] text-[var(--text-muted)] ring-1 ring-[var(--border-subtle)] ${
+              compact ? 'size-6' : 'size-8'
             }`}
           >
             {missing ? (
-              <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
+              <AlertTriangle className="size-3.5 text-[var(--warn-fg)]" />
             ) : attachment.kind === 'image' ? (
-              <ImageIcon className="h-3.5 w-3.5 text-emerald-500" />
+              <ImageIcon className="size-3.5" />
             ) : (
-              <FileText className="h-3.5 w-3.5" />
+              <FileText className="size-3.5" />
             )}
           </span>
         )}
 
         <span className="min-w-0">
           <span
-            className={`block truncate font-medium leading-tight ${
-              compact ? 'max-w-[140px] text-[0.6875rem]' : 'max-w-[170px] text-[0.71875rem]'
+            className={`block truncate text-12 font-medium ${
+              compact ? 'max-w-[140px]' : 'max-w-[170px]'
             } ${missing ? 'line-through opacity-75' : ''}`}
           >
             {attachment.name}
           </span>
           {!compact && (
-            <span className="font-mono-code block truncate text-[0.625rem] text-[var(--text-muted)]">
+            <span className="font-mono-code block truncate text-12 text-[var(--text-muted)]">
               {missing
                 ? t('board.attachments.missingShort')
                 : [
@@ -145,45 +150,39 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
 
       <div className="flex shrink-0 items-center gap-0.5">
         {!missing && !compact && (
-          <Button
-            variant="secondary"
-            size="sm"
-            iconOnly
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpen(true, isRemote);
-            }}
-            title={
-              isRemote
-                ? t('board.attachments.copyRemotePath')
-                : t('board.attachments.revealInFolder')
-            }
-            aria-label={
-              isRemote
-                ? t('board.attachments.copyRemotePath')
-                : t('board.attachments.revealInFolder')
-            }
-            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-          >
-            {isRemote ? <Copy /> : <FolderOpen />}
-          </Button>
+          <Tooltip content={revealLabel}>
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnly
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpen(true, isRemote);
+              }}
+              aria-label={revealLabel}
+              className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+            >
+              {isRemote ? <Copy /> : <FolderOpen />}
+            </Button>
+          </Tooltip>
         )}
 
         {onRemove && (
-          <Button
-            variant="secondary"
-            size="sm"
-            iconOnly
-            data-testid={`attachment-remove-${attachment.id}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onRemove();
-            }}
-            title={t('board.attachments.remove')}
-            aria-label={t('board.attachments.removeAria', { name: attachment.name })}
-          >
-            <X />
-          </Button>
+          <Tooltip content={t('board.attachments.remove')}>
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnly
+              data-testid={`attachment-remove-${attachment.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemove();
+              }}
+              aria-label={t('board.attachments.removeAria', { name: attachment.name })}
+            >
+              <X />
+            </Button>
+          </Tooltip>
         )}
       </div>
     </div>
@@ -344,7 +343,7 @@ export function NativeAttachmentStrip({
       onDrop={(e) => {
         void handleDrop(e);
       }}
-      className={`rounded-lg transition ${
+      className={`rounded-lg transition-colors duration-150 ease-[var(--ease)] ${
         dragOver
           ? 'border border-dashed border-[var(--accent)] bg-[var(--accent-soft)]/45 p-2'
           : attachments.length > 0
@@ -386,7 +385,7 @@ export function NativeAttachmentStrip({
           title={t('board.attachments.addTooltip')}
         >
           {isUploading ? (
-            <Loader2 className="animate-spin motion-reduce:animate-none" />
+            <Loader2 className="animate-spin" />
           ) : (
             <Paperclip />
           )}

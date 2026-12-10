@@ -158,7 +158,7 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
       expect(host.querySelector<HTMLInputElement>('#patrol-name-input')?.value).toBe(
         translate(locale, 'patrols.modal.preset.githubIssuePoll.label'),
       );
-      expect(host.querySelector<HTMLSelectElement>('#patrol-kind-select')?.value).toBe('issue_poll');
+      expect(host.querySelector('#patrol-kind-select')?.getAttribute('data-value')).toBe('issue_poll');
       expect(host.querySelector<HTMLInputElement>('#patrol-command-input')?.value).toContain(
         'gh issue list --label agent-ready --state open --json number,title,url,updatedAt',
       );
@@ -171,7 +171,7 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
       expect(host.querySelector<HTMLInputElement>('#patrol-name-input')?.value).toBe(
         translate(locale, 'patrols.modal.preset.ciFailureWatch.label'),
       );
-      expect(host.querySelector<HTMLSelectElement>('#patrol-kind-select')?.value).toBe('command');
+      expect(host.querySelector('#patrol-kind-select')?.getAttribute('data-value')).toBe('command');
       expect(host.querySelector<HTMLInputElement>('#patrol-command-input')?.value).toContain(
         'gh run list --status failure --limit 5 --json databaseId,workflowName,headBranch,displayTitle,url,createdAt',
       );
@@ -237,7 +237,7 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
 
       // Switch time window to 24h
       await act(async () => {
-        host.querySelector<HTMLButtonElement>('[data-testid="digest-window-24h"]')!.click();
+        host.querySelector<HTMLButtonElement>('[data-testid="digest-window"] [data-value="24"]')!.click();
       });
       await vi.waitFor(() => expect(getDigestSpy).toHaveBeenCalledWith(workspace.id, 24));
       await vi.waitFor(() =>

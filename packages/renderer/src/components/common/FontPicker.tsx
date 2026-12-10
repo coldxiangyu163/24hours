@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -9,7 +8,7 @@ import {
   type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronsUpDown, Search, X } from 'lucide-react';
+import { ChevronsUpDown } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
   buildMonoCodeFontFamilyCss,
@@ -17,6 +16,13 @@ import {
   sanitizeFontFamilyName,
   type FontPreset,
 } from '../../utils/fonts';
+import { isImeComposingEvent } from '../../utils/shortcuts';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { SearchInput } from '../ui/input';
+import { ListboxOption, listboxPopupClass } from '../ui/listbox';
+import { SectionLabel } from '../ui/page-header';
+import { popupPortalTarget, usePopupLayer } from '../ui/popup-layer';
 
 export interface FontPickerProps {
   kind: 'ui' | 'terminal';
@@ -50,48 +56,10 @@ interface FontOptionGroup {
   readonly options: readonly FontOptionItem[];
 }
 
-function placeFontPopup(anchor: HTMLElement, popup: HTMLElement): boolean {
-  const rect = anchor.getBoundingClientRect();
-  const viewport = window.visualViewport;
-  const viewLeft = viewport?.offsetLeft ?? 0;
-  const viewTop = viewport?.offsetTop ?? 0;
-  const viewWidth = viewport?.width ?? window.innerWidth;
-  const viewHeight = viewport?.height ?? window.innerHeight;
-  const viewRight = viewLeft + viewWidth;
-  const viewBottom = viewTop + viewHeight;
-
-  if (
-    rect.bottom < viewTop ||
-    rect.top > viewBottom ||
-    rect.right < viewLeft ||
-    rect.left > viewRight
-  ) {
-    return false;
-  }
-
-  const margin = 8;
-  const gap = 4;
-  const maxWidth = Math.max(0, viewWidth - margin * 2);
-  const width = Math.min(Math.max(rect.width, 304), maxWidth);
-  const maxLeft = Math.max(viewLeft + margin, viewRight - margin - width);
-  const preferredLeft = rect.right > 0 ? rect.right - width : rect.left;
-  const left = Math.max(viewLeft + margin, Math.min(preferredLeft, maxLeft));
-
-  const below = viewBottom - rect.bottom - gap - margin;
-  const above = rect.top - viewTop - gap - margin;
-  const maxHeight = 336;
-  const openAbove = below < 220 && above > below;
-  const available = Math.max(0, openAbove ? above : below);
-  const resolvedHeight = available > 0 ? Math.min(maxHeight, available) : maxHeight;
-
-  popup.style.width = `${width}px`;
-  popup.style.left = `${left}px`;
-  popup.style.maxHeight = `${resolvedHeight}px`;
-  popup.style.top = openAbove ? 'auto' : `${rect.bottom + gap}px`;
-  popup.style.bottom = openAbove ? `${window.innerHeight - rect.top + gap}px` : 'auto';
-  return true;
-}
-
+/**
+ * 可搜索的字体选择器：触发键打开弹层，焦点进入顶部的搜索框（combobox），
+ * 选项经 aria-activedescendant 高亮；定位与浮层栈走 usePopupLayer，选项用 ListboxOption。
+ */
 export function FontPicker({
   kind,
   label,
@@ -117,7 +85,6 @@ export function FontPicker({
   const triggerRef = externalTriggerRef ?? internalTriggerRef;
   const searchInputRef = useRef<HTMLInputElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
 
   const resolvePreviewFont = (fontName: string) =>
@@ -233,6 +200,7 @@ export function FontPicker({
 
   const clampedActiveIndex =
     flatOptions.length === 0 ? -1 : Math.min(Math.max(activeIndex, 0), flatOptions.length - 1);
+  const optionId = (index: number) => `${listId}-opt-${index}`;
 
   const openPopover = () => {
     setQuery('');
@@ -248,6 +216,7 @@ export function FontPicker({
     setOpen(false);
     setQuery('');
     setPointerMode(false);
+    lastPointerRef.current = null;
     if (restoreFocus) {
       triggerRef.current?.focus({ preventScroll: true });
     }
@@ -258,82 +227,28 @@ export function FontPicker({
     closePopover(true);
   };
 
+  // 至少与触发键同宽（最窄 304），右边与触发键对齐；Esc（焦点不在搜索框里时经浮层栈转来）关闭后回到触发键
+  usePopupLayer({
+    open,
+    anchorRef: triggerRef,
+    popupRef,
+    onDismiss: (reason) => closePopover(reason === 'escape'),
+    align: 'end',
+    fit: 'anchor',
+    minWidth: 304,
+    maxHeight: 336,
+  });
+
   useLayoutEffect(() => {
     if (!open) return;
     searchInputRef.current?.focus({ preventScroll: true });
   }, [open]);
 
+  // 键盘移动时让高亮项留在列表可见范围内，只滚列表
   useLayoutEffect(() => {
-    const anchor = triggerRef.current;
-    const popup = popupRef.current;
-    if (!open || !anchor || !popup) return;
-
-    const updatePosition = () => {
-      if (!placeFontPopup(anchor, popup)) {
-        setOpen(false);
-      }
-    };
-    const onScroll = (event: Event) => {
-      if (!(event.target instanceof Node && popup.contains(event.target))) {
-        updatePosition();
-      }
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      if (!popup.contains(target) && !anchor.contains(target)) {
-        closePopover(false);
-      }
-    };
-
-    updatePosition();
-    const resize =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updatePosition) : undefined;
-    resize?.observe(anchor);
-    const visibility =
-      typeof IntersectionObserver !== 'undefined'
-        ? new IntersectionObserver(([entry]) => {
-            if (entry && (!entry.isIntersecting || entry.intersectionRatio === 0)) {
-              setOpen(false);
-            }
-          })
-        : undefined;
-    visibility?.observe(anchor);
-
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', onScroll, true);
-    window.visualViewport?.addEventListener('resize', updatePosition);
-    window.visualViewport?.addEventListener('scroll', updatePosition);
-    document.addEventListener('pointerdown', onPointerDown, true);
-
-    return () => {
-      resize?.disconnect();
-      visibility?.disconnect();
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', onScroll, true);
-      window.visualViewport?.removeEventListener('resize', updatePosition);
-      window.visualViewport?.removeEventListener('scroll', updatePosition);
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      lastPointerRef.current = null;
-    };
-  }, [open]);
-
-  useEffect(() => {
     if (!open || pointerMode || clampedActiveIndex < 0) return;
-    const list = listRef.current;
-    if (!list) return;
-    const activeEl = list.querySelector<HTMLElement>(
-      `[data-option-index="${clampedActiveIndex}"]`,
-    );
-    if (!activeEl) return;
-    const bounds = list.getBoundingClientRect();
-    const item = activeEl.getBoundingClientRect();
-    if (item.top < bounds.top) {
-      list.scrollTop += item.top - bounds.top;
-    } else if (item.bottom > bounds.bottom) {
-      list.scrollTop += item.bottom - bounds.bottom;
-    }
-  }, [clampedActiveIndex, open, pointerMode]);
+    document.getElementById(optionId(clampedActiveIndex))?.scrollIntoView?.({ block: 'nearest' });
+  }, [clampedActiveIndex, open, pointerMode, listId]);
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -347,7 +262,7 @@ export function FontPicker({
   };
 
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+    if (isImeComposingEvent(event.nativeEvent)) {
       event.stopPropagation();
       return;
     }
@@ -378,14 +293,14 @@ export function FontPicker({
         break;
       }
       case 'Escape': {
+        // 有搜索词时也直接关闭弹层，不只清空（preventDefault 让搜索框跳过自己的清空）
         event.preventDefault();
         event.stopPropagation();
         closePopover(true);
         break;
       }
       case 'Tab': {
-        // Restore focus to the in-flow trigger before closing the body portal without
-        // preventDefault(), so native Tab / Shift+Tab continues to the adjacent control.
+        // 弹层挂在 body 上：先把焦点还给触发键再关闭，不 preventDefault，Tab / Shift+Tab 照常走到相邻控件
         triggerRef.current?.focus({ preventScroll: true });
         closePopover(false);
         break;
@@ -393,17 +308,14 @@ export function FontPicker({
     }
   };
 
-  const activeOptionId = clampedActiveIndex >= 0 ? `${listId}-opt-${clampedActiveIndex}` : undefined;
-  const portalTarget =
-    open &&
-    (triggerRef.current?.closest('dialog, [role="dialog"]') ??
-      triggerRef.current?.ownerDocument.body);
+  const activeOptionId = clampedActiveIndex >= 0 ? optionId(clampedActiveIndex) : undefined;
+  const portalTarget = open ? popupPortalTarget(triggerRef.current) : null;
 
   return (
     <>
-      <button
+      <Button
         ref={triggerRef}
-        type="button"
+        size="lg"
         data-testid={`${testId}-trigger`}
         aria-label={label}
         aria-haspopup="listbox"
@@ -414,181 +326,143 @@ export function FontPicker({
           else openPopover();
         }}
         onKeyDown={handleTriggerKeyDown}
-        className="focus-ring inline-flex h-8 min-w-[9.5rem] flex-1 cursor-pointer items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-3 text-left text-13 font-medium text-[var(--text-primary)] shadow-[var(--shadow-control)] transition hover:bg-[var(--bg-elevated)] pointer-coarse:min-h-11 sm:w-52 sm:min-w-0 sm:flex-none forced-colors:border forced-colors:border-[ButtonText]"
+        className="min-w-[9.5rem] flex-1 sm:w-52 sm:min-w-0 sm:flex-none"
       >
         <span
           data-testid={`${testId}-value`}
           style={{ fontFamily: resolvePreviewFont(value) }}
-          className="min-w-0 truncate"
+          className="min-w-0 flex-1 truncate text-left"
         >
           {value}
         </span>
-        <ChevronsUpDown
-          className="size-3.5 shrink-0 text-[var(--text-muted)]"
-          aria-hidden="true"
-        />
-      </button>
+        <ChevronsUpDown aria-hidden="true" />
+      </Button>
 
       {portalTarget &&
         createPortal(
           <div
             ref={popupRef}
             data-testid={`${testId}-popover`}
-            className="fixed z-[var(--z-overlay)] flex flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-xs shadow-lg forced-colors:border-[CanvasText]"
+            // 按下弹层的空白处不让搜索框失焦
+            onMouseDown={(event) => {
+              if (event.target !== searchInputRef.current) event.preventDefault();
+            }}
+            className={listboxPopupClass}
           >
-            <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2">
-              <Search
-                className="size-3.5 shrink-0 text-[var(--text-muted)]"
-                aria-hidden="true"
-              />
-              <input
-                ref={searchInputRef}
-                type="text"
-                role="combobox"
-                data-testid={`${testId}-search`}
-                aria-label={t('settings.general.fontSearchPlaceholder')}
-                aria-autocomplete="list"
-                aria-expanded={open}
-                aria-controls={listId}
-                aria-activedescendant={activeOptionId}
-                autoComplete="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                placeholder={t('settings.general.fontSearchPlaceholder')}
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                  setPointerMode(false);
-                  setActiveIndex(0);
-                }}
-                onKeyDown={handleSearchKeyDown}
-                className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none"
-              />
-              {query && (
-                <button
-                  type="button"
-                  data-testid={`${testId}-clear-search`}
-                  aria-label={t('settings.general.fontClearSearch')}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    setQuery('');
-                    setActiveIndex(0);
-                    searchInputRef.current?.focus({ preventScroll: true });
-                  }}
-                  className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                >
-                  <X className="size-3" aria-hidden="true" />
-                </button>
-              )}
-            </div>
+            {/* 搜索框通到弹层边缘：抵消弹层的 4 内边距 */}
+            <SearchInput
+              ref={searchInputRef}
+              variant="popover"
+              role="combobox"
+              data-testid={`${testId}-search`}
+              aria-label={t('settings.general.fontSearchPlaceholder')}
+              aria-autocomplete="list"
+              aria-expanded={open}
+              aria-controls={listId}
+              aria-activedescendant={activeOptionId}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder={t('settings.general.fontSearchPlaceholder')}
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setPointerMode(false);
+                setActiveIndex(0);
+              }}
+              onKeyDown={handleSearchKeyDown}
+              className="-mx-1 -mt-1 mb-1 shrink-0"
+            />
 
             {loadingSystemFonts && hasSystemFontsBridge && systemFonts.length === 0 && (
-              <div
-                role="status"
-                className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5 text-[0.6875rem] text-[var(--text-muted)]"
-              >
+              <p role="status" className="shrink-0 px-2 py-1.5 text-12 text-[var(--text-muted)]">
                 {t('settings.general.fontLoadingSystem')}
-              </div>
+              </p>
             )}
 
             <div
-              ref={listRef}
               id={listId}
               role="listbox"
               aria-label={label}
-              className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1"
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
             >
               {groups.length === 0 ? (
-                <div
+                <p
                   data-testid={`${testId}-no-matches`}
-                  className="px-3 py-4 text-center text-[0.6875rem] text-[var(--text-muted)]"
+                  className="px-3 py-4 text-center text-12 text-[var(--text-muted)]"
                 >
                   {t('settings.general.fontNoMatches')}
-                </div>
+                </p>
               ) : (
-                groups.map((group) => (
-                  <div key={group.id} className="mb-1 last:mb-0">
-                    <div className="flex items-center justify-between px-2.5 pt-1.5 pb-1 text-[0.625rem] font-semibold tracking-wider uppercase text-[var(--text-muted)]">
-                      <span>{group.label}</span>
-                      {typeof group.count === 'number' && (
-                        <span className="font-mono-code tabular-nums">{group.count}</span>
-                      )}
-                    </div>
-                    {group.options.map((option) => {
-                      const flatIndex = optionIndexById.get(option.id) ?? -1;
-                      const isActive = flatIndex === clampedActiveIndex;
-                      const isSelected =
-                        !option.isCustomAction &&
-                        option.value.toLowerCase() === value.toLowerCase();
-                      return (
-                        <div
-                          key={option.id}
-                          id={`${listId}-opt-${flatIndex}`}
-                          role="option"
-                          aria-selected={isSelected}
-                          data-option-index={flatIndex}
-                          data-font-value={option.value}
-                          data-active={isActive ? 'true' : undefined}
-                          data-testid={
-                            option.isCustomAction ? `${testId}-use-custom` : undefined
-                          }
-                          onPointerMove={(event) => {
-                            if (event.pointerType === 'touch') return;
-                            const prev = lastPointerRef.current;
-                            if (prev?.x === event.clientX && prev.y === event.clientY) return;
-                            lastPointerRef.current = { x: event.clientX, y: event.clientY };
-                            if (flatIndex >= 0 && flatIndex !== clampedActiveIndex) {
-                              setPointerMode(true);
-                              setActiveIndex(flatIndex);
-                            }
-                          }}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => selectFont(option.value)}
-                          className={`flex min-h-11 sm:min-h-8 cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 transition-colors ${
-                            isActive
-                              ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] forced-colors:outline forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]'
-                              : 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/65'
-                          }`}
-                        >
-                          <span
-                            style={
-                              option.isCustomAction
-                                ? undefined
-                                : { fontFamily: resolvePreviewFont(option.value) }
-                            }
-                            className="min-w-0 truncate text-xs font-medium"
-                          >
-                            {option.isCustomAction
-                              ? t('settings.general.fontUseCustom', { name: option.value })
-                              : option.value}
+                groups.map((group) => {
+                  const headingId = `${listId}-${group.id}`;
+                  return (
+                    <div key={group.id} role="group" aria-labelledby={headingId} className="mb-1 last:mb-0">
+                      <div
+                        role="presentation"
+                        className="flex items-center justify-between px-2 pt-1.5 pb-1"
+                      >
+                        <SectionLabel as="span" id={headingId}>
+                          {group.label}
+                        </SectionLabel>
+                        {typeof group.count === 'number' && (
+                          <span className="text-11 tabular-nums text-[var(--text-muted)]">
+                            {group.count}
                           </span>
-
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {option.isDefault && (
-                              <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)]/80 px-1.5 py-0.5 text-[0.625rem] leading-none font-medium text-[var(--text-muted)]">
-                                {t('settings.general.fontDefaultTag')}
+                        )}
+                      </div>
+                      {group.options.map((option) => {
+                        const flatIndex = optionIndexById.get(option.id) ?? -1;
+                        const isSelected =
+                          !option.isCustomAction &&
+                          option.value.toLowerCase() === value.toLowerCase();
+                        return (
+                          <ListboxOption
+                            key={option.id}
+                            id={optionId(flatIndex)}
+                            selected={isSelected}
+                            highlighted={flatIndex === clampedActiveIndex}
+                            data-option-index={flatIndex}
+                            data-font-value={option.value}
+                            data-testid={option.isCustomAction ? `${testId}-use-custom` : undefined}
+                            onPointerMove={(event) => {
+                              if (event.pointerType === 'touch') return;
+                              // 指针没动（列表随键盘滚动时）不抢键盘的高亮
+                              const prev = lastPointerRef.current;
+                              if (prev?.x === event.clientX && prev.y === event.clientY) return;
+                              lastPointerRef.current = { x: event.clientX, y: event.clientY };
+                              if (flatIndex >= 0 && flatIndex !== clampedActiveIndex) {
+                                setPointerMode(true);
+                                setActiveIndex(flatIndex);
+                              }
+                            }}
+                            onClick={() => selectFont(option.value)}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span
+                                data-font-preview=""
+                                style={
+                                  option.isCustomAction
+                                    ? undefined
+                                    : { fontFamily: resolvePreviewFont(option.value) }
+                                }
+                                className="min-w-0 flex-1 truncate"
+                              >
+                                {option.isCustomAction
+                                  ? t('settings.general.fontUseCustom', { name: option.value })
+                                  : option.value}
                               </span>
-                            )}
-                            {!option.isDefault && option.bundled && (
-                              <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)]/80 px-1.5 py-0.5 text-[0.625rem] leading-none font-medium text-[var(--text-muted)]">
-                                {t('settings.general.fontBundledTag')}
-                              </span>
-                            )}
-                            <span className="inline-flex w-3.5 items-center justify-center">
-                              {isSelected && (
-                                <Check
-                                  aria-hidden="true"
-                                  className="size-3.5 text-[var(--accent-fg)]"
-                                  strokeWidth={2.5}
-                                />
+                              {option.isDefault && <Badge>{t('settings.general.fontDefaultTag')}</Badge>}
+                              {!option.isDefault && option.bundled && (
+                                <Badge>{t('settings.general.fontBundledTag')}</Badge>
                               )}
                             </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))
+                          </ListboxOption>
+                        );
+                      })}
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>,

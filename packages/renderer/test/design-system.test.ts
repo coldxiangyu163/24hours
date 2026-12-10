@@ -11,17 +11,7 @@ const SRC = join(__dirname, '..', 'src');
 
 // 临时：ui/settings-foundation 正在改这些文件，合入 main 后补迁到 Button 并删掉对应条目
 // （见 docs/ux-walkthrough.md「待排期改进」）。
-const PENDING = [
-  'components/settings/',
-  'components/layout/SidebarRail.tsx',
-  'components/layout/SidebarMachineSwitcher.tsx',
-  'components/layout/CommandPalette.tsx',
-  'components/layout/DesktopUpdateNotice.tsx',
-  'components/panes/PaneCard.tsx',
-  'components/panes/PanesView.tsx',
-  'components/panes/TerminalView.tsx',
-  'components/common/FontPicker.tsx',
-];
+const PENDING: string[] = [];
 // 组件层与规范页本身可以写按钮配方
 const OWNERS = ['components/ui/', 'design/'];
 

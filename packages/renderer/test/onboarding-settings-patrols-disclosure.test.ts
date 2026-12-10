@@ -234,7 +234,10 @@ describe('Task #84 Part 1: First-run WorkspaceCreatorForm & empty SidebarRail', 
       // Disabling worktree & changing max review rounds appends summaryWorktreeOff & maxReviewRounds
       await click(byId('workspace-customize-toggle'));
       await click(byId('workspace-worktree-toggle'));
-      await fill(byId<HTMLInputElement>('workspace-max-rounds-input'), '4');
+      // 最大评审轮数是步进器（默认 2）：加两次到 4
+      const increaseRounds = byId('workspace-max-rounds-input').querySelector<HTMLButtonElement>('[data-step="increment"]')!;
+      await click(increaseRounds);
+      await click(increaseRounds);
       const summary = byId('workspace-customize-summary').textContent ?? '';
       expect(summary).toContain('my-repo');
       expect(summary).toContain('develop');
@@ -454,7 +457,7 @@ describe('Task #84 Part 3: CommandPalette view scoping & PatrolsView history fil
 
     expect(byId('patrol-runs-list')).toBeTruthy();
     expect(query('patrol-runs-filters')).toBeNull();
-    expect(query('patrol-runs-filter-all')).toBeNull();
+    expect(query('patrol-runs-outcome-filter')).toBeNull();
     expect(query('patrol-runs-patrol-filter')).toBeNull();
 
     // Once runs exist, filter controls appear; filtering to an outcome with 0 matches shows Reset filters
@@ -462,7 +465,7 @@ describe('Task #84 Part 3: CommandPalette view scoping & PatrolsView history fil
       useAppStore.setState({ recentPatrolRuns: [makePatrolRun('run-1', 'quiet')] });
     });
     expect(byId('patrol-runs-filters')).toBeTruthy();
-    await click(byId('patrol-runs-filter-error'));
+    await click(byId('patrol-runs-outcome-filter').querySelector<HTMLElement>('[data-value="error"]')!);
     const resetBtn = Array.from(byId('patrol-runs-list').querySelectorAll<HTMLButtonElement>('button')).find(
       (btn) => btn.textContent?.includes(translate('en', 'patrols.runs.resetFilters')),
     );

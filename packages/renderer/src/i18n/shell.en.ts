@@ -106,6 +106,7 @@ export const SHELL_EN = {
   'topbar.tabsUngroupedToast': 'Split panes into individual focus tabs',
   'topbar.tabsGroupedToast': 'Grouped panes into Main & Review tabs',
   'topbar.tabRenamedToast': 'Renamed tab to “{name}”',
+  'topbar.renameTabAria': 'Rename tab “{name}”',
   'topbar.compare': 'Compare',
   'topbar.compareTitle': 'Compare another pane side-by-side (50/50)',
   'topbar.compareChangeTitle': 'Change side-by-side compare pane',
@@ -128,7 +129,6 @@ export const SHELL_EN = {
   'palette.shortcutsAbout': 'Keyboard Shortcuts & About',
   'palette.shortcutsAboutSubtitle': 'Hotkeys, terminal bindings & version',
   'palette.placeholder': 'Type a command, task (#seq), view, workspace, or pane...',
-  'palette.clearSearch': 'Clear search',
   'palette.noMatches': 'No matching commands for “{query}”.',
   'palette.category.views': 'Views',
   'palette.category.tasks': 'Tasks',
@@ -186,7 +186,6 @@ export const SHELL_EN = {
   'palette.taskArchivedTag': 'archived',
 
   // Shortcuts & About modal
-  'shortcuts.closeAria': 'Close Keyboard Shortcuts & About',
   'shortcuts.electronDesktop': 'Desktop App',
   'shortcuts.electronDesktopWithVersions': 'Desktop App · {versions}',
   'shortcuts.webBrowser': 'Web Browser',
@@ -236,7 +235,6 @@ export const SHELL_EN = {
   'newWorkspace.modalTitle': 'Create Workspace',
   'newWorkspace.modalSubtitle':
     'Pick a local Git repository and choose who writes code and who reviews changes.',
-  'newWorkspace.closeModal': 'Close modal',
   'newWorkspace.directoryPickerCancelled': 'Directory picker cancelled',
   'newWorkspace.errDirNotFound': 'Directory does not exist.',
   'newWorkspace.errNotGitRepo': 'Directory is not a valid Git repository.',
@@ -361,6 +359,7 @@ export const SHELL_EN = {
   'alerts.unreadCount': '{count} unread',
   'alerts.filterAll': 'All',
   'alerts.filterUnread': 'Unread',
+  'alerts.filterAria': 'Filter alerts',
   'alerts.filterEmptyUnread': 'All caught up — no unread alerts.',
   'alerts.ackAll': 'Ack all',
   'alerts.closeAria': 'Close alerts',
@@ -450,7 +449,6 @@ export const SHELL_EN = {
   // Add / Edit Machine Modal
   'machines.modal.addTitle': 'Add Remote Machine',
   'machines.modal.editTitle': 'Edit Machine · {name}',
-  'machines.modal.closeAria': 'Close add machine dialog',
   'machines.modal.tabSsh': 'SSH Host',
   'machines.modal.tabHttp': 'Custom HTTP Endpoint',
   'machines.modal.sshIntro':

@@ -1,6 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
 import {
-  AlertCircle,
   Check,
   ChevronRight,
   Copy,
@@ -22,7 +21,6 @@ import {
   LOCAL_MACHINE_ID,
   formatMachineErrorGuidance,
   getMachineDisplayName,
-  getMachineStatusDotClass,
   getMachineStatusLabel,
   getMachineTargetSummary,
   hasDesktopMachinesBridge,
@@ -31,16 +29,56 @@ import {
   resolveEffectiveMachineStatus,
 } from '../../utils/machines';
 import type { MachineKind, MachineProfile } from '../../vite-env';
+import type { EffectiveMachineIndicatorStatus } from '../../utils/machines';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { Badge, StatusDot, type StatusDotTone } from '../ui/badge';
+import { Button } from '../ui/button';
+import { cardClass } from '../ui/card';
+import { Field } from '../ui/field';
+import { Input } from '../ui/input';
+import { Notice } from '../ui/notice';
+import { PageHeader, SectionLabel } from '../ui/page-header';
+import { Tooltip } from '../ui/tooltip';
 import { useSettingsDraftGuard } from './useSettingsDraftGuard';
 import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
 
 const LAN_DAEMON_COMMAND =
   'TWENTYFOUR_HOST=0.0.0.0 TWENTYFOUR_AUTH_TOKEN=<secret> node packages/daemon/dist/index.js';
 
-const INPUT_CLASS =
-  'font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/20';
+/** 连接状态的语气：已连接 ok，连接与重连中 warn，出错 danger。 */
+function machineStatusTone(status: EffectiveMachineIndicatorStatus): StatusDotTone {
+  switch (status) {
+    case 'connected':
+      return 'ok';
+    case 'connecting':
+    case 'reconnecting':
+      return 'warn';
+    case 'error':
+      return 'danger';
+  }
+}
+
+/** 连接状态胶囊：已连接用中性底，只靠圆点表达；连接中、出错连文字一起着色。 */
+function ConnectionStatusBadge({ tone, children }: { tone: StatusDotTone; children: string }) {
+  return (
+    <Badge data-testid="daemon-connection-status" role="status" tone={tone === 'ok' ? 'neutral' : tone}>
+      <StatusDot tone={tone} className={tone === 'warn' ? 'animate-pulse' : undefined} />
+      <span>{children}</span>
+    </Badge>
+  );
+}
+
+/** 复制服务地址：复制成功后两秒内显示对勾和「已复制」；失败由调用方弹提示。 */
+function CopyEndpointButton({ copied, onCopy }: { copied: boolean; onCopy: () => void }) {
+  const { t } = useI18n();
+  return (
+    <Button data-testid="copy-base-url" data-copied={copied ? 'true' : 'false'} onClick={onCopy}>
+      {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+      <span>{copied ? t('settings.daemon.copied') : t('settings.daemon.copyBaseUrl')}</span>
+    </Button>
+  );
+}
 
 function isLoopbackUrl(rawUrl: string): boolean {
   try {
@@ -93,12 +131,13 @@ function LoopbackDisclosure({ daemonUrl }: { daemonUrl: string }) {
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+        className="focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-sm text-12 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
       >
-        <Info className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+        <Info aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
         <span>{t('settings.daemon.loopbackToggle')}</span>
         <ChevronRight
-          className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
+          aria-hidden="true"
+          className={`size-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
             open ? 'rotate-90' : ''
           }`}
         />
@@ -106,18 +145,18 @@ function LoopbackDisclosure({ daemonUrl }: { daemonUrl: string }) {
 
       {open && (
         <div className="mt-2.5 space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-3">
-          <p className="text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+          <p className="text-12 text-[var(--text-muted)]">
             {t('settings.daemon.loopbackDesc', { url: daemonUrl })}
           </p>
           <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
-            <code className="font-mono-code min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[0.6875rem] text-[var(--text-primary)]">
+            <code className="font-mono-code min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-12 text-[var(--text-primary)]">
               {LAN_DAEMON_COMMAND}
             </code>
             <CopyButton
               text={LAN_DAEMON_COMMAND}
               label={t('settings.daemon.copy')}
               copiedLabel={t('settings.daemon.copied')}
-              size="xs"
+              size="sm"
               variant="secondary"
             />
           </div>
@@ -142,26 +181,23 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
         aria-expanded={diagnosticsOpen}
         aria-controls={diagnosticsPanelId}
         onClick={() => setDiagnosticsOpen((prev) => !prev)}
-        className={`focus-ring-inset flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)] ${
+        className={`focus-ring-inset flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)] ${
           diagnosticsOpen ? 'rounded-t-xl' : 'rounded-xl'
         }`}
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <ChevronRight
             aria-hidden="true"
-            className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
+            className={`size-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
               diagnosticsOpen ? 'rotate-90' : ''
             }`}
           />
           <span>{t('settings.daemon.diagnosticsCardTitle')}</span>
         </span>
         {health.ptyReady === false && (
-          <span
-            data-testid="daemon-diagnostics-pty-status"
-            className="font-mono-code shrink-0 rounded border border-rose-500/30 bg-rose-500/10 px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-600 dark:text-rose-400"
-          >
+          <Badge tone="danger" data-testid="daemon-diagnostics-pty-status">
             {t('settings.daemon.ptyOff')}
-          </span>
+          </Badge>
         )}
       </button>
 
@@ -169,10 +205,10 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
         <div
           id={diagnosticsPanelId}
           data-testid="daemon-diagnostics-panel"
-          className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-[var(--border-subtle)] px-4 py-3.5 text-xs @[31rem]:grid-cols-4"
+          className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-[var(--border-subtle)] px-4 py-3.5 text-12 @[31rem]:grid-cols-4"
         >
           <div className="min-w-0">
-            <div className="text-[0.6875rem] text-[var(--text-muted)]">
+            <div className="text-12 text-[var(--text-muted)]">
               {t('settings.daemon.diagPlatform')}
             </div>
             <div className="font-mono-code tabular-nums mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
@@ -181,7 +217,7 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
           </div>
 
           <div className="min-w-0">
-            <div className="text-[0.6875rem] text-[var(--text-muted)]">
+            <div className="text-12 text-[var(--text-muted)]">
               {t('settings.daemon.diagStoragePty')}
             </div>
             <div className="font-mono-code tabular-nums mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
@@ -191,7 +227,7 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
           </div>
 
           <div className="min-w-0">
-            <div className="text-[0.6875rem] text-[var(--text-muted)]">
+            <div className="text-12 text-[var(--text-muted)]">
               {t('settings.daemon.diagPidUptime')}
             </div>
             <div className="font-mono-code tabular-nums mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
@@ -200,7 +236,7 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
           </div>
 
           <div className="min-w-0">
-            <div className="text-[0.6875rem] text-[var(--text-muted)]">
+            <div className="text-12 text-[var(--text-muted)]">
               {t('settings.daemon.diagClient')}
             </div>
             <div className="font-mono-code mt-0.5 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
@@ -264,7 +300,7 @@ function DesktopMachinesSection() {
   });
 
   const statusLabel = getMachineStatusLabel(effectiveStatus, reconnectAttempt, t);
-  const dotClass = getMachineStatusDotClass(effectiveStatus);
+  const statusTone = machineStatusTone(effectiveStatus);
   const apiEndpointUrl = daemonUrl || machineRuntime.resolvedUrl || '';
   const isLocalLoopback =
     activeMachine.kind === 'local' &&
@@ -313,54 +349,26 @@ function DesktopMachinesSection() {
       data-testid="daemon-connection-section"
       className="@container space-y-5"
     >
-      {/* Header */}
-      <div className="min-w-0">
-        <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
-          {t('settings.tab.daemon')}
-        </h3>
-        <p className="mt-1 text-xs text-[var(--text-muted)]">
-          {t('machines.sectionSubtitle')}
-        </p>
-      </div>
+      <PageHeader title={t('settings.tab.daemon')} subtitle={t('machines.sectionSubtitle')} />
 
       <div className={settingsToolbarClass}>
         <div className={settingsToolbarEndClass}>
-          <span
-            data-testid="daemon-connection-status"
-            role="status"
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium"
-          >
-            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} />
-            <span
-              className={
-                effectiveStatus === 'connected'
-                  ? 'text-[var(--text-secondary)]'
-                  : effectiveStatus === 'error'
-                    ? 'text-rose-600 dark:text-rose-400'
-                    : 'text-amber-600 dark:text-amber-400'
-              }
-            >
-              {statusLabel}
-            </span>
-          </span>
+          <ConnectionStatusBadge tone={statusTone}>{statusLabel}</ConnectionStatusBadge>
 
-          <button
-            type="button"
+          <Button
+            variant="tinted"
             data-testid="add-machine-button"
             onClick={() => openAddMachineModal(null)}
-            className="focus-ring inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-transparent bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 forced-colors:border-[ButtonText] sm:min-h-7"
           >
-            <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+            <Plus aria-hidden="true" />
             <span>{t('machines.addRemote')}</span>
-          </button>
+          </Button>
         </div>
       </div>
 
       {/* Card 1: Active Machine Status & Resolved API Endpoint */}
       <div className="space-y-2">
-        <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
-          {t('machines.activeCardTitle')}
-        </h4>
+        <SectionLabel className="px-0.5">{t('machines.activeCardTitle')}</SectionLabel>
         <div
           data-testid="active-machine-card"
           className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
@@ -372,16 +380,14 @@ function DesktopMachinesSection() {
               </div>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                  <span className="truncate text-14 font-semibold text-[var(--text-primary)]">
                     {activeDisplayName}
                   </span>
                   {activeMachine.kind !== 'local' && (
-                    <span className="font-mono-code shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
-                      {t(`machines.kind.${activeMachine.kind}`)}
-                    </span>
+                    <Badge>{t(`machines.kind.${activeMachine.kind}`)}</Badge>
                   )}
                 </div>
-                <div className="font-mono-code mt-0.5 truncate text-[0.6875rem] text-[var(--text-muted)]">
+                <div className="font-mono-code mt-0.5 truncate text-12 text-[var(--text-muted)]">
                   {getMachineTargetSummary(activeMachine, t)}
                 </div>
               </div>
@@ -389,54 +395,44 @@ function DesktopMachinesSection() {
 
             {showRecoveryActions && (
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
+                <Button
                   data-testid="machine-reconnect-button"
                   disabled={machineSwitching}
                   onClick={() => void reconnectMachine()}
-                  className="focus-ring inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-7"
                 >
                   {machineSwitching ? (
-                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                    <Loader2 className="animate-spin" aria-hidden="true" />
                   ) : (
-                    <RefreshCw className="size-3.5" aria-hidden="true" />
+                    <RefreshCw aria-hidden="true" />
                   )}
                   <span>{t('machines.reconnectNow')}</span>
-                </button>
+                </Button>
                 {activeMachine.kind !== 'local' && !remoteEnvOverride && (
-                  <button
-                    type="button"
+                  <Button
                     data-testid="machine-switch-local-button"
                     disabled={machineSwitching}
                     onClick={() => void selectMachine(LOCAL_MACHINE_ID)}
-                    className="focus-ring inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-7"
                   >
-                    <Monitor className="size-3.5" aria-hidden="true" />
+                    <Monitor aria-hidden="true" />
                     <span>{t('machines.switchToLocal')}</span>
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
           </div>
 
           {errorGuidance && (
-            <div
-              role="alert"
-              data-testid="active-machine-error"
-              data-error-code={machineRuntime.errorCode ?? ''}
-              className="bg-rose-500/6 px-4 py-3 text-xs text-rose-700 dark:text-rose-300"
-            >
-              <div className="flex items-start gap-2">
-                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                <div className="min-w-0 space-y-0.5">
-                  <div className="font-medium [overflow-wrap:anywhere]">{errorGuidance.title}</div>
-                  {errorGuidance.detail && errorGuidance.detail !== errorGuidance.title && (
-                    <div className="font-mono-code text-[0.6875rem] opacity-85 [overflow-wrap:anywhere]">
-                      {errorGuidance.detail}
-                    </div>
-                  )}
-                </div>
-              </div>
+            <div className="px-4 py-3">
+              <Notice
+                tone="danger"
+                data-testid="active-machine-error"
+                data-error-code={machineRuntime.errorCode ?? ''}
+                title={<span className="[overflow-wrap:anywhere]">{errorGuidance.title}</span>}
+              >
+                {errorGuidance.detail && errorGuidance.detail !== errorGuidance.title && (
+                  <p className="font-mono-code [overflow-wrap:anywhere]">{errorGuidance.detail}</p>
+                )}
+              </Notice>
             </div>
           )}
 
@@ -444,34 +440,15 @@ function DesktopMachinesSection() {
             <div className="px-4 py-3.5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0 flex-[1_1_13rem]">
-                  <div className="text-[0.6875rem] font-medium text-[var(--text-muted)]">
+                  <div className="text-12 font-medium text-[var(--text-muted)]">
                     {t('settings.daemon.apiEndpoint')}
                   </div>
-                  <code className="font-mono-code mt-0.5 block text-xs [overflow-wrap:anywhere] text-[var(--text-primary)]">
+                  <code className="font-mono-code mt-0.5 block text-12 [overflow-wrap:anywhere] text-[var(--text-primary)]">
                     {apiEndpointUrl}
                   </code>
                 </div>
 
-                <button
-                  type="button"
-                  data-testid="copy-base-url"
-                  data-copied={baseCopy.copied ? 'true' : 'false'}
-                  onClick={() => void handleCopyEndpoint()}
-                  className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
-                    baseCopy.copied
-                      ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                      : 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]'
-                  }`}
-                >
-                  {baseCopy.copied ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  <span>
-                    {baseCopy.copied ? t('settings.daemon.copied') : t('settings.daemon.copyBaseUrl')}
-                  </span>
-                </button>
+                <CopyEndpointButton copied={baseCopy.copied} onCopy={() => void handleCopyEndpoint()} />
               </div>
             </div>
           )}
@@ -482,9 +459,7 @@ function DesktopMachinesSection() {
 
       {/* Card 2: Saved Machines List */}
       <div className="space-y-2">
-        <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
-          {t('machines.savedListTitle')}
-        </h4>
+        <SectionLabel className="px-0.5">{t('machines.savedListTitle')}</SectionLabel>
         <div
           data-testid="saved-machines-card"
           className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
@@ -503,27 +478,24 @@ function DesktopMachinesSection() {
                   <MachineKindIcon
                     kind={machine.kind}
                     className={`size-4 shrink-0 ${
-                      isActive ? 'text-[var(--accent-fg)]' : 'text-[var(--text-muted)]'
+                      isActive ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
                     }`}
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="truncate text-xs font-medium text-[var(--text-primary)]">
+                      <span className="truncate text-12 font-medium text-[var(--text-primary)]">
                         {name}
                       </span>
-                      {machine.kind !== 'local' && (
-                        <span className="font-mono-code shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
-                          {t(`machines.kind.${machine.kind}`)}
-                        </span>
-                      )}
+                      {machine.kind !== 'local' && <Badge>{t(`machines.kind.${machine.kind}`)}</Badge>}
                       {isActive && (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[0.625rem] font-medium text-[var(--accent-fg)]">
-                          <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
+                        // 当前机器是选中态，用中性徽标；圆点表达连接状态
+                        <Badge>
+                          <StatusDot tone={statusTone} />
                           <span>{t('machines.activeBadge')}</span>
-                        </span>
+                        </Badge>
                       )}
                     </div>
-                    <div className="font-mono-code mt-0.5 truncate text-[0.6875rem] text-[var(--text-faint)]">
+                    <div className="font-mono-code mt-0.5 truncate text-12 text-[var(--text-faint)]">
                       {getMachineTargetSummary(machine, t)}
                     </div>
                   </div>
@@ -531,41 +503,40 @@ function DesktopMachinesSection() {
 
                 <div className="flex shrink-0 items-center gap-1.5">
                   {!isActive && (
-                    <button
-                      type="button"
+                    <Button
                       data-testid={`machine-connect-${machine.id}`}
                       disabled={machineSwitching}
                       onClick={() => void selectMachine(machine.id)}
-                      className="focus-ring inline-flex min-h-9 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-7"
                     >
                       {t('machines.connectAction')}
-                    </button>
+                    </Button>
                   )}
 
                   {!isLocalSlot && (
                     <>
-                      <button
-                        type="button"
-                        data-testid={`machine-edit-${machine.id}`}
-                        aria-label={t('machines.editMachineAria', { name })}
-                        title={t('machines.editAction')}
-                        disabled={machineSwitching}
-                        onClick={() => openAddMachineModal(machine)}
-                        className="focus-ring inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-muted)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-7 sm:min-w-7"
-                      >
-                        <Pencil className="size-3.5" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`machine-remove-${machine.id}`}
-                        aria-label={t('machines.removeMachineAria', { name })}
-                        title={t('machines.removeAction')}
-                        disabled={machineSwitching}
-                        onClick={() => setPendingRemove(machine)}
-                        className="focus-ring inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-muted)] transition hover:border-rose-500/35 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-7 sm:min-w-7"
-                      >
-                        <Trash2 className="size-3.5" aria-hidden="true" />
-                      </button>
+                      <Tooltip content={t('machines.editAction')}>
+                        <Button
+                          iconOnly
+                          data-testid={`machine-edit-${machine.id}`}
+                          aria-label={t('machines.editMachineAria', { name })}
+                          disabled={machineSwitching}
+                          onClick={() => openAddMachineModal(machine)}
+                        >
+                          <Pencil aria-hidden="true" />
+                        </Button>
+                      </Tooltip>
+                      <Tooltip content={t('machines.removeAction')}>
+                        <Button
+                          variant="danger"
+                          iconOnly
+                          data-testid={`machine-remove-${machine.id}`}
+                          aria-label={t('machines.removeMachineAria', { name })}
+                          disabled={machineSwitching}
+                          onClick={() => setPendingRemove(machine)}
+                        >
+                          <Trash2 aria-hidden="true" />
+                        </Button>
+                      </Tooltip>
                     </>
                   )}
                 </div>
@@ -574,7 +545,7 @@ function DesktopMachinesSection() {
           })}
 
           {machineList.length <= 1 && (
-            <div className="px-4 py-3 text-[0.6875rem] text-[var(--text-muted)]">
+            <div className="px-4 py-3 text-12 text-[var(--text-muted)]">
               {t('machines.savedEmptyHint')}
             </div>
           )}
@@ -693,87 +664,34 @@ function BrowserEndpointSection() {
       data-testid="daemon-connection-section"
       className="@container space-y-5"
     >
-      <div className="min-w-0">
-        <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
-          {t('settings.tab.daemon')}
-        </h3>
-        <p className="mt-1 text-xs text-[var(--text-muted)]">
-          {t('settings.daemon.subtitle')}
-        </p>
-      </div>
+      <PageHeader title={t('settings.tab.daemon')} subtitle={t('settings.daemon.subtitle')} />
 
       <div className={settingsToolbarClass}>
         <div className={settingsToolbarEndClass}>
-          <span
-            data-testid="daemon-connection-status"
-            role="status"
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium"
-          >
-            <span
-              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                isOnline && isWsLive
-                  ? 'bg-emerald-500'
-                  : isOnline
-                    ? 'bg-amber-500 animate-pulse'
-                    : 'bg-rose-500'
-              }`}
-            />
-            <span
-              className={
-                isOnline && isWsLive
-                  ? 'text-[var(--text-secondary)]'
-                  : isOnline
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-rose-600 dark:text-rose-400'
-              }
-            >
-              {isOnline
-                ? t('settings.daemon.connected', { status: wsStatusLabel })
-                : t('settings.daemon.disconnected')}
-            </span>
-          </span>
+          <ConnectionStatusBadge tone={isOnline && isWsLive ? 'ok' : isOnline ? 'warn' : 'danger'}>
+            {isOnline
+              ? t('settings.daemon.connected', { status: wsStatusLabel })
+              : t('settings.daemon.disconnected')}
+          </ConnectionStatusBadge>
         </div>
       </div>
 
       {/* Card 1: Local / Remote Daemon API Endpoint + Collapsible Loopback Disclosure */}
       <div className="space-y-2">
-        <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
-          {t('settings.daemon.remoteAccessCardTitle')}
-        </h4>
+        <SectionLabel className="px-0.5">{t('settings.daemon.remoteAccessCardTitle')}</SectionLabel>
         <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
           <div className="px-4 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-[1_1_13rem]">
-                <div className="text-[0.6875rem] font-medium text-[var(--text-muted)]">
+                <div className="text-12 font-medium text-[var(--text-muted)]">
                   {t('settings.daemon.apiEndpoint')}
                 </div>
-                <code className="font-mono-code mt-0.5 block text-xs [overflow-wrap:anywhere] text-[var(--text-primary)]">
+                <code className="font-mono-code mt-0.5 block text-12 [overflow-wrap:anywhere] text-[var(--text-primary)]">
                   {apiEndpointUrl}
                 </code>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="copy-base-url"
-                  data-copied={baseCopy.copied ? 'true' : 'false'}
-                  onClick={() => void handleCopyEndpoint()}
-                  className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 ${
-                    baseCopy.copied
-                      ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                      : 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]'
-                  }`}
-                >
-                  {baseCopy.copied ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  <span>
-                    {baseCopy.copied ? t('settings.daemon.copied') : t('settings.daemon.copyBaseUrl')}
-                  </span>
-                </button>
-              </div>
+              <CopyEndpointButton copied={baseCopy.copied} onCopy={() => void handleCopyEndpoint()} />
             </div>
           </div>
 
@@ -783,21 +701,16 @@ function BrowserEndpointSection() {
 
       {/* Card 2: Target Daemon Switcher */}
       <div className="space-y-2">
-        <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
-          {t('settings.daemon.targetCardTitle')}
-        </h4>
+        <SectionLabel className="px-0.5">{t('settings.daemon.targetCardTitle')}</SectionLabel>
         <form
           onSubmit={handleConnect}
           noValidate
           aria-busy={switching}
-          className="grid grid-cols-1 gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 @[31rem]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto]"
+          className={cardClass({}, 'grid grid-cols-1 gap-3 @[31rem]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto]')}
         >
-          <div className="min-w-0">
-            <label htmlFor="daemon-target-url" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              {t('settings.daemon.urlLabelElectron')}
-            </label>
-            <input
-              id="daemon-target-url"
+          <Field label={t('settings.daemon.urlLabelElectron')} id="daemon-target-url" className="min-w-0">
+            <Input
+              size="lg"
               ref={urlRef}
               required
               disabled={switching}
@@ -811,16 +724,18 @@ function BrowserEndpointSection() {
                 setConnectError(null);
               }}
               placeholder={DEFAULT_DAEMON_URL}
-              className={INPUT_CLASS}
+              className="font-mono-code"
             />
-          </div>
+          </Field>
 
-          <div className="min-w-0">
-            <label htmlFor="daemon-target-token" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              {t('settings.daemon.tokenLabel')}
-            </label>
-            <input
-              id="daemon-target-token"
+          <Field
+            label={t('settings.daemon.tokenLabel')}
+            id="daemon-target-token"
+            description={!sameOrigin && origin && authToken ? t('settings.daemon.newHostToken') : undefined}
+            className="min-w-0"
+          >
+            <Input
+              size="lg"
               disabled={switching}
               autoComplete="off"
               aria-describedby={connectError ? 'daemon-connect-error' : undefined}
@@ -831,31 +746,28 @@ function BrowserEndpointSection() {
                 setConnectError(null);
               }}
               placeholder={t('settings.daemon.tokenPlaceholder')}
-              className={INPUT_CLASS}
             />
-            {!sameOrigin && origin && authToken && (
-              <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
-                {t('settings.daemon.newHostToken')}
-              </p>
-            )}
-          </div>
+          </Field>
 
           <div className="flex items-end">
-            <button
+            <Button
+              variant="tinted"
+              size="lg"
               type="submit"
               data-testid="daemon-connect-button"
               disabled={switching || alreadyConnected}
-              className="h-[1.875rem] w-full cursor-pointer whitespace-nowrap rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-4 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50 @[31rem]:w-auto @[31rem]:min-w-[6rem]"
+              className="w-full @[31rem]:w-auto @[31rem]:min-w-[6rem]"
             >
               {switching
                 ? t('settings.daemon.connecting')
                 : alreadyConnected
                   ? t('settings.daemon.alreadyConnected')
                   : t('settings.daemon.connect')}
-            </button>
+            </Button>
           </div>
+          {/* 连接失败可能是地址也可能是令牌，错误放在整张表单下面，两个输入框都关联它 */}
           {connectError && (
-            <p id="daemon-connect-error" role="alert" className="col-span-full text-xs [overflow-wrap:anywhere] text-rose-600 dark:text-rose-400">
+            <p id="daemon-connect-error" role="alert" className="col-span-full text-12 [overflow-wrap:anywhere] text-[var(--danger-fg)]">
               {connectError}
             </p>
           )}

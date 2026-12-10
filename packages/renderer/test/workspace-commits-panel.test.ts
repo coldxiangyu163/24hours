@@ -169,6 +169,13 @@ describe('WorkspaceCommitsPanel', () => {
     await act(async () => get(id).click());
   }
 
+  /** 分支范围是 SegmentedControl 单选组，按 data-value 取选项 */
+  function scopeOption(value: 'head' | 'default') {
+    const el = host.querySelector<HTMLButtonElement>(`[data-testid="commits-scope"] [data-value="${value}"]`);
+    if (!el) throw new Error(`Missing commits scope option ${value}`);
+    return el;
+  }
+
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.spyOn(apiClient, 'getWorkspaceGitCommits').mockImplementation(listCommits.mockReset());
@@ -389,11 +396,13 @@ describe('WorkspaceCommitsPanel', () => {
     getDetail.mockReturnValueOnce(pendingDetail.promise);
 
     await render();
-    expect(get('commits-scope-head').textContent).toBe('当前分支');
-    expect(get('commits-scope-default').textContent).toBe('主分支');
+    expect(scopeOption('head').textContent).toBe('当前分支');
+    expect(scopeOption('default').textContent).toBe('主分支');
+    expect(scopeOption('head').getAttribute('aria-checked')).toBe('true');
 
     // Switch scope while head request is still pending -> aborts head request
-    await click('commits-scope-default');
+    await act(async () => scopeOption('default').click());
+    expect(scopeOption('default').getAttribute('aria-checked')).toBe('true');
     expect(listCommits.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
     expect(listCommits.mock.calls[1]?.[1]?.scope).toBe('default');
 
@@ -549,9 +558,10 @@ describe('WorkspaceCommitsPanel', () => {
     await render();
     expect(get('commits-stats-unavailable').textContent).toContain('partial clone');
 
-    // Verify mobile 44px touch-target classes on scope toggles
-    expect(get('commits-scope-head').className).toContain('max-lg:min-h-[44px]');
-    expect(get('commits-scope-default').className).toContain('max-lg:min-h-[44px]');
+    // 范围切换是 SegmentedControl 单选组：触屏 44 的点击区由组件统一提供
+    expect(get('commits-scope').getAttribute('role')).toBe('radiogroup');
+    expect(scopeOption('head').getAttribute('role')).toBe('radio');
+    expect(scopeOption('default').getAttribute('role')).toBe('radio');
 
     // Open shallow boundary commit -> shows shallow_boundary banner, suppresses "No changed files"
     await click(`commit-item-${sha1}`);

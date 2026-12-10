@@ -78,6 +78,22 @@ describe('patrol workflows', () => {
     return act(async () => { button(id).click(); });
   }
 
+  /** 弹窗右上角的关闭键由 DialogHeader 渲染，按名称找 */
+  function inspectorClose() {
+    return host.querySelector<HTMLButtonElement>('[data-testid="patrol-output-modal"] [data-dialog-header] button[aria-label="Close"]')!;
+  }
+
+  function closeInspector() {
+    return act(async () => { inspectorClose().click(); });
+  }
+
+  /** 运行记录的结果筛选是分段切换，按选项的 data-value 点 */
+  function filterRuns(outcome: string) {
+    return act(async () => {
+      host.querySelector<HTMLButtonElement>(`[data-testid="patrol-runs-outcome-filter"] [data-value="${outcome}"]`)!.click();
+    });
+  }
+
   it('focuses invalid fields and preserves the new patrol draft through workspace updates and a failed save', async () => {
     const create = vi.spyOn(apiClient, 'createPatrol')
       .mockRejectedValueOnce(new Error('Connection interrupted'))
@@ -140,9 +156,11 @@ describe('patrol workflows', () => {
     const opener = button('patrol-run-view-old');
     opener.focus();
     await click('patrol-run-view-old');
-    expect(document.activeElement).toBe(button('patrol-output-close'));
+    // 打开后焦点进入弹窗本身（DialogHeader 的关闭键不接受 ref，没法指定为初始焦点）
+    expect(document.activeElement).toBe(button('patrol-output-modal'));
+    expect(inspectorClose()).not.toBeNull();
     await act(async () => {
-      button('patrol-output-close').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
     });
     expect(document.activeElement).toBe(button('patrol-output-rerun'));
     await click('patrol-output-rerun');
@@ -180,16 +198,16 @@ describe('patrol workflows', () => {
     await click('patrol-run-view-success');
     expect(host.querySelector('[role="dialog"]')?.textContent).toContain('HTTP 200');
     expect(button('patrol-output-copy').disabled).toBe(true);
-    await click('patrol-output-close');
-    await click('patrol-runs-filter-error');
+    await closeInspector();
+    await filterRuns('error');
     expect(host.querySelectorAll('tbody tr')).toHaveLength(1);
     expect(host.querySelector('tbody')?.textContent).toContain('HTTP 503');
     expect(host.querySelector('tbody')?.textContent).toContain('Original wake target unavailable');
     expect(host.querySelector('[data-testid="patrol-run-pane-error"]')).toBeNull();
     await click('patrol-run-view-error');
     expect(host.querySelector('[data-testid="patrol-inspector-jump-pane"]')).toBeNull();
-    await click('patrol-output-close');
-    await click('patrol-runs-filter-skipped');
+    await closeInspector();
+    await filterRuns('skipped');
     expect(host.querySelectorAll('tbody tr')).toHaveLength(1);
     await click('patrol-run-view-busy');
     expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Reason for skipping');

@@ -1,8 +1,14 @@
 import { useState } from 'react';
-import { ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { RepoConfigTrustSummary } from '@24hours/shared';
 import { translate, useI18n, type Locale } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { Button } from '../ui/button';
+import { Banner } from '../ui/notice';
+
+// 标题里的主机名、配置路径：等宽小标签
+const CODE_CHIP_CLASS =
+  'font-mono-code rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-11 font-normal';
 
 export function formatPausedRepoConfigFields(
   summary: RepoConfigTrustSummary,
@@ -58,40 +64,36 @@ export function InsecureNetworkBanner() {
   );
 
   return (
-    <div
+    <Banner
       data-testid="insecure-network-banner"
-      role="alert"
-      className="shrink-0 border-b border-[var(--border-subtle)] border-l-2 border-l-rose-500 bg-[var(--bg-surface)] px-3.5 py-2 text-xs text-[var(--text-primary)]"
+      tone="danger"
+      icon={<ShieldAlert />}
+      className="shrink-0"
+      title={
+        <>
+          {t('banners.insecureTitlePrefix')}
+          <code className={CODE_CHIP_CLASS}>{host}</code>
+          {t('banners.insecureTitleMiddle')}
+          <code className="font-mono-code text-11">TWENTYFOUR_AUTH_TOKEN</code>
+          {t('banners.insecureTitleSuffix')}
+        </>
+      }
     >
-      <div className="flex items-start gap-2.5">
-        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="font-semibold text-[var(--text-primary)]">
-            {t('banners.insecureTitlePrefix')}
-            <code className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.6875rem]">
-              {host}
-            </code>
-            {t('banners.insecureTitleMiddle')}
-            <code className="font-mono-code text-[0.6875rem]">TWENTYFOUR_AUTH_TOKEN</code>
-            {t('banners.insecureTitleSuffix')}
-          </div>
-          <p className="text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]">
-            {t('banners.insecureBodyPrefix')}
-            <code className="font-mono-code">TWENTYFOUR_AUTH_TOKEN</code>
-            {t('banners.insecureBodyMiddle')}
-            <code className="font-mono-code">127.0.0.1</code>
-            {t('banners.insecureBodySuffix')}
-          </p>
-          {warnings.length > 0 && (
-            <ul className="list-disc space-y-0.5 pl-4 text-[0.6875rem] text-[var(--text-secondary)]">
-              {warnings.map((warning, idx) => (
-                <li key={idx}>{warning}</li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </div>
-    </div>
+      <p>
+        {t('banners.insecureBodyPrefix')}
+        <code className="font-mono-code">TWENTYFOUR_AUTH_TOKEN</code>
+        {t('banners.insecureBodyMiddle')}
+        <code className="font-mono-code">127.0.0.1</code>
+        {t('banners.insecureBodySuffix')}
+      </p>
+      {warnings.length > 0 && (
+        <ul className="mt-1 list-disc space-y-0.5 pl-4">
+          {warnings.map((warning, idx) => (
+            <li key={idx}>{warning}</li>
+          ))}
+        </ul>
+      )}
+    </Banner>
   );
 }
 
@@ -118,54 +120,46 @@ export function UntrustedRepoConfigBanner() {
   };
 
   return (
-    <div
+    <Banner
       data-testid="untrusted-repo-config-banner"
-      role="status"
-      className="shrink-0 border-b border-[var(--border-subtle)] border-l-2 border-l-amber-500 bg-[var(--bg-surface)] px-3.5 py-2 text-xs text-[var(--text-primary)]"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
-          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-          <div className="min-w-0 space-y-0.5">
-            <div className="font-semibold text-[var(--text-primary)]">
-              {t('banners.untrustedTitlePrefix')}
-              <code className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.6875rem]">
-                {summary.sourcePath || '.24hours/workspace.json'}
-              </code>
-            </div>
-            <p className="text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]">
-              {pausedFields.length > 0 ? (
-                <>
-                  {t('banners.untrustedPausedPrefix')}
-                  <span className="font-medium text-[var(--text-primary)]">
-                    {pausedFields.join(', ')}
-                  </span>
-                  {t('banners.untrustedPlusAutoStart')}
-                  {t('banners.untrustedPlusAutoStartEnd')}
-                </>
-              ) : (
-                <>
-                  {t('banners.untrustedFallbackPrefix')}
-                  {t('banners.untrustedFallbackMid')}
-                  {t('banners.untrustedFallbackEnd')}
-                </>
-              )}{' '}
-              {t('banners.untrustedInspectHint')}
-            </p>
-          </div>
-        </div>
-
-        <button
-          type="button"
+      tone="warn"
+      className="shrink-0"
+      title={
+        <>
+          {t('banners.untrustedTitlePrefix')}
+          <code className={CODE_CHIP_CLASS}>{summary.sourcePath || '.24hours/workspace.json'}</code>
+        </>
+      }
+      action={
+        <Button
+          variant="secondary"
+          size="sm"
           data-testid="trust-repo-config-button"
           disabled={trusting}
           onClick={() => void handleTrust()}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-800 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-amber-700 disabled:opacity-50"
         >
-          <ShieldCheck className="h-3.5 w-3.5" />
+          <ShieldCheck aria-hidden="true" />
           <span>{trusting ? t('banners.applying') : t('banners.trustAndApply')}</span>
-        </button>
-      </div>
-    </div>
+        </Button>
+      }
+    >
+      <p>
+        {pausedFields.length > 0 ? (
+          <>
+            {t('banners.untrustedPausedPrefix')}
+            <span className="font-medium text-[var(--text-primary)]">{pausedFields.join(', ')}</span>
+            {t('banners.untrustedPlusAutoStart')}
+            {t('banners.untrustedPlusAutoStartEnd')}
+          </>
+        ) : (
+          <>
+            {t('banners.untrustedFallbackPrefix')}
+            {t('banners.untrustedFallbackMid')}
+            {t('banners.untrustedFallbackEnd')}
+          </>
+        )}{' '}
+        {t('banners.untrustedInspectHint')}
+      </p>
+    </Banner>
   );
 }

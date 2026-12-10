@@ -140,12 +140,12 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
 
 const title = () => byId<HTMLInputElement>('task-title-input');
 const description = () => byId<HTMLTextAreaElement>('task-desc-input');
-const priority = () => byId<HTMLSelectElement>('task-priority-select');
+const priority = () => byId<HTMLButtonElement>('task-priority-select');
 const submit = () => byId<HTMLButtonElement>('create-task-submit');
 const queueOnly = () => byId<HTMLButtonElement>('create-task-queue-only');
 const cancel = () => byId<HTMLButtonElement>('create-task-cancel');
 const moreOptionsToggle = () => byId<HTMLButtonElement>('new-task-more-options-toggle');
-const destination = () => byId<HTMLSelectElement>('new-task-workspace-select');
+const destination = () => byId<HTMLButtonElement>('new-task-workspace-select');
 const route = (name: 'none' | 'advisor' | 'dev') => byId<HTMLInputElement>(`new-task-route-${name}`);
 const namedInput = (key: TranslationKey) => get<HTMLInputElement>(`input[aria-label="${translate('en', key)}"]`);
 
@@ -171,6 +171,15 @@ function fill(control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElemen
   });
 }
 
+/** 下拉选择（Select）：点开触发键，再点弹层里 data-value 对应的选项。 */
+async function choose(combobox: HTMLElement, value: string) {
+  await click(combobox);
+  const listbox = document.getElementById(combobox.getAttribute('aria-controls') ?? '');
+  const option = listbox?.querySelector<HTMLElement>(`[role="option"][data-value="${value}"]`);
+  if (!option) throw new Error(`Missing option ${value}`);
+  await click(option);
+}
+
 function enter(control: HTMLElement, init: KeyboardEventInit = {}) {
   return act(() => {
     control.dispatchEvent(new KeyboardEvent('keydown', {
@@ -193,20 +202,18 @@ describe('NewTaskModal', () => {
     await openModal();
     expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1);
     const dialog = get('[role="dialog"]');
-    const header = get('header', dialog);
+    const header = get('[data-dialog-header]', dialog);
     expect(header.textContent).toContain(workspace.name);
     expect(header.querySelector('[data-testid="new-task-workspace-select"]')).toBeNull();
     expect(container.querySelector('[data-testid="task-status-select"]')).toBeNull();
-    const footer = get('footer', dialog);
+    const footer = get('[data-dialog-footer]', dialog);
     const form = get<HTMLFormElement>('form', dialog);
-    const overlay = header.closest<HTMLElement>('.fixed');
-    const card = header.closest<HTMLElement>('[class*="max-h-"]');
+    const card = header.closest<HTMLElement>('[data-dialog-panel]');
     const body = description().closest<HTMLElement>('.overflow-y-auto, .overflow-auto');
 
     // 文本框用内嵌焦点框，压在边框上只显示一层；外扩的 focus-ring 会和边框变色叠成两层
     expect(description().classList.contains('focus-ring-inset')).toBe(true);
     expect(description().classList.contains('focus-ring')).toBe(false);
-    expect(overlay?.matches('.overflow-y-auto, .overflow-auto')).toBe(true);
     expect(card?.className).toMatch(/\bmax-h-(?:\[[^\]]*vh[^\]]*\]|screen|[dls]vh|full)(?:\s|$)/);
     expect(card?.classList.contains('overflow-hidden')).toBe(true);
     expect(card?.classList.contains('flex-col')).toBe(true);
@@ -251,7 +258,7 @@ describe('NewTaskModal', () => {
     await openMoreOptions();
     expect(moreOptionsToggle().getAttribute('aria-expanded')).toBe('true');
     expect(title().required).toBe(false);
-    expect(priority().value).toBe('medium');
+    expect(priority().dataset.value).toBe('medium');
     expect(description().compareDocumentPosition(title()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(title().compareDocumentPosition(priority()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const labelsField = namedInput('board.field.labels');
@@ -272,7 +279,8 @@ describe('NewTaskModal', () => {
     expect(container.querySelector('[data-testid="task-title-input"]')).toBeNull();
     expect(submit().disabled).toBe(false);
     expectAccentAction(submit());
-    expect([...get('kbd', submit()).classList]).toEqual(expect.arrayContaining(['bg-white/8', 'text-white']));
+    expect(get('kbd', submit()).getAttribute('aria-hidden')).toBe('true');
+    expect(get('kbd', submit()).textContent).toMatch(/^(?:⌘|Ctrl)↵$/);
     await click(submit());
     expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
       title: '修复登录 retry', description: body.trim(), priority: 'medium', source: 'manual',
@@ -289,7 +297,7 @@ describe('NewTaskModal', () => {
     );
     await openMoreOptions();
     await fill(title(), 'Explicit custom title');
-    await fill(priority(), 'urgent');
+    await choose(priority(), 'urgent');
     expect(byId('new-task-more-options-badge').textContent).toBe('2');
     const summaryText = byId('new-task-more-options-summary').textContent ?? '';
     expect(summaryText).toContain('Explicit custom title');
@@ -371,18 +379,18 @@ describe('NewTaskModal', () => {
     await act(() => useAppStore.setState({ workspaces }));
     await openModal();
     await openMoreOptions();
-    expect(destination().value).toBe(workspace.id);
+    expect(destination().dataset.value).toBe(workspace.id);
     expect(destination().getAttribute('aria-label')).toBe('Target workspace');
 
-    await fill(destination(), east.id);
+    await choose(destination(), east.id);
     expect(route('dev').checked).toBe(true);
     expect(route('dev').closest('label')?.textContent).toContain('East Dev');
     expect(container.querySelector('[data-testid="new-task-route-advisor"]')).toBeNull();
     expect(byId('new-task-more-options-badge').textContent).toBe('1');
-    await fill(destination(), empty.id);
+    await choose(destination(), empty.id);
     expect(container.querySelector('[data-testid="create-task-queue-only"]')).toBeNull();
     expect(submit().textContent).toContain('Save to Inbox');
-    await fill(destination(), west.id);
+    await choose(destination(), west.id);
     expect(route('advisor').checked).toBe(true);
     expect(route('advisor').closest('label')?.textContent).toContain('West Intake');
     expect(container.querySelector('[data-testid="new-task-route-dev"]')).toBeNull();
@@ -408,13 +416,13 @@ describe('NewTaskModal', () => {
     await openModal();
     await openMoreOptions();
     await click(route('none'));
-    await fill(destination(), other.id);
+    await choose(destination(), other.id);
     expect(route('none').checked).toBe(true);
     await fill(title(), 'Keep my draft');
     expectAccentAction(submit());
     const shortcut = get('kbd', submit()).textContent;
     await act(() => useAppStore.setState({ workspaces: [workspace] }));
-    expect(destination().selectedOptions[0]?.textContent).toBe('Workspace no longer available');
+    expect(destination().textContent).toBe('Workspace no longer available');
     // 不可提交只用 disabled 表达，外观仍是主按钮档位，由组件统一给禁用样式
     expect(submit().disabled).toBe(true);
     expectAccentAction(submit());
@@ -424,7 +432,7 @@ describe('NewTaskModal', () => {
     await enter(title(), { metaKey: true });
     expect(apiClient.createTask).not.toHaveBeenCalled();
     expect(title().value).toBe('Keep my draft');
-    await fill(destination(), workspace.id);
+    await choose(destination(), workspace.id);
     expect(submit().disabled).toBe(false);
     expectAccentAction(submit());
     expect(get('kbd', submit()).textContent).toBe(shortcut);
@@ -441,7 +449,7 @@ describe('NewTaskModal', () => {
     await act(() => useAppStore.setState({ workspaces: [workspace, other] }));
     await openModal();
     await openMoreOptions();
-    await fill(destination(), other.id);
+    await choose(destination(), other.id);
     await click(moreOptionsToggle());
     expect(moreOptionsToggle().getAttribute('aria-expanded')).toBe('false');
     await fill(description(), 'Keep typing while target vanishes');
@@ -451,13 +459,13 @@ describe('NewTaskModal', () => {
     // Selected target workspace disappears while panel is collapsed
     await act(() => useAppStore.setState({ workspaces: [workspace] }));
     expect(moreOptionsToggle().getAttribute('aria-expanded')).toBe('true');
-    expect(destination().selectedOptions[0]?.textContent).toBe('Workspace no longer available');
+    expect(destination().textContent).toBe('Workspace no longer available');
     expect(submit().disabled).toBe(true);
     expect(description().value).toBe('Keep typing while target vanishes');
     expect(document.activeElement).toBe(description());
 
     // Reselecting a valid workspace restores submit without losing the draft
-    await fill(destination(), workspace.id);
+    await choose(destination(), workspace.id);
     expect(submit().disabled).toBe(false);
     expect(description().value).toBe('Keep typing while target vanishes');
   });
@@ -485,7 +493,8 @@ describe('NewTaskModal', () => {
     }
     const error = get('[role="alert"]', get('[role="dialog"]'));
     expect(error.textContent?.trim()).toBeTruthy();
-    expect(description().getAttribute('aria-describedby')).toBe(error.id);
+    expect(document.getElementById(description().getAttribute('aria-describedby') ?? '')?.contains(error)).toBe(true);
+    expect(description().getAttribute('aria-invalid')).toBe('true');
     expect(document.activeElement).toBe(description());
     expect(apiClient.createTask).not.toHaveBeenCalled();
     expect(handoffTask).not.toHaveBeenCalled();
@@ -498,7 +507,7 @@ describe('NewTaskModal', () => {
     await fill(description(), '  Details  ');
     await openMoreOptions();
     await fill(title(), '  Investigate  ');
-    await fill(priority(), 'high');
+    await choose(priority(), 'high');
     await fill(namedInput('board.field.labels'), 'triage, ui');
     await fill(namedInput('board.newTaskModal.branchAria'), 'fix/board');
     await click(route('dev'));
@@ -508,7 +517,7 @@ describe('NewTaskModal', () => {
     expect(get('[role="alert"]', get('[role="dialog"]')).textContent?.trim()).toBeTruthy();
     expect(title().value).toBe('  Investigate  ');
     expect(description().value).toBe('  Details  ');
-    expect(priority().value).toBe('high');
+    expect(priority().dataset.value).toBe('high');
     expect(namedInput('board.field.labels').value).toBe('triage, ui');
     expect(namedInput('board.newTaskModal.branchAria').value).toBe('fix/board');
     expect(byId('new-task-attachments-strip').textContent).toContain(attachment.name);
@@ -530,7 +539,7 @@ describe('NewTaskModal', () => {
     await openMoreOptions();
     expect(title().value).toBe('');
     expect(description().value).toBe('');
-    expect(priority().value).toBe('medium');
+    expect(priority().dataset.value).toBe('medium');
     expect(namedInput('board.field.labels').value).toBe('');
     expect(namedInput('board.newTaskModal.branchAria').value).toBe('');
     expect(byId('new-task-attachments-strip').textContent).not.toContain(attachment.name);
@@ -544,13 +553,13 @@ describe('NewTaskModal', () => {
     await openModal();
     await fill(description(), 'Prepare the other workspace');
     await openMoreOptions();
-    await fill(destination(), target.id);
+    await choose(destination(), target.id);
     await click(route('none'));
     await click(cancel());
     await openModal();
     expect(description().value).toBe('Prepare the other workspace');
     await openMoreOptions();
-    expect(destination().value).toBe(target.id);
+    expect(destination().dataset.value).toBe(target.id);
     expect(route('none').checked).toBe(true);
     await click(submit());
     expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(target.id, expect.objectContaining({
@@ -619,7 +628,7 @@ describe('NewTaskModal', () => {
         vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({ workspaces: [workspace, submitWorkspace] });
         await act(() => useAppStore.setState({ workspaces: [workspace, submitWorkspace] }));
         await openMoreOptions();
-        await fill(destination(), submitWorkspace.id);
+        await choose(destination(), submitWorkspace.id);
       } else {
         await openMoreOptions();
       }
@@ -667,6 +676,15 @@ describe('NewTaskModal', () => {
 });
 
 describe('BoardView toolbar and filtering', () => {
+  // 筛选气泡和下拉的弹层挂在 body 上，按整个文档查找
+  const inDoc = <T extends HTMLElement = HTMLElement>(id: string) => get<T>(`[data-testid="${id}"]`, document);
+  const segment = (groupId: string, value: string) => get<HTMLButtonElement>(`[data-value="${value}"]`, inDoc(groupId));
+  const viewTab = (mode: 'board' | 'archive') => segment('board-view-switcher', mode);
+  const choose = async (selectId: string, value: string) => {
+    await click(inDoc(selectId));
+    await click(get(`[data-value="${value}"]`, inDoc(`${selectId}-listbox`)));
+  };
+
   it('omits the redundant inline quick-create widget while keeping the slim filter toolbar and "/" shortcut', async () => {
     expect(byId('board-toolbar')).toBeTruthy();
     expect(container.querySelector('[data-testid="board-quick-create-input"]')).toBeNull();
@@ -679,10 +697,10 @@ describe('BoardView toolbar and filtering', () => {
     await act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }));
     });
-    const popover = byId('board-filter-popover');
-    expect(popover).toBeTruthy();
-    expect(popover.className).toContain('@[22rem]:left-0');
-    expect(popover.className).toContain('@[22rem]:w-80');
+    const popover = inDoc('board-filter-popover');
+    expect(popover.getAttribute('role')).toBe('dialog');
+    expect(popover.getAttribute('aria-label')).toBe(translate('en', 'board.toolbar.filter'));
+    expect(byId('board-filter-trigger').getAttribute('aria-controls')).toBe(popover.id);
   });
 
   it('prevents a second card dispatch while a task created via new task dialog is being delivered', async () => {
@@ -706,13 +724,13 @@ describe('BoardView toolbar and filtering', () => {
     const archived = { ...makeTask(workspace.id, { title: 'Investigate review' }, 'copied-uuid'), archived: true };
     await act(() => useAppStore.setState({ tasks: [archived] }));
     await click(byId('board-filter-trigger'));
-    const search = byId<HTMLInputElement>('board-search');
+    const search = inDoc<HTMLInputElement>('board-search');
     await fill(search, archived.id);
     const escape = (isComposing: boolean) => act(() => {
       search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing, bubbles: true, cancelable: true }));
     });
     await escape(true);
-    expect(byId('board-search')).toBe(search);
+    expect(inDoc('board-search')).toBe(search);
     await escape(false);
     expect(document.activeElement).toBe(byId('board-filter-trigger'));
     expect(byId('board-filter-results').textContent).toBe(translate('en', 'board.filter.results', { active: 0, done: 1 }));
@@ -746,12 +764,13 @@ describe('BoardView toolbar and filtering', () => {
     });
 
     await click(byId('board-filter-trigger'));
-    expect(byId('board-search').classList.contains('focus:border-[var(--accent-fg)]')).toBe(true);
-    expect(byId('board-search').classList.contains('focus:border-[var(--accent)]')).toBe(false);
+    // 搜索框是共用的 SearchInput（焦点框由组件统一给出）
+    expect(inDoc<HTMLInputElement>('board-search').type).toBe('search');
+    expect(inDoc('board-search').parentElement?.getAttribute('data-state')).toBe('empty');
     expect(container.querySelector('[data-testid="board-filter-active-dot"]')).toBeNull();
 
     // Filter by unassigned -> shows only Patrol Inbox Finding
-    await click(byId('board-assignee-unassigned'));
+    await choose('board-filter-assignee', 'unassigned');
     expect(byId('board-filter-active-dot')).toBeTruthy();
     const activeFilterBar = byId('board-active-filter-bar');
     expect(activeFilterBar.className).toContain('flex-[1_1_16rem]');
@@ -760,21 +779,21 @@ describe('BoardView toolbar and filtering', () => {
     expect(get('[data-testid="kanban-col-active"]').textContent).not.toContain('Manual Dev Active');
 
     // Filter by Dev pane -> shows Manual Dev Active, hides Patrol Inbox Finding
-    await click(byId(`board-assignee-${workspace.panes[0]!.id}`));
+    await choose('board-filter-assignee', workspace.panes[0]!.id);
     expect(get('[data-testid="kanban-col-active"]').textContent).toContain('Manual Dev Active');
     expect(get('[data-testid="kanban-col-inbox"]').textContent).not.toContain('Patrol Inbox Finding');
 
     // Reset assignee filter and filter by source 'agent' -> preserves source filter into Archive view & matches webhook Done task
-    await click(byId('board-assignee-all'));
-    await click(byId('board-source-agent'));
+    await choose('board-filter-assignee', 'all');
+    await click(segment('board-filter-source', 'agent'));
     expect(get('[data-testid="kanban-col-inbox"]').textContent).not.toContain('Patrol Inbox Finding');
     expect(get('[data-testid="kanban-col-active"]').textContent).not.toContain('Manual Dev Active');
-    await click(byId('board-view-tab-archive'));
-    expect(byId<HTMLSelectElement>('archive-source-select').value).toBe('agent');
+    await click(viewTab('archive'));
+    expect(byId('archive-source-select').dataset.value).toBe('agent');
     expect(byId('board-archive-view').textContent).toContain('Webhook Done Item');
 
     // Switch back to Board and clear all filters restores full board and clears red dot
-    await click(byId('board-view-tab-board'));
+    await click(viewTab('board'));
     await click(byId('board-toolbar-clear-filters'));
     expect(container.querySelector('[data-testid="board-filter-active-dot"]')).toBeNull();
     expect(get('[data-testid="kanban-col-inbox"]').textContent).toContain('Patrol Inbox Finding');

@@ -104,6 +104,15 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
       byId(id).click();
     });
   };
+  /** 下拉选择（Select）：点开触发键，再点弹层里 data-value 对应的选项。 */
+  const chooseOption = async (id: string, value: string) => {
+    await clickId(id);
+    await act(async () => {
+      document
+        .querySelector<HTMLElement>(`[data-testid="${id}-listbox"] [data-value="${value}"]`)!
+        .click();
+    });
+  };
   const setControlValue = async (
     el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
     value: string,
@@ -286,7 +295,9 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     expect(byId('commits-head-sha').textContent).toBe('abc1234');
 
     // Switch to default branch ('main')
-    await clickId('commits-scope-default');
+    await act(async () => {
+      q<HTMLButtonElement>('[data-testid="commits-scope"] [data-value="default"]')!.click();
+    });
     expect(byId('commits-branch-loading').textContent).toContain('正在读取分支');
     expect(q('[data-testid="commits-branch-name"]')).toBeNull();
     await act(async () => {
@@ -450,14 +461,14 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
 
     // Verify checklist preview shows exact count (3), target workspace selector, and dispatch mode selector
     expect(byId('batch-task-count').textContent).toContain('3');
-    expect(byId<HTMLSelectElement>('batch-task-workspace-select').value).toBe(wsA.id);
-    expect(byId<HTMLSelectElement>('batch-task-dispatch-select').value).toBe('advisor');
+    expect(byId('batch-task-workspace-select').dataset.value).toBe(wsA.id);
+    expect(byId('batch-task-dispatch-select').dataset.value).toBe('advisor');
     expect(byId<HTMLInputElement>('batch-task-row-input-0').value).toBe('First task');
     expect(byId<HTMLInputElement>('batch-task-row-input-1').value).toBe('Second task');
     expect(byId<HTMLInputElement>('batch-task-row-input-2').value).toBe('Third task');
 
     // Switch dispatch mode to Queue only and submit
-    await setControlValue(byId<HTMLSelectElement>('batch-task-dispatch-select'), 'none');
+    await chooseOption('batch-task-dispatch-select', 'none');
     await clickId('batch-task-submit');
 
     // Line 1 & 3 succeeded; line 2 failed -> modal stays open with per-row status & Retry failed (1)
@@ -543,13 +554,13 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     await clickId('new-task-batch-preview-toggle');
 
     // Default dispatch dropdown is 'dev', but user explicitly clicks "Queue 3 only" ('none')
-    expect(byId<HTMLSelectElement>('batch-task-dispatch-select').value).toBe('dev');
+    expect(byId('batch-task-dispatch-select').dataset.value).toBe('dev');
     await clickId('batch-task-queue-only');
 
     // Line 2 failed; dispatch dropdown MUST now reflect & lock on 'none' (Queue only)
     expect(byId('batch-task-row-1').getAttribute('data-status')).toBe('failed');
-    expect(byId<HTMLSelectElement>('batch-task-dispatch-select').value).toBe('none');
-    expect(byId<HTMLSelectElement>('batch-task-dispatch-select').disabled).toBe(true);
+    expect(byId('batch-task-dispatch-select').dataset.value).toBe('none');
+    expect(byId<HTMLButtonElement>('batch-task-dispatch-select').disabled).toBe(true);
     expect(handoffTask).not.toHaveBeenCalled();
 
     const firstAttemptLine2 = createTaskSpy.mock.calls[1]?.[1];
@@ -636,7 +647,10 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     await clickId('patrol-run-view-run-newer');
     expect(byId('patrol-output-exact-time').textContent).toContain(exactNewer);
     expect(byId('patrol-output-exact-time').getAttribute('dateTime')).toBe(runNewer.finishedAt);
-    await clickId('patrol-output-close');
+    // 关闭键由 DialogHeader 渲染，按名称找
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="patrol-output-modal"] [data-dialog-header] button[aria-label="关闭"]')!.click();
+    });
 
     // Open inspector for runOlder -> distinct exact seconds & timezone displayed
     await clickId('patrol-run-view-run-older');

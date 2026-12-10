@@ -120,6 +120,10 @@ describe('app navigation dialogs on mobile', () => {
     press(document.activeElement!, 'Tab');
     expect(document.activeElement).toBe(input);
 
+    // 搜索框有内容时第一下 Esc 只清空（SearchInput 契约），第二下才关闭命令面板
+    press(input, 'Escape');
+    expect((input as HTMLInputElement).value).toBe('');
+    expect(dialogs()).toEqual([palette]);
     press(input, 'Escape');
     expect(dialogs()).toEqual([]);
     expect(host.querySelector('[data-testid="mobile-nav-backdrop"]')).toBeNull();

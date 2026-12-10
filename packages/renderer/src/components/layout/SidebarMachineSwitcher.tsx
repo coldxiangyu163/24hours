@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import {
-  AlertTriangle,
   Check,
   ChevronsUpDown,
   Globe,
@@ -25,6 +24,14 @@ import {
   resolveEffectiveMachineStatus,
 } from '../../utils/machines';
 import type { MachineKind, MachineProfile } from '../../vite-env';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { Notice } from '../ui/notice';
+import { Tooltip } from '../ui/tooltip';
+
+// 机器菜单的行：两行内容（名称与地址）放不进 MenuRadioItem 的 28 高，这里沿用菜单项的高亮、焦点与触屏尺寸
+const MENU_ROW_CLASS =
+  'focus-ring-inset flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-13 transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11';
 
 function MachineKindIcon({
   kind,
@@ -256,13 +263,13 @@ export function SidebarMachineSwitcher({
 
   return (
     <div ref={containerRef} className="relative w-full min-w-0">
+      <Tooltip content={tooltip}>
       <button
         ref={triggerRef}
         type="button"
         data-testid="sidebar-machine-switcher"
         data-machine-id={activeMachine.id}
         data-machine-kind={activeMachine.kind}
-        title={tooltip}
         aria-label={ariaLabel}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -286,7 +293,7 @@ export function SidebarMachineSwitcher({
               data-testid="sidebar-machine-status-dot"
               data-status={effectiveStatus}
               aria-hidden="true"
-              className={`absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full ring-2 ring-[var(--bg-rail)] ${dotClass}`}
+              className={`absolute right-1.5 top-1.5 size-1.5 rounded-full ring-2 ring-[var(--bg-rail)] ${dotClass}`}
             />
           </>
         ) : (
@@ -296,14 +303,14 @@ export function SidebarMachineSwitcher({
                 kind={activeMachine.kind}
                 className="size-[15px] shrink-0 text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
               />
-              <span className="truncate text-left leading-tight">{displayName}</span>
+              <span className="truncate text-left">{displayName}</span>
             </div>
             <span className="flex shrink-0 items-center gap-1.5">
               <span
                 data-testid="sidebar-machine-status-dot"
                 data-status={effectiveStatus}
                 aria-hidden="true"
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`}
+                className={`size-1.5 shrink-0 rounded-full ${dotClass}`}
               />
               <ChevronsUpDown
                 className="size-3 shrink-0 text-[var(--text-faint)] group-hover:text-[var(--text-muted)]"
@@ -314,6 +321,7 @@ export function SidebarMachineSwitcher({
           </>
         )}
       </button>
+      </Tooltip>
 
       {open && (
         <div
@@ -322,61 +330,53 @@ export function SidebarMachineSwitcher({
           data-testid="sidebar-machine-menu"
           aria-label={t('machines.switcherMenuAria')}
           onKeyDown={handleMenuKeyDown}
-          className="absolute bottom-full left-0 z-[75] mb-1.5 max-h-[calc(100dvh-6rem)] w-64 max-w-[calc(min(16rem,85vw)-1rem)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl md:fixed md:bottom-2 md:left-[calc(var(--rail-width)+0.75rem)] md:mb-0 md:max-h-[calc(100dvh-1rem)] md:w-64 md:max-w-none"
+          className="absolute bottom-full left-0 z-[var(--z-popover)] mb-1.5 max-h-[calc(100dvh-6rem)] w-64 max-w-[calc(min(16rem,85vw)-1rem)] overflow-y-auto overscroll-contain rounded-lg bg-[var(--bg-surface)] p-1 shadow-[var(--shadow-pop)] forced-colors:border forced-colors:border-[CanvasText] md:fixed md:bottom-2 md:left-[calc(var(--rail-width)+0.75rem)] md:mb-0 md:max-h-[calc(100dvh-1rem)] md:w-64 md:max-w-none"
         >
-          <div className="flex items-center justify-between gap-2 px-2 pb-1 pt-1.5">
-            <span className="text-[0.6875rem] font-medium text-[var(--text-muted)]">
+          <div className="flex items-center justify-between gap-2 px-2 pb-1 pt-1.5 text-12">
+            <span className="font-medium text-[var(--text-muted)]">
               {t('machines.sectionTitle')}
             </span>
-            <span className="truncate text-[0.6875rem] text-[var(--text-faint)]">
+            <span className="truncate text-[var(--text-faint)]">
               {statusLabel}
             </span>
           </div>
 
           {showRemoteRecovery && (
-            <div
+            <Notice
               data-testid="machine-switcher-recovery"
-              className={`mx-1 mb-1.5 rounded-md border p-2 text-[0.6875rem] ${
-                effectiveStatus === 'error'
-                  ? 'border-rose-500/25 bg-rose-500/8 text-rose-700 dark:text-rose-300'
-                  : 'border-amber-500/25 bg-amber-500/8 text-amber-800 dark:text-amber-300'
-              }`}
+              tone={effectiveStatus === 'error' ? 'danger' : 'warn'}
+              className="mx-1 mb-1.5"
+              title={<span className="[overflow-wrap:anywhere]">{errorGuidance?.title ?? statusLabel}</span>}
             >
-              <div className="flex items-start gap-1.5 leading-snug">
-                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-                <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                  {errorGuidance?.title ?? statusLabel}
-                </span>
-              </div>
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
+                <Button
                   role="menuitem"
                   tabIndex={-1}
+                  size="sm"
                   data-testid="machine-switcher-retry"
                   disabled={machineSwitching}
                   onClick={handleRetry}
-                  className="inline-flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-7 md:text-[0.6875rem]"
+                  className="flex-1"
                 >
-                  <RefreshCw className="size-3 shrink-0" aria-hidden="true" />
+                  <RefreshCw aria-hidden="true" />
                   <span className="truncate">{t('machines.retryConnection')}</span>
-                </button>
+                </Button>
                 {!remoteEnvOverride && (
-                  <button
-                    type="button"
+                  <Button
                     role="menuitem"
                     tabIndex={-1}
+                    size="sm"
                     data-testid="machine-switcher-fallback-local"
                     disabled={machineSwitching}
                     onClick={handleSwitchLocal}
-                    className="inline-flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-7 md:text-[0.6875rem]"
+                    className="flex-1"
                   >
-                    <Monitor className="size-3 shrink-0" aria-hidden="true" />
+                    <Monitor aria-hidden="true" />
                     <span className="truncate">{t('machines.switchToLocal')}</span>
-                  </button>
+                  </Button>
                 )}
               </div>
-            </div>
+            </Notice>
           )}
 
           <div role="group" aria-label={t('machines.sectionTitle')} className="space-y-0.5">
@@ -408,29 +408,25 @@ export function SidebarMachineSwitcher({
                   aria-checked={isActive}
                   disabled={machineSwitching && !isActive}
                   onClick={() => handleSelectMachine(machine)}
-                  className={`flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)] disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8 ${
+                  className={`${MENU_ROW_CLASS} py-1 ${
                     isActive
-                      ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
+                      ? 'bg-[var(--bg-selected)] font-medium text-[var(--text-primary)]'
                       : 'text-[var(--text-primary)]'
                   }`}
                 >
                   <MachineKindIcon
                     kind={machine.kind}
                     className={`size-3.5 shrink-0 ${
-                      isActive ? 'text-[var(--accent-fg)]' : 'text-[var(--text-muted)]'
+                      isActive ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
                     }`}
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate">{name}</span>
-                      {kindBadge && (
-                        <span className="font-mono-code shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.59375rem] font-medium leading-none text-[var(--text-muted)]">
-                          {kindBadge}
-                        </span>
-                      )}
+                      {kindBadge && <Badge className="font-mono-code">{kindBadge}</Badge>}
                     </div>
                     {subtitle && (
-                      <div className="font-mono-code truncate text-[0.65625rem] font-normal text-[var(--text-faint)]">
+                      <div className="font-mono-code truncate text-12 font-normal text-[var(--text-faint)]">
                         {subtitle}
                       </div>
                     )}
@@ -439,7 +435,7 @@ export function SidebarMachineSwitcher({
                     <span className="flex shrink-0 items-center gap-1.5">
                       <span
                         aria-hidden="true"
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`}
+                        className={`size-1.5 shrink-0 rounded-full ${dotClass}`}
                       />
                       <Check className="size-3.5 shrink-0" strokeWidth={2.5} aria-hidden="true" />
                     </span>
@@ -459,7 +455,7 @@ export function SidebarMachineSwitcher({
                 tabIndex={-1}
                 data-testid="machine-switcher-add"
                 onClick={handleAddRemote}
-                className="flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)] md:min-h-8"
+                className={`${MENU_ROW_CLASS} text-[var(--text-primary)]`}
               >
                 <Plus className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                 <span className="truncate">{t('machines.addRemote')}</span>
@@ -471,7 +467,7 @@ export function SidebarMachineSwitcher({
               tabIndex={-1}
               data-testid="machine-switcher-manage"
               onClick={handleManageMachines}
-              className="flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)] md:min-h-8"
+              className={`${MENU_ROW_CLASS} text-[var(--text-primary)]`}
             >
               <SlidersHorizontal
                 className="size-3.5 shrink-0 text-[var(--text-muted)]"

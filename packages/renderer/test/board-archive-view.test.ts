@@ -121,17 +121,38 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
   const wsA = makeWorkspace('ws-a', 'Alpha');
   const wsB = makeWorkspace('ws-b', 'Beta');
 
+  // 筛选气泡与下拉的弹层挂在 body 上，按整个文档查找
   const byId = <T extends HTMLElement = HTMLElement>(testId: string): T => {
-    const el = host.querySelector<T>(`[data-testid="${testId}"]`);
+    const el = document.querySelector<T>(`[data-testid="${testId}"]`);
     if (!el) throw new Error(`Missing [data-testid="${testId}"]`);
     return el;
   };
   const query = <T extends HTMLElement = HTMLElement>(testId: string): T | null =>
-    host.querySelector<T>(`[data-testid="${testId}"]`);
+    document.querySelector<T>(`[data-testid="${testId}"]`);
 
   const click = async (testId: string) => {
     await act(async () => {
       byId(testId).click();
+    });
+  };
+
+  /** 分段切换与页签里的一项：按控件的 data-testid 与选项的 data-value 找。 */
+  const segment = (groupTestId: string, value: string): HTMLButtonElement => {
+    const el = byId(groupTestId).querySelector<HTMLButtonElement>(`[data-value="${value}"]`);
+    if (!el) throw new Error(`Missing option ${value} in ${groupTestId}`);
+    return el;
+  };
+  const viewTab = (mode: 'board' | 'archive') => segment('board-view-switcher', mode);
+  const clickSegment = async (groupTestId: string, value: string) => {
+    await act(async () => {
+      segment(groupTestId, value).click();
+    });
+  };
+  /** 下拉选择：点开触发键，再点弹层里 data-value 对应的选项。 */
+  const choose = async (selectTestId: string, value: string) => {
+    await click(selectTestId);
+    await act(async () => {
+      byId(`${selectTestId}-listbox`).querySelector<HTMLElement>(`[data-value="${value}"]`)!.click();
     });
   };
 
@@ -228,20 +249,20 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
 
     // Bottom bar is gone; top dual-view switcher shows accurate active (1) & archive (2) counts
     expect(query('kanban-col-done')).toBeNull();
-    expect(byId('board-view-count-board').textContent).toBe('1');
-    expect(byId('board-view-count-archive').textContent).toBe('2');
+    expect(viewTab('board').lastElementChild?.textContent).toBe('1');
+    expect(viewTab('archive').lastElementChild?.textContent).toBe('2');
 
     // Selecting status === 'done' in Board filter popover switches smoothly into Archive (status='done')
     await click('board-filter-trigger');
-    await click('board-status-done');
-    expect(byId('board-view-tab-archive').getAttribute('aria-selected')).toBe('true');
-    expect(byId('archive-status-done').getAttribute('aria-pressed')).toBe('true');
+    await clickSegment('board-filter-status', 'done');
+    expect(viewTab('archive').getAttribute('aria-selected')).toBe('true');
+    expect(segment('archive-status-filter', 'done').getAttribute('aria-checked')).toBe('true');
     expect(query(`archive-row-${completedDone.id}`)).not.toBeNull();
     expect(query(`archive-row-${manuallyArchived.id}`)).toBeNull();
 
     // Returning to Board automatically resets statusFilter ('done' -> 'all') so active lanes stay visible!
-    await click('board-view-tab-board');
-    expect(byId('board-view-tab-board').getAttribute('aria-selected')).toBe('true');
+    await act(async () => viewTab('board').click());
+    expect(viewTab('board').getAttribute('aria-selected')).toBe('true');
     expect(query(`task-card-${activeInbox.id}`)).not.toBeNull();
     expect(query('board-active-filter-status')).toBeNull();
 
@@ -249,8 +270,8 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     await act(async () => {
       useAppStore.getState().openBoardWithFilters({ status: 'done' });
     });
-    expect(byId('board-view-tab-archive').getAttribute('aria-selected')).toBe('true');
-    expect(byId('archive-status-done').getAttribute('aria-pressed')).toBe('true');
+    expect(viewTab('archive').getAttribute('aria-selected')).toBe('true');
+    expect(segment('archive-status-filter', 'done').getAttribute('aria-checked')).toBe('true');
     expect(query(`archive-row-${completedDone.id}`)).not.toBeNull();
 
     // Pressing '/' in Archive mode focuses archive-search directly (without opening board filter popover)
@@ -261,21 +282,17 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     expect(query('board-filter-popover')).toBeNull();
 
     // Switching status segment to 'archived' vs 'all' distinguishes status icons & counts
-    await click('archive-status-archived');
+    await clickSegment('archive-status-filter', 'archived');
     expect(query(`archive-row-icon-archived-${manuallyArchived.id}`)).not.toBeNull();
     expect(query(`archive-row-${completedDone.id}`)).toBeNull();
-    await click('archive-status-all');
+    await clickSegment('archive-status-filter', 'all');
     expect(query(`archive-row-icon-done-${completedDone.id}`)).not.toBeNull();
     expect(query(`archive-row-icon-archived-${manuallyArchived.id}`)).not.toBeNull();
     expect(byId(`archive-row-sha-${completedDone.id}`).textContent).toBe('1234567');
     expect(byId(`archive-row-sha-${manuallyArchived.id}`).textContent).toBe('fedcba0');
 
     // Source dropdown filters by patrol / cli
-    await act(async () => {
-      const sel = byId<HTMLSelectElement>('archive-source-select');
-      sel.value = 'patrol';
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    await choose('archive-source-select', 'patrol');
     expect(query(`archive-row-${manuallyArchived.id}`)).not.toBeNull();
     expect(query(`archive-row-${completedDone.id}`)).toBeNull();
   });
@@ -307,7 +324,7 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     await act(async () => {
       root.render(createElement(BoardView, { newTaskModalOpen: false }));
     });
-    await click('board-view-tab-archive');
+    await act(async () => viewTab('archive').click());
 
     // Reopen completed task -> moves to inbox
     await click(`archive-row-restore-${completed.id}`);
@@ -343,7 +360,7 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     await act(async () => {
       root.render(createElement(BoardView, { newTaskModalOpen: false }));
     });
-    await click('board-view-tab-archive');
+    await act(async () => viewTab('archive').click());
 
     // Initial batch = 50 rows; Load more shows remaining 15
     expect(host.querySelectorAll('[data-testid^="archive-row-task-hist-"]')).toHaveLength(ARCHIVE_PAGE_SIZE);
@@ -408,7 +425,7 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
         tasks: [],
       });
     });
-    expect(byId('board-view-tab-board').getAttribute('aria-selected')).toBe('true');
+    expect(viewTab('board').getAttribute('aria-selected')).toBe('true');
   });
 
   it('resets all board filters on workspace switch so target workspace active lanes stay visible, while preserving cross-workspace boardFilterPreset', async () => {
@@ -446,14 +463,14 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     // Apply all 5 filters on wsA, finishing with status='done' (enters Archive and focuses archive-search)
     await click('board-filter-trigger');
     await fill(byId<HTMLInputElement>('board-search'), 'Alpha');
-    await click('board-priority-high');
-    await click(`board-assignee-${wsA.id}-dev`);
-    await click('board-source-cli');
+    await clickSegment('board-filter-priority', 'high');
+    await choose('board-filter-assignee', `${wsA.id}-dev`);
+    await clickSegment('board-filter-source', 'cli');
     await act(async () => {
-      byId('board-status-done').focus();
-      byId('board-status-done').click();
+      segment('board-filter-status', 'done').focus();
+      segment('board-filter-status', 'done').click();
     });
-    expect(byId('board-view-tab-archive').getAttribute('aria-selected')).toBe('true');
+    expect(viewTab('archive').getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(byId('archive-search'));
 
     // Switch to wsB without a preset -> returns to Board and clears statusFilter/search/priority/assignee/source
@@ -464,7 +481,7 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
         tasks: [wsBInbox, wsBDone],
       });
     });
-    expect(byId('board-view-tab-board').getAttribute('aria-selected')).toBe('true');
+    expect(viewTab('board').getAttribute('aria-selected')).toBe('true');
     expect(query('board-active-filter-bar')).toBeNull();
     expect(query(`task-card-${wsBInbox.id}`)).not.toBeNull();
 
@@ -477,8 +494,8 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
       });
       useAppStore.getState().openBoardWithFilters({ workspaceId: wsA.id, status: 'done' });
     });
-    expect(byId('board-view-tab-archive').getAttribute('aria-selected')).toBe('true');
-    expect(byId('archive-status-done').getAttribute('aria-pressed')).toBe('true');
+    expect(viewTab('archive').getAttribute('aria-selected')).toBe('true');
+    expect(segment('archive-status-filter', 'done').getAttribute('aria-checked')).toBe('true');
     expect(query(`archive-row-${wsADone.id}`)).not.toBeNull();
   });
 
@@ -528,9 +545,9 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     // Set priority=high + assignee=Dev + source=cli + search='Deploy' on Board
     await click('board-filter-trigger');
     await fill(byId<HTMLInputElement>('board-search'), 'Deploy');
-    await click('board-priority-high');
-    await click(`board-assignee-${wsA.id}-dev`);
-    await click('board-source-cli');
+    await clickSegment('board-filter-priority', 'high');
+    await choose('board-filter-assignee', `${wsA.id}-dev`);
+    await clickSegment('board-filter-source', 'cli');
 
     // Board summary reports exactly 1 done match
     expect(byId('board-filter-results').textContent).toBe(
@@ -542,7 +559,7 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
       byId('board-show-done-matches').focus();
       byId('board-show-done-matches').click();
     });
-    expect(byId('board-view-tab-archive').getAttribute('aria-selected')).toBe('true');
+    expect(viewTab('archive').getAttribute('aria-selected')).toBe('true');
     expect(document.activeElement).toBe(byId('archive-search'));
     expect(host.querySelectorAll('[data-testid^="archive-row-t-"]')).toHaveLength(1);
     expect(query(`archive-row-${tMatch.id}`)).not.toBeNull();
@@ -606,7 +623,7 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     await act(async () => {
       root.render(createElement(BoardView, { newTaskModalOpen: false }));
     });
-    await click('board-view-tab-archive');
+    await act(async () => viewTab('archive').click());
 
     // Restore first row (r1) -> focus moves to next row (r2) open button (never falls to document.body)
     await act(async () => {
@@ -665,7 +682,7 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     await act(async () => {
       root.render(createElement(BoardView, { newTaskModalOpen: false }));
     });
-    await click('board-view-tab-archive');
+    await act(async () => viewTab('archive').click());
 
     // Starts inside earlier group
     expect(
@@ -737,9 +754,9 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     // Apply non-done statusFilter='review' + priority='high' + long assignee + search='Target' on Board
     await click('board-filter-trigger');
     await fill(byId<HTMLInputElement>('board-search'), 'Target');
-    await click('board-priority-high');
-    await click('board-assignee-ws-a-long-pane');
-    await click('board-status-review');
+    await clickSegment('board-filter-priority', 'high');
+    await choose('board-filter-assignee', 'ws-a-long-pane');
+    await clickSegment('board-filter-status', 'review');
 
     // Board summary reports exactly 1 archived/done match
     expect(byId('board-filter-results').textContent).toBe(
@@ -748,7 +765,7 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
 
     // Jump to Archive -> keeps exact 1 matching row (does not drop statusFilter='review')
     await click('board-show-done-matches');
-    expect(byId('board-view-tab-archive').getAttribute('aria-selected')).toBe('true');
+    expect(viewTab('archive').getAttribute('aria-selected')).toBe('true');
     expect(host.querySelectorAll('[data-testid^="archive-row-t-"]')).toHaveLength(1);
     expect(query(`archive-row-${archivedReview.id}`)).not.toBeNull();
     expect(query(`archive-row-${archivedInbox.id}`)).toBeNull();
@@ -798,9 +815,9 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     });
 
     await click('board-filter-trigger');
-    await click('board-priority-high');
-    await click('board-assignee-ws-a-ultra-long-pane');
-    await click('board-status-review');
+    await clickSegment('board-filter-priority', 'high');
+    await choose('board-filter-assignee', 'ws-a-ultra-long-pane');
+    await clickSegment('board-filter-status', 'review');
     await click('board-show-done-matches');
 
     for (const chipId of [

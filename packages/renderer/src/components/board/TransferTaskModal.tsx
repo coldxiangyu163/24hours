@@ -1,10 +1,12 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { AlertCircle } from 'lucide-react';
 import type { Task, TransferTaskRequest, WorkspaceConfig } from '@24hours/shared';
 import { ApiClientError } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
-import { ModalShell } from '../common/ModalShell';
 import { Button } from '../ui/button';
+import { Checkbox } from '../ui/checkbox';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
+import { Field } from '../ui/field';
+import { Notice } from '../ui/notice';
 
 interface TransferTaskModalProps {
   task: Task;
@@ -38,7 +40,6 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
   const selectRef = useRef<HTMLSelectElement>(null);
   const submitRef = useRef<HTMLButtonElement>(null);
   const id = useId();
-  const titleId = `${id}-title`;
   const taskTitleId = `${id}-task`;
   const selectId = `${id}-workspace`;
   const advisorHintId = `${id}-advisor-hint`;
@@ -75,9 +76,9 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
   };
 
   return (
-    <ModalShell
-      as="dialog"
+    <Dialog
       open
+      size="sm"
       onClose={dismiss}
       closeDisabled={submitting}
       initialFocusRef={selectRef}
@@ -85,66 +86,59 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
       restoreFocus
       stopKeyPropagation
       testId="transfer-task-modal"
-      ariaLabelledBy={titleId}
       ariaDescribedBy={taskTitleId}
       ariaBusy={submitting}
-      backdropClassName="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl backdrop:bg-black/55 forced-colors:border-[CanvasText]"
     >
-      <form ref={formRef} tabIndex={-1} onSubmit={(event) => void submit(event)} className="space-y-4 p-5 focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)]">
-        <div>
-          <h2 id={titleId} className="text-sm font-semibold">{t('board.transferTask.title')}</h2>
-          <p id={taskTitleId} className="mt-1 text-xs leading-relaxed [overflow-wrap:anywhere] text-[var(--text-secondary)]">{task.title}</p>
-        </div>
+      <form
+        ref={formRef}
+        tabIndex={-1}
+        onSubmit={(event) => void submit(event)}
+        className="focus-ring-inset flex min-h-0 flex-1 flex-col"
+      >
+        <DialogHeader>{t('board.transferTask.title')}</DialogHeader>
+        <DialogBody>
+          <p id={taskTitleId} className="[overflow-wrap:anywhere]">{task.title}</p>
 
-        <div className="space-y-1.5">
-          <label htmlFor={selectId} className="block text-xs font-medium">
-            {t('board.transferTask.targetWorkspace')}
-          </label>
-          <select
-            ref={selectRef}
-            id={selectId}
-            data-testid="transfer-task-workspace-select"
-            value={targetWorkspaceId}
-            disabled={submitting}
-            onChange={(event) => {
-              setTargetWorkspaceId(event.target.value);
-              setError(null);
-            }}
-            className="focus-ring h-9 w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 text-sm disabled:opacity-60 forced-colors:border-[ButtonText] [@media(pointer:coarse)]:h-11"
-          >
-            {!target && <option value={targetWorkspaceId} disabled>{t('board.newTaskModal.targetUnavailable')}</option>}
-            {targets.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
-          </select>
-        </div>
+          {/* 临时：Select 不转发 ref，做不了弹窗的初始焦点和出错后的回焦，目标工作区先保留原生 select */}
+          <Field id={selectId} label={t('board.transferTask.targetWorkspace')}>
+            <select
+              ref={selectRef}
+              id={selectId}
+              data-testid="transfer-task-workspace-select"
+              value={targetWorkspaceId}
+              disabled={submitting}
+              onChange={(event) => {
+                setTargetWorkspaceId(event.target.value);
+                setError(null);
+              }}
+              className="focus-ring h-9 w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 text-13 disabled:opacity-60 forced-colors:border-[ButtonText] pointer-coarse:h-11"
+            >
+              {!target && <option value={targetWorkspaceId} disabled>{t('board.newTaskModal.targetUnavailable')}</option>}
+              {targets.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+            </select>
+          </Field>
 
-        <div>
-          <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] [@media(pointer:coarse)]:min-h-11">
-            <input
-              type="checkbox"
+          <div>
+            <Checkbox
               data-testid="transfer-task-dispatch-advisor"
               checked={hasAdvisor && dispatchToAdvisor}
               disabled={!hasAdvisor || submitting}
               aria-describedby={target && !hasAdvisor ? advisorHintId : undefined}
               onChange={(event) => setDispatchToAdvisor(event.target.checked)}
-              className="focus-ring size-4 shrink-0 accent-[var(--accent-fg)]"
-            />
-            {t('board.transferTask.dispatchAdvisor')}
-          </label>
-          {target && !hasAdvisor && (
-            <p id={advisorHintId} className="mt-1 pl-6 text-xs leading-relaxed text-[var(--text-muted)]">
-              {t('board.transferTask.noAdvisor')}
-            </p>
-          )}
-        </div>
+            >
+              {t('board.transferTask.dispatchAdvisor')}
+            </Checkbox>
+            {target && !hasAdvisor && (
+              // 与复选框文字对齐：14 的控件加 8 的间距
+              <p id={advisorHintId} className="mt-1 pl-5.5 text-12 text-[var(--text-muted)]">
+                {t('board.transferTask.noAdvisor')}
+              </p>
+            )}
+          </div>
 
-        {error && (
-          <p role="alert" className="flex items-start gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs leading-relaxed text-rose-700 dark:text-rose-300 forced-colors:border-[CanvasText]">
-            <AlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-            {t(error)}
-          </p>
-        )}
-
-        <div className="flex flex-wrap justify-end gap-2 pt-1">
+          {error && <Notice tone="danger">{t(error)}</Notice>}
+        </DialogBody>
+        <DialogFooter>
           <Button
             variant="secondary"
             size="lg"
@@ -164,8 +158,8 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
           >
             {t(submitting ? 'board.transferTask.submitting' : 'board.transferTask.title')}
           </Button>
-        </div>
+        </DialogFooter>
       </form>
-    </ModalShell>
+    </Dialog>
   );
 }

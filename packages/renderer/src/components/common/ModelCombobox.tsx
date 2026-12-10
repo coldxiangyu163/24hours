@@ -1,11 +1,15 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, RefreshCw, X } from 'lucide-react';
+import { RefreshCw, X } from 'lucide-react';
 import { isValidModelSelector, type AdapterId, type AdapterModelOption } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { isImeComposingEvent } from '../../utils/shortcuts';
 import { Button } from '../ui/button';
-import { placePopup } from './placePopup';
+import { Input } from '../ui/input';
+import { ListboxOption, listboxPopupClass } from '../ui/listbox';
+import { popupPortalTarget, usePopupLayer } from '../ui/popup-layer';
+import { Tooltip } from '../ui/tooltip';
 import { rankModelOptions } from './rankModelOptions';
 
 interface ModelComboboxProps {
@@ -47,8 +51,6 @@ export function ModelCombobox({
   const anchorRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
-  const pressingPopup = useRef(false);
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
   const matches = useMemo(() => open ? rankModelOptions(models, query) : EMPTY_MODELS, [models, open, query]);
   const validQuery = isValidModelSelector(query);
@@ -61,75 +63,31 @@ export function ModelCombobox({
   const markedId = search?.activeId ?? (draft === null ? value : undefined);
   let activeIndex = choices.findIndex((option) => option.id === markedId);
   if (activeIndex < 0 && query.trim() && choices.length) activeIndex = 0;
+  const optionId = (index: number) => `${listId}-${index}`;
 
   useEffect(() => {
     setSearch((current) => current?.adapterId === adapterId ? current : null);
     if (!shell) void fetchModels(adapterId);
   }, [adapterId, authToken, daemonUrl, fetchModels, shell]);
 
-  useLayoutEffect(() => {
-    const anchor = anchorRef.current;
-    const popup = popupRef.current;
-    if (!open || !anchor || !popup) return;
-    const updatePosition = () => {
-      if (!placePopup(anchor, popup)) setSearch(null);
-    };
-    const onScroll = (event: Event) => {
-      if (!(event.target instanceof Node && popup.contains(event.target))) updatePosition();
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      pressingPopup.current = popup.contains(target);
-      if (!pressingPopup.current && !anchor.contains(target)) setSearch(null);
-    };
-    const finishPress = () => {
-      const focused = document.activeElement;
-      if (pressingPopup.current && (focused === document.body || popup.contains(focused))) {
-        inputRef.current?.focus({ preventScroll: true });
-      }
-      pressingPopup.current = false;
-    };
-    updatePosition();
-    const resize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updatePosition) : undefined;
-    resize?.observe(anchor);
-    // IntersectionObserver also sees clipping by the form's own scrolling ancestors.
-    const visibility = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(([entry]) => {
-      if (entry && (!entry.isIntersecting || entry.intersectionRatio === 0)) setSearch(null);
-    }) : undefined;
-    visibility?.observe(anchor);
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', onScroll, true);
-    window.visualViewport?.addEventListener('resize', updatePosition);
-    window.visualViewport?.addEventListener('scroll', updatePosition);
-    document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('pointerup', finishPress, true);
-    document.addEventListener('pointercancel', finishPress, true);
-    return () => {
-      resize?.disconnect();
-      visibility?.disconnect();
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', onScroll, true);
-      window.visualViewport?.removeEventListener('resize', updatePosition);
-      window.visualViewport?.removeEventListener('scroll', updatePosition);
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('pointerup', finishPress, true);
-      document.removeEventListener('pointercancel', finishPress, true);
-      pressingPopup.current = false;
+  // 至少与输入框加按钮这一行同宽（最窄 320）；点外部、Esc（焦点不在输入框里时经浮层栈转来）和这一行看不见时都丢掉草稿
+  usePopupLayer({
+    open,
+    anchorRef,
+    popupRef,
+    onDismiss: () => {
       lastPointer.current = null;
-    };
-  }, [open]);
+      setSearch(null);
+    },
+    fit: 'anchor',
+    minWidth: 320,
+  });
 
-  // Scroll only the option list. Scrolling a role row's enclosing form can move the anchor.
+  // 只滚选项列表：滚动角色行所在的表单会把输入框带走
   useLayoutEffect(() => {
-    const list = listRef.current;
-    const option = list?.children[activeIndex];
-    if (!list || !option || search?.pointer) return;
-    const bounds = list.getBoundingClientRect();
-    const item = option.getBoundingClientRect();
-    if (item.top < bounds.top) list.scrollTop += item.top - bounds.top;
-    else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom;
-  }, [activeIndex, choices, search?.pointer]);
+    if (!open || activeIndex < 0 || search?.pointer) return;
+    document.getElementById(optionId(activeIndex))?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeIndex, choices, open, search?.pointer]);
 
   function openList() {
     if (open || shell) return;
@@ -145,7 +103,7 @@ export function ModelCombobox({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+    if (isImeComposingEvent(event.nativeEvent)) {
       event.stopPropagation();
       return;
     }
@@ -199,7 +157,7 @@ export function ModelCombobox({
   }
   const noMatches = Boolean(query.trim() && !matches.length && models.length);
   const invalidCustom = Boolean(query && !validQuery && !matches.length);
-  const portal = open && (anchorRef.current?.closest('dialog, [role="dialog"]') ?? anchorRef.current?.ownerDocument.body);
+  const portal = open ? popupPortalTarget(anchorRef.current) : null;
   const editingFormValue = draft !== null && draft !== value;
   const shellLabel = t('modelPicker.shell');
   const paneName = contextLabel?.trim();
@@ -207,128 +165,125 @@ export function ModelCombobox({
   const refreshLabel = paneName ? t('modelPicker.refreshFor', { name: paneName }) : t('modelPicker.refresh');
 
   return (
-    <div
-      ref={anchorRef}
-      className={`flex min-w-0 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)] ${shell ? 'opacity-60' : ''}`}
-    >
-      <div className="relative flex min-w-0 flex-1 items-center self-stretch">
-        <input
-          ref={inputRef}
-          type="text"
-          role="combobox"
-          id={id}
-          name={editingFormValue ? undefined : name}
-          data-testid={testId}
-          disabled={shell}
-          aria-label={label}
-          aria-description={shell ? shellLabel : undefined}
-          aria-autocomplete="list"
-          aria-haspopup="listbox"
-          aria-expanded={open}
-          aria-controls={open ? listId : undefined}
-          aria-activedescendant={open && activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
-          placeholder={shell ? shellLabel : open ? t('modelPicker.search') : placeholder ?? t('modelPicker.default')}
-          value={shell ? '' : draft ?? value}
-          title={shell ? shellLabel : value || undefined}
-          onFocus={(event) => {
-            if (!open && value) event.currentTarget.select();
-            openList();
-          }}
-          onClick={openList}
-          onChange={(event) => setSearch({ adapterId, query: event.target.value })}
-          onKeyDown={onKeyDown}
-          onBlur={() => { if (!pressingPopup.current) setSearch(null); }}
-          className={`font-mono-code min-w-0 flex-1 self-stretch bg-transparent py-1.5 pl-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none ${shell || value || query ? 'pr-2' : 'pr-7'}`}
-        />
-        {/* A search draft is never submitted as the committed model override. */}
-        {name && editingFormValue && <input type="hidden" name={name} value={value} />}
-        {!shell && (value || query ? (
+    <div ref={anchorRef} className="flex min-w-0 items-center gap-1">
+      <Input
+        ref={inputRef}
+        type="text"
+        role="combobox"
+        id={id}
+        name={editingFormValue ? undefined : name}
+        data-testid={testId}
+        disabled={shell}
+        aria-label={label}
+        aria-description={shell ? shellLabel : undefined}
+        aria-autocomplete="list"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={open && activeIndex >= 0 ? optionId(activeIndex) : undefined}
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        placeholder={shell ? shellLabel : open ? t('modelPicker.search') : placeholder ?? t('modelPicker.default')}
+        value={shell ? '' : draft ?? value}
+        title={shell ? shellLabel : value || undefined}
+        onFocus={(event) => {
+          if (!open && value) event.currentTarget.select();
+          openList();
+        }}
+        onClick={openList}
+        onChange={(event) => setSearch({ adapterId, query: event.target.value })}
+        onKeyDown={onKeyDown}
+        onBlur={() => setSearch(null)}
+        className="font-mono-code min-w-0 flex-1"
+      />
+      {/* 搜索草稿不会作为模型覆盖提交 */}
+      {name && editingFormValue && <input type="hidden" name={name} value={value} />}
+      {!shell && (value || query) && (
+        <Tooltip content={clearLabel}>
           <Button
             variant="secondary"
             size="md"
             iconOnly
             aria-label={clearLabel}
-            title={clearLabel}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => choose('')}
           >
             <X aria-hidden="true" />
           </Button>
-        ) : (
-          <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-        ))}
-      </div>
+        </Tooltip>
+      )}
       {!shell && (
-        <Button
-          variant="secondary"
-          size="md"
-          iconOnly
-          aria-label={refreshLabel}
-          title={refreshLabel}
-          disabled={entry?.refreshing}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => {
-            void fetchModels(adapterId, true);
-            inputRef.current?.focus({ preventScroll: true });
-            setSearch((current) => current?.adapterId === adapterId ? current : { adapterId, query: null });
-          }}
-        >
-          <RefreshCw aria-hidden="true" className={entry?.loading ? 'motion-safe:animate-spin' : undefined} />
-        </Button>
+        <Tooltip content={refreshLabel}>
+          <Button
+            variant="secondary"
+            size="md"
+            iconOnly
+            aria-label={refreshLabel}
+            disabled={entry?.refreshing}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              void fetchModels(adapterId, true);
+              inputRef.current?.focus({ preventScroll: true });
+              setSearch((current) => current?.adapterId === adapterId ? current : { adapterId, query: null });
+            }}
+          >
+            <RefreshCw aria-hidden="true" className={entry?.loading ? 'animate-spin' : undefined} />
+          </Button>
+        </Tooltip>
       )}
       {portal && createPortal(
-        <div ref={popupRef} className="fixed z-[var(--z-overlay)] flex flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-xs shadow-lg">
+        <div
+          ref={popupRef}
+          // 按下弹层时不让输入框失焦：焦点留在输入框里，弹层不会因为 blur 关掉
+          onMouseDown={(event) => event.preventDefault()}
+          className={listboxPopupClass}
+        >
+          {/* 状态行通到弹层边缘：抵消弹层的 4 内边距 */}
           <div
             role="status"
             id={`${listId}-status`}
             title={entry?.error ?? entry?.result?.warning}
-            className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-2 leading-snug text-[var(--text-secondary)]"
+            className="-mx-1 -mt-1 mb-1 shrink-0 border-b border-[var(--border-subtle)] px-3 py-2 text-12 text-[var(--text-secondary)]"
           >
             {t(status)}
             {noMatches && <div>{t('modelPicker.noMatches')}</div>}
             {invalidCustom && <div>{t('modelPicker.invalid')}</div>}
           </div>
           <div
-            ref={listRef}
             id={listId}
             role="listbox"
-            tabIndex={-1}
             aria-label={label}
             aria-describedby={`${listId}-status`}
             aria-busy={entry?.loading}
-            className="min-h-0 overflow-y-auto overscroll-contain p-1 empty:p-0"
+            className="min-h-0 overflow-y-auto overscroll-contain"
           >
             {choices.map((option, index) => (
-              <div
+              <ListboxOption
                 key={option.id}
-                id={`${listId}-${index}`}
-                role="option"
-                aria-selected={activeIndex === index}
+                id={optionId(index)}
+                selected={option.id === value}
+                highlighted={activeIndex === index}
                 onPointerMove={(event) => {
                   if (event.pointerType === 'touch') return;
+                  // 指针没动（列表随键盘滚动时）不抢键盘的高亮
                   const previous = lastPointer.current;
                   if (previous?.x === event.clientX && previous.y === event.clientY) return;
                   lastPointer.current = { x: event.clientX, y: event.clientY };
                   if (index !== activeIndex) setSearch({ adapterId, query: draft, activeId: option.id, pointer: true });
                 }}
-                onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(option.id)}
-                className="model-picker-option flex cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[var(--text-primary)]"
               >
-                <div className="min-w-0 [overflow-wrap:anywhere]">
-                  <div className="font-medium">{option.label}</div>
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="min-w-0 truncate">{option.label}</span>
                   {(option.id !== option.label || option.provider) && (
-                    <div className="mt-0.5 text-[0.6875rem] leading-snug text-[var(--text-muted)]">
+                    <span className="ml-auto min-w-0 max-w-[60%] truncate text-12 text-[var(--text-muted)]">
                       {option.id !== option.label && <span className="font-mono-code">{option.id}</span>}
                       {option.provider && <span>{option.id !== option.label && ' · '}{option.provider}</span>}
-                    </div>
+                    </span>
                   )}
-                </div>
-                {option.id === value && <Check aria-hidden="true" className="size-3.5 shrink-0 text-[var(--accent-fg)]" />}
-              </div>
+                </span>
+              </ListboxOption>
             ))}
           </div>
         </div>,

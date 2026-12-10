@@ -22,7 +22,16 @@ import { wsClient } from '../../api/ws';
 import { useI18n, type Locale } from '../../i18n';
 import { formatRelativeTime, shortSha } from '../../utils/format';
 import { CopyButton } from '../common/CopyButton';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { Card } from '../ui/card';
+import { EmptyState } from '../ui/empty-state';
+import { ListRow } from '../ui/list-row';
+import { Notice } from '../ui/notice';
+import { SegmentedControl } from '../ui/segmented-control';
+import { Spinner } from '../ui/spinner';
+import { ToggleButton } from '../ui/toggle-button';
+import { Tooltip } from '../ui/tooltip';
 import {
   COMPANION_AUTO_REFRESH_COALESCE_MS,
   COMPANION_AUTO_REFRESH_THROTTLE_MS,
@@ -30,10 +39,8 @@ import {
 } from './companionRefresh';
 import { GitDiffFileList } from './GitDiffFileList';
 
-const FOCUS =
-  'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)]';
 export const COMPANION_SUBHEADER_STRIP_CLASS =
-  'flex min-h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-0.5 text-[0.6875rem] max-lg:min-h-[55px] max-lg:py-[2px] max-sm:px-2';
+  'flex min-h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-0.5 text-12 max-lg:min-h-[55px] max-lg:py-[2px] max-sm:px-2';
 
 export interface WorkspaceCommitsPanelProps {
   workspaceId: string;
@@ -631,22 +638,21 @@ function WorkspaceCommitsScope({
   const displayHeadSha = listLoading ? '' : (commitsMeta?.headSha ?? '');
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-xs">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-12">
       {/* Context strip: branch + HEAD SHA + focused pane + head/default scope + refresh */}
       <div
         data-testid="workspace-commits-context"
         className={COMPANION_SUBHEADER_STRIP_CLASS}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[var(--text-secondary)] @container">
-          <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+          <GitBranch className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
           {branchLoading ? (
             <span
               data-testid="commits-branch-loading"
-              role="status"
               className="inline-flex min-w-0 items-center gap-1 truncate text-[var(--text-muted)]"
             >
-              <Loader2 className="h-3 w-3 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              <span className="truncate">{t('panes.commits.loadingBranch')}</span>
+              <Spinner size={12} label={t('panes.commits.loadingBranch')} />
+              <span aria-hidden="true" className="truncate">{t('panes.commits.loadingBranch')}</span>
             </span>
           ) : resolvedBranch ? (
             <span
@@ -668,7 +674,7 @@ function WorkspaceCommitsScope({
             <span
               data-testid="commits-head-sha"
               title={displayHeadSha}
-              className="font-mono-code tabular-nums hidden shrink-0 text-[0.625rem] text-[var(--text-faint)] @[10rem]:inline"
+              className="font-mono-code tabular-nums hidden shrink-0 text-11 text-[var(--text-faint)] @[10rem]:inline"
             >
               {shortSha(displayHeadSha)}
             </span>
@@ -676,7 +682,7 @@ function WorkspaceCommitsScope({
           {paneName && (
             <span
               title={t('panes.files.focusedPane', { name: paneName })}
-              className="hidden min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)] @[8rem]:inline"
+              className="hidden min-w-0 truncate text-[var(--text-muted)] @[8rem]:inline"
             >
               · {paneName}
             </span>
@@ -684,57 +690,41 @@ function WorkspaceCommitsScope({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          <div
-            role="group"
+          <SegmentedControl
             aria-label={t('panes.commits.scopeGroup')}
-            className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5 max-lg:p-[2px]"
-          >
-            <button
-              type="button"
-              data-testid="commits-scope-head"
-              aria-pressed={scope === 'head'}
-              title={t('panes.commits.scopeHeadTitle')}
-              onClick={() => handleScopeChange('head')}
-              className={`inline-flex h-5 cursor-pointer items-center whitespace-nowrap rounded-sm px-1.5 text-[0.625rem] font-medium leading-none transition-colors motion-reduce:transition-none max-lg:h-auto max-lg:min-h-[44px] ${FOCUS} ${
-                scope === 'head'
-                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {t('panes.commits.scopeHead')}
-            </button>
-            <button
-              type="button"
-              data-testid="commits-scope-default"
-              aria-pressed={scope === 'default'}
-              title={t('panes.commits.scopeDefaultTitle', { branch: defaultBranch })}
-              onClick={() => handleScopeChange('default')}
-              className={`inline-flex h-5 cursor-pointer items-center whitespace-nowrap rounded-sm px-1.5 text-[0.625rem] font-medium leading-none transition-colors motion-reduce:transition-none max-lg:h-auto max-lg:min-h-[44px] ${FOCUS} ${
-                scope === 'default'
-                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {t('panes.commits.scopeDefault')}
-            </button>
-          </div>
+            data-testid="commits-scope"
+            value={scope}
+            onChange={handleScopeChange}
+            options={[
+              {
+                value: 'head',
+                label: <span title={t('panes.commits.scopeHeadTitle')}>{t('panes.commits.scopeHead')}</span>,
+              },
+              {
+                value: 'default',
+                label: (
+                  <span title={t('panes.commits.scopeDefaultTitle', { branch: defaultBranch })}>
+                    {t('panes.commits.scopeDefault')}
+                  </span>
+                ),
+              },
+            ]}
+          />
 
           {!selectedCommit && (
-            <Button
-              variant="secondary"
-              size="sm"
-              iconOnly
-              data-testid="commits-refresh-btn"
-              disabled={listLoading}
-              onClick={handleRefreshList}
-              title={t('panes.commits.refreshTitle')}
-              aria-label={t('panes.commits.refreshTitle')}
-            >
-              <RefreshCw
-                className={listLoading ? 'animate-spin motion-reduce:animate-none' : undefined}
-                aria-hidden="true"
-              />
-            </Button>
+            <Tooltip content={t('panes.commits.refreshTitle')}>
+              <Button
+                variant="secondary"
+                size="sm"
+                iconOnly
+                data-testid="commits-refresh-btn"
+                disabled={listLoading}
+                onClick={handleRefreshList}
+                aria-label={t('panes.commits.refreshTitle')}
+              >
+                <RefreshCw className={listLoading ? 'animate-spin' : undefined} aria-hidden="true" />
+              </Button>
+            </Tooltip>
           )}
         </div>
       </div>
@@ -752,65 +742,44 @@ function WorkspaceCommitsScope({
           className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-2.5"
         >
           {listLoading && commits.length === 0 ? (
-            <div
-              role="status"
-              className="flex items-center justify-center gap-2 py-12 text-xs text-[var(--text-muted)]"
-            >
-              <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              <span>{t('panes.commits.loading')}</span>
+            <div className="flex items-center justify-center gap-2 py-12 text-[var(--text-muted)]">
+              <Spinner label={t('panes.commits.loading')} />
+              <span aria-hidden="true">{t('panes.commits.loading')}</span>
             </div>
           ) : listError && commits.length === 0 ? (
-            <div
+            <EmptyState
+              kind="error"
               data-testid="workspace-commits-error"
-              className="rounded-lg border border-rose-500/25 bg-rose-500/[0.06] px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300"
-            >
-              <p role="alert">{listError}</p>
-              <Button
-                variant="secondary"
-                size="md"
-                data-testid="workspace-commits-retry"
-                onClick={handleRefreshList}
-                className="mt-2"
-              >
-                {t('panes.commits.retry')}
-              </Button>
-            </div>
+              title={<span role="alert">{listError}</span>}
+              action={
+                <Button
+                  variant="secondary"
+                  size="md"
+                  data-testid="workspace-commits-retry"
+                  onClick={handleRefreshList}
+                >
+                  {t('panes.commits.retry')}
+                </Button>
+              }
+            />
           ) : commits.length === 0 ? (
-            <div
+            <EmptyState
               data-testid="workspace-commits-empty"
-              className="flex flex-col items-center justify-center px-4 py-12 text-center"
-            >
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-muted)]">
-                <GitCommitHorizontal className="h-4 w-4" aria-hidden="true" />
-              </div>
-              <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">
-                {t('panes.commits.emptyTitle')}
-              </p>
-              <p className="mt-1 max-w-[260px] text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
-                {t('panes.commits.emptyDesc', { branch: resolvedBranch ?? defaultBranch })}
-              </p>
-            </div>
+              icon={<GitCommitHorizontal />}
+              title={t('panes.commits.emptyTitle')}
+              description={t('panes.commits.emptyDesc', { branch: resolvedBranch ?? defaultBranch })}
+            />
           ) : (
             <div className="space-y-1.5">
               {commitsMeta?.statsUnavailable && (
-                <div
-                  data-testid="commits-stats-unavailable"
-                  className="rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-amber-700 dark:text-amber-300"
-                >
+                <Notice tone="warn" data-testid="commits-stats-unavailable">
                   {t('panes.commits.statsUnavailableNotice')}
-                </div>
+                </Notice>
               )}
 
-              {listError && (
-                <div
-                  role="alert"
-                  className="rounded-md border border-rose-500/25 bg-rose-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-rose-700 dark:text-rose-300"
-                >
-                  {listError}
-                </div>
-              )}
+              {listError && <Notice tone="danger">{listError}</Notice>}
 
-              <ul className="space-y-1.5">
+              <ul className="space-y-0.5">
                 {commits.map((commit) => {
                   const isLastSelected = lastSelectedSha === commit.sha;
                   const additions = commit.additions ?? 0;
@@ -820,52 +789,28 @@ function WorkspaceCommitsScope({
                     typeof commit.deletions === 'number' ||
                     typeof commit.filesChanged === 'number';
                   return (
-                    <li
-                      key={commit.sha}
-                      className={`rounded-lg border transition-colors motion-reduce:transition-none ${
-                        isLastSelected
-                          ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/50'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-app)]/55 hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]/45'
-                      }`}
-                    >
-                      <div className="flex items-start gap-1 px-2 py-1.5">
-                        <button
-                          ref={isLastSelected ? selectedCommitBtnRef : undefined}
-                          type="button"
-                          data-testid={`commit-item-${commit.sha}`}
-                          data-commit-sha={commit.sha}
-                          onClick={() => void loadCommitDetail(commit)}
-                          className={`min-w-0 flex-1 cursor-pointer rounded text-left ${FOCUS}`}
-                        >
-                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                            <span className="font-mono-code text-[0.6875rem] font-medium text-[var(--accent-fg)]">
-                              {commit.shortSha}
+                    <li key={commit.sha} className="flex min-w-0 items-center gap-1">
+                      {/* 两行：标题与增删统计；短哈希、标记、作者与时间。上次打开的提交用选中底标出 */}
+                      <ListRow
+                        ref={isLastSelected ? selectedCommitBtnRef : undefined}
+                        selected={isLastSelected}
+                        data-testid={`commit-item-${commit.sha}`}
+                        data-commit-sha={commit.sha}
+                        onClick={() => void loadCommitDetail(commit)}
+                        className="flex-1"
+                      >
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="flex min-w-0 items-center gap-1.5 text-12 font-medium text-[var(--text-primary)]">
+                            <span title={commit.subject} className="min-w-0 flex-1 truncate">
+                              {commit.subject}
                             </span>
-                            {commit.isMerge && (
-                              <span
-                                data-testid={`commit-merge-badge-${commit.sha}`}
-                                className="inline-flex items-center gap-0.5 rounded bg-sky-500/12 px-1 py-0.5 text-[0.625rem] font-medium text-sky-700 dark:text-sky-300"
-                              >
-                                <GitMerge className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                                {t('panes.commits.mergeBadge')}
-                              </span>
-                            )}
-                            {commit.parents.length === 0 && (
-                              <span className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)]">
-                                {t('panes.commits.rootBadge')}
-                              </span>
-                            )}
                             {hasStats && (
-                              <span className="font-mono-code tabular-nums ms-auto flex shrink-0 items-center gap-1 text-[0.625rem]">
+                              <span className="font-mono-code tabular-nums flex shrink-0 items-center gap-1 text-11 font-normal">
                                 {additions > 0 && (
-                                  <span className="text-emerald-700 dark:text-emerald-300">
-                                    +{additions}
-                                  </span>
+                                  <span className="text-[var(--ok-fg)]">+{additions}</span>
                                 )}
                                 {deletions > 0 && (
-                                  <span className="text-rose-700 dark:text-rose-300">
-                                    -{deletions}
-                                  </span>
+                                  <span className="text-[var(--danger-fg)]">-{deletions}</span>
                                 )}
                                 {additions === 0 && deletions === 0 && (
                                   <span className="text-[var(--text-muted)]">
@@ -878,13 +823,18 @@ function WorkspaceCommitsScope({
                                 )}
                               </span>
                             )}
-                          </div>
-
-                          <p className="mt-0.5 line-clamp-2 text-xs font-medium leading-snug text-[var(--text-primary)] [overflow-wrap:anywhere]">
-                            {commit.subject}
-                          </p>
-
-                          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                          </span>
+                          <span className="flex min-w-0 items-center gap-1.5 text-12 font-normal text-[var(--text-muted)]">
+                            <span className="font-mono-code shrink-0 text-[var(--text-secondary)]">
+                              {commit.shortSha}
+                            </span>
+                            {commit.isMerge && (
+                              <Badge data-testid={`commit-merge-badge-${commit.sha}`}>
+                                <GitMerge aria-hidden="true" />
+                                {t('panes.commits.mergeBadge')}
+                              </Badge>
+                            )}
+                            {commit.parents.length === 0 && <Badge>{t('panes.commits.rootBadge')}</Badge>}
                             <span className="min-w-0 truncate">{commit.authorName}</span>
                             <span aria-hidden="true">·</span>
                             <time
@@ -894,35 +844,27 @@ function WorkspaceCommitsScope({
                             >
                               {formatRelativeTime(commit.authoredAt, locale)}
                             </time>
-                          </div>
-                        </button>
+                          </span>
+                        </span>
+                      </ListRow>
 
-                        <CopyButton
-                          text={commit.sha}
-                          iconOnly
-                          variant="secondary"
-                          size="xs"
-                          label={t('panes.commits.copySha')}
-                          copiedLabel={t('panes.commits.copiedSha')}
-                          title={t('panes.commits.copyShaTitle', { sha: commit.shortSha })}
-                          aria-label={t('panes.commits.copyShaTitle', { sha: commit.shortSha })}
-                          data-testid={`commit-copy-${commit.sha}`}
-                          className="mt-0.5 shrink-0"
-                        />
-                      </div>
+                      <CopyButton
+                        text={commit.sha}
+                        iconOnly
+                        variant="secondary"
+                        size="sm"
+                        label={t('panes.commits.copySha')}
+                        copiedLabel={t('panes.commits.copiedSha')}
+                        title={t('panes.commits.copyShaTitle', { sha: commit.shortSha })}
+                        aria-label={t('panes.commits.copyShaTitle', { sha: commit.shortSha })}
+                        data-testid={`commit-copy-${commit.sha}`}
+                      />
                     </li>
                   );
                 })}
               </ul>
 
-              {loadMoreError && (
-                <div
-                  role="alert"
-                  className="rounded-md border border-rose-500/25 bg-rose-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-rose-700 dark:text-rose-300"
-                >
-                  {loadMoreError}
-                </div>
-              )}
+              {loadMoreError && <Notice tone="danger">{loadMoreError}</Notice>}
 
               {commitsMeta?.hasMore && (
                 <div className="pt-1">
@@ -934,9 +876,7 @@ function WorkspaceCommitsScope({
                     onClick={handleLoadMore}
                     className="w-full"
                   >
-                    {loadingMore && (
-                      <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                    )}
+                    {loadingMore && <Loader2 className="animate-spin" aria-hidden="true" />}
                     <span>
                       {loadingMore ? t('panes.commits.loadingMore') : t('panes.commits.loadMore')}
                     </span>
@@ -977,47 +917,43 @@ function WorkspaceCommitsScope({
                 copiedLabel={t('panes.commits.copiedSha')}
                 title={t('panes.commits.copyFullShaTitle')}
                 data-testid="commit-detail-copy-sha"
-                size="xs"
+                size="sm"
                 className="font-mono-code"
               />
-              <Button
-                variant="secondary"
-                size="md"
-                iconOnly
-                data-testid="commit-detail-refresh"
-                disabled={detailLoading}
-                onClick={() => void loadCommitDetail(selectedCommit)}
-                title={t('panes.commits.refreshDetail')}
-                aria-label={t('panes.commits.refreshDetail')}
-              >
-                <RefreshCw
-                  className={detailLoading ? 'animate-spin motion-reduce:animate-none' : undefined}
-                  aria-hidden="true"
-                />
-              </Button>
+              <Tooltip content={t('panes.commits.refreshDetail')}>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  iconOnly
+                  data-testid="commit-detail-refresh"
+                  disabled={detailLoading}
+                  onClick={() => void loadCommitDetail(selectedCommit)}
+                  aria-label={t('panes.commits.refreshDetail')}
+                >
+                  <RefreshCw className={detailLoading ? 'animate-spin' : undefined} aria-hidden="true" />
+                </Button>
+              </Tooltip>
             </div>
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-2.5">
             {/* Commit Metadata Card */}
-            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/55 p-2.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {selectedCommit.isMerge && (
-                  <span className="inline-flex items-center gap-0.5 rounded bg-sky-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium text-sky-700 dark:text-sky-300">
-                    <GitMerge className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                    {t('panes.commits.mergeBadge')}
-                  </span>
-                )}
-                {selectedCommit.parents.length === 0 && (
-                  <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)]">
-                    {t('panes.commits.rootBadge')}
-                  </span>
-                )}
-              </div>
+            <Card density="compact">
+              {(selectedCommit.isMerge || selectedCommit.parents.length === 0) && (
+                <div className="mb-1 flex flex-wrap items-center gap-1.5">
+                  {selectedCommit.isMerge && (
+                    <Badge>
+                      <GitMerge aria-hidden="true" />
+                      {t('panes.commits.mergeBadge')}
+                    </Badge>
+                  )}
+                  {selectedCommit.parents.length === 0 && <Badge>{t('panes.commits.rootBadge')}</Badge>}
+                </div>
+              )}
 
               <h3
                 data-testid="commit-detail-subject"
-                className="mt-1 text-xs font-semibold leading-snug text-[var(--text-primary)] [overflow-wrap:anywhere]"
+                className="text-13 font-semibold text-[var(--text-primary)] [overflow-wrap:anywhere]"
               >
                 {selectedCommit.subject}
               </h3>
@@ -1025,13 +961,13 @@ function WorkspaceCommitsScope({
               {selectedCommit.body && (
                 <pre
                   data-testid="commit-detail-body"
-                  className="mt-2 whitespace-pre-wrap break-words rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 font-sans text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]"
+                  className="mt-2 whitespace-pre-wrap break-words rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5 font-sans text-12 text-[var(--text-secondary)]"
                 >
                   {selectedCommit.body}
                 </pre>
               )}
 
-              <div className="mt-2 space-y-1 text-[0.6875rem] text-[var(--text-secondary)]">
+              <div className="mt-2 space-y-1 text-12 text-[var(--text-secondary)]">
                 <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                   <span className="font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">
                     {selectedCommit.authorName}
@@ -1056,7 +992,7 @@ function WorkspaceCommitsScope({
                     data-testid="commit-detail-parents"
                     className="flex flex-wrap items-center gap-1 pt-0.5"
                   >
-                    <span className="text-[0.625rem] font-medium text-[var(--text-muted)]">
+                    <span className="font-medium text-[var(--text-muted)]">
                       {selectedCommit.parents.length > 1
                         ? t('panes.commits.parentsLabel')
                         : t('panes.commits.parentLabel')}
@@ -1066,7 +1002,7 @@ function WorkspaceCommitsScope({
                       <code
                         key={parentSha}
                         title={parentSha}
-                        className="font-mono-code rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] text-[var(--text-secondary)]"
+                        className="font-mono-code rounded-sm bg-[var(--bg-elevated)] px-1 py-0.5 text-11 text-[var(--text-secondary)]"
                       >
                         {shortSha(parentSha)}
                       </code>
@@ -1076,7 +1012,7 @@ function WorkspaceCommitsScope({
               </div>
 
               {detail && (!detail.diffUnavailable || detail.files.length > 0) && (
-                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2 text-[0.6875rem]">
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2 text-12">
                   <span className="text-[var(--text-secondary)]">
                     {detail.files.length === 1
                       ? t('panes.commits.oneFile')
@@ -1085,12 +1021,8 @@ function WorkspaceCommitsScope({
                   <div className="flex flex-wrap items-center gap-1.5">
                     {!detail.diffUnavailable && (
                       <div className="font-mono-code tabular-nums flex items-center gap-1.5">
-                        <span className="text-emerald-700 dark:text-emerald-300">
-                          +{detail.totalAdditions}
-                        </span>
-                        <span className="text-rose-700 dark:text-rose-300">
-                          -{detail.totalDeletions}
-                        </span>
+                        <span className="text-[var(--ok-fg)]">+{detail.totalAdditions}</span>
+                        <span className="text-[var(--danger-fg)]">-{detail.totalDeletions}</span>
                       </div>
                     )}
                     {detail.files.length > 0 && (
@@ -1098,21 +1030,16 @@ function WorkspaceCommitsScope({
                         {!detail.diffUnavailable && (
                           <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
                         )}
-                        <button
-                          type="button"
+                        <ToggleButton
+                          size="sm"
+                          pressed={wrapLines}
                           data-testid="commit-wrap-toggle"
-                          aria-pressed={wrapLines}
                           title={t('panes.changes.wrapLinesTitle')}
                           onClick={() => setWrapLines((v) => !v)}
-                          className={`inline-flex h-5 cursor-pointer items-center gap-1 rounded px-1.5 text-[0.625rem] font-medium transition ${
-                            wrapLines
-                              ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                              : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                          }`}
                         >
-                          <WrapText className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <WrapText aria-hidden="true" />
                           <span>{t('panes.changes.wrapLines')}</span>
-                        </button>
+                        </ToggleButton>
                         <Button
                           variant="secondary"
                           size="sm"
@@ -1128,53 +1055,50 @@ function WorkspaceCommitsScope({
                   </div>
                 </div>
               )}
-            </div>
+            </Card>
 
             {/* Diff Files Section */}
             <div className="mt-2.5">
               {detailLoading ? (
-                <div
-                  role="status"
-                  className="flex items-center justify-center gap-2 py-8 text-xs text-[var(--text-muted)]"
-                >
-                  <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                  <span>{t('panes.commits.loadingDetail')}</span>
+                <div className="flex items-center justify-center gap-2 py-8 text-[var(--text-muted)]">
+                  <Spinner label={t('panes.commits.loadingDetail')} />
+                  <span aria-hidden="true">{t('panes.commits.loadingDetail')}</span>
                 </div>
               ) : detailError ? (
-                <div
+                <EmptyState
+                  kind="error"
                   data-testid="commit-detail-error"
-                  className="rounded-lg border border-rose-500/25 bg-rose-500/[0.06] px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300"
-                >
-                  <p role="alert">{detailError}</p>
-                  <Button
-                    variant="secondary"
-                    size="md"
-                    data-testid="commit-detail-retry"
-                    onClick={() => void loadCommitDetail(selectedCommit)}
-                    className="mt-2"
-                  >
-                    {t('panes.commits.retry')}
-                  </Button>
-                </div>
+                  title={<span role="alert">{detailError}</span>}
+                  action={
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      data-testid="commit-detail-retry"
+                      onClick={() => void loadCommitDetail(selectedCommit)}
+                    >
+                      {t('panes.commits.retry')}
+                    </Button>
+                  }
+                />
               ) : detail ? (
                 <div className="space-y-2">
                   {detail.diffUnavailable && (
-                    <div
+                    <Notice
+                      tone="warn"
                       data-testid="commit-detail-diff-unavailable"
                       data-reason={detail.diffUnavailableReason ?? 'missing_objects'}
-                      className="rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-2 text-[0.6875rem] leading-relaxed text-amber-700 dark:text-amber-300"
                     >
                       {detail.diffUnavailableReason === 'shallow_boundary'
                         ? t('panes.commits.diffUnavailableShallow')
                         : t('panes.commits.diffUnavailableMissingObjects')}
-                    </div>
+                    </Notice>
                   )}
 
                   {detail.files.length === 0 ? (
                     !detail.diffUnavailable && (
                       <p
                         data-testid="commit-detail-no-files"
-                        className="py-6 text-center text-[0.6875rem] text-[var(--text-muted)]"
+                        className="py-6 text-center text-12 text-[var(--text-muted)]"
                       >
                         {t('panes.commits.noFiles')}
                       </p>
@@ -1182,12 +1106,9 @@ function WorkspaceCommitsScope({
                   ) : (
                     <>
                       {detail.truncated && (
-                        <div
-                          data-testid="commit-detail-truncated"
-                          className="rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-amber-700 dark:text-amber-300"
-                        >
+                        <Notice tone="warn" data-testid="commit-detail-truncated">
                           {t('panes.commits.truncatedNotice')}
-                        </div>
+                        </Notice>
                       )}
                       <GitDiffFileList
                         files={detail.files}

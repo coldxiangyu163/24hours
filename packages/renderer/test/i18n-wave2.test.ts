@@ -665,10 +665,11 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     const changesHtml = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
     expect(changesHtml).toContain('data-testid="changes-companion-drawer"');
     expect(changesHtml).toContain('data-drawer-mode="changes"');
-    expect(changesHtml).toContain('>差异</span>');
-    expect(changesHtml).toContain('>提交</span>');
-    expect(changesHtml).toContain('>本地合并</span>');
-    expect(changesHtml).not.toContain('data-testid="changes-tab-files"');
+    // 页签由 SegmentedControl 渲染，文字直接跟在图标后面
+    expect(changesHtml).toMatch(/>差异</);
+    expect(changesHtml).toMatch(/>提交</);
+    expect(changesHtml).toMatch(/>本地合并</);
+    expect(changesHtml).not.toContain('data-value="files"');
 
     useAppStore.setState({ focusedPaneId: 'p-rev', changesDrawerOpen: true, companionDrawerTab: 'files' });
     const filesHtml = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
@@ -775,7 +776,7 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).toContain('评审中');
     expect(html).toContain('待合并');
     expect(html).toContain('data-testid="board-view-switcher"');
-    expect(html).toContain('data-testid="board-view-tab-archive"');
+    expect(html).toMatch(/role="tab"[^>]*data-value="archive"/);
     expect(html).toContain('归档');
     expect(html).not.toContain('data-testid="kanban-col-done"');
 

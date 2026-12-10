@@ -156,12 +156,12 @@ function CopyButtonDemo() {
     <Section
       entry={COPY_BUTTON}
       source="src/components/common/CopyButton.tsx"
-      note="内部就是 Button，只接受摆放类；每行依次是 xs、sm、仅图标和禁用。点击会真的写入剪贴板，成功打对勾，失败换成 danger；文案来自 i18n。"
+      note="内部就是 Button，只接受摆放类；每行依次是 sm、md、仅图标和禁用。点击会真的写入剪贴板，成功打对勾，失败换成 danger；文案来自 i18n。"
     >
       {COPY_VARIANTS.map((variant) => (
         <Row key={variant} label={variant}>
-          <CopyButton text="git switch ui/design-system" variant={variant} size="xs" />
           <CopyButton text="git switch ui/design-system" variant={variant} size="sm" />
+          <CopyButton text="git switch ui/design-system" variant={variant} size="md" />
           <CopyButton text="416aa81" variant={variant} iconOnly />
           <CopyButton text="" variant={variant} disabled />
         </Row>

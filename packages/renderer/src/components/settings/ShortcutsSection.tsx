@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, AlertTriangle, RotateCcw, Search, X } from 'lucide-react';
+import { RotateCcw } from 'lucide-react';
 import {
   CUSTOMIZABLE_SHORTCUT_GROUPS,
   countCustomizedShortcuts,
@@ -26,6 +26,12 @@ import {
 } from '../../utils/shortcuts';
 import { hasBlockingModalOver, hasOverlayAbove } from '../common/overlayStack';
 import { buildWorkspaceTabs, loadWorkspaceTabOrder } from '../panes/splitLayout';
+import { Button } from '../ui/button';
+import { EmptyState } from '../ui/empty-state';
+import { SearchInput } from '../ui/input';
+import { Notice } from '../ui/notice';
+import { PageHeader, SectionLabel } from '../ui/page-header';
+import { ToggleButton } from '../ui/toggle-button';
 import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
 
 const ACTION_LABEL_KEYS: Record<ShortcutActionId, TranslationKey> = {
@@ -359,95 +365,60 @@ export function ShortcutsSection() {
       data-testid="shortcuts-section"
       className="@container space-y-5"
     >
-      {/* Header Row */}
-      <div className="min-w-0">
-        <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
-          {t('settings.tab.shortcuts')}
-        </h3>
-        <p className="mt-1 text-xs text-[var(--text-muted)]">
-          {t('settings.shortcuts.subtitle')}
-        </p>
-      </div>
+      <PageHeader title={t('settings.tab.shortcuts')} subtitle={t('settings.shortcuts.subtitle')} />
 
       {/* 列表工具栏：左边搜索，右边“全部恢复默认”（改过快捷键才出现） */}
       <div className={settingsToolbarClass}>
-        <div className="relative w-full @[26rem]:w-80">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-faint)]"
-          />
-          <input
-            ref={searchInputRef}
-            type="text"
-            data-testid="shortcuts-search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('settings.shortcuts.searchPlaceholder')}
-            aria-label={t('settings.shortcuts.searchPlaceholder')}
-            className="focus-ring-inset h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)]"
-          />
-          {query.trim().length > 0 && (
-            <button
-              type="button"
-              data-testid="shortcuts-search-clear"
-              onClick={() => {
-                setQuery('');
-                searchInputRef.current?.focus();
-              }}
-              aria-label={t('settings.shortcuts.clearSearch')}
-              className="focus-ring absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-            >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          )}
-        </div>
+        <SearchInput
+          ref={searchInputRef}
+          data-testid="shortcuts-search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t('settings.shortcuts.searchPlaceholder')}
+          aria-label={t('settings.shortcuts.searchPlaceholder')}
+          className="w-full @[26rem]:w-80"
+        />
         {customizedCount > 0 && (
           <div className={settingsToolbarEndClass}>
-            <button
-              type="button"
+            <Button
+              size="lg"
               data-testid="shortcuts-reset-all"
               onClick={() => {
                 resetAllShortcuts();
                 setRecordingId(null);
                 clearFeedback();
               }}
-              className="focus-ring inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
             >
-              <RotateCcw className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+              <RotateCcw aria-hidden="true" />
               <span>{t('settings.shortcuts.resetAll')}</span>
-            </button>
+            </Button>
           </div>
         )}
       </div>
 
       {!hasAnyResults ? (
-        <div
+        <EmptyState
+          kind="no-results"
           data-testid="shortcuts-empty"
-          className="flex flex-col items-center justify-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-8 text-center"
-        >
-          <p className="text-xs text-[var(--text-muted)]">
-            {t('settings.shortcuts.emptyTitle', { query: query.trim() })}
-          </p>
-          <button
-            type="button"
-            data-testid="shortcuts-empty-reset"
-            onClick={() => {
-              setQuery('');
-              searchInputRef.current?.focus();
-            }}
-            className="focus-ring inline-flex h-7 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)]/60 px-2.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
-          >
-            {t('settings.shortcuts.emptyReset')}
-          </button>
-        </div>
+          title={<span className="[overflow-wrap:anywhere]">{t('settings.shortcuts.emptyTitle', { query: query.trim() })}</span>}
+          action={
+            <Button
+              data-testid="shortcuts-empty-reset"
+              onClick={() => {
+                setQuery('');
+                searchInputRef.current?.focus();
+              }}
+            >
+              {t('settings.shortcuts.emptyReset')}
+            </Button>
+          }
+        />
       ) : (
         <>
           {/* Customizable Groups 1–3 */}
           {visibleCustomizableGroups.map((group) => (
             <div key={group.id} data-testid={`shortcuts-group-${group.id}`} className="space-y-2">
-              <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
-                {group.title}
-              </h4>
+              <SectionLabel className="px-0.5">{group.title}</SectionLabel>
               <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
                 {group.items.map((id) => {
                   const label = getLabel(id);
@@ -466,15 +437,14 @@ export function ShortcutsSection() {
                     >
                       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 sm:flex-nowrap">
                         <div className="min-w-0 flex-1">
-                          <span className="block wrap-anywhere text-xs font-medium text-[var(--text-primary)]">
+                          <span className="block wrap-anywhere text-12 font-medium text-[var(--text-primary)]">
                             {label}
                           </span>
                         </div>
 
                         <div className="ml-auto flex shrink-0 items-center justify-end gap-2">
                           {customized && !isRecording && (
-                            <button
-                              type="button"
+                            <Button
                               data-testid={`shortcut-reset-${id}`}
                               onClick={() => {
                                 resetShortcutBinding(id);
@@ -482,21 +452,20 @@ export function ShortcutsSection() {
                                 triggerRefs.current[id]?.focus?.({ preventScroll: true });
                               }}
                               aria-label={t('settings.shortcuts.resetItemAria', { name: label })}
-                              className="focus-ring inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                             >
-                              <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <RotateCcw aria-hidden="true" />
                               <span>{t('settings.shortcuts.resetItem')}</span>
-                            </button>
+                            </Button>
                           )}
 
-                          <button
+                          {/* 录制开关：按下（正在录制）用中性的选中底，未绑定时只显示弱化文字 */}
+                          <ToggleButton
                             ref={(el) => {
                               triggerRefs.current[id] = el;
                             }}
-                            type="button"
+                            pressed={isRecording}
                             data-testid={`shortcut-bind-${id}`}
                             data-recording={isRecording ? 'true' : 'false'}
-                            aria-pressed={isRecording}
                             aria-label={
                               isRecording
                                 ? t('settings.shortcuts.recordingAria', { name: label })
@@ -509,124 +478,101 @@ export function ShortcutsSection() {
                               clearFeedback();
                               setRecordingId((prev) => (prev === id ? null : id));
                             }}
-                            className={
-                              isRecording
-                                ? 'focus-ring inline-flex h-7 min-w-[7.25rem] shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--accent-fg)] bg-[var(--accent-soft)] px-2.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] ring-2 ring-[var(--accent)]/25'
-                                : activeShortcut
-                                  ? 'focus-ring inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)]/65 px-2.5 transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
-                                  : 'focus-ring inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-dashed border-[var(--border-default)] bg-transparent px-2.5 text-[0.6875rem] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]/50 hover:text-[var(--text-primary)]'
-                            }
+                            className={isRecording ? 'min-w-[7.25rem]' : undefined}
                           >
                             {isRecording ? (
                               <span>{t('settings.shortcuts.pressKeys')}</span>
                             ) : activeShortcut ? (
-                              <kbd className="font-mono-code text-[0.6875rem] font-medium leading-none text-[var(--text-primary)]">
-                                {activeShortcut}
-                              </kbd>
+                              <kbd className="font-mono-code text-12 text-[var(--text-primary)]">{activeShortcut}</kbd>
                             ) : (
-                              <span>{t('shortcuts.unbound')}</span>
+                              <span className="text-[var(--text-muted)]">{t('shortcuts.unbound')}</span>
                             )}
-                          </button>
+                          </ToggleButton>
                         </div>
                       </div>
 
                       {isRecording && (
                         <div
                           data-testid={`shortcut-recording-hint-${id}`}
-                          className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[0.6875rem] text-[var(--text-muted)]"
+                          className="mt-2 flex flex-wrap items-center justify-between gap-2 text-12 text-[var(--text-muted)]"
                         >
                           <span className="min-w-0 wrap-anywhere">
                             {t('settings.shortcuts.recordingHint')}
                           </span>
                           <div className="ml-auto flex shrink-0 items-center gap-1.5">
                             {activeShortcut && (
-                              <button
-                                type="button"
+                              <Button
+                                size="sm"
                                 data-testid={`shortcut-clear-${id}`}
                                 onClick={() => {
                                   setShortcutBinding(id, null);
                                   setPendingConflict(null);
                                   stopRecording(id);
                                 }}
-                                className="focus-ring cursor-pointer rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                               >
                                 {t('settings.shortcuts.clearBinding')}
-                              </button>
+                              </Button>
                             )}
-                            <button
-                              type="button"
+                            <Button
+                              size="sm"
                               data-testid={`shortcut-cancel-record-${id}`}
                               onClick={() => stopRecording(id)}
-                              className="focus-ring cursor-pointer rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                             >
                               {t('settings.shortcuts.cancelRecording')}
-                            </button>
+                            </Button>
                           </div>
                         </div>
                       )}
 
                       {rowError && (
-                        <div
-                          role="alert"
-                          data-testid={`shortcut-error-${id}`}
-                          className="mt-2 flex items-start gap-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[0.6875rem] leading-snug text-rose-700 dark:text-rose-300"
-                        >
-                          <AlertCircle
-                            className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                            aria-hidden="true"
-                          />
-                          <span className="min-w-0 wrap-anywhere">{rowError.message}</span>
-                        </div>
+                        <Notice tone="danger" data-testid={`shortcut-error-${id}`} className="mt-2">
+                          <span className="wrap-anywhere">{rowError.message}</span>
+                        </Notice>
                       )}
 
                       {rowConflict && (
-                        <div
-                          role="alert"
+                        <Notice
+                          tone="warn"
                           data-testid={`shortcut-conflict-${id}`}
-                          className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[0.6875rem] leading-snug text-amber-800 dark:text-amber-200"
+                          className="mt-2"
+                          action={
+                            <>
+                              <Button
+                                variant="tinted"
+                                size="sm"
+                                data-testid={`shortcut-conflict-replace-${id}`}
+                                onClick={() => {
+                                  replaceShortcutBinding(
+                                    id,
+                                    rowConflict.binding,
+                                    rowConflict.conflictActionId,
+                                  );
+                                  setPendingConflict(null);
+                                  triggerRefs.current[id]?.focus?.({ preventScroll: true });
+                                }}
+                              >
+                                {t('settings.shortcuts.conflictReplace')}
+                              </Button>
+                              <Button
+                                size="sm"
+                                data-testid={`shortcut-conflict-cancel-${id}`}
+                                onClick={() => {
+                                  setPendingConflict(null);
+                                  triggerRefs.current[id]?.focus?.({ preventScroll: true });
+                                }}
+                              >
+                                {t('settings.shortcuts.conflictCancel')}
+                              </Button>
+                            </>
+                          }
                         >
-                          <div className="flex min-w-0 flex-1 items-start gap-1.5">
-                            <AlertTriangle
-                              className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                              aria-hidden="true"
-                            />
-                            <span className="min-w-0 wrap-anywhere">
-                              {t('settings.shortcuts.conflictMessage', {
-                                shortcut: formatShortcutBinding(rowConflict.binding, platform),
-                                command: getLabel(rowConflict.conflictActionId),
-                              })}
-                            </span>
-                          </div>
-                          <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                            <button
-                              type="button"
-                              data-testid={`shortcut-conflict-replace-${id}`}
-                              onClick={() => {
-                                replaceShortcutBinding(
-                                  id,
-                                  rowConflict.binding,
-                                  rowConflict.conflictActionId,
-                                );
-                                setPendingConflict(null);
-                                triggerRefs.current[id]?.focus?.({ preventScroll: true });
-                              }}
-                              className="focus-ring cursor-pointer rounded-md bg-[var(--accent)] px-2 py-0.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110"
-                            >
-                              {t('settings.shortcuts.conflictReplace')}
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`shortcut-conflict-cancel-${id}`}
-                              onClick={() => {
-                                setPendingConflict(null);
-                                triggerRefs.current[id]?.focus?.({ preventScroll: true });
-                              }}
-                              className="focus-ring cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)]"
-                            >
-                              {t('settings.shortcuts.conflictCancel')}
-                            </button>
-                          </div>
-                        </div>
+                          <span className="wrap-anywhere">
+                            {t('settings.shortcuts.conflictMessage', {
+                              shortcut: formatShortcutBinding(rowConflict.binding, platform),
+                              command: getLabel(rowConflict.conflictActionId),
+                            })}
+                          </span>
+                        </Notice>
                       )}
                     </div>
                   );
@@ -638,9 +584,7 @@ export function ShortcutsSection() {
           {/* Group 4: Fixed Terminal & Desktop Shortcuts */}
           {visibleFixedItems.length > 0 && (
             <div data-testid="shortcuts-group-fixed" className="space-y-2">
-              <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
-                {t('settings.shortcuts.group.fixed')}
-              </h4>
+              <SectionLabel className="px-0.5">{t('settings.shortcuts.group.fixed')}</SectionLabel>
               <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
                 {visibleFixedItems.map((item) => (
                   <div
@@ -649,13 +593,13 @@ export function ShortcutsSection() {
                     className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-4 py-3 sm:flex-nowrap"
                   >
                     <div className="min-w-0 flex-1">
-                      <span className="block wrap-anywhere text-xs font-medium text-[var(--text-primary)]">
+                      <span className="block wrap-anywhere text-12 font-medium text-[var(--text-primary)]">
                         {getLabel(item.id)}
                       </span>
                       {item.id === 'switch_top_tab' && (
                         <p
                           data-testid="settings-shortcut-top-tab-hint"
-                          className="mt-0.5 text-[0.6875rem] leading-snug wrap-anywhere text-[var(--text-muted)]"
+                          className="mt-0.5 text-12 wrap-anywhere text-[var(--text-muted)]"
                         >
                           {topTabHint}
                         </p>
@@ -666,9 +610,9 @@ export function ShortcutsSection() {
                       {item.keys.map((combo, idx) => (
                         <span key={combo} className="inline-flex items-center gap-1">
                           {idx > 0 && (
-                            <span className="text-[0.625rem] text-[var(--text-faint)]">/</span>
+                            <span className="text-11 text-[var(--text-faint)]">/</span>
                           )}
-                          <kbd className="font-mono-code rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 px-2 py-1 text-[0.6875rem] font-medium leading-none text-[var(--text-secondary)]">
+                          <kbd className="rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 px-2 py-0.5 font-mono-code text-11 font-medium text-[var(--text-secondary)]">
                             {combo}
                           </kbd>
                         </span>

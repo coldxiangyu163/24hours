@@ -368,10 +368,11 @@ describe('Task #99: Settings → Shortcuts UI, recording, validation, conflict r
     expect(byId('shortcut-bind-kanban_board').textContent).toBe('Ctrl+Shift+K');
     expect(byId('shortcut-bind-patrols_view').textContent).toBe('Ctrl+Shift+P');
     expect(byId('shortcut-bind-new_task').textContent).toBe('Ctrl+Alt+N');
-    expect(byId('shortcut-bind-new_task').className).toContain('focus-ring');
-    expect(byId('shortcut-bind-new_task').className).not.toContain('focus-visible:outline-none');
-    expect(byId('shortcuts-search').className).toContain('focus-ring');
-    expect(byId('shortcuts-search').className).not.toContain('focus:outline-none');
+    // 录制键是共用的开关按钮（焦点样式由组件统一），搜索框是共用的 SearchInput
+    expect(byId('shortcut-bind-new_task').getAttribute('aria-pressed')).toBe('false');
+    expect(byId('shortcut-bind-new_task').dataset.state).toBe('unchecked');
+    expect(byId<HTMLInputElement>('shortcuts-search').type).toBe('search');
+    expect(byId('shortcuts-search').closest('[data-state]')?.getAttribute('data-state')).toBe('empty');
     expect(byId('shortcut-bind-new_patrol').textContent).toBe('Ctrl+Shift+M');
     expect(byId('shortcut-bind-new_workspace').textContent).toBe('Ctrl+Shift+O');
     expect(byId('shortcut-bind-open_commits_drawer').textContent).toBe('Ctrl+Shift+G');

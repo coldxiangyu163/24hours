@@ -49,6 +49,13 @@ import {
   resolveWindowTitleBarLayout,
 } from '../../utils/windowChrome';
 import { BrandIcon } from '../common/BrandIcon';
+import { CountBadge } from '../ui/badge';
+import type { StatusTone } from '../ui/tone';
+import { Button } from '../ui/button';
+import { Input } from '../ui/input';
+import { Menu, MenuItem, MenuSeparator } from '../ui/menu';
+import { SectionLabel } from '../ui/page-header';
+import { Tooltip } from '../ui/tooltip';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SidebarMachineSwitcher } from './SidebarMachineSwitcher';
 import { SidebarThemeMenu } from './SidebarThemeMenu';
@@ -101,11 +108,12 @@ type WorkspaceAggregateStatus = 'blocked' | 'waiting_input' | 'working';
 
 type WorkspaceStatus = WorkspaceAggregateStatus | 'ready';
 
+// 形状区分状态（菱形、空心圈、实心点、方块），颜色取状态令牌的圆点色
 const WORKSPACE_STATUS_CLASSES: Record<WorkspaceStatus, string> = {
-  blocked: 'rotate-45 rounded-[1px] bg-rose-600 dark:bg-rose-500',
-  waiting_input: 'rounded-full border-2 border-amber-700 dark:border-amber-500 before:absolute before:inset-0 before:rounded-full before:bg-amber-500/20 motion-safe:before:animate-pulse',
-  working: 'rounded-full bg-emerald-700 dark:bg-emerald-500 status-pulse-working',
-  ready: 'rounded-[2px] bg-emerald-700 dark:bg-emerald-500',
+  blocked: 'rotate-45 rounded-[1px] bg-[var(--danger-dot)]',
+  waiting_input: 'rounded-full border-2 border-[var(--warn-dot)] before:absolute before:inset-0 before:rounded-full before:bg-[var(--warn-bg)] before:animate-pulse',
+  working: 'rounded-full bg-[var(--ok-dot)] status-pulse-working',
+  ready: 'rounded-[2px] bg-[var(--ok-dot)]',
 };
 
 function WorkspaceStatusIndicator({ status, label, avatar = false }: {
@@ -132,15 +140,15 @@ function WorkspaceStatusIndicator({ status, label, avatar = false }: {
  */
 function DaemonStatusBeacon({ isOnline, isWsLive }: { isOnline: boolean; isWsLive: boolean }) {
   const haloClass = isOnline && isWsLive
-    ? 'bg-emerald-500/[0.13] dark:bg-emerald-400/[0.12]'
+    ? 'bg-[var(--ok-bg)]'
     : isOnline
-      ? 'animate-pulse bg-amber-500/20'
-      : 'bg-rose-500/18';
+      ? 'animate-pulse bg-[var(--warn-bg)]'
+      : 'bg-[var(--danger-bg)]';
   const dotClass = isOnline && isWsLive
-    ? 'bg-emerald-600 shadow-[0_0_6px_rgb(16_185_129/0.35)] dark:bg-emerald-400 dark:shadow-[0_0_8px_rgb(52_211_153/0.45)]'
+    ? 'bg-[var(--ok-dot)]'
     : isOnline
-      ? 'bg-amber-600 dark:bg-amber-400'
-      : 'bg-rose-600 dark:bg-rose-400';
+      ? 'bg-[var(--warn-dot)]'
+      : 'bg-[var(--danger-dot)]';
 
   return (
     <span aria-hidden="true" className="relative flex size-[15px] shrink-0 items-center justify-center">
@@ -149,6 +157,19 @@ function DaemonStatusBeacon({ isOnline, isWsLive }: { isOnline: boolean; isWsLiv
     </span>
   );
 }
+
+// 侧栏 Agent 行的状态文字只给需要注意的状态着色，其余用中性的弱化文字
+const AGENT_STATUS_TONE: Partial<Record<PaneStatus, StatusTone>> = {
+  blocked: 'danger',
+  waiting_input: 'warn',
+  working: 'ok',
+};
+// 要人处理的（阻塞、等待输入）加粗
+const AGENT_STATUS_TEXT: Partial<Record<StatusTone, string>> = {
+  danger: 'font-semibold text-[var(--danger-fg)]',
+  warn: 'font-semibold text-[var(--warn-fg)]',
+  ok: 'font-medium text-[var(--ok-fg)]',
+};
 
 const EXPANDED_WORKSPACES_KEY = '24hours:sidebarExpandedWorkspaces';
 
@@ -167,31 +188,6 @@ function resolveWorkspaceDropEdge(clientY: number, groupElement: HTMLElement): W
   const rect = headerRow.getBoundingClientRect();
   return clientY < rect.top + rect.height / 2 ? 'before' : 'after';
 }
-
-function computeWorkspaceMenuPosition(
-  trigger: { top: number; bottom: number; left: number },
-  menu: { width: number; height: number },
-  viewport: { width: number; height: number },
-): { top: number; left: number } {
-  const margin = 8;
-  const gap = 4;
-  const fitsBelow = trigger.bottom + gap + menu.height <= viewport.height - margin;
-  const preferredTop = fitsBelow
-    ? trigger.bottom + gap
-    : trigger.top - menu.height - gap;
-  const top = Math.max(
-    margin,
-    Math.min(preferredTop, Math.max(margin, viewport.height - menu.height - margin)),
-  );
-  const left = Math.max(
-    margin,
-    Math.min(trigger.left, Math.max(margin, viewport.width - menu.width - margin)),
-  );
-  return { top, left };
-}
-
-const SIDEBAR_GHOST_ICON_BUTTON_CLASS =
-  'size-6 shrink-0 items-center justify-center rounded-md text-[var(--text-faint)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]';
 
 // 侧栏文字照 AffectUI App Shell：导航项 13/20，30 高的行里上下居中；状态、计数这类补充信息 12 号界面字体加等宽数字，
 // 中文状态不用等宽字体（等宽字体没有汉字，会回退成更小的苹方）。
@@ -215,7 +211,7 @@ const WORKSPACE_AVATAR_TONES = [
 ] as const;
 
 const WORKSPACE_MONOGRAM_BASE_CLASS =
-  'flex size-[18px] shrink-0 items-center justify-center rounded-[5px] text-[0.6875rem] font-semibold leading-[1.125rem]';
+  'flex size-[18px] shrink-0 items-center justify-center rounded-[5px] text-11 font-semibold';
 
 function getWorkspaceAvatarTone(workspaceId: string): string {
   let hash = 0;
@@ -457,35 +453,14 @@ function isVisibleFocusable(el: HTMLElement, boundary: HTMLElement | null): bool
   return true;
 }
 
-function collectDrawerFocusables(
-  drawer: HTMLElement | null,
-  menu: HTMLElement | null,
-  trigger: HTMLButtonElement | null,
-): HTMLElement[] {
-  const drawerItems = drawer
+function collectDrawerFocusables(drawer: HTMLElement | null): HTMLElement[] {
+  return drawer
     ? Array.from(
         drawer.querySelectorAll<HTMLElement>(
           'button:enabled:not([tabindex="-1"]), input:enabled:not([tabindex="-1"])',
         ),
       ).filter((el) => isVisibleFocusable(el, drawer))
     : [];
-  const menuItems = menu
-    ? Array.from(
-        menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled:not([tabindex="-1"])'),
-      ).filter((el) => isVisibleFocusable(el, menu))
-    : [];
-  if (menuItems.length === 0) return drawerItems;
-  if (trigger) {
-    const triggerIndex = drawerItems.indexOf(trigger);
-    if (triggerIndex !== -1) {
-      return [
-        ...drawerItems.slice(0, triggerIndex + 1),
-        ...menuItems,
-        ...drawerItems.slice(triggerIndex + 1),
-      ];
-    }
-  }
-  return [...drawerItems, ...menuItems];
 }
 
 export function SidebarRail({
@@ -540,15 +515,6 @@ export function SidebarRail({
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expandedWorkspaces, setExpandedWorkspaces] = useState(loadWorkspaceExpansion);
-  const [workspaceMenuState, setWorkspaceMenuState] = useState<{
-    workspaceId: string;
-    top: number;
-    left: number;
-    triggerTop: number;
-    triggerBottom: number;
-    triggerLeft: number;
-    focusSeq: number;
-  } | null>(null);
   const [renamingWorkspaceId, setRenamingWorkspaceId] = useState<string | null>(null);
   const [renameWorkspaceDraft, setRenameWorkspaceDraft] = useState('');
   const [savingWorkspaceRename, setSavingWorkspaceRename] = useState(false);
@@ -572,8 +538,6 @@ export function SidebarRail({
   const pendingFocusWorkspaceOptionRef = useRef<string | null>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
-  const workspaceMenuRef = useRef<HTMLDivElement>(null);
-  const workspaceMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const workspaceRenameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -786,9 +750,17 @@ export function SidebarRail({
           : t('settings.daemon.wsDisconnected'),
   });
 
+  const daemonStatusLabel = isOnline
+    ? isWsLive
+      ? t('shell.daemonLive')
+      : t('shell.wsReconnecting')
+    : t('shell.daemonOffline');
+
   const shortcutOverrides = useAppStore((s) => s.shortcutOverrides);
   const platform = detectRendererPlatform();
   const settingsShortcut = getEffectiveShortcutLabel('settings', platform, shortcutOverrides);
+  const settingsTooltip = settingsShortcut ? `${t('nav.settings')} (${settingsShortcut})` : t('nav.settings');
+  const brandTooltip = `${APP_NAME} v${APP_VERSION}`;
 
   // Track Windows RTL windowControlsOverlay left-side placement live when geometry changes
   const isWindowsDesktop = isWindowsElectronDesktop(
@@ -858,7 +830,6 @@ export function SidebarRail({
     event.preventDefault();
     event.stopPropagation();
     resizeDragCleanupRef.current?.();
-    if (workspaceMenuState) setWorkspaceMenuState(null);
 
     try {
       event.currentTarget.setPointerCapture?.(event.pointerId);
@@ -974,185 +945,18 @@ export function SidebarRail({
     closeDrawer();
   };
 
-  const openMenuWorkspaceId = workspaceMenuState?.workspaceId ?? null;
-  const openMenuFocusSeq = workspaceMenuState?.focusSeq ?? 0;
-
-  useEffect(() => {
-    if (!openMenuWorkspaceId) return;
-    const rafId = window.requestAnimationFrame(() => {
-      const firstItem = workspaceMenuRef.current?.querySelector<HTMLButtonElement>(
-        '[role="menuitem"]:enabled:not([tabindex="-1"])',
-      );
-      firstItem?.focus();
-    });
-    return () => window.cancelAnimationFrame(rafId);
-  }, [openMenuWorkspaceId, openMenuFocusSeq]);
-
-  useLayoutEffect(() => {
-    if (!openMenuWorkspaceId) return;
-    const syncMenuPosition = () => {
-      const menuEl = workspaceMenuRef.current;
-      if (!menuEl) return;
-      const menuRect = menuEl.getBoundingClientRect();
-      if (menuRect.height <= 0 && menuRect.width <= 0) return;
-      const triggerEl = workspaceMenuTriggerRef.current;
-      const liveTriggerRect = triggerEl?.isConnected
-        ? triggerEl.getBoundingClientRect()
-        : null;
-      const viewport = {
-        width: typeof window !== 'undefined' ? window.innerWidth : 1280,
-        height: typeof window !== 'undefined' ? window.innerHeight : 720,
-      };
-      setWorkspaceMenuState((prev) => {
-        if (!prev || prev.workspaceId !== openMenuWorkspaceId) return prev;
-        const trigger =
-          liveTriggerRect && (liveTriggerRect.height > 0 || liveTriggerRect.width > 0)
-            ? {
-                top: liveTriggerRect.top,
-                bottom: liveTriggerRect.bottom,
-                left: liveTriggerRect.left,
-              }
-            : {
-                top: prev.triggerTop,
-                bottom: prev.triggerBottom,
-                left: prev.triggerLeft,
-              };
-        const nextPos = computeWorkspaceMenuPosition(
-          trigger,
-          { width: menuRect.width, height: menuRect.height },
-          viewport,
-        );
-        if (
-          Math.abs(nextPos.top - prev.top) <= 0.5 &&
-          Math.abs(nextPos.left - prev.left) <= 0.5 &&
-          Math.abs(trigger.top - prev.triggerTop) <= 0.5 &&
-          Math.abs(trigger.bottom - prev.triggerBottom) <= 0.5 &&
-          Math.abs(trigger.left - prev.triggerLeft) <= 0.5
-        ) {
-          return prev;
-        }
-        return {
-          ...prev,
-          top: nextPos.top,
-          left: nextPos.left,
-          triggerTop: trigger.top,
-          triggerBottom: trigger.bottom,
-          triggerLeft: trigger.left,
-        };
-      });
-    };
-    syncMenuPosition();
-    window.addEventListener('resize', syncMenuPosition);
-    return () => {
-      window.removeEventListener('resize', syncMenuPosition);
-    };
-  }, [openMenuWorkspaceId, openMenuFocusSeq, effectiveWorkspaces.length, locale]);
-
-  const handleDrawerOrMenuTab = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Tab' || window.matchMedia?.('(min-width: 48rem)')?.matches) return;
-    const focusables = collectDrawerFocusables(
-      drawerRef.current,
-      workspaceMenuState ? workspaceMenuRef.current : null,
-      workspaceMenuTriggerRef.current,
-    );
+  // 手机抽屉里 Tab 到首尾时绕回：抽屉是模态的，焦点不离开它。
+  // 抽屉里的菜单自己处理 Tab（关掉菜单、焦点回到触发键），已经处理过的按键不再处理。
+  const handleDrawerTab = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Tab' || event.defaultPrevented || window.matchMedia?.('(min-width: 48rem)')?.matches) return;
+    const focusables = collectDrawerFocusables(drawerRef.current);
     if (focusables.length === 0) return;
     const first = focusables[0]!;
     const last = focusables[focusables.length - 1]!;
-    if (workspaceMenuState) {
-      event.preventDefault();
-      const currentIdx = focusables.indexOf(document.activeElement as HTMLElement);
-      const nextIdx =
-        currentIdx === -1
-          ? event.shiftKey
-            ? focusables.length - 1
-            : 0
-          : (currentIdx + (event.shiftKey ? -1 : 1) + focusables.length) % focusables.length;
-      focusables[nextIdx]?.focus();
-      return;
-    }
     if (document.activeElement === (event.shiftKey ? first : last)) {
       event.preventDefault();
       (event.shiftKey ? last : first).focus();
     }
-  };
-
-  const openWorkspaceMenuForTrigger = (
-    workspaceId: string,
-    triggerEl: HTMLButtonElement,
-    toggleIfOpen = true,
-  ) => {
-    const rect = triggerEl.getBoundingClientRect();
-    const menuHeightEstimate = effectiveWorkspaces.length > 1 ? 196 : 124;
-    const menuWidth = 192;
-    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 720;
-    const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const { top, left } = computeWorkspaceMenuPosition(
-      { top: rect.top, bottom: rect.bottom, left: rect.left },
-      { width: menuWidth, height: menuHeightEstimate },
-      { width: viewportW, height: viewportH },
-    );
-    workspaceMenuTriggerRef.current = triggerEl;
-    setWorkspaceMenuState((prev) =>
-      toggleIfOpen && prev?.workspaceId === workspaceId
-        ? null
-        : {
-            workspaceId,
-            top,
-            left,
-            triggerTop: rect.top,
-            triggerBottom: rect.bottom,
-            triggerLeft: rect.left,
-            focusSeq: (prev?.focusSeq ?? 0) + 1,
-          },
-    );
-  };
-
-  const handleWorkspaceMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      setWorkspaceMenuState(null);
-      workspaceMenuTriggerRef.current?.focus();
-      return;
-    }
-    if (event.key === 'Tab') {
-      if (mobileOpen && !window.matchMedia?.('(min-width: 48rem)')?.matches) {
-        handleDrawerOrMenuTab(event);
-        return;
-      }
-      const items = Array.from(
-        event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled'),
-      );
-      const idx = items.indexOf(document.activeElement as HTMLButtonElement);
-      if ((event.shiftKey && idx <= 0) || (!event.shiftKey && idx >= items.length - 1)) {
-        setWorkspaceMenuState(null);
-        workspaceMenuTriggerRef.current?.focus();
-      }
-      return;
-    }
-    if (
-      event.key !== 'ArrowDown' &&
-      event.key !== 'ArrowUp' &&
-      event.key !== 'Home' &&
-      event.key !== 'End'
-    ) {
-      return;
-    }
-    const items = Array.from(
-      event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled'),
-    );
-    if (items.length === 0) return;
-    event.preventDefault();
-    const index = items.indexOf(document.activeElement as HTMLButtonElement);
-    const nextIndex =
-      event.key === 'Home'
-        ? 0
-        : event.key === 'End'
-          ? items.length - 1
-          : event.key === 'ArrowDown'
-            ? (index + 1) % items.length
-            : (index - 1 + items.length) % items.length;
-    items[nextIndex]?.focus();
   };
 
   useEffect(() => {
@@ -1164,41 +968,11 @@ export function SidebarRail({
 
   useEffect(() => {
     if (effectiveCollapsed) {
-      setWorkspaceMenuState(null);
       setRenamingWorkspaceId(null);
     }
   }, [effectiveCollapsed]);
 
-  useEffect(() => {
-    if (!workspaceMenuState) return;
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as Node | null;
-      if (
-        (workspaceMenuRef.current && target && workspaceMenuRef.current.contains(target)) ||
-        (workspaceMenuTriggerRef.current && target && workspaceMenuTriggerRef.current.contains(target))
-      ) {
-        return;
-      }
-      setWorkspaceMenuState(null);
-    };
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        setWorkspaceMenuState(null);
-        workspaceMenuTriggerRef.current?.focus();
-      }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [workspaceMenuState]);
-
   const startWorkspaceRename = (ws: WorkspaceConfig) => {
-    setWorkspaceMenuState(null);
     setRenamingWorkspaceId(ws.id);
     setRenameWorkspaceDraft(ws.name);
   };
@@ -1224,7 +998,6 @@ export function SidebarRail({
   };
 
   const handleOpenWorkspacePolicy = async (workspaceId: string) => {
-    setWorkspaceMenuState(null);
     closeDrawer();
     if (workspaceId === activeWorkspaceId && activeWorkspace?.id === workspaceId) {
       openSettingsTab('policy');
@@ -1236,7 +1009,6 @@ export function SidebarRail({
   };
 
   const handleOpenWorkspaceTask = async (workspaceId: string, taskId: string) => {
-    setWorkspaceMenuState(null);
     closeDrawer();
     if (workspaceId === activeWorkspaceId && activeWorkspace?.id === workspaceId) {
       requestSettingsNavigation(() => {
@@ -1279,16 +1051,6 @@ export function SidebarRail({
           : ''
       }${t('settings.workspaces.deleteDialogDesc', { name: pendingDeleteWorkspace.name })}`
     : '';
-  const activeMenuWorkspace =
-    !effectiveCollapsed && workspaceMenuState
-      ? effectiveWorkspaces.find((ws) => ws.id === workspaceMenuState.workspaceId)
-      : undefined;
-  const activeMenuWorkspaceIndex = activeMenuWorkspace
-    ? effectiveWorkspaces.findIndex((ws) => ws.id === activeMenuWorkspace.id)
-    : -1;
-  const canMoveActiveMenuWorkspaceUp = activeMenuWorkspaceIndex > 0;
-  const canMoveActiveMenuWorkspaceDown =
-    activeMenuWorkspaceIndex >= 0 && activeMenuWorkspaceIndex < effectiveWorkspaces.length - 1;
   const moveUpShortcutLabel = platform === 'darwin' ? '⌥↑' : 'Alt+↑';
   const moveDownShortcutLabel = platform === 'darwin' ? '⌥↓' : 'Alt+↓';
 
@@ -1297,7 +1059,7 @@ export function SidebarRail({
       {mobileOpen && (
         <div
           data-testid="mobile-nav-backdrop"
-          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px] md:hidden"
+          className="fixed inset-0 z-[var(--z-drawer-bottom)] bg-[var(--scrim)] backdrop-blur-[1px] md:hidden"
           onClick={closeDrawer}
         />
       )}
@@ -1308,10 +1070,10 @@ export function SidebarRail({
         aria-modal={mobileOpen || undefined}
         aria-label={mobileOpen ? t('shell.primaryNav') : undefined}
         data-testid="sidebar-rail"
-        onKeyDown={mobileOpen ? handleDrawerOrMenuTab : undefined}
+        onKeyDown={mobileOpen ? handleDrawerTab : undefined}
         className={`${
           mobileOpen
-            ? 'fixed inset-y-0 left-0 z-[70] flex w-64 max-w-[85vw] shadow-2xl'
+            ? 'fixed inset-y-0 left-0 z-[var(--z-drawer-bottom)] flex w-64 max-w-[85vw] shadow-[var(--shadow-pop)]'
             : 'hidden'
         } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] md:relative md:z-auto md:flex md:w-[var(--rail-width)] md:shadow-none ${
           isSidebarResizing ? 'select-none' : ''
@@ -1362,48 +1124,55 @@ export function SidebarRail({
           }`}
         >
           {!collapsedHeaderSpacer && !relocatedExpandedBrand && (
-            <button
-              type="button"
-              data-testid="sidebar-brand-button"
-              onClick={navigateHome}
-              className="mac-titlebar-no-drag flex min-w-0 items-center gap-2 overflow-hidden text-left"
-              title={`${APP_NAME} v${APP_VERSION}`}
-            >
-              <BrandIcon size={18} />
-              {!effectiveCollapsed && (
-                <span className="truncate text-sm font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-                  {APP_NAME}
-                </span>
-              )}
-            </button>
+            <Tooltip content={brandTooltip}>
+              <button
+                type="button"
+                data-testid="sidebar-brand-button"
+                onClick={navigateHome}
+                aria-label={effectiveCollapsed ? APP_NAME : undefined}
+                className="mac-titlebar-no-drag flex min-w-0 items-center gap-2 overflow-hidden rounded-md text-left"
+              >
+                <BrandIcon size={18} />
+                {!effectiveCollapsed && (
+                  <span className="truncate text-14 font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                    {APP_NAME}
+                  </span>
+                )}
+              </button>
+            </Tooltip>
           )}
 
           {/* Desktop collapse toggle */}
           {!effectiveCollapsed && (
-            <button
-              type="button"
-              data-testid="sidebar-collapse-button"
-              onClick={toggleRailCollapsed}
-              className={`mac-titlebar-no-drag hidden md:inline-flex ${SIDEBAR_GHOST_ICON_BUTTON_CLASS}`}
-              title={t('shell.collapseSidebar')}
-              aria-label={t('shell.collapseSidebar')}
-            >
-              <PanelLeft className="size-[15px]" strokeWidth={1.5} />
-            </button>
+            <Tooltip content={t('shell.collapseSidebar')}>
+              <Button
+                variant="secondary"
+                size="sm"
+                iconOnly
+                data-testid="sidebar-collapse-button"
+                onClick={toggleRailCollapsed}
+                className="mac-titlebar-no-drag hidden md:inline-flex"
+                aria-label={t('shell.collapseSidebar')}
+              >
+                <PanelLeft aria-hidden="true" />
+              </Button>
+            </Tooltip>
           )}
 
           {/* Mobile drawer close button */}
           {mobileOpen && (
-            <button
+            <Button
               ref={drawerCloseRef}
-              type="button"
+              variant="secondary"
+              size="md"
+              iconOnly
               data-testid="mobile-nav-close"
               onClick={closeDrawer}
               aria-label={t('shell.closeNavMenu')}
-              className="mac-titlebar-no-drag sidebar-drawer-close flex size-[44px] shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] md:hidden"
+              className="mac-titlebar-no-drag sidebar-drawer-close md:hidden"
             >
-              <X className="h-4 w-4" />
-            </button>
+              <X aria-hidden="true" />
+            </Button>
           )}
         </div>
 
@@ -1416,73 +1185,77 @@ export function SidebarRail({
         >
           {relocatedExpandedBrand && (
             <div className="mb-2.5 px-2">
+              <Tooltip content={brandTooltip}>
+                <button
+                  type="button"
+                  data-testid="sidebar-brand-button"
+                  onClick={navigateHome}
+                  className="-mx-1.5 inline-flex min-w-0 max-w-[calc(100%+0.75rem)] items-center gap-2 overflow-hidden rounded-md px-1.5 py-1 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <BrandIcon size={18} />
+                  <span className="truncate text-14 font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+                    {APP_NAME}
+                  </span>
+                </button>
+              </Tooltip>
+            </div>
+          )}
+          {collapsedHeaderSpacer && (
+            <Tooltip content={brandTooltip}>
               <button
                 type="button"
                 data-testid="sidebar-brand-button"
                 onClick={navigateHome}
-                className="-mx-1.5 inline-flex min-w-0 max-w-[calc(100%+0.75rem)] items-center gap-2 overflow-hidden rounded-md px-1.5 py-1 text-left transition hover:bg-[var(--text-primary)]/[0.05]"
-                title={`${APP_NAME} v${APP_VERSION}`}
+                aria-label={APP_NAME}
+                className="mb-1.5 flex w-full shrink-0 items-center justify-center rounded-md py-1 transition-colors hover:bg-[var(--bg-elevated)]"
               >
-                <BrandIcon size={18} />
-                <span className="truncate text-sm font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-                  {APP_NAME}
-                </span>
+                <BrandIcon size={20} />
               </button>
-            </div>
-          )}
-          {collapsedHeaderSpacer && (
-            <button
-              type="button"
-              data-testid="sidebar-brand-button"
-              onClick={navigateHome}
-              className="mb-1.5 flex w-full shrink-0 items-center justify-center rounded-md py-1 transition hover:bg-[var(--bg-elevated)]"
-              title={`${APP_NAME} v${APP_VERSION}`}
-            >
-              <BrandIcon size={20} />
-            </button>
+            </Tooltip>
           )}
           {!effectiveCollapsed && (
             <div className="mb-1 flex shrink-0 items-center justify-between pl-2 pr-0.5">
-              <span className="text-xs font-medium text-[var(--text-faint)]">
+              <SectionLabel as="span" className="text-[var(--text-faint)]">
                 {t('shell.workspaces')}
-              </span>
+              </SectionLabel>
               {effectiveWorkspaces.length > 0 && (
-                <div className="flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    data-testid="new-workspace-button"
-                    onClick={() => {
-                      closeDrawer();
-                      setNewWorkspaceModalOpen(true);
-                    }}
-                    title={t('shell.newWorkspaceShort')}
-                    aria-label={t('shell.newWorkspaceShort')}
-                    className={`inline-flex ${SIDEBAR_GHOST_ICON_BUTTON_CLASS}`}
-                  >
-                    <Plus className="size-3.5" strokeWidth={1.65} />
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="manage-workspaces-button"
-                    onClick={() => {
-                      closeDrawer();
-                      openSettingsTab('workspaces');
-                    }}
-                    title={t('shell.manageWorkspacesShort')}
-                    aria-label={t('shell.manageWorkspacesShort')}
-                    className={`inline-flex ${SIDEBAR_GHOST_ICON_BUTTON_CLASS}`}
-                  >
-                    <SlidersHorizontal className="size-[13px]" strokeWidth={1.6} />
-                  </button>
+                <div className="flex items-center gap-1">
+                  <Tooltip content={t('shell.newWorkspaceShort')}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      iconOnly
+                      data-testid="new-workspace-button"
+                      onClick={() => {
+                        closeDrawer();
+                        setNewWorkspaceModalOpen(true);
+                      }}
+                      aria-label={t('shell.newWorkspaceShort')}
+                    >
+                      <Plus aria-hidden="true" />
+                    </Button>
+                  </Tooltip>
+                  <Tooltip content={t('shell.manageWorkspacesShort')}>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      iconOnly
+                      data-testid="manage-workspaces-button"
+                      onClick={() => {
+                        closeDrawer();
+                        openSettingsTab('workspaces');
+                      }}
+                      aria-label={t('shell.manageWorkspacesShort')}
+                    >
+                      <SlidersHorizontal aria-hidden="true" />
+                    </Button>
+                  </Tooltip>
                 </div>
               )}
             </div>
           )}
 
           <div
-            onScroll={() => {
-              if (workspaceMenuState) setWorkspaceMenuState(null);
-            }}
             onDragLeave={(e) => {
               const related = e.relatedTarget as Node | null;
               if (related && e.currentTarget.contains(related)) return;
@@ -1494,7 +1267,6 @@ export function SidebarRail({
               const isSelected = ws.id === displayedWorkspaceId;
               const isExpanded = isWorkspaceExpanded(ws.id, selectedWorkspaceId, expandedWorkspaces);
               const isRenaming = !effectiveCollapsed && renamingWorkspaceId === ws.id;
-              const isMenuOpen = !effectiveCollapsed && workspaceMenuState?.workspaceId === ws.id;
               const canDragWorkspace = workspaceGroups.length > 1 && !isRenaming;
               const isDraggingRow = draggingWorkspaceId === ws.id;
               const dropEdge =
@@ -1632,9 +1404,6 @@ export function SidebarRail({
                         e.preventDefault();
                         return;
                       }
-                      if (workspaceMenuState) {
-                        setWorkspaceMenuState(null);
-                      }
                       clearSuppressClickTimer();
                       draggingWorkspaceIdRef.current = ws.id;
                       suppressClickAfterDragRef.current = true;
@@ -1666,7 +1435,7 @@ export function SidebarRail({
                         }}
                         className="flex min-w-0 flex-1 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-1.5 py-1"
                       >
-                        <input
+                        <Input
                           ref={workspaceRenameInputRef}
                           type="text"
                           data-testid={`sidebar-workspace-rename-input-${ws.id}`}
@@ -1680,37 +1449,40 @@ export function SidebarRail({
                               cancelWorkspaceRename();
                             }
                           }}
-                          className="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--bg-app)] px-1.5 py-0.5 text-xs font-medium text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+                          className="flex-1"
                         />
-                        <button
-                          type="submit"
-                          data-testid={`sidebar-workspace-rename-save-${ws.id}`}
-                          disabled={savingWorkspaceRename || !renameWorkspaceDraft.trim()}
-                          aria-label={t('settings.workspaces.saveRename')}
-                          title={t('settings.workspaces.saveRename')}
-                          className="focus-ring inline-flex size-6 shrink-0 items-center justify-center rounded text-emerald-600 transition hover:bg-emerald-500/12 disabled:opacity-40 dark:text-emerald-400"
-                        >
-                          <Check className="size-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          data-testid={`sidebar-workspace-rename-cancel-${ws.id}`}
-                          disabled={savingWorkspaceRename}
-                          onClick={cancelWorkspaceRename}
-                          aria-label={t('settings.workspaces.cancelRename')}
-                          title={t('settings.workspaces.cancelRename')}
-                          className="focus-ring inline-flex size-6 shrink-0 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                        >
-                          <X className="size-3.5" />
-                        </button>
+                        <Tooltip content={t('settings.workspaces.saveRename')}>
+                          <Button
+                            type="submit"
+                            size="sm"
+                            iconOnly
+                            data-testid={`sidebar-workspace-rename-save-${ws.id}`}
+                            disabled={savingWorkspaceRename || !renameWorkspaceDraft.trim()}
+                            aria-label={t('settings.workspaces.saveRename')}
+                          >
+                            <Check aria-hidden="true" />
+                          </Button>
+                        </Tooltip>
+                        <Tooltip content={t('settings.workspaces.cancelRename')}>
+                          <Button
+                            size="sm"
+                            iconOnly
+                            data-testid={`sidebar-workspace-rename-cancel-${ws.id}`}
+                            disabled={savingWorkspaceRename}
+                            onClick={cancelWorkspaceRename}
+                            aria-label={t('settings.workspaces.cancelRename')}
+                          >
+                            <X aria-hidden="true" />
+                          </Button>
+                        </Tooltip>
                       </form>
                     ) : effectiveCollapsed ? (
+                      <Tooltip content={<span className="whitespace-pre-line">{tooltip}</span>}>
                       <button
                         type="button"
                         data-testid={`workspace-option-${ws.id}`}
                         aria-current={isSelected || undefined}
                         aria-label={workspaceLabel}
-                        title={tooltip}
                         onClick={handleSelectWorkspace}
                         onKeyDown={(e) => handleWorkspaceOptionKeyDown(e, ws.id, idx, false)}
                         className={`relative flex h-11 w-full cursor-pointer items-center justify-center rounded-md text-left transition-colors md:h-8 md:pointer-coarse:h-11 ${
@@ -1733,6 +1505,7 @@ export function SidebarRail({
                           )}
                         </span>
                       </button>
+                      </Tooltip>
                     ) : (
                       <>
                         <button
@@ -1765,17 +1538,14 @@ export function SidebarRail({
 
                         <span
                           data-workspace-meta=""
-                          className={`pointer-events-none ml-1.5 flex min-w-5 shrink-0 items-center justify-end gap-1.5 transition-opacity duration-150 ease-out motion-reduce:transition-none pointer-coarse:ml-0.5 pointer-coarse:min-w-0 pointer-coarse:gap-1 ${
-                            isMenuOpen
-                              ? 'pointer-fine:opacity-0'
-                              : 'pointer-fine:group-hover/ws:opacity-0 pointer-fine:group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0'
-                          }`}
+                          // 悬停、键盘聚焦或菜单打开时让位给「更多」键
+                          className="pointer-events-none ml-1.5 flex min-w-5 shrink-0 items-center justify-end gap-1.5 transition-opacity duration-150 ease-[var(--ease)] pointer-coarse:ml-0.5 pointer-coarse:min-w-0 pointer-coarse:gap-1 pointer-fine:group-hover/ws:opacity-0 pointer-fine:group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0 pointer-fine:group-has-[.workspace-menu-trigger[aria-expanded=true]]/ws:opacity-0"
                         >
                           {aggregate && <WorkspaceStatusIndicator {...aggregate} />}
                           {agents.length > 0 && (
                             <span
                               title={runningLabel}
-                              className={`text-xs tabular-nums ${
+                              className={`text-12 tabular-nums ${
                                 runningPanes > 0
                                   ? 'text-[var(--text-secondary)]'
                                   : 'text-[var(--text-muted)]'
@@ -1785,13 +1555,12 @@ export function SidebarRail({
                             </span>
                           )}
                           {readyCount > 0 && (
-                            <span
+                            <CountBadge
+                              tone="ok"
+                              count={readyCount}
                               data-testid={`workspace-ready-${ws.id}`}
                               title={readyLabel}
-                              className="font-mono-code tabular-nums inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[4px] bg-emerald-500/12 px-1 text-[0.625rem] font-semibold leading-none text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300"
-                            >
-                              {readyCount}
-                            </span>
+                            />
                           )}
                           <span
                             aria-hidden="true"
@@ -1801,7 +1570,7 @@ export function SidebarRail({
                             <ChevronRight
                               aria-hidden="true"
                               strokeWidth={1.75}
-                              className={`size-3 transition-[rotate,transform,color] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                              className={`size-3 transition-[rotate,transform,color] duration-[180ms] ease-[var(--ease)] ${
                                 isExpanded
                                   ? 'rotate-90 text-[var(--text-muted)]'
                                   : 'rotate-0 text-[var(--text-faint)]'
@@ -1810,32 +1579,80 @@ export function SidebarRail({
                           </span>
                         </span>
 
-                        <button
-                          type="button"
-                          data-testid={`sidebar-workspace-menu-trigger-${ws.id}`}
-                          aria-haspopup="menu"
-                          aria-expanded={isMenuOpen}
+                        <Menu
+                          testId={`sidebar-workspace-menu-${ws.id}`}
                           aria-label={t('shell.workspaceActionsAria', workspaceParams)}
-                          title={t('shell.workspaceActionsTitle')}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openWorkspaceMenuForTrigger(ws.id, e.currentTarget, true);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'ArrowDown') {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              openWorkspaceMenuForTrigger(ws.id, e.currentTarget, false);
-                            }
-                          }}
-                          className={`workspace-menu-trigger absolute right-1 top-1/2 z-[1] flex size-6 -translate-y-1/2 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--text-muted)] transition-[opacity,background-color,color] duration-150 ease-out motion-reduce:transition-none hover:bg-[var(--bg-hover)]/65 hover:text-[var(--text-primary)] pointer-coarse:static pointer-coarse:-mr-1 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] pointer-coarse:translate-y-0 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 ${
-                            isMenuOpen
-                              ? 'pointer-events-auto bg-[var(--bg-hover)]/75 text-[var(--text-primary)] opacity-100'
-                              : 'pointer-events-none opacity-0 group-hover/ws:pointer-events-auto group-hover/ws:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100'
-                          }`}
+                          trigger={(props) => (
+                            <Tooltip content={t('shell.workspaceActionsTitle')}>
+                              <button
+                                {...props}
+                                type="button"
+                                data-testid={`sidebar-workspace-menu-trigger-${ws.id}`}
+                                aria-label={t('shell.workspaceActionsAria', workspaceParams)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  props.onClick(e);
+                                }}
+                                onKeyDown={(e) => {
+                                  // ↑↓ 由菜单接管，不再交给行上的工作区键盘操作
+                                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') e.stopPropagation();
+                                  props.onKeyDown(e);
+                                }}
+                                className={`workspace-menu-trigger absolute right-1 top-1/2 z-[1] flex size-6 -translate-y-1/2 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-[var(--text-muted)] transition-[opacity,background-color,color] duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)]/65 hover:text-[var(--text-primary)] pointer-coarse:static pointer-coarse:-mr-1 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] pointer-coarse:translate-y-0 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 ${
+                                  props['aria-expanded']
+                                    ? 'pointer-events-auto bg-[var(--bg-hover)]/75 text-[var(--text-primary)] opacity-100'
+                                    : 'pointer-events-none opacity-0 group-hover/ws:pointer-events-auto group-hover/ws:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100'
+                                }`}
+                              >
+                                <MoreHorizontal aria-hidden="true" className="size-3.5" strokeWidth={1.6} />
+                              </button>
+                            </Tooltip>
+                          )}
                         >
-                          <MoreHorizontal aria-hidden="true" className="size-3.5" strokeWidth={1.6} />
-                        </button>
+                          <MenuItem icon={<Pencil />} onSelect={() => startWorkspaceRename(ws)}>
+                            {t('settings.workspaces.renameTitle')}
+                          </MenuItem>
+                          <MenuItem icon={<ShieldCheck />} onSelect={() => void handleOpenWorkspacePolicy(ws.id)}>
+                            {t('shell.workspaceOpenPolicy')}
+                          </MenuItem>
+                          {effectiveWorkspaces.length > 1 && (
+                            <>
+                              <MenuSeparator />
+                              <MenuItem
+                                icon={<ArrowUp />}
+                                disabled={idx === 0}
+                                onSelect={() => moveWorkspaceAndKeepFocus(ws.id, 'up')}
+                              >
+                                {t('shell.workspaceMoveUp')}
+                                {/* MenuItem 没有快捷键位，提示跟在文字后面 */}
+                                <span aria-hidden="true" className="ml-2 font-mono-code text-11 text-[var(--text-faint)]">
+                                  {moveUpShortcutLabel}
+                                </span>
+                              </MenuItem>
+                              <MenuItem
+                                icon={<ArrowDown />}
+                                disabled={idx === workspaceGroups.length - 1}
+                                onSelect={() => moveWorkspaceAndKeepFocus(ws.id, 'down')}
+                              >
+                                {t('shell.workspaceMoveDown')}
+                                <span aria-hidden="true" className="ml-2 font-mono-code text-11 text-[var(--text-faint)]">
+                                  {moveDownShortcutLabel}
+                                </span>
+                              </MenuItem>
+                            </>
+                          )}
+                          <MenuSeparator />
+                          <MenuItem
+                            icon={<Trash2 />}
+                            tone="danger"
+                            onSelect={() => {
+                              closeDrawer();
+                              setPendingDeleteWorkspace(ws);
+                            }}
+                          >
+                            {t('settings.workspaces.removeTitle')}
+                          </MenuItem>
+                        </Menu>
                       </>
                     )}
                   </div>
@@ -1870,14 +1687,14 @@ export function SidebarRail({
                       aria-hidden={!isExpanded || undefined}
                       inert={!isExpanded}
                       data-expanded={isExpanded ? 'true' : 'false'}
-                      className={`grid transition-[grid-template-rows] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                      className={`grid transition-[grid-template-rows] duration-[180ms] ease-[var(--ease)] ${
                         isExpanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
                       }`}
                     >
                       <div className="min-h-0 overflow-hidden">
                         <div
                           data-workspace-spine=""
-                          className={`ml-[calc(0.5rem+8.5px)] mt-1 mb-2 space-y-0.5 border-l pl-2.5 transition-[opacity,translate,transform,border-color] duration-[180ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
+                          className={`ml-[calc(0.5rem+8.5px)] mt-1 mb-2 space-y-0.5 border-l pl-2.5 transition-[opacity,translate,transform,border-color] duration-[180ms] ease-[var(--ease)] ${
                             isSelected ? 'border-[var(--border-default)]' : 'border-[var(--border-subtle)]'
                           } ${
                             isExpanded
@@ -1899,7 +1716,7 @@ export function SidebarRail({
                               >
                                 <span
                                   data-testid={`workspace-active-task-seq-${ws.id}`}
-                                  className="shrink-0 text-xs font-medium tabular-nums text-[var(--text-faint)] transition-colors group-hover/task:text-[var(--text-secondary)]"
+                                  className="shrink-0 text-12 font-medium tabular-nums text-[var(--text-faint)] transition-colors group-hover/task:text-[var(--text-secondary)]"
                                 >
                                   {primaryTask.seqLabel}
                                 </span>
@@ -1956,17 +1773,14 @@ export function SidebarRail({
                           tooltipLines.push(trimmedStatusDetail);
                         }
                         const tooltip = tooltipLines.join('\n');
-                        const statusClass = agent.status === 'blocked'
-                          ? 'font-semibold text-rose-700 dark:text-rose-300'
-                          : agent.status === 'waiting_input'
-                            ? 'font-semibold text-amber-800 dark:text-amber-300'
-                            : agent.status === 'working'
-                              ? 'font-medium text-emerald-700 dark:text-emerald-400'
-                              : agent.status === 'idle'
-                                ? 'text-[var(--text-faint)]'
-                                : agent.status === 'exited'
-                                  ? 'text-[var(--text-faint)] opacity-75'
-                                  : statusMeta.textClass;
+                        const statusTone = AGENT_STATUS_TONE[agent.status];
+                        const statusClass = statusTone
+                          ? AGENT_STATUS_TEXT[statusTone]
+                          : agent.status === 'idle'
+                            ? 'text-[var(--text-faint)]'
+                            : agent.status === 'exited'
+                              ? 'text-[var(--text-faint)] opacity-75'
+                              : statusMeta.textClass;
 
                         return (
                           <button
@@ -2001,15 +1815,16 @@ export function SidebarRail({
                                 {inlineTaskSeqLabel && (
                                   <span
                                     data-testid={`live-agent-task-${agent.paneId}`}
-                                    className="shrink-0 text-xs font-medium tabular-nums text-[var(--text-muted)]"
+                                    className="shrink-0 text-12 font-medium tabular-nums text-[var(--text-muted)]"
                                   >
                                     {inlineTaskSeqLabel}
                                   </span>
                                 )}
                               </span>
-                              <span className="flex shrink-0 items-center gap-1 text-xs tabular-nums">
+                              <span className="flex shrink-0 items-center gap-1 text-12 tabular-nums">
                                 <span
                                   data-testid={`live-agent-status-${agent.paneId}`}
+                                  data-tone={statusTone ?? 'neutral'}
                                   className={statusClass}
                                 >
                                   {statusLabel}
@@ -2027,7 +1842,7 @@ export function SidebarRail({
                             {exclusiveStatusDetail && (
                               <span
                                 data-testid={`live-agent-detail-${agent.paneId}`}
-                                className="w-full truncate pl-[0.8125rem] text-xs text-[var(--text-muted)]"
+                                className="w-full truncate pl-[0.8125rem] text-12 text-[var(--text-muted)]"
                               >
                                 {exclusiveStatusDetail}
                               </span>
@@ -2035,7 +1850,7 @@ export function SidebarRail({
                           </button>
                         );
                         }) : (
-                          <p className="px-2 py-1.5 text-xs text-[var(--text-muted)]">
+                          <p className="px-2 py-1.5 text-12 text-[var(--text-muted)]">
                             {t('shell.noLiveAgents')}
                           </p>
                         )}
@@ -2049,19 +1864,20 @@ export function SidebarRail({
             })}
 
             {effectiveCollapsed && effectiveWorkspaces.length > 0 && (
-              <button
-                type="button"
-                data-testid="new-workspace-button"
-                onClick={() => {
-                  closeDrawer();
-                  setNewWorkspaceModalOpen(true);
-                }}
-                title={t('shell.newWorkspaceShort')}
-                aria-label={t('shell.newWorkspaceShort')}
-                className="mt-0.5 flex h-11 w-full cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)] md:h-8 md:pointer-coarse:h-11"
-              >
-                <Plus className="size-[15px]" strokeWidth={1.6} />
-              </button>
+              <Tooltip content={t('shell.newWorkspaceShort')}>
+                <button
+                  type="button"
+                  data-testid="new-workspace-button"
+                  onClick={() => {
+                    closeDrawer();
+                    setNewWorkspaceModalOpen(true);
+                  }}
+                  aria-label={t('shell.newWorkspaceShort')}
+                  className="mt-0.5 flex h-11 w-full cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)] md:h-8 md:pointer-coarse:h-11"
+                >
+                  <Plus aria-hidden="true" className="size-[15px]" strokeWidth={1.6} />
+                </button>
+              </Tooltip>
             )}
           </div>
         </section>
@@ -2075,28 +1891,30 @@ export function SidebarRail({
           <div className="space-y-0.5">
             {/* Desktop expand toggle when rail is collapsed */}
             {effectiveCollapsed && (
-              <button
-                type="button"
-                onClick={toggleRailCollapsed}
-                className="focus-ring-inset hidden h-[44px] w-full cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)] md:flex md:h-[30px] md:pointer-coarse:h-[44px]"
-                title={t('shell.expandSidebar')}
-                aria-label={t('shell.expandSidebar')}
-              >
-                <PanelLeftOpen className="size-[15px]" strokeWidth={1.6} />
-              </button>
+              <Tooltip content={t('shell.expandSidebar')}>
+                <button
+                  type="button"
+                  onClick={toggleRailCollapsed}
+                  className="focus-ring-inset hidden h-[44px] w-full cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)] md:flex md:h-[30px] md:pointer-coarse:h-[44px]"
+                  aria-label={t('shell.expandSidebar')}
+                >
+                  <PanelLeftOpen aria-hidden="true" className="size-[15px]" strokeWidth={1.6} />
+                </button>
+              </Tooltip>
             )}
 
             {/* 24h Patrols (shown on demand for the active workspace) */}
             {showPatrolsNav && (
+            <Tooltip content={t('nav.patrols')}>
             <button
               type="button"
               data-testid="nav-patrols"
               aria-current={patrolsOpen ? 'page' : undefined}
+              aria-label={effectiveCollapsed ? t('nav.patrols') : undefined}
               onClick={() => {
                 openPatrols();
                 closeDrawer();
               }}
-              title={t('nav.patrols')}
               className={`${
                 effectiveCollapsed ? SIDEBAR_FOOTER_COLLAPSED_CLASS : SIDEBAR_FOOTER_EXPANDED_CLASS
               } ${
@@ -2120,18 +1938,21 @@ export function SidebarRail({
                 <span
                   data-testid="patrols-count"
                   title={t('shell.activePatrolsCount', { count: enabledPatrolCount })}
-                  className="shrink-0 text-xs font-medium tabular-nums text-[var(--text-muted)]"
+                  className="shrink-0 text-12 font-medium tabular-nums text-[var(--text-muted)]"
                 >
                   {enabledPatrolCount}
                 </span>
               )}
             </button>
+            </Tooltip>
             )}
 
             {/* Alerts trigger */}
+            <Tooltip content={t('shell.alertsAndEscalations')}>
             <button
               type="button"
               data-testid="alerts-button"
+              aria-label={effectiveCollapsed ? t('shell.alerts') : undefined}
               aria-haspopup="dialog"
               aria-expanded={alertsPopoverOpen}
               aria-controls={alertsPopoverOpen ? 'alerts-popover-dialog' : undefined}
@@ -2148,52 +1969,47 @@ export function SidebarRail({
                     ? 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/65'
                     : SIDEBAR_FOOTER_INACTIVE_SURFACE
               }`}
-              title={t('shell.alertsAndEscalations')}
             >
               <div className="flex min-w-0 items-center gap-2">
+                {/* 有未读时铃铛取 warn 色；浮层打开是选中态，按 D7 用主文字色，和设置、巡检一致 */}
                 <Bell
+                  aria-hidden="true"
                   className={`size-[15px] shrink-0 ${
                     unackedAlertCount > 0
-                      ? 'text-amber-600/85 dark:text-amber-400/85'
+                      ? 'text-[var(--warn-fg)]'
                       : alertsPopoverOpen
-                        ? 'text-[var(--accent-fg)]'
+                        ? 'text-[var(--text-primary)]'
                         : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                   }`}
                   strokeWidth={1.6}
                 />
                 {!effectiveCollapsed && <span className="truncate">{t('shell.alerts')}</span>}
               </div>
-              {unackedAlertCount > 0 &&
-                (effectiveCollapsed ? (
-                  <span
-                    data-testid="alerts-count"
-                    className="font-mono-code tabular-nums absolute right-0.5 top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-amber-500/18 px-1 text-[0.5625rem] font-semibold leading-none text-amber-800 dark:bg-amber-400/20 dark:text-amber-200"
-                  >
-                    {unackedAlertCount}
-                  </span>
-                ) : (
-                  <span
-                    data-testid="alerts-count"
-                    className="font-mono-code tabular-nums inline-flex h-[17px] min-w-[17px] shrink-0 items-center justify-center rounded-full bg-amber-500/14 px-1.5 text-[0.625rem] font-semibold leading-none text-amber-800 dark:bg-amber-400/14 dark:text-amber-300"
-                  >
-                    {unackedAlertCount}
-                  </span>
-                ))}
+              {unackedAlertCount > 0 && (
+                <CountBadge
+                  tone="warn"
+                  count={unackedAlertCount}
+                  data-testid="alerts-count"
+                  className={effectiveCollapsed ? 'absolute right-0.5 top-0.5' : undefined}
+                />
+              )}
             </button>
+            </Tooltip>
 
             {/* Current Machine Switcher + Settings (+ frameless Palette sibling on expanded footer) */}
             {effectiveCollapsed ? (
               <>
                 <SidebarMachineSwitcher collapsed onCloseDrawer={closeDrawer} />
+                <Tooltip content={settingsTooltip}>
                 <button
                   type="button"
                   data-testid="nav-settings"
                   aria-current={settingsNavActive ? 'page' : undefined}
+                  aria-label={t('nav.settings')}
                   onClick={() => {
                     setActiveView('settings');
                     closeDrawer();
                   }}
-                  title={settingsShortcut ? `${t('nav.settings')} (${settingsShortcut})` : t('nav.settings')}
                   className={`${SIDEBAR_FOOTER_COLLAPSED_CLASS} ${
                     settingsNavActive
                       ? SIDEBAR_FOOTER_ACTIVE_SURFACE
@@ -2209,26 +2025,30 @@ export function SidebarRail({
                     strokeWidth={1.6}
                   />
                 </button>
+                </Tooltip>
                 <SidebarThemeMenu collapsed />
                 {showDaemonStatus && (
-                  <button
-                    type="button"
-                    data-testid="daemon-status"
-                    onClick={() => {
-                      openSettingsTab('daemon');
-                      closeDrawer();
-                    }}
-                    className="focus-ring-inset flex h-[44px] w-full cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-elevated)]/65 md:h-[30px] md:pointer-coarse:h-[44px]"
-                    title={daemonTooltip}
-                  >
-                    <DaemonStatusBeacon isOnline={isOnline} isWsLive={isWsLive} />
-                  </button>
+                  <Tooltip content={<span className="whitespace-pre-line">{daemonTooltip}</span>}>
+                    <button
+                      type="button"
+                      data-testid="daemon-status"
+                      aria-label={daemonStatusLabel}
+                      onClick={() => {
+                        openSettingsTab('daemon');
+                        closeDrawer();
+                      }}
+                      className="focus-ring-inset flex h-[44px] w-full cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-elevated)]/65 md:h-[30px] md:pointer-coarse:h-[44px]"
+                    >
+                      <DaemonStatusBeacon isOnline={isOnline} isWsLive={isWsLive} />
+                    </button>
+                  </Tooltip>
                 )}
               </>
             ) : (
               <>
                 <SidebarMachineSwitcher onCloseDrawer={closeDrawer} />
                 <div data-testid="sidebar-settings-row" className="flex min-w-0 items-center gap-0">
+                  <Tooltip content={settingsTooltip}>
                   <button
                     type="button"
                     data-testid="nav-settings"
@@ -2237,7 +2057,6 @@ export function SidebarRail({
                       setActiveView('settings');
                       closeDrawer();
                     }}
-                    title={settingsShortcut ? `${t('nav.settings')} (${settingsShortcut})` : t('nav.settings')}
                     className={`group focus-ring-inset relative flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-between rounded-md py-1 pl-2 pr-0.5 text-13 transition-colors md:min-h-[30px] md:pointer-coarse:min-h-[44px] ${
                       settingsNavActive
                         ? SIDEBAR_FOOTER_ACTIVE_SURFACE
@@ -2259,44 +2078,42 @@ export function SidebarRail({
                       <span
                         aria-hidden="true"
                         data-testid="nav-settings-shortcut"
-                        className="font-mono-code tabular-nums shrink-0 text-[0.59375rem] font-normal tracking-[-0.02em] text-[var(--text-faint)]/75 transition-opacity pointer-fine:max-w-0 pointer-fine:overflow-hidden pointer-fine:opacity-0 pointer-fine:group-hover:ml-0.5 pointer-fine:group-hover:max-w-20 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-visible:ml-0.5 pointer-fine:group-focus-visible:max-w-20 pointer-fine:group-focus-visible:opacity-100 pointer-coarse:hidden"
+                        className="font-mono-code tabular-nums shrink-0 text-11 font-normal tracking-[-0.02em] text-[var(--text-faint)]/75 transition-[opacity,max-width,margin] pointer-fine:max-w-0 pointer-fine:overflow-hidden pointer-fine:opacity-0 pointer-fine:group-hover:ml-0.5 pointer-fine:group-hover:max-w-20 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-visible:ml-0.5 pointer-fine:group-focus-visible:max-w-20 pointer-fine:group-focus-visible:opacity-100 pointer-coarse:hidden"
                       >
                         {settingsShortcut}
                       </span>
                     )}
                   </button>
+                  </Tooltip>
 
                   <SidebarThemeMenu key="sidebar-theme-menu" />
                 </div>
 
                 {showDaemonStatus && (
-                  <button
-                    type="button"
-                    data-testid="daemon-status"
-                    onClick={() => {
-                      openSettingsTab('daemon');
-                      closeDrawer();
-                    }}
-                    className="focus-ring-inset mt-0.5 flex min-h-[44px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium transition-colors hover:bg-[var(--bg-elevated)]/65 md:min-h-[30px] md:pointer-coarse:min-h-[44px]"
-                    title={daemonTooltip}
-                  >
-                    <DaemonStatusBeacon isOnline={isOnline} isWsLive={isWsLive} />
-                    <span
-                      className={`truncate ${
-                        isOnline && isWsLive
-                          ? 'text-[var(--text-muted)]'
-                          : isOnline
-                            ? 'text-amber-800 dark:text-amber-400'
-                            : 'text-rose-700 dark:text-rose-400'
-                      }`}
+                  <Tooltip content={<span className="whitespace-pre-line">{daemonTooltip}</span>}>
+                    <button
+                      type="button"
+                      data-testid="daemon-status"
+                      onClick={() => {
+                        openSettingsTab('daemon');
+                        closeDrawer();
+                      }}
+                      className="focus-ring-inset mt-0.5 flex min-h-[44px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-12 font-medium transition-colors hover:bg-[var(--bg-elevated)]/65 md:min-h-[30px] md:pointer-coarse:min-h-[44px]"
                     >
-                      {isOnline
-                        ? isWsLive
-                          ? t('shell.daemonLive')
-                          : t('shell.wsReconnecting')
-                        : t('shell.daemonOffline')}
-                    </span>
-                  </button>
+                      <DaemonStatusBeacon isOnline={isOnline} isWsLive={isWsLive} />
+                      <span
+                        className={`truncate ${
+                          isOnline && isWsLive
+                            ? 'text-[var(--text-muted)]'
+                            : isOnline
+                              ? 'text-[var(--warn-fg)]'
+                              : 'text-[var(--danger-fg)]'
+                        }`}
+                      >
+                        {daemonStatusLabel}
+                      </span>
+                    </button>
+                  </Tooltip>
                 )}
               </>
             )}
@@ -2319,114 +2136,19 @@ export function SidebarRail({
             onPointerDown={handleResizePointerDown}
             onDoubleClick={handleResizeDoubleClick}
             onKeyDown={handleResizeKeyDown}
-            className="mac-titlebar-no-drag win-titlebar-no-drag group/sidebar-resize absolute inset-y-0 -right-[3px] z-30 hidden w-[7px] cursor-col-resize select-none touch-none items-center justify-center focus-visible:outline-none md:flex"
+            className="mac-titlebar-no-drag win-titlebar-no-drag group/sidebar-resize focus-ring-inset absolute inset-y-0 -right-[3px] z-[var(--z-nav)] hidden w-[7px] cursor-col-resize select-none touch-none items-center justify-center md:flex"
           >
             <span
               aria-hidden="true"
-              className={`h-full w-0.5 transition-colors duration-150 motion-reduce:transition-none ${
+              className={`h-full w-0.5 transition-colors duration-150 ease-[var(--ease)] ${
                 isSidebarResizing
                   ? 'bg-[var(--accent)]'
-                  : 'bg-transparent group-hover/sidebar-resize:bg-[var(--accent-fg)]/45 group-focus-visible/sidebar-resize:bg-[var(--accent)] group-focus-visible/sidebar-resize:ring-2 group-focus-visible/sidebar-resize:ring-[var(--accent)]/35'
+                  : 'bg-transparent group-hover/sidebar-resize:bg-[var(--accent-fg)]/45 group-focus-visible/sidebar-resize:bg-[var(--accent)]'
               }`}
             />
           </div>
         )}
       </aside>
-
-      {activeMenuWorkspace && workspaceMenuState && (
-        <div
-          ref={workspaceMenuRef}
-          role="menu"
-          data-testid={`sidebar-workspace-menu-${activeMenuWorkspace.id}`}
-          aria-label={t('shell.workspaceActionsAria', { workspace: activeMenuWorkspace.name })}
-          onKeyDown={handleWorkspaceMenuKeyDown}
-          style={{ top: workspaceMenuState.top, left: workspaceMenuState.left }}
-          className="fixed z-[75] max-h-[calc(100dvh-16px)] w-48 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl"
-        >
-          <button
-            type="button"
-            role="menuitem"
-            data-testid={`sidebar-workspace-menu-rename-${activeMenuWorkspace.id}`}
-            onClick={() => startWorkspaceRename(activeMenuWorkspace)}
-            className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-          >
-            <Pencil aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
-            <span className="truncate">{t('settings.workspaces.renameTitle')}</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid={`sidebar-workspace-menu-policy-${activeMenuWorkspace.id}`}
-            onClick={() => {
-              void handleOpenWorkspacePolicy(activeMenuWorkspace.id);
-            }}
-            className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-          >
-            <ShieldCheck aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
-            <span className="truncate">{t('shell.workspaceOpenPolicy')}</span>
-          </button>
-          {effectiveWorkspaces.length > 1 && (
-            <>
-              <div className="my-1 h-px bg-[var(--border-subtle)]" />
-              <button
-                type="button"
-                role="menuitem"
-                data-testid={`sidebar-workspace-menu-move-up-${activeMenuWorkspace.id}`}
-                disabled={!canMoveActiveMenuWorkspaceUp}
-                onClick={() => {
-                  setWorkspaceMenuState(null);
-                  moveWorkspaceAndKeepFocus(activeMenuWorkspace.id, 'up');
-                }}
-                className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-              >
-                <ArrowUp aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
-                <span className="truncate">{t('shell.workspaceMoveUp')}</span>
-                <span
-                  aria-hidden="true"
-                  className="font-mono-code ml-auto shrink-0 text-[0.625rem] text-[var(--text-faint)]"
-                >
-                  {moveUpShortcutLabel}
-                </span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                data-testid={`sidebar-workspace-menu-move-down-${activeMenuWorkspace.id}`}
-                disabled={!canMoveActiveMenuWorkspaceDown}
-                onClick={() => {
-                  setWorkspaceMenuState(null);
-                  moveWorkspaceAndKeepFocus(activeMenuWorkspace.id, 'down');
-                }}
-                className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-              >
-                <ArrowDown aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
-                <span className="truncate">{t('shell.workspaceMoveDown')}</span>
-                <span
-                  aria-hidden="true"
-                  className="font-mono-code ml-auto shrink-0 text-[0.625rem] text-[var(--text-faint)]"
-                >
-                  {moveDownShortcutLabel}
-                </span>
-              </button>
-            </>
-          )}
-          <div className="my-1 h-px bg-[var(--border-subtle)]" />
-          <button
-            type="button"
-            role="menuitem"
-            data-testid={`sidebar-workspace-menu-delete-${activeMenuWorkspace.id}`}
-            onClick={() => {
-              setWorkspaceMenuState(null);
-              closeDrawer();
-              setPendingDeleteWorkspace(activeMenuWorkspace);
-            }}
-            className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-rose-600 transition-colors hover:bg-rose-500/10 dark:text-rose-400"
-          >
-            <Trash2 aria-hidden="true" className="size-3.5 shrink-0" />
-            <span className="truncate">{t('settings.workspaces.removeTitle')}</span>
-          </button>
-        </div>
-      )}
 
       <ConfirmDialog
         open={Boolean(pendingDeleteWorkspace)}

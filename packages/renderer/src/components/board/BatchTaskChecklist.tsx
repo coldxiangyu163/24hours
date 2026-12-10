@@ -1,9 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { AlertTriangle, CheckCircle2, ListChecks, Loader2, RotateCcw, Send, Trash2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ListChecks, LoaderCircle, RotateCcw, Send, Trash2 } from 'lucide-react';
 import type { Task, TaskAttachment, TaskPriority, WorkspaceConfig } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { DialogBody, DialogFooter } from '../ui/dialog';
+import { Field } from '../ui/field';
+import { Input } from '../ui/input';
+import { Select, type SelectOption } from '../ui/listbox';
+import { Notice } from '../ui/notice';
+import { Spinner } from '../ui/spinner';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { runTaskHandoff } from './pendingTaskHandoffs';
 
@@ -356,107 +363,77 @@ export function BatchTaskChecklistView({
     }
   };
 
+  const workspaceOptions: SelectOption[] = [
+    ...(workspaces.some((ws) => ws.id === activeWorkspace.id)
+      ? []
+      : [{ value: activeWorkspace.id, label: activeWorkspace.name }]),
+    ...workspaces.map((ws) => ({ value: ws.id, label: ws.name })),
+  ];
+  const dispatchOptions: SelectOption<BatchDispatchTarget>[] = [
+    ...(advisorPane ? [{ value: 'advisor' as const, label: routes.advisor.label }] : []),
+    ...(devPane ? [{ value: 'dev' as const, label: routes.dev.label }] : []),
+    { value: 'none', label: routes.none.label },
+  ];
+
   return (
     <div
       data-testid="batch-task-checklist"
       onKeyDown={handleChecklistKeyDown}
       className="flex min-h-0 flex-1 flex-col"
     >
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3.5 @[24rem]:px-5">
+      <DialogBody>
         {/* Verification bar: task count, target workspace, dispatch mode */}
         <div
           data-testid="batch-task-summary"
-          className="grid grid-cols-1 gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 p-3 @[26rem]:grid-cols-3"
+          className="grid grid-cols-1 gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 p-3 @[26rem]:grid-cols-3"
         >
           <div className="min-w-0">
-            <div className="text-[0.65625rem] font-medium text-[var(--text-muted)]">
+            <p className="text-13 font-medium text-[var(--text-primary)]">
               {t('board.batchCreate.modalTitle')}
-            </div>
-            <div
+            </p>
+            <p
               data-testid="batch-task-count"
-              className="mt-1 flex items-center gap-1.5 text-xs font-semibold tabular-nums text-[var(--text-primary)]"
+              className="mt-1.5 flex h-7 items-center gap-1.5 text-13 font-semibold tabular-nums text-[var(--text-primary)]"
             >
-              <ListChecks className="h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
+              <ListChecks className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
               <span>{t('board.batchCreate.countLabel', { count: totalCount })}</span>
-            </div>
+            </p>
           </div>
 
-          <div className="min-w-0">
-            <label
-              htmlFor="batch-task-workspace-select"
-              className="block text-[0.65625rem] font-medium text-[var(--text-muted)]"
-            >
-              {t('board.batchCreate.workspaceLabel')}
-            </label>
-            <select
-              id="batch-task-workspace-select"
+          <Field label={t('board.batchCreate.workspaceLabel')} className="min-w-0">
+            <Select
               data-testid="batch-task-workspace-select"
               value={targetWorkspaceId}
+              options={workspaceOptions}
+              placeholder={t('board.newTaskModal.targetUnavailable')}
               disabled={submitting || hasCreatedAny}
-              onChange={(e) => onSelectWorkspaceId(e.target.value)}
-              className="focus-ring mt-1 h-7 w-full truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-65"
-            >
-              {!selectedWorkspace && (
-                <option value={targetWorkspaceId} disabled>
-                  {t('board.newTaskModal.targetUnavailable')}
-                </option>
-              )}
-              {!workspaces.some((ws) => ws.id === activeWorkspace.id) && (
-                <option value={activeWorkspace.id}>{activeWorkspace.name}</option>
-              )}
-              {workspaces.map((ws) => (
-                <option key={ws.id} value={ws.id}>
-                  {ws.name}
-                </option>
-              ))}
-            </select>
-          </div>
+              onChange={onSelectWorkspaceId}
+              className="w-full"
+            />
+          </Field>
 
-          <div className="min-w-0">
-            <label
-              htmlFor="batch-task-dispatch-select"
-              className="block text-[0.65625rem] font-medium text-[var(--text-muted)]"
-            >
-              {t('board.batchCreate.dispatchLabel')}
-            </label>
-            <select
-              id="batch-task-dispatch-select"
+          <Field label={t('board.batchCreate.dispatchLabel')} className="min-w-0">
+            <Select
               data-testid="batch-task-dispatch-select"
               value={effectiveDispatchTarget}
+              options={dispatchOptions}
               disabled={submitting || committedDispatchTarget !== null}
-              onChange={(e) => onSelectDispatchTarget(e.target.value as BatchDispatchTarget)}
-              className="focus-ring mt-1 h-7 w-full truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-65"
-            >
-              {advisorPane && (
-                <option value="advisor">{routes.advisor.label}</option>
-              )}
-              {devPane && (
-                <option value="dev">{routes.dev.label}</option>
-              )}
-              <option value="none">{routes.none.label}</option>
-            </select>
-          </div>
+              onChange={onSelectDispatchTarget}
+              className="w-full"
+            />
+          </Field>
         </div>
 
-        <p className="text-[0.6875rem] text-[var(--text-muted)]">
-          {activeRoute.hint}
-        </p>
+        <p className="text-12 text-[var(--text-muted)]">{activeRoute.hint}</p>
 
         {!submitting && failedCount > 0 && (
-          <div
-            role="alert"
-            data-testid="batch-task-partial-banner"
-            className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
-          >
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="[overflow-wrap:anywhere]">
-              {t('board.batchCreate.partialSummary', {
-                created: createdCount,
-                total: totalCount,
-                failed: failedCount,
-              })}
-            </span>
-          </div>
+          <Notice tone="warn" data-testid="batch-task-partial-banner">
+            {t('board.batchCreate.partialSummary', {
+              created: createdCount,
+              total: totalCount,
+              failed: failedCount,
+            })}
+          </Notice>
         )}
 
         {/* Per-row checklist preview & results */}
@@ -470,23 +447,23 @@ export function BatchTaskChecklistView({
                 data-status={row.status}
                 className={`rounded-lg border px-2.5 py-2 transition-colors ${
                   row.status === 'created'
-                    ? 'border-emerald-500/30 bg-emerald-500/[0.06]'
+                    ? 'border-[var(--ok-border)] bg-[var(--ok-bg)]'
                     : row.status === 'failed'
-                      ? 'border-rose-500/35 bg-rose-500/[0.06]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-app)]/60'
+                      ? 'border-[var(--danger-border)] bg-[var(--danger-bg)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-app)]'
                 }`}
               >
                 <div className="flex items-center gap-2">
-                  <span className="font-mono-code tabular-nums inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[var(--bg-elevated)] text-[0.625rem] font-semibold text-[var(--text-secondary)]">
+                  <span className="font-mono-code tabular-nums inline-flex size-5 shrink-0 items-center justify-center rounded-sm bg-[var(--bg-elevated)] text-11 font-semibold text-[var(--text-secondary)]">
                     {index + 1}
                   </span>
 
                   {row.status === 'created' ? (
-                    <span className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--text-primary)]">
+                    <span className="min-w-0 flex-1 truncate text-13 font-medium text-[var(--text-primary)]">
                       {row.title}
                     </span>
                   ) : (
-                    <input
+                    <Input
                       type="text"
                       data-testid={`batch-task-row-input-${index}`}
                       aria-label={t('board.batchCreate.rowAria', { index: index + 1 })}
@@ -500,38 +477,32 @@ export function BatchTaskChecklistView({
                           ),
                         );
                       }}
-                      className="focus-ring h-7 min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] disabled:opacity-60"
+                      className="flex-1"
                     />
                   )}
 
                   {/* Row status chip */}
                   {row.status === 'creating' && (
-                    <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-[var(--text-muted)]">
-                      <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                      <span>{t('board.batchCreate.status.creating')}</span>
+                    <span className="inline-flex shrink-0 items-center gap-1 text-12 text-[var(--text-muted)]">
+                      <Spinner size={12} label={t('board.batchCreate.status.creating')} />
+                      <span aria-hidden="true">{t('board.batchCreate.status.creating')}</span>
                     </span>
                   )}
                   {row.status === 'created' && (
-                    <span
-                      data-testid={`batch-task-row-status-${index}`}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[0.65625rem] font-medium text-emerald-700 dark:text-emerald-300"
-                    >
-                      <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <Badge tone="ok" data-testid={`batch-task-row-status-${index}`}>
+                      <CheckCircle2 aria-hidden="true" />
                       <span>
                         {typeof row.createdTask?.seq === 'number'
                           ? t('board.batchCreate.status.createdSeq', { seq: row.createdTask.seq })
                           : t('board.batchCreate.status.created')}
                       </span>
-                    </span>
+                    </Badge>
                   )}
                   {row.status === 'failed' && (
-                    <span
-                      data-testid={`batch-task-row-status-${index}`}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[0.65625rem] font-medium text-rose-700 dark:text-rose-300"
-                    >
-                      <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <Badge tone="danger" data-testid={`batch-task-row-status-${index}`}>
+                      <AlertTriangle aria-hidden="true" />
                       <span>{t('board.batchCreate.status.failed')}</span>
-                    </span>
+                    </Badge>
                   )}
 
                   {!locked && (
@@ -554,13 +525,13 @@ export function BatchTaskChecklistView({
                   <p
                     role="alert"
                     data-testid={`batch-task-row-error-${index}`}
-                    className="mt-1 pl-7 text-[0.6875rem] [overflow-wrap:anywhere] text-rose-700 dark:text-rose-300"
+                    className="mt-1 pl-7 text-12 [overflow-wrap:anywhere] text-[var(--danger-fg)]"
                   >
                     {row.error}
                   </p>
                 )}
                 {row.status === 'created' && row.handoffError && (
-                  <p className="mt-1 pl-7 text-[0.6875rem] [overflow-wrap:anywhere] text-amber-700 dark:text-amber-300">
+                  <p className="mt-1 pl-7 text-12 [overflow-wrap:anywhere] text-[var(--warn-fg)]">
                     {t('board.batchCreate.handoffWarning')} ({row.handoffError})
                   </p>
                 )}
@@ -568,18 +539,16 @@ export function BatchTaskChecklistView({
             );
           })}
         </ol>
-      </div>
+      </DialogBody>
 
-      {/* Footer */}
-      <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/50 px-4 py-3 @[24rem]:px-5">
+      <DialogFooter>
         {uploadingAttachments ? (
           <span
-            role="status"
             data-testid="batch-task-uploading-hint"
-            className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--accent-fg)]"
+            className="mr-auto flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]"
           >
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            <span className="truncate">{t('board.attachments.uploadingWaitHint')}</span>
+            <Spinner label={t('board.attachments.uploadingWaitHint')} />
+            <span aria-hidden="true" className="truncate">{t('board.attachments.uploadingWaitHint')}</span>
           </span>
         ) : onSwitchToSingle && !hasCreatedAny && !isRetryPhase ? (
           <Button
@@ -588,90 +557,89 @@ export function BatchTaskChecklistView({
             data-testid="batch-task-switch-single"
             disabled={submitting}
             onClick={onSwitchToSingle}
+            className="mr-auto"
           >
             {t('board.batchCreate.backToSingle')}
           </Button>
         ) : null}
 
-        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-          <Button
-            variant="secondary"
-            size="lg"
-            data-testid="batch-task-cancel"
-            disabled={submitting}
-            onClick={onCancel}
-          >
-            {hasCreatedAny ? t('board.batchCreate.doneClose') : t('common.cancel')}
-          </Button>
+        <Button
+          variant="secondary"
+          size="lg"
+          data-testid="batch-task-cancel"
+          disabled={submitting}
+          onClick={onCancel}
+        >
+          {hasCreatedAny ? t('board.batchCreate.doneClose') : t('common.cancel')}
+        </Button>
 
-          {isRetryPhase ? (
+        {isRetryPhase ? (
+          <Button
+            variant="tinted"
+            size="lg"
+            data-testid="batch-task-retry-failed"
+            disabled={submitting || uploadingAttachments || !selectedWorkspace || retryableFailedCount === 0}
+            aria-busy={submitting || uploadingAttachments || undefined}
+            title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
+            onClick={() => void runRows(new Set(['failed']))}
+          >
+            {submitting || uploadingAttachments ? (
+              <LoaderCircle className="animate-spin" aria-hidden="true" />
+            ) : (
+              <RotateCcw aria-hidden="true" />
+            )}
+            <span>
+              {submitting
+                ? t('board.batchCreate.retrying')
+                : uploadingAttachments
+                  ? t('board.attachments.uploading')
+                  : t('board.batchCreate.retryFailed', { count: retryableFailedCount })}
+            </span>
+          </Button>
+        ) : hasCreatedAny && pendingValidCount === 0 ? null : (
+          <>
+            {activeRoute.pane && (
+              <Button
+                variant="secondary"
+                size="lg"
+                data-testid="batch-task-queue-only"
+                disabled={submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
+                title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
+                onClick={() => void runRows(new Set(['pending']), 'none')}
+              >
+                {t('board.batchCreate.queueOnlyCount', { count: pendingValidCount })}
+              </Button>
+            )}
             <Button
               variant="tinted"
               size="lg"
-              data-testid="batch-task-retry-failed"
-              disabled={submitting || uploadingAttachments || !selectedWorkspace || retryableFailedCount === 0}
+              data-testid="batch-task-submit"
+              disabled={submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
               aria-busy={submitting || uploadingAttachments || undefined}
               title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
-              onClick={() => void runRows(new Set(['failed']))}
+              onClick={() => void runRows(new Set(['pending']))}
             >
               {submitting || uploadingAttachments ? (
-                <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              ) : (
-                <RotateCcw aria-hidden="true" />
-              )}
+                <LoaderCircle className="animate-spin" aria-hidden="true" />
+              ) : activeRoute.pane ? (
+                <Send aria-hidden="true" />
+              ) : null}
               <span>
                 {submitting
-                  ? t('board.batchCreate.retrying')
+                  ? t('board.newTaskModal.creating')
                   : uploadingAttachments
                     ? t('board.attachments.uploading')
-                    : t('board.batchCreate.retryFailed', { count: retryableFailedCount })}
+                    : activeRoute.pane
+                      ? t('board.batchCreate.createAndSendCount', {
+                          count: pendingValidCount,
+                          name: activeRoute.pane.name,
+                        })
+                      : t('board.batchCreate.createCount', { count: pendingValidCount })}
               </span>
             </Button>
-          ) : hasCreatedAny && pendingValidCount === 0 ? null : (
-            <>
-              {activeRoute.pane && (
-                <Button
-                  variant="secondary"
-                  size="lg"
-                  data-testid="batch-task-queue-only"
-                  disabled={submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
-                  title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
-                  onClick={() => void runRows(new Set(['pending']), 'none')}
-                >
-                  {t('board.batchCreate.queueOnlyCount', { count: pendingValidCount })}
-                </Button>
-              )}
-              <Button
-                variant="tinted"
-                size="lg"
-                data-testid="batch-task-submit"
-                disabled={submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
-                aria-busy={submitting || uploadingAttachments || undefined}
-                title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
-                onClick={() => void runRows(new Set(['pending']))}
-              >
-                {submitting || uploadingAttachments ? (
-                  <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                ) : activeRoute.pane ? (
-                  <Send aria-hidden="true" />
-                ) : null}
-                <span>
-                  {submitting
-                    ? t('board.newTaskModal.creating')
-                    : uploadingAttachments
-                      ? t('board.attachments.uploading')
-                      : activeRoute.pane
-                        ? t('board.batchCreate.createAndSendCount', {
-                            count: pendingValidCount,
-                            name: activeRoute.pane.name,
-                          })
-                        : t('board.batchCreate.createCount', { count: pendingValidCount })}
-                </span>
-              </Button>
-            </>
-          )}
-        </div>
-      </footer>
+          </>
+        )}
+      </DialogFooter>
     </div>
   );
 }

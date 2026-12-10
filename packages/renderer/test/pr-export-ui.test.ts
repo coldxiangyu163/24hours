@@ -276,9 +276,16 @@ describe('GitHub PR export bilingual UI & safe badge rendering', () => {
 
     // Edit remote (triggers preview refresh), base (triggers preview refresh on blur), title, body, and toggle Draft PR
     await act(async () => {
-      setInputValue(byId<HTMLSelectElement>('pr-export-remote'), 'upstream');
+      byId('pr-export-remote').click();
+    });
+    await act(async () => {
+      // 下拉弹层挂在 body 上，不在 host 里
+      document
+        .querySelector<HTMLElement>('[data-testid="pr-export-remote-listbox"] [role="option"][data-value="upstream"]')!
+        .click();
     });
     await flush();
+    expect(byId('pr-export-remote').getAttribute('data-value')).toBe('upstream');
     expect(getPrSpy).toHaveBeenLastCalledWith('ws-1', 'task-pr-1', {
       remote: 'upstream',
       base: 'main',
@@ -502,7 +509,7 @@ describe('GitHub PR export bilingual UI & safe badge rendering', () => {
       'https://github.com/acme/demo/pull/42',
     );
     await act(async () => {
-      byId('drawer-tab-overview').click();
+      byId('drawer-tabs').querySelector<HTMLElement>('[role="tab"][data-value="overview"]')!.click();
     });
     const drawerLink = byId<HTMLAnchorElement>('drawer-pr-link');
     expect(drawerLink.getAttribute('href')).toBe('https://github.com/acme/demo/pull/42');
@@ -512,7 +519,7 @@ describe('GitHub PR export bilingual UI & safe badge rendering', () => {
     });
     await flush();
     await act(async () => {
-      byId('drawer-tab-overview').click();
+      byId('drawer-tabs').querySelector<HTMLElement>('[role="tab"][data-value="overview"]')!.click();
     });
     expect(query('drawer-pr-link')).toBeNull();
     const dtLabels = Array.from(host.querySelectorAll('dt')).map((el) => el.textContent);

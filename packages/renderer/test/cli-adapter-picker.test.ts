@@ -51,7 +51,9 @@ function Harness({
       },
     }),
   );
-  return inDialog ? createElement('div', { role: 'dialog', 'data-testid': 'dialog' }, picker) : picker;
+  return inDialog
+    ? createElement('div', { role: 'dialog', 'aria-modal': 'true', 'data-testid': 'dialog' }, picker)
+    : picker;
 }
 
 function trigger(): HTMLButtonElement {
@@ -166,7 +168,7 @@ describe('CliAdapterPicker', () => {
     const geminiRow = document.querySelector<HTMLElement>('[data-value="gemini"]')!;
     expect(geminiRow.querySelector('[data-cli-icon-frame="gemini"]')?.className).toContain('opacity-75');
     expect(geminiRow.querySelector('[data-cli-icon-frame="gemini"]')?.className).toContain('forced-colors:opacity-100');
-    expect(geminiRow.querySelector('.font-medium')?.className).toContain('text-[var(--text-secondary)]');
+    expect(geminiRow.querySelector('[data-cli-picker-name]')?.getAttribute('data-cli-picker-name')).toBe('missing');
     expect(document.querySelector('[data-value="codex"] [data-cli-icon-frame]')?.className).not.toContain('opacity-75');
     expect(document.getElementById(groups[1].getAttribute('aria-labelledby')!)?.textContent).toContain('Not installed');
 
@@ -175,8 +177,10 @@ describe('CliAdapterPicker', () => {
     expect(document.querySelector('[data-value="gemini"]')?.textContent).toContain('gemini · Not installed');
     expect(document.querySelector('[data-value="shell"]')?.textContent).toContain('shell · Ready');
     expect(document.querySelector('[data-cli-picker-pinned="claude"]')?.textContent).toBe('Pinned');
-    expect(document.querySelectorAll('[role="option"] [data-cli-picker-check]')).toHaveLength(1);
-    expect(document.querySelector('[data-value="claude"] [data-cli-picker-check]')).not.toBeNull();
+    // 当前值只有一项：aria-selected 与行尾对勾都跟着它，不跟着高亮走
+    expect(document.querySelectorAll('[role="option"] [data-check]')).toHaveLength(1);
+    expect(document.querySelector('[data-value="claude"] [data-check]')).not.toBeNull();
+    expect(options().filter((o) => o.getAttribute('aria-selected') === 'true').map((o) => o.dataset.value)).toEqual(['claude']);
     expect(activeValue()).toBe('claude');
   });
 
@@ -315,7 +319,7 @@ describe('CliAdapterPicker', () => {
     expect(host.querySelector('[data-testid="picker-state"]')?.textContent).toBe('Custom CLI');
     await act(async () => trigger().click());
     expect(options()[0].dataset.value).toBe('my-custom-cli');
-    expect(document.querySelector('[data-value="my-custom-cli"] [data-cli-picker-check]')).not.toBeNull();
+    expect(document.querySelector('[data-value="my-custom-cli"] [data-check]')).not.toBeNull();
     await press('ArrowDown');
     await press('Enter');
     expect(onChange).toHaveBeenLastCalledWith('codex');

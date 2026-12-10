@@ -80,7 +80,7 @@ describe('workspace policy editing', () => {
     await act(async () => useAppStore.setState({ activeWorkspace: { ...workspace, name: 'Renamed elsewhere', mergeAuthority: 'either' } }));
     expect(branch.value).toBe('release');
     expect(element<HTMLInputElement>('#guardrails-workspace-name').value).toBe('Renamed elsewhere');
-    expect(byTestId<HTMLSelectElement>('guardrails-merge-authority').value).toBe('either');
+    expect(byTestId('guardrails-merge-authority').dataset.value).toBe('either');
     const command = element<HTMLInputElement>('[aria-label="Shell Command"]');
     await enter(command, '   ');
     expect(command.getAttribute('aria-invalid')).toBe('true');

@@ -730,7 +730,7 @@ export function App() {
           dialogRef={settingsOverlayRef}
           ariaLabel={t('settings.title')}
           bare
-          backdropClassName="z-50 flex items-center justify-center bg-black/35"
+          backdropClassName="z-[var(--z-overlay)] flex items-center justify-center bg-[var(--scrim)]"
         >
           {/* 高最多 1152（窗口矮时上下各留 24），宽最多 1280，左右留白按平台（macOS 避开红绿灯）；窄屏铺满 */}
           <div
@@ -738,7 +738,7 @@ export function App() {
               width: `min(80rem, calc(100% - ${2 * resolveOverlayInlineInsetPx()}px))`,
               height: 'min(72rem, calc(100% - 3rem))',
             }}
-            className="flex flex-col overflow-hidden rounded-2xl bg-[var(--bg-app)] shadow-2xl ring-[0.5px] ring-[var(--border-strong)] max-sm:!h-full max-sm:!w-full max-sm:rounded-none"
+            className="flex flex-col overflow-hidden rounded-2xl bg-[var(--bg-app)] shadow-[var(--shadow-pop)] forced-colors:border forced-colors:border-[CanvasText] max-sm:!h-full max-sm:!w-full max-sm:rounded-none"
           >
             <Suspense fallback={null}>
               <SettingsView suppressNavigationGuardDialog />

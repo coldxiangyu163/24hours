@@ -1,9 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  AlertCircle,
   BellRing,
-  CheckCircle2,
-  Loader2,
   Lock,
   Pencil,
   Plus,
@@ -26,8 +23,19 @@ import {
 } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { Switch } from '../ui/switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { Card, cardClass } from '../ui/card';
+import { Checkbox } from '../ui/checkbox';
+import { EmptyState } from '../ui/empty-state';
+import { Field } from '../ui/field';
+import { Input } from '../ui/input';
+import { Select } from '../ui/listbox';
+import { Notice } from '../ui/notice';
+import { PageHeader } from '../ui/page-header';
+import { Spinner } from '../ui/spinner';
+import { Switch } from '../ui/switch';
 import { useSettingsDraftGuard } from './useSettingsDraftGuard';
 import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
 
@@ -46,9 +54,6 @@ interface WebhookFormDraft {
   allowPrivateHost: boolean;
   enabled: boolean;
 }
-
-const INPUT_CLASS =
-  'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/20';
 
 function createEmptyDraft(): WebhookFormDraft {
   return {
@@ -111,6 +116,7 @@ export function WebhooksSection() {
   const [deleteTarget, setDeleteTarget] = useState<WebhookTarget | null>(null);
   const targetConnectionKey = `${daemonUrl}|${authToken}|${activeMachineId}`;
   const prevConnectionKeyRef = useRef(targetConnectionKey);
+  const alertKindsLabelId = useId();
 
   useSettingsDraftGuard(draft !== null, () => {
     setDraft(null);
@@ -303,54 +309,44 @@ export function WebhooksSection() {
     return t('settings.webhooks.selectedAlertsCount', { count: kinds.length });
   };
 
+  const templateOptions = WEBHOOK_TEMPLATES.map((tpl) => ({
+    value: tpl,
+    label: t(`settings.webhooks.template.${tpl}`),
+  }));
+  const workspaceOptions = [
+    { value: '', label: t('settings.webhooks.scopeGlobal') },
+    ...workspaces.map((ws) => ({ value: ws.id, label: ws.name })),
+  ];
+
   return (
     <section
       id="settings-webhooks"
       data-testid="webhooks-section"
       className="space-y-4"
     >
-      {/* Header */}
-      <div className="min-w-0">
-        <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-          {t('settings.webhooks.title')}
-        </h2>
-        <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-          {t('settings.webhooks.subtitle')}
-        </p>
-      </div>
+      <PageHeader title={t('settings.webhooks.title')} subtitle={t('settings.webhooks.subtitle')} />
 
       <div className={settingsToolbarClass}>
         <div className={settingsToolbarEndClass}>
-          <button
-            type="button"
+          <Button
             data-testid="webhook-refresh-button"
             onClick={handleRefresh}
             disabled={webhooksLoading}
-            className="focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${webhooksLoading ? 'animate-spin' : ''}`} />
+            <RefreshCw aria-hidden="true" className={webhooksLoading ? 'animate-spin' : undefined} />
             <span>{t('settings.webhooks.refreshButton')}</span>
-          </button>
-          <button
-            type="button"
-            data-testid="webhook-add-button"
-            onClick={openAddForm}
-            className="focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white transition hover:opacity-90"
-          >
-            <Plus className="h-3.5 w-3.5" />
+          </Button>
+          <Button variant="tinted" data-testid="webhook-add-button" onClick={openAddForm}>
+            <Plus aria-hidden="true" />
             <span>{t('settings.webhooks.addButton')}</span>
-          </button>
+          </Button>
         </div>
       </div>
 
       {loadError && webhooks.length === 0 && (
-        <div
-          data-testid="webhooks-load-error"
-          className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400"
-        >
-          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-          <span>{loadError}</span>
-        </div>
+        <Notice tone="danger" data-testid="webhooks-load-error">
+          {loadError}
+        </Notice>
       )}
 
       {/* Add / Edit Form */}
@@ -358,260 +354,197 @@ export function WebhooksSection() {
         <form
           data-testid="webhook-form"
           onSubmit={handleSubmit}
-          className="space-y-4 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-4"
+          className={cardClass({}, 'space-y-4')}
         >
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-              {draft.editingId
-                ? t('settings.webhooks.formEditTitle')
-                : t('settings.webhooks.formAddTitle')}
-            </h3>
-          </div>
+          <h3 className="text-13 font-semibold text-[var(--text-primary)]">
+            {draft.editingId
+              ? t('settings.webhooks.formEditTitle')
+              : t('settings.webhooks.formAddTitle')}
+          </h3>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                {t('settings.webhooks.fieldName')}
-              </label>
-              <input
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label={t('settings.webhooks.fieldName')}>
+              <Input
+                size="lg"
                 type="text"
                 data-testid="webhook-form-name"
                 value={draft.name}
                 onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                 placeholder={t('settings.webhooks.fieldNamePlaceholder')}
-                className={INPUT_CLASS}
                 required
               />
-            </div>
+            </Field>
 
-            <div>
-              <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                {t('settings.webhooks.fieldTemplate')}
-              </label>
-              <select
+            <Field label={t('settings.webhooks.fieldTemplate')}>
+              <Select
+                size="lg"
                 data-testid="webhook-form-template"
                 value={draft.template}
-                onChange={(e) =>
-                  setDraft({ ...draft, template: e.target.value as WebhookTemplate })
-                }
-                className={INPUT_CLASS}
-              >
-                {WEBHOOK_TEMPLATES.map((tpl) => (
-                  <option key={tpl} value={tpl}>
-                    {t(`settings.webhooks.template.${tpl}`)}
-                  </option>
-                ))}
-              </select>
-            </div>
+                options={templateOptions}
+                onChange={(template) => setDraft({ ...draft, template })}
+              />
+            </Field>
           </div>
 
-          <div>
-            <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-              {t('settings.webhooks.fieldUrl')}
-            </label>
-            <input
+          <Field
+            label={t('settings.webhooks.fieldUrl')}
+            description={draft.editingId ? t('settings.webhooks.fieldUrlKeepHint') : undefined}
+          >
+            <Input
+              size="lg"
               type="text"
               data-testid="webhook-form-url"
               value={draft.url}
               onChange={(e) => setDraft({ ...draft, url: e.target.value })}
               placeholder={t(`settings.webhooks.fieldUrlPlaceholder.${draft.template}`)}
-              className={`font-mono-code ${INPUT_CLASS}`}
+              className="font-mono-code"
               required={!draft.editingId}
             />
-            {draft.editingId && (
-              <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
-                {t('settings.webhooks.fieldUrlKeepHint')}
-              </p>
-            )}
-          </div>
+          </Field>
 
           {draft.template === 'telegram' && (
-            <div>
-              <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                {t('settings.webhooks.fieldChatId')}
-              </label>
-              <input
+            <Field label={t('settings.webhooks.fieldChatId')} description={t('settings.webhooks.fieldChatIdHint')}>
+              <Input
+                size="lg"
                 type="text"
                 data-testid="webhook-form-chat-id"
                 value={draft.chatId}
                 onChange={(e) => setDraft({ ...draft, chatId: e.target.value })}
                 placeholder={t('settings.webhooks.fieldChatIdPlaceholder')}
-                className={`font-mono-code ${INPUT_CLASS}`}
+                className="font-mono-code"
                 required
               />
-              <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
-                {t('settings.webhooks.fieldChatIdHint')}
-              </p>
-            </div>
+            </Field>
           )}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                {t('settings.webhooks.fieldWorkspace')}
-              </label>
-              <select
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label={t('settings.webhooks.fieldWorkspace')}>
+              <Select
+                size="lg"
                 data-testid="webhook-form-workspace"
                 value={draft.workspaceId}
-                onChange={(e) => setDraft({ ...draft, workspaceId: e.target.value })}
-                className={INPUT_CLASS}
-              >
-                <option value="">{t('settings.webhooks.scopeGlobal')}</option>
-                {workspaces.map((ws) => (
-                  <option key={ws.id} value={ws.id}>
-                    {ws.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                {t('settings.webhooks.fieldSecret')}
-              </label>
-              <input
-                type="password"
-                autoComplete="new-password"
-                data-testid="webhook-form-secret"
-                disabled={draft.clearSecret}
-                value={draft.secret}
-                onChange={(e) => setDraft({ ...draft, secret: e.target.value })}
-                placeholder={
-                  draft.editingId && draft.hasExistingSecret
-                    ? t('settings.webhooks.fieldSecretPlaceholderKeep')
-                    : t('settings.webhooks.fieldSecretPlaceholderNew')
-                }
-                className={`font-mono-code ${INPUT_CLASS} disabled:opacity-50`}
+                options={workspaceOptions}
+                onChange={(workspaceId) => setDraft({ ...draft, workspaceId })}
               />
-              <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
-                {t('settings.webhooks.fieldSecretHint')}
-              </p>
+            </Field>
+
+            <div className="flex flex-col gap-2">
+              <Field label={t('settings.webhooks.fieldSecret')} description={t('settings.webhooks.fieldSecretHint')}>
+                <Input
+                  size="lg"
+                  type="password"
+                  autoComplete="new-password"
+                  data-testid="webhook-form-secret"
+                  disabled={draft.clearSecret}
+                  value={draft.secret}
+                  onChange={(e) => setDraft({ ...draft, secret: e.target.value })}
+                  placeholder={
+                    draft.editingId && draft.hasExistingSecret
+                      ? t('settings.webhooks.fieldSecretPlaceholderKeep')
+                      : t('settings.webhooks.fieldSecretPlaceholderNew')
+                  }
+                  className="font-mono-code"
+                />
+              </Field>
+              {/* 复选框放在 Field 外：Field 的 id 只交给密钥输入框 */}
               {draft.editingId && draft.hasExistingSecret && (
-                <label className="mt-1.5 inline-flex cursor-pointer items-center gap-1.5 text-[0.6875rem] text-[var(--text-secondary)]">
-                  <input
-                    type="checkbox"
-                    data-testid="webhook-form-clear-secret"
-                    checked={draft.clearSecret}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        clearSecret: e.target.checked,
-                        secret: e.target.checked ? '' : draft.secret,
-                      })
-                    }
-                    className="h-3.5 w-3.5 rounded border-[var(--border-default)]"
-                  />
-                  <span>{t('settings.webhooks.clearSecret')}</span>
-                </label>
+                <Checkbox
+                  data-testid="webhook-form-clear-secret"
+                  checked={draft.clearSecret}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      clearSecret: e.target.checked,
+                      secret: e.target.checked ? '' : draft.secret,
+                    })
+                  }
+                >
+                  {t('settings.webhooks.clearSecret')}
+                </Checkbox>
               )}
             </div>
           </div>
 
           {/* Alert Kinds Multi-select */}
-          <div>
+          <div className="min-w-0">
             <div className="mb-1.5 flex items-center justify-between gap-2">
-              <span className="text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+              <span id={alertKindsLabelId} className="text-13 font-medium text-[var(--text-primary)]">
                 {t('settings.webhooks.fieldAlertKinds')}
               </span>
-              <button
-                type="button"
+              <Button
+                size="sm"
                 data-testid="webhook-form-select-all-alerts"
                 onClick={() => setDraft({ ...draft, alertKinds: [...ALERT_KINDS] })}
-                className="cursor-pointer text-[0.6875rem] font-medium text-[var(--accent-fg)] hover:underline"
               >
                 {t('settings.webhooks.selectAllAlerts')}
-              </button>
+              </Button>
             </div>
-            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-              {ALERT_KINDS.map((kind) => {
-                const checked = draft.alertKinds.includes(kind);
-                return (
-                  <label
-                    key={kind}
-                    className="flex cursor-pointer items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)]"
-                  >
-                    <input
-                      type="checkbox"
-                      data-testid={`webhook-form-alert-kind-${kind}`}
-                      checked={checked}
-                      onChange={() => toggleAlertKind(kind)}
-                      className="h-3.5 w-3.5 shrink-0 rounded border-[var(--border-default)]"
-                    />
-                    <span className="truncate">{t(`settings.webhooks.alertKind.${kind}`)}</span>
-                  </label>
-                );
-              })}
+            <div role="group" aria-labelledby={alertKindsLabelId} className="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-3">
+              {ALERT_KINDS.map((kind) => (
+                <Checkbox
+                  key={kind}
+                  data-testid={`webhook-form-alert-kind-${kind}`}
+                  checked={draft.alertKinds.includes(kind)}
+                  onChange={() => toggleAlertKind(kind)}
+                >
+                  {t(`settings.webhooks.alertKind.${kind}`)}
+                </Checkbox>
+              ))}
             </div>
           </div>
 
           {/* Security & Enable Switches */}
-          <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-subtle)] pt-3 sm:grid-cols-2">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--text-primary)]">
-                  {t('settings.webhooks.allowPrivateHost')}
-                </div>
-                <p className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
-                  {t('settings.webhooks.allowPrivateHostHint')}
-                </p>
-              </div>
+          <div className="grid grid-cols-1 gap-4 border-t border-[var(--border-subtle)] pt-3 sm:grid-cols-2">
+            <Field
+              layout="row"
+              label={t('settings.webhooks.allowPrivateHost')}
+              description={t('settings.webhooks.allowPrivateHostHint')}
+            >
               <Switch
                 checked={draft.allowPrivateHost}
                 onChange={(checked) => setDraft({ ...draft, allowPrivateHost: checked })}
                 data-testid="webhook-form-allow-private-host"
-                aria-label={t('settings.webhooks.allowPrivateHost')}
-                size="sm"
               />
-            </div>
+            </Field>
 
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--text-primary)]">
-                  {t('settings.webhooks.fieldEnabled')}
-                </div>
-                <p className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
-                  {t('settings.webhooks.fieldEnabledHint')}
-                </p>
-              </div>
+            <Field
+              layout="row"
+              label={t('settings.webhooks.fieldEnabled')}
+              description={t('settings.webhooks.fieldEnabledHint')}
+            >
               <Switch
                 checked={draft.enabled}
                 onChange={(checked) => setDraft({ ...draft, enabled: checked })}
                 data-testid="webhook-form-enabled"
-                aria-label={t('settings.webhooks.fieldEnabled')}
-                size="sm"
               />
-            </div>
+            </Field>
           </div>
 
           {formError && (
-            <div
-              data-testid="webhook-form-error"
-              className="flex items-center gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-400"
-            >
-              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              <span>{formError}</span>
-            </div>
+            <Notice tone="danger" data-testid="webhook-form-error">
+              {formError}
+            </Notice>
           )}
 
           <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
+            <Button
+              size="lg"
               data-testid="webhook-form-cancel"
               onClick={() => {
                 setDraft(null);
                 setFormError(null);
               }}
-              className="focus-ring cursor-pointer rounded-md border border-[var(--border-default)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
               {t('settings.webhooks.cancel')}
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="tinted"
+              size="lg"
               type="submit"
               data-testid="webhook-form-submit"
               disabled={saving}
-              className="focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50"
             >
-              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {saving && <Spinner aria-hidden="true" />}
               <span>
                 {saving
                   ? t('settings.webhooks.saving')
@@ -619,25 +552,19 @@ export function WebhooksSection() {
                     ? t('settings.webhooks.saveSubmit')
                     : t('settings.webhooks.createSubmit')}
               </span>
-            </button>
+            </Button>
           </div>
         </form>
       )}
 
       {/* Webhook List */}
       {webhooks.length === 0 ? (
-        <div
+        <EmptyState
           data-testid="webhooks-empty-state"
-          className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)]/50 px-5 py-8 text-center"
-        >
-          <BellRing className="mx-auto h-6 w-6 text-[var(--text-faint)]" aria-hidden="true" />
-          <div className="mt-2 text-xs font-medium text-[var(--text-primary)]">
-            {t('settings.webhooks.emptyTitle')}
-          </div>
-          <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
-            {t('settings.webhooks.emptyDesc')}
-          </p>
-        </div>
+          icon={<BellRing />}
+          title={t('settings.webhooks.emptyTitle')}
+          description={t('settings.webhooks.emptyDesc')}
+        />
       ) : (
         <div data-testid="webhooks-list" className="space-y-2.5">
           {webhooks.map((target) => {
@@ -651,59 +578,40 @@ export function WebhooksSection() {
               target.lastStatus !== undefined && target.lastStatus >= 200 && target.lastStatus < 300;
 
             return (
-              <div
-                key={target.id}
-                data-testid={`webhook-item-${target.id}`}
-                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5"
-              >
+              <Card key={target.id} density="compact" data-testid={`webhook-item-${target.id}`}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-semibold text-[var(--text-primary)]">
+                      <span className="text-12 font-semibold text-[var(--text-primary)]">
                         {target.name}
                       </span>
-                      <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)]">
-                        {t(`settings.webhooks.template.${target.template}`)}
-                      </span>
-                      <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
-                        {scopeLabel}
-                      </span>
+                      <Badge>{t(`settings.webhooks.template.${target.template}`)}</Badge>
+                      <Badge>{scopeLabel}</Badge>
                       {target.hasSecret && (
-                        <span
-                          data-testid={`webhook-signed-badge-${target.id}`}
-                          className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[0.625rem] font-medium text-emerald-600 dark:text-emerald-400"
-                        >
-                          <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                        <Badge tone="ok" data-testid={`webhook-signed-badge-${target.id}`}>
+                          <Lock aria-hidden="true" />
                           {t('settings.webhooks.badgeSigned')}
-                        </span>
+                        </Badge>
                       )}
                       {target.allowPrivateHost && (
-                        <span className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[0.625rem] font-medium text-amber-600 dark:text-amber-400">
-                          <ShieldAlert className="h-2.5 w-2.5" aria-hidden="true" />
+                        <Badge tone="warn">
+                          <ShieldAlert aria-hidden="true" />
                           {t('settings.webhooks.badgePrivateHost')}
-                        </span>
+                        </Badge>
                       )}
-                      {!target.enabled && (
-                        <span className="rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-faint)]">
-                          {t('settings.webhooks.badgeDisabled')}
-                        </span>
-                      )}
+                      {!target.enabled && <Badge>{t('settings.webhooks.badgeDisabled')}</Badge>}
                     </div>
 
-                    <div className="font-mono-code truncate text-[0.6875rem] text-[var(--text-muted)]">
+                    <div className="font-mono-code truncate text-12 text-[var(--text-muted)]">
                       {maskSensitiveWebhookUrl(target.url)}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem] text-[var(--text-muted)]">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-12 text-[var(--text-muted)]">
                       <span>{formatAlertKindsSummary(target.alertKinds)}</span>
                       {target.lastStatus !== undefined ? (
                         <span
                           data-testid={`webhook-last-status-${target.id}`}
-                          className={
-                            lastStatusOk
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-rose-600 dark:text-rose-400'
-                          }
+                          className={lastStatusOk ? 'text-[var(--ok-fg)]' : 'text-[var(--danger-fg)]'}
                         >
                           {t(
                             lastStatusOk
@@ -734,83 +642,63 @@ export function WebhooksSection() {
                       aria-label={t('settings.webhooks.toggleAria', { name: target.name })}
                       size="sm"
                     />
-                    <button
-                      type="button"
+                    <Button
+                      size="sm"
                       data-testid={`webhook-test-${target.id}`}
                       disabled={isTesting}
                       onClick={() => handleTest(target)}
-                      className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-50"
                     >
-                      {isTesting ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <Send className="h-3 w-3" />
-                      )}
+                      {isTesting ? <Spinner size={12} aria-hidden="true" /> : <Send aria-hidden="true" />}
                       <span>
                         {isTesting
                           ? t('settings.webhooks.testing')
                           : t('settings.webhooks.testButton')}
                       </span>
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      size="sm"
                       data-testid={`webhook-edit-${target.id}`}
                       onClick={() => openEditForm(target)}
-                      aria-label={t('settings.webhooks.editButton')}
-                      className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
                     >
-                      <Pencil className="h-3 w-3" />
+                      <Pencil aria-hidden="true" />
                       <span>{t('settings.webhooks.editButton')}</span>
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      iconOnly
                       data-testid={`webhook-delete-${target.id}`}
                       onClick={() => setDeleteTarget(target)}
                       aria-label={t('settings.webhooks.deleteButton')}
-                      className="focus-ring inline-flex cursor-pointer items-center rounded-md border border-[var(--border-default)] p-1 text-[var(--text-muted)] transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                      <Trash2 aria-hidden="true" />
+                    </Button>
                   </div>
                 </div>
 
                 {target.lastError && (
-                  <div
-                    data-testid={`webhook-last-error-${target.id}`}
-                    className="mt-2 flex items-center gap-1.5 rounded-md border border-rose-500/25 bg-rose-500/10 px-2.5 py-1.5 text-[0.6875rem] text-rose-600 dark:text-rose-400"
-                  >
-                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                    <span className="min-w-0 break-all">{target.lastError}</span>
-                  </div>
+                  <Notice tone="danger" data-testid={`webhook-last-error-${target.id}`} className="mt-2">
+                    <span className="break-all">{target.lastError}</span>
+                  </Notice>
                 )}
 
                 {testResult && (
-                  <div
+                  <Notice
+                    tone={testResult.ok ? 'ok' : 'danger'}
                     data-testid={`webhook-test-result-${target.id}`}
-                    className={`mt-2 flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[0.6875rem] ${
-                      testResult.ok
-                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                        : 'border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400'
-                    }`}
+                    className="mt-2"
                   >
-                    {testResult.ok ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                    ) : (
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                    <span>
-                      {testResult.ok
-                        ? t('settings.webhooks.testOk', {
-                            status: testResult.statusCode ?? 200,
-                            ms: testResult.latencyMs,
-                          })
-                        : t('settings.webhooks.testFailed', {
-                            error: testResult.error ?? `HTTP ${testResult.statusCode ?? 'error'}`,
-                          })}
-                    </span>
-                  </div>
+                    {testResult.ok
+                      ? t('settings.webhooks.testOk', {
+                          status: testResult.statusCode ?? 200,
+                          ms: testResult.latencyMs,
+                        })
+                      : t('settings.webhooks.testFailed', {
+                          error: testResult.error ?? `HTTP ${testResult.statusCode ?? 'error'}`,
+                        })}
+                  </Notice>
                 )}
-              </div>
+              </Card>
             );
           })}
         </div>

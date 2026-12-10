@@ -349,12 +349,10 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     const enHtml = renderToStaticMarkup(createElement(GeneralSection));
     expect(enHtml).toContain('data-testid="general-section"');
     expect(enHtml).toContain('Appearance &amp; Language');
-    expect(enHtml).toContain('data-testid="locale-switch-zh"');
-    expect(enHtml).toContain('data-testid="locale-switch-en"');
+    expect(enHtml).toMatch(/data-testid="locale-switch"[^>]*>.*data-value="zh-CN".*data-value="en"/);
     expect(enHtml).toContain('data-testid="theme-switch-dark"');
     expect(enHtml).toContain('data-testid="theme-switch-light"');
-    expect(enHtml).toContain('data-testid="font-size-decrease"');
-    expect(enHtml).toContain('data-testid="font-size-increase"');
+    expect(enHtml).toMatch(/data-testid="font-size".*data-step="decrement".*data-step="increment"/);
     expect(enHtml).toContain('15px');
     expect(enHtml).toContain('data-testid="font-size-reset"');
     expect(enHtml).toContain(`24hours v${APP_VERSION}`);
@@ -365,7 +363,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(enHtml).toContain('aria-expanded="false"');
     expect(enHtml).toContain('data-testid="general-advanced-summary"');
     expect(enHtml).toContain('Drawing: Auto');
-    expect(enHtml).not.toContain('data-testid="terminal-renderer-auto"');
+    expect(enHtml).not.toContain('data-testid="terminal-renderer"');
     // Web mode omits tray toggles
     expect(enHtml).not.toContain('data-testid="tray-close-toggle"');
     expect(enHtml).not.toContain('data-testid="tray-suspend-toggle"');
@@ -536,7 +534,8 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
       createElement(AdaptersSection, { initialExpandedIds: ['claude'] }),
     );
     expect(html).toContain('>~/.local/bin/claude<');
-    expect(html).toContain('title="点击复制：/home/dev/.local/bin/claude"');
+    // 复制键只放图标：名称在 aria-label，说明在 Tooltip 里
+    expect(html).toContain('aria-label="点击复制：/home/dev/.local/bin/claude"');
   });
 
   it('localizes DaemonConnectionSection wsStatus and renders consistent 3-card headings', () => {

@@ -9,7 +9,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import { ChevronRight, GitBranch, ListChecks, Send, Tag, X } from 'lucide-react';
+import { ChevronRight, GitBranch, ListChecks, Send, Tag } from 'lucide-react';
 import {
   type Task,
   type TaskAttachment,
@@ -25,9 +25,15 @@ import {
   mergeAttachments,
   readNativeAttachmentsOnPaste,
 } from '../../utils/nativeAttachments';
-import { ModalShell } from '../common/ModalShell';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
+import { CountBadge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { Radio } from '../ui/checkbox';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
+import { Field } from '../ui/field';
+import { Input, Textarea } from '../ui/input';
+import { Select } from '../ui/listbox';
+import { Banner, Notice } from '../ui/notice';
 import {
   BatchTaskChecklistView,
   createBatchTaskRows,
@@ -37,6 +43,7 @@ import {
 import { runTaskHandoff } from './pendingTaskHandoffs';
 
 const dispatchTargets = ['advisor', 'dev', 'none'] as const;
+const TASK_PRIORITIES: readonly TaskPriority[] = ['urgent', 'high', 'medium', 'low'];
 type DispatchTarget = (typeof dispatchTargets)[number];
 
 export function deriveTaskTitle(title: string, description: string, maxLength = 60): string {
@@ -351,7 +358,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     .filter(Boolean);
 
   return (
-    <ModalShell
+    <Dialog
       open={open}
       onClose={closeModal}
       closeDisabled={submitting}
@@ -359,10 +366,10 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       focusSyncKey={openingWorkspaceId}
       testId="new-task-modal"
       ariaLabelledBy="new-task-modal-title"
-      backdropClassName="z-50 flex items-center justify-center overflow-y-auto bg-black/55 p-4 backdrop-blur-xs"
-      bare
     >
+      {/* 拖入文件时整块弹窗都是放置区；@container 给页脚的窄屏隐藏用 */}
       <div
+        data-drag-over={dragOver || undefined}
         onDragOver={(e) => {
           if (!isFileDragEvent(e.dataTransfer)) return;
           e.preventDefault();
@@ -376,41 +383,21 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         onDrop={(e) => {
           void handleModalDrop(e);
         }}
-        className={`@container flex max-h-[min(86dvh,calc(100dvh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border bg-[var(--bg-surface)] shadow-2xl ${
-          dragOver
-            ? 'border-[var(--accent-fg)] ring-2 ring-[var(--accent-fg)]/30'
-            : 'border-[var(--border-default)]'
+        className={`@container flex min-h-0 flex-1 flex-col ${
+          dragOver ? 'rounded-xl ring-2 ring-inset ring-[var(--accent-fg)]' : ''
         }`}
       >
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-2.5 @[24rem]:px-5">
-          <div className="flex min-w-0 items-center gap-2 text-sm text-[var(--text-muted)]">
-            {selectedWorkspace ? (
-              <span className="truncate text-[var(--text-secondary)]" title={selectedWorkspace.name}>
-                {selectedWorkspace.name}
-              </span>
-            ) : (
-              <span className="truncate text-rose-600 dark:text-rose-400">
-                {t('board.newTaskModal.targetUnavailable')}
-              </span>
-            )}
-            <span aria-hidden="true" className="text-[var(--text-faint)]">
-              /
-            </span>
-            <h3 id="new-task-modal-title" className="shrink-0 font-semibold text-[var(--text-primary)]">
-              {t('board.newTask')}
-            </h3>
-          </div>
-          <Button
-            variant="secondary"
-            size="lg"
-            iconOnly
-            disabled={submitting}
-            onClick={closeModal}
-            aria-label={t('board.newTaskModal.closeAria')}
-          >
-            <X />
-          </Button>
-        </header>
+        <DialogHeader>
+          {selectedWorkspace ? (
+            <span className="font-normal text-[var(--text-secondary)]">{selectedWorkspace.name}</span>
+          ) : (
+            <span className="font-normal text-[var(--danger-fg)]">{t('board.newTaskModal.targetUnavailable')}</span>
+          )}
+          <span aria-hidden="true" className="mx-1.5 font-normal text-[var(--text-faint)]">
+            /
+          </span>
+          <span id="new-task-modal-title">{t('board.newTask')}</span>
+        </DialogHeader>
 
         {batchRows ? (
           <BatchTaskChecklistView
@@ -455,316 +442,289 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             void handlePaste(e);
           }}
         >
-          <div inert={submitting} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 @[24rem]:px-5">
-            <div>
-              <label htmlFor="new-task-description" className="text-xs font-medium text-[var(--text-secondary)]">
-                {t('board.newTaskModal.descAria')}
-              </label>
-              <textarea
-                ref={descriptionInput}
-                id="new-task-description"
-                rows={5}
-                data-testid="task-desc-input"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                aria-invalid={missingContent || undefined}
-                aria-describedby={missingContent ? 'new-task-content-error' : 'new-task-desc-hint'}
-                placeholder={t('board.newTaskModal.descPlaceholder')}
-                className="focus-ring-inset mt-1.5 block w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-[0.8125rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
-              />
-              {missingContent ? (
-                <p id="new-task-content-error" role="alert" className="mt-1 text-xs text-rose-700 dark:text-rose-300">
-                  {t('board.newTaskModal.emptyContent')}
-                </p>
-              ) : (
-                <p id="new-task-desc-hint" className="mt-1 text-xs text-[var(--text-muted)]">
-                  {t('board.newTaskModal.descHint')}
-                </p>
-              )}
-              {parsedMultiLines.length >= 2 && (
-                <div
-                  data-testid="new-task-batch-hint"
-                  className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--accent-border)]/60 bg-[var(--accent-soft)]/50 px-2.5 py-1.5 text-xs"
+          <DialogBody>
+            <div inert={submitting} className="flex flex-col gap-4">
+              <div>
+                <Field
+                  id="new-task-description"
+                  label={t('board.newTaskModal.descAria')}
+                  description={t('board.newTaskModal.descHint')}
+                  // 临时：Field 的错误文字不播报，这里包一层 role="alert"，提交后出现的错误才能读出
+                  error={missingContent ? <span role="alert">{t('board.newTaskModal.emptyContent')}</span> : undefined}
                 >
-                  <span className="text-[var(--text-secondary)]">
-                    {t('board.batchCreate.detectedLines', { count: parsedMultiLines.length })}
-                  </span>
-                  <Button
-                    variant="tinted"
-                    size="sm"
-                    data-testid="new-task-batch-preview-toggle"
-                    onClick={() => {
-                      setBatchRows(createBatchTaskRows(parsedMultiLines));
-                      setError(null);
-                    }}
-                  >
-                    <ListChecks aria-hidden="true" />
-                    <span>
-                      {t('board.batchCreate.previewAsBatch', { count: parsedMultiLines.length })}
-                    </span>
-                  </Button>
-                </div>
-              )}
-            </div>
-
-            {/* Native Local File / Clipboard Image Attachments */}
-            <NativeAttachmentStrip
-              attachments={attachments}
-              onChange={(next) => {
-                if (ownsDraft() && !session.submitting) setAttachments(next);
-              }}
-              onAdd={(incoming) => {
-                if (ownsDraft() && !session.submitting) {
-                  setAttachments((prev) => mergeAttachments(prev, incoming));
-                }
-              }}
-              onRunUpload={runTrackedModalUpload}
-              onUploadingChange={(uploading) => {
-                session.stripUploading = uploading;
-                if (session.active) setStripUploading(uploading);
-              }}
-              readOnly={submitting}
-              defaultPath={selectedWorkspace?.repoPath}
-              showEmptyPicker
-              testIdPrefix="new-task-attachments"
-            />
-
-            {/* Secondary overrides & routing (default-collapsed L1 disclosure) */}
-            <div className="border-t border-[var(--border-subtle)] pt-3">
-              <button
-                type="button"
-                data-testid="new-task-more-options-toggle"
-                aria-expanded={moreOptionsOpen}
-                aria-controls="new-task-more-options-panel"
-                onClick={() => setMoreOptionsOpen((prev) => !prev)}
-                className="focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-[var(--bg-elevated)]/60"
-              >
-                <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
-                  <ChevronRight
-                    aria-hidden="true"
-                    className={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform ${
-                      moreOptionsOpen ? 'rotate-90' : ''
-                    }`}
+                  <Textarea
+                    ref={descriptionInput}
+                    size="lg"
+                    rows={5}
+                    data-testid="task-desc-input"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder={t('board.newTaskModal.descPlaceholder')}
                   />
-                  <span>{t('board.newTaskModal.moreOptions')}</span>
-                  {overrideCount > 0 && (
-                    <span
-                      data-testid="new-task-more-options-badge"
-                      className="font-mono-code tabular-nums inline-flex items-center rounded-full bg-[var(--accent-soft)] px-1.5 py-px text-[0.625rem] font-semibold text-[var(--accent-fg)]"
-                    >
-                      {overrideCount}
-                    </span>
-                  )}
-                </span>
-                <span
-                  data-testid="new-task-more-options-summary"
-                  className="min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)]"
-                >
-                  {overrideCount > 0
-                    ? overrideParts.join(' · ')
-                    : t('board.newTaskModal.moreOptionsHint')}
-                </span>
-              </button>
-
-              {moreOptionsOpen && (
-                <div id="new-task-more-options-panel" className="mt-3 space-y-3">
-                  <div>
-                    <label htmlFor="new-task-title" className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
-                      <span>{t('board.newTaskModal.titleAria')}</span>
-                      <span className="font-normal text-[var(--text-muted)]">({t('board.newTaskModal.titleOptionalTag')})</span>
-                    </label>
-                    <input
-                      ref={titleInput}
-                      id="new-task-title"
-                      type="text"
-                      data-testid="task-title-input"
-                      value={title}
-                      onChange={(e) => setTitle(e.target.value)}
-                      onPaste={handleTitlePaste}
-                      placeholder={t('board.newTaskModal.titlePlaceholder')}
-                      aria-describedby="new-task-title-hint"
-                      className="focus-ring-inset mt-1 block h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition placeholder:font-normal placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
-                    />
-                    <p id="new-task-title-hint" className="mt-1 text-xs text-[var(--text-muted)]">
-                      {t('board.newTaskModal.titleHint')}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      data-testid="task-priority-select"
-                      aria-label={t('board.field.priority')}
-                      value={priority}
-                      onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                      className="focus-ring h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)]"
-                    >
-                      <option value="urgent">{getPriorityLabel('urgent', locale)}</option>
-                      <option value="high">{getPriorityLabel('high', locale)}</option>
-                      <option value="medium">{getPriorityLabel('medium', locale)}</option>
-                      <option value="low">{getPriorityLabel('low', locale)}</option>
-                    </select>
-
-                    <div className="relative flex items-center">
-                      <Tag
-                        aria-hidden="true"
-                        className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-faint)]"
-                      />
-                      <input
-                        type="text"
-                        value={labelsInput}
-                        onChange={(e) => setLabelsInput(e.target.value)}
-                        placeholder={t('board.newTaskModal.labelsPlaceholder')}
-                        aria-label={t('board.field.labels')}
-                        className="focus-ring-inset h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
-                      />
-                    </div>
-
-                    <div className="relative flex min-w-0 flex-[1_1_9.25rem] items-center">
-                      <GitBranch
-                        aria-hidden="true"
-                        className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-faint)]"
-                      />
-                      <input
-                        type="text"
-                        value={branchName}
-                        onChange={(e) => setBranchName(e.target.value)}
-                        placeholder={t('board.newTaskModal.branchPlaceholder')}
-                        aria-label={t('board.newTaskModal.branchAria')}
-                        className="focus-ring-inset font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
-                      />
-                    </div>
-
-                    {(workspaces.length >= 2 || !selectedWorkspace) && (
-                      <select
-                        data-testid="new-task-workspace-select"
-                        aria-label={t('board.newTaskModal.targetWorkspace')}
-                        title={selectedWorkspace?.name}
-                        value={targetWorkspaceId}
-                        disabled={submitting}
-                        onChange={(event) => setSelectedWorkspaceId(event.target.value)}
-                        className="focus-ring h-7 min-w-0 max-w-64 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)]"
+                </Field>
+                {parsedMultiLines.length >= 2 && (
+                  <Notice
+                    data-testid="new-task-batch-hint"
+                    className="mt-2"
+                    action={
+                      <Button
+                        size="sm"
+                        data-testid="new-task-batch-preview-toggle"
+                        onClick={() => {
+                          setBatchRows(createBatchTaskRows(parsedMultiLines));
+                          setError(null);
+                        }}
                       >
-                        {!selectedWorkspace && (
-                          <option value={targetWorkspaceId} disabled>{t('board.newTaskModal.targetUnavailable')}</option>
-                        )}
-                        {!workspaces.some((workspace) => workspace.id === openingWorkspaceId) && (
-                          <option value={openingWorkspaceId}>{activeWorkspace.name}</option>
-                        )}
-                        {workspaces.map((workspace) => (
-                          <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
+                        <ListChecks aria-hidden="true" />
+                        <span>
+                          {t('board.batchCreate.previewAsBatch', { count: parsedMultiLines.length })}
+                        </span>
+                      </Button>
+                    }
+                  >
+                    {t('board.batchCreate.detectedLines', { count: parsedMultiLines.length })}
+                  </Notice>
+                )}
+              </div>
 
-                  {/* Dispatch routing override */}
-                  <fieldset className="min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-rail)]/40 p-3" aria-labelledby="new-task-route-label">
-                    <div id="new-task-route-label" className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
-                      <Send aria-hidden="true" className="size-3.5" />
-                      {t('board.newTaskModal.dispatchLabel')}
+              {/* Native Local File / Clipboard Image Attachments */}
+              <NativeAttachmentStrip
+                attachments={attachments}
+                onChange={(next) => {
+                  if (ownsDraft() && !session.submitting) setAttachments(next);
+                }}
+                onAdd={(incoming) => {
+                  if (ownsDraft() && !session.submitting) {
+                    setAttachments((prev) => mergeAttachments(prev, incoming));
+                  }
+                }}
+                onRunUpload={runTrackedModalUpload}
+                onUploadingChange={(uploading) => {
+                  session.stripUploading = uploading;
+                  if (session.active) setStripUploading(uploading);
+                }}
+                readOnly={submitting}
+                defaultPath={selectedWorkspace?.repoPath}
+                showEmptyPicker
+                testIdPrefix="new-task-attachments"
+              />
+
+              {/* Secondary overrides & routing (default-collapsed L1 disclosure) */}
+              <div className="border-t border-[var(--border-subtle)] pt-3">
+                <button
+                  type="button"
+                  data-testid="new-task-more-options-toggle"
+                  aria-expanded={moreOptionsOpen}
+                  aria-controls="new-task-more-options-panel"
+                  onClick={() => setMoreOptionsOpen((prev) => !prev)}
+                  className="focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <span className="flex shrink-0 items-center gap-1.5 text-12 font-medium text-[var(--text-secondary)]">
+                    <ChevronRight
+                      aria-hidden="true"
+                      className={`size-3.5 text-[var(--text-muted)] transition-transform ${
+                        moreOptionsOpen ? 'rotate-90' : ''
+                      }`}
+                    />
+                    <span>{t('board.newTaskModal.moreOptions')}</span>
+                    {overrideCount > 0 && (
+                      <CountBadge data-testid="new-task-more-options-badge" count={overrideCount} />
+                    )}
+                  </span>
+                  <span
+                    data-testid="new-task-more-options-summary"
+                    className="min-w-0 truncate text-12 text-[var(--text-muted)]"
+                  >
+                    {overrideCount > 0
+                      ? overrideParts.join(' · ')
+                      : t('board.newTaskModal.moreOptionsHint')}
+                  </span>
+                </button>
+
+                {moreOptionsOpen && (
+                  <div id="new-task-more-options-panel" className="mt-3 flex flex-col gap-3">
+                    <Field
+                      id="new-task-title"
+                      label={
+                        <>
+                          {t('board.newTaskModal.titleAria')}{' '}
+                          <span className="font-normal text-[var(--text-muted)]">({t('board.newTaskModal.titleOptionalTag')})</span>
+                        </>
+                      }
+                      description={t('board.newTaskModal.titleHint')}
+                    >
+                      <Input
+                        ref={titleInput}
+                        size="lg"
+                        type="text"
+                        data-testid="task-title-input"
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        onPaste={handleTitlePaste}
+                        placeholder={t('board.newTaskModal.titlePlaceholder')}
+                      />
+                    </Field>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Select
+                        data-testid="task-priority-select"
+                        aria-label={t('board.field.priority')}
+                        value={priority}
+                        onChange={setPriority}
+                        options={TASK_PRIORITIES.map((value) => ({ value, label: getPriorityLabel(value, locale) }))}
+                      />
+
+                      {/* 临时：Input 没有前置图标位，标签与分支两个带图标的输入框先保持原写法 */}
+                      <div className="relative flex items-center">
+                        <Tag
+                          aria-hidden="true"
+                          className="pointer-events-none absolute left-2 size-3 text-[var(--text-faint)]"
+                        />
+                        <input
+                          type="text"
+                          value={labelsInput}
+                          onChange={(e) => setLabelsInput(e.target.value)}
+                          placeholder={t('board.newTaskModal.labelsPlaceholder')}
+                          aria-label={t('board.field.labels')}
+                          className="focus-ring-inset h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-12 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
+                        />
+                      </div>
+
+                      <div className="relative flex min-w-0 flex-[1_1_9.25rem] items-center">
+                        <GitBranch
+                          aria-hidden="true"
+                          className="pointer-events-none absolute left-2 size-3 text-[var(--text-faint)]"
+                        />
+                        <input
+                          type="text"
+                          value={branchName}
+                          onChange={(e) => setBranchName(e.target.value)}
+                          placeholder={t('board.newTaskModal.branchPlaceholder')}
+                          aria-label={t('board.newTaskModal.branchAria')}
+                          className="focus-ring-inset font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-12 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
+                        />
+                      </div>
+
+                      {(workspaces.length >= 2 || !selectedWorkspace) && (
+                        <Select
+                          data-testid="new-task-workspace-select"
+                          aria-label={t('board.newTaskModal.targetWorkspace')}
+                          value={targetWorkspaceId ?? ''}
+                          disabled={submitting}
+                          onChange={setSelectedWorkspaceId}
+                          // 选中的工作区不在了：当前值不在选项里，触发键显示占位文字
+                          placeholder={t('board.newTaskModal.targetUnavailable')}
+                          options={[
+                            ...(!workspaces.some((workspace) => workspace.id === openingWorkspaceId)
+                              ? [{ value: activeWorkspace.id, label: activeWorkspace.name }]
+                              : []),
+                            ...workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name })),
+                          ]}
+                          className="max-w-64"
+                        />
+                      )}
                     </div>
-                    {(advisorPane || devPane) && (
-                      <div role="radiogroup" aria-labelledby="new-task-route-label" aria-describedby="new-task-route-hint" className="mt-2.5 flex flex-wrap gap-2">
-                        {dispatchTargets.map((routeTarget) => {
-                          const { label } = routes[routeTarget];
-                          if (!label) return null;
-                          return (
-                            <label key={routeTarget} title={label} className="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] has-checked:border-[var(--accent-border)] has-checked:bg-[var(--accent-soft)] has-checked:text-[var(--accent-fg)] has-focus-visible:outline-2 has-focus-visible:outline-[var(--accent-fg)]">
-                              <input
-                                type="radio"
+
+                    {/* Dispatch routing override */}
+                    <fieldset className="min-w-0 rounded-lg border border-[var(--border-subtle)] p-3" aria-labelledby="new-task-route-label">
+                      <div id="new-task-route-label" className="flex items-center gap-1.5 text-13 font-medium text-[var(--text-primary)]">
+                        <Send aria-hidden="true" className="size-3.5" />
+                        {t('board.newTaskModal.dispatchLabel')}
+                      </div>
+                      {(advisorPane || devPane) && (
+                        <div role="radiogroup" aria-labelledby="new-task-route-label" aria-describedby="new-task-route-hint" className="mt-2.5 flex flex-wrap gap-x-4 gap-y-2">
+                          {dispatchTargets.map((routeTarget) => {
+                            const { label } = routes[routeTarget];
+                            if (!label) return null;
+                            return (
+                              <Radio
+                                key={routeTarget}
                                 name="new-task-route"
                                 data-testid={`new-task-route-${routeTarget}`}
                                 value={routeTarget}
                                 checked={effectiveDispatchTarget === routeTarget}
                                 disabled={submitting}
                                 onChange={() => setDispatchTarget(routeTarget)}
-                                className="size-3.5 shrink-0 cursor-pointer accent-[var(--accent-fg)]"
-                              />
-                              <span className="[overflow-wrap:anywhere]">{label}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    )}
-                    <p id="new-task-route-hint" className="mt-2 text-xs leading-relaxed [overflow-wrap:anywhere] text-[var(--text-secondary)]">{routeHint}</p>
-                  </fieldset>
-                </div>
-              )}
+                                className="max-w-full"
+                              >
+                                {label}
+                              </Radio>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <p id="new-task-route-hint" className="mt-2 text-12 [overflow-wrap:anywhere] text-[var(--text-secondary)]">{routeHint}</p>
+                    </fieldset>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
+          </DialogBody>
 
-          {error === 'create' && (
-            <p role="alert" className="shrink-0 border-t border-rose-500/30 bg-rose-500/10 px-5 py-2 text-xs text-rose-700 dark:text-rose-300">
-              {t('board.newTaskModal.createFailed')}
-            </p>
-          )}
-          <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/50 px-4 py-3 @[24rem]:px-5">
-            {uploadingAttachments ? (
-              <span
-                role="status"
-                data-testid="new-task-uploading-hint"
-                className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--accent-fg)]"
-              >
-                <span className="truncate">{t('board.attachments.uploadingWaitHint')}</span>
-              </span>
-            ) : (
-              <span className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--text-muted)]">
-                <kbd className="font-mono-code rounded border border-[var(--border-default)] px-1.5 py-0.5 text-[0.625rem]">Esc</kbd>
-                <span className="hidden @[26rem]:inline">{t('board.newTaskModal.closeHint')}</span>
-              </span>
-            )}
-            <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+          {error === 'create' && <Banner tone="danger" title={t('board.newTaskModal.createFailed')} />}
+          <DialogFooter
+            hint={
+              uploadingAttachments ? (
+                <span role="status" data-testid="new-task-uploading-hint" className="block truncate">
+                  {t('board.attachments.uploadingWaitHint')}
+                </span>
+              ) : (
+                <span className="flex items-center gap-1.5">
+                  <kbd className="font-mono-code rounded-sm border border-[var(--border-default)] px-1.5 text-11">Esc</kbd>
+                  <span className="hidden @[26rem]:inline">{t('board.newTaskModal.closeHint')}</span>
+                </span>
+              )
+            }
+          >
+            <Button
+              variant="secondary"
+              size="lg"
+              data-testid="create-task-cancel"
+              disabled={submitting}
+              onClick={closeModal}
+            >
+              {t('common.cancel')}
+            </Button>
+            {target && (
               <Button
                 variant="secondary"
                 size="lg"
-                data-testid="create-task-cancel"
-                disabled={submitting}
-                onClick={closeModal}
-              >
-                {t('common.cancel')}
-              </Button>
-              {target && (
-                <Button
-                  variant="secondary"
-                  size="lg"
-                  data-testid="create-task-queue-only"
-                  disabled={submitting || uploadingAttachments || !selectedWorkspace}
-                  title={
-                    uploadingAttachments
-                      ? t('board.attachments.uploadingWaitHint')
-                      : t('board.newTaskModal.queueOnlyTitle')
-                  }
-                  onClick={() => {
-                    void submitTask('none');
-                  }}
-                >
-                  {t('board.newTaskModal.queueOnly')}
-                </Button>
-              )}
-              <Button
-                variant="tinted"
-                size="lg"
-                type="submit"
-                data-testid="create-task-submit"
+                data-testid="create-task-queue-only"
                 disabled={submitting || uploadingAttachments || !selectedWorkspace}
-                aria-busy={submitting || uploadingAttachments || undefined}
-                title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
-                className="group/task-submit"
+                title={
+                  uploadingAttachments
+                    ? t('board.attachments.uploadingWaitHint')
+                    : t('board.newTaskModal.queueOnlyTitle')
+                }
+                onClick={() => {
+                  void submitTask('none');
+                }}
               >
-                <span>
-                  {submitLabel}
-                </span>
-                {!submitting && !uploadingAttachments && selectedWorkspace && (
-                  <kbd aria-hidden="true" className="font-mono-code hidden rounded border border-white/40 bg-white/8 px-1 py-0.5 text-[0.625rem] font-normal leading-none text-white group-hover/task-submit:bg-transparent @[21rem]:inline forced-colors:border-[ButtonText] forced-colors:text-[ButtonText]">
-                    {submitShortcut}
-                  </kbd>
-                )}
+                {t('board.newTaskModal.queueOnly')}
               </Button>
-            </div>
-          </footer>
+            )}
+            <Button
+              variant="tinted"
+              size="lg"
+              type="submit"
+              data-testid="create-task-submit"
+              disabled={submitting || uploadingAttachments || !selectedWorkspace}
+              aria-busy={submitting || uploadingAttachments || undefined}
+              title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
+            >
+              <span>
+                {submitLabel}
+              </span>
+              {!submitting && !uploadingAttachments && selectedWorkspace && (
+                <kbd aria-hidden="true" className="font-mono-code hidden rounded-sm border border-[var(--accent-border)] px-1 text-11 font-normal @[21rem]:inline forced-colors:border-[ButtonText]">
+                  {submitShortcut}
+                </kbd>
+              )}
+            </Button>
+          </DialogFooter>
         </form>
         )}
       </div>
-    </ModalShell>
+    </Dialog>
   );
 }

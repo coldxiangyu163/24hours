@@ -156,6 +156,15 @@ describe('P2 keyboard focus & accessibility flows', () => {
   let root: Root;
   const hadScrollIntoView = Boolean(Element.prototype.scrollIntoView);
 
+  // 变更抽屉的三个页签由 SegmentedControl 渲染，按 data-value 找
+  function reviewTab(value: string): HTMLElement {
+    const el = host.querySelector<HTMLElement>(
+      `[data-testid="changes-review-tabs"] [role="tab"][data-value="${value}"]`,
+    );
+    if (!el) throw new Error(`Missing review tab ${value}`);
+    return el;
+  }
+
   function byTestId<T extends HTMLElement = HTMLElement>(testId: string): T {
     const el = host.querySelector<T>(`[data-testid="${testId}"]`);
     if (!el) throw new Error(`Missing [data-testid="${testId}"]`);
@@ -273,7 +282,10 @@ describe('P2 keyboard focus & accessibility flows', () => {
     expect(popover.contains(document.activeElement)).toBe(true);
     const popoverFocusables = getFocusableElements(popover);
     expect(popoverFocusables[0]).toBe(document.activeElement);
-    expect(popoverFocusables).toContain(byTestId('alerts-filter-unread'));
+    // 筛选是单选分段：只有当前项（全部）能 Tab 进入
+    const filterAll = popover.querySelector<HTMLElement>('[role="radiogroup"] [role="radio"][data-value="all"]');
+    expect(filterAll?.getAttribute('aria-checked')).toBe('true');
+    expect(popoverFocusables).toContain(filterAll);
     expect(popoverFocusables).toContain(byTestId(`alert-open-task-${taskAlert.id}`));
 
     pressKey(document.activeElement!, 'Escape');
@@ -744,15 +756,15 @@ describe('P2 keyboard focus & accessibility flows', () => {
     // Open 3-tab Git Changes drawer via Ctrl+Shift+D -> focus lands on Diff tab and cycles across Diff / Commits / Merge Gate
     pressKey(document.activeElement!, 'D', { ctrlKey: true, shiftKey: true });
     expect(byTestId('changes-companion-drawer').dataset.drawerMode).toBe('changes');
-    expect(document.activeElement).toBe(byTestId('changes-tab-working-tree'));
+    expect(document.activeElement).toBe(reviewTab('changes'));
     pressKey(document.activeElement!, 'ArrowRight');
-    expect(document.activeElement).toBe(byTestId('changes-tab-commits'));
+    expect(document.activeElement).toBe(reviewTab('commits'));
     pressKey(document.activeElement!, 'End');
-    expect(document.activeElement).toBe(byTestId('changes-tab-task-gate'));
+    expect(document.activeElement).toBe(reviewTab('gate'));
     pressKey(document.activeElement!, 'Home');
-    expect(document.activeElement).toBe(byTestId('changes-tab-working-tree'));
+    expect(document.activeElement).toBe(reviewTab('changes'));
     pressKey(document.activeElement!, 'ArrowLeft');
-    expect(document.activeElement).toBe(byTestId('changes-tab-task-gate'));
+    expect(document.activeElement).toBe(reviewTab('gate'));
 
     // Escape closes Changes overlay -> focus restores back to terminal
     pressKey(document.activeElement!, 'Escape');
@@ -761,7 +773,7 @@ describe('P2 keyboard focus & accessibility flows', () => {
 
     // Reopen via Ctrl+Shift+D and close via Ctrl+Shift+D toggle -> focus restores back to terminal
     pressKey(document.activeElement!, 'D', { ctrlKey: true, shiftKey: true });
-    expect(document.activeElement).toBe(byTestId('changes-tab-working-tree'));
+    expect(document.activeElement).toBe(reviewTab('changes'));
     pressKey(document.activeElement!, 'D', { ctrlKey: true, shiftKey: true });
     expect(host.querySelector('[data-testid="changes-companion-drawer"]')).toBeNull();
     expect(document.activeElement).toBe(terminalTarget);
@@ -898,9 +910,11 @@ describe('P2 keyboard focus & accessibility flows', () => {
     const tablist = drawer.querySelector<HTMLElement>('[role="tablist"]');
     expect(tablist).toBeTruthy();
 
-    const overviewTab = byTestId<HTMLButtonElement>('drawer-tab-overview');
-    const changesTab = byTestId<HTMLButtonElement>('drawer-tab-changes');
-    const activityTab = byTestId<HTMLButtonElement>('drawer-tab-activity');
+    const tabByValue = (value: string) =>
+      tablist!.querySelector<HTMLButtonElement>(`[role="tab"][data-value="${value}"]`)!;
+    const overviewTab = tabByValue('overview');
+    const changesTab = tabByValue('changes');
+    const activityTab = tabByValue('activity');
     const tabs = [overviewTab, changesTab, activityTab];
 
     const assertTabPanelLinkage = (selectedTab: HTMLButtonElement) => {

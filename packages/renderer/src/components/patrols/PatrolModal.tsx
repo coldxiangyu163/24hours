@@ -1,17 +1,15 @@
 import { useState, useEffect, useRef, type ComponentType, type FormEvent } from 'react';
 import {
+  Check,
   ChevronRight,
   GitBranch,
   Globe,
-  Info,
   ListChecks,
   Plus,
   Radar,
   ShieldAlert,
-  Sparkles,
   Tag,
   Terminal,
-  X,
 } from 'lucide-react';
 import {
   DEFAULT_PATROL_DEDUP_SECONDS,
@@ -24,10 +22,18 @@ import {
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { formatInterval, formatPaneWithRole, getPatrolKindLabel } from '../../utils/format';
-import { ModalShell } from '../common/ModalShell';
-import { Switch } from '../ui/switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { Button } from '../ui/button';
+import { cardClass } from '../ui/card';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
+import { Field } from '../ui/field';
+import { Input, Textarea } from '../ui/input';
+import { Select } from '../ui/listbox';
+import { Notice } from '../ui/notice';
+import { SectionLabel } from '../ui/page-header';
+import { SegmentedControl } from '../ui/segmented-control';
+import { NumberInput } from '../ui/stepper';
+import { Switch } from '../ui/switch';
 
 interface PatrolModalProps {
   open: boolean;
@@ -244,13 +250,10 @@ function PatrolForm({
     setValidationError({ field, message: t(key) });
   };
 
-  const validationProps = (field: string, hint?: string) => {
-    const invalid = validationError?.field === field;
-    return {
-      'aria-invalid': invalid || undefined,
-      'aria-describedby': invalid ? 'patrol-validation-error' : hint,
-    };
-  };
+  // 字段错误交给 Field 显示在字段下方，并由 Field 写好 aria-invalid、aria-describedby；保存失败这类不属于字段的错误放在底部
+  const errorFor = (field: string) =>
+    validationError?.field === field ? validationError.message : undefined;
+  const formError = validationError && !validationError.field ? validationError.message : null;
 
   const applyPresetNow = (presetId: string) => {
     const preset = STARTER_PRESETS.find((p) => p.id === presetId);
@@ -411,7 +414,7 @@ function PatrolForm({
 
   return (
     <>
-      <ModalShell
+      <Dialog
         open
         ariaBusy={submitting}
         onClose={onClose}
@@ -419,478 +422,338 @@ function PatrolForm({
         closeDisabled={submitting}
         initialFocusRef={focusPresetsInitially && !editingPatrol ? firstPresetRef : nameInputRef}
         testId="patrol-modal"
-        ariaLabelledBy="patrol-modal-title"
-        backdropClassName="z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
-        panelClassName="@container flex max-h-[min(90dvh,calc(100dvh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
       >
-      {/* Header */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <Radar className="h-4 w-4 shrink-0 text-[var(--accent-fg)]" />
-          <h3
-            id="patrol-modal-title"
-            className="text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]"
-          >
-            {editingPatrol ? t('patrols.modal.editTitle') : t('patrols.modal.newTitle')}
-          </h3>
-        </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          iconOnly
-          disabled={submitting}
-          onClick={requestCloseForm}
-          aria-label={t('patrols.modal.closeAria')}
-        >
-          <X />
-        </Button>
-      </div>
+        <DialogHeader icon={<Radar aria-hidden="true" className="size-4 shrink-0 text-[var(--text-muted)]" />}>
+          {editingPatrol ? t('patrols.modal.editTitle') : t('patrols.modal.newTitle')}
+        </DialogHeader>
 
-      <form ref={formRef} onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-col">
-        <fieldset disabled={submitting} className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-5 [overflow-wrap:anywhere]">
-          {/* 2x2 Selectable Starter Preset Mini-Cards */}
-          {!editingPatrol && (
-            <div>
-              <div className="mb-2 flex items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-muted)]">
-                <Sparkles className="h-3 w-3 text-[var(--accent-fg)]" />
-                <span>{t('patrols.modal.starterPresets')}</span>
+        <form ref={formRef} onSubmit={handleSubmit} noValidate className="@container flex min-h-0 flex-1 flex-col">
+          <DialogBody>
+            <fieldset disabled={submitting} className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
+              {/* 快速预设：可选择的卡片，选中用中性的主文字色描边加对勾 */}
+              {!editingPatrol && (
+                <div>
+                  <SectionLabel as="h3" className="mb-2">
+                    {t('patrols.modal.starterPresets')}
+                  </SectionLabel>
+                  <div className="grid grid-cols-1 gap-2 @[29rem]:grid-cols-2">
+                    {STARTER_PRESETS.map((preset, index) => {
+                      const Icon = preset.icon;
+                      const isSelected = selectedPresetId === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          ref={index === 0 ? firstPresetRef : undefined}
+                          type="button"
+                          data-testid={`patrol-preset-${preset.id}`}
+                          aria-pressed={isSelected}
+                          onClick={() => handleSelectPreset(preset.id)}
+                          className={cardClass(
+                            { interactive: true, density: 'compact' },
+                            `group flex items-start gap-2.5 ${isSelected ? 'ring-1 ring-[var(--text-primary)]' : ''}`,
+                          )}
+                        >
+                          <span
+                            className={`mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md bg-[var(--bg-elevated)] ${
+                              isSelected
+                                ? 'text-[var(--text-primary)]'
+                                : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <Icon className="size-3.5" />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-13 font-medium wrap-anywhere text-[var(--text-primary)]">
+                              {t(preset.labelKey)}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-12 text-[var(--text-muted)]">
+                              <span className="wrap-anywhere">{getPatrolKindLabel(preset.kind, locale)}</span>
+                              <span aria-hidden="true" className="text-[var(--text-faint)]">
+                                ·
+                              </span>
+                              <span className="font-mono-code tabular-nums shrink-0">
+                                {t('patrols.card.everyInterval', {
+                                  interval: formatInterval(preset.intervalSeconds),
+                                })}
+                              </span>
+                            </div>
+                          </div>
+                          {isSelected && (
+                            <Check aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-[var(--text-primary)]" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Name & Kind */}
+              <div className="grid grid-cols-1 gap-3 @[26rem]:grid-cols-2">
+                <Field id="patrol-name-input" label={t('patrols.modal.nameLabel')} error={errorFor('patrol-name-input')}>
+                  <Input
+                    ref={nameInputRef}
+                    size="lg"
+                    type="text"
+                    required
+                    data-testid="patrol-name-input"
+                    value={name}
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      setSelectedPresetId(null);
+                      setValidationError(null);
+                    }}
+                    placeholder={t('patrols.modal.namePlaceholder')}
+                  />
+                </Field>
+
+                <Field id="patrol-kind-select" label={t('patrols.modal.kindLabel')}>
+                  <Select
+                    size="lg"
+                    data-testid="patrol-kind-select"
+                    disabled={Boolean(editingPatrol)}
+                    value={kind}
+                    options={PATROL_KINDS.map((kindOption) => ({
+                      value: kindOption,
+                      label: getPatrolKindLabel(kindOption, locale),
+                    }))}
+                    onChange={(next) => {
+                      setKind(next);
+                      setSelectedPresetId(null);
+                      setValidationError(null);
+                    }}
+                  />
+                </Field>
               </div>
-              <div className="grid grid-cols-1 gap-2 @[29rem]:grid-cols-2">
-                {STARTER_PRESETS.map((preset, index) => {
-                  const Icon = preset.icon;
-                  const isSelected = selectedPresetId === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      ref={index === 0 ? firstPresetRef : undefined}
-                      type="button"
-                      data-testid={`patrol-preset-${preset.id}`}
-                      aria-pressed={isSelected}
-                      onClick={() => handleSelectPreset(preset.id)}
-                      className={`focus-ring group flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition ${
-                        isSelected
-                          ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-app)] hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)]'
-                      }`}
-                    >
-                      <span
-                        className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition ${
-                          isSelected
-                            ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] text-[var(--accent-fg)]'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <Icon className="h-3.5 w-3.5" />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium wrap-anywhere text-[var(--text-primary)]">
-                          {t(preset.labelKey)}
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[0.65625rem] text-[var(--text-muted)]">
-                          <span className="wrap-anywhere">
-                            {getPatrolKindLabel(preset.kind, locale)}
-                          </span>
-                          <span aria-hidden="true" className="text-[var(--text-faint)]">
-                            ·
-                          </span>
-                          <span className="font-mono-code tabular-nums shrink-0">
-                            {t('patrols.card.everyInterval', {
-                              interval: formatInterval(preset.intervalSeconds),
-                            })}
-                          </span>
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
 
-          {/* Name & Kind */}
-          <div className="grid grid-cols-1 gap-3 @[26rem]:grid-cols-2">
-            <div>
-              <label
-                htmlFor="patrol-name-input"
-                className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-              >
-                {t('patrols.modal.nameLabel')}
-              </label>
-              <input
-                ref={nameInputRef}
-                id="patrol-name-input"
-                type="text"
-                required
-                data-testid="patrol-name-input"
-                {...validationProps('patrol-name-input')}
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  setSelectedPresetId(null);
-                  setValidationError(null);
-                }}
-                placeholder={t('patrols.modal.namePlaceholder')}
-                className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
-              />
-            </div>
+              {/* Kind-specific target input (hidden command field on git_status) */}
+              {(kind === 'http_poll' || kind === 'issue_poll') && (
+                <Field
+                  id="patrol-url-input"
+                  label={t(kind === 'http_poll' ? 'patrols.modal.urlLabel' : 'patrols.modal.optionalUrlLabel')}
+                  description={t(kind === 'http_poll' ? 'patrols.modal.urlHint' : 'patrols.modal.issueSourceHint')}
+                  error={errorFor('patrol-url-input')}
+                >
+                  <Input
+                    size="lg"
+                    type="url"
+                    required={kind === 'http_poll'}
+                    data-testid="patrol-url-input"
+                    value={url}
+                    onChange={(e) => {
+                      setUrl(e.target.value);
+                      setValidationError(null);
+                    }}
+                    placeholder="http://127.0.0.1:3000/health"
+                    className="font-mono-code"
+                  />
+                </Field>
+              )}
+              {kind === 'git_status' ? (
+                <Notice data-testid="patrol-git-status-note">
+                  {t('patrols.modal.gitStatusNoteBefore')}
+                  <code className="font-mono-code text-[var(--text-primary)]">git status --porcelain</code>
+                  {t('patrols.modal.gitStatusNoteAfter')}
+                </Notice>
+              ) : kind !== 'http_poll' && (
+                <Field
+                  id="patrol-command-input"
+                  label={
+                    kind === 'command'
+                      ? t('patrols.modal.commandRequiredLabel')
+                      : t('patrols.modal.commandOptionalLabel')
+                  }
+                  error={errorFor('patrol-command-input')}
+                >
+                  <Input
+                    size="lg"
+                    type="text"
+                    required={kind === 'command'}
+                    data-testid="patrol-command-input"
+                    value={command}
+                    onChange={(e) => {
+                      setCommand(e.target.value);
+                      setValidationError(null);
+                    }}
+                    placeholder={t('patrols.modal.commandPlaceholder')}
+                    className="font-mono-code"
+                  />
+                </Field>
+              )}
 
-            <div>
-              <label
-                htmlFor="patrol-kind-select"
-                className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-              >
-                {t('patrols.modal.kindLabel')}
-              </label>
-              <select
-                id="patrol-kind-select"
-                data-testid="patrol-kind-select"
-                disabled={Boolean(editingPatrol)}
-                value={kind}
-                onChange={(e) => {
-                  setKind(e.target.value as PatrolKind);
-                  setSelectedPresetId(null);
-                  setValidationError(null);
-                }}
-                className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {PATROL_KINDS.map((kindOption) => (
-                  <option key={kindOption} value={kindOption}>
-                    {getPatrolKindLabel(kindOption, locale)}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
+              {/* Cadence Quick Presets + Numeric Interval and Target Pane */}
+              <div className="space-y-3">
+                <Field layout="row" label={t('patrols.modal.cadenceLabel')}>
+                  <SegmentedControl
+                    data-testid="patrol-cadence"
+                    value={CADENCE_PRESETS.find((preset) => preset.seconds === intervalSeconds)?.label ?? ''}
+                    options={CADENCE_PRESETS.map((preset) => ({ value: preset.label, label: preset.label }))}
+                    onChange={(label) => {
+                      const preset = CADENCE_PRESETS.find((item) => item.label === label);
+                      if (!preset) return;
+                      setIntervalInput(String(preset.seconds));
+                      setValidationError(null);
+                    }}
+                  />
+                </Field>
 
-          {/* Kind-specific target input (hidden command field on git_status) */}
-          {(kind === 'http_poll' || kind === 'issue_poll') && (
-            <div className="space-y-1.5">
-              <label
-                htmlFor="patrol-url-input"
-                className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-              >
-                {t(kind === 'http_poll' ? 'patrols.modal.urlLabel' : 'patrols.modal.optionalUrlLabel')}
-              </label>
-              <input
-                id="patrol-url-input"
-                type="url"
-                required={kind === 'http_poll'}
-                {...validationProps('patrol-url-input', 'patrol-url-hint')}
-                data-testid="patrol-url-input"
-                value={url}
-                onChange={(e) => {
-                  setUrl(e.target.value);
-                  setValidationError(null);
-                }}
-                placeholder="http://127.0.0.1:3000/health"
-                className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
-              />
-              <p id="patrol-url-hint" className="text-[0.6875rem] leading-snug text-[var(--text-muted)]">
-                {t(kind === 'http_poll' ? 'patrols.modal.urlHint' : 'patrols.modal.issueSourceHint')}
-              </p>
-            </div>
-          )}
-          {kind === 'git_status' ? (
-            <div
-              data-testid="patrol-git-status-note"
-              className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-3 py-2.5 text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]"
-            >
-              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" />
-              <span>
-                {t('patrols.modal.gitStatusNoteBefore')}
-                <code className="font-mono-code text-[var(--text-primary)]">
-                  git status --porcelain
-                </code>
-                {t('patrols.modal.gitStatusNoteAfter')}
-              </span>
-            </div>
-          ) : kind !== 'http_poll' && (
-            <div>
-              <label
-                htmlFor="patrol-command-input"
-                className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-              >
-                {kind === 'command'
-                  ? t('patrols.modal.commandRequiredLabel')
-                  : t('patrols.modal.commandOptionalLabel')}
-              </label>
-              <input
-                id="patrol-command-input"
-                type="text"
-                required={kind === 'command'}
-                data-testid="patrol-command-input"
-                {...validationProps('patrol-command-input')}
-                value={command}
-                onChange={(e) => {
-                  setCommand(e.target.value);
-                  setValidationError(null);
-                }}
-                placeholder={t('patrols.modal.commandPlaceholder')}
-                className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
-              />
-            </div>
-          )}
-
-          {/* Cadence Quick Presets + Numeric Interval, Dedup, and Target Pane */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[var(--text-secondary)]">
-                {t('patrols.modal.cadenceLabel')}
-              </span>
-              <div
-                role="group"
-                aria-label={t('patrols.modal.cadencePresetsAria')}
-                className="flex flex-wrap items-center gap-1"
-              >
-                {CADENCE_PRESETS.map((preset) => {
-                  const active = intervalSeconds === preset.seconds;
-                  return (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      data-testid={`patrol-cadence-${preset.label}`}
-                      aria-pressed={active}
-                      onClick={() => {
-                        setIntervalInput(String(preset.seconds));
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3">
+                  <Field
+                    id="patrol-interval-input"
+                    label={t('patrols.modal.intervalLabel')}
+                    description={<span className="font-mono-code tabular-nums">{intervalDisplay}</span>}
+                    error={errorFor('patrol-interval-input')}
+                  >
+                    <NumberInput
+                      size="lg"
+                      min={5}
+                      data-testid="patrol-interval-input"
+                      required
+                      value={intervalInput}
+                      onChange={(e) => {
+                        setIntervalInput(e.target.value);
                         setValidationError(null);
                       }}
-                      className={`focus-ring font-mono-code tabular-nums cursor-pointer rounded-md border px-2 py-0.5 text-[0.6875rem] font-medium transition ${
-                        active
-                          ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-app)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                      className="font-mono-code"
+                    />
+                  </Field>
 
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-3">
-              <div>
-                <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-1">
-                  <label
-                    htmlFor="patrol-interval-input"
-                    className="text-xs font-medium text-[var(--text-secondary)]"
-                  >
-                    {t('patrols.modal.intervalLabel')}
-                  </label>
-                  <span className="font-mono-code tabular-nums text-[0.65625rem] text-[var(--text-muted)]">
-                    {intervalDisplay}
-                  </span>
+                  <Field id="patrol-target-pane-select" label={t('patrols.modal.targetPaneLabel')}>
+                    <Select
+                      size="lg"
+                      value={selectedTarget}
+                      disabled={!wakePaneOnTrigger}
+                      options={[
+                        {
+                          value: '',
+                          label: advisor
+                            ? t('patrols.modal.targetAuto', { name: advisor.name })
+                            : t('patrols.modal.targetAutoUnavailable'),
+                        },
+                        ...panes.map((p) => ({ value: p.id, label: formatPaneWithRole(p, locale) })),
+                      ]}
+                      onChange={setTargetPaneId}
+                    />
+                  </Field>
                 </div>
-                <input
-                  id="patrol-interval-input"
-                  type="number"
-                  min={5}
-                  data-testid="patrol-interval-input"
-                  required
-                  {...validationProps('patrol-interval-input')}
-                  value={intervalInput}
-                  onChange={(e) => {
-                    setIntervalInput(e.target.value);
-                    setValidationError(null);
-                  }}
-                  className="font-mono-code tabular-nums w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
-                />
               </div>
 
-              <div>
-                <label
-                  htmlFor="patrol-target-pane-select"
-                  className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+              {/* Switch Toggles: Enabled, Wake Target Pane, Create Task on Trigger */}
+              <div className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3">
+                <Field
+                  layout="row"
+                  id="patrol-enabled-switch"
+                  label={t('patrols.modal.enabledLabel')}
+                  description={t('patrols.modal.enabledDesc')}
+                  className="py-2.5"
                 >
-                  {t('patrols.modal.targetPaneLabel')}
-                </label>
-                <select
-                  id="patrol-target-pane-select"
-                  value={selectedTarget}
+                  <Switch checked={enabled} onChange={setEnabled} />
+                </Field>
+                <Field
+                  layout="row"
+                  id="patrol-wake-switch"
+                  label={t('patrols.modal.wakeLabel')}
+                  description={t('patrols.modal.wakeDesc')}
+                  className="py-2.5"
+                >
+                  <Switch checked={wakePaneOnTrigger} onChange={setWakePaneOnTrigger} />
+                </Field>
+                <Field
+                  layout="row"
+                  id="patrol-create-task-switch"
+                  label={t('patrols.modal.createTaskLabel')}
+                  description={t('patrols.modal.createTaskDesc')}
+                  className="py-2.5"
+                >
+                  <Switch checked={createTaskOnTrigger} onChange={setCreateTaskOnTrigger} />
+                </Field>
+              </div>
+
+              {/* Wake Prompt */}
+              <Field id="patrol-prompt-textarea" label={t('patrols.modal.promptLabel')}>
+                <Textarea
+                  size="lg"
+                  rows={3}
                   disabled={!wakePaneOnTrigger}
-                  onChange={(e) => setTargetPaneId(e.target.value)}
-                  className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
-                >
-                  <option value="">
-                    {advisor ? t('patrols.modal.targetAuto', { name: advisor.name }) : t('patrols.modal.targetAutoUnavailable')}
-                  </option>
-                  {panes.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {formatPaneWithRole(p, locale)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* Switch Toggles: Enabled, Wake Target Pane, Create Task on Trigger */}
-          <div className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3">
-            <div className="flex items-center justify-between gap-3 py-2.5">
-              <label
-                htmlFor="patrol-enabled-switch"
-                className="min-w-0 flex-1 cursor-pointer select-none"
-              >
-                <div className="text-xs font-medium text-[var(--text-primary)]">
-                  {t('patrols.modal.enabledLabel')}
-                </div>
-                <div className="text-[0.6875rem] text-[var(--text-muted)]">
-                  {t('patrols.modal.enabledDesc')}
-                </div>
-              </label>
-              <Switch
-                id="patrol-enabled-switch"
-                size="sm"
-                checked={enabled}
-                onChange={setEnabled}
-                aria-label={t('patrols.modal.enabledLabel')}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-2.5">
-              <label
-                htmlFor="patrol-wake-switch"
-                className="min-w-0 flex-1 cursor-pointer select-none"
-              >
-                <div className="text-xs font-medium text-[var(--text-primary)]">
-                  {t('patrols.modal.wakeLabel')}
-                </div>
-                <div className="text-[0.6875rem] text-[var(--text-muted)]">
-                  {t('patrols.modal.wakeDesc')}
-                </div>
-              </label>
-              <Switch
-                id="patrol-wake-switch"
-                size="sm"
-                checked={wakePaneOnTrigger}
-                onChange={setWakePaneOnTrigger}
-                aria-label={t('patrols.modal.wakeLabel')}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3 py-2.5">
-              <label
-                htmlFor="patrol-create-task-switch"
-                className="min-w-0 flex-1 cursor-pointer select-none"
-              >
-                <div className="text-xs font-medium text-[var(--text-primary)]">
-                  {t('patrols.modal.createTaskLabel')}
-                </div>
-                <div className="text-[0.6875rem] text-[var(--text-muted)]">
-                  {t('patrols.modal.createTaskDesc')}
-                </div>
-              </label>
-              <Switch
-                id="patrol-create-task-switch"
-                size="sm"
-                checked={createTaskOnTrigger}
-                onChange={setCreateTaskOnTrigger}
-                aria-label={t('patrols.modal.createTaskLabel')}
-              />
-            </div>
-          </div>
-
-          {/* Wake Prompt */}
-          <div>
-            <label
-              htmlFor="patrol-prompt-textarea"
-              className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-            >
-              {t('patrols.modal.promptLabel')}
-            </label>
-            <textarea
-              id="patrol-prompt-textarea"
-              rows={3}
-              disabled={!wakePaneOnTrigger}
-              value={promptTemplate}
-              onChange={(e) => setPromptTemplate(e.target.value)}
-              placeholder={t('patrols.modal.promptPlaceholder')}
-              className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-xs text-[var(--text-primary)] transition placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
-            />
-          </div>
-
-          {/* L3: Advanced Options (default collapsed) */}
-          <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]">
-            <button
-              type="button"
-              data-testid="patrol-modal-advanced-toggle"
-              aria-expanded={advancedOpen}
-              aria-controls="patrol-modal-advanced-panel"
-              onClick={() => setAdvancedOpen((prev) => !prev)}
-              className="focus-ring flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-[var(--bg-elevated)]/45"
-            >
-              <div className="flex min-w-0 items-center gap-1.5">
-                <ChevronRight
-                  className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
-                    advancedOpen ? 'rotate-90' : ''
-                  }`}
-                  aria-hidden="true"
+                  value={promptTemplate}
+                  onChange={(e) => setPromptTemplate(e.target.value)}
+                  placeholder={t('patrols.modal.promptPlaceholder')}
                 />
-                <span className="truncate text-xs font-medium text-[var(--text-secondary)]">
-                  {t('patrols.modal.advancedToggle')}
-                </span>
-              </div>
-              {!advancedOpen && (
-                <span
-                  data-testid="patrol-modal-advanced-summary"
-                  className="font-mono-code tabular-nums truncate text-[0.6875rem] text-[var(--text-muted)]"
-                >
-                  {t('patrols.modal.advancedSummaryDedup', { window: dedupDisplay })}
-                </span>
-              )}
-            </button>
+              </Field>
 
-            {advancedOpen && (
-              <div
-                id="patrol-modal-advanced-panel"
-                data-testid="patrol-modal-advanced-panel"
-                className="border-t border-[var(--border-subtle)] px-3 py-2.5"
-              >
-                <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2">
-                  <label
-                    htmlFor="patrol-dedup-input"
-                    className="text-xs font-medium text-[var(--text-secondary)]"
+              {/* L3: Advanced Options (default collapsed) */}
+              <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]">
+                <button
+                  type="button"
+                  data-testid="patrol-modal-advanced-toggle"
+                  aria-expanded={advancedOpen}
+                  aria-controls="patrol-modal-advanced-panel"
+                  onClick={() => setAdvancedOpen((prev) => !prev)}
+                  className="focus-ring-inset flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)]"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <ChevronRight
+                      className={`size-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
+                        advancedOpen ? 'rotate-90' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate text-13 font-medium text-[var(--text-secondary)]">
+                      {t('patrols.modal.advancedToggle')}
+                    </span>
+                  </div>
+                  {!advancedOpen && (
+                    <span
+                      data-testid="patrol-modal-advanced-summary"
+                      className="font-mono-code tabular-nums truncate text-12 text-[var(--text-muted)]"
+                    >
+                      {t('patrols.modal.advancedSummaryDedup', { window: dedupDisplay })}
+                    </span>
+                  )}
+                </button>
+
+                {advancedOpen && (
+                  <div
+                    id="patrol-modal-advanced-panel"
+                    data-testid="patrol-modal-advanced-panel"
+                    className="border-t border-[var(--border-subtle)] px-3 py-2.5"
                   >
-                    {t('patrols.modal.dedupLabel')}
-                  </label>
-                  <span className="font-mono-code tabular-nums text-[0.65625rem] text-[var(--text-muted)]">
-                    {dedupDisplay}
-                  </span>
-                </div>
-                <input
-                  id="patrol-dedup-input"
-                  type="number"
-                  min={0}
-                  required
-                  {...validationProps('patrol-dedup-input', 'patrol-dedup-hint')}
-                  value={dedupInput}
-                  onChange={(e) => {
-                    setDedupInput(e.target.value);
-                    setValidationError(null);
-                  }}
-                  className="font-mono-code tabular-nums w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] transition focus:border-[var(--accent-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-fg)]/20"
-                />
-                <p id="patrol-dedup-hint" className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
-                  {t('patrols.modal.dedupHint')}
-                </p>
+                    <Field
+                      id="patrol-dedup-input"
+                      label={t('patrols.modal.dedupLabel')}
+                      description={
+                        <>
+                          <span className="font-mono-code tabular-nums">{dedupDisplay}</span>
+                          {' · '}
+                          {t('patrols.modal.dedupHint')}
+                        </>
+                      }
+                      error={errorFor('patrol-dedup-input')}
+                    >
+                      <NumberInput
+                        size="lg"
+                        min={0}
+                        required
+                        value={dedupInput}
+                        onChange={(e) => {
+                          setDedupInput(e.target.value);
+                          setValidationError(null);
+                        }}
+                        className="font-mono-code"
+                      />
+                    </Field>
+                  </div>
+                )}
               </div>
+            </fieldset>
+          </DialogBody>
+
+          <DialogFooter>
+            {formError && (
+              <Notice tone="danger" data-testid="patrol-validation-error" className="basis-full">
+                {formError}
+              </Notice>
             )}
-          </div>
-        </fieldset>
-
-        <div className="shrink-0 space-y-2 border-t border-[var(--border-subtle)] px-5 py-3">
-          {validationError && (
-            <div
-              role="alert"
-              id="patrol-validation-error"
-              data-testid="patrol-validation-error"
-              className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
-            >
-              {validationError.message}
-            </div>
-          )}
-
-          {/* Footer Actions */}
-          <div className="flex flex-wrap justify-end gap-2">
             <Button
               variant="secondary"
               size="lg"
@@ -916,10 +779,9 @@ function PatrolForm({
                     : t('patrols.modal.createPatrol')}
               </span>
             </Button>
-          </div>
-        </div>
-      </form>
-      </ModalShell>
+          </DialogFooter>
+        </form>
+      </Dialog>
 
       <ConfirmDialog
         destructive

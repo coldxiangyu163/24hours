@@ -19,6 +19,8 @@ import {
 } from '../../store/appStore';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
+import { Button } from '../ui/button';
+import { EmptyState } from '../ui/empty-state';
 import { ChangesCompanionDrawer } from './ChangesCompanionDrawer';
 import { hasPaneStatusDetail, PaneCard } from './PaneCard';
 import { QuickHandoffBar } from './QuickHandoffBar';
@@ -534,25 +536,23 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
         }`}
       >
         {!hasStage ? (
-          <div className="m-1 flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[var(--border-strong)] p-8 text-center">
-            <p className="text-sm font-medium text-[var(--text-primary)]">
-              {t('panes.empty.title')}
-            </p>
-            <p className="text-xs text-[var(--text-muted)]">
-              {t('panes.empty.description')}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setSettingsTab('squad');
-                setActiveView('settings');
-              }}
-              className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-white transition hover:brightness-110"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{t('panes.empty.configureSquad')}</span>
-            </button>
-          </div>
+          <EmptyState
+            title={t('panes.empty.title')}
+            description={t('panes.empty.description')}
+            action={
+              <Button
+                variant="tinted"
+                onClick={() => {
+                  setSettingsTab('squad');
+                  setActiveView('settings');
+                }}
+              >
+                <Plus aria-hidden="true" />
+                <span>{t('panes.empty.configureSquad')}</span>
+              </Button>
+            }
+            className="m-1 flex-1 justify-center"
+          />
         ) : (
           <div
             ref={stageRef}
@@ -662,7 +662,8 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
                 const isVertical = divider.orientation === 'vertical';
                 const isDragging = draggingDividerId === divider.id;
                 const horizontalInsetPx = !isVertical && divider.left > 0 ? 6 : 0;
-                const zClass = isDragging ? 'z-30' : isVertical ? 'z-20' : 'z-10';
+                // 舞台自成层叠上下文，分隔条只需压过窗格槽（z-0）：拖动中的在最上，竖条压横条
+                const zClass = isDragging ? 'z-[3]' : isVertical ? 'z-[2]' : 'z-[1]';
                 const bounds = getDividerRatioBounds(
                   ratios,
                   divider.id,
@@ -694,7 +695,7 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
                     onPointerDown={(e) => handleDividerPointerDown(divider, e)}
                     onDoubleClick={() => handleDividerDoubleClick(divider)}
                     onKeyDown={(e) => handleDividerKeyDown(divider, e)}
-                    className={`group/divider absolute ${zClass} flex touch-none items-center justify-center focus-visible:outline-none ${
+                    className={`group/divider focus-ring-inset absolute ${zClass} flex touch-none items-center justify-center ${
                       isVertical
                         ? '-translate-x-1/2 w-2.5 cursor-col-resize py-2'
                         : '-translate-y-1/2 h-2.5 cursor-row-resize px-2'
@@ -720,12 +721,12 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
                     }
                   >
                     <span
-                      className={`rounded-full transition-colors ${
+                      className={`rounded-full transition-colors duration-150 ease-[var(--ease)] ${
                         isVertical ? 'h-full w-0.5' : 'h-0.5 w-full'
                       } ${
                         isDragging
                           ? 'bg-[var(--accent)]'
-                          : 'bg-transparent group-hover/divider:bg-[var(--border-strong)] group-focus-visible/divider:bg-[var(--accent)] group-focus-visible/divider:ring-2 group-focus-visible/divider:ring-[var(--accent)]/35'
+                          : 'bg-transparent group-hover/divider:bg-[var(--border-strong)] group-focus-visible/divider:bg-[var(--accent)]'
                       }`}
                     />
                   </div>

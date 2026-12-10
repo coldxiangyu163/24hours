@@ -405,7 +405,7 @@ function ShadowDemo() {
 // ── 高度：控件尺寸的读数都放这里 ──
 const HEIGHT_CLASSES = ['h-6', 'h-7', 'h-8'];
 const BUTTON_SIZES: ButtonSize[] = ['sm', 'md', 'lg'];
-const COPY_SIZES = ['xs', 'sm'] as const;
+const COPY_SIZES = ['sm', 'md'] as const;
 const SWITCH_SIZES = ['md', 'sm'] as const;
 
 function HeightBar({ name }: { name: string }) {
@@ -489,7 +489,6 @@ function HeightDemo() {
         {COPY_SIZES.map((size) => (
           <CopyHeight key={size} size={size} />
         ))}
-        <Faint>size 沿用旧名：xs、sm 对应按钮的 sm、md</Faint>
       </Row>
       <Row label="开关">
         {SWITCH_SIZES.map((size) => (

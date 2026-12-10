@@ -10,8 +10,6 @@ import {
   PinOff,
   RefreshCw,
   RotateCcw,
-  Search,
-  X,
 } from 'lucide-react';
 import { DEFAULT_CLI_ADAPTERS } from '@24hours/shared';
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
@@ -25,6 +23,15 @@ import { getAdapterBadges, type AdapterBadge, type DetectedAdapter } from '../..
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { CopyButton, CopyablePath } from '../common/CopyButton';
 import { formatCompactAdapterVersion } from '../common/formatVersion';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { EmptyState } from '../ui/empty-state';
+import { SearchInput } from '../ui/input';
+import { Notice } from '../ui/notice';
+import { PageHeader, SectionLabel } from '../ui/page-header';
+import { Spinner } from '../ui/spinner';
+import { ToggleButton } from '../ui/toggle-button';
+import { Tooltip } from '../ui/tooltip';
 import { CliInstallCard } from './CliInstallCard';
 import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
 
@@ -109,8 +116,8 @@ interface AdapterRowProps {
   onHide: () => void;
 }
 
-const ROW_ICON_BTN_CLASS =
-  'focus-ring inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-30';
+// 行尾的个性化操作平时淡一些，悬停整行或键盘聚焦时完全显示
+const ROW_ACTION_REVEAL = 'opacity-55 group-hover/adapter:opacity-100 focus-visible:opacity-100';
 
 function AdapterRow({
   adapter,
@@ -177,27 +184,24 @@ function AdapterRow({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                 <span
-                  className={`truncate text-[0.8125rem] font-medium leading-5 ${
+                  className={`truncate text-13 font-medium ${
                     adapter.detected ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
                   }`}
                 >
                   {adapter.name}
                 </span>
-                <span className="font-mono-code shrink-0 text-[0.6875rem] text-[var(--text-faint)]">
+                <span className="font-mono-code shrink-0 text-11 text-[var(--text-faint)]">
                   {adapter.command}
                 </span>
                 {isPinned && (
-                  <span
-                    data-testid={`adapter-pinned-badge-${adapter.id}`}
-                    className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-px text-[0.625rem] font-medium leading-4 text-[var(--accent-fg)] forced-colors:border-[Highlight]"
-                  >
-                    <Pin className="h-2.5 w-2.5" aria-hidden="true" />
+                  <Badge data-testid={`adapter-pinned-badge-${adapter.id}`}>
+                    <Pin aria-hidden="true" />
                     <span>{t('settings.adapters.pinnedBadge')}</span>
-                  </span>
+                  </Badge>
                 )}
               </div>
               {!isExpanded && (
-                <p className="mt-0.5 hidden truncate text-[0.6875rem] text-[var(--text-muted)] @[34rem]:block">
+                <p className="mt-0.5 hidden truncate text-12 text-[var(--text-muted)] @[34rem]:block">
                   {description}
                 </p>
               )}
@@ -206,16 +210,13 @@ function AdapterRow({
 
           <div className="flex shrink-0 items-center gap-2">
             {adapter.detected ? (
-              <span
-                title={adapter.version ?? t('settings.adapters.detected')}
-                className="font-mono-code tabular-nums max-w-[7.5rem] truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/75 px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]"
-              >
-                {compactVersion ?? t('settings.adapters.detected')}
-              </span>
+              <Badge className="max-w-[7.5rem]">
+                <span title={adapter.version ?? t('settings.adapters.detected')} className="truncate tabular-nums">
+                  {compactVersion ?? t('settings.adapters.detected')}
+                </span>
+              </Badge>
             ) : (
-              <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-2 py-0.5 text-[0.6875rem] text-[var(--text-faint)]">
-                {t('settings.adapters.notFound')}
-              </span>
+              <Badge>{t('settings.adapters.notFound')}</Badge>
             )}
           </div>
         </button>
@@ -223,78 +224,67 @@ function AdapterRow({
         {/* Desktop row-end personalization actions + expand chevron */}
         <div className="flex shrink-0 items-center gap-0.5">
           <div className="hidden w-[7.25rem] items-center justify-end gap-0.5 @[34rem]:inline-flex">
-            <button
-              type="button"
-              data-testid={`adapter-pin-${adapter.id}`}
-              aria-pressed={isPinned}
-              aria-label={`${pinLabel} · ${adapter.name}`}
-              title={pinLabel}
-              onClick={onTogglePin}
-              className={`${ROW_ICON_BTN_CLASS} ${
-                isPinned
-                  ? 'text-[var(--accent-fg)]'
-                  : 'opacity-55 group-hover/adapter:opacity-100 focus-visible:opacity-100'
-              }`}
-            >
-              {isPinned ? (
-                <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Pin className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-            </button>
+            <Tooltip content={pinLabel}>
+              <ToggleButton
+                iconOnly
+                pressed={isPinned}
+                data-testid={`adapter-pin-${adapter.id}`}
+                aria-label={`${pinLabel} · ${adapter.name}`}
+                onClick={onTogglePin}
+                className={isPinned ? undefined : ROW_ACTION_REVEAL}
+              >
+                {isPinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+              </ToggleButton>
+            </Tooltip>
 
             {(canMoveUp || canMoveDown) && (
               <>
-                <button
-                  type="button"
-                  data-testid={`adapter-move-up-${adapter.id}`}
-                  disabled={!canMoveUp}
-                  aria-label={`${t('settings.adapters.moveUp')} · ${adapter.name}`}
-                  title={t('settings.adapters.moveUp')}
-                  onClick={onMoveUp}
-                  className={`${ROW_ICON_BTN_CLASS} opacity-55 group-hover/adapter:opacity-100 focus-visible:opacity-100`}
-                >
-                  <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  data-testid={`adapter-move-down-${adapter.id}`}
-                  disabled={!canMoveDown}
-                  aria-label={`${t('settings.adapters.moveDown')} · ${adapter.name}`}
-                  title={t('settings.adapters.moveDown')}
-                  onClick={onMoveDown}
-                  className={`${ROW_ICON_BTN_CLASS} opacity-55 group-hover/adapter:opacity-100 focus-visible:opacity-100`}
-                >
-                  <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
+                <Tooltip content={t('settings.adapters.moveUp')}>
+                  <Button
+                    iconOnly
+                    data-testid={`adapter-move-up-${adapter.id}`}
+                    disabled={!canMoveUp}
+                    aria-label={`${t('settings.adapters.moveUp')} · ${adapter.name}`}
+                    onClick={onMoveUp}
+                    className={ROW_ACTION_REVEAL}
+                  >
+                    <ArrowUp aria-hidden="true" />
+                  </Button>
+                </Tooltip>
+                <Tooltip content={t('settings.adapters.moveDown')}>
+                  <Button
+                    iconOnly
+                    data-testid={`adapter-move-down-${adapter.id}`}
+                    disabled={!canMoveDown}
+                    aria-label={`${t('settings.adapters.moveDown')} · ${adapter.name}`}
+                    onClick={onMoveDown}
+                    className={ROW_ACTION_REVEAL}
+                  >
+                    <ArrowDown aria-hidden="true" />
+                  </Button>
+                </Tooltip>
               </>
             )}
 
-            <button
-              type="button"
-              data-testid={`adapter-hide-${adapter.id}`}
-              aria-label={`${t('settings.adapters.hide')} · ${adapter.name}`}
-              title={t('settings.adapters.hide')}
-              onClick={onHide}
-              className={`${ROW_ICON_BTN_CLASS} opacity-55 group-hover/adapter:opacity-100 focus-visible:opacity-100`}
-            >
-              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+            <Tooltip content={t('settings.adapters.hide')}>
+              <Button
+                iconOnly
+                data-testid={`adapter-hide-${adapter.id}`}
+                aria-label={`${t('settings.adapters.hide')} · ${adapter.name}`}
+                onClick={onHide}
+                className={ROW_ACTION_REVEAL}
+              >
+                <EyeOff aria-hidden="true" />
+              </Button>
+            </Tooltip>
           </div>
 
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-hidden="true"
-            onClick={onToggleExpand}
-            className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
+          {/* 鼠标用的展开箭头：键盘和读屏走左侧的展开按钮，这里不进 Tab 顺序 */}
+          <Button iconOnly tabIndex={-1} aria-hidden="true" onClick={onToggleExpand}>
             <ChevronDown
-              className={`h-4 w-4 transition-transform duration-150 ${
-                isExpanded ? 'rotate-180' : ''
-              }`}
+              className={`transition-transform duration-150 ease-[var(--ease)] ${isExpanded ? 'rotate-180' : ''}`}
             />
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -305,16 +295,14 @@ function AdapterRow({
           data-testid={`adapter-details-${adapter.id}`}
           className="space-y-3 border-t border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)]/25 px-3.5 py-3.5 sm:px-4 @[34rem]:pl-[3.75rem]"
         >
-          <p className="text-xs leading-relaxed text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+          <p className="text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
             {description}
           </p>
 
           {/* Executable path or friendly install guide */}
           {adapter.detected && adapter.binaryPath && displayPath ? (
             <div className="space-y-1">
-              <div className="text-[0.625rem] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                {t('settings.adapters.binaryPathLabel')}
-              </div>
+              <SectionLabel as="p">{t('settings.adapters.binaryPathLabel')}</SectionLabel>
               <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
                 <CopyablePath
                   fullPath={adapter.binaryPath}
@@ -331,25 +319,22 @@ function AdapterRow({
               data-testid={`adapter-install-guide-${adapter.id}`}
               className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5"
             >
-              <div className="text-[0.625rem] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                {t('settings.adapters.installGuideLabel')}
-              </div>
+              <SectionLabel as="p">{t('settings.adapters.installGuideLabel')}</SectionLabel>
               {installHintKey && (
-                <p className="text-[0.6875rem] leading-snug text-[var(--text-secondary)]">
+                <p className="text-12 text-[var(--text-secondary)]">
                   {t(installHintKey)}
                 </p>
               )}
               {installCommand && (
                 <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2.5 py-1">
-                  <code className="font-mono-code min-w-0 truncate select-text text-[0.6875rem] text-[var(--text-primary)]">
+                  <code className="font-mono-code min-w-0 truncate select-text text-12 text-[var(--text-primary)]">
                     {installCommand}
                   </code>
                   <CopyButton
                     text={installCommand}
-                    size="xs"
+                    size="sm"
                     variant="secondary"
                     data-testid={`adapter-install-copy-${adapter.id}`}
-                    className="h-auto min-h-11 min-w-11 justify-center px-3 sm:min-h-7 sm:min-w-7 sm:px-2 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
                   />
                 </div>
               )}
@@ -358,9 +343,7 @@ function AdapterRow({
 
           {/* Capability badges with human-readable tooltip + concise explanation */}
           <div className="space-y-1.5">
-            <div className="text-[0.625rem] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              {t('settings.adapters.capabilitiesLabel')}
-            </div>
+            <SectionLabel as="p">{t('settings.adapters.capabilitiesLabel')}</SectionLabel>
             <div className="grid grid-cols-1 gap-1.5 @[36rem]:grid-cols-2">
               {capabilityEntries.map((cap) => (
                 <div
@@ -369,10 +352,8 @@ function AdapterRow({
                   data-testid={`adapter-cap-${adapter.id}-${cap.id}`}
                   className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-2.5 py-1.5"
                 >
-                  <span className="font-mono-code mt-0.5 shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-primary)]">
-                    {cap.label}
-                  </span>
-                  <span className="min-w-0 text-[0.6875rem] leading-snug text-[var(--text-muted)]">
+                  <Badge>{cap.label}</Badge>
+                  <span className="min-w-0 text-12 text-[var(--text-muted)]">
                     {cap.tip}
                   </span>
                 </div>
@@ -380,61 +361,45 @@ function AdapterRow({
             </div>
           </div>
 
-          {/* Narrow / touch personalization bar (44px touch targets) */}
+          {/* 窄栏里行尾的操作收起，放到详情底部；触屏点击区由 Button 统一放大到 44 */}
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5 @[34rem]:hidden">
-            <button
-              type="button"
+            <ToggleButton
+              size="lg"
+              pressed={isPinned}
               data-testid={`adapter-mobile-pin-${adapter.id}`}
-              aria-pressed={isPinned}
               onClick={onTogglePin}
-              className={`focus-ring inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition ${
-                isPinned
-                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                  : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
-              }`}
             >
-              {isPinned ? (
-                <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Pin className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
+              {isPinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
               <span>{pinLabel}</span>
-            </button>
+            </ToggleButton>
 
             {(canMoveUp || canMoveDown) && (
               <>
-                <button
-                  type="button"
+                <Button
+                  size="lg"
                   data-testid={`adapter-mobile-move-up-${adapter.id}`}
                   disabled={!canMoveUp}
                   onClick={onMoveUp}
-                  className="focus-ring inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  <ArrowUp aria-hidden="true" />
                   <span>{t('settings.adapters.moveUp')}</span>
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  size="lg"
                   data-testid={`adapter-mobile-move-down-${adapter.id}`}
                   disabled={!canMoveDown}
                   onClick={onMoveDown}
-                  className="focus-ring inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  <ArrowDown aria-hidden="true" />
                   <span>{t('settings.adapters.moveDown')}</span>
-                </button>
+                </Button>
               </>
             )}
 
-            <button
-              type="button"
-              data-testid={`adapter-mobile-hide-${adapter.id}`}
-              onClick={onHide}
-              className="focus-ring inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-            >
-              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+            <Button size="lg" data-testid={`adapter-mobile-hide-${adapter.id}`} onClick={onHide}>
+              <EyeOff aria-hidden="true" />
               <span>{t('settings.adapters.hide')}</span>
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -456,7 +421,7 @@ function HiddenAdapterRow({ adapter, onRestore }: HiddenAdapterRowProps) {
       data-testid={`adapter-card-${adapter.id}`}
       data-detected={adapter.detected ? 'true' : 'false'}
       data-hidden="true"
-      className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 opacity-80 transition hover:bg-[var(--bg-elevated)]/40 forced-colors:opacity-100 sm:px-4"
+      className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 opacity-80 transition-colors hover:bg-[var(--bg-elevated)]/40 forced-colors:opacity-100 sm:px-4"
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <CliBrandIcon
@@ -467,30 +432,27 @@ function HiddenAdapterRow({ adapter, onRestore }: HiddenAdapterRowProps) {
         />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-            <span className="truncate text-xs font-medium text-[var(--text-secondary)]">
+            <span className="truncate text-12 font-medium text-[var(--text-secondary)]">
               {adapter.name}
             </span>
-            <span className="font-mono-code shrink-0 text-[0.6875rem] text-[var(--text-faint)]">
+            <span className="font-mono-code shrink-0 text-11 text-[var(--text-faint)]">
               {adapter.command}
             </span>
-            <span className="font-mono-code shrink-0 text-[0.625rem] text-[var(--text-faint)]">
-              {adapter.detected
-                ? (compactVersion ?? t('settings.adapters.detected'))
-                : t('settings.adapters.notFound')}
-            </span>
+            {adapter.detected && compactVersion ? (
+              <span className="font-mono-code shrink-0 text-11 text-[var(--text-faint)]">{compactVersion}</span>
+            ) : (
+              <span className="shrink-0 text-12 text-[var(--text-faint)]">
+                {adapter.detected ? t('settings.adapters.detected') : t('settings.adapters.notFound')}
+              </span>
+            )}
           </div>
         </div>
       </div>
 
-      <button
-        type="button"
-        data-testid={`adapter-restore-${adapter.id}`}
-        onClick={onRestore}
-        className="focus-ring inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] sm:min-h-7 sm:px-2.5"
-      >
-        <Eye className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+      <Button data-testid={`adapter-restore-${adapter.id}`} onClick={onRestore}>
+        <Eye aria-hidden="true" />
         <span>{t('settings.adapters.restore')}</span>
-      </button>
+      </Button>
     </div>
   );
 }
@@ -621,96 +583,71 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
 
   return (
     <section id="settings-adapters" data-testid="adapters-section" className="space-y-5">
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
+      <PageHeader
+        title={
+          <span className="flex flex-wrap items-center gap-2">
             {t('settings.tab.adapters')}
-          </h3>
-          {(adapters.length > 0 || (!adaptersLoading && !adaptersError)) && (
-            <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-              {t('settings.adapters.detectedCount', {
-                detected: detectedCount,
-                total: adapters.length,
-              })}
-            </span>
-          )}
-        </div>
-        <p className="mt-1 text-xs text-[var(--text-muted)]">
-          {t('settings.adapters.subtitle')}
-        </p>
-      </div>
+            {(adapters.length > 0 || (!adaptersLoading && !adaptersError)) && (
+              <Badge>
+                {t('settings.adapters.detectedCount', {
+                  detected: detectedCount,
+                  total: adapters.length,
+                })}
+              </Badge>
+            )}
+          </span>
+        }
+        subtitle={t('settings.adapters.subtitle')}
+      />
 
       {adaptersError && (
-        <div
-          role="alert"
-          className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-[var(--text-primary)]"
-        >
-          <p className="font-medium">{t('settings.adapters.loadError')}</p>
+        // 读不到时还显示缓存的列表，所以用 warn；它是这次操作的错误，仍立即播报
+        <Notice tone="warn" role="alert" title={t('settings.adapters.loadError')}>
           <p className="[overflow-wrap:anywhere]">
             {adaptersError} {adapters.length > 0 && t('settings.cachedList')}
           </p>
-        </div>
+        </Notice>
       )}
 
       {/* 列表工具栏：左边搜索（有 CLI 时才显示），右边重置与重新扫描 */}
       <div className={settingsToolbarClass}>
         {adapters.length > 0 && (
-          <div className="flex w-full items-center gap-2 rounded-lg border @[26rem]:w-80 border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 focus-within:border-[var(--accent-fg)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)]">
-            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-            <input
-              type="text"
-              data-testid="adapters-search-input"
-              aria-label={t('settings.adapters.searchPlaceholder')}
-              placeholder={t('settings.adapters.searchPlaceholder')}
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              className="min-h-8 min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none sm:min-h-6"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                data-testid="adapters-search-clear"
-                aria-label={t('settings.adapters.clearSearch')}
-                onClick={() => setSearchQuery('')}
-                className="focus-ring inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] sm:min-h-7 sm:min-w-7 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
+          <SearchInput
+            data-testid="adapters-search-input"
+            aria-label={t('settings.adapters.searchPlaceholder')}
+            placeholder={t('settings.adapters.searchPlaceholder')}
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            className="w-full @[26rem]:w-80"
+          />
         )}
         <div className={settingsToolbarEndClass}>
           {hasCustomPrefs && (
-            <button
-              type="button"
+            <Button
+              size="lg"
               data-testid="adapters-reset-prefs-btn"
               onClick={() => {
                 resetAdapterPreferences();
                 setHiddenOpen(false);
                 setSearchHiddenOverride(null);
               }}
-              className="focus-ring inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] sm:min-h-8"
             >
-              <RotateCcw className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+              <RotateCcw aria-hidden="true" />
               <span>{t('settings.adapters.resetOrder')}</span>
-            </button>
+            </Button>
           )}
 
-          <button
-            type="button"
+          <Button
+            size="lg"
             data-testid="rescan-adapters-button"
             disabled={adaptersLoading}
             onClick={() => void fetchAdapters(true)}
-            className="focus-ring inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-8"
           >
-            <RefreshCw
-              aria-hidden="true"
-              className={`h-3.5 w-3.5 text-[var(--text-muted)] ${adaptersLoading ? 'animate-spin' : ''}`}
-            />
+            <RefreshCw aria-hidden="true" className={adaptersLoading ? 'animate-spin' : undefined} />
             <span>
               {adaptersLoading ? t('settings.adapters.scanning') : t('settings.adapters.rescan')}
             </span>
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -722,10 +659,10 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
         {/* Gentle undetected group */}
         {visibleUndetected.length > 0 && (
           <div data-testid="adapters-undetected-group" className="divide-y divide-[var(--border-subtle)]">
-            <div className="flex items-center justify-between bg-[var(--bg-elevated)]/45 px-4 py-1.5 text-[0.6875rem] font-medium text-[var(--text-muted)]">
-              <span>
+            <div className="flex items-center justify-between bg-[var(--bg-elevated)]/45 px-4 py-1.5">
+              <SectionLabel as="p">
                 {t('settings.adapters.groupUndetected', { count: visibleUndetected.length })}
-              </span>
+              </SectionLabel>
             </div>
             {renderGroupRows(visibleUndetected)}
           </div>
@@ -747,17 +684,17 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
                   setHiddenOpen(nextOpen);
                 }
               }}
-              className="focus-ring-inset flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 bg-[var(--bg-elevated)]/45 px-4 py-2 text-left text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-secondary)] sm:min-h-8"
+              className="focus-ring-inset flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 bg-[var(--bg-elevated)]/45 px-4 py-2 text-left text-12 font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-secondary)] sm:min-h-8"
             >
               <span className="inline-flex items-center gap-1.5">
-                <EyeOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>
                   {t('settings.adapters.groupHidden', { count: visibleHidden.length })}
                 </span>
               </span>
               <ChevronRight
                 aria-hidden="true"
-                className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${
+                className={`size-3.5 shrink-0 transition-transform duration-150 ease-[var(--ease)] ${
                   effectiveHiddenOpen ? 'rotate-90' : ''
                 }`}
               />
@@ -769,7 +706,7 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
                 data-testid="adapters-hidden-list"
                 className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/15"
               >
-                <p className="px-4 py-2 text-[0.6875rem] text-[var(--text-faint)]">
+                <p className="px-4 py-2 text-12 text-[var(--text-faint)]">
                   {t('settings.adapters.groupHiddenHint')}
                 </p>
                 {visibleHidden.map((adapter) => (
@@ -786,29 +723,27 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
 
         {/* No search matches */}
         {adapters.length > 0 && hasSearch && totalMatches === 0 && (
-          <div
+          <EmptyState
+            kind="no-results"
             data-testid="adapters-no-matches"
-            className="flex flex-col items-center justify-center gap-2 px-4 py-7 text-center"
-          >
-            <p className="text-xs text-[var(--text-muted)]">
-              {t('settings.adapters.noMatches', { query: searchQuery.trim() })}
-            </p>
-            <button
-              type="button"
-              data-testid="adapters-reset-filter-btn"
-              onClick={() => setSearchQuery('')}
-              className="focus-ring inline-flex min-h-9 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)] sm:min-h-7"
-            >
-              {t('settings.adapters.resetFilter')}
-            </button>
-          </div>
+            title={t('settings.adapters.noMatches', { query: searchQuery.trim() })}
+            action={
+              <Button data-testid="adapters-reset-filter-btn" onClick={() => setSearchQuery('')}>
+                {t('settings.adapters.resetFilter')}
+              </Button>
+            }
+          />
         )}
 
         {/* Empty / initial scan */}
-        {adapters.length === 0 && (adaptersLoading || !adaptersError) && (
-          <div role="status" className="px-4 py-6 text-center text-xs text-[var(--text-muted)]">
-            {adaptersLoading ? t('settings.adapters.scanning') : t('settings.adapters.empty')}
+        {adapters.length === 0 && adaptersLoading && (
+          <div className="flex items-center justify-center gap-2 px-4 py-6 text-12 text-[var(--text-muted)]">
+            <Spinner label={t('settings.adapters.scanning')} />
+            <span aria-hidden="true">{t('settings.adapters.scanning')}</span>
           </div>
+        )}
+        {adapters.length === 0 && !adaptersLoading && !adaptersError && (
+          <EmptyState role="status" title={t('settings.adapters.empty')} />
         )}
       </div>
 

@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronRight, WrapText } from 'lucide-react';
+import { ChevronDown, ChevronRight, WrapText } from 'lucide-react';
 import type { DiffLine } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
+import { Banner } from '../ui/notice';
+import { ToggleButton } from '../ui/toggle-button';
 
 export interface UnifiedDiffLine {
   kind: DiffLine['kind'];
@@ -157,32 +159,23 @@ export function UnifiedDiffViewer({
           )}
 
           {showToolbar && (
-            <button
-              type="button"
+            <ToggleButton
+              size="sm"
+              pressed={effectiveWrapLines}
               data-testid={`${testId}-wrap-toggle`}
-              aria-pressed={effectiveWrapLines}
               onClick={toggleWrapLines}
-              className={`focus-ring inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-12 font-medium transition-colors duration-150 ease-[var(--ease)] ${
-                effectiveWrapLines
-                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
-              }`}
             >
-              <WrapText className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <WrapText aria-hidden="true" />
               <span>{t('panes.diff.wrap')}</span>
-            </button>
+            </ToggleButton>
           )}
         </div>
       )}
 
       {truncated && truncatedMessage && (
-        <div
-          data-testid={truncatedBannerTestId}
-          className="flex items-center gap-1.5 border-b border-amber-500/20 bg-amber-500/[0.08] px-3 py-1.5 text-12 text-amber-800 dark:text-amber-200"
-        >
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" />
-          <span>{truncatedMessage}</span>
-        </div>
+        <Banner tone="warn" data-testid={truncatedBannerTestId}>
+          {truncatedMessage}
+        </Banner>
       )}
 
       {effectiveExpanded && (

@@ -161,8 +161,9 @@ describe('UX audit high-priority fixes', () => {
 
     // Filter to unread only
     await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-testid="alerts-filter-unread"]')?.click();
+      host.querySelector<HTMLButtonElement>('[role="radio"][data-value="unread"]')?.click();
     });
+    expect(host.querySelector('[role="radio"][data-value="unread"]')?.getAttribute('aria-checked')).toBe('true');
     expect(host.querySelectorAll('[data-testid^="alert-item-"]').length).toBe(1);
 
     // Click "Open Patrols" action on patrol alert without taskId/paneId
@@ -220,11 +221,10 @@ describe('UX audit high-priority fixes', () => {
       root.render(createElement(PatrolsView));
     });
 
-    // 0% quiet rate with errors should be rose, NOT emerald
+    // 0% quiet rate with errors should be danger, NOT ok
     const quietRateEl = host.querySelector<HTMLElement>('[data-testid="patrol-quiet-rate-value"]');
     expect(quietRateEl?.textContent).toBe('0%');
-    expect(quietRateEl?.className).toContain('text-rose-600');
-    expect(quietRateEl?.className).not.toContain('text-emerald-600');
+    expect(quietRateEl?.getAttribute('data-tone')).toBe('danger');
 
     // Delete action remains subtly visible (sm:opacity-55, not hidden sm:opacity-0)
     const deleteBtn = host.querySelector<HTMLButtonElement>('[data-testid="patrol-delete-pat-1"]');

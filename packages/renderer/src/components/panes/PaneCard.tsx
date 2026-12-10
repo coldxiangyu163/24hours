@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -28,6 +28,9 @@ import {
 } from '../../store/appStore';
 import { getPaneStatusLabel, getRoleLabel, PANE_STATUS_META } from '../../utils/format';
 import { CliBrandIcon } from '../common/CliBrandIcon';
+import { Badge, StatusDot } from '../ui/badge';
+import { Button } from '../ui/button';
+import { Tooltip } from '../ui/tooltip';
 import { PaneFocusOwl, type PaneOwlMood } from './PaneFocusOwl';
 import { PANE_HEADER_HEIGHT_REM, PANE_STATUS_DETAIL_HEIGHT_REM } from './splitLayout';
 import { TerminalView } from './TerminalView';
@@ -93,9 +96,9 @@ function DraftShieldBadge({
   if (!deferred) return null;
 
   return (
-    <span
+    <Badge
+      tone="warn"
       data-testid={`pane-shield-${paneId}`}
-      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-amber-500/30 bg-amber-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium text-amber-700 dark:text-amber-300"
       title={t('panes.card.draftShieldTitle')}
       aria-label={
         remainingSec > 0
@@ -103,11 +106,11 @@ function DraftShieldBadge({
           : t('panes.card.draftShieldDeferredAria')
       }
     >
-      <Shield className="h-2.5 w-2.5 shrink-0" />
+      <Shield aria-hidden="true" />
       <span className="font-mono-code tabular-nums">
         {remainingSec > 0 ? `${remainingSec}s` : t('panes.card.draftShieldDeferredBadge')}
       </span>
-    </span>
+    </Badge>
   );
 }
 
@@ -119,8 +122,9 @@ function getPathBasename(rawPath?: string | null): string {
   return segments[segments.length - 1] || cleaned;
 }
 
-const PANE_ACTION_CLASS =
-  'focus-ring inline-flex shrink-0 cursor-pointer items-center justify-center rounded p-0.5 text-[var(--text-muted)] transition disabled:cursor-wait disabled:opacity-50 @[9rem]:p-1';
+// 状态条里的快捷键：条高 24，放不下 24 高的 Button sm，先保留紧凑写法（见汇报）
+const DETAIL_ACTION_CLASS =
+  'focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-sm border border-current/25 bg-[var(--bg-surface)]/80 px-1.5 transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-surface)]';
 
 const DETAIL_QUICK_KEYS = [
   { id: 'enter', label: 'Enter', sequence: '\r', titleKey: 'panes.card.sendEnterTitle' },
@@ -130,6 +134,42 @@ const DETAIL_QUICK_KEYS = [
 
 export function hasPaneStatusDetail(runtime?: PaneRuntimeState): boolean {
   return runtime?.status === 'waiting_input' || runtime?.status === 'blocked';
+}
+
+/** 窗格标题栏的图标按钮：Button sm 只放图标，说明放 Tooltip；点击不冒泡到卡片的聚焦逻辑。 */
+function PaneActionButton({
+  testId,
+  label,
+  variant = 'secondary',
+  disabled,
+  onClick,
+  children,
+}: {
+  testId: string;
+  label: string;
+  variant?: 'secondary' | 'danger';
+  disabled?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Tooltip content={label}>
+      <Button
+        variant={variant}
+        size="sm"
+        iconOnly
+        data-testid={testId}
+        aria-label={label}
+        disabled={disabled}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClick();
+        }}
+      >
+        {children}
+      </Button>
+    </Tooltip>
+  );
 }
 
 export interface PaneCardProps {
@@ -282,7 +322,7 @@ export function PaneCard({
       : '';
 
   const headerActionsReveal =
-    'flex shrink-0 items-center transition-opacity duration-150 motion-reduce:transition-none @[9rem]:gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100';
+    'flex shrink-0 items-center gap-0.5 transition-opacity duration-150 ease-[var(--ease)] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100';
   // 单窗格和分屏用同一套卡片：圆角描边，焦点窗格描强调色并挂猫头鹰
   const headerMutedDeemphasis = !isFocused;
   const showUnfocusedVeil = !isFocused && !isMaximized;
@@ -298,8 +338,8 @@ export function PaneCard({
 
   const stripTintClass =
     status === 'blocked'
-      ? 'border-l-rose-500 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-      : 'border-l-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300';
+      ? 'border-l-[var(--danger-dot)] bg-[var(--danger-bg)] text-[var(--danger-fg)]'
+      : 'border-l-[var(--warn-dot)] bg-[var(--warn-bg)] text-[var(--warn-fg)]';
 
   return (
     <section
@@ -312,7 +352,7 @@ export function PaneCard({
         if (!isFocused) onFocus();
       }}
       style={{ anchorName: owlAnchorName }}
-      className={`@container group flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-terminal)] transition-colors ${
+      className={`@container group flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-terminal)] transition-colors duration-150 ease-[var(--ease)] ${
         isFocused
           ? 'rounded-lg border border-[var(--accent-fg)]/85 forced-colors:border-[Highlight] forced-colors:outline forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]'
           : 'rounded-lg border border-[var(--border-subtle)]/65 forced-colors:border-[CanvasText]'
@@ -336,15 +376,16 @@ export function PaneCard({
       >
         {/* Left: Status dot + Name + Quiet adapter/model + Optional Lock + Wide-only dir */}
         <div className="flex min-w-[min(4.5rem,42%)] flex-1 items-center gap-1 overflow-hidden @[9rem]:gap-1.5">
+          {/* 窗格状态的点与文字从 PANE_STATUS_META 取（含运行中的呼吸动画），它还没有 tone，暂不换 StatusDot */}
           <span
-            className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`}
+            className={`size-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`}
             aria-hidden="true"
           />
 
           <span
             data-testid={`pane-name-${config.id}`}
             title={t('panes.card.nameWithRoleTitle', { name: config.name, role: roleLabel })}
-            className={`min-w-0 max-w-35 truncate text-xs ${
+            className={`min-w-0 max-w-35 truncate text-12 ${
               headerMutedDeemphasis
                 ? 'font-medium text-[var(--text-secondary)]'
                 : isFocused
@@ -356,19 +397,19 @@ export function PaneCard({
           </span>
 
           {hasUnseenDone && (
-            <span
+            <Badge
+              tone="ok"
               data-testid={`pane-unseen-done-${config.id}`}
               title={t('panes.card.unseenDoneTitle')}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-1.5 py-px text-[0.625rem] font-medium text-emerald-700 dark:text-emerald-300"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+              <StatusDot tone="ok" />
               <span>{t('panes.card.unseenDoneBadge')}</span>
-            </span>
+            </Badge>
           )}
 
           <span
             title={config.model ? `${config.adapterId}/${config.model}` : config.adapterId}
-            className="font-mono-code hidden min-w-0 items-center gap-1 truncate text-[0.6875rem] text-[var(--text-muted)] @[23.75rem]:inline-flex"
+            className="font-mono-code hidden min-w-0 items-center gap-1 truncate text-12 text-[var(--text-muted)] @[23.75rem]:inline-flex"
           >
             <CliBrandIcon id={config.adapterId} size="xs" />
             <span className="truncate">
@@ -384,20 +425,20 @@ export function PaneCard({
               title={t('panes.card.readOnlyTitle')}
               aria-label={t('panes.card.readOnlyAria')}
             >
-              <Lock className="h-3 w-3" />
+              <Lock className="size-3" />
             </span>
           )}
 
           {isAutoApprove && (
-            <span
+            <Badge
+              tone="warn"
               data-testid={`pane-auto-approve-badge-${config.id}`}
-              className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/35 bg-amber-500/12 px-1 py-px text-[0.625rem] font-medium text-amber-700 dark:text-amber-300"
               title={t('panes.card.autoApproveTitle')}
               aria-label={t('panes.card.autoApproveAria')}
             >
-              <Zap className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <Zap aria-hidden="true" />
               <span className="hidden @[18rem]:inline">{t('panes.card.autoApproveBadge')}</span>
-            </span>
+            </Badge>
           )}
 
           {!activeTaskId && dirBasename && (
@@ -409,12 +450,12 @@ export function PaneCard({
                   ? t('panes.card.worktreeTitle', { path: effectiveDir })
                   : t('panes.card.directoryTitle', { path: effectiveDir })
               }
-              className="font-mono-code hidden min-w-0 max-w-[150px] shrink items-center gap-1 overflow-hidden text-[0.6875rem] text-[var(--text-muted)] @[31.25rem]:inline-flex"
+              className="font-mono-code hidden min-w-0 max-w-[150px] shrink items-center gap-1 overflow-hidden text-12 text-[var(--text-muted)] @[31.25rem]:inline-flex"
             >
               {isWorktree ? (
-                <GitBranch className="h-3 w-3 shrink-0 text-[var(--accent-fg)]" />
+                <GitBranch className="size-3 shrink-0 text-[var(--accent-fg)]" />
               ) : (
-                <Folder className="h-3 w-3 shrink-0" />
+                <Folder className="size-3 shrink-0" />
               )}
               <span className="truncate">{dirBasename}</span>
             </span>
@@ -439,7 +480,7 @@ export function PaneCard({
                       setActiveView('board');
                     }}
                     title={activeTaskTooltip}
-                    className="inline-flex max-w-[14rem] shrink-0 items-center whitespace-nowrap rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="focus-ring inline-flex max-w-[14rem] shrink-0 cursor-pointer items-center whitespace-nowrap rounded-sm bg-[var(--bg-elevated)] px-1.5 py-0.5 text-12 text-[var(--text-secondary)] transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     <span className="truncate font-mono-code tabular-nums">
                       {activeTaskChipLabel}
@@ -456,13 +497,10 @@ export function PaneCard({
                 />
 
                 {runtime?.stalled && (
-                  <span
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-rose-500/30 bg-rose-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium text-rose-600 dark:text-rose-300"
-                    title={t('panes.card.stalledTitle')}
-                  >
-                    <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                  <Badge tone="danger" title={t('panes.card.stalledTitle')}>
+                    <AlertTriangle aria-hidden="true" />
                     <span>{t('panes.card.stalled')}</span>
-                  </span>
+                  </Badge>
                 )}
 
                 {isRunning && runtime?.needsRestart && (
@@ -485,10 +523,11 @@ export function PaneCard({
                         ? t('panes.card.needsRestartWorkingTitle')
                         : t('panes.card.needsRestartTitle')
                     }
-                    className="focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded border border-amber-500/35 bg-amber-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium leading-tight text-amber-700 transition hover:bg-amber-500/20 disabled:cursor-wait disabled:opacity-50 dark:text-amber-300"
+                    // Button 没有 warn 配色，先保留 warn 令牌的胶囊按钮（见汇报）
+                    className="focus-ring inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-sm px-1.5 text-12 font-medium text-[var(--warn-fg)] ring-1 ring-inset ring-[var(--warn-border)] bg-[var(--warn-bg)] transition-colors duration-150 ease-[var(--ease)] hover:bg-[color-mix(in_oklab,var(--warn-dot)_20%,transparent)] disabled:cursor-wait disabled:opacity-50"
                   >
                     <RotateCw
-                      className={`h-2.5 w-2.5 shrink-0 ${pendingAction === 'restart' ? 'animate-spin' : ''}`}
+                      className={`size-3 shrink-0 ${pendingAction === 'restart' ? 'animate-spin' : ''}`}
                       aria-hidden="true"
                     />
                     <span className="hidden @[22rem]:inline">
@@ -505,8 +544,9 @@ export function PaneCard({
                 )}
 
                 {isRunning && fitMismatchSize && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="tinted"
+                    size="sm"
                     data-testid={`pane-fit-${config.id}`}
                     title={t('panes.card.fitSizeTitle', {
                       cols: fitMismatchSize.cols,
@@ -518,18 +558,18 @@ export function PaneCard({
                       focusTerminalInput();
                       setFitClaimRequestSeq((n) => n + 1);
                     }}
-                    className="focus-ring font-mono-code tabular-nums inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-tight text-[var(--accent-fg)] transition hover:brightness-110"
+                    className="font-mono-code tabular-nums"
                   >
                     {t('panes.card.fitSize', {
                       cols: fitMismatchSize.cols,
                       rows: fitMismatchSize.rows,
                     })}
-                  </button>
+                  </Button>
                 )}
 
                 <span
                   role="status"
-                  className={`whitespace-nowrap text-right text-[0.6875rem] font-medium ${
+                  className={`whitespace-nowrap text-right text-12 font-medium ${
                     status === 'exited' ? 'text-[var(--text-faint)]' : statusMeta.textClass
                   }`}
                   title={pendingLabel ?? headerTooltip}
@@ -540,111 +580,73 @@ export function PaneCard({
 
               <div data-testid={`pane-header-actions-${config.id}`} className={headerActionsReveal}>
                 {!isRunning ? (
-                  <button
-                    type="button"
-                    data-testid={`pane-start-${config.id}`}
+                  <PaneActionButton
+                    testId={`pane-start-${config.id}`}
+                    label={t('panes.card.startTitle')}
                     disabled={Boolean(pendingAction)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void paneAction(config.id, 'start');
-                    }}
-                    className={`${PANE_ACTION_CLASS} hover:bg-[var(--accent-soft)] hover:text-[var(--accent-fg)]`}
-                    title={t('panes.card.startTitle')}
+                    onClick={() => void paneAction(config.id, 'start')}
                   >
-                    <Play className="h-3 w-3" />
-                  </button>
+                    <Play />
+                  </PaneActionButton>
                 ) : (
                   <>
-                    <button
-                      type="button"
-                      data-testid={`pane-interrupt-${config.id}`}
+                    <PaneActionButton
+                      testId={`pane-interrupt-${config.id}`}
+                      label={t('panes.card.interruptTitle')}
                       disabled={Boolean(pendingAction)}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void paneAction(config.id, 'interrupt');
-                      }}
-                      className={`${PANE_ACTION_CLASS} hover:bg-amber-500/15 hover:text-amber-600 dark:hover:text-amber-400`}
-                      title={t('panes.card.interruptTitle')}
+                      onClick={() => void paneAction(config.id, 'interrupt')}
                     >
-                      <Zap className="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`pane-stop-${config.id}`}
+                      <Zap />
+                    </PaneActionButton>
+                    <PaneActionButton
+                      testId={`pane-stop-${config.id}`}
+                      label={t('panes.card.stopTitle')}
+                      variant="danger"
                       disabled={Boolean(pendingAction)}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void paneAction(config.id, 'stop');
-                      }}
-                      className={`${PANE_ACTION_CLASS} hover:bg-rose-500/15 hover:text-rose-500`}
-                      title={t('panes.card.stopTitle')}
+                      onClick={() => void paneAction(config.id, 'stop')}
                     >
-                      <Square className="h-3 w-3" />
-                    </button>
+                      <Square />
+                    </PaneActionButton>
                   </>
                 )}
 
-                <button
-                  type="button"
-                  data-testid={`pane-restart-${config.id}`}
+                <PaneActionButton
+                  testId={`pane-restart-${config.id}`}
+                  label={t('panes.card.restartTitle')}
                   disabled={Boolean(pendingAction)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void paneAction(config.id, 'restart');
-                  }}
-                  className={`${PANE_ACTION_CLASS} hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]`}
-                  title={t('panes.card.restartTitle')}
+                  onClick={() => void paneAction(config.id, 'restart')}
                 >
-                  <RotateCw className="h-3 w-3" />
-                </button>
+                  <RotateCw />
+                </PaneActionButton>
 
-                <button
-                  type="button"
-                  data-testid={`pane-search-${config.id}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
+                <PaneActionButton
+                  testId={`pane-search-${config.id}`}
+                  label={t('panes.card.searchTitle')}
+                  onClick={() => {
                     if (!isFocused) onFocus();
                     setSearchRequestSeq((n) => n + 1);
                   }}
-                  className={`${PANE_ACTION_CLASS} hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]`}
-                  title={t('panes.card.searchTitle')}
                 >
-                  <Search className="h-3 w-3" />
-                </button>
+                  <Search />
+                </PaneActionButton>
 
                 {isCompareCompanion && onCloseCompare ? (
-                  <button
-                    type="button"
-                    data-testid={`pane-close-compare-${config.id}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onCloseCompare();
-                    }}
-                    className={`${PANE_ACTION_CLASS} hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]`}
-                    title={t('topbar.compareExitTitle')}
+                  <PaneActionButton
+                    testId={`pane-close-compare-${config.id}`}
+                    label={t('topbar.compareExitTitle')}
+                    onClick={onCloseCompare}
                   >
-                    <X className="h-3 w-3" />
-                  </button>
+                    <X />
+                  </PaneActionButton>
                 ) : (
                   canZoom && (
-                    <button
-                      type="button"
-                      data-testid={`pane-maximize-${config.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleMaximizePane(config.id);
-                      }}
-                      className={`${PANE_ACTION_CLASS} hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]`}
-                      title={
-                        isMaximized ? t('panes.card.restoreTitle') : t('panes.card.maximizeTitle')
-                      }
+                    <PaneActionButton
+                      testId={`pane-maximize-${config.id}`}
+                      label={isMaximized ? t('panes.card.restoreTitle') : t('panes.card.maximizeTitle')}
+                      onClick={() => toggleMaximizePane(config.id)}
                     >
-                      {isMaximized ? (
-                        <Minimize2 className="h-3 w-3" />
-                      ) : (
-                        <Maximize2 className="h-3 w-3" />
-                      )}
-                    </button>
+                      {isMaximized ? <Minimize2 /> : <Maximize2 />}
+                    </PaneActionButton>
                   )
                 )}
               </div>
@@ -677,8 +679,8 @@ export function PaneCard({
             onClick={() => setDetailExpanded((prev) => !prev)}
             className={
               detailExpanded
-                ? 'absolute inset-x-0 top-0 z-20 max-h-full cursor-pointer overflow-y-auto overscroll-contain border-b border-b-[var(--border-subtle)] bg-[var(--bg-surface)] text-[0.6875rem] shadow-md'
-                : `flex h-[var(--pane-status-detail-h)] shrink-0 cursor-pointer flex-row items-center justify-between gap-2 border-b border-b-[var(--border-subtle)] border-l-2 px-1.5 text-[0.6875rem] @[22rem]:px-2.5 ${stripTintClass}`
+                ? 'absolute inset-x-0 top-0 z-10 max-h-full cursor-pointer overflow-y-auto overscroll-contain border-b border-b-[var(--border-subtle)] bg-[var(--bg-surface)] text-12 shadow-[var(--shadow-pop)]'
+                : `flex h-[var(--pane-status-detail-h)] shrink-0 cursor-pointer flex-row items-center justify-between gap-2 border-b border-b-[var(--border-subtle)] border-l-2 px-1.5 text-12 @[22rem]:px-2.5 ${stripTintClass}`
             }
           >
             <div
@@ -703,13 +705,14 @@ export function PaneCard({
                   e.stopPropagation();
                   setDetailExpanded((prev) => !prev);
                 }}
-                className={`focus-ring flex w-full min-w-0 max-w-full gap-1.5 rounded text-left ${
+                className={`focus-ring flex w-full min-w-0 max-w-full cursor-pointer gap-1.5 rounded-sm text-left ${
                   detailExpanded ? 'items-start' : 'flex-1 items-center'
                 }`}
               >
                 <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    detailExpanded ? 'mt-1' : ''
+                  aria-hidden="true"
+                  className={`size-1.5 shrink-0 rounded-full ${
+                    detailExpanded ? 'mt-1.5' : ''
                   } ${statusMeta.dotClass}`}
                 />
                 <span
@@ -723,9 +726,9 @@ export function PaneCard({
                   {displayStatusDetail}
                 </span>
                 {detailExpanded ? (
-                  <ChevronUp className="mt-0.5 h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+                  <ChevronUp className="mt-0.5 size-3 shrink-0 opacity-75" aria-hidden="true" />
                 ) : (
-                  <ChevronDown className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+                  <ChevronDown className="size-3 shrink-0 opacity-75" aria-hidden="true" />
                 )}
               </button>
 
@@ -747,7 +750,7 @@ export function PaneCard({
                     e.stopPropagation();
                     focusTerminalInput();
                   }}
-                  className="focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center rounded border border-current/25 bg-[var(--bg-surface)]/80 px-1.5 py-px text-[0.625rem] font-medium leading-tight transition hover:bg-[var(--bg-surface)]"
+                  className={`${DETAIL_ACTION_CLASS} text-12`}
                 >
                   {t('panes.card.focusInput')}
                 </button>
@@ -761,7 +764,7 @@ export function PaneCard({
                       e.stopPropagation();
                       wsClient.sendInput(config.id, keySpec.sequence, true);
                     }}
-                    className="font-mono-code focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center rounded border border-current/25 bg-[var(--bg-surface)]/80 px-1.5 py-px text-[0.625rem] font-medium leading-tight transition hover:bg-[var(--bg-surface)]"
+                    className={`${DETAIL_ACTION_CLASS} font-mono-code text-11`}
                   >
                     {keySpec.label}
                   </button>
@@ -792,7 +795,7 @@ export function PaneCard({
           <div
             data-testid={`pane-unfocused-veil-${config.id}`}
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-[5] bg-[var(--bg-app)]/28 transition-opacity duration-150 motion-reduce:transition-none forced-colors:hidden"
+            className="pointer-events-none absolute inset-0 z-[5] bg-[var(--bg-app)]/28 transition-opacity duration-150 ease-[var(--ease)] forced-colors:hidden"
           />
         )}
 
@@ -807,8 +810,8 @@ export function PaneCard({
               className="pane-empty-card pointer-events-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 shadow-[var(--shadow-card)] backdrop-blur-xs"
             >
               <div className="pane-empty-meta">
-                <span className="pane-empty-stopped-pill inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-elevated)]/80 px-2.5 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)]">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-faint)]" aria-hidden="true" />
+                <Badge className="pane-empty-stopped-pill">
+                  <StatusDot />
                   <span>
                     {t('panes.card.paneStopped')}
                     {runtime?.exitCode !== undefined && runtime.exitCode !== null ? (
@@ -818,11 +821,11 @@ export function PaneCard({
                       </span>
                     ) : null}
                   </span>
-                </span>
-                <div className="pane-empty-name text-[0.875rem] font-semibold text-[var(--text-primary)]">
+                </Badge>
+                <div className="pane-empty-name text-14 font-semibold text-[var(--text-primary)]">
                   {config.name}
                 </div>
-                <div className="pane-empty-role font-mono-code flex flex-wrap items-center justify-center gap-1.5 text-[0.6875rem] text-[var(--text-muted)]">
+                <div className="pane-empty-role font-mono-code flex flex-wrap items-center justify-center gap-1.5 text-12 text-[var(--text-muted)]">
                   {showDistinctRoleLabel && (
                     <>
                       <span>{roleLabel}</span>
@@ -841,9 +844,9 @@ export function PaneCard({
                       <span aria-hidden="true" className="opacity-50">·</span>
                       <span className="inline-flex items-center gap-1 text-[var(--text-faint)]">
                         {isWorktree ? (
-                          <GitBranch className="h-3 w-3 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
+                          <GitBranch className="size-3 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
                         ) : (
-                          <Folder className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <Folder className="size-3 shrink-0" aria-hidden="true" />
                         )}
                         <span className="max-w-[9rem] truncate">{dirBasename}</span>
                       </span>
@@ -851,8 +854,9 @@ export function PaneCard({
                   )}
                 </div>
               </div>
-              <button
-                type="button"
+              <Button
+                variant="tinted"
+                size="md"
                 data-testid={`pane-empty-start-${config.id}`}
                 disabled={Boolean(pendingAction)}
                 title={`${config.name} (${roleLabel}) — ${t('panes.card.startSession')}`}
@@ -860,11 +864,11 @@ export function PaneCard({
                   e.stopPropagation();
                   void paneAction(config.id, 'start');
                 }}
-                className="pane-empty-cta focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] pl-3 pr-3.5 py-1.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:cursor-wait disabled:opacity-60"
+                className="max-w-full"
               >
-                <Play className="h-3 w-3 shrink-0 translate-x-[0.5px]" aria-hidden="true" />
+                <Play aria-hidden="true" />
                 <span className="truncate">{pendingLabel ?? t('panes.card.startSession')}</span>
-              </button>
+              </Button>
             </div>
           </div>
         )}
@@ -872,7 +876,7 @@ export function PaneCard({
         {!isRunning && hasTerminalOutput && (
           <div
             data-testid={`pane-stopped-banner-${config.id}`}
-            className="pointer-events-auto absolute bottom-3 left-3 z-10 flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 text-xs shadow-lg backdrop-blur-xs"
+            className="pointer-events-auto absolute bottom-3 left-3 z-10 flex items-center gap-2 rounded-lg bg-[var(--bg-surface)]/95 px-2.5 py-1.5 text-12 shadow-[var(--shadow-pop)] backdrop-blur-xs forced-colors:border forced-colors:border-[CanvasText]"
           >
             <span className="whitespace-nowrap text-[var(--text-secondary)]">
               {t('panes.card.paneStopped')}
@@ -885,19 +889,19 @@ export function PaneCard({
                 ''
               )}
             </span>
-            <button
-              type="button"
+            <Button
+              variant="tinted"
+              size="sm"
               data-testid={`pane-stopped-start-${config.id}`}
               disabled={Boolean(pendingAction)}
               onClick={(e) => {
                 e.stopPropagation();
                 void paneAction(config.id, 'start');
               }}
-              className="focus-ring inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2 py-0.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110 disabled:cursor-wait disabled:opacity-60"
             >
-              <Play className="h-2.5 w-2.5" aria-hidden="true" />
+              <Play aria-hidden="true" />
               <span>{pendingLabel ?? t('panes.card.start')}</span>
-            </button>
+            </Button>
           </div>
         )}
       </div>

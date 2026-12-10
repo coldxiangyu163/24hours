@@ -4,14 +4,10 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   // BoardView toolbar & filters
   'board.search.placeholder': '筛选任务…',
   'board.search.aria': '筛选任务',
-  'board.search.clearAria': '清空搜索词',
-  'board.filter.priorityAria': '按优先级筛选',
-  'board.filter.assigneeAria': '按负责窗格筛选',
   'board.filter.unassigned': '未指派',
   'board.filter.sourceLabel': '来源',
   'board.filter.sourceAria': '按任务来源筛选',
   'board.filter.statusLabel': '状态',
-  'board.filter.statusAria': '按任务状态筛选',
   'board.filter.activeSourceChip': '来源：{value}',
   'board.filter.activeStatusChip': '状态：{value}',
   'board.filter.activePriorityChip': '优先级：{value}',
@@ -129,7 +125,6 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.field.labels': '标签',
 
   // NewTaskModal
-  'board.newTaskModal.closeAria': '关闭新建任务弹窗',
   'board.newTaskModal.titleHint': '可选 — 留空时自动截取描述首行作为标题。',
   'board.newTaskModal.titleOptionalTag': '可选',
   'board.newTaskModal.titlePlaceholder': '留空时自动截取描述首行作为标题',
@@ -402,9 +397,6 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.merge.files.binary': '二进制',
   'board.merge.options.button': '合并选项',
   'board.merge.options.strategy': '合并策略',
-  'board.merge.options.strategyMerge': '保留合并提交',
-  'board.merge.options.strategyFfOnly': '仅快进合并',
-  'board.merge.options.strategySquash': '压缩为单条提交',
   'board.merge.options.strategyShortMerge': '合并提交',
   'board.merge.options.strategyShortFfOnly': '仅快进',
   'board.merge.options.strategyShortSquash': '压缩合并',

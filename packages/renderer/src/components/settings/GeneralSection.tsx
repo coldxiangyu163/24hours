@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronRight, Keyboard, Minus, Moon, Plus, Sun } from 'lucide-react';
+import { Check, ChevronRight, Keyboard, Moon, Sun } from 'lucide-react';
 import { APP_VERSION } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import {
@@ -28,21 +28,21 @@ import {
   type FontPreset,
 } from '../../utils/fonts';
 import { FontPicker } from '../common/FontPicker';
+import { Button } from '../ui/button';
+import { Field } from '../ui/field';
+import { PageHeader } from '../ui/page-header';
+import { SegmentedControl, type SegmentedOption } from '../ui/segmented-control';
+import { Stepper } from '../ui/stepper';
 import { Switch } from '../ui/switch';
 import { THEME_GROUPS, ThemePreview } from '../common/ThemePreview';
 import { SoftwareUpdateSection } from './SoftwareUpdateSection';
 import {
-  getSegmentClass,
-  segmentedTrackClass,
-  settingsButtonClass,
   settingsCardClass,
   settingsHeadingClass,
   settingsHintClass,
   settingsLabelClass,
   settingsPageClass,
   settingsRowBoxClass,
-  stepperGroupClass,
-  stepperValueClass,
 } from './settingsStyles';
 
 interface TypographyRowProps {
@@ -95,11 +95,28 @@ type TypographySize =
       onReset: () => void;
     };
 
-const fontSizeButtonClass =
-  'focus-ring-inset inline-flex h-full w-8 shrink-0 cursor-pointer items-center justify-center text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40';
+// 排版卡片里的行有字体、字号、重置几个控件，窄容器里要换行；Field 的 row 版式不换行，所以这几行用设置页自己的版式
+const typographyRowClass = `flex flex-col gap-2.5 ${settingsRowBoxClass} @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-6`;
+const typographyControlsClass =
+  'flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap';
+const typographyResetsClass = 'order-2 flex w-full shrink-0 items-center justify-end gap-2 @[40rem]:order-1 @[40rem]:w-auto';
 
-const typographyResetButtonClass =
-  'focus-ring inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md px-2 text-xs font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] pointer-coarse:min-h-11';
+/** 重置后焦点留在控件上，不落到消失的重置按钮：分段选项按值找，步进器按加减键找。 */
+function focusWithin(container: HTMLElement | null, selector: string) {
+  container?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+}
+
+const FONT_WEIGHT_OPTIONS: readonly { value: TerminalFontWeightPreference; label?: string }[] = [
+  { value: 'auto' },
+  { value: 400, label: '400' },
+  { value: 500, label: '500' },
+  { value: 600, label: '600' },
+];
+const MIN_CONTRAST_OPTIONS: readonly { value: TerminalMinimumContrastRatio; label?: string }[] = [
+  { value: 1 },
+  { value: 4.5, label: '4.5' },
+  { value: 7, label: '7' },
+];
 
 function TypographyRow({
   kind,
@@ -120,9 +137,7 @@ function TypographyRow({
 }: TypographyRowProps) {
   const { t } = useI18n();
   const fontTriggerRef = useRef<HTMLButtonElement>(null);
-  const decreaseRef = useRef<HTMLButtonElement>(null);
-  const increaseRef = useRef<HTMLButtonElement>(null);
-  const levelsRef = useRef<HTMLDivElement>(null);
+  const controlsRef = useRef<HTMLDivElement>(null);
   const isDefaultFont = fontValue.toLowerCase() === defaultFontValue.toLowerCase();
   const isDefaultSize = size.control === 'levels' ? size.value === size.defaultValue : !size.custom;
   const hasResets = !isDefaultFont || !isDefaultSize;
@@ -130,60 +145,47 @@ function TypographyRow({
   const resetSize = () => {
     size.onReset();
     // 重置后焦点留在字号控件上，不落到消失的重置按钮
-    if (size.control === 'levels') {
-      levelsRef.current
-        ?.querySelector<HTMLButtonElement>(`[data-ui-font-size="${size.defaultValue}"]`)
-        ?.focus({ preventScroll: true });
-    } else {
-      (size.value <= size.min ? increaseRef : decreaseRef).current?.focus();
-    }
+    focusWithin(
+      controlsRef.current,
+      size.control === 'levels'
+        ? `[role="radio"][data-value="${size.defaultValue}"]`
+        : `[data-step="${size.value <= size.min ? 'increment' : 'decrement'}"]`,
+    );
   };
 
   return (
-    <div
-      data-testid={`${fontTestId}-row`}
-      className={`flex flex-col gap-2.5 ${settingsRowBoxClass} @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-6`}
-    >
+    <div data-testid={`${fontTestId}-row`} className={typographyRowClass}>
       <div className="min-w-0 flex-1">
         <div className={settingsLabelClass}>{label}</div>
         <p className={settingsHintClass}>{hint}</p>
       </div>
 
-      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap">
+      <div className={typographyControlsClass}>
         {hasResets && (
-          <div
-            data-testid={`${fontTestId}-resets`}
-            className="order-2 flex w-full shrink-0 items-center justify-end gap-0.5 @[40rem]:order-1 @[40rem]:w-auto"
-          >
+          <div data-testid={`${fontTestId}-resets`} className={typographyResetsClass}>
             {!isDefaultFont && (
-              <button
-                type="button"
+              <Button
+                size="lg"
                 data-testid={`${fontTestId}-reset`}
                 onClick={() => {
                   onResetFont();
                   fontTriggerRef.current?.focus({ preventScroll: true });
                 }}
                 aria-label={fontResetAriaLabel}
-                className={typographyResetButtonClass}
               >
                 {t('settings.general.resetFont')}
-              </button>
+              </Button>
             )}
             {!isDefaultSize && (
-              <button
-                type="button"
-                data-testid={`${size.testId}-reset`}
-                onClick={resetSize}
-                aria-label={size.resetAriaLabel}
-                className={typographyResetButtonClass}
-              >
+              <Button size="lg" data-testid={`${size.testId}-reset`} onClick={resetSize} aria-label={size.resetAriaLabel}>
                 {size.control === 'levels' ? t('settings.general.resetFontSize') : size.resetLabel}
-              </button>
+              </Button>
             )}
           </div>
         )}
 
         <div
+          ref={controlsRef}
           data-testid={`${fontTestId}-controls`}
           className="order-1 flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto sm:shrink-0 sm:flex-nowrap @[40rem]:order-2"
         >
@@ -202,64 +204,26 @@ function TypographyRow({
           />
 
           {size.control === 'levels' ? (
-            <div
-              ref={levelsRef}
-              role="group"
+            <SegmentedControl
+              size="lg"
               aria-label={size.label}
               data-testid={`${size.testId}-levels`}
-              className={segmentedTrackClass}
-            >
-              {size.levels.map((level) => (
-                <button
-                  key={level}
-                  type="button"
-                  data-testid={`${size.testId}-${level}`}
-                  data-ui-font-size={level}
-                  aria-pressed={size.value === level}
-                  aria-label={`${level}px`}
-                  onClick={() => size.onSelect(level)}
-                  className={`${getSegmentClass(size.value === level)} min-w-9 justify-center px-2`}
-                >
-                  {level}
-                </button>
-              ))}
-            </div>
+              value={String(size.value)}
+              options={size.levels.map((level) => ({ value: String(level), label: level }))}
+              onChange={(level) => size.onSelect(Number(level))}
+            />
           ) : (
-            <div
-              role="group"
+            <Stepper
               aria-label={size.label}
-              className={stepperGroupClass}
-            >
-              <button
-                type="button"
-                data-testid={`${size.testId}-decrease`}
-                ref={decreaseRef}
-                disabled={size.value <= size.min}
-                onClick={() => size.onAdjust(-1)}
-                aria-label={size.decreaseLabel}
-                className={fontSizeButtonClass}
-              >
-                <Minus className="size-3.5" aria-hidden="true" />
-              </button>
-              <output
-                data-testid={`${size.testId}-value`}
-                aria-label={size.label}
-                className={stepperValueClass}
-              >
-                {size.value}px
-              </output>
-              <button
-                type="button"
-                data-testid={`${size.testId}-increase`}
-                ref={increaseRef}
-                disabled={size.value >= size.max}
-                onClick={() => size.onAdjust(1)}
-                aria-label={size.increaseLabel}
-                className={fontSizeButtonClass}
-              >
-                <Plus className="size-3.5" aria-hidden="true" />
-              </button>
-            </div>
+              data-testid={size.testId}
+              value={size.value}
+              min={size.min}
+              max={size.max}
+              format={(value) => `${value}px`}
+              decrementLabel={size.decreaseLabel}
+              incrementLabel={size.increaseLabel}
+              onChange={(next) => size.onAdjust(next - size.value)}
+            />
           )}
         </div>
       </div>
@@ -306,10 +270,9 @@ export function GeneralSection() {
   const setShortcutsModalOpen = useAppStore((s) => s.setShortcutsModalOpen);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const lineHeightDecreaseRef = useRef<HTMLButtonElement>(null);
-  const lineHeightIncreaseRef = useRef<HTMLButtonElement>(null);
-  const fontWeightAutoRef = useRef<HTMLButtonElement>(null);
-  const minContrastOffRef = useRef<HTMLButtonElement>(null);
+  const lineHeightControlsRef = useRef<HTMLDivElement>(null);
+  const fontWeightControlsRef = useRef<HTMLDivElement>(null);
+  const minContrastControlsRef = useRef<HTMLDivElement>(null);
 
   const hasDesktopPrefsBridge = Boolean(
     typeof window !== 'undefined' && window.twentyFourHours?.getDesktopPreferences,
@@ -504,55 +467,43 @@ export function GeneralSection() {
     ? `${t('settings.general.summaryRenderer', { mode: rendererLabel })} · ${traySleepSummary}`
     : t('settings.general.summaryRenderer', { mode: rendererLabel });
 
+  const localeOptions: readonly SegmentedOption<'zh-CN' | 'en'>[] = [
+    { value: 'zh-CN', label: '中文' },
+    { value: 'en', label: 'English' },
+  ];
+  const rendererOptions: readonly SegmentedOption<TerminalRendererMode>[] = [
+    { value: 'auto', label: t('settings.general.terminalRendererAuto') },
+    { value: 'webgl', label: t('settings.general.terminalRendererWebgl') },
+    { value: 'dom', label: t('settings.general.terminalRendererDom') },
+  ];
+
   // 内容最宽 760，在设置内容区里居中；分组之间空 36（照 AffectUI 设置页）
   return (
     <section id="settings-general" data-testid="general-section" className={`${settingsPageClass} space-y-9 pb-8`}>
-      <div>
-        <h3 className="text-xl font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
-          {t('settings.tab.general')}
-        </h3>
-        <p className="mt-1 text-13 text-[var(--text-secondary)]">{t('settings.general.subtitle')}</p>
-      </div>
+      <PageHeader title={t('settings.tab.general')} subtitle={t('settings.general.subtitle')} />
 
       {hasDesktopUpdateBridge && <SoftwareUpdateSection />}
 
       {/* Card 1: Appearance & Language */}
       <div className="space-y-3">
-        <h4 className={settingsHeadingClass}>
+        <h2 className={settingsHeadingClass}>
           {t('settings.general.appearanceLanguage')}
-        </h4>
+        </h2>
         <div className={settingsCardClass}>
-          {/* Language */}
-          <div className={`flex flex-wrap items-center justify-between gap-4 ${settingsRowBoxClass} sm:flex-nowrap`}>
-            <div className="min-w-0">
-              <div className={settingsLabelClass}>
-                {t('settings.general.language')}
-              </div>
-              <p className={settingsHintClass}>
-                {t('settings.general.languageHint')}
-              </p>
-            </div>
-            <div className={segmentedTrackClass} role="group" aria-label={t('settings.general.language')}>
-              <button
-                type="button"
-                data-testid="locale-switch-zh"
-                aria-pressed={locale === 'zh-CN'}
-                onClick={() => setLocale('zh-CN')}
-                className={getSegmentClass(locale === 'zh-CN')}
-              >
-                中文
-              </button>
-              <button
-                type="button"
-                data-testid="locale-switch-en"
-                aria-pressed={locale === 'en'}
-                onClick={() => setLocale('en')}
-                className={getSegmentClass(locale === 'en')}
-              >
-                English
-              </button>
-            </div>
-          </div>
+          <Field
+            layout="row"
+            label={t('settings.general.language')}
+            description={t('settings.general.languageHint')}
+            className={settingsRowBoxClass}
+          >
+            <SegmentedControl
+              size="lg"
+              data-testid="locale-switch"
+              value={locale}
+              options={localeOptions}
+              onChange={setLocale}
+            />
+          </Field>
 
           {/* Theme：深色、浅色上下两组，各自三列；选中用中性的描边加对勾，蓝色只留给键盘焦点 */}
           <div className="@container py-3.5 pl-4 pr-3">
@@ -565,7 +516,7 @@ export function GeneralSection() {
             <div role="group" aria-label={t('settings.general.theme')} className="mt-4 space-y-4">
               {THEME_GROUPS.map(({ appearance, labelKey, presets }) => (
                 <fieldset key={appearance} className="min-w-0">
-                  <legend className="mb-2 flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                  <legend className="mb-2 flex items-center gap-1.5 text-12 text-[var(--text-muted)]">
                     {appearance === 'dark' ? <Moon className="size-3.5" aria-hidden="true" /> : <Sun className="size-3.5" aria-hidden="true" />}
                     {t(labelKey)}
                   </legend>
@@ -579,10 +530,10 @@ export function GeneralSection() {
                           data-testid={`theme-switch-${preset.id}`}
                           aria-pressed={active}
                           onClick={() => setThemePreset(preset.id)}
-                          className={`focus-ring flex min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg p-1 text-left transition ${
+                          className={`focus-ring flex min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg p-1 text-left transition-[background-color,box-shadow] duration-150 ease-[var(--ease)] ${
                             active
-                              ? 'bg-[var(--bg-elevated)] ring-1 ring-[var(--text-primary)]'
-                              : 'ring-[0.5px] ring-[var(--border-default)] hover:bg-[var(--bg-elevated)]'
+                              ? 'bg-[var(--bg-selected)] ring-1 ring-[var(--text-primary)]'
+                              : 'ring-[0.5px] ring-[var(--border-default)] hover:bg-[var(--bg-hover)]'
                           }`}
                         >
                           <ThemePreview preset={preset} />
@@ -603,9 +554,9 @@ export function GeneralSection() {
 
       {/* Card 2: Typography */}
       <div data-testid="typography-section" className="space-y-3">
-        <h4 className={settingsHeadingClass}>
+        <h2 className={settingsHeadingClass}>
           {t('settings.general.typography')}
-        </h4>
+        </h2>
         <div
           data-testid="typography-card"
           className={`@container ${settingsCardClass}`}
@@ -678,10 +629,7 @@ export function GeneralSection() {
           />
 
           {/* Terminal Line Height */}
-          <div
-            data-testid="terminal-line-height-row"
-            className={`flex flex-col gap-2.5 ${settingsRowBoxClass} @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-6`}
-          >
+          <div data-testid="terminal-line-height-row" className={typographyRowClass}>
             <div className="min-w-0 flex-1">
               <div className={settingsLabelClass}>
                 {t('settings.general.terminalLineHeight')}
@@ -694,72 +642,43 @@ export function GeneralSection() {
                 })}
               </p>
             </div>
-            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap">
+            <div ref={lineHeightControlsRef} className={typographyControlsClass}>
               {terminalLineHeight !== DEFAULT_TERMINAL_LINE_HEIGHT && (
-                <div
-                  data-testid="terminal-line-height-resets"
-                  className="order-2 flex w-full shrink-0 items-center justify-end @[40rem]:order-1 @[40rem]:w-auto"
-                >
-                  <button
-                    type="button"
+                <div data-testid="terminal-line-height-resets" className={typographyResetsClass}>
+                  <Button
+                    size="lg"
                     data-testid="terminal-line-height-reset"
                     onClick={() => {
-                      (terminalLineHeight <= MIN_TERMINAL_LINE_HEIGHT
-                        ? lineHeightIncreaseRef
-                        : lineHeightDecreaseRef
-                      ).current?.focus();
+                      focusWithin(
+                        lineHeightControlsRef.current,
+                        `[data-step="${terminalLineHeight <= MIN_TERMINAL_LINE_HEIGHT ? 'increment' : 'decrement'}"]`,
+                      );
                       resetTerminalLineHeight();
                     }}
                     aria-label={t('settings.general.resetTerminalLineHeight')}
-                    className={typographyResetButtonClass}
                   >
                     {t('settings.general.resetLineHeight')}
-                  </button>
+                  </Button>
                 </div>
               )}
-              <div
-                role="group"
+              <Stepper
                 aria-label={t('settings.general.terminalLineHeight')}
-                className={`order-1 ${stepperGroupClass} @[40rem]:order-2`}
-              >
-                <button
-                  type="button"
-                  data-testid="terminal-line-height-decrease"
-                  ref={lineHeightDecreaseRef}
-                  disabled={terminalLineHeight <= MIN_TERMINAL_LINE_HEIGHT}
-                  onClick={() => adjustTerminalLineHeight(-TERMINAL_LINE_HEIGHT_STEP)}
-                  aria-label={t('settings.general.decreaseTerminalLineHeight')}
-                  className={fontSizeButtonClass}
-                >
-                  <Minus className="size-3.5" aria-hidden="true" />
-                </button>
-                <output
-                  data-testid="terminal-line-height-value"
-                  aria-label={t('settings.general.terminalLineHeight')}
-                  className={stepperValueClass}
-                >
-                  {terminalLineHeight.toFixed(2)}
-                </output>
-                <button
-                  type="button"
-                  data-testid="terminal-line-height-increase"
-                  ref={lineHeightIncreaseRef}
-                  disabled={terminalLineHeight >= MAX_TERMINAL_LINE_HEIGHT}
-                  onClick={() => adjustTerminalLineHeight(TERMINAL_LINE_HEIGHT_STEP)}
-                  aria-label={t('settings.general.increaseTerminalLineHeight')}
-                  className={fontSizeButtonClass}
-                >
-                  <Plus className="size-3.5" aria-hidden="true" />
-                </button>
-              </div>
+                data-testid="terminal-line-height"
+                className="order-1 @[40rem]:order-2"
+                value={terminalLineHeight}
+                min={MIN_TERMINAL_LINE_HEIGHT}
+                max={MAX_TERMINAL_LINE_HEIGHT}
+                step={TERMINAL_LINE_HEIGHT_STEP}
+                format={(value) => value.toFixed(2)}
+                decrementLabel={t('settings.general.decreaseTerminalLineHeight')}
+                incrementLabel={t('settings.general.increaseTerminalLineHeight')}
+                onChange={(next) => adjustTerminalLineHeight(next > terminalLineHeight ? TERMINAL_LINE_HEIGHT_STEP : -TERMINAL_LINE_HEIGHT_STEP)}
+              />
             </div>
           </div>
 
           {/* Terminal Font Weight */}
-          <div
-            data-testid="terminal-font-weight-row"
-            className={`flex flex-col gap-2.5 ${settingsRowBoxClass} @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-6`}
-          >
+          <div data-testid="terminal-font-weight-row" className={typographyRowClass}>
             <div className="min-w-0 flex-1">
               <div className={settingsLabelClass}>
                 {t('settings.general.terminalFontWeight')}
@@ -768,60 +687,39 @@ export function GeneralSection() {
                 {t('settings.general.terminalFontWeightHint')}
               </p>
             </div>
-            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap">
+            <div ref={fontWeightControlsRef} className={typographyControlsClass}>
               {terminalFontWeight !== DEFAULT_TERMINAL_FONT_WEIGHT && (
-                <div
-                  data-testid="terminal-font-weight-resets"
-                  className="order-2 flex w-full shrink-0 items-center justify-end @[40rem]:order-1 @[40rem]:w-auto"
-                >
-                  <button
-                    type="button"
+                <div data-testid="terminal-font-weight-resets" className={typographyResetsClass}>
+                  <Button
+                    size="lg"
                     data-testid="terminal-font-weight-reset"
                     onClick={() => {
-                      fontWeightAutoRef.current?.focus({ preventScroll: true });
+                      focusWithin(fontWeightControlsRef.current, '[role="radio"][data-value="auto"]');
                       resetTerminalFontWeight();
                     }}
                     aria-label={t('settings.general.resetTerminalFontWeight')}
-                    className={typographyResetButtonClass}
                   >
                     {t('settings.general.resetLineHeight')}
-                  </button>
+                  </Button>
                 </div>
               )}
-              <div
-                className={`order-1 @[40rem]:order-2 ${segmentedTrackClass}`}
-                role="group"
+              <SegmentedControl
+                size="lg"
                 aria-label={t('settings.general.terminalFontWeight')}
-              >
-                {(
-                  [
-                    { value: 'auto', label: t('settings.general.terminalFontWeightAuto') },
-                    { value: 400, label: '400' },
-                    { value: 500, label: '500' },
-                    { value: 600, label: '600' },
-                  ] as readonly { value: TerminalFontWeightPreference; label: string }[]
-                ).map((option) => (
-                  <button
-                    key={String(option.value)}
-                    type="button"
-                    ref={option.value === 'auto' ? fontWeightAutoRef : undefined}
-                    data-testid={`terminal-font-weight-${option.value}`}
-                    aria-pressed={terminalFontWeight === option.value}
-                    onClick={() => setTerminalFontWeight(option.value)}
-                    className={getSegmentClass(terminalFontWeight === option.value)}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
+                data-testid="terminal-font-weight"
+                className="order-1 @[40rem]:order-2"
+                value={String(terminalFontWeight)}
+                options={FONT_WEIGHT_OPTIONS.map(({ value, label }) => ({
+                  value: String(value),
+                  label: label ?? t('settings.general.terminalFontWeightAuto'),
+                }))}
+                onChange={(value) => setTerminalFontWeight(value === 'auto' ? 'auto' : (Number(value) as TerminalFontWeightPreference))}
+              />
             </div>
           </div>
 
           {/* Terminal Minimum Contrast Ratio */}
-          <div
-            data-testid="terminal-min-contrast-row"
-            className={`flex flex-col gap-2.5 ${settingsRowBoxClass} @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-6`}
-          >
+          <div data-testid="terminal-min-contrast-row" className={typographyRowClass}>
             <div className="min-w-0 flex-1">
               <div className={settingsLabelClass}>
                 {t('settings.general.terminalMinContrast')}
@@ -830,51 +728,34 @@ export function GeneralSection() {
                 {t('settings.general.terminalMinContrastHint')}
               </p>
             </div>
-            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap">
+            <div ref={minContrastControlsRef} className={typographyControlsClass}>
               {terminalMinContrast !== DEFAULT_TERMINAL_MIN_CONTRAST && (
-                <div
-                  data-testid="terminal-min-contrast-resets"
-                  className="order-2 flex w-full shrink-0 items-center justify-end @[40rem]:order-1 @[40rem]:w-auto"
-                >
-                  <button
-                    type="button"
+                <div data-testid="terminal-min-contrast-resets" className={typographyResetsClass}>
+                  <Button
+                    size="lg"
                     data-testid="terminal-min-contrast-reset"
                     onClick={() => {
-                      minContrastOffRef.current?.focus({ preventScroll: true });
+                      focusWithin(minContrastControlsRef.current, '[role="radio"][data-value="1"]');
                       resetTerminalMinContrast();
                     }}
                     aria-label={t('settings.general.resetTerminalMinContrast')}
-                    className={typographyResetButtonClass}
                   >
                     {t('settings.general.resetLineHeight')}
-                  </button>
+                  </Button>
                 </div>
               )}
-              <div
-                className={`order-1 @[40rem]:order-2 ${segmentedTrackClass}`}
-                role="group"
+              <SegmentedControl
+                size="lg"
                 aria-label={t('settings.general.terminalMinContrast')}
-              >
-                {(
-                  [
-                    { value: 1, label: t('settings.general.terminalMinContrastOff') },
-                    { value: 4.5, label: '4.5' },
-                    { value: 7, label: '7' },
-                  ] as readonly { value: TerminalMinimumContrastRatio; label: string }[]
-                ).map((option) => (
-                  <button
-                    key={String(option.value)}
-                    type="button"
-                    ref={option.value === 1 ? minContrastOffRef : undefined}
-                    data-testid={`terminal-min-contrast-${option.value}`}
-                    aria-pressed={terminalMinContrast === option.value}
-                    onClick={() => setTerminalMinContrast(option.value)}
-                    className={getSegmentClass(terminalMinContrast === option.value)}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
+                data-testid="terminal-min-contrast"
+                className="order-1 @[40rem]:order-2"
+                value={String(terminalMinContrast)}
+                options={MIN_CONTRAST_OPTIONS.map(({ value, label }) => ({
+                  value: String(value),
+                  label: label ?? t('settings.general.terminalMinContrastOff'),
+                }))}
+                onChange={(value) => setTerminalMinContrast(Number(value) as TerminalMinimumContrastRatio)}
+              />
             </div>
           </div>
         </div>
@@ -882,9 +763,9 @@ export function GeneralSection() {
 
       {/* Card 3: Desktop & Shortcuts */}
       <div className="space-y-3">
-        <h4 className={settingsHeadingClass}>
+        <h2 className={settingsHeadingClass}>
           {t('settings.general.desktopShortcuts')}
-        </h4>
+        </h2>
         <div className={settingsCardClass}>
           {hasDesktopPrefsBridge && trayPrefLoading && (
             <p role="status" className={`flex items-center ${settingsRowBoxClass} text-13 text-[var(--text-muted)]`}>{t('settings.general.loadingPreferences')}</p>
@@ -892,56 +773,38 @@ export function GeneralSection() {
           {hasDesktopPrefsBridge && !trayPrefLoading && prefReadFailed && (
             <div className={`flex flex-wrap items-center justify-between gap-3 ${settingsRowBoxClass}`}>
               <p role="alert" className="text-13 text-[var(--text-secondary)]">{t('settings.general.preferencesUnavailable')}</p>
-              <button type="button" className={settingsButtonClass} disabled={trayPrefLoading} onClick={() => setPrefReadAttempt((attempt) => attempt + 1)}>{t('settings.retry')}</button>
+              <Button size="lg" disabled={trayPrefLoading} onClick={() => setPrefReadAttempt((attempt) => attempt + 1)}>{t('settings.retry')}</Button>
             </div>
           )}
           {desktopPrefsReady && (
             <>
-              <div className={`flex items-center justify-between gap-6 ${settingsRowBoxClass}`}>
-                <div className="min-w-0">
-                  <label
-                    htmlFor="tray-close-toggle-input"
-                    className={`cursor-pointer ${settingsLabelClass}`}
-                  >
-                    {t('settings.general.minimizeToTray')}
-                  </label>
-                  <p className={settingsHintClass}>
-                    {t('settings.general.minimizeToTrayHint')}
-                  </p>
-                </div>
-
+              <Field
+                layout="row"
+                label={t('settings.general.minimizeToTray')}
+                description={t('settings.general.minimizeToTrayHint')}
+                className={settingsRowBoxClass}
+              >
                 <Switch
-                  id="tray-close-toggle-input"
                   data-testid="tray-close-toggle"
                   disabled={trayPrefLoading || trayPrefSaving}
                   checked={minimizeToTrayOnClose}
                   onChange={(next) => void handleToggleTrayClose(next)}
-                  aria-label={t('settings.general.minimizeToTray')}
                 />
-              </div>
+              </Field>
 
-              <div className={`flex items-center justify-between gap-6 ${settingsRowBoxClass}`}>
-                <div className="min-w-0">
-                  <label
-                    htmlFor="launch-at-login-toggle-input"
-                    className={`cursor-pointer ${settingsLabelClass}`}
-                  >
-                    {t('settings.general.launchAtLogin')}
-                  </label>
-                  <p className={settingsHintClass}>
-                    {t('settings.general.launchAtLoginHint')}
-                  </p>
-                </div>
-
+              <Field
+                layout="row"
+                label={t('settings.general.launchAtLogin')}
+                description={t('settings.general.launchAtLoginHint')}
+                className={settingsRowBoxClass}
+              >
                 <Switch
-                  id="launch-at-login-toggle-input"
                   data-testid="launch-at-login-toggle"
                   disabled={trayPrefLoading || trayPrefSaving}
                   checked={launchAtLogin}
                   onChange={(next) => void handleToggleLaunchAtLogin(next)}
-                  aria-label={t('settings.general.launchAtLogin')}
                 />
-              </div>
+              </Field>
             </>
           )}
 
@@ -953,7 +816,7 @@ export function GeneralSection() {
                 </span>
                 {/* 版本号是名称旁的补充信息：与说明同号同色，数字等宽，不再套边框 */}
                 {!hasDesktopUpdateBridge && (
-                  <span className="text-xs tabular-nums text-[var(--text-muted)]">
+                  <span className="text-12 tabular-nums text-[var(--text-muted)]">
                     {t('settings.general.version', { version: APP_VERSION })}
                   </span>
                 )}
@@ -963,15 +826,10 @@ export function GeneralSection() {
               </p>
             </div>
 
-            <button
-              type="button"
-              data-testid="open-shortcuts-button"
-              onClick={() => setShortcutsModalOpen(true)}
-              className={settingsButtonClass}
-            >
-              <Keyboard className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+            <Button size="lg" data-testid="open-shortcuts-button" onClick={() => setShortcutsModalOpen(true)}>
+              <Keyboard aria-hidden="true" />
               <span>{t('settings.general.keyboardShortcuts')}</span>
-            </button>
+            </Button>
           </div>
         </div>
       </div>
@@ -984,11 +842,11 @@ export function GeneralSection() {
           aria-expanded={advancedOpen}
           aria-controls="general-advanced-panel"
           onClick={() => setAdvancedOpen((prev) => !prev)}
-          className="focus-ring-inset flex min-h-[3.25rem] w-full cursor-pointer items-center justify-between gap-3 py-2.5 pl-4 pr-3 text-left transition hover:bg-[var(--bg-elevated)]/45"
+          className="focus-ring-inset flex min-h-[3.25rem] w-full cursor-pointer items-center justify-between gap-3 py-2.5 pl-4 pr-3 text-left transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)]"
         >
           <div className="flex min-w-0 items-center gap-2">
             <ChevronRight
-              className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform ${
+              className={`size-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
                 advancedOpen ? 'rotate-90' : ''
               }`}
               aria-hidden="true"
@@ -1013,77 +871,36 @@ export function GeneralSection() {
             data-testid="general-advanced-panel"
             className="[&>*+*]:shadow-[inset_0_0.5px_0_var(--border-default)]"
           >
-            {/* Terminal Renderer */}
-            <div className={`flex flex-wrap items-center justify-between gap-6 ${settingsRowBoxClass} sm:flex-nowrap`}>
-              <div className="min-w-0">
-                <div className={settingsLabelClass}>
-                  {t('settings.general.terminalRenderer')}
-                </div>
-                <p className={settingsHintClass}>
-                  {t('settings.general.terminalRendererHint')}
-                </p>
-              </div>
-              <div
-                className={segmentedTrackClass}
-                role="group"
-                aria-label={t('settings.general.terminalRenderer')}
-              >
-                {(
-                  [
-                    { value: 'auto', labelKey: 'settings.general.terminalRendererAuto' },
-                    { value: 'webgl', labelKey: 'settings.general.terminalRendererWebgl' },
-                    { value: 'dom', labelKey: 'settings.general.terminalRendererDom' },
-                  ] as const satisfies readonly {
-                    value: TerminalRendererMode;
-                    labelKey:
-                      | 'settings.general.terminalRendererAuto'
-                      | 'settings.general.terminalRendererWebgl'
-                      | 'settings.general.terminalRendererDom';
-                  }[]
-                ).map(({ value, labelKey }) => (
-                  <button
-                    key={value}
-                    type="button"
-                    data-testid={`terminal-renderer-${value}`}
-                    aria-pressed={terminalRenderer === value}
-                    onClick={() => setTerminalRenderer(value)}
-                    className={getSegmentClass(terminalRenderer === value)}
-                  >
-                    {t(labelKey)}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <Field
+              layout="row"
+              label={t('settings.general.terminalRenderer')}
+              description={t('settings.general.terminalRendererHint')}
+              className={settingsRowBoxClass}
+            >
+              <SegmentedControl
+                size="lg"
+                data-testid="terminal-renderer"
+                value={terminalRenderer}
+                options={rendererOptions}
+                onChange={setTerminalRenderer}
+              />
+            </Field>
 
             {desktopPrefsReady && (
-              <div
-                className={`flex items-center justify-between gap-6 ${settingsRowBoxClass} transition-opacity ${
-                  minimizeToTrayOnClose ? '' : 'opacity-55'
-                }`}
+              <Field
+                layout="row"
+                label={t('settings.general.suspendInTray')}
+                description={t('settings.general.suspendInTrayHint')}
+                // 关闭「最小化到托盘」时这一行不起作用，整行调淡
+                className={`${settingsRowBoxClass} transition-opacity duration-150 ease-[var(--ease)] ${minimizeToTrayOnClose ? '' : 'opacity-55'}`}
               >
-                <div className="min-w-0">
-                  <label
-                    htmlFor="tray-suspend-toggle-input"
-                    className={`${settingsLabelClass} ${
-                      minimizeToTrayOnClose ? 'cursor-pointer' : 'cursor-not-allowed'
-                    }`}
-                  >
-                    {t('settings.general.suspendInTray')}
-                  </label>
-                  <p className={settingsHintClass}>
-                    {t('settings.general.suspendInTrayHint')}
-                  </p>
-                </div>
-
                 <Switch
-                  id="tray-suspend-toggle-input"
                   data-testid="tray-suspend-toggle"
                   disabled={trayPrefLoading || trayPrefSaving || !minimizeToTrayOnClose}
                   checked={suspendWindowInTray}
                   onChange={(next) => void handleToggleTraySuspend(next)}
-                  aria-label={t('settings.general.suspendInTray')}
                 />
-              </div>
+              </Field>
             )}
           </div>
         )}

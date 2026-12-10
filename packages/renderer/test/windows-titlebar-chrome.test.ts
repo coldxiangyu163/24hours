@@ -361,14 +361,19 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     expect(topBar.querySelector('[data-testid="command-palette-trigger"]')?.closest('.mac-titlebar-no-drag')).not.toBeNull();
     expect(topBar.querySelector('[data-testid="topbar-new-task"]')?.closest('.mac-titlebar-no-drag')).not.toBeNull();
 
-    // Opening dropdown menus keeps overlay-aware right positioning and stays inside no-drag subtree
+    // 小队菜单挂在 body 上、贴着触发键往下开：不在标题栏拖拽区里，也不会压到窗口控制按钮
     act(() => {
       topBar.querySelector<HTMLButtonElement>('[data-testid="topbar-squad-menu-trigger"]')?.click();
     });
-    const squadMenu = topBar.querySelector<HTMLElement>('[data-testid="topbar-squad-menu"]');
+    const squadMenu = document.querySelector<HTMLElement>('[data-testid="topbar-squad-menu"]');
     expect(squadMenu).not.toBeNull();
-    expect(squadMenu?.closest('.mac-titlebar-no-drag')).not.toBeNull();
-    expect(squadMenu?.className).toContain('--win-titlebar-overlay-right');
+    expect(topBar.contains(squadMenu)).toBe(false);
+    expect(squadMenu?.closest('.win-titlebar-drag, .mac-titlebar-drag')).toBeNull();
+    expect(squadMenu?.dataset.align).toBe('end');
+    act(() => {
+      topBar.querySelector<HTMLButtonElement>('[data-testid="topbar-squad-menu-trigger"]')?.click();
+    });
+    expect(document.querySelector('[data-testid="topbar-squad-menu"]')).toBeNull();
 
     // 2. Switching to RTL geometry (titlebar-area-x = 138px) while expanded relocates brand below 40px strip and keeps only collapse button in header
     overlayX = 138;

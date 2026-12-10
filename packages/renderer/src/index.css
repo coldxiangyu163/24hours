@@ -639,24 +639,6 @@ body,
   }
 }
 
-.model-picker-option[aria-selected='true'] {
-  background-color: var(--bg-elevated);
-  outline: 2px solid var(--accent-fg);
-  outline-offset: -2px;
-}
-
-@media (forced-colors: active) {
-  .model-picker-option[aria-selected='true'] {
-    outline-color: Highlight;
-  }
-}
-
-@media (pointer: coarse) {
-  .cli-adapter-picker-option {
-    min-height: 44px;
-  }
-}
-
 /* Archive row quick-restore stays quiet at rest on desktop, reveals on hover/focus,
    and stays always visible with a 44x44px hit target on coarse-pointer touch devices
    and forced-colors high-contrast mode. */
@@ -986,10 +968,6 @@ body,
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  .pane-empty-cta {
-    padding: 0.25rem 0.625rem;
-  }
 }
 
 @container pane-empty (height < 9.5rem) {
@@ -1033,12 +1011,6 @@ body,
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  .pane-empty-cta {
-    flex-shrink: 0;
-    white-space: nowrap;
-    padding: 0.25rem 0.625rem;
-  }
 }
 
 @container pane-empty (height < 9.5rem) and (width < 18rem) {
@@ -1049,10 +1021,6 @@ body,
 
   .pane-empty-meta {
     display: none;
-  }
-
-  .pane-empty-cta {
-    padding: 0.25rem 0.5rem;
   }
 }
 

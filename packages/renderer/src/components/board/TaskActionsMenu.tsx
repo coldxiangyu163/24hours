@@ -1,9 +1,11 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { createPortal } from 'react-dom';
+import { useRef, type KeyboardEvent, type SyntheticEvent } from 'react';
 import { Archive, ArchiveRestore, ArrowRightLeft, Check, Copy, MoreHorizontal, Trash2 } from 'lucide-react';
 import type { Task } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
+import { Menu, MenuItem, MenuSeparator } from '../ui/menu';
+import { mergeRefs } from '../ui/refs';
+import { Tooltip } from '../ui/tooltip';
 
 export interface TaskActions {
   canTransfer: boolean;
@@ -17,203 +19,78 @@ interface TaskActionsMenuProps extends TaskActions {
   onCopyId?: () => void;
 }
 
-const ITEM_CLASS = 'flex min-h-7 w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight] [@media(pointer:coarse)]:min-h-11';
+const stop = (event: SyntheticEvent) => event.stopPropagation();
 
-function positionMenu(anchor: HTMLButtonElement, menu: HTMLDivElement): boolean {
-  const rect = anchor.getBoundingClientRect();
-  const viewport = window.visualViewport;
-  const viewLeft = viewport?.offsetLeft ?? 0;
-  const viewTop = viewport?.offsetTop ?? 0;
-  const viewWidth = viewport?.width || window.innerWidth;
-  const viewRight = viewLeft + viewWidth;
-  const viewBottom = viewTop + (viewport?.height || window.innerHeight);
-  if (rect.bottom < viewTop || rect.top > viewBottom || rect.right < viewLeft || rect.left > viewRight) {
-    return false;
-  }
-
-  const gap = 4;
-  const margin = 8;
-  const below = viewBottom - rect.bottom - gap - margin;
-  const above = rect.top - viewTop - gap - margin;
-  menu.style.maxWidth = `${Math.max(0, viewWidth - margin * 2)}px`;
-  const width = menu.offsetWidth;
-  const openAbove = menu.scrollHeight + 2 > below && above > below;
-  menu.style.left = `${Math.max(viewLeft + margin, Math.min(rect.right - width, viewRight - width - margin))}px`;
-  menu.style.maxHeight = `${Math.max(0, openAbove ? above : below)}px`;
-  menu.style.top = openAbove ? 'auto' : `${rect.bottom + gap}px`;
-  menu.style.bottom = openAbove ? `${window.innerHeight - rect.top + gap}px` : 'auto';
-  return true;
-}
+// 菜单挂在 body 上，但 React 事件仍沿组件树冒泡：在这里截住点击和按键，免得点菜单项时卡片跟着打开抽屉，
+// 或按键落到页面的全局快捷键上。菜单关着时触发键上的 Esc 放行，交给外层抽屉关闭。
+const stopKey = (event: KeyboardEvent<HTMLElement>) => {
+  if (event.key === 'Escape' && !event.defaultPrevented) return;
+  event.stopPropagation();
+};
 
 export function TaskActionsMenu({
   task, canTransfer, onAction, location = 'card', copiedId, onCopyId,
 }: TaskActionsMenuProps) {
   const { t } = useI18n();
-  const [openAt, setOpenAt] = useState<'first' | 'last' | null>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const menuId = useId();
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const drawer = location === 'drawer';
   const label = drawer
     ? t('board.drawer.moreActionsAria')
     : t('board.card.actionsAria', { title: task.title });
 
-  useLayoutEffect(() => {
-    const trigger = triggerRef.current;
-    const menu = menuRef.current;
-    if (!openAt || !trigger || !menu) return;
-    if (!positionMenu(trigger, menu)) {
-      setOpenAt(null);
-      return;
-    }
-
-    const items = menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
-    items[openAt === 'first' ? 0 : items.length - 1]?.focus({ preventScroll: true });
-
-    const reposition = (event: Event) => {
-      if (event.target instanceof Node && menu.contains(event.target)) return;
-      if (!positionMenu(trigger, menu)) setOpenAt(null);
-    };
-    const dismissOutside = (event: Event) => {
-      const target = event.target;
-      if (target instanceof Node && !trigger.contains(target) && !menu.contains(target)) {
-        setOpenAt(null);
-      }
-    };
-    const visibility = typeof IntersectionObserver === 'undefined' ? undefined : new IntersectionObserver(
-      ([entry]) => { if (entry && !entry.isIntersecting) setOpenAt(null); },
-    );
-    visibility?.observe(trigger);
-    window.addEventListener('resize', reposition);
-    window.addEventListener('scroll', reposition, true);
-    window.visualViewport?.addEventListener('resize', reposition);
-    window.visualViewport?.addEventListener('scroll', reposition);
-    document.addEventListener('pointerdown', dismissOutside, true);
-    document.addEventListener('focusin', dismissOutside);
-    return () => {
-      visibility?.disconnect();
-      window.removeEventListener('resize', reposition);
-      window.removeEventListener('scroll', reposition, true);
-      window.visualViewport?.removeEventListener('resize', reposition);
-      window.visualViewport?.removeEventListener('scroll', reposition);
-      document.removeEventListener('pointerdown', dismissOutside, true);
-      document.removeEventListener('focusin', dismissOutside);
-    };
-  }, [openAt, canTransfer]);
-
-  const closeMenu = () => {
-    setOpenAt(null);
-    triggerRef.current?.focus({ preventScroll: true });
-  };
-  const choose = (action: Parameters<TaskActions['onAction']>[0]) => {
-    closeMenu();
+  // 菜单选中一项时已经关上并把焦点还给触发键；回焦处交给后续弹窗
+  const choose = (action: Parameters<TaskActions['onAction']>[0]) => () => {
     if (triggerRef.current) onAction(action, task, triggerRef.current);
   };
 
-  const handleMenuKey = (event: KeyboardEvent<HTMLDivElement>) => {
-    event.stopPropagation();
-    if (event.key === 'Escape' || event.key === 'Tab') {
-      if (event.key === 'Escape') event.preventDefault();
-      closeMenu();
-      return;
-    }
-
-    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-    const index = items.indexOf(document.activeElement as HTMLButtonElement);
-    let next: number;
-    switch (event.key) {
-      case 'ArrowDown': next = (index + 1) % items.length; break;
-      case 'ArrowUp': next = (index - 1 + items.length) % items.length; break;
-      case 'Home': next = 0; break;
-      case 'End': next = items.length - 1; break;
-      default: return;
-    }
-    event.preventDefault();
-    items[next]?.focus();
-  };
-
   return (
-    <>
-      <Button
-        ref={triggerRef}
-        variant="secondary"
-        size={drawer ? 'md' : 'sm'}
-        iconOnly
-        data-testid={drawer ? 'drawer-overflow-menu' : `task-card-menu-${task.id}`}
-        aria-haspopup="menu"
-        aria-controls={openAt ? menuId : undefined}
-        aria-expanded={openAt !== null}
+    <span className="contents" onClick={stop} onKeyDown={stopKey} onKeyUp={stop}>
+      <Menu
+        align="end"
         aria-label={label}
-        title={t('board.drawer.moreActions')}
-        onClick={(event) => {
-          event.stopPropagation();
-          if (openAt) closeMenu();
-          else setOpenAt('first');
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape' && !openAt) return;
-          event.stopPropagation();
-          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            event.preventDefault();
-            setOpenAt(event.key === 'ArrowDown' ? 'first' : 'last');
-          } else if (event.key === 'Escape') {
-            event.preventDefault();
-            closeMenu();
-          }
-        }}
-        onKeyUp={(event) => event.stopPropagation()}
-        // 卡片上平时隐藏，悬停、聚焦或菜单展开时显示；触屏常显并回到文档流
-        className={
-          drawer
-            ? undefined
-            : 'absolute right-0 top-1/2 -translate-y-1/2 opacity-0 motion-safe:transition-[opacity,background-color,color] group-hover:opacity-100 group-focus-within:opacity-100 aria-expanded:opacity-100 pointer-coarse:static pointer-coarse:translate-y-0 pointer-coarse:opacity-100'
-        }
+        trigger={({ ref, ...props }) => (
+          <Tooltip content={label}>
+            <Button
+              {...props}
+              ref={mergeRefs(ref, triggerRef)}
+              variant="secondary"
+              size={drawer ? 'md' : 'sm'}
+              iconOnly
+              data-testid={drawer ? 'drawer-overflow-menu' : `task-card-menu-${task.id}`}
+              aria-label={label}
+              // 卡片上平时隐藏，悬停、聚焦或菜单展开时显示；触屏常显并回到文档流
+              className={
+                drawer
+                  ? undefined
+                  : 'absolute right-0 top-1/2 -translate-y-1/2 opacity-0 transition-[opacity,background-color,color] group-hover:opacity-100 group-focus-within:opacity-100 aria-expanded:opacity-100 pointer-coarse:static pointer-coarse:translate-y-0 pointer-coarse:opacity-100'
+              }
+            >
+              <MoreHorizontal aria-hidden="true" />
+            </Button>
+          </Tooltip>
+        )}
       >
-        <MoreHorizontal aria-hidden="true" />
-      </Button>
-      {openAt && createPortal(
-        <div
-          ref={menuRef}
-          id={menuId}
-          role="menu"
-          aria-label={label}
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={handleMenuKey}
-          onKeyUp={(event) => event.stopPropagation()}
-          className="fixed z-[var(--z-overlay)] w-48 overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] shadow-xl forced-colors:border-[CanvasText]"
-        >
-          {canTransfer && (
-            <button type="button" role="menuitem" tabIndex={-1} data-testid="task-transfer-button" className={ITEM_CLASS} onClick={() => choose('transfer')}>
-              <ArrowRightLeft aria-hidden="true" className="size-3.5 shrink-0" />
-              {t('board.transferTask.action')}
-            </button>
-          )}
-          <button type="button" role="menuitem" tabIndex={-1} data-testid="task-archive-button" className={ITEM_CLASS} onClick={() => choose('archive')}>
-            {task.archived ? (
-              <ArchiveRestore aria-hidden="true" className="size-3.5 shrink-0" />
-            ) : (
-              <Archive aria-hidden="true" className="size-3.5 shrink-0" />
-            )}
-            {t(task.archived ? 'board.drawer.restoreTask' : 'board.drawer.archiveTask')}
-          </button>
-          {onCopyId && (
-            <button type="button" role="menuitem" tabIndex={-1} className={ITEM_CLASS} onClick={() => { closeMenu(); onCopyId(); }}>
-              {copiedId ? (
-                <Check aria-hidden="true" className="size-3.5 shrink-0 text-emerald-500" />
-              ) : (
-                <Copy aria-hidden="true" className="size-3.5 shrink-0" />
-              )}
-              {t(copiedId ? 'board.drawer.copiedId' : 'board.drawer.copyTaskId')}
-            </button>
-          )}
-          <div role="separator" className="my-1 border-t border-[var(--border-subtle)]" />
-          <button type="button" role="menuitem" tabIndex={-1} data-testid="task-delete-button" className={`${ITEM_CLASS} font-medium text-rose-700 dark:text-rose-300`} onClick={() => choose('delete')}>
-            <Trash2 aria-hidden="true" className="size-3.5 shrink-0" />
-            {t('board.drawer.deleteTask')}
-          </button>
-        </div>,
-        document.body,
-      )}
-    </>
+        {canTransfer && (
+          <MenuItem icon={<ArrowRightLeft />} onSelect={choose('transfer')}>
+            {t('board.transferTask.action')}
+          </MenuItem>
+        )}
+        <MenuItem icon={task.archived ? <ArchiveRestore /> : <Archive />} onSelect={choose('archive')}>
+          {t(task.archived ? 'board.drawer.restoreTask' : 'board.drawer.archiveTask')}
+        </MenuItem>
+        {onCopyId && (
+          <MenuItem
+            icon={copiedId ? <Check className="text-[var(--ok-fg)]" /> : <Copy />}
+            onSelect={onCopyId}
+          >
+            {t(copiedId ? 'board.drawer.copiedId' : 'board.drawer.copyTaskId')}
+          </MenuItem>
+        )}
+        <MenuSeparator />
+        <MenuItem tone="danger" icon={<Trash2 />} onSelect={choose('delete')}>
+          {t('board.drawer.deleteTask')}
+        </MenuItem>
+      </Menu>
+    </span>
   );
 }

@@ -1,8 +1,11 @@
-import { FolderSync, LoaderCircle } from 'lucide-react';
+import { FolderSync } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { BrandIcon } from '../common/BrandIcon';
 import { Button } from '../ui/button';
+import { Card } from '../ui/card';
+import { EmptyState } from '../ui/empty-state';
+import { Spinner } from '../ui/spinner';
 import { WorkspaceCreatorForm } from './NewWorkspaceModal';
 
 export function WorkspaceLanding() {
@@ -15,30 +18,33 @@ export function WorkspaceLanding() {
 
   if (loading) {
     return (
-      <div role="status" className="m-auto flex items-center gap-2 p-5 text-sm text-[var(--text-secondary)]">
-        <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
-        {t('workspaceLoad.loading')}
+      <div className="m-auto flex items-center gap-2 p-5 text-13 text-[var(--text-secondary)]">
+        <Spinner size={16} label={t('workspaceLoad.loading')} />
+        <span aria-hidden="true">{t('workspaceLoad.loading')}</span>
       </div>
     );
   }
 
   if (error || hasWorkspaces) {
     return (
-      <section className="m-auto w-full max-w-sm p-6">
-        <FolderSync aria-hidden="true" className="mb-3 size-6 text-[var(--text-muted)]" />
-        <div role="alert">
-          <h2 className="text-base font-semibold">{t('workspaceLoad.title')}</h2>
-          <p className="mt-1 text-sm text-[var(--text-secondary)]">{t(error ?? 'workspaceLoad.selectAgain')}</p>
-        </div>
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Button variant="tinted" size="lg" onClick={() => void fetchWorkspaces()}>
-            {t('workspaceLoad.retry')}
-          </Button>
-          <Button variant="secondary" size="lg" onClick={() => openSettingsTab('daemon')}>
-            {t('workspaceLoad.settings')}
-          </Button>
-        </div>
-      </section>
+      <EmptyState
+        kind={error ? 'error' : 'empty'}
+        icon={<FolderSync />}
+        role="alert"
+        className="m-auto w-full max-w-sm px-6"
+        title={t('workspaceLoad.title')}
+        description={t(error ?? 'workspaceLoad.selectAgain')}
+        action={
+          <>
+            <Button variant="tinted" size="md" onClick={() => void fetchWorkspaces()}>
+              {t('workspaceLoad.retry')}
+            </Button>
+            <Button variant="secondary" size="md" onClick={() => openSettingsTab('daemon')}>
+              {t('workspaceLoad.settings')}
+            </Button>
+          </>
+        }
+      />
     );
   }
 
@@ -58,18 +64,18 @@ export function OnboardingEmptyState() {
           {/* Compact Hero */}
           <div className="flex flex-col items-center text-center">
             <BrandIcon size={32} />
-            <h2 className="mt-2.5 text-[1.25rem] font-semibold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
+            <h2 className="mt-2.5 text-20 font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
               {t('onboarding.title')}
             </h2>
-            <p className="mt-1 max-w-lg text-[0.8125rem] leading-relaxed text-[var(--text-secondary)]">
+            <p className="mt-1 max-w-lg text-13 text-[var(--text-secondary)]">
               {t('onboarding.subtitle')}
             </p>
           </div>
 
           {/* Inline Creator */}
-          <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 shadow-lg">
+          <Card>
             <WorkspaceCreatorForm compact />
-          </div>
+          </Card>
         </div>
       </div>
     </div>

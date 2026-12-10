@@ -68,35 +68,39 @@ describe.each(scenarios)('interface font controls in $locale', (copy) => {
   it('applies the interface levels immediately and lets a pinned terminal follow again', () => {
     act(() => root.render(createElement(GeneralSection)));
     const levels = find('ui-font-size-levels');
-    const level = (size: number) => find<HTMLButtonElement>(`ui-font-size-${size}`);
+    const level = (size: number) =>
+      levels.querySelector<HTMLButtonElement>(`[role="radio"][data-value="${size}"]`)!;
+    const terminalSize = () => find('font-size').querySelector('output')!.textContent;
+    const terminalStep = (step: 'increment' | 'decrement') =>
+      find('font-size').querySelector<HTMLButtonElement>(`[data-step="${step}"]`)!;
     expect(levels.getAttribute('aria-label')).toBe(copy.group);
     expect([...levels.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['12', '13', '14', '16', '18']);
-    expect(level(13).getAttribute('aria-pressed')).toBe('true');
+    expect(level(13).getAttribute('aria-checked')).toBe('true');
     expect(host.querySelector('[data-testid="ui-font-size-reset"]')).toBeNull();
 
     act(() => level(12).click());
-    expect(level(12).getAttribute('aria-pressed')).toBe('true');
+    expect(level(12).getAttribute('aria-checked')).toBe('true');
     expect(document.documentElement.dataset.uiFontSize).toBe('12');
     act(() => level(18).click());
     expect(document.documentElement.dataset.uiFontSize).toBe('18');
     const reset = find<HTMLButtonElement>('ui-font-size-reset');
     expect(reset.getAttribute('aria-label')).toBe(copy.reset);
     act(() => reset.click());
-    expect(level(13).getAttribute('aria-pressed')).toBe('true');
+    expect(level(13).getAttribute('aria-checked')).toBe('true');
     expect(host.contains(reset)).toBe(false);
     expect(document.activeElement).toBe(level(13));
 
     // 终端单独设置过（beforeEach 设为 16）：界面换档不影响它，点“跟随界面”后才一起变
-    expect(find<HTMLOutputElement>('font-size-value').value).toBe('16px');
-    act(() => find<HTMLButtonElement>('font-size-increase').click());
-    expect(find<HTMLOutputElement>('font-size-value').value).toBe('17px');
+    expect(terminalSize()).toBe('16px');
+    act(() => terminalStep('increment').click());
+    expect(terminalSize()).toBe('17px');
     const follow = find<HTMLButtonElement>('font-size-reset');
     expect(follow.textContent).toBe(copy.follow);
     act(() => follow.click());
-    expect(find<HTMLOutputElement>('font-size-value').value).toBe('13px');
+    expect(terminalSize()).toBe('13px');
     expect(host.querySelector('[data-testid="font-size-reset"]')).toBeNull();
     act(() => level(16).click());
-    expect(find<HTMLOutputElement>('font-size-value').value).toBe('16px');
+    expect(terminalSize()).toBe('16px');
   });
 
   it('finds and runs all commands with either language’s keywords', async () => {

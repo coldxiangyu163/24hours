@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Copy } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { Button, type ButtonSize } from '../ui/button';
+import { Tooltip } from '../ui/tooltip';
 
 export async function writeTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -129,7 +130,8 @@ export interface CopyButtonProps {
   failedLabel?: string;
   title?: string;
   variant?: 'secondary' | 'tinted';
-  size?: 'xs' | 'sm';
+  /** 同 Button：sm 高 24，md 高 28。 */
+  size?: Extract<ButtonSize, 'sm' | 'md'>;
   className?: string;
   'data-testid'?: string;
   'aria-label'?: string;
@@ -140,14 +142,8 @@ export interface CopyButtonProps {
   resetSignal?: number;
 }
 
-// 沿用 CopyButton 原有的尺寸名：xs 对应 Button 的 sm（高 24），sm 对应 md（高 28）
-const BUTTON_SIZE: Record<'xs' | 'sm', ButtonSize> = { xs: 'sm', sm: 'md' };
-
-// 复制成功只把对勾染成 emerald 表示状态，按钮外观不变；复制失败整颗按钮换成 danger
-const COPIED_ICON_CLASS: Record<'secondary' | 'tinted', string> = {
-  secondary: 'text-emerald-600 dark:text-emerald-400',
-  tinted: 'text-emerald-600 dark:text-emerald-400',
-};
+// 复制成功只把对勾染成 ok 色表示状态，按钮外观不变；复制失败整颗按钮换成 danger
+const COPIED_ICON_CLASS = 'text-[var(--ok-fg)]';
 
 export function CopyButton({
   text,
@@ -156,7 +152,7 @@ export function CopyButton({
   failedLabel,
   title,
   variant = 'secondary',
-  size = 'sm',
+  size = 'md',
   className,
   'data-testid': dataTestId,
   'aria-label': ariaLabel,
@@ -204,23 +200,24 @@ export function CopyButton({
     }
   };
 
-  return (
+  // 只放图标时说明放进 Tooltip；带文字时 title 只是补充说明
+  const button = (
     <Button
       ref={buttonRef}
       variant={failed ? 'danger' : variant}
-      size={BUTTON_SIZE[size]}
+      size={size}
       iconOnly={iconOnly}
       data-testid={dataTestId}
       data-copied={copied ? 'true' : 'false'}
       data-copy-failed={failed ? 'true' : 'false'}
       disabled={disabled}
-      title={resolvedTitle}
+      title={iconOnly ? undefined : resolvedTitle}
       aria-label={resolvedAriaLabel}
       onClick={() => void handleClick()}
       className={className}
     >
       {copied ? (
-        <Check className={COPIED_ICON_CLASS[variant]} aria-hidden="true" />
+        <Check className={COPIED_ICON_CLASS} aria-hidden="true" />
       ) : failed ? (
         <AlertTriangle aria-hidden="true" />
       ) : (
@@ -233,6 +230,7 @@ export function CopyButton({
       )}
     </Button>
   );
+  return iconOnly ? <Tooltip content={resolvedTitle}>{button}</Tooltip> : button;
 }
 
 export interface CopyablePathProps {
@@ -268,6 +266,7 @@ export function CopyablePath({
 
   const resolvedFailedLabel = failedLabel ?? t('copyBtn.failed');
   const resolvedFailedHint = failedHint ?? t('copyBtn.failedHint');
+  const buttonLabel = copied ? copiedLabel : failed ? resolvedFailedLabel : copyTitle;
 
   const handleCopy = async () => {
     const button = buttonRef.current;
@@ -283,7 +282,7 @@ export function CopyablePath({
         <span
           data-testid={testIdPrefix ? `${testIdPrefix}-text` : undefined}
           title={fullPath}
-          className={`font-mono-code select-text min-w-0 text-[0.6875rem] ${
+          className={`font-mono-code select-text min-w-0 text-12 ${
             failed
               ? 'whitespace-pre-wrap break-all text-[var(--text-primary)]'
               : 'truncate text-[var(--text-muted)]'
@@ -291,43 +290,45 @@ export function CopyablePath({
         >
           {failed ? fullPath : displayPath}
         </span>
-        <Button
-          ref={buttonRef}
-          variant={failed ? 'danger' : 'secondary'}
-          size="sm"
-          iconOnly={!copied && !failed}
-          data-testid={testIdPrefix ? `${testIdPrefix}-copy` : undefined}
-          data-copied={copied ? 'true' : 'false'}
-          data-copy-failed={failed ? 'true' : 'false'}
-          onClick={() => void handleCopy()}
-          title={copied ? copiedLabel : failed ? resolvedFailedLabel : copyTitle}
-          aria-label={copied ? copiedLabel : failed ? resolvedFailedLabel : copyTitle}
-          className={
-            copied || failed
-              ? undefined
-              : 'opacity-70 hover:opacity-100 focus-visible:opacity-100 group-hover/path:opacity-100'
-          }
-        >
-          {copied ? (
-            <>
-              <Check className={COPIED_ICON_CLASS.secondary} aria-hidden="true" />
-              <span>{copiedLabel}</span>
-            </>
-          ) : failed ? (
-            <>
-              <AlertTriangle aria-hidden="true" />
-              <span>{resolvedFailedLabel}</span>
-            </>
-          ) : (
-            <Copy aria-hidden="true" />
-          )}
-        </Button>
+        {/* 一直包着 Tooltip：复制前后只放图标与带文字两种形态切换时，按钮不重新挂载、焦点不丢 */}
+        <Tooltip content={buttonLabel}>
+          <Button
+            ref={buttonRef}
+            variant={failed ? 'danger' : 'secondary'}
+            size="sm"
+            iconOnly={!copied && !failed}
+            data-testid={testIdPrefix ? `${testIdPrefix}-copy` : undefined}
+            data-copied={copied ? 'true' : 'false'}
+            data-copy-failed={failed ? 'true' : 'false'}
+            onClick={() => void handleCopy()}
+            aria-label={buttonLabel}
+            className={
+              copied || failed
+                ? undefined
+                : 'opacity-70 hover:opacity-100 focus-visible:opacity-100 group-hover/path:opacity-100'
+            }
+          >
+            {copied ? (
+              <>
+                <Check className={COPIED_ICON_CLASS} aria-hidden="true" />
+                <span>{copiedLabel}</span>
+              </>
+            ) : failed ? (
+              <>
+                <AlertTriangle aria-hidden="true" />
+                <span>{resolvedFailedLabel}</span>
+              </>
+            ) : (
+              <Copy aria-hidden="true" />
+            )}
+          </Button>
+        </Tooltip>
       </div>
       {failed && (
         <p
           role="alert"
           data-testid={testIdPrefix ? `${testIdPrefix}-error` : undefined}
-          className="text-[0.6875rem] leading-snug text-rose-700 dark:text-rose-300"
+          className="text-12 text-[var(--danger-fg)]"
         >
           {resolvedFailedHint}
         </p>

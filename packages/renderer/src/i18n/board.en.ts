@@ -2,14 +2,10 @@ export const BOARD_EN = {
   // BoardView toolbar & filters
   'board.search.placeholder': 'Filter tasks...',
   'board.search.aria': 'Filter tasks',
-  'board.search.clearAria': 'Clear search text',
-  'board.filter.priorityAria': 'Filter by priority',
-  'board.filter.assigneeAria': 'Filter by assigned pane',
   'board.filter.unassigned': 'Unassigned',
   'board.filter.sourceLabel': 'Source',
   'board.filter.sourceAria': 'Filter by task source',
   'board.filter.statusLabel': 'Status',
-  'board.filter.statusAria': 'Filter by task status',
   'board.filter.activeSourceChip': 'Source: {value}',
   'board.filter.activeStatusChip': 'Status: {value}',
   'board.filter.activePriorityChip': 'Priority: {value}',
@@ -127,7 +123,6 @@ export const BOARD_EN = {
   'board.field.labels': 'Labels',
 
   // NewTaskModal
-  'board.newTaskModal.closeAria': 'Close new task modal',
   'board.newTaskModal.titleHint': 'Optional — leave blank to automatically use the first line of the description.',
   'board.newTaskModal.titleOptionalTag': 'optional',
   'board.newTaskModal.titlePlaceholder': 'Auto-derived from first line if left blank',
@@ -412,9 +407,6 @@ export const BOARD_EN = {
   'board.merge.files.binary': 'Binary',
   'board.merge.options.button': 'Options',
   'board.merge.options.strategy': 'Merge Strategy',
-  'board.merge.options.strategyMerge': 'Merge commit',
-  'board.merge.options.strategyFfOnly': 'Fast-forward only',
-  'board.merge.options.strategySquash': 'Squash into one commit',
   'board.merge.options.strategyShortMerge': 'Merge',
   'board.merge.options.strategyShortFfOnly': 'Fast-forward',
   'board.merge.options.strategyShortSquash': 'Squash',

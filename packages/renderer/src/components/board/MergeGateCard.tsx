@@ -10,7 +10,6 @@ import {
   GitBranch,
   GitMerge,
   GitPullRequest,
-  Info,
   Loader2,
   Lock,
   Play,
@@ -48,8 +47,18 @@ import {
 import { useAppStore } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
 import { useCopyFeedback } from '../common/CopyButton';
-import { Switch } from '../ui/switch';
+import { Badge, type BadgeTone } from '../ui/badge';
 import { Button } from '../ui/button';
+import { EmptyState } from '../ui/empty-state';
+import { Field } from '../ui/field';
+import { Input, Textarea } from '../ui/input';
+import { Select } from '../ui/listbox';
+import { Banner, Notice } from '../ui/notice';
+import { SegmentedControl } from '../ui/segmented-control';
+import { Spinner } from '../ui/spinner';
+import { Switch } from '../ui/switch';
+import { ToggleButton } from '../ui/toggle-button';
+import { Tooltip } from '../ui/tooltip';
 import { UnifiedDiffViewer, type UnifiedDiffLine } from '../common/UnifiedDiffViewer';
 import { TaskPrBadge } from './TaskPrBadge';
 
@@ -86,31 +95,31 @@ export function resolveShaBindingStatus(opts: {
 
 const SHA_STATUS_STYLES: Record<
   ShaBindingStatus,
-  { labelKey: TranslationKey; badgeClass: string; shaClass: string }
+  { labelKey: TranslationKey; tone: BadgeTone; shaClass: string }
 > = {
   aligned: {
     labelKey: 'board.merge.trustStrip.aligned',
-    badgeClass: 'bg-emerald-500/[0.12] text-emerald-700 dark:text-emerald-400',
-    shaClass: 'text-emerald-700 dark:text-emerald-300',
+    tone: 'ok',
+    shaClass: 'text-[var(--ok-fg)]',
   },
   stale: {
     labelKey: 'board.merge.trustStrip.stale',
-    badgeClass: 'bg-amber-500/[0.14] text-amber-700 dark:text-amber-300',
-    shaClass: 'text-amber-700 dark:text-amber-300',
+    tone: 'warn',
+    shaClass: 'text-[var(--warn-fg)]',
   },
   missing: {
     labelKey: 'board.merge.trustStrip.missing',
-    badgeClass: 'bg-[var(--bg-elevated)] text-[var(--text-muted)]',
+    tone: 'neutral',
     shaClass: 'text-[var(--text-faint)]',
   },
   optional: {
     labelKey: 'board.merge.trustStrip.optional',
-    badgeClass: 'bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-400',
+    tone: 'ok',
     shaClass: 'text-[var(--text-muted)]',
   },
   pending: {
     labelKey: 'board.merge.trustStrip.pending',
-    badgeClass: 'bg-[var(--bg-elevated)] text-[var(--text-muted)]',
+    tone: 'neutral',
     shaClass: 'text-[var(--text-secondary)]',
   },
 };
@@ -133,25 +142,11 @@ type DiffFileWithOptionalTruncated = Omit<TaskDiffFile, 'hunks'> & {
 
 type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
 
-const MERGE_AUTHORITY_BADGE: Record<
-  MergeAuthority,
-  { labelKey: TranslationKey; className: string }
-> = {
-  human: {
-    labelKey: 'board.merge.authority.human',
-    className:
-      'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]',
-  },
-  advisor: {
-    labelKey: 'board.merge.authority.advisor',
-    className:
-      'border-cyan-500/25 bg-cyan-500/[0.08] text-cyan-700 dark:text-cyan-300',
-  },
-  either: {
-    labelKey: 'board.merge.authority.either',
-    className:
-      'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]',
-  },
+// 合并权限是策略类别，不是状态，徽标一律用中性色（D19），顾问档另加图标区分
+const MERGE_AUTHORITY_LABEL_KEYS: Record<MergeAuthority, TranslationKey> = {
+  human: 'board.merge.authority.human',
+  advisor: 'board.merge.authority.advisor',
+  either: 'board.merge.authority.either',
 };
 
 const STRATEGY_LABEL_KEYS: Record<MergeStrategy, TranslationKey> = {
@@ -159,6 +154,8 @@ const STRATEGY_LABEL_KEYS: Record<MergeStrategy, TranslationKey> = {
   'ff-only': 'board.merge.options.strategyShortFfOnly',
   squash: 'board.merge.options.strategyShortSquash',
 };
+
+const MERGE_STRATEGIES: readonly MergeStrategy[] = ['merge', 'ff-only', 'squash'];
 
 function isBinaryInDiffStat(diffStat: string | undefined, filePath: string): boolean {
   if (!diffStat) return false;
@@ -175,11 +172,11 @@ function getFileStatusChip(
   rawStatus: string | undefined,
   isBinary: boolean,
   t: TranslateFn,
-): { code: string; className: string; title: string } {
+): { code: string; tone: BadgeTone; title: string } {
   if (isBinary) {
     return {
       code: 'BIN',
-      className: 'bg-zinc-500/[0.12] text-zinc-600 dark:text-zinc-400',
+      tone: 'neutral',
       title: t('board.merge.fileStatus.binary'),
     };
   }
@@ -187,27 +184,27 @@ function getFileStatusChip(
   if (normalized === 'a' || normalized === 'added' || normalized === 'untracked' || normalized === '?') {
     return {
       code: 'A',
-      className: 'bg-emerald-500/[0.12] text-emerald-700 dark:text-emerald-400',
+      tone: 'ok',
       title: t('board.merge.fileStatus.added'),
     };
   }
   if (normalized === 'd' || normalized === 'deleted') {
     return {
       code: 'D',
-      className: 'bg-rose-500/[0.12] text-rose-700 dark:text-rose-400',
+      tone: 'danger',
       title: t('board.merge.fileStatus.deleted'),
     };
   }
   if (normalized.startsWith('r') || normalized === 'renamed' || normalized === 'copied' || normalized.startsWith('c')) {
     return {
       code: 'R',
-      className: 'bg-sky-500/[0.12] text-sky-700 dark:text-sky-400',
+      tone: 'info',
       title: t('board.merge.fileStatus.renamed'),
     };
   }
   return {
     code: 'M',
-    className: 'bg-amber-500/[0.12] text-amber-700 dark:text-amber-400',
+    tone: 'warn',
     title: t('board.merge.fileStatus.modified'),
   };
 }
@@ -242,50 +239,44 @@ function InlineFileDiff({
       className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]"
     >
       {loading && !diffFile && (
-        <div className="flex items-center gap-2 px-3 py-3 text-xs text-[var(--text-muted)] @[34rem]:px-5">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-fg)]" />
-          <span>{t('board.merge.diff.loading')}</span>
+        <div className="flex items-center gap-2 px-3 py-3 text-12 text-[var(--text-muted)] @[34rem]:px-5">
+          <Spinner label={t('board.merge.diff.loading')} />
+          <span aria-hidden="true">{t('board.merge.diff.loading')}</span>
         </div>
       )}
 
       {!loading && error && (
-        <div className="px-3 py-2.5 text-xs text-rose-600 dark:text-rose-400 @[34rem]:px-5">
+        <div className="px-3 py-2.5 text-12 text-[var(--danger-fg)] @[34rem]:px-5">
           {t('board.merge.diff.loadFailed', { error })}
         </div>
       )}
 
       {isTruncated && (
-        <div
-          data-testid="diff-truncated-banner"
-          className="flex items-center gap-1.5 border-b border-amber-500/20 bg-amber-500/[0.08] px-3 py-1.5 text-[0.6875rem] text-amber-800 dark:text-amber-200 @[34rem]:px-5"
-        >
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-          <span>
-            {diffResponse?.truncatedReason || t('board.merge.diff.truncatedFallback')}
-          </span>
-        </div>
+        <Banner data-testid="diff-truncated-banner" tone="warn">
+          {diffResponse?.truncatedReason || t('board.merge.diff.truncatedFallback')}
+        </Banner>
       )}
 
       {!loading && !error && !diffFile && !onLoadFile && (
-        <div className="px-5 py-3 text-xs text-[var(--text-muted)]">
+        <div className="px-5 py-3 text-12 text-[var(--text-muted)]">
           {t('board.merge.diff.noHunks')}
         </div>
       )}
 
       {!loading && onLoadFile && (
-        <button type="button" onClick={onLoadFile} className="focus-ring mx-3 my-2 rounded-sm text-xs font-medium text-[var(--accent-fg)] hover:underline @[34rem]:mx-5">
+        <Button size="sm" onClick={onLoadFile} className="mx-3 my-2 @[34rem]:mx-5">
           {t('board.merge.diff.loadFile')}
-        </button>
+        </Button>
       )}
 
       {diffFile && diffFile.isBinary && (
-        <div className="px-5 py-3 text-xs italic text-[var(--text-muted)]">
+        <div className="px-5 py-3 text-12 italic text-[var(--text-muted)]">
           {t('board.merge.diff.binaryUnavailable')}
         </div>
       )}
 
       {diffFile && !diffFile.isBinary && diffFile.hunks.length === 0 && (
-        <div className="px-5 py-3 text-xs text-[var(--text-muted)]">
+        <div className="px-5 py-3 text-12 text-[var(--text-muted)]">
           {diffFile.oldPath && diffFile.oldPath !== diffFile.path
             ? t('board.merge.diff.renamedNoChanges', { oldPath: diffFile.oldPath })
             : t('board.merge.diff.noTextChanges')}
@@ -936,9 +927,9 @@ export function MergeGateCard({
 
   const effectiveMergeAuthority: MergeAuthority =
     preview?.mergeAuthority ?? activeWorkspace?.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
-  const authorityMeta =
-    MERGE_AUTHORITY_BADGE[effectiveMergeAuthority] ?? MERGE_AUTHORITY_BADGE.human;
-  const authorityLabel = t(authorityMeta.labelKey);
+  const authorityLabel = t(
+    MERGE_AUTHORITY_LABEL_KEYS[effectiveMergeAuthority] ?? MERGE_AUTHORITY_LABEL_KEYS.human,
+  );
 
   const totalInsertions = preview
     ? preview.filesChanged.reduce((sum, f) => sum + f.insertions, 0)
@@ -1038,80 +1029,76 @@ export function MergeGateCard({
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             {preview ? (
               <>
-                <div className="flex min-w-0 items-center gap-1.5 text-xs">
-                  <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" />
+                <div className="flex min-w-0 items-center gap-1.5 text-12">
+                  <GitBranch className="size-3.5 shrink-0 text-[var(--accent-fg)]" />
                   <code className="font-mono-code max-w-[200px] truncate font-semibold text-[var(--text-primary)]">
                     {preview.sourceBranch}
                   </code>
-                  <ArrowRight className="h-3 w-3 shrink-0 text-[var(--text-faint)]" />
+                  <ArrowRight className="size-3 shrink-0 text-[var(--text-faint)]" />
                   <code className="font-mono-code max-w-[140px] truncate font-semibold text-[var(--accent-fg)]">
                     {preview.targetBranch}
                   </code>
                 </div>
 
-                <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
+                <span className="font-mono-code tabular-nums text-11 text-[var(--text-muted)]">
                   +{preview.aheadCount} / -{preview.behindCount}
                 </span>
 
-                <button
-                  type="button"
+                <Button
+                  size="sm"
                   onClick={() => void copySha(preview.headSha)}
                   title={t('board.merge.copyHeadShaTitle', { sha: preview.headSha })}
-                  className={`font-mono-code inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[0.6875rem] font-medium transition ${
-                    copiedSha
-                      ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-default)]'
-                  }`}
+                  className="font-mono-code"
                 >
                   <span data-testid="merge-head-sha" className="tabular-nums">
                     {shortSha(preview.headSha)}
                   </span>
                   {copiedSha ? (
-                    <span className="inline-flex items-center gap-0.5 text-[0.65625rem] font-sans font-medium text-emerald-600 dark:text-emerald-400">
-                      <Check className="h-3 w-3" />
-                      <span>{t('copyBtn.copied')}</span>
-                    </span>
+                    <>
+                      <Check aria-hidden="true" className="text-[var(--ok-fg)]" />
+                      <span className="font-sans">{t('copyBtn.copied')}</span>
+                    </>
                   ) : (
-                    <Copy className="h-2.5 w-2.5 text-[var(--text-muted)]" />
+                    <Copy aria-hidden="true" className="text-[var(--text-muted)]" />
                   )}
-                </button>
+                </Button>
               </>
             ) : (
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                <GitMerge className="h-3.5 w-3.5 text-[var(--accent-fg)]" />
+              <div className="flex items-center gap-1.5 text-12 font-semibold text-[var(--text-primary)]">
+                <GitMerge className="size-3.5 text-[var(--accent-fg)]" />
                 <span>{t('board.merge.title')}</span>
               </div>
             )}
 
             {shouldLoadPreview && (
-              <Button
-                variant="secondary"
-                size="sm"
-                iconOnly
-                data-testid="refresh-merge-preview"
-                onClick={() => void loadPreview()}
-                disabled={loading || verifying || merging}
-                title={t('board.merge.refreshTitle')}
-                aria-label={t('board.merge.refreshTitle')}
-              >
-                <RefreshCw className={loading ? 'animate-spin' : undefined} />
-              </Button>
+              <Tooltip content={t('board.merge.refreshTitle')}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  iconOnly
+                  data-testid="refresh-merge-preview"
+                  onClick={() => void loadPreview()}
+                  disabled={loading || verifying || merging}
+                  aria-label={t('board.merge.refreshTitle')}
+                >
+                  <RefreshCw className={loading ? 'animate-spin' : undefined} />
+                </Button>
+              </Tooltip>
             )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)]">
-              <Lock className="h-2.5 w-2.5" />
+            <Badge>
+              <Lock aria-hidden="true" />
               <span>{t('board.merge.localOnly')}</span>
-            </span>
-            <span
+            </Badge>
+            <Badge
               data-testid="merge-authority-badge"
-              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[0.65625rem] font-medium ${authorityMeta.className}`}
               title={t('board.merge.authorityTitle', { authority: authorityLabel })}
             >
-              {effectiveMergeAuthority === 'advisor' && <Sparkles className="h-2.5 w-2.5" />}
+              {effectiveMergeAuthority === 'advisor' && <Sparkles aria-hidden="true" />}
               <span>{authorityLabel}</span>
-            </span>
+            </Badge>
           </div>
         </div>
 
@@ -1119,7 +1106,7 @@ export function MergeGateCard({
         <div
           data-testid="merge-sha-trust-strip"
           aria-label={t('board.merge.trustStrip.ariaLabel')}
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-2.5 py-1.5 text-[0.6875rem]"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-2.5 py-1.5 text-12"
         >
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
             <div
@@ -1147,9 +1134,7 @@ export function MergeGateCard({
               <code className={`font-mono-code tabular-nums font-semibold ${verifyStyle.shaClass}`}>
                 {effectiveTask.verifiedSha ? shortSha(effectiveTask.verifiedSha) : '—'}
               </code>
-              <span className={`rounded px-1.5 py-0.5 text-[0.625rem] font-medium ${verifyStyle.badgeClass}`}>
-                {t(verifyStyle.labelKey)}
-              </span>
+              <Badge tone={verifyStyle.tone}>{t(verifyStyle.labelKey)}</Badge>
             </div>
 
             <div
@@ -1164,9 +1149,7 @@ export function MergeGateCard({
               <code className={`font-mono-code tabular-nums font-semibold ${reviewStyle.shaClass}`}>
                 {effectiveTask.reviewedSha ? shortSha(effectiveTask.reviewedSha) : '—'}
               </code>
-              <span className={`rounded px-1.5 py-0.5 text-[0.625rem] font-medium ${reviewStyle.badgeClass}`}>
-                {t(reviewStyle.labelKey)}
-              </span>
+              <Badge tone={reviewStyle.tone}>{t(reviewStyle.labelKey)}</Badge>
             </div>
           </div>
 
@@ -1193,72 +1176,63 @@ export function MergeGateCard({
 
         {/* Row 2: Compact Check Pills (when preview is loaded) */}
         {shouldLoadPreview && preview && (
-          <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
+          <div className="flex flex-wrap items-center gap-1.5">
             {preview.verificationOptional ? (
-              <span
-                data-testid="merge-verify-optional-badge"
-                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
-              >
-                <ShieldCheck className="h-3 w-3" />
+              <Badge data-testid="merge-verify-optional-badge" tone="ok">
+                <ShieldCheck aria-hidden="true" />
                 <span>{t('board.merge.pill.noVerifyScripts')}</span>
-              </span>
+              </Badge>
             ) : preview.shaMatchesVerification ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
-                <ShieldCheck className="h-3 w-3" />
+              <Badge tone="ok">
+                <ShieldCheck aria-hidden="true" />
                 <span>{t('board.merge.pill.verified')}</span>
-              </span>
+              </Badge>
             ) : (
-              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300">
-                <AlertTriangle className="h-3 w-3" />
+              <Badge tone="warn">
+                <AlertTriangle aria-hidden="true" />
                 <span>{t('board.merge.pill.unverified')}</span>
-              </span>
+              </Badge>
             )}
 
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
-                preview.shaMatchesReview
-                  ? 'bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-400'
-                  : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
-              }`}
-            >
-              <CheckCircle2 className="h-3 w-3" />
+            <Badge tone={preview.shaMatchesReview ? 'ok' : 'neutral'}>
+              <CheckCircle2 aria-hidden="true" />
               <span>
                 {preview.shaMatchesReview
                   ? t('board.merge.pill.reviewed')
                   : t('board.merge.pill.reviewNotShaBound')}
               </span>
-            </span>
+            </Badge>
 
             {isCleanTree ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
-                <Check className="h-3 w-3" />
+              <Badge tone="ok">
+                <Check aria-hidden="true" />
                 <span>{t('board.merge.pill.cleanTree')}</span>
-              </span>
+              </Badge>
             ) : (
               <>
                 {preview.conflictCheckIndeterminate && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
-                    <ShieldAlert className="h-3 w-3" />
+                  <Badge tone="danger">
+                    <ShieldAlert aria-hidden="true" />
                     <span>{t('board.merge.pill.conflictIndeterminate')}</span>
-                  </span>
+                  </Badge>
                 )}
                 {(preview.hasWorktreeChanges || preview.hasMainRepoChanges) && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
-                    <XCircle className="h-3 w-3" />
+                  <Badge tone="danger">
+                    <XCircle aria-hidden="true" />
                     <span>
                       {preview.hasMainRepoChanges
                         ? t('board.merge.pill.mainRepoDirty')
                         : t('board.merge.pill.worktreeDirty')}
                     </span>
-                  </span>
+                  </Badge>
                 )}
                 {preview.conflictFiles.length > 0 && (
-                  <span className="tabular-nums inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
-                    <AlertTriangle className="h-3 w-3" />
-                    <span>
+                  <Badge tone="danger">
+                    <AlertTriangle aria-hidden="true" />
+                    <span className="tabular-nums">
                       {t('board.merge.pill.conflicts', { count: preview.conflictFiles.length })}
                     </span>
-                  </span>
+                  </Badge>
                 )}
               </>
             )}
@@ -1269,47 +1243,39 @@ export function MergeGateCard({
       {/* Independent Scrollable Content Area (per-file sticky headers stay strictly below the fixed header) */}
       <div data-testid="merge-gate-scroll-body" className="min-h-0 flex-1 overflow-y-auto">
         {isUnbranchedInbox && (
-          <div
+          <Notice
             data-testid="merge-gate-inbox-guidance"
-            className="mx-3 my-3.5 flex items-start gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3.5 py-3 text-xs text-[var(--text-secondary)] @[34rem]:mx-5 @[34rem]:my-4 @[34rem]:px-4 @[34rem]:py-3.5"
+            icon={<GitBranch />}
+            title={t('board.merge.inbox.title')}
+            className="mx-3 my-3.5 @[34rem]:mx-5 @[34rem]:my-4"
           >
-            <GitBranch className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent-fg)]" />
-            <div className="space-y-1">
-              <div className="font-medium text-[var(--text-primary)]">
-                {t('board.merge.inbox.title')}
-              </div>
-              <p className="text-[0.71875rem] leading-relaxed text-[var(--text-muted)]">
-                {t('board.merge.inbox.desc')}
-              </p>
-            </div>
-          </div>
+            <p className="mt-0.5">{t('board.merge.inbox.desc')}</p>
+          </Notice>
         )}
 
         {isAlreadyMerged && task.mergedSha && (
-          <div
+          <Notice
             data-testid="merge-gate-merged-banner"
-            className="mx-3 my-3.5 flex items-center gap-2.5 rounded-lg border border-emerald-500/25 bg-emerald-500/[0.08] px-3.5 py-3 text-xs text-emerald-800 dark:text-emerald-300 @[34rem]:mx-5 @[34rem]:my-4 @[34rem]:px-4"
+            tone="ok"
+            className="mx-3 my-3.5 @[34rem]:mx-5 @[34rem]:my-4"
           >
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
-            <span>
-              {t('board.merge.alreadyMergedPrefix')}
-              <code className="font-mono-code font-semibold">{shortSha(task.mergedSha)}</code>
-              {t('board.merge.alreadyMergedSuffix')}
-            </span>
-          </div>
+            {t('board.merge.alreadyMergedPrefix')}
+            <code className="font-mono-code font-semibold">{shortSha(task.mergedSha)}</code>
+            {t('board.merge.alreadyMergedSuffix')}
+          </Notice>
         )}
 
         {shouldLoadPreview && loading && !preview && (
-          <div className="flex items-center gap-2 px-3 py-8 text-xs text-[var(--text-muted)] @[34rem]:px-5">
-            <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-fg)]" />
-            <span>{t('board.merge.loadingPreview')}</span>
+          <div className="flex items-center gap-2 px-3 py-8 text-12 text-[var(--text-muted)] @[34rem]:px-5">
+            <Spinner size={16} label={t('board.merge.loadingPreview')} />
+            <span aria-hidden="true">{t('board.merge.loadingPreview')}</span>
           </div>
         )}
 
         {shouldLoadPreview && previewError && (
-          <div className="mx-3 my-3.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3.5 py-3 text-xs [overflow-wrap:anywhere] text-[var(--text-secondary)] @[34rem]:mx-5 @[34rem]:my-4 @[34rem]:px-4">
+          <Notice tone="danger" className="mx-3 my-3.5 [overflow-wrap:anywhere] @[34rem]:mx-5 @[34rem]:my-4">
             {previewError}
-          </div>
+          </Notice>
         )}
 
         {shouldLoadPreview && preview && (
@@ -1321,77 +1287,69 @@ export function MergeGateCard({
               (!task.mergedSha && advisorOnlyAuthority)) && (
               <div className="space-y-2 border-b border-[var(--border-subtle)] px-3 py-2.5 @[34rem]:px-5 @[34rem]:py-3">
                 {preview.conflictCheckIndeterminate && (
-                  <div
+                  <Notice
                     data-testid="merge-conflict-indeterminate"
-                    className="flex items-start gap-2 rounded-md border border-rose-500/30 bg-rose-500/[0.08] px-3 py-2 text-xs text-rose-700 dark:text-rose-200"
+                    tone="danger"
+                    icon={<ShieldAlert />}
+                    title={t('board.merge.indeterminate.title')}
+                    className="[overflow-wrap:anywhere]"
                   >
-                    <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-500" />
-                    <div className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]">
-                      <div className="font-semibold">
-                        {t('board.merge.indeterminate.title')}
-                      </div>
-                      <p className="text-[0.71875rem] leading-relaxed">
-                        {preview.conflictCheckError || t('board.merge.indeterminate.fallback')}
-                      </p>
-                    </div>
-                  </div>
+                    <p className="mt-0.5">
+                      {preview.conflictCheckError || t('board.merge.indeterminate.fallback')}
+                    </p>
+                  </Notice>
                 )}
 
                 {(preview.warnings.length > 0 || preview.conflictFiles.length > 0) && (
-                  <div className="space-y-1 rounded-md border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2 text-[0.71875rem] [overflow-wrap:anywhere] text-amber-800 dark:text-amber-300">
-                    {preview.warnings.map((w, i) => (
-                      <div key={i} className="flex items-start gap-1.5">
-                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
-                        <span>{localizeMergeWarning(w, locale)}</span>
-                      </div>
-                    ))}
+                  <Notice tone="warn" className="[overflow-wrap:anywhere]">
+                    <ul className="space-y-1">
+                      {preview.warnings.map((w, i) => (
+                        <li key={i}>{localizeMergeWarning(w, locale)}</li>
+                      ))}
+                    </ul>
                     {preview.conflictFiles.length > 0 && (
-                      <div className="font-mono-code pt-0.5 text-rose-600 dark:text-rose-300">
+                      <p className="font-mono-code pt-1 text-[var(--danger-fg)]">
                         {t('board.merge.conflictsList', {
                           files: preview.conflictFiles.join(', '),
                         })}
-                      </div>
+                      </p>
                     )}
-                  </div>
+                  </Notice>
                 )}
 
                 {!task.mergedSha && advisorOnlyAuthority && (
-                  <div
+                  <Notice
                     data-testid="merge-advisor-authority-notice"
-                    className="flex items-start gap-2 rounded-md border border-cyan-500/25 bg-cyan-500/[0.08] px-3 py-2 text-[0.71875rem] text-cyan-800 dark:text-cyan-200"
+                    tone="info"
+                    icon={<Sparkles />}
+                    title={t('board.merge.advisorNotice.title')}
                   >
-                    <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-500" />
-                    <div>
-                      <div className="font-semibold">{t('board.merge.advisorNotice.title')}</div>
-                      <p className="mt-0.5 leading-relaxed">
-                        {t('board.merge.advisorNotice.part1')}
-                        <span className="font-medium">
-                          {t('settings.policy.mergeAuthority.advisor')}
-                        </span>
-                        {t('board.merge.advisorNotice.part2')}
-                        <code className="font-mono-code">24h tasks merge</code>
-                        {t('board.merge.advisorNotice.part3')}
-                      </p>
-                    </div>
-                  </div>
+                    <p className="mt-0.5">
+                      {t('board.merge.advisorNotice.part1')}
+                      <span className="font-medium">
+                        {t('settings.policy.mergeAuthority.advisor')}
+                      </span>
+                      {t('board.merge.advisorNotice.part2')}
+                      <code className="font-mono-code">24h tasks merge</code>
+                      {t('board.merge.advisorNotice.part3')}
+                    </p>
+                  </Notice>
                 )}
               </div>
             )}
 
             {/* Changed Files Toolbar + Full-Flow Unified Diff Viewer */}
             {preview.filesChanged.length === 0 ? (
-              <div className="px-3 py-10 text-center text-xs text-[var(--text-muted)] @[34rem]:px-5">
-                {t('board.merge.files.empty')}
-              </div>
+              <EmptyState title={t('board.merge.files.empty')} />
             ) : (
               <div>
                 {/* Changed Files Toolbar (replaces raw ASCII diffStat <pre>) */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 @[34rem]:px-5">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-12">
                     <span className="font-semibold text-[var(--text-primary)]">
                       {t('board.merge.files.title')}
                     </span>
-                    <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
+                    <span className="tabular-nums text-[var(--text-muted)]">
                       {preview.filesChanged.length === 1
                         ? t('board.merge.files.countOne', { count: preview.filesChanged.length })
                         : t('board.merge.files.countMany', { count: preview.filesChanged.length })}
@@ -1399,33 +1357,26 @@ export function MergeGateCard({
                     <span aria-hidden="true" className="text-[var(--text-faint)]">
                       ·
                     </span>
-                    <span className="font-mono-code tabular-nums text-[0.6875rem] font-medium">
-                      <span className="text-emerald-600 dark:text-emerald-400">
-                        +{totalInsertions}
-                      </span>{' '}
-                      <span className="text-rose-600 dark:text-rose-400">-{totalDeletions}</span>
+                    <span className="font-mono-code tabular-nums text-11 font-medium">
+                      <span className="text-[var(--ok-fg)]">+{totalInsertions}</span>{' '}
+                      <span className="text-[var(--danger-fg)]">-{totalDeletions}</span>
                     </span>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      aria-pressed={wrapLines}
+                    <ToggleButton
+                      size="sm"
+                      pressed={wrapLines}
                       onClick={() => setWrapLines((v) => !v)}
                       title={
                         wrapLines
                           ? t('board.merge.files.disableWrapTitle')
                           : t('board.merge.files.enableWrapTitle')
                       }
-                      className={`inline-flex h-6 items-center gap-1 rounded border px-2 text-[0.6875rem] font-medium transition ${
-                        wrapLines
-                          ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
-                      }`}
                     >
-                      <WrapText className="h-3 w-3" />
+                      <WrapText aria-hidden="true" />
                       <span>{t('board.merge.files.wrap')}</span>
-                    </button>
+                    </ToggleButton>
 
                     <Button
                       variant="secondary"
@@ -1472,22 +1423,19 @@ export function MergeGateCard({
                           data-testid={`diff-file-toggle-${index}`}
                           aria-expanded={isExpanded}
                           onClick={() => handleToggleFileDiff(f.path)}
-                          className="sticky top-0 z-10 flex w-full items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 px-3 py-2 text-left text-xs backdrop-blur-xs transition hover:bg-[var(--bg-hover)] @[34rem]:px-5"
+                          className="focus-ring-inset sticky top-0 z-10 flex w-full cursor-pointer items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 px-3 py-2 text-left text-12 backdrop-blur-xs transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)] @[34rem]:px-5"
                         >
                           <span className="flex min-w-0 items-center gap-2">
                             {isExpanded ? (
-                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                              <ChevronDown className="size-3.5 shrink-0 text-[var(--text-muted)]" />
                             ) : (
-                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                              <ChevronRight className="size-3.5 shrink-0 text-[var(--text-muted)]" />
                             )}
-                            <span
-                              title={chip.title}
-                              className={`font-mono-code inline-flex h-[1.125rem] min-w-[1.125rem] shrink-0 items-center justify-center rounded px-1 text-[0.625rem] font-semibold leading-none ${chip.className}`}
-                            >
+                            <Badge tone={chip.tone} title={chip.title}>
                               {chip.code}
-                            </span>
+                            </Badge>
                             <span
-                              className="font-mono-code truncate text-xs font-medium text-[var(--text-primary)]"
+                              className="font-mono-code truncate font-medium text-[var(--text-primary)]"
                               title={f.path}
                             >
                               {f.path}
@@ -1495,17 +1443,13 @@ export function MergeGateCard({
                           </span>
 
                           {isBinary ? (
-                            <span className="shrink-0 text-[0.6875rem] text-[var(--text-muted)]">
+                            <span className="shrink-0 text-[var(--text-muted)]">
                               {t('board.merge.files.binary')}
                             </span>
                           ) : (
-                            <span className="font-mono-code tabular-nums shrink-0 text-[0.6875rem] font-medium">
-                              <span className="text-emerald-600 dark:text-emerald-400">
-                                +{f.insertions}
-                              </span>{' '}
-                              <span className="text-rose-600 dark:text-rose-400">
-                                -{f.deletions}
-                              </span>
+                            <span className="font-mono-code tabular-nums shrink-0 text-11 font-medium">
+                              <span className="text-[var(--ok-fg)]">+{f.insertions}</span>{' '}
+                              <span className="text-[var(--danger-fg)]">-{f.deletions}</span>
                             </span>
                           )}
                         </button>
@@ -1544,42 +1488,31 @@ export function MergeGateCard({
         >
           {/* Collapsible Merge Options Disclosure */}
           {optionsOpen && !confirmOpen && (
-            <div className="mb-3 space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 p-3">
-              <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
-                <div className="space-y-1">
-                  <label htmlFor="task-merge-strategy" className="block text-[0.6875rem] font-medium text-[var(--text-muted)]">
-                    {t('board.merge.options.strategy')}
-                  </label>
-                  <select
-                    id="task-merge-strategy"
-                    value={strategy}
-                    disabled={advisorOnlyAuthority || pendingFinalization}
-                    onChange={(e) => setStrategy(e.target.value as MergeStrategy)}
-                    className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none disabled:opacity-50"
-                  >
-                    <option value="merge">{t('board.merge.options.strategyMerge')}</option>
-                    <option value="ff-only">{t('board.merge.options.strategyFfOnly')}</option>
-                    <option value="squash">{t('board.merge.options.strategySquash')}</option>
-                  </select>
-                </div>
-                <div className="flex items-end pb-1">
-                  <div className="flex items-center gap-2">
-                    <Switch
-                      id="merge-cleanup-worktree-switch"
-                      size="sm"
-                      disabled={advisorOnlyAuthority || pendingFinalization}
-                      checked={cleanupWorktree}
-                      onChange={setCleanupWorktree}
-                      aria-label={t('board.merge.options.cleanupWorktree')}
-                    />
-                    <label
-                      htmlFor="merge-cleanup-worktree-switch"
-                      className="cursor-pointer text-xs text-[var(--text-secondary)] select-none"
-                    >
-                      {t('board.merge.options.cleanupWorktree')}
-                    </label>
-                  </div>
-                </div>
+            <div className="mb-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 p-3">
+              <Field label={t('board.merge.options.strategy')}>
+                <SegmentedControl
+                  data-testid="merge-strategy"
+                  value={strategy}
+                  onChange={setStrategy}
+                  disabled={advisorOnlyAuthority || pendingFinalization}
+                  options={MERGE_STRATEGIES.map((value) => ({ value, label: t(STRATEGY_LABEL_KEYS[value]) }))}
+                />
+              </Field>
+              <div className="flex h-7 items-center gap-2">
+                <Switch
+                  id="merge-cleanup-worktree-switch"
+                  size="sm"
+                  disabled={advisorOnlyAuthority || pendingFinalization}
+                  checked={cleanupWorktree}
+                  onChange={setCleanupWorktree}
+                  aria-label={t('board.merge.options.cleanupWorktree')}
+                />
+                <label
+                  htmlFor="merge-cleanup-worktree-switch"
+                  className="cursor-pointer text-12 text-[var(--text-secondary)] select-none"
+                >
+                  {t('board.merge.options.cleanupWorktree')}
+                </label>
               </div>
             </div>
           )}
@@ -1590,10 +1523,11 @@ export function MergeGateCard({
               data-testid="merge-commit-message-section"
               className="mb-3 space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-3 py-2"
             >
+              {/* 标签行右侧要放「恢复推荐」，Field 没有这个位置，标签与错误先手写 */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label
                   htmlFor="task-merge-message"
-                  className="text-[0.6875rem] font-medium text-[var(--text-secondary)]"
+                  className="text-12 font-medium text-[var(--text-secondary)]"
                 >
                   {t('board.merge.commitMessage.label')}
                 </label>
@@ -1615,20 +1549,19 @@ export function MergeGateCard({
               </div>
 
               {strategy === 'ff-only' ? (
-                <p
-                  data-testid="merge-commit-message-ff-notice"
-                  className="rounded-md border border-dashed border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1.5 text-[0.6875rem] text-[var(--text-muted)]"
-                >
+                <Notice data-testid="merge-commit-message-ff-notice">
                   {t('board.merge.commitMessage.ffOnlyNotice')}
-                </p>
+                </Notice>
               ) : (
                 <>
-                  <textarea
+                  <Textarea
                     id="task-merge-message"
                     data-testid="merge-commit-message-input"
                     rows={2}
                     value={commitMessage}
                     disabled={advisorOnlyAuthority || merging}
+                    aria-invalid={commitMessageError ? true : undefined}
+                    aria-describedby={commitMessageError ? 'task-merge-message-error' : undefined}
                     onChange={(e) => {
                       commitMessageDirtyRef.current = true;
                       setCommitMessage(e.target.value);
@@ -1636,28 +1569,23 @@ export function MergeGateCard({
                     placeholder={
                       recommendedCommitMessage || t('board.merge.options.commitMessagePlaceholder')
                     }
-                    className="font-mono-code w-full resize-y rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-2.5 py-1.5 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:bg-[var(--bg-surface)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                    className="font-mono-code w-full"
                   />
                   {commitMessageError && (
                     <p
+                      id="task-merge-message-error"
                       data-testid="merge-commit-message-error"
-                      className="text-[0.6875rem] font-medium text-rose-600 dark:text-rose-400"
+                      className="text-12 text-[var(--danger-fg)]"
                     >
                       {commitMessageError}
                     </p>
                   )}
                   {preview.commitMessageHint && preview.commitMessageHint.reasons.length > 0 && (
-                    <div
-                      data-testid="merge-commit-message-hint"
-                      className="flex items-start gap-1.5 rounded-md border border-sky-500/20 bg-sky-500/[0.06] px-2 py-1 text-[0.6875rem] leading-snug text-sky-800 dark:border-sky-400/20 dark:bg-sky-400/[0.07] dark:text-sky-300"
-                    >
-                      <Info className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>
-                        {t('board.merge.commitMessage.hint', {
-                          reasons: formatCommitMessageHintReasons(preview.commitMessageHint.reasons),
-                        })}
-                      </span>
-                    </div>
+                    <Notice data-testid="merge-commit-message-hint" tone="info">
+                      {t('board.merge.commitMessage.hint', {
+                        reasons: formatCommitMessageHintReasons(preview.commitMessageHint.reasons),
+                      })}
+                    </Notice>
                   )}
                 </>
               )}
@@ -1668,23 +1596,16 @@ export function MergeGateCard({
           {!confirmOpen ? (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
+                <Button
+                  size="lg"
                   disabled={advisorOnlyAuthority}
                   aria-expanded={optionsOpen}
                   onClick={() => setOptionsOpen((v) => !v)}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
-                    optionsOpen
-                      ? 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
-                  }`}
                 >
-                  <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <SlidersHorizontal aria-hidden="true" />
                   <span>{t('board.merge.options.button')}</span>
-                  <span className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
-                    {t(STRATEGY_LABEL_KEYS[strategy])}
-                  </span>
-                </button>
+                  <Badge>{t(STRATEGY_LABEL_KEYS[strategy])}</Badge>
+                </Button>
 
                 {needsVerificationOverride && (
                   <div className="flex items-center gap-2">
@@ -1699,7 +1620,7 @@ export function MergeGateCard({
                     />
                     <label
                       htmlFor="merge-allow-unverified-switch"
-                      className="cursor-pointer text-xs font-medium text-amber-700 select-none dark:text-amber-400"
+                      className="cursor-pointer text-12 font-medium text-[var(--warn-fg)] select-none"
                     >
                       {t('board.merge.allowUnverified')}
                     </label>
@@ -1711,9 +1632,9 @@ export function MergeGateCard({
                 {!canApproveMerge && mergeBlockerReason && !advisorOnlyAuthority && (
                   <span
                     data-testid="merge-blocker-hint"
-                    className="inline-flex max-w-full items-center gap-1 text-[0.6875rem] font-medium text-amber-700 dark:text-amber-400"
+                    className="inline-flex max-w-full items-center gap-1 text-12 font-medium text-[var(--warn-fg)]"
                   >
-                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />
                     <span className="[overflow-wrap:anywhere]">{mergeBlockerReason}</span>
                   </span>
                 )}
@@ -1727,7 +1648,7 @@ export function MergeGateCard({
                     setOptionsOpen(false);
                     setConfirmOpen(true);
                   }}
-                  className="group/merge-approve max-w-full"
+                  className="max-w-full"
                 >
                   <GitMerge />
                   <span>
@@ -1738,7 +1659,7 @@ export function MergeGateCard({
                         : t('board.merge.approveAndMerge')}
                   </span>
                   {!advisorOnlyAuthority && (
-                    <code className="font-mono-code tabular-nums rounded border border-white/40 bg-white/8 px-1.5 py-0.5 text-[0.65625rem] font-medium text-white group-hover/merge-approve:bg-transparent">
+                    <code className="font-mono-code tabular-nums rounded-sm px-1 text-11 ring-1 ring-inset ring-[var(--accent-border)]">
                       {shortSha(preview.headSha)}
                     </code>
                   )}
@@ -1748,20 +1669,20 @@ export function MergeGateCard({
           ) : (
             <div
               data-testid="merge-confirm-box"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/35 bg-emerald-500/[0.08] px-3.5 py-2.5 text-xs"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3.5 py-2.5 text-12"
             >
-              <div className="min-w-0 leading-relaxed [overflow-wrap:anywhere] text-[var(--text-primary)]">
+              <div className="min-w-0 [overflow-wrap:anywhere] text-[var(--text-primary)]">
                 <span className="font-semibold">{t('board.merge.confirm.mergePrefix')}</span>
                 <code className="font-mono-code font-semibold">{preview.sourceBranch}</code>
                 <span className="mx-1 text-[var(--text-muted)]">&rarr;</span>
-                <code className="font-mono-code font-semibold text-emerald-700 dark:text-emerald-400">
+                <code className="font-mono-code font-semibold text-[var(--ok-fg)]">
                   {preview.targetBranch}
                 </code>
                 <span className="mx-1 text-[var(--text-muted)]">@</span>
-                <code className="font-mono-code tabular-nums rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-semibold text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300">
+                <code className="font-mono-code tabular-nums rounded-sm bg-[var(--bg-surface)] px-1.5 py-0.5 font-semibold text-[var(--ok-fg)] ring-1 ring-[var(--ok-border)]">
                   {shortSha(preview.headSha)}
                 </code>
-                <span className="ml-1.5 text-[0.71875rem] text-[var(--text-secondary)]">
+                <span className="ml-1.5 text-[var(--text-secondary)]">
                   {t('board.merge.confirm.localNoPush')}
                 </span>
               </div>
@@ -1798,8 +1719,8 @@ export function MergeGateCard({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
-                  <GitPullRequest className="h-3.5 w-3.5 shrink-0 text-violet-500" aria-hidden="true" />
+                <span className="inline-flex items-center gap-1.5 text-12 font-medium text-[var(--text-primary)]">
+                  <GitPullRequest className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                   <span>{t('board.pr.sectionTitle')}</span>
                 </span>
                 {effectiveTask.prUrl && isSafeHttpUrl(effectiveTask.prUrl) && (
@@ -1825,63 +1746,61 @@ export function MergeGateCard({
               </Button>
             </div>
 
-            <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+            <p className="mt-1 text-12 text-[var(--text-muted)]">
               {t('board.pr.sectionSubtitle')}
             </p>
 
             {prPanelOpen && (
               <div
                 data-testid="pr-export-panel"
-                className="mt-2.5 max-h-[52vh] space-y-3 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 text-xs"
+                className="mt-2.5 max-h-[52vh] space-y-3 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 text-12"
               >
                 {prLoading && !prPreview ? (
                   <div className="flex items-center gap-2 py-2 text-[var(--text-muted)]">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>{t('board.pr.loadingPreview')}</span>
+                    <Spinner label={t('board.pr.loadingPreview')} />
+                    <span aria-hidden="true">{t('board.pr.loadingPreview')}</span>
                   </div>
                 ) : (
                   <>
                     {prPreviewError && (
-                      <div
+                      <Notice
                         data-testid="pr-export-preview-error"
-                        className="flex items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-rose-600 dark:text-rose-400"
+                        tone="danger"
+                        className="[overflow-wrap:anywhere]"
+                        action={
+                          <Button
+                            size="sm"
+                            onClick={() =>
+                              void loadPrPreview({
+                                remote: prRemote,
+                                base: prBase,
+                                preserveEdits: Boolean(prPreview),
+                              })
+                            }
+                          >
+                            {t('board.pr.refreshPreview')}
+                          </Button>
+                        }
                       >
-                        <span>{prPreviewError}</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void loadPrPreview({
-                              remote: prRemote,
-                              base: prBase,
-                              preserveEdits: Boolean(prPreview),
-                            })
-                          }
-                          className="cursor-pointer font-medium underline"
-                        >
-                          {t('board.pr.refreshPreview')}
-                        </button>
-                      </div>
+                        {prPreviewError}
+                      </Notice>
                     )}
                     {prPreview && (
                       <>
                     {/* GitHub CLI readiness & guidance */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span
+                      <Badge
                         data-testid="pr-export-gh-status"
-                        className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[0.6875rem] font-medium ${
-                          prPreview.ghStatusCode === 'ready'
-                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                            : 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                        }`}
+                        tone={prPreview.ghStatusCode === 'ready' ? 'ok' : 'warn'}
                       >
                         {prPreview.ghStatusCode === 'ready' ? (
                           <>
-                            <CheckCircle2 className="h-3 w-3 shrink-0" />
+                            <CheckCircle2 aria-hidden="true" />
                             <span>{t('board.pr.ghReady', { version: prPreview.ghVersion ?? 'gh' })}</span>
                           </>
                         ) : (
                           <>
-                            <AlertTriangle className="h-3 w-3 shrink-0" />
+                            <AlertTriangle aria-hidden="true" />
                             <span>
                               {prPreview.ghStatusCode === 'GH_CLI_NOT_FOUND'
                                 ? t('board.pr.ghNotFound')
@@ -1889,7 +1808,7 @@ export function MergeGateCard({
                             </span>
                           </>
                         )}
-                      </span>
+                      </Badge>
                       <Button
                         variant="secondary"
                         size="sm"
@@ -1909,26 +1828,19 @@ export function MergeGateCard({
                     </div>
 
                     {prPreview.ghGuidance && (
-                      <div
-                        data-testid="pr-export-gh-guidance"
-                        className="rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[0.6875rem] text-amber-800 dark:text-amber-200"
-                      >
+                      <Notice data-testid="pr-export-gh-guidance" tone="warn">
                         {prPreview.ghGuidance}
-                      </div>
+                      </Notice>
                     )}
 
                     {/* Remote & Base branch */}
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                      <div>
-                        <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                          {t('board.pr.fieldRemote')}
-                        </label>
-                        {prPreview.remotes.length > 0 ? (
-                          <select
+                      {prPreview.remotes.length > 0 ? (
+                        <Field label={t('board.pr.fieldRemote')}>
+                          <Select
                             data-testid="pr-export-remote"
                             value={prRemote}
-                            onChange={(e) => {
-                              const nextRemote = e.target.value;
+                            onChange={(nextRemote) => {
                               setPrRemote(nextRemote);
                               void loadPrPreview({
                                 remote: nextRemote,
@@ -1936,27 +1848,21 @@ export function MergeGateCard({
                                 preserveEdits: true,
                               });
                             }}
-                            className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
-                          >
-                            {prPreview.remotes.map((r) => (
-                              <option key={r.name} value={r.name}>
-                                {r.name}
-                                {r.pushUrl ? ` (${r.pushUrl})` : ''}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[0.6875rem] text-amber-700 dark:text-amber-300">
-                            {t('board.pr.noRemotes')}
-                          </div>
-                        )}
-                      </div>
+                            options={prPreview.remotes.map((r) => ({
+                              value: r.name,
+                              label: r.pushUrl ? `${r.name} (${r.pushUrl})` : r.name,
+                            }))}
+                            className="w-full"
+                          />
+                        </Field>
+                      ) : (
+                        <Notice tone="warn" title={t('board.pr.fieldRemote')}>
+                          {t('board.pr.noRemotes')}
+                        </Notice>
+                      )}
 
-                      <div>
-                        <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                          {t('board.pr.fieldBase')}
-                        </label>
-                        <input
+                      <Field label={t('board.pr.fieldBase')}>
+                        <Input
                           type="text"
                           data-testid="pr-export-base"
                           value={prBase}
@@ -1984,17 +1890,14 @@ export function MergeGateCard({
                               }
                             }
                           }}
-                          className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
+                          className="font-mono-code w-full"
                         />
-                      </div>
+                      </Field>
                     </div>
 
                     {/* PR Title & Auto-generated Body */}
-                    <div>
-                      <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                        {t('board.pr.fieldTitle')}
-                      </label>
-                      <input
+                    <Field label={t('board.pr.fieldTitle')}>
+                      <Input
                         type="text"
                         data-testid="pr-export-title"
                         value={prTitle}
@@ -2002,15 +1905,12 @@ export function MergeGateCard({
                           prTitleDirtyRef.current = true;
                           setPrTitle(e.target.value);
                         }}
-                        className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                        className="w-full"
                       />
-                    </div>
+                    </Field>
 
-                    <div>
-                      <label className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                        {t('board.pr.fieldBody')}
-                      </label>
-                      <textarea
+                    <Field label={t('board.pr.fieldBody')}>
+                      <Textarea
                         data-testid="pr-export-body"
                         rows={5}
                         value={prBody}
@@ -2018,67 +1918,59 @@ export function MergeGateCard({
                           prBodyDirtyRef.current = true;
                           setPrBody(e.target.value);
                         }}
-                        className="font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[0.6875rem] leading-relaxed text-[var(--text-primary)]"
+                        className="font-mono-code w-full"
                       />
-                    </div>
+                    </Field>
 
                     {/* Draft PR switch */}
-                    <div className="flex items-start justify-between gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-2.5 py-2">
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-[var(--text-primary)]">
-                          {t('board.pr.fieldDraft')}
-                        </div>
-                        <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                          {t('board.pr.fieldDraftHint')}
-                        </p>
-                      </div>
-                      <Switch
-                        checked={prDraft}
-                        onChange={setPrDraft}
-                        data-testid="pr-export-draft"
-                        aria-label={t('board.pr.fieldDraft')}
-                        size="sm"
-                      />
+                    <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-2.5 py-2">
+                      <Field
+                        layout="row"
+                        label={t('board.pr.fieldDraft')}
+                        description={t('board.pr.fieldDraftHint')}
+                      >
+                        <Switch
+                          checked={prDraft}
+                          onChange={setPrDraft}
+                          data-testid="pr-export-draft"
+                          size="sm"
+                        />
+                      </Field>
                     </div>
 
                     {/* Blockers / Warnings */}
                     {prPreview.blockers.length > 0 && (
-                      <ul
-                        data-testid="pr-export-blockers"
-                        className="space-y-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-[0.6875rem] text-rose-700 dark:text-rose-300"
-                      >
-                        {prPreview.blockers.map((b, idx) => (
-                          <li key={idx}>• {b}</li>
-                        ))}
-                      </ul>
+                      <Notice data-testid="pr-export-blockers" tone="danger">
+                        <ul className="space-y-1">
+                          {prPreview.blockers.map((b, idx) => (
+                            <li key={idx}>{b}</li>
+                          ))}
+                        </ul>
+                      </Notice>
                     )}
 
                     {prPreview.warnings.length > 0 && (
-                      <ul
-                        data-testid="pr-export-warnings"
-                        className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[0.6875rem] text-amber-800 dark:text-amber-200"
-                      >
-                        {prPreview.warnings.map((w, idx) => (
-                          <li key={idx}>• {w}</li>
-                        ))}
-                      </ul>
+                      <Notice data-testid="pr-export-warnings" tone="warn">
+                        <ul className="space-y-1">
+                          {prPreview.warnings.map((w, idx) => (
+                            <li key={idx}>{w}</li>
+                          ))}
+                        </ul>
+                      </Notice>
                     )}
 
                     {prExportError && (
-                      <div
-                        data-testid="pr-export-error"
-                        className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-[0.6875rem] text-rose-700 dark:text-rose-300"
-                      >
+                      <Notice data-testid="pr-export-error" tone="danger" className="[overflow-wrap:anywhere]">
                         {prExportError}
-                      </div>
+                      </Notice>
                     )}
 
                     {/* Explicit remote-push confirmation footer */}
                     <div
                       data-testid="pr-export-confirm-box"
-                      className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-violet-500/30 bg-violet-500/[0.08] px-3 py-2"
+                      className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
                     >
-                      <span className="min-w-0 flex-1 text-[0.6875rem] leading-relaxed text-[var(--text-primary)]">
+                      <span className="min-w-0 flex-1 text-12 text-[var(--text-primary)]">
                         {t('board.pr.pushWarning', {
                           branch: prPreview.sourceBranch,
                           remote: prRemote || prPreview.defaultRemote || 'origin',
@@ -2086,17 +1978,18 @@ export function MergeGateCard({
                           sha: shortSha(prPreview.headSha),
                         })}
                       </span>
+                      {/* 展开 PR 面板时底部已有「批准合并」这个强调操作，这里用 secondary，一处只留一个 tinted */}
                       <Button
-                        variant="tinted"
+                        variant="secondary"
                         size="lg"
                         data-testid="pr-export-confirm-button"
                         disabled={!canConfirmPrExport || prExporting || prLoading}
                         onClick={() => void handleConfirmExportPr()}
                       >
                         {prExporting ? (
-                          <Loader2 className="animate-spin" />
+                          <Loader2 className="animate-spin" aria-hidden="true" />
                         ) : (
-                          <GitPullRequest />
+                          <GitPullRequest aria-hidden="true" />
                         )}
                         <span>
                           {prExporting

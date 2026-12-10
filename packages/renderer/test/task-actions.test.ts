@@ -9,7 +9,7 @@ import { wsClient } from '../src/api/ws';
 import { formatEscalationAlertDisplay } from '../src/components/board/BoardView';
 import { MergeGateCard } from '../src/components/board/MergeGateCard';
 import { resolveTaskTargetPane, shouldShowTaskJumpButton } from '../src/components/board/TaskCard';
-import { translate } from '../src/i18n';
+import { translate, type TranslationKey } from '../src/i18n';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 
 vi.mock('../src/components/panes/PanesView', () => ({ PanesView: () => null }));
@@ -138,6 +138,57 @@ function click(id: string) {
   return act(() => byId(id).click());
 }
 
+/** 看板 / 归档页签：按切换控件里选项的 data-value 找。 */
+function viewTab(mode: 'board' | 'archive') {
+  const tab = byId('board-view-switcher').querySelector<HTMLButtonElement>(`[data-value="${mode}"]`);
+  if (!tab) throw new Error(`Missing view tab ${mode}`);
+  return tab;
+}
+
+function clickViewTab(mode: 'board' | 'archive') {
+  return act(() => viewTab(mode).click());
+}
+
+/** 任务详情抽屉的页签，按 SegmentedControl 输出的 data-value 找。 */
+function drawerTab(value: 'overview' | 'changes' | 'activity'): HTMLButtonElement {
+  const tab = document.querySelector<HTMLButtonElement>(`[data-testid="drawer-tabs"] [role="tab"][data-value="${value}"]`);
+  if (!tab) throw new Error(`Missing drawer tab ${value}`);
+  return tab;
+}
+
+/** 任务操作菜单里的项：菜单项不带 testid，按角色和名称找。 */
+const MENU_ITEM_LABEL = {
+  transfer: 'board.transferTask.action',
+  archive: 'board.drawer.archiveTask',
+  delete: 'board.drawer.deleteTask',
+} as const;
+
+function queryMenuItem(action: keyof typeof MENU_ITEM_LABEL): HTMLButtonElement | null {
+  const name = translate(useAppStore.getState().locale, MENU_ITEM_LABEL[action]);
+  return Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+    .find((item) => item.textContent?.trim() === name) ?? null;
+}
+
+function menuItem(action: keyof typeof MENU_ITEM_LABEL): HTMLButtonElement {
+  const item = queryMenuItem(action);
+  if (!item) throw new Error(`Missing menu item ${action}`);
+  return item;
+}
+
+function clickMenuItem(action: keyof typeof MENU_ITEM_LABEL) {
+  return act(() => menuItem(action).click());
+}
+
+/** 触发键带着键盘焦点时提示是打开的；按一下 Esc 只收起提示，外层抽屉不关。 */
+async function dismissTriggerTooltip(trigger: HTMLElement) {
+  const tooltip = document.getElementById(trigger.getAttribute('aria-describedby') ?? '');
+  expect(tooltip?.getAttribute('role')).toBe('tooltip');
+  expect(tooltip?.hidden).toBe(false);
+  await press(trigger, 'Escape');
+  expect(tooltip?.hidden).toBe(true);
+  expect(query('task-detail-drawer')).not.toBeNull();
+}
+
 function press(element: Element, key: string, modifiers: KeyboardEventInit = {}) {
   return act(() => {
     element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...modifiers }));
@@ -236,7 +287,7 @@ describe('task actions', () => {
       if (destination === 'terminal') await click('drawer-header-jump-pane');
       else {
         await click('drawer-overflow-menu');
-        await click('task-transfer-button');
+        await clickMenuItem('transfer');
       }
     };
     await leave();
@@ -266,7 +317,7 @@ describe('task actions', () => {
       }],
     });
     await click(card(inboxTask));
-    await click('drawer-tab-activity');
+    await act(() => drawerTab('activity').click());
     const drawer = byId('task-detail-drawer');
     expect(drawer.textContent).toContain(translate('en', 'common.loading'));
     expect(drawer.textContent).not.toContain(translate('en', 'board.drawer.activityEmpty'));
@@ -300,11 +351,11 @@ describe('task actions', () => {
   it('restores an archived task from archive view back to its original lane', async () => {
     const archived = { ...inboxTask, archived: true };
     await act(() => useAppStore.setState({ tasks: [archived] }));
-    await click('board-view-tab-archive');
+    await clickViewTab('archive');
     expect(byId('board-archive-view').contains(byId(`archive-row-${archived.id}`))).toBe(true);
     await click(`archive-row-restore-${archived.id}`);
     expect(apiClient.updateTask).toHaveBeenCalledExactlyOnceWith(source.id, archived.id, { archived: false });
-    await click('board-view-tab-board');
+    await clickViewTab('board');
     expect(byId('kanban-col-inbox').contains(byId(card(archived)))).toBe(true);
   });
 
@@ -319,13 +370,13 @@ describe('task actions', () => {
     const menu = document.getElementById(trigger.getAttribute('aria-controls')!);
     expect(menu?.parentElement).toBe(document.body);
     expect(menu?.style.top).toBe('68px');
-    expect(document.activeElement).toBe(byId('task-transfer-button'));
-    await press(byId('task-transfer-button'), 'ArrowDown');
-    expect(document.activeElement).toBe(byId('task-archive-button'));
-    await press(byId('task-archive-button'), 'End');
-    expect(document.activeElement).toBe(byId('task-delete-button'));
+    expect(document.activeElement).toBe(menuItem('transfer'));
+    await press(menuItem('transfer'), 'ArrowDown');
+    expect(document.activeElement).toBe(menuItem('archive'));
+    await press(menuItem('archive'), 'End');
+    expect(document.activeElement).toBe(menuItem('delete'));
     expect(query('task-detail-drawer')).toBeNull();
-    await press(byId('task-delete-button'), 'Escape');
+    await press(menuItem('delete'), 'Escape');
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(trigger);
 
@@ -337,7 +388,7 @@ describe('task actions', () => {
     await act(() => useAppStore.setState({ selectedTaskId: null }));
 
     // In Archive view, the row open trigger and quick restore button are independent sibling buttons
-    await click('board-view-tab-archive');
+    await clickViewTab('archive');
     const openBtn = byId<HTMLButtonElement>(`archive-row-open-${doneTask.id}`);
     const restoreBtn = byId<HTMLButtonElement>(`archive-row-restore-${doneTask.id}`);
     expect(openBtn.contains(restoreBtn)).toBe(false);
@@ -350,37 +401,39 @@ describe('task actions', () => {
   it('omits transfer without another workspace and restores drawer menu focus on Escape', async () => {
     await act(() => useAppStore.setState({ workspaces: [source] }));
     await openActions('card');
-    expect(query('task-transfer-button')).toBeNull();
-    expect(query('task-delete-button')).not.toBeNull();
-    await press(byId('task-archive-button'), 'Escape');
+    expect(queryMenuItem('transfer')).toBeNull();
+    expect(queryMenuItem('delete')).not.toBeNull();
+    await press(menuItem('archive'), 'Escape');
 
     const drawerTrigger = await openActions('drawer');
-    expect(query('task-transfer-button')).toBeNull();
+    expect(queryMenuItem('transfer')).toBeNull();
     expect(document.querySelector('[role="menu"]')?.textContent).toContain('Copy task ID');
-    await press(byId('task-archive-button'), 'Escape');
+    await press(menuItem('archive'), 'Escape');
     expect(document.activeElement).toBe(drawerTrigger);
     expect(query('task-detail-drawer')).not.toBeNull();
+    // 键盘回焦到触发键会弹出它的提示：第一下 Esc 只收起提示，抽屉留着；再按一下才关抽屉
+    await dismissTriggerTooltip(drawerTrigger);
     await press(drawerTrigger, 'Escape');
     expect(query('task-detail-drawer')).toBeNull();
   });
 
   it('archives from the active card and restores from the archive row', async () => {
     await openActions('card');
-    await click('task-archive-button');
+    await clickMenuItem('archive');
     expect(apiClient.updateTask).toHaveBeenCalledWith(source.id, inboxTask.id, { archived: true });
     expect(query(card(inboxTask))).toBeNull();
-    await click('board-view-tab-archive');
+    await clickViewTab('archive');
     expect(byId(`archive-row-${inboxTask.id}`)).toBeTruthy();
     await click(`archive-row-restore-${inboxTask.id}`);
     expect(apiClient.updateTask).toHaveBeenLastCalledWith(source.id, inboxTask.id, { archived: false });
     expect(query('task-detail-drawer')).toBeNull();
-    await click('board-view-tab-board');
+    await clickViewTab('board');
     expect(query(card(inboxTask))).not.toBeNull();
   });
 
   it.each(['card', 'drawer'] as const)('confirms deletion from the %s and returns focus on cancel', async (origin) => {
     const trigger = await openActions(origin);
-    await click('task-delete-button');
+    await clickMenuItem('delete');
     const confirmation = byId('confirm-dialog');
     expect(confirmation.parentElement).toBe(document.body);
     await click('topbar-new-task');
@@ -401,13 +454,16 @@ describe('task actions', () => {
     expect(query(card(inboxTask))).not.toBeNull();
     expect(apiClient.deleteTask).not.toHaveBeenCalled();
 
-    if (origin === 'drawer') await press(trigger, 'Escape');
+    if (origin === 'drawer') {
+      await dismissTriggerTooltip(trigger);
+      await press(trigger, 'Escape');
+    }
     await click('topbar-new-task');
     expect(query('new-task-modal')).not.toBeNull();
     await press(byId('task-desc-input'), 'Escape');
 
     await openActions(origin);
-    await click('task-delete-button');
+    await clickMenuItem('delete');
     await click('confirm-dialog-confirm');
     expect(apiClient.deleteTask).toHaveBeenCalledExactlyOnceWith(source.id, inboxTask.id);
     expect(query(card(inboxTask))).toBeNull();
@@ -420,10 +476,12 @@ describe('task actions', () => {
 describe('task transfer', () => {
   it.each(['card', 'drawer'] as const)('uses the same focus-managed dialog and routes the %s transfer', async (origin) => {
     const trigger = await openActions(origin);
-    await click('task-transfer-button');
-    const modal = byId<HTMLDialogElement>('transfer-task-modal');
-    expect(modal.open).toBe(true);
+    await clickMenuItem('transfer');
+    const modal = byId('transfer-task-modal');
+    expect(modal.getAttribute('role')).toBe('dialog');
     expect(modal.getAttribute('aria-modal')).toBe('true');
+    expect(modal.getAttribute('aria-labelledby') && document.getElementById(modal.getAttribute('aria-labelledby')!)?.textContent)
+      .toBe(translate('en', 'board.transferTask.title'));
     expect(modal.parentElement).toBe(document.body);
     await click('topbar-new-task');
     expect(query('new-task-modal')).toBeNull();
@@ -432,17 +490,20 @@ describe('task transfer', () => {
     expect(dispatchAdvisor().checked).toBe(true);
     expect(dispatchAdvisor().disabled).toBe(false);
     expect(document.activeElement).toBe(selector());
-    await press(selector(), 'Tab', { shiftKey: true });
+    // 焦点困在弹窗里：头部的关闭键是第一个可聚焦元素，提交键是最后一个
+    const closeButton = modal.querySelector<HTMLButtonElement>(`[data-dialog-header] button[aria-label="${translate('en', 'common.close')}"]`)!;
+    await act(() => closeButton.focus());
+    await press(closeButton, 'Tab', { shiftKey: true });
     expect(document.activeElement).toBe(submitTransfer());
     await press(submitTransfer(), 'Tab');
-    expect(document.activeElement).toBe(selector());
+    expect(document.activeElement).toBe(closeButton);
     await press(selector(), 'Escape');
     expect(query('transfer-task-modal')).toBeNull();
     expect(document.activeElement).toBe(trigger);
     expect(apiClient.transferTask).not.toHaveBeenCalled();
 
     await openActions(origin);
-    await click('task-transfer-button');
+    await clickMenuItem('transfer');
     const target = origin === 'card' ? advisorTarget : queueTarget;
     if (origin === 'drawer') {
       await act(() => {
@@ -470,7 +531,7 @@ describe('task transfer', () => {
     const request = Promise.withResolvers<TransferTaskResponse>();
     vi.mocked(apiClient.transferTask).mockReturnValueOnce(request.promise);
     await openActions('card');
-    await click('task-transfer-button');
+    await clickMenuItem('transfer');
     await click('transfer-task-submit');
     expect(submitTransfer().disabled).toBe(true);
     expect(dispatchAdvisor().disabled).toBe(true);
@@ -497,7 +558,7 @@ describe('task transfer', () => {
     const pending = Promise.withResolvers<TransferTaskResponse>();
     vi.mocked(apiClient.transferTask).mockReturnValueOnce(pending.promise);
     await openActions('card');
-    await click('task-transfer-button');
+    await clickMenuItem('transfer');
     await click('transfer-task-submit');
 
     await act(() => useAppStore.setState({ activeWorkspaceId: advisorTarget.id, loadingSnapshot: true }));
@@ -506,7 +567,7 @@ describe('task transfer', () => {
     const nextTask = makeTask('next-task', advisorTarget.id);
     await act(() => useAppStore.setState({ activeWorkspace: advisorTarget, tasks: [nextTask], loadingSnapshot: false }));
     await click(cardMenu(nextTask));
-    await click('task-transfer-button');
+    await clickMenuItem('transfer');
     expect(selector().value).toBe(source.id);
 
     await act(() => pending.resolve({
@@ -654,7 +715,7 @@ describe('pending Merge Gate finalization', () => {
 
     if (entry === 'drawer') {
       await click(card(task));
-      await click('drawer-tab-changes');
+      await act(() => drawerTab('changes').click());
       await click('refresh-merge-preview');
       const approve = byId<HTMLButtonElement>('merge-approve-start');
       expect(approve.disabled).toBe(false);
@@ -820,7 +881,7 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     // 1. TaskCard shows 1/2 pending (not ✓ 1/1 green) for single approval in a dual-review workspace
     const verdictChip = byId('task-card-verdicts');
     expect(verdictChip.textContent).toBe('1/2 pending');
-    expect(verdictChip.className).not.toContain('emerald');
+    expect(verdictChip.dataset.tone).toBe('info');
 
     // 2. Quick Review on TaskCard sends review_request to BOTH Review A and Review B
     await click(`task-quick-review-${activeTask.id}`);
@@ -843,7 +904,7 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     );
     const singleModeChip = byId('task-card-verdicts');
     expect(singleModeChip.textContent).toBe('✓ 1/1');
-    expect(singleModeChip.className).toContain('emerald');
+    expect(singleModeChip.dataset.tone).toBe('ok');
 
     // 5. R2 review_request handoff on a task with R1 2/2 approvals renders 0/2 pending (NOT stale R1 green)
     const r1ApprovedInR2Task: Task = {
@@ -896,7 +957,7 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     );
     const r2PendingChip = byId('task-card-verdicts');
     expect(r2PendingChip.textContent).toBe('0/2 pending');
-    expect(r2PendingChip.className).not.toContain('emerald');
+    expect(r2PendingChip.dataset.tone).toBe('info');
   });
 
   it('defaults MergeGateCard cleanupWorktree switch to true and respects manual toggle off', async () => {
@@ -925,7 +986,7 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     await act(() => useAppStore.setState({ tasks: [task] }));
 
     await click(card(task));
-    await click('drawer-tab-changes');
+    await act(() => drawerTab('changes').click());
     await click('refresh-merge-preview');
 
     // Open merge options to inspect default cleanupWorktree switch state
@@ -1172,7 +1233,7 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     await act(() => useAppStore.setState({ tasks: [task] }));
     await click(card(task));
     await act(async () => {
-      byId('drawer-tab-changes').click();
+      drawerTab('changes').click();
       await Promise.resolve();
     });
 
@@ -1440,10 +1501,10 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     );
 
     // Switch to Archive view -> Done task renders quietly as high-density row with zero live runtime pills
-    await click('board-view-tab-archive');
+    await clickViewTab('archive');
     expect(byId(`archive-row-${finishedTask.id}`)).toBeTruthy();
     expect(query(`task-live-runtimes-${finishedTask.id}`)).toBeNull();
-    await click('board-view-tab-board');
+    await clickViewTab('board');
 
     // Verify zh-CN unassigned label & live waiting_input/exited states
     await act(() =>
@@ -1537,9 +1598,10 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(conclusionEl.className).not.toContain('pl-2');
     expect(urgentCard.querySelector('[data-testid="task-priority-urgent"]')).toBeTruthy();
 
-    // 5. Low priority explicit indicator, hover translate transition, ready card inline merge full-width SHA confirmation & drawer 44px touch target
+    // 5. Low priority explicit indicator, no hover lift (D24), ready card inline merge full-width SHA confirmation & drawer 44px touch target
     const lowCard = byId(`task-card-${lowReady.id}`);
-    expect(lowCard.className).toContain('transition-[border-color,background-color,box-shadow,translate,transform]');
+    // 可点卡片悬停不上移，只换描边和阴影（D24）
+    expect(lowCard.className).not.toContain('translate');
     expect(lowCard.querySelector('[data-testid="task-priority-low"]')).toBeTruthy();
     expect(byId(`task-jump-pane-${lowReady.id}`)).toBeTruthy();
 
@@ -1636,17 +1698,14 @@ describe('reviewing a changing task branch', () => {
     const options = Array.from(byId('merge-gate-footer').querySelectorAll('button'))
       .find((button) => button.textContent?.includes(translate('en', 'board.merge.options.button')))!;
     await act(() => options.click());
-    const strategy = document.getElementById('task-merge-strategy') as HTMLSelectElement;
-    await act(() => {
-      strategy.value = 'ff-only';
-      strategy.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    const strategy = (key: TranslationKey) =>
+      Array.from(byId('merge-strategy').querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+        .find((radio) => radio.textContent === translate('en', key))!;
+    await act(() => strategy('board.merge.options.strategyShortFfOnly').click());
+    expect(strategy('board.merge.options.strategyShortFfOnly').getAttribute('aria-checked')).toBe('true');
     expect(byId<HTMLButtonElement>('merge-approve-start').disabled).toBe(true);
     expect(byId('merge-blocker-hint').textContent).toBe(translate('en', 'board.merge.blocker.fastForward'));
-    await act(() => {
-      strategy.value = 'squash';
-      strategy.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    await act(() => strategy('board.merge.options.strategyShortSquash').click());
     await click('merge-approve-start');
     expect(byId('merge-confirm-box').textContent).toContain(nextHead.slice(0, 7));
   });
@@ -1871,13 +1930,11 @@ describe('Task #93 board phase-2 polish (5 refinements)', () => {
     expect(conclusionEl.className).not.toContain('dark:text-rose-300');
 
     const advPill = byId(`task-pane-runtime-${escalatedReview.id}-p-adv`);
-    expect(advPill.className).toContain('bg-[var(--bg-elevated)]');
-    expect(advPill.className).not.toContain('bg-emerald-500');
+    expect(advPill.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe('neutral');
 
     const askAdvisorBtn = byId(`task-quick-advisor-${escalatedReview.id}`);
     expect(askAdvisorBtn.dataset.advisorWorking).toBe('true');
-    expect(askAdvisorBtn.className).not.toContain('bg-rose-500');
-    expect(askAdvisorBtn.className).not.toContain('border-rose-500');
+    expect(askAdvisorBtn.dataset.variant).toBe('secondary');
 
     // Irrelevant trailing Dev jump suppressed when live runtimes exist (and even when idle on review/escalated)
     expect(query(`task-jump-pane-${escalatedReview.id}`)).toBeNull();
@@ -1897,7 +1954,7 @@ describe('Task #93 board phase-2 polish (5 refinements)', () => {
     // Unassigned idle review task preserves its Terminal jump entrypoint
     expect(byId(`task-jump-pane-${unassignedIdleReview.id}`).textContent).toBe('打开终端');
 
-    // When Advisor stops working & all alerts are acked: Ask Advisor regains subtle rose tint and toolbar fallback appears
+    // When Advisor stops working & all alerts are acked: Ask Advisor becomes the tinted action and toolbar fallback appears
     await act(() =>
       useAppStore.setState({
         panes: [],
@@ -1908,7 +1965,7 @@ describe('Task #93 board phase-2 polish (5 refinements)', () => {
     expect(byId('board-attention-escalated').textContent).toContain('1');
     const idleAskAdvisorBtn = byId(`task-quick-advisor-${escalatedReview.id}`);
     expect(idleAskAdvisorBtn.dataset.advisorWorking).toBe('false');
-    expect(idleAskAdvisorBtn.className).toContain('border-rose-500/25');
+    expect(idleAskAdvisorBtn.dataset.variant).toBe('tinted');
     // Still suppresses stale Dev jump on escalated review card even with no live runtimes
     expect(query(`task-jump-pane-${escalatedReview.id}`)).toBeNull();
 
@@ -1940,7 +1997,7 @@ describe('Task #93 board phase-2 polish (5 refinements)', () => {
 
     // 5) Retired bottom Done bar is completely gone; top toolbar Archive tab accepts drop-to-Done and opens full-screen Archive view
     expect(query('kanban-col-done')).toBeNull();
-    const archiveTab = byId('board-view-tab-archive');
+    const archiveTab = viewTab('archive');
     expect(boardView.contains(archiveTab)).toBe(true);
 
     // Drop on top toolbar Archive tab marks task done
@@ -1952,9 +2009,9 @@ describe('Task #93 board phase-2 polish (5 refinements)', () => {
     expect(updateTaskSpy).toHaveBeenCalledWith(escalatedReview.id, { status: 'done' });
 
     // Switching to Archive tab opens full-screen high-density timeline with inline status/source filters
-    await click('board-view-tab-archive');
+    await clickViewTab('archive');
     const archiveView = byId('board-archive-view');
-    expect(byId('archive-status-all')).toBeTruthy();
+    expect(byId('archive-status-filter').querySelector('[data-value="all"]')).toBeTruthy();
     expect(byId('archive-source-select')).toBeTruthy();
     expect(archiveView.textContent).toContain(mergedDone.title);
   });

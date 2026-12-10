@@ -108,6 +108,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'topbar.tabsUngroupedToast': '已拆分为独立聚焦标签页',
   'topbar.tabsGroupedToast': '已按角色归入 Main 与 Review 标签页',
   'topbar.tabRenamedToast': '标签页已重命名为“{name}”',
+  'topbar.renameTabAria': '重命名标签页“{name}”',
   'topbar.compare': '对照',
   'topbar.compareTitle': '与另一终端左右 50/50 并排对照',
   'topbar.compareChangeTitle': '切换右侧并排对照终端',
@@ -130,7 +131,6 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'palette.shortcutsAbout': '快捷键与关于',
   'palette.shortcutsAboutSubtitle': '全局快捷键、终端按键与版本信息',
   'palette.placeholder': '输入命令、任务（#编号）、视图、工作区或终端…',
-  'palette.clearSearch': '清除搜索',
   'palette.noMatches': '未找到匹配“{query}”的命令。',
   'palette.category.views': '视图',
   'palette.category.tasks': '任务',
@@ -188,7 +188,6 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'palette.taskArchivedTag': '已归档',
 
   // Shortcuts & About modal
-  'shortcuts.closeAria': '关闭快捷键与关于',
   'shortcuts.electronDesktop': '桌面客户端',
   'shortcuts.electronDesktopWithVersions': '桌面客户端 · {versions}',
   'shortcuts.webBrowser': 'Web 浏览器',
@@ -234,7 +233,6 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   // New Workspace modal & form
   'newWorkspace.modalTitle': '创建工作区',
   'newWorkspace.modalSubtitle': '选择本地 Git 仓库，决定由谁开发、谁来独立复核。',
-  'newWorkspace.closeModal': '关闭弹窗',
   'newWorkspace.directoryPickerCancelled': '已取消目录选择',
   'newWorkspace.errDirNotFound': '目录不存在。',
   'newWorkspace.errNotGitRepo': '该目录不是有效的 Git 仓库。',
@@ -352,6 +350,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'alerts.unreadCount': '{count} 条未读',
   'alerts.filterAll': '全部',
   'alerts.filterUnread': '未读',
+  'alerts.filterAria': '筛选告警',
   'alerts.filterEmptyUnread': '暂无未读告警。',
   'alerts.ackAll': '全部已读',
   'alerts.closeAria': '关闭告警面板',
@@ -441,7 +440,6 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   // 添加 / 编辑远程主机弹窗
   'machines.modal.addTitle': '添加远程主机',
   'machines.modal.editTitle': '编辑主机 · {name}',
-  'machines.modal.closeAria': '关闭添加远程主机弹窗',
   'machines.modal.tabSsh': 'SSH 主机',
   'machines.modal.tabHttp': '自定义 HTTP 端点',
   'machines.modal.sshIntro':

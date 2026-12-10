@@ -1287,7 +1287,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
     // 1. dual_consensus with 1/2 approved shows pending status (NOT ✓ 1/1 and NOT emerald green)
     const partialEn = summarizeLatestRoundVerdicts([revAApproved], dualPanes, tEn, 'dual_consensus');
     expect(partialEn.label).toBe('1/2 pending');
-    expect(partialEn.toneClass).not.toContain('emerald');
+    expect(partialEn.tone).not.toBe('ok');
     expect(partialEn.tooltip).toContain('R1 Review A: Approved');
     expect(partialEn.tooltip).toContain('R1 Review B: Pending');
 
@@ -1298,12 +1298,12 @@ describe('appStore desktop notifications & deep-link click routing', () => {
     // Same reviewer approving twice on same SHA still counts as 1/2 pending
     const dedupedPartial = summarizeLatestRoundVerdicts([revAApproved, revAApprovedAgain], dualPanes, tEn, 'dual_consensus');
     expect(dedupedPartial.label).toBe('1/2 pending');
-    expect(dedupedPartial.toneClass).not.toContain('emerald');
+    expect(dedupedPartial.tone).not.toBe('ok');
 
     // 2. Mixed headSha within same round must NOT merge A(sha111) + B(sha222) into green 2/2
     const mixedSha = summarizeLatestRoundVerdicts([revAApproved, revBApprovedNewerSha], dualPanes, tEn, 'dual_consensus');
     expect(mixedSha.label).toBe('1/2 pending');
-    expect(mixedSha.toneClass).not.toContain('emerald');
+    expect(mixedSha.tone).not.toBe('ok');
     expect(mixedSha.tooltip).toContain('R1 Review B: Approved');
     expect(mixedSha.tooltip).toContain('R1 Review A: Pending');
     expect(mixedSha.tooltip).not.toContain('R1 Review A: Approved');
@@ -1311,7 +1311,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
     // 3. Same-SHA 2/2 approved shows full green checkmark
     const fullDual = summarizeLatestRoundVerdicts([revAApproved, revBApprovedSameSha], dualPanes, tEn, 'dual_consensus');
     expect(fullDual.label).toBe('✓ 2/2');
-    expect(fullDual.toneClass).toContain('emerald');
+    expect(fullDual.tone).toBe('ok');
 
     // 4. 2 review panes + Advisor: Advisor never inflates denominator (✓ 2/2, NOT ✓ 3/3)
     const dualWithAdvisorAllApproved = summarizeLatestRoundVerdicts(
@@ -1321,7 +1321,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       'advisor_synthesizes',
     );
     expect(dualWithAdvisorAllApproved.label).toBe('✓ 2/2');
-    expect(dualWithAdvisorAllApproved.toneClass).toContain('emerald');
+    expect(dualWithAdvisorAllApproved.tone).toBe('ok');
     expect(dualWithAdvisorAllApproved.tooltip).toContain('R1 Advisor: Approved');
 
     // Under advisor_synthesizes, Advisor final approval turns approved green even with 1/2 or overruled changes_requested
@@ -1332,7 +1332,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       'advisor_synthesizes',
     );
     expect(advisorFinalOnPartial.label).toBe('✓ 1/2');
-    expect(advisorFinalOnPartial.toneClass).toContain('emerald');
+    expect(advisorFinalOnPartial.tone).toBe('ok');
     expect(advisorFinalOnPartial.tooltip).not.toContain('Pending');
 
     const advisorOverrulesChanges = summarizeLatestRoundVerdicts(
@@ -1342,7 +1342,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       'advisor_synthesizes',
     );
     expect(advisorOverrulesChanges.label).toBe('✓ 1/2');
-    expect(advisorOverrulesChanges.toneClass).toContain('emerald');
+    expect(advisorOverrulesChanges.tone).toBe('ok');
 
     // Under dual_consensus, Advisor approval must NOT bypass a missing review seat or inflate denominator
     const advisorCannotBypassDual = summarizeLatestRoundVerdicts(
@@ -1352,18 +1352,18 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       'dual_consensus',
     );
     expect(advisorCannotBypassDual.label).toBe('1/2 pending');
-    expect(advisorCannotBypassDual.toneClass).not.toContain('emerald');
+    expect(advisorCannotBypassDual.tone).not.toBe('ok');
 
     // 5. reviewMode: 'single' with 2 review panes matches daemon gate (1 approval -> ✓ 1/1 green)
     const singleModeWithTwoPanes = summarizeLatestRoundVerdicts([revAApproved], dualPanes, tEn, 'single');
     expect(singleModeWithTwoPanes.label).toBe('✓ 1/1');
-    expect(singleModeWithTwoPanes.toneClass).toContain('emerald');
+    expect(singleModeWithTwoPanes.tone).toBe('ok');
     expect(singleModeWithTwoPanes.tooltip).not.toContain('Pending');
 
     // Single review pane preserves existing ✓ 1/1 green behavior unchanged
     const singleOk = summarizeLatestRoundVerdicts([revAApproved], singlePanes, tEn, 'single');
     expect(singleOk.label).toBe('✓ 1/1');
-    expect(singleOk.toneClass).toContain('emerald');
+    expect(singleOk.tone).toBe('ok');
 
     // 6. Late old-SHA verdict must NOT regress activeSha back to SHA1 to forge green ✓ 2/2
     const revAApprovedSha2 = {
@@ -1389,7 +1389,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       'dual_consensus',
     );
     expect(lateOldSha.label).toBe('1/2 pending');
-    expect(lateOldSha.toneClass).not.toContain('emerald');
+    expect(lateOldSha.tone).not.toBe('ok');
     expect(lateOldSha.tooltip).toContain('R1 Review A: Approved');
     expect(lateOldSha.tooltip).toContain('R1 Review B: Pending');
 
@@ -1402,7 +1402,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       { taskStatus: 'review', activeReviewRequestRound: 2, verifiedSha: 'sha111' },
     );
     expect(awaitingR2.label).toBe('0/2 pending');
-    expect(awaitingR2.toneClass).not.toContain('emerald');
+    expect(awaitingR2.tone).not.toBe('ok');
     expect(awaitingR2.tooltip).toContain('R2 Review A: Pending');
     expect(awaitingR2.tooltip).toContain('R2 Review B: Pending');
 
@@ -1414,7 +1414,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       { taskStatus: 'review', verifiedSha: 'sha222' },
     );
     expect(awaitingNewVerifiedSha.label).toBe('0/2 pending');
-    expect(awaitingNewVerifiedSha.toneClass).not.toContain('emerald');
+    expect(awaitingNewVerifiedSha.tone).not.toBe('ok');
 
     // Ready task with matching R1 approvals keeps green ✓ 2/2 even if an older or newer field is passed
     const stillReady = summarizeLatestRoundVerdicts(
@@ -1425,7 +1425,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       { taskStatus: 'ready', activeReviewRequestRound: 2, verifiedSha: 'sha222' },
     );
     expect(stillReady.label).toBe('✓ 2/2');
-    expect(stillReady.toneClass).toContain('emerald');
+    expect(stillReady.tone).toBe('ok');
   });
 
   it('prevents startup baseline fabrication before listWorkspaces resolves and isolates events when no workspace is selected', async () => {
