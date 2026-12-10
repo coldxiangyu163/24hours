@@ -39,6 +39,7 @@ export const DEFAULT_SCROLLBACK_LINES = 5_000 as const;
 /** Default patrol dedup suppression window in seconds (10 minutes). */
 export const DEFAULT_PATROL_DEDUP_SECONDS = 600 as const;
 export const DEFAULT_PATROL_TIMEOUT_MS = 30_000 as const;
+export const PATROL_RECENT_RUN_LIMIT = 50 as const;
 export const DEFAULT_VERIFY_TIMEOUT_MS = 300_000 as const;
 
 /** Autonomous delivery Morning Digest time-window bounds (in hours). */

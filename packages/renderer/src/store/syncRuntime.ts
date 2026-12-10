@@ -2,12 +2,14 @@ import type { StoreApi } from 'zustand';
 import {
   DEFAULT_PTY_COLS,
   DEFAULT_PTY_ROWS,
+  PATROL_RECENT_RUN_LIMIT,
   type AdapterId,
   type Alert,
   type HandoffEvent,
   type ListWorkspacesResponse,
   type PaneRuntimeState,
   type PatrolRun,
+  type PatrolStats24h,
   type Task,
   type WorkspaceConfig,
   type WorkspaceSnapshotResponse,
@@ -705,6 +707,7 @@ function captureDisplayedWorkspaceSnapshot(state: AppState): WarmWorkspaceStageS
     handoffsTotal: state.handoffsTotal,
     patrols: configChangedInFlight ? latestWorkspace.patrols : state.patrols,
     recentPatrolRuns: state.recentPatrolRuns,
+    patrolStats24h: state.patrolStats24h,
     alerts: state.alerts,
     unseenCompletedPaneIds: state.unseenCompletedPaneIds.filter((paneId) => validPaneIds.has(paneId)),
     pendingPaneActions: syncState.paneActionRequests.get(prevWsId)?.actions ?? state.pendingPaneActions,
@@ -1427,6 +1430,52 @@ export function upsertHandoffState(
   return { handoffs, handoffsTotal };
 }
 
+export function latestPatrolStats(current?: PatrolStats24h, received?: PatrolStats24h) {
+  if (!received || (current && current.generatedAt > received.generatedAt)) return current;
+  return received;
+}
+
+type PatrolRunState = Pick<AppState, 'patrols' | 'recentPatrolRuns' | 'patrolStats24h'>;
+
+export function upsertPatrolRunState(
+  state: PatrolRunState,
+  run: PatrolRun,
+  stats?: PatrolStats24h,
+): Partial<PatrolRunState> {
+  const patrolStats24h = latestPatrolStats(state.patrolStats24h, stats);
+  // The manual run response and the corresponding WebSocket event can arrive in either order.
+  if (state.recentPatrolRuns.some((item) => item.id === run.id)) return { patrolStats24h };
+
+  const runs = [run, ...state.recentPatrolRuns].sort((a, b) =>
+    b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id),
+  );
+  let notableRuns = 0;
+  const recentPatrolRuns = runs.length <= PATROL_RECENT_RUN_LIMIT ? runs : runs.filter((item, index) => {
+    const notable = item.outcome === 'triggered' || item.outcome === 'error';
+    if (notable) notableRuns += 1;
+    return index < PATROL_RECENT_RUN_LIMIT || (notable && notableRuns <= PATROL_RECENT_RUN_LIMIT);
+  });
+
+  const finishedAt = run.finishedAt || run.startedAt;
+  const patrols = run.outcome === 'skipped' ? state.patrols : state.patrols.map((patrol) => {
+    if (patrol.id !== run.patrolId) return patrol;
+    const lastTriggeredAt = run.outcome === 'triggered' &&
+      (!patrol.lastTriggeredAt || finishedAt > patrol.lastTriggeredAt)
+      ? finishedAt : patrol.lastTriggeredAt;
+    if (patrol.lastRunAt && patrol.lastRunAt > finishedAt) {
+      return lastTriggeredAt === patrol.lastTriggeredAt ? patrol : { ...patrol, lastTriggeredAt };
+    }
+    return {
+      ...patrol,
+      lastRunAt: finishedAt,
+      lastTriggeredAt,
+      lastOutcome: run.outcome,
+      lastOutputHash: run.outputHash,
+    };
+  });
+  return { recentPatrolRuns, patrols, patrolStats24h };
+}
+
 export function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
   return {
     activeWorkspace: null,
@@ -1438,6 +1487,7 @@ export function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
     boardFilterPreset: null,
     patrols: [],
     recentPatrolRuns: [],
+    patrolStats24h: undefined,
     alerts: [],
     unseenCompletedPaneIds: [],
     selectedTaskId: null,
@@ -1598,7 +1648,13 @@ export function applyWorkspaceSnapshot(
   const panes = keepCurrentConfig
     ? mergeWorkspacePanes(workspace, new Map(runtimePanes.map((pane) => [pane.paneId, pane])))
     : runtimePanes;
-  const patrols = keepCurrentConfig ? workspace.patrols : snap.patrols;
+  const livePatrolState = isWorkspaceSwitch ? state.warmWorkspaceSnapshots[workspaceId] : state;
+  const patrolStats24h = snap.patrolStats24h && latestPatrolStats(livePatrolState?.patrolStats24h, snap.patrolStats24h);
+  const livePatrolsAreNewer = patrolStats24h !== snap.patrolStats24h;
+  const patrols = livePatrolsAreNewer && livePatrolState ? livePatrolState.patrols
+    : keepCurrentConfig ? workspace.patrols : snap.patrols;
+  const recentPatrolRuns = livePatrolsAreNewer && livePatrolState
+    ? livePatrolState.recentPatrolRuns : snap.recentPatrolRuns;
 
   const now = Date.now();
   const paneStatusSince = { ...state.paneStatusSince };
@@ -1675,7 +1731,8 @@ export function applyWorkspaceSnapshot(
     handoffs: nextHandoffs,
     handoffsTotal: nextHandoffsTotal,
     patrols,
-    recentPatrolRuns: snap.recentPatrolRuns,
+    recentPatrolRuns,
+    patrolStats24h,
     alerts: snapshotAlerts,
     unseenCompletedPaneIds: nextUnseenCompleted,
     pendingPaneActions: nextPendingPaneActions,
@@ -1715,7 +1772,8 @@ export function applyWorkspaceSnapshot(
     handoffs: nextHandoffs,
     handoffsTotal: nextHandoffsTotal,
     patrols,
-    recentPatrolRuns: snap.recentPatrolRuns,
+    recentPatrolRuns,
+    patrolStats24h,
     alerts: snapshotAlerts,
     ...paneSelection,
     selectedTaskId: isWorkspaceSwitch ? null : state.selectedTaskId,

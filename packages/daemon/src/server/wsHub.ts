@@ -10,6 +10,7 @@ import {
   type PaneRuntimeState,
   type PatrolConfig,
   type PatrolRun,
+  type PatrolStats24h,
   type PatrolUpdateAction,
   type Task,
   type TerminalDisplayFacts,
@@ -123,6 +124,7 @@ export interface DaemonWsHub {
     patrolId: string,
     action: PatrolUpdateAction,
     patrol?: PatrolConfig,
+    patrolStats24h?: PatrolStats24h,
   ): void;
   disconnectSessionWsClients(sessionId: string, reason: string): void;
   clearPaneSubscriptions(paneId: string): void;
@@ -410,11 +412,14 @@ export function createDaemonWsHub(options: DaemonWsHubOptions): DaemonWsHub {
   };
 
   const broadcastPatrolRun = (workspaceId: string, run: PatrolRun): void => {
+    if (!hasWorkspaceSubscribers(workspaceId)) return;
+    const patrolStats24h = store.getPatrolStats24h(workspaceId);
     broadcastWorkspace(workspaceId, {
       type: 'patrol:run',
       workspaceId,
       run,
-      ts: new Date().toISOString(),
+      patrolStats24h,
+      ts: patrolStats24h.generatedAt,
     });
   };
 
@@ -423,6 +428,7 @@ export function createDaemonWsHub(options: DaemonWsHubOptions): DaemonWsHub {
     patrolId: string,
     action: PatrolUpdateAction,
     patrol?: PatrolConfig,
+    patrolStats24h?: PatrolStats24h,
   ): void => {
     broadcastWorkspace(workspaceId, {
       type: 'patrol:updated',
@@ -430,6 +436,7 @@ export function createDaemonWsHub(options: DaemonWsHubOptions): DaemonWsHub {
       patrolId,
       action,
       ...(patrol !== undefined ? { patrol } : {}),
+      ...(patrolStats24h !== undefined ? { patrolStats24h } : {}),
       ts: new Date().toISOString(),
     });
   };

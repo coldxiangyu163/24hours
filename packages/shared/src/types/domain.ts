@@ -421,6 +421,7 @@ export interface PatrolConfig {
   dedupWindowSeconds: number;
   timeoutMs?: number;
   lastRunAt?: string;
+  lastTriggeredAt?: string;
   lastOutputHash?: string;
   lastOutcome?: PatrolOutcome;
 }
@@ -443,6 +444,38 @@ export interface PatrolRun {
   error?: string | null;
   startedAt: string;
   finishedAt: string;
+}
+
+export interface PatrolStats24h {
+  totalRuns: number;
+  triggeredRuns: number;
+  wakeCount: number;
+  errorRuns: number;
+  quietRuns: number;
+  skippedRuns: number;
+  quietRatePct: number | null;
+  windowHours: 24;
+  generatedAt: string;
+}
+
+export type PatrolDryRunReason =
+  | 'empty_output'
+  | 'unchanged_output'
+  | 'dedup_window'
+  | 'changed_output'
+  | 'probe_error'
+  | 'already_running';
+
+export interface PatrolDryRunResult {
+  wouldTrigger: boolean;
+  outcome: PatrolOutcome;
+  reason: PatrolDryRunReason;
+  outputSnippet?: string;
+  outputHash?: string;
+  exitCode: number | null;
+  durationMs: number;
+  error?: string;
+  checkedAt: string;
 }
 
 /**

@@ -6,6 +6,7 @@ import {
   chooseWorkspaceConfig,
   emitDesktopNotification,
   isDisplayedWorkspace,
+  latestPatrolStats,
   loadWorkspaceList,
   patchWarmWorkspaceSnapshot,
   recordWorkspaceDeletion,
@@ -17,6 +18,7 @@ import {
   toWorkspaceTaskSummaries,
   trimAlertWindow,
   upsertHandoffState,
+  upsertPatrolRunState,
   upsertWorkspaceSummaryTask,
   withoutPaneIds,
 } from '../syncRuntime';
@@ -584,59 +586,27 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
       }
 
       case 'patrol:run': {
+        const { run, patrolStats24h } = event;
         if (!isForDisplay) {
           if (switching && event.workspaceId === activeWorkspaceId) {
             void get().refreshActiveWorkspace();
           }
           if (get().warmWorkspaceSnapshots[event.workspaceId]) {
-            const run = event.run;
             set((state) => ({
               warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(
                 state.warmWorkspaceSnapshots,
                 event.workspaceId,
                 (entry) => {
                   if (!entry.patrols.some((patrol) => patrol.id === run.patrolId)) return entry;
-                  return {
-                    ...entry,
-                    recentPatrolRuns: [
-                      run,
-                      ...entry.recentPatrolRuns.filter((r) => r.id !== run.id),
-                    ].slice(0, 100),
-                    patrols: entry.patrols.map((p) =>
-                      p.id === run.patrolId
-                        ? {
-                            ...p,
-                            lastRunAt: run.finishedAt || run.startedAt,
-                            lastOutcome: run.outcome,
-                            lastOutputHash: run.outputHash ?? p.lastOutputHash,
-                          }
-                        : p,
-                    ),
-                  };
+                  return { ...entry, ...upsertPatrolRunState(entry, run, patrolStats24h) };
                 },
               ),
             }));
           }
           return;
         }
-        const run = event.run;
         if (!get().patrols.some((patrol) => patrol.id === run.patrolId)) return;
-        set((state) => ({
-          recentPatrolRuns: [
-            run,
-            ...state.recentPatrolRuns.filter((r) => r.id !== run.id),
-          ].slice(0, 100),
-          patrols: state.patrols.map((p) =>
-            p.id === run.patrolId
-              ? {
-                  ...p,
-                  lastRunAt: run.finishedAt || run.startedAt,
-                  lastOutcome: run.outcome,
-                  lastOutputHash: run.outputHash ?? p.lastOutputHash,
-                }
-              : p,
-          ),
-        }));
+        set((state) => upsertPatrolRunState(state, run, patrolStats24h));
         break;
       }
 
@@ -658,6 +628,7 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
                       recentPatrolRuns: entry.recentPatrolRuns.filter(
                         (r) => r.patrolId !== event.patrolId,
                       ),
+                      patrolStats24h: latestPatrolStats(entry.patrolStats24h, event.patrolStats24h),
                     };
                   }
                   if (event.patrol) {
@@ -685,6 +656,7 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
             recentPatrolRuns: state.recentPatrolRuns.filter(
               (run) => run.patrolId !== event.patrolId,
             ),
+            patrolStats24h: latestPatrolStats(state.patrolStats24h, event.patrolStats24h),
           }));
         } else if (event.patrol) {
           const updatedPatrol = event.patrol;

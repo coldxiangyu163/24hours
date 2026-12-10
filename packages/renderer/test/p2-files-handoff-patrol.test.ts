@@ -859,11 +859,11 @@ describe('Task #71 P2 files, handoffs, and patrols polish', () => {
     expect(document.activeElement).toBe(byId('workspace-file-back'));
   });
 
-  it('4) PatrolsView converges empty state to 1 CTA focused on presets and reveals ROI metrics only after first run', async () => {
+  it('4) PatrolsView focuses its single empty-state CTA on presets and shows enabled patrols before the first run', async () => {
     useAppStore.setState({ patrols: [], recentPatrolRuns: [], tasks: [] });
     await act(async () => root.render(createElement(PatrolsView)));
 
-    // Empty state: only 1 primary create button, no ROI strip, no empty run history box
+    // Empty state offers one primary create button without empty metrics or history.
     expect(host.querySelectorAll('[data-testid="new-patrol-button"]')).toHaveLength(1);
     expect(q('[data-testid="patrols-empty-state"]')).not.toBeNull();
     expect(q('[data-testid="patrol-roi-strip"]')).toBeNull();
@@ -875,18 +875,19 @@ describe('Task #71 P2 files, handoffs, and patrols polish', () => {
     expect(document.activeElement).toBe(byId('patrol-preset-git-status-watch'));
     await clickId('patrol-cancel-button');
 
-    // Configured patrol with 0 runs: header CTA shown, ROI metrics still hidden until first run
+    // Enabling a patrol makes the metrics strip available before the first run.
     const p1 = makePatrol('pat-1', 'Health Check');
     await act(async () => {
       useAppStore.setState({ patrols: [p1], recentPatrolRuns: [] });
     });
     expect(host.querySelectorAll('[data-testid="new-patrol-button"]')).toHaveLength(1);
-    expect(q('[data-testid="patrol-roi-strip"]')).toBeNull();
+    expect(byId('patrol-stat-enabled').textContent).toBe('1');
+    expect(byId('patrol-stat-triggered').textContent).toBe('0');
     expect(q('[data-testid="patrol-runs-list"]')).not.toBeNull();
 
-    // After first run: ROI strip and run history both appear
+    const checkedAt = new Date().toISOString();
     await act(async () => {
-      useAppStore.setState({ recentPatrolRuns: [makePatrolRun('run-1', p1.id)] });
+      useAppStore.setState({ recentPatrolRuns: [makePatrolRun('run-1', p1.id, { startedAt: checkedAt, finishedAt: checkedAt })] });
     });
     expect(q('[data-testid="patrol-roi-strip"]')).not.toBeNull();
     expect(byId('patrol-quiet-rate-value').textContent).toBe('100%');

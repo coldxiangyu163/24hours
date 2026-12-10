@@ -17,6 +17,7 @@ import {
   type CreateWebhookRequest,
   type CreateWorkspaceRequest,
   type DaemonHealth,
+  type DeletePatrolResponse,
   type DeleteResponse,
   type ExportPrResponse,
   type ExportTaskPrRequest,
@@ -36,6 +37,7 @@ import {
   type MergeTaskResponse,
   type PaneBufferResponse,
   type PaneRuntimeResponse,
+  type PatrolDryRunResponse,
   type PatrolResponse,
   type PatrolRunResponse,
   type PrPreviewResponse,
@@ -312,12 +314,17 @@ export class DaemonApiClient {
             (): ListHandoffsResponse => ({ handoffs: [] }),
           ),
       raw.patrols && raw.recentPatrolRuns
-        ? Promise.resolve({ patrols: raw.patrols, recentRuns: raw.recentPatrolRuns })
-        : this.listPatrols(workspaceId).catch(() => ({ patrols: [], recentRuns: [] })),
+        ? Promise.resolve<ListPatrolsResponse>({
+            patrols: raw.patrols,
+            recentRuns: raw.recentPatrolRuns,
+            patrolStats24h: raw.patrolStats24h,
+          })
+        : this.listPatrols(workspaceId).catch((): ListPatrolsResponse => ({ patrols: [], recentRuns: [] })),
       raw.alerts
         ? Promise.resolve({ alerts: raw.alerts })
         : this.listAlerts(workspaceId).catch(() => ({ alerts: [] })),
     ]);
+    const patrolStats24h = patrolsRes.patrolStats24h ?? raw.patrolStats24h;
 
     return {
       workspace,
@@ -327,6 +334,7 @@ export class DaemonApiClient {
       ...(typeof handoffsRes.total === 'number' ? { handoffTotal: handoffsRes.total } : {}),
       patrols: patrolsRes.patrols,
       recentPatrolRuns: patrolsRes.recentRuns,
+      ...(patrolStats24h ? { patrolStats24h } : {}),
       alerts: alertsRes.alerts,
     };
   }
@@ -687,8 +695,8 @@ export class DaemonApiClient {
     });
   }
 
-  deletePatrol(workspaceId: string, patrolId: string): Promise<DeleteResponse> {
-    return this.request<DeleteResponse>(API_ROUTES.patrol(workspaceId, patrolId), {
+  deletePatrol(workspaceId: string, patrolId: string): Promise<DeletePatrolResponse> {
+    return this.request<DeletePatrolResponse>(API_ROUTES.patrol(workspaceId, patrolId), {
       method: 'DELETE',
     });
   }
@@ -696,6 +704,13 @@ export class DaemonApiClient {
   runPatrolNow(workspaceId: string, patrolId: string): Promise<PatrolRunResponse> {
     return this.request<PatrolRunResponse>(API_ROUTES.patrolRun(workspaceId, patrolId), {
       method: 'POST',
+    });
+  }
+
+  previewPatrolRun(workspaceId: string, patrolId: string): Promise<PatrolDryRunResponse> {
+    return this.request<PatrolDryRunResponse>(API_ROUTES.patrolRun(workspaceId, patrolId), {
+      method: 'POST',
+      body: JSON.stringify({ dryRun: true }),
     });
   }
 

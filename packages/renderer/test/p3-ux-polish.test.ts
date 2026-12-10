@@ -616,6 +616,7 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     });
 
     await act(async () => root.render(createElement(PatrolsView)));
+    await clickId('patrol-runs-show-heartbeats');
 
     const exactNewer = formatExactPatrolTimestamp(runNewer.finishedAt, 'zh-CN');
     const exactOlder = formatExactPatrolTimestamp(runOlder.finishedAt, 'zh-CN');

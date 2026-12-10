@@ -2,6 +2,7 @@ import {
   API_ROUTES,
   validateCreatePatrolRequest,
   validateCreateWebhookRequest,
+  validateRunPatrolRequest,
   validateUpdatePatrolRequest,
   validateUpdateWebhookRequest,
 } from '@24hours/shared';
@@ -135,7 +136,8 @@ export async function handleWorkspacePatrolsAlertsRoutes(
           200,
           {
             patrols: ctx.store.listPatrols(workspaceId),
-            recentRuns: ctx.store.listPatrolRuns(workspaceId, 50),
+            recentRuns: ctx.store.listPatrolRuns(workspaceId),
+            patrolStats24h: ctx.store.getPatrolStats24h(workspaceId),
           },
           corsHeaders,
         );
@@ -249,18 +251,29 @@ export async function handleWorkspacePatrolsAlertsRoutes(
       }
       if (method === 'DELETE') {
         const deleted = ctx.store.deletePatrol(workspaceId, patrolId);
+        const patrolStats24h = deleted ? ctx.store.getPatrolStats24h(workspaceId) : undefined;
         if (deleted) {
           ctx.patrolEngine.removePatrol(patrolId);
-          ctx.wsHub.broadcastPatrolUpdated(workspaceId, patrolId, 'deleted');
+          ctx.wsHub.broadcastPatrolUpdated(workspaceId, patrolId, 'deleted', undefined, patrolStats24h);
         }
-        sendJson(res, 200, { deleted }, corsHeaders);
+        sendJson(res, 200, { deleted, patrolStats24h }, corsHeaders);
         return true;
       }
     }
 
     if (parts.length === 6 && parts[5] === 'run' && method === 'POST') {
+      const request = validateRunPatrolRequest(await readJsonBody(req));
+      if (!request.ok) {
+        sendError(res, 400, 'VALIDATION_ERROR', request.errors.join('; '), request.errors, corsHeaders);
+        return true;
+      }
+      if (request.data.dryRun) {
+        const preview = await ctx.patrolEngine.previewPatrolRun(workspaceId, patrolId);
+        sendJson(res, 200, { preview }, corsHeaders);
+        return true;
+      }
       const run = await ctx.patrolEngine.runPatrol(workspaceId, patrolId);
-      sendJson(res, 200, { run }, corsHeaders);
+      sendJson(res, 200, { run, patrolStats24h: ctx.store.getPatrolStats24h(workspaceId) }, corsHeaders);
       return true;
     }
   }

@@ -2,7 +2,6 @@ import {
   DEFAULT_DIGEST_SINCE_HOURS,
   type DigestAlertItem,
   type DigestMergedTaskItem,
-  type DigestPatrolSummary,
   type DigestReadyTaskItem,
   type DigestReviewSummary,
   type ReviewVerdict,
@@ -103,7 +102,7 @@ function getTaskReviewVerdicts(task: Task): readonly ReviewVerdict[] {
 
 /**
  * Aggregates an autonomous delivery Morning Digest over `[now - sinceHours, now]` directly
- * from SQLite `tasks`, `task_events`, `handoffs`, `patrol_runs`, and `alerts`.
+ * from SQLite `tasks`, `task_events`, `handoffs`, patrol history, and `alerts`.
  */
 export function buildWorkspaceDigest(
   store: DaemonStore,
@@ -225,51 +224,7 @@ export function buildWorkspaceDigest(
   };
 
   // 4. 0-Token Patrol runs inside the window
-  const patrolRuns = store.listPatrolRunsSince(workspaceId, windowStart, windowEnd);
-  let quietRuns = 0;
-  let dedupedRuns = 0;
-  let skippedRuns = 0;
-  let triggeredRuns = 0;
-  let errorRuns = 0;
-  let wakeCount = 0;
-
-  for (const run of patrolRuns) {
-    if (run.triggeredHandoffId) {
-      wakeCount += 1;
-    }
-    switch (run.outcome) {
-      case 'quiet':
-        quietRuns += 1;
-        if (run.outputHash) {
-          dedupedRuns += 1;
-        }
-        break;
-      case 'skipped':
-        skippedRuns += 1;
-        break;
-      case 'triggered':
-        triggeredRuns += 1;
-        break;
-      case 'error':
-        errorRuns += 1;
-        break;
-    }
-  }
-
-  const totalRuns = patrolRuns.length;
-  const evaluatedRuns = totalRuns - skippedRuns;
-  const patrols: DigestPatrolSummary = {
-    totalRuns,
-    quietRuns,
-    dedupedRuns,
-    skippedRuns,
-    zeroTokenSkippedRuns: quietRuns + skippedRuns,
-    triggeredRuns,
-    errorRuns,
-    wakeCount,
-    quietRatePct:
-      evaluatedRuns > 0 ? Math.round((quietRuns / evaluatedRuns) * 1000) / 10 : null,
-  };
+  const patrols = store.summarizePatrolRuns(workspaceId, windowStart, windowEnd);
 
   // 5. Unacknowledged alerts summary & enabled webhooks count
   const maxAlerts = options.maxAlerts ?? 20;

@@ -58,6 +58,7 @@ import {
   type InstallTarget,
   type MergeTaskRequest,
   type RecordReviewRequest,
+  type RunPatrolRequest,
   type SendPaneMessageRequest,
   type SendWorkspaceDigestRequest,
   type TransferTaskRequest,
@@ -1341,6 +1342,14 @@ export function validateUpdatePatrolRequest(
   return { ok: true, data: input as unknown as UpdatePatrolRequest };
 }
 
+export function validateRunPatrolRequest(input: unknown): ValidationResult<RunPatrolRequest> {
+  if (!isRecord(input)) return { ok: false, errors: ['Request body must be an object.'] };
+  if (input.dryRun !== undefined && typeof input.dryRun !== 'boolean') {
+    return { ok: false, errors: ['dryRun must be a boolean.'] };
+  }
+  return { ok: true, data: { dryRun: input.dryRun } };
+}
+
 // --- Outbound Webhook Validation & SSRF Host Guards ---
 
 // eslint-disable-next-line no-control-regex
@@ -1967,7 +1976,11 @@ export function isWsServerEvent(value: unknown): value is WsServerEvent {
           (typeof value.total === 'number' && Number.isFinite(value.total) && value.total >= 0))
       );
     case 'patrol:run':
-      return isNonEmptyString(value.workspaceId) && isRecord(value.run);
+      return (
+        isNonEmptyString(value.workspaceId) &&
+        isRecord(value.run) &&
+        (value.patrolStats24h === undefined || isRecord(value.patrolStats24h))
+      );
     case 'patrol:updated':
       return (
         isNonEmptyString(value.workspaceId) &&
@@ -1976,6 +1989,7 @@ export function isWsServerEvent(value: unknown): value is WsServerEvent {
           value.action === 'updated' ||
           value.action === 'deleted') &&
         (value.patrol === undefined || isRecord(value.patrol)) &&
+        (value.patrolStats24h === undefined || isRecord(value.patrolStats24h)) &&
         isNonEmptyString(value.ts)
       );
     case 'alert:created':

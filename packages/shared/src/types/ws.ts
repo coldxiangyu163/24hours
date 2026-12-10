@@ -4,6 +4,7 @@ import type {
   PaneRuntimeState,
   PatrolConfig,
   PatrolRun,
+  PatrolStats24h,
   Task,
   WorkspaceConfig,
 } from './domain.js';
@@ -161,6 +162,7 @@ export interface WsPatrolRunEvent {
   type: 'patrol:run';
   workspaceId: string;
   run: PatrolRun;
+  patrolStats24h?: PatrolStats24h;
   ts: string;
 }
 
@@ -172,6 +174,7 @@ export interface WsPatrolUpdatedEvent {
   patrolId: string;
   action: PatrolUpdateAction;
   patrol?: PatrolConfig;
+  patrolStats24h?: PatrolStats24h;
   ts: string;
 }
 

@@ -6,8 +6,10 @@ import {
   displayedWorkspaceId,
   getErrorMessage,
   isDisplayedWorkspace,
+  latestPatrolStats,
   patchWarmWorkspaceSnapshot,
   syncState,
+  upsertPatrolRunState,
 } from '../syncRuntime';
 import type { AppSliceCreator, AppState, RendererWorkspaceSummary } from '../types';
 
@@ -53,6 +55,7 @@ export type PatrolsAlertsSlice = Pick<
   AppState,
   | 'patrols'
   | 'recentPatrolRuns'
+  | 'patrolStats24h'
   | 'alerts'
   | 'webhooks'
   | 'webhooksLoading'
@@ -72,6 +75,7 @@ export type PatrolsAlertsSlice = Pick<
 export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (set, get) => ({
   patrols: [],
   recentPatrolRuns: [],
+  patrolStats24h: undefined,
   alerts: [],
   webhooks: [],
   webhooksLoading: false,
@@ -122,11 +126,12 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
     const wid = displayedWorkspaceId(get());
     if (!wid) return;
     try {
-      await apiClient.deletePatrol(wid, patrolId);
+      const { patrolStats24h } = await apiClient.deletePatrol(wid, patrolId);
       if (!isDisplayedWorkspace(get(), wid)) return;
       set((state) => ({
         patrols: state.patrols.filter((p) => p.id !== patrolId),
         recentPatrolRuns: state.recentPatrolRuns.filter((run) => run.patrolId !== patrolId),
+        patrolStats24h: latestPatrolStats(state.patrolStats24h, patrolStats24h),
       }));
       get().pushToast({
         title: translate(get().locale, 'toast.patrol.deletedTitle'),
@@ -151,24 +156,9 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
       isDisplayedWorkspace(get(), wid) &&
       get().patrols.some((patrol) => patrol.id === patrolId);
     try {
-      const { run } = await apiClient.runPatrolNow(wid, patrolId);
+      const { run, patrolStats24h } = await apiClient.runPatrolNow(wid, patrolId);
       if (!stillDisplayed()) return null;
-      set((state) => ({
-        recentPatrolRuns: [
-          run,
-          ...state.recentPatrolRuns.filter((r) => r.id !== run.id),
-        ].slice(0, 100),
-        patrols: state.patrols.map((p) =>
-          p.id === patrolId
-            ? {
-                ...p,
-                lastRunAt: run.finishedAt || run.startedAt,
-                lastOutcome: run.outcome,
-                lastOutputHash: run.outputHash ?? p.lastOutputHash,
-              }
-            : p,
-        ),
-      }));
+      set((state) => upsertPatrolRunState(state, run, patrolStats24h));
       const locale = get().locale;
       get().pushToast({
         title:

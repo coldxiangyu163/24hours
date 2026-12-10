@@ -85,6 +85,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
   it('validates sinceHours bounds strictly', () => {
     expect(validateDigestSinceHours(undefined)).toEqual({ ok: true, data: 12 });
     expect(validateDigestSinceHours('24')).toEqual({ ok: true, data: 24 });
+    expect(validateDigestSinceHours('720')).toEqual({ ok: true, data: 720 });
     expect(validateDigestSinceHours('0.5')).toEqual({ ok: true, data: 0.5 });
     for (const invalid of ['', '0', '-4', 'abc', '12h', '721', 0, -1, Number.NaN, 1000]) {
       expect(validateDigestSinceHours(invalid).ok, `Expected invalid: ${String(invalid)}`).toBe(
@@ -247,7 +248,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
         durationMs: 25,
         startedAt: inWindowIso,
         finishedAt: inWindowIso,
-      });
+      }, nowMs);
       store.addPatrolRun({
         patrolId: patrol.id,
         workspaceId: ws.id,
@@ -257,7 +258,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
         durationMs: 30,
         startedAt: inWindowIso,
         finishedAt: inWindowIso,
-      });
+      }, nowMs);
       store.addPatrolRun({
         patrolId: patrol.id,
         workspaceId: ws.id,
@@ -265,7 +266,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
         durationMs: 0,
         startedAt: inWindowIso,
         finishedAt: inWindowIso,
-      });
+      }, nowMs);
       store.addPatrolRun({
         patrolId: patrol.id,
         workspaceId: ws.id,
@@ -276,7 +277,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
         triggeredHandoffId: 'hof-wake-1',
         startedAt: inWindowIso2,
         finishedAt: inWindowIso2,
-      });
+      }, nowMs);
       store.addPatrolRun({
         patrolId: patrol.id,
         workspaceId: ws.id,
@@ -286,7 +287,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
         triggeredHandoffId: 'hof-wake-old',
         startedAt: oldIso,
         finishedAt: oldIso,
-      });
+      }, nowMs);
 
       // Alerts: 1 unacknowledged + 1 acknowledged
       store.createAlert({
