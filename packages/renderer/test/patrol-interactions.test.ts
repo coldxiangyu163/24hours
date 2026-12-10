@@ -2,13 +2,15 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  PatrolConfig,
-  PatrolDryRunResponse,
-  PatrolRun,
-  PatrolRunResponse,
-  WorkspaceConfig,
-  WorkspaceSnapshotResponse,
+import {
+  API_ROUTES,
+  type DaemonHealth,
+  type PatrolConfig,
+  type PatrolDryRunResponse,
+  type PatrolRun,
+  type PatrolRunResponse,
+  type WorkspaceConfig,
+  type WorkspaceSnapshotResponse,
 } from '@24hours/shared';
 import { apiClient } from '../src/api/client';
 import { PatrolsView } from '../src/components/patrols/PatrolsView';
@@ -30,6 +32,11 @@ const health: PatrolConfig = {
   intervalSeconds: 300, dedupWindowSeconds: 60, enabled: true, wakePaneOnTrigger: false, createTaskOnTrigger: false,
 };
 const issues: PatrolConfig = { ...health, id: 'issues', name: 'Issues', kind: 'issue_poll', url: undefined };
+
+const legacyDaemonHealth: DaemonHealth = {
+  ok: true, version: '0.1.1', pid: 1, uptimeSeconds: 60, platform: 'linux', nodeVersion: 'v24.0.0',
+  sqliteDriver: 'node:sqlite', ptyReady: true, workspaceCount: 1, activePaneCount: 0, startedAt: timestamp,
+};
 
 function run(id: string, patrol: PatrolConfig, fields: Partial<PatrolRun> = {}): PatrolRun {
   return {
@@ -324,6 +331,44 @@ describe('patrol workflows', () => {
     expect(document.activeElement).toBe(opener);
     await click('patrol-preview-health');
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('Network interrupted');
+  });
+
+  it.each(['en', 'zh-CN'] as const)('disables test runs on an older daemon (%s)', async (locale) => {
+    const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ run: run('legacy-run', health) }));
+    useAppStore.setState({ locale, health: legacyDaemonHealth, patrolStats24h: undefined });
+    renderPage([health]);
+
+    const preview = button('patrol-preview-health');
+    expect(preview.disabled).toBe(true);
+    expect(host.querySelector(`#${preview.getAttribute('aria-describedby')}`)?.textContent)
+      .toBe(translate(locale, 'patrols.preview.unavailable'));
+    await click('patrol-preview-health');
+    expect(request).not.toHaveBeenCalled();
+    expect(button('patrol-run-health').disabled).toBe(false);
+  });
+
+  it('previews through the health capability and rejects incompatible response bodies', async () => {
+    const result: PatrolDryRunResponse['preview'] = {
+      wouldTrigger: false, outcome: 'quiet', reason: 'empty_output', checkedAt: timestamp, durationMs: 8, exitCode: 200,
+    };
+    const request = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ preview: result }))
+      .mockResolvedValueOnce(Response.json({ run: run('legacy-run', health) }))
+      .mockResolvedValueOnce(Response.json({ preview: { ...result, reason: 'unknown' } }));
+    useAppStore.setState({ health: { ...legacyDaemonHealth, capabilities: { patrolDryRun: true } }, patrolStats24h: undefined });
+    renderPage([health]);
+    await click('patrol-preview-health');
+    const [url, init] = request.mock.calls[0]!;
+    expect(String(url)).toBe(`${apiClient.getBaseUrl()}${API_ROUTES.patrolRun(workspace.id, health.id)}`);
+    expect(init).toMatchObject({ method: 'POST', body: JSON.stringify({ dryRun: true }) });
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain(translate('en', 'patrols.preview.emptyOutput'));
+
+    for (const requestCount of [2, 3]) {
+      await click('patrol-preview-close');
+      await click('patrol-preview-health');
+      expect(request).toHaveBeenCalledTimes(requestCount);
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain('Invalid patrol preview response.');
+    }
   });
 
   it('keeps live 24h counts and older alerts consistent with the workspace snapshot', async () => {

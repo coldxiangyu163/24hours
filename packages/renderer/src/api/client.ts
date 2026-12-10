@@ -1,6 +1,7 @@
 import {
   API_ROUTES,
   MAX_ATTACHMENT_UPLOAD_BYTES,
+  isPatrolDryRunResponse,
   type AdapterId,
   type AlertResponse,
   type ApiErrorResponse,
@@ -226,7 +227,7 @@ export class DaemonApiClient {
   }
 
   getHealth(): Promise<DaemonHealth> {
-    return this.request<DaemonHealth>(API_ROUTES.HEALTH);
+    return this.request<DaemonHealth>(API_ROUTES.HEALTH, { cache: 'no-store' });
   }
 
   async getAdapters(refresh = false): Promise<AdaptersCatalogResult> {
@@ -707,11 +708,13 @@ export class DaemonApiClient {
     });
   }
 
-  previewPatrolRun(workspaceId: string, patrolId: string): Promise<PatrolDryRunResponse> {
-    return this.request<PatrolDryRunResponse>(API_ROUTES.patrolRun(workspaceId, patrolId), {
+  async previewPatrolRun(workspaceId: string, patrolId: string): Promise<PatrolDryRunResponse> {
+    const result = await this.request<unknown>(API_ROUTES.patrolRun(workspaceId, patrolId), {
       method: 'POST',
       body: JSON.stringify({ dryRun: true }),
     });
+    if (!isPatrolDryRunResponse(result)) throw new Error('Invalid patrol preview response.');
+    return result;
   }
 
   // --- Alerts ---

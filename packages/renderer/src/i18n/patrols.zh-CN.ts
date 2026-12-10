@@ -81,6 +81,7 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.preview.checkFailed': '此次检查返回错误。',
   'patrols.preview.checkBusy': '已有检查正在进行。',
   'patrols.preview.failed': '试跑失败。{error}',
+  'patrols.preview.unavailable': '当前连接的后台服务版本暂不支持安全试跑预览，升级后可用。',
 
   // Recent Patrol Runs ledger
   'patrols.runs.heading': '近期巡检记录',

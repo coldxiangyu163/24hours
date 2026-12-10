@@ -494,6 +494,8 @@ describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
         port: 0, dataDir, dbPath: ':memory:', enablePatrolScheduler: false, enableAdvisorWatchdog: false,
       });
       handles.push(daemon);
+      const health = await fetch(`${daemon.url}${API_ROUTES.HEALTH}`);
+      expect(await health.json()).toMatchObject({ capabilities: { patrolDryRun: true } });
       const workspace = daemon.store.createWorkspace({ name: 'Preview', repoPath: dataDir, worktreeEnabled: false });
       const { port } = source.address() as AddressInfo;
       const patrol = daemon.store.createPatrol(workspace.id, {

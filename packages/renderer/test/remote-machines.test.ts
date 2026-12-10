@@ -938,6 +938,8 @@ describe('R1 audit regressions: cross-origin token isolation, SSH port/seq races
   it('recovers when SSH port changes mid-initial-fetch, discards stale old-port adapter responses, blocks slow syncMachines clobber, and preserves concurrent switch during inactive removeMachine', async () => {
     let resolveInitialWorkspaces!: (res: { workspaces: WorkspaceConfig[]; summaries: Record<string, never> }) => void;
     let resolveOldAdapters!: (res: { adapters: Array<{ id: 'shell'; name: string; command: string; detected: boolean }>; templates: [] }) => void;
+    const oldHealth = Promise.withResolvers<DaemonHealth>();
+    vi.mocked(apiClient.getHealth).mockReturnValueOnce(oldHealth.promise);
 
     vi.mocked(apiClient.listWorkspaces)
       .mockImplementationOnce(
@@ -969,6 +971,15 @@ describe('R1 audit regressions: cross-origin token isolation, SSH port/seq races
     await Promise.resolve();
     expect(useAppStore.getState().daemonUrl).toBe('http://127.0.0.1:54321');
 
+    const supportedHealth = { ...HEALTH_OK, capabilities: { patrolDryRun: true } };
+    useAppStore.setState({
+      health: supportedHealth,
+      patrolStats24h: {
+        totalRuns: 1, quietRuns: 1, triggeredRuns: 0, wakeCount: 0, errorRuns: 0, skippedRuns: 0,
+        quietRatePct: 100, windowHours: 24, generatedAt: HEALTH_OK.startedAt,
+      },
+    });
+
     // 2. While initial fetches are STILL awaiting, SSH reconnects onto new ephemeral port 63333
     useAppStore.getState().handleMachineStateChange({
       activeMachineId: SSH_MACHINE.id,
@@ -992,9 +1003,11 @@ describe('R1 audit regressions: cross-origin token isolation, SSH port/seq races
     expect(useAppStore.getState().daemonUrl).toBe('http://127.0.0.1:63333');
     expect(apiClient.setConfig).toHaveBeenLastCalledWith('http://127.0.0.1:63333', 'tok-ssh-isolated');
     expect(wsClient.connect).toHaveBeenLastCalledWith('http://127.0.0.1:63333', 'tok-ssh-isolated');
+    expect(useAppStore.getState()).toMatchObject({ health: null, patrolStats24h: undefined });
 
     // Wait for new-port fetches to complete, then resolve STALE old-port responses
     await Promise.resolve();
+    oldHealth.resolve(supportedHealth);
     await Promise.resolve();
     resolveInitialWorkspaces({ workspaces: [LOCAL_WS], summaries: {} });
     resolveOldAdapters({
@@ -1008,6 +1021,8 @@ describe('R1 audit regressions: cross-origin token isolation, SSH port/seq races
     expect(useAppStore.getState().daemonUrl).toBe('http://127.0.0.1:63333');
     expect(useAppStore.getState().workspaces.map((w) => w.id)).toEqual([REMOTE_WS.id]);
     expect(useAppStore.getState().adapters.map((a) => a.name)).toEqual(['Codex (New Port)']);
+    expect(useAppStore.getState().health).toBe(HEALTH_OK);
+    expect(useAppStore.getState().patrolStats24h).toBeUndefined();
 
     // 3. Slow cold-start syncMachines resolving after an SSH push must NOT clobber ready state
     let resolveSlowList!: (res: {

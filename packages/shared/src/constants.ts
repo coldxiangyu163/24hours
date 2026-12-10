@@ -176,6 +176,14 @@ export const MAX_GIT_BRANCH_NAME_LENGTH = 256 as const;
 
 export const PATROL_KINDS = ['command', 'git_status', 'http_poll', 'issue_poll'] as const;
 export const PATROL_OUTCOMES = ['quiet', 'triggered', 'error', 'skipped'] as const;
+export const PATROL_DRY_RUN_REASONS = [
+  'empty_output',
+  'unchanged_output',
+  'dedup_window',
+  'changed_output',
+  'probe_error',
+  'already_running',
+] as const;
 
 export const ALERT_SEVERITIES = ['info', 'warning', 'error', 'critical'] as const;
 export const ALERT_KINDS = [

@@ -10,6 +10,7 @@ import type {
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
   PANE_STATUSES,
+  PATROL_DRY_RUN_REASONS,
   PATROL_KINDS,
   PATROL_OUTCOMES,
   REVIEW_MODES,
@@ -458,13 +459,7 @@ export interface PatrolStats24h {
   generatedAt: string;
 }
 
-export type PatrolDryRunReason =
-  | 'empty_output'
-  | 'unchanged_output'
-  | 'dedup_window'
-  | 'changed_output'
-  | 'probe_error'
-  | 'already_running';
+export type PatrolDryRunReason = (typeof PATROL_DRY_RUN_REASONS)[number];
 
 export interface PatrolDryRunResult {
   wouldTrigger: boolean;
@@ -823,4 +818,6 @@ export interface DaemonHealth {
   insecureNonLoopback?: boolean;
   /** Runtime security warnings surfaced in UI warning banners. */
   securityWarnings?: string[];
+  /** Optional features supported by this daemon version. */
+  capabilities?: { patrolDryRun?: boolean };
 }

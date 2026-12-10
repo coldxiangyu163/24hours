@@ -35,6 +35,7 @@ import {
   PANE_ROLES,
   PANE_STATUSES,
   PANE_WAITING_INPUT_ERROR_CODE,
+  PATROL_DRY_RUN_REASONS,
   PATROL_KINDS,
   PATROL_OUTCOMES,
   REVIEW_MODES,
@@ -57,6 +58,7 @@ import {
   type InstallCliAndSkillsRequest,
   type InstallTarget,
   type MergeTaskRequest,
+  type PatrolDryRunResponse,
   type RecordReviewRequest,
   type RunPatrolRequest,
   type SendPaneMessageRequest,
@@ -1348,6 +1350,22 @@ export function validateRunPatrolRequest(input: unknown): ValidationResult<RunPa
     return { ok: false, errors: ['dryRun must be a boolean.'] };
   }
   return { ok: true, data: { dryRun: input.dryRun } };
+}
+
+export function isPatrolDryRunResponse(input: unknown): input is PatrolDryRunResponse {
+  if (!isRecord(input) || !isRecord(input.preview)) return false;
+  const { wouldTrigger, outcome, reason, exitCode, durationMs, checkedAt, error, outputSnippet, outputHash } = input.preview;
+  return (
+    typeof wouldTrigger === 'boolean' &&
+    isPatrolOutcome(outcome) &&
+    typeof reason === 'string' && (PATROL_DRY_RUN_REASONS as readonly string[]).includes(reason) &&
+    (exitCode === null || (typeof exitCode === 'number' && Number.isInteger(exitCode))) &&
+    typeof durationMs === 'number' && Number.isFinite(durationMs) &&
+    typeof checkedAt === 'string' && Number.isFinite(Date.parse(checkedAt)) &&
+    (error === undefined || typeof error === 'string') &&
+    (outputSnippet === undefined || typeof outputSnippet === 'string') &&
+    (outputHash === undefined || typeof outputHash === 'string')
+  );
 }
 
 // --- Outbound Webhook Validation & SSRF Host Guards ---

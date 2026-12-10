@@ -23,6 +23,7 @@ import type {
 import { apiClient } from '../../api/client';
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import type { AppState } from '../../store/types';
 import {
   formatDurationMs,
   formatInterval,
@@ -54,6 +55,10 @@ const PREVIEW_REASONS: Record<PatrolDryRunReason, TranslationKey> = {
   probe_error: 'patrols.preview.checkFailed',
   already_running: 'patrols.preview.checkBusy',
 };
+
+function supportsPatrolDryRun(state: AppState): boolean {
+  return Boolean(state.patrolStats24h || state.health?.capabilities?.patrolDryRun === true);
+}
 
 interface PatrolPreview {
   patrol: PatrolConfig;
@@ -227,6 +232,7 @@ function WorkspacePatrols({
   const handoffs = useAppStore((s) => s.handoffs);
   const recentPatrolRuns = useAppStore((s) => s.recentPatrolRuns);
   const patrolStats24h = useAppStore((s) => s.patrolStats24h);
+  const supportsDryRun = useAppStore(supportsPatrolDryRun);
   const updatePatrol = useAppStore((s) => s.updatePatrol);
   const deletePatrol = useAppStore((s) => s.deletePatrol);
   const runPatrolNow = useAppStore((s) => s.runPatrolNow);
@@ -444,6 +450,7 @@ function WorkspacePatrols({
     });
 
   const handlePreview = async (patrol: PatrolConfig) => {
+    if (!supportsPatrolDryRun(useAppStore.getState())) return;
     const pending = { patrol };
     setPreview(pending);
     try {
@@ -584,6 +591,11 @@ function WorkspacePatrols({
                 <span className="tabular-nums font-medium">({patrols.length})</span>
               </h3>
             </div>
+          )}
+          {hasPatrols && !supportsDryRun && (
+            <p id="patrol-preview-unavailable" className="text-xs text-[var(--text-secondary)]">
+              {t('patrols.preview.unavailable')}
+            </p>
           )}
 
           {!hasPatrols ? (
@@ -818,8 +830,10 @@ function WorkspacePatrols({
                           type="button"
                           data-testid={`patrol-preview-${patrol.id}`}
                           aria-label={t('patrols.card.previewAria', { name: patrol.name })}
+                          disabled={!supportsDryRun}
+                          aria-describedby={supportsDryRun ? undefined : 'patrol-preview-unavailable'}
                           onClick={() => void handlePreview(patrol)}
-                          className="focus-ring h-6 cursor-pointer rounded-md px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          className="focus-ring h-6 rounded-md px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] enabled:cursor-pointer enabled:hover:bg-[var(--bg-hover)] enabled:hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {t('patrols.card.preview')}
                         </button>

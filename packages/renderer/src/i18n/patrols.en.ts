@@ -80,6 +80,7 @@ export const PATROLS_EN = {
   'patrols.preview.checkFailed': 'The check returned an error.',
   'patrols.preview.checkBusy': 'A check is already in progress.',
   'patrols.preview.failed': 'Could not run the check. {error}',
+  'patrols.preview.unavailable': 'Upgrade the connected background service to use safe test run previews.',
 
   // Recent Patrol Runs ledger
   'patrols.runs.heading': 'Recent Patrol Runs',
