@@ -4,6 +4,26 @@ All notable changes to **24hours** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-10
+
+### Added
+
+- **In-App Software Updates & Safe Restart Guard (Desktop Phase 1)**:
+  - Added controllable update policy (`notify` / `off`, plus ignored version persistence) and manual update checks in Desktop Settings & About, honoring zero-telemetry defaults and skipping auto-checks in source/dev runs.
+  - Integrated `electron-updater` for Linux `AppImage` (preserving launcher symlink & autostart entry across versioned filenames) and Windows `NSIS` builds, with `latest*.yml` and `.blockmap` metadata emitted by the Release workflow.
+  - Graceful read-only fallback for unsigned macOS builds, Linux `.deb`, Windows portable `.zip`, and source checkouts (direct release links, platform upgrade commands, and macOS Gatekeeper unlock guidance).
+  - Active-pane safety guard prevents silent restarts while any managed pane is `working`.
+- **`24h update` CLI Command (CLI Phase 1)**:
+  - Added standalone `24h update` (no running daemon required) with `--check`, `--version`, `--format`, `--install-dir`, `--dry-run`, `--no-verify`, and `--json` support, SHA-256 verification against `SHA256SUMS.txt`, atomic Linux AppImage symlink updates, and source-checkout protection; synced with `skills/24hours/SKILL.md`.
+- **Safe Markdown & HTML Workspace File Preview**:
+  - Added rendered preview mode for Markdown and HTML files in the workspace **Files** viewer with DOMPurify/SVG sanitization, sandboxed HTML preview, and cross-document Markdown section navigation.
+
+### Fixed
+
+- **CLI Model Discovery & Refresh**: Restored comprehensive model discovery across `pi`, `codex`, `claude`, and `gemini` (including cross-platform `PATH` resolution), eliminated forced-refresh races with bounded 20 s fallback caching, and surfaced bilingual refresh error diagnostics in the UI.
+- **Prompt Detector (`agy` Command Approval)**: Fixed `promptDetector` missing `agy` command approval prompts (`Run this command?`), preventing false `idle` states and ensuring timely `waiting_input` alerts.
+- **`scripts/24hours.sh` systemd & Relative Daemon Compatibility**: Added Linux `systemctl --user` detection with bounded `/api/health` readiness waits before launching Electron, plus exact `cwd`-matched relative daemon process discovery.
+
 ## [0.1.0] - 2026-12-08
 
 Initial open-source release of **24hours** — a local-first autonomous multi-agent engineering governance workbench.
