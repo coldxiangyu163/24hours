@@ -3,6 +3,7 @@ import {
   MAX_DIGEST_SINCE_HOURS,
   MAX_WEBHOOK_TARGETS,
   PATROL_RECENT_RUN_LIMIT,
+  PATROL_SEEN_LINES_LIMIT,
   validateWebhookUrl,
   type Alert,
   type AlertKind,
@@ -59,8 +60,8 @@ export function insertPatrolRow(
       `INSERT INTO patrols (
         id, workspace_id, name, enabled, kind, interval_seconds, command, url,
         target_pane_id, create_task_on_trigger, wake_pane_on_trigger, prompt_template,
-        dedup_window_seconds, timeout_ms, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        dedup_window_seconds, timeout_ms, diff_mode, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -77,6 +78,7 @@ export function insertPatrolRow(
       req.promptTemplate ?? null,
       req.dedupWindowSeconds ?? DEFAULT_PATROL_DEDUP_SECONDS,
       req.timeoutMs ?? null,
+      req.diffMode === 'new_lines' ? 'new_lines' : 'snapshot',
       now,
       now,
     );
@@ -136,6 +138,8 @@ export function updatePatrol(
   const intervalSeconds = req.intervalSeconds ?? existing.intervalSeconds;
   const command = resolveNullableString(req.command, existing.command, { trim: true });
   const url = resolveNullableString(req.url, existing.url, { trim: true });
+  const diffMode = req.diffMode ?? existing.diffMode ?? 'snapshot';
+  const resetSeenLines = command !== existing.command || url !== existing.url || diffMode !== existing.diffMode;
   const targetPaneId = resolveNullableString(req.targetPaneId, existing.targetPaneId, {
     trim: true,
   });
@@ -149,25 +153,32 @@ export function updatePatrol(
     `UPDATE patrols SET
       name = ?, enabled = ?, interval_seconds = ?, command = ?, url = ?,
       target_pane_id = ?, create_task_on_trigger = ?, wake_pane_on_trigger = ?,
-      prompt_template = ?, dedup_window_seconds = ?, timeout_ms = ?, updated_at = ?
+      prompt_template = ?, dedup_window_seconds = ?, timeout_ms = ?, diff_mode = ?, updated_at = ?
      WHERE workspace_id = ? AND id = ?`,
   );
-  ctx.writeWorkspaceChild(workspaceId, () => Number(update.run(
-    name,
-    enabled ? 1 : 0,
-    intervalSeconds,
-    command ?? null,
-    url ?? null,
-    targetPaneId ?? null,
-    createTaskOnTrigger ? 1 : 0,
-    wakePaneOnTrigger ? 1 : 0,
-    promptTemplate ?? null,
-    dedupWindowSeconds,
-    timeoutMs ?? null,
-    now,
-    workspaceId,
-    patrolId,
-  ).changes) > 0);
+  ctx.writeWorkspaceChild(workspaceId, () => {
+    const changed = Number(update.run(
+      name,
+      enabled ? 1 : 0,
+      intervalSeconds,
+      command ?? null,
+      url ?? null,
+      targetPaneId ?? null,
+      createTaskOnTrigger ? 1 : 0,
+      wakePaneOnTrigger ? 1 : 0,
+      promptTemplate ?? null,
+      dedupWindowSeconds,
+      timeoutMs ?? null,
+      diffMode,
+      now,
+      workspaceId,
+      patrolId,
+    ).changes) > 0;
+    if (changed && resetSeenLines) {
+      ctx.stmt('DELETE FROM patrol_seen_lines WHERE patrol_id = ?').run(patrolId);
+    }
+    return changed;
+  });
 
   return getPatrol(ctx, patrolId)!;
 }
@@ -201,6 +212,37 @@ export function updatePatrolLastRun(
 export function deletePatrol(ctx: StoreContext, workspaceId: string, patrolId: string): boolean {
   const remove = ctx.stmt('DELETE FROM patrols WHERE workspace_id = ? AND id = ?');
   return ctx.writeWorkspaceChild(workspaceId, () => Number(remove.run(workspaceId, patrolId).changes) > 0);
+}
+
+export function getPatrolSeenLineHashes(ctx: StoreContext, patrolId: string): Set<string> {
+  const hashes = new Set<string>();
+  const rows = ctx.stmt('SELECT line_hash FROM patrol_seen_lines WHERE patrol_id = ?')
+    .all(patrolId) as Array<{ line_hash: string }>;
+  for (const { line_hash } of rows) hashes.add(line_hash);
+  return hashes;
+}
+
+function rememberPatrolLines(
+  ctx: StoreContext,
+  patrolId: string,
+  lineHashes: ReadonlySet<string>,
+  nowMs: number,
+): void {
+  const mostRecent = ctx.stmt('SELECT MAX(seen_at) AS seen_at FROM patrol_seen_lines WHERE patrol_id = ?')
+    .get(patrolId);
+  // Keep every line from the current probe ahead of older lines, even within the same clock tick.
+  const seenAt = Math.max(nowMs, Number(mostRecent?.seen_at ?? 0) + 1);
+  const upsert = ctx.stmt(`
+    INSERT INTO patrol_seen_lines (patrol_id, line_hash, seen_at) VALUES (?, ?, ?)
+    ON CONFLICT (patrol_id, line_hash) DO UPDATE SET seen_at = excluded.seen_at
+  `);
+  for (const hash of lineHashes) upsert.run(patrolId, hash, seenAt);
+  ctx.stmt(`
+    DELETE FROM patrol_seen_lines WHERE patrol_id = ? AND line_hash IN (
+      SELECT line_hash FROM patrol_seen_lines WHERE patrol_id = ?
+      ORDER BY seen_at DESC, line_hash LIMIT -1 OFFSET ?
+    )
+  `).run(patrolId, patrolId, PATROL_SEEN_LINES_LIMIT);
 }
 
 function prunePatrolRuns(ctx: StoreContext, patrolId: string, nowMs: number): void {
@@ -257,6 +299,7 @@ export function addPatrolRun(
   ctx: StoreContext,
   run: Omit<PatrolRun, 'id'>,
   nowMs = Date.now(),
+  observedLineHashes?: ReadonlySet<string>,
 ): PatrolRun {
   const id = newId('prun');
   return ctx.runInTransaction(() => {
@@ -288,6 +331,7 @@ export function addPatrolRun(
          WHERE id = ? AND (last_triggered_at IS NULL OR last_triggered_at < ?)`,
       ).run(run.finishedAt, run.patrolId, run.finishedAt);
     }
+    if (observedLineHashes?.size) rememberPatrolLines(ctx, run.patrolId, observedLineHashes, nowMs);
     prunePatrolRuns(ctx, run.patrolId, nowMs);
     return { id, ...run };
   });

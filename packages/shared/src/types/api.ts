@@ -22,6 +22,7 @@ import type {
   PaneRuntimeState,
   PaneStatus,
   PatrolConfig,
+  PatrolDiffMode,
   PatrolDryRunResult,
   PatrolKind,
   PatrolRun,
@@ -864,6 +865,7 @@ export interface CreatePatrolRequest {
   name: string;
   enabled?: boolean;
   kind: PatrolKind;
+  diffMode?: PatrolDiffMode;
   intervalSeconds: number;
   command?: string;
   url?: string;
@@ -878,6 +880,7 @@ export interface CreatePatrolRequest {
 export interface UpdatePatrolRequest {
   name?: string;
   enabled?: boolean;
+  diffMode?: PatrolDiffMode;
   intervalSeconds?: number;
   command?: string | null;
   url?: string | null;

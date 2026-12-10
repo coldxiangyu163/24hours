@@ -1021,6 +1021,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
           name: body.name,
           enabled: body.enabled ?? true,
           kind: body.kind,
+          diffMode: body.diffMode ?? 'snapshot',
           intervalSeconds: body.intervalSeconds,
           command: body.command,
           url: body.url,
@@ -2344,6 +2345,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       expect(flagRes.code).toBe(0);
       expect(flagRes.stdout).toContain('name: 24hours');
       expect(flagRes.stdout).toContain('24h patrols create');
+      expect(flagRes.stdout).toContain('--diff-mode <snapshot\\|new_lines>');
 
       // 2. skill show & skill path
       const showRes = await execCli(['skill', 'show']);
@@ -3106,6 +3108,8 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         'Probe',
         '--kind',
         'http_poll',
+        '--diff-mode',
+        'new_lines',
         '--endpoint',
         'http://127.0.0.1:9000/health',
         '--pane',
@@ -3123,12 +3127,18 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(createPatrolReq?.body).toEqual({
       name: 'Health Probe',
       kind: 'http_poll',
+      diffMode: 'new_lines',
       intervalSeconds: 120,
       enabled: true,
       url: 'http://127.0.0.1:9000/health',
       targetPaneId: 'p-adv',
       promptTemplate: 'Check health output',
     });
+
+    const invalidMode = await execCli(['patrols', 'create', 'Invalid', '--kind', 'issue_poll', '--diff-mode', 'delta'], env);
+    expect(invalidMode.code).toBe(2);
+    expect(invalidMode.stderr).toContain('Invalid --diff-mode "delta"');
+    expect(requests.filter((r) => r.method === 'POST' && r.pathname.endsWith('/patrols'))).toHaveLength(1);
 
     const patrolListRes = await execCli(['patrols', 'list'], env);
     expect(patrolListRes.code).toBe(0);

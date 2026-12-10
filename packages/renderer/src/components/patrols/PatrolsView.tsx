@@ -672,6 +672,11 @@ function WorkspacePatrols({
                         <span className="shrink-0 text-[0.6875rem] text-[var(--text-muted)]">
                           {kindLabel}
                         </span>
+                        {patrol.diffMode === 'new_lines' && (
+                          <span className="shrink-0 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+                            {t('patrols.card.newLinesOnly')}
+                          </span>
+                        )}
                       </div>
 
                       {isToggling && (
@@ -1250,7 +1255,11 @@ function WorkspacePatrols({
                   <p className="font-semibold text-[var(--text-primary)]">
                     {t(preview.result.wouldTrigger ? 'patrols.preview.wouldTrigger' : 'patrols.preview.noTrigger')}
                   </p>
-                  <p className="text-[var(--text-secondary)]">{t(PREVIEW_REASONS[preview.result.reason])}</p>
+                  <p className="text-[var(--text-secondary)]">
+                    {t(preview.patrol.diffMode === 'new_lines' && preview.result.outcome === 'quiet' && preview.result.reason === 'unchanged_output'
+                      ? 'patrols.preview.noNewLines'
+                      : PREVIEW_REASONS[preview.result.reason])}
+                  </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[var(--text-muted)] tabular-nums">
                   <time dateTime={preview.result.checkedAt}>

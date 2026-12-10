@@ -354,6 +354,7 @@ export function syncRepoWorkspaceConfigToDisk(
         wakePaneOnTrigger: p.wakePaneOnTrigger,
         dedupWindowSeconds: p.dedupWindowSeconds,
       };
+      if (p.diffMode === 'new_lines') entry.diffMode = p.diffMode;
       if (p.command !== undefined) entry.command = p.command;
       if (p.url !== undefined) entry.url = p.url;
       if (p.targetPaneId !== undefined) entry.targetPaneId = p.targetPaneId;

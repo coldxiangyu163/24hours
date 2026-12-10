@@ -27,6 +27,7 @@ const COMMAND_VALUE_FLAGS = new Set([
   '--mode',
   '--task',
   '--kind',
+  '--diff-mode',
   '--from',
   '--title',
   '--desc',

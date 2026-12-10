@@ -5,6 +5,7 @@ import {
   type KnownAdapterId,
   type PaneConfig,
   type PaneRole,
+  type PatrolDiffMode,
   type PatrolKind,
   type SquadTemplate,
 } from './types/domain.js';
@@ -504,6 +505,7 @@ export interface PatrolStarterPreset {
   readonly id: PatrolStarterPresetId;
   readonly name: string;
   readonly kind: PatrolKind;
+  readonly diffMode?: PatrolDiffMode;
   readonly intervalSeconds: number;
   readonly command?: string;
   readonly url?: string;
@@ -536,6 +538,7 @@ export const PATROL_STARTER_PRESETS: readonly PatrolStarterPreset[] = [
     id: 'github-issue-label-poll',
     name: 'GitHub Issue Label Poll',
     kind: 'issue_poll',
+    diffMode: 'new_lines',
     intervalSeconds: 300,
     command:
       `gh issue list --label agent-ready --state open --limit 100 --json number,title,url --template "${GITHUB_ISSUE_ROWS}"`,
@@ -548,6 +551,7 @@ export const PATROL_STARTER_PRESETS: readonly PatrolStarterPreset[] = [
     id: 'github-new-issues-radar',
     name: 'GitHub New Issue Radar',
     kind: 'issue_poll',
+    diffMode: 'new_lines',
     intervalSeconds: 300,
     command: `gh issue list --state open --limit 100 --json number,title,url --template "${GITHUB_ISSUE_ROWS}"`,
     createTaskOnTrigger: false,
@@ -558,6 +562,7 @@ export const PATROL_STARTER_PRESETS: readonly PatrolStarterPreset[] = [
     id: 'github-new-prs-radar',
     name: 'GitHub New PR Radar',
     kind: 'issue_poll',
+    diffMode: 'new_lines',
     intervalSeconds: 300,
     command: `gh pr list --state open --limit 100 --json number,title,isDraft,headRefOid,url --template "${GITHUB_PR_ROWS}"`,
     createTaskOnTrigger: false,
@@ -568,6 +573,7 @@ export const PATROL_STARTER_PRESETS: readonly PatrolStarterPreset[] = [
     id: 'github-pr-review-poll',
     name: 'GitHub Read-Only PR Review',
     kind: 'issue_poll',
+    diffMode: 'new_lines',
     intervalSeconds: 300,
     command: `gh pr list --label agent-review --state open --limit 100 --json number,title,isDraft,headRefOid,url --template "${GITHUB_PR_ROWS}"`,
     createTaskOnTrigger: true,

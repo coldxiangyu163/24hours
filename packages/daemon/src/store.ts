@@ -605,8 +605,16 @@ export class DaemonStore {
     return patrolsAlertsWebhooks.deletePatrol(this.ctx, workspaceId, patrolId);
   }
 
-  addPatrolRun(run: Omit<PatrolRun, 'id'>, nowMs?: number): PatrolRun {
-    return patrolsAlertsWebhooks.addPatrolRun(this.ctx, run, nowMs);
+  addPatrolRun(
+    run: Omit<PatrolRun, 'id'>,
+    nowMs?: number,
+    observedLineHashes?: ReadonlySet<string>,
+  ): PatrolRun {
+    return patrolsAlertsWebhooks.addPatrolRun(this.ctx, run, nowMs, observedLineHashes);
+  }
+
+  getPatrolSeenLineHashes(patrolId: string): Set<string> {
+    return patrolsAlertsWebhooks.getPatrolSeenLineHashes(this.ctx, patrolId);
   }
 
   listPatrolRuns(workspaceId: string, limit: number = PATROL_RECENT_RUN_LIMIT): PatrolRun[] {

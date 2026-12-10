@@ -206,6 +206,7 @@ export function mapPatrol(row: Row): PatrolConfig {
     name: String(row.name),
     enabled: toBool(row.enabled),
     kind: String(row.kind) as PatrolKind,
+    diffMode: row.diff_mode === 'new_lines' ? 'new_lines' : 'snapshot',
     intervalSeconds: Number(row.interval_seconds),
     command: asOptionalString(row.command),
     url: asOptionalString(row.url),
