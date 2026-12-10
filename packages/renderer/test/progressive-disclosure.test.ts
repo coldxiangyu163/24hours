@@ -475,9 +475,12 @@ describe('TopBar view-scoped denoise & CommandPalette workspace navigation (#83)
     expect(query('topbar-squad-menu')).toBeNull();
     expect(query('topbar-squad-menu-trigger')).toBeNull();
 
-    // Settings & Patrols -> Squad menu & companion buttons hidden, New Task keeps the same global style
-    for (const view of ['settings', 'patrols'] as const) {
-      await act(async () => useAppStore.getState().setActiveView(view));
+    // Settings & Patrols (a settings tab) -> Squad menu & companion buttons hidden, New Task keeps the same global style
+    const openSettings = () => useAppStore.getState().setActiveView('settings');
+    const openPatrols = () => useAppStore.getState().openPatrols();
+    for (const open of [openSettings, openPatrols]) {
+      await act(async () => open());
+      expect(useAppStore.getState().activeView).toBe('settings');
       expect(query('topbar-squad-menu-trigger')).toBeNull();
       expect(query('topbar-changes-toggle')).toBeNull();
       expect(query('topbar-files-toggle')).toBeNull();

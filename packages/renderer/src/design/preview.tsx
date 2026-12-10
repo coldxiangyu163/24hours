@@ -16,7 +16,7 @@ import { useAppStore } from '../store/appStore';
 import { applyThemeToDocument, applyUiFontSizeToDocument } from '../store/storagePrefs';
 import { THEME_PRESETS, type ThemePresetId } from '../theme/presets';
 import { applyRendererPlatformAttribute } from '../utils/platform';
-import { DEFAULT_UI_FONT_SIZE, MAX_UI_FONT_SIZE, MIN_UI_FONT_SIZE } from '../utils/uiFontSize';
+import { DEFAULT_UI_FONT_SIZE, nearestUiFontSize, UI_FONT_SIZES } from '../utils/uiFontSize';
 import { displaySections } from './demo-display';
 import { formSections } from './demo-form';
 import { foundationSections } from './demo-foundation';
@@ -36,9 +36,7 @@ const IDS = SECTIONS.map((section) => section.id);
 const duplicated = IDS.filter((id, index) => IDS.indexOf(id) !== index);
 if (duplicated.length > 0) throw new Error(`规范页分区 id 重名：${duplicated.join('、')}`);
 
-const FONT_SIZES = [MIN_UI_FONT_SIZE, 12, 13, 14, 16, MAX_UI_FONT_SIZE].filter(
-  (size, index, all) => all.indexOf(size) === index,
-);
+const FONT_SIZES = UI_FONT_SIZES;
 const LOCALES: Locale[] = ['zh-CN', 'en'];
 const INITIAL_THEME: ThemePresetId = 'dark';
 
@@ -120,8 +118,9 @@ function Preview() {
     setTheme(value);
   };
   const changeFontSize = (value: number) => {
-    applyUiFontSizeToDocument(value);
-    setFontSize(value);
+    const size = nearestUiFontSize(value);
+    applyUiFontSizeToDocument(size);
+    setFontSize(size);
   };
   // 带 i18n 的组件从 store 读语言，切换走 store 的公开方法
   const changeLocale = (value: Locale) => useAppStore.getState().setLocale(value);
