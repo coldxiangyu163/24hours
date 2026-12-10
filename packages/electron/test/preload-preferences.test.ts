@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ipcRenderer, type IpcRendererEvent } from 'electron';
+import type { DesktopUpdateState } from '@24hours/shared';
 import {
   IPC_CHANNELS,
   type DesktopPreferences,
@@ -130,5 +132,37 @@ describe('Preload setDesktopPreferences launchAtLogin forwarding', () => {
       launchAtLogin: false,
       locale: 'zh-CN',
     });
+  });
+
+  it('exposes update state, explicit actions and a removable state subscription', async () => {
+    const state: DesktopUpdateState = {
+      currentVersion: '1.0.0', source: 'appimage', canAutoUpdate: true,
+      policy: 'notify', status: 'available',
+      release: { version: '1.1.0', url: 'https://github.com/coldxiangyu163/24hours/releases/tag/v1.1.0' },
+    };
+    invokeMock.mockResolvedValue(state);
+    expect(await bridge.getUpdateState()).toEqual(state);
+    expect(invokeMock).toHaveBeenLastCalledWith(IPC_CHANNELS.UPDATE_GET_STATE);
+    await bridge.checkForUpdates();
+    expect(invokeMock).toHaveBeenLastCalledWith(IPC_CHANNELS.UPDATE_CHECK);
+    await bridge.setUpdatePolicy('off');
+    expect(invokeMock).toHaveBeenLastCalledWith(IPC_CHANNELS.UPDATE_SET_POLICY, 'off');
+    await bridge.ignoreUpdate('1.1.0');
+    expect(invokeMock).toHaveBeenLastCalledWith(IPC_CHANNELS.UPDATE_IGNORE, '1.1.0');
+    await bridge.downloadUpdate();
+    expect(invokeMock).toHaveBeenLastCalledWith(IPC_CHANNELS.UPDATE_DOWNLOAD);
+    await bridge.installUpdate();
+    expect(invokeMock).toHaveBeenLastCalledWith(IPC_CHANNELS.UPDATE_INSTALL, false);
+    await bridge.installUpdate(true);
+    expect(invokeMock).toHaveBeenLastCalledWith(IPC_CHANNELS.UPDATE_INSTALL, true);
+
+    const callback = vi.fn();
+    const unsubscribe = bridge.onUpdateStateChange(callback);
+    const listener = vi.mocked(ipcRenderer.on).mock.calls.findLast(([channel]) => channel === IPC_CHANNELS.UPDATE_STATE_CHANGE_EVENT)?.[1];
+    expect(listener).toBeDefined();
+    listener!({} as IpcRendererEvent, state);
+    expect(callback).toHaveBeenCalledExactlyOnceWith(state);
+    unsubscribe();
+    expect(ipcRenderer.removeListener).toHaveBeenLastCalledWith(IPC_CHANNELS.UPDATE_STATE_CHANGE_EVENT, listener);
   });
 });

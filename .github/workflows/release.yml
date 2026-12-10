@@ -102,6 +102,8 @@ jobs:
             release/*/*.dmg
             release/*/*.zip
             release/*/*.exe
+            release/*/latest*.yml
+            release/*/*.blockmap
             !release/**/win-unpacked/**
             !release/**/linux-unpacked/**
             !release/**/mac*/**
@@ -119,7 +121,8 @@ jobs:
         with:
           pattern: release-*
           path: dist-release
-          merge-multiple: true
+          # Preserve each matrix artifact so the filename collision check can detect duplicates.
+          merge-multiple: false
       - name: Collect release assets and generate SHA256SUMS.txt
         shell: bash
         run: |
@@ -136,7 +139,7 @@ jobs:
             find dist-release \
               -maxdepth 3 \
               \( -type d \( -name 'win-unpacked' -o -name 'linux-unpacked' -o -name 'mac*' \) -prune \) -o \
-              -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' -o -name '*.zip' -o -name '*.exe' \) \
+              -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.dmg' -o -name '*.zip' -o -name '*.exe' -o -name 'latest*.yml' -o -name '*.blockmap' \) \
               -print0
           )
           test -n "$(ls -A assets)"

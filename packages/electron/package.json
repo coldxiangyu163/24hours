@@ -16,10 +16,13 @@
   "dependencies": {
     "@24hours/daemon": "workspace:*",
     "@24hours/renderer": "workspace:*",
-    "@24hours/shared": "workspace:*"
+    "@24hours/shared": "workspace:*",
+    "electron-updater": "^6.8.11",
+    "semver": "^7.8.6"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
+    "@types/semver": "^7.8.0",
     "@vitejs/plugin-react": "^6.3.0",
     "electron": "^45.4.1",
     "electron-vite": "^6.0.0",

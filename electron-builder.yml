@@ -2,6 +2,11 @@ appId: app.24hours.desktop
 productName: 24hours
 copyright: Copyright © 2026 24hours contributors
 
+publish:
+  provider: github
+  owner: coldxiangyu163
+  repo: 24hours
+
 directories:
   output: release/${version}
   buildResources: build

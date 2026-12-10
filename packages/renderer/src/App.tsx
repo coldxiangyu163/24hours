@@ -29,6 +29,7 @@ import {
   InsecureNetworkBanner,
   UntrustedRepoConfigBanner,
 } from './components/layout/SecurityBanners';
+import { DesktopUpdateNotice } from './components/layout/DesktopUpdateNotice';
 import { WorkspaceLanding } from './components/layout/OnboardingEmptyState';
 import { NewWorkspaceModal } from './components/layout/NewWorkspaceModal';
 import { AlertsPopover } from './components/layout/AlertsPopover';
@@ -639,6 +640,7 @@ export function App() {
         />
         <InsecureNetworkBanner />
         <UntrustedRepoConfigBanner />
+        <DesktopUpdateNotice />
 
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {mountedWorkspaceIds.map((wsId) => {

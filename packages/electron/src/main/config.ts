@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { app, safeStorage, screen, type Rectangle } from 'electron';
-import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from '@24hours/shared';
+import semver from 'semver';
+import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, type DesktopUpdatePolicy } from '@24hours/shared';
 import {
   LOCAL_MACHINE_ID,
   type DaemonTargetConfig,
@@ -458,6 +459,8 @@ export interface DesktopConfig {
   minimizeToTrayOnClose: boolean;
   suspendWindowInTray: boolean;
   launchAtLogin: boolean;
+  updatePolicy: DesktopUpdatePolicy;
+  ignoredVersion?: string;
   locale?: DesktopLocale;
 }
 
@@ -509,6 +512,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
   minimizeToTrayOnClose: true,
   suspendWindowInTray: true,
   launchAtLogin: false,
+  updatePolicy: 'notify',
 };
 
 export function getDesktopConfigPath(): string {
@@ -1350,6 +1354,10 @@ export function loadDesktopConfig(
 
     const locale: DesktopLocale | undefined =
       parsed.locale === 'en' || parsed.locale === 'zh-CN' ? parsed.locale : undefined;
+    const updatePolicy: DesktopUpdatePolicy = parsed.updatePolicy === 'off' ? 'off' : 'notify';
+    const ignoredVersion = typeof parsed.ignoredVersion === 'string'
+      ? semver.valid(parsed.ignoredVersion) ?? undefined
+      : undefined;
 
     const loaded: DesktopConfig = {
       daemon,
@@ -1359,6 +1367,8 @@ export function loadDesktopConfig(
       minimizeToTrayOnClose,
       suspendWindowInTray,
       launchAtLogin,
+      updatePolicy,
+      ...(ignoredVersion !== undefined ? { ignoredVersion } : {}),
       ...(locale !== undefined ? { locale } : {}),
     };
 

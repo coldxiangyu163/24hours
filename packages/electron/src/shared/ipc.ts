@@ -1,4 +1,9 @@
-import type { TaskAttachment } from '@24hours/shared';
+import type {
+  DesktopUpdateInstallResult,
+  DesktopUpdatePolicy,
+  DesktopUpdateState,
+  TaskAttachment,
+} from '@24hours/shared';
 
 export const IPC_CHANNELS = {
   DIALOG_PICK_DIRECTORY: 'dialog:pickDirectory',
@@ -24,6 +29,13 @@ export const IPC_CHANNELS = {
   NOTIFICATION_CLICK_EVENT: 'app:notificationClick',
   PREFS_GET: 'prefs:get',
   PREFS_SET: 'prefs:set',
+  UPDATE_GET_STATE: 'updates:getState',
+  UPDATE_CHECK: 'updates:check',
+  UPDATE_SET_POLICY: 'updates:setPolicy',
+  UPDATE_IGNORE: 'updates:ignore',
+  UPDATE_DOWNLOAD: 'updates:download',
+  UPDATE_INSTALL: 'updates:install',
+  UPDATE_STATE_CHANGE_EVENT: 'updates:stateChange',
   FONTS_LIST: 'fonts:list',
   WINDOW_SET_THEME: 'window:setTheme',
   WINDOW_GET_FULLSCREEN: 'window:getFullScreen',
@@ -297,6 +309,13 @@ export interface TwentyFourHoursBridge {
   onNotificationClick(callback: (target: NotificationTarget) => void): () => void;
   getDesktopPreferences(): Promise<DesktopPreferences>;
   setDesktopPreferences(patch: Partial<DesktopPreferences>): Promise<DesktopPreferences>;
+  getUpdateState(): Promise<DesktopUpdateState>;
+  onUpdateStateChange(callback: (state: DesktopUpdateState) => void): () => void;
+  checkForUpdates(): Promise<DesktopUpdateState>;
+  setUpdatePolicy(policy: DesktopUpdatePolicy): Promise<DesktopUpdateState>;
+  ignoreUpdate(version: string): Promise<DesktopUpdateState>;
+  downloadUpdate(): Promise<DesktopUpdateState>;
+  installUpdate(force?: boolean): Promise<DesktopUpdateInstallResult>;
   listSystemFonts(): Promise<string[]>;
   getAppInfo(): Promise<AppInfo>;
   onNavigate(callback: (view: NavigateView) => void): () => void;
