@@ -190,7 +190,8 @@ export async function handleWorkspaceScopedRoutes(
         handoffs: ctx.store.listHandoffs(workspaceId, { limit: 100 }),
         handoffTotal: ctx.store.countHandoffs(workspaceId),
         patrols: workspace.patrols,
-        recentPatrolRuns: ctx.store.listPatrolRuns(workspaceId, 50),
+        recentPatrolRuns: ctx.store.listPatrolRuns(workspaceId),
+        patrolStats24h: ctx.store.getPatrolStats24h(workspaceId),
         alerts: ctx.store.listAlerts(workspaceId, { limit: 100 }),
       };
       sendJson(res, 200, snapshot, corsHeaders);

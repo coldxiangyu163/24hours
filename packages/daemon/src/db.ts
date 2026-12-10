@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 18 as const;
+export const LATEST_SCHEMA_VERSION = 19 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -613,6 +613,49 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       addColumnIfMissing(db, 'tasks', 'pr_remote', 'TEXT');
       addColumnIfMissing(db, 'tasks', 'pr_base_branch', 'TEXT');
       addColumnIfMissing(db, 'tasks', 'pr_created_at', 'TEXT');
+    },
+  },
+  {
+    version: 19,
+    name: 'patrol_run_retention',
+    up: (db) => {
+      if (!hasTable(db, 'patrols')) return;
+      addColumnIfMissing(db, 'patrols', 'last_triggered_at', 'TEXT');
+      if (!hasTable(db, 'patrol_runs')) return;
+
+      db.exec(`
+        UPDATE patrols SET last_triggered_at = history.finished_at
+        FROM (
+          SELECT patrol_id, MAX(finished_at) AS finished_at
+          FROM patrol_runs WHERE outcome = 'triggered' GROUP BY patrol_id
+        ) AS history
+        WHERE patrols.id = history.patrol_id
+          AND (last_triggered_at IS NULL OR last_triggered_at < history.finished_at);
+
+        DROP INDEX IF EXISTS idx_patrol_runs_workspace;
+        CREATE INDEX idx_patrol_runs_workspace ON patrol_runs(workspace_id, started_at, id);
+        CREATE INDEX IF NOT EXISTS idx_patrol_runs_workspace_significant
+          ON patrol_runs(workspace_id, started_at, id) WHERE outcome IN ('triggered', 'error');
+        CREATE INDEX IF NOT EXISTS idx_patrol_runs_workspace_finished
+          ON patrol_runs(workspace_id, finished_at);
+        CREATE INDEX IF NOT EXISTS idx_patrol_runs_patrol_quiet_finished
+          ON patrol_runs(patrol_id, finished_at, id) WHERE outcome IN ('quiet', 'skipped');
+        CREATE INDEX IF NOT EXISTS idx_patrol_runs_patrol_significant_finished
+          ON patrol_runs(patrol_id, finished_at, id) WHERE outcome IN ('triggered', 'error');
+
+        CREATE TABLE IF NOT EXISTS patrol_run_rollups (
+          patrol_id TEXT NOT NULL REFERENCES patrols(id) ON DELETE CASCADE,
+          workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+          finished_at TEXT NOT NULL,
+          outcome TEXT NOT NULL,
+          deduped INTEGER NOT NULL,
+          woke INTEGER NOT NULL,
+          run_count INTEGER NOT NULL,
+          PRIMARY KEY (patrol_id, finished_at, workspace_id, outcome, deduped, woke)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_patrol_run_rollups_workspace_finished
+          ON patrol_run_rollups(workspace_id, finished_at);
+      `);
     },
   },
 ];

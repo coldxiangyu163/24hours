@@ -1,6 +1,7 @@
 import {
   API_ROUTES,
   MAX_ATTACHMENT_UPLOAD_BYTES,
+  isPatrolDryRunResponse,
   type AdapterId,
   type AlertResponse,
   type ApiErrorResponse,
@@ -17,6 +18,7 @@ import {
   type CreateWebhookRequest,
   type CreateWorkspaceRequest,
   type DaemonHealth,
+  type DeletePatrolResponse,
   type DeleteResponse,
   type ExportPrResponse,
   type ExportTaskPrRequest,
@@ -36,6 +38,7 @@ import {
   type MergeTaskResponse,
   type PaneBufferResponse,
   type PaneRuntimeResponse,
+  type PatrolDryRunResponse,
   type PatrolResponse,
   type PatrolRunResponse,
   type PrPreviewResponse,
@@ -224,7 +227,7 @@ export class DaemonApiClient {
   }
 
   getHealth(): Promise<DaemonHealth> {
-    return this.request<DaemonHealth>(API_ROUTES.HEALTH);
+    return this.request<DaemonHealth>(API_ROUTES.HEALTH, { cache: 'no-store' });
   }
 
   async getAdapters(refresh = false): Promise<AdaptersCatalogResult> {
@@ -312,12 +315,17 @@ export class DaemonApiClient {
             (): ListHandoffsResponse => ({ handoffs: [] }),
           ),
       raw.patrols && raw.recentPatrolRuns
-        ? Promise.resolve({ patrols: raw.patrols, recentRuns: raw.recentPatrolRuns })
-        : this.listPatrols(workspaceId).catch(() => ({ patrols: [], recentRuns: [] })),
+        ? Promise.resolve<ListPatrolsResponse>({
+            patrols: raw.patrols,
+            recentRuns: raw.recentPatrolRuns,
+            patrolStats24h: raw.patrolStats24h,
+          })
+        : this.listPatrols(workspaceId).catch((): ListPatrolsResponse => ({ patrols: [], recentRuns: [] })),
       raw.alerts
         ? Promise.resolve({ alerts: raw.alerts })
         : this.listAlerts(workspaceId).catch(() => ({ alerts: [] })),
     ]);
+    const patrolStats24h = patrolsRes.patrolStats24h ?? raw.patrolStats24h;
 
     return {
       workspace,
@@ -327,6 +335,7 @@ export class DaemonApiClient {
       ...(typeof handoffsRes.total === 'number' ? { handoffTotal: handoffsRes.total } : {}),
       patrols: patrolsRes.patrols,
       recentPatrolRuns: patrolsRes.recentRuns,
+      ...(patrolStats24h ? { patrolStats24h } : {}),
       alerts: alertsRes.alerts,
     };
   }
@@ -687,8 +696,8 @@ export class DaemonApiClient {
     });
   }
 
-  deletePatrol(workspaceId: string, patrolId: string): Promise<DeleteResponse> {
-    return this.request<DeleteResponse>(API_ROUTES.patrol(workspaceId, patrolId), {
+  deletePatrol(workspaceId: string, patrolId: string): Promise<DeletePatrolResponse> {
+    return this.request<DeletePatrolResponse>(API_ROUTES.patrol(workspaceId, patrolId), {
       method: 'DELETE',
     });
   }
@@ -697,6 +706,15 @@ export class DaemonApiClient {
     return this.request<PatrolRunResponse>(API_ROUTES.patrolRun(workspaceId, patrolId), {
       method: 'POST',
     });
+  }
+
+  async previewPatrolRun(workspaceId: string, patrolId: string): Promise<PatrolDryRunResponse> {
+    const result = await this.request<unknown>(API_ROUTES.patrolRun(workspaceId, patrolId), {
+      method: 'POST',
+      body: JSON.stringify({ dryRun: true }),
+    });
+    if (!isPatrolDryRunResponse(result)) throw new Error('Invalid patrol preview response.');
+    return result;
   }
 
   // --- Alerts ---

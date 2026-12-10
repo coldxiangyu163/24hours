@@ -489,6 +489,7 @@ describe('terminal status bar', () => {
       command: 'pnpm test',
       dedupWindowSeconds: 600,
       targetPaneId: advisor.id,
+      wakePaneOnTrigger: true,
       createTaskOnTrigger: true,
       createdAt: timestamp,
       updatedAt: timestamp,

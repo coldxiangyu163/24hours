@@ -468,6 +468,8 @@ describe('Task #84 Part 3: CommandPalette view scoping & PatrolsView history fil
     );
     expect(resetBtn).toBeTruthy();
     await click(resetBtn!);
+    expect(query('patrol-run-row-run-1')).toBeNull();
+    await click(byId('patrol-runs-show-heartbeats'));
     expect(byId('patrol-run-row-run-1')).toBeTruthy();
   });
 });
