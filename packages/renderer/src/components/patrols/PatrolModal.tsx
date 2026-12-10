@@ -1,7 +1,10 @@
 import { useState, useEffect, useRef, type ComponentType, type FormEvent } from 'react';
 import {
   ChevronRight,
+  CircleDot,
+  FileSearch,
   GitBranch,
+  GitPullRequest,
   Globe,
   Info,
   ListChecks,
@@ -107,6 +110,21 @@ const STARTER_PRESET_UI: Readonly<
     labelKey: 'patrols.modal.preset.githubIssuePoll.label',
     promptKey: 'patrols.modal.preset.githubIssuePoll.prompt',
     icon: Tag,
+  },
+  'github-new-issues-radar': {
+    labelKey: 'patrols.modal.preset.githubIssueRadar.label',
+    promptKey: 'patrols.modal.preset.githubIssueRadar.prompt',
+    icon: CircleDot,
+  },
+  'github-new-prs-radar': {
+    labelKey: 'patrols.modal.preset.githubPrRadar.label',
+    promptKey: 'patrols.modal.preset.githubPrRadar.prompt',
+    icon: GitPullRequest,
+  },
+  'github-pr-review-poll': {
+    labelKey: 'patrols.modal.preset.githubPrReview.label',
+    promptKey: 'patrols.modal.preset.githubPrReview.prompt',
+    icon: FileSearch,
   },
   'ci-failure-watch': {
     labelKey: 'patrols.modal.preset.ciFailureWatch.label',
@@ -446,14 +464,13 @@ function PatrolForm({
 
       <form ref={formRef} onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-col">
         <fieldset disabled={submitting} className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-5 [overflow-wrap:anywhere]">
-          {/* 2x2 Selectable Starter Preset Mini-Cards */}
           {!editingPatrol && (
             <div>
               <div className="mb-2 flex items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-muted)]">
                 <Sparkles className="h-3 w-3 text-[var(--accent-fg)]" />
                 <span>{t('patrols.modal.starterPresets')}</span>
               </div>
-              <div className="grid grid-cols-1 gap-2 @[29rem]:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2 @[29rem]:grid-cols-2 @[34rem]:grid-cols-3">
                 {STARTER_PRESETS.map((preset, index) => {
                   const Icon = preset.icon;
                   const isSelected = selectedPresetId === preset.id;
