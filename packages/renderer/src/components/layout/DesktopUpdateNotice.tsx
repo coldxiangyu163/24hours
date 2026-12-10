@@ -2,13 +2,14 @@ import { Download } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { useDesktopUpdates } from '../../store/desktopUpdates';
+import { isWorkspaceSettingsTab } from '../../store/settingsTabs';
 
 export function DesktopUpdateNotice() {
   const { t } = useI18n();
   const { supported, state, pendingAction, error, ignoreUpdate } = useDesktopUpdates();
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
   const generalVisible = useAppStore((s) => s.activeView === 'settings' && (
-    s.settingsTab === 'general' || (!s.activeWorkspace && (s.settingsTab === 'squad' || s.settingsTab === 'policy'))
+    s.settingsTab === 'general' || (!s.activeWorkspace && isWorkspaceSettingsTab(s.settingsTab))
   ));
 
   if (

@@ -44,7 +44,6 @@ import {
 import { BoardView } from './components/board/BoardView';
 import { NewTaskModal } from './components/board/NewTaskModal';
 import { PatrolModal } from './components/patrols/PatrolModal';
-import { PatrolsView } from './components/patrols/PatrolsView';
 import { applyRendererPlatformAttribute } from './utils/platform';
 
 const AddMachineModal = lazy(() =>
@@ -69,7 +68,7 @@ export { resolveGlobalAppShortcut, type GlobalAppShortcutAction };
 
 export const XTERM_PLUGINS_READY = true;
 
-const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', 'settings']);
+const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'settings']);
 
 const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTabId, TranslationKey> = {
   general: 'settings.tab.general',
@@ -80,6 +79,7 @@ const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTabId, TranslationKey> = {
   webhooks: 'settings.tab.webhooks',
   squad: 'settings.tab.squad',
   policy: 'settings.tab.policy',
+  patrols: 'nav.patrols',
 };
 
 function SettingsNavigationGuardDialog() {
@@ -305,7 +305,10 @@ export function App() {
 
     const unsubNav = bridge.onNavigate?.((view) => {
       if (hasVisibleModal()) return;
-      if (VALID_VIEWS.has(view)) {
+      // 托盘菜单的“巡检”是跳转目标：打开设置里的巡检页签
+      if (view === 'patrols') {
+        useAppStore.getState().openPatrols();
+      } else if (VALID_VIEWS.has(view)) {
         setActiveView(view as NavViewId);
       }
     });
@@ -389,10 +392,12 @@ export function App() {
         setActiveView(useAppStore.getState().activeView === 'board' ? 'panes' : 'board');
         return;
       }
-      if (action === 'panes' || action === 'patrols') {
-        if (useAppStore.getState().activeWorkspace) {
-          setActiveView(action);
-        }
+      if (action === 'panes') {
+        if (useAppStore.getState().activeWorkspace) setActiveView('panes');
+        return;
+      }
+      if (action === 'patrols') {
+        if (useAppStore.getState().activeWorkspace) useAppStore.getState().openPatrols();
         return;
       }
       if (action === 'new-task') {
@@ -466,7 +471,8 @@ export function App() {
         const ws = st.activeWorkspace;
         if (!ws) {
           if (typeof action === 'object') {
-            const fallbackViews: NavViewId[] = ['panes', 'board', 'patrols', 'settings'];
+            // 第 3 位原来是巡检视图；巡检需要工作区，没有工作区时这一位不响应
+            const fallbackViews: (NavViewId | undefined)[] = ['panes', 'board', undefined, 'settings'];
             const v = fallbackViews[action.index];
             if (v) setActiveView(v);
           }
@@ -672,13 +678,6 @@ export function App() {
                 <BoardView newTaskModalOpen={newTaskModalOpen} />
               )}
 
-              {activeView === 'patrols' && (
-                <PatrolsView
-                  newPatrolModalOpen={newPatrolModalOpen}
-                  setNewPatrolModalOpen={setNewPatrolModalOpen}
-                />
-              )}
-
               {activeView === 'settings' && <SettingsView suppressNavigationGuardDialog />}
             </Suspense>
           )}
@@ -706,7 +705,7 @@ export function App() {
           onClose={() => setNewTaskModalOpen(false)}
         />
       )}
-      {activeView !== 'patrols' && activeWorkspace && (
+      {activeWorkspace && (
         <PatrolModal
           open={newPatrolModalOpen}
           onClose={() => setNewPatrolModalOpen(false)}

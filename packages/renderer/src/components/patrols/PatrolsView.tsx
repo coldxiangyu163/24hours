@@ -452,7 +452,8 @@ function WorkspacePatrols({
       ref={viewRef}
       data-testid="patrols-view"
       tabIndex={-1}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-4 focus:outline-none sm:px-5 sm:py-5"
+      // 巡检是设置里的页签：滚动和内边距由设置的内容区提供，这里不再套一层
+      className="min-w-0 focus:outline-none"
     >
       <div className="@container w-full min-w-0 space-y-4">
         {/* Header */}

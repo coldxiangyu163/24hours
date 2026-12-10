@@ -24,6 +24,7 @@ import { translate } from '../i18n/translate';
 import type { Locale } from '../i18n/types';
 import type { NotificationTarget } from '../vite-env';
 import { hasDesktopMachinesBridge } from '../utils/machines';
+import { isWorkspaceSettingsTab } from './settingsTabs';
 import {
   STORAGE_KEYS,
   applyWorkspaceOrder,
@@ -62,7 +63,6 @@ export const DESKTOP_NOTIFY_ALERT_KINDS: ReadonlySet<Alert['kind']> = new Set([
 export const VALID_NAV_VIEWS: ReadonlySet<string> = new Set([
   'panes',
   'board',
-  'patrols',
   'settings',
 ]);
 
@@ -1449,7 +1449,7 @@ export function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
     splitComparePaneId: null,
     changesDrawerOpen: false,
     companionDrawerTab: 'changes',
-    ...(state.settingsTab === 'squad' || state.settingsTab === 'policy'
+    ...(isWorkspaceSettingsTab(state.settingsTab)
       ? {
           settingsTab: 'general',
           settingsGuardrailsDirty: false,

@@ -337,11 +337,11 @@ describe('Task #84 Part 2: SettingsView Tools & connections disclosure & DaemonC
       expect(useAppStore.getState().settingsGuardrailsDirty).toBe(true);
 
       // Navigating via Workspace -> 24h Patrols entry is protected by the draft guard
-      await click(byId('settings-workspace-patrols'));
+      await click(byId('settings-tab-patrols'));
       expect(byId('confirm-dialog')).toBeTruthy();
       expect(useAppStore.getState().activeView).toBe('settings');
       await click(byId('confirm-dialog-confirm'));
-      expect(useAppStore.getState().activeView).toBe('patrols');
+      expect(useAppStore.getState()).toMatchObject({ activeView: 'settings', settingsTab: 'patrols' });
 
       // #settings-verify hash routes to policy and scrolls to #settings-verify
       await act(async () => root.unmount());

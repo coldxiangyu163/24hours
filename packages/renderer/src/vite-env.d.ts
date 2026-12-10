@@ -6,7 +6,8 @@ import type {
   TaskAttachment,
 } from '@24hours/shared';
 
-export type NavViewId = 'panes' | 'board' | 'patrols' | 'settings';
+// 巡检是设置里的页签（SettingsTabId 'patrols'），不是独立视图；通知、托盘发来的 'patrols' 由 openPatrols 转过去
+export type NavViewId = 'panes' | 'board' | 'settings';
 
 export interface DaemonTargetConfig {
   mode: 'local' | 'remote';

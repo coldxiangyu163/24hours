@@ -67,7 +67,8 @@ export type SettingsTabId =
   | 'daemon'
   | 'webhooks'
   | 'squad'
-  | 'policy';
+  | 'policy'
+  | 'patrols';
 
 export interface RendererWorkspaceSummary extends WorkspaceRuntimeSummary {
   /** Unacknowledged alert count tracked across snapshots and live cross-workspace alert events. */
@@ -245,6 +246,8 @@ export interface AppState {
   confirmPendingSettingsNavigation: () => void;
   cancelPendingSettingsNavigation: () => void;
   openSettingsTab: (tab: SettingsTabId) => void;
+  /** 打开设置里的巡检页签。快捷键、命令面板、侧栏、托盘菜单和通知都从这里进。 */
+  openPatrols: () => void;
   openAddPaneInSettings: () => void;
   consumePendingSquadNewPane: () => void;
   toggleRailCollapsed: () => void;

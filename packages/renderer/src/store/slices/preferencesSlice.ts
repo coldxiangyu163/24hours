@@ -117,6 +117,7 @@ export type PreferencesSlice = Pick<
   | 'confirmPendingSettingsNavigation'
   | 'cancelPendingSettingsNavigation'
   | 'openSettingsTab'
+  | 'openPatrols'
   | 'openAddPaneInSettings'
   | 'consumePendingSquadNewPane'
   | 'toggleRailCollapsed'
@@ -253,6 +254,10 @@ export function createPreferencesSlice(
             }
           : {}),
       }));
+    },
+
+    openPatrols: () => {
+      get().openSettingsTab('patrols');
     },
 
     setSettingsTab: (settingsTab) => {
@@ -648,14 +653,16 @@ export function createPreferencesSlice(
           get().jumpToPane(target.paneId);
           return;
         }
-        if (target.view && VALID_NAV_VIEWS.has(target.view)) {
-          const nextView = target.view as NavViewId;
+        // 通知里的 'patrols' 是跳转目标，不是视图：打开设置里的巡检页签并把焦点交给它
+        if (target.view === 'patrols') {
+          get().openPatrols();
           set((state) => ({
-            activeView: nextView,
-            ...(nextView === 'patrols'
-              ? { explicitPatrolsFocusSeq: nextExplicitPatrolsFocusSeq(state.explicitPatrolsFocusSeq) }
-              : {}),
+            explicitPatrolsFocusSeq: nextExplicitPatrolsFocusSeq(state.explicitPatrolsFocusSeq),
           }));
+          return;
+        }
+        if (target.view && VALID_NAV_VIEWS.has(target.view)) {
+          set({ activeView: target.view as NavViewId });
         }
       }),
   });

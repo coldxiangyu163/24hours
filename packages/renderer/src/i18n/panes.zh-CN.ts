@@ -25,7 +25,7 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
 
   // PanesView — Empty state & Dividers
   'panes.empty.title': '当前工作区暂无终端窗格',
-  'panes.empty.description': '前往「设置与环境」添加交互式 Dev、Review 或 Advisor 窗格。',
+  'panes.empty.description': '前往「设置」添加交互式 Dev、Review 或 Advisor 窗格。',
   'panes.empty.configureSquad': '配置团队',
   'panes.divider.resizeTitle': '拖动或按方向键调整比例 · 双击或按 0 重置',
   'panes.divider.verticalAriaLabel': '调整终端列宽比例',

@@ -1,6 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUpRight,
   BellRing,
   ChevronRight,
   Cpu,
@@ -25,6 +24,8 @@ import { ShortcutsSection } from './ShortcutsSection';
 import { SquadSection } from './SquadSection';
 import { WebhooksSection } from './WebhooksSection';
 import { WorkspacesSection } from './WorkspacesSection';
+import { PatrolsView } from '../patrols/PatrolsView';
+import { isWorkspaceSettingsTab } from '../../store/settingsTabs';
 
 export interface SettingsViewProps {
   activeTabOverride?: SettingsTabId;
@@ -64,8 +65,6 @@ export function SettingsView({
   const shortcutOverrides = useAppStore((s) => s.shortcutOverrides);
   const storeSettingsTab = useAppStore((s) => s.settingsTab);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
-  const setActiveView = useAppStore((s) => s.setActiveView);
-  const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
   const pendingSettingsNavigation = useAppStore((s) => s.pendingSettingsNavigation);
   const confirmPendingSettingsNavigation = useAppStore((s) => s.confirmPendingSettingsNavigation);
   const cancelPendingSettingsNavigation = useAppStore((s) => s.cancelPendingSettingsNavigation);
@@ -79,7 +78,7 @@ export function SettingsView({
 
   const requestedTab = activeTabOverride ?? storeSettingsTab;
   const activeTab: SettingsTabId =
-    !activeWorkspace && (requestedTab === 'squad' || requestedTab === 'policy')
+    !activeWorkspace && isWorkspaceSettingsTab(requestedTab)
       ? 'general'
       : requestedTab;
 
@@ -96,7 +95,7 @@ export function SettingsView({
   // Fall back smoothly to 'general' in store if activeWorkspace becomes null while on a workspace tab
   useEffect(() => {
     if (activeTabOverride) return;
-    if (!activeWorkspace && (storeSettingsTab === 'squad' || storeSettingsTab === 'policy')) {
+    if (!activeWorkspace && isWorkspaceSettingsTab(storeSettingsTab)) {
       setSettingsTab('general');
     }
   }, [activeTabOverride, activeWorkspace, storeSettingsTab, setSettingsTab]);
@@ -105,7 +104,7 @@ export function SettingsView({
   useEffect(() => {
     if (activeTabOverride) return;
     const mapped = HASH_TO_TAB[initialHash.current];
-    if (!mapped || ((mapped === 'squad' || mapped === 'policy') && !activeWorkspace)) return;
+    if (!mapped || (isWorkspaceSettingsTab(mapped) && !activeWorkspace)) return;
     if (mapped !== activeTab) setSettingsTab(mapped);
   }, [activeTab, activeTabOverride, activeWorkspace, setSettingsTab]);
 
@@ -172,6 +171,12 @@ export function SettingsView({
         group: 'workspace',
         icon: Shield,
       },
+      {
+        id: 'patrols',
+        label: t('nav.patrols'),
+        group: 'workspace',
+        icon: Radar,
+      },
     ];
   }, [activeWorkspace, t]);
 
@@ -212,12 +217,6 @@ export function SettingsView({
     const selected = mobileNavRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
     if (selected?.getClientRects().length) selected.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [activeTab]);
-
-  const handleOpenPatrols = () => {
-    requestSettingsNavigation(() => {
-      setActiveView('patrols');
-    });
-  };
 
   const renderBadge = (id: SettingsTabId) => {
     if (id === 'shortcuts' && customizedShortcutCount > 0) {
@@ -439,16 +438,6 @@ export function SettingsView({
             </div>
             <div className="flex flex-wrap items-center gap-1 pb-0.5">
               {workspaceNavItems.map(renderMobilePill)}
-              <button
-                type="button"
-                data-testid="settings-mobile-workspace-patrols"
-                onClick={handleOpenPatrols}
-                className="focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2.5 py-1 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-              >
-                <Radar className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                <span>{t('nav.patrols')}</span>
-                <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--text-faint)]" aria-hidden="true" />
-              </button>
             </div>
           </div>
         )}
@@ -539,24 +528,6 @@ export function SettingsView({
                 {activeWorkspace.name}
               </div>
               {workspaceNavItems.map(renderRailButton)}
-              <button
-                type="button"
-                data-testid="settings-workspace-patrols"
-                onClick={handleOpenPatrols}
-                className="focus-ring group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <Radar
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">{t('nav.patrols')}</span>
-                </span>
-                <ArrowUpRight
-                  className="h-3 w-3 shrink-0 text-[var(--text-faint)] group-hover:text-[var(--text-muted)]"
-                  aria-hidden="true"
-                />
-              </button>
             </div>
           )}
         </nav>
@@ -576,6 +547,7 @@ export function SettingsView({
           {activeTab === 'webhooks' && <WebhooksSection />}
           {activeTab === 'squad' && <SquadSection />}
           {activeTab === 'policy' && <GuardrailsSection />}
+          {activeTab === 'patrols' && <PatrolsView />}
         </div>
       </div>
 

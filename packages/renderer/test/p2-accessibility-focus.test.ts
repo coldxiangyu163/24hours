@@ -433,7 +433,7 @@ describe('P2 keyboard focus & accessibility flows', () => {
       expect(patrolsView.tabIndex).toBe(-1);
       expect(document.activeElement).toBe(patrolsView);
     });
-    expect(useAppStore.getState().activeView).toBe('patrols');
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'settings', settingsTab: 'patrols' });
     expect(getFocusableElements(byTestId('patrols-view')).length).toBeGreaterThan(0);
 
     // Cross-workspace patrol jump switches workspace asynchronously and still lands focus on [data-testid="patrols-view"]
@@ -452,7 +452,7 @@ describe('P2 keyboard focus & accessibility flows', () => {
     await vi.waitFor(() => {
       expect(useAppStore.getState()).toMatchObject({
         activeWorkspaceId: wsB.id,
-        activeView: 'patrols',
+        activeView: 'settings', settingsTab: 'patrols',
       });
       expect(document.activeElement).toBe(byTestId('patrols-view'));
     });
@@ -498,7 +498,7 @@ describe('P2 keyboard focus & accessibility flows', () => {
     await vi.waitFor(() => {
       expect(useAppStore.getState()).toMatchObject({
         activeWorkspaceId: wsA.id,
-        activeView: 'patrols',
+        activeView: 'settings', settingsTab: 'patrols',
         settingsGuardrailsDirty: false,
       });
       expect(useAppStore.getState().explicitPatrolsFocusSeq).toBeGreaterThan(seqBeforeSameDiscard);
@@ -532,7 +532,7 @@ describe('P2 keyboard focus & accessibility flows', () => {
     await vi.waitFor(() => {
       expect(useAppStore.getState()).toMatchObject({
         activeWorkspaceId: wsB.id,
-        activeView: 'patrols',
+        activeView: 'settings', settingsTab: 'patrols',
         settingsGuardrailsDirty: false,
       });
       expect(useAppStore.getState().explicitPatrolsFocusSeq).toBeGreaterThan(seqBeforeCrossDiscard);

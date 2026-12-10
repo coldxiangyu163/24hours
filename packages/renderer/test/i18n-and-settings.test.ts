@@ -253,7 +253,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(generalHtml).not.toContain('data-testid="settings-tab-daemon"');
     expect(generalHtml).toContain('data-testid="settings-tab-squad"');
     expect(generalHtml).toContain('data-testid="settings-tab-policy"');
-    expect(generalHtml).toContain('data-testid="settings-workspace-patrols"');
+    expect(generalHtml).toContain('data-testid="settings-tab-patrols"');
     expect(generalHtml).toContain('data-testid="settings-tab-mobile-general"');
     expect(generalHtml).toContain('data-testid="settings-tab-mobile-workspaces"');
     expect(generalHtml).toContain('data-testid="settings-mobile-tools-toggle"');

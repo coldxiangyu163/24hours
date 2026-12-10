@@ -19,7 +19,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'nav.panes': '实时终端',
   'nav.board': '任务看板',
   'nav.patrols': '24h 巡检',
-  'nav.settings': '设置与环境',
+  'nav.settings': '设置',
 
   // Shell / Sidebar
   'shell.collapseSidebar': '收起侧边栏',

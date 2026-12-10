@@ -704,7 +704,7 @@ describe('sidebar workspace tree', () => {
     expect(host.querySelector('[data-testid="nav-patrols"]')).toBeNull();
 
     // Entering empty patrols view shows nav-patrols; leaving collapses it again
-    act(() => useAppStore.setState({ activeView: 'patrols' }));
+    act(() => useAppStore.setState({ activeView: 'settings', settingsTab: 'patrols' }));
     const patrolNav = item('nav-patrols') as HTMLButtonElement;
     expect(patrolNav.disabled).toBe(false);
     expect(patrolNav.textContent).toContain('Patrols');
@@ -749,7 +749,7 @@ describe('sidebar workspace tree', () => {
     expect(item('nav-patrols')).toBeTruthy();
 
     // No activeWorkspace -> never shows nav-patrols even if activeView==='patrols'
-    act(() => useAppStore.setState({ activeWorkspace: null, activeWorkspaceId: null, activeView: 'patrols' }));
+    act(() => useAppStore.setState({ activeWorkspace: null, activeWorkspaceId: null, activeView: 'settings', settingsTab: 'patrols' }));
     expect(host.querySelector('[data-testid="nav-patrols"]')).toBeNull();
   });
 
@@ -981,7 +981,7 @@ describe('sidebar workspace tree', () => {
     // 2. Selected workspace in patrols view switches back to panes, closes drawer, and ensures expanded even when previously collapsed
     click('workspace-option-alpha'); // collapse alpha in panes
     expect(expanded('alpha')).toBe('false');
-    act(() => useAppStore.setState({ activeView: 'patrols' }));
+    act(() => useAppStore.setState({ activeView: 'settings', settingsTab: 'patrols' }));
     click('workspace-option-alpha');
     expect(useAppStore.getState().activeView).toBe('panes');
     expect(expanded('alpha')).toBe('true');
@@ -1143,7 +1143,7 @@ describe('sidebar workspace tree', () => {
     // Simulate healthy default local daemon (showDaemonStatus === false) + macOS platform
     vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
     useAppStore.setState({
-      activeView: 'patrols',
+      activeView: 'settings', settingsTab: 'patrols',
       themePreset: 'tokyo-night',
       daemonUrl: 'http://127.0.0.1:24042',
       health: { ok: true, pid: 1, port: 24042, version: '0.1.0', uptimeSec: 10 },
@@ -1244,7 +1244,7 @@ describe('sidebar workspace tree', () => {
     expect(themeToggle.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.6');
 
     // Unhealthy/reconnecting daemon reveals optional concentric beacon below Settings row
-    act(() => useAppStore.setState({ wsStatus: 'reconnecting', activeView: 'settings' }));
+    act(() => useAppStore.setState({ wsStatus: 'reconnecting', activeView: 'settings', settingsTab: 'general' }));
     expect(stack.children).toHaveLength(5);
     expect(item('nav-settings').getAttribute('aria-current')).toBe('page');
     expect(item('nav-settings').className).toContain('bg-[var(--bg-elevated)]');

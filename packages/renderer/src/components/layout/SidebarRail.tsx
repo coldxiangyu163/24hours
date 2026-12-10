@@ -496,6 +496,11 @@ export function SidebarRail({
   const { locale, t } = useI18n();
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const settingsTab = useAppStore((s) => s.settingsTab);
+  const openPatrols = useAppStore((s) => s.openPatrols);
+  // 巡检是设置里的页签：打开它时侧栏点亮“巡检”，不点亮“设置”
+  const patrolsOpen = activeView === 'settings' && settingsTab === 'patrols';
+  const settingsNavActive = activeView === 'settings' && !patrolsOpen;
   const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
   const pendingSettingsNavigation = useAppStore((s) => s.pendingSettingsNavigation);
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
@@ -763,7 +768,7 @@ export function SidebarRail({
     ((patrols?.length ?? 0) > 0 ||
       (recentPatrolRuns?.length ?? 0) > 0 ||
       hasPatrolInboxTask ||
-      activeView === 'patrols');
+      patrolsOpen);
 
   const isOnline = Boolean(health?.ok);
   const isWsLive = wsStatus === 'connected';
@@ -2084,16 +2089,16 @@ export function SidebarRail({
             <button
               type="button"
               data-testid="nav-patrols"
-              aria-current={activeView === 'patrols' ? 'page' : undefined}
+              aria-current={patrolsOpen ? 'page' : undefined}
               onClick={() => {
-                setActiveView('patrols');
+                openPatrols();
                 closeDrawer();
               }}
               title={t('nav.patrols')}
               className={`${
                 effectiveCollapsed ? SIDEBAR_FOOTER_COLLAPSED_CLASS : SIDEBAR_FOOTER_EXPANDED_CLASS
               } ${
-                activeView === 'patrols'
+                patrolsOpen
                   ? SIDEBAR_FOOTER_ACTIVE_SURFACE
                   : SIDEBAR_FOOTER_INACTIVE_SURFACE
               }`}
@@ -2101,7 +2106,7 @@ export function SidebarRail({
               <div className="flex min-w-0 items-center gap-2">
                 <Radar
                   className={`size-[15px] shrink-0 ${
-                    activeView === 'patrols'
+                    patrolsOpen
                       ? 'text-[var(--accent-fg)]'
                       : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                   }`}
@@ -2181,21 +2186,21 @@ export function SidebarRail({
                 <button
                   type="button"
                   data-testid="nav-settings"
-                  aria-current={activeView === 'settings' ? 'page' : undefined}
+                  aria-current={settingsNavActive ? 'page' : undefined}
                   onClick={() => {
                     setActiveView('settings');
                     closeDrawer();
                   }}
                   title={settingsShortcut ? `${t('nav.settings')} (${settingsShortcut})` : t('nav.settings')}
                   className={`${SIDEBAR_FOOTER_COLLAPSED_CLASS} ${
-                    activeView === 'settings'
+                    settingsNavActive
                       ? SIDEBAR_FOOTER_ACTIVE_SURFACE
                       : SIDEBAR_FOOTER_INACTIVE_SURFACE
                   }`}
                 >
                   <Settings
                     className={`size-[15px] shrink-0 ${
-                      activeView === 'settings'
+                      settingsNavActive
                         ? 'text-[var(--accent-fg)]'
                         : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                     }`}
@@ -2225,14 +2230,14 @@ export function SidebarRail({
                   <button
                     type="button"
                     data-testid="nav-settings"
-                    aria-current={activeView === 'settings' ? 'page' : undefined}
+                    aria-current={settingsNavActive ? 'page' : undefined}
                     onClick={() => {
                       setActiveView('settings');
                       closeDrawer();
                     }}
                     title={settingsShortcut ? `${t('nav.settings')} (${settingsShortcut})` : t('nav.settings')}
                     className={`group focus-ring-inset relative flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-between rounded-md py-1 pl-2 pr-0.5 text-xs font-medium transition-colors md:min-h-[30px] md:pointer-coarse:min-h-[44px] ${
-                      activeView === 'settings'
+                      settingsNavActive
                         ? SIDEBAR_FOOTER_ACTIVE_SURFACE
                         : SIDEBAR_FOOTER_INACTIVE_SURFACE
                     }`}
@@ -2240,7 +2245,7 @@ export function SidebarRail({
                     <div className="flex min-w-0 items-center gap-2">
                       <Settings
                         className={`size-[15px] shrink-0 ${
-                          activeView === 'settings'
+                          settingsNavActive
                             ? 'text-[var(--accent-fg)]'
                             : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                         }`}
