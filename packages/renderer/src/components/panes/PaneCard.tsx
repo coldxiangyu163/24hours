@@ -140,8 +140,6 @@ export interface PaneCardProps {
   draftWaitMs: number;
   isFocused: boolean;
   isMaximized: boolean;
-  showFocusAccent?: boolean;
-  flush?: boolean;
   canZoom?: boolean;
   isCompareCompanion?: boolean;
   onCloseCompare?: () => void;
@@ -160,8 +158,6 @@ export function PaneCard({
   draftWaitMs,
   isFocused,
   isMaximized,
-  showFocusAccent = false,
-  flush = false,
   canZoom = true,
   isCompareCompanion = false,
   onCloseCompare,
@@ -287,11 +283,12 @@ export function PaneCard({
 
   const headerActionsReveal =
     'flex shrink-0 items-center transition-opacity duration-150 motion-reduce:transition-none @[9rem]:gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100';
-  const headerMutedDeemphasis = !isFocused && showFocusAccent;
-  const showUnfocusedVeil = !flush && showFocusAccent && !isFocused && !isMaximized;
+  // 单窗格和分屏用同一套卡片：圆角描边，焦点窗格描强调色并挂猫头鹰
+  const headerMutedDeemphasis = !isFocused;
+  const showUnfocusedVeil = !isFocused && !isMaximized;
   // 焦点猫头鹰按 anchor-name 找到这张卡片；useId 的值含 « » 等字符，去掉后才是合法的 CSS 标识符
   const owlAnchorName = `--pane-owl-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
-  const showFocusOwl = !flush && showFocusAccent && isPaneVisible;
+  const showFocusOwl = isPaneVisible;
   const owlMood: PaneOwlMood =
     status === 'working'
       ? 'working'
@@ -310,17 +307,15 @@ export function PaneCard({
       data-testid={`pane-card-${config.id}`}
       data-pane-role={config.role}
       data-pane-status={status}
-      data-pane-focused={isFocused && showFocusAccent ? 'true' : 'false'}
+      data-pane-focused={isFocused ? 'true' : 'false'}
       onMouseDown={() => {
         if (!isFocused) onFocus();
       }}
       style={{ anchorName: owlAnchorName }}
       className={`@container group flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-terminal)] transition-colors ${
-        flush
-          ? 'rounded-none border-0'
-          : isFocused && showFocusAccent
-            ? 'rounded-lg border border-[var(--accent-fg)]/85 forced-colors:border-[Highlight] forced-colors:outline forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]'
-            : 'rounded-lg border border-[var(--border-subtle)]/65 forced-colors:border-[CanvasText]'
+        isFocused
+          ? 'rounded-lg border border-[var(--accent-fg)]/85 forced-colors:border-[Highlight] forced-colors:outline forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]'
+          : 'rounded-lg border border-[var(--border-subtle)]/65 forced-colors:border-[CanvasText]'
       }`}
     >
       {showFocusOwl && (
@@ -336,9 +331,7 @@ export function PaneCard({
       <div
         data-testid={`pane-header-${config.id}`}
         title={headerTooltip}
-        className={`flex shrink-0 items-center border-b bg-[var(--bg-terminal)] px-0.5 @[9rem]:gap-x-2 @[9rem]:py-0.5 forced-colors:border-b-[CanvasText] ${
-          flush ? 'border-[var(--border-subtle)]/65 @[9rem]:px-3' : 'border-[var(--border-subtle)]/55 @[9rem]:px-2'
-        }`}
+        className="flex shrink-0 items-center border-b border-[var(--border-subtle)]/55 bg-[var(--bg-terminal)] px-0.5 @[9rem]:gap-x-2 @[9rem]:px-2 @[9rem]:py-0.5 forced-colors:border-b-[CanvasText]"
         style={{ height: `${PANE_HEADER_HEIGHT_REM}rem` }}
       >
         {/* Left: Status dot + Name + Quiet adapter/model + Optional Lock + Wide-only dir */}
@@ -354,7 +347,7 @@ export function PaneCard({
             className={`min-w-0 max-w-35 truncate text-xs ${
               headerMutedDeemphasis
                 ? 'font-medium text-[var(--text-secondary)]'
-                : isFocused && showFocusAccent
+                : isFocused
                   ? 'font-semibold text-[var(--text-primary)]'
                   : 'font-medium text-[var(--text-primary)]'
             }`}

@@ -823,7 +823,6 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
               workspaceRepoPath: workspaceA.repoPath,
               draftWaitMs: 15_000,
               isFocused: false,
-              showFocusAccent: true,
               isMaximized: false,
               onFocus: () => {},
             }),
@@ -833,7 +832,6 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
               workspaceRepoPath: workspaceA.repoPath,
               draftWaitMs: 15_000,
               isFocused: true,
-              showFocusAccent: true,
               isMaximized: false,
               onFocus: () => {},
             }),
@@ -892,39 +890,25 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(unfocusedVeil?.className).toContain('forced-colors:hidden');
       expect(host.querySelector('[data-testid="pane-unfocused-veil-pane-focused"]')).toBeNull();
 
-      // Single-pane (flush) and maximized states never render the dimming veil, and toggling sends zero pty:resize
+      // 单窗格和分屏共用同一套卡片，没有平铺模式；最大化的窗格不加遮罩，切换时不发 pty:resize
       const sendResizeSpy = vi.spyOn(wsClient, 'sendResize');
       await act(async () => {
         root.render(
           createElement('div', null,
-            createElement(PaneCard, {
-              config: { ...paneDev, id: 'pane-flush', name: 'Flush Pane' },
-              runtime: { ...runtimeDevExited, paneId: 'pane-flush', status: 'working', pid: 1111, exitCode: null },
-              workspaceRepoPath: workspaceA.repoPath,
-              draftWaitMs: 15_000,
-              isFocused: false,
-              showFocusAccent: true,
-              flush: true,
-              isMaximized: false,
-              onFocus: () => {},
-            }),
             createElement(PaneCard, {
               config: { ...paneDev, id: 'pane-max', name: 'Max Pane' },
               runtime: { ...runtimeDevExited, paneId: 'pane-max', status: 'working', pid: 2222, exitCode: null },
               workspaceRepoPath: workspaceA.repoPath,
               draftWaitMs: 15_000,
               isFocused: false,
-              showFocusAccent: true,
-              flush: false,
               isMaximized: true,
               onFocus: () => {},
             }),
           ),
         );
       });
-      expect(host.querySelector('[data-testid="pane-unfocused-veil-pane-flush"]')).toBeNull();
+      expect(byId('pane-card-pane-max').className).toContain('rounded-lg border');
       expect(host.querySelector('[data-testid="pane-unfocused-veil-pane-max"]')).toBeNull();
-      expect(document.querySelector('[data-testid="pane-focus-owl-pane-flush"]')).toBeNull();
       expect(sendResizeSpy).not.toHaveBeenCalled();
     });
 
