@@ -433,7 +433,6 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
   const draftWaitMs = activeWorkspace.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
   const visiblePaneCount = Object.keys(computedLayout.rects).length;
   const isMultiPaneVisible = visiblePaneCount > 1;
-  const isFlushSinglePane = !isCompactViewport && !isMultiPaneVisible && hasStage;
   const activePaneIdSet = new Set(allPaneIds);
   for (const id of Object.keys(lastRectsRef.current)) {
     if (!activePaneIdSet.has(id)) {
@@ -530,9 +529,7 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
       <div
         ref={stageViewportRef}
         inert={changesDrawerOpen && isDrawerOverlay}
-        className={`flex min-h-0 min-w-0 flex-1 flex-col ${
-          isFlushSinglePane ? 'p-0' : 'p-1'
-        } ${
+        className={`flex min-h-0 min-w-0 flex-1 flex-col p-1 ${
           isCompactViewport || !hasStage ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden'
         }`}
       >
@@ -600,9 +597,9 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
                           ? 'relative z-0 flex min-h-0 w-full flex-1 flex-col'
                           : 'relative z-0 flex w-full shrink-0 flex-col'
                         : 'absolute box-border flex flex-col'
-                      : `absolute box-border flex flex-col ${isSlotVisible ? 'z-0' : ''} ${
-                          isFlushSinglePane ? 'p-0' : 'p-0.5'
-                        } ${isSlotVisible && isLayoutDragging ? 'pointer-events-none' : ''}`.trim()
+                      : `absolute box-border flex flex-col p-0.5 ${isSlotVisible ? 'z-0' : ''} ${
+                          isSlotVisible && isLayoutDragging ? 'pointer-events-none' : ''
+                        }`.trim()
                   }
                   style={
                     isCompactViewport
@@ -642,8 +639,6 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
                     draftWaitMs={draftWaitMs}
                     isFocused={focusedPaneId === cfg.id}
                     isMaximized={validMaximizedPaneId === cfg.id}
-                    showFocusAccent={isMultiPaneVisible}
-                    flush={isFlushSinglePane}
                     canZoom={tabHasMultiplePanes}
                     isCompareCompanion={isCompareCompanion}
                     onCloseCompare={

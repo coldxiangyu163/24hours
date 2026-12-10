@@ -7,7 +7,7 @@ export type PaneOwlMood = 'idle' | 'working' | 'attention';
 interface PaneFocusOwlProps {
   /** 面板卡片的 CSS anchor-name，鹰按它定位到卡片上沿正中 */
   anchorName: string;
-  /** 是否探出头：焦点面板且显示焦点强调时为 true */
+  /** 是否探出头：焦点窗格为 true */
   active: boolean;
   mood: PaneOwlMood;
   testId?: string;
@@ -147,6 +147,8 @@ export function PaneFocusOwl({ anchorName, active, mood, testId }: PaneFocusOwlP
     };
   }, [active]);
 
+  // 没有 DOM（服务端渲染）时不画
+  if (typeof document === 'undefined') return null;
   // 挂到 body 上：面板外层有多级 overflow 裁切，顶栏也压在面板区之上
   return createPortal(
     <div
