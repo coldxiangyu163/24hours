@@ -26,7 +26,6 @@
   --z-sticky: 20;
   --z-nav: 30;
   --z-drawer-bottom: 40;
-  --z-sheet-docked: 46;
   --z-overlay: 50;
   --z-popover: 55;
   --z-confirm: 60;
@@ -47,6 +46,8 @@
   --accent-border: color-mix(in srgb, var(--accent-fg) 34%, transparent);
   /* 选中底：主文字色混 14%，比各主题的 --bg-hover 深一档，选中和悬停分得开（D7） */
   --bg-selected: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  /* 分段托盘底：主文字色混 6%，叠在 --bg-app 和 --bg-surface 上都比底色深（暗色主题是浅）一档，看得出边界 */
+  --bg-tray: color-mix(in srgb, var(--text-primary) 6%, transparent);
   --focus-ring-color: var(--accent-fg);
   --focus-ring-offset-color: var(--bg-surface);
   --focus-ring-width: 2px;
@@ -75,6 +76,18 @@
   --info-fg: var(--color-sky-700);
   --info-border: color-mix(in oklab, var(--color-sky-500) 30%, transparent);
   --info-dot: var(--color-sky-500);
+  /* 差异的增删行：代码区和 +/- 列用 -bg、-fg，行号区用 -gutter-*，行号区左侧 2px 色条用 -bar。
+     取值沿用 UnifiedDiffViewer 迁移前的写法（emerald-500/[0.09] 这类，色条是 rgb），换成令牌后外观不变；暗色只换文字色。 */
+  --diff-add-bg: color-mix(in oklab, var(--color-emerald-500) 9%, transparent);
+  --diff-add-fg: var(--color-emerald-700);
+  --diff-add-gutter-bg: color-mix(in oklab, var(--color-emerald-500) 11%, transparent);
+  --diff-add-gutter-fg: color-mix(in oklab, var(--color-emerald-700) 85%, transparent);
+  --diff-add-bar: rgb(16 185 129 / 0.55);
+  --diff-del-bg: color-mix(in oklab, var(--color-rose-500) 9%, transparent);
+  --diff-del-fg: var(--color-rose-700);
+  --diff-del-gutter-bg: color-mix(in oklab, var(--color-rose-500) 11%, transparent);
+  --diff-del-gutter-fg: color-mix(in oklab, var(--color-rose-700) 85%, transparent);
+  --diff-del-bar: rgb(244 63 94 / 0.55);
 }
 
 :where(.dark),
@@ -99,6 +112,10 @@
   --warn-fg: var(--color-amber-300);
   --danger-fg: var(--color-rose-300);
   --info-fg: var(--color-sky-300);
+  --diff-add-fg: var(--color-emerald-400);
+  --diff-add-gutter-fg: color-mix(in oklab, var(--color-emerald-300) 85%, transparent);
+  --diff-del-fg: var(--color-rose-400);
+  --diff-del-gutter-fg: color-mix(in oklab, var(--color-rose-300) 85%, transparent);
 }
 
 :where(:root), [data-theme='light'] {
@@ -543,12 +560,19 @@ body,
   outline-offset: -2px;
 }
 
-/* Button 的显示方式与过渡放在组件层：页面 className 里的 hidden、sm:inline-flex、transition-[…] 属于工具层，
-   排在组件层之后，能覆盖它们（docs/design-system.md「按钮」）。 */
+/* Button、Badge 的显示方式与过渡放在组件层：页面 className 里的 hidden、sm:inline-flex、transition-[…] 属于工具层，
+   排在组件层之后，能覆盖它们（docs/design-system.md「按钮」「徽标与胶囊」）。 */
 @layer components {
   .ui-button {
     display: inline-flex;
     transition-property: color, background-color, border-color, box-shadow, filter;
+    transition-timing-function: var(--ease);
+    transition-duration: 150ms;
+  }
+
+  .ui-badge {
+    display: inline-flex;
+    transition-property: color, background-color, box-shadow;
     transition-timing-function: var(--ease);
     transition-duration: 150ms;
   }
@@ -726,9 +750,11 @@ body,
   min-height: 100%;
 }
 
+/* 状态圆点的呼吸动画：向外扩一圈同色淡光。颜色取圆点上的 --status-dot（StatusDot 按 tone 设置）；
+   旧的 .status-pulse-working 没有 --status-dot，退回翠绿，PANE_STATUS_META 的 dotClass 迁完后删掉这个类。 */
 @keyframes pulse-ring {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-working, #10b981) 50%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-dot, var(--status-working, #10b981)) 50%, transparent);
   }
   70% {
     box-shadow: 0 0 0 0.375rem transparent;
@@ -738,7 +764,8 @@ body,
   }
 }
 
-.status-pulse-working {
+.status-pulse-working,
+.ui-status-dot-pulse {
   animation: pulse-ring 1.8s cubic-bezier(0.24, 0, 0.38, 1) infinite;
 }
 

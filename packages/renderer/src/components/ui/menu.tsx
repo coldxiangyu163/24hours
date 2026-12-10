@@ -14,7 +14,9 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Check } from 'lucide-react';
+import { Kbd } from './kbd';
 import { popupPortalTarget, usePopupLayer, type PopupAlign } from './popup-layer';
+import type { DataAttributes } from './refs';
 
 // 菜单的唯一来源，规则见 docs/design-system.md「菜单」。
 // 焦点在菜单项之间移动（roving focus），高亮跟着焦点走：键盘和悬停都移焦点，同一时刻只有一项高亮。
@@ -39,6 +41,12 @@ export interface MenuProps {
   'aria-label'?: string;
   /** 最小宽度，默认 160；内容更宽时随内容，最宽 320。 */
   minWidth?: number;
+  /** 超出时菜单内部滚动，默认 320。 */
+  maxHeight?: number;
+  /** 受控打开：和 onOpenChange 一起传，比如由快捷键或 store 打开；不传时菜单自己管开关。 */
+  open?: boolean;
+  /** 菜单要打开或关上时调用，受控与非受控都会调。 */
+  onOpenChange?: (open: boolean) => void;
   testId?: string;
 }
 
@@ -65,20 +73,60 @@ function menuItems(menu: HTMLElement): HTMLElement[] {
   );
 }
 
+/** first、last：键盘打开（↓ 或 Enter、↑）；menu：指针打开，焦点落在菜单本身，不预先高亮。 */
 type OpenFocus = 'first' | 'last' | 'menu';
 
-export function Menu({ trigger, children, align = 'start', 'aria-label': ariaLabel, minWidth = 160, testId }: MenuProps) {
-  const [open, setOpen] = useState(false);
+/**
+ * 键盘把焦点移进菜单时的落点：第一项或最后一项。
+ * 选择型菜单（第一个可用项是单选项，比如主题、排序）落在选中的那一项上；
+ * 操作菜单里夹着一组单选项时仍从第一项开始，不跳到中间。
+ */
+function entryItem(menu: HTMLElement, edge: 'first' | 'last'): HTMLElement | undefined {
+  const items = menuItems(menu);
+  const selection = items[0]?.getAttribute('role') === 'menuitemradio';
+  const checked = selection
+    ? items.find((item) => item.getAttribute('role') === 'menuitemradio' && item.getAttribute('aria-checked') === 'true')
+    : undefined;
+  return checked ?? (edge === 'first' ? items[0] : items[items.length - 1]);
+}
+
+export function Menu({
+  trigger,
+  children,
+  align = 'start',
+  'aria-label': ariaLabel,
+  minWidth = 160,
+  maxHeight = 320,
+  open: openProp,
+  onOpenChange,
+  testId,
+}: MenuProps) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const controlled = openProp !== undefined;
+  const open = controlled ? openProp : uncontrolledOpen;
+  // 受控时开关以调用方为准；回调里读最新值，close 的引用保持稳定
+  const latest = useRef({ open, controlled, onOpenChange });
+  latest.current = { open, controlled, onOpenChange };
+  // 不是经触发键打开的（受控时由外部打开）按键盘打开处理
   const openFocusRef = useRef<OpenFocus>('first');
   const triggerRef = useRef<HTMLElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const triggerId = useId();
   const menuId = useId();
 
-  const close = useCallback((returnFocus: boolean) => {
-    setOpen(false);
-    if (returnFocus) triggerRef.current?.focus({ preventScroll: true });
+  const setOpen = useCallback((next: boolean) => {
+    if (latest.current.open === next) return;
+    if (!latest.current.controlled) setUncontrolledOpen(next);
+    latest.current.onOpenChange?.(next);
   }, []);
+
+  const close = useCallback(
+    (returnFocus: boolean) => {
+      setOpen(false);
+      if (returnFocus) triggerRef.current?.focus({ preventScroll: true });
+    },
+    [setOpen],
+  );
 
   const layer = usePopupLayer({
     open,
@@ -88,16 +136,19 @@ export function Menu({ trigger, children, align = 'start', 'aria-label': ariaLab
     onDismiss: (reason) => close(reason !== 'outside'),
     align,
     minWidth,
+    maxHeight,
   });
 
-  // 键盘打开时焦点落在第一项（↑ 打开时落在最后一项）；指针打开时落在菜单本身，不预先高亮
+  // 键盘打开时焦点落在第一项（↑ 打开时最后一项），选择型菜单落在选中的单选项上；指针打开时落在菜单本身，不预先高亮。
+  // 落点在菜单滚动区以外时滚进来（定位在上面的 usePopupLayer 里已经做完）
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!open || !menu) return;
-    const items = menuItems(menu);
-    const target =
-      openFocusRef.current === 'first' ? items[0] : openFocusRef.current === 'last' ? items[items.length - 1] : undefined;
+    const mode = openFocusRef.current;
+    openFocusRef.current = 'first';
+    const target = mode === 'menu' ? undefined : entryItem(menu, mode);
     (target ?? menu).focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: 'nearest' });
   }, [open]);
 
   const openWith = (focus: OpenFocus) => {
@@ -174,9 +225,13 @@ export function Menu({ trigger, children, align = 'start', 'aria-label': ariaLab
         // detail 为 0 是键盘（Enter、空格）触发的点击
         onClick: (event) => (open ? close(true) : openWith(event.detail === 0 ? 'first' : 'menu')),
         onKeyDown: (event) => {
-          if (open || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
           event.preventDefault();
-          openWith(event.key === 'ArrowDown' ? 'first' : 'last');
+          const edge = event.key === 'ArrowDown' ? 'first' : 'last';
+          // 已经打开、焦点还在触发键上（指针打开后又回到触发键，或由外部打开）：把焦点移进菜单
+          const menu = menuRef.current;
+          if (open && menu) entryItem(menu, edge)?.focus();
+          else openWith(edge);
         },
       })}
       {portalTarget &&
@@ -200,7 +255,7 @@ export function Menu({ trigger, children, align = 'start', 'aria-label': ariaLab
               }}
               // 按下菜单不挪焦点：焦点一直在被悬停或键盘选到的那一项上
               onMouseDown={(event) => event.preventDefault()}
-              className="fixed z-[var(--z-popover)] flex flex-col overflow-y-auto rounded-lg bg-[var(--bg-surface)] p-1 text-[var(--text-primary)] shadow-[var(--shadow-pop)] forced-colors:border forced-colors:border-[CanvasText]"
+              className="fixed z-[var(--z-popover)] flex flex-col overflow-y-auto overscroll-contain rounded-lg bg-[var(--bg-surface)] p-1 text-[var(--text-primary)] shadow-[var(--shadow-pop)] forced-colors:border forced-colors:border-[CanvasText]"
             >
               {children}
             </div>
@@ -211,14 +266,22 @@ export function Menu({ trigger, children, align = 'start', 'aria-label': ariaLab
   );
 }
 
-// 项高 28（触屏 44）、圆角 6、左右 8、13/20，图标 14；高亮用 --bg-hover，键盘焦点另有内嵌焦点框
+// 项最矮 28（触屏 44）、圆角 6、左右 8、13/20，图标 14；高亮用 --bg-hover，键盘焦点另有内嵌焦点框。
+// 带第二行说明时高度随内容、上下 4，图标、对勾和快捷键对齐第一行
 const ITEM_CLASS =
-  'focus-ring-inset flex h-7 w-full shrink-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-13 whitespace-nowrap text-[var(--text-primary)] transition-colors duration-150 ease-[var(--ease)] focus:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 data-[tone=danger]:text-[var(--danger-fg)] pointer-coarse:h-11 [&_svg]:size-3.5 [&_svg]:shrink-0';
+  'focus-ring-inset flex min-h-7 w-full shrink-0 cursor-pointer gap-2 rounded-md px-2 text-left text-13 text-[var(--text-primary)] transition-colors duration-150 ease-[var(--ease)] focus:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 data-[tone=danger]:text-[var(--danger-fg)] pointer-coarse:min-h-11 [&_svg]:size-3.5 [&_svg]:shrink-0';
+const ITEM_ONE_LINE = 'items-center whitespace-nowrap';
+const ITEM_TWO_LINE = 'items-start py-1';
+// 图标、对勾、快捷键放进与第一行同高（20）的格子里垂直居中
+const LEAD = 'flex h-5 shrink-0 items-center';
 
-interface ItemBaseProps {
+interface ItemBaseProps extends DataAttributes {
   /** 选中这一项时执行；菜单会先关上并把焦点还给触发键。 */
   onSelect?: () => void;
   disabled?: boolean;
+  /** 14 的 lucide 图标，放在文字前。 */
+  icon?: ReactNode;
+  title?: string;
   children: ReactNode;
 }
 
@@ -235,33 +298,66 @@ function useItemPointer() {
   };
 }
 
+const present = (node: ReactNode) => node !== undefined && node !== null && node !== false && node !== '';
+
 export interface MenuItemProps extends ItemBaseProps {
-  /** 14 的 lucide 图标，放在文字前。 */
-  icon?: ReactNode;
   /** 删除这类破坏性操作：文字用 --danger-fg。 */
   tone?: 'danger';
+  /** 第二行说明，12/16 --text-muted，可以换行；项高随内容，最矮 28。 */
+  description?: ReactNode;
+  /** 行尾的快捷键，传已经格式化好的文字（shortcuts.ts 输出的 ⌘K、Ctrl+K），显示成键帽、读屏不念。 */
+  shortcut?: ReactNode;
+  /** 快捷键给读屏的写法（Meta+K、Control+K），写到 aria-keyshortcuts。 */
+  'aria-keyshortcuts'?: string;
 }
 
-export function MenuItem({ onSelect, disabled, icon, tone, children }: MenuItemProps) {
+export function MenuItem({
+  onSelect,
+  disabled,
+  icon,
+  tone,
+  description,
+  shortcut,
+  title,
+  children,
+  ...rest
+}: MenuItemProps) {
   const { select } = useMenu();
   const pointer = useItemPointer();
+  const twoLine = present(description);
   return (
     <button
+      {...rest}
       type="button"
       role="menuitem"
       tabIndex={-1}
       disabled={disabled}
+      title={title}
       data-tone={tone}
       onClick={() => select(onSelect)}
       {...pointer}
-      className={ITEM_CLASS}
+      className={`${ITEM_CLASS} ${twoLine ? ITEM_TWO_LINE : ITEM_ONE_LINE}`}
     >
       {icon && (
-        <span aria-hidden="true" className="flex shrink-0">
+        <span aria-hidden="true" className={LEAD}>
           {icon}
         </span>
       )}
-      <span className="min-w-0 flex-1 truncate">{children}</span>
+      {twoLine ? (
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate">{children}</span>
+          <span data-slot="description" className="text-12 text-[var(--text-muted)]">
+            {description}
+          </span>
+        </span>
+      ) : (
+        <span className="min-w-0 flex-1 truncate">{children}</span>
+      )}
+      {present(shortcut) && (
+        <span className={`${LEAD} ml-2`}>
+          <Kbd aria-hidden="true">{shortcut}</Kbd>
+        </span>
+      )}
     </button>
   );
 }
@@ -271,20 +367,27 @@ export interface MenuRadioItemProps extends ItemBaseProps {
   checked: boolean;
 }
 
-export function MenuRadioItem({ onSelect, disabled, checked, children }: MenuRadioItemProps) {
+export function MenuRadioItem({ onSelect, disabled, checked, icon, title, children, ...rest }: MenuRadioItemProps) {
   const { select } = useMenu();
   const pointer = useItemPointer();
   return (
     <button
+      {...rest}
       type="button"
       role="menuitemradio"
       aria-checked={checked}
       tabIndex={-1}
       disabled={disabled}
+      title={title}
       onClick={() => select(onSelect)}
       {...pointer}
-      className={ITEM_CLASS}
+      className={`${ITEM_CLASS} ${ITEM_ONE_LINE}`}
     >
+      {icon && (
+        <span aria-hidden="true" className={LEAD}>
+          {icon}
+        </span>
+      )}
       <span className="min-w-0 flex-1 truncate">{children}</span>
       {checked && <Check aria-hidden="true" />}
     </button>
@@ -296,10 +399,25 @@ export function MenuSeparator() {
   return <div role="separator" className="-mx-1 my-1 h-px shrink-0 bg-[var(--border-subtle)]" />;
 }
 
-/** 一组选项上方的小标题，12/16 --text-muted；只作视觉分组，读屏按各项自己的名称读。 */
+const GROUP_LABEL = 'px-2 pt-1.5 pb-1 text-12 font-medium text-[var(--text-muted)]';
+
+/** 一组选项上方的小标题，12/16 --text-muted；只作视觉分组，读屏按各项自己的名称读。要读出组名用 MenuGroup。 */
 export function MenuLabel({ children }: { children: ReactNode }) {
   return (
-    <div role="presentation" className="px-2 pt-1.5 pb-1 text-12 font-medium text-[var(--text-muted)]">
+    <div role="presentation" className={GROUP_LABEL}>
+      {children}
+    </div>
+  );
+}
+
+/** 带名称的一组选项：role="group"，组名（样式同 MenuLabel）经 aria-labelledby 读出，比如「排序」下的几个单选项。 */
+export function MenuGroup({ label, children }: { label: ReactNode; children: ReactNode }) {
+  const labelId = useId();
+  return (
+    <div role="group" aria-labelledby={labelId} className="flex flex-col">
+      <div id={labelId} className={GROUP_LABEL}>
+        {label}
+      </div>
       {children}
     </div>
   );

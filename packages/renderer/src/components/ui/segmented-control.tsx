@@ -1,16 +1,19 @@
-import { useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useRef, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref } from 'react';
 import { useFieldControl } from './field';
+import { mergeRefs, type DataAttributes } from './refs';
 
 // 分段切换与页签，规则见 docs/design-system.md「分段切换与页签」。
 // 默认是单选组（radiogroup / radio）；kind="tabs" 输出 tablist / tab，面板由调用方渲染并加 role="tabpanel"。
 // 只有当前项可以 Tab 进入；方向键、Home、End 移动焦点并直接选中，跳过禁用项。
 // 选中态是中性的（D7）：托盘款浮起一块底色加阴影和 0.5px 描边；下划线款用主文字色的指示条。
+// 选项多到放不下时托盘横向滚动，不撑破容器；滚动条隐藏，方向键移到的选项会被滚进可见范围。
 
 export type SegmentedControlSize = 'md' | 'lg';
 export type SegmentedControlKind = 'radio' | 'tabs';
 export type SegmentedControlVariant = 'tray' | 'underline';
 
-export interface SegmentedOption<T extends string = string> {
+/** 选项上的 data-*（含 data-testid）原样写到选项按钮上 */
+export interface SegmentedOption<T extends string = string> extends DataAttributes {
   value: T;
   label: ReactNode;
   icon?: ReactNode;
@@ -21,6 +24,16 @@ export interface SegmentedOption<T extends string = string> {
   id?: string;
   /** kind="tabs" 时对应面板的 id（aria-controls） */
   controls?: string;
+  title?: string;
+  /** 双击，比如双击页签重命名 */
+  onDoubleClick?: (event: MouseEvent<HTMLButtonElement>) => void;
+  /** 拖放：把东西拖到某个页签上 */
+  onDragEnter?: (event: DragEvent<HTMLButtonElement>) => void;
+  onDragOver?: (event: DragEvent<HTMLButtonElement>) => void;
+  onDragLeave?: (event: DragEvent<HTMLButtonElement>) => void;
+  onDrop?: (event: DragEvent<HTMLButtonElement>) => void;
+  /** 这个选项的按钮节点 */
+  ref?: Ref<HTMLButtonElement>;
 }
 
 export interface SegmentedControlProps<T extends string = string> {
@@ -35,12 +48,16 @@ export interface SegmentedControlProps<T extends string = string> {
   'aria-label'?: string;
   'aria-labelledby'?: string;
   'data-testid'?: string;
+  /** 指向能用 Tab 进入的那个选项（当前值，或第一个可用项），用来聚焦这组控件 */
+  ref?: Ref<HTMLButtonElement>;
   /** 只用来摆放 */
   className?: string;
 }
 
-// 托盘：--bg-app 底、无边框、内边距 2、圆角 8；w-fit 让它放进纵向弹性布局（Field）时不被拉宽
-const TRAY = 'inline-flex w-fit shrink-0 items-center gap-0.5 rounded-lg bg-[var(--bg-app)] p-0.5';
+// 托盘：--bg-tray 底、无边框、内边距 2、圆角 8；w-fit 让它放进纵向弹性布局（Field）时不被拉宽。
+// 最宽不超过父级，放不下时横向滚动，滚动条隐藏（托盘只有 28 高，滚动条会压住选项）
+const TRAY =
+  'inline-flex w-fit max-w-full shrink-0 items-center gap-0.5 overflow-x-auto overscroll-x-contain rounded-lg bg-[var(--bg-tray)] p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
 const TRAY_SIZE: Record<SegmentedControlSize, { track: string; item: string }> = {
   md: { track: 'h-7', item: 'h-6 gap-1 px-2 text-12 [&_svg]:size-3' },
   lg: { track: 'h-8', item: 'h-7 gap-1.5 px-3 text-13 [&_svg]:size-3.5' },
@@ -50,10 +67,11 @@ const TRAY_SIZE: Record<SegmentedControlSize, { track: string; item: string }> =
 const ITEM =
   'focus-ring-inset inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap font-medium transition-[color,background-color,box-shadow] duration-150 ease-[var(--ease)] disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:shrink-0';
 
-// 托盘选中：浮起的 --bg-surface（暗色主题用 --bg-elevated，和设置页一致）加 --shadow-card 与 0.5px 描边，主文字色
+// 托盘选中：浮起一块底色加 --shadow-card 与 0.5px 描边，主文字色。亮色主题用 --bg-surface；
+// 暗色主题的托盘比底色浅，--bg-elevated 会比托盘还暗，改叠一层 --bg-selected，比托盘再浅一档
 const TRAY_ITEM = {
   base: 'rounded-md',
-  on: 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)] ring-[0.5px] ring-[var(--border-default)] dark:bg-[var(--bg-elevated)] forced-colors:border forced-colors:border-[Highlight]',
+  on: 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)] ring-[0.5px] ring-[var(--border-default)] dark:bg-[var(--bg-selected)] forced-colors:border forced-colors:border-[Highlight]',
   off: 'text-[var(--text-muted)] enabled:hover:text-[var(--text-primary)]',
 };
 
@@ -84,6 +102,7 @@ export function SegmentedControl<T extends string>({
   disabled = false,
   className,
   'data-testid': testId,
+  ref,
   ...aria
 }: SegmentedControlProps<T>) {
   const { labelId, 'aria-describedby': describedBy } = useFieldControl<{ 'aria-describedby'?: string }>({});
@@ -144,34 +163,57 @@ export function SegmentedControl<T extends string>({
       className={className ? `${container} ${className}` : container}
     >
       {options.map((option, index) => {
-        const selected = option.value === value;
+        const {
+          value: optionValue,
+          label,
+          icon,
+          count,
+          disabled: optionDisabled,
+          id,
+          controls,
+          title,
+          onDoubleClick,
+          onDragEnter,
+          onDragOver,
+          onDragLeave,
+          onDrop,
+          ref: optionRef,
+          ...data
+        } = option;
+        const selected = optionValue === value;
         return (
           <button
-            key={option.value}
+            {...data}
+            key={optionValue}
             ref={(node) => {
               itemRefs.current[index] = node;
+              mergeRefs(optionRef, index === tabStop ? ref : undefined)(node);
             }}
             type="button"
             role={tabs ? 'tab' : 'radio'}
-            id={option.id}
+            id={id}
+            title={title}
             aria-checked={tabs ? undefined : selected}
             aria-selected={tabs ? selected : undefined}
-            aria-controls={tabs ? option.controls : undefined}
+            aria-controls={tabs ? controls : undefined}
             tabIndex={index === tabStop ? 0 : -1}
-            disabled={disabled || option.disabled}
-            data-value={option.value}
+            disabled={disabled || optionDisabled}
+            data-value={optionValue}
             data-state={selected ? 'checked' : 'unchecked'}
             onClick={() => {
-              if (!selected) onChange(option.value);
+              if (!selected) onChange(optionValue);
             }}
+            onDoubleClick={onDoubleClick}
+            onDragEnter={onDragEnter}
+            onDragOver={onDragOver}
+            onDragLeave={onDragLeave}
+            onDrop={onDrop}
             onKeyDown={(event) => handleKeyDown(event, index)}
             className={`${ITEM} ${look.base} ${itemSize} ${selected ? look.on : look.off}`}
           >
-            {option.icon}
-            {option.label}
-            {option.count !== undefined && (
-              <span className="text-11 tabular-nums text-[var(--text-faint)]">{option.count}</span>
-            )}
+            {icon}
+            {label}
+            {count !== undefined && <span className="text-11 tabular-nums text-[var(--text-faint)]">{count}</span>}
           </button>
         );
       })}

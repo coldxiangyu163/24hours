@@ -17,19 +17,25 @@ export type SpinnerProps = Omit<ComponentPropsWithRef<'span'>, 'children'> & {
   size?: SpinnerSize;
   /** 读屏文字，默认「正在加载…」；有具体对象时写「正在加载提交记录…」这类 */
   label?: string;
+  /**
+   * 只显示图标：不是 status 区域，也没有读屏文字，label 不起作用。
+   * 给旁边已有可见文字（「正在保存…」）的场景，读屏读那段文字，不再读两遍。
+   */
+  decorative?: boolean;
 };
 
-export function Spinner({ size = 14, label, className, ...rest }: SpinnerProps) {
+export function Spinner({ size = 14, label, decorative = false, className, ...rest }: SpinnerProps) {
   const { t } = useI18n();
   return (
     <span
-      role="status"
+      {...(decorative ? { 'aria-hidden': true } : { role: 'status' })}
       data-size={size}
+      data-decorative={decorative || undefined}
       className={['inline-flex shrink-0 items-center text-[var(--text-muted)]', className].filter(Boolean).join(' ')}
       {...rest}
     >
       <LoaderCircle aria-hidden="true" className={`animate-spin ${SIZE[size]}`} />
-      <span className="sr-only">{label ?? t('common.loading')}</span>
+      {!decorative && <span className="sr-only">{label ?? t('common.loading')}</span>}
     </span>
   );
 }

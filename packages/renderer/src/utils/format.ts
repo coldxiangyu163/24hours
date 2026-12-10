@@ -11,6 +11,8 @@ import type {
   TaskPriority,
   TaskStatus,
 } from '@24hours/shared';
+import type { StatusDotTone } from '../components/ui/badge';
+import type { StatusTone } from '../components/ui/tone';
 import type { TranslationKey } from '../i18n/en';
 import { translate } from '../i18n/translate';
 import type { Locale } from '../i18n/types';
@@ -149,126 +151,84 @@ export function normalizeAdapters(rawResponse: unknown): DetectedAdapter[] {
 
 const ROLE_BADGE_CLASS =
   'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
-const ROLE_PILL_ACTIVE_CLASS =
-  'bg-[var(--bg-surface)] border-[var(--border-strong)] text-[var(--text-primary)] shadow-2xs';
 
+// 角色是类别，不配颜色（D19）：页面用默认 neutral 的 Badge 显示 shortLabel
 export const ROLE_META: Record<
   PaneRole,
   {
     label: string;
     shortLabel: string;
+    /** @deprecated 临时：页面迁到 neutral 的 Badge 后删掉 */
     badgeClass: string;
-    dotClass: string;
-    borderAccent: string;
-    pillActiveClass: string;
   }
 > = {
-  dev: {
-    label: 'Dev',
-    shortLabel: 'DEV',
-    badgeClass: ROLE_BADGE_CLASS,
-    dotClass: 'bg-[var(--text-muted)]',
-    borderAccent: 'border-t-transparent',
-    pillActiveClass: ROLE_PILL_ACTIVE_CLASS,
-  },
-  review: {
-    label: 'Review',
-    shortLabel: 'REV',
-    badgeClass: ROLE_BADGE_CLASS,
-    dotClass: 'bg-[var(--text-muted)]',
-    borderAccent: 'border-t-transparent',
-    pillActiveClass: ROLE_PILL_ACTIVE_CLASS,
-  },
-  advisor: {
-    label: 'Advisor',
-    shortLabel: 'ADV',
-    badgeClass: ROLE_BADGE_CLASS,
-    dotClass: 'bg-[var(--text-muted)]',
-    borderAccent: 'border-t-transparent',
-    pillActiveClass: ROLE_PILL_ACTIVE_CLASS,
-  },
-  custom: {
-    label: 'Custom',
-    shortLabel: 'AUX',
-    badgeClass: ROLE_BADGE_CLASS,
-    dotClass: 'bg-[var(--text-muted)]',
-    borderAccent: 'border-t-transparent',
-    pillActiveClass: ROLE_PILL_ACTIVE_CLASS,
-  },
+  dev: { label: 'Dev', shortLabel: 'DEV', badgeClass: ROLE_BADGE_CLASS },
+  review: { label: 'Review', shortLabel: 'REV', badgeClass: ROLE_BADGE_CLASS },
+  advisor: { label: 'Advisor', shortLabel: 'ADV', badgeClass: ROLE_BADGE_CLASS },
+  custom: { label: 'Custom', shortLabel: 'AUX', badgeClass: ROLE_BADGE_CLASS },
 };
 
+// 窗格状态的配色只在这里定：tone、pulse 直接给 StatusDot（<StatusDot tone={meta.tone} pulse={meta.pulse} />）。
+// pulse 给还在进行、可能要人处理的状态：运行中、等待输入、已阻塞。
 export const PANE_STATUS_META: Record<
   PaneStatus,
   {
     label: string;
-    dotClass: string;
-    textClass: string;
-    animated?: boolean;
+    tone: StatusDotTone;
     pulse?: boolean;
+    /** @deprecated 临时：页面迁到 StatusDot 后删掉 */
+    dotClass: string;
+    /** @deprecated 临时：页面迁到 tone 后删掉 */
+    textClass: string;
   }
 > = {
   working: {
     label: 'Working',
+    tone: 'ok',
+    pulse: true,
     dotClass: 'bg-emerald-500 status-pulse-working',
     textClass: 'text-emerald-700 dark:text-emerald-400',
-    animated: true,
-    pulse: true,
   },
   idle: {
     label: 'Idle',
+    tone: 'neutral',
     dotClass: 'bg-zinc-400 dark:bg-zinc-500',
     textClass: 'text-[var(--text-muted)]',
   },
   waiting_input: {
     label: 'Waiting Input',
+    tone: 'warn',
+    pulse: true,
     dotClass: 'bg-amber-500 animate-pulse',
     textClass: 'text-amber-600 dark:text-amber-400',
-    animated: true,
-    pulse: true,
   },
   blocked: {
     label: 'Blocked',
+    tone: 'danger',
+    pulse: true,
     dotClass: 'bg-rose-500 animate-pulse',
     textClass: 'text-rose-600 dark:text-rose-400',
-    animated: true,
-    pulse: true,
   },
   done: {
     label: 'Done',
+    tone: 'ok',
     dotClass: 'bg-emerald-500/70',
     textClass: 'text-[var(--text-secondary)]',
   },
   exited: {
     label: 'Exited',
+    tone: 'neutral',
     dotClass: 'border border-zinc-400 dark:border-zinc-500 bg-transparent',
     textClass: 'text-[var(--text-muted)]',
   },
 };
 
-export const PRIORITY_META: Record<
-  TaskPriority,
-  { label: string; badgeClass: string; dotClass: string }
-> = {
-  urgent: {
-    label: 'Urgent',
-    badgeClass: 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/30',
-    dotClass: 'bg-rose-500',
-  },
-  high: {
-    label: 'High',
-    badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
-    dotClass: 'bg-amber-500',
-  },
-  medium: {
-    label: 'Medium',
-    badgeClass: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25',
-    dotClass: 'bg-sky-500',
-  },
-  low: {
-    label: 'Low',
-    badgeClass: 'bg-zinc-500/12 text-zinc-600 dark:text-zinc-400 border-zinc-500/25',
-    dotClass: 'bg-zinc-400',
-  },
+// 优先级不是状态，不配颜色（D19）：页面用默认 neutral 的 Badge
+export const PRIORITY_LABELS: Record<TaskPriority, string> = {
+  urgent: 'Urgent',
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
 };
 
 export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
@@ -291,29 +251,40 @@ export const HANDOFF_KIND_LABELS: Record<HandoffKind, string> = {
   patrol_wake: 'Patrol Wake',
 };
 
+// 交接的投递状态：tone 给 Badge（<Badge tone={meta.tone}>）。只有被草稿保护拦住和投递失败是要人留意的状态
 export const HANDOFF_DELIVERY_META: Record<
   HandoffDeliveryStatus,
-  { label: string; className: string }
+  {
+    label: string;
+    tone: StatusDotTone;
+    /** @deprecated 临时：页面迁到 Badge 后删掉 */
+    className: string;
+  }
 > = {
-  queued: { label: 'Queued', className: MONOCHROME_BADGE_CLASS },
+  queued: { label: 'Queued', tone: 'neutral', className: MONOCHROME_BADGE_CLASS },
   waiting_draft_shield: {
     label: 'Draft Shield',
+    tone: 'warn',
     className: 'border bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
   },
   waiting_idle: {
     label: 'Waiting Idle',
+    tone: 'neutral',
     className: MONOCHROME_BADGE_CLASS,
   },
   delivered: {
     label: 'Delivered',
+    tone: 'neutral',
     className: MONOCHROME_BADGE_CLASS,
   },
   failed: {
     label: 'Failed',
+    tone: 'danger',
     className: 'border bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
   },
   cancelled: {
     label: 'Cancelled',
+    tone: 'neutral',
     className:
       'border bg-[var(--bg-elevated)] text-[var(--text-muted)] border-[var(--border-subtle)]',
   },
@@ -427,7 +398,7 @@ export function getTaskStatusLabel(status: TaskStatus, locale: Locale = 'en'): s
 
 export function getPriorityLabel(priority: TaskPriority, locale: Locale = 'en'): string {
   const key = PRIORITY_KEYS[priority];
-  return key ? translate(locale, key) : (PRIORITY_META[priority]?.label ?? String(priority));
+  return key ? translate(locale, key) : (PRIORITY_LABELS[priority] ?? String(priority));
 }
 
 export function getHandoffKindLabel(kind: HandoffKind, locale: Locale = 'en'): string {
@@ -448,49 +419,34 @@ export function getPatrolKindLabel(kind: PatrolKind, locale: Locale = 'en'): str
   return key ? translate(locale, key) : (PATROL_KIND_LABELS[kind] ?? String(kind));
 }
 
+/** 巡检最近一次结果的文案与 tone（给 Badge 或 StatusDot）；还没运行过和跳过的没有状态色。 */
 export function getPatrolOutcomeMeta(
   outcome?: PatrolOutcome | string,
   locale: Locale = 'en',
 ): {
   label: string;
-  className: string;
+  tone: StatusDotTone;
 } {
   switch (outcome) {
     case 'quiet':
-      return {
-        label: translate(locale, 'fmt.patrolOutcome.quiet'),
-        className:
-          'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
-      };
+      return { label: translate(locale, 'fmt.patrolOutcome.quiet'), tone: 'ok' };
     case 'triggered':
-      return {
-        label: translate(locale, 'fmt.patrolOutcome.triggered'),
-        className:
-          'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35',
-      };
+      return { label: translate(locale, 'fmt.patrolOutcome.triggered'), tone: 'warn' };
     case 'error':
-      return {
-        label: translate(locale, 'fmt.patrolOutcome.error'),
-        className: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35',
-      };
+      return { label: translate(locale, 'fmt.patrolOutcome.error'), tone: 'danger' };
     case 'skipped':
-      return {
-        label: translate(locale, 'fmt.patrolOutcome.skipped'),
-        className: 'bg-zinc-500/12 text-zinc-600 dark:text-zinc-400 border-zinc-500/25',
-      };
+      return { label: translate(locale, 'fmt.patrolOutcome.skipped'), tone: 'neutral' };
     default:
-      return {
-        label: translate(locale, 'fmt.patrolOutcome.never'),
-        className: 'bg-zinc-500/10 text-zinc-500 border-zinc-500/20',
-      };
+      return { label: translate(locale, 'fmt.patrolOutcome.never'), tone: 'neutral' };
   }
 }
 
-export const ALERT_SEVERITY_CLASSES: Record<AlertSeverity, string> = {
-  info: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30',
-  warning: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30',
-  error: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/30',
-  critical: 'bg-rose-600/20 text-rose-700 dark:text-rose-200 border-rose-500/50',
+/** 告警级别对应的状态色；error 和 critical 同为 danger，级别靠文字区分。 */
+export const ALERT_SEVERITY_TONE: Record<AlertSeverity, StatusTone> = {
+  info: 'info',
+  warning: 'warn',
+  error: 'danger',
+  critical: 'danger',
 };
 
 export function formatRelativeTime(iso?: string, locale: Locale = 'en'): string {

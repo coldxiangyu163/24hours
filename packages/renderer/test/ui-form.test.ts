@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { act, createElement, useState, type ReactNode } from 'react';
+import { act, createElement, createRef, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hasOverlayAbove } from '../src/components/common/overlayStack';
 import { ToggleButton } from '../src/components/ui/toggle-button';
 import { Checkbox, Radio } from '../src/components/ui/checkbox';
 import { Field } from '../src/components/ui/field';
-import { Input, SearchInput } from '../src/components/ui/input';
-import { Select, type SelectOption } from '../src/components/ui/listbox';
+import { Input, SearchInput, Textarea } from '../src/components/ui/input';
+import { Kbd } from '../src/components/ui/kbd';
+import { ListboxOption, Select, useListboxNavigation, type SelectOption } from '../src/components/ui/listbox';
 import { SegmentedControl, type SegmentedOption } from '../src/components/ui/segmented-control';
 import { NumberInput, Stepper } from '../src/components/ui/stepper';
 import { Switch } from '../src/components/ui/switch';
@@ -138,6 +139,40 @@ describe('SegmentedControl', () => {
   });
 });
 
+describe('SegmentedControl 透传与 ref', () => {
+  it('选项透传 data-*、title、双击与拖放事件和各自的 ref；控件的 ref 指向能 Tab 进入的那一项', async () => {
+    const onDoubleClick = vi.fn();
+    const onDrop = vi.fn();
+    const optionRef = createRef<HTMLButtonElement>();
+    const controlRef = createRef<HTMLButtonElement>();
+    const options: SegmentedOption[] = [
+      { value: 'a', label: 'A', 'data-testid': 'tab-a', title: 'Tab A', onDoubleClick, ref: optionRef },
+      { value: 'b', label: 'B', 'data-testid': 'tab-b', onDrop, onDragOver: (event) => event.preventDefault() },
+    ];
+    await render(
+      createElement(Controlled<string>, {
+        initial: 'b',
+        children: (value, set) =>
+          createElement(SegmentedControl, { value, onChange: set, options, kind: 'tabs', 'aria-label': 'Tabs', ref: controlRef }),
+      }),
+    );
+    const a = $('[data-testid="tab-a"]');
+    const b = $('[data-testid="tab-b"]');
+    expect(a.title).toBe('Tab A');
+    expect(a.dataset.value).toBe('a');
+    expect(optionRef.current).toBe(a);
+    expect(controlRef.current).toBe(b);
+    await act(async () => {
+      a.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      b.dispatchEvent(new Event('drop', { bubbles: true }));
+    });
+    expect(onDoubleClick).toHaveBeenCalledTimes(1);
+    expect(onDrop).toHaveBeenCalledTimes(1);
+    await click(a);
+    expect(controlRef.current).toBe(a);
+  });
+});
+
 describe('ToggleButton', () => {
   it('输出 aria-pressed 与 data-state、data-size，切换由调用方的 onClick 完成', async () => {
     await render(
@@ -185,6 +220,29 @@ describe('Field', () => {
     });
     expect(input.hasAttribute('aria-invalid')).toBe(false);
     expect(document.getElementById(input.getAttribute('aria-describedby')!)!.textContent).toBe('Shown on cards');
+  });
+
+  it('错误用 role=alert 播报；replaceHint=false 时说明留着，两者都写进 aria-describedby；标签行右侧放 labelAction', async () => {
+    await render(
+      createElement(
+        Field,
+        {
+          label: 'Port',
+          description: '1024–65535',
+          error: 'Needs admin rights',
+          replaceHint: false,
+          labelAction: createElement('button', { type: 'button' }, 'Reset'),
+        },
+        createElement(Input, null),
+      ),
+    );
+    const input = $<HTMLInputElement>('input');
+    const described = input.getAttribute('aria-describedby')!.split(' ').map((id) => document.getElementById(id)!);
+    expect(described.map((node) => node.textContent)).toEqual(['1024–65535', 'Needs admin rights']);
+    expect(described[1]!.getAttribute('role')).toBe('alert');
+    expect(described[0]!.hasAttribute('role')).toBe(false);
+    const label = $<HTMLLabelElement>('label');
+    expect(label.parentElement!.querySelector('button')!.textContent).toBe('Reset');
   });
 
   it('row 布局给不能被 label 关联的 group 写 aria-labelledby，给开关写 id', async () => {
@@ -235,6 +293,75 @@ describe('SearchInput', () => {
     // 已空：Esc 不拦截，交给外层浮层
     const again = await key(input, 'Escape');
     expect(again.defaultPrevented).toBe(false);
+    expect(outer).toHaveBeenCalledTimes(1);
+    window.removeEventListener('keydown', outer);
+  });
+});
+
+describe('Input 插槽、Textarea 与 Kbd', () => {
+  it('leading、trailing 包在外层里，className 加在外层；插槽文字经 aria-describedby 读出', async () => {
+    await render(
+      createElement(Input, { leading: 'https://', trailing: '.local', className: 'w-64', 'aria-label': 'Host', 'aria-describedby': 'hint' }),
+    );
+    const input = $<HTMLInputElement>('input');
+    expect(input.parentElement!.className).toContain('w-64');
+    expect(input.className).not.toContain('w-64');
+    const ids = input.getAttribute('aria-describedby')!.split(' ');
+    expect(ids[0]).toBe('hint');
+    expect(ids.slice(1).map((id) => document.getElementById(id)!.textContent)).toEqual(['https://', '.local']);
+  });
+
+  it('没有插槽时还是单个 input；Textarea 的 resize 写到 data-resize；Kbd 透传 aria-hidden', async () => {
+    await render(
+      createElement('div', null,
+        createElement(Input, { className: 'w-40', 'aria-label': 'Plain' }),
+        createElement(Textarea, { resize: 'none', 'aria-label': 'Notes' }),
+        createElement(Kbd, { 'aria-hidden': true }, '⌘K'),
+      ),
+    );
+    const input = $<HTMLInputElement>('input');
+    expect(input.className).toContain('w-40');
+    expect(input.parentElement!.tagName).toBe('DIV');
+    expect($('textarea').dataset.resize).toBe('none');
+    expect($('kbd').getAttribute('aria-hidden')).toBe('true');
+    expect($('kbd').textContent).toBe('⌘K');
+  });
+});
+
+describe('SearchInput 选项', () => {
+  it('size=lg 写 data-size；trailing 在内容为空时显示，有内容时让位给清除键', async () => {
+    await render(
+      createElement(Controlled<string>, {
+        initial: '',
+        children: (value, set) =>
+          createElement(SearchInput, {
+            size: 'lg',
+            value,
+            onChange: (event) => set(event.target.value),
+            trailing: createElement(Kbd, { 'aria-hidden': true }, '⌘K'),
+            'aria-label': 'Search',
+          }),
+      }),
+    );
+    const input = $<HTMLInputElement>('input[type="search"]');
+    expect(input.parentElement!.dataset.size).toBe('lg');
+    expect($('kbd')).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'gate');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(document.querySelector('kbd')).toBeNull();
+    expect($('button[aria-label="Clear search"]')).not.toBeNull();
+  });
+
+  it('escapeBehavior="propagate"：Esc 不拦截、不清空，直接交给外层', async () => {
+    const outer = vi.fn();
+    window.addEventListener('keydown', outer);
+    await render(createElement(SearchInput, { defaultValue: 'merge', escapeBehavior: 'propagate', 'aria-label': 'Search' }));
+    const input = $<HTMLInputElement>('input[type="search"]');
+    const escape = await key(input, 'Escape');
+    expect(escape.defaultPrevented).toBe(false);
+    expect(input.value).toBe('merge');
     expect(outer).toHaveBeenCalledTimes(1);
     window.removeEventListener('keydown', outer);
   });
@@ -367,6 +494,55 @@ describe('Select', () => {
   });
 });
 
+describe('Select ref、选项说明与 useListboxNavigation', () => {
+  it('Select 的 ref 指向触发键；选项的 description 是第二行', async () => {
+    const ref = createRef<HTMLButtonElement>();
+    const options: SelectOption[] = [
+      { value: 'squash', label: 'Squash', description: 'One commit' },
+      { value: 'merge', label: 'Merge' },
+    ];
+    await render(createElement(Select, { value: 'squash', onChange: () => undefined, options, 'aria-label': 'Mode', ref }));
+    const trigger = $<HTMLButtonElement>('[role="combobox"]');
+    expect(ref.current).toBe(trigger);
+    await click(trigger);
+    const [first, second] = $$('[role="option"]');
+    expect(first!.querySelector('[data-slot="description"]')!.textContent).toBe('One commit');
+    expect(second!.querySelector('[data-slot="description"]')).toBeNull();
+  });
+
+  it('钩子：可输入的组合框关掉首字母和空格选中，loop 时 ↓ 到底绕回第一项', async () => {
+    const onSelect = vi.fn();
+    const items = [{ label: 'Alpha' }, { label: 'Beta', disabled: true }, { label: 'Gamma' }];
+    function Combo() {
+      const [open, setOpen] = useState(false);
+      const nav = useListboxNavigation({ items, selectedIndex: -1, open, onOpenChange: setOpen, onSelect, loop: true, typeahead: false, selectOnSpace: false });
+      return createElement(
+        'div',
+        null,
+        createElement('input', { 'data-testid': 'combo', 'data-active': nav.active, 'data-open': open, onKeyDown: nav.onKeyDown }),
+        open && items.map((item, index) => createElement(ListboxOption, { key: item.label, selected: false, highlighted: index === nav.active, disabled: item.disabled }, item.label)),
+      );
+    }
+    await render(createElement(Combo));
+    const input = $<HTMLInputElement>('[data-testid="combo"]');
+    expect((await key(input, 'g')).defaultPrevented).toBe(false);
+    expect((await key(input, ' ')).defaultPrevented).toBe(false);
+    expect(input.dataset.open).toBe('false');
+    await key(input, 'ArrowDown');
+    expect(input.dataset.open).toBe('true');
+    expect(input.dataset.active).toBe('0');
+    await key(input, 'ArrowDown');
+    expect(input.dataset.active).toBe('2');
+    await key(input, 'ArrowDown');
+    expect(input.dataset.active).toBe('0');
+    await key(input, 'Enter');
+    expect(onSelect).toHaveBeenCalledWith(0);
+    const escape = await key(input, 'Escape');
+    expect(escape.defaultPrevented).toBe(true);
+    expect(input.dataset.open).toBe('false');
+  });
+});
+
 describe('Stepper 与 NumberInput', () => {
   it('外层 role=group，减、加键的名称来自 i18n，到上下限时禁用', async () => {
     await render(
@@ -385,6 +561,20 @@ describe('Stepper 与 NumberInput', () => {
     expect(increase.disabled).toBe(true);
     await click(decrease);
     expect($('output').textContent).toBe('9');
+  });
+
+  it('ref 指向第一个能聚焦的键：减键，到下限时是加键', async () => {
+    const ref = createRef<HTMLButtonElement>();
+    await render(
+      createElement(Controlled<number>, {
+        initial: 2,
+        children: (value, set) => createElement(Stepper, { value, onChange: set, min: 1, max: 10, 'aria-label': 'Count', ref }),
+      }),
+    );
+    expect(ref.current?.dataset.step).toBe('decrement');
+    await click(ref.current!);
+    expect($('output').textContent).toBe('1');
+    expect(ref.current?.dataset.step).toBe('increment');
   });
 
   it('数值输入是 type=number，单位经 aria-describedby 读出', async () => {
@@ -426,5 +616,15 @@ describe('Switch、Checkbox、Radio', () => {
     const radio = $<HTMLInputElement>('input[type="radio"]');
     expect(radio.checked).toBe(true);
     expect(radio.dataset.state).toBe('checked');
+  });
+
+  it('不带文字的复选框外面包一层 label（触屏放大点击区），点它照样切换', async () => {
+    const onChange = vi.fn();
+    await render(createElement(Checkbox, { 'aria-label': 'Select row', onChange }));
+    const checkbox = $<HTMLInputElement>('input[type="checkbox"]');
+    expect(checkbox.parentElement!.tagName).toBe('LABEL');
+    await click(checkbox.parentElement!);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(checkbox.checked).toBe(true);
   });
 });

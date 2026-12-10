@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
-import { act, createElement, type ReactElement } from 'react';
+import { act, createElement, useState, type ReactElement } from 'react';
 import nightWatchUrl from '../src/assets/brand/night-watch.svg';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BrandIcon } from '../src/components/common/BrandIcon';
 import { CliBrandIcon } from '../src/components/common/CliBrandIcon';
-import { Badge, CountBadge, StatusDot } from '../src/components/ui/badge';
+import { Badge, badgeClass, CountBadge, StatusDot } from '../src/components/ui/badge';
 import { Button } from '../src/components/ui/button';
-import { Card } from '../src/components/ui/card';
+import { Card, cardClass } from '../src/components/ui/card';
 import { EmptyState } from '../src/components/ui/empty-state';
-import { ListRow, TreeItem } from '../src/components/ui/list-row';
+import { ListRow, TreeItem, treeIndent, useTreeNavigation, type TreeNavigationItem } from '../src/components/ui/list-row';
 import { Banner, Notice } from '../src/components/ui/notice';
 import { PageHeader, SectionLabel } from '../src/components/ui/page-header';
 import { Spinner } from '../src/components/ui/spinner';
@@ -56,6 +56,27 @@ describe('Card', () => {
       expect(card.dataset.tone).toBe(tone);
     }
   });
+
+  it('选中写进 data-selected，selectedIndicator 只在选中时画对勾，且对读屏隐藏', () => {
+    const plain = render(createElement(Card, { selectedIndicator: true }, '未选中')).firstElementChild as HTMLElement;
+    expect(plain.hasAttribute('data-selected')).toBe(false);
+    expect(plain.querySelector('[data-card-indicator]')).toBeNull();
+
+    const picked = render(createElement(Card, { selected: true, selectedIndicator: true }, '选中')).firstElementChild as HTMLElement;
+    expect(picked.dataset.selected).toBe('true');
+    expect(picked.querySelector('[data-card-indicator]')?.getAttribute('aria-hidden')).toBe('true');
+
+    const noMark = render(createElement(Card, { selected: true }, '选中')).firstElementChild as HTMLElement;
+    expect(noMark.querySelector('[data-card-indicator]')).toBeNull();
+  });
+
+  it('padding="none" 写进 data-padding；cardClass 与 Card 用同一套选项', () => {
+    const card = render(createElement(Card, { padding: 'none', selected: true })).firstElementChild as HTMLElement;
+    expect(card.dataset.padding).toBe('none');
+    expect(card.className).toBe(cardClass({ padding: 'none', selected: true }));
+    expect(cardClass({ padding: 'none' })).not.toBe(cardClass());
+    expect(cardClass({ selected: true, interactive: true })).not.toBe(cardClass({ interactive: true }));
+  });
 });
 
 describe('ListRow', () => {
@@ -89,7 +110,60 @@ describe('ListRow', () => {
     expect(options[1].getAttribute('aria-selected')).toBe('false');
     expect(options[0].hasAttribute('aria-current')).toBe(false);
   });
+
+  it('multiline 写进 data-multiline，不传时不输出', () => {
+    const container = render(
+      createElement('div', null, [
+        createElement(ListRow, { key: 'a', multiline: true }, '两行'),
+        createElement(ListRow, { key: 'b' }, '一行'),
+      ]),
+    );
+    const [two, one] = container.querySelectorAll('button');
+    expect(two.dataset.multiline).toBe('true');
+    expect(one.hasAttribute('data-multiline')).toBe(false);
+  });
 });
+
+interface NavNode {
+  id: string;
+  children?: NavNode[];
+}
+
+const NAV_TREE: NavNode[] = [
+  { id: 'src', children: [{ id: 'ui', children: [{ id: 'card' }] }, { id: 'index' }] },
+  { id: 'readme' },
+];
+
+/** 用 useTreeNavigation 的最小树：src 默认展开，选中 index。 */
+function NavTree() {
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set(['src']));
+  const items: TreeNavigationItem[] = [];
+  const walk = (nodes: NavNode[], level: number) => {
+    for (const node of nodes) {
+      items.push({ id: node.id, level, expanded: node.children ? open.has(node.id) : undefined });
+      if (node.children && open.has(node.id)) walk(node.children, level + 1);
+    }
+  };
+  walk(NAV_TREE, 1);
+  const { treeProps, getItemProps } = useTreeNavigation({
+    items,
+    selectedId: 'index',
+    onExpandedChange: (id, expanded) =>
+      setOpen((current) => {
+        const next = new Set(current);
+        if (expanded) next.add(id);
+        else next.delete(id);
+        return next;
+      }),
+  });
+  return createElement(
+    'div',
+    { ...treeProps, 'aria-label': '文件' },
+    items.map((item) =>
+      createElement(TreeItem, { key: item.id, level: item.level, expanded: item.expanded, ...getItemProps(item.id) }, item.id),
+    ),
+  );
+}
 
 describe('TreeItem', () => {
   it('输出 treeitem、aria-level 与 data-level，按层级缩进', () => {
@@ -105,6 +179,7 @@ describe('TreeItem', () => {
     expect(items.map((item) => item.dataset.level)).toEqual(['1', '2', '3']);
     // 左内边距 8 加每层 12（jsdom 把 calc 化简了）
     expect(items.map((item) => item.style.paddingInlineStart)).toEqual(['calc(0.5rem)', 'calc(1.25rem)', 'calc(2rem)']);
+    expect(treeIndent(3)).toEqual({ paddingInlineStart: 'calc(0.5rem + 2 * 0.75rem)' });
   });
 
   it('有子节点时输出 aria-expanded，叶子节点不输出；选中用 aria-selected', () => {
@@ -124,6 +199,44 @@ describe('TreeItem', () => {
     // 展开箭头只是示意，不进读屏
     expect(open.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
   });
+
+  it('useTreeNavigation：只有一个节点在 Tab 顺序里，方向键移动、展开收起、跳到父子节点，Home、End 到两端', () => {
+    const tree = render(createElement(NavTree)).querySelector<HTMLElement>('[role="tree"]')!;
+    const items = () => [...tree.querySelectorAll<HTMLElement>('[role="treeitem"]')];
+    const tabbable = () => items().filter((item) => item.tabIndex === 0).map((item) => item.textContent);
+    const focused = () => document.activeElement?.textContent;
+    const press = (key: string) =>
+      act(() => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      });
+
+    // 还没移动过焦点时，Tab 进来落到选中项
+    expect(items().map((item) => item.textContent)).toEqual(['src', 'ui', 'index', 'readme']);
+    expect(tabbable()).toEqual(['index']);
+    act(() => items()[2].focus());
+
+    press('ArrowUp');
+    expect(focused()).toBe('ui');
+    expect(tabbable()).toEqual(['ui']);
+    press('ArrowRight');
+    expect(items().map((item) => item.textContent)).toEqual(['src', 'ui', 'card', 'index', 'readme']);
+    expect(focused()).toBe('ui');
+    press('ArrowRight');
+    expect(focused()).toBe('card');
+    press('ArrowLeft');
+    expect(focused()).toBe('ui');
+    press('ArrowLeft');
+    expect(items().map((item) => item.textContent)).toEqual(['src', 'ui', 'index', 'readme']);
+    press('ArrowLeft');
+    expect(focused()).toBe('src');
+    press('End');
+    expect(focused()).toBe('readme');
+    press('Home');
+    expect(focused()).toBe('src');
+    press('ArrowDown');
+    expect(focused()).toBe('ui');
+    expect(tabbable()).toEqual(['ui']);
+  });
 });
 
 describe('Badge、CountBadge、StatusDot', () => {
@@ -140,6 +253,24 @@ describe('Badge、CountBadge、StatusDot', () => {
       'accent',
       'danger',
     ]);
+  });
+
+  it('Badge as="button" 是 type=button 的按钮，带 data-interactive；显示方式取组件层的 .ui-badge', () => {
+    const container = render(
+      createElement('div', null, [
+        createElement(Badge, { key: 'a', as: 'button', tone: 'warn' }, '筛选：紧急'),
+        createElement(Badge, { key: 'b' }, '静态'),
+      ]),
+    );
+    const button = container.querySelector('button')!;
+    expect(button.type).toBe('button');
+    expect(button.dataset.tone).toBe('warn');
+    expect(button.dataset.interactive).toBe('true');
+    expect(container.querySelector('span')!.hasAttribute('data-interactive')).toBe(false);
+    // 页面的 hidden、@[34rem]:inline-flex 要能覆盖显示方式，所以类名里没有 inline-flex
+    expect(badgeClass().split(' ')).toContain('ui-badge');
+    expect(badgeClass().split(' ')).not.toContain('inline-flex');
+    expect(badgeClass({ interactive: true }).split(' ')).toContain('focus-ring');
   });
 
   it('CountBadge 只放数字，超过 max 显示「max+」', () => {
@@ -171,6 +302,18 @@ describe('Badge、CountBadge、StatusDot', () => {
     expect(labelled.getAttribute('role')).toBe('img');
     expect(labelled.getAttribute('aria-label')).toBe('等待输入');
     expect(labelled.hasAttribute('aria-hidden')).toBe(false);
+  });
+
+  it('StatusDot 的 pulse 写进 data-pulse，不传时不输出', () => {
+    const container = render(
+      createElement('div', null, [
+        createElement(StatusDot, { key: 'a', tone: 'ok', pulse: true }),
+        createElement(StatusDot, { key: 'b', tone: 'ok' }),
+      ]),
+    );
+    const [pulsing, still] = container.querySelectorAll<HTMLElement>('span');
+    expect(pulsing.dataset.pulse).toBe('true');
+    expect(still.hasAttribute('data-pulse')).toBe(false);
   });
 });
 
@@ -212,17 +355,42 @@ describe('Spinner', () => {
     const custom = render(createElement(Spinner, { label: 'Loading commits…' })).firstElementChild as HTMLElement;
     expect(custom.textContent).toBe('Loading commits…');
   });
+
+  it('decorative 只留图标：不是 status 区域，没有读屏文字，整个对读屏隐藏', () => {
+    const el = render(createElement(Spinner, { decorative: true, label: '不会读' })).firstElementChild as HTMLElement;
+    expect(el.hasAttribute('role')).toBe(false);
+    expect(el.getAttribute('aria-hidden')).toBe('true');
+    expect(el.dataset.decorative).toBe('true');
+    expect(el.textContent).toBe('');
+  });
 });
 
 describe('Notice 与 Banner', () => {
-  it('danger 用 alert，其余用 status；tone 写进 data-tone', () => {
-    for (const tone of ['neutral', 'info', 'ok', 'warn', 'danger'] as const) {
-      const notice = render(createElement(Notice, { tone }, '说明')).firstElementChild as HTMLElement;
-      expect(notice.getAttribute('role')).toBe(tone === 'danger' ? 'alert' : 'status');
-      expect(notice.dataset.tone).toBe(tone);
-      const banner = render(createElement(Banner, { tone }, '说明')).firstElementChild as HTMLElement;
-      expect(banner.getAttribute('role')).toBe(tone === 'danger' ? 'alert' : 'status');
-      expect(banner.dataset.tone).toBe(tone);
+  it('默认 danger 用 alert，其余用 status；tone 与 live 写进 data-*', () => {
+    for (const Message of [Notice, Banner]) {
+      for (const tone of ['neutral', 'info', 'ok', 'warn', 'danger'] as const) {
+        const el = render(createElement(Message, { tone }, '说明')).firstElementChild as HTMLElement;
+        expect(el.dataset.tone).toBe(tone);
+        expect(el.dataset.live).toBe(tone === 'danger' ? 'assertive' : 'polite');
+        const region = el.querySelector(tone === 'danger' ? '[role="alert"]' : '[role="status"]');
+        expect(region?.textContent).toBe('说明');
+      }
+    }
+  });
+
+  it('live 可以改：off 不播报；action 在播报区外，不跟着播报', () => {
+    for (const Message of [Notice, Banner]) {
+      const quiet = render(createElement(Message, { tone: 'danger', live: 'off' }, '最近一次失败')).firstElementChild as HTMLElement;
+      expect(quiet.dataset.live).toBe('off');
+      expect(quiet.querySelector('[role]')).toBeNull();
+
+      const loud = render(
+        createElement(Message, { tone: 'warn', live: 'assertive', action: createElement(Button, { size: 'sm' }, '重试') }, '连接中断'),
+      ).firstElementChild as HTMLElement;
+      const region = loud.querySelector('[role="alert"]')!;
+      expect(region.textContent).toBe('连接中断');
+      expect(region.querySelector('button')).toBeNull();
+      expect(loud.querySelector('button')?.textContent).toBe('重试');
     }
   });
 

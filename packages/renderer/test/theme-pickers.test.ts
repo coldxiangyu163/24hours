@@ -22,7 +22,6 @@ function option(id: ThemePresetId): HTMLButtonElement {
   return node;
 }
 const menu = () => document.querySelector<HTMLElement>('[data-testid="sidebar-theme-menu"]');
-const firstOption = () => menu()!.querySelector<HTMLButtonElement>('[role="menuitemradio"]')!;
 
 /** 真实点击先有 pointerdown：Menu 靠它判断点在了菜单外。 */
 function clickOutside(node: HTMLElement) {
@@ -101,8 +100,8 @@ describe('theme pickers', () => {
     expect(menu()?.getAttribute('aria-label')).toBe(translate('en', 'settings.general.theme'));
     expect(menu()?.querySelectorAll('[role="menuitemradio"]')).toHaveLength(11);
     expect(menu()?.querySelector('[aria-checked="true"]')).toBe(option('nord'));
-    // 键盘（Enter、空格）打开时焦点落在第一项（Menu 契约）
-    expect(document.activeElement).toBe(firstOption());
+    // 选择型菜单用键盘（Enter、空格）打开时焦点落在当前值上（Menu 契约）
+    expect(document.activeElement).toBe(option('nord'));
     for (const preset of THEME_PRESETS) {
       expect(option(preset.id).querySelector(`[data-theme="${preset.id}"]`)).not.toBeNull();
     }
@@ -117,7 +116,7 @@ describe('theme pickers', () => {
     click(trigger);
     expect(menu()?.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
     expect(option('everforest-light').getAttribute('aria-checked')).toBe('true');
-    expect(document.activeElement).toBe(firstOption());
+    expect(document.activeElement).toBe(option('everforest-light'));
     clickOutside(button('[data-testid="locale-switch"] [data-value="en"]'));
     expect(menu()).toBeNull();
     expect(useAppStore.getState().themePreset).toBe('everforest-light');
@@ -167,7 +166,10 @@ describe('theme pickers', () => {
     act(() => root.render(createElement(SidebarRail)));
     const trigger = button('[data-testid="theme-toggle"]');
     act(() => trigger.focus());
+    // ↑ 打开也落在当前值上；再按 ↑ 绕到最后一项
     press(trigger, 'ArrowUp');
+    expect(document.activeElement).toBe(option('everforest-dark'));
+    press(option('everforest-dark'), 'ArrowUp');
     expect(document.activeElement).toBe(option('everforest-light'));
     press(option('everforest-light'), 'ArrowDown');
     expect(document.activeElement).toBe(option('everforest-dark'));

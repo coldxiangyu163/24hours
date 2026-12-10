@@ -16,25 +16,66 @@ const TONE: Record<BadgeTone, string> = {
   info: 'bg-[var(--info-bg)] text-[var(--info-fg)] ring-[var(--info-border)]',
 };
 
-// 高 20、12/16、左右 6、圆角 4；图标 12
+// 可点的徽标悬停时底色加深一档：neutral 换悬停底，强调与状态色从 10–12% 加到 15–20%（同 Button 的 tinted、danger）
+const TONE_HOVER: Record<BadgeTone, string> = {
+  neutral: 'hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+  accent: 'hover:bg-[var(--accent-fg)]/20',
+  ok: 'hover:bg-[color-mix(in_oklab,var(--ok-dot)_15%,transparent)]',
+  warn: 'hover:bg-[color-mix(in_oklab,var(--warn-dot)_15%,transparent)]',
+  danger: 'hover:bg-[color-mix(in_oklab,var(--danger-dot)_15%,transparent)]',
+  info: 'hover:bg-[color-mix(in_oklab,var(--info-dot)_15%,transparent)]',
+};
+
+// 高 20、12/16、左右 6、圆角 4；图标 12。
+// 显示方式与过渡在 index.css 的 .ui-badge（组件层），页面的 hidden、@[34rem]:inline-flex 能覆盖
 const BADGE =
-  'inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm px-1.5 text-12 font-medium ring-1 ring-inset [&_svg]:size-3 [&_svg]:shrink-0';
+  'ui-badge h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-sm px-1.5 text-12 font-medium ring-1 ring-inset [&_svg]:size-3 [&_svg]:shrink-0';
 
-export type BadgeProps = ComponentPropsWithRef<'span'> & { tone?: BadgeTone };
+// 可点：焦点外框；禁用时不响应悬停。触屏时用伪元素把点击区上下各扩 12，凑够 44 高，不改版面
+const INTERACTIVE =
+  'focus-ring relative cursor-pointer disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3';
 
-export function Badge({ tone = 'neutral', className, ...rest }: BadgeProps) {
-  return (
-    <span
-      data-tone={tone}
-      className={[BADGE, TONE[tone], className].filter(Boolean).join(' ')}
-      {...rest}
-    />
-  );
+export interface BadgeStyle {
+  tone?: BadgeTone;
+  /** 可点：加焦点外框、悬停和触屏点击区。只给外观，点击语义由承载元素（button、a）给 */
+  interactive?: boolean;
 }
 
-// 高 16、11 号字、最小宽等于高、全圆角；只放数字
+/** 徽标的类名；Badge 之外承载徽标外观的元素（链接这类）用它。 */
+export function badgeClass({ tone = 'neutral', interactive = false }: BadgeStyle = {}, className?: string): string {
+  const parts = [BADGE, TONE[tone]];
+  if (interactive) parts.push(INTERACTIVE, TONE_HOVER[tone]);
+  if (className) parts.push(className);
+  return parts.join(' ');
+}
+
+type BadgeOwnProps = { tone?: BadgeTone };
+
+/** 默认渲染 span；可点的徽标（筛选条件、跳转）用 as="button"，默认 type=button。 */
+export type BadgeProps =
+  | (ComponentPropsWithRef<'span'> & BadgeOwnProps & { as?: 'span' })
+  | (ComponentPropsWithRef<'button'> & BadgeOwnProps & { as: 'button' });
+
+export function Badge(props: BadgeProps) {
+  if (props.as === 'button') {
+    const { as: _as, tone = 'neutral', className, type = 'button', ...rest } = props;
+    return (
+      <button
+        type={type}
+        data-tone={tone}
+        data-interactive
+        className={badgeClass({ tone, interactive: true }, className)}
+        {...rest}
+      />
+    );
+  }
+  const { as: _as, tone = 'neutral', className, ...rest } = props;
+  return <span data-tone={tone} className={badgeClass({ tone }, className)} {...rest} />;
+}
+
+// 高 16、11 号字、最小宽等于高、全圆角；只放数字。显示方式同 Badge，取 .ui-badge
 const COUNT =
-  'inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-11 font-medium tabular-nums ring-1 ring-inset';
+  'ui-badge h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-11 font-medium tabular-nums ring-1 ring-inset';
 
 export type CountBadgeProps = Omit<ComponentPropsWithRef<'span'>, 'children'> & {
   count: number;
@@ -59,28 +100,37 @@ export function CountBadge({ count, max, tone = 'neutral', className, ...rest }:
 
 export type StatusDotTone = 'neutral' | StatusTone;
 
-// 圆点取 -dot 令牌；neutral（空闲、未安装这类）没有状态色，用最弱的文字色
+// 颜色写进 --status-dot，圆点底色和 pulse 的外圈都取它（外圈的动画在 index.css 的 pulse-ring）。
+// 取 -dot 令牌；neutral（空闲、未安装这类）没有状态色，用最弱的文字色
 const DOT: Record<StatusDotTone, string> = {
-  neutral: 'bg-[var(--text-faint)]',
-  ok: 'bg-[var(--ok-dot)]',
-  warn: 'bg-[var(--warn-dot)]',
-  danger: 'bg-[var(--danger-dot)]',
-  info: 'bg-[var(--info-dot)]',
+  neutral: '[--status-dot:var(--text-faint)]',
+  ok: '[--status-dot:var(--ok-dot)]',
+  warn: '[--status-dot:var(--warn-dot)]',
+  danger: '[--status-dot:var(--danger-dot)]',
+  info: '[--status-dot:var(--info-dot)]',
 };
 
 export type StatusDotProps = Omit<ComponentPropsWithRef<'span'>, 'children'> & {
   tone?: StatusDotTone;
+  /** 呼吸动画：向外扩一圈同色淡光，给运行中、等待输入这类还在进行的状态。减弱动态效果由 index.css 的全局规则处理 */
+  pulse?: boolean;
   /** 圆点旁边没有文字时必须给，读屏读这段文字；有文字时不给，圆点对读屏隐藏 */
   label?: string;
 };
 
 /** 6 见方的状态圆点。颜色不单独表达信息：旁边要有文字，或者给 label。 */
-export function StatusDot({ tone = 'neutral', label, className, ...rest }: StatusDotProps) {
+export function StatusDot({ tone = 'neutral', pulse = false, label, className, ...rest }: StatusDotProps) {
   return (
     <span
       data-tone={tone}
+      data-pulse={pulse || undefined}
       {...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': true })}
-      className={['inline-block size-1.5 shrink-0 rounded-full forced-colors:bg-[CanvasText]', DOT[tone], className]
+      className={[
+        'inline-block size-1.5 shrink-0 rounded-full bg-[var(--status-dot)] forced-colors:bg-[CanvasText]',
+        DOT[tone],
+        pulse && 'ui-status-dot-pulse',
+        className,
+      ]
         .filter(Boolean)
         .join(' ')}
       {...rest}

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // 浮层组件契约（docs/design-system.md「弹窗」「抽屉」「确认弹窗」「菜单」「气泡弹层」「提示」「Toast」）：
 // 断言按角色、名称和 data-* 写，不绑定 Tailwind 类名。
-import { act, createElement, Fragment, useState } from 'react';
+import { act, createElement, createRef, Fragment, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DrawerHeader, DrawerShell } from '../src/components/common/DrawerShell';
@@ -11,7 +11,7 @@ import { ConfirmDialog } from '../src/components/layout/ConfirmDialog';
 import { ToastContainer } from '../src/components/layout/ToastContainer';
 import { Button } from '../src/components/ui/button';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../src/components/ui/dialog';
-import { Menu, MenuItem, MenuLabel, MenuRadioItem, MenuSeparator } from '../src/components/ui/menu';
+import { Menu, MenuGroup, MenuItem, MenuLabel, MenuRadioItem, MenuSeparator } from '../src/components/ui/menu';
 import { Popover } from '../src/components/ui/popover';
 import { Tooltip, TOOLTIP_DELAY_MS } from '../src/components/ui/tooltip';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
@@ -106,6 +106,48 @@ describe('Dialog', () => {
     click(close);
     expect(onBeforeClose).toHaveBeenCalledTimes(1);
     expect($('[data-testid="dialog"]')).not.toBeNull();
+  });
+});
+
+describe('DialogHeader 与 DrawerHeader 的扩展', () => {
+  it('DialogHeader 的副标题经 aria-describedby 关联到弹窗，关闭键接受 closeRef 和 closeTestId', () => {
+    const closeRef = createRef<HTMLButtonElement>();
+    render(
+      createElement(
+        Dialog,
+        { open: true, onClose: () => undefined, testId: 'dialog', ariaDescribedBy: 'extra' },
+        createElement(DialogHeader, { description: 'Runs every hour', closeRef, closeTestId: 'dialog-close' }, 'New patrol'),
+        createElement(DialogBody, null, createElement('p', { id: 'extra' }, 'Body')),
+      ),
+    );
+    const dialog = $('[data-testid="dialog"]')!;
+    const described = dialog.getAttribute('aria-describedby')!.split(' ').map((id) => document.getElementById(id)?.textContent);
+    expect(described).toEqual(['Body', 'Runs every hour']);
+    expect(closeRef.current).toBe($('[data-testid="dialog-close"]'));
+    expect(closeRef.current?.getAttribute('aria-label')).toBe('Close');
+  });
+
+  it('DrawerHeader 有 meta 一行，关闭键接受 closeTestId 和 onClosePointerDown；xl 档写 data-size', () => {
+    const onClosePointerDown = vi.fn();
+    const onClose = vi.fn();
+    render(
+      createElement(
+        DrawerShell,
+        { open: true, onClose, size: 'xl', testId: 'drawer' },
+        createElement(
+          DrawerHeader,
+          { meta: createElement('span', null, '#128'), closeTestId: 'drawer-close', onClosePointerDown },
+          'Task title',
+        ),
+      ),
+    );
+    expect($('[data-drawer-meta]')?.textContent).toBe('#128');
+    expect($('[data-testid="drawer"] aside')?.dataset.size).toBe('xl');
+    const close = $<HTMLButtonElement>('[data-testid="drawer-close"]')!;
+    pointer(close, 'pointerdown');
+    expect(onClosePointerDown).toHaveBeenCalledTimes(1);
+    click(close);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -369,6 +411,98 @@ describe('Menu', () => {
   });
 });
 
+describe('Menu 的扩展', () => {
+  it('受控打开：open 与 onOpenChange；外部打开后焦点进菜单，触发键上按 ↓ 也把焦点移进去', () => {
+    const onOpenChange = vi.fn();
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return createElement(
+        Fragment,
+        null,
+        createElement(Button, { 'data-testid': 'external', onClick: () => setOpen(true) }, 'Open'),
+        createElement(
+          Menu,
+          {
+            open,
+            onOpenChange: (next: boolean) => {
+              onOpenChange(next);
+              setOpen(next);
+            },
+            trigger: (props) => createElement(Button, { ...props, 'data-testid': 'menu-trigger' }, 'Actions'),
+          },
+          createElement(MenuItem, { 'data-testid': 'rename', title: 'Rename task' }, 'Rename'),
+          createElement(MenuItem, null, 'Copy'),
+        ),
+      );
+    }
+    render(createElement(Harness));
+    click($<HTMLButtonElement>('[data-testid="external"]')!);
+    expect($('[role="menu"]')).not.toBeNull();
+    expect(document.activeElement).toBe($('[data-testid="rename"]'));
+    expect($('[data-testid="rename"]')!.title).toBe('Rename task');
+
+    key(document.activeElement!, 'Escape');
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    expect($('[role="menu"]')).toBeNull();
+
+    // 点击打开时焦点在菜单本身；回到触发键后按 ↓ 移进菜单
+    const trigger = $<HTMLButtonElement>('[data-testid="menu-trigger"]')!;
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    });
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    expect(document.activeElement?.getAttribute('role')).toBe('menu');
+    act(() => trigger.focus());
+    key(trigger, 'ArrowDown');
+    expect($('[role="menu"]')).not.toBeNull();
+    expect(document.activeElement).toBe($('[data-testid="rename"]'));
+  });
+
+  it('菜单项有说明、快捷键键帽和图标；MenuGroup 带组名；选择型菜单打开时落在选中项上', () => {
+    function Harness() {
+      const [theme, setTheme] = useState('nord');
+      return createElement(
+        Fragment,
+        null,
+        createElement(
+          Menu,
+          { trigger: (props) => createElement(Button, { ...props, 'data-testid': 'actions' }, 'Actions') },
+          createElement(MenuItem, { shortcut: '⌘K', 'aria-keyshortcuts': 'Meta+K', description: 'Opens the palette' }, 'Commands'),
+        ),
+        createElement(
+          Menu,
+          { maxHeight: 200, trigger: (props) => createElement(Button, { ...props, 'data-testid': 'themes' }, 'Theme') },
+          createElement(
+            MenuGroup,
+            { label: 'Themes' },
+            ['light', 'dark', 'nord'].map((id) =>
+              createElement(MenuRadioItem, { key: id, checked: theme === id, icon: createElement('svg'), onSelect: () => setTheme(id) }, id),
+            ),
+          ),
+        ),
+      );
+    }
+    render(createElement(Harness));
+    const actions = $<HTMLButtonElement>('[data-testid="actions"]')!;
+    act(() => actions.focus());
+    key(actions, 'ArrowDown');
+    const item = byText('[role="menuitem"] [data-slot="description"]', 'Opens the palette').closest<HTMLElement>('[role="menuitem"]')!;
+    expect(document.activeElement).toBe(item);
+    expect(item.getAttribute('aria-keyshortcuts')).toBe('Meta+K');
+    expect(item.querySelector('kbd')?.getAttribute('aria-hidden')).toBe('true');
+    expect(item.querySelector('kbd')?.textContent).toBe('⌘K');
+    key(item, 'Escape');
+
+    const themes = $<HTMLButtonElement>('[data-testid="themes"]')!;
+    act(() => themes.focus());
+    key(themes, 'ArrowDown');
+    const group = $('[role="menu"] [role="group"]')!;
+    expect(document.getElementById(group.getAttribute('aria-labelledby')!)?.textContent).toBe('Themes');
+    expect(document.activeElement?.textContent).toBe('nord');
+    expect(document.activeElement?.querySelector('[aria-hidden="true"] svg')).not.toBeNull();
+  });
+});
+
 describe('popup layer', () => {
   const rect = (left: number, top: number, width: number, height: number) =>
     ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
@@ -481,6 +615,67 @@ describe('Popover', () => {
     click(trigger);
     pointer(document.body, 'pointerdown');
     expect($('[data-popover]')).toBeNull();
+  });
+});
+
+describe('Popover 的扩展', () => {
+  it('header 给弹层起名、焦点先进内容区；关闭键关上并还焦点；padding 写到 data-padding', () => {
+    render(
+      createElement(
+        Popover,
+        {
+          header: 'Changed files',
+          padding: 'none',
+          trigger: (props) => createElement(Button, { ...props, 'data-testid': 'popover-trigger' }, 'Files'),
+        },
+        createElement('input', { 'data-testid': 'popover-field' }),
+      ),
+    );
+    const trigger = $<HTMLButtonElement>('[data-testid="popover-trigger"]')!;
+    act(() => trigger.focus());
+    click(trigger);
+    const popover = $('[data-popover]')!;
+    expect(popover.hasAttribute('aria-label')).toBe(false);
+    expect(document.getElementById(popover.getAttribute('aria-labelledby')!)?.textContent).toBe('Changed files');
+    expect(popover.dataset.padding).toBe('none');
+    expect(document.activeElement).toBe($('[data-testid="popover-field"]'));
+    click($<HTMLButtonElement>('[data-popover-header] button[aria-label="Close"]')!);
+    expect($('[data-popover]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('anchorRef 加受控开关：不传 trigger 也能打开；returnFocus=false 时 Esc 关上不挪焦点', () => {
+    function Harness() {
+      const anchorRef = useRef<HTMLDivElement>(null);
+      const [open, setOpen] = useState(false);
+      return createElement(
+        Fragment,
+        null,
+        createElement(
+          'div',
+          { ref: anchorRef },
+          createElement(Button, { 'data-testid': 'left', onClick: () => setOpen(true) }, 'Left'),
+          createElement(Button, { 'data-testid': 'right', onClick: () => setOpen(true) }, 'Right'),
+        ),
+        createElement(
+          Popover,
+          { 'aria-label': 'Shared', anchorRef, open, onOpenChange: setOpen, returnFocus: false },
+          createElement('input', { 'data-testid': 'shared-field' }),
+        ),
+      );
+    }
+    render(createElement(Harness));
+    const left = $<HTMLButtonElement>('[data-testid="left"]')!;
+    click(left);
+    expect($('[data-popover]')).not.toBeNull();
+    // 按在锚点里的另一个键不算点外部
+    pointer($('[data-testid="right"]')!, 'pointerdown');
+    expect($('[data-popover]')).not.toBeNull();
+    const field = $<HTMLInputElement>('[data-testid="shared-field"]')!;
+    expect(document.activeElement).toBe(field);
+    key(field, 'Escape');
+    expect($('[data-popover]')).toBeNull();
+    expect(document.activeElement).not.toBe(left);
   });
 });
 

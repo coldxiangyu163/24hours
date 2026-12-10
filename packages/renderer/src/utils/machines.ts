@@ -1,5 +1,6 @@
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT, type DaemonHealth } from '@24hours/shared';
 import type { WsConnectionStatus } from '../api/ws';
+import type { StatusDotTone } from '../components/ui/badge';
 import type { TranslationKey, TranslationParams } from '../i18n';
 import type {
   DaemonBridgeInfo,
@@ -291,6 +292,20 @@ export function getMachineStatusLabel(
   }
 }
 
+/** 连接状态的圆点：直接给 StatusDot（<StatusDot {...getMachineStatusDot(status)} />）；连接中、重连中带呼吸动画。 */
+export function getMachineStatusDot(status: EffectiveMachineIndicatorStatus): { tone: StatusDotTone; pulse: boolean } {
+  switch (status) {
+    case 'connected':
+      return { tone: 'ok', pulse: false };
+    case 'connecting':
+    case 'reconnecting':
+      return { tone: 'warn', pulse: true };
+    case 'error':
+      return { tone: 'danger', pulse: false };
+  }
+}
+
+/** @deprecated 临时：SidebarMachineSwitcher 迁到 StatusDot 和 getMachineStatusDot 后删掉 */
 export function getMachineStatusDotClass(status: EffectiveMachineIndicatorStatus): string {
   switch (status) {
     case 'connected':

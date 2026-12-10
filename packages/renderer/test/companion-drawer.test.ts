@@ -418,9 +418,9 @@ describe('terminal companion drawer', () => {
     await click(changesToggle);
     const row = item('changes-file-feature.txt');
     await act(() => row.querySelector('button')!.click());
-    // 错误用 Notice（danger 即 role="alert"），重试键是它的 action
+    // 错误用 Notice（danger 即 role="alert"），重试键是它的 action，放在播报区外
     const alert = row.querySelector<HTMLElement>('[role="alert"]');
-    expect(alert?.dataset.tone).toBe('danger');
+    expect(alert?.closest<HTMLElement>('[data-tone]')?.dataset.tone).toBe('danger');
     expect(alert?.textContent).toContain('Unable to load diff for this file.');
     const retry = Array.from(row.querySelectorAll('button')).find((button) => button.textContent === 'Retry');
     expect(retry).toBeDefined();

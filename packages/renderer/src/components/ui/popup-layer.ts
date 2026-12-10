@@ -17,8 +17,11 @@ export type PopupDismissReason = 'outside' | 'escape' | 'hidden';
 
 export interface PopupLayerOptions {
   open: boolean;
+  /** 弹层贴着它摆放；按在它上面不算点外部。 */
   anchorRef: RefObject<HTMLElement | null>;
   popupRef: RefObject<HTMLElement | null>;
+  /** 触发键不是锚点时传入（气泡给了 anchorRef 又给了 trigger）：按在它上面也不算点外部，由它自己的点击来开关。 */
+  triggerRef?: RefObject<HTMLElement | null>;
   onDismiss: (reason: PopupDismissReason) => void;
   /** 弹层的起边（左）还是止边（右）与触发键对齐，默认 start。 */
   align?: PopupAlign;
@@ -41,6 +44,7 @@ export function usePopupLayer({
   open,
   anchorRef,
   popupRef,
+  triggerRef,
   onDismiss,
   align = 'start',
   fit = 'content',
@@ -68,9 +72,10 @@ export function usePopupLayer({
         node &&
           (popupRef.current?.contains(node) ||
             anchorRef.current?.contains(node) ||
+            triggerRef?.current?.contains(node) ||
             isWithinOverlayAbove(overlayId, node)),
       ),
-    [anchorRef, popupRef, overlayId],
+    [anchorRef, popupRef, triggerRef, overlayId],
   );
 
   useLayoutEffect(() => {

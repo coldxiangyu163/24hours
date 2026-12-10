@@ -1,11 +1,27 @@
 // 规范页的表单分区：样本都是 src/components/ui/ 的正式组件，状态是真实交互；读数由浏览器按计算样式读出，切主题、字号后重读。
 import { useState, type ReactNode } from 'react';
-import { Bold, Columns2, GitCompare, Italic, List, Plus, Rows3, Search, Trash2, WrapText, X, type LucideIcon } from 'lucide-react';
+import {
+  Bold,
+  Columns2,
+  GitBranch,
+  GitCompare,
+  Italic,
+  Link2,
+  List,
+  Plus,
+  Rows3,
+  Search,
+  Trash2,
+  WrapText,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
 import { CopyButton } from '../components/common/CopyButton';
 import { Button, type ButtonSize, type ButtonVariant } from '../components/ui/button';
 import { Checkbox, Radio } from '../components/ui/checkbox';
 import { Field } from '../components/ui/field';
 import { Input, SearchInput, Textarea, type InputSize } from '../components/ui/input';
+import { Kbd } from '../components/ui/kbd';
 import { Select, type SelectOption } from '../components/ui/listbox';
 import { SegmentedControl, type SegmentedControlSize, type SegmentedOption } from '../components/ui/segmented-control';
 import { NumberInput, Stepper } from '../components/ui/stepper';
@@ -15,6 +31,7 @@ import { Faint, Note, Readout, Row, Section, px, useComputed, type SectionEntry 
 
 const BUTTON: SectionEntry = { id: 'button', title: '按钮', doc: '按钮', Demo: ButtonDemo };
 const COPY_BUTTON: SectionEntry = { id: 'copy-button', title: '复制按钮', doc: '按钮', Demo: CopyButtonDemo };
+const KBD: SectionEntry = { id: 'kbd', title: '键帽', doc: '键帽', Demo: KbdDemo };
 const SEGMENTED: SectionEntry = {
   id: 'segmented',
   title: '分段切换与页签',
@@ -37,6 +54,7 @@ const CHOICE: SectionEntry = { id: 'choice', title: '复选框与单选', doc: '
 export const formSections: readonly SectionEntry[] = [
   BUTTON,
   COPY_BUTTON,
+  KBD,
   SEGMENTED,
   TOGGLE_BUTTON,
   INPUT,
@@ -62,6 +80,12 @@ const readTray = (root: HTMLElement) => {
   const track = style(root, '[role="radiogroup"], [role="tablist"]');
   const item = style(root, '[role="radio"], [role="tab"]');
   return track && item ? `托盘 ${px(track.height)} · 选项 ${px(item.height)} · ${font(item)}` : '';
+};
+const readKbd = (root: HTMLElement) => {
+  const s = style(root, 'kbd');
+  return s
+    ? `高 ${px(s.height)} · 左右 ${px(s.paddingLeft)} · 圆角 ${px(s.borderTopLeftRadius)} · ${font(s)} · 底色 ${s.backgroundColor}`
+    : '';
 };
 const readButtonBox = (root: HTMLElement) => {
   const s = style(root, 'button');
@@ -170,6 +194,35 @@ function CopyButtonDemo() {
   );
 }
 
+// ── 键帽 ──
+function KbdDemo() {
+  return (
+    <Section
+      entry={KBD}
+      source="src/components/ui/kbd.tsx"
+      note="快捷键文字由调用方传入已经格式化好的写法（macOS ⌘K，其他平台 Ctrl+K），组件不拼写按键。只是重复旁边已经读出的信息时加 aria-hidden。"
+    >
+      <Row label="单键与组合">
+        <Measured read={readKbd}>
+          <Kbd>K</Kbd>
+        </Measured>
+        <Kbd>⌘K</Kbd>
+        <Kbd>Ctrl+K</Kbd>
+        <Kbd>⇧⌘P</Kbd>
+        <Kbd>Esc</Kbd>
+        <Kbd>Enter</Kbd>
+      </Row>
+      <Row label="在按钮旁">
+        <Button>
+          <Search aria-hidden="true" />
+          搜索
+        </Button>
+        <Kbd aria-hidden="true">⌘K</Kbd>
+        <Faint>菜单项的快捷键见浮层分区的菜单，搜索框里的按键提示见输入与搜索</Faint>
+      </Row>
+    </Section>
+  );
+}
 
 // ── 分段切换与页签 ──
 type Filter = 'all' | 'open' | 'done';
@@ -236,15 +289,46 @@ function TabsSample({ variant }: { variant: 'tray' | 'underline' }) {
   );
 }
 
+type Branch = 'main' | 'develop' | 'release' | 'hotfix' | 'feature' | 'design' | 'docs';
+const BRANCHES: SegmentedOption<Branch>[] = (['main', 'develop', 'release', 'hotfix', 'feature', 'design', 'docs'] as const).map(
+  (value) => ({ value, label: value, icon: <GitBranch aria-hidden="true" />, title: `切到 ${value}`, 'data-branch': value }),
+);
+
+function OverflowSample() {
+  const [branch, setBranch] = useState<Branch>('main');
+  return (
+    <div className="flex w-64 flex-col gap-1">
+      <SegmentedControl value={branch} onChange={setBranch} options={BRANCHES} aria-label="分支" />
+    </div>
+  );
+}
+
+function CardTraySample() {
+  const [filter, setFilter] = useState<Filter>('open');
+  return (
+    <div className="rounded-xl bg-[var(--bg-surface)] p-4 shadow-[var(--shadow-card)] ring-[0.5px] ring-[var(--border-default)]">
+      <SegmentedControl value={filter} onChange={setFilter} options={FILTERS} aria-label="卡片上的任务筛选" />
+    </div>
+  );
+}
+
 function SegmentedDemo() {
   return (
     <Section
       entry={SEGMENTED}
       source="src/components/ui/segmented-control.tsx"
-      note="Tab 只停在当前项；方向键、Home、End 移动并选中，跳过禁用项。选中是中性的浮起底色，和 tinted 按钮、焦点外框都不一样。"
+      note="Tab 只停在当前项；方向键、Home、End 移动并选中，跳过禁用项。选中是中性的浮起底色，和 tinted 按钮、焦点外框都不一样。托盘底是 --bg-tray（主文字色混 6%），放在页面底和卡片上都看得出边界。"
     >
       <TraySample size="md" />
       <TraySample size="lg" />
+      <Row label="放不下">
+        <OverflowSample />
+        <Faint>容器宽 256：托盘不撑破容器，横向滚动；用方向键移到看不见的选项会滚进来。选项可以带 title、data-*、双击和拖放事件</Faint>
+      </Row>
+      <Row label="放在卡片上">
+        <CardTraySample />
+        <Faint>同一个托盘放在页面底（左边几行）和卡片底上，边界都看得出</Faint>
+      </Row>
       <Row label="页签 tray">
         <TabsSample variant="tray" />
       </Row>
@@ -315,6 +399,24 @@ function SearchSample() {
   );
 }
 
+function LargeSearchSample() {
+  const [query, setQuery] = useState('');
+  return (
+    <Measured read={readTextControl}>
+      <SearchInput
+        size="lg"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        trailing={<Kbd aria-hidden="true">⌘K</Kbd>}
+        placeholder="搜索命令"
+        aria-label="搜索命令"
+        aria-keyshortcuts="Meta+K"
+        className="w-72"
+      />
+    </Measured>
+  );
+}
+
 function PopoverSearchSample() {
   const [query, setQuery] = useState('');
   return (
@@ -342,6 +444,14 @@ function InputDemo() {
           <Input size={size} defaultValue="不可编辑" disabled aria-label={`禁用 ${size}`} className="w-32" />
         </Row>
       ))}
+      <Row label="前后插槽">
+        <Measured read={readTextControl}>
+          <Input size="lg" leading={<Link2 aria-hidden="true" />} placeholder="仓库地址" aria-label="仓库地址" className="w-56" />
+        </Measured>
+        <Input size="lg" leading="https://" defaultValue="github.com/acme/app" aria-label="网址" className="w-64" />
+        <Input leading="@" trailing=".local" defaultValue="mac-mini" aria-label="主机名" className="w-48" />
+        <Faint>leading、trailing 放图标或短文本，内边距按插槽宽度自动让出；文字经 aria-describedby 读出</Faint>
+      </Row>
       <Row label="inline">
         <div className="w-80 text-16 font-semibold text-[var(--text-primary)]">
           <Input variant="inline" defaultValue="修复合并卡片的字号" aria-label="任务标题" className="w-full" />
@@ -355,9 +465,16 @@ function InputDemo() {
           </Measured>
         </Row>
       ))}
+      <Row label="textarea 不拉伸">
+        <Textarea size="lg" resize="none" placeholder="resize=&quot;none&quot;" aria-label="不能拉伸的描述" className="w-80" />
+      </Row>
       <Row label="搜索">
         <SearchSample />
         <SearchInput placeholder="已禁用" aria-label="禁用的搜索框" disabled className="w-48" />
+      </Row>
+      <Row label="搜索 lg">
+        <LargeSearchSample />
+        <Faint>trailing 放按键提示，内容为空时显示，输入后让位给清除键</Faint>
       </Row>
       <Row label="弹层顶部">
         <PopoverSearchSample />
@@ -394,15 +511,31 @@ function SelectSample({ size }: { size: InputSize }) {
   );
 }
 
+type MergeMode = 'squash' | 'merge' | 'rebase';
+const MERGE_MODES: SelectOption<MergeMode>[] = [
+  { value: 'squash', label: '压缩合并', description: '把分支上的提交压成一个，主干历史最干净' },
+  { value: 'merge', label: '合并提交', description: '保留分支上的每个提交，另加一个合并提交' },
+  { value: 'rebase', label: '变基', description: '逐个重放到主干上，不产生合并提交' },
+];
+
+function DescribedSelectSample() {
+  const [mode, setMode] = useState<MergeMode>('squash');
+  return <Select size="lg" value={mode} onChange={setMode} options={MERGE_MODES} aria-label="合并方式" className="w-64" />;
+}
+
 function ListboxDemo() {
   return (
     <Section
       entry={LISTBOX}
       source="src/components/ui/listbox.tsx"
-      note="焦点留在触发键上：↑↓ 打开并移动，Home、End，Enter 或空格选中，Esc 关闭（关着时交给外层浮层），输入首字母跳转；高亮是 --bg-hover，当前值在行尾打对勾。依次是普通、长列表（试试按 j、t）、错误加占位、禁用。"
+      note="焦点留在触发键上：↑↓ 打开并移动，Home、End，Enter 或空格选中，Esc 关闭（关着时交给外层浮层），输入首字母跳转；高亮是 --bg-hover，当前值在行尾打对勾。依次是普通、长列表（试试按 j、t）、错误加占位、禁用。键盘导航是 useListboxNavigation，组合式选择器也用它；触发键外观是 selectTriggerClass()。"
     >
       <SelectSample size="md" />
       <SelectSample size="lg" />
+      <Row label="带说明">
+        <DescribedSelectSample />
+        <Faint>选项的第二行说明 12/16 muted，项高随内容，最矮 28</Faint>
+      </Row>
     </Section>
   );
 }
@@ -455,7 +588,51 @@ function FieldDemo() {
           </Field>
         </div>
       </Row>
+      <Row label="row 窄容器">
+        <div className="flex w-80 flex-col gap-4 rounded-lg bg-[var(--bg-surface)] p-3 shadow-[var(--shadow-card)]">
+          <Field layout="row" label="界面字号" description="容器窄于 26rem 时控件换到说明下面">
+            <SegmentedControl size="lg" value={uiSize} onChange={setUiSize} options={UI_SIZES} />
+          </Field>
+          <Field layout="row" label="并行任务数">
+            <Stepper value={parallel} onChange={setParallel} min={1} max={10} />
+          </Field>
+        </div>
+        <Faint>按 Field 自己的宽度排（容器查询），和视口宽度无关</Faint>
+      </Row>
+      <Row label="标签旁操作">
+        <FieldExtrasSample />
+      </Row>
     </Section>
+  );
+}
+
+function FieldExtrasSample() {
+  const [branch, setBranch] = useState('main');
+  const [port, setPort] = useState('80');
+  const portInvalid = Number(port) < 1024;
+  return (
+    <div className="flex w-80 flex-col gap-4">
+      <Field
+        label="默认分支"
+        description="新任务从这个分支切出"
+        labelAction={
+          <Button size="sm" onClick={() => setBranch('main')}>
+            恢复默认
+          </Button>
+        }
+      >
+        <Input size="lg" value={branch} onChange={(event) => setBranch(event.target.value)} />
+      </Field>
+      <Field
+        label="端口"
+        description="1024 到 65535，留空时自动分配"
+        error={portInvalid ? '小于 1024 的端口需要管理员权限' : undefined}
+        replaceHint={false}
+      >
+        <NumberInput size="lg" value={port} onChange={(event) => setPort(event.target.value)} />
+      </Field>
+      <Faint>labelAction 放在标签行右侧，不撑高标签行；replaceHint=false 时说明和错误同时显示，错误用 role=alert 播报</Faint>
+    </div>
   );
 }
 

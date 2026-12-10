@@ -50,12 +50,13 @@ function getLinePrefix(kind: DiffLine['kind']): string {
   }
 }
 
+// 增删行的配色只取 index.css 的 --diff-* 令牌（docs/design-system.md「代码、差异与终端」）
 function getGutterClass(kind: DiffLine['kind']): string {
   switch (kind) {
     case 'add':
-      return 'bg-emerald-500/[0.11] text-emerald-700/85 shadow-[inset_2px_0_0_rgb(16_185_129/0.55)] dark:text-emerald-300/85';
+      return 'bg-[var(--diff-add-gutter-bg)] text-[var(--diff-add-gutter-fg)] shadow-[inset_2px_0_0_var(--diff-add-bar)]';
     case 'del':
-      return 'bg-rose-500/[0.11] text-rose-700/85 shadow-[inset_2px_0_0_rgb(244_63_94/0.55)] dark:text-rose-300/85';
+      return 'bg-[var(--diff-del-gutter-bg)] text-[var(--diff-del-gutter-fg)] shadow-[inset_2px_0_0_var(--diff-del-bar)]';
     default:
       return 'bg-[var(--bg-rail)]/55 text-[var(--text-faint)]';
   }
@@ -64,9 +65,9 @@ function getGutterClass(kind: DiffLine['kind']): string {
 function getPrefixCellClass(kind: DiffLine['kind']): string {
   switch (kind) {
     case 'add':
-      return 'bg-emerald-500/[0.09] text-emerald-700 dark:text-emerald-400';
+      return 'bg-[var(--diff-add-bg)] text-[var(--diff-add-fg)]';
     case 'del':
-      return 'bg-rose-500/[0.09] text-rose-700 dark:text-rose-400';
+      return 'bg-[var(--diff-del-bg)] text-[var(--diff-del-fg)]';
     case 'meta':
       return 'bg-[var(--bg-elevated)]/50 text-[var(--text-muted)]';
     default:
@@ -77,9 +78,9 @@ function getPrefixCellClass(kind: DiffLine['kind']): string {
 function getCodeCellClass(kind: DiffLine['kind']): string {
   switch (kind) {
     case 'add':
-      return 'bg-emerald-500/[0.09] text-[var(--text-primary)]';
+      return 'bg-[var(--diff-add-bg)] text-[var(--text-primary)]';
     case 'del':
-      return 'bg-rose-500/[0.09] text-[var(--text-primary)]';
+      return 'bg-[var(--diff-del-bg)] text-[var(--text-primary)]';
     case 'meta':
       return 'bg-[var(--bg-elevated)]/50 italic text-[var(--text-muted)]';
     default:

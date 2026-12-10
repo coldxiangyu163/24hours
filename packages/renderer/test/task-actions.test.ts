@@ -324,7 +324,8 @@ describe('task actions', () => {
     await act(() => pending.reject(new Error('Offline')));
     const error = drawer.querySelector('[role="alert"]');
     expect(error?.textContent).toContain(translate('en', 'board.drawer.activityFailed'));
-    await act(() => error!.querySelector('button')!.click());
+    // 重试键是 Notice 的 action，在播报区外
+    await act(() => error!.closest('[data-tone]')!.querySelector('button')!.click());
     expect(drawer.querySelector('ol')?.textContent).toContain('Recorded handover notes');
     expect(drawer.querySelector('[role="alert"]')).toBeNull();
   });

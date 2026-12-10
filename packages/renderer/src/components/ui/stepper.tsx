@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useFieldControl } from './field';
@@ -22,6 +22,8 @@ export interface StepperProps {
   decrementLabel?: string;
   incrementLabel?: string;
   'data-testid'?: string;
+  /** 指向能聚焦的第一个键：减键，到下限时是加键；用来聚焦这组控件 */
+  ref?: Ref<HTMLButtonElement>;
   /** 只用来摆放 */
   className?: string;
 }
@@ -55,6 +57,7 @@ export function Stepper({
   incrementLabel,
   className,
   'data-testid': testId,
+  ref,
   ...aria
 }: StepperProps) {
   const { t } = useI18n();
@@ -63,6 +66,8 @@ export function Stepper({
     const next = clamp(roundTo(value + direction * step, step), min, max);
     if (next !== value) onChange(next);
   };
+  const atMin = disabled || value <= min;
+  const atMax = disabled || value >= max;
   return (
     <div
       role="group"
@@ -75,8 +80,9 @@ export function Stepper({
       <button
         type="button"
         aria-label={decrementLabel ?? t('common.decrease')}
+        ref={atMin ? undefined : ref}
         data-step="decrement"
-        disabled={disabled || value <= min}
+        disabled={atMin}
         onClick={() => adjust(-1)}
         className={STEP}
       >
@@ -88,8 +94,9 @@ export function Stepper({
       <button
         type="button"
         aria-label={incrementLabel ?? t('common.increase')}
+        ref={atMin ? ref : undefined}
         data-step="increment"
-        disabled={disabled || value >= max}
+        disabled={atMax}
         onClick={() => adjust(1)}
         className={STEP}
       >
@@ -99,56 +106,12 @@ export function Stepper({
   );
 }
 
-export type NumberInputProps = Omit<InputProps, 'type' | 'variant'> & {
-  /** 单位后缀，例如 px、ms、分钟；显示在框内右侧，--text-muted */
+export type NumberInputProps = Omit<InputProps, 'type' | 'variant' | 'leading' | 'trailing'> & {
+  /** 单位后缀，例如 px、ms、分钟；放在 Input 的 trailing 插槽里，--text-muted，经 aria-describedby 读出 */
   unit?: ReactNode;
 };
 
-// 隐藏系统的上下箭头（D16）：三端外观一致，需要按键调整的小范围数值用 Stepper
-const NO_SPIN =
-  'tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none';
-
-/**
- * 数值输入：Input 加 tabular-nums 和单位后缀。单位宽度随文字和字号变化，
- * 渲染后量一次，把输入框的右内边距让出来，数字不会压到单位上；单位经 aria-describedby 读出。
- */
-export function NumberInput({ unit, size = 'md', className, style, ...rest }: NumberInputProps) {
-  const unitId = useId();
-  const unitRef = useRef<HTMLSpanElement>(null);
-  const [unitWidth, setUnitWidth] = useState(0);
-  const hasUnit = unit !== undefined && unit !== null && unit !== '';
-  useLayoutEffect(() => {
-    const node = unitRef.current;
-    if (!node) return;
-    const measure = () => setUnitWidth(node.getBoundingClientRect().width);
-    measure();
-    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
-    observer?.observe(node);
-    return () => observer?.disconnect();
-  }, [hasUnit]);
-
-  if (!hasUnit) {
-    return <Input type="number" size={size} className={className ? `${NO_SPIN} ${className}` : NO_SPIN} style={style} {...rest} />;
-  }
-  // 单位离右边与输入框的内边距同距（md 10、lg 12，随界面字号缩放），输入框右内边距 = 单位宽 + 两倍间距
-  const inset = size === 'lg' ? '1.5rem' : '1.25rem';
-  return (
-    <span data-size={size} className={className ? `relative inline-flex items-center ${className}` : 'relative inline-flex items-center'}>
-      <Input
-        type="number"
-        size={size}
-        className={`${NO_SPIN} w-full`}
-        style={{ ...style, paddingInlineEnd: unitWidth ? `calc(${unitWidth}px + ${inset})` : undefined }}
-        {...rest}
-        aria-describedby={[rest['aria-describedby'], unitId].filter(Boolean).join(' ')}
-      />
-      <span
-        ref={unitRef}
-        id={unitId}
-        className={`pointer-events-none absolute text-13 text-[var(--text-muted)] ${size === 'lg' ? 'right-3' : 'right-2.5'}`}
-      >
-        {unit}
-      </span>
-    </span>
-  );
+/** 数值输入：type="number" 的 Input（等宽数字、隐藏系统的上下箭头），单位放在框内右侧。 */
+export function NumberInput({ unit, ...rest }: NumberInputProps) {
+  return <Input type="number" trailing={unit} {...rest} />;
 }

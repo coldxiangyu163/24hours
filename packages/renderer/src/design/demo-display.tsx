@@ -1,13 +1,19 @@
 // 规范页的展示分区：提示与横幅、卡片、列表行与树、徽标、空状态、加载、页头、代码与差异，都是真实组件。
 // 悬停、焦点是真实交互；高度、字号、圆角由浏览器按计算样式读出。
 import { useState } from 'react';
-import { FileText, Folder, Plus, RotateCcw, ShieldCheck } from 'lucide-react';
+import { FileText, Folder, GitBranch, Plus, RotateCcw, ShieldCheck, X } from 'lucide-react';
 import { UnifiedDiffViewer, type UnifiedDiffHunk } from '../components/common/UnifiedDiffViewer';
 import { Badge, CountBadge, StatusDot, type BadgeTone, type StatusDotTone } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
-import { Card, cardClass } from '../components/ui/card';
+import { Card, CardSelectedIndicator, cardClass } from '../components/ui/card';
 import { EmptyState, type EmptyStateKind } from '../components/ui/empty-state';
-import { ListRow, TreeItem, type ListRowDensity } from '../components/ui/list-row';
+import {
+  ListRow,
+  TreeItem,
+  useTreeNavigation,
+  type ListRowDensity,
+  type TreeNavigationItem,
+} from '../components/ui/list-row';
 import { Banner, Notice, type NoticeTone } from '../components/ui/notice';
 import { PageHeader, SectionLabel } from '../components/ui/page-header';
 import { Spinner, type SpinnerSize } from '../components/ui/spinner';
@@ -85,7 +91,7 @@ function NoticeDemo() {
     <Section
       entry={NOTICE}
       source="src/components/ui/notice.tsx"
-      note="淡底框（D23）；danger 用 role=alert，其余用 status。横幅照 SecurityBanners 的外观，左侧 3px 色条取 -dot 令牌。"
+      note="淡底框（D23）；读屏播报按 live：默认 danger 用 role=alert 立即播报，其余用 status，常驻的提示用 off。播报区只有图标和文字，action 在它外面。横幅照 SecurityBanners 的外观，左侧 3px 色条取 -dot 令牌。"
     >
       <GroupTitle>Notice</GroupTitle>
       {NOTICE_TONES.map((item) => (
@@ -100,6 +106,13 @@ function NoticeDemo() {
         >
           校验命令和自定义窗格已暂停，检查 .24hours/workspace.json 后再信任。
         </Notice>
+        <Faint>读屏只播报标题和说明，不读「检查配置」</Faint>
+      </Row>
+      <Row label='live="off"'>
+        <Notice tone="danger" live="off" title="最近一次运行失败" className="min-w-0 flex-1">
+          git fetch 退出码 128，下一轮巡检会重试。
+        </Notice>
+        <Faint>页面一打开就在的提示，不播报</Faint>
       </Row>
       <GroupTitle>Banner</GroupTitle>
       <div className="flex min-w-0 flex-col">
@@ -139,15 +152,79 @@ function CardSample({ label, ...props }: { label: string } & Parameters<typeof C
   );
 }
 
+const ISOLATION = [
+  { id: 'worktree', title: '独立工作树', text: '每个任务一个 Git worktree' },
+  { id: 'branch', title: '当前分支', text: '直接在工作区里修改' },
+];
+
+/** 选中的卡：整张卡是 button，选中语义用 aria-pressed，对勾用 CardSelectedIndicator。 */
+function CardSelectSample() {
+  const [picked, setPicked] = useState('worktree');
+  return (
+    <Row label="选中">
+      {ISOLATION.map(({ id, title, text }) => {
+        const selected = picked === id;
+        return (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={selected}
+            onClick={() => setPicked(id)}
+            className={cardClass({ density: 'compact', interactive: true, selected }, 'w-48')}
+          >
+            <p className="pr-6 text-13 font-medium text-[var(--text-primary)]">{title}</p>
+            <p className="mt-1 text-12 text-[var(--text-secondary)]">{text}</p>
+            {selected && <CardSelectedIndicator />}
+          </button>
+        );
+      })}
+      <Card selected selectedIndicator density="compact" className="w-48">
+        <p className="pr-6 text-13 font-medium text-[var(--text-primary)]">Card selected</p>
+        <p className="mt-1 text-12 text-[var(--text-secondary)]">不可点，只展示外观</p>
+      </Card>
+      <Faint>--border-strong 描边加 --bg-selected 底，对勾可选；选中语义由 button 的 aria-pressed 给</Faint>
+    </Row>
+  );
+}
+
+const WORKTREES = [
+  { name: 'ui/design-system', state: '2 个改动' },
+  { name: 'ui/settings-foundation', state: '已合并' },
+  { name: 'fix/pane-resize', state: '等待评审' },
+];
+
+function CardListSample() {
+  const [ref, value] = useComputed(readCard);
+  return (
+    <Row label='padding="none"'>
+      <Card ref={ref} padding="none" className="w-72">
+        {WORKTREES.map(({ name, state }) => (
+          <div
+            key={name}
+            className="flex items-center gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5 text-13 text-[var(--text-primary)] last:border-b-0"
+          >
+            <GitBranch className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">{name}</span>
+            <Badge>{state}</Badge>
+          </div>
+        ))}
+      </Card>
+      <Faint>行列表卡片：行自己负责内边距和分隔线，内容按卡片圆角裁切</Faint>
+      <Readout>{value}</Readout>
+    </Row>
+  );
+}
+
 function CardDemo() {
   return (
     <Section
       entry={CARD}
       source="src/components/ui/card.tsx"
-      note="圆角 12（D6）；可点的卡悬停换描边与阴影，不上移（D24）。整张卡可点时用 button 加 cardClass()。"
+      note="圆角 12（D6）；可点的卡悬停换描边与阴影，不上移（D24）。整张卡可点时用 button 加 cardClass()。选中是中性的描边加底色（D7），不用强调色。"
     >
       <CardSample label="默认" />
       <CardSample label="compact" density="compact" />
+      <CardListSample />
       <Row label="可点">
         <button type="button" className={cardClass({ interactive: true }, 'w-64')}>
           <p className="text-13 font-medium text-[var(--text-primary)]">修复终端缩放</p>
@@ -162,6 +239,7 @@ function CardDemo() {
           </Card>
         ))}
       </Row>
+      <CardSelectSample />
     </Section>
   );
 }
@@ -215,32 +293,38 @@ const TREE: TreeNode[] = [
 function TreeDemo() {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set(['src', 'src/components']));
   const [selected, setSelected] = useState('src/components/list-row.tsx');
-  const rows: { path: string; node: TreeNode; level: number }[] = [];
+  const rows: { node: TreeNode; item: TreeNavigationItem }[] = [];
   const walk = (nodes: TreeNode[], level: number, parent: string) => {
     for (const node of nodes) {
-      const path = parent ? `${parent}/${node.name}` : node.name;
-      rows.push({ path, node, level });
-      if (node.children && open.has(path)) walk(node.children, level + 1, path);
+      const id = parent ? `${parent}/${node.name}` : node.name;
+      rows.push({ node, item: { id, level, expanded: node.children ? open.has(id) : undefined } });
+      if (node.children && open.has(id)) walk(node.children, level + 1, id);
     }
   };
   walk(TREE, 1, '');
-  const toggle = (path: string) =>
+  const setExpanded = (id: string, expanded: boolean) =>
     setOpen((current) => {
       const next = new Set(current);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
+      if (expanded) next.add(id);
+      else next.delete(id);
       return next;
     });
+  const { treeProps, getItemProps } = useTreeNavigation({
+    items: rows.map(({ item }) => item),
+    onExpandedChange: setExpanded,
+    selectedId: selected,
+  });
   return (
-    <div role="tree" aria-label="文件" className="flex w-64 flex-col gap-px">
-      {rows.map(({ path, node, level }) => (
+    <div {...treeProps} aria-label="文件" className="flex w-64 flex-col gap-px">
+      {rows.map(({ node, item: { id, level, expanded } }) => (
         <TreeItem
-          key={path}
+          key={id}
+          {...getItemProps(id)}
           level={level}
           density="compact"
-          expanded={node.children ? open.has(path) : undefined}
-          selected={selected === path}
-          onClick={() => (node.children ? toggle(path) : setSelected(path))}
+          expanded={expanded}
+          selected={selected === id}
+          onClick={() => (expanded === undefined ? setSelected(id) : setExpanded(id, !expanded))}
         >
           {node.children ? (
             <Folder className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
@@ -254,18 +338,55 @@ function TreeDemo() {
   );
 }
 
+const WORKSPACES = [
+  { name: '24hours', path: '~/Work/ai/github/24hours' },
+  { name: 'ulegal-workbench', path: '~/Work/ulegal/workbench' },
+];
+
+function MultilineSample() {
+  const [selected, setSelected] = useState(0);
+  const [ref, value] = useComputed(readBox);
+  return (
+    <Row label="multiline">
+      <div className="flex w-64 flex-col gap-px">
+        {WORKSPACES.map(({ name, path }, index) => (
+          <ListRow
+            key={name}
+            ref={index === 0 ? ref : undefined}
+            multiline
+            selected={selected === index}
+            onClick={() => setSelected(index)}
+          >
+            <Folder className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{name}</span>
+              <span className="truncate text-12 font-normal text-[var(--text-muted)]">{path}</span>
+            </span>
+          </ListRow>
+        ))}
+      </div>
+      <Faint>两行内容时高度随内容，最小仍是档位高度</Faint>
+      <Readout>{value}</Readout>
+    </Row>
+  );
+}
+
 function ListRowDemo() {
   return (
     <Section
       entry={LIST_ROW}
       source="src/components/ui/list-row.tsx"
-      note="悬停 --bg-hover；选中是中性的 --bg-elevated 底、主文字色、字重 500（D7）；焦点 .focus-ring-inset。点击切换选中，Tab 看焦点。"
+      note="悬停 --bg-hover；选中是中性的 --bg-selected 底、主文字色、字重 500（D7）；焦点 .focus-ring-inset。点击切换选中，Tab 看焦点。"
     >
       <ListRowSample density="default" label="default · 36" />
       <ListRowSample density="compact" label="compact · 28" />
+      <MultilineSample />
       <Row label="TreeItem">
         <TreeDemo />
-        <Faint>每层缩进 12；点文件夹展开，点文件选中。方向键由外层 tree 负责，组件不管。</Faint>
+        <Faint>
+          每层缩进 12（treeIndent）。键盘用 useTreeNavigation：Tab 进来落到选中项，↑↓ 移动，→ 展开或进入子节点，←
+          收起或回到父节点，Home、End 到两端
+        </Faint>
       </Row>
     </Section>
   );
@@ -288,6 +409,42 @@ const DOT_TONES: { tone: StatusDotTone; text: string }[] = [
   { tone: 'info', text: '评审中' },
 ];
 
+const PULSE_TONES: { tone: StatusDotTone; text: string }[] = [
+  { tone: 'ok', text: '工作中' },
+  { tone: 'warn', text: '等待输入' },
+  { tone: 'danger', text: '已阻塞' },
+];
+const FILTERS = ['优先级：紧急', '状态：进行中', 'Dev'];
+
+/** 可点的徽标：筛选条件点一下移除。 */
+function BadgeButtonSample() {
+  const [filters, setFilters] = useState(FILTERS);
+  return (
+    <Row label='as="button"'>
+      {filters.map((filter) => (
+        <Badge
+          key={filter}
+          as="button"
+          aria-label={`移除筛选「${filter}」`}
+          onClick={() => setFilters((current) => current.filter((item) => item !== filter))}
+        >
+          {filter}
+          <X aria-hidden="true" />
+        </Badge>
+      ))}
+      <Badge as="button" tone="danger">
+        3 个巡检失败
+      </Badge>
+      {filters.length < FILTERS.length && (
+        <Button size="sm" onClick={() => setFilters(FILTERS)}>
+          恢复
+        </Button>
+      )}
+      <Faint>悬停加深一档底色，Tab 看焦点；点筛选条件移除</Faint>
+    </Row>
+  );
+}
+
 function BadgeDemo() {
   const [badgeRef, badgeValue] = useComputed(readBox);
   const [countRef, countValue] = useComputed(readBox);
@@ -296,7 +453,7 @@ function BadgeDemo() {
     <Section
       entry={BADGE}
       source="src/components/ui/badge.tsx"
-      note="状态色只表达真实状态；优先级这类类别用 neutral（D19）。StatusDot 旁边要有文字，单独出现时给 label。"
+      note="状态色只表达真实状态；优先级、角色这类类别用 neutral（D19）。业务状态的 tone 从 utils/format.ts 的 PANE_STATUS_META 这类常量取。StatusDot 旁边要有文字，单独出现时给 label。"
     >
       <Row label="Badge">
         {BADGE_TONES.map(({ tone, text }, index) => (
@@ -306,6 +463,7 @@ function BadgeDemo() {
         ))}
         <Readout>{badgeValue}</Readout>
       </Row>
+      <BadgeButtonSample />
       <Row label="CountBadge">
         <CountBadge ref={countRef} count={3} />
         <CountBadge count={42} tone="accent" />
@@ -321,6 +479,15 @@ function BadgeDemo() {
           </span>
         ))}
         <Readout>{dotValue}</Readout>
+      </Row>
+      <Row label="pulse">
+        {PULSE_TONES.map(({ tone, text }) => (
+          <span key={tone} className="flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+            <StatusDot tone={tone} pulse />
+            {text}
+          </span>
+        ))}
+        <Faint>还在进行的状态向外扩一圈同色淡光；减弱动态效果时由全局规则停下</Faint>
       </Row>
     </Section>
   );
@@ -381,19 +548,19 @@ function SpinnerDemo() {
     <Section
       entry={SPINNER}
       source="src/components/ui/spinner.tsx"
-      note="role=status，读屏文字默认「正在加载…」（common.loading），可按对象换成「正在加载提交记录…」。减弱动态效果时由全局规则停下。"
+      note="role=status，读屏文字默认「正在加载…」（common.loading），可按对象换成「正在加载提交记录…」。旁边已有可见文字时用 decorative，只留图标。减弱动态效果时由全局规则停下。"
     >
       <Row label="尺寸">
         {SPINNER_SIZES.map((size) => (
           <SpinnerSample key={size} size={size} />
         ))}
       </Row>
-      <Row label="配文字">
-        <span className="flex items-center gap-2 text-12 text-[var(--text-muted)]">
-          <Spinner size={12} label="正在加载提交记录…" />
+      <Row label="decorative">
+        <span role="status" className="flex items-center gap-2 text-12 text-[var(--text-muted)]">
+          <Spinner size={12} decorative />
           正在加载提交记录…
         </span>
-        <Faint>旁边已有文字时，读屏文字与它一致</Faint>
+        <Faint>图标对读屏隐藏，读屏读旁边的文字，不读两遍</Faint>
       </Row>
     </Section>
   );
@@ -464,7 +631,7 @@ function DiffDemo() {
     <Section
       entry={DIFF}
       source="src/components/common/UnifiedDiffViewer.tsx"
-      note="代码区背景和增删行令牌待建；自动换行和展开折叠是真实交互，文案来自 i18n。自动换行开关的选中外观待换成开关按钮。"
+      note="增删行取 --diff-* 令牌（色块见「颜色」）；代码区背景现在是 --bg-surface，D26 定为 --bg-app，待改。自动换行和展开折叠是真实交互，文案来自 i18n。"
     >
       <Row label="工具栏">
         <div className="min-w-0 flex-1">

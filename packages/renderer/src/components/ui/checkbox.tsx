@@ -5,21 +5,26 @@ import { mergeRefs } from './refs';
 // 复选框与单选框，规则见 docs/design-system.md「开关、复选与单选」。
 // 用原生元素：14 见方，accent-color 取 --accent，焦点 .focus-ring；有文字时包在 label 里，间距 8。
 // 原生属性原样透传（checked、onChange、name、disabled）；className 只用来摆放，有文字时加在外层 label 上。
+// 触屏点击区 44（写法同 Switch）：原生复选框画不出伪元素，放大的是外层 label 的伪元素，外观尺寸不变；
+// 有文字时纵向放到 44、横向至少 44，没有文字时外面包一层 label，放成 44 见方。
 
 const CONTROL = 'focus-ring size-3.5 shrink-0 cursor-pointer accent-[var(--accent)] disabled:cursor-not-allowed';
-const LABEL = 'inline-flex w-fit items-center gap-2 text-13 text-[var(--text-primary)] has-[:disabled]:cursor-not-allowed';
+const LABEL =
+  'relative inline-flex w-fit items-center gap-2 text-13 text-[var(--text-primary)] has-[:disabled]:cursor-not-allowed pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:top-1/2 pointer-coarse:before:h-11 pointer-coarse:before:min-w-11 pointer-coarse:before:-translate-y-1/2';
+const BARE =
+  'relative inline-flex shrink-0 has-[:disabled]:cursor-not-allowed pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:size-11 pointer-coarse:before:-translate-1/2';
 // 原生控件禁用时浏览器已经调淡，文字跟着降到 50%
 const TEXT = 'peer-disabled:opacity-50';
 
 type ChoiceProps = Omit<ComponentPropsWithRef<'input'>, 'type' | 'children'> & {
-  /** 文字；不给时只渲染控件本身，必须另给 aria-label */
+  /** 文字；不给时只有控件（外面一层放大点击区的 label），必须另给 aria-label */
   children?: ReactNode;
 };
 
 function Choice({ type, children, className, ...rest }: ChoiceProps & { type: 'checkbox' | 'radio' }) {
   const { labelId: _labelId, ...props } = useFieldControl(rest);
-  const control = <input type={type} className={children ? `peer ${CONTROL}` : className ? `${CONTROL} ${className}` : CONTROL} {...props} />;
-  if (!children) return control;
+  const control = <input type={type} className={`peer ${CONTROL}`} {...props} />;
+  if (!children) return <label className={className ? `${BARE} ${className}` : BARE}>{control}</label>;
   return (
     <label className={className ? `${LABEL} ${className}` : LABEL}>
       {control}

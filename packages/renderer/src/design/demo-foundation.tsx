@@ -268,7 +268,8 @@ const STATUS_TONES = [
     dot: 'bg-[var(--info-dot)]',
   },
 ].map((status) => ({ ...status, names: declaredTokens(new RegExp(`^--${status.tone}-`)) }));
-const COLOR_NAMES = [...COLOR_GROUPS, SCRIM_GROUP, ...STATUS_TONES].flatMap((group) => group.names);
+const DIFF_NAMES = declaredTokens(/^--diff-/);
+const COLOR_NAMES = [...COLOR_GROUPS, SCRIM_GROUP, ...STATUS_TONES].flatMap((group) => group.names).concat(DIFF_NAMES);
 
 function Swatch({ name, declared }: { name: string; declared: string }) {
   // 用 color 读出解析后的颜色，先在 srgb 里混一次，oklch、oklab 写的令牌也读成 rgb；
@@ -328,6 +329,16 @@ function ColorDemo() {
           </TokenGrid>
         </div>
       ))}
+      <GroupTitle>差异</GroupTitle>
+      <Note>
+        增删行只给 UnifiedDiffViewer 用：代码区和 +/- 列取 -bg、-fg，行号区取 -gutter-*，行号区左侧 2px 色条取
+        -bar；暗色只换文字色。样本见「代码与差异」。
+      </Note>
+      <TokenGrid>
+        {DIFF_NAMES.map((name) => (
+          <Swatch key={name} name={name} declared={values[name] ?? ''} />
+        ))}
+      </TokenGrid>
       <SwatchGroup {...SCRIM_GROUP} values={values} />
     </Section>
   );

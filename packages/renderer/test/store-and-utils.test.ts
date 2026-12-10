@@ -36,10 +36,15 @@ import {
   parseShellArgs,
 } from '../src/utils/args';
 import {
+  ALERT_SEVERITY_TONE,
   getAdapterBadges,
+  getPatrolOutcomeMeta,
+  HANDOFF_DELIVERY_META,
   normalizeAdapters,
+  PANE_STATUS_META,
   TASK_STATUS_LABELS,
 } from '../src/utils/format';
+import { getMachineStatusDot } from '../src/utils/machines';
 
 function makePane(overrides: Partial<PaneConfig> & { id: string; name: string }): PaneConfig {
   return {
@@ -271,6 +276,39 @@ describe('format.ts English copy & adapter capability badges', () => {
     expect(codexBadges.map((b) => b.id)).toEqual(['osc']);
     expect(codexBadges.map((b) => b.label)).toEqual(['Live status']);
     expect(getAdapterBadges(adapters[1], 'zh-CN').map((b) => b.label)).toEqual(['实时状态']);
+  });
+
+  it('状态的配色只给 tone 与 pulse，交给 StatusDot、Badge（docs/design-system.md「徽标与胶囊」）', () => {
+    const paneTones = Object.fromEntries(
+      Object.entries(PANE_STATUS_META).map(([status, meta]) => [status, [meta.tone, Boolean(meta.pulse)]]),
+    );
+    expect(paneTones).toEqual({
+      working: ['ok', true],
+      idle: ['neutral', false],
+      waiting_input: ['warn', true],
+      blocked: ['danger', true],
+      done: ['ok', false],
+      exited: ['neutral', false],
+    });
+    expect(Object.fromEntries(Object.entries(HANDOFF_DELIVERY_META).map(([status, meta]) => [status, meta.tone]))).toEqual({
+      queued: 'neutral',
+      waiting_draft_shield: 'warn',
+      waiting_idle: 'neutral',
+      delivered: 'neutral',
+      failed: 'danger',
+      cancelled: 'neutral',
+    });
+    expect(['quiet', 'triggered', 'error', 'skipped', undefined].map((outcome) => getPatrolOutcomeMeta(outcome).tone)).toEqual([
+      'ok',
+      'warn',
+      'danger',
+      'neutral',
+      'neutral',
+    ]);
+    expect(ALERT_SEVERITY_TONE).toEqual({ info: 'info', warning: 'warn', error: 'danger', critical: 'danger' });
+    expect(getMachineStatusDot('connected')).toEqual({ tone: 'ok', pulse: false });
+    expect(getMachineStatusDot('reconnecting')).toEqual({ tone: 'warn', pulse: true });
+    expect(getMachineStatusDot('error')).toEqual({ tone: 'danger', pulse: false });
   });
 });
 

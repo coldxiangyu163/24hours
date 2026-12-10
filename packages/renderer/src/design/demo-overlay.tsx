@@ -1,13 +1,30 @@
 // 规范页的浮层分区：弹窗、确认弹窗、抽屉、菜单、气泡弹层、提示、Toast，都是真实组件和真实交互。
 // 弹窗和抽屉打开后，里面的读数由浏览器按计算样式读出。
-import { useState } from 'react';
-import { Copy, Download, Ellipsis, Pencil, RotateCcw, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { useRef, useState } from 'react';
+import {
+  ArrowDownUp,
+  Copy,
+  Download,
+  Ellipsis,
+  GitMerge,
+  Maximize2,
+  Minimize2,
+  Pencil,
+  Play,
+  RotateCcw,
+  Settings2,
+  SlidersHorizontal,
+  Square,
+  Trash2,
+} from 'lucide-react';
 import { DrawerHeader, DrawerShell, type DrawerSize } from '../components/common/DrawerShell';
 import { ConfirmDialog } from '../components/layout/ConfirmDialog';
 import { ToastContainer } from '../components/layout/ToastContainer';
+import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Dialog, DialogBody, DialogFooter, DialogHeader, type DialogSize } from '../components/ui/dialog';
-import { Menu, MenuItem, MenuLabel, MenuRadioItem, MenuSeparator } from '../components/ui/menu';
+import { SearchInput } from '../components/ui/input';
+import { Menu, MenuGroup, MenuItem, MenuLabel, MenuRadioItem, MenuSeparator } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
 import { Tooltip } from '../components/ui/tooltip';
 import { useI18n } from '../i18n';
@@ -52,7 +69,7 @@ const DIALOG_SIZES: { size: DialogSize; width: number }[] = [
 
 function DialogDemo() {
   const { t } = useI18n();
-  const [open, setOpen] = useState<{ size: DialogSize; long: boolean } | null>(null);
+  const [open, setOpen] = useState<{ size: DialogSize; long: boolean; described?: boolean } | null>(null);
   const close = () => setOpen(null);
   return (
     <Section
@@ -67,12 +84,15 @@ function DialogDemo() {
           </Button>
         ))}
         <Button onClick={() => setOpen({ size: 'md', long: true })}>长内容</Button>
+        <Button onClick={() => setOpen({ size: 'md', long: false, described: true })}>带副标题</Button>
       </Row>
       <Row label="键盘">
         <Faint>Esc 或点遮罩关闭，焦点回到触发按钮；Tab 在框内循环</Faint>
       </Row>
       <Dialog open={open !== null} size={open?.size} onClose={close}>
-        <DialogHeader>新建巡检</DialogHeader>
+        <DialogHeader description={open?.described ? '巡检按计划检查工作区，副标题经 aria-describedby 和标题一起读出' : undefined}>
+          新建巡检
+        </DialogHeader>
         <DialogBody>
           <p>巡检按计划检查工作区，发现问题时提醒你。</p>
           <PanelReadout read={readDialogPanel} />
@@ -162,13 +182,14 @@ const DRAWER_SIZES: { size: DrawerSize; width: number }[] = [
 ];
 
 function DrawerDemo() {
-  const [open, setOpen] = useState<{ side: 'right' | 'left'; size: DrawerSize } | null>(null);
+  const [open, setOpen] = useState<{ side: 'right' | 'left'; size: DrawerSize; rich?: boolean } | null>(null);
   const close = () => setOpen(null);
+  const wide = open?.size === 'xl';
   return (
     <Section
       entry={DRAWER}
       source="src/components/common/DrawerShell.tsx"
-      note="DrawerShell 默认非模态（region），管 Esc、遮罩和焦点；DrawerHeader 高 48、左右 20，关闭键同弹窗。lg、xl 是任务详情抽屉的常规与加宽两档；窄于 640 时占满宽度。"
+      note="DrawerShell 默认非模态（region），管 Esc、遮罩和焦点；DrawerHeader 最矮 48、左右 20，标题可以换行，meta 放编号、状态，关闭键同弹窗。lg、xl 是任务详情抽屉的常规与加宽两档，切换时宽度过渡 200ms；窄于 640 时占满宽度。"
     >
       <Row label="右侧">
         {DRAWER_SIZES.map(({ size, width }) => (
@@ -181,8 +202,35 @@ function DrawerDemo() {
         <Button onClick={() => setOpen({ side: 'left', size: 'md' })}>md · 480</Button>
         <Faint>Esc 或点遮罩关闭，焦点回到触发按钮</Faint>
       </Row>
+      <Row label="详情头部">
+        <Button onClick={() => setOpen({ side: 'right', size: 'lg', rich: true })}>长标题 + meta + 加宽</Button>
+        <Faint>标题换行、meta 一行；头部的加宽键在 lg 与 xl 之间切换，看宽度过渡</Faint>
+      </Row>
       <DrawerShell open={open !== null} side={open?.side} size={open?.size} onClose={close}>
-        <DrawerHeader>任务详情</DrawerHeader>
+        {open?.rich ? (
+          <DrawerHeader
+            meta={
+              <>
+                <span className="font-mono-code">#128</span>
+                <Badge tone="info">进行中</Badge>
+                <span>Claude Code · ui/design-system</span>
+              </>
+            }
+            actions={
+              <Button
+                iconOnly
+                aria-label={wide ? '收窄' : '加宽'}
+                onClick={() => setOpen({ side: 'right', size: wide ? 'lg' : 'xl', rich: true })}
+              >
+                {wide ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+              </Button>
+            }
+          >
+            把合并卡片、护栏设置和巡检页里 11.5 号以下的中文字号统一换成 12 号，并补上暗色主题的对比度检查
+          </DrawerHeader>
+        ) : (
+          <DrawerHeader>任务详情</DrawerHeader>
+        )}
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4 text-13 text-[var(--text-secondary)]">
           <p>抽屉覆盖在页面上，用来看详情，不打断当前页面。</p>
           <PanelReadout read={readDrawerPanel} />
@@ -256,18 +304,95 @@ function MenuDemo() {
           ↓ 或 Enter 打开并落在第一项，↑ 落在最后一项；方向键循环，Home、End，按首字母跳转；Esc、Tab 关闭，焦点回到触发键
         </Faint>
       </Row>
+      <Row label="说明与快捷键">
+        <Menu trigger={(props) => <Button {...props}>窗格</Button>} minWidth={240}>
+          <MenuItem icon={<Play />} shortcut="⌘↵" aria-keyshortcuts="Meta+Enter" onSelect={() => setResult('全部启动')}>
+            全部启动
+          </MenuItem>
+          <MenuItem icon={<Square />} shortcut="⇧⌘." aria-keyshortcuts="Shift+Meta+Period" onSelect={() => setResult('全部停止')}>
+            全部停止
+          </MenuItem>
+          <MenuSeparator />
+          <MenuItem
+            icon={<GitMerge />}
+            description="把右侧窗格的输出和左侧并排对比，退出对比后恢复原来的布局"
+            onSelect={() => setResult('并排对比')}
+          >
+            并排对比
+          </MenuItem>
+          <MenuItem icon={<Trash2 />} tone="danger" description="窗格的终端历史一并清掉" onSelect={() => setResult('移除窗格')}>
+            移除窗格
+          </MenuItem>
+        </Menu>
+        <Faint>shortcut 显示成键帽（读屏不念，另写 aria-keyshortcuts）；description 是第二行说明，项高随内容</Faint>
+      </Row>
+      <Row label="选择型与受控">
+        <SelectionMenuSample />
+        <ControlledMenuSample />
+      </Row>
     </Section>
   );
 }
 
+const THEMES = ['跟随系统', '浅色', '深色', 'Obsidian', 'Everforest', 'Tokyo Night', 'Catppuccin', 'Nord', 'Gruvbox', 'Graphite', 'Moss'];
+
+function SelectionMenuSample() {
+  const [theme, setTheme] = useState('Nord');
+  return (
+    <Menu trigger={(props) => <Button {...props}>主题：{theme}</Button>} maxHeight={200}>
+      <MenuGroup label="主题">
+        {THEMES.map((name) => (
+          <MenuRadioItem key={name} checked={theme === name} onSelect={() => setTheme(name)}>
+            {name}
+          </MenuRadioItem>
+        ))}
+      </MenuGroup>
+    </Menu>
+  );
+}
+
+function ControlledMenuSample() {
+  const [open, setOpen] = useState(false);
+  const [sort, setSort] = useState('updated');
+  return (
+    <>
+      <Menu
+        open={open}
+        onOpenChange={setOpen}
+        trigger={(props) => (
+          <Button {...props}>
+            <ArrowDownUp aria-hidden="true" />
+            排序
+          </Button>
+        )}
+      >
+        <MenuGroup label="排序方式">
+          <MenuRadioItem checked={sort === 'updated'} onSelect={() => setSort('updated')}>
+            最近更新
+          </MenuRadioItem>
+          <MenuRadioItem checked={sort === 'created'} onSelect={() => setSort('created')}>
+            创建时间
+          </MenuRadioItem>
+        </MenuGroup>
+      </Menu>
+      <Button onClick={() => setOpen(true)}>从外部打开</Button>
+      <Faint>
+        左边是选择型菜单（第一项是单选项）：键盘打开时焦点落在当前值上，超出 maxHeight 200 时在框内滚动。右边是受控菜单（open、onOpenChange），当前 {open ? '打开' : '关闭'}；外部打开后焦点也进菜单
+      </Faint>
+    </>
+  );
+}
+
 // ── 气泡弹层 ──
+const FILES = ['src/App.tsx', 'src/index.css', 'src/components/ui/menu.tsx', 'src/components/ui/popover.tsx', 'src/design/kit.tsx', 'docs/design-system.md', 'package.json', 'README.md'];
+
 function PopoverDemo() {
   const { t } = useI18n();
   return (
     <Section
       entry={POPOVER}
       source="src/components/ui/popover.tsx"
-      note="非模态 role=dialog，名称必填；圆角 8、内边距 12、--shadow-pop，层级 --z-popover。选项列表不用气泡拼，用菜单或下拉。"
+      note="非模态 role=dialog，名称必填（aria-label 或 header 的标题）；圆角 8、内边距 12（padding=&quot;none&quot; 时贴边）、--shadow-pop，层级 --z-popover。选项列表不用气泡拼，用菜单或下拉。"
     >
       <Row label="打开">
         <Popover
@@ -296,7 +421,65 @@ function PopoverDemo() {
         </Popover>
         <Faint>打开后焦点进入弹层；Esc 关闭并回到触发键，点外部关闭；在首尾按 Tab 也会关闭</Faint>
       </Row>
+      <Row label="标题栏">
+        <FileListPopover />
+        <Faint>header 固定在顶部（标题加关闭键），内容在 maxHeight 240 里滚动；padding=&quot;none&quot; 让搜索框贴边。搜索框用 escapeBehavior=&quot;propagate&quot;：Esc 直接关弹层，搜索词留着</Faint>
+      </Row>
+      <Row label="外部锚点">
+        <SharedAnchorPopover />
+      </Row>
     </Section>
+  );
+}
+
+function FileListPopover() {
+  const [query, setQuery] = useState('');
+  const matches = FILES.filter((file) => file.includes(query));
+  return (
+    <Popover
+      header="改动的文件"
+      padding="none"
+      maxHeight={240}
+      trigger={(props) => <Button {...props}>改动的文件 · {FILES.length}</Button>}
+    >
+      <SearchInput
+        variant="popover"
+        escapeBehavior="propagate"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder="筛选文件"
+        aria-label="筛选文件"
+      />
+      <ul className="flex flex-col py-1">
+        {matches.map((file) => (
+          <li key={file} className="font-mono-code truncate px-3 py-1 text-12 text-[var(--text-secondary)]">
+            {file}
+          </li>
+        ))}
+      </ul>
+    </Popover>
+  );
+}
+
+function SharedAnchorPopover() {
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [source, setSource] = useState('');
+  const openFrom = (name: string) => {
+    setSource(name);
+    setOpen(true);
+  };
+  return (
+    <>
+      <div ref={anchorRef} className="flex gap-2">
+        <Button onClick={() => openFrom('左边的键')}>从左边打开</Button>
+        <Button onClick={() => openFrom('右边的键')}>从右边打开</Button>
+      </div>
+      <Popover aria-label="共用的气泡" anchorRef={anchorRef} open={open} onOpenChange={setOpen} returnFocus={false}>
+        <p className="w-56 text-12 text-[var(--text-secondary)]">由{source}打开。两个键共用一个气泡，贴着外面那一组摆；returnFocus=false 时关闭后不挪焦点。</p>
+      </Popover>
+      <Faint>anchorRef 给多个触发键或由 store 打开的场景，这时不传 trigger，开关受控</Faint>
+    </>
   );
 }
 

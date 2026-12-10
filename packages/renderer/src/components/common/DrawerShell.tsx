@@ -6,6 +6,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type Ref,
   type RefObject,
 } from 'react';
 import { X } from 'lucide-react';
@@ -25,12 +26,12 @@ import {
 
 export type DrawerSize = 'sm' | 'md' | 'lg' | 'xl';
 
-// 宽 360 / 480 / 680 / 920；lg、xl 照任务详情抽屉的常规与加宽两档。窄屏占满，宽屏最多占视口 92%
+// 宽 360 / 480 / 680 / 920；lg、xl 照任务详情抽屉的常规与加宽两档。窄屏占满，宽屏最多占视口 92%，加宽档 94%
 const DRAWER_WIDTH: Record<DrawerSize, string> = {
-  sm: 'sm:w-[22.5rem]',
-  md: 'sm:w-[30rem]',
-  lg: 'sm:w-[42.5rem]',
-  xl: 'sm:w-[57.5rem]',
+  sm: 'sm:w-[22.5rem] sm:max-w-[92vw]',
+  md: 'sm:w-[30rem] sm:max-w-[92vw]',
+  lg: 'sm:w-[42.5rem] sm:max-w-[92vw]',
+  xl: 'sm:w-[57.5rem] sm:max-w-[94vw]',
 };
 
 export interface DrawerShellProps {
@@ -192,8 +193,9 @@ export function DrawerShell({
           data-size={panelClassName ? undefined : size}
           className={
             panelClassName ??
-            // --shadow-pop 自带 1px 描边；高对比度模式去掉阴影后补系统色边线
-            `@container flex h-full w-full min-w-0 flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-pop)] sm:max-w-[92vw] ${DRAWER_WIDTH[size]} ${
+            // --shadow-pop 自带 1px 描边；高对比度模式去掉阴影后补系统色边线。
+            // 切换宽窄档（lg ↔ xl）时宽度过渡 200ms
+            `@container flex h-full w-full min-w-0 flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-pop)] transition-[width,max-width] duration-200 ease-[var(--ease)] ${DRAWER_WIDTH[size]} ${
               side === 'left'
                 ? 'forced-colors:border-r forced-colors:border-[CanvasText]'
                 : 'forced-colors:border-l forced-colors:border-[CanvasText]'
@@ -208,28 +210,56 @@ export function DrawerShell({
   );
 }
 
+export interface DrawerHeaderProps {
+  /** 标题，可以换行。 */
+  children: ReactNode;
+  /** 标题下的一行元信息：编号、状态徽标这类，12/16 --text-muted，放不下时换行。 */
+  meta?: ReactNode;
+  /** 关闭键左边的操作。 */
+  actions?: ReactNode;
+  /** 关闭键的节点，比如把它当作 initialFocusRef。 */
+  closeRef?: Ref<HTMLButtonElement>;
+  closeTestId?: string;
+  /** 按下关闭键时（早于失焦）调用，比如让输入框的失焦保存先别提交。 */
+  onClosePointerDown?: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+}
+
 /**
- * 抽屉头部：高 48、左右 20，标题 h2 14/20 字重 600，右侧可放操作，最后是关闭键（与弹窗相同）。
+ * 抽屉头部：最矮 48、左右 20、下分隔线，标题 h2 14/20 字重 600、可以换行，meta 在标题下面；
+ * 右侧可放操作，最后是关闭键（与弹窗相同），操作和关闭键对齐第一行。
  * 标题 id 由 DrawerShell 提供，抽屉的 aria-labelledby 默认指向它。
  */
-export function DrawerHeader({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
+export function DrawerHeader({ children, meta, actions, closeRef, closeTestId, onClosePointerDown }: DrawerHeaderProps) {
   const { t } = useI18n();
   const { titleId, requestClose, closeDisabled } = useOverlayShell();
+  const hasMeta = meta !== undefined && meta !== null && meta !== false && meta !== '';
   return (
+    // 单行时上下 10 加 28 的关闭键正好 48；标题换行或有 meta 时随内容长高。
+    // 标题区上下再留 4，第一行（20）与关闭键（28）居中对齐；操作区同高 28，里面的按钮居中
     <header
       data-drawer-header=""
-      className="flex h-12 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-5"
+      className="flex min-h-12 shrink-0 items-start gap-2 border-b border-[var(--border-subtle)] px-5 py-2.5"
     >
-      <h2 id={titleId} className="min-w-0 flex-1 truncate text-14 font-semibold text-[var(--text-primary)]">
-        {children}
-      </h2>
-      {actions}
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-1">
+        <h2 id={titleId} className="text-14 font-semibold [overflow-wrap:anywhere] text-[var(--text-primary)]">
+          {children}
+        </h2>
+        {hasMeta && (
+          <div data-drawer-meta="" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-12 text-[var(--text-muted)]">
+            {meta}
+          </div>
+        )}
+      </div>
+      {actions && <div className="flex h-7 shrink-0 items-center gap-2">{actions}</div>}
       <Button
+        ref={closeRef}
         variant="secondary"
         size="md"
         iconOnly
         aria-label={t('common.close')}
+        data-testid={closeTestId}
         disabled={closeDisabled}
+        onPointerDown={onClosePointerDown}
         onClick={requestClose}
       >
         <X aria-hidden="true" />
