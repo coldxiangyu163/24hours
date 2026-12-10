@@ -51,6 +51,7 @@ type FileState =
       data: WorkspaceFileContentResponse;
       windowStartBytes: number;
       loadedBytes: number;
+      pendingFragment?: string;
       loadingMore?: boolean;
       loadMoreError?: TranslationKey;
     };
@@ -154,14 +155,15 @@ function DirectoryContents({ path, depth, directory, load, children }: {
   );
 }
 
-function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirectory, onOpenPath, onReload, onLoadMore }: {
+function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirectory, onOpenPath, onFragmentConsumed, onReload, onLoadMore }: {
   file: FileState;
   rootName: string;
   openedFromSearch: boolean;
   backRef: RefObject<HTMLButtonElement | null>;
   onBack: () => void;
   onDirectory: (path: string) => void;
-  onOpenPath: (path: string) => void;
+  onOpenPath: (path: string, fragment?: string) => void;
+  onFragmentConsumed: (path: string, fragment: string) => void;
   onReload: (path: string) => void;
   onLoadMore: () => void;
 }) {
@@ -449,7 +451,14 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
 
       {content ? (
         previewing && previewKind === 'markdown' ? (
-          <WorkspaceMarkdownPreview key={windowStartBytes} content={content} path={file.path} onOpenPath={onOpenPath} />
+          <WorkspaceMarkdownPreview
+            key={windowStartBytes}
+            content={content}
+            path={file.path}
+            pendingFragment={file.status === 'ready' ? file.pendingFragment : undefined}
+            onOpenPath={onOpenPath}
+            onFragmentConsumed={onFragmentConsumed}
+          />
         ) : previewing && previewKind === 'html' ? (
           <WorkspaceHtmlPreview key={windowStartBytes} content={content} />
         ) : (
@@ -576,7 +585,7 @@ function WorkspaceFilesScope({
     }
   }, [abortFile, abortSearch]);
 
-  const loadFile = useCallback(async (path: string) => {
+  const loadFile = useCallback(async (path: string, fragment?: string) => {
     abortFile();
     const controller = new AbortController();
     fileRequest.current = controller;
@@ -597,7 +606,10 @@ function WorkspaceFilesScope({
           : data.truncated
             ? Math.min(MAX_PREVIEW_BYTES, data.sizeBytes)
             : data.sizeBytes;
-      setFile({ status: 'ready', path, data, windowStartBytes: 0, loadedBytes });
+      const pendingFragment = fragment !== undefined && !data.isBinary && data.content && getWorkspaceFilePreviewKind(path) === 'markdown'
+        ? fragment
+        : undefined;
+      setFile({ status: 'ready', path, data, windowStartBytes: 0, loadedBytes, pendingFragment });
     } catch (error) {
       if (!isCurrent()) return;
       if (error instanceof ApiClientError && error.code === 'PATH_IS_DIRECTORY') {
@@ -611,7 +623,15 @@ function WorkspaceFilesScope({
     }
   }, [abortFile, openDirectory, paneId, workspaceId]);
 
-  const openFilePath = useCallback((targetPath: string) => {
+  const consumeFragment = useCallback((path: string, fragment: string) => {
+    setFile((current) =>
+      current?.status === 'ready' && current.path === path && current.pendingFragment === fragment
+        ? { ...current, pendingFragment: undefined }
+        : current,
+    );
+  }, []);
+
+  const openFilePath = useCallback((targetPath: string, fragment?: string) => {
     if (!targetPath) {
       openDirectory('');
       return;
@@ -632,7 +652,7 @@ function WorkspaceFilesScope({
         return next;
       });
     }
-    void loadFile(targetPath);
+    void loadFile(targetPath, fragment);
   }, [abortSearch, loadFile, openDirectory]);
 
   const loadMoreFileContent = useCallback(async () => {
@@ -1194,6 +1214,7 @@ function WorkspaceFilesScope({
           onBack={closeFile}
           onDirectory={openDirectory}
           onOpenPath={openFilePath}
+          onFragmentConsumed={consumeFragment}
           onReload={loadFile}
           onLoadMore={() => void loadMoreFileContent()}
         />

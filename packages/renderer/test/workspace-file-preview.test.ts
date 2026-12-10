@@ -71,6 +71,7 @@ describe('workspace document previews', () => {
     const fragment = createMarkdownPreview([
       '[Sibling](./next.md)', '[Parent](../README%20guide.md)', '[Directory](./examples/)',
       '[Root](../)', '[Fragment](#%E7%AB%A0%E8%8A%82)', '[Same](guide.md#section)',
+      '[Chapter](./next.md#%E7%AB%A0%E8%8A%82)', '[Start](./next.md#)',
       '[Outside](../../other.md)', '[Absolute](/other.md)', '[Protocol relative](//example.invalid/)',
       '[Encoded separator](a%2Fb.md)', '[Metadata](../.git/config)',
       '[Web](https://example.invalid/docs)', '[Mail](mailto:docs@example.invalid)',
@@ -84,6 +85,14 @@ describe('workspace document previews', () => {
     }
     expect(linkByText(fragment, 'Fragment').getAttribute('data-preview-fragment')).toBe('章节');
     expect(linkByText(fragment, 'Same').getAttribute('data-preview-fragment')).toBe('section');
+    expect(linkByText(fragment, 'Same').hasAttribute('data-preview-path')).toBe(false);
+    expect(linkByText(fragment, 'Sibling').hasAttribute('data-preview-fragment')).toBe(false);
+    for (const [text, anchor] of [['Chapter', '章节'], ['Start', '']]) {
+      const link = linkByText(fragment, text!);
+      expect(link.getAttribute('data-preview-path')).toBe('docs/next.md');
+      expect(link.getAttribute('data-preview-fragment')).toBe(anchor);
+      expect(link.hasAttribute('href')).toBe(false);
+    }
     for (const text of ['Outside', 'Absolute', 'Protocol relative', 'Encoded separator', 'Metadata']) {
       const link = linkByText(fragment, text);
       expect(link.matches('[href], [role="link"], [data-preview-path]')).toBe(false);
@@ -120,5 +129,25 @@ describe('workspace document previews', () => {
     expect(linkByText(doc, 'Jump inside').getAttribute('href')).toBe('about:srcdoc#section');
     expect(Array.from(doc.querySelectorAll('a[href]'), (link) => link.getAttribute('href'))).toEqual(['about:srcdoc#section']);
     expect(doc.querySelector('script, iframe, object, embed, form, base, link, meta[http-equiv="refresh"], [target], [onmouseover]')).toBeNull();
+  });
+
+  it('applies the HTML navigation and image rules to SVG XLink attributes', () => {
+    const doc = new DOMParser().parseFromString(createHtmlPreviewDocument(`
+      <h2 id="section">Section</h2>
+      <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10">
+        <a xlink:href="https://example.invalid/docs"><text>SVG external</text></a>
+        <a href="other.html" xlink:href="other.html"><text>SVG relative</text></a>
+        <a href="#section" xlink:href="#section"><text>SVG section</text></a>
+        <image id="remote-image" xlink:href="https://example.invalid/image.png"/>
+        <image id="embedded-image" xlink:href="${embeddedImage}"/>
+      </svg>`), 'text/html');
+    const xlink = 'http://www.w3.org/1999/xlink';
+    expect(linkByText(doc, 'SVG external').getAttributeNS(xlink, 'href')).toBeNull();
+    expect(linkByText(doc, 'SVG relative').getAttributeNS(xlink, 'href')).toBeNull();
+    expect(linkByText(doc, 'SVG relative').hasAttribute('href')).toBe(false);
+    expect(linkByText(doc, 'SVG section').getAttributeNS(xlink, 'href')).toBe('about:srcdoc#section');
+    expect(linkByText(doc, 'SVG section').getAttribute('href')).toBe('about:srcdoc#section');
+    expect(doc.getElementById('remote-image')?.getAttributeNS(xlink, 'href')).toBeNull();
+    expect(doc.getElementById('embedded-image')?.getAttributeNS(xlink, 'href')).toBe(embeddedImage);
   });
 });

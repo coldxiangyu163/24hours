@@ -340,6 +340,58 @@ describe('WorkspaceFilesPanel', () => {
     expect(get(entryId, 'docs/examples/example.txt').textContent).toBe('example.txt');
   });
 
+  it.each([true, false])('consumes a cross-file Markdown anchor after loading (anchor present: %s)', async (hasAnchor) => {
+    const source = 'README.md';
+    const target = 'docs/architecture-notes.md';
+    const anchor = 'remote-hosted-web-ui-opt-in';
+    const content = '# Architecture\n\n## Remote hosted Web UI (opt-in)';
+    const pending = Promise.withResolvers<WorkspaceFileContentResponse>();
+    list.mockImplementation(async (_workspace, { path: directory = '' }) => directory === 'docs'
+      ? listing(directory, [entry(target)])
+      : listing('', [entry(source), entry('docs', 'directory')]));
+    read.mockResolvedValueOnce(preview(source, `[Chapter](${target}#${anchor})\n\n${content}`))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(preview(target, content));
+    const scrollTo = vi.fn();
+    const scrollToDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo');
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: scrollTo });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(0, this.getAttribute('data-preview-anchor') === anchor ? 280 : 20, 300, 100);
+    });
+    try {
+      await render();
+      await click(entryId, source);
+      const link = get('workspace-file-markdown-preview').querySelector('a')!;
+      await act(async () => link.click());
+      expect(read.mock.calls.map(([, request]) => request.path)).toEqual([source, target]);
+      expect(query('workspace-file-markdown-preview')).toBeNull();
+      expect(scrollTo).not.toHaveBeenCalled();
+
+      await act(async () => pending.resolve(preview(target, hasAnchor ? content : '# Architecture')));
+      const scroller = get('workspace-file-markdown-preview');
+      expect(scroller.querySelector('h1')?.textContent).toBe('Architecture');
+      const expectedScrolls = hasAnchor ? 1 : 0;
+      expect(scrollTo).toHaveBeenCalledTimes(expectedScrolls);
+      if (hasAnchor) {
+        expect(scrollTo).toHaveBeenCalledWith({ top: 260, behavior: 'smooth' });
+        expect(scrollTo.mock.contexts[0]).toBe(scroller);
+      }
+
+      await click('workspace-file-refresh');
+      expect(get('workspace-file-markdown-preview').querySelector('h2')?.textContent).toBe('Remote hosted Web UI (opt-in)');
+      expect(scrollTo).toHaveBeenCalledTimes(expectedScrolls);
+      await click('workspace-file-show-source');
+      await click('workspace-file-show-preview');
+      expect(scrollTo).toHaveBeenCalledTimes(expectedScrolls);
+      await click('workspace-file-back');
+      await click(entryId, target);
+      expect(scrollTo).toHaveBeenCalledTimes(expectedScrolls);
+    } finally {
+      if (scrollToDescriptor) Object.defineProperty(HTMLElement.prototype, 'scrollTo', scrollToDescriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo');
+    }
+  });
+
   it.each([
     { path: 'large.md', first: '# First\n\n', rest: '## Last\n', testId: 'workspace-file-markdown-preview' },
     { path: 'large.html', first: '<h1>First</h1>', rest: '<h2>Last</h2>', testId: 'workspace-file-html-preview' },

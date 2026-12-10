@@ -28,7 +28,7 @@ function isEmbeddedImage(value: string): boolean {
 type MarkdownLink =
   | { kind: 'external'; href: string }
   | { kind: 'fragment'; fragment: string }
-  | { kind: 'workspace'; path: string };
+  | { kind: 'workspace'; path: string; fragment?: string };
 
 function resolveMarkdownLink(raw: string, filePath: string): MarkdownLink | undefined {
   const href = raw.trim();
@@ -61,10 +61,9 @@ function resolveMarkdownLink(raw: string, filePath: string): MarkdownLink | unde
     }
     const target = segments.join('/');
     const fragmentIndex = href.indexOf('#');
-    if (target === filePath && fragmentIndex !== -1) {
-      return { kind: 'fragment', fragment: decodeURIComponent(href.slice(fragmentIndex + 1)) };
-    }
-    return { kind: 'workspace', path: target };
+    const fragment = fragmentIndex === -1 ? undefined : decodeURIComponent(href.slice(fragmentIndex + 1));
+    if (target === filePath && fragment !== undefined) return { kind: 'fragment', fragment };
+    return { kind: 'workspace', path: target, fragment };
   } catch {
     return;
   }
@@ -119,7 +118,7 @@ export function createMarkdownPreview(content: string, filePath: string): Docume
       link.setAttribute('role', 'link');
       link.tabIndex = 0;
       if (target.kind === 'workspace') link.setAttribute('data-preview-path', target.path);
-      else link.setAttribute('data-preview-fragment', target.fragment);
+      if (target.fragment !== undefined) link.setAttribute('data-preview-fragment', target.fragment);
     }
   }
   for (const image of fragment.querySelectorAll('img[src]')) {
@@ -169,10 +168,12 @@ export function createHtmlPreviewDocument(content: string): string {
       if (value !== null && !isEmbeddedImage(value)) element.removeAttribute(name);
     }
   }
-  for (const element of root.querySelectorAll('[href], [xlink\\:href]')) {
-    for (const name of ['href', 'xlink:href']) {
-      const attribute = element.getAttributeNode(name);
-      if (!attribute) continue;
+  for (const element of root.querySelectorAll('*')) {
+    // Inspect the actual attributes, including SVG namespaced references, backwards for safe removal.
+    const attributes = element.attributes;
+    for (let index = attributes.length - 1; index >= 0; index -= 1) {
+      const attribute = attributes[index]!;
+      if (attribute.localName !== 'href' && attribute.name.toLowerCase() !== 'xlink:href') continue;
       const href = attribute.value.trim();
       if (element.localName === 'a' || element.localName === 'area') {
         // A srcdoc frame inherits the embedding document's base URL. Use its own URL for fragments.

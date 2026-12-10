@@ -18,12 +18,15 @@ function scrollToFragment(scroller: HTMLDivElement, fragment: string): void {
   scroller.scrollTo({ top, behavior });
 }
 
-export function WorkspaceMarkdownPreview({ content, path, onOpenPath }: {
+export function WorkspaceMarkdownPreview({ content, path, pendingFragment, onOpenPath, onFragmentConsumed }: {
   content: string;
   path: string;
-  onOpenPath: (path: string) => void;
+  pendingFragment?: string;
+  onOpenPath: (path: string, fragment?: string) => void;
+  onFragmentConsumed: (path: string, fragment: string) => void;
 }) {
   const { t } = useI18n();
+  const scrollerRef = useRef<HTMLDivElement>(null);
   const documentRef = useRef<HTMLElement>(null);
   const errorMessage = t('panes.files.previewError');
 
@@ -40,18 +43,27 @@ export function WorkspaceMarkdownPreview({ content, path, onOpenPath }: {
     }
   }, [content, path, errorMessage]);
 
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    if (pendingFragment === undefined || !scroller) return;
+    scrollToFragment(scroller, pendingFragment);
+    onFragmentConsumed(path, pendingFragment);
+  }, [path, pendingFragment, onFragmentConsumed]);
+
   const followLink = (event: MouseEvent<HTMLDivElement> | KeyboardEvent<HTMLDivElement>) => {
     if (!(event.target instanceof Element)) return;
     const link = event.target.closest('a[data-preview-path], a[data-preview-fragment]');
     if (!link || !event.currentTarget.contains(link)) return;
     event.preventDefault();
+    const targetPath = link.getAttribute('data-preview-path');
     const fragment = link.getAttribute('data-preview-fragment');
-    if (fragment !== null) scrollToFragment(event.currentTarget, fragment);
-    else onOpenPath(link.getAttribute('data-preview-path')!);
+    if (targetPath !== null) onOpenPath(targetPath, fragment ?? undefined);
+    else if (fragment !== null) scrollToFragment(event.currentTarget, fragment);
   };
 
   return (
     <div
+      ref={scrollerRef}
       data-testid="workspace-file-markdown-preview"
       role="region"
       aria-label={t('panes.files.markdownPreview')}
