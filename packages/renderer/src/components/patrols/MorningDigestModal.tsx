@@ -20,6 +20,7 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { CopyButton } from '../common/CopyButton';
 import { ModalShell } from '../common/ModalShell';
+import { Button } from '../ui/button';
 
 const DIGEST_WINDOW_OPTIONS = [6, 12, 24, 72] as const;
 
@@ -145,17 +146,18 @@ export function MorningDigestModal({
             {t('patrols.digest.subtitle', { workspace: workspace.name, hours: sinceHours })}
           </p>
         </div>
-        <button
+        <Button
           ref={closeButtonRef}
-          type="button"
+          variant="secondary"
+          size="sm"
+          iconOnly
           data-testid="digest-close-button"
           disabled={sending}
           onClick={onClose}
           aria-label={t('patrols.digest.closeAria')}
-          className="focus-ring shrink-0 cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
         >
-          <X className="h-4 w-4" />
-        </button>
+          <X />
+        </Button>
       </div>
 
       {/* Controls: Time Window + Refresh + Copy + Optional Webhook Push */}
@@ -185,17 +187,19 @@ export function MorningDigestModal({
               </button>
             );
           })}
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
+            iconOnly
             data-testid="digest-refresh-button"
             disabled={loading || sending}
             onClick={() => void fetchDigest(sinceHours)}
             title={t('patrols.digest.refresh')}
             aria-label={t('patrols.digest.refresh')}
-            className="focus-ring ml-1 inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 text-[0.6875rem] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            className="ml-1"
           >
-            <RotateCw className={`h-3 w-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
-          </button>
+            <RotateCw className={loading ? 'animate-spin motion-reduce:animate-none' : undefined} />
+          </Button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -212,24 +216,24 @@ export function MorningDigestModal({
             }
           />
           {digest && digest.enabledWebhookCount > 0 && (
-            <button
-              type="button"
+            <Button
+              variant="tinted"
+              size="sm"
               data-testid="digest-send-webhook-button"
               disabled={sending || loading}
               onClick={() => void handleSendWebhook()}
-              className="focus-ring inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {sending ? (
-                <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
+                <Loader2 className="animate-spin motion-reduce:animate-none" />
               ) : (
-                <Send className="h-3 w-3" />
+                <Send />
               )}
               <span>
                 {sending
                   ? t('patrols.digest.sendingWebhook')
                   : t('patrols.digest.sendWebhook', { count: digest.enabledWebhookCount })}
               </span>
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -381,17 +385,17 @@ export function MorningDigestModal({
                         )}
                       </div>
                       {onOpenTask && (
-                        <button
-                          type="button"
+                        <Button
+                          variant="secondary"
+                          size="sm"
                           onClick={() => {
                             onOpenTask(task.id);
                             onClose();
                           }}
-                          className="focus-ring inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
                           <span>{t('patrols.digest.openTask')}</span>
-                          <ArrowUpRight className="h-3 w-3" />
-                        </button>
+                          <ArrowUpRight />
+                        </Button>
                       )}
                     </li>
                   ))}

@@ -2,6 +2,7 @@ import { FolderSync, LoaderCircle } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { BrandIcon } from '../common/BrandIcon';
+import { Button } from '../ui/button';
 import { WorkspaceCreatorForm } from './NewWorkspaceModal';
 
 export function WorkspaceLanding() {
@@ -30,12 +31,12 @@ export function WorkspaceLanding() {
           <p className="mt-1 text-sm text-[var(--text-secondary)]">{t(error ?? 'workspaceLoad.selectAgain')}</p>
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
-          <button type="button" onClick={() => void fetchWorkspaces()} className="focus-ring rounded-md bg-[var(--accent)] px-3 py-2 text-xs font-medium text-white">
+          <Button variant="tinted" size="lg" onClick={() => void fetchWorkspaces()}>
             {t('workspaceLoad.retry')}
-          </button>
-          <button type="button" onClick={() => openSettingsTab('daemon')} className="focus-ring rounded-md border border-[var(--border-default)] px-3 py-2 text-xs font-medium hover:bg-[var(--bg-elevated)]">
+          </Button>
+          <Button variant="secondary" size="lg" onClick={() => openSettingsTab('daemon')}>
             {t('workspaceLoad.settings')}
-          </button>
+          </Button>
         </div>
       </section>
     );

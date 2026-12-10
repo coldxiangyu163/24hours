@@ -22,6 +22,7 @@ import { wsClient } from '../../api/ws';
 import { useI18n, type Locale } from '../../i18n';
 import { formatRelativeTime, shortSha } from '../../utils/format';
 import { CopyButton } from '../common/CopyButton';
+import { Button } from '../ui/button';
 import {
   COMPANION_AUTO_REFRESH_COALESCE_MS,
   COMPANION_AUTO_REFRESH_THROTTLE_MS,
@@ -31,8 +32,6 @@ import { GitDiffFileList } from './GitDiffFileList';
 
 const FOCUS =
   'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)]';
-const ACTION = `inline-flex min-h-7 cursor-pointer items-center justify-center rounded-md px-1.5 font-medium text-[var(--text-secondary)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS}`;
-const ICON_ACTION = `${ACTION} min-w-7 shrink-0 max-lg:min-h-[44px] max-lg:min-w-[44px]`;
 export const COMPANION_SUBHEADER_STRIP_CLASS =
   'flex min-h-8 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/50 px-3 py-0.5 text-[0.6875rem] max-lg:min-h-[55px] max-lg:py-[2px] max-sm:px-2';
 
@@ -721,20 +720,21 @@ function WorkspaceCommitsScope({
           </div>
 
           {!selectedCommit && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnly
               data-testid="commits-refresh-btn"
               disabled={listLoading}
               onClick={handleRefreshList}
               title={t('panes.commits.refreshTitle')}
               aria-label={t('panes.commits.refreshTitle')}
-              className={`inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50 max-lg:min-h-[44px] max-lg:min-w-[44px] ${FOCUS}`}
             >
               <RefreshCw
-                className={`h-3 w-3 ${listLoading ? 'animate-spin motion-reduce:animate-none' : ''}`}
+                className={listLoading ? 'animate-spin motion-reduce:animate-none' : undefined}
                 aria-hidden="true"
               />
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -765,14 +765,15 @@ function WorkspaceCommitsScope({
               className="rounded-lg border border-rose-500/25 bg-rose-500/[0.06] px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300"
             >
               <p role="alert">{listError}</p>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="md"
                 data-testid="workspace-commits-retry"
                 onClick={handleRefreshList}
-                className={`${ACTION} mt-2 border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.6875rem] text-[var(--text-primary)]`}
+                className="mt-2"
               >
                 {t('panes.commits.retry')}
-              </button>
+              </Button>
             </div>
           ) : commits.length === 0 ? (
             <div
@@ -899,7 +900,7 @@ function WorkspaceCommitsScope({
                         <CopyButton
                           text={commit.sha}
                           iconOnly
-                          variant="ghost"
+                          variant="secondary"
                           size="xs"
                           label={t('panes.commits.copySha')}
                           copiedLabel={t('panes.commits.copiedSha')}
@@ -925,20 +926,21 @@ function WorkspaceCommitsScope({
 
               {commitsMeta?.hasMore && (
                 <div className="pt-1">
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="lg"
                     data-testid="commits-load-more"
                     disabled={listLoading || loadingMore}
                     onClick={handleLoadMore}
-                    className={`flex min-h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 max-lg:min-h-[44px] ${FOCUS}`}
+                    className="w-full"
                   >
                     {loadingMore && (
-                      <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                      <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                     )}
                     <span>
                       {loadingMore ? t('panes.commits.loadingMore') : t('panes.commits.loadMore')}
                     </span>
-                  </button>
+                  </Button>
                 </div>
               )}
             </div>
@@ -954,18 +956,18 @@ function WorkspaceCommitsScope({
         >
           {/* Detail Top Bar */}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
-            <button
+            <Button
               ref={backBtnRef}
-              type="button"
+              variant="secondary"
+              size="md"
               data-testid="commit-detail-back"
               aria-label={t('panes.commits.back')}
               title={t('panes.commits.back')}
               onClick={closeDetail}
-              className={`${ACTION} gap-1 px-2 text-[0.6875rem] max-lg:min-h-[44px]`}
             >
-              <ArrowLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <ArrowLeft aria-hidden="true" />
               <span>{t('panes.commits.backShort')}</span>
-            </button>
+            </Button>
 
             <div className="flex shrink-0 items-center gap-1">
               <CopyButton
@@ -978,20 +980,21 @@ function WorkspaceCommitsScope({
                 size="xs"
                 className="font-mono-code"
               />
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="md"
+                iconOnly
                 data-testid="commit-detail-refresh"
                 disabled={detailLoading}
                 onClick={() => void loadCommitDetail(selectedCommit)}
                 title={t('panes.commits.refreshDetail')}
                 aria-label={t('panes.commits.refreshDetail')}
-                className={`${ICON_ACTION} min-h-6 min-w-6`}
               >
                 <RefreshCw
-                  className={`h-3 w-3 ${detailLoading ? 'animate-spin motion-reduce:animate-none' : ''}`}
+                  className={detailLoading ? 'animate-spin motion-reduce:animate-none' : undefined}
                   aria-hidden="true"
                 />
-              </button>
+              </Button>
             </div>
           </div>
 
@@ -1110,16 +1113,16 @@ function WorkspaceCommitsScope({
                           <WrapText className="h-3 w-3 shrink-0" aria-hidden="true" />
                           <span>{t('panes.changes.wrapLines')}</span>
                         </button>
-                        <button
-                          type="button"
+                        <Button
+                          variant="secondary"
+                          size="sm"
                           data-testid="commit-expand-all-toggle"
                           onClick={handleToggleAllCommitFiles}
-                          className="inline-flex h-5 cursor-pointer items-center rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                           {allCommitFilesExpanded
                             ? t('panes.changes.collapseAll')
                             : t('panes.changes.expandAll')}
-                        </button>
+                        </Button>
                       </>
                     )}
                   </div>
@@ -1143,14 +1146,15 @@ function WorkspaceCommitsScope({
                   className="rounded-lg border border-rose-500/25 bg-rose-500/[0.06] px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300"
                 >
                   <p role="alert">{detailError}</p>
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="md"
                     data-testid="commit-detail-retry"
                     onClick={() => void loadCommitDetail(selectedCommit)}
-                    className={`${ACTION} mt-2 border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.6875rem] text-[var(--text-primary)]`}
+                    className="mt-2"
                   >
                     {t('panes.commits.retry')}
-                  </button>
+                  </Button>
                 </div>
               ) : detail ? (
                 <div className="space-y-2">

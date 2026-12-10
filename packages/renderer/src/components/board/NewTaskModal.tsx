@@ -27,6 +27,7 @@ import {
 } from '../../utils/nativeAttachments';
 import { ModalShell } from '../common/ModalShell';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
+import { Button } from '../ui/button';
 import {
   BatchTaskChecklistView,
   createBatchTaskRows,
@@ -399,15 +400,16 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               {t('board.newTask')}
             </h3>
           </div>
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="lg"
+            iconOnly
             disabled={submitting}
             onClick={closeModal}
             aria-label={t('board.newTaskModal.closeAria')}
-            className="focus-ring inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
-            <X className="h-4 w-4" />
-          </button>
+            <X />
+          </Button>
         </header>
 
         {batchRows ? (
@@ -468,7 +470,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 aria-invalid={missingContent || undefined}
                 aria-describedby={missingContent ? 'new-task-content-error' : 'new-task-desc-hint'}
                 placeholder={t('board.newTaskModal.descPlaceholder')}
-                className="focus-ring mt-1.5 block w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-[0.8125rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
+                className="focus-ring-inset mt-1.5 block w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-[0.8125rem] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
               />
               {missingContent ? (
                 <p id="new-task-content-error" role="alert" className="mt-1 text-xs text-rose-700 dark:text-rose-300">
@@ -487,20 +489,20 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   <span className="text-[var(--text-secondary)]">
                     {t('board.batchCreate.detectedLines', { count: parsedMultiLines.length })}
                   </span>
-                  <button
-                    type="button"
+                  <Button
+                    variant="tinted"
+                    size="sm"
                     data-testid="new-task-batch-preview-toggle"
                     onClick={() => {
                       setBatchRows(createBatchTaskRows(parsedMultiLines));
                       setError(null);
                     }}
-                    className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--bg-surface)] px-2 py-1 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-soft)]"
                   >
-                    <ListChecks className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <ListChecks aria-hidden="true" />
                     <span>
                       {t('board.batchCreate.previewAsBatch', { count: parsedMultiLines.length })}
                     </span>
-                  </button>
+                  </Button>
                 </div>
               )}
             </div>
@@ -581,7 +583,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                       onPaste={handleTitlePaste}
                       placeholder={t('board.newTaskModal.titlePlaceholder')}
                       aria-describedby="new-task-title-hint"
-                      className="focus-ring mt-1 block h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition placeholder:font-normal placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
+                      className="focus-ring-inset mt-1 block h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition placeholder:font-normal placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
                     />
                     <p id="new-task-title-hint" className="mt-1 text-xs text-[var(--text-muted)]">
                       {t('board.newTaskModal.titleHint')}
@@ -613,7 +615,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                         onChange={(e) => setLabelsInput(e.target.value)}
                         placeholder={t('board.newTaskModal.labelsPlaceholder')}
                         aria-label={t('board.field.labels')}
-                        className="focus-ring h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
+                        className="focus-ring-inset h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
                       />
                     </div>
 
@@ -628,7 +630,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                         onChange={(e) => setBranchName(e.target.value)}
                         placeholder={t('board.newTaskModal.branchPlaceholder')}
                         aria-label={t('board.newTaskModal.branchAria')}
-                        className="focus-ring font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
+                        className="focus-ring-inset font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
                       />
                     </div>
 
@@ -712,18 +714,19 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               </span>
             )}
             <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="lg"
                 data-testid="create-task-cancel"
                 disabled={submitting}
                 onClick={closeModal}
-                className="focus-ring min-h-9 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
                 {t('common.cancel')}
-              </button>
+              </Button>
               {target && (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="lg"
                   data-testid="create-task-queue-only"
                   disabled={submitting || uploadingAttachments || !selectedWorkspace}
                   title={
@@ -734,22 +737,19 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   onClick={() => {
                     void submitTask('none');
                   }}
-                  className="focus-ring min-h-9 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {t('board.newTaskModal.queueOnly')}
-                </button>
+                </Button>
               )}
-              <button
+              <Button
+                variant="tinted"
+                size="lg"
                 type="submit"
                 data-testid="create-task-submit"
                 disabled={submitting || uploadingAttachments || !selectedWorkspace}
                 aria-busy={submitting || uploadingAttachments || undefined}
                 title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
-                className={`focus-ring group/task-submit inline-flex min-h-9 items-center gap-2 rounded-md border px-3.5 py-1 text-xs font-semibold enabled:hover:brightness-110 disabled:opacity-60 ${
-                  !submitting && (!selectedWorkspace || uploadingAttachments)
-                    ? 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] forced-colors:border-[GrayText] forced-colors:text-[GrayText]'
-                    : `border-transparent bg-[var(--accent)] text-white forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] ${submitting ? 'cursor-wait' : 'cursor-pointer'}`
-                }`}
+                className="group/task-submit"
               >
                 <span>
                   {submitLabel}
@@ -759,7 +759,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                     {submitShortcut}
                   </kbd>
                 )}
-              </button>
+              </Button>
             </div>
           </footer>
         </form>

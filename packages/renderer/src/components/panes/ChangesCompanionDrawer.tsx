@@ -36,6 +36,7 @@ import {
 import { shortSha } from '../../utils/format';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { MergeGateCard } from '../board/MergeGateCard';
+import { Button } from '../ui/button';
 import {
   COMPANION_AUTO_REFRESH_COALESCE_MS,
   COMPANION_AUTO_REFRESH_THROTTLE_MS,
@@ -122,8 +123,6 @@ const CHANGES_REVIEW_TABS = [
   { id: 'commits', testId: 'changes-tab-commits', label: 'panes.commits.tab', icon: GitCommitHorizontal },
   { id: 'gate', testId: 'changes-tab-task-gate', label: 'panes.changes.tabTaskGate', icon: GitMerge },
 ] as const;
-
-const HEADER_ACTION_CLASS = 'focus-ring inline-flex size-6 items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:min-h-[44px] max-lg:min-w-[44px]';
 
 export interface ChangesCompanionDrawerProps {
   workspaceId?: string;
@@ -766,30 +765,33 @@ export function ChangesCompanionDrawer({
               ))}
             </div>
 
-            <div className="flex min-w-[3.125rem] shrink-0 items-center justify-end gap-0.5 max-lg:min-w-[calc(88px+0.125rem)]">
+            {/* 预留两个图标按钮的宽度，切换页签时右侧不跳动；触屏时按钮放大到 44 */}
+            <div className="flex min-w-[3.125rem] shrink-0 items-center justify-end gap-0.5 pointer-coarse:min-w-[calc(88px+0.125rem)]">
               {activeTab === 'changes' && (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  iconOnly
                   data-testid="changes-refresh-btn"
                   disabled={loading}
                   onClick={() => void loadChanges()}
                   title={t('panes.changes.refreshTitle')}
                   aria-label={t('panes.changes.refreshTitle')}
-                  className={`${HEADER_ACTION_CLASS} disabled:opacity-50`}
                 >
-                  <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
-                </button>
+                  <RefreshCw className={loading ? 'animate-spin motion-reduce:animate-none' : undefined} />
+                </Button>
               )}
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
+                iconOnly
                 data-testid="changes-close-btn"
                 onClick={() => setChangesDrawerOpen(false)}
                 title={t('panes.changes.closeTitle')}
                 aria-label={t('panes.changes.closeTitle')}
-                className={HEADER_ACTION_CLASS}
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
+                <X />
+              </Button>
             </div>
           </header>
 
@@ -845,16 +847,16 @@ export function ChangesCompanionDrawer({
                       <WrapText className="h-3 w-3 shrink-0" aria-hidden="true" />
                       <span>{t('panes.changes.wrapLines')}</span>
                     </button>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       data-testid="changes-expand-all-toggle"
                       onClick={handleToggleAllChangesFiles}
-                      className="focus-ring inline-flex h-5 cursor-pointer items-center whitespace-nowrap rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:h-auto max-lg:min-h-[44px]"
                     >
                       {allChangesExpanded
                         ? t('panes.changes.collapseAll')
                         : t('panes.changes.expandAll')}
-                    </button>
+                    </Button>
                   </div>
                 )}
               </div>
@@ -988,13 +990,14 @@ export function ChangesCompanionDrawer({
                     <p className="mt-1 max-w-[260px] text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
                       {t('panes.changes.noTasksDesc')}
                     </p>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       onClick={() => setActiveView('board')}
-                      className="mt-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                      className="mt-3"
                     >
                       {t('panes.changes.openBoard')}
-                    </button>
+                    </Button>
                   </div>
                 </>
               )}

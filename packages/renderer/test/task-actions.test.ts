@@ -1577,11 +1577,11 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     await click(`task-cancel-merge-${lowReady.id}`);
     expect(byId(`task-jump-pane-${lowReady.id}`)).toBeTruthy();
 
-    // Open TaskDetailDrawer and verify drawer TaskActionsMenu retains desktop size-7 + coarse-pointer 44x44px hit target
+    // Open TaskDetailDrawer and verify drawer TaskActionsMenu is a md secondary icon button (28px; Button enlarges coarse-pointer hit targets to 44px)
     await click(`task-card-${lowReady.id}`);
     const drawerOverflow = byId('drawer-overflow-menu');
-    expect(drawerOverflow.className).toContain('size-7');
-    expect(drawerOverflow.className).toContain('pointer-coarse:size-11');
+    expect(drawerOverflow.getAttribute('data-variant')).toBe('secondary');
+    expect(drawerOverflow.getAttribute('data-size')).toBe('md');
   });
 });
 

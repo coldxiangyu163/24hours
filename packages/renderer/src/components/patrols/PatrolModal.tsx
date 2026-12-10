@@ -27,6 +27,7 @@ import { formatInterval, formatPaneWithRole, getPatrolKindLabel } from '../../ut
 import { ModalShell } from '../common/ModalShell';
 import { Switch } from '../common/Switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { Button } from '../ui/button';
 
 interface PatrolModalProps {
   open: boolean;
@@ -433,15 +434,16 @@ function PatrolForm({
             {editingPatrol ? t('patrols.modal.editTitle') : t('patrols.modal.newTitle')}
           </h3>
         </div>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
+          iconOnly
           disabled={submitting}
           onClick={requestCloseForm}
           aria-label={t('patrols.modal.closeAria')}
-          className="focus-ring shrink-0 cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
         >
-          <X className="h-4 w-4" />
-        </button>
+          <X />
+        </Button>
       </div>
 
       <form ref={formRef} onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-col">
@@ -889,22 +891,23 @@ function PatrolForm({
 
           {/* Footer Actions */}
           <div className="flex flex-wrap justify-end gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="lg"
               data-testid="patrol-cancel-button"
               disabled={submitting}
               onClick={requestCloseForm}
-              className="focus-ring inline-flex h-8 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
               {t('patrols.modal.cancel')}
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="tinted"
+              size="lg"
               data-testid="patrol-submit-button"
               disabled={submitting}
-              className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus />
               <span>
                 {submitting
                   ? t('patrols.modal.saving')
@@ -912,7 +915,7 @@ function PatrolForm({
                     ? t('patrols.modal.savePatrol')
                     : t('patrols.modal.createPatrol')}
               </span>
-            </button>
+            </Button>
           </div>
         </div>
       </form>

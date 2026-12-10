@@ -2,6 +2,7 @@ import { useRef, type ReactNode } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { ModalShell } from '../common/ModalShell';
+import { Button } from '../ui/button';
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -74,15 +75,16 @@ export function ConfirmDialog({
             {title}
           </h3>
         </div>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
+          iconOnly
           disabled={busy}
           onClick={onCancel}
           aria-label={t('confirm.closeAria')}
-          className="focus-ring rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:opacity-50"
         >
-          <X className="h-4 w-4" />
-        </button>
+          <X />
+        </Button>
       </div>
 
       <p
@@ -105,29 +107,25 @@ export function ConfirmDialog({
       )}
 
       <div className="mt-5 flex items-center justify-end gap-2">
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="lg"
           ref={cancelRef}
           data-testid="confirm-dialog-cancel"
           disabled={busy}
           onClick={onCancel}
-          className="focus-ring inline-flex h-8 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
         >
           {resolvedCancelLabel}
-        </button>
-        <button
-          type="button"
+        </Button>
+        <Button
+          variant={destructive ? 'danger' : 'tinted'}
+          size="lg"
           data-testid="confirm-dialog-confirm"
           disabled={busy}
           onClick={() => void onConfirm()}
-          className={`focus-ring inline-flex h-8 cursor-pointer items-center rounded-md px-3.5 text-xs font-semibold text-white transition disabled:opacity-50 ${
-            destructive
-              ? 'bg-rose-700 hover:brightness-110'
-              : 'bg-[var(--accent)] hover:brightness-110'
-          }`}
         >
           {busy ? t('confirm.working') : resolvedConfirmLabel}
-        </button>
+        </Button>
       </div>
     </ModalShell>
   );

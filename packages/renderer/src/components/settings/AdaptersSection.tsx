@@ -346,7 +346,7 @@ function AdapterRow({
                   <CopyButton
                     text={installCommand}
                     size="xs"
-                    variant="ghost"
+                    variant="secondary"
                     data-testid={`adapter-install-copy-${adapter.id}`}
                     className="h-auto min-h-11 min-w-11 justify-center px-3 sm:min-h-7 sm:min-w-7 sm:px-2 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
                   />

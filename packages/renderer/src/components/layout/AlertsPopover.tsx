@@ -9,6 +9,7 @@ import {
 } from '../../store/appStore';
 import { formatRelativeTime } from '../../utils/format';
 import { getFocusableElements, useOverlayLayer } from '../common/overlayStack';
+import { Button } from '../ui/button';
 
 type AlertFilterMode = 'all' | 'unread';
 type AlertsCloseReason = 'dismiss' | 'navigate' | 'outside';
@@ -195,8 +196,9 @@ function AlertsPopoverContent({
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {unackedCount > 0 && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               data-testid="alerts-ack-all"
               onClick={() => {
                 popoverRef.current
@@ -204,21 +206,21 @@ function AlertsPopoverContent({
                   ?.focus({ preventScroll: true });
                 void ackAllAlerts();
               }}
-              className="focus-ring inline-flex items-center gap-1 rounded px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
-              <CheckCheck className="h-3 w-3" />
+              <CheckCheck />
               <span>{t('alerts.ackAll')}</span>
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
+            iconOnly
             data-testid="alerts-close-button"
             onClick={() => closePopover('dismiss')}
             aria-label={t('alerts.closeAria')}
-            className="focus-ring rounded p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
           >
-            <X className="h-3.5 w-3.5" />
-          </button>
+            <X />
+          </Button>
         </div>
       </div>
 
@@ -371,14 +373,15 @@ function AlertsPopoverContent({
                     </button>
                   )}
                   {!alert.acknowledged && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       onClick={() => void ackAlert(alert.id, alert.workspaceId)}
-                      className="focus-ring ml-auto inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[0.6875rem] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                      className="ml-auto"
                     >
-                      <Check className="h-3 w-3" />
+                      <Check />
                       <span>{t('alerts.ack')}</span>
-                    </button>
+                    </Button>
                   )}
                 </div>
               </div>

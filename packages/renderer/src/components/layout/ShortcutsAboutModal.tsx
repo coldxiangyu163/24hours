@@ -18,6 +18,7 @@ import { isImeComposingEvent } from '../../utils/shortcuts';
 import { BrandIcon } from '../common/BrandIcon';
 import { ModalShell } from '../common/ModalShell';
 import { buildWorkspaceTabs, loadWorkspaceTabOrder } from '../panes/splitLayout';
+import { Button } from '../ui/button';
 
 export interface ShortcutRow {
   id: ShortcutActionId;
@@ -250,16 +251,17 @@ export function ShortcutsAboutModal({
           </div>
         </div>
 
-        <button
+        <Button
           ref={closeBtnRef}
-          type="button"
+          variant="secondary"
+          size="sm"
+          iconOnly
           data-testid="shortcuts-about-close"
           onClick={close}
           aria-label={t('shortcuts.closeAria')}
-          className="focus-ring shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
-          <X className="h-4 w-4" />
-        </button>
+          <X />
+        </Button>
       </div>
 
       {/* Grouped Shortcut Reference */}
@@ -317,18 +319,18 @@ export function ShortcutsAboutModal({
           {isElectron ? t('shortcuts.footerElectron') : t('shortcuts.footerBrowser')}
         </span>
         <div className="ml-auto flex shrink-0 items-center gap-3">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             data-testid="shortcuts-customize-button"
             onClick={() => {
               close();
               openSettingsTab('shortcuts');
             }}
-            className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:bg-[var(--bg-hover)] hover:underline"
           >
-            <SlidersHorizontal className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <SlidersHorizontal aria-hidden="true" />
             <span>{t('shortcuts.customize')}</span>
-          </button>
+          </Button>
           <span className="inline-flex shrink-0 items-center gap-1">
             <kbd className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
               Esc

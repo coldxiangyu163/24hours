@@ -1,4 +1,4 @@
-import { memo, useState, type DragEvent } from 'react';
+import { memo, useState, type DragEvent, type MouseEvent } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -42,6 +42,7 @@ import {
   PANE_STATUS_META,
   shortSha,
 } from '../../utils/format';
+import { Button } from '../ui/button';
 import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
 import { TaskPrBadge } from './TaskPrBadge';
 
@@ -740,8 +741,17 @@ export const TaskCard = memo(function TaskCard({
     </span>
   ) : null;
 
-  const routineGhostCtaClass =
-    'inline-flex h-6 min-w-0 max-w-full -ml-1.5 cursor-pointer items-center gap-1.5 rounded-md border border-transparent bg-transparent px-1.5 text-left text-[0.71875rem] font-medium text-[var(--text-muted)] transition-[color,background-color,border-color] duration-150 group-hover:border-[var(--border-subtle)] group-hover:bg-[var(--bg-elevated)]/65 group-hover:text-[var(--text-primary)] group-focus-within:border-[var(--border-subtle)] group-focus-within:bg-[var(--bg-elevated)]/65 group-focus-within:text-[var(--text-primary)] hover:!border-[var(--border-default)] hover:!bg-[var(--bg-hover)]/85 hover:!text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:ml-0 pointer-coarse:min-h-9 pointer-coarse:border-[var(--border-subtle)] pointer-coarse:bg-[var(--bg-elevated)]/60 pointer-coarse:px-2.5 pointer-coarse:text-[var(--text-primary)] forced-colors:border-[ButtonText]';
+  // 透明底按钮向左抵消内边距，让文字和卡片内容左对齐
+  const routineCtaPlacement = 'min-w-0 max-w-full -ml-2';
+  const quickAdvisorProps = {
+    'data-testid': `task-quick-advisor-${task.id}`,
+    'data-advisor-working': advisorWorking ? 'true' : 'false',
+    title: advisorWorking ? t('board.card.askAdvisorWorkingTitle') : t('board.card.askAdvisorTitle'),
+    onClick: (e: MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      onQuickAdvisor?.(task);
+    },
+  };
 
   return (
     <div
@@ -975,8 +985,9 @@ export const TaskCard = memo(function TaskCard({
             <div className="flex flex-nowrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 items-center gap-1">
                 {showQuickDispatch && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     data-testid={`task-quick-dispatch-${task.id}`}
                     disabled={!hasDevPane || handoffPending}
                     aria-busy={handoffPending}
@@ -989,20 +1000,21 @@ export const TaskCard = memo(function TaskCard({
                       e.stopPropagation();
                       onQuickDispatch?.(task);
                     }}
-                    className={routineGhostCtaClass}
+                    className={routineCtaPlacement}
                   >
-                    <Send className="h-3 w-3 shrink-0 text-[var(--accent-fg)]/85" aria-hidden="true" />
+                    <Send aria-hidden="true" />
                     <span className="truncate">
                       {handoffPending
                         ? t('board.card.handoffPending')
                         : dispatchTargetName ? t('board.card.dispatchTo', { name: dispatchTargetName }) : t('board.card.dispatch')}
                     </span>
-                  </button>
+                  </Button>
                 )}
 
                 {showQuickReview && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     data-testid={`task-quick-review-${task.id}`}
                     disabled={!hasReviewPane || handoffPending}
                     aria-busy={handoffPending}
@@ -1013,64 +1025,53 @@ export const TaskCard = memo(function TaskCard({
                       e.stopPropagation();
                       onQuickReview?.(task);
                     }}
-                    className={routineGhostCtaClass}
+                    className={routineCtaPlacement}
                   >
-                    <ArrowRight className="h-3 w-3 shrink-0 text-amber-600/85 dark:text-amber-400/85" aria-hidden="true" />
+                    <ArrowRight aria-hidden="true" />
                     <span className="truncate">{t(handoffPending ? 'board.card.handoffPending' : 'board.card.sendToReview')}</span>
-                  </button>
+                  </Button>
                 )}
 
-                {showQuickAdvisor && (
+                {showQuickAdvisor && (advisorWorking ? (
+                  <Button variant="secondary" size="sm" className={routineCtaPlacement} {...quickAdvisorProps}>
+                    <Compass aria-hidden="true" />
+                    <span className="truncate">{t('board.card.askAdvisor')}</span>
+                  </Button>
+                ) : (
+                  // 顾问空闲时用玫红底提示升级任务待请示，属于状态色，不走 Button 档位
                   <button
                     type="button"
-                    data-testid={`task-quick-advisor-${task.id}`}
-                    data-advisor-working={advisorWorking ? 'true' : 'false'}
-                    title={
-                      advisorWorking
-                        ? t('board.card.askAdvisorWorkingTitle')
-                        : t('board.card.askAdvisorTitle')
-                    }
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onQuickAdvisor?.(task);
-                    }}
-                    className={
-                      advisorWorking
-                        ? routineGhostCtaClass
-                        : 'inline-flex h-6.5 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-rose-500/25 bg-rose-500/[0.08] px-2.5 text-left text-[0.71875rem] font-medium text-rose-700 transition-[background-color,border-color,color] hover:border-rose-500/40 hover:bg-rose-500/[0.14] dark:border-rose-400/25 dark:bg-rose-400/[0.09] dark:text-rose-300 dark:hover:bg-rose-400/[0.16] forced-colors:border-[ButtonText]'
-                    }
+                    {...quickAdvisorProps}
+                    className="inline-flex h-6.5 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-rose-500/25 bg-rose-500/[0.08] px-2.5 text-left text-[0.71875rem] font-medium text-rose-700 transition-[background-color,border-color,color] hover:border-rose-500/40 hover:bg-rose-500/[0.14] dark:border-rose-400/25 dark:bg-rose-400/[0.09] dark:text-rose-300 dark:hover:bg-rose-400/[0.16] forced-colors:border-[ButtonText]"
                   >
-                    <Compass
-                      className={`h-3 w-3 shrink-0 ${
-                        advisorWorking ? 'text-[var(--text-muted)]' : ''
-                      }`}
-                      aria-hidden="true"
-                    />
+                    <Compass className="h-3 w-3 shrink-0" aria-hidden="true" />
                     <span className="truncate">{t('board.card.askAdvisor')}</span>
                   </button>
-                )}
+                ))}
 
                 {showQuickVerdict && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     data-testid={`task-quick-verdict-${task.id}`}
                     title={t('board.card.recordVerdictTitle')}
                     onClick={(e) => {
                       e.stopPropagation();
                       onQuickVerdict?.(task);
                     }}
-                    className={routineGhostCtaClass}
+                    className={routineCtaPlacement}
                   >
-                    <ClipboardCheck className="h-3 w-3 shrink-0 text-amber-600/85 dark:text-amber-400/85" aria-hidden="true" />
+                    <ClipboardCheck aria-hidden="true" />
                     <span className="truncate">{t('board.card.recordVerdict')}</span>
-                  </button>
+                  </Button>
                 )}
 
                 {showQuickMerge &&
                   (mergePhase.kind === 'confirming' || mergePhase.kind === 'merging' ? (
                     <div className="flex w-full min-w-0 flex-wrap items-center gap-1">
-                      <button
-                        type="button"
+                      <Button
+                        variant="tinted"
+                        size="sm"
                         data-testid={`task-confirm-merge-${task.id}`}
                         disabled={mergePhase.kind === 'merging'}
                         title={mergePhase.preview.recommendedCommitMessage || undefined}
@@ -1078,12 +1079,12 @@ export const TaskCard = memo(function TaskCard({
                           e.stopPropagation();
                           void handleConfirmInlineMerge(mergePhase.preview);
                         }}
-                        className="inline-flex min-h-6.5 max-w-full cursor-pointer items-center gap-1 rounded-md bg-[var(--accent)] px-2 py-0.5 text-left text-[0.6875rem] font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:opacity-60 forced-colors:border forced-colors:border-[ButtonText]"
+                        className="max-w-full"
                       >
                         {mergePhase.kind === 'merging' ? (
-                          <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" aria-hidden="true" />
+                          <Loader2 className="animate-spin" aria-hidden="true" />
                         ) : (
-                          <Check className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                          <Check aria-hidden="true" />
                         )}
                         <span className="tabular-nums whitespace-nowrap">
                           {mergePhase.kind === 'merging'
@@ -1092,9 +1093,11 @@ export const TaskCard = memo(function TaskCard({
                                 sha: shortSha(mergePhase.preview.headSha),
                               })}
                         </span>
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        iconOnly
                         data-testid={`task-cancel-merge-${task.id}`}
                         disabled={mergePhase.kind === 'merging'}
                         title={t('common.cancel')}
@@ -1103,10 +1106,9 @@ export const TaskCard = memo(function TaskCard({
                           e.stopPropagation();
                           setMergePhase({ kind: 'idle' });
                         }}
-                        className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
-                        <X className="h-3 w-3" aria-hidden="true" />
-                      </button>
+                        <X aria-hidden="true" />
+                      </Button>
                     </div>
                   ) : (
                     <button
@@ -1138,8 +1140,9 @@ export const TaskCard = memo(function TaskCard({
                 <div className="ml-auto flex shrink-0 items-center gap-2">
                   {inlineAttachmentsInFooter && attachmentIndicator}
                   {showJumpButton && targetPane && jumpButtonLabel && onJumpToPane && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       data-testid={`task-jump-pane-${task.id}`}
                       data-assigned={assignedPane ? 'true' : 'false'}
                       title={jumpButtonTitle}
@@ -1147,11 +1150,10 @@ export const TaskCard = memo(function TaskCard({
                         e.stopPropagation();
                         onJumpToPane(targetPane.id);
                       }}
-                      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 text-[0.65625rem] font-medium text-[var(--text-faint)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] group-hover:text-[var(--text-muted)]"
                     >
                       <span>{jumpButtonLabel}</span>
-                      <ArrowUpRight className="h-2.5 w-2.5 shrink-0 opacity-75" aria-hidden="true" />
-                    </button>
+                      <ArrowUpRight aria-hidden="true" />
+                    </Button>
                   )}
                 </div>
               )}

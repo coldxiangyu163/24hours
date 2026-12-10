@@ -20,6 +20,7 @@ import type { Task, TaskPriority, TaskSource, TaskStatus } from '@24hours/shared
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { BoardSourceFilter } from '../../store/appStore';
 import { formatRelativeTime, getTaskStatusLabel, shortSha } from '../../utils/format';
+import { Button } from '../ui/button';
 import { TaskPrBadge } from './TaskPrBadge';
 
 export type ArchiveStatusFilter = 'all' | 'done' | 'archived';
@@ -444,21 +445,23 @@ export function BoardArchiveView({
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={t('board.archive.searchPlaceholder')}
             aria-label={t('board.archive.searchAria')}
-            className="focus-ring h-7 w-full min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
+            className="focus-ring-inset h-7 w-full min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
           />
           {search ? (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnly
               data-testid="archive-search-clear"
               onClick={() => {
                 onSearchChange('');
                 effectiveSearchRef.current?.focus();
               }}
               aria-label={t('board.search.clearAria')}
-              className="focus-ring absolute right-1.5 inline-flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="absolute right-0.5"
             >
-              <X className="h-3 w-3" aria-hidden="true" />
-            </button>
+              <X aria-hidden="true" />
+            </Button>
           ) : (
             <kbd
               aria-hidden="true"
@@ -578,18 +581,18 @@ export function BoardArchiveView({
         )}
 
         {hasActiveArchiveFilter && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="md"
             data-testid="archive-filter-clear"
             onClick={() => {
               onClearFilters();
               effectiveSearchRef.current?.focus();
             }}
-            className="focus-ring inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
-            <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <X aria-hidden="true" />
             <span>{t('board.toolbar.clearFilters')}</span>
-          </button>
+          </Button>
         )}
       </div>
 
@@ -613,17 +616,18 @@ export function BoardArchiveView({
               {t(hasActiveArchiveFilter ? 'board.archive.emptyFiltered' : 'board.archive.empty')}
             </p>
             {hasActiveArchiveFilter && (
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="md"
                 data-testid="archive-empty-clear"
                 onClick={() => {
                   onClearFilters();
                   effectiveSearchRef.current?.focus();
                 }}
-                className="focus-ring mt-1 inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.71875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                className="mt-1"
               >
                 {t('board.toolbar.clearFilters')}
-              </button>
+              </Button>
             )}
           </div>
         ) : (
@@ -757,8 +761,9 @@ export function BoardArchiveView({
                           <TaskPrBadge task={task} testId={`archive-row-pr-${task.id}`} compact />
 
                           {/* Fixed-slot lightweight restore/unarchive control: zero layout shift, hover/focus on desktop & always visible on touch */}
-                          <button
-                            type="button"
+                          <Button
+                            variant="secondary"
+                            size="sm"
                             data-testid={`archive-row-restore-${task.id}`}
                             aria-label={restoreAria}
                             title={restoreLabel}
@@ -777,15 +782,15 @@ export function BoardArchiveView({
                               };
                               onRestoreTask(task);
                             }}
-                            className="archive-row-restore focus-ring inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[0.6875rem] font-medium text-[var(--text-secondary)] transition-[opacity,background-color,border-color,color] duration-150 motion-reduce:transition-none hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] @[36rem]:w-auto @[36rem]:min-w-[6.25rem] @[36rem]:px-2"
+                            className="archive-row-restore motion-safe:transition-[opacity,background-color,color] @[36rem]:min-w-[6.25rem]"
                           >
                             {isManualArchived ? (
-                              <ArchiveRestore className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <ArchiveRestore aria-hidden="true" />
                             ) : (
-                              <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <RotateCcw aria-hidden="true" />
                             )}
                             <span className="hidden @[36rem]:inline">{restoreLabel}</span>
-                          </button>
+                          </Button>
                         </div>
                       );
                     })}
@@ -796,17 +801,17 @@ export function BoardArchiveView({
 
             {remainingCount > 0 && (
               <div className="flex justify-center px-3 pt-4 sm:px-4">
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="lg"
                   data-testid="archive-load-more"
                   onClick={() => {
                     pendingLoadMoreFocusIdRef.current = filteredTasks[visibleTasks.length]?.id ?? null;
                     setVisibleLimit((limit) => limit + ARCHIVE_PAGE_SIZE);
                   }}
-                  className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
                 >
                   {t('board.archive.loadMore', { remaining: remainingCount })}
-                </button>
+                </Button>
               </div>
             )}
           </div>

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Archive, ArchiveRestore, ArrowRightLeft, Check, Copy, MoreHorizontal, Trash2 } from 'lucide-react';
 import type { Task } from '@24hours/shared';
 import { useI18n } from '../../i18n';
+import { Button } from '../ui/button';
 
 export interface TaskActions {
   canTransfer: boolean;
@@ -133,9 +134,11 @@ export function TaskActionsMenu({
 
   return (
     <>
-      <button
+      <Button
         ref={triggerRef}
-        type="button"
+        variant="secondary"
+        size={drawer ? 'md' : 'sm'}
+        iconOnly
         data-testid={drawer ? 'drawer-overflow-menu' : `task-card-menu-${task.id}`}
         aria-haspopup="menu"
         aria-controls={openAt ? menuId : undefined}
@@ -159,14 +162,15 @@ export function TaskActionsMenu({
           }
         }}
         onKeyUp={(event) => event.stopPropagation()}
-        className={`inline-flex ${
+        // 卡片上平时隐藏，悬停、聚焦或菜单展开时显示；触屏常显并回到文档流
+        className={
           drawer
-            ? 'size-7 transition-colors pointer-coarse:size-11'
-            : 'absolute right-0 top-1/2 size-6 -translate-y-1/2 opacity-0 transition-[opacity,background-color,color] duration-150 motion-reduce:transition-none group-hover:opacity-100 group-focus-within:opacity-100 aria-expanded:opacity-100 pointer-coarse:static pointer-coarse:size-11 pointer-coarse:translate-y-0 pointer-coarse:opacity-100'
-        } shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] aria-expanded:bg-[var(--bg-hover)] aria-expanded:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight]`}
+            ? undefined
+            : 'absolute right-0 top-1/2 -translate-y-1/2 opacity-0 motion-safe:transition-[opacity,background-color,color] group-hover:opacity-100 group-focus-within:opacity-100 aria-expanded:opacity-100 pointer-coarse:static pointer-coarse:translate-y-0 pointer-coarse:opacity-100'
+        }
       >
-        <MoreHorizontal aria-hidden="true" className="size-4" />
-      </button>
+        <MoreHorizontal aria-hidden="true" />
+      </Button>
       {openAt && createPortal(
         <div
           ref={menuRef}

@@ -11,6 +11,7 @@ import { useI18n, type TranslationKey } from '../../i18n';
 import { formatAttachmentSize } from '../../utils/nativeAttachments';
 import { getWorkspaceFilePreviewKind } from '../../utils/workspaceFilePreview';
 import { CopyButton } from '../common/CopyButton';
+import { Button } from '../ui/button';
 import { WorkspaceFileCode } from './WorkspaceFileCode';
 import { WorkspaceHtmlPreview, WorkspaceMarkdownPreview } from './WorkspaceFilePreview';
 
@@ -23,8 +24,6 @@ const MAX_SEARCH_RESULTS = 100;
 const SEARCH_DEBOUNCE_MS = 150;
 const FOCUS = 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)]';
 const ACTION = `inline-flex min-h-7 items-center justify-center rounded-md px-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${FOCUS}`;
-const ICON_ACTION = `${ACTION} min-w-7 shrink-0`;
-const HEADER_ACTION = `inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:min-h-[44px] max-lg:min-w-[44px] ${FOCUS}`;
 
 interface WorkspaceFilesPanelProps {
   workspaceId: string;
@@ -96,15 +95,16 @@ function RequestError({ message, onRetry, path, viewer = false }: {
   return (
     <div data-testid={viewer ? 'workspace-file-error' : 'workspace-files-directory-error'} data-path={path}>
       <p role="alert" className="text-[var(--text-primary)]">{t(message)}</p>
-      <button
-        type="button"
+      <Button
+        variant="secondary"
+        size="md"
         data-testid={viewer ? 'workspace-file-retry' : 'workspace-files-retry'}
         data-path={path}
         onClick={onRetry}
-        className={`${ACTION} mt-1 border border-[var(--border-default)]`}
+        className="mt-1"
       >
         {t('panes.files.retry')}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -203,43 +203,45 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
       <div className="flex shrink-0 flex-col gap-1 border-b border-[var(--border-subtle)] px-2.5 py-1.5">
         {openedFromSearch && (
           <div className="flex items-center justify-between gap-2">
-            <button
+            <Button
               ref={backRef}
-              type="button"
+              variant="secondary"
+              size="md"
               data-testid="workspace-file-back"
               aria-label={backLabel}
               title={backLabel}
               onClick={onBack}
-              className={`${ACTION} gap-1 border border-[var(--border-subtle)] bg-[var(--bg-app)] text-[0.6875rem]`}
             >
-              <ArrowLeft className="size-3.5 shrink-0" aria-hidden="true" />
+              <ArrowLeft aria-hidden="true" />
               <span>{backLabel}</span>
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="secondary"
+              size="md"
+              iconOnly
               data-testid="workspace-file-refresh"
               aria-label={refreshLabel}
               title={refreshLabel}
               onClick={retry}
-              className={ICON_ACTION}
             >
-              <RefreshCw className="size-3.5" aria-hidden="true" />
-            </button>
+              <RefreshCw aria-hidden="true" />
+            </Button>
           </div>
         )}
         <div className="flex items-start gap-1">
           {!openedFromSearch && (
-            <button
+            <Button
               ref={backRef}
-              type="button"
+              variant="secondary"
+              size="md"
+              iconOnly
               data-testid="workspace-file-back"
               aria-label={backLabel}
               title={backLabel}
               onClick={onBack}
-              className={ICON_ACTION}
             >
-              <ArrowLeft className="size-3.5" aria-hidden="true" />
-            </button>
+              <ArrowLeft aria-hidden="true" />
+            </Button>
           )}
           <nav aria-label={t('panes.files.breadcrumbs')} className="min-w-0 flex-1">
             <ol className="flex max-h-16 flex-wrap items-center gap-y-0.5 overflow-y-auto overflow-x-hidden">
@@ -272,16 +274,17 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
             </p>
           </nav>
           {!openedFromSearch && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="md"
+              iconOnly
               data-testid="workspace-file-refresh"
               aria-label={refreshLabel}
               title={refreshLabel}
               onClick={retry}
-              className={ICON_ACTION}
             >
-              <RefreshCw className="size-3.5" aria-hidden="true" />
-            </button>
+              <RefreshCw aria-hidden="true" />
+            </Button>
           )}
         </div>
       </div>
@@ -386,13 +389,13 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
                 {content !== null && (
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                     {data.truncated && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="md"
                         data-testid="workspace-file-load-more"
                         data-window-mode={continuation.isWindowFull ? 'next-window' : 'append'}
                         disabled={loadingMore}
                         onClick={onLoadMore}
-                        className={`${ACTION} min-h-6 shrink-0 border border-[var(--border-default)] bg-[var(--bg-surface)] text-[0.6875rem] disabled:cursor-not-allowed disabled:opacity-55`}
                       >
                         {loadingMore
                           ? t('panes.files.loadingMore')
@@ -420,17 +423,17 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
                                   `${chunkLimit.toLocaleString(locale)} B`,
                               });
                             })()}
-                      </button>
+                      </Button>
                     )}
                     {windowStartBytes > 0 && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="md"
                         data-testid="workspace-file-back-to-start"
                         onClick={backToStart}
-                        className={`${ACTION} min-h-6 shrink-0 border border-[var(--border-default)] bg-[var(--bg-surface)] text-[0.6875rem]`}
                       >
                         {t('panes.files.backToStart')}
-                      </button>
+                      </Button>
                     )}
                   </div>
                 )}
@@ -1052,28 +1055,30 @@ function WorkspaceFilesScope({
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           {!file && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnly
               data-testid="workspace-files-refresh"
               aria-label={refreshLabel}
               title={refreshLabel}
               onClick={refreshTree}
-              className={HEADER_ACTION}
             >
-              <RefreshCw className="size-3" aria-hidden="true" />
-            </button>
+              <RefreshCw aria-hidden="true" />
+            </Button>
           )}
           {onCloseDrawer && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnly
               data-testid="changes-close-btn"
               onClick={onCloseDrawer}
               title={t('panes.files.closeTitle')}
               aria-label={t('panes.files.closeTitle')}
-              className={HEADER_ACTION}
             >
-              <X className="size-3.5" aria-hidden="true" />
-            </button>
+              <X aria-hidden="true" />
+            </Button>
           )}
         </div>
       </header>
@@ -1131,14 +1136,15 @@ function WorkspaceFilesScope({
               {searchState.status === 'error' && (
                 <div data-testid="workspace-files-search-error" className="px-2 py-1">
                   <p role="alert" className="text-[var(--text-primary)]">{t(searchState.message)}</p>
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="md"
                     data-testid="workspace-files-search-retry"
                     onClick={() => setSearchReloadNonce((count) => count + 1)}
-                    className={`${ACTION} mt-1 border border-[var(--border-default)]`}
+                    className="mt-1"
                   >
                     {t('panes.files.retry')}
-                  </button>
+                  </Button>
                 </div>
               )}
               {searchState.status === 'ready' && searchState.data.matches.length === 0 && (

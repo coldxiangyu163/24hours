@@ -129,6 +129,14 @@ function fill(control: HTMLInputElement | HTMLTextAreaElement, value: string) {
   });
 }
 
+// 「+ 任务」是全局操作：所有视图同一套浅色调样式，实心强调色只留给弹窗里的提交按钮
+function expectGlobalNewTaskStyle() {
+  const button = byId('topbar-new-task');
+  expect(button.hasAttribute('data-emphasis')).toBe(false);
+  expect(button.getAttribute('data-variant')).toBe('tinted');
+  expect(button.getAttribute('data-size')).toBe('md');
+}
+
 function isBefore(a: HTMLElement, b: HTMLElement): boolean {
   return Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 }
@@ -231,7 +239,7 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
       expect(isBefore(workflow, attachments)).toBe(true);
 
       // Single stage-primary action for inbox: Dispatch to Dev
-      expect(byId('task-dispatch-dev').classList.contains('bg-[var(--accent)]')).toBe(true);
+      expect(byId('task-dispatch-dev').getAttribute('data-variant')).toBe('tinted');
       expect(query('task-handoff-review')).toBeNull();
       expect(query('task-record-review-toggle')).toBeNull();
       expect(query('task-ask-advisor')).toBeNull();
@@ -278,12 +286,12 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
   it('chooses Ask Advisor when review task is escalated with an Advisor pane, else Record Verdict', async () => {
     // Non-escalated review -> Record Verdict
     await renderDrawer(makeTask({ id: 'r-1', status: 'review', reviewRound: 1, maxReviewRounds: 2 }));
-    expect(byId('task-record-review-toggle').classList.contains('bg-[var(--accent)]')).toBe(true);
+    expect(byId('task-record-review-toggle').getAttribute('data-variant')).toBe('tinted');
     expect(query('task-ask-advisor')).toBeNull();
 
     // Escalated review with Advisor -> Ask Advisor
     await renderDrawer(makeTask({ id: 'r-2', status: 'review', reviewRound: 2, maxReviewRounds: 2 }));
-    expect(byId('task-ask-advisor').classList.contains('bg-[var(--accent)]')).toBe(true);
+    expect(byId('task-ask-advisor').getAttribute('data-variant')).toBe('tinted');
     expect(query('task-record-review-toggle')).toBeNull();
 
     // Escalated review WITHOUT Advisor pane -> falls back to Record Verdict
@@ -291,7 +299,7 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
       makeTask({ id: 'r-3', status: 'review', reviewRound: 2, maxReviewRounds: 2 }),
       { workspace: makeWorkspace('ws-a', ['dev', 'review']) },
     );
-    expect(byId('task-record-review-toggle').classList.contains('bg-[var(--accent)]')).toBe(true);
+    expect(byId('task-record-review-toggle').getAttribute('data-variant')).toBe('tinted');
     expect(query('task-ask-advisor')).toBeNull();
   });
 
@@ -303,7 +311,7 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
     // Manually switch to Overview -> primary button returns to Changes tab
     await click(byId('drawer-tab-overview'));
     const mergeBtn = byId('task-review-and-merge');
-    expect(mergeBtn.classList.contains('bg-[var(--accent)]')).toBe(true);
+    expect(mergeBtn.getAttribute('data-variant')).toBe('tinted');
     await click(mergeBtn);
     expect(byId('drawer-tab-changes').getAttribute('aria-selected')).toBe('true');
 
@@ -399,7 +407,7 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
 });
 
 describe('TopBar view-scoped denoise & CommandPalette workspace navigation (#83)', () => {
-  it('keeps Squad menu in panes & board (without split-compare in board), scopes Changes/Files to panes, auto-closes menu on view changes, and demotes New Task in settings/patrols', async () => {
+  it('keeps Squad menu in panes & board (without split-compare in board), scopes Changes/Files to panes, auto-closes menu on view changes, and keeps New Task styled the same in every view', async () => {
     const wsA = makeWorkspace('ws-a');
     const wsB = makeWorkspace('ws-b');
     const comparePaneId = wsA.panes[1]!.id;
@@ -425,10 +433,9 @@ describe('TopBar view-scoped denoise & CommandPalette workspace navigation (#83)
       );
     });
 
-    // Panes view: Squad menu (with activeComparePane highlight + compare items) + separate Changes & Files buttons + primary accent New Task
+    // Panes view: Squad menu (with activeComparePane highlight + compare items) + separate Changes & Files buttons + global tinted New Task
     expect(byId('topbar-changes-toggle').nextElementSibling).toBe(byId('topbar-files-toggle'));
-    expect(byId('topbar-new-task').getAttribute('data-emphasis')).toBe('primary');
-    expect(byId('topbar-new-task').classList.contains('bg-[var(--accent)]')).toBe(true);
+    expectGlobalNewTaskStyle();
     expect(byId('topbar-squad-menu-trigger').classList.contains('bg-[var(--accent-soft)]')).toBe(true);
     await click(byId('topbar-squad-menu-trigger'));
     expect(byId('topbar-squad-menu')).toBeTruthy();
@@ -442,8 +449,7 @@ describe('TopBar view-scoped denoise & CommandPalette workspace navigation (#83)
     expect(byId('topbar-squad-menu-trigger').classList.contains('bg-[var(--accent-soft)]')).toBe(false);
     expect(query('topbar-changes-toggle')).toBeNull();
     expect(query('topbar-files-toggle')).toBeNull();
-    expect(byId('topbar-new-task').getAttribute('data-emphasis')).toBe('primary');
-    expect(byId('topbar-new-task').classList.contains('bg-[var(--accent)]')).toBe(true);
+    expectGlobalNewTaskStyle();
 
     // Opening Squad menu in board shows squad/tab actions without split-compare entries
     await click(byId('topbar-squad-menu-trigger'));
@@ -469,14 +475,13 @@ describe('TopBar view-scoped denoise & CommandPalette workspace navigation (#83)
     expect(query('topbar-squad-menu')).toBeNull();
     expect(query('topbar-squad-menu-trigger')).toBeNull();
 
-    // Settings & Patrols -> Squad menu & companion buttons hidden, New Task demoted to secondary emphasis
+    // Settings & Patrols -> Squad menu & companion buttons hidden, New Task keeps the same global style
     for (const view of ['settings', 'patrols'] as const) {
       await act(async () => useAppStore.getState().setActiveView(view));
       expect(query('topbar-squad-menu-trigger')).toBeNull();
       expect(query('topbar-changes-toggle')).toBeNull();
       expect(query('topbar-files-toggle')).toBeNull();
-      expect(byId('topbar-new-task').getAttribute('data-emphasis')).toBe('secondary');
-      expect(byId('topbar-new-task').classList.contains('bg-[var(--accent)]')).toBe(false);
+      expectGlobalNewTaskStyle();
     }
 
     // Returning to panes keeps Squad menu closed; opening it then switching workspace auto-closes it

@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, ListChecks, Loader2, RotateCcw, Send, Tras
 import type { Task, TaskAttachment, TaskPriority, WorkspaceConfig } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { Button } from '../ui/button';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { runTaskHandoff } from './pendingTaskHandoffs';
 
@@ -534,17 +535,18 @@ export function BatchTaskChecklistView({
                   )}
 
                   {!locked && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      iconOnly
                       data-testid={`batch-task-row-remove-${index}`}
                       aria-label={t('board.batchCreate.removeRowAria', { index: index + 1 })}
                       onClick={() => {
                         onChangeRows((prev) => prev.filter((item) => item.id !== row.id));
                       }}
-                      className="focus-ring inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-rose-600 dark:hover:text-rose-400"
                     >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
-                    </button>
+                      <Trash2 aria-hidden="true" />
+                    </Button>
                   )}
                 </div>
 
@@ -580,42 +582,42 @@ export function BatchTaskChecklistView({
             <span className="truncate">{t('board.attachments.uploadingWaitHint')}</span>
           </span>
         ) : onSwitchToSingle && !hasCreatedAny && !isRetryPhase ? (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="lg"
             data-testid="batch-task-switch-single"
             disabled={submitting}
             onClick={onSwitchToSingle}
-            className="focus-ring min-h-8 cursor-pointer rounded-md px-2 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             {t('board.batchCreate.backToSingle')}
-          </button>
+          </Button>
         ) : null}
 
         <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="lg"
             data-testid="batch-task-cancel"
             disabled={submitting}
             onClick={onCancel}
-            className="focus-ring min-h-9 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             {hasCreatedAny ? t('board.batchCreate.doneClose') : t('common.cancel')}
-          </button>
+          </Button>
 
           {isRetryPhase ? (
-            <button
-              type="button"
+            <Button
+              variant="tinted"
+              size="lg"
               data-testid="batch-task-retry-failed"
               disabled={submitting || uploadingAttachments || !selectedWorkspace || retryableFailedCount === 0}
               aria-busy={submitting || uploadingAttachments || undefined}
               title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
               onClick={() => void runRows(new Set(['failed']))}
-              className="focus-ring inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1 text-xs font-semibold text-white transition enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting || uploadingAttachments ? (
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
-                <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <RotateCcw aria-hidden="true" />
               )}
               <span>
                 {submitting
@@ -624,34 +626,34 @@ export function BatchTaskChecklistView({
                     ? t('board.attachments.uploading')
                     : t('board.batchCreate.retryFailed', { count: retryableFailedCount })}
               </span>
-            </button>
+            </Button>
           ) : hasCreatedAny && pendingValidCount === 0 ? null : (
             <>
               {activeRoute.pane && (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="lg"
                   data-testid="batch-task-queue-only"
                   disabled={submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
                   title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
                   onClick={() => void runRows(new Set(['pending']), 'none')}
-                  className="focus-ring min-h-9 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {t('board.batchCreate.queueOnlyCount', { count: pendingValidCount })}
-                </button>
+                </Button>
               )}
-              <button
-                type="button"
+              <Button
+                variant="tinted"
+                size="lg"
                 data-testid="batch-task-submit"
                 disabled={submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
                 aria-busy={submitting || uploadingAttachments || undefined}
                 title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
                 onClick={() => void runRows(new Set(['pending']))}
-                className="focus-ring inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1 text-xs font-semibold text-white transition enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {submitting || uploadingAttachments ? (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                 ) : activeRoute.pane ? (
-                  <Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <Send aria-hidden="true" />
                 ) : null}
                 <span>
                   {submitting
@@ -665,7 +667,7 @@ export function BatchTaskChecklistView({
                           })
                         : t('board.batchCreate.createCount', { count: pendingValidCount })}
                 </span>
-              </button>
+              </Button>
             </>
           )}
         </div>

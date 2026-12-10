@@ -47,6 +47,7 @@ import {
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { hasExternalBlockingModal } from '../common/overlayStack';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { Button } from '../ui/button';
 import {
   BOARD_SOURCE_OPTIONS,
   BoardArchiveView,
@@ -1050,20 +1051,22 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                       onChange={(e) => setSearch(e.target.value)}
                       placeholder={t('board.search.placeholder')}
                       aria-label={t('board.search.aria')}
-                      className="focus-ring h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
+                      className="focus-ring-inset h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
                     />
                     {search && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        iconOnly
                         onClick={() => {
                           setSearch('');
                           searchInputRef.current?.focus();
                         }}
                         aria-label={t('board.search.clearAria')}
-                        className="focus-ring absolute right-1.5 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="absolute right-0.5"
                       >
-                        <X className="h-3 w-3" />
-                      </button>
+                        <X />
+                      </Button>
                     )}
                   </div>
 
@@ -1206,17 +1209,18 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   </div>
 
                   {hasActiveFilter && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       data-testid="board-filter-clear"
                       onClick={() => {
                         clearBoardFilters();
                         searchInputRef.current?.focus();
                       }}
-                      className="focus-ring mt-2 w-full rounded-md py-1 text-center text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      className="mt-2 w-full"
                     >
                       {t('board.toolbar.clearFilters')}
-                    </button>
+                    </Button>
                   )}
                 </div>
               )}
@@ -1305,18 +1309,18 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 {t('board.filter.showDone')}
               </button>
             )}
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               data-testid="board-toolbar-clear-filters"
-              className="focus-ring inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
               onClick={() => {
                 clearBoardFilters();
                 filterTriggerRef.current?.focus();
               }}
             >
-              <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <X aria-hidden="true" />
               <span>{t('board.toolbar.clearFilters')}</span>
-            </button>
+            </Button>
           </div>
         )}
 
@@ -1424,27 +1428,27 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {unackedEscalations[0].taskId && (
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
                 data-testid="board-alerts-inspect"
                 onClick={() => {
                   setScrollToMergeGate(false);
                   setSelectedTaskId(unackedEscalations[0].taskId!);
                 }}
-                className="focus-ring cursor-pointer rounded px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 {t('board.alerts.inspect')}
-              </button>
+              </Button>
             )}
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               data-testid="board-alerts-ack"
               onClick={() => void ackAlert(unackedEscalations[0].id)}
-              className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-elevated)]/65 px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
             >
-              <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <Check aria-hidden="true" />
               <span>{t('board.alerts.ack')}</span>
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -1667,16 +1671,16 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                             )}
                           </button>
 
-                          <button
-                            type="button"
+                          <Button
+                            variant="secondary"
+                            size="sm"
                             data-testid="board-ack-all-patrols"
                             disabled={ackingPatrols}
                             title={t('board.patrol.ackAllTitle', { count: patrolInboxTasks.length })}
                             onClick={() => void handleAckPatrolTasks(patrolInboxTasks)}
-                            className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
                           >
                             {t('board.patrol.ackAll')}
-                          </button>
+                          </Button>
                         </div>
 
                         {patrolExpanded && (
@@ -1705,29 +1709,30 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                                   </div>
                                 </button>
                                 <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1">
-                                  <button
-                                    type="button"
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
                                     data-testid={`task-quick-dispatch-${pt.id}`}
                                     disabled={!intakePane || pendingTaskHandoffs.has(pt.id)}
                                     aria-busy={pendingTaskHandoffs.has(pt.id)}
                                     onClick={() => handleQuickDispatch(pt)}
-                                    className="inline-flex min-h-5 max-w-full items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 py-0.5 text-left text-[0.625rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                                    className="max-w-full"
                                   >
-                                    <Send className="h-2.5 w-2.5 shrink-0 text-[var(--accent-fg)]" />
-                                    <span className="[overflow-wrap:anywhere]">
+                                    <Send />
+                                    <span className="min-w-0 truncate">
                                       {pendingTaskHandoffs.has(pt.id)
                                         ? t('board.card.handoffPending')
                                         : intakePane ? t('board.card.dispatchTo', { name: intakePane.name }) : t('board.card.dispatch')}
                                     </span>
-                                  </button>
-                                  <button
-                                    type="button"
+                                  </Button>
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
                                     disabled={ackingPatrols}
                                     onClick={() => void handleAckPatrolTasks([pt])}
-                                    className="inline-flex h-5 items-center rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                   >
                                     {t('board.patrol.ackOne')}
-                                  </button>
+                                  </Button>
                                 </div>
                               </div>
                             ))}

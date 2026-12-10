@@ -49,6 +49,7 @@ import { useAppStore } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
 import { useCopyFeedback } from '../common/CopyButton';
 import { Switch } from '../common/Switch';
+import { Button } from '../ui/button';
 import { UnifiedDiffViewer, type UnifiedDiffLine } from '../common/UnifiedDiffViewer';
 import { TaskPrBadge } from './TaskPrBadge';
 
@@ -1083,17 +1084,18 @@ export function MergeGateCard({
             )}
 
             {shouldLoadPreview && (
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
+                iconOnly
                 data-testid="refresh-merge-preview"
                 onClick={() => void loadPreview()}
                 disabled={loading || verifying || merging}
                 title={t('board.merge.refreshTitle')}
                 aria-label={t('board.merge.refreshTitle')}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              </button>
+                <RefreshCw className={loading ? 'animate-spin' : undefined} />
+              </Button>
             )}
           </div>
 
@@ -1169,23 +1171,23 @@ export function MergeGateCard({
           </div>
 
           {shouldLoadPreview && !isAlreadyMerged && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               data-testid="merge-run-verify-btn"
               disabled={verifying || merging}
               onClick={() => void handleRunVerify()}
               title={t('board.merge.trustStrip.runVerifyTitle')}
-              className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent-border)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {verifying ? (
-                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                <Loader2 className="animate-spin" aria-hidden="true" />
               ) : (
-                <Play className="h-3 w-3 text-[var(--accent-fg)]" aria-hidden="true" />
+                <Play aria-hidden="true" />
               )}
               <span>
                 {verifying ? t('board.drawer.action.verifying') : t('board.drawer.action.runVerify')}
               </span>
-            </button>
+            </Button>
           )}
         </div>
 
@@ -1425,16 +1427,16 @@ export function MergeGateCard({
                       <span>{t('board.merge.files.wrap')}</span>
                     </button>
 
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       data-testid="diff-toggle-all"
                       onClick={handleToggleAllFiles}
-                      className="h-6 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
                     >
                       {allFilesExpanded
                         ? t('board.merge.files.collapseAll')
                         : t('board.merge.files.expandAll')}
-                    </button>
+                    </Button>
                   </div>
                 </div>
 
@@ -1596,19 +1598,19 @@ export function MergeGateCard({
                   {t('board.merge.commitMessage.label')}
                 </label>
                 {strategy !== 'ff-only' && isCommitMessageEdited && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     data-testid="merge-commit-message-reset"
                     disabled={advisorOnlyAuthority || merging}
                     onClick={() => {
                       commitMessageDirtyRef.current = false;
                       setCommitMessage(recommendedCommitMessage);
                     }}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                    <RotateCcw aria-hidden="true" />
                     <span>{t('board.merge.commitMessage.reset')}</span>
-                  </button>
+                  </Button>
                 )}
               </div>
 
@@ -1715,8 +1717,9 @@ export function MergeGateCard({
                     <span className="[overflow-wrap:anywhere]">{mergeBlockerReason}</span>
                   </span>
                 )}
-                <button
-                  type="button"
+                <Button
+                  variant="tinted"
+                  size="lg"
                   data-testid="merge-approve-start"
                   disabled={!approvalEnabled}
                   title={mergeBlockerReason ?? undefined}
@@ -1724,13 +1727,9 @@ export function MergeGateCard({
                     setOptionsOpen(false);
                     setConfirmOpen(true);
                   }}
-                  className={`group/merge-approve inline-flex min-h-8 max-w-full items-center gap-2 rounded-md border px-3.5 py-1 text-left text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/50 ${
-                    approvalEnabled
-                      ? 'cursor-pointer border-transparent bg-[var(--accent)] text-white shadow-xs hover:brightness-110'
-                      : 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-muted)]'
-                  }`}
+                  className="group/merge-approve max-w-full"
                 >
-                  <GitMerge className="h-3.5 w-3.5 shrink-0" />
+                  <GitMerge />
                   <span>
                     {advisorOnlyAuthority
                       ? t('board.merge.delegatedToAdvisor')
@@ -1739,17 +1738,11 @@ export function MergeGateCard({
                         : t('board.merge.approveAndMerge')}
                   </span>
                   {!advisorOnlyAuthority && (
-                    <code
-                      className={`font-mono-code tabular-nums rounded border px-1.5 py-0.5 text-[0.65625rem] font-medium ${
-                        approvalEnabled
-                          ? 'border-white/40 bg-white/8 text-white group-hover/merge-approve:bg-transparent'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
-                      }`}
-                    >
+                    <code className="font-mono-code tabular-nums rounded border border-white/40 bg-white/8 px-1.5 py-0.5 text-[0.65625rem] font-medium text-white group-hover/merge-approve:bg-transparent">
                       {shortSha(preview.headSha)}
                     </code>
                   )}
-                </button>
+                </Button>
               </div>
             </div>
           ) : (
@@ -1774,26 +1767,26 @@ export function MergeGateCard({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="lg"
                   disabled={merging}
                   onClick={() => setConfirmOpen(false)}
-                  className="h-8 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
                 >
                   {t('common.cancel')}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="tinted"
+                  size="lg"
                   data-testid="confirm-merge-button"
                   disabled={!approvalEnabled || Boolean(commitMessageError)}
                   onClick={() => void handleConfirmMerge()}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:opacity-50"
                 >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <CheckCircle2 />
                   <span>
                     {merging ? t('board.merge.confirm.merging') : t('board.merge.confirm.button')}
                   </span>
-                </button>
+                </Button>
               </div>
             </div>
           )}
@@ -1814,14 +1807,14 @@ export function MergeGateCard({
                 )}
               </div>
 
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="md"
                 data-testid="pr-export-toggle"
                 aria-expanded={prPanelOpen}
                 onClick={handleTogglePrPanel}
-                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-violet-500/35 bg-violet-500/[0.08] px-2.5 text-xs font-medium text-violet-700 transition hover:bg-violet-500/[0.15] dark:text-violet-300"
               >
-                <GitPullRequest className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <GitPullRequest aria-hidden="true" />
                 <span>
                   {prPanelOpen
                     ? t('board.pr.toggleClose')
@@ -1829,7 +1822,7 @@ export function MergeGateCard({
                       ? t('board.pr.toggleUpdate')
                       : t('board.pr.toggleOpen')}
                 </span>
-              </button>
+              </Button>
             </div>
 
             <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
@@ -1897,8 +1890,9 @@ export function MergeGateCard({
                           </>
                         )}
                       </span>
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         data-testid="pr-export-refresh"
                         disabled={prLoading || prExporting}
                         onClick={() =>
@@ -1908,11 +1902,10 @@ export function MergeGateCard({
                             preserveEdits: true,
                           })
                         }
-                        className="inline-flex cursor-pointer items-center gap-1 text-[0.6875rem] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-50"
                       >
-                        <RefreshCw className={`h-3 w-3 ${prLoading ? 'animate-spin' : ''}`} />
+                        <RefreshCw className={prLoading ? 'animate-spin' : undefined} />
                         <span>{t('board.pr.refreshPreview')}</span>
-                      </button>
+                      </Button>
                     </div>
 
                     {prPreview.ghGuidance && (
@@ -2093,17 +2086,17 @@ export function MergeGateCard({
                           sha: shortSha(prPreview.headSha),
                         })}
                       </span>
-                      <button
-                        type="button"
+                      <Button
+                        variant="tinted"
+                        size="lg"
                         data-testid="pr-export-confirm-button"
                         disabled={!canConfirmPrExport || prExporting || prLoading}
                         onClick={() => void handleConfirmExportPr()}
-                        className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-violet-600 px-3 text-xs font-semibold text-white transition hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-45"
                       >
                         {prExporting ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <Loader2 className="animate-spin" />
                         ) : (
-                          <GitPullRequest className="h-3.5 w-3.5" />
+                          <GitPullRequest />
                         )}
                         <span>
                           {prExporting
@@ -2112,7 +2105,7 @@ export function MergeGateCard({
                               ? t('board.pr.confirmDraftButton')
                               : t('board.pr.confirmButton')}
                         </span>
-                      </button>
+                      </Button>
                     </div>
                       </>
                     )}

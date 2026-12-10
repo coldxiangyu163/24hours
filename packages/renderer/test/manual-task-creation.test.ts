@@ -155,10 +155,8 @@ function openMoreOptions() {
 }
 
 function expectAccentAction(button: HTMLButtonElement) {
-  const classes = [...button.classList];
-  expect(classes).toEqual(expect.arrayContaining(['bg-[var(--accent)]', 'text-white', 'enabled:hover:brightness-110']));
-  expect(classes).not.toContain('dark:bg-[var(--accent)]');
-  expect(classes).not.toContain('text-[var(--bg-surface)]');
+  expect(button.getAttribute('data-variant')).toBe('tinted');
+  expect(button.getAttribute('data-size')).toBe('lg');
 }
 
 function click(control: HTMLElement) {
@@ -205,6 +203,9 @@ describe('NewTaskModal', () => {
     const card = header.closest<HTMLElement>('[class*="max-h-"]');
     const body = description().closest<HTMLElement>('.overflow-y-auto, .overflow-auto');
 
+    // 文本框用内嵌焦点框，压在边框上只显示一层；外扩的 focus-ring 会和边框变色叠成两层
+    expect(description().classList.contains('focus-ring-inset')).toBe(true);
+    expect(description().classList.contains('focus-ring')).toBe(false);
     expect(overlay?.matches('.overflow-y-auto, .overflow-auto')).toBe(true);
     expect(card?.className).toMatch(/\bmax-h-(?:\[[^\]]*vh[^\]]*\]|screen|[dls]vh|full)(?:\s|$)/);
     expect(card?.classList.contains('overflow-hidden')).toBe(true);
@@ -414,12 +415,9 @@ describe('NewTaskModal', () => {
     const shortcut = get('kbd', submit()).textContent;
     await act(() => useAppStore.setState({ workspaces: [workspace] }));
     expect(destination().selectedOptions[0]?.textContent).toBe('Workspace no longer available');
+    // 不可提交只用 disabled 表达，外观仍是主按钮档位，由组件统一给禁用样式
     expect(submit().disabled).toBe(true);
-    expect([...submit().classList]).toEqual(expect.arrayContaining([
-      'cursor-not-allowed', 'border-[var(--border-default)]', 'bg-[var(--bg-elevated)]',
-      'text-[var(--text-secondary)]', 'forced-colors:border-[GrayText]', 'forced-colors:text-[GrayText]',
-    ]));
-    expect(submit().classList.contains('bg-[var(--accent)]')).toBe(false);
+    expectAccentAction(submit());
     expect(submit().querySelector('kbd')).toBeNull();
     await click(submit());
     await enter(title(), { ctrlKey: true });
@@ -642,7 +640,7 @@ describe('NewTaskModal', () => {
       expect(onClose).not.toHaveBeenCalled();
       expect(title().value).toBe('New draft');
       expect(submit().disabled).toBe(true);
-      expect(submit().classList.contains('cursor-wait')).toBe(true);
+      expect(submit().getAttribute('aria-busy')).toBe('true');
       expectAccentAction(submit());
 
       await act(() => current.reject(new Error('Retry this draft')));

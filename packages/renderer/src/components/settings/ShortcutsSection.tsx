@@ -397,7 +397,7 @@ export function ShortcutsSection() {
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('settings.shortcuts.searchPlaceholder')}
             aria-label={t('settings.shortcuts.searchPlaceholder')}
-            className="focus-ring h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)]"
+            className="focus-ring-inset h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)]"
           />
           {query.trim().length > 0 && (
             <button

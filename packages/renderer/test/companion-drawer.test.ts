@@ -943,11 +943,14 @@ describe('terminal companion drawer', () => {
       expect(tab.className).not.toContain('min-w-0');
     }
 
-    // 1b. Header right action container reserves identical dual-button width across all 3 review tabs (0px wrap jump)
+    // 1b. Header right action container reserves identical dual-button width across all 3 review tabs (0px wrap jump);
+    // the reservation grows with the shared Button's 44px coarse-pointer hit area
     const headerActions = item('changes-close-btn').parentElement as HTMLElement;
     expect(headerActions.className).toContain('justify-end');
     expect(headerActions.className).toContain('min-w-[3.125rem]');
-    expect(headerActions.className).toContain('max-lg:min-w-[calc(88px+0.125rem)]');
+    expect(headerActions.className).toContain('pointer-coarse:min-w-[calc(88px+0.125rem)]');
+    expect(item('changes-close-btn').getAttribute('data-variant')).toBe('secondary');
+    expect(item('changes-close-btn').getAttribute('data-size')).toBe('sm');
 
     // 2. Diff sub-strip shares unified height class, clips left metadata cleanly, and coordinates max-lg 44px controls
     const diffContext = item('changes-diff-context');
@@ -959,7 +962,8 @@ describe('terminal companion drawer', () => {
     expect(diffLeft.className).toContain('min-w-0');
     expect(diffLeft.className).toContain('flex-1');
     expect(item('changes-wrap-toggle').className).toContain('max-lg:min-h-[44px]');
-    expect(item('changes-expand-all-toggle').className).toContain('max-lg:min-h-[44px]');
+    expect(item('changes-expand-all-toggle').getAttribute('data-variant')).toBe('secondary');
+    expect(item('changes-expand-all-toggle').getAttribute('data-size')).toBe('sm');
 
     // 3. Commits sub-strip shares the exact same unified height class without premature min-w-[9.5rem] wrap
     await click(commitsTab);

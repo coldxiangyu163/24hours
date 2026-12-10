@@ -244,6 +244,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $daemon_toke
 
 - [架构说明与已验证工具链](docs/architecture-notes.md)
 - [工作台体验走查与改进清单](docs/ux-walkthrough.md)
+- [设计规范与界面组件](docs/design-system.md)
 - [声明式工作区蓝图（`examples/`）](examples/README.md)
 - [24hours Agent Skill 与 `24h` 命令行参考](skills/24hours/SKILL.md)
 - [工程手册（`AGENTS.md`）](AGENTS.md)

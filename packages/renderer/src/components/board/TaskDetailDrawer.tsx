@@ -77,6 +77,7 @@ import { CopyButton, useCopyFeedback } from '../common/CopyButton';
 import { DrawerShell } from '../common/DrawerShell';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { Button } from '../ui/button';
 import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
 import { TaskPrBadge } from './TaskPrBadge';
 import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
@@ -938,35 +939,31 @@ export function TaskDetailDrawer({
     return true;
   });
 
-  const primaryBtnClass =
-    'focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45';
-  const secondaryBtnClass =
-    'focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45';
-
   const renderWorkflowActionButton = (
     actionKey: SecondaryWorkflowActionKey | 'merge',
     isPrimary: boolean,
   ) => {
-    const btnClass = isPrimary ? primaryBtnClass : secondaryBtnClass;
+    const variant = isPrimary ? 'tinted' : 'secondary';
     switch (actionKey) {
       case 'merge':
         return (
-          <button
+          <Button
             key="merge"
-            type="button"
+            variant={variant}
+            size="lg"
             data-testid="task-review-and-merge"
             onClick={() => setActiveTab('changes')}
-            className={btnClass}
           >
-            <GitMerge className="h-3.5 w-3.5" aria-hidden="true" />
+            <GitMerge aria-hidden="true" />
             <span>{t('board.drawer.action.reviewAndMerge')}</span>
-          </button>
+          </Button>
         );
       case 'dispatch':
         return (
-          <button
+          <Button
             key="dispatch"
-            type="button"
+            variant={variant}
+            size="lg"
             data-testid="task-dispatch-dev"
             disabled={dispatching || !devPane}
             title={
@@ -975,17 +972,17 @@ export function TaskDetailDrawer({
                 : t('board.drawer.action.noDevPane')
             }
             onClick={() => void handleDispatchDev()}
-            className={btnClass}
           >
-            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            <Send aria-hidden="true" />
             <span>{t('board.drawer.action.dispatchDev')}</span>
-          </button>
+          </Button>
         );
       case 'review':
         return (
-          <button
+          <Button
             key="review"
-            type="button"
+            variant={variant}
+            size="lg"
             data-testid="task-handoff-review"
             disabled={dispatching || !reviewPane}
             title={
@@ -996,39 +993,39 @@ export function TaskDetailDrawer({
                 : t('board.drawer.action.noReviewPane')
             }
             onClick={() => void handleHandoffReview()}
-            className={btnClass}
           >
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            <ArrowRight aria-hidden="true" />
             <span className="tabular-nums">
               {t('board.drawer.action.handoffReview', {
                 round: task.reviewRound,
                 max: task.maxReviewRounds,
               })}
             </span>
-          </button>
+          </Button>
         );
       case 'verdict':
         return (
-          <button
+          <Button
             key="verdict"
-            type="button"
+            variant={variant}
+            size="lg"
             data-testid="task-record-review-toggle"
             aria-expanded={reviewFormOpen}
             onClick={() => {
               setAdvisorPromptOpen(false);
               setReviewFormOpen((v) => !v);
             }}
-            className={btnClass}
           >
-            <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            <ClipboardCheck aria-hidden="true" />
             <span>{t('board.drawer.action.recordVerdict')}</span>
-          </button>
+          </Button>
         );
       case 'advisor':
         return (
-          <button
+          <Button
             key="advisor"
-            type="button"
+            variant={variant}
+            size="lg"
             data-testid="task-ask-advisor"
             aria-expanded={advisorPromptOpen}
             disabled={dispatching || !advisorPane}
@@ -1043,29 +1040,28 @@ export function TaskDetailDrawer({
                 setAdvisorPromptOpen((v) => !v);
               }
             }}
-            className={btnClass}
           >
-            <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+            <Compass aria-hidden="true" />
             <span>{t('board.drawer.action.askAdvisor')}</span>
-          </button>
+          </Button>
         );
       case 'verify':
         return (
-          <button
+          <Button
             key="verify"
-            type="button"
+            variant={variant}
+            size="lg"
             data-testid="task-run-verify"
             disabled={verifying}
             onClick={() => void handleRunVerify()}
-            className={btnClass}
           >
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+            <ShieldCheck aria-hidden="true" />
             <span>
               {verifying
                 ? t('board.drawer.action.verifying')
                 : t('board.drawer.action.runVerify')}
             </span>
-          </button>
+          </Button>
         );
     }
   };
@@ -1138,11 +1134,10 @@ export function TaskDetailDrawer({
               <CopyButton
                 text={task.id}
                 iconOnly
-                variant="ghost"
+                variant="secondary"
                 size="xs"
                 title={t('board.drawer.copyTaskIdTitle', { id: task.id })}
                 aria-label={t('board.drawer.copyTaskId')}
-                className="text-[var(--text-faint)] hover:text-[var(--text-secondary)]"
               />
             </div>
 
@@ -1215,38 +1210,36 @@ export function TaskDetailDrawer({
           <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
             {/* Persistent One-Click Jump to Task Terminal (available across all drawer tabs) */}
             {headerTargetPane && (
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="md"
                 data-testid="drawer-header-jump-pane"
                 onPointerDown={holdConclusionSave}
                 onMouseDown={holdConclusionSave}
                 onClick={() => openTerminal(headerTargetPane.id)}
                 title={t('board.drawer.jumpToPaneTitle', { name: headerTargetPane.name })}
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
-                <Terminal className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                <Terminal />
                 <span className="max-w-24 truncate">
                   {t('board.drawer.openTerminal', { name: headerTargetPane.name })}
                 </span>
-                <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--text-faint)]" />
-              </button>
+                <ArrowUpRight />
+              </Button>
             )}
 
             {/* Wide / Compact Drawer Toggle */}
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="md"
+              iconOnly
               data-testid="drawer-width-toggle"
               onClick={() => setWideOverride(!isWide)}
               title={isWide ? t('board.drawer.switchCompact') : t('board.drawer.expandWide')}
               aria-label={isWide ? t('board.drawer.switchCompact') : t('board.drawer.expandWide')}
-              className="hidden h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:inline-flex"
+              className="max-sm:hidden"
             >
-              {isWide ? (
-                <Minimize2 className="h-3.5 w-3.5" />
-              ) : (
-                <Maximize2 className="h-3.5 w-3.5" />
-              )}
-            </button>
+              {isWide ? <Minimize2 /> : <Maximize2 />}
+            </Button>
 
             {taskActions && (
               <TaskActionsMenu
@@ -1263,17 +1256,18 @@ export function TaskDetailDrawer({
               />
             )}
 
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="md"
+              iconOnly
               data-testid="close-task-drawer"
               onPointerDown={holdConclusionSave}
               onMouseDown={holdConclusionSave}
               onClick={() => requestLeave(closeDrawer)}
               aria-label={t('board.drawer.closeAria')}
-              className="focus-ring inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
-              <X className="h-4 w-4" />
-            </button>
+              <X />
+            </Button>
           </div>
         </header>
 
@@ -1453,27 +1447,27 @@ export function TaskDetailDrawer({
 
               {isDirty && (
                 <div className="flex items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="md"
                     disabled={saving}
                     onClick={() => {
                       setTitle(task.title);
                       setDescription(task.description);
                     }}
-                    className="h-7 rounded-md px-2.5 text-xs font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     {t('board.drawer.discard')}
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="tinted"
+                    size="md"
                     data-testid="drawer-save-button"
                     disabled={saving || !title.trim()}
                     onClick={() => void handleSave()}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-50"
                   >
-                    <Save className="h-3 w-3" />
+                    <Save />
                     <span>{saving ? t('board.drawer.saving') : t('common.save')}</span>
-                  </button>
+                  </Button>
                 </div>
               )}
             </div>
@@ -1493,30 +1487,30 @@ export function TaskDetailDrawer({
                 {(conclusionDirty || conclusionFocused) && (
                   <div className="flex items-center gap-1.5">
                     {savedConclusion && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         data-testid="task-conclusion-clear"
                         disabled={savingConclusion}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => void handleSaveConclusion(null)}
-                        className="rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-rose-500 disabled:opacity-50"
                       >
                         {t('board.drawer.clear')}
-                      </button>
+                      </Button>
                     )}
-                    <button
-                      type="button"
+                    <Button
+                      variant="tinted"
+                      size="sm"
                       data-testid="task-conclusion-save"
                       disabled={savingConclusion || !conclusionDirty}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => void handleSaveConclusion()}
-                      className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2 py-0.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110 disabled:opacity-45"
                     >
-                      <Save className="h-2.5 w-2.5" />
+                      <Save />
                       <span>
                         {savingConclusion ? t('board.drawer.saving') : t('common.save')}
                       </span>
-                    </button>
+                    </Button>
                   </div>
                 )}
               </div>
@@ -1589,22 +1583,20 @@ export function TaskDetailDrawer({
                 )}
 
                 {otherWorkflowKeys.length > 0 && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="lg"
                     data-testid="drawer-other-workflow-toggle"
                     aria-expanded={otherWorkflowOpen}
                     aria-controls="drawer-other-workflow-panel"
                     onClick={() => setOtherWorkflowOpen((open) => !open)}
-                    className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     <ChevronRight
                       aria-hidden="true"
-                      className={`h-3.5 w-3.5 shrink-0 transition-transform ${
-                        otherWorkflowOpen ? 'rotate-90' : ''
-                      }`}
+                      className={`transition-transform ${otherWorkflowOpen ? 'rotate-90' : ''}`}
                     />
                     <span>{t('board.drawer.action.otherWorkflow')}</span>
-                  </button>
+                  </Button>
                 )}
               </div>
 
@@ -1633,22 +1625,22 @@ export function TaskDetailDrawer({
                     className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
                   />
                   <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="md"
                       onClick={() => { setAdvisorPrompt(''); setAdvisorPromptOpen(false); }}
-                      className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
                       {t('common.cancel')}
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="tinted"
+                      size="md"
                       data-testid="confirm-ask-advisor"
                       disabled={dispatching}
                       onClick={() => void handleAskAdvisor()}
-                      className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
                     >
                       {t('board.drawer.advisor.send')}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}
@@ -1716,38 +1708,38 @@ export function TaskDetailDrawer({
                     </p>
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="md"
                       data-testid="pull-review-from-pane"
                       disabled={!reviewerPaneId || pullingFromPane}
                       onClick={() => void handlePullReviewFromPane()}
                       title={t('board.drawer.verdict.pullTitle')}
-                      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
                     >
-                      <Terminal className="h-3 w-3 text-[var(--text-muted)]" />
+                      <Terminal />
                       <span>
                         {pullingFromPane
                           ? t('board.drawer.verdict.pulling')
                           : t('board.drawer.verdict.pullFromPane')}
                       </span>
-                    </button>
+                    </Button>
                     <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="md"
                         onClick={() => { setReviewSummary(''); setReviewFormOpen(false); }}
-                        className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         {t('common.cancel')}
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button
+                        variant="tinted"
+                        size="md"
                         data-testid="submit-review-verdict"
                         disabled={!reviewerPaneId || !reviewSummary.trim() || dispatching}
                         onClick={() => void handleSubmitReview()}
-                        className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-45"
                       >
                         {t('board.drawer.action.recordVerdict')}
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 </div>
@@ -1870,7 +1862,7 @@ export function TaskDetailDrawer({
                     <CopyButton
                       text={task.branchName}
                       iconOnly
-                      variant="ghost"
+                      variant="secondary"
                       size="xs"
                       title={t('board.drawer.copyBranch')}
                       aria-label={t('board.drawer.copyBranch')}
@@ -1895,7 +1887,7 @@ export function TaskDetailDrawer({
                     <CopyButton
                       text={task.worktreePath}
                       data-testid="copy-worktree-path"
-                      variant="ghost"
+                      variant="secondary"
                       size="xs"
                       title={t('board.drawer.copyWorktree')}
                     />
@@ -1941,16 +1933,16 @@ export function TaskDetailDrawer({
                     placeholder={t('board.drawer.addLabelPlaceholder')}
                     className="h-6 w-28 min-w-0 rounded-md border border-[var(--border-subtle)] bg-transparent px-2 text-[0.6875rem] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
                   />
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     data-testid="drawer-label-add"
                     disabled={!newLabelInput.trim()}
                     onClick={() => void handleAddLabel()}
-                    className="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    <Plus className="h-3 w-3" />
+                    <Plus />
                     <span>{t('board.drawer.addLabel')}</span>
-                  </button>
+                  </Button>
                 </div>
               </dd>
             </dl>

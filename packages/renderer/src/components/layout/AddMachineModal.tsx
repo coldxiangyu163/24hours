@@ -26,6 +26,7 @@ import {
 } from '../../utils/machines';
 import type { MachineErrorCode, SaveMachineInput, SshConfigHostCandidate } from '../../vite-env';
 import { ModalShell } from '../common/ModalShell';
+import { Button } from '../ui/button';
 
 const INPUT_CLASS =
   'font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/20 disabled:opacity-50';
@@ -425,15 +426,16 @@ export function AddMachineModal() {
         >
           {modalTitle}
         </h2>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="lg"
+          iconOnly
           onClick={handleClose}
           disabled={isBusy}
           aria-label={t('machines.modal.closeAria')}
-          className="focus-ring inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
         >
-          <X className="size-4" aria-hidden="true" />
-        </button>
+          <X aria-hidden="true" />
+        </Button>
       </div>
 
       {/* Body */}
@@ -500,20 +502,20 @@ export function AddMachineModal() {
                     <span className="text-xs font-medium text-[var(--text-secondary)]">
                       {t('machines.modal.sshConfigHeading')}
                     </span>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="lg"
                       data-testid="ssh-rescan-button"
                       aria-label={t('machines.modal.refreshSshAria')}
                       disabled={sshDiscoveryLoading || isBusy}
                       onClick={() => void discoverSshHosts()}
-                      className="focus-ring inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-md px-2 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <RefreshCw
-                        className={`size-3 shrink-0 ${sshDiscoveryLoading ? 'animate-spin' : ''}`}
+                        className={sshDiscoveryLoading ? 'animate-spin' : undefined}
                         aria-hidden="true"
                       />
                       <span>{t('machines.modal.refreshSsh')}</span>
-                    </button>
+                    </Button>
                   </div>
 
                   {!sshAvailable ? (
@@ -581,22 +583,22 @@ export function AddMachineModal() {
                                 <span>{t('machines.addedBadge')}</span>
                               </span>
                             ) : (
-                              <button
-                                type="button"
+                              <Button
+                                variant="secondary"
+                                size="md"
                                 data-testid={`ssh-candidate-add-${candidate.alias}`}
                                 disabled={isBusy}
                                 onClick={() => void handleQuickAddCandidate(candidate)}
-                                className="focus-ring inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-7"
                               >
                                 {isQuickAdding && (
-                                  <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                                  <Loader2 className="animate-spin" aria-hidden="true" />
                                 )}
                                 <span>
                                   {isQuickAdding
                                     ? t('machines.modal.quickAdding')
                                     : t('machines.modal.quickAdd')}
                                 </span>
-                              </button>
+                              </Button>
                             )}
                           </div>
                         );
@@ -890,23 +892,24 @@ export function AddMachineModal() {
           )}
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="lg"
               onClick={handleClose}
               disabled={isBusy}
-              className="focus-ring inline-flex min-h-11 cursor-pointer items-center justify-center rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-8"
             >
               {t('common.cancel')}
-            </button>
-            <button
+            </Button>
+            <Button
               type="submit"
+              variant="tinted"
+              size="lg"
               data-testid="save-machine-submit"
               disabled={isBusy}
-              className="focus-ring inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-transparent bg-[var(--accent)] px-4 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50 forced-colors:border-[ButtonText] sm:min-h-8"
             >
-              {submitting && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+              {submitting && <Loader2 className="animate-spin" aria-hidden="true" />}
               <span>{submitLabel}</span>
-            </button>
+            </Button>
           </div>
         </div>
       </form>

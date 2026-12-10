@@ -244,6 +244,7 @@ For manual SSH port forwarding without opening a host firewall port, forward a l
 
 - [Architecture Notes & Verified Toolchain](docs/architecture-notes.md)
 - [Workbench UX Walkthrough & Polish Log](docs/ux-walkthrough.md)
+- [Design System & UI Components](docs/design-system.md)
 - [Declarative Workspace Blueprints (`examples/`)](examples/README.md)
 - [24hours Agent Skill & `24h` CLI Reference](skills/24hours/SKILL.md)
 - [Engineering Handbook (`AGENTS.md`)](AGENTS.md)

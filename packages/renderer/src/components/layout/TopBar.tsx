@@ -36,6 +36,7 @@ import { detectRendererPlatform } from '../../utils/platform';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
 import { ConfirmDialog } from './ConfirmDialog';
+import { Button } from '../ui/button';
 import {
   buildWorkspaceTabs,
   loadWorkspaceTabOrder,
@@ -350,7 +351,6 @@ export function TopBar({
   const runningPanes = squadMenuOpen ? panes.filter((pane) => pane.status !== 'exited') : [];
   const changingPane = squadMenuOpen && orderedConfigs.some((pane) => pendingPaneActions[pane.id]);
 
-  const isPrimaryNewTaskView = activeView === 'panes' || activeView === 'board';
   const showSquadMenu = activeView === 'panes' || activeView === 'board';
 
   useEffect(() => {
@@ -483,15 +483,17 @@ export function TopBar({
           activeWorkspace && !railCollapsed ? 'md:hidden' : ''
         }`}
       >
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="md"
+          iconOnly
           data-testid="mobile-nav-toggle"
           onClick={onOpenMobileNav}
           aria-label={t('topbar.openNavMenu')}
-          className="mac-titlebar-no-drag focus-ring inline-flex size-11 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:hidden"
+          className="mac-titlebar-no-drag md:hidden"
         >
-          <Menu className="h-4 w-4" />
-        </button>
+          <Menu />
+        </Button>
 
         {activeWorkspace ? (
           <h1
@@ -894,8 +896,10 @@ export function TopBar({
           />
         )}
 
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="md"
+          iconOnly
           data-testid="topbar-mobile-alerts"
           aria-haspopup="dialog"
           aria-expanded={alertsPopoverOpen}
@@ -903,13 +907,11 @@ export function TopBar({
           aria-label={t('topbar.alertsTitle')}
           title={t('topbar.alertsTitle')}
           onClick={() => setAlertsPopoverOpen(!alertsPopoverOpen)}
-          className={`focus-ring relative inline-flex h-7 cursor-pointer items-center justify-center rounded-md px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:hidden ${MOBILE_ACTION_CLASS}`}
+          className="relative md:hidden"
         >
           <Bell
             aria-hidden="true"
-            className={`h-3.5 w-3.5 shrink-0 ${
-              unackedAlertCount > 0 ? 'text-amber-500' : 'text-[var(--text-muted)]'
-            }`}
+            className={unackedAlertCount > 0 ? 'text-amber-500' : undefined}
           />
           {unackedAlertCount > 0 && (
             <span
@@ -919,11 +921,12 @@ export function TopBar({
               {unackedAlertCount}
             </span>
           )}
-        </button>
+        </Button>
 
         {showHostedLogout && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="md"
             data-testid="topbar-logout"
             disabled={loggingOut}
             onClick={() => {
@@ -932,15 +935,15 @@ export function TopBar({
             }}
             title={t('topbar.logoutTitle')}
             aria-label={t('topbar.logout')}
-            className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 ${MOBILE_ACTION_CLASS}`}
           >
-            <LogOut aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+            <LogOut aria-hidden="true" />
             <span className="hidden xl:inline">{t('topbar.logout')}</span>
-          </button>
+          </Button>
         )}
 
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="md"
           data-testid="command-palette-trigger"
           onClick={onOpenCommandPalette}
           title={
@@ -949,49 +952,38 @@ export function TopBar({
               : t('topbar.openCommandPalette')
           }
           aria-label={t('topbar.openCommandPalette')}
-          className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:bg-[var(--bg-app)]/70 md:ring-1 md:ring-inset md:ring-[var(--border-subtle)] md:hover:bg-[var(--bg-surface)] md:hover:ring-[var(--border-default)] ${MOBILE_ACTION_CLASS}`}
         >
-          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+          <Search />
           <span className="hidden lg:@[32rem]:inline">{t('topbar.commands')}</span>
           {paletteShortcut && (
             <kbd className="font-mono-code hidden rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)] md:@[26rem]:inline-block">
               {paletteShortcut}
             </kbd>
           )}
-        </button>
+        </Button>
 
         {activeWorkspace ? (
-          <button
-            type="button"
+          <Button
+            variant="tinted"
+            size="md"
             data-testid="topbar-new-task"
-            data-emphasis={isPrimaryNewTaskView ? 'primary' : 'secondary'}
             onClick={onQuickNewTask}
             title={newTaskShortcut ? `${t('topbar.newTaskTitle')} (${newTaskShortcut})` : t('topbar.newTaskTitle')}
-            className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition max-md:min-h-[36px] max-md:min-w-[36px] sm:pl-2 sm:pr-2.5 ${
-              isPrimaryNewTaskView
-                ? 'bg-[var(--accent)] text-white shadow-[var(--shadow-accent-btn)] hover:brightness-110'
-                : 'bg-[var(--bg-app)]/70 text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] hover:ring-[var(--border-default)]'
-            }`}
           >
-            <Plus
-              aria-hidden="true"
-              className={`h-3.5 w-3.5 ${
-                isPrimaryNewTaskView ? 'text-white/95' : 'text-[var(--text-muted)]'
-              }`}
-            />
+            <Plus aria-hidden="true" />
             <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.task')}</span>
-          </button>
+          </Button>
         ) : (
           workspaces.length > 0 && (
-            <button
-              type="button"
+            <Button
+              variant="tinted"
+              size="md"
               data-testid="topbar-new-workspace"
               onClick={() => setNewWorkspaceModalOpen(true)}
-              className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 max-md:min-h-[36px] max-md:min-w-[36px]`}
             >
-              <Plus className="h-3.5 w-3.5 text-white/95" />
+              <Plus aria-hidden="true" />
               <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.newWorkspace')}</span>
-            </button>
+            </Button>
           )
         )}
       </div>

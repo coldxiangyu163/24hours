@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, WrapText } from 'lucide-react';
 import type { DiffLine } from '@24hours/shared';
 import { useI18n } from '../../i18n';
+import { Button } from '../ui/button';
 
 export interface UnifiedDiffLine {
   kind: DiffLine['kind'];
@@ -135,22 +136,22 @@ export function UnifiedDiffViewer({
       {(showToolbar || collapsible) && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1">
           {collapsible ? (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               data-testid={`${testId}-expand-toggle`}
               aria-expanded={effectiveExpanded}
               onClick={toggleExpanded}
-              className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               {effectiveExpanded ? (
-                <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <ChevronDown aria-hidden="true" />
               ) : (
-                <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <ChevronRight aria-hidden="true" />
               )}
               <span>
                 {effectiveExpanded ? t('panes.diff.collapse') : t('panes.diff.expand')}
               </span>
-            </button>
+            </Button>
           ) : (
             <span />
           )}

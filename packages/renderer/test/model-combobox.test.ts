@@ -194,13 +194,11 @@ describe('ModelCombobox', () => {
   it.each<Locale>(['en', 'zh-CN'])('provides two touch targets with generic names for an unnamed picker in %s', async (locale) => {
     useAppStore.setState({ locale });
     await mount('codex', 'gpt-5');
-    applyPickerStyles('(pointer: coarse)');
     for (const name of [translate(locale, 'modelPicker.clear'), translate(locale, 'modelPicker.refresh')]) {
       const action = button(name);
       expect(action.title).toBe(name);
-      const style = getComputedStyle(action);
-      expect(parseFloat(style.minWidth)).toBeGreaterThanOrEqual(44);
-      expect(parseFloat(style.minHeight)).toBeGreaterThanOrEqual(44);
+      // 触屏下的 44 见方点击区由共享 Button 统一提供
+      expect(action.getAttribute('data-size')).toBe('md');
     }
   });
 

@@ -22,6 +22,7 @@ import {
   pickNativeAttachments,
   type ResolvedAttachmentThumbnail,
 } from '../../utils/nativeAttachments';
+import { Button } from '../ui/button';
 
 export interface NativeAttachmentStripProps {
   attachments: readonly TaskAttachment[];
@@ -144,8 +145,10 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
 
       <div className="flex shrink-0 items-center gap-0.5">
         {!missing && !compact && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
+            iconOnly
             onClick={(e) => {
               e.stopPropagation();
               onOpen(true, isRemote);
@@ -160,15 +163,17 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
                 ? t('board.attachments.copyRemotePath')
                 : t('board.attachments.revealInFolder')
             }
-            className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100 focus-visible:opacity-100"
+            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
           >
-            {isRemote ? <Copy className="h-3 w-3" /> : <FolderOpen className="h-3 w-3" />}
-          </button>
+            {isRemote ? <Copy /> : <FolderOpen />}
+          </Button>
         )}
 
         {onRemove && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
+            iconOnly
             data-testid={`attachment-remove-${attachment.id}`}
             onClick={(e) => {
               e.stopPropagation();
@@ -176,10 +181,9 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
             }}
             title={t('board.attachments.remove')}
             aria-label={t('board.attachments.removeAria', { name: attachment.name })}
-            className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-rose-500/15 hover:text-rose-500"
           >
-            <X className="h-3 w-3" />
-          </button>
+            <X />
+          </Button>
         )}
       </div>
     </div>
@@ -373,20 +377,18 @@ export function NativeAttachmentStrip({
       ))}
 
       {canEdit && (showEmptyPicker || attachments.length > 0 || isUploading) && (
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="lg"
           data-testid={`${testIdPrefix}-add-button`}
           aria-busy={isUploading || undefined}
           onClick={() => void handlePick()}
           title={t('board.attachments.addTooltip')}
-          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-dashed border-[var(--border-default)] text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)] ${
-            compact ? 'h-8 px-2 text-[0.6875rem]' : 'h-8 px-2.5 text-xs'
-          }`}
         >
           {isUploading ? (
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" />
+            <Loader2 className="animate-spin motion-reduce:animate-none" />
           ) : (
-            <Paperclip className="h-3.5 w-3.5 shrink-0" />
+            <Paperclip />
           )}
           <span>
             {isUploading
@@ -395,7 +397,7 @@ export function NativeAttachmentStrip({
                 ? t('board.attachments.addPrompt')
                 : t('board.attachments.addMore')}
           </span>
-        </button>
+        </Button>
       )}
     </div>
   );

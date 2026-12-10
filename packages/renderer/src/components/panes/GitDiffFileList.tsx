@@ -7,6 +7,7 @@ import type {
 import { useI18n } from '../../i18n';
 import { formatAttachmentSize } from '../../utils/nativeAttachments';
 import { UnifiedDiffViewer } from '../common/UnifiedDiffViewer';
+import { Button } from '../ui/button';
 
 function ownGet<T>(record: Record<string, T> | undefined, key: string): T | undefined {
   return record && Object.hasOwn(record, key) ? record[key] : undefined;
@@ -196,13 +197,9 @@ export function GitDiffFileList({
                   <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[0.6875rem] text-rose-700 dark:text-rose-300">
                     <span role="alert">{fileError}</span>
                     {onRetryFile && (
-                      <button
-                        type="button"
-                        onClick={() => onRetryFile(file)}
-                        className="cursor-pointer rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                      >
+                      <Button variant="secondary" size="sm" onClick={() => onRetryFile(file)}>
                         {t('panes.commits.retry')}
-                      </button>
+                      </Button>
                     )}
                   </div>
                 ) : file.isBinary ? (
@@ -236,16 +233,16 @@ export function GitDiffFileList({
                       </span>
                     </div>
                     {onOpenFile && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         data-testid="untracked-open-file-viewer"
                         data-path={file.path}
                         onClick={() => onOpenFile(file)}
-                        className="focus-ring inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded border border-amber-500/35 bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
                       >
-                        <FolderOpen className="h-3 w-3 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
+                        <FolderOpen aria-hidden="true" />
                         <span>{t('panes.changes.openInFiles')}</span>
-                      </button>
+                      </Button>
                     )}
                   </div>
                 ) : isSingleFileTruncated && (!file.hunks || file.hunks.length === 0) ? (
@@ -277,16 +274,16 @@ export function GitDiffFileList({
                           </span>
                         </div>
                         {onOpenFile && (
-                          <button
-                            type="button"
+                          <Button
+                            variant="secondary"
+                            size="sm"
                             data-testid="untracked-open-file-viewer"
                             data-path={file.path}
                             onClick={() => onOpenFile(file)}
-                            className="focus-ring inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded border border-amber-500/35 bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
                           >
-                            <FolderOpen className="h-3 w-3 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
+                            <FolderOpen aria-hidden="true" />
                             <span>{t('panes.changes.openInFiles')}</span>
-                          </button>
+                          </Button>
                         )}
                       </div>
                     )}

@@ -4,6 +4,7 @@ import { Check, ChevronDown, RefreshCw, X } from 'lucide-react';
 import { isValidModelSelector, type AdapterId, type AdapterModelOption } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { Button } from '../ui/button';
 import { placePopup } from './placePopup';
 import { rankModelOptions } from './rankModelOptions';
 
@@ -28,8 +29,6 @@ interface Search {
 
 type Choice = Pick<AdapterModelOption, 'id' | 'label' | 'provider'>;
 const EMPTY_MODELS: readonly AdapterModelOption[] = [];
-const ACTION_CLASS = 'model-picker-action flex size-7 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-60';
-
 export function ModelCombobox({
   adapterId, value, onChange, id, name, label, contextLabel, testId, placeholder,
 }: ModelComboboxProps) {
@@ -247,27 +246,29 @@ export function ModelCombobox({
         {/* A search draft is never submitted as the committed model override. */}
         {name && editingFormValue && <input type="hidden" name={name} value={value} />}
         {!shell && (value || query ? (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="md"
+            iconOnly
             aria-label={clearLabel}
             title={clearLabel}
-            className={ACTION_CLASS}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => choose('')}
           >
-            <X aria-hidden="true" className="size-3.5" />
-          </button>
+            <X aria-hidden="true" />
+          </Button>
         ) : (
           <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
         ))}
       </div>
       {!shell && (
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="md"
+          iconOnly
           aria-label={refreshLabel}
           title={refreshLabel}
           disabled={entry?.refreshing}
-          className={ACTION_CLASS}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             void fetchModels(adapterId, true);
@@ -275,8 +276,8 @@ export function ModelCombobox({
             setSearch((current) => current?.adapterId === adapterId ? current : { adapterId, query: null });
           }}
         >
-          <RefreshCw aria-hidden="true" className={`size-3.5 ${entry?.loading ? 'motion-safe:animate-spin' : ''}`} />
-        </button>
+          <RefreshCw aria-hidden="true" className={entry?.loading ? 'motion-safe:animate-spin' : undefined} />
+        </Button>
       )}
       {portal && createPortal(
         <div ref={popupRef} className="fixed z-[var(--z-overlay)] flex flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] text-xs shadow-lg">

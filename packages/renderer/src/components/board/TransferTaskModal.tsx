@@ -4,6 +4,7 @@ import type { Task, TransferTaskRequest, WorkspaceConfig } from '@24hours/shared
 import { ApiClientError } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { ModalShell } from '../common/ModalShell';
+import { Button } from '../ui/button';
 
 interface TransferTaskModalProps {
   task: Task;
@@ -144,24 +145,25 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
         )}
 
         <div className="flex flex-wrap justify-end gap-2 pt-1">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="lg"
             data-testid="transfer-task-cancel"
             disabled={submitting}
             onClick={dismiss}
-            className="focus-ring min-h-8 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 forced-colors:border-[ButtonText] [@media(pointer:coarse)]:min-h-11"
           >
             {t('common.cancel')}
-          </button>
-          <button
+          </Button>
+          <Button
             ref={submitRef}
+            variant="tinted"
+            size="lg"
             type="submit"
             data-testid="transfer-task-submit"
             disabled={submitting || !target}
-            className="focus-ring min-h-8 cursor-pointer rounded-md border border-transparent bg-[var(--accent)] px-3.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50 forced-colors:border-[ButtonText] [@media(pointer:coarse)]:min-h-11"
           >
             {t(submitting ? 'board.transferTask.submitting' : 'board.transferTask.title')}
-          </button>
+          </Button>
         </div>
       </form>
     </ModalShell>

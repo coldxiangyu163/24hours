@@ -482,6 +482,17 @@ body,
   outline-offset: -2px;
 }
 
+/* Button 的显示方式与过渡放在组件层：页面 className 里的 hidden、sm:inline-flex、transition-[…] 属于工具层，
+   排在组件层之后，能覆盖它们（docs/design-system.md「按钮」）。 */
+@layer components {
+  .ui-button {
+    display: inline-flex;
+    transition-property: color, background-color, border-color, box-shadow, filter;
+    transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+    transition-duration: 150ms;
+  }
+}
+
 @media (forced-colors: active) {
   [data-brand-icon] {
     forced-color-adjust: none;
@@ -580,11 +591,6 @@ body,
 }
 
 @media (pointer: coarse) {
-  .model-picker-action {
-    min-width: 44px;
-    min-height: 44px;
-  }
-
   .cli-adapter-picker-option {
     min-height: 44px;
   }

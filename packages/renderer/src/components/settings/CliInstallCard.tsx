@@ -717,7 +717,7 @@ export function CliInstallCard() {
                     <CopyButton
                       text={status.commands.installCli}
                       size="xs"
-                      variant="ghost"
+                      variant="secondary"
                       data-testid="cli-install-copy-cli-cmd"
                       resetSignal={copyResetSeq}
                       onCopied={() =>
@@ -757,7 +757,7 @@ export function CliInstallCard() {
                     <CopyButton
                       text={status.commands.installSkill}
                       size="xs"
-                      variant="ghost"
+                      variant="secondary"
                       data-testid="cli-install-copy-skill-cmd"
                       resetSignal={copyResetSeq}
                       onCopied={() =>
@@ -803,7 +803,7 @@ export function CliInstallCard() {
                       <CopyButton
                         text={status.commands.addToPath}
                         size="xs"
-                        variant="ghost"
+                        variant="secondary"
                         data-testid="cli-install-copy-path-cmd"
                         resetSignal={copyResetSeq}
                         onCopied={() =>

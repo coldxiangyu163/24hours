@@ -36,6 +36,7 @@ import {
   HANDOFF_DELIVERY_META,
 } from '../../utils/format';
 import { isImeComposingEvent } from '../../utils/shortcuts';
+import { Button } from '../ui/button';
 
 const HANDOFF_PAGE_SIZE = 20;
 
@@ -249,18 +250,19 @@ export function QuickHandoffBar({
                   : '(0)'}
               </span>
             </div>
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnly
               onClick={() => {
                 setTimelineExpanded(false);
                 toggleRef.current?.focus({ preventScroll: true });
               }}
-              className="focus-ring shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               title={t('panes.handoff.closeActivityTitle')}
               aria-label={t('panes.handoff.closeActivityTitle')}
             >
-              <X className="h-3.5 w-3.5" />
-            </button>
+              <X />
+            </Button>
           </div>
 
           <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2">
@@ -354,37 +356,37 @@ export function QuickHandoffBar({
                           {isItemExpanded && (linkedTask || targetPane) && (
                             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                               {linkedTask && (
-                                <button
-                                  type="button"
+                                <Button
+                                  variant="tinted"
+                                  size="sm"
                                   data-testid={`handoff-open-task-${h.id}`}
                                   onClick={() => {
                                     setSelectedTaskId(linkedTask.id);
                                     setActiveView('board');
                                     setTimelineExpanded(false);
                                   }}
-                                  className="focus-ring inline-flex min-h-6 cursor-pointer items-center gap-1 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[0.625rem] font-medium text-[var(--accent-fg)] transition hover:brightness-95"
                                 >
                                   <span>
                                     {typeof linkedTask.seq === 'number'
                                       ? `#${linkedTask.seq}`
                                       : t('panes.handoff.openTask')}
                                   </span>
-                                  <ArrowUpRight className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                                </button>
+                                  <ArrowUpRight aria-hidden="true" />
+                                </Button>
                               )}
                               {targetPane && (
-                                <button
-                                  type="button"
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
                                   data-testid={`handoff-jump-pane-${h.id}`}
                                   onClick={() => {
                                     jumpToPane(targetPane.id);
                                     setTimelineExpanded(false);
                                   }}
-                                  className="focus-ring inline-flex min-h-6 cursor-pointer items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
                                 >
-                                  <Terminal className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                  <Terminal aria-hidden="true" />
                                   <span>{t('panes.handoff.openPane', { name: targetPane.name })}</span>
-                                </button>
+                                </Button>
                               )}
                             </div>
                           )}
@@ -443,27 +445,28 @@ export function QuickHandoffBar({
                     className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/25 bg-rose-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-rose-700 dark:text-rose-300"
                   >
                     <span>{loadMoreError}</span>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       data-testid="handoff-load-more-retry"
                       onClick={() => void handleLoadEarlier()}
-                      className="focus-ring cursor-pointer rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
                       {t('panes.handoff.retryLoadMore')}
-                    </button>
+                    </Button>
                   </div>
                 )}
 
                 {hasMoreHandoffs && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="md"
                     data-testid="handoff-load-more"
                     disabled={loadingMore}
                     onClick={() => void handleLoadEarlier()}
-                    className="focus-ring flex min-h-7 w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-55"
+                    className="w-full"
                   >
                     {loadingMore && (
-                      <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                      <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                     )}
                     <span className="tabular-nums">
                       {loadingMore
@@ -472,7 +475,7 @@ export function QuickHandoffBar({
                             remaining: remainingHandoffCount,
                           })}
                     </span>
-                  </button>
+                  </Button>
                 )}
               </>
             )}

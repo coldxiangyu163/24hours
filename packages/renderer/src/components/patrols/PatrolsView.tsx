@@ -27,6 +27,7 @@ import { ModalShell } from '../common/ModalShell';
 import { hasExternalBlockingModal } from '../common/overlayStack';
 import { Switch } from '../common/Switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { Button } from '../ui/button';
 import { MorningDigestModal } from './MorningDigestModal';
 import { PatrolModal } from './PatrolModal';
 
@@ -482,27 +483,27 @@ function WorkspacePatrols({
                 <ArrowUpRight className="h-3.5 w-3.5 opacity-80" />
               </button>
             )}
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="lg"
               data-testid="patrols-digest-button"
               onClick={() => setDigestModalOpen(true)}
               title={t('patrols.header.morningDigestTitle')}
-              className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
             >
-              <FileText className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              <FileText />
               <span>{t('patrols.header.morningDigest')}</span>
-            </button>
+            </Button>
             {hasPatrols && (
-              <button
-                type="button"
+              <Button
+                variant="tinted"
+                size="lg"
                 data-testid="new-patrol-button"
                 ref={newPatrolRef}
                 onClick={openNewPatrol}
-                className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus />
                 <span>{t('patrols.header.newPatrol')}</span>
-              </button>
+              </Button>
             )}
           </div>
         </div>
@@ -653,16 +654,17 @@ function WorkspacePatrols({
               <p className="mx-auto mt-1.5 max-w-[32em] text-pretty text-xs leading-[1.7] text-[var(--text-muted)]">
                 {t('patrols.configured.emptyDesc')}
               </p>
-              <button
-                type="button"
+              <Button
+                variant="tinted"
+                size="lg"
                 ref={newPatrolRef}
                 data-testid="new-patrol-button"
                 onClick={openNewPatrol}
-                className="focus-ring mt-4 inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110"
+                className="mt-4"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus />
                 <span>{t('patrols.configured.emptyCta')}</span>
-              </button>
+              </Button>
             </div>
           ) : (
             <div
@@ -752,9 +754,9 @@ function WorkspacePatrols({
                           text={targetProbeText}
                           title={t('patrols.card.copyProbeTitle')}
                           aria-label={t('patrols.card.copyProbeAria', { name: patrol.name })}
-                          variant="ghost"
+                          variant="secondary"
                           size="xs"
-                          className="h-5 px-1.5 text-[0.625rem] opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 data-[copied=true]:opacity-100"
+                          className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 data-[copied=true]:opacity-100"
                         />
                       </div>
                     )}
@@ -840,8 +842,10 @@ function WorkspacePatrols({
                       </div>
 
                       <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
-                        <button
-                          type="button"
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          iconOnly
                           disabled={isToggling}
                           onClick={() => {
                             setEditingPatrol(patrol);
@@ -849,12 +853,14 @@ function WorkspacePatrols({
                           }}
                           aria-label={t('patrols.card.editAria', { name: patrol.name })}
                           title={t('patrols.card.editTitle')}
-                          className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 sm:opacity-55 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:pointer-coarse:opacity-100"
+                          className="focus-visible:opacity-100 sm:opacity-55 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:pointer-coarse:opacity-100"
                         >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
+                          <Pencil />
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          iconOnly
                           data-testid={`patrol-delete-${patrol.id}`}
                           disabled={isToggling}
                           onClick={() => {
@@ -863,28 +869,27 @@ function WorkspacePatrols({
                           }}
                           aria-label={t('patrols.card.deleteAria', { name: patrol.name })}
                           title={t('patrols.card.deleteTitle')}
-                          className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-rose-500/12 hover:text-rose-600 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/50 dark:hover:text-rose-400 sm:opacity-55 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:pointer-coarse:opacity-100"
+                          className="focus-visible:opacity-100 sm:opacity-55 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:pointer-coarse:opacity-100"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
+                          <Trash2 />
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
                           data-testid={`patrol-run-${patrol.id}`}
                           disabled={isRunning}
                           onClick={() => void handleRunNow(patrol.id)}
-                          className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50 ${
-                            patrol.enabled ? '' : 'opacity-60'
-                          }`}
+                          className={patrol.enabled ? undefined : 'opacity-60'}
                         >
                           {isRunning ? (
-                            <RotateCw className="h-3 w-3 animate-spin" />
+                            <RotateCw className="animate-spin" />
                           ) : (
-                            <Play className="h-3 w-3" />
+                            <Play />
                           )}
                           <span>
                             {isRunning ? t('patrols.card.running') : t('patrols.card.run')}
                           </span>
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   </div>
@@ -967,16 +972,16 @@ function WorkspacePatrols({
             ) : filteredRuns.length === 0 ? (
               <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-[var(--text-muted)]">
                 <span>{t('patrols.runs.emptyFiltered')}</span>
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="lg"
                   onClick={() => {
                     setOutcomeFilter('all');
                     setPatrolFilter('all');
                   }}
-                  className="cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
                 >
                   {t('patrols.runs.resetFilters')}
-                </button>
+                </Button>
               </div>
             ) : (
               <div data-testid="patrol-runs-scroll" className="relative overflow-x-auto">
@@ -1189,8 +1194,10 @@ function WorkspacePatrols({
                             </div>
                           </td>
                           <td className="w-10 whitespace-nowrap py-2 pr-2.5 pl-1 text-right @[34rem]:w-8 @[34rem]:pr-3">
-                            <button
-                              type="button"
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              iconOnly
                               data-testid={`patrol-run-view-${run.id}`}
                               aria-haspopup="dialog"
                               onClick={(e) => {
@@ -1209,14 +1216,14 @@ function WorkspacePatrols({
                                   ? t('patrols.runs.inspectOutputTitle')
                                   : t('patrols.runs.inspectDetailsTitle')
                               }
-                              className={`inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:text-[var(--text-primary)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 @[34rem]:h-6 @[34rem]:w-6 @[34rem]:text-[var(--text-muted)] ${
+                              className={`focus-visible:opacity-100 ${
                                 hasOutput
                                   ? '@[34rem]:opacity-75 @[34rem]:group-hover:opacity-100'
                                   : '@[34rem]:opacity-40 @[34rem]:group-hover:opacity-75'
                               }`}
                             >
-                              <ChevronRight className="h-3.5 w-3.5" />
-                            </button>
+                              <ChevronRight />
+                            </Button>
                           </td>
                         </tr>
                       );
@@ -1315,16 +1322,17 @@ function WorkspacePatrols({
                       );
                     })()}
                   </div>
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    iconOnly
                     ref={inspectorCloseRef}
                     data-testid="patrol-output-close"
                     onClick={() => setSelectedRun(null)}
                     aria-label={t('patrols.inspector.closeAria')}
-                    className="shrink-0 cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
                   >
-                    <X className="h-4 w-4" />
-                  </button>
+                    <X />
+                  </Button>
                 </div>
 
                 {/* Modal Body (no redundant bottom footer bar) */}
@@ -1377,7 +1385,7 @@ function WorkspacePatrols({
                         label={t('patrols.inspector.copyHash')}
                         title={t('patrols.inspector.copyHashTitle')}
                         aria-label={t('patrols.inspector.copyHashTitle')}
-                        variant="ghost"
+                        variant="secondary"
                         size="xs"
                       />
                     )}
@@ -1405,8 +1413,9 @@ function WorkspacePatrols({
                       <div className="flex flex-wrap items-center gap-1.5">
                         {selectedRun.triggeredTaskId &&
                           (inspectorTriggeredTask ? (
-                            <button
-                              type="button"
+                            <Button
+                              variant="tinted"
+                              size="sm"
                               data-testid="patrol-inspector-open-task"
                               onClick={() => {
                                 setSelectedRun(null);
@@ -1416,15 +1425,14 @@ function WorkspacePatrols({
                               title={t('patrols.runs.openTaskTitle', {
                                 title: inspectorTriggeredTask.title,
                               })}
-                              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
                             >
                               <span className="tabular-nums">
                                 {typeof inspectorTriggeredTask.seq === 'number'
                                   ? t('patrols.runs.openTask', { seq: inspectorTriggeredTask.seq })
                                   : t('patrols.runs.openTaskFallback')}
                               </span>
-                              <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                            </button>
+                              <ArrowUpRight aria-hidden="true" />
+                            </Button>
                           ) : (
                             <span
                               data-testid="patrol-inspector-task-deleted"
@@ -1437,8 +1445,9 @@ function WorkspacePatrols({
                             </span>
                           ))}
                         {inspectorTargetPane && (
-                          <button
-                            type="button"
+                          <Button
+                            variant="secondary"
+                            size="sm"
                             data-testid="patrol-inspector-jump-pane"
                             onClick={() => {
                               setSelectedRun(null);
@@ -1447,11 +1456,10 @@ function WorkspacePatrols({
                             title={t('patrols.card.jumpTargetPaneTitle', {
                               name: inspectorTargetPane.name,
                             })}
-                            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
                           >
-                            <Terminal className="h-3 w-3" aria-hidden="true" />
+                            <Terminal aria-hidden="true" />
                             <span>{t('patrols.inspector.jumpPane', { name: inspectorTargetPane.name })}</span>
-                          </button>
+                          </Button>
                         )}
                         {selectedRun.triggeredHandoffId && !inspectorTargetPane && (
                           <span className="text-[0.6875rem] text-[var(--text-muted)]">{t('patrols.runs.wakeTargetUnavailable')}</span>
@@ -1470,22 +1478,20 @@ function WorkspacePatrols({
                           }
                         />
                         {patrolExists && (
-                          <button
-                            type="button"
+                          <Button
+                            variant="secondary"
+                            size="sm"
                             data-testid="patrol-output-rerun"
                             disabled={isRerunning}
                             onClick={() => void handleRunNow(selectedRun.patrolId, selectedRun.id)}
-                            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
                           >
-                            <RotateCw
-                              className={`h-3 w-3 ${isRerunning ? 'animate-spin' : ''}`}
-                            />
+                            <RotateCw className={isRerunning ? 'animate-spin' : undefined} />
                             <span>
                               {isRerunning
                                 ? t('patrols.card.running')
                                 : t('patrols.inspector.runAgain')}
                             </span>
-                          </button>
+                          </Button>
                         )}
                       </div>
                     </div>

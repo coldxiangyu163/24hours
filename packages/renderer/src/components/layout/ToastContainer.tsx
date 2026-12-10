@@ -1,6 +1,7 @@
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { Button } from '../ui/button';
 
 export function ToastContainer() {
   const { t } = useI18n();
@@ -53,14 +54,15 @@ export function ToastContainer() {
                 </div>
               )}
             </div>
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnly
               onClick={() => dismissToast(toast.id)}
               aria-label={t('toast.dismissAria')}
-              className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
-              <X className="h-3.5 w-3.5" />
-            </button>
+              <X />
+            </Button>
           </div>
         );
       })}

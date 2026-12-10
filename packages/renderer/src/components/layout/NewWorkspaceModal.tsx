@@ -34,6 +34,7 @@ import { CliBrandIcon } from '../common/CliBrandIcon';
 import { toVerifyCommandConfigs } from '../../utils/verifyCommands';
 import { ModalShell } from '../common/ModalShell';
 import { ModelCombobox } from '../common/ModelCombobox';
+import { Button } from '../ui/button';
 import { formatPausedRepoConfigFields } from './SecurityBanners';
 
 interface WorkspaceCreatorFormProps {
@@ -651,15 +652,15 @@ export function WorkspaceCreatorForm({
             }`}
           />
           {canBrowseDirectory && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="lg"
               data-testid="workspace-browse-button"
               onClick={handleBrowse}
-              className="focus-ring inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
             >
-              <FolderOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              <FolderOpen />
               <span>{t('newWorkspace.browse')}</span>
-            </button>
+            </Button>
           )}
         </div>
 
@@ -790,14 +791,14 @@ export function WorkspaceCreatorForm({
                     : t('newWorkspace.customOverridesNote')}
                 </span>
                 {panesManuallyEdited && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     data-testid="use-repo-panes-button"
                     onClick={() => setPanesManuallyEdited(false)}
-                    className="shrink-0 rounded border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                   >
                     {t('newWorkspace.useRepoPanes')}
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
@@ -822,23 +823,21 @@ export function WorkspaceCreatorForm({
               {currentTeamLabel}
             </span>
           </div>
-          <button
+          <Button
             ref={changeTeamButtonRef}
-            type="button"
+            variant="secondary"
+            size="sm"
             data-testid="workspace-change-team-toggle"
             aria-expanded={teamPickerOpen}
             aria-controls={`${formId}-team-picker`}
             onClick={() => setTeamPickerOpen((prev) => !prev)}
-            className="focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <ChevronRight
               aria-hidden="true"
-              className={`h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform ${
-                teamPickerOpen ? 'rotate-90' : ''
-              }`}
+              className={`transition-transform ${teamPickerOpen ? 'rotate-90' : ''}`}
             />
             <span>{t('newWorkspace.changeTeam')}</span>
-          </button>
+          </Button>
         </div>
 
         {teamPickerOpen && (
@@ -1200,22 +1199,23 @@ export function WorkspaceCreatorForm({
       {/* Submit */}
       <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
         {onCancel && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="lg"
             data-testid="create-workspace-cancel"
             onClick={handleCancel}
-            className="focus-ring inline-flex h-8 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             {t('common.cancel')}
-          </button>
+          </Button>
         )}
-        <button
+        <Button
           type="submit"
+          variant="tinted"
+          size="lg"
           data-testid="create-workspace-submit"
           disabled={submitting}
-          className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:opacity-50"
         >
-          <Rocket className="h-3.5 w-3.5 shrink-0" />
+          <Rocket />
           <span>
             {autoStartPanes
               ? submitting
@@ -1225,7 +1225,7 @@ export function WorkspaceCreatorForm({
                 ? t('newWorkspace.creatingWorkspace')
                 : t('newWorkspace.createWorkspace')}
           </span>
-        </button>
+        </Button>
       </div>
     </form>
   );
@@ -1256,14 +1256,15 @@ export function NewWorkspaceModal() {
             {t('newWorkspace.modalSubtitle')}
           </p>
         </div>
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="sm"
+          iconOnly
           onClick={() => setOpen(false)}
           aria-label={t('newWorkspace.closeModal')}
-          className="focus-ring shrink-0 rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
         >
-          <X className="h-4 w-4" />
-        </button>
+          <X />
+        </Button>
       </div>
 
       <div className="min-h-0 overflow-y-auto overscroll-contain p-5">
