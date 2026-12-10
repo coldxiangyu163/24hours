@@ -77,6 +77,7 @@ export type PreferencesSlice = Pick<
   | 'themePreset'
   | 'locale'
   | 'activeView'
+  | 'settingsReturnView'
   | 'settingsTab'
   | 'settingsGuardrailsDirty'
   | 'guardrailsDiscardSeq'
@@ -111,6 +112,7 @@ export type PreferencesSlice = Pick<
   | 'toggleTheme'
   | 'setLocale'
   | 'setActiveView'
+  | 'closeSettings'
   | 'setSettingsTab'
   | 'setSettingsGuardrailsDirty'
   | 'requestSettingsNavigation'
@@ -175,6 +177,7 @@ export function createPreferencesSlice(
     themePreset: initial.themePreset,
     locale: initial.locale,
     activeView: 'panes',
+    settingsReturnView: 'panes',
     settingsTab: 'general',
     settingsGuardrailsDirty: false,
     guardrailsDiscardSeq: 0,
@@ -245,6 +248,10 @@ export function createPreferencesSlice(
       ++syncState.navigationSeq;
       set((curr) => ({
         activeView,
+        // 进入设置时记下原来的视图，关闭设置时回到那里
+        ...(activeView === 'settings' && curr.activeView !== 'settings'
+          ? { settingsReturnView: curr.activeView }
+          : {}),
         ...(activeView === 'panes'
           ? {
               unseenCompletedPaneIds: withoutPaneIds(curr.unseenCompletedPaneIds, [
@@ -258,6 +265,10 @@ export function createPreferencesSlice(
 
     openPatrols: () => {
       get().openSettingsTab('patrols');
+    },
+
+    closeSettings: () => {
+      if (get().activeView === 'settings') get().setActiveView(get().settingsReturnView);
     },
 
     setSettingsTab: (settingsTab) => {
@@ -318,7 +329,11 @@ export function createPreferencesSlice(
       if (state.activeView === 'settings' && state.settingsTab === tab) return;
       get().requestSettingsNavigation(() => {
         ++syncState.navigationSeq;
-        set({ settingsTab: tab, activeView: 'settings' });
+        set((curr) => ({
+          settingsTab: tab,
+          activeView: 'settings',
+          ...(curr.activeView !== 'settings' ? { settingsReturnView: curr.activeView } : {}),
+        }));
       });
     },
 

@@ -11,6 +11,7 @@ import {
   SlidersHorizontal,
   Users,
   Wrench,
+  X,
 } from 'lucide-react';
 import { countCustomizedShortcuts } from '@24hours/shared';
 import { useI18n } from '../../i18n';
@@ -66,6 +67,7 @@ export function SettingsView({
   const storeSettingsTab = useAppStore((s) => s.settingsTab);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const pendingSettingsNavigation = useAppStore((s) => s.pendingSettingsNavigation);
+  const closeSettings = useAppStore((s) => s.closeSettings);
   const confirmPendingSettingsNavigation = useAppStore((s) => s.confirmPendingSettingsNavigation);
   const cancelPendingSettingsNavigation = useAppStore((s) => s.cancelPendingSettingsNavigation);
 
@@ -349,8 +351,21 @@ export function SettingsView({
   return (
     <div
       data-testid="settings-view"
-      className="@container/settings grid min-h-0 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden"
+      className="@container/settings relative grid min-h-0 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden"
     >
+      {/* 设置是浮层：右上角常驻关闭，Esc 和点外侧也能关。各页面的新建按钮放在表格上方，右上角只留给关闭 */}
+      <div className="absolute right-3 top-3 z-[1]">
+        <button
+          type="button"
+          data-testid="settings-close"
+          aria-label={t('common.close')}
+          title={`${t('common.close')} (Esc)`}
+          onClick={closeSettings}
+          className="focus-ring inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+        >
+          <X className="size-4" aria-hidden="true" />
+        </button>
+      </div>
       {/* Grouped horizontal tab pills when the settings canvas is narrow */}
       <nav
         ref={mobileNavRef}

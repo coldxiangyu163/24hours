@@ -147,6 +147,8 @@ export interface AppState {
   themePreset: ThemePresetId;
   locale: Locale;
   activeView: NavViewId;
+  /** 打开设置前所在的视图；设置以浮层打开时在它上面显示，关闭后回到这里（照 Orca 的 previousViewBeforeSettings）。 */
+  settingsReturnView: Exclude<NavViewId, 'settings'>;
   settingsTab: SettingsTabId;
   settingsGuardrailsDirty: boolean;
   guardrailsDiscardSeq: number;
@@ -240,6 +242,8 @@ export interface AppState {
   toggleTheme: () => void;
   setLocale: (locale: Locale) => void;
   setActiveView: (view: NavViewId) => void;
+  /** 关闭设置，回到打开设置前的视图。 */
+  closeSettings: () => void;
   setSettingsTab: (tab: SettingsTabId) => void;
   setSettingsGuardrailsDirty: (dirty: boolean) => void;
   requestSettingsNavigation: (action: () => void) => boolean;

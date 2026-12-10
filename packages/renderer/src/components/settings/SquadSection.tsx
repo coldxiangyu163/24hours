@@ -38,6 +38,7 @@ import { ModelCombobox } from '../common/ModelCombobox';
 import { Switch } from '../common/Switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { useSettingsDraftGuard } from './useSettingsDraftGuard';
+import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
 
 interface PaneFormState {
   name: string;
@@ -826,42 +827,44 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
 
   return (
     <section id="settings-squad" data-testid="squad-section" className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-[1_1_12rem]">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <h3 className="shrink-0 text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
-              {t('settings.tab.squad')}
-            </h3>
-            <span
-              data-testid="squad-workspace-scope-badge"
-              title={activeWorkspace.name}
-              className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] lg:@[46rem]/settings:hidden"
-            >
-              <FolderGit2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="truncate">{activeWorkspace.name}</span>
-            </span>
-            <span className="font-mono-code tabular-nums shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-              {orderedPanes.length === 1
-                ? t('settings.squad.paneCountSingle', { count: orderedPanes.length })
-                : t('settings.squad.paneCountPlural', { count: orderedPanes.length })}
-            </span>
-          </div>
-          <p className="mt-1 text-xs [overflow-wrap:anywhere] text-[var(--text-muted)]">
-            {t('settings.squad.subtitle', { name: activeWorkspace.name })}
-          </p>
+      <div className="min-w-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h3 className="shrink-0 text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
+            {t('settings.tab.squad')}
+          </h3>
+          <span
+            data-testid="squad-workspace-scope-badge"
+            title={activeWorkspace.name}
+            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] lg:@[46rem]/settings:hidden"
+          >
+            <FolderGit2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">{activeWorkspace.name}</span>
+          </span>
+          <span className="font-mono-code tabular-nums shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+            {orderedPanes.length === 1
+              ? t('settings.squad.paneCountSingle', { count: orderedPanes.length })
+              : t('settings.squad.paneCountPlural', { count: orderedPanes.length })}
+          </span>
         </div>
+        <p className="mt-1 text-xs [overflow-wrap:anywhere] text-[var(--text-muted)]">
+          {t('settings.squad.subtitle', { name: activeWorkspace.name })}
+        </p>
+      </div>
 
-        <button
-          type="button"
-          data-testid="add-pane-button"
-          ref={addButtonRef}
-          disabled={saving}
-          onClick={openNew}
-          className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>{t('settings.squad.addPane')}</span>
-        </button>
+      <div className={settingsToolbarClass}>
+        <div className={settingsToolbarEndClass}>
+          <button
+            type="button"
+            data-testid="add-pane-button"
+            ref={addButtonRef}
+            disabled={saving}
+            onClick={openNew}
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t('settings.squad.addPane')}</span>
+          </button>
+        </div>
       </div>
 
       {/* Column-aligned pane table + inline creation/edit accordion */}

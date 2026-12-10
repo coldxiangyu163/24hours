@@ -29,6 +29,7 @@ import { useAppStore } from '../../store/appStore';
 import { Switch } from '../common/Switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { useSettingsDraftGuard } from './useSettingsDraftGuard';
+import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
 
 interface WebhookFormDraft {
   editingId: string | null;
@@ -309,16 +310,17 @@ export function WebhooksSection() {
       className="space-y-4"
     >
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-            {t('settings.webhooks.title')}
-          </h2>
-          <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-            {t('settings.webhooks.subtitle')}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
+      <div className="min-w-0">
+        <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+          {t('settings.webhooks.title')}
+        </h2>
+        <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+          {t('settings.webhooks.subtitle')}
+        </p>
+      </div>
+
+      <div className={settingsToolbarClass}>
+        <div className={settingsToolbarEndClass}>
           <button
             type="button"
             data-testid="webhook-refresh-button"

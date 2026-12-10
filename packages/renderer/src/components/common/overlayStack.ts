@@ -52,6 +52,28 @@ export function hasExternalBlockingModal(container: HTMLElement | null): boolean
   return false;
 }
 
+/**
+ * 有没有挡在 el 前面的阻塞弹窗：el 所在的弹窗（它的祖先，比如设置浮层）不算，
+ * 其余可见的阻塞弹窗都算，包括在 el 所在弹窗里再打开的。
+ */
+export function hasBlockingModalOver(el: HTMLElement | null): boolean {
+  if (typeof document === 'undefined') return false;
+  for (const dialog of document.querySelectorAll<HTMLElement>(
+    '[role="dialog"][aria-modal="true"]',
+  )) {
+    if (el && dialog.contains(el)) continue;
+    if (isElementVisible(dialog)) return true;
+  }
+  return false;
+}
+
+/** 浮层栈最上面一层是否盖在 el 前面；el 就在最上面那层里时不算。 */
+export function hasOverlayAbove(el: HTMLElement | null): boolean {
+  const top = overlayStack[overlayStack.length - 1];
+  if (!top) return false;
+  return !(el && top.getContainer()?.contains(el));
+}
+
 export function getFocusableElements(container: HTMLElement): HTMLElement[] {
   const candidates = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
   const result: HTMLElement[] = [];

@@ -73,6 +73,15 @@ export function isMacElectronDesktop(
   return Boolean(bridge?.isElectron && bridge.platform === 'darwin');
 }
 
+/** 盖满窗口的大浮层（设置）左右至少留的距离：macOS 要避开左上角的红绿灯，其余平台 24px。 */
+export const OVERLAY_INLINE_INSET_PX = 24;
+export function resolveOverlayInlineInsetPx(
+  bridge: Pick<TwentyFourHoursBridge, 'isElectron' | 'platform'> | undefined =
+    typeof window !== 'undefined' ? window.twentyFourHours : undefined,
+): number {
+  return isMacElectronDesktop(bridge) ? MAC_TRAFFIC_LIGHT_SAFE_INSET_PX : OVERLAY_INLINE_INSET_PX;
+}
+
 export function isWindowsElectronDesktop(
   bridge: Pick<TwentyFourHoursBridge, 'isElectron' | 'platform'> | undefined =
     typeof window !== 'undefined' ? window.twentyFourHours : undefined,
