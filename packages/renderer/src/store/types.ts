@@ -167,7 +167,10 @@ export interface AppState {
   companionDrawerTab: CompanionDrawerTab;
   uiFontSize: number;
   uiFontFamily: string;
+  /** 终端实际使用的字号：跟随界面时等于界面字号档位，单独设置后是设置的值。 */
   terminalFontSize: number;
+  /** 终端字号是否跟随界面字号；单独调过终端字号后为 false，恢复跟随后为 true。 */
+  terminalFontSizeFollowsUi: boolean;
   terminalFontFamily: string;
   terminalLineHeight: number;
   terminalFontWeight: TerminalFontWeightPreference;

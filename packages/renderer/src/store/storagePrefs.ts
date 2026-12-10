@@ -3,7 +3,13 @@ import {
   DEFAULT_DAEMON_URL,
   type WorkspaceConfig,
 } from '@24hours/shared';
-import { DEFAULT_UI_FONT_SIZE, MAX_UI_FONT_SIZE, MIN_UI_FONT_SIZE } from '../utils/uiFontSize';
+import {
+  DEFAULT_UI_FONT_SIZE,
+  UI_DESIGN_FONT_SIZE,
+  migrateLegacyUiFontSize,
+  nearestUiFontSize,
+  type UiFontSize,
+} from '../utils/uiFontSize';
 import {
   TERMINAL_FONT_STORAGE_KEY,
   UI_FONT_STORAGE_KEY,
@@ -35,9 +41,11 @@ export const STORAGE_KEYS = {
   activeWorkspaceId: '24hours:activeWorkspaceId',
   paneLayout: '24hours:paneLayout',
   railCollapsed: '24hours:railCollapsed',
-  uiFontSize: '24hours:uiFontSize',
+  // 档位制（12/13/14/16/18，按 档位 ÷ 13 缩放）的界面字号；旧键 24hours:uiFontSize 是按 字号 ÷ 12 缩放的连续值
+  uiFontSize: '24hours:uiFontSize:v2',
   uiFontFamily: UI_FONT_STORAGE_KEY,
-  terminalFontSize: '24hours:terminalFontSize',
+  // 只在终端字号单独设置（不跟随界面）时才有值
+  terminalFontSize: '24hours:terminalFontSize:v2',
   terminalFontFamily: TERMINAL_FONT_STORAGE_KEY,
   terminalLineHeight: TERMINAL_LINE_HEIGHT_STORAGE_KEY,
   terminalFontWeight: TERMINAL_FONT_WEIGHT_STORAGE_KEY,
@@ -48,12 +56,14 @@ export const STORAGE_KEYS = {
   workspaceOrder: '24hours:workspaceOrder',
 } as const;
 
-export function clampUiFontSize(size: number): number {
-  if (!Number.isFinite(size)) return DEFAULT_UI_FONT_SIZE;
-  return Math.max(MIN_UI_FONT_SIZE, Math.min(MAX_UI_FONT_SIZE, Math.round(size)));
-}
+/** 换成档位制之前的存储键，读到后换算到新键并删除。 */
+export const LEGACY_STORAGE_KEYS = {
+  uiFontSize: '24hours:uiFontSize',
+  terminalFontSize: '24hours:terminalFontSize',
+} as const;
+/** 旧版终端字号的默认值；旧版的“重置”也写入它，所以读到它视为没有单独设置过。 */
+const LEGACY_DEFAULT_TERMINAL_FONT_SIZE = 14;
 
-export const DEFAULT_TERMINAL_FONT_SIZE = 14;
 export const MIN_TERMINAL_FONT_SIZE = 10;
 export const MAX_TERMINAL_FONT_SIZE = 22;
 
@@ -122,7 +132,7 @@ export function normalizeTerminalMinContrast(raw: unknown): TerminalMinimumContr
 }
 
 export function clampTerminalFontSize(size: number): number {
-  if (!Number.isFinite(size)) return DEFAULT_TERMINAL_FONT_SIZE;
+  if (!Number.isFinite(size)) return DEFAULT_UI_FONT_SIZE;
   return Math.max(MIN_TERMINAL_FONT_SIZE, Math.min(MAX_TERMINAL_FONT_SIZE, Math.round(size)));
 }
 
@@ -442,25 +452,40 @@ export function resolveAlternateTheme(appearance: ThemeMode): ThemePresetId {
   return appearance === 'dark' ? 'light' : 'dark';
 }
 
-export function resolveInitialUiFontSize(): number {
+const NUMERIC_PREF = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+// index.html 里挂载前恢复界面字号的脚本与这里的解析和换算保持一致。
+export function resolveInitialUiFontSize(): UiFontSize {
   const saved = readStorage(STORAGE_KEYS.uiFontSize)?.trim();
-  // Keep the pre-paint preference in index.html in sync with this parser.
-  return saved && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(saved)
-    ? clampUiFontSize(Number(saved))
-    : DEFAULT_UI_FONT_SIZE;
+  if (saved && NUMERIC_PREF.test(saved)) return nearestUiFontSize(Number(saved));
+  const legacy = readStorage(LEGACY_STORAGE_KEYS.uiFontSize)?.trim();
+  if (legacy === null || legacy === undefined) return DEFAULT_UI_FONT_SIZE;
+  removeStorage(LEGACY_STORAGE_KEYS.uiFontSize);
+  if (!NUMERIC_PREF.test(legacy)) return DEFAULT_UI_FONT_SIZE;
+  const migrated = migrateLegacyUiFontSize(Number(legacy));
+  writeStorage(STORAGE_KEYS.uiFontSize, String(migrated));
+  return migrated;
 }
 
 export function applyUiFontSizeToDocument(size: number): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   root.dataset.uiFontSize = String(size);
-  root.style.setProperty('--ui-font-scale', String(size / DEFAULT_UI_FONT_SIZE));
+  root.style.setProperty('--ui-font-scale', String(size / UI_DESIGN_FONT_SIZE));
 }
 
-export function resolveInitialTerminalFontSize(): number {
-  const saved = readStorage(STORAGE_KEYS.terminalFontSize);
-  if (!saved) return DEFAULT_TERMINAL_FONT_SIZE;
-  return clampTerminalFontSize(Number(saved));
+/** 单独设置过的终端字号；返回 null 表示跟随界面字号。 */
+export function resolveInitialTerminalFontSize(): number | null {
+  const saved = readStorage(STORAGE_KEYS.terminalFontSize)?.trim();
+  if (saved && NUMERIC_PREF.test(saved)) return clampTerminalFontSize(Number(saved));
+  const legacy = readStorage(LEGACY_STORAGE_KEYS.terminalFontSize)?.trim();
+  if (legacy === null || legacy === undefined) return null;
+  removeStorage(LEGACY_STORAGE_KEYS.terminalFontSize);
+  if (!NUMERIC_PREF.test(legacy)) return null;
+  const size = clampTerminalFontSize(Number(legacy));
+  if (size === LEGACY_DEFAULT_TERMINAL_FONT_SIZE) return null;
+  writeStorage(STORAGE_KEYS.terminalFontSize, String(size));
+  return size;
 }
 
 export function resolveInitialUiFontFamily(): string {

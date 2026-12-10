@@ -6,7 +6,7 @@ import {
   validateShortcutBinding,
   type ShortcutOverrides,
 } from '@24hours/shared';
-import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
+import { DEFAULT_UI_FONT_SIZE, nearestUiFontSize, stepUiFontSize } from '../../utils/uiFontSize';
 import {
   DEFAULT_TERMINAL_FONT_NAME,
   DEFAULT_UI_FONT_NAME,
@@ -28,7 +28,6 @@ import { isThemePresetId, type ThemePresetId } from '../../theme/presets';
 import type { NavViewId } from '../../vite-env';
 import { loadShortcutOverrides, saveShortcutOverrides } from '../../utils/shortcuts';
 import {
-  DEFAULT_TERMINAL_FONT_SIZE,
   DEFAULT_TERMINAL_FONT_WEIGHT,
   DEFAULT_TERMINAL_LINE_HEIGHT,
   DEFAULT_TERMINAL_MIN_CONTRAST,
@@ -38,7 +37,6 @@ import {
   applyUiFontSizeToDocument,
   clampTerminalFontSize,
   clampTerminalLineHeight,
-  clampUiFontSize,
   normalizeTerminalFontWeight,
   normalizeTerminalMinContrast,
   normalizeTerminalRendererMode,
@@ -48,6 +46,7 @@ import {
   resolveInitialTerminalLineHeight,
   resolveInitialTerminalMinContrast,
   resolveInitialTerminalRenderer,
+  removeStorage,
   writeStorage,
 } from '../storagePrefs';
 import {
@@ -93,6 +92,7 @@ export type PreferencesSlice = Pick<
   | 'uiFontSize'
   | 'uiFontFamily'
   | 'terminalFontSize'
+  | 'terminalFontSizeFollowsUi'
   | 'terminalFontFamily'
   | 'terminalLineHeight'
   | 'terminalFontWeight'
@@ -171,6 +171,8 @@ export function createPreferencesSlice(
   initial: InitialPreferences,
 ): AppSliceCreator<PreferencesSlice> {
   let alternateThemePreset = initial.alternateThemePreset;
+  // null 表示终端字号跟随界面字号（照 Tern：两者默认同号，单独调过终端才分开）
+  const pinnedTerminalFontSize = resolveInitialTerminalFontSize();
 
   return (set, get) => ({
     theme: initial.theme,
@@ -192,7 +194,8 @@ export function createPreferencesSlice(
     companionDrawerTab: 'changes',
     uiFontSize: initial.uiFontSize,
     uiFontFamily: initial.uiFontFamily,
-    terminalFontSize: resolveInitialTerminalFontSize(),
+    terminalFontSize: pinnedTerminalFontSize ?? clampTerminalFontSize(initial.uiFontSize),
+    terminalFontSizeFollowsUi: pinnedTerminalFontSize === null,
     terminalFontFamily: initial.terminalFontFamily,
     terminalLineHeight: resolveInitialTerminalLineHeight(),
     terminalFontWeight: resolveInitialTerminalFontWeight(),
@@ -423,14 +426,19 @@ export function createPreferencesSlice(
     },
 
     setUiFontSize: (size) => {
-      const clamped = clampUiFontSize(size);
-      writeStorage(STORAGE_KEYS.uiFontSize, String(clamped));
-      applyUiFontSizeToDocument(clamped);
-      set({ uiFontSize: clamped });
+      const level = nearestUiFontSize(size);
+      writeStorage(STORAGE_KEYS.uiFontSize, String(level));
+      applyUiFontSizeToDocument(level);
+      // 跟随中的终端一起换档；单独设置过的终端保持不变
+      set(
+        get().terminalFontSizeFollowsUi
+          ? { uiFontSize: level, terminalFontSize: clampTerminalFontSize(level) }
+          : { uiFontSize: level },
+      );
     },
 
     adjustUiFontSize: (delta) => {
-      get().setUiFontSize(get().uiFontSize + delta);
+      get().setUiFontSize(stepUiFontSize(get().uiFontSize, delta));
     },
 
     resetUiFontSize: () => {
@@ -448,18 +456,24 @@ export function createPreferencesSlice(
       get().setUiFontFamily(DEFAULT_UI_FONT_NAME);
     },
 
+    // 单独设置终端字号：从此不再跟随界面，直到恢复跟随
     setTerminalFontSize: (size) => {
       const clamped = clampTerminalFontSize(size);
       writeStorage(STORAGE_KEYS.terminalFontSize, String(clamped));
-      set({ terminalFontSize: clamped });
+      set({ terminalFontSize: clamped, terminalFontSizeFollowsUi: false });
     },
 
     adjustTerminalFontSize: (delta) => {
       get().setTerminalFontSize(get().terminalFontSize + delta);
     },
 
+    // 恢复跟随界面字号
     resetTerminalFontSize: () => {
-      get().setTerminalFontSize(DEFAULT_TERMINAL_FONT_SIZE);
+      removeStorage(STORAGE_KEYS.terminalFontSize);
+      set({
+        terminalFontSize: clampTerminalFontSize(get().uiFontSize),
+        terminalFontSizeFollowsUi: true,
+      });
     },
 
     setTerminalFontFamily: (fontFamily) => {

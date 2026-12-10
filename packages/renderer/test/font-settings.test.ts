@@ -370,9 +370,10 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     useAppStore.setState({
       locale: 'zh-CN',
       uiFontFamily: 'Inter',
-      uiFontSize: 15,
+      uiFontSize: 16,
       terminalFontFamily: 'Geist Mono',
       terminalFontSize: 16,
+      terminalFontSizeFollowsUi: false,
     });
 
     act(() => root.render(createElement(GeneralSection)));
@@ -394,12 +395,12 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     expect(host.textContent).not.toContain('AaBb');
     expect(host.textContent).not.toContain('01=>');
 
-    // Paired rows contain both font picker + font-size stepper and accurate default hints
+    // Paired rows: interface font picker + size levels, terminal font picker + stepper (set apart here)
     const uiRow = host.querySelector<HTMLElement>('[data-testid="ui-font-row"]')!;
     const termRow = host.querySelector<HTMLElement>('[data-testid="terminal-font-row"]')!;
-    expect(uiRow.textContent).toContain('Geist · 12px');
-    expect(termRow.textContent).toContain('JetBrains Mono · 14px');
-    expect(uiRow.querySelector('[data-testid="ui-font-size-value"]')?.textContent).toBe('15px');
+    expect(uiRow.textContent).toContain('Geist · 13px');
+    expect(termRow.textContent).toContain('默认 JetBrains Mono；字号已单独设置');
+    expect(uiRow.querySelector('[data-testid="ui-font-size-16"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(termRow.querySelector('[data-testid="font-size-value"]')?.textContent).toBe('16px');
 
     // WYSIWYG inline font-family on triggers
@@ -420,7 +421,7 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     expect(uiFontReset.textContent).toBe('重置字体');
     expect(uiSizeReset.textContent).toBe('重置字号');
     expect(termFontReset.textContent).toBe('重置字体');
-    expect(termSizeReset.textContent).toBe('重置字号');
+    expect(termSizeReset.textContent).toBe('跟随界面');
     expect(
       Boolean(uiFontReset.compareDocumentPosition(uiTrigger) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
@@ -461,8 +462,8 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     // Verify symmetric English labels & resets
     act(() => useAppStore.setState({ locale: 'en' }));
     expect(typographySection.textContent).toContain('Typography');
-    expect(uiRow.textContent).toContain('Default: Geist · 12px.');
-    expect(termRow.textContent).toContain('Default: JetBrains Mono · 14px.');
+    expect(uiRow.textContent).toContain('Default: Geist · 13px;');
+    expect(termRow.textContent).toContain('Default: JetBrains Mono; the size is set apart');
     expect(host.querySelector('[data-testid="ui-font-reset"]')?.textContent).toBe('Reset font');
     expect(host.querySelector('[data-testid="ui-font-size-reset"]')?.textContent).toBe('Reset size');
   });

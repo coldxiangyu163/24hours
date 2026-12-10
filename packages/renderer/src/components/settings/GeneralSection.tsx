@@ -3,7 +3,6 @@ import { Check, ChevronRight, Keyboard, Minus, Moon, Plus, Sun } from 'lucide-re
 import { APP_VERSION } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import {
-  DEFAULT_TERMINAL_FONT_SIZE,
   DEFAULT_TERMINAL_FONT_WEIGHT,
   DEFAULT_TERMINAL_LINE_HEIGHT,
   DEFAULT_TERMINAL_MIN_CONTRAST,
@@ -18,7 +17,7 @@ import {
   type TerminalRendererMode,
 } from '../../store/appStore';
 import type { TerminalFontWeightPreference } from '../../utils/platform';
-import { DEFAULT_UI_FONT_SIZE, MAX_UI_FONT_SIZE, MIN_UI_FONT_SIZE } from '../../utils/uiFontSize';
+import { DEFAULT_UI_FONT_SIZE, UI_FONT_SIZES } from '../../utils/uiFontSize';
 import {
   DEFAULT_TERMINAL_FONT_NAME,
   DEFAULT_UI_FONT_NAME,
@@ -61,18 +60,40 @@ interface TypographyRowProps {
   fontResetAriaLabel: string;
   onFontChange: (fontName: string) => void;
   onResetFont: () => void;
-  sizeLabel: string;
-  sizeValue: number;
-  sizeMin: number;
-  sizeMax: number;
-  defaultSize: number;
-  sizeTestId: string;
-  sizeDecreaseLabel: string;
-  sizeIncreaseLabel: string;
-  sizeResetAriaLabel: string;
-  onAdjustSize: (delta: number) => void;
-  onResetSize: () => void;
+  size: TypographySize;
 }
+
+/**
+ * 字号控件：界面字号是离散档位（分段），终端字号是步进器。
+ * 终端字号默认跟随界面，`custom` 表示单独设置过，此时显示“跟随界面”。
+ */
+type TypographySize =
+  | {
+      control: 'levels';
+      label: string;
+      value: number;
+      levels: readonly number[];
+      defaultValue: number;
+      testId: string;
+      resetAriaLabel: string;
+      onSelect: (size: number) => void;
+      onReset: () => void;
+    }
+  | {
+      control: 'stepper';
+      label: string;
+      value: number;
+      min: number;
+      max: number;
+      custom: boolean;
+      testId: string;
+      decreaseLabel: string;
+      increaseLabel: string;
+      resetLabel: string;
+      resetAriaLabel: string;
+      onAdjust: (delta: number) => void;
+      onReset: () => void;
+    };
 
 const fontSizeButtonClass =
   'focus-ring-inset inline-flex h-full w-8 shrink-0 cursor-pointer items-center justify-center text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40';
@@ -95,25 +116,28 @@ function TypographyRow({
   fontResetAriaLabel,
   onFontChange,
   onResetFont,
-  sizeLabel,
-  sizeValue,
-  sizeMin,
-  sizeMax,
-  defaultSize,
-  sizeTestId,
-  sizeDecreaseLabel,
-  sizeIncreaseLabel,
-  sizeResetAriaLabel,
-  onAdjustSize,
-  onResetSize,
+  size,
 }: TypographyRowProps) {
   const { t } = useI18n();
   const fontTriggerRef = useRef<HTMLButtonElement>(null);
   const decreaseRef = useRef<HTMLButtonElement>(null);
   const increaseRef = useRef<HTMLButtonElement>(null);
+  const levelsRef = useRef<HTMLDivElement>(null);
   const isDefaultFont = fontValue.toLowerCase() === defaultFontValue.toLowerCase();
-  const isDefaultSize = sizeValue === defaultSize;
+  const isDefaultSize = size.control === 'levels' ? size.value === size.defaultValue : !size.custom;
   const hasResets = !isDefaultFont || !isDefaultSize;
+
+  const resetSize = () => {
+    size.onReset();
+    // 重置后焦点留在字号控件上，不落到消失的重置按钮
+    if (size.control === 'levels') {
+      levelsRef.current
+        ?.querySelector<HTMLButtonElement>(`[data-ui-font-size="${size.defaultValue}"]`)
+        ?.focus({ preventScroll: true });
+    } else {
+      (size.value <= size.min ? increaseRef : decreaseRef).current?.focus();
+    }
+  };
 
   return (
     <div
@@ -148,15 +172,12 @@ function TypographyRow({
             {!isDefaultSize && (
               <button
                 type="button"
-                data-testid={`${sizeTestId}-reset`}
-                onClick={() => {
-                  (sizeValue === sizeMin ? increaseRef : decreaseRef).current?.focus();
-                  onResetSize();
-                }}
-                aria-label={sizeResetAriaLabel}
+                data-testid={`${size.testId}-reset`}
+                onClick={resetSize}
+                aria-label={size.resetAriaLabel}
                 className={typographyResetButtonClass}
               >
-                {t('settings.general.resetFontSize')}
+                {size.control === 'levels' ? t('settings.general.resetFontSize') : size.resetLabel}
               </button>
             )}
           </div>
@@ -180,41 +201,66 @@ function TypographyRow({
             onChange={onFontChange}
           />
 
-          <div
-            role="group"
-            aria-label={sizeLabel}
-            className={stepperGroupClass}
-          >
-            <button
-              type="button"
-              data-testid={`${sizeTestId}-decrease`}
-              ref={decreaseRef}
-              disabled={sizeValue <= sizeMin}
-              onClick={() => onAdjustSize(-1)}
-              aria-label={sizeDecreaseLabel}
-              className={fontSizeButtonClass}
+          {size.control === 'levels' ? (
+            <div
+              ref={levelsRef}
+              role="group"
+              aria-label={size.label}
+              data-testid={`${size.testId}-levels`}
+              className={segmentedTrackClass}
             >
-              <Minus className="size-3.5" aria-hidden="true" />
-            </button>
-            <output
-              data-testid={`${sizeTestId}-value`}
-              aria-label={sizeLabel}
-              className={stepperValueClass}
+              {size.levels.map((level) => (
+                <button
+                  key={level}
+                  type="button"
+                  data-testid={`${size.testId}-${level}`}
+                  data-ui-font-size={level}
+                  aria-pressed={size.value === level}
+                  aria-label={`${level}px`}
+                  onClick={() => size.onSelect(level)}
+                  className={`${getSegmentClass(size.value === level)} min-w-9 justify-center px-2`}
+                >
+                  {level}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div
+              role="group"
+              aria-label={size.label}
+              className={stepperGroupClass}
             >
-              {sizeValue}px
-            </output>
-            <button
-              type="button"
-              data-testid={`${sizeTestId}-increase`}
-              ref={increaseRef}
-              disabled={sizeValue >= sizeMax}
-              onClick={() => onAdjustSize(1)}
-              aria-label={sizeIncreaseLabel}
-              className={fontSizeButtonClass}
-            >
-              <Plus className="size-3.5" aria-hidden="true" />
-            </button>
-          </div>
+              <button
+                type="button"
+                data-testid={`${size.testId}-decrease`}
+                ref={decreaseRef}
+                disabled={size.value <= size.min}
+                onClick={() => size.onAdjust(-1)}
+                aria-label={size.decreaseLabel}
+                className={fontSizeButtonClass}
+              >
+                <Minus className="size-3.5" aria-hidden="true" />
+              </button>
+              <output
+                data-testid={`${size.testId}-value`}
+                aria-label={size.label}
+                className={stepperValueClass}
+              >
+                {size.value}px
+              </output>
+              <button
+                type="button"
+                data-testid={`${size.testId}-increase`}
+                ref={increaseRef}
+                disabled={size.value >= size.max}
+                onClick={() => size.onAdjust(1)}
+                aria-label={size.increaseLabel}
+                className={fontSizeButtonClass}
+              >
+                <Plus className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -234,9 +280,10 @@ export function GeneralSection() {
   const setTerminalFontFamily = useAppStore((s) => s.setTerminalFontFamily);
   const resetTerminalFontFamily = useAppStore((s) => s.resetTerminalFontFamily);
   const uiFontSize = useAppStore((s) => s.uiFontSize);
-  const adjustUiFontSize = useAppStore((s) => s.adjustUiFontSize);
+  const setUiFontSize = useAppStore((s) => s.setUiFontSize);
   const resetUiFontSize = useAppStore((s) => s.resetUiFontSize);
   const terminalFontSize = useAppStore((s) => s.terminalFontSize);
+  const terminalFontSizeFollowsUi = useAppStore((s) => s.terminalFontSizeFollowsUi);
   const adjustTerminalFontSize = useAppStore((s) => s.adjustTerminalFontSize);
   const resetTerminalFontSize = useAppStore((s) => s.resetTerminalFontSize);
   const terminalLineHeight = useAppStore(
@@ -581,26 +628,27 @@ export function GeneralSection() {
             fontResetAriaLabel={t('settings.general.resetUiFont')}
             onFontChange={setUiFontFamily}
             onResetFont={resetUiFontFamily}
-            sizeLabel={t('settings.general.uiFontSize')}
-            sizeValue={uiFontSize}
-            sizeMin={MIN_UI_FONT_SIZE}
-            sizeMax={MAX_UI_FONT_SIZE}
-            defaultSize={DEFAULT_UI_FONT_SIZE}
-            sizeTestId="ui-font-size"
-            sizeDecreaseLabel={t('settings.general.decreaseUiFontSize')}
-            sizeIncreaseLabel={t('settings.general.increaseUiFontSize')}
-            sizeResetAriaLabel={t('settings.general.resetUiFontSize')}
-            onAdjustSize={adjustUiFontSize}
-            onResetSize={resetUiFontSize}
+            size={{
+              control: 'levels',
+              label: t('settings.general.uiFontSize'),
+              value: uiFontSize,
+              levels: UI_FONT_SIZES,
+              defaultValue: DEFAULT_UI_FONT_SIZE,
+              testId: 'ui-font-size',
+              resetAriaLabel: t('settings.general.resetUiFontSize'),
+              onSelect: setUiFontSize,
+              onReset: resetUiFontSize,
+            }}
           />
 
           <TypographyRow
             kind="terminal"
             label={t('settings.general.terminalFont')}
-            hint={t('settings.general.terminalFontHint', {
-              font: DEFAULT_TERMINAL_FONT_NAME,
-              size: DEFAULT_TERMINAL_FONT_SIZE,
-            })}
+            hint={
+              terminalFontSizeFollowsUi
+                ? t('settings.general.terminalFontHint', { font: DEFAULT_TERMINAL_FONT_NAME })
+                : t('settings.general.terminalFontHintCustom', { font: DEFAULT_TERMINAL_FONT_NAME })
+            }
             fontValue={terminalFontFamily}
             defaultFontValue={DEFAULT_TERMINAL_FONT_NAME}
             presets={TERMINAL_FONT_PRESETS}
@@ -612,17 +660,21 @@ export function GeneralSection() {
             fontResetAriaLabel={t('settings.general.resetTerminalFont')}
             onFontChange={setTerminalFontFamily}
             onResetFont={resetTerminalFontFamily}
-            sizeLabel={t('settings.general.terminalFontSize')}
-            sizeValue={terminalFontSize}
-            sizeMin={MIN_TERMINAL_FONT_SIZE}
-            sizeMax={MAX_TERMINAL_FONT_SIZE}
-            defaultSize={DEFAULT_TERMINAL_FONT_SIZE}
-            sizeTestId="font-size"
-            sizeDecreaseLabel={t('settings.general.decreaseFontSize')}
-            sizeIncreaseLabel={t('settings.general.increaseFontSize')}
-            sizeResetAriaLabel={t('settings.general.resetTerminalFontSize')}
-            onAdjustSize={adjustTerminalFontSize}
-            onResetSize={resetTerminalFontSize}
+            size={{
+              control: 'stepper',
+              label: t('settings.general.terminalFontSize'),
+              value: terminalFontSize,
+              min: MIN_TERMINAL_FONT_SIZE,
+              max: MAX_TERMINAL_FONT_SIZE,
+              custom: !terminalFontSizeFollowsUi,
+              testId: 'font-size',
+              decreaseLabel: t('settings.general.decreaseFontSize'),
+              increaseLabel: t('settings.general.increaseFontSize'),
+              resetLabel: t('settings.general.followUiFontSize'),
+              resetAriaLabel: t('settings.general.resetTerminalFontSize'),
+              onAdjust: adjustTerminalFontSize,
+              onReset: resetTerminalFontSize,
+            }}
           />
 
           {/* Terminal Line Height */}

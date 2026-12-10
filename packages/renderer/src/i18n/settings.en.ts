@@ -101,11 +101,13 @@ export const SETTINGS_EN = {
   'settings.general.typography': 'Typography',
   'settings.general.uiFont': 'Interface Font',
   'settings.general.uiFontHint':
-    'Used across menus, board cards, and dialogs. Default: {font} · {size}px.',
+    'Used across menus, board cards, and dialogs. Default: {font} · {size}px; the terminal follows this size unless set apart.',
   'settings.general.resetUiFont': 'Reset interface font to Geist',
   'settings.general.terminalFont': 'Terminal Font',
   'settings.general.terminalFontHint':
-    'Used across live Agent terminals and code views. Default: {font} · {size}px.',
+    'Used across live Agent terminals and code views. Default: {font}; the size follows the interface.',
+  'settings.general.terminalFontHintCustom':
+    'Used across live Agent terminals and code views. Default: {font}; the size is set apart and no longer follows the interface.',
   'settings.general.resetTerminalFont': 'Reset terminal font to JetBrains Mono',
   'settings.general.resetFont': 'Reset font',
   'settings.general.fontSearchPlaceholder': 'Search or enter a font name…',
@@ -120,13 +122,12 @@ export const SETTINGS_EN = {
   'settings.general.fontLoadingSystem': 'Loading system fonts…',
   'settings.general.fontNoMatches': 'No matching fonts found. Enter a valid font family name.',
   'settings.general.uiFontSize': 'Interface Font Size',
-  'settings.general.decreaseUiFontSize': 'Decrease interface font size',
-  'settings.general.increaseUiFontSize': 'Increase interface font size',
   'settings.general.resetUiFontSize': 'Reset interface font size',
   'settings.general.terminalFontSize': 'Terminal Font Size',
   'settings.general.decreaseFontSize': 'Decrease terminal font size',
   'settings.general.increaseFontSize': 'Increase terminal font size',
-  'settings.general.resetTerminalFontSize': 'Reset terminal font size',
+  'settings.general.resetTerminalFontSize': 'Make the terminal font size follow the interface again',
+  'settings.general.followUiFontSize': 'Follow interface',
   'settings.general.resetFontSize': 'Reset size',
   'settings.general.terminalLineHeight': 'Terminal Line Height',
   'settings.general.terminalLineHeightHint':

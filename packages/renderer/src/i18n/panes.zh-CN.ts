@@ -16,7 +16,7 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.tabs.default': '默认',
   'panes.exitFocus': '退出聚焦',
   'panes.font.decreaseTitle': '缩小终端字号（Cmd/Ctrl+-）',
-  'panes.font.resetTitle': '重置终端字号为 14px（Cmd/Ctrl+0）',
+  'panes.font.resetTitle': '终端字号恢复跟随界面（Cmd/Ctrl+0）',
   'panes.font.increaseTitle': '放大终端字号（Cmd/Ctrl+=）',
   'panes.startAll': '全部启动',
   'panes.stopAll': '全部停止',
