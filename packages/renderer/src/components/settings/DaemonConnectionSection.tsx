@@ -34,6 +34,7 @@ import type { MachineKind, MachineProfile } from '../../vite-env';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { useSettingsDraftGuard } from './useSettingsDraftGuard';
+import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
 
 const LAN_DAEMON_COMMAND =
   'TWENTYFOUR_HOST=0.0.0.0 TWENTYFOUR_AUTH_TOKEN=<secret> node packages/daemon/dist/index.js';
@@ -313,17 +314,17 @@ function DesktopMachinesSection() {
       className="@container space-y-5"
     >
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-[1_1_12rem]">
-          <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
-            {t('settings.tab.daemon')}
-          </h3>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
-            {t('machines.sectionSubtitle')}
-          </p>
-        </div>
+      <div className="min-w-0">
+        <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
+          {t('settings.tab.daemon')}
+        </h3>
+        <p className="mt-1 text-xs text-[var(--text-muted)]">
+          {t('machines.sectionSubtitle')}
+        </p>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+      <div className={settingsToolbarClass}>
+        <div className={settingsToolbarEndClass}>
           <span
             data-testid="daemon-connection-status"
             role="status"
@@ -692,44 +693,46 @@ function BrowserEndpointSection() {
       data-testid="daemon-connection-section"
       className="@container space-y-5"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-[1_1_12rem]">
-          <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
-            {t('settings.tab.daemon')}
-          </h3>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
-            {t('settings.daemon.subtitle')}
-          </p>
-        </div>
+      <div className="min-w-0">
+        <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
+          {t('settings.tab.daemon')}
+        </h3>
+        <p className="mt-1 text-xs text-[var(--text-muted)]">
+          {t('settings.daemon.subtitle')}
+        </p>
+      </div>
 
-        <span
-          data-testid="daemon-connection-status"
-          role="status"
-          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium"
-        >
+      <div className={settingsToolbarClass}>
+        <div className={settingsToolbarEndClass}>
           <span
-            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-              isOnline && isWsLive
-                ? 'bg-emerald-500'
-                : isOnline
-                  ? 'bg-amber-500 animate-pulse'
-                  : 'bg-rose-500'
-            }`}
-          />
-          <span
-            className={
-              isOnline && isWsLive
-                ? 'text-[var(--text-secondary)]'
-                : isOnline
-                  ? 'text-amber-600 dark:text-amber-400'
-                  : 'text-rose-600 dark:text-rose-400'
-            }
+            data-testid="daemon-connection-status"
+            role="status"
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium"
           >
-            {isOnline
-              ? t('settings.daemon.connected', { status: wsStatusLabel })
-              : t('settings.daemon.disconnected')}
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                isOnline && isWsLive
+                  ? 'bg-emerald-500'
+                  : isOnline
+                    ? 'bg-amber-500 animate-pulse'
+                    : 'bg-rose-500'
+              }`}
+            />
+            <span
+              className={
+                isOnline && isWsLive
+                  ? 'text-[var(--text-secondary)]'
+                  : isOnline
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-rose-600 dark:text-rose-400'
+              }
+            >
+              {isOnline
+                ? t('settings.daemon.connected', { status: wsStatusLabel })
+                : t('settings.daemon.disconnected')}
+            </span>
           </span>
-        </span>
+        </div>
       </div>
 
       {/* Card 1: Local / Remote Daemon API Endpoint + Collapsible Loopback Disclosure */}

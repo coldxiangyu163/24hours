@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -28,6 +28,7 @@ import {
 } from '../../store/appStore';
 import { getPaneStatusLabel, getRoleLabel, PANE_STATUS_META } from '../../utils/format';
 import { CliBrandIcon } from '../common/CliBrandIcon';
+import { PaneFocusOwl, type PaneOwlMood } from './PaneFocusOwl';
 import { PANE_HEADER_HEIGHT_REM, PANE_STATUS_DETAIL_HEIGHT_REM } from './splitLayout';
 import { TerminalView } from './TerminalView';
 
@@ -288,6 +289,15 @@ export function PaneCard({
     'flex shrink-0 items-center transition-opacity duration-150 motion-reduce:transition-none @[9rem]:gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100';
   const headerMutedDeemphasis = !isFocused && showFocusAccent;
   const showUnfocusedVeil = !flush && showFocusAccent && !isFocused && !isMaximized;
+  // 焦点猫头鹰按 anchor-name 找到这张卡片；useId 的值含 « » 等字符，去掉后才是合法的 CSS 标识符
+  const owlAnchorName = `--pane-owl-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const showFocusOwl = !flush && showFocusAccent && isPaneVisible;
+  const owlMood: PaneOwlMood =
+    status === 'working'
+      ? 'working'
+      : status === 'waiting_input' || status === 'blocked'
+        ? 'attention'
+        : 'idle';
 
   const stripTintClass =
     status === 'blocked'
@@ -304,24 +314,30 @@ export function PaneCard({
       onMouseDown={() => {
         if (!isFocused) onFocus();
       }}
+      style={{ anchorName: owlAnchorName }}
       className={`@container group flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-terminal)] transition-colors ${
         flush
           ? 'rounded-none border-0'
           : isFocused && showFocusAccent
-            ? 'rounded-lg border border-[var(--accent-fg)]/60 forced-colors:border-[Highlight] forced-colors:outline forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]'
+            ? 'rounded-lg border border-[var(--accent-fg)]/85 forced-colors:border-[Highlight] forced-colors:outline forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]'
             : 'rounded-lg border border-[var(--border-subtle)]/65 forced-colors:border-[CanvasText]'
       }`}
     >
+      {showFocusOwl && (
+        <PaneFocusOwl
+          anchorName={owlAnchorName}
+          active={isFocused}
+          mood={owlMood}
+          testId={`pane-focus-owl-${config.id}`}
+        />
+      )}
+
       {/* Pane header */}
       <div
         data-testid={`pane-header-${config.id}`}
         title={headerTooltip}
         className={`flex shrink-0 items-center border-b bg-[var(--bg-terminal)] px-0.5 @[9rem]:gap-x-2 @[9rem]:py-0.5 forced-colors:border-b-[CanvasText] ${
-          flush
-            ? 'border-[var(--border-subtle)]/65 @[9rem]:px-3'
-            : isFocused && showFocusAccent
-              ? 'border-[var(--border-subtle)]/55 shadow-[inset_0_2px_0_0_var(--accent-fg)] @[9rem]:px-2'
-              : 'border-[var(--border-subtle)]/55 @[9rem]:px-2'
+          flush ? 'border-[var(--border-subtle)]/65 @[9rem]:px-3' : 'border-[var(--border-subtle)]/55 @[9rem]:px-2'
         }`}
         style={{ height: `${PANE_HEADER_HEIGHT_REM}rem` }}
       >
@@ -783,7 +799,7 @@ export function PaneCard({
           <div
             data-testid={`pane-unfocused-veil-${config.id}`}
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-[5] bg-[var(--bg-app)]/14 transition-opacity duration-150 motion-reduce:transition-none forced-colors:hidden"
+            className="pointer-events-none absolute inset-0 z-[5] bg-[var(--bg-app)]/28 transition-opacity duration-150 motion-reduce:transition-none forced-colors:hidden"
           />
         )}
 

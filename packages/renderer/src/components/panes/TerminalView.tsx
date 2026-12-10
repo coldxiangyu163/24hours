@@ -16,7 +16,6 @@ import {
 import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import {
-  DEFAULT_TERMINAL_FONT_SIZE,
   DEFAULT_TERMINAL_FONT_WEIGHT,
   DEFAULT_TERMINAL_LINE_HEIGHT,
   DEFAULT_TERMINAL_MIN_CONTRAST,
@@ -26,6 +25,7 @@ import {
   type TerminalRendererMode,
 } from '../../store/appStore';
 import { webglContextPool } from './webglPool';
+import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
 import { getSearchDecorations, getThemePreset } from '../../theme/presets';
 import { copyToClipboard } from '../../utils/format';
 import {
@@ -844,7 +844,7 @@ export function TerminalView({
 
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
-  const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE);
+  const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? DEFAULT_UI_FONT_SIZE);
   const terminalFontFamily = useAppStore((s) => s.terminalFontFamily ?? DEFAULT_TERMINAL_FONT_NAME);
   const terminalLineHeight = useAppStore(
     (s) => s.terminalLineHeight ?? DEFAULT_TERMINAL_LINE_HEIGHT,
@@ -1112,7 +1112,7 @@ export function TerminalView({
     );
     const term = new Terminal({
       fontFamily: initialTerminalFontCss,
-      fontSize: initialState.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE,
+      fontSize: initialState.terminalFontSize ?? DEFAULT_UI_FONT_SIZE,
       fontWeight: initialFontWeights.fontWeight,
       fontWeightBold: initialFontWeights.fontWeightBold,
       drawBoldTextInBrightColors: false,
@@ -2689,7 +2689,7 @@ export function TerminalView({
     );
     const descriptor = resolveTerminalFontLoadDescriptor(
       terminalFontFamily,
-      state.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE,
+      state.terminalFontSize ?? DEFAULT_UI_FONT_SIZE,
       fontWeight,
     );
     void Promise.resolve(fonts.load(descriptor))

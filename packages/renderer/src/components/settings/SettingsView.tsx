@@ -1,6 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUpRight,
   BellRing,
   ChevronRight,
   Cpu,
@@ -12,6 +11,7 @@ import {
   SlidersHorizontal,
   Users,
   Wrench,
+  X,
 } from 'lucide-react';
 import { countCustomizedShortcuts } from '@24hours/shared';
 import { useI18n } from '../../i18n';
@@ -25,6 +25,8 @@ import { ShortcutsSection } from './ShortcutsSection';
 import { SquadSection } from './SquadSection';
 import { WebhooksSection } from './WebhooksSection';
 import { WorkspacesSection } from './WorkspacesSection';
+import { PatrolsView } from '../patrols/PatrolsView';
+import { isWorkspaceSettingsTab } from '../../store/settingsTabs';
 
 export interface SettingsViewProps {
   activeTabOverride?: SettingsTabId;
@@ -64,9 +66,8 @@ export function SettingsView({
   const shortcutOverrides = useAppStore((s) => s.shortcutOverrides);
   const storeSettingsTab = useAppStore((s) => s.settingsTab);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
-  const setActiveView = useAppStore((s) => s.setActiveView);
-  const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
   const pendingSettingsNavigation = useAppStore((s) => s.pendingSettingsNavigation);
+  const closeSettings = useAppStore((s) => s.closeSettings);
   const confirmPendingSettingsNavigation = useAppStore((s) => s.confirmPendingSettingsNavigation);
   const cancelPendingSettingsNavigation = useAppStore((s) => s.cancelPendingSettingsNavigation);
 
@@ -79,7 +80,7 @@ export function SettingsView({
 
   const requestedTab = activeTabOverride ?? storeSettingsTab;
   const activeTab: SettingsTabId =
-    !activeWorkspace && (requestedTab === 'squad' || requestedTab === 'policy')
+    !activeWorkspace && isWorkspaceSettingsTab(requestedTab)
       ? 'general'
       : requestedTab;
 
@@ -96,7 +97,7 @@ export function SettingsView({
   // Fall back smoothly to 'general' in store if activeWorkspace becomes null while on a workspace tab
   useEffect(() => {
     if (activeTabOverride) return;
-    if (!activeWorkspace && (storeSettingsTab === 'squad' || storeSettingsTab === 'policy')) {
+    if (!activeWorkspace && isWorkspaceSettingsTab(storeSettingsTab)) {
       setSettingsTab('general');
     }
   }, [activeTabOverride, activeWorkspace, storeSettingsTab, setSettingsTab]);
@@ -105,7 +106,7 @@ export function SettingsView({
   useEffect(() => {
     if (activeTabOverride) return;
     const mapped = HASH_TO_TAB[initialHash.current];
-    if (!mapped || ((mapped === 'squad' || mapped === 'policy') && !activeWorkspace)) return;
+    if (!mapped || (isWorkspaceSettingsTab(mapped) && !activeWorkspace)) return;
     if (mapped !== activeTab) setSettingsTab(mapped);
   }, [activeTab, activeTabOverride, activeWorkspace, setSettingsTab]);
 
@@ -172,6 +173,12 @@ export function SettingsView({
         group: 'workspace',
         icon: Shield,
       },
+      {
+        id: 'patrols',
+        label: t('nav.patrols'),
+        group: 'workspace',
+        icon: Radar,
+      },
     ];
   }, [activeWorkspace, t]);
 
@@ -212,12 +219,6 @@ export function SettingsView({
     const selected = mobileNavRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
     if (selected?.getClientRects().length) selected.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [activeTab]);
-
-  const handleOpenPatrols = () => {
-    requestSettingsNavigation(() => {
-      setActiveView('patrols');
-    });
-  };
 
   const renderBadge = (id: SettingsTabId) => {
     if (id === 'shortcuts' && customizedShortcutCount > 0) {
@@ -286,6 +287,16 @@ export function SettingsView({
     return null;
   };
 
+  // 侧栏导航项照 AffectUI App Shell：30 高、13 号字；当前项只铺底色、加字重，不加描边和色条，
+  // 蓝色只留给键盘焦点。页签和“工具与连接”分组按钮共用这一份。
+  const railItemClass = (active: boolean) =>
+    `focus-ring group relative flex min-h-[1.875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-[0.3125rem] text-left text-13 transition ${
+      active
+        ? 'bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]'
+        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
+    }`;
+  const railGroupLabelClass = 'px-2 pb-1 text-xs font-medium text-[var(--text-faint)]';
+
   const renderRailButton = (item: NavItem) => {
     const Icon = item.icon;
     const active = activeTab === item.id;
@@ -296,18 +307,8 @@ export function SettingsView({
         data-testid={`settings-tab-${item.id}`}
         onClick={() => handleSelectTab(item.id)}
         aria-current={active ? 'page' : undefined}
-        className={`focus-ring group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-          active
-            ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)]'
-            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
-        }`}
+        className={railItemClass(active)}
       >
-        {active && (
-          <span
-            aria-hidden="true"
-            className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
-          />
-        )}
         <span className="flex min-w-0 items-center gap-2">
           <Icon
             className={`h-3.5 w-3.5 shrink-0 ${
@@ -350,8 +351,21 @@ export function SettingsView({
   return (
     <div
       data-testid="settings-view"
-      className="@container/settings grid min-h-0 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden"
+      className="@container/settings relative grid min-h-0 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden"
     >
+      {/* 设置是浮层：右上角常驻关闭，Esc 和点外侧也能关。各页面的新建按钮放在表格上方，右上角只留给关闭 */}
+      <div className="absolute right-3 top-3 z-[1]">
+        <button
+          type="button"
+          data-testid="settings-close"
+          aria-label={t('common.close')}
+          title={`${t('common.close')} (Esc)`}
+          onClick={closeSettings}
+          className="focus-ring inline-flex size-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+        >
+          <X className="size-4" aria-hidden="true" />
+        </button>
+      </div>
       {/* Grouped horizontal tab pills when the settings canvas is narrow */}
       <nav
         ref={mobileNavRef}
@@ -439,16 +453,6 @@ export function SettingsView({
             </div>
             <div className="flex flex-wrap items-center gap-1 pb-0.5">
               {workspaceNavItems.map(renderMobilePill)}
-              <button
-                type="button"
-                data-testid="settings-mobile-workspace-patrols"
-                onClick={handleOpenPatrols}
-                className="focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-transparent bg-transparent px-2.5 py-1 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-              >
-                <Radar className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                <span>{t('nav.patrols')}</span>
-                <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--text-faint)]" aria-hidden="true" />
-              </button>
             </div>
           </div>
         )}
@@ -459,7 +463,7 @@ export function SettingsView({
         aria-label={t('settings.navAriaLabel')}
         className="col-start-1 row-span-full hidden w-48 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-2.5 py-4 sm:py-5 lg:@[46rem]/settings:block"
       >
-        <div className="mb-3.5 px-2.5">
+        <div className="mb-3.5 px-2">
           <h2 className="text-sm font-semibold leading-6 tracking-[-0.015em] text-[var(--text-primary)]">
             {t('settings.title')}
           </h2>
@@ -468,7 +472,7 @@ export function SettingsView({
         <nav className="space-y-4">
           {/* Group 1: App */}
           <div className="space-y-0.5">
-            <div className="px-2.5 pb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+            <div className={railGroupLabelClass}>
               {t('settings.group.app')}
             </div>
             {primaryAppNavItems.map(renderRailButton)}
@@ -478,18 +482,8 @@ export function SettingsView({
               aria-expanded={toolsExpanded}
               aria-controls={desktopToolsPanelId}
               onClick={() => setToolsExpanded((prev) => !prev)}
-              className={`focus-ring group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-                !toolsExpanded && activeToolsItem
-                  ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)]'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
-              }`}
+              className={railItemClass(!toolsExpanded && Boolean(activeToolsItem))}
             >
-              {!toolsExpanded && activeToolsItem && (
-                <span
-                  aria-hidden="true"
-                  className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
-                />
-              )}
               <span className="flex min-w-0 flex-col">
                 <span className="flex min-w-0 items-center gap-2">
                   <Wrench
@@ -505,7 +499,7 @@ export function SettingsView({
                 {!toolsExpanded && activeToolsItem && (
                   <span
                     data-testid="settings-tools-active-label"
-                    className="mt-0.5 truncate pl-[1.375rem] text-[0.65625rem] font-normal text-[var(--text-muted)]"
+                    className="truncate pl-[1.375rem] text-xs font-normal text-[var(--text-muted)]"
                   >
                     {activeToolsItem.label}
                   </span>
@@ -533,30 +527,12 @@ export function SettingsView({
           {activeWorkspace && workspaceNavItems.length > 0 && (
             <div className="space-y-0.5">
               <div
-                className="truncate px-2.5 pb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]"
+                className={`truncate ${railGroupLabelClass}`}
                 title={activeWorkspace.name}
               >
                 {activeWorkspace.name}
               </div>
               {workspaceNavItems.map(renderRailButton)}
-              <button
-                type="button"
-                data-testid="settings-workspace-patrols"
-                onClick={handleOpenPatrols}
-                className="focus-ring group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <Radar
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">{t('nav.patrols')}</span>
-                </span>
-                <ArrowUpRight
-                  className="h-3 w-3 shrink-0 text-[var(--text-faint)] group-hover:text-[var(--text-muted)]"
-                  aria-hidden="true"
-                />
-              </button>
             </div>
           )}
         </nav>
@@ -567,7 +543,8 @@ export function SettingsView({
         ref={contentScrollRef}
         className="col-start-2 row-start-2 min-w-0 overflow-y-auto [scrollbar-gutter:stable] lg:@[46rem]/settings:row-span-full"
       >
-        <div className="w-full px-5 py-5 sm:px-6 sm:py-5">
+        {/* 内容列在浮层里居中：通用页最宽 760，其余页签铺满内容区 */}
+        <div className="w-full px-5 py-5 sm:px-6 sm:py-5 flex flex-col items-center [&>*]:w-full">
           {activeTab === 'general' && <GeneralSection />}
           {activeTab === 'shortcuts' && <ShortcutsSection />}
           {activeTab === 'workspaces' && <WorkspacesSection />}
@@ -576,6 +553,7 @@ export function SettingsView({
           {activeTab === 'webhooks' && <WebhooksSection />}
           {activeTab === 'squad' && <SquadSection />}
           {activeTab === 'policy' && <GuardrailsSection />}
+          {activeTab === 'patrols' && <PatrolsView />}
         </div>
       </div>
 

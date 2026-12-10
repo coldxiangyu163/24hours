@@ -331,6 +331,7 @@ function CommandPaletteBody({
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
+  const openPatrols = useAppStore((s) => s.openPatrols);
   const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
   const navigateToWorkspace = useAppStore((s) => s.navigateToWorkspace);
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
@@ -422,7 +423,7 @@ function CommandPaletteBody({
               keywords: 'patrols triggers cron monitors 巡检 触发器 监控',
               shortcut: shortcutFor('patrols_view'),
               icon: Radar,
-              run: () => setActiveView('patrols'),
+              run: () => openPatrols(),
             } satisfies PaletteItem,
           ]
         : []),
@@ -822,6 +823,7 @@ function CommandPaletteBody({
     setActiveView,
     setSelectedTaskId,
     openSettingsTab,
+    openPatrols,
     requestSettingsNavigation,
     navigateToWorkspace,
     refreshActiveWorkspace,

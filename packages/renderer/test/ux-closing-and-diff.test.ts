@@ -321,7 +321,7 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
 
       // Main view switch (Workspace settings -> 24h Patrols entry) is intercepted
       await act(async () => {
-        byId('settings-workspace-patrols').click();
+        byId('settings-tab-patrols').click();
       });
       expect(byId('confirm-dialog')).toBeTruthy();
       expect(useAppStore.getState().activeView).toBe('settings');
@@ -851,10 +851,12 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(focusedHeader.classList.contains('bg-[var(--bg-terminal)]')).toBe(true);
       expect(unfocusedHeader.classList.contains('border-[var(--border-subtle)]/55')).toBe(true);
       expect(focusedHeader.classList.contains('border-[var(--border-subtle)]/55')).toBe(true);
-      expect(focusedHeader.className).toContain('shadow-[inset_0_2px_0_0_var(--accent-fg)]');
-      expect(unfocusedHeader.className).not.toContain('shadow-[inset_0_2px_0_0_var(--accent-fg)]');
+      // 焦点只用等粗描边，标题栏不再画顶条；猫头鹰挂在 body 上，只有焦点面板那只探出头
+      expect(focusedHeader.className).not.toContain('shadow-[inset');
       expect(unfocusedCard.classList.contains('border-[var(--border-subtle)]/65')).toBe(true);
-      expect(focusedCard.classList.contains('border-[var(--accent-fg)]/60')).toBe(true);
+      expect(focusedCard.classList.contains('border-[var(--accent-fg)]/85')).toBe(true);
+      expect(document.querySelector('[data-testid="pane-focus-owl-pane-focused"]')?.classList.contains('is-active')).toBe(true);
+      expect(document.querySelector(`[data-testid="pane-focus-owl-${paneDev.id}"]`)?.classList.contains('is-active')).toBe(false);
       expect(focusedCard.className).toContain('forced-colors:border-[Highlight]');
       expect(focusedCard.className).toContain('forced-colors:outline-2');
       expect(focusedCard.className).toContain('forced-colors:-outline-offset-2');
@@ -886,7 +888,7 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       expect(unfocusedVeil?.className).toContain('pointer-events-none');
       expect(unfocusedVeil?.className).toContain('absolute');
       expect(unfocusedVeil?.className).toContain('inset-0');
-      expect(unfocusedVeil?.className).toContain('bg-[var(--bg-app)]/14');
+      expect(unfocusedVeil?.className).toContain('bg-[var(--bg-app)]/28');
       expect(unfocusedVeil?.className).toContain('forced-colors:hidden');
       expect(host.querySelector('[data-testid="pane-unfocused-veil-pane-focused"]')).toBeNull();
 
@@ -922,6 +924,7 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       });
       expect(host.querySelector('[data-testid="pane-unfocused-veil-pane-flush"]')).toBeNull();
       expect(host.querySelector('[data-testid="pane-unfocused-veil-pane-max"]')).toBeNull();
+      expect(document.querySelector('[data-testid="pane-focus-owl-pane-flush"]')).toBeNull();
       expect(sendResizeSpy).not.toHaveBeenCalled();
     });
 

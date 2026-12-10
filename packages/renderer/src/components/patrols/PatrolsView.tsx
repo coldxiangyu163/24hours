@@ -24,12 +24,13 @@ import {
 } from '../../utils/format';
 import { CopyButton } from '../common/CopyButton';
 import { ModalShell } from '../common/ModalShell';
-import { hasExternalBlockingModal } from '../common/overlayStack';
+import { hasBlockingModalOver } from '../common/overlayStack';
 import { Switch } from '../common/Switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { Button } from '../ui/button';
 import { MorningDigestModal } from './MorningDigestModal';
 import { PatrolModal } from './PatrolModal';
+import { settingsToolbarClass, settingsToolbarEndClass } from '../settings/settingsStyles';
 
 interface PatrolsViewProps {
   newPatrolModalOpen?: boolean;
@@ -225,8 +226,9 @@ function WorkspacePatrols({
   useEffect(() => {
     if (explicitPatrolsFocusSeq <= 0 || explicitPatrolsFocusSeq <= lastFocusedPatrolsSeq) return;
     lastFocusedPatrolsSeq = explicitPatrolsFocusSeq;
-    if (hasExternalBlockingModal(null)) return;
+    // 巡检页在设置浮层里：所在的浮层不算挡住，浮层里再打开的弹窗才算
     const view = viewRef.current;
+    if (hasBlockingModalOver(view)) return;
     if (view && !view.contains(document.activeElement)) {
       view.focus({ preventScroll: true });
     }
@@ -453,21 +455,23 @@ function WorkspacePatrols({
       ref={viewRef}
       data-testid="patrols-view"
       tabIndex={-1}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-4 focus:outline-none sm:px-5 sm:py-5"
+      // 巡检是设置里的页签：滚动和内边距由设置的内容区提供，这里不再套一层
+      className="min-w-0 focus:outline-none"
     >
       <div className="@container w-full min-w-0 space-y-4">
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="flex items-center gap-2 text-base font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
-              <Radar className="h-4 w-4 text-[var(--accent-fg)]" />
-              <span>{t('patrols.header.title')}</span>
-            </h2>
-            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-              {t('patrols.header.subtitle')}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+        <div>
+          <h2 className="flex items-center gap-2 text-base font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+            <Radar className="h-4 w-4 text-[var(--accent-fg)]" />
+            <span>{t('patrols.header.title')}</span>
+          </h2>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            {t('patrols.header.subtitle')}
+          </p>
+        </div>
+
+        <div className={settingsToolbarClass}>
+          <div className={settingsToolbarEndClass}>
             {patrolInboxCount > 0 && (
               <button
                 type="button"

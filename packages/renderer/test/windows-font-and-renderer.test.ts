@@ -460,7 +460,8 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       // Terminal uses Windows font stack, optical dark fontWeight 500, drawBoldTextInBrightColors false,
       // tight lineHeight 1.0, minimumContrastRatio 1, customGlyphs true, and DOM mode at DPR 1.0
       expect(terminal.options.fontFamily).toBe(WINDOWS_TERMINAL_FONT_FAMILY);
-      expect(terminal.options.fontSize).toBe(14);
+      // 终端字号默认跟随界面字号（13 档）
+      expect(terminal.options.fontSize).toBe(13);
       expect(terminal.options.fontWeight).toBe(500);
       expect(terminal.options.fontWeightBold).toBe(700);
       expect(terminal.options.drawBoldTextInBrightColors).toBe(false);

@@ -414,7 +414,7 @@ export function FontPicker({
           else openPopover();
         }}
         onKeyDown={handleTriggerKeyDown}
-        className="inline-flex h-8 min-w-[9.5rem] flex-1 cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-left text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 pointer-coarse:min-h-11 sm:w-52 sm:min-w-0 sm:flex-none forced-colors:border-[ButtonText]"
+        className="focus-ring inline-flex h-8 min-w-[9.5rem] flex-1 cursor-pointer items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-3 text-left text-13 font-medium text-[var(--text-primary)] shadow-[var(--shadow-control)] transition hover:bg-[var(--bg-elevated)] pointer-coarse:min-h-11 sm:w-52 sm:min-w-0 sm:flex-none forced-colors:border forced-colors:border-[ButtonText]"
       >
         <span
           data-testid={`${testId}-value`}

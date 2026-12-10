@@ -26,6 +26,7 @@ import { CliBrandIcon } from '../common/CliBrandIcon';
 import { CopyButton, CopyablePath } from '../common/CopyButton';
 import { formatCompactAdapterVersion } from '../common/formatVersion';
 import { CliInstallCard } from './CliInstallCard';
+import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
 
 const ADAPTER_DESCRIPTION_KEYS = {
   claude: 'settings.adapters.desc.claude',
@@ -620,27 +621,65 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
 
   return (
     <section id="settings-adapters" data-testid="adapters-section" className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-[1_1_12rem]">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
-              {t('settings.tab.adapters')}
-            </h3>
-            {(adapters.length > 0 || (!adaptersLoading && !adaptersError)) && (
-              <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                {t('settings.adapters.detectedCount', {
-                  detected: detectedCount,
-                  total: adapters.length,
-                })}
-              </span>
-            )}
-          </div>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
-            {t('settings.adapters.subtitle')}
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
+            {t('settings.tab.adapters')}
+          </h3>
+          {(adapters.length > 0 || (!adaptersLoading && !adaptersError)) && (
+            <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+              {t('settings.adapters.detectedCount', {
+                detected: detectedCount,
+                total: adapters.length,
+              })}
+            </span>
+          )}
+        </div>
+        <p className="mt-1 text-xs text-[var(--text-muted)]">
+          {t('settings.adapters.subtitle')}
+        </p>
+      </div>
+
+      {adaptersError && (
+        <div
+          role="alert"
+          className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-[var(--text-primary)]"
+        >
+          <p className="font-medium">{t('settings.adapters.loadError')}</p>
+          <p className="[overflow-wrap:anywhere]">
+            {adaptersError} {adapters.length > 0 && t('settings.cachedList')}
           </p>
         </div>
+      )}
 
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+      {/* 列表工具栏：左边搜索（有 CLI 时才显示），右边重置与重新扫描 */}
+      <div className={settingsToolbarClass}>
+        {adapters.length > 0 && (
+          <div className="flex w-full items-center gap-2 rounded-lg border @[26rem]:w-80 border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 focus-within:border-[var(--accent-fg)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)]">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+            <input
+              type="text"
+              data-testid="adapters-search-input"
+              aria-label={t('settings.adapters.searchPlaceholder')}
+              placeholder={t('settings.adapters.searchPlaceholder')}
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              className="min-h-8 min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none sm:min-h-6"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                data-testid="adapters-search-clear"
+                aria-label={t('settings.adapters.clearSearch')}
+                onClick={() => setSearchQuery('')}
+                className="focus-ring inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] sm:min-h-7 sm:min-w-7 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
+        <div className={settingsToolbarEndClass}>
           {hasCustomPrefs && (
             <button
               type="button"
@@ -674,45 +713,6 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
           </button>
         </div>
       </div>
-
-      {adaptersError && (
-        <div
-          role="alert"
-          className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-[var(--text-primary)]"
-        >
-          <p className="font-medium">{t('settings.adapters.loadError')}</p>
-          <p className="[overflow-wrap:anywhere]">
-            {adaptersError} {adapters.length > 0 && t('settings.cachedList')}
-          </p>
-        </div>
-      )}
-
-      {/* Compact search / quick filter bar */}
-      {adapters.length > 0 && (
-        <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 focus-within:border-[var(--accent-fg)] focus-within:ring-2 focus-within:ring-[var(--accent-soft)]">
-          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-          <input
-            type="text"
-            data-testid="adapters-search-input"
-            aria-label={t('settings.adapters.searchPlaceholder')}
-            placeholder={t('settings.adapters.searchPlaceholder')}
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            className="min-h-8 min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none sm:min-h-6"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              data-testid="adapters-search-clear"
-              aria-label={t('settings.adapters.clearSearch')}
-              onClick={() => setSearchQuery('')}
-              className="focus-ring inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] sm:min-h-7 sm:min-w-7 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-            >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      )}
 
       {/* Main CLI workbench card */}
       <div className="@container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">

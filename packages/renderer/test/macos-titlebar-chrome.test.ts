@@ -16,8 +16,10 @@ import { getThemePreset } from '../src/theme/presets';
 import {
   MAC_COLLAPSED_TOPBAR_CLEARANCE_PX,
   MAC_TRAFFIC_LIGHT_SAFE_INSET_PX,
+  OVERLAY_INLINE_INSET_PX,
   isMacElectronDesktop,
   resolveMacTitleBarLayout,
+  resolveOverlayInlineInsetPx,
 } from '../src/utils/windowChrome';
 import type { TwentyFourHoursBridge, WindowThemePayload } from '../src/vite-env';
 
@@ -536,5 +538,21 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     expect(css).toContain("[draggable='true']");
     expect(css).toContain('.mac-topbar-collapsed-inset');
     expect(css).toContain('calc(78px - var(--rail-width, 3rem))');
+  });
+});
+
+describe('settings overlay inline inset', () => {
+  // 盖满窗口的设置浮层：macOS 左右留出红绿灯的安全距离，Windows 与 Linux 用常规 24px
+  it.each([
+    ['darwin', MAC_TRAFFIC_LIGHT_SAFE_INSET_PX],
+    ['win32', OVERLAY_INLINE_INSET_PX],
+    ['linux', OVERLAY_INLINE_INSET_PX],
+  ] as const)('uses %s-specific spacing', (platform, inset) => {
+    expect(resolveOverlayInlineInsetPx({ isElectron: true, platform })).toBe(inset);
+  });
+
+  it('uses the regular spacing in the browser', () => {
+    expect(resolveOverlayInlineInsetPx(undefined)).toBe(OVERLAY_INLINE_INSET_PX);
+    expect(resolveOverlayInlineInsetPx({ isElectron: false, platform: 'darwin' })).toBe(OVERLAY_INLINE_INSET_PX);
   });
 });

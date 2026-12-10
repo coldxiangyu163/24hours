@@ -11,13 +11,14 @@ import { Plus } from 'lucide-react';
 import { DEFAULT_DRAFT_WAIT_MS } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import {
-  DEFAULT_TERMINAL_FONT_SIZE,
+  DEFAULT_TERMINAL_LINE_HEIGHT,
   selectWorkspaceConfig,
   selectWorkspacePanes,
   selectWorkspaceViewField,
   useAppStore,
 } from '../../store/appStore';
 import { isImeComposingEvent } from '../../utils/shortcuts';
+import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
 import { ChangesCompanionDrawer } from './ChangesCompanionDrawer';
 import { hasPaneStatusDetail, PaneCard } from './PaneCard';
 import { QuickHandoffBar } from './QuickHandoffBar';
@@ -94,7 +95,8 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSettingsTab = useAppStore((s) => s.setSettingsTab);
   const uiFontSize = useAppStore((s) => s.uiFontSize);
-  const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE);
+  const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? DEFAULT_UI_FONT_SIZE);
+  const terminalLineHeight = useAppStore((s) => s.terminalLineHeight ?? DEFAULT_TERMINAL_LINE_HEIGHT);
 
   const isCompactViewport = useViewportMatch('(max-width: 639px)');
   const isDrawerOverlay = useViewportMatch(COMPANION_OVERLAY_QUERY);
@@ -191,7 +193,7 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
 
   const runtimeMap = useMemo(() => new Map(panes.map((p) => [p.paneId, p])), [panes]);
   const hasStatusDetail = visiblePaneIds.some((paneId) => hasPaneStatusDetail(runtimeMap.get(paneId)));
-  const minimumPaneHeight = getMinimumPaneHeight(uiFontSize, terminalFontSize, hasStatusDetail);
+  const minimumPaneHeight = getMinimumPaneHeight(uiFontSize, terminalFontSize, terminalLineHeight, hasStatusDetail);
   const verticalMetrics = useMemo(
     () => (stageHeight > 0 ? { stageHeight, minimumPaneHeight } : undefined),
     [stageHeight, minimumPaneHeight],

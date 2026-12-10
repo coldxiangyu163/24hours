@@ -63,13 +63,14 @@ export function Switch({
         }
       }}
       className={`relative inline-flex shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-50 ${sizing.track} ${
-        checked ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+        // 打开用主文字色而不是强调蓝：蓝色只留给焦点（照 AffectUI Switch）
+        checked ? 'bg-[var(--text-primary)]' : 'bg-[var(--border-strong)]'
       } ${className}`.trim()}
     >
       <span
         aria-hidden="true"
-        className={`pointer-events-none block rounded-full bg-white shadow-xs transition-transform duration-150 ease-out ${sizing.thumb} ${
-          checked ? sizing.translateChecked : 'translate-x-0'
+        className={`pointer-events-none block rounded-full shadow-xs transition-transform duration-150 ease-out ${sizing.thumb} ${
+          checked ? `bg-[var(--bg-surface)] ${sizing.translateChecked}` : 'bg-white translate-x-0'
         }`}
       />
     </button>

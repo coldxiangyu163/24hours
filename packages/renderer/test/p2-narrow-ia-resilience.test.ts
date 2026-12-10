@@ -242,8 +242,7 @@ describe('P2 narrow-viewport IA and error resilience', () => {
       Array.from(
         workspaceGroup.querySelectorAll<HTMLElement>('[data-testid^="settings-tab-mobile-"]'),
       ).map((el) => el.dataset.testid),
-    ).toEqual(['settings-tab-mobile-squad', 'settings-tab-mobile-policy']);
-    expect(byTestId('settings-mobile-workspace-patrols')).toBeTruthy();
+    ).toEqual(['settings-tab-mobile-squad', 'settings-tab-mobile-policy', 'settings-tab-mobile-patrols']);
 
     expect(byTestId('settings-mobile-workspace-name').textContent).toBe(wsA.name);
     expect(byTestId('policy-workspace-scope-badge').textContent).toContain(wsA.name);

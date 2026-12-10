@@ -29,7 +29,9 @@ export type GlobalAppShortcutAction =
   | 'next-tab'
   | { type: 'select-tab'; index: number }
   | { type: 'select-workspace'; index: number }
-  | NavViewId;
+  | NavViewId
+  // 巡检是设置里的页签，不是视图：这个动作打开设置里的巡检
+  | 'patrols';
 
 export interface ShortcutKeyEventLike {
   key: string;

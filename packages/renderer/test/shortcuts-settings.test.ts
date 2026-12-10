@@ -659,7 +659,7 @@ describe('Task #99: Settings → Shortcuts UI, recording, validation, conflict r
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true, bubbles: true }));
     });
-    expect(useAppStore.getState().activeView).toBe('patrols');
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'settings', settingsTab: 'patrols' });
 
     // Shift+Mod+G -> Opens Git Commits companion drawer
     await act(async () => {

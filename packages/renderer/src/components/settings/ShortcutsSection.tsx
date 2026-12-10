@@ -24,8 +24,9 @@ import {
   parseRecordedShortcutEvent,
   setShortcutRecordingActive,
 } from '../../utils/shortcuts';
-import { hasExternalBlockingModal, hasOpenOverlay } from '../common/overlayStack';
+import { hasBlockingModalOver, hasOverlayAbove } from '../common/overlayStack';
 import { buildWorkspaceTabs, loadWorkspaceTabOrder } from '../panes/splitLayout';
+import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
 
 const ACTION_LABEL_KEYS: Record<ShortcutActionId, TranslationKey> = {
   command_palette: 'palette.title',
@@ -91,6 +92,7 @@ export function ShortcutsSection() {
   const [pendingConflict, setPendingConflict] = useState<ShortcutPendingConflict | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
   const triggerRefs = useRef<Partial<Record<CustomizableShortcutId, HTMLButtonElement | null>>>({});
 
   const bridge = typeof window !== 'undefined' ? window.twentyFourHours : undefined;
@@ -287,7 +289,9 @@ export function ShortcutsSection() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isImeComposingEvent(event) || event.defaultPrevented) return;
       if (event.key === 'Escape') {
-        if (hasOpenOverlay() || hasExternalBlockingModal(null)) return;
+        // 快捷键页在设置浮层里：所在的浮层不算挡住，只有在它上面再打开的浮层或弹窗才让出 Esc
+        const section = sectionRef.current;
+        if (hasOverlayAbove(section) || hasBlockingModalOver(section)) return;
         event.preventDefault();
         event.stopPropagation();
         const targetId = pendingConflict.targetId;
@@ -350,40 +354,23 @@ export function ShortcutsSection() {
 
   return (
     <section
+      ref={sectionRef}
       id="settings-shortcuts"
       data-testid="shortcuts-section"
       className="@container space-y-5"
     >
       {/* Header Row */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-[1_1_12rem]">
-          <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
-            {t('settings.tab.shortcuts')}
-          </h3>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
-            {t('settings.shortcuts.subtitle')}
-          </p>
-        </div>
-
-        {customizedCount > 0 && (
-          <button
-            type="button"
-            data-testid="shortcuts-reset-all"
-            onClick={() => {
-              resetAllShortcuts();
-              setRecordingId(null);
-              clearFeedback();
-            }}
-            className="focus-ring inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
-          >
-            <RotateCcw className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
-            <span>{t('settings.shortcuts.resetAll')}</span>
-          </button>
-        )}
+      <div className="min-w-0">
+        <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
+          {t('settings.tab.shortcuts')}
+        </h3>
+        <p className="mt-1 text-xs text-[var(--text-muted)]">
+          {t('settings.shortcuts.subtitle')}
+        </p>
       </div>
 
-      {/* Single-row Search Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* 列表工具栏：左边搜索，右边“全部恢复默认”（改过快捷键才出现） */}
+      <div className={settingsToolbarClass}>
         <div className="relative w-full @[26rem]:w-80">
           <Search
             aria-hidden="true"
@@ -414,6 +401,23 @@ export function ShortcutsSection() {
             </button>
           )}
         </div>
+        {customizedCount > 0 && (
+          <div className={settingsToolbarEndClass}>
+            <button
+              type="button"
+              data-testid="shortcuts-reset-all"
+              onClick={() => {
+                resetAllShortcuts();
+                setRecordingId(null);
+                clearFeedback();
+              }}
+              className="focus-ring inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+              <span>{t('settings.shortcuts.resetAll')}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {!hasAnyResults ? (

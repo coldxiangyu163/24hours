@@ -20,8 +20,8 @@ import { buildWorkspaceAgentGroups, getWorkspaceAggregateStatus, isWorkspaceExpa
 import { resolveTaskTargetPane } from '../src/components/board/TaskCard';
 import { formatStageDelta } from '../src/components/board/TaskDetailDrawer';
 import { suggestSmartTabForRole } from '../src/components/settings/SquadSection';
+import { DEFAULT_UI_FONT_SIZE } from '../src/utils/uiFontSize';
 import {
-  DEFAULT_TERMINAL_FONT_SIZE,
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
   isDefaultLocalDaemonUrl,
@@ -107,7 +107,8 @@ function resetStore() {
     activePaneTab: null,
     activeWorkspaceTabId: null,
     workspaceTabOrder: {},
-    terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
+    terminalFontSize: DEFAULT_UI_FONT_SIZE,
+    terminalFontSizeFollowsUi: true,
     focusedPaneId: null,
     maximizedPaneId: null,
     selectedTaskId: null,
@@ -1674,8 +1675,12 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
     useAppStore.getState().adjustTerminalFontSize(2);
     expect(useAppStore.getState().terminalFontSize).toBe(MIN_TERMINAL_FONT_SIZE + 2);
 
+    // 恢复跟随：终端字号回到当前界面档位
     useAppStore.getState().resetTerminalFontSize();
-    expect(useAppStore.getState().terminalFontSize).toBe(DEFAULT_TERMINAL_FONT_SIZE);
+    expect(useAppStore.getState()).toMatchObject({
+      terminalFontSize: useAppStore.getState().uiFontSize,
+      terminalFontSizeFollowsUi: true,
+    });
 
     const fakeHandoff: HandoffEvent = {
       id: 'ho-1',

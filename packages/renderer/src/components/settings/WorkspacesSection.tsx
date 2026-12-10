@@ -23,6 +23,7 @@ import { useAppStore } from '../../store/appStore';
 import { CopyablePath } from '../common/CopyButton';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { useSettingsDraftGuard } from './useSettingsDraftGuard';
+import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
 
 export function formatCompactHomePath(rawPath: string): string {
   return rawPath
@@ -226,73 +227,74 @@ export function WorkspacesSection() {
   return (
     <section id="settings-workspaces" data-testid="workspaces-section" className="@container space-y-5">
       {/* Header Row */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-[1_1_12rem]">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
-              {t('settings.tab.workspaces')}
-            </h3>
-            {(workspaces.length > 0 || (!loadingWorkspaces && !workspaceListError)) && (
-            <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-              {workspaces.length}
-            </span>
-            )}
-          </div>
-          <p className="mt-1 text-xs text-[var(--text-muted)]">
-            {t('settings.workspaces.subtitle')}
-          </p>
-        </div>
-
-        <button
-          type="button"
-          data-testid="workspaces-new-button"
-          onClick={() => setNewWorkspaceModalOpen(true)}
-          className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{t('settings.workspaces.newButton')}</span>
-        </button>
-      </div>
-
-      {/* Search / Filter Bar */}
-      {workspaces.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="relative w-full @[26rem]:w-80">
-            <Search
-              aria-hidden="true"
-              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-faint)]"
-            />
-            <input
-              type="text"
-              data-testid="workspaces-search"
-              value={query}
-              onChange={(e) => changeFilter(e.target.value)}
-              placeholder={t('settings.workspaces.searchPlaceholder')}
-              aria-label={t('settings.workspaces.searchPlaceholder')}
-              className="h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/20"
-            />
-            {query.trim().length > 0 && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                aria-label={t('settings.workspaces.clearSearch')}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-
-          {query.trim().length > 0 && (
-            <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
-              {t('settings.workspaces.filteredCount', {
-                shown: filtered.length,
-                total: workspaces.length,
-              })}
-            </span>
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
+            {t('settings.tab.workspaces')}
+          </h3>
+          {(workspaces.length > 0 || (!loadingWorkspaces && !workspaceListError)) && (
+          <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+            {workspaces.length}
+          </span>
           )}
         </div>
-      )}
+        <p className="mt-1 text-xs text-[var(--text-muted)]">
+          {t('settings.workspaces.subtitle')}
+        </p>
+      </div>
+
+      {/* 列表工具栏：左边搜索（有工作区时才显示），右边新建 */}
+      <div className={settingsToolbarClass}>
+        {workspaces.length > 0 && (
+          <>
+            <div className="relative w-full @[26rem]:w-80">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-faint)]"
+              />
+              <input
+                type="text"
+                data-testid="workspaces-search"
+                value={query}
+                onChange={(e) => changeFilter(e.target.value)}
+                placeholder={t('settings.workspaces.searchPlaceholder')}
+                aria-label={t('settings.workspaces.searchPlaceholder')}
+                className="h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/20"
+              />
+              {query.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label={t('settings.workspaces.clearSearch')}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {query.trim().length > 0 && (
+              <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
+                {t('settings.workspaces.filteredCount', {
+                  shown: filtered.length,
+                  total: workspaces.length,
+                })}
+              </span>
+            )}
+          </>
+        )}
+        <div className={settingsToolbarEndClass}>
+          <button
+            type="button"
+            data-testid="workspaces-new-button"
+            onClick={() => setNewWorkspaceModalOpen(true)}
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t('settings.workspaces.newButton')}</span>
+          </button>
+        </div>
+      </div>
 
       {/* Workspace Table / Empty States */}
       {workspaceListError && (

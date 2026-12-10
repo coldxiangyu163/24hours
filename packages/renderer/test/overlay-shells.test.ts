@@ -11,7 +11,13 @@ import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
 import { TransferTaskModal } from '../src/components/board/TransferTaskModal';
 import { DrawerShell } from '../src/components/common/DrawerShell';
 import { ModalShell } from '../src/components/common/ModalShell';
-import { getOverlayStackDepth } from '../src/components/common/overlayStack';
+import {
+  getOverlayStackDepth,
+  hasBlockingModalOver,
+  hasOverlayAbove,
+  popOverlay,
+  pushOverlay,
+} from '../src/components/common/overlayStack';
 import { CommandPalette } from '../src/components/layout/CommandPalette';
 import { ConfirmDialog } from '../src/components/layout/ConfirmDialog';
 import { ShortcutsAboutModal } from '../src/components/layout/ShortcutsAboutModal';
@@ -639,5 +645,61 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
     expect(css).toContain('.focus-ring:focus-visible');
     expect(css).toContain('.focus-ring-inset:focus-visible');
     expect(css).toContain('outline-color: Highlight');
+  });
+});
+
+describe('the overlay a component lives in does not count as covering it', () => {
+  // 设置是浮层，里面的页面（巡检、快捷键）判断“前面有没有弹窗”时，不能把自己所在的设置浮层算进去
+  const makeDialog = () => {
+    const el = document.createElement('div');
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'true');
+    return el;
+  };
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('ignores the host dialog but counts dialogs opened inside it or elsewhere', () => {
+    const host = makeDialog();
+    const view = document.createElement('div');
+    host.appendChild(view);
+    document.body.appendChild(host);
+    expect(hasBlockingModalOver(view)).toBe(false);
+
+    const nested = makeDialog();
+    host.appendChild(nested);
+    expect(hasBlockingModalOver(view)).toBe(true);
+    nested.remove();
+
+    document.body.appendChild(makeDialog());
+    expect(hasBlockingModalOver(view)).toBe(true);
+  });
+
+  it('treats only an overlay stacked above the host as covering the component', () => {
+    const host = document.createElement('div');
+    const view = document.createElement('div');
+    host.appendChild(view);
+    const above = document.createElement('div');
+    document.body.append(host, above);
+    const entry = (container: HTMLElement) => ({
+      id: Symbol('overlay'),
+      blocking: true,
+      getContainer: () => container,
+      onEscape: () => {},
+      isCloseDisabled: () => false,
+      isTrapFocus: () => false,
+    });
+
+    expect(hasOverlayAbove(view)).toBe(false);
+    const hostEntry = entry(host);
+    pushOverlay(hostEntry);
+    expect(hasOverlayAbove(view)).toBe(false);
+    const aboveEntry = entry(above);
+    pushOverlay(aboveEntry);
+    expect(hasOverlayAbove(view)).toBe(true);
+    popOverlay(aboveEntry.id);
+    popOverlay(hostEntry.id);
+    expect(hasOverlayAbove(view)).toBe(false);
   });
 });

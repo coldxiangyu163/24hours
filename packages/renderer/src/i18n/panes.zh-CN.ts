@@ -16,7 +16,7 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.tabs.default': '默认',
   'panes.exitFocus': '退出聚焦',
   'panes.font.decreaseTitle': '缩小终端字号（Cmd/Ctrl+-）',
-  'panes.font.resetTitle': '重置终端字号为 14px（Cmd/Ctrl+0）',
+  'panes.font.resetTitle': '终端字号恢复跟随界面（Cmd/Ctrl+0）',
   'panes.font.increaseTitle': '放大终端字号（Cmd/Ctrl+=）',
   'panes.startAll': '全部启动',
   'panes.stopAll': '全部停止',
@@ -25,7 +25,7 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
 
   // PanesView — Empty state & Dividers
   'panes.empty.title': '当前工作区暂无终端窗格',
-  'panes.empty.description': '前往「设置与环境」添加交互式 Dev、Review 或 Advisor 窗格。',
+  'panes.empty.description': '前往「设置」添加交互式 Dev、Review 或 Advisor 窗格。',
   'panes.empty.configureSquad': '配置团队',
   'panes.divider.resizeTitle': '拖动或按方向键调整比例 · 双击或按 0 重置',
   'panes.divider.verticalAriaLabel': '调整终端列宽比例',

@@ -268,7 +268,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(zhElectronHtml).toContain('命令面板');
     expect(zhElectronHtml).toContain('按顶栏顺序切换标签页（终端标签与看板）');
     expect(zhElectronHtml).toContain('切换工作区');
-    expect(zhElectronHtml).toContain('设置与环境');
+    expect(zhElectronHtml).toContain('设置');
     expect(zhElectronHtml).toContain('向当前终端发送 SIGINT');
     expect(zhElectronHtml).not.toContain('底部指令坞');
     expect(zhElectronHtml).toContain('系统托盘');
@@ -407,7 +407,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
       locale: 'zh-CN',
     });
     expect(zhMacSections[0].title).toBe('全局导航');
-    expect(zhMacSections[0].rows.find((r) => r.label === '设置与环境')?.keys).toEqual(['⌘,']);
+    expect(zhMacSections[0].rows.find((r) => r.label === '设置')?.keys).toEqual(['⌘,']);
 
     const linuxSections = buildShortcutSections({ isMac: false });
     expect(linuxSections.map((s) => s.id)).toEqual(['navigation', 'terminal', 'desktop']);
@@ -533,9 +533,9 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(sidebarHtml).not.toContain('data-testid="sidebar-live-agents"');
     // Unconfigured patrols stay hidden in SidebarRail until configured or viewing Patrols
     expect(sidebarHtml).not.toContain('data-testid="nav-patrols"');
-    expect(sidebarHtml).toContain('设置与环境');
+    expect(sidebarHtml).toContain('设置');
 
-    useAppStore.setState({ activeView: 'patrols' });
+    useAppStore.setState({ activeView: 'settings', settingsTab: 'patrols' });
     const patrolsSidebarHtml = renderToStaticMarkup(createElement(SidebarRail));
     expect(patrolsSidebarHtml).toContain('24h 巡检');
     useAppStore.setState({ activeView: 'panes' });

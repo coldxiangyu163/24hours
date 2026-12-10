@@ -906,7 +906,7 @@ describe('Task #71 P2 files, handoffs, and patrols polish', () => {
     });
 
     useAppStore.setState({
-      activeView: 'patrols',
+      activeView: 'settings', settingsTab: 'patrols',
       tasks: [tPatrolInbox1, tPatrolInbox2, tPatrolActive, tManualInbox, tPatrolArchived],
       patrols: [makePatrol('pat-1', 'Health')],
     });

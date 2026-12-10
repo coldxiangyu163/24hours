@@ -48,7 +48,8 @@ import {
 import { CommandPalette } from '../src/components/layout/CommandPalette';
 import { PatrolsView } from '../src/components/patrols/PatrolsView';
 import { apiClient } from '../src/api/client';
-import { DEFAULT_TERMINAL_FONT_SIZE, useAppStore } from '../src/store/appStore';
+import { useAppStore } from '../src/store/appStore';
+import { DEFAULT_UI_FONT_SIZE } from '../src/utils/uiFontSize';
 
 function makeWorkspace(overrides?: Partial<WorkspaceConfig>): WorkspaceConfig {
   return {
@@ -187,7 +188,8 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
       locale: 'en',
       theme: 'dark',
       settingsTab: 'general',
-      terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
+      terminalFontSize: DEFAULT_UI_FONT_SIZE,
+      terminalFontSizeFollowsUi: true,
       activeWorkspace: makeWorkspace(),
       adapters: [
         {
@@ -253,7 +255,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(generalHtml).not.toContain('data-testid="settings-tab-daemon"');
     expect(generalHtml).toContain('data-testid="settings-tab-squad"');
     expect(generalHtml).toContain('data-testid="settings-tab-policy"');
-    expect(generalHtml).toContain('data-testid="settings-workspace-patrols"');
+    expect(generalHtml).toContain('data-testid="settings-tab-patrols"');
     expect(generalHtml).toContain('data-testid="settings-tab-mobile-general"');
     expect(generalHtml).toContain('data-testid="settings-tab-mobile-workspaces"');
     expect(generalHtml).toContain('data-testid="settings-mobile-tools-toggle"');
@@ -343,7 +345,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
 
   it('renders localized SettingsView navigation and GeneralSection controls in en and zh-CN', () => {
     // English
-    useAppStore.setState({ locale: 'en', theme: 'light', terminalFontSize: 15 });
+    useAppStore.setState({ locale: 'en', theme: 'light', terminalFontSize: 15, terminalFontSizeFollowsUi: false });
     const enHtml = renderToStaticMarkup(createElement(GeneralSection));
     expect(enHtml).toContain('data-testid="general-section"');
     expect(enHtml).toContain('Appearance &amp; Language');
@@ -385,7 +387,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
       configurable: true,
       writable: true,
     });
-    useAppStore.setState({ locale: 'zh-CN', theme: 'dark', terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE });
+    useAppStore.setState({ locale: 'zh-CN', theme: 'dark', terminalFontSize: DEFAULT_UI_FONT_SIZE, terminalFontSizeFollowsUi: true });
 
     const zhSettingsHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'general' }),

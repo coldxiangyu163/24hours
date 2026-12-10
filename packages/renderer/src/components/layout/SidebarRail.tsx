@@ -193,14 +193,16 @@ function computeWorkspaceMenuPosition(
 const SIDEBAR_GHOST_ICON_BUTTON_CLASS =
   'size-6 shrink-0 items-center justify-center rounded-md text-[var(--text-faint)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]';
 
+// 侧栏文字照 AffectUI App Shell：导航项 13/20，30 高的行里上下居中；状态、计数这类补充信息 12 号界面字体加等宽数字，
+// 中文状态不用等宽字体（等宽字体没有汉字，会回退成更小的苹方）。
 const SIDEBAR_FOOTER_ITEM_BASE =
-  'group focus-ring-inset relative w-full cursor-pointer items-center rounded-md text-xs font-medium transition-colors';
+  'group focus-ring-inset relative w-full cursor-pointer items-center rounded-md text-13 transition-colors';
 const SIDEBAR_FOOTER_EXPANDED_CLASS =
   `${SIDEBAR_FOOTER_ITEM_BASE} flex min-h-[44px] justify-between gap-2 px-2 md:min-h-[30px] md:pointer-coarse:min-h-[44px]`;
 const SIDEBAR_FOOTER_COLLAPSED_CLASS =
   `${SIDEBAR_FOOTER_ITEM_BASE} flex h-[44px] justify-center px-0 md:h-[30px] md:pointer-coarse:h-[44px]`;
 const SIDEBAR_FOOTER_ACTIVE_SURFACE =
-  'bg-[var(--bg-elevated)] text-[var(--text-primary)]';
+  'bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)]';
 const SIDEBAR_FOOTER_INACTIVE_SURFACE =
   'text-[var(--text-primary)]/85 hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]';
 
@@ -213,7 +215,7 @@ const WORKSPACE_AVATAR_TONES = [
 ] as const;
 
 const WORKSPACE_MONOGRAM_BASE_CLASS =
-  'flex size-[18px] shrink-0 items-center justify-center rounded-[5px] text-[0.625rem] font-semibold leading-none';
+  'flex size-[18px] shrink-0 items-center justify-center rounded-[5px] text-[0.6875rem] font-semibold leading-[1.125rem]';
 
 function getWorkspaceAvatarTone(workspaceId: string): string {
   let hash = 0;
@@ -496,6 +498,11 @@ export function SidebarRail({
   const { locale, t } = useI18n();
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
+  const settingsTab = useAppStore((s) => s.settingsTab);
+  const openPatrols = useAppStore((s) => s.openPatrols);
+  // 巡检是设置里的页签：打开它时侧栏点亮“巡检”，不点亮“设置”
+  const patrolsOpen = activeView === 'settings' && settingsTab === 'patrols';
+  const settingsNavActive = activeView === 'settings' && !patrolsOpen;
   const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
   const pendingSettingsNavigation = useAppStore((s) => s.pendingSettingsNavigation);
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
@@ -763,7 +770,7 @@ export function SidebarRail({
     ((patrols?.length ?? 0) > 0 ||
       (recentPatrolRuns?.length ?? 0) > 0 ||
       hasPatrolInboxTask ||
-      activeView === 'patrols');
+      patrolsOpen);
 
   const isOnline = Boolean(health?.ok);
   const isWsLive = wsStatus === 'connected';
@@ -1364,7 +1371,7 @@ export function SidebarRail({
             >
               <BrandIcon className="size-[18px] shrink-0" />
               {!effectiveCollapsed && (
-                <span className="truncate text-[0.84375rem] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                <span className="truncate text-sm font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
                   {APP_NAME}
                 </span>
               )}
@@ -1417,7 +1424,7 @@ export function SidebarRail({
                 title={`${APP_NAME} v${APP_VERSION}`}
               >
                 <BrandIcon className="size-[18px] shrink-0" />
-                <span className="truncate text-[0.84375rem] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                <span className="truncate text-sm font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
                   {APP_NAME}
                 </span>
               </button>
@@ -1436,7 +1443,7 @@ export function SidebarRail({
           )}
           {!effectiveCollapsed && (
             <div className="mb-1 flex shrink-0 items-center justify-between pl-2 pr-0.5">
-              <span className="text-[0.65625rem] font-semibold uppercase tracking-[0.06em] text-[var(--text-faint)]">
+              <span className="text-xs font-medium text-[var(--text-faint)]">
                 {t('shell.workspaces')}
               </span>
               {effectiveWorkspaces.length > 0 && (
@@ -1748,7 +1755,7 @@ export function SidebarRail({
                             {getWorkspaceInitial(ws.name)}
                           </span>
                           <span
-                            className={`min-w-0 flex-1 truncate text-xs leading-tight ${
+                            className={`min-w-0 flex-1 truncate text-13 ${
                               isSelected ? 'font-semibold text-[var(--text-primary)]' : 'font-medium'
                             }`}
                           >
@@ -1768,7 +1775,7 @@ export function SidebarRail({
                           {agents.length > 0 && (
                             <span
                               title={runningLabel}
-                              className={`font-mono-code tabular-nums text-[0.625rem] ${
+                              className={`text-xs tabular-nums ${
                                 runningPanes > 0
                                   ? 'text-[var(--text-secondary)]'
                                   : 'text-[var(--text-muted)]'
@@ -1892,13 +1899,13 @@ export function SidebarRail({
                               >
                                 <span
                                   data-testid={`workspace-active-task-seq-${ws.id}`}
-                                  className="font-mono-code tabular-nums shrink-0 text-[0.625rem] font-medium leading-none text-[var(--text-faint)] transition-colors group-hover/task:text-[var(--text-secondary)]"
+                                  className="shrink-0 text-xs font-medium tabular-nums text-[var(--text-faint)] transition-colors group-hover/task:text-[var(--text-secondary)]"
                                 >
                                   {primaryTask.seqLabel}
                                 </span>
                                 <span
                                   data-testid={`workspace-active-task-title-${ws.id}`}
-                                  className="min-w-0 flex-1 truncate text-[0.6875rem] font-medium leading-tight text-[var(--text-secondary)] transition-colors group-hover/task:text-[var(--text-primary)]"
+                                  className="min-w-0 flex-1 truncate text-13 text-[var(--text-secondary)] transition-colors group-hover/task:text-[var(--text-primary)]"
                                 >
                                   {primaryTaskTitle}
                                 </span>
@@ -1982,7 +1989,7 @@ export function SidebarRail({
                             <span className="flex w-full min-w-0 items-center justify-between gap-1.5">
                               <span className="flex min-w-0 items-center gap-1.5">
                                 <span aria-hidden="true" className={`size-[0.4375rem] shrink-0 rounded-full ${statusMeta.dotClass}`} />
-                                <span className={`truncate text-xs leading-tight ${
+                                <span className={`truncate text-13 ${
                                   agent.status === 'exited'
                                     ? isFocused
                                       ? 'font-medium text-[var(--text-primary)]'
@@ -1994,13 +2001,13 @@ export function SidebarRail({
                                 {inlineTaskSeqLabel && (
                                   <span
                                     data-testid={`live-agent-task-${agent.paneId}`}
-                                    className="font-mono-code tabular-nums shrink-0 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]"
+                                    className="shrink-0 text-xs font-medium tabular-nums text-[var(--text-muted)]"
                                   >
                                     {inlineTaskSeqLabel}
                                   </span>
                                 )}
                               </span>
-                              <span className="font-mono-code tabular-nums flex shrink-0 items-center gap-1 text-[0.625rem]">
+                              <span className="flex shrink-0 items-center gap-1 text-xs tabular-nums">
                                 <span
                                   data-testid={`live-agent-status-${agent.paneId}`}
                                   className={statusClass}
@@ -2020,7 +2027,7 @@ export function SidebarRail({
                             {exclusiveStatusDetail && (
                               <span
                                 data-testid={`live-agent-detail-${agent.paneId}`}
-                                className="w-full truncate pl-[0.8125rem] text-[0.625rem] leading-tight text-[var(--text-muted)]"
+                                className="w-full truncate pl-[0.8125rem] text-xs text-[var(--text-muted)]"
                               >
                                 {exclusiveStatusDetail}
                               </span>
@@ -2028,7 +2035,7 @@ export function SidebarRail({
                           </button>
                         );
                         }) : (
-                          <p className="px-2 py-1.5 text-[0.6875rem] text-[var(--text-muted)]">
+                          <p className="px-2 py-1.5 text-xs text-[var(--text-muted)]">
                             {t('shell.noLiveAgents')}
                           </p>
                         )}
@@ -2084,16 +2091,16 @@ export function SidebarRail({
             <button
               type="button"
               data-testid="nav-patrols"
-              aria-current={activeView === 'patrols' ? 'page' : undefined}
+              aria-current={patrolsOpen ? 'page' : undefined}
               onClick={() => {
-                setActiveView('patrols');
+                openPatrols();
                 closeDrawer();
               }}
               title={t('nav.patrols')}
               className={`${
                 effectiveCollapsed ? SIDEBAR_FOOTER_COLLAPSED_CLASS : SIDEBAR_FOOTER_EXPANDED_CLASS
               } ${
-                activeView === 'patrols'
+                patrolsOpen
                   ? SIDEBAR_FOOTER_ACTIVE_SURFACE
                   : SIDEBAR_FOOTER_INACTIVE_SURFACE
               }`}
@@ -2101,8 +2108,8 @@ export function SidebarRail({
               <div className="flex min-w-0 items-center gap-2">
                 <Radar
                   className={`size-[15px] shrink-0 ${
-                    activeView === 'patrols'
-                      ? 'text-[var(--accent-fg)]'
+                    patrolsOpen
+                      ? 'text-[var(--text-primary)]'
                       : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                   }`}
                   strokeWidth={1.6}
@@ -2113,7 +2120,7 @@ export function SidebarRail({
                 <span
                   data-testid="patrols-count"
                   title={t('shell.activePatrolsCount', { count: enabledPatrolCount })}
-                  className="font-mono-code tabular-nums shrink-0 text-[0.625rem] font-medium text-[var(--text-muted)]"
+                  className="shrink-0 text-xs font-medium tabular-nums text-[var(--text-muted)]"
                 >
                   {enabledPatrolCount}
                 </span>
@@ -2181,22 +2188,22 @@ export function SidebarRail({
                 <button
                   type="button"
                   data-testid="nav-settings"
-                  aria-current={activeView === 'settings' ? 'page' : undefined}
+                  aria-current={settingsNavActive ? 'page' : undefined}
                   onClick={() => {
                     setActiveView('settings');
                     closeDrawer();
                   }}
                   title={settingsShortcut ? `${t('nav.settings')} (${settingsShortcut})` : t('nav.settings')}
                   className={`${SIDEBAR_FOOTER_COLLAPSED_CLASS} ${
-                    activeView === 'settings'
+                    settingsNavActive
                       ? SIDEBAR_FOOTER_ACTIVE_SURFACE
                       : SIDEBAR_FOOTER_INACTIVE_SURFACE
                   }`}
                 >
                   <Settings
                     className={`size-[15px] shrink-0 ${
-                      activeView === 'settings'
-                        ? 'text-[var(--accent-fg)]'
+                      settingsNavActive
+                        ? 'text-[var(--text-primary)]'
                         : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                     }`}
                     strokeWidth={1.6}
@@ -2225,14 +2232,14 @@ export function SidebarRail({
                   <button
                     type="button"
                     data-testid="nav-settings"
-                    aria-current={activeView === 'settings' ? 'page' : undefined}
+                    aria-current={settingsNavActive ? 'page' : undefined}
                     onClick={() => {
                       setActiveView('settings');
                       closeDrawer();
                     }}
                     title={settingsShortcut ? `${t('nav.settings')} (${settingsShortcut})` : t('nav.settings')}
-                    className={`group focus-ring-inset relative flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-between rounded-md py-1 pl-2 pr-0.5 text-xs font-medium transition-colors md:min-h-[30px] md:pointer-coarse:min-h-[44px] ${
-                      activeView === 'settings'
+                    className={`group focus-ring-inset relative flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-between rounded-md py-1 pl-2 pr-0.5 text-13 transition-colors md:min-h-[30px] md:pointer-coarse:min-h-[44px] ${
+                      settingsNavActive
                         ? SIDEBAR_FOOTER_ACTIVE_SURFACE
                         : SIDEBAR_FOOTER_INACTIVE_SURFACE
                     }`}
@@ -2240,13 +2247,13 @@ export function SidebarRail({
                     <div className="flex min-w-0 items-center gap-2">
                       <Settings
                         className={`size-[15px] shrink-0 ${
-                          activeView === 'settings'
-                            ? 'text-[var(--accent-fg)]'
+                          settingsNavActive
+                            ? 'text-[var(--text-primary)]'
                             : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                         }`}
                         strokeWidth={1.6}
                       />
-                      <span className="text-left leading-tight wrap-anywhere">{t('nav.settings')}</span>
+                      <span className="text-left leading-4 wrap-anywhere">{t('nav.settings')}</span>
                     </div>
                     {settingsShortcut && (
                       <span
@@ -2270,7 +2277,7 @@ export function SidebarRail({
                       openSettingsTab('daemon');
                       closeDrawer();
                     }}
-                    className="focus-ring-inset mt-0.5 flex min-h-[44px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[0.6875rem] font-medium transition-colors hover:bg-[var(--bg-elevated)]/65 md:min-h-[30px] md:pointer-coarse:min-h-[44px]"
+                    className="focus-ring-inset mt-0.5 flex min-h-[44px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium transition-colors hover:bg-[var(--bg-elevated)]/65 md:min-h-[30px] md:pointer-coarse:min-h-[44px]"
                     title={daemonTooltip}
                   >
                     <DaemonStatusBeacon isOnline={isOnline} isWsLive={isWsLive} />

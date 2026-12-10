@@ -67,7 +67,8 @@ export type SettingsTabId =
   | 'daemon'
   | 'webhooks'
   | 'squad'
-  | 'policy';
+  | 'policy'
+  | 'patrols';
 
 export interface RendererWorkspaceSummary extends WorkspaceRuntimeSummary {
   /** Unacknowledged alert count tracked across snapshots and live cross-workspace alert events. */
@@ -146,6 +147,8 @@ export interface AppState {
   themePreset: ThemePresetId;
   locale: Locale;
   activeView: NavViewId;
+  /** 打开设置前所在的视图；设置以浮层打开时在它上面显示，关闭后回到这里（照 Orca 的 previousViewBeforeSettings）。 */
+  settingsReturnView: Exclude<NavViewId, 'settings'>;
   settingsTab: SettingsTabId;
   settingsGuardrailsDirty: boolean;
   guardrailsDiscardSeq: number;
@@ -164,7 +167,10 @@ export interface AppState {
   companionDrawerTab: CompanionDrawerTab;
   uiFontSize: number;
   uiFontFamily: string;
+  /** 终端实际使用的字号：跟随界面时等于界面字号档位，单独设置后是设置的值。 */
   terminalFontSize: number;
+  /** 终端字号是否跟随界面字号；单独调过终端字号后为 false，恢复跟随后为 true。 */
+  terminalFontSizeFollowsUi: boolean;
   terminalFontFamily: string;
   terminalLineHeight: number;
   terminalFontWeight: TerminalFontWeightPreference;
@@ -239,12 +245,16 @@ export interface AppState {
   toggleTheme: () => void;
   setLocale: (locale: Locale) => void;
   setActiveView: (view: NavViewId) => void;
+  /** 关闭设置，回到打开设置前的视图。 */
+  closeSettings: () => void;
   setSettingsTab: (tab: SettingsTabId) => void;
   setSettingsGuardrailsDirty: (dirty: boolean) => void;
   requestSettingsNavigation: (action: () => void) => boolean;
   confirmPendingSettingsNavigation: () => void;
   cancelPendingSettingsNavigation: () => void;
   openSettingsTab: (tab: SettingsTabId) => void;
+  /** 打开设置里的巡检页签。快捷键、命令面板、侧栏、托盘菜单和通知都从这里进。 */
+  openPatrols: () => void;
   openAddPaneInSettings: () => void;
   consumePendingSquadNewPane: () => void;
   toggleRailCollapsed: () => void;
