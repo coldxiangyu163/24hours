@@ -248,10 +248,10 @@ export function SidebarMachineSwitcher({
           ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
           : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
       }`
-    : `group focus-ring-inset relative flex min-h-[44px] w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1 text-xs font-medium transition-colors md:min-h-[30px] md:pointer-coarse:min-h-[44px] ${
+    : `group focus-ring-inset relative flex min-h-[44px] w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1 text-13 transition-colors md:min-h-[30px] md:pointer-coarse:min-h-[44px] ${
         open
-          ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
+          ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)]'
+          : 'text-[var(--text-primary)]/85 hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]'
       }`;
 
   return (

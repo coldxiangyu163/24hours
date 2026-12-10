@@ -1178,7 +1178,7 @@ describe('sidebar workspace tree', () => {
     expect(settingsBtn.classList.contains('pr-0.5')).toBe(true);
     const settingsLabel = settingsBtn.querySelector('div > span');
     expect(settingsLabel?.classList.contains('wrap-anywhere')).toBe(true);
-    expect(settingsLabel?.classList.contains('leading-tight')).toBe(true);
+    expect(settingsLabel?.classList.contains('leading-4')).toBe(true);
     expect(settingsLabel?.classList.contains('truncate')).toBe(false);
     expect(patrolsBtn.getAttribute('aria-current')).toBe('page');
     expect(patrolsBtn.className).toContain('bg-[var(--bg-elevated)]');

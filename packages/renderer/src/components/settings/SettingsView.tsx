@@ -287,6 +287,16 @@ export function SettingsView({
     return null;
   };
 
+  // 侧栏导航项照 AffectUI App Shell：30 高、13 号字；当前项只铺底色、加字重，不加描边和色条，
+  // 蓝色只留给键盘焦点。页签和“工具与连接”分组按钮共用这一份。
+  const railItemClass = (active: boolean) =>
+    `focus-ring group relative flex min-h-[1.875rem] w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-[0.3125rem] text-left text-13 transition ${
+      active
+        ? 'bg-[var(--bg-hover)] font-medium text-[var(--text-primary)]'
+        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
+    }`;
+  const railGroupLabelClass = 'px-2 pb-1 text-xs font-medium text-[var(--text-faint)]';
+
   const renderRailButton = (item: NavItem) => {
     const Icon = item.icon;
     const active = activeTab === item.id;
@@ -297,18 +307,8 @@ export function SettingsView({
         data-testid={`settings-tab-${item.id}`}
         onClick={() => handleSelectTab(item.id)}
         aria-current={active ? 'page' : undefined}
-        className={`focus-ring group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-          active
-            ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)]'
-            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
-        }`}
+        className={railItemClass(active)}
       >
-        {active && (
-          <span
-            aria-hidden="true"
-            className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
-          />
-        )}
         <span className="flex min-w-0 items-center gap-2">
           <Icon
             className={`h-3.5 w-3.5 shrink-0 ${
@@ -463,7 +463,7 @@ export function SettingsView({
         aria-label={t('settings.navAriaLabel')}
         className="col-start-1 row-span-full hidden w-48 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-2.5 py-4 sm:py-5 lg:@[46rem]/settings:block"
       >
-        <div className="mb-3.5 px-2.5">
+        <div className="mb-3.5 px-2">
           <h2 className="text-sm font-semibold leading-6 tracking-[-0.015em] text-[var(--text-primary)]">
             {t('settings.title')}
           </h2>
@@ -472,7 +472,7 @@ export function SettingsView({
         <nav className="space-y-4">
           {/* Group 1: App */}
           <div className="space-y-0.5">
-            <div className="px-2.5 pb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
+            <div className={railGroupLabelClass}>
               {t('settings.group.app')}
             </div>
             {primaryAppNavItems.map(renderRailButton)}
@@ -482,18 +482,8 @@ export function SettingsView({
               aria-expanded={toolsExpanded}
               aria-controls={desktopToolsPanelId}
               onClick={() => setToolsExpanded((prev) => !prev)}
-              className={`focus-ring group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-                !toolsExpanded && activeToolsItem
-                  ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)]'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)]'
-              }`}
+              className={railItemClass(!toolsExpanded && Boolean(activeToolsItem))}
             >
-              {!toolsExpanded && activeToolsItem && (
-                <span
-                  aria-hidden="true"
-                  className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
-                />
-              )}
               <span className="flex min-w-0 flex-col">
                 <span className="flex min-w-0 items-center gap-2">
                   <Wrench
@@ -509,7 +499,7 @@ export function SettingsView({
                 {!toolsExpanded && activeToolsItem && (
                   <span
                     data-testid="settings-tools-active-label"
-                    className="mt-0.5 truncate pl-[1.375rem] text-[0.65625rem] font-normal text-[var(--text-muted)]"
+                    className="truncate pl-[1.375rem] text-xs font-normal text-[var(--text-muted)]"
                   >
                     {activeToolsItem.label}
                   </span>
@@ -537,7 +527,7 @@ export function SettingsView({
           {activeWorkspace && workspaceNavItems.length > 0 && (
             <div className="space-y-0.5">
               <div
-                className="truncate px-2.5 pb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]"
+                className={`truncate ${railGroupLabelClass}`}
                 title={activeWorkspace.name}
               >
                 {activeWorkspace.name}
@@ -553,7 +543,8 @@ export function SettingsView({
         ref={contentScrollRef}
         className="col-start-2 row-start-2 min-w-0 overflow-y-auto [scrollbar-gutter:stable] lg:@[46rem]/settings:row-span-full"
       >
-        <div className="w-full px-5 py-5 sm:px-6 sm:py-5">
+        {/* 内容列在浮层里居中：通用页最宽 760，其余页签铺满内容区 */}
+        <div className="w-full px-5 py-5 sm:px-6 sm:py-5 flex flex-col items-center [&>*]:w-full">
           {activeTab === 'general' && <GeneralSection />}
           {activeTab === 'shortcuts' && <ShortcutsSection />}
           {activeTab === 'workspaces' && <WorkspacesSection />}

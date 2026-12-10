@@ -3,6 +3,12 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* 13 号与 20 行高成对：控件和设置行的主文字。13 号中文笔画占 12 行，放进 28、32 这类偶数高的框里能上下居中 */
+@theme {
+  --text-13: 0.8125rem;
+  --text-13--line-height: 1.25rem;
+}
+
 :root {
   --ui-font-scale: 1;
   --z-sticky: 20;

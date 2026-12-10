@@ -32,6 +32,19 @@ import { FontPicker } from '../common/FontPicker';
 import { Switch } from '../common/Switch';
 import { THEME_GROUPS, ThemePreview } from '../common/ThemePreview';
 import { SoftwareUpdateSection } from './SoftwareUpdateSection';
+import {
+  getSegmentClass,
+  segmentedTrackClass,
+  settingsButtonClass,
+  settingsCardClass,
+  settingsHeadingClass,
+  settingsHintClass,
+  settingsLabelClass,
+  settingsPageClass,
+  settingsRowBoxClass,
+  stepperGroupClass,
+  stepperValueClass,
+} from './settingsStyles';
 
 interface TypographyRowProps {
   kind: 'ui' | 'terminal';
@@ -62,10 +75,10 @@ interface TypographyRowProps {
 }
 
 const fontSizeButtonClass =
-  'focus-ring-inset inline-flex h-full w-8 shrink-0 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40';
+  'focus-ring-inset inline-flex h-full w-8 shrink-0 cursor-pointer items-center justify-center text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40';
 
 const typographyResetButtonClass =
-  'focus-ring inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md px-2 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] pointer-coarse:min-h-11';
+  'focus-ring inline-flex h-8 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-md px-2 text-xs font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] pointer-coarse:min-h-11';
 
 function TypographyRow({
   kind,
@@ -105,11 +118,11 @@ function TypographyRow({
   return (
     <div
       data-testid={`${fontTestId}-row`}
-      className="flex flex-col gap-2.5 px-4 py-3.5 @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-4"
+      className={`flex flex-col gap-2.5 ${settingsRowBoxClass} @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-6`}
     >
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium text-[var(--text-primary)]">{label}</div>
-        <p className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">{hint}</p>
+        <div className={settingsLabelClass}>{label}</div>
+        <p className={settingsHintClass}>{hint}</p>
       </div>
 
       <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap">
@@ -170,7 +183,7 @@ function TypographyRow({
           <div
             role="group"
             aria-label={sizeLabel}
-            className="inline-flex h-8 shrink-0 items-center overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pointer-coarse:min-h-11 forced-colors:border-[ButtonText]"
+            className={stepperGroupClass}
           >
             <button
               type="button"
@@ -186,7 +199,7 @@ function TypographyRow({
             <output
               data-testid={`${sizeTestId}-value`}
               aria-label={sizeLabel}
-              className="font-mono-code tabular-nums flex h-full min-w-[3.25rem] items-center justify-center border-x border-[var(--border-subtle)] px-2 text-xs font-medium text-[var(--text-primary)]"
+              className={stepperValueClass}
             >
               {sizeValue}px
             </output>
@@ -428,16 +441,6 @@ export function GeneralSection() {
     }
   };
 
-  const segmentedTrackClass =
-    'inline-flex shrink-0 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5 dark:bg-[var(--bg-app)]';
-
-  const getSegmentClass = (active: boolean) =>
-    `focus-ring-inset inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-3 text-xs font-medium transition ${
-      active
-        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
-        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-    }`;
-
   const rendererLabel =
     terminalRenderer === 'auto'
       ? t('settings.general.terminalRendererAuto')
@@ -454,30 +457,31 @@ export function GeneralSection() {
     ? `${t('settings.general.summaryRenderer', { mode: rendererLabel })} · ${traySleepSummary}`
     : t('settings.general.summaryRenderer', { mode: rendererLabel });
 
+  // 内容最宽 760，在设置内容区里居中；分组之间空 36（照 AffectUI 设置页）
   return (
-    <section id="settings-general" data-testid="general-section" className="space-y-5">
+    <section id="settings-general" data-testid="general-section" className={`${settingsPageClass} space-y-9 pb-8`}>
       <div>
-        <h3 className="text-base font-semibold leading-6 tracking-[-0.02em] text-[var(--text-primary)]">
+        <h3 className="text-xl font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
           {t('settings.tab.general')}
         </h3>
-        <p className="mt-1 text-xs text-[var(--text-muted)]">{t('settings.general.subtitle')}</p>
+        <p className="mt-1 text-13 text-[var(--text-secondary)]">{t('settings.general.subtitle')}</p>
       </div>
 
       {hasDesktopUpdateBridge && <SoftwareUpdateSection />}
 
       {/* Card 1: Appearance & Language */}
-      <div className="space-y-2">
-        <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
+      <div className="space-y-3">
+        <h4 className={settingsHeadingClass}>
           {t('settings.general.appearanceLanguage')}
         </h4>
-        <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <div className={settingsCardClass}>
           {/* Language */}
-          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:flex-nowrap">
+          <div className={`flex flex-wrap items-center justify-between gap-4 ${settingsRowBoxClass} sm:flex-nowrap`}>
             <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--text-primary)]">
+              <div className={settingsLabelClass}>
                 {t('settings.general.language')}
               </div>
-              <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+              <p className={settingsHintClass}>
                 {t('settings.general.languageHint')}
               </p>
             </div>
@@ -503,22 +507,22 @@ export function GeneralSection() {
             </div>
           </div>
 
-          {/* Theme */}
-          <div className="@container px-4 py-3.5">
-            <div className="text-xs font-medium text-[var(--text-primary)]">
+          {/* Theme：深色、浅色上下两组，各自三列；选中用中性的描边加对勾，蓝色只留给键盘焦点 */}
+          <div className="@container py-3.5 pl-4 pr-3">
+            <div className={settingsLabelClass}>
               {t('settings.general.theme')}
             </div>
-            <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+            <p className={settingsHintClass}>
               {t('settings.general.themeHint')}
             </p>
-            <div role="group" aria-label={t('settings.general.theme')} className="mt-3 grid gap-4 @2xl:grid-cols-4">
+            <div role="group" aria-label={t('settings.general.theme')} className="mt-4 space-y-4">
               {THEME_GROUPS.map(({ appearance, labelKey, presets }) => (
-                <fieldset key={appearance} className={appearance === 'dark' ? 'min-w-0 @2xl:col-span-3' : 'min-w-0'}>
-                  <legend className="mb-1.5 flex items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                    {appearance === 'dark' ? <Moon className="size-3" aria-hidden="true" /> : <Sun className="size-3" aria-hidden="true" />}
+                <fieldset key={appearance} className="min-w-0">
+                  <legend className="mb-2 flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                    {appearance === 'dark' ? <Moon className="size-3.5" aria-hidden="true" /> : <Sun className="size-3.5" aria-hidden="true" />}
                     {t(labelKey)}
                   </legend>
-                  <div className={`grid grid-cols-2 gap-2 @md:grid-cols-3 ${appearance === 'light' ? '@2xl:grid-cols-1' : ''}`}>
+                  <div className="grid grid-cols-2 gap-2 @md:grid-cols-3">
                     {presets.map((preset) => {
                       const active = preset.id === themePreset;
                       return (
@@ -528,16 +532,16 @@ export function GeneralSection() {
                           data-testid={`theme-switch-${preset.id}`}
                           aria-pressed={active}
                           onClick={() => setThemePreset(preset.id)}
-                          className={`flex min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg border p-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-fg)] ${
+                          className={`focus-ring flex min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg p-1 text-left transition ${
                             active
-                              ? 'border-[var(--accent-fg)] bg-[var(--accent-soft)]'
-                              : 'border-[var(--border-default)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
+                              ? 'bg-[var(--bg-elevated)] ring-1 ring-[var(--text-primary)]'
+                              : 'ring-[0.5px] ring-[var(--border-default)] hover:bg-[var(--bg-elevated)]'
                           }`}
                         >
                           <ThemePreview preset={preset} />
-                          <span className="grid w-full grid-cols-[1fr_0.875rem] items-center gap-1 px-1.5 pb-1 text-xs leading-4 font-medium text-[var(--text-primary)]">
-                            <span className="min-w-0">{t(`theme.preset.${preset.id}`)}</span>
-                            {active && <Check aria-hidden="true" className="size-3.5 text-[var(--accent-fg)]" strokeWidth={2.5} />}
+                          <span className="grid w-full grid-cols-[1fr_0.875rem] items-center gap-1 px-1.5 pb-1 text-13 font-medium text-[var(--text-primary)]">
+                            <span className="min-w-0 truncate">{t(`theme.preset.${preset.id}`)}</span>
+                            {active && <Check aria-hidden="true" className="size-3.5 text-[var(--text-primary)]" strokeWidth={2.5} />}
                           </span>
                         </button>
                       );
@@ -551,13 +555,13 @@ export function GeneralSection() {
       </div>
 
       {/* Card 2: Typography */}
-      <div data-testid="typography-section" className="space-y-2">
-        <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
+      <div data-testid="typography-section" className="space-y-3">
+        <h4 className={settingsHeadingClass}>
           {t('settings.general.typography')}
         </h4>
         <div
           data-testid="typography-card"
-          className="@container divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+          className={`@container ${settingsCardClass}`}
         >
           <TypographyRow
             kind="ui"
@@ -624,13 +628,13 @@ export function GeneralSection() {
           {/* Terminal Line Height */}
           <div
             data-testid="terminal-line-height-row"
-            className="flex flex-col gap-2.5 px-4 py-3.5 @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-4"
+            className={`flex flex-col gap-2.5 ${settingsRowBoxClass} @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-6`}
           >
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium text-[var(--text-primary)]">
+              <div className={settingsLabelClass}>
                 {t('settings.general.terminalLineHeight')}
               </div>
-              <p className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+              <p className={settingsHintClass}>
                 {t('settings.general.terminalLineHeightHint', {
                   value: DEFAULT_TERMINAL_LINE_HEIGHT.toFixed(2),
                   min: MIN_TERMINAL_LINE_HEIGHT.toFixed(2),
@@ -664,7 +668,7 @@ export function GeneralSection() {
               <div
                 role="group"
                 aria-label={t('settings.general.terminalLineHeight')}
-                className="order-1 inline-flex h-8 shrink-0 items-center overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] pointer-coarse:min-h-11 forced-colors:border-[ButtonText] @[40rem]:order-2"
+                className={`order-1 ${stepperGroupClass} @[40rem]:order-2`}
               >
                 <button
                   type="button"
@@ -680,7 +684,7 @@ export function GeneralSection() {
                 <output
                   data-testid="terminal-line-height-value"
                   aria-label={t('settings.general.terminalLineHeight')}
-                  className="font-mono-code tabular-nums flex h-full min-w-[3.25rem] items-center justify-center border-x border-[var(--border-subtle)] px-2 text-xs font-medium text-[var(--text-primary)]"
+                  className={stepperValueClass}
                 >
                   {terminalLineHeight.toFixed(2)}
                 </output>
@@ -702,13 +706,13 @@ export function GeneralSection() {
           {/* Terminal Font Weight */}
           <div
             data-testid="terminal-font-weight-row"
-            className="flex flex-col gap-2.5 px-4 py-3.5 @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-4"
+            className={`flex flex-col gap-2.5 ${settingsRowBoxClass} @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-6`}
           >
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium text-[var(--text-primary)]">
+              <div className={settingsLabelClass}>
                 {t('settings.general.terminalFontWeight')}
               </div>
-              <p className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+              <p className={settingsHintClass}>
                 {t('settings.general.terminalFontWeightHint')}
               </p>
             </div>
@@ -739,11 +743,11 @@ export function GeneralSection() {
               >
                 {(
                   [
-                    { value: 'auto', label: t('settings.general.terminalFontWeightAuto'), mono: false },
-                    { value: 400, label: '400', mono: true },
-                    { value: 500, label: '500', mono: true },
-                    { value: 600, label: '600', mono: true },
-                  ] as readonly { value: TerminalFontWeightPreference; label: string; mono: boolean }[]
+                    { value: 'auto', label: t('settings.general.terminalFontWeightAuto') },
+                    { value: 400, label: '400' },
+                    { value: 500, label: '500' },
+                    { value: 600, label: '600' },
+                  ] as readonly { value: TerminalFontWeightPreference; label: string }[]
                 ).map((option) => (
                   <button
                     key={String(option.value)}
@@ -752,7 +756,7 @@ export function GeneralSection() {
                     data-testid={`terminal-font-weight-${option.value}`}
                     aria-pressed={terminalFontWeight === option.value}
                     onClick={() => setTerminalFontWeight(option.value)}
-                    className={`${getSegmentClass(terminalFontWeight === option.value)}${option.mono ? ' font-mono-code tabular-nums' : ''}`}
+                    className={getSegmentClass(terminalFontWeight === option.value)}
                   >
                     {option.label}
                   </button>
@@ -764,13 +768,13 @@ export function GeneralSection() {
           {/* Terminal Minimum Contrast Ratio */}
           <div
             data-testid="terminal-min-contrast-row"
-            className="flex flex-col gap-2.5 px-4 py-3.5 @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-4"
+            className={`flex flex-col gap-2.5 ${settingsRowBoxClass} @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-6`}
           >
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium text-[var(--text-primary)]">
+              <div className={settingsLabelClass}>
                 {t('settings.general.terminalMinContrast')}
               </div>
-              <p className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+              <p className={settingsHintClass}>
                 {t('settings.general.terminalMinContrastHint')}
               </p>
             </div>
@@ -801,10 +805,10 @@ export function GeneralSection() {
               >
                 {(
                   [
-                    { value: 1, label: t('settings.general.terminalMinContrastOff'), mono: false },
-                    { value: 4.5, label: '4.5', mono: true },
-                    { value: 7, label: '7', mono: true },
-                  ] as readonly { value: TerminalMinimumContrastRatio; label: string; mono: boolean }[]
+                    { value: 1, label: t('settings.general.terminalMinContrastOff') },
+                    { value: 4.5, label: '4.5' },
+                    { value: 7, label: '7' },
+                  ] as readonly { value: TerminalMinimumContrastRatio; label: string }[]
                 ).map((option) => (
                   <button
                     key={String(option.value)}
@@ -813,7 +817,7 @@ export function GeneralSection() {
                     data-testid={`terminal-min-contrast-${option.value}`}
                     aria-pressed={terminalMinContrast === option.value}
                     onClick={() => setTerminalMinContrast(option.value)}
-                    className={`${getSegmentClass(terminalMinContrast === option.value)}${option.mono ? ' font-mono-code tabular-nums' : ''}`}
+                    className={getSegmentClass(terminalMinContrast === option.value)}
                   >
                     {option.label}
                   </button>
@@ -825,31 +829,31 @@ export function GeneralSection() {
       </div>
 
       {/* Card 3: Desktop & Shortcuts */}
-      <div className="space-y-2">
-        <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
+      <div className="space-y-3">
+        <h4 className={settingsHeadingClass}>
           {t('settings.general.desktopShortcuts')}
         </h4>
-        <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <div className={settingsCardClass}>
           {hasDesktopPrefsBridge && trayPrefLoading && (
-            <p role="status" className="px-4 py-3.5 text-xs text-[var(--text-muted)]">{t('settings.general.loadingPreferences')}</p>
+            <p role="status" className={`flex items-center ${settingsRowBoxClass} text-13 text-[var(--text-muted)]`}>{t('settings.general.loadingPreferences')}</p>
           )}
           {hasDesktopPrefsBridge && !trayPrefLoading && prefReadFailed && (
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-              <p role="alert" className="text-xs text-[var(--text-secondary)]">{t('settings.general.preferencesUnavailable')}</p>
-              <button type="button" className="focus-ring rounded-md border border-[var(--border-default)] px-3 py-1.5 text-xs font-medium" disabled={trayPrefLoading} onClick={() => setPrefReadAttempt((attempt) => attempt + 1)}>{t('settings.retry')}</button>
+            <div className={`flex flex-wrap items-center justify-between gap-3 ${settingsRowBoxClass}`}>
+              <p role="alert" className="text-13 text-[var(--text-secondary)]">{t('settings.general.preferencesUnavailable')}</p>
+              <button type="button" className={settingsButtonClass} disabled={trayPrefLoading} onClick={() => setPrefReadAttempt((attempt) => attempt + 1)}>{t('settings.retry')}</button>
             </div>
           )}
           {desktopPrefsReady && (
             <>
-              <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+              <div className={`flex items-center justify-between gap-6 ${settingsRowBoxClass}`}>
                 <div className="min-w-0">
                   <label
                     htmlFor="tray-close-toggle-input"
-                    className="cursor-pointer text-xs font-medium text-[var(--text-primary)]"
+                    className={`cursor-pointer ${settingsLabelClass}`}
                   >
                     {t('settings.general.minimizeToTray')}
                   </label>
-                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                  <p className={settingsHintClass}>
                     {t('settings.general.minimizeToTrayHint')}
                   </p>
                 </div>
@@ -864,15 +868,15 @@ export function GeneralSection() {
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+              <div className={`flex items-center justify-between gap-6 ${settingsRowBoxClass}`}>
                 <div className="min-w-0">
                   <label
                     htmlFor="launch-at-login-toggle-input"
-                    className="cursor-pointer text-xs font-medium text-[var(--text-primary)]"
+                    className={`cursor-pointer ${settingsLabelClass}`}
                   >
                     {t('settings.general.launchAtLogin')}
                   </label>
-                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                  <p className={settingsHintClass}>
                     {t('settings.general.launchAtLoginHint')}
                   </p>
                 </div>
@@ -889,19 +893,20 @@ export function GeneralSection() {
             </>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:flex-nowrap">
+          <div className={`flex flex-wrap items-center justify-between gap-6 ${settingsRowBoxClass} sm:flex-nowrap`}>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-[var(--text-primary)]">
+              <div className="flex items-baseline gap-2">
+                <span className={settingsLabelClass}>
                   {t('settings.general.shortcutsAndVersion')}
                 </span>
+                {/* 版本号是名称旁的补充信息：与说明同号同色，数字等宽，不再套边框 */}
                 {!hasDesktopUpdateBridge && (
-                  <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)]">
+                  <span className="text-xs tabular-nums text-[var(--text-muted)]">
                     {t('settings.general.version', { version: APP_VERSION })}
                   </span>
                 )}
               </div>
-              <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+              <p className={settingsHintClass}>
                 {t('settings.general.shortcutsHint')}
               </p>
             </div>
@@ -910,7 +915,7 @@ export function GeneralSection() {
               type="button"
               data-testid="open-shortcuts-button"
               onClick={() => setShortcutsModalOpen(true)}
-              className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+              className={settingsButtonClass}
             >
               <Keyboard className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
               <span>{t('settings.general.keyboardShortcuts')}</span>
@@ -920,14 +925,14 @@ export function GeneralSection() {
       </div>
 
       {/* L3: Advanced Performance & Compatibility (default collapsed) */}
-      <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <div className={`overflow-hidden ${settingsCardClass}`}>
         <button
           type="button"
           data-testid="general-advanced-toggle"
           aria-expanded={advancedOpen}
           aria-controls="general-advanced-panel"
           onClick={() => setAdvancedOpen((prev) => !prev)}
-          className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-[var(--bg-elevated)]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+          className="focus-ring-inset flex min-h-[3.25rem] w-full cursor-pointer items-center justify-between gap-3 py-2.5 pl-4 pr-3 text-left transition hover:bg-[var(--bg-elevated)]/45"
         >
           <div className="flex min-w-0 items-center gap-2">
             <ChevronRight
@@ -936,14 +941,14 @@ export function GeneralSection() {
               }`}
               aria-hidden="true"
             />
-            <span className="truncate text-xs font-medium text-[var(--text-secondary)]">
+            <span className={`truncate ${settingsLabelClass}`}>
               {t('settings.general.advancedPerf')}
             </span>
           </div>
           {!advancedOpen && (
             <span
               data-testid="general-advanced-summary"
-              className="truncate text-[0.6875rem] text-[var(--text-muted)]"
+              className={`truncate ${settingsHintClass}`}
             >
               {advancedSummary}
             </span>
@@ -954,15 +959,15 @@ export function GeneralSection() {
           <div
             id="general-advanced-panel"
             data-testid="general-advanced-panel"
-            className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]"
+            className="[&>*+*]:shadow-[inset_0_0.5px_0_var(--border-default)]"
           >
             {/* Terminal Renderer */}
-            <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:flex-nowrap">
+            <div className={`flex flex-wrap items-center justify-between gap-6 ${settingsRowBoxClass} sm:flex-nowrap`}>
               <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--text-primary)]">
+                <div className={settingsLabelClass}>
                   {t('settings.general.terminalRenderer')}
                 </div>
-                <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                <p className={settingsHintClass}>
                   {t('settings.general.terminalRendererHint')}
                 </p>
               </div>
@@ -1000,20 +1005,20 @@ export function GeneralSection() {
 
             {desktopPrefsReady && (
               <div
-                className={`flex items-center justify-between gap-4 px-4 py-3.5 transition-opacity ${
+                className={`flex items-center justify-between gap-6 ${settingsRowBoxClass} transition-opacity ${
                   minimizeToTrayOnClose ? '' : 'opacity-55'
                 }`}
               >
                 <div className="min-w-0">
                   <label
                     htmlFor="tray-suspend-toggle-input"
-                    className={`text-xs font-medium text-[var(--text-primary)] ${
+                    className={`${settingsLabelClass} ${
                       minimizeToTrayOnClose ? 'cursor-pointer' : 'cursor-not-allowed'
                     }`}
                   >
                     {t('settings.general.suspendInTray')}
                   </label>
-                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                  <p className={settingsHintClass}>
                     {t('settings.general.suspendInTrayHint')}
                   </p>
                 </div>
