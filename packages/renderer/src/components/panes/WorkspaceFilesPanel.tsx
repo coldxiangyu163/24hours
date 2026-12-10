@@ -9,8 +9,10 @@ import type {
 import { ApiClientError, apiClient } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { formatAttachmentSize } from '../../utils/nativeAttachments';
+import { getWorkspaceFilePreviewKind } from '../../utils/workspaceFilePreview';
 import { CopyButton } from '../common/CopyButton';
 import { WorkspaceFileCode } from './WorkspaceFileCode';
+import { WorkspaceHtmlPreview, WorkspaceMarkdownPreview } from './WorkspaceFilePreview';
 
 const MAX_DIRECTORY_ENTRIES = 250;
 const MAX_PREVIEW_BYTES = 128 * 1024;
@@ -49,6 +51,7 @@ type FileState =
       data: WorkspaceFileContentResponse;
       windowStartBytes: number;
       loadedBytes: number;
+      pendingFragment?: string;
       loadingMore?: boolean;
       loadMoreError?: TranslationKey;
     };
@@ -152,18 +155,23 @@ function DirectoryContents({ path, depth, directory, load, children }: {
   );
 }
 
-function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirectory, onReload, onLoadMore }: {
+function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirectory, onOpenPath, onFragmentConsumed, onReload, onLoadMore }: {
   file: FileState;
   rootName: string;
   openedFromSearch: boolean;
   backRef: RefObject<HTMLButtonElement | null>;
   onBack: () => void;
   onDirectory: (path: string) => void;
+  onOpenPath: (path: string, fragment?: string) => void;
+  onFragmentConsumed: (path: string, fragment: string) => void;
   onReload: (path: string) => void;
   onLoadMore: () => void;
 }) {
   const { locale, t } = useI18n();
   const [wrapped, setWrapped] = useState(false);
+  const previewKind = getWorkspaceFilePreviewKind(file.path);
+  const [showPreview, setShowPreview] = useState(previewKind !== undefined);
+  const previewing = showPreview && previewKind !== undefined;
   const data = file.status === 'ready' ? file.data : undefined;
   const windowStartBytes = file.status === 'ready' ? file.windowStartBytes : 0;
   const loadedBytes = file.status === 'ready' ? file.loadedBytes : 0;
@@ -279,6 +287,28 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] px-3 py-1.5">
+        {previewKind && content !== null && (
+          <div role="group" aria-label={t('panes.files.viewMode')} className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+            <button
+              type="button"
+              data-testid="workspace-file-show-preview"
+              aria-pressed={previewing}
+              onClick={() => setShowPreview(true)}
+              className={`${ACTION} min-h-6 ${previewing ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]' : ''}`}
+            >
+              {t('panes.files.previewMode')}
+            </button>
+            <button
+              type="button"
+              data-testid="workspace-file-show-source"
+              aria-pressed={!previewing}
+              onClick={() => setShowPreview(false)}
+              className={`${ACTION} min-h-6 ${!previewing ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]' : ''}`}
+            >
+              {t('panes.files.sourceMode')}
+            </button>
+          </div>
+        )}
         <CopyButton
           key={file.path}
           text={file.path}
@@ -300,7 +330,7 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
               size="xs"
               disabled={content.length === 0}
             />
-            {content.length > 0 && (
+            {!previewing && content.length > 0 && (
               <button
                 type="button"
                 data-testid="workspace-file-wrap"
@@ -420,7 +450,20 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
       )}
 
       {content ? (
-        <WorkspaceFileCode key={`${file.path}:${windowStartBytes}`} content={content} lines={lines} wrapped={wrapped} />
+        previewing && previewKind === 'markdown' ? (
+          <WorkspaceMarkdownPreview
+            key={windowStartBytes}
+            content={content}
+            path={file.path}
+            pendingFragment={file.status === 'ready' ? file.pendingFragment : undefined}
+            onOpenPath={onOpenPath}
+            onFragmentConsumed={onFragmentConsumed}
+          />
+        ) : previewing && previewKind === 'html' ? (
+          <WorkspaceHtmlPreview key={windowStartBytes} content={content} />
+        ) : (
+          <WorkspaceFileCode key={windowStartBytes} content={content} lines={lines} wrapped={wrapped} />
+        )
       ) : (
         <div className="min-h-0 overflow-y-auto px-2.5 py-3 text-[var(--text-secondary)]">
           {file.status === 'loading' && <p role="status">{t('panes.files.loadingFile')}</p>}
@@ -542,7 +585,7 @@ function WorkspaceFilesScope({
     }
   }, [abortFile, abortSearch]);
 
-  const loadFile = useCallback(async (path: string) => {
+  const loadFile = useCallback(async (path: string, fragment?: string) => {
     abortFile();
     const controller = new AbortController();
     fileRequest.current = controller;
@@ -563,7 +606,10 @@ function WorkspaceFilesScope({
           : data.truncated
             ? Math.min(MAX_PREVIEW_BYTES, data.sizeBytes)
             : data.sizeBytes;
-      setFile({ status: 'ready', path, data, windowStartBytes: 0, loadedBytes });
+      const pendingFragment = fragment !== undefined && !data.isBinary && data.content && getWorkspaceFilePreviewKind(path) === 'markdown'
+        ? fragment
+        : undefined;
+      setFile({ status: 'ready', path, data, windowStartBytes: 0, loadedBytes, pendingFragment });
     } catch (error) {
       if (!isCurrent()) return;
       if (error instanceof ApiClientError && error.code === 'PATH_IS_DIRECTORY') {
@@ -576,6 +622,38 @@ function WorkspaceFilesScope({
       if (isCurrent()) fileRequest.current = null;
     }
   }, [abortFile, openDirectory, paneId, workspaceId]);
+
+  const consumeFragment = useCallback((path: string, fragment: string) => {
+    setFile((current) =>
+      current?.status === 'ready' && current.path === path && current.pendingFragment === fragment
+        ? { ...current, pendingFragment: undefined }
+        : current,
+    );
+  }, []);
+
+  const openFilePath = useCallback((targetPath: string, fragment?: string) => {
+    if (!targetPath) {
+      openDirectory('');
+      return;
+    }
+    abortSearch();
+    setFilter('');
+    setSearchState(null);
+    setCollapsedMatches(new Set());
+    setOpenedFromSearch(false);
+    savedListScrollTopRef.current = null;
+    restoreScrollOnReturnRef.current = false;
+    setSelectedPath(targetPath);
+    const parent = parentPath(targetPath);
+    if (parent) {
+      setExpanded((current) => {
+        const next = new Set(current);
+        for (let ancestor = parent; ancestor; ancestor = parentPath(ancestor)) next.add(ancestor);
+        return next;
+      });
+    }
+    void loadFile(targetPath, fragment);
+  }, [abortSearch, loadFile, openDirectory]);
 
   const loadMoreFileContent = useCallback(async () => {
     if (
@@ -719,26 +797,9 @@ function WorkspaceFilesScope({
   useEffect(() => {
     if (!initialFileOpen || initialFileOpen.seq <= lastConsumedOpenSeqRef.current) return;
     lastConsumedOpenSeqRef.current = initialFileOpen.seq;
-    const targetPath = initialFileOpen.path;
-    abortSearch();
-    setFilter('');
-    setSearchState(null);
-    setCollapsedMatches(new Set());
-    setOpenedFromSearch(false);
-    savedListScrollTopRef.current = null;
-    restoreScrollOnReturnRef.current = false;
-    setSelectedPath(targetPath);
-    const parent = parentPath(targetPath);
-    if (parent) {
-      setExpanded((current) => {
-        const next = new Set(current);
-        for (let ancestor = parent; ancestor; ancestor = parentPath(ancestor)) next.add(ancestor);
-        return next;
-      });
-    }
-    void loadFile(targetPath);
+    openFilePath(initialFileOpen.path);
     onInitialFileOpenConsumed?.(initialFileOpen.seq);
-  }, [abortSearch, initialFileOpen, loadFile, onInitialFileOpenConsumed]);
+  }, [initialFileOpen, openFilePath, onInitialFileOpenConsumed]);
 
   const filePath = file?.path;
   useLayoutEffect(() => {
@@ -1145,12 +1206,15 @@ function WorkspaceFilesScope({
 
       {file && (
         <FileViewer
+          key={file.path}
           file={file}
           rootName={rootName}
           openedFromSearch={openedFromSearch}
           backRef={backRef}
           onBack={closeFile}
           onDirectory={openDirectory}
+          onOpenPath={openFilePath}
+          onFragmentConsumed={consumeFragment}
           onReload={loadFile}
           onLoadMore={() => void loadMoreFileContent()}
         />
