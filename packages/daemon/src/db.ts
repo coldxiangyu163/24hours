@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 18 as const;
+export const LATEST_SCHEMA_VERSION = 19 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -613,6 +613,18 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       addColumnIfMissing(db, 'tasks', 'pr_remote', 'TEXT');
       addColumnIfMissing(db, 'tasks', 'pr_base_branch', 'TEXT');
       addColumnIfMissing(db, 'tasks', 'pr_created_at', 'TEXT');
+    },
+  },
+  {
+    version: 19,
+    name: 'patrol_radar_items',
+    up: (db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS patrol_radar_items (
+        patrol_id TEXT NOT NULL REFERENCES patrols(id) ON DELETE CASCADE,
+        url TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        PRIMARY KEY (patrol_id, url)
+      ) WITHOUT ROWID`);
     },
   },
 ];

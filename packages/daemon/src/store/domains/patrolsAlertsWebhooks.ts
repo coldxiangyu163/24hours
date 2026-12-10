@@ -187,6 +187,30 @@ export function updatePatrolLastRun(
   return getPatrol(ctx, patrolId)!;
 }
 
+export function getPatrolRadarItems(
+  ctx: StoreContext,
+  patrolId: string,
+  urls: string[],
+): Map<string, string> {
+  const rows = ctx.stmt(
+    `SELECT url, revision FROM patrol_radar_items
+     WHERE patrol_id = ? AND url IN (SELECT value FROM json_each(?))`,
+  ).all(patrolId, JSON.stringify(urls)) as { url: string; revision: string }[];
+  return new Map(rows.map(({ url, revision }) => [url, revision]));
+}
+
+export function updatePatrolRadarItems(
+  ctx: StoreContext,
+  patrolId: string,
+  items: [url: string, revision: string][],
+): void {
+  ctx.stmt(
+    `INSERT INTO patrol_radar_items (patrol_id, url, revision)
+     SELECT ?, key, value FROM json_each(?) WHERE true
+     ON CONFLICT (patrol_id, url) DO UPDATE SET revision = excluded.revision`,
+  ).run(patrolId, JSON.stringify(Object.fromEntries(items)));
+}
+
 export function deletePatrol(ctx: StoreContext, workspaceId: string, patrolId: string): boolean {
   const remove = ctx.stmt('DELETE FROM patrols WHERE workspace_id = ? AND id = ?');
   return ctx.writeWorkspaceChild(workspaceId, () => Number(remove.run(workspaceId, patrolId).changes) > 0);
