@@ -287,6 +287,133 @@ body,
   font-variant-ligatures: none;
 }
 
+/* Workspace document previews use the application's theme and keep wide content local. */
+.workspace-markdown-document {
+  display: flow-root;
+  max-width: 74ch;
+  margin-inline: auto;
+  color: var(--text-primary);
+  font-size: 0.875rem;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.workspace-markdown-document :where(h1, h2, h3, h4, h5, h6) {
+  margin-block: 1.5em 0.45em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.workspace-markdown-document h1 { font-size: 1.5rem; }
+.workspace-markdown-document h2 { font-size: 1.25rem; }
+.workspace-markdown-document h3 { font-size: 1.0625rem; }
+.workspace-markdown-document :where(h4, h5, h6) { font-size: 0.9375rem; }
+.workspace-markdown-document :where(h1, h2) {
+  padding-block-end: 0.3em;
+  border-block-end: 1px solid var(--border-subtle);
+}
+
+.workspace-markdown-document :where(p, ul, ol, dl, blockquote, pre, details, hr, .workspace-markdown-table) {
+  margin-block: 0.75em;
+}
+
+.workspace-markdown-document > :first-child { margin-block-start: 0; }
+.workspace-markdown-document > :last-child { margin-block-end: 0; }
+.workspace-markdown-document :where(ul, ol) { padding-inline-start: 1.5em; }
+.workspace-markdown-document ul { list-style: disc outside; }
+.workspace-markdown-document ul ul { list-style-type: circle; }
+.workspace-markdown-document ol { list-style: decimal outside; }
+.workspace-markdown-document :where(li > p, li > ul, li > ol) { margin-block: 0.25em; }
+.workspace-markdown-document li:has(> input[type='checkbox']) { list-style: none; }
+.workspace-markdown-document input[type='checkbox'] {
+  appearance: auto;
+  margin-inline-end: 0.4em;
+  accent-color: var(--accent-fg);
+  vertical-align: -0.075em;
+}
+
+.workspace-markdown-document dt { font-weight: 600; }
+.workspace-markdown-document dd { margin-inline-start: 1.25em; }
+.workspace-markdown-document blockquote {
+  border-inline-start: 2px solid var(--border-strong);
+  padding-inline-start: 1em;
+  color: var(--text-secondary);
+}
+.workspace-markdown-document hr { border-block-start: 1px solid var(--border-default); }
+
+.workspace-markdown-document :where(a[href], a[role='link']) {
+  color: var(--accent-fg);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  overflow-wrap: anywhere;
+}
+.workspace-markdown-document :where(a, summary, pre, .workspace-markdown-table):focus-visible {
+  outline: 2px solid var(--accent-fg);
+  outline-offset: -2px;
+}
+.workspace-markdown-document img { max-width: 100%; height: auto; }
+.workspace-markdown-document mark {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.workspace-markdown-document :where(code, kbd, samp) {
+  padding: 0.12em 0.3em;
+  border-radius: 0.25rem;
+  background: var(--bg-elevated);
+  font-size: 0.88em;
+  white-space: break-spaces;
+}
+.workspace-markdown-document kbd { border: 1px solid var(--border-default); }
+.workspace-markdown-document pre {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 0.75rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.375rem;
+  background: var(--bg-surface);
+  font-size: 0.8125rem;
+  white-space: pre;
+  overflow-wrap: normal;
+  tab-size: 4;
+}
+.workspace-markdown-document pre code {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+  white-space: inherit;
+  overflow-wrap: normal;
+}
+
+.workspace-markdown-table { max-width: 100%; overflow-x: auto; }
+.workspace-markdown-document table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+.workspace-markdown-document :where(th, td) {
+  max-width: 24rem;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--border-default);
+  vertical-align: top;
+}
+.workspace-markdown-document th {
+  background: var(--bg-elevated);
+  font-weight: 600;
+}
+.workspace-markdown-document th:not([align]) { text-align: start; }
+.workspace-markdown-document tbody tr:nth-child(even) { background: var(--bg-surface); }
+.workspace-markdown-document details {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.375rem;
+  background: var(--bg-surface);
+}
+.workspace-markdown-document summary { cursor: pointer; font-weight: 500; }
+
 /* Windows font stacks & DPI-aware DirectWrite smoothing (macOS/Linux untouched) */
 [data-platform='win32'],
 [data-platform='win32'] body,

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from 'react';
+import { act, createElement, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -60,7 +60,7 @@ describe('WorkspaceFilesPanel', () => {
     return element;
   }
 
-  async function render(props = panel) {
+  async function render(props: ComponentProps<typeof WorkspaceFilesPanel> = panel) {
     await act(async () => root.render(createElement(WorkspaceFilesPanel, props)));
   }
 
@@ -207,6 +207,7 @@ describe('WorkspaceFilesPanel', () => {
       expect(currentName.title).toBe(path);
       expect(get('workspace-file-viewer').querySelector('em')).toBeNull();
       expect(get('workspace-file-code-text').textContent).toBe(content);
+      expect(query('workspace-file-show-preview')).toBeNull();
       expect(get('workspace-file-line-numbers').textContent).toBe('1\n2');
       expect(get('workspace-file-metadata').textContent).toContain('2 lines shown');
       expect(get('workspace-file-metadata').textContent).toContain(`${Buffer.byteLength(content)} B`);
@@ -242,6 +243,129 @@ describe('WorkspaceFilesPanel', () => {
       if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
       else Reflect.deleteProperty(navigator, 'clipboard');
     }
+  });
+
+  it('defaults to the rendered view, keeps source mode on refresh and resets the mode for another file', async () => {
+    const path = 'README.MD';
+    const markup = '# Original\n\n**Text**';
+    const fresh = '# Refreshed\n\n**New text**';
+    const html = '<html><body><h1>Other page</h1></body></html>';
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    list.mockResolvedValue(listing('', [entry(path), entry('page.HtM')]));
+    read.mockResolvedValueOnce(preview(path, markup))
+      .mockResolvedValueOnce(preview(path, fresh))
+      .mockResolvedValueOnce(preview('page.HtM', html));
+    try {
+      await render();
+      await click(entryId, path);
+      expect(get('workspace-file-show-preview').getAttribute('aria-pressed')).toBe('true');
+      expect(get('workspace-file-markdown-preview').querySelector('h1')?.textContent).toBe('Original');
+      expect(query('workspace-file-wrap')).toBeNull();
+      expect(get('workspace-file-metadata').textContent).toContain('3 lines shown');
+      await click('workspace-file-copy-path');
+      await click('workspace-file-copy-content');
+      expect(writeText.mock.calls).toEqual([[path], [markup]]);
+
+      await click('workspace-file-show-source');
+      expect(get('workspace-file-code-text').textContent).toBe(markup);
+      expect(get('workspace-file-show-source').getAttribute('aria-pressed')).toBe('true');
+      await click('workspace-file-wrap');
+      await click('workspace-file-refresh');
+      expect(get('workspace-file-code').querySelector('[data-line-number="1"] + code')?.textContent).toBe('# Refreshed');
+      expect(get('workspace-file-code').querySelector('[data-line-number="3"] + code')?.textContent).toBe('**New text**');
+      expect(get('workspace-file-show-source').getAttribute('aria-pressed')).toBe('true');
+      expect(get('workspace-file-code').getAttribute('data-wrap')).toBe('true');
+      await click('workspace-file-show-preview');
+      expect(get('workspace-file-markdown-preview').querySelector('h1')?.textContent).toBe('Refreshed');
+      expect(query('workspace-file-wrap')).toBeNull();
+
+      await click('workspace-file-show-source');
+      await render({ ...panel, initialFileOpen: { path: 'page.HtM', seq: 1 } });
+      expect(get('workspace-file-show-preview').getAttribute('aria-pressed')).toBe('true');
+      const frame = get<HTMLIFrameElement>('workspace-file-html-preview');
+      expect(frame.getAttribute('sandbox')).toBe('');
+      expect(frame.getAttribute('srcdoc')).toContain('Other page');
+      expect(frame.classList.contains('bg-white')).toBe(true);
+      expect(query('workspace-file-code')).toBeNull();
+      expect(query('workspace-file-wrap')).toBeNull();
+      await act(async () => useAppStore.setState({ locale: 'zh-CN' }));
+      expect(get('workspace-file-show-preview').textContent).toBe('预览');
+      expect(get('workspace-file-show-source').textContent).toBe('源码');
+      expect(frame.title).toBe('HTML 预览');
+      await click('workspace-file-show-source');
+      expect(get('workspace-file-code-text').textContent).toBe(html);
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  it('handles fragment and relative file/folder links inside the same workspace and ignores out-of-root links', async () => {
+    const path = 'docs/start.md';
+    const sibling = 'README guide.md';
+    list.mockImplementation(async (_workspace, { path: directory = '' }) => {
+      if (directory === 'docs') return listing(directory, [entry(path), entry('docs/examples', 'directory')]);
+      if (directory === 'docs/examples') return listing(directory, [entry('docs/examples/example.txt')]);
+      return listing('', [entry('docs', 'directory'), entry(sibling)]);
+    });
+    read.mockImplementation(async (_workspace, { path: target }) => {
+      if (target === path) return preview(path, '[Jump](#section)\n\n[Guide](../README%20guide.md)\n\n[Outside](../../outside.md)\n\n## Section');
+      if (target === sibling) return preview(sibling, '# Guide\n\n[Examples](docs/examples/)');
+      throw new ApiClientError(400, 'PATH_IS_DIRECTORY', 'The path is a directory.');
+    });
+    await render();
+    await click(entryId, 'docs');
+    await click(entryId, path);
+    const scroller = get('workspace-file-markdown-preview');
+    const scrollTo = vi.fn();
+    scroller.scrollTo = scrollTo;
+    const heading = scroller.querySelector('h2')!;
+    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 20, 300, 100));
+    vi.spyOn(heading, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 280, 100, 20));
+    const findLink = (text: string) => Array.from(get('workspace-file-markdown-preview').querySelectorAll('a')).find((link) => link.textContent === text)!;
+    await act(async () => findLink('Jump').click());
+    expect(scrollTo).toHaveBeenCalledWith({ top: 260, behavior: 'smooth' });
+    await act(async () => findLink('Outside').click());
+    expect(read).toHaveBeenCalledTimes(1);
+
+    await act(async () => findLink('Guide').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    expect(read.mock.calls.map(([, request]) => request.path)).toEqual([path, sibling]);
+    expect(get('workspace-file-markdown-preview').querySelector('h1')?.textContent).toBe('Guide');
+    await act(async () => findLink('Examples').click());
+    expect(read.mock.calls.map(([, request]) => request.path)).toEqual([path, sibling, 'docs/examples']);
+    expect(query('workspace-file-viewer')).toBeNull();
+    expect(get(entryId, 'docs/examples').getAttribute('aria-expanded')).toBe('true');
+    expect(get(entryId, 'docs/examples/example.txt').textContent).toBe('example.txt');
+  });
+
+  it.each([
+    { path: 'large.md', first: '# First\n\n', rest: '## Last\n', testId: 'workspace-file-markdown-preview' },
+    { path: 'large.html', first: '<h1>First</h1>', rest: '<h2>Last</h2>', testId: 'workspace-file-html-preview' },
+  ])('keeps metadata, continuation and current mode for $path', async ({ path, first, rest, testId }) => {
+    const sizeBytes = Buffer.byteLength(first + rest);
+    const firstBytes = Buffer.byteLength(first);
+    list.mockResolvedValue(listing('', [entry(path)]));
+    read.mockResolvedValueOnce(preview(path, first, { truncated: true, sizeBytes, nextOffsetBytes: firstBytes }))
+      .mockResolvedValueOnce(preview(path, rest, { sizeBytes, offsetBytes: firstBytes, nextOffsetBytes: sizeBytes }))
+      .mockResolvedValueOnce(preview(path, first + rest));
+    await render();
+    await click(entryId, path);
+    expect(get('workspace-file-truncated')).not.toBeNull();
+    expect(get('workspace-file-copy-content')).not.toBeNull();
+    const renderedContent = () => path.endsWith('.html') ? get<HTMLIFrameElement>(testId).srcdoc : get(testId).textContent;
+    expect(renderedContent()).toContain('First');
+    await click('workspace-file-load-more');
+    expect(read.mock.calls[1]?.[1]?.offsetBytes).toBe(firstBytes);
+    expect(query('workspace-file-truncated')).toBeNull();
+    expect(renderedContent()).toContain('Last');
+    expect(get('workspace-file-show-preview').getAttribute('aria-pressed')).toBe('true');
+    await click('workspace-file-refresh');
+    expect(renderedContent()).toContain('Last');
+    expect(get('workspace-file-show-preview').getAttribute('aria-pressed')).toBe('true');
+    await click('workspace-file-show-source');
+    expect(get('workspace-file-code-text').textContent).toBe(first + rest);
   });
 
   it('keeps every delivered line scrollable with bounded DOM in either wrapping mode', async () => {
