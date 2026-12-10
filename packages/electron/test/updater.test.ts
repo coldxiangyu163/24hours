@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppUpdater } from 'electron-updater';
 import type {
@@ -7,10 +10,17 @@ import type {
   DesktopUpdateWorkingPane,
 } from '@24hours/shared';
 import {
+  buildLinuxAutostartDesktopEntry,
+  migrateLinuxAppImageLaunchers,
+  resolveLinuxAutostartDesktopPath,
+} from '../src/main/autoLaunch.js';
+import {
   DesktopUpdater,
   detectDesktopUpdateCapability,
   listLocalWorkingPanes,
 } from '../src/main/updater.js';
+
+vi.mock('electron', () => ({ app: { isPackaged: true } }));
 
 const services: DesktopUpdater[] = [];
 const releaseApi = 'https://api.github.com/repos/coldxiangyu163/24hours/releases/latest';
@@ -26,6 +36,7 @@ function fixture(options: {
   currentVersion?: string;
   policy?: DesktopUpdatePolicy;
   ignoredVersion?: string;
+  onAppImageFilenameUpdated?: (path: string) => void;
 } = {}) {
   const source = options.source ?? 'deb';
   const backend = Object.assign(new EventEmitter(), {
@@ -53,6 +64,7 @@ function fixture(options: {
     savePreferences,
     getNativeUpdater,
     listWorkingPanes,
+    onAppImageFilenameUpdated: options.onAppImageFilenameUpdated,
     install,
     onStateChange,
     request,
@@ -236,6 +248,123 @@ describe('desktop update controller', () => {
     expect(listWorkingPanes).toHaveBeenCalledTimes(2);
     expect(install).toHaveBeenCalledOnce();
     expect(backend.quitAndInstall).toHaveBeenCalledExactlyOnceWith(false, true);
+  });
+
+  it.skipIf(process.platform === 'win32').each(['default', 'custom'] as const)(
+    'migrates %s AppImage installation launchers before restart, including during shutdown',
+    async (layout) => {
+      const root = mkdtempSync(join(tmpdir(), '24h-appimage-update-'));
+      try {
+        const homeDir = join(root, 'home');
+        const binDir = join(homeDir, '.local', 'bin');
+        const imageDir = layout === 'default' ? binDir : join(root, '100% Stable Apps');
+        const oldImage = join(imageDir, '24hours-1.9.0-linux-x86_64.AppImage');
+        const newImage = join(imageDir, '24hours-1.10.0-linux-x86_64.AppImage');
+        const env = layout === 'default' ? {} : { XDG_CONFIG_HOME: join(root, 'xdg-config') };
+        const desktopPath = resolveLinuxAutostartDesktopPath(env, homeDir);
+        const launchers = new Set([join(imageDir, '24hours'), join(binDir, '24hours')]);
+        mkdirSync(binDir, { recursive: true });
+        mkdirSync(imageDir, { recursive: true });
+        mkdirSync(dirname(desktopPath), { recursive: true });
+        writeFileSync(oldImage, 'appimage');
+        for (const launcher of launchers) {
+          symlinkSync(launcher === join(imageDir, '24hours') ? oldImage : relative(binDir, oldImage), launcher);
+        }
+        const launchArgs = layout === 'default' ? ['--hidden'] : ['--hidden', '--custom'];
+        const oldDesktop = buildLinuxAutostartDesktopEntry(oldImage, launchArgs);
+        writeFileSync(desktopPath, oldDesktop);
+
+        const { updater, backend, install } = fixture({
+          source: 'appimage',
+          onAppImageFilenameUpdated: (path) => migrateLinuxAppImageLaunchers(oldImage, path, { env, homeDir }),
+        });
+        await updater.checkForUpdates();
+        await updater.downloadUpdate();
+
+        // An event naming a missing image must leave all launch entries alone.
+        backend.emit('appimage-filename-updated', newImage);
+        expect(readFileSync(desktopPath, 'utf8')).toBe(oldDesktop);
+        for (const launcher of launchers) expect(readFileSync(launcher, 'utf8')).toBe('appimage');
+
+        // Production shuts down (and disposes the controller) before native installation.
+        install.mockImplementationOnce(async (quitAndInstall) => {
+          updater.dispose();
+          quitAndInstall();
+        });
+        backend.quitAndInstall.mockImplementationOnce(() => {
+          renameSync(oldImage, newImage);
+          backend.emit('appimage-filename-updated', newImage);
+        });
+        expect(await updater.installUpdate()).toEqual({ status: 'started' });
+        expect(existsSync(oldImage)).toBe(false);
+        expect(readFileSync(newImage, 'utf8')).toBe('appimage');
+        for (const launcher of launchers) {
+          expect(lstatSync(launcher).isSymbolicLink()).toBe(true);
+          expect(readlinkSync(launcher)).toBe(newImage);
+          expect(readFileSync(launcher, 'utf8')).toBe('appimage');
+        }
+        expect(readFileSync(desktopPath, 'utf8')).toBe(buildLinuxAutostartDesktopEntry(newImage, launchArgs));
+        await vi.waitFor(() => expect(backend.listenerCount('appimage-filename-updated')).toBe(0));
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')('preserves unrelated launchers, regular executables and unrelated autostart entries', () => {
+    const root = mkdtempSync(join(tmpdir(), '24h-appimage-update-'));
+    try {
+      const homeDir = join(root, 'home');
+      const imageDir = join(root, 'apps');
+      const binDir = join(homeDir, '.local', 'bin');
+      const oldImage = join(imageDir, '24hours-1.9.0.AppImage');
+      const newImage = join(imageDir, '24hours-1.10.0.AppImage');
+      const unrelatedImage = `${oldImage}.backup`;
+      const desktopPath = resolveLinuxAutostartDesktopPath({}, homeDir);
+      mkdirSync(imageDir, { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(dirname(desktopPath), { recursive: true });
+      writeFileSync(newImage, 'new appimage');
+      writeFileSync(unrelatedImage, 'unrelated appimage');
+      symlinkSync(unrelatedImage, join(imageDir, '24hours'));
+      const regularLauncher = join(binDir, '24hours');
+      writeFileSync(regularLauncher, 'unrelated executable');
+
+      migrateLinuxAppImageLaunchers(oldImage, newImage, { env: {}, homeDir });
+      expect(existsSync(desktopPath)).toBe(false);
+
+      const unrelatedDesktop = buildLinuxAutostartDesktopEntry(unrelatedImage);
+      writeFileSync(desktopPath, unrelatedDesktop);
+      migrateLinuxAppImageLaunchers(oldImage, newImage, { env: {}, homeDir });
+      expect(readlinkSync(join(imageDir, '24hours'))).toBe(unrelatedImage);
+      expect(readFileSync(unrelatedImage, 'utf8')).toBe('unrelated appimage');
+      expect(lstatSync(regularLauncher).isFile()).toBe(true);
+      expect(readFileSync(regularLauncher, 'utf8')).toBe('unrelated executable');
+      expect(readFileSync(desktopPath, 'utf8')).toBe(unrelatedDesktop);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('records a failed launch entry migration without aborting installation and removes the listener on disposal', async () => {
+    const failure = new Error('launch entry is read-only');
+    const migrate = vi.fn(() => { throw failure; });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { updater, backend } = fixture({ source: 'appimage', onAppImageFilenameUpdated: migrate });
+      await updater.checkForUpdates();
+      await updater.downloadUpdate();
+      backend.quitAndInstall.mockImplementationOnce(() => {
+        backend.emit('appimage-filename-updated', '/fixture/24hours-1.10.0.AppImage');
+      });
+      expect(await updater.installUpdate()).toEqual({ status: 'started' });
+      expect(migrate).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('Failed to migrate AppImage launch entries'), failure);
+      updater.dispose();
+      expect(backend.listenerCount('appimage-filename-updated')).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('reports an installer error instead of claiming that installation started', async () => {

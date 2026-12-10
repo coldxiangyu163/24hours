@@ -139,6 +139,7 @@ interface DesktopUpdaterOptions {
   preferences: UpdatePreferences;
   savePreferences: (preferences: UpdatePreferences) => void;
   getNativeUpdater: () => Promise<NativeUpdater>;
+  onAppImageFilenameUpdated?: (path: string) => void;
   listWorkingPanes: () => Promise<DesktopUpdateWorkingPane[]>;
   install: (quitAndInstall: () => void) => Promise<void>;
   onStateChange: (state: DesktopUpdateState) => void;
@@ -239,6 +240,14 @@ export class DesktopUpdater {
     }
   };
 
+  private readonly onAppImageFilenameUpdated = (path: string) => {
+    try {
+      this.options.onAppImageFilenameUpdated?.(path);
+    } catch (error) {
+      console.warn('[24hours-electron] Failed to migrate AppImage launch entries:', error);
+    }
+  };
+
   private async getBackend(): Promise<NativeUpdater> {
     if (this.backend) return this.backend;
     const backend = await this.options.getNativeUpdater();
@@ -253,6 +262,9 @@ export class DesktopUpdater {
     backend.allowDowngrade = false;
     backend.on('download-progress', this.onProgress);
     backend.on('error', this.onBackendError);
+    if (this.state.source === 'appimage' && this.options.onAppImageFilenameUpdated) {
+      backend.on('appimage-filename-updated', this.onAppImageFilenameUpdated);
+    }
     this.backend = backend;
     return backend;
   }
@@ -375,7 +387,12 @@ export class DesktopUpdater {
     const backend = this.backend;
     if (backend) {
       backend.removeListener('download-progress', this.onProgress);
-      void Promise.allSettled([this.checkPromise, this.downloadPromise, this.installPromise]).then(() => {
+      // During update installation, shutdown disposes this controller before
+      // quitAndInstall emits the AppImage rename event.
+      const pendingInstall = this.installPromise;
+      if (!pendingInstall) backend.removeListener('appimage-filename-updated', this.onAppImageFilenameUpdated);
+      void Promise.allSettled([this.checkPromise, this.downloadPromise, pendingInstall]).then(() => {
+        if (pendingInstall) backend.removeListener('appimage-filename-updated', this.onAppImageFilenameUpdated);
         backend.removeListener('error', this.onBackendError);
       });
     }

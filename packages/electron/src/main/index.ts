@@ -44,7 +44,7 @@ import {
   readLocalAttachmentBytes,
 } from './attachments.js';
 import { BackgroundAlertWatcher } from './backgroundAlerts.js';
-import { applyLaunchAtLoginSetting, hasHiddenLaunchArg, shouldStartHidden } from './autoLaunch.js';
+import { applyLaunchAtLoginSetting, hasHiddenLaunchArg, migrateLinuxAppImageLaunchers, shouldStartHidden } from './autoLaunch.js';
 import {
   DEFAULT_DESKTOP_CONFIG,
   applyDesktopPreferencesPatch,
@@ -136,6 +136,7 @@ const quitController = createQuitController({
 });
 
 function createDesktopUpdater(): DesktopUpdater {
+  const appImagePath = process.env.APPIMAGE;
   return new DesktopUpdater({
     currentVersion: app.getVersion() || APP_VERSION,
     capability: detectDesktopUpdateCapability({
@@ -153,6 +154,9 @@ function createDesktopUpdater(): DesktopUpdater {
     },
     // The package exposes a lazy getter; only auto-capable builds access it.
     getNativeUpdater: async () => electronUpdater.autoUpdater,
+    onAppImageFilenameUpdated: (newPath) => {
+      if (appImagePath) migrateLinuxAppImageLaunchers(appImagePath, newPath);
+    },
     listWorkingPanes: () => {
       const info = daemonBridge?.getInfo();
       if (info && info.mode !== 'remote' && info.url) {
