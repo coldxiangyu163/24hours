@@ -988,3 +988,221 @@ body,
     padding: 0.25rem 0.5rem;
   }
 }
+
+/* 焦点面板的猫头鹰（PaneFocusOwl）：躲在面板上沿正中的边框后面，扒着边框探出半个头。
+   挂在 body 上，用 fixed + anchor 定位跳出面板外层各级 overflow 裁切，层级压过顶栏。
+   鹰头 SVG 坐标里 y=43 对齐边框线；--pane-owl-w 是鹰头宽度。 */
+.pane-owl {
+  --pane-owl-w: 1.5rem;
+  position: fixed;
+  left: anchor(center);
+  top: anchor(top);
+  z-index: calc(var(--z-nav) + 1);
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.pane-owl-clip {
+  position: absolute;
+  bottom: 0;
+  left: calc(var(--pane-owl-w) * -0.8);
+  width: calc(var(--pane-owl-w) * 1.6);
+  height: calc(var(--pane-owl-w) * 0.78);
+  overflow: hidden;
+}
+
+/* 缩回时先停 0.22s，留给它瞟一眼新焦点；探头比旧的缩回晚一点，带回弹 */
+.pane-owl-head {
+  position: absolute;
+  left: calc(var(--pane-owl-w) * 0.3);
+  bottom: calc(var(--pane-owl-w) * -14 / 54);
+  width: var(--pane-owl-w);
+  overflow: visible;
+  transform: translateY(calc(var(--pane-owl-w) * 0.78));
+  transition: transform 0.2s cubic-bezier(0.5, 0, 0.9, 0.4) 0.22s;
+}
+
+.pane-owl.is-active .pane-owl-head {
+  transform: translateY(0);
+  transition: transform 0.46s cubic-bezier(0.3, 1.55, 0.5, 1) 0.3s;
+}
+
+/* 爪子先扒上边框、头再探出；缩回时头先下去、爪子后松开 */
+.pane-owl-claws {
+  position: absolute;
+  top: calc(var(--pane-owl-w) * -6 / 54);
+  left: calc(var(--pane-owl-w) / -2);
+  width: var(--pane-owl-w);
+  overflow: visible;
+  opacity: 0;
+  transform: translateY(-2px) scale(0.6);
+  transform-origin: 50% 40%;
+  transition:
+    opacity 0.1s 0.36s,
+    transform 0.14s 0.36s;
+}
+
+.pane-owl.is-active .pane-owl-claws {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 0.08s 0.22s,
+    transform 0.22s cubic-bezier(0.3, 1.7, 0.5, 1) 0.22s;
+}
+
+.pane-owl-body,
+.pane-owl-pupil,
+.pane-owl-claws-fill > * {
+  fill: var(--accent-fg);
+}
+
+.pane-owl-hole {
+  fill: var(--bg-app);
+}
+
+/* 爪子外圈描一道终端底色，和鹰头分开 */
+.pane-owl-claws-outline > * {
+  fill: var(--bg-terminal);
+  stroke: var(--bg-terminal);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.pane-owl-tilt {
+  transform-box: fill-box;
+  transform-origin: 50% 72%;
+}
+
+.pane-owl-eye {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  animation: pane-owl-blink 5.4s infinite;
+}
+
+.pane-owl-pupil {
+  transform-box: fill-box;
+}
+
+.pane-owl-look-l,
+.pane-owl-look-r {
+  transition: transform 0.16s ease-out;
+}
+
+.pane-owl-look-l {
+  transform: translate(var(--owl-lx1, 0px), var(--owl-ly1, 0px));
+}
+
+.pane-owl-look-r {
+  transform: translate(var(--owl-lx2, 0px), var(--owl-ly2, 0px));
+}
+
+/* 空闲：时不时歪头打量 */
+.pane-owl-head[data-mood='idle'] .pane-owl-tilt {
+  animation: pane-owl-curious 9s ease-in-out infinite;
+}
+
+/* 工作中：瞳孔左右扫，像在读输出，头跟着轻轻摆 */
+.pane-owl-head[data-mood='working'] .pane-owl-tilt {
+  animation: pane-owl-sway 3.4s ease-in-out infinite;
+}
+
+.pane-owl-head[data-mood='working'] .pane-owl-pupil {
+  animation: pane-owl-scan 3.4s ease-in-out infinite;
+}
+
+/* 等你处理：低头看着你，隔一会儿往上探一下 */
+.pane-owl-head[data-mood='attention'] .pane-owl-tilt {
+  animation: pane-owl-hop 1.5s ease-in-out infinite;
+}
+
+.pane-owl-head[data-mood='attention'] .pane-owl-pupil {
+  transform: translateY(2px);
+}
+
+/* 视线被指针或换焦点接管时，停掉表情自带的瞳孔动作 */
+.pane-owl-head.is-following .pane-owl-pupil {
+  animation: none;
+  transform: none;
+}
+
+/* 缩在边框后时暂停动画 */
+.pane-owl:not(.is-active) * {
+  animation-play-state: paused;
+}
+
+@keyframes pane-owl-blink {
+  0%,
+  93%,
+  100% {
+    transform: scaleY(1);
+  }
+  95.5% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes pane-owl-curious {
+  0%,
+  60%,
+  100% {
+    transform: rotate(0);
+  }
+  64%,
+  72% {
+    transform: rotate(-16deg);
+  }
+  77%,
+  84% {
+    transform: rotate(11deg);
+  }
+  89% {
+    transform: rotate(0);
+  }
+}
+
+@keyframes pane-owl-sway {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  28% {
+    transform: rotate(-5deg);
+  }
+  64% {
+    transform: rotate(5deg);
+  }
+}
+
+@keyframes pane-owl-scan {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  28% {
+    transform: translateX(-2.4px);
+  }
+  64% {
+    transform: translateX(2.4px);
+  }
+}
+
+@keyframes pane-owl-hop {
+  0%,
+  50%,
+  100% {
+    transform: translateY(0);
+  }
+  66% {
+    transform: translateY(-7px);
+  }
+  80% {
+    transform: translateY(0) scaleY(0.94);
+  }
+}
+
+@media (forced-colors: active) {
+  .pane-owl {
+    display: none;
+  }
+}
