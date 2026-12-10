@@ -27,6 +27,7 @@ import {
 } from './commands/panes.js';
 import { handleAlertsCommand, handlePatrolsCommand } from './commands/patrolsAlerts.js';
 import { handleTasksCommand } from './commands/tasks.js';
+import { handleUpdateCommand } from './commands/update.js';
 import { handleDigestCommand, handleWebhooksCommand } from './commands/webhooksDigest.js';
 import {
   handleAdaptersCommand,
@@ -139,13 +140,17 @@ export async function runCli(
       printOutput,
     };
 
-    // --- Offline commands: skill & install-bin (no daemon required) ---
+    // --- Offline commands: skill, install-bin & update (no daemon required) ---
     if (command === 'skill') {
       return handleSkillCommand(offlineCtx);
     }
 
     if (command === 'install-bin') {
       return handleInstallBinCommand(offlineCtx);
+    }
+
+    if (command === 'update') {
+      return await handleUpdateCommand(offlineCtx, runtime.fetchImpl);
     }
 
     const client = new DaemonClient({

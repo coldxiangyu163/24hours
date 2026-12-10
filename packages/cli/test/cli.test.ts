@@ -174,6 +174,16 @@ describe('parseCliArgs', () => {
     expect(queueParsed.options['if-idle']).toBe(true);
   });
 
+  it('parses update target versions without changing the global version flag', () => {
+    expect(parseCliArgs(['--version']).globals.version).toBe(true);
+    const parsed = parseCliArgs(['update', '--version', 'v0.1.0', '--check', '--json']);
+    expect(parsed.globals).toMatchObject({ version: false, json: true });
+    expect(parsed.options).toMatchObject({ version: 'v0.1.0', check: true });
+    expect(parseCliArgs(['update', '--version=1.2.3', '--format=deb', '--no-verify']).options)
+      .toMatchObject({ version: '1.2.3', format: 'deb', 'no-verify': true });
+    expect(() => parseCliArgs(['update', '--version', '--json'])).toThrow(/requires a value/);
+  });
+
   it('rejects unknown flags and missing flag values', () => {
     expect(() => parseCliArgs(['--unknown-flag'])).toThrow(/Unknown option/);
     expect(() => parseCliArgs(['--url'])).toThrow(/requires a value/);
@@ -1269,6 +1279,8 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(helpRes.stdout).toContain('24h tasks delete <id|#N> --yes');
     expect(helpRes.stdout).toContain('--ansi');
     expect(helpRes.stdout).toContain('--queue');
+    expect(helpRes.stdout).toContain('24h update --check');
+    expect(helpRes.stdout).toContain('--no-verify');
 
     const verRes = await execCli(['--version']);
     expect(verRes.code).toBe(0);
@@ -2656,6 +2668,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         join(resourcesCli, 'node_modules', '@24hours', 'shared', 'dist'),
         { recursive: true },
       );
+      cpSync(realpathSync(join(repoRoot, 'packages', 'cli', 'node_modules', 'semver')), join(resourcesCli, 'node_modules', 'semver'), { recursive: true });
       cpSync(join(repoRoot, 'skills', '24hours'), join(resourcesCli, 'skills', '24hours'), {
         recursive: true,
       });
@@ -2678,11 +2691,8 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         pathEnv: `${globalBinDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
       });
 
-      // Deleting node_modules/@24hours/shared marks durable runtime outdated and re-install self-heals it
-      const durableSharedDir = join(dataDir, 'cli', 'node_modules', '@24hours', 'shared');
-      expect(existsSync(join(durableSharedDir, 'package.json'))).toBe(true);
-      rmSync(durableSharedDir, { recursive: true, force: true });
-      const missingSharedStatus = inspectCliBinStatus({
+      // A missing runtime dependency marks the durable copy outdated and re-install self-heals it.
+      const installOptions = {
         dir: globalBinDir,
         homeDir: fakeHome,
         dataDir,
@@ -2690,18 +2700,15 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         execPath: mountElectronExec,
         isElectron: true,
         pathEnv: `${globalBinDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
-      });
-      expect(missingSharedStatus.status).toBe('outdated');
-      installCliBin({
-        dir: globalBinDir,
-        homeDir: fakeHome,
-        dataDir,
-        entryPath: mountEntry,
-        execPath: mountElectronExec,
-        isElectron: true,
-        pathEnv: `${globalBinDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
-      });
-      expect(existsSync(join(durableSharedDir, 'package.json'))).toBe(true);
+      };
+      for (const dependency of ['@24hours/shared', 'semver']) {
+        const durableDependency = join(dataDir, 'cli', 'node_modules', dependency);
+        expect(existsSync(join(durableDependency, 'package.json'))).toBe(true);
+        rmSync(durableDependency, { recursive: true, force: true });
+        expect(inspectCliBinStatus(installOptions).status).toBe('outdated');
+        installCliBin(installOptions);
+        expect(existsSync(join(durableDependency, 'package.json'))).toBe(true);
+      }
 
       // Simulate AppImage exiting and unmounting completely
       rmSync(mountDir, { recursive: true, force: true });
@@ -2763,6 +2770,13 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       });
       expect(afterUnmount).toContain('name: 24hours');
       expect(afterUnmount).toContain('24h install-bin');
+      expect(afterUnmount).toContain('24h update --check');
+      const updatePlan = JSON.parse(execFileSync(globalBin, ['update', '--version=1.2.3', '--dry-run', '--json'], {
+        cwd: tmpRoot,
+        env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: fakeHome, TWENTYFOUR_INSTALL_OS: 'linux', TWENTYFOUR_INSTALL_ARCH: 'x64' },
+        encoding: 'utf8',
+      }));
+      expect(updatePlan).toMatchObject({ status: 'dry-run', sourceCheckout: false, assetName: '24hours-1.2.3-linux-x86_64.AppImage' });
 
       // When neither Electron execPath nor system node exists, shim exits 127 with clear message
       const noNode = spawnSync(globalBin, ['--version'], {
@@ -2875,7 +2889,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     }
   });
 
-  it('executes standalone packaged resources/cli bundle (matching electron-builder extraResources) for --skill and skill install without monorepo access', () => {
+  it('executes standalone packaged resources/cli bundle for skill and update without monorepo access', () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), '24h-standalone-resources-'));
     try {
       const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -2895,6 +2909,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         join(resourcesCli, 'node_modules', '@24hours', 'shared', 'dist'),
         { recursive: true },
       );
+      cpSync(realpathSync(join(repoRoot, 'packages', 'cli', 'node_modules', 'semver')), join(resourcesCli, 'node_modules', 'semver'), { recursive: true });
       cpSync(join(repoRoot, 'skills', '24hours'), join(resourcesCli, 'skills', '24hours'), {
         recursive: true,
       });
@@ -2912,6 +2927,13 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       });
       expect(skillOut).toContain('name: 24hours');
       expect(skillOut).toContain('24h install-bin');
+      expect(skillOut).toContain('24h update --check');
+      const updateOut = execFileSync(process.execPath, [entry, 'update', '--version', '1.2.3', '--dry-run', '--json'], {
+        cwd: tmpRoot,
+        env: { ...cleanEnv, TWENTYFOUR_INSTALL_OS: 'win32', TWENTYFOUR_INSTALL_ARCH: 'x64' },
+        encoding: 'utf8',
+      });
+      expect(JSON.parse(updateOut)).toMatchObject({ status: 'dry-run', sourceCheckout: false, assetName: '24hours-1.2.3-win-x64.exe' });
 
       const installOut = execFileSync(
         process.execPath,

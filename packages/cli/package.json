@@ -29,6 +29,10 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@24hours/shared": "workspace:*"
+    "@24hours/shared": "workspace:*",
+    "semver": "^7.8.6"
+  },
+  "devDependencies": {
+    "@types/semver": "^7.8.0"
   }
 }
