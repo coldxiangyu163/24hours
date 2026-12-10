@@ -233,7 +233,8 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-modal="true"');
     expect(html).toContain('data-brand-icon="night-watch"');
-    expect(html).toContain('./brand/night-watch.svg');
+    expect(html).toContain('mask:url(');
+    expect(html).not.toContain('./brand/');
     expect(html).not.toContain('src="./favicon.svg"');
     expect(html).not.toContain('src="/favicon.svg"');
     expect(html).toContain(`${APP_NAME}`);
@@ -256,7 +257,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
       createElement(ShortcutsAboutModal, { open: true }),
     );
     expect(zhElectronHtml).toContain('data-brand-icon="night-watch"');
-    expect(zhElectronHtml).toContain('./brand/night-watch.svg');
+    expect(zhElectronHtml).toContain('mask:url(');
     expect(zhElectronHtml).not.toContain('src="./favicon.svg"');
     expect(zhElectronHtml).not.toContain('src="/favicon.svg"');
     expect(zhElectronHtml).toContain(
@@ -516,7 +517,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
 
     const sidebarHtml = renderToStaticMarkup(createElement(SidebarRail));
     expect(sidebarHtml).toContain('data-brand-icon="night-watch"');
-    expect(sidebarHtml).toContain('./brand/night-watch.svg');
+    expect(sidebarHtml).toContain('mask:url(');
     expect(sidebarHtml).not.toContain('src="./favicon.svg"');
     expect(sidebarHtml).not.toContain('src="/favicon.svg"');
     useAppStore.setState({ railCollapsed: true });
@@ -554,7 +555,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
 
     const onboardingHtml = renderToStaticMarkup(createElement(OnboardingEmptyState));
     expect(onboardingHtml).toContain('data-brand-icon="night-watch"');
-    expect(onboardingHtml).toContain('./brand/night-watch.svg');
+    expect(onboardingHtml).toContain('mask:url(');
     expect(onboardingHtml).not.toContain('src="./favicon.svg"');
     expect(onboardingHtml).not.toContain('src="/favicon.svg"');
     expect(onboardingHtml).toContain('创建你的第一个工作区');
@@ -600,7 +601,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
   it('keeps renderer Night Watch SVG/favicon assets synchronized with build/icon.svg, forced-colors CSS, and index.html link', () => {
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
     const brandSvg = readFileSync(
-      join(repoRoot, 'packages/renderer/public/brand/night-watch.svg'),
+      join(repoRoot, 'packages/renderer/src/assets/brand/night-watch.svg'),
       'utf8',
     );
     const indexCss = readFileSync(join(repoRoot, 'packages/renderer/src/index.css'), 'utf8');

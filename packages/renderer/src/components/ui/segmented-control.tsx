@@ -1,0 +1,180 @@
+import { useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useFieldControl } from './field';
+
+// 分段切换与页签，规则见 docs/design-system.md「分段切换与页签」。
+// 默认是单选组（radiogroup / radio）；kind="tabs" 输出 tablist / tab，面板由调用方渲染并加 role="tabpanel"。
+// 只有当前项可以 Tab 进入；方向键、Home、End 移动焦点并直接选中，跳过禁用项。
+// 选中态是中性的（D7）：托盘款浮起一块底色加阴影和 0.5px 描边；下划线款用主文字色的指示条。
+
+export type SegmentedControlSize = 'md' | 'lg';
+export type SegmentedControlKind = 'radio' | 'tabs';
+export type SegmentedControlVariant = 'tray' | 'underline';
+
+export interface SegmentedOption<T extends string = string> {
+  value: T;
+  label: ReactNode;
+  icon?: ReactNode;
+  /** 计数，跟在文字后面，11 号等宽数字 */
+  count?: number;
+  disabled?: boolean;
+  /** kind="tabs" 时页签的 id，供面板写 aria-labelledby */
+  id?: string;
+  /** kind="tabs" 时对应面板的 id（aria-controls） */
+  controls?: string;
+}
+
+export interface SegmentedControlProps<T extends string = string> {
+  value: T;
+  onChange: (value: T) => void;
+  options: readonly SegmentedOption<T>[];
+  kind?: SegmentedControlKind;
+  variant?: SegmentedControlVariant;
+  /** 托盘款的尺寸，与按钮同档：md 托盘 28、选项 24、12 号字；lg 托盘 32、选项 28、13 号字。下划线款固定 36 高 */
+  size?: SegmentedControlSize;
+  disabled?: boolean;
+  'aria-label'?: string;
+  'aria-labelledby'?: string;
+  'data-testid'?: string;
+  /** 只用来摆放 */
+  className?: string;
+}
+
+// 托盘：--bg-app 底、无边框、内边距 2、圆角 8；w-fit 让它放进纵向弹性布局（Field）时不被拉宽
+const TRAY = 'inline-flex w-fit shrink-0 items-center gap-0.5 rounded-lg bg-[var(--bg-app)] p-0.5';
+const TRAY_SIZE: Record<SegmentedControlSize, { track: string; item: string }> = {
+  md: { track: 'h-7', item: 'h-6 gap-1 px-2 text-12 [&_svg]:size-3' },
+  lg: { track: 'h-8', item: 'h-7 gap-1.5 px-3 text-13 [&_svg]:size-3.5' },
+};
+
+// 选项共用：内嵌焦点框（托盘里只有 2 的间隙，外扩的框会压到相邻选项）；禁用 50%；触屏点击区 44
+const ITEM =
+  'focus-ring-inset inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap font-medium transition-[color,background-color,box-shadow] duration-150 ease-[var(--ease)] disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:shrink-0';
+
+// 托盘选中：浮起的 --bg-surface（暗色主题用 --bg-elevated，和设置页一致）加 --shadow-card 与 0.5px 描边，主文字色
+const TRAY_ITEM = {
+  base: 'rounded-md',
+  on: 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-card)] ring-[0.5px] ring-[var(--border-default)] dark:bg-[var(--bg-elevated)] forced-colors:border forced-colors:border-[Highlight]',
+  off: 'text-[var(--text-muted)] enabled:hover:text-[var(--text-primary)]',
+};
+
+// 下划线页签：高 36，底部一条 --border-subtle 分隔线；指示条 2px、主文字色（D7），压在分隔线上
+const UNDERLINE = 'flex items-stretch gap-4 border-b border-[var(--border-subtle)]';
+const UNDERLINE_ITEM = {
+  base: "relative -mb-px h-9 gap-1.5 px-1 text-13 [&_svg]:size-3.5 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full",
+  on: 'text-[var(--text-primary)] after:bg-[var(--text-primary)] forced-colors:after:bg-[Highlight]',
+  off: 'text-[var(--text-muted)] enabled:hover:text-[var(--text-primary)]',
+};
+
+const enabledIndex = (options: readonly SegmentedOption[], from: number, step: 1 | -1, disabled: boolean) => {
+  if (disabled) return -1;
+  for (let offset = 1; offset <= options.length; offset += 1) {
+    const index = (from + step * offset + options.length * offset) % options.length;
+    if (!options[index]?.disabled) return index;
+  }
+  return -1;
+};
+
+export function SegmentedControl<T extends string>({
+  value,
+  onChange,
+  options,
+  kind = 'radio',
+  variant = 'tray',
+  size = 'md',
+  disabled = false,
+  className,
+  'data-testid': testId,
+  ...aria
+}: SegmentedControlProps<T>) {
+  const { labelId, 'aria-describedby': describedBy } = useFieldControl<{ 'aria-describedby'?: string }>({});
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const tabs = kind === 'tabs';
+  const selectedIndex = options.findIndex((option) => option.value === value);
+  // 只有一个选项能 Tab 进入：当前值；当前值不在选项里或被禁用时，取第一个可用项
+  const tabStop =
+    selectedIndex >= 0 && !options[selectedIndex]?.disabled ? selectedIndex : enabledIndex(options, -1, 1, disabled);
+
+  const moveTo = (index: number) => {
+    const option = options[index];
+    if (index < 0 || !option) return;
+    itemRefs.current[index]?.focus();
+    if (option.value !== value) onChange(option.value);
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let next = -1;
+    switch (event.key) {
+      case 'ArrowRight':
+      case 'ArrowDown':
+        next = enabledIndex(options, index, 1, disabled);
+        break;
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        next = enabledIndex(options, index, -1, disabled);
+        break;
+      case 'Home':
+        next = enabledIndex(options, -1, 1, disabled);
+        break;
+      case 'End':
+        next = enabledIndex(options, options.length, -1, disabled);
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    moveTo(next);
+  };
+
+  const underline = variant === 'underline';
+  const container = underline ? UNDERLINE : `${TRAY} ${TRAY_SIZE[size].track}`;
+  const look = underline ? UNDERLINE_ITEM : TRAY_ITEM;
+  const itemSize = underline ? '' : TRAY_SIZE[size].item;
+
+  return (
+    <div
+      role={tabs ? 'tablist' : 'radiogroup'}
+      aria-labelledby={aria['aria-label'] ? undefined : (aria['aria-labelledby'] ?? labelId)}
+      aria-label={aria['aria-label']}
+      aria-describedby={describedBy}
+      aria-disabled={disabled || undefined}
+      data-variant={variant}
+      data-size={size}
+      data-kind={kind}
+      data-testid={testId}
+      className={className ? `${container} ${className}` : container}
+    >
+      {options.map((option, index) => {
+        const selected = option.value === value;
+        return (
+          <button
+            key={option.value}
+            ref={(node) => {
+              itemRefs.current[index] = node;
+            }}
+            type="button"
+            role={tabs ? 'tab' : 'radio'}
+            id={option.id}
+            aria-checked={tabs ? undefined : selected}
+            aria-selected={tabs ? selected : undefined}
+            aria-controls={tabs ? option.controls : undefined}
+            tabIndex={index === tabStop ? 0 : -1}
+            disabled={disabled || option.disabled}
+            data-value={option.value}
+            data-state={selected ? 'checked' : 'unchecked'}
+            onClick={() => {
+              if (!selected) onChange(option.value);
+            }}
+            onKeyDown={(event) => handleKeyDown(event, index)}
+            className={`${ITEM} ${look.base} ${itemSize} ${selected ? look.on : look.off}`}
+          >
+            {option.icon}
+            {option.label}
+            {option.count !== undefined && (
+              <span className="text-11 tabular-nums text-[var(--text-faint)]">{option.count}</span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

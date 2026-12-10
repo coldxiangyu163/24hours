@@ -48,7 +48,7 @@ import {
 import { useAppStore } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
 import { useCopyFeedback } from '../common/CopyButton';
-import { Switch } from '../common/Switch';
+import { Switch } from '../ui/switch';
 import { Button } from '../ui/button';
 import { UnifiedDiffViewer, type UnifiedDiffLine } from '../common/UnifiedDiffViewer';
 import { TaskPrBadge } from './TaskPrBadge';

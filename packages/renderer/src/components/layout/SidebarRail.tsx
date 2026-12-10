@@ -1369,7 +1369,7 @@ export function SidebarRail({
               className="mac-titlebar-no-drag flex min-w-0 items-center gap-2 overflow-hidden text-left"
               title={`${APP_NAME} v${APP_VERSION}`}
             >
-              <BrandIcon className="size-[18px] shrink-0" />
+              <BrandIcon size={18} />
               {!effectiveCollapsed && (
                 <span className="truncate text-sm font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
                   {APP_NAME}
@@ -1423,7 +1423,7 @@ export function SidebarRail({
                 className="-mx-1.5 inline-flex min-w-0 max-w-[calc(100%+0.75rem)] items-center gap-2 overflow-hidden rounded-md px-1.5 py-1 text-left transition hover:bg-[var(--text-primary)]/[0.05]"
                 title={`${APP_NAME} v${APP_VERSION}`}
               >
-                <BrandIcon className="size-[18px] shrink-0" />
+                <BrandIcon size={18} />
                 <span className="truncate text-sm font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
                   {APP_NAME}
                 </span>
@@ -1438,7 +1438,7 @@ export function SidebarRail({
               className="mb-1.5 flex w-full shrink-0 items-center justify-center rounded-md py-1 transition hover:bg-[var(--bg-elevated)]"
               title={`${APP_NAME} v${APP_VERSION}`}
             >
-              <BrandIcon className="size-5 shrink-0" />
+              <BrandIcon size={20} />
             </button>
           )}
           {!effectiveCollapsed && (

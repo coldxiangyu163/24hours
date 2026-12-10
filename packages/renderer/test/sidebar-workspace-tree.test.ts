@@ -1101,7 +1101,7 @@ describe('sidebar workspace tree', () => {
     expect(sidebarHeader.classList.contains('border-b')).toBe(true);
     expect(sidebarHeader.classList.contains('pl-4')).toBe(true);
     expect(sidebarHeader.classList.contains('pr-2.5')).toBe(true);
-    expect(item('sidebar-brand-button').querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-[18px]');
+    expect(item('sidebar-brand-button').querySelector('[data-brand-icon="night-watch"]')?.getAttribute('data-size')).toBe('18');
     const collapseBtn = item('sidebar-collapse-button');
     expect(collapseBtn.className).toContain('size-6');
     expect(collapseBtn.classList.contains('hidden')).toBe(true);

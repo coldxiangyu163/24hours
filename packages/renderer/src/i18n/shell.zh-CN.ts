@@ -8,7 +8,10 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'common.delete': '删除',
   'common.confirm': '确认',
   'common.refresh': '刷新',
-  'common.loading': '加载中…',
+  'common.loading': '正在加载…',
+  'common.clearSearch': '清除搜索',
+  'common.decrease': '减少',
+  'common.increase': '增加',
 
   // Locale names
   'locale.en': 'English',
@@ -363,8 +366,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'alerts.severity.critical': '严重',
 
   // Confirm dialog
-  'confirm.closeAria': '关闭确认对话框',
-  'confirm.working': '处理中…',
+  'confirm.working': '正在处理…',
 
   // Morning briefing bar
   'briefing.patrolAllQuiet': '{quiet}/{total} 次静默',

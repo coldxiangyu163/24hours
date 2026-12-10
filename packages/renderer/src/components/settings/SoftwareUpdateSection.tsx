@@ -5,7 +5,7 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { useDesktopUpdates } from '../../store/desktopUpdates';
 import { CopyButton } from '../common/CopyButton';
-import { Switch } from '../common/Switch';
+import { Switch } from '../ui/switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import {
   settingsButtonClass,
@@ -218,6 +218,7 @@ export function SoftwareUpdateSection() {
       </div>
 
       <ConfirmDialog
+        destructive
         open={confirmation !== null}
         title={t('settings.updates.confirmTitle')}
         description={t('settings.updates.confirmDescription')}
@@ -245,7 +246,7 @@ export function SoftwareUpdateSection() {
         )}
         confirmLabel={t('settings.updates.forceInstall')}
         cancelLabel={t('settings.updates.postpone')}
-        manageFocus
+        stopKeyPropagation
         busy={pendingAction === 'install'}
         onConfirm={() => handleInstall(true)}
         onCancel={() => setConfirmation(null)}

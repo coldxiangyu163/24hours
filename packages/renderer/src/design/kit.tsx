@@ -1,6 +1,7 @@
 // 规范页的版式部件，照 ULegal 规范页（web/workbench/src/design）的分区、样本行和色块；
 // 以及按计算样式读数的钩子。这里的类只管摆放和令牌展示，不给组件写样式。
 import { createContext, useContext, useLayoutEffect, useState, type ComponentType, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import tokensCss from '../index.css?raw';
 
 export interface SectionEntry {
@@ -123,11 +124,31 @@ export function GroupTitle({ children }: { children: ReactNode }) {
   return <h3 className="mt-2 text-13 font-semibold text-[var(--text-primary)]">{children}</h3>;
 }
 
+/**
+ * Row 里的说明和读数一律排在样本下面那一行，从样本列起头：样本一行、文字一行，上下对齐不受文字长短影响。
+ * Faint、Readout 不管写在样本的哪一层，都经 portal 放进所在 Row 的文字行。
+ * undefined：不在 Row 里，原地渲染；null：在 Row 里，文字行还没挂上，先不渲染。
+ */
+const RowTextLine = createContext<HTMLElement | null | undefined>(undefined);
+
+function placeText(node: ReactNode, target: HTMLElement | null | undefined) {
+  if (target === undefined) return node;
+  return target ? createPortal(node, target) : null;
+}
+
 export function Row({ label, children }: { label: string; children: ReactNode }) {
+  const [textLine, setTextLine] = useState<HTMLDivElement | null>(null);
   return (
-    <div className="flex flex-wrap items-center gap-3">
-      <span className="w-28 flex-none text-12 text-[var(--text-muted)] max-sm:w-full">{label}</span>
-      {children}
+    <div className="grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 max-sm:grid-cols-1">
+      <span className="text-12 text-[var(--text-muted)]">{label}</span>
+      {/* 只有文字的行（如待建分区）样本行是空的，隐藏后文字行补到标签右边 */}
+      <div className="flex min-w-0 flex-wrap items-center gap-3 empty:hidden">
+        <RowTextLine.Provider value={textLine}>{children}</RowTextLine.Provider>
+      </div>
+      <div
+        ref={setTextLine}
+        className="col-start-2 flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 empty:hidden max-sm:col-start-1"
+      />
     </div>
   );
 }
@@ -137,17 +158,19 @@ export function Note({ children }: { children: ReactNode }) {
   return <p className="text-12 text-[var(--text-muted)]">{children}</p>;
 }
 
-/** 行内的灰字说明 */
+/** 灰字说明；在 Row 里排到样本下面的文字行。 */
 export function Faint({ children }: { children: ReactNode }) {
-  return <span className="text-12 text-[var(--text-muted)]">{children}</span>;
+  const target = useContext(RowTextLine);
+  return placeText(<span className="text-12 text-[var(--text-muted)]">{children}</span>, target);
 }
 
-/** 测量值：等宽 12/16；end 时在行尾右对齐。 */
+/** 测量值：等宽 12/16。在 Row 里排到样本下面的文字行；不在 Row 里时，end 让它在行尾右对齐（如字号阶梯）。 */
 export function Readout({ end, children }: { end?: boolean; children: ReactNode }) {
-  return (
-    <span className={`font-mono-code text-12 break-all text-[var(--text-muted)] ${end ? 'ml-auto' : ''}`}>
-      {children}
-    </span>
+  const target = useContext(RowTextLine);
+  const align = end && target === undefined ? 'ml-auto' : '';
+  return placeText(
+    <span className={`font-mono-code text-12 break-all text-[var(--text-muted)] ${align}`}>{children}</span>,
+    target,
   );
 }
 

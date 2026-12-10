@@ -14,7 +14,7 @@ import { LOCALE_STORAGE_KEY, normalizeLocale, useI18n, type TranslationKey } fro
 import { syncNativeWindowTheme, useAppStore, type SettingsTabId } from './store/appStore';
 import { ConfirmDialog } from './components/layout/ConfirmDialog';
 import { getThemePreset } from './theme/presets';
-import { hasOpenOverlay } from './components/common/overlayStack';
+import { BLOCKING_MODAL_SELECTOR, hasOpenOverlay } from './components/common/overlayStack';
 import { SidebarRail } from './components/layout/SidebarRail';
 import {
   clampSidebarWidth,
@@ -131,9 +131,7 @@ function isElementVisible(el: HTMLElement): boolean {
 }
 
 function hasVisibleBlockingModal(excludedContainer?: HTMLElement | null): boolean {
-  for (const dialog of document.querySelectorAll<HTMLElement>(
-    '[role="dialog"][aria-modal="true"]',
-  )) {
+  for (const dialog of document.querySelectorAll<HTMLElement>(BLOCKING_MODAL_SELECTOR)) {
     if (!excludedContainer?.contains(dialog) && isElementVisible(dialog)) {
       return true;
     }
@@ -143,7 +141,7 @@ function hasVisibleBlockingModal(excludedContainer?: HTMLElement | null): boolea
 
 /** 除了 except（设置浮层本身）以外，还有没有可见的阻塞弹窗；在设置里再打开的弹窗也算。 */
 function hasVisibleBlockingModalExcept(except: HTMLElement | null): boolean {
-  for (const dialog of document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')) {
+  for (const dialog of document.querySelectorAll<HTMLElement>(BLOCKING_MODAL_SELECTOR)) {
     if (dialog !== except && isElementVisible(dialog)) return true;
   }
   return false;

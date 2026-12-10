@@ -50,7 +50,8 @@
 
 | 族 | 令牌 | 用途 |
 | --- | --- | --- |
-| 表面 | `--bg-app` · `--bg-rail` · `--bg-surface` · `--bg-elevated` · `--bg-hover` · `--bg-terminal` | 页面底 · 侧栏与顶栏 · 卡片、弹窗、`secondary` 按钮底 · 卡内静态底、选中底 · 悬停底 · 终端底 |
+| 表面 | `--bg-app` · `--bg-rail` · `--bg-surface` · `--bg-elevated` · `--bg-hover` · `--bg-terminal` | 页面底 · 侧栏与顶栏 · 卡片、弹窗、`secondary` 按钮底 · 卡内静态底 · 悬停底 · 终端底 |
+| 选中 | `--bg-selected` | 列表行、开关按钮的选中底：主文字色混 14%，比各主题的 `--bg-hover` 深一档 |
 | 文字 | `--text-primary` · `--text-secondary` · `--text-muted` · `--text-faint` | 标题与正文 · 次要 · 说明 · 占位与弱化（三档色阶见 D4） |
 | 描边 | `--border-subtle` · `--border-default` · `--border-strong` | 由文字色按比例混出，亮暗比例不同；分隔线用 subtle，控件和卡片用 default |
 | 强调 | `--accent` · `--accent-fg` · `--accent-soft` · `--accent-border` | 实心强调底（只给开关打开态这类小面积）· 强调文字、链接与焦点色 · 强调淡底 · 强调描边 |
@@ -124,13 +125,14 @@
 | 菜单与气泡 | `--z-popover` | 55 |
 | 确认弹窗 | `--z-confirm` | 60 |
 | Toast | `--z-toast` | 70 |
+| 提示（Tooltip） | `--z-tooltip` | 80 |
 
-令牌已按上表建好，页面待迁：确认弹窗和 Toast 还各自写死 `z-[60]`（同层），手机侧栏用了阶梯外的 60、70、75，菜单和下拉用的是 `--z-overlay`。原来的 `--z-toast` 是 60，没有地方引用，改成 70 不影响现有页面。
+确认弹窗、Toast、提示已改用令牌；手机侧栏还用着阶梯外的 60、70、75，页面上的旧写法待迁。
 
 ### 图标
 
 - 通用图标用 lucide，尺寸三档 12、14、16，写 `size-3`、`size-3.5`、`size-4`，不写 `h-N w-N`；描边用默认值（D13）。按钮里的图标尺寸和颜色由组件统一，不另写。
-- 品牌图标（`BrandIcon`、`CliBrandIcon`）原样使用，尺寸固定几档，不着色。
+- 品牌图标原样使用，不着色，尺寸用 rem、随界面字号缩放：`BrandIcon` 的 `size` 取 18、20（默认）、28、32 或 `fill`；`CliBrandIcon` 的 `xs`、`sm`、`md`、`lg` 依次是 12、14、16、20。
 
 ### 间距
 
@@ -139,7 +141,7 @@
 ## 焦点
 
 - 按钮和其他点击控件用 `.focus-ring`：2px 外圈，间隔 2px，只在键盘操作时出现（`:focus-visible`）。
-- 文字输入框（`input`、`textarea`）和列表行用 `.focus-ring-inset`：外圈压在边框上，只有一层。输入框一获得焦点就会触发 `:focus-visible`，用外扩的 `.focus-ring` 会和边框变色叠成两层。
+- 文字输入框（`input`、`textarea`）、列表行、分段选项和步进器的加减键用 `.focus-ring-inset`：外圈压在边框上，只有一层；分段托盘和步进器外框都没有留出外扩焦点框的空间。输入框一获得焦点就会触发 `:focus-visible`，用外扩的 `.focus-ring` 会和边框变色叠成两层。
 - 只用这两个类。不写 `focus:outline-none` 和 `outline-none` 加 `ring` 的组合：高对比度模式会清掉 ring 阴影、改掉边框色，只有 outline 能留住焦点提示。现在还有约 86 处这样写，组件落地时一并收掉。
 - 兜底：`index.css` 的 base 层有一条 `:where(:focus-visible) { outline: 2px solid var(--focus-ring-color); outline-offset: 2px; }`，给没写焦点样式的可聚焦元素（链接、`tabIndex` 容器这类）补上键盘焦点外框。它的优先级为零，又在 base 层，组件层、工具层的类和不分层的 `.focus-ring` 都能盖过它；放在层外会反过来压住 `focus-visible:outline-none` 这类工具类。兜底不代替 `.focus-ring`，控件照样写。
 - 选中状态不用 outline 表达。
@@ -149,17 +151,19 @@
 | 状态 | 表达 | 不能用 |
 | --- | --- | --- |
 | 强调操作 | `Button variant="tinted"`：强调淡底、强调色字、淡描边 | 实心强调底 |
-| 选中 | 中性：`--bg-elevated` 或浮起的 `--bg-surface` 加 `--shadow-card`，主文字色、字重 500，需要时加对勾（D7） | 强调淡底（会和 `tinted` 混淆）、outline（会和焦点混淆） |
+| 选中 | 中性：列表行、开关按钮用 `--bg-selected`，分段选项用浮起的 `--bg-surface` 加 `--shadow-card`；主文字色、字重 500，需要时加对勾（D7） | 强调淡底（会和 `tinted` 混淆）、outline（会和焦点混淆） |
 | 悬停 | `--bg-hover`，或 `secondary` 按钮的 `--bg-elevated` | 描边变色 |
 | 焦点 | `.focus-ring` / `.focus-ring-inset` | 底色变化 |
 | 禁用 | 原生 `disabled`，透明度 50% | 另一套禁用配色 |
 | 错误 | `aria-invalid` 驱动的 danger 描边，加 danger 色文字说明 | 只靠颜色、不给文字 |
 
-现在有 16 处选中态和 `tinted` 按钮长得一样（顶栏「变更 / 文件」开关、文件面板的预览 / 源码切换、巡检弹窗的频率选项等），5 处选中态和焦点长得一样，分段切换与开关按钮组件建好时一起改。
+页面上还有 16 处选中态和 `tinted` 按钮长得一样（顶栏「变更 / 文件」开关、文件面板的预览 / 源码切换、巡检弹窗的频率选项等），5 处选中态和焦点长得一样，迁到分段切换、开关按钮、列表行时一起改。
 
 ## 组件契约
 
-### 按钮（已实现）
+组件都在 `packages/renderer/src/components/ui/`（弹窗外壳、抽屉外壳与浮层栈在 `common/`）。页面只选属性，`className` 只用来摆放。各组件输出 `data-*` 属性，测试按它们和角色、名称断言，不绑定 Tailwind 类名；`data-state` 统一取值：选中类 `checked` / `unchecked`（复选框另有 `indeterminate`），弹层类 `open` / `closed`，搜索框 `filled` / `empty`。所有 `size` 默认 `md`。各组件的落地进度见[落地状态](#落地状态)。
+
+### 按钮
 
 所有动作按钮用 `src/components/ui/button.tsx` 的 `Button`：
 
@@ -185,149 +189,185 @@
 - 默认 `type="button"`，提交按钮显式写 `type="submit"`；禁用用原生 `disabled`。
 - 组件输出 `data-variant`、`data-size`，测试按这两个属性和角色、名称断言，不绑定 Tailwind 类名。
 - 触屏（`pointer-coarse`）点击区放大到 44；窄屏用鼠标时不放大，不拿宽度代替触屏判断。
-- 需要按钮外观的非 `button` 元素用 `buttonClass({ variant, size })`；`CopyButton` 内部就是 `Button`，同样只接受摆放类。
+- 需要按钮外观的非 `button` 元素用 `buttonClass({ variant, size })`，只要外形不要配色时用 `buttonShapeClass`（`ToggleButton` 就是这样组合的）；`CopyButton` 内部就是 `Button`，同样只接受摆放类。
 - 不是按钮的不用 `Button`：菜单项、页签、分段与单选选项、开关按钮、列表行、卡片、标签与筛选胶囊、链接。
 
-### 分段切换与页签（待建 `ui/segmented-control`）
+### 分段切换与页签
 
-- 托盘 `--bg-app` 底、无边框、内边距 2、圆角 8；选项圆角 6。
-- `lg`：托盘高 32、选项 28、13 号字；`md`：托盘高 28、选项 24、12 号字，与按钮同档。
-- 选中：浮起的 `--bg-surface` 加 `--shadow-card` 和 0.5px 描边，主文字色；未选中 `--text-muted`。
-- 默认是 `radiogroup`，方向键、Home、End 移动并选中；`kind="tabs"` 时输出 `tablist` / `tab`，面板由调用方渲染并加 `role="tabpanel"`。
-- 下划线页签高 36，指示条颜色见 D7。
-- 现在托盘有 6 种写法（外高 26–42、选项 20–32、字号 10–12），单选分段都用 `aria-pressed`，部分页签不能用方向键切换。
+位置：`segmented-control.tsx` 的 `SegmentedControl<T>`。
 
-### 开关按钮（待建 `ui/toggle-button`）
+- 属性：`value`、`onChange`、`options`（`value`、`label`、`icon`、`count`、`disabled`，页签另有 `id`、`controls`）、`kind`（`radio` 默认 / `tabs`）、`variant`（`tray` 默认 / `underline`）、`size`。
+- 托盘 `--bg-app` 底、内边距 2、圆角 8；`md` 托盘 28、选项 24、12 号字，`lg` 托盘 32、选项 28、13 号字；选项圆角 6。托盘放在卡片或 `--bg-surface` 上，直接放在 `--bg-app` 的页面上会和底色融在一起。
+- 选中：浮起的 `--bg-surface`（暗色主题 `--bg-elevated`）加 `--shadow-card` 与 0.5px 描边，主文字色；未选中 `--text-muted`。
+- 键盘：只有当前项能用 Tab 进入；方向键、Home、End 移动并选中，循环，跳过禁用项。`kind="tabs"` 输出 `tablist` / `tab`，面板由调用方渲染并加 `role="tabpanel"`。
+- `variant="underline"`：高 36，指示条用主文字色（D7）。
+- 选项的焦点用 `.focus-ring-inset`：托盘只有 2px 间隙，外扩的焦点框放不下。
 
-自动换行、全部展开这类单个开关：外形同 `Button secondary`，`aria-pressed` 为真时用 `--bg-elevated` 底和主文字色，不用强调淡底。尺寸与按钮同档。
+### 开关按钮
 
-### 文本输入（待建 `ui/input`、`ui/textarea`）
+位置：`toggle-button.tsx` 的 `ToggleButton`。
 
-- `md`：高 28、圆角 6、左右 10；`lg`：高 32、圆角 8、左右 12。表单与设置页默认用 `lg`；不设 24 这一档。
-- 字号 13/20；描边 `--shadow-control`；底色见 D8；占位 `--text-faint`。
-- 焦点只用 `.focus-ring-inset`；`aria-invalid` 时描边换成 danger；禁用 50%。
-- `textarea` 最矮 3 行，只能纵向拉伸。
-- 任务抽屉里无框的就地编辑单独作为一款（`variant="inline"`）。
-- 现在文字类控件有 31 种组合，`INPUT_CLASS` 抄了 6 份；写了 `aria-invalid` 的 16 处里只有 6 处能看出错误。
+自动换行、全部展开这类单个开关：外形同 `Button secondary`（取 `buttonShapeClass`），`pressed` 时输出 `aria-pressed="true"`，用 `--bg-selected` 底和主文字色；未按下时文字 `--text-secondary`，悬停变主文字色。`size`、`iconOnly` 同 Button，切换由调用方在 `onClick` 里做。
 
-### 搜索框（待建 `ui/search-input`）
+### 文本输入
 
-基于 Input `md`：左侧 14 的放大镜（`--text-faint`）；有内容时才出现清除键（`Button secondary sm iconOnly`）；点清除键或按 Esc 都清空并回焦，内容已空时 Esc 交给外层浮层。弹层顶部用无框款，下边加分隔线。
+位置：`input.tsx` 的 `Input`、`Textarea`，另导出 `inputClass()`、`textareaClass()`。
 
-### 下拉选择（待建 `ui/listbox`）
+- `md` 高 28、圆角 6、左右 10；`lg` 高 32、圆角 8、左右 12。表单与设置页显式写 `size="lg"`。不设默认宽度，放进 Field 时随列宽拉满。
+- 13/20；底色 `--bg-surface`（D8）；描边 `--shadow-control`；占位 `--text-faint`。
+- 焦点 `.focus-ring-inset`；`aria-invalid` 时在描边外再叠一圈 `--danger-border`；禁用 50%。
+- `Textarea` 默认 3 行，只能纵向拉伸。
+- `variant="inline"`：无框的就地编辑，如任务抽屉里的标题。
 
-- 触发器与 Input 同高、同圆角，行尾 14 的下箭头。
-- 弹层圆角 8、`--shadow-pop`；选项高 28（触屏 44）、圆角 6、13/20；高亮用 `--bg-hover`，当前值在行尾显示 14 的对勾。
-- 键盘：↑↓、Home、End、Enter、Esc、回焦；`aria-selected` 只表示当前值，不跟着键盘高亮走。
-- 定位统一走 `placePopup.ts`。字体选择、CLI 选择、模型选择都在它上面组合；原生 `select` 的去留见 D9。
+### 搜索框
+
+位置：`input.tsx` 的 `SearchInput`。
+
+基于 Input `md`：左侧 14 的放大镜（`--text-faint`）；有内容时出现清除键（`Button secondary sm iconOnly`，读屏名称 `common.clearSearch`）；点清除键或按 Esc 都清空并回焦，内容已空时 Esc 交给外层浮层。受控、非受控都能用，清空时照常触发 `onChange`。`variant="popover"` 是弹层顶部的无框款，高 36、下边一条分隔线。`className` 加在外层，外层输出 `data-state`。
+
+### 下拉选择
+
+位置：`listbox.tsx` 的 `Select<T>`，另导出 `ListboxOption`、`listboxPopupClass`，供字体、CLI、模型选择器组合。
+
+- 触发键与 Input 同高、同圆角，行尾 14 的下箭头；它是只读的 `role="combobox"`，焦点一直留在触发键上，用 `aria-activedescendant` 指向高亮项；焦点 `.focus-ring`，悬停 `--bg-elevated`。
+- 弹层与触发键同宽，最高 320，圆角 8、`--shadow-pop`；选项高 28（触屏 44）、圆角 6、左右 8、13/20；高亮 `--bg-hover`，当前值在行尾打 14 的对勾。
+- 键盘：↑↓、Home、End、Enter、Esc、首字母跳转，关闭后回焦；`aria-selected` 只表示当前值。
+- 定位与浮层栈走 `usePopupLayer`，见[菜单](#菜单)。原生 `select` 的页面待换（D9）。
 
 ### 开关、复选与单选
 
-- `Switch`（现在在 `common/`，迁到 `ui/switch`）：标准 20×36，紧凑 16×28（D10）；打开时 `--accent` 实底；焦点用 `.focus-ring`；触屏点击区 44。
-- 复选框与单选框用原生元素：14 见方，`accent-color: var(--accent)`，焦点 `.focus-ring`，与文字间距 8。现在 `accent-color` 有 4 种写法。
+- `Switch`（`switch.tsx`）：`md` 20×36 用于设置页，`sm` 16×28 用于工具栏（D10）。打开时轨道用主文字色，关闭时 `--border-strong`；不用强调色，因为强调色只给强调操作、链接和焦点（原则 3）。滑块随状态取色：打开时 `--bg-surface`；关闭时亮色主题 `--bg-surface`、暗色主题 `--text-primary`。焦点 `.focus-ring`，触屏点击区 44。
+- `Checkbox`、`Radio`（`checkbox.tsx`）：原生元素，14 见方，`accent-color: var(--accent)`，焦点 `.focus-ring`；`children` 作为文字包在 label 里，间距 8；`Checkbox` 支持 `indeterminate`。
 
-### 字段（待建 `ui/field`）
+### 字段
 
-- 标签 13/20、字重 500、`--text-primary`（D15），与控件间距 6。
-- 说明 12/16、`--text-muted`，在控件下方 4；错误 12/16、danger 色，出现时顶替说明的位置。
-- 用 `useId` 自动写好 `htmlFor`、`aria-describedby`、`aria-invalid`；字段之间间距 16。
-- 设置页的左右布局用 `layout="row"`。
-- 现在有 10 个标签没有关联控件，读屏读不出名称；说明文字大多没有经 `aria-describedby` 关联。
+位置：`field.tsx` 的 `Field`。
 
-### 步进器与数值（待建 `ui/stepper`、`ui/number-input`）
+- 属性：`label`、`description`、`error`、`layout`（`column` 默认 / `row`，设置页的左右布局用 `row`）。
+- 标签 13/20、字重 500、主文字色（D15），与控件间距 6；说明 12/16、`--text-muted`，在控件下方 4；错误 12/16、`--danger-fg`，出现时顶替说明。字段之间间距 16。
+- 经 context 把 `id`、`aria-describedby`、`aria-invalid` 交给里面的控件，控件内调用 `useFieldControl` 接收，控件自己写的同名属性优先。分段、步进器这类不能被 `<label for>` 关联的控件改写 `aria-labelledby`。
 
-- 步进器：高 32、圆角 8，两侧按钮 32 见方，数值 13/20 `tabular-nums`、最小宽 56，外层 `role="group"`。1 到 10 这类小范围数值用步进器。
-- 数值输入：Input 加 `tabular-nums` 和单位后缀；系统的上下箭头是否隐藏见 D16。
+### 步进器与数值
 
-### 菜单（待建 `ui/menu`）
+位置：`stepper.tsx` 的 `Stepper`、`NumberInput`。
 
-- 部件：`MenuItem`、`MenuRadioItem`、`MenuSeparator`、`MenuLabel`。
-- 菜单圆角 8、`--shadow-pop`、内边距 4；项高 28（触屏 44）、圆角 6、左右 8、13/20，图标 14；分隔线 1px `--border-subtle`，上下 4。
-- 高亮跟着焦点走，悬停用同一个底色 `--bg-hover`；单选项当前值在行尾打对勾。危险项写 `data-tone="danger"`，文字用 danger 色。
-- 键盘：方向键循环，Home、End，首字母跳转；Esc 和 Tab 关闭菜单并把焦点送回触发键。触发键带 `aria-haspopup` 和 `aria-expanded`。
-- 定位统一走 `placePopup.ts`（加 `align` 参数），进浮层栈。现在有 5 份近似的定位代码，顶栏小队菜单没有 `role=menu`、不支持方向键。
+- `Stepper`：高 32、圆角 8，两侧按钮 32 见方（焦点 `.focus-ring-inset`），数值 13/20 `tabular-nums`、最小宽 56，放在 `<output>` 里，变化时会播报；外层 `role="group"`；减、加键的读屏名称默认 `common.decrease` / `common.increase`。1 到 10 这类小范围数值用它。
+- `NumberInput`：Input 加 `tabular-nums` 和 `unit` 后缀，隐藏系统的上下箭头（D16），单位经 `aria-describedby` 读出。
 
-### 弹窗（`ModalShell` 已实现，待建 `ui/dialog` 统一结构）
+### 菜单
 
-- 宽度三档：`sm` 448、`md` 576、`lg` 672（512 这一档的去留见 D17）；最高 `min(90dvh, 100dvh - 2rem)`；圆角 12。
-- 头部：标题 h2、14/20、字重 600，左右 20、上下 14；右上角关闭键 `Button secondary md iconOnly`，读屏名称统一用 `common.close`。
-- 主体：左右 20、上下 16，内容在框内滚动。
-- 底部：上分隔线，左右 20、上下 12；按钮 `lg`，取消在前、强调操作在后；左侧可放 Esc 提示。
-- 行为：打开时焦点进入（优先 `initialFocusRef`），Esc 和点遮罩关闭（可被 `closeDisabled`、`onBeforeClose` 拦下），关闭后焦点回到触发处；触发处已卸载时由调用方指定回落位置。
-- 页面不再传遮罩类和面板类。现在宽度有 4 种、最高 5 种、头部内边距 3 种，底部有 3 种写法。
+位置：`menu.tsx` 的 `Menu`、`MenuItem`、`MenuRadioItem`、`MenuSeparator`、`MenuLabel`。
 
-### 抽屉（`DrawerShell` 已实现）
+- `Menu({ trigger, align, minWidth, 'aria-label' })`：`trigger` 是渲染函数，拿到触发键需要的属性（`aria-haspopup`、`aria-expanded` 等）。
+- 菜单圆角 8、`--shadow-pop`、内边距 4，宽度随内容在 160 到 320 之间；项高 28（触屏 44）、圆角 6、左右 8、13/20，图标 14；分隔线 1px `--border-subtle`，上下 4。`MenuLabel` 只做视觉分组。
+- 高亮跟着焦点走，悬停也会移动焦点，保证只有一项高亮；单选项的当前值在行尾打对勾；危险项写 `tone="danger"`，文字 `--danger-fg`；禁用项跳过。
+- 键盘：用键盘打开时焦点落在第一项（按 ↑ 打开落在最后一项），用指针打开时落在菜单本身；方向键循环、Home、End、首字母跳转；Esc、Tab 或焦点移到外部时关闭，Esc 后焦点回到触发键。
+- 定位与浮层栈：菜单、气泡弹层、下拉选择共用 `popup-layer.ts` 的 `usePopupLayer({ open, anchorRef, popupRef, onDismiss, align, fit, minWidth, maxWidth, maxHeight })`。`fit` 取 `content`（按内容定宽，默认）或 `anchor`（与触发键同宽）；它跟随触发键的尺寸变化，触发键滚出视口或被滚动容器裁掉时以 `hidden` 原因关闭；触发键在原生 `dialog` 或任何 `aria-modal` 容器里时，弹层挂进那个容器，否则挂到 body；叠在上面的浮层算在弹层之内，气泡里再开菜单不会把气泡关掉。层级 `--z-popover`。
 
-- 覆盖在页面上的抽屉一律走 `DrawerShell`：头部高 48、左右 20，关闭键同弹窗；非模态抽屉也必须有 `aria-label`。
-- 现在有三套抽屉写法：任务详情用 `DrawerShell`，变更抽屉和手机侧栏各自处理 Esc 和焦点，要收进来。
+### 弹窗
 
-### 确认弹窗（`ConfirmDialog` 已实现）
+位置：`dialog.tsx` 的 `Dialog`、`DialogHeader`、`DialogBody`、`DialogFooter`，基于 `common/ModalShell.tsx`。
 
-- `role="alertdialog"`；打开后焦点落在取消键；Esc 关闭，点遮罩不关闭；右上角关闭键的去留见 D20。
-- 默认是非危险款，确认键 `tinted`；危险款显式写 `destructive`，确认键 `danger`。现在默认是危险款，13 处调用都没显式写。
-- `manageFocus` 实际只阻止键盘事件冒泡，改名为 `stopKeyPropagation`。
+- `size`：`sm` 448、`md` 576（默认）、`lg` 672（D17）；最高 `min(90dvh, 100dvh - 2rem)`；圆角 12；遮罩 `--scrim`；阴影 `--shadow-pop`；层级 `--z-overlay`，`role="alertdialog"` 时 `--z-confirm`。
+- `DialogHeader`：标题 h2、14/20、字重 600，左右 20、上下 14，标题 id 自动关联 `aria-labelledby`；右上角关闭键 `Button secondary md iconOnly`，读屏名称 `common.close`，和 Esc 走同一条路。
+- `DialogBody`：左右 20、上下 16，内容在框内滚动。`DialogFooter`：上分隔线，左右 20、上下 12；按钮 `lg`，取消在前、强调操作在后；`hint` 放在左侧，如 Esc 提示。
+- 行为由 ModalShell 负责：打开时焦点进入（优先 `initialFocusRef`），Esc 和点遮罩关闭（可被 `closeDisabled`、`onBeforeClose` 拦下），关闭后焦点回到触发处。ModalShell 另导出 `modalBackdropClass`、`modalPanelClass`。页面不再自己传遮罩类和面板类。
 
-### 气泡弹层（待建 `ui/popover`）
+### 抽屉
 
-非模态 `role="dialog"`，`aria-label` 必填；Esc 与点外部关闭，Esc 后焦点回到触发键；进浮层栈；圆角 8、`--shadow-pop`、内边距 12。选项列表不用气泡拼，用菜单或下拉。
+位置：`common/DrawerShell.tsx`，另有 `DrawerHeader`。
 
-### 提示（Tooltip）
+- `size`：`sm` 360、`md` 480（默认）、`lg` 680、`xl` 920，档位照任务详情抽屉；窄于 640 时占满宽度，宽屏最多 92vw；遮罩 `--scrim`。
+- `DrawerHeader`：高 48、左右 20、下分隔线，关闭键同弹窗，`actions` 放在关闭键左边。
+- 非模态抽屉用 `role="region"` 承载 `aria-label`，读屏能读到名称。
+- 覆盖在页面上的抽屉一律走 `DrawerShell`；变更抽屉和手机侧栏现在各自处理 Esc 和焦点，待迁。
 
-现在只用原生 `title`（269 处，常和 `aria-label` 重复）。图标按钮的说明与 `aria-label` 一致，关键信息不能只放在提示里。是否自建 Tooltip 见 D21。
+### 确认弹窗
 
-### Toast（`ToastContainer` 已实现）
+位置：`layout/ConfirmDialog.tsx`，结构用弹窗的部件。
 
-- 位置右上（D22），宽 320、圆角 8、`--shadow-pop`，层级 `--z-toast`；最多 3 条，4 秒内同样的提示去重。
-- 读屏播报区常驻（容器为空也渲染）；成功和普通提示用 `status`，4 秒后消失，悬停或聚焦时暂停计时；错误用 `alert`，不自动消失。
-- 可以放一个操作，用 `Button secondary sm`。
+- `role="alertdialog"`；打开后焦点落在取消键；Esc 关闭，点遮罩不关闭；没有右上角关闭键（D20）；层级 `--z-confirm`。
+- 默认是非危险款，确认键 `tinted`；危险款显式写 `destructive`，确认键 `danger`，标题前带警示图标。描述 13/20，随弹窗主体。
+- `stopKeyPropagation` 阻止键盘事件冒泡到页面的全局快捷键。全局快捷键的守卫用共用的 `BLOCKING_MODAL_SELECTOR`（同时认 `dialog` 和 `alertdialog`），不各自写选择器。
 
-### 行内提示与横幅（待建 `ui/notice`、`ui/banner`）
+### 气泡弹层
 
-- `Notice`：`tone` 分 neutral、info、warn、danger、ok；圆角 8、左右 12、上下 8；图标 14；文字 12/16；错误用 `alert`，其余用 `status`；可以放 `Button sm`。风格见 D23。
-- `Banner`：通栏，左侧色条加 `--bg-surface` 底（照 `SecurityBanners`），按钮用 `Button`。
-- 现在 rose 框有 12 种写法、amber 框有 14 种，横幅里的按钮是手写的。
+位置：`popover.tsx` 的 `Popover({ 'aria-label', trigger, children, align, minWidth, maxWidth })`，`children` 可以写成 `(close) => …`。
 
-### 卡片（待建 `ui/card`）
+非模态 `role="dialog"`，`aria-label` 必填；打开后焦点进入第一个控件，在首尾再按 Tab 会关闭并回到触发键；Esc 与点外部关闭，Esc 后焦点回到触发键；宽 240 到 360，最高 480；圆角 8、`--shadow-pop`、内边距 12；层级 `--z-popover`。选项列表不用气泡拼，用菜单或下拉选择。
 
-- 圆角见 D6，`--border-subtle` 描边，`--shadow-card`，内边距 16（紧凑 12）。
-- 可点的卡悬停时换 `--border-default` 与 `--shadow-card-hover`，是否上移 1px 见 D24。
-- 状态顶条用 `data-tone` 取状态色令牌，不写 rgb。
-- 现在卡片圆角有 8、10、12 三种，悬停效果三种。
+### 提示
 
-### 列表行与树（待建 `ui/list-row`）
+位置：`tooltip.tsx` 的 `Tooltip({ content, children, side })`，`children` 是单个元素。
 
-- 行高 28（紧凑，文件树）或 36（列表），左右 8，圆角 6，触屏 44；树每层缩进 12。
-- 悬停 `--bg-hover`；选中见[状态表达](#状态表达)；焦点 `.focus-ring-inset`。
-- 现在选中态有 5 种、悬停底色 3 种。
+- 悬停 500ms 后出现（`TOOLTIP_DELAY_MS`），键盘聚焦立即出现；指针离开后留 100ms，可以移到提示上；同一时间只显示一个；滚动、缩放窗口或按下触发元素时收起；第一下 Esc 只收起提示，不关外层弹窗；触屏不弹出。
+- 12/16、圆角 6、内边距 8/4、最宽 240，反色底（主文字色底、`--bg-app` 字）；层级 `--z-tooltip`；用 `aria-describedby` 关联到触发元素。
+- 图标按钮的说明与 `aria-label` 一致，关键信息不能只放在提示里。现有的 269 处原生 `title` 待迁（D21）。
 
-### 徽标与胶囊（待建 `ui/badge`）
+### Toast
 
-- `Badge`：`tone` 分 neutral、accent、ok、warn、danger、info；高 20、12/16、左右 6、圆角 4（`rounded-sm`）。
-- `CountBadge`：高 16、11 号字、最小宽等于高、全圆角，只放数字。
-- `StatusDot`：6 见方圆点，颜色取 `-dot` 令牌；窗格状态的点与文字统一从 `PANE_STATUS_META` 取。
-- 现在徽标形状有 29 种写法、计数徽标高度 4 种；`PRIORITY_META` 里的样式类没有地方在用。
+位置：`layout/ToastContainer.tsx`，提示由 store 的 `pushToast` 推送。
 
-### 空状态（待建 `ui/empty-state`）
+- 位置右上（D22），宽 320、圆角 8、`--shadow-pop`，层级 `--z-toast`；最多 3 条，4 秒内同样的提示去重；图标颜色取 `-fg`，标题 13/20、字重 500，说明 12/16。
+- 读屏播报区常驻，没有提示时也渲染。info、success、warning 用 `role="status"`，4 秒后消失；错误用 `role="alert"`，不自动消失，常驻的错误排在上面。
+- 悬停或聚焦任意一条，所有提示一起暂停计时（store 的 `pauseToasts` / `resumeToasts`），免得别的提示消失、列表上移。
+- `action?: { label, onClick }` 放一个操作，用 `Button secondary sm`；带操作的提示仍按语气决定是否自动消失。
 
-- 无框，上下 32；20 的图标放在 32 的圆底里；标题 14/20、字重 500；说明 12/16、`--text-secondary`、最宽 32em；操作用 `Button secondary md`，确实需要强调时用 `tinted`。
-- 按原因分三类：空集合（给创建入口）、无结果（给清除筛选）、失败（给重试和原因）。
-- 现在至少有 8 种写法（虚线框、实线框、无框，上下 32–64，图标 16–24）。
+### 行内提示与横幅
 
-### 加载（待建 `ui/spinner`）
+位置：`notice.tsx` 的 `Notice`、`Banner`。
 
-`Spinner`：`role="status"` 加读屏文字，默认 14；减弱动态效果交给全局规则。文字统一写「正在…」。骨架屏见 D25。
+- `tone`：`neutral`、`info`、`warn`、`danger`、`ok`；另有 `title`、`action`、`icon`（传 `null` 不显示图标）。`danger` 用 `role="alert"`，其余用 `status`。
+- `Notice`：淡色底框（D23），底色与描边取状态令牌；圆角 8、左右 12、上下 8，单行高 34；图标 14、颜色取 `-fg`；12/16。放 `Button sm` 时用 `-my-1` 抵消，不撑高。
+- `Banner`：通栏，左侧 3px 色条（neutral 用 `--border-strong`），`--bg-surface` 底，左右 12、上下 8；图标 16、颜色取 `-fg`；标题 12/16、字重 600；按钮用 `Button`。
+
+### 卡片
+
+位置：`card.tsx` 的 `Card`；整张卡可点时，在 `button` 或 `a` 上用 `cardClass()`。
+
+圆角 12（D6），`--border-subtle` 描边，`--shadow-card`，内边距 16（`density="compact"` 时 12）。`interactive` 时悬停换 `--border-default` 与 `--shadow-card-hover`，不上移（D24）。`tone` 取状态色，在顶部画 2px 状态条：用内阴影画，不占布局，取 `-dot` 令牌。
+
+### 列表行与树
+
+位置：`list-row.tsx` 的 `ListRow`、`TreeItem`，另导出 `listRowClass()`。
+
+- `ListRow`：高 36，`density="compact"` 时 28；左右 8，圆角 6，触屏 44。未选中文字 `--text-secondary`，悬停 `--bg-hover` 加主文字色；选中 `--bg-selected`、主文字色、字重 500（D7）；焦点 `.focus-ring-inset`。`as` 为 `button`（默认）或 `div`；role 为 option、treeitem、row、gridcell、tab 时用 `aria-selected` 表示选中，其余用 `aria-current`。
+- `TreeItem`：加 `level`（从 1 开始，每层缩进 12）与 `expanded`，输出 `aria-level`、`aria-expanded`；叶子节点不传 `expanded`，箭头位置留空对齐。要放在 `role="tree"` 的容器里，方向键与展开由容器负责。
+
+### 徽标与胶囊
+
+位置：`badge.tsx` 的 `Badge`、`CountBadge`、`StatusDot`；状态色的取值类型在 `tone.ts`。
+
+- `Badge`：`tone` 取 `neutral`、`accent`、`ok`、`warn`、`danger`、`info`；高 20、12/16、左右 6、圆角 4。
+- `CountBadge`：`count`、`max`（超出显示「99+」）、`tone`；高 16、11 号字、最小宽等于高、全圆角，只放数字。
+- `StatusDot`：6 见方；`tone` 另有 `neutral`（`--text-faint`，用于空闲、未安装这类没有状态色的情况）；不给 `label` 时对读屏隐藏，给了就是 `role="img"`。窗格状态的点与文字统一从 `PANE_STATUS_META` 取，迁移时补上运行中的呼吸动画。
+
+### 空状态
+
+位置：`empty-state.tsx` 的 `EmptyState({ kind, icon, title, description, action })`。
+
+无框，上下 32；20 的图标放在 32 的圆底里（`--bg-elevated`，失败类的图标用 `--danger-fg`）；图标到标题 12，标题 14/20、字重 500，标题到说明 4；说明 12/16、`--text-secondary`、最宽 32em，说明到操作 16；操作用 `Button secondary md`，确实需要强调时用 `tinted`。`kind` 取 `empty`（空集合，给创建入口）、`no-results`（无结果，给清除筛选）、`error`（失败，给重试和原因），各有默认图标。
+
+### 加载
+
+位置：`spinner.tsx` 的 `Spinner({ size, label })`。
+
+`role="status"`，读屏文字默认 `common.loading`（「正在加载…」）；尺寸 12、14（默认）、16；减弱动态效果交给全局规则。表示进行中的文字统一写「正在…」。骨架屏暂不引入（D25）。
 
 ### 代码、差异与终端
 
-- 代码区与差异统一 12/20 等宽；背景见 D26。增删行底色抽成 `--diff-add-*`、`--diff-del-*` 令牌。
-- HTML 预览的 iframe 现在写死白底，保留（按原文件渲染），在规范里登记为例外。
-- 终端字号默认跟随界面字号（已定，设置页改版分支实现），行高与配色由设置和 `presets.ts` 管。
+- 代码区与差异统一 12/20 等宽，行号 11 号；背景 `--bg-app`（D26）。增删行底色待抽成 `--diff-add-*`、`--diff-del-*` 令牌，现在还是色板色和 rgb。
+- `UnifiedDiffViewer` 的自动换行开关待换成 `ToggleButton`。
+- HTML 预览的 iframe 写死白底，保留（按原文件渲染），登记为例外。
+- 终端字号默认跟随界面字号，行高与配色由设置和 `presets.ts` 管。
 
-### 页头与分组标题（待建 `ui/page-header`、`ui/section-label`）
+### 页头与分组标题
 
-- `PageHeader`：标题 h1、16/24、字重 600；副标题 12/16、`--text-secondary`，与标题间距 4；操作在右侧，用 `lg` 按钮。
-- `SectionLabel`：12/16、字重 500、`--text-secondary`，不用全大写。
-- 现在标题层级 h1、h2、h3 混用，分组小标题有 4 种写法；设置页限宽与看板、面板是否补页头见 D27。
+位置：`page-header.tsx` 的 `PageHeader({ title, subtitle, actions })`、`SectionLabel({ as })`。
+
+- `PageHeader`：标题 h1、16/24、字重 600；副标题 12/16、`--text-secondary`，与标题间距 4；`actions` 在右侧，用 `lg` 按钮。外层是 `div` 而不是 `header`，避免在页面顶层变成 banner 地标。
+- `SectionLabel`：默认 h2，12/16、字重 500、`--text-secondary`，不用全大写。
+- 设置页限宽、看板与面板是否补页头见 D27。
 
 ## 页面规则
 
@@ -363,15 +403,15 @@
 
 | 组件或令牌 | 位置 | 状态 |
 | --- | --- | --- |
-| 按钮 | `ui/button.tsx` | 已实现；设置页改版分支在改的文件待补迁（见[待排期改进](ux-walkthrough.md#待排期改进)） |
-| 弹窗外壳、抽屉外壳、浮层栈 | `common/ModalShell.tsx`、`DrawerShell.tsx`、`overlayStack.ts` | 已实现；统一结构的 `ui/dialog` 待建 |
-| 确认弹窗、Toast | `layout/ConfirmDialog.tsx`、`layout/ToastContainer.tsx` | 已实现；契约里的行为差异待改 |
-| 开关 | `common/Switch.tsx` | 已实现；迁到 `ui/switch` 待做 |
-| 状态色、遮罩、弹出阴影、缓动、层级令牌，焦点兜底 | `index.css` | 已建；页面上的旧写法待迁 |
-| 字号行高阶梯 | `index.css` `@theme` | 已建；`Button` 已改用，页面上的旧写法待迁 |
-| 分段切换、开关按钮、输入、搜索框、下拉、字段、步进器、菜单、气泡、提示框、横幅、卡片、列表行、徽标、空状态、加载、页头 | `ui/` | 待建 |
+| 令牌：状态色、遮罩、弹出阴影、缓动、层级、选中底、字号阶梯、焦点兜底 | `index.css` | 已建；页面上的旧写法待迁 |
+| 按钮 | `ui/button.tsx` | 已建，页面已迁；设置页改版合入的文件待补迁（见[待排期改进](ux-walkthrough.md#待排期改进)） |
+| 开关按钮、分段切换、文本输入、搜索框、下拉选择、字段、步进器与数值、开关、复选与单选 | `ui/` | 已建；开关已迁到 `ui/switch.tsx`，其余页面待迁 |
+| 弹窗、抽屉、确认弹窗、Toast | `ui/dialog.tsx`、`common/ModalShell.tsx`、`common/DrawerShell.tsx`、`layout/ConfirmDialog.tsx`、`layout/ToastContainer.tsx` | 已建；确认弹窗和 Toast 已按契约改好，其余弹窗与抽屉待迁 |
+| 菜单、气泡弹层、提示 | `ui/menu.tsx`、`ui/popover.tsx`、`ui/tooltip.tsx`、`ui/popup-layer.ts` | 已建；页面待迁 |
+| 行内提示与横幅、卡片、列表行与树、徽标、空状态、加载、页头与分组标题 | `ui/` | 已建；页面待迁 |
+| 品牌图标 | `common/BrandIcon.tsx`、`common/CliBrandIcon.tsx` | 已改：有 `size`，随界面字号缩放，规范页能正常显示 |
 
-令牌已建好。建议接下来先表单与选择（输入、分段、开关按钮、下拉、字段），然后浮层（菜单、弹窗结构、气泡、提示框），最后展示（卡片、列表行、徽标、空状态、页头）。每建一个组件，同一次改动里迁完页面上的旧写法，并在规范页补样本。
+组件建好以后，按目录把页面上的旧写法迁到组件，并扩展 `test/design-system.test.ts`，拦下回退的写法。
 
 ## 待定
 
@@ -382,27 +422,27 @@
 | D3 | `sm` 按钮字号 | 12 / 13 | 13：12 号汉字放在 24 高的框里会上下差 1px（2026-12-10 定为 12，待复量） |
 | D4 | 三档次要文字色拉开 | 维持 / 参照 AffectUI 62%、45% | 拉开：亮色主题的 muted 与 faint 现在几乎同色。按建议试过，没有实现：45% 的 faint 在 11 套主题上都不到 4.5:1，62% 的 muted 在两套 Everforest 上也不到，见[来由](#来由) |
 | D5 | 描边改为 0.5px 发丝线加轻阴影 | 维持 1px / 改 | 改：设置页改版已经这样做 |
-| D6 | 普通卡片圆角 | 8 / 12 | 12：与设置卡片、弹窗一致 |
-| D7 | 选中态改为中性；下划线页签指示条颜色 | 中性 / 维持强调淡底；指示条用强调色或主文字色 | 中性；指示条用主文字色 |
-| D8 | 输入框底色 | `--bg-surface` / `--bg-app` | `--bg-surface`：与 `secondary` 按钮、设置页一致 |
-| D9 | 原生 `select` | 保留 / 全部换成 listbox | 换：原生弹出菜单由系统绘制，三端外观不同 |
-| D10 | 开关尺寸 | 两档 / 只留一档 | 两档：标准用于设置页，紧凑用于工具栏 |
+| D6 | 普通卡片圆角 | 8 / 12 | 12：与设置卡片、弹窗一致（按建议实现，可改） |
+| D7 | 选中态改为中性；下划线页签指示条颜色 | 中性 / 维持强调淡底；指示条用强调色或主文字色 | 中性；指示条用主文字色（按建议实现，可改） |
+| D8 | 输入框底色 | `--bg-surface` / `--bg-app` | `--bg-surface`：与 `secondary` 按钮、设置页一致（按建议实现，可改） |
+| D9 | 原生 `select` | 保留 / 全部换成 listbox | 换：原生弹出菜单由系统绘制，三端外观不同（组件已建，页面待换） |
+| D10 | 开关尺寸 | 两档 / 只留一档 | 两档：标准用于设置页，紧凑用于工具栏（按建议实现，可改）；打开态用主文字色，见[来由](#来由) |
 | D11 | 缓动曲线 | ULegal `(0.22,1,0.36,1)` / 现有 `(0.16,1,0.3,1)` | ULegal 的曲线（按建议实现，可改） |
 | D12 | 层级数值 | 上表 / 另定 | 上表（按建议实现，可改） |
 | D13 | 图标描边 | 2（lucide 默认）/ 1.5（ULegal） | 保持 2 |
 | D14 | 间距阶梯 | 4、8、12、16、24 / 另定 | 采用；卡片内边距由 14 改为 16 |
-| D15 | 字段标签 | 13/20 主文字色 / 12/16 次要色 | 13/20 主文字色 |
-| D16 | 数值输入的上下箭头 | 保留 / 隐藏 | 隐藏，三端一致，用步进器代替 |
-| D17 | 弹窗 512 宽度档 | 保留 / 去掉 | 去掉 |
+| D15 | 字段标签 | 13/20 主文字色 / 12/16 次要色 | 13/20 主文字色（按建议实现，可改） |
+| D16 | 数值输入的上下箭头 | 保留 / 隐藏 | 隐藏，三端一致，用步进器代替（按建议实现，可改） |
+| D17 | 弹窗 512 宽度档 | 保留 / 去掉 | 去掉（按建议实现，可改） |
 | D18 | 状态色是否随主题取值 | 固定 / 随主题 | 先固定，令牌建好后再看各主题对比度（按建议实现，可改） |
 | D19 | 优先级配色；violet、cyan、sky 类别色 | 改中性 / 保留 | 优先级改中性，类别色去掉 |
-| D20 | 确认弹窗右上角关闭键 | 保留 / 去掉 | 去掉（ULegal 做法，取消键已经承担关闭） |
-| D21 | 自建 Tooltip 替换 `title` | 自建 / 维持 | 自建，排在浮层组件之后 |
-| D22 | Toast 位置 | 右上 / 右下 | 保持右上 |
-| D23 | 行内提示风格 | 淡色底框 / 中性卡片、只给图标着色 | 淡色底框 |
-| D24 | 可点卡片悬停时上移 1px | 上移 / 不移 | 不移，只换描边和阴影 |
-| D25 | 骨架屏 | 引入 / 不引入 | 暂不引入 |
-| D26 | 代码区背景 | `--bg-surface` / `--bg-app` | `--bg-app` |
+| D20 | 确认弹窗右上角关闭键 | 保留 / 去掉 | 去掉（ULegal 做法，取消键已经承担关闭）（按建议实现，可改） |
+| D21 | 自建 Tooltip 替换 `title` | 自建 / 维持 | 自建，排在浮层组件之后（按建议实现，可改） |
+| D22 | Toast 位置 | 右上 / 右下 | 保持右上（按建议实现，可改） |
+| D23 | 行内提示风格 | 淡色底框 / 中性卡片、只给图标着色 | 淡色底框（按建议实现，可改） |
+| D24 | 可点卡片悬停时上移 1px | 上移 / 不移 | 不移，只换描边和阴影（按建议实现，可改） |
+| D25 | 骨架屏 | 引入 / 不引入 | 暂不引入（按建议实现，可改） |
+| D26 | 代码区背景 | `--bg-surface` / `--bg-app` | `--bg-app`（按建议实现，可改） |
 | D27 | 设置页限宽 760；看板、面板补页头 | — | 由设置页改版一起定 |
 | D28 | iOS 安全区与输入框 16 号字 | 做 / 不做 | 做 |
 | D29 | 英文按钮大小写 | Title Case / Sentence case | Sentence case |
@@ -415,5 +455,8 @@
 - **2026-12-10 文字输入框用内嵌焦点框**：原来的边框变色加外扩焦点环叠成了两层；改为 `.focus-ring-inset`，保留键盘焦点与高对比度模式的支持。
 - **2026-12-10 建立令牌**：状态色、遮罩、弹出阴影、缓动、层级和字号阶梯按待定表的建议建好（D11、D12、D18），这一步只建令牌、改 `Button` 和规范页，页面上的旧写法另行迁移。状态色和 Tailwind 的 `/10` 写法一样在 oklab 里混色，迁移时外观不变。`--shadow-pop` 自带描边，因为菜单、气泡、Toast 的契约里都没有边框。焦点兜底放在 base 层：Tailwind v4 的工具类都在层里，层外的样式不论优先级都会压过它们。设置页改版先加的 `text-13` 并进了同一个 `@theme`。
 - **2026-12-10 D4 暂不拉开**：AffectUI 的 muted、faint 取主文字的 62%、45%。`test/theme-presets.test.ts` 要求三档次要文字在侧栏、卡片、终端底色上都不低于 4.5:1，按这个比例在卡片底色上混色：faint 在 11 套主题上都不达标，最低对比度从 everforest-light 的 1.8 到 obsidian 的 3.9；muted 在 everforest-dark（3.9）和 everforest-light（2.5）不达标。要到 4.5:1，主文字至少要占 51%（obsidian）到 87%（everforest-light），45% 这一档放不进去。要拉开，得先放宽 faint 的对比度要求，或换一组比例。
+- **2026-12-10 建立组件**：按契约建好表单、浮层、展示三组组件，规范页的待建卡片换成真实样本。待定项 D6–D10、D15–D17、D20–D26 按建议实现，取值都集中在组件里，要改只动一处。菜单、气泡弹层、下拉选择原先各写了一份定位逻辑，合并成 `usePopupLayer`。
+- **2026-12-10 开关打开态用主文字色**：设置页改版按 AffectUI 把开关打开态改成主文字色，组件化时一度按旧契约用回了强调色；按原则 3（强调色只给强调操作、链接和焦点）恢复为主文字色。
+- **2026-12-10 新增选中底色**：亮色主题的 `--bg-elevated` 和页面底色几乎同色，而悬停底 `--bg-hover` 更深，悬停的行看上去比选中的行更像选中。新增 `--bg-selected`（主文字色混 14%），比悬停深一档，列表行与开关按钮的选中态改用它。
 - **2026-12-10 补全规范**：按令牌、焦点、组件契约、页面规则、文案、验收的结构写全，数值来自对现有代码的统计和 ULegal 规范；还没拍板的列入[待定](#待定)。
 - **ULegal 做法里没有采用的部分**：不去掉 Tailwind、不用文件内 CSS 字符串写组件（24hours 的 11 套主题都建立在 Tailwind 加 CSS 变量上，重写代价大、收益小）；不引入 AffectUI 源码，也就不需要导入脚本、来源锁和颜色桥接；弹窗继续用自己的 `ModalShell`，不引入 Radix。

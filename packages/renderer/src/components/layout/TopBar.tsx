@@ -990,6 +990,7 @@ export function TopBar({
     </header>
     {stopRequest && activeWorkspace?.id === stopRequest.workspaceId && (
       <ConfirmDialog
+        destructive
         open
         title={t('topbar.stopAllTitle', { name: activeWorkspace.name })}
         description={t('topbar.stopAllDescription', { count: stopRequest.paneIds.length })}

@@ -31,6 +31,7 @@
   --z-popover: 55;
   --z-confirm: 60;
   --z-toast: 70;
+  --z-tooltip: 80;
   /* 弹窗与抽屉的遮罩，亮暗主题同值 */
   --scrim: rgb(0 0 0 / 0.55);
   /* 缓动曲线（D11）：起步快、收尾缓 */
@@ -44,6 +45,8 @@
   --border-strong: color-mix(in srgb, var(--text-primary) 25%, transparent);
   --accent-soft: color-mix(in srgb, var(--accent-fg) 12%, transparent);
   --accent-border: color-mix(in srgb, var(--accent-fg) 34%, transparent);
+  /* 选中底：主文字色混 14%，比各主题的 --bg-hover 深一档，选中和悬停分得开（D7） */
+  --bg-selected: color-mix(in srgb, var(--text-primary) 14%, transparent);
   --focus-ring-color: var(--accent-fg);
   --focus-ring-offset-color: var(--bg-surface);
   --focus-ring-width: 2px;

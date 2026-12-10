@@ -1083,6 +1083,7 @@ export function TaskDetailDrawer({
       trapFocus
       focusSyncKey={task.id}
       testId="task-detail-drawer"
+      ariaLabel={task.title}
       panelClassName={`@container flex h-full min-w-0 flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl transition-[width] duration-200 ease-out ${
         isWide ? 'w-full sm:w-[920px] sm:max-w-[94vw]' : 'w-full sm:w-[680px] sm:max-w-[92vw]'
       }`}
@@ -1090,8 +1091,9 @@ export function TaskDetailDrawer({
       onBackdropMouseDown={holdConclusionSave}
       overlayChildren={
         <ConfirmDialog
+          destructive
           open={discardAction !== null}
-          manageFocus
+          stopKeyPropagation
           title={t('board.drawer.discardDialog.title')}
           description={t('board.drawer.discardDialog.desc')}
           confirmLabel={t('board.drawer.discardDialog.confirm')}

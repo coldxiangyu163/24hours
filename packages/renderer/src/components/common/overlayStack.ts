@@ -1,5 +1,27 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import { isImeComposingEvent } from '../../utils/shortcuts';
+
+/** 阻塞弹窗：普通弹窗是 dialog，确认弹窗是 alertdialog，两者都带 aria-modal。 */
+export const BLOCKING_MODAL_SELECTOR =
+  '[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]';
+
+/**
+ * ModalShell、DrawerShell 提供给头部部件（DialogHeader、DrawerHeader）的上下文：
+ * 标题 id 用来关联 aria-labelledby，关闭键走和 Esc 一样的 requestClose（受 closeDisabled、onBeforeClose 约束）。
+ */
+export interface OverlayShellContextValue {
+  titleId: string;
+  requestClose: () => void;
+  closeDisabled: boolean;
+}
+
+export const OverlayShellContext = createContext<OverlayShellContextValue | null>(null);
+
+export function useOverlayShell(): OverlayShellContextValue {
+  const value = useContext(OverlayShellContext);
+  if (!value) throw new Error('弹窗和抽屉的头部部件只能放在 ModalShell 或 DrawerShell 里');
+  return value;
+}
 
 export interface OverlayStackEntry {
   id: symbol;
@@ -39,9 +61,7 @@ function isElementVisible(el: HTMLElement): boolean {
 
 export function hasExternalBlockingModal(container: HTMLElement | null): boolean {
   if (typeof document === 'undefined') return false;
-  for (const dialog of document.querySelectorAll<HTMLElement>(
-    '[role="dialog"][aria-modal="true"]',
-  )) {
+  for (const dialog of document.querySelectorAll<HTMLElement>(BLOCKING_MODAL_SELECTOR)) {
     if (container && (dialog === container || container.contains(dialog))) {
       continue;
     }
@@ -58,9 +78,7 @@ export function hasExternalBlockingModal(container: HTMLElement | null): boolean
  */
 export function hasBlockingModalOver(el: HTMLElement | null): boolean {
   if (typeof document === 'undefined') return false;
-  for (const dialog of document.querySelectorAll<HTMLElement>(
-    '[role="dialog"][aria-modal="true"]',
-  )) {
+  for (const dialog of document.querySelectorAll<HTMLElement>(BLOCKING_MODAL_SELECTOR)) {
     if (el && dialog.contains(el)) continue;
     if (isElementVisible(dialog)) return true;
   }
@@ -186,6 +204,13 @@ export function popOverlay(id: symbol): void {
 
 export function isTopmostOverlay(id: symbol): boolean {
   return overlayStack.length > 0 && overlayStack[overlayStack.length - 1]!.id === id;
+}
+
+/** node 是否落在浮层栈里 id 之上的某一层里，比如气泡弹层里再打开的菜单或下拉。 */
+export function isWithinOverlayAbove(id: symbol, node: Node): boolean {
+  const index = overlayStack.findIndex((entry) => entry.id === id);
+  if (index === -1) return false;
+  return overlayStack.slice(index + 1).some((entry) => entry.getContainer()?.contains(node));
 }
 
 export function hasOpenOverlay(): boolean {

@@ -35,7 +35,7 @@ import {
 import { CliAdapterPicker } from '../common/CliAdapterPicker';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { ModelCombobox } from '../common/ModelCombobox';
-import { Switch } from '../common/Switch';
+import { Switch } from '../ui/switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { useSettingsDraftGuard } from './useSettingsDraftGuard';
 import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
@@ -1167,6 +1167,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
       </div>
 
       <ConfirmDialog
+        destructive
         open={Boolean(pendingDeletePane)}
         title={t('settings.squad.deleteDialogTitle')}
         description={

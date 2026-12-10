@@ -28,18 +28,19 @@ export interface CliBrandIconProps {
   title?: string;
 }
 
-const SIZE_PX: Record<CliBrandIconSize, number> = {
-  xs: 13,
-  sm: 15,
-  md: 18,
-  lg: 20,
+// 图标 12、14、16、20，用 rem 随界面字号缩放
+const SIZE_CLASS: Record<CliBrandIconSize, string> = {
+  xs: 'size-3',
+  sm: 'size-3.5',
+  md: 'size-4',
+  lg: 'size-5',
 };
 
 const FRAME_SIZE_CLASS: Record<CliBrandIconSize, string> = {
-  xs: 'h-5 w-5 rounded-md',
-  sm: 'h-6 w-6 rounded-md',
-  md: 'h-8 w-8 rounded-lg',
-  lg: 'h-9 w-9 rounded-lg',
+  xs: 'size-5 rounded-md',
+  sm: 'size-6 rounded-md',
+  md: 'size-8 rounded-lg',
+  lg: 'size-9 rounded-lg',
 };
 
 const COLOR_ICON_URLS: Readonly<Partial<Record<CliBrandId, string>>> = {
@@ -204,7 +205,6 @@ export function CliBrandIcon({
   const brandId = normalizeCliBrandId(id);
   const colorUrl = COLOR_ICON_URLS[brandId];
   const isTile = isFullBleedTileBrand(brandId);
-  const px = SIZE_PX[size];
   const renderMode = brandId === '24hours' ? 'mask' : colorUrl ? 'img' : 'svg';
 
   const glyph = (
@@ -213,14 +213,14 @@ export function CliBrandIcon({
       data-cli-icon={brandId}
       data-render-mode={renderMode}
       data-optical-scale={isTile ? 'tile' : 'normal'}
+      data-size={size}
       title={framed ? undefined : title}
-      style={{ width: `${px}px`, height: `${px}px` }}
-      className={`inline-flex shrink-0 items-center justify-center select-none ${
+      className={`inline-flex shrink-0 items-center justify-center select-none ${SIZE_CLASS[size]} ${
         !framed && className ? className : ''
       }`}
     >
       {brandId === '24hours' ? (
-        <BrandIcon className="h-full w-full forced-colors:bg-[CanvasText]" />
+        <BrandIcon size="fill" />
       ) : colorUrl ? (
         <img
           src={colorUrl}

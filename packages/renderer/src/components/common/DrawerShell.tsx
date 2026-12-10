@@ -1,4 +1,6 @@
 import {
+  useId,
+  useMemo,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -6,15 +8,30 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { X } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
+import { Button } from '../ui/button';
 import {
   hasExternalBlockingModal,
   isTopmostOverlay,
+  OverlayShellContext,
   trapFocusWithin,
   useOverlayLayer,
+  useOverlayShell,
 } from './overlayStack';
+
+export type DrawerSize = 'sm' | 'md' | 'lg' | 'xl';
+
+// 宽 360 / 480 / 680 / 920；lg、xl 照任务详情抽屉的常规与加宽两档。窄屏占满，宽屏最多占视口 92%
+const DRAWER_WIDTH: Record<DrawerSize, string> = {
+  sm: 'sm:w-[22.5rem]',
+  md: 'sm:w-[30rem]',
+  lg: 'sm:w-[42.5rem]',
+  xl: 'sm:w-[57.5rem]',
+};
 
 export interface DrawerShellProps {
   open: boolean;
@@ -31,6 +48,8 @@ export interface DrawerShellProps {
   /** Exposes `data-dirty="true" | "false"` so App shortcut guards protect unsaved edits. */
   dirty?: boolean;
   side?: 'right' | 'left';
+  /** Width of the default panel; ignored when `panelClassName` is given. Default: `md`. */
+  size?: DrawerSize;
   initialFocusRef?: RefObject<HTMLElement | null>;
   autoFocus?: boolean;
   trapFocus?: boolean;
@@ -43,6 +62,10 @@ export interface DrawerShellProps {
   onKeyDown?: (e: ReactKeyboardEvent<HTMLElement>) => void;
   drawerRef?: RefObject<HTMLDivElement | null>;
   testId?: string;
+  /**
+   * Accessible name. Lands on the `dialog` (blocking) or `region` (non-blocking) element;
+   * defaults to the `DrawerHeader` title when neither `ariaLabel` nor `ariaLabelledBy` is given.
+   */
   ariaLabel?: string;
   ariaLabelledBy?: string;
   backdropClassName?: string;
@@ -60,6 +83,7 @@ export function DrawerShell({
   blocking = false,
   dirty,
   side = 'right',
+  size = 'md',
   initialFocusRef,
   autoFocus = true,
   trapFocus = true,
@@ -82,6 +106,7 @@ export function DrawerShell({
   const windowFullScreen = useAppStore((s) => s.windowFullScreen);
   const internalRef = useRef<HTMLDivElement | null>(null);
   const containerRef = drawerRef ?? internalRef;
+  const titleId = useId();
 
   const { overlayId, requestClose } = useOverlayLayer({
     open,
@@ -96,6 +121,10 @@ export function DrawerShell({
     restoreFocus,
     focusSyncKey,
   });
+  const shellContext = useMemo(
+    () => ({ titleId, requestClose, closeDisabled }),
+    [titleId, requestClose, closeDisabled],
+  );
 
   if (!open) return null;
 
@@ -136,10 +165,11 @@ export function DrawerShell({
         data-win-titlebar-overlay-offset={
           respectWindowsTitlebarOffset ? (offsetTop ? 'top' : 'none') : undefined
         }
-        role={blocking ? 'dialog' : undefined}
+        // 非模态抽屉不是 dialog，但名称也要落在有角色的元素上
+        role={blocking ? 'dialog' : 'region'}
         aria-modal={blocking ? 'true' : undefined}
         aria-label={ariaLabel}
-        aria-labelledby={ariaLabelledBy}
+        aria-labelledby={ariaLabelledBy ?? (ariaLabel ? undefined : titleId)}
         tabIndex={autoFocus || trapFocus ? -1 : undefined}
         onKeyDown={handleKeyDown}
         onPointerDown={(e) => {
@@ -154,24 +184,56 @@ export function DrawerShell({
             requestClose();
           }
         }}
-        className={`fixed z-40 flex ${side === 'left' ? 'justify-start' : 'justify-end'} bg-black/45 backdrop-blur-[1px] focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)] ${positioningClass} ${
+        className={`fixed z-[var(--z-drawer-bottom)] flex ${side === 'left' ? 'justify-start' : 'justify-end'} bg-[var(--scrim)] backdrop-blur-[1px] focus-ring-inset ${positioningClass} ${
           backdropClassName ?? ''
         }`}
       >
         <aside
+          data-size={panelClassName ? undefined : size}
           className={
             panelClassName ??
-            `@container flex h-full min-w-0 flex-col bg-[var(--bg-surface)] shadow-2xl ${
+            // --shadow-pop 自带 1px 描边；高对比度模式去掉阴影后补系统色边线
+            `@container flex h-full w-full min-w-0 flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-pop)] sm:max-w-[92vw] ${DRAWER_WIDTH[size]} ${
               side === 'left'
-                ? 'border-r border-[var(--border-default)]'
-                : 'border-l border-[var(--border-default)]'
+                ? 'forced-colors:border-r forced-colors:border-[CanvasText]'
+                : 'forced-colors:border-l forced-colors:border-[CanvasText]'
             }`
           }
         >
-          {children}
+          <OverlayShellContext.Provider value={shellContext}>{children}</OverlayShellContext.Provider>
         </aside>
       </div>
       {overlayChildren}
     </>
+  );
+}
+
+/**
+ * 抽屉头部：高 48、左右 20，标题 h2 14/20 字重 600，右侧可放操作，最后是关闭键（与弹窗相同）。
+ * 标题 id 由 DrawerShell 提供，抽屉的 aria-labelledby 默认指向它。
+ */
+export function DrawerHeader({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
+  const { t } = useI18n();
+  const { titleId, requestClose, closeDisabled } = useOverlayShell();
+  return (
+    <header
+      data-drawer-header=""
+      className="flex h-12 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-5"
+    >
+      <h2 id={titleId} className="min-w-0 flex-1 truncate text-14 font-semibold text-[var(--text-primary)]">
+        {children}
+      </h2>
+      {actions}
+      <Button
+        variant="secondary"
+        size="md"
+        iconOnly
+        aria-label={t('common.close')}
+        disabled={closeDisabled}
+        onClick={requestClose}
+      >
+        <X aria-hidden="true" />
+      </Button>
+    </header>
   );
 }

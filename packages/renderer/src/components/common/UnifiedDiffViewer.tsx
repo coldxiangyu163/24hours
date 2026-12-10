@@ -162,7 +162,7 @@ export function UnifiedDiffViewer({
               data-testid={`${testId}-wrap-toggle`}
               aria-pressed={effectiveWrapLines}
               onClick={toggleWrapLines}
-              className={`focus-ring inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[0.6875rem] font-medium transition ${
+              className={`focus-ring inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-12 font-medium transition-colors duration-150 ease-[var(--ease)] ${
                 effectiveWrapLines
                   ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
@@ -178,7 +178,7 @@ export function UnifiedDiffViewer({
       {truncated && truncatedMessage && (
         <div
           data-testid={truncatedBannerTestId}
-          className="flex items-center gap-1.5 border-b border-amber-500/20 bg-amber-500/[0.08] px-3 py-1.5 text-[0.6875rem] text-amber-800 dark:text-amber-200"
+          className="flex items-center gap-1.5 border-b border-amber-500/20 bg-amber-500/[0.08] px-3 py-1.5 text-12 text-amber-800 dark:text-amber-200"
         >
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" />
           <span>{truncatedMessage}</span>
@@ -192,14 +192,14 @@ export function UnifiedDiffViewer({
               <div key={`${fileKey}-hunk-${hunkIdx}`}>
                 <div
                   data-diff-hunk-header=""
-                  className={`min-w-0 select-none border-y border-[var(--border-subtle)] bg-[var(--accent-soft)]/45 px-3 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] ${
+                  className={`min-w-0 select-none border-y border-[var(--border-subtle)] bg-[var(--accent-soft)]/45 px-3 py-1 text-12 leading-5 font-medium text-[var(--text-secondary)] ${
                     effectiveWrapLines ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre'
                   }`}
                 >
                   {hunk.header}
                 </div>
                 <table
-                  className={`w-full border-collapse text-xs leading-5 ${
+                  className={`w-full border-collapse text-12 leading-5 ${
                     effectiveWrapLines ? 'table-fixed' : ''
                   }`}
                 >
@@ -255,7 +255,7 @@ function DiffHunkRows({
             <td
               data-diff-gutter="old"
               aria-label={oldNum !== null ? `${oldLineLabel} ${oldNum}` : undefined}
-              className={`tabular-nums hidden w-11 min-w-[2.75rem] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-[0.6875rem] @[22rem]:table-cell ${gutterClass}`}
+              className={`tabular-nums hidden w-11 min-w-[2.75rem] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-11 leading-5 @[22rem]:table-cell ${gutterClass}`}
             >
               {oldNum ?? ''}
             </td>
@@ -268,7 +268,7 @@ function DiffHunkRows({
                     ? `${oldLineLabel} ${oldNum}`
                     : undefined
               }
-              className={`tabular-nums w-11 min-w-[2.75rem] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-[0.6875rem] ${gutterClass}`}
+              className={`tabular-nums w-11 min-w-[2.75rem] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-11 leading-5 ${gutterClass}`}
             >
               <span className="hidden @[22rem]:inline">{newNum ?? ''}</span>
               <span className="@[22rem]:hidden">{newNum ?? oldNum ?? ''}</span>
@@ -279,7 +279,7 @@ function DiffHunkRows({
               {prefix}
             </td>
             <td
-              className={`min-w-0 pl-2 pr-4 align-top text-xs leading-5 ${
+              className={`min-w-0 pl-2 pr-4 align-top text-12 leading-5 ${
                 wrapLines ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre'
               } ${codeClass}`}
             >

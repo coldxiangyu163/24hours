@@ -384,7 +384,7 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
       '[data-testid="sidebar-workspaces"] [data-testid="sidebar-brand-button"]',
     );
     expect(relocatedExpandedBrand).not.toBeNull();
-    expect(relocatedExpandedBrand!.querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-[18px]');
+    expect(relocatedExpandedBrand!.querySelector('[data-brand-icon="night-watch"]')?.getAttribute('data-size')).toBe('18');
     act(() => useAppStore.setState({ activeView: 'settings' }));
     act(() => relocatedExpandedBrand!.click());
     expect(useAppStore.getState().activeView).toBe('panes');

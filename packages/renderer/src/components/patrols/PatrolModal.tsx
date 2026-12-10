@@ -25,7 +25,7 @@ import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { formatInterval, formatPaneWithRole, getPatrolKindLabel } from '../../utils/format';
 import { ModalShell } from '../common/ModalShell';
-import { Switch } from '../common/Switch';
+import { Switch } from '../ui/switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { Button } from '../ui/button';
 
@@ -922,8 +922,9 @@ function PatrolForm({
       </ModalShell>
 
       <ConfirmDialog
+        destructive
         open={pendingDiscard !== null}
-        manageFocus
+        stopKeyPropagation
         title={
           pendingDiscard?.kind === 'preset'
             ? t('patrols.modal.discardPresetDialog.title')

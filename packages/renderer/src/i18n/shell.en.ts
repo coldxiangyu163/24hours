@@ -7,6 +7,9 @@ export const SHELL_EN = {
   'common.confirm': 'Confirm',
   'common.refresh': 'Refresh',
   'common.loading': 'Loading…',
+  'common.clearSearch': 'Clear search',
+  'common.decrease': 'Decrease',
+  'common.increase': 'Increase',
 
   // Locale names
   'locale.en': 'English',
@@ -372,8 +375,7 @@ export const SHELL_EN = {
   'alerts.severity.critical': 'critical',
 
   // Confirm dialog
-  'confirm.closeAria': 'Close confirmation dialog',
-  'confirm.working': 'Working...',
+  'confirm.working': 'Working…',
 
   // Morning briefing bar
   'briefing.patrolAllQuiet': '{quiet}/{total} quiet',

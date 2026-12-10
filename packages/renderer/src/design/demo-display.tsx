@@ -1,20 +1,448 @@
-// 规范页的展示分区：代码与差异是真实组件；提示、卡片、列表行、徽标这类展示组件待建。
+// 规范页的展示分区：提示与横幅、卡片、列表行与树、徽标、空状态、加载、页头、代码与差异，都是真实组件。
+// 悬停、焦点是真实交互；高度、字号、圆角由浏览器按计算样式读出。
+import { useState } from 'react';
+import { FileText, Folder, Plus, RotateCcw, ShieldCheck } from 'lucide-react';
 import { UnifiedDiffViewer, type UnifiedDiffHunk } from '../components/common/UnifiedDiffViewer';
-import { Faint, Row, Section, type SectionEntry } from './kit';
+import { Badge, CountBadge, StatusDot, type BadgeTone, type StatusDotTone } from '../components/ui/badge';
+import { Button } from '../components/ui/button';
+import { Card, cardClass } from '../components/ui/card';
+import { EmptyState, type EmptyStateKind } from '../components/ui/empty-state';
+import { ListRow, TreeItem, type ListRowDensity } from '../components/ui/list-row';
+import { Banner, Notice, type NoticeTone } from '../components/ui/notice';
+import { PageHeader, SectionLabel } from '../components/ui/page-header';
+import { Spinner, type SpinnerSize } from '../components/ui/spinner';
+import { STATUS_TONES } from '../components/ui/tone';
+import { Faint, GroupTitle, Note, Readout, Row, Section, px, useComputed, type SectionEntry } from './kit';
 
+const NOTICE: SectionEntry = { id: 'notice', title: '行内提示与横幅', doc: '行内提示与横幅', Demo: NoticeDemo };
+const CARD: SectionEntry = { id: 'card', title: '卡片', doc: '卡片', Demo: CardDemo };
+const LIST_ROW: SectionEntry = { id: 'list-row', title: '列表行与树', doc: '列表行与树', Demo: ListRowDemo };
+const BADGE: SectionEntry = { id: 'badge', title: '徽标', doc: '徽标与胶囊', Demo: BadgeDemo };
+const EMPTY: SectionEntry = { id: 'empty-state', title: '空状态', doc: '空状态', Demo: EmptyStateDemo };
+const SPINNER: SectionEntry = { id: 'spinner', title: '加载', doc: '加载', Demo: SpinnerDemo };
+const PAGE_HEADER: SectionEntry = {
+  id: 'page-header',
+  title: '页头与分组标题',
+  doc: '页头与分组标题',
+  Demo: PageHeaderDemo,
+};
 const DIFF: SectionEntry = { id: 'diff', title: '代码与差异', doc: '代码差异与终端', Demo: DiffDemo };
 
-export const displaySections: readonly SectionEntry[] = [
-  { id: 'notice', title: '行内提示与横幅', doc: '行内提示与横幅待建-uinoticeuibanner' },
-  { id: 'card', title: '卡片', doc: '卡片待建-uicard' },
-  { id: 'list-row', title: '列表行与树', doc: '列表行与树待建-uilist-row' },
-  { id: 'badge', title: '徽标', doc: '徽标与胶囊待建-uibadge' },
-  { id: 'empty-state', title: '空状态', doc: '空状态待建-uiempty-state' },
-  { id: 'spinner', title: '加载', doc: '加载待建-uispinner' },
-  { id: 'page-header', title: '页头与分组标题', doc: '页头与分组标题待建-uipage-headeruisection-label' },
-  DIFF,
+export const displaySections: readonly SectionEntry[] = [NOTICE, CARD, LIST_ROW, BADGE, EMPTY, SPINNER, PAGE_HEADER, DIFF];
+
+// ── 读数 ──
+const readRadius = (style: CSSStyleDeclaration) => {
+  const radius = parseFloat(style.borderTopLeftRadius);
+  return radius > 1000 ? '全圆' : px(String(radius));
+};
+const readBox = (node: HTMLElement) => {
+  const style = getComputedStyle(node);
+  return `高 ${px(style.height)} · 字 ${px(style.fontSize)}/${px(style.lineHeight)} · 圆角 ${readRadius(style)}`;
+};
+const readCard = (node: HTMLElement) => {
+  const style = getComputedStyle(node);
+  return `圆角 ${px(style.borderTopLeftRadius)} · 内边距 ${px(style.paddingLeft)}`;
+};
+const readSize = (node: HTMLElement) => {
+  const rect = node.getBoundingClientRect();
+  return `${px(String(rect.width))}×${px(String(rect.height))}`;
+};
+const readType = (node: HTMLElement) => {
+  const style = getComputedStyle(node);
+  return `${px(style.fontSize)}/${px(style.lineHeight)} · ${style.fontWeight}`;
+};
+/** Spinner 读里面的图标；图标在转，包围盒会跟着变，读计算样式 */
+const readIconSize = (node: HTMLElement) => {
+  const icon = node.firstElementChild;
+  if (!icon) return '';
+  const style = getComputedStyle(icon);
+  return `${px(style.width)}×${px(style.height)}`;
+};
+
+// ── 行内提示与横幅 ──
+const NOTICE_TONES: { tone: NoticeTone; text: string }[] = [
+  { tone: 'neutral', text: '巡检只读工作区文件，不会改动代码。' },
+  { tone: 'info', text: '新版本已下载，重启后生效。' },
+  { tone: 'ok', text: '护栏检查全部通过。' },
+  { tone: 'warn', text: '这个工作区的仓库配置还没有信任，自定义命令已暂停。' },
+  { tone: 'danger', text: '合并失败：工作区有未提交的改动。' },
 ];
 
+function NoticeRow({ tone, text }: (typeof NOTICE_TONES)[number]) {
+  const [ref, value] = useComputed(readBox);
+  return (
+    <Row label={tone}>
+      <Notice ref={ref} tone={tone} className="min-w-0 flex-1">
+        {text}
+      </Notice>
+      <Readout>{value}</Readout>
+    </Row>
+  );
+}
+
+function NoticeDemo() {
+  return (
+    <Section
+      entry={NOTICE}
+      source="src/components/ui/notice.tsx"
+      note="淡底框（D23）；danger 用 role=alert，其余用 status。横幅照 SecurityBanners 的外观，左侧 3px 色条取 -dot 令牌。"
+    >
+      <GroupTitle>Notice</GroupTitle>
+      {NOTICE_TONES.map((item) => (
+        <NoticeRow key={item.tone} {...item} />
+      ))}
+      <Row label="标题与操作">
+        <Notice
+          tone="warn"
+          title="仓库配置未信任"
+          action={<Button size="sm">检查配置</Button>}
+          className="min-w-0 flex-1"
+        >
+          校验命令和自定义窗格已暂停，检查 .24hours/workspace.json 后再信任。
+        </Notice>
+      </Row>
+      <GroupTitle>Banner</GroupTitle>
+      <div className="flex min-w-0 flex-col">
+        <Banner tone="danger" title="daemon 正在监听非本机地址 0.0.0.0">
+          局域网内的设备都能访问这个工作台。设置 TWENTYFOUR_AUTH_TOKEN，或改回 127.0.0.1。
+        </Banner>
+        <Banner
+          tone="warn"
+          title="仓库配置未信任"
+          action={
+            <Button variant="tinted" size="sm">
+              <ShieldCheck aria-hidden="true" />
+              信任并应用
+            </Button>
+          }
+        >
+          校验命令、自定义窗格和巡检已暂停，确认来源可信后再应用。
+        </Banner>
+        <Banner tone="info" title="新版本 0.1.2 已下载" action={<Button size="sm">重启</Button>} />
+        <Banner tone="neutral">这个工作区没有配置巡检。</Banner>
+      </div>
+    </Section>
+  );
+}
+
+// ── 卡片 ──
+function CardSample({ label, ...props }: { label: string } & Parameters<typeof Card>[0]) {
+  const [ref, value] = useComputed(readCard);
+  return (
+    <Row label={label}>
+      <Card ref={ref} className="w-64" {...props}>
+        <p className="text-13 font-medium text-[var(--text-primary)]">修复终端缩放</p>
+        <p className="mt-1 text-12 text-[var(--text-secondary)]">Dev · 3 分钟前更新</p>
+      </Card>
+      <Readout>{value}</Readout>
+    </Row>
+  );
+}
+
+function CardDemo() {
+  return (
+    <Section
+      entry={CARD}
+      source="src/components/ui/card.tsx"
+      note="圆角 12（D6）；可点的卡悬停换描边与阴影，不上移（D24）。整张卡可点时用 button 加 cardClass()。"
+    >
+      <CardSample label="默认" />
+      <CardSample label="compact" density="compact" />
+      <Row label="可点">
+        <button type="button" className={cardClass({ interactive: true }, 'w-64')}>
+          <p className="text-13 font-medium text-[var(--text-primary)]">修复终端缩放</p>
+          <p className="mt-1 text-12 text-[var(--text-secondary)]">悬停看描边与阴影，Tab 看焦点</p>
+        </button>
+      </Row>
+      <Row label="状态条">
+        {STATUS_TONES.map((tone) => (
+          <Card key={tone} tone={tone} density="compact" className="w-36">
+            <p className="text-13 font-medium text-[var(--text-primary)]">{tone}</p>
+            <p className="mt-1 text-12 text-[var(--text-secondary)]">顶部 2px 取 -dot</p>
+          </Card>
+        ))}
+      </Row>
+    </Section>
+  );
+}
+
+// ── 列表行与树 ──
+function ListRowSample({ density, label }: { density: ListRowDensity; label: string }) {
+  const [selected, setSelected] = useState(1);
+  const [ref, value] = useComputed(readBox);
+  return (
+    <Row label={label}>
+      <div className="flex w-64 flex-col gap-px">
+        {['24hours', 'ulegal-workbench', 'dotfiles'].map((name, index) => (
+          <ListRow
+            key={name}
+            ref={index === 0 ? ref : undefined}
+            density={density}
+            selected={selected === index}
+            onClick={() => setSelected(index)}
+          >
+            <Folder className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">{name}</span>
+            {index === 0 && <CountBadge count={3} />}
+          </ListRow>
+        ))}
+        <ListRow density={density} disabled>
+          <Folder className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">已归档（禁用）</span>
+        </ListRow>
+      </div>
+      <Readout>{value}</Readout>
+    </Row>
+  );
+}
+
+interface TreeNode {
+  name: string;
+  children?: TreeNode[];
+}
+
+const TREE: TreeNode[] = [
+  {
+    name: 'src',
+    children: [
+      { name: 'components', children: [{ name: 'card.tsx' }, { name: 'list-row.tsx' }] },
+      { name: 'index.css' },
+    ],
+  },
+  { name: 'package.json' },
+];
+
+function TreeDemo() {
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set(['src', 'src/components']));
+  const [selected, setSelected] = useState('src/components/list-row.tsx');
+  const rows: { path: string; node: TreeNode; level: number }[] = [];
+  const walk = (nodes: TreeNode[], level: number, parent: string) => {
+    for (const node of nodes) {
+      const path = parent ? `${parent}/${node.name}` : node.name;
+      rows.push({ path, node, level });
+      if (node.children && open.has(path)) walk(node.children, level + 1, path);
+    }
+  };
+  walk(TREE, 1, '');
+  const toggle = (path: string) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  return (
+    <div role="tree" aria-label="文件" className="flex w-64 flex-col gap-px">
+      {rows.map(({ path, node, level }) => (
+        <TreeItem
+          key={path}
+          level={level}
+          density="compact"
+          expanded={node.children ? open.has(path) : undefined}
+          selected={selected === path}
+          onClick={() => (node.children ? toggle(path) : setSelected(path))}
+        >
+          {node.children ? (
+            <Folder className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+          ) : (
+            <FileText className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+          )}
+          <span className="min-w-0 truncate">{node.name}</span>
+        </TreeItem>
+      ))}
+    </div>
+  );
+}
+
+function ListRowDemo() {
+  return (
+    <Section
+      entry={LIST_ROW}
+      source="src/components/ui/list-row.tsx"
+      note="悬停 --bg-hover；选中是中性的 --bg-elevated 底、主文字色、字重 500（D7）；焦点 .focus-ring-inset。点击切换选中，Tab 看焦点。"
+    >
+      <ListRowSample density="default" label="default · 36" />
+      <ListRowSample density="compact" label="compact · 28" />
+      <Row label="TreeItem">
+        <TreeDemo />
+        <Faint>每层缩进 12；点文件夹展开，点文件选中。方向键由外层 tree 负责，组件不管。</Faint>
+      </Row>
+    </Section>
+  );
+}
+
+// ── 徽标 ──
+const BADGE_TONES: { tone: BadgeTone; text: string }[] = [
+  { tone: 'neutral', text: '草稿' },
+  { tone: 'accent', text: '新' },
+  { tone: 'ok', text: '已合并' },
+  { tone: 'warn', text: '等待输入' },
+  { tone: 'danger', text: '失败' },
+  { tone: 'info', text: '评审中' },
+];
+const DOT_TONES: { tone: StatusDotTone; text: string }[] = [
+  { tone: 'ok', text: '工作中' },
+  { tone: 'neutral', text: '空闲' },
+  { tone: 'warn', text: '等待输入' },
+  { tone: 'danger', text: '已阻塞' },
+  { tone: 'info', text: '评审中' },
+];
+
+function BadgeDemo() {
+  const [badgeRef, badgeValue] = useComputed(readBox);
+  const [countRef, countValue] = useComputed(readBox);
+  const [dotRef, dotValue] = useComputed(readSize);
+  return (
+    <Section
+      entry={BADGE}
+      source="src/components/ui/badge.tsx"
+      note="状态色只表达真实状态；优先级这类类别用 neutral（D19）。StatusDot 旁边要有文字，单独出现时给 label。"
+    >
+      <Row label="Badge">
+        {BADGE_TONES.map(({ tone, text }, index) => (
+          <Badge key={tone} ref={index === 0 ? badgeRef : undefined} tone={tone}>
+            {text}
+          </Badge>
+        ))}
+        <Readout>{badgeValue}</Readout>
+      </Row>
+      <Row label="CountBadge">
+        <CountBadge ref={countRef} count={3} />
+        <CountBadge count={42} tone="accent" />
+        <CountBadge count={120} max={99} tone="danger" />
+        <Faint>超过 max 显示「99+」</Faint>
+        <Readout>{countValue}</Readout>
+      </Row>
+      <Row label="StatusDot">
+        {DOT_TONES.map(({ tone, text }, index) => (
+          <span key={tone} className="flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+            <StatusDot ref={index === 0 ? dotRef : undefined} tone={tone} />
+            {text}
+          </span>
+        ))}
+        <Readout>{dotValue}</Readout>
+      </Row>
+    </Section>
+  );
+}
+
+// ── 空状态 ──
+const EMPTY_KINDS: { kind: EmptyStateKind; title: string; description: string; action: string }[] = [
+  { kind: 'empty', title: '还没有任务', description: '新建一个任务，交给 Advisor 拆分和指派。', action: '新建任务' },
+  { kind: 'no-results', title: '没有匹配的文件', description: '换个关键词，或清除筛选再看全部文件。', action: '清除筛选' },
+  { kind: 'error', title: '加载提交记录失败', description: 'git log 退出码 128：不是 Git 仓库。', action: '重试' },
+];
+
+function EmptyStateDemo() {
+  return (
+    <Section
+      entry={EMPTY}
+      source="src/components/ui/empty-state.tsx"
+      note="无框，上下 32；按原因分三类：空集合给创建入口，无结果给清除筛选，失败给重试和原因。卡片只是展示用的容器。"
+    >
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-3">
+        {EMPTY_KINDS.map(({ kind, title, description, action }) => (
+          <Card key={kind} density="compact">
+            <EmptyState
+              kind={kind}
+              title={title}
+              description={description}
+              action={
+                <Button>
+                  {kind === 'empty' ? <Plus aria-hidden="true" /> : kind === 'error' ? <RotateCcw aria-hidden="true" /> : null}
+                  {action}
+                </Button>
+              }
+            />
+          </Card>
+        ))}
+      </div>
+    </Section>
+  );
+}
+
+// ── 加载 ──
+const SPINNER_SIZES: SpinnerSize[] = [12, 14, 16];
+
+function SpinnerSample({ size }: { size: SpinnerSize }) {
+  const [ref, value] = useComputed(readIconSize);
+  return (
+    <span className="flex items-center gap-2">
+      <Spinner ref={ref} size={size} />
+      <Readout>
+        {size} · {value}
+      </Readout>
+    </span>
+  );
+}
+
+function SpinnerDemo() {
+  return (
+    <Section
+      entry={SPINNER}
+      source="src/components/ui/spinner.tsx"
+      note="role=status，读屏文字默认「正在加载…」（common.loading），可按对象换成「正在加载提交记录…」。减弱动态效果时由全局规则停下。"
+    >
+      <Row label="尺寸">
+        {SPINNER_SIZES.map((size) => (
+          <SpinnerSample key={size} size={size} />
+        ))}
+      </Row>
+      <Row label="配文字">
+        <span className="flex items-center gap-2 text-12 text-[var(--text-muted)]">
+          <Spinner size={12} label="正在加载提交记录…" />
+          正在加载提交记录…
+        </span>
+        <Faint>旁边已有文字时，读屏文字与它一致</Faint>
+      </Row>
+    </Section>
+  );
+}
+
+// ── 页头与分组标题 ──
+function PageHeaderDemo() {
+  const [titleRef, titleValue] = useComputed(readType);
+  const [labelRef, labelValue] = useComputed(readType);
+  return (
+    <Section
+      entry={PAGE_HEADER}
+      source="src/components/ui/page-header.tsx"
+      note="标题 h1 16/24 字重 600；副标题 12/16 次要色，间距 4；操作在右侧，用 lg 按钮。分组标题 12/16 字重 500，不用全大写。"
+    >
+      <Row label="PageHeader">
+        <Card className="min-w-0 flex-1">
+          <PageHeader
+            title={<span ref={titleRef}>任务看板</span>}
+            subtitle="3 个任务待合并 · 1 个等待评审"
+            actions={
+              <>
+                <Button size="lg">归档</Button>
+                <Button variant="tinted" size="lg">
+                  <Plus aria-hidden="true" />
+                  新建任务
+                </Button>
+              </>
+            }
+          />
+        </Card>
+        <Readout>标题 {titleValue}</Readout>
+      </Row>
+      <Row label="SectionLabel">
+        <div className="flex w-64 flex-col gap-1">
+          <SectionLabel as="p" ref={labelRef} className="px-2">
+            工作区
+          </SectionLabel>
+          <ListRow density="compact">24hours</ListRow>
+          <ListRow density="compact">ulegal-workbench</ListRow>
+        </div>
+        <Readout>{labelValue}</Readout>
+      </Row>
+      <Note>规范页本身已有 h1、h2，这里的样本只看外观；页面里 PageHeader 是唯一的 h1，SectionLabel 默认 h2。</Note>
+    </Section>
+  );
+}
+
+// ── 代码与差异 ──
 const HUNKS: UnifiedDiffHunk[] = [
   {
     header: '@@ -12,6 +12,7 @@ export function formatDuration(ms: number) {',
@@ -36,7 +464,7 @@ function DiffDemo() {
     <Section
       entry={DIFF}
       source="src/components/common/UnifiedDiffViewer.tsx"
-      note="代码区背景和增删行令牌待建；自动换行和展开折叠是真实交互，文案来自 i18n。"
+      note="代码区背景和增删行令牌待建；自动换行和展开折叠是真实交互，文案来自 i18n。自动换行开关的选中外观待换成开关按钮。"
     >
       <Row label="工具栏">
         <div className="min-w-0 flex-1">

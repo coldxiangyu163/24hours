@@ -44,11 +44,16 @@ const VARIANT: Record<ButtonVariant, string> = {
     'bg-[var(--danger-bg)] text-[var(--danger-fg)] ring-1 ring-inset ring-[var(--danger-border)] enabled:hover:bg-[color-mix(in_oklab,var(--danger-dot)_15%,transparent)]',
 };
 
+/** 按钮的外形（尺寸、字号、圆角、焦点、禁用），不含配色；ToggleButton 这类同外形、另配色的控件用它。 */
+export function buttonShapeClass({ size = 'md', iconOnly = false }: Omit<ButtonStyle, 'variant'> = {}): string {
+  return `${BASE} ${iconOnly ? ICON_ONLY[size] : SIZE[size]}`;
+}
+
 export function buttonClass(
   { variant = 'secondary', size = 'md', iconOnly = false }: ButtonStyle = {},
   className?: string,
 ): string {
-  const parts = [BASE, iconOnly ? ICON_ONLY[size] : SIZE[size], VARIANT[variant]];
+  const parts = [buttonShapeClass({ size, iconOnly }), VARIANT[variant]];
   if (className) parts.push(className);
   return parts.join(' ');
 }

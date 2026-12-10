@@ -28,7 +28,7 @@ import {
   type FontPreset,
 } from '../../utils/fonts';
 import { FontPicker } from '../common/FontPicker';
-import { Switch } from '../common/Switch';
+import { Switch } from '../ui/switch';
 import { THEME_GROUPS, ThemePreview } from '../common/ThemePreview';
 import { SoftwareUpdateSection } from './SoftwareUpdateSection';
 import {

@@ -8,7 +8,7 @@ import {
   useAppStore,
 } from '../../store/appStore';
 import { formatRelativeTime } from '../../utils/format';
-import { getFocusableElements, useOverlayLayer } from '../common/overlayStack';
+import { BLOCKING_MODAL_SELECTOR, getFocusableElements, useOverlayLayer } from '../common/overlayStack';
 import { Button } from '../ui/button';
 
 type AlertFilterMode = 'all' | 'unread';
@@ -40,7 +40,7 @@ function resolveAlertsFocusTarget(opener: HTMLElement | null): HTMLElement | nul
   const alertsButtonVisible =
     isElementFocusableVisible(alertsButton) &&
     (isDesktop ||
-      Boolean(alertsButton.closest('[role="dialog"][aria-modal="true"]')) ||
+      Boolean(alertsButton.closest(BLOCKING_MODAL_SELECTOR)) ||
       !alertsButton.closest('aside')?.classList.contains('hidden'));
   if (alertsButtonVisible) {
     return alertsButton;

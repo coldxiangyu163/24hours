@@ -25,7 +25,7 @@ import {
 import { CopyButton } from '../common/CopyButton';
 import { ModalShell } from '../common/ModalShell';
 import { hasBlockingModalOver } from '../common/overlayStack';
-import { Switch } from '../common/Switch';
+import { Switch } from '../ui/switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { Button } from '../ui/button';
 import { MorningDigestModal } from './MorningDigestModal';
@@ -1550,6 +1550,7 @@ function WorkspacePatrols({
       />
 
       <ConfirmDialog
+        destructive
         open={Boolean(pendingDeletePatrol)}
         title={t('patrols.deleteDialog.title')}
         description={

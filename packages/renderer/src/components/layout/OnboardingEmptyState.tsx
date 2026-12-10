@@ -57,7 +57,7 @@ export function OnboardingEmptyState() {
         <div className="space-y-4">
           {/* Compact Hero */}
           <div className="flex flex-col items-center text-center">
-            <BrandIcon className="h-8 w-8" />
+            <BrandIcon size={32} />
             <h2 className="mt-2.5 text-[1.25rem] font-semibold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
               {t('onboarding.title')}
             </h2>

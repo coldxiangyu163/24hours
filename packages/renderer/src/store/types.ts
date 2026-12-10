@@ -83,12 +83,20 @@ export interface ExplicitPaneFocusSignal {
   claimResize?: boolean;
 }
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastItem {
   id: string;
   title: string;
   description?: string;
+  /** error 常驻到手动关闭；其余 4 秒后消失，悬停或聚焦时暂停计时。 */
   tone: 'info' | 'success' | 'warning' | 'error';
   dedupKey?: string;
+  /** 一个操作，点了之后关掉这条提示。 */
+  action?: ToastAction;
 }
 
 export type TerminalMinimumContrastRatio = 1 | 4.5 | 7;
@@ -324,6 +332,9 @@ export interface AppState {
   resetAllShortcuts: () => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
+  /** 指针或焦点停在提示上时暂停所有提示的计时，离开后按剩余时间继续。 */
+  pauseToasts: () => void;
+  resumeToasts: () => void;
   handleNotificationTarget: (target: NotificationTarget) => Promise<void>;
 
   // Actions: Connection & Sync

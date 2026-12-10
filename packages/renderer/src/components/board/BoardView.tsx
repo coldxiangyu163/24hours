@@ -233,8 +233,9 @@ function DeleteTaskDialog({
 
   return (
     <ConfirmDialog
+      destructive
       open
-      manageFocus
+      stopKeyPropagation
       title={t('board.drawer.deleteDialog.title')}
       description={t('board.drawer.deleteDialog.desc', { title: task.title })}
       error={deleteError}

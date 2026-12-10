@@ -209,15 +209,15 @@ describe('patrol workflows', () => {
     await click('patrol-toggle-health');
     expect(button('patrol-toggle-health').getAttribute('aria-checked')).toBe('false');
     await click('patrol-delete-health');
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('permanently deletes its run history');
+    expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain('permanently deletes its run history');
     await click('confirm-dialog-cancel');
     expect(remove).not.toHaveBeenCalled();
     await click('patrol-delete-health');
     await click('confirm-dialog-confirm');
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Delete denied');
+    expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain('Delete denied');
     expect(host.querySelector('[data-testid="patrol-run-row-health-log"]')).not.toBeNull();
     await click('confirm-dialog-confirm');
-    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.querySelector('[role="dialog"], [role="alertdialog"]')).toBeNull();
     expect(host.querySelector('[data-testid="patrol-run-row-health-log"]')).toBeNull();
     expect(host.querySelector('[data-testid="patrol-run-row-issues-log"]')).not.toBeNull();
     expect(document.activeElement).toBe(button('new-patrol-button'));

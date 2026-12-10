@@ -52,6 +52,7 @@ import {
 import {
   MAX_TOASTS,
   TOAST_DEDUP_WINDOW_MS,
+  TOAST_DURATION_MS,
   VALID_NAV_VIEWS,
   displayedWorkspaceId,
   nextExplicitPatrolsFocusSeq,
@@ -164,8 +165,28 @@ export type PreferencesSlice = Pick<
   | 'resetAllShortcuts'
   | 'pushToast'
   | 'dismissToast'
+  | 'pauseToasts'
+  | 'resumeToasts'
   | 'handleNotificationTarget'
 >;
+
+// 提示的计时放在 syncState，切换工作区时 resetWorkspaceSync 一并清掉
+function startToastTimer(id: string, dismiss: (id: string) => void): void {
+  const timer = syncState.toastDismissTimers.get(id);
+  if (!timer || timer.handle !== null) return;
+  timer.startedAt = Date.now();
+  timer.handle = window.setTimeout(() => {
+    syncState.toastDismissTimers.delete(id);
+    dismiss(id);
+  }, timer.remainingMs);
+}
+
+function clearToastTimer(id: string): void {
+  const timer = syncState.toastDismissTimers.get(id);
+  if (!timer) return;
+  if (timer.handle !== null) clearTimeout(timer.handle as ReturnType<typeof setTimeout>);
+  syncState.toastDismissTimers.delete(id);
+}
 
 export function createPreferencesSlice(
   initial: InitialPreferences,
@@ -642,34 +663,38 @@ export function createPreferencesSlice(
         const kept = state.toasts.filter((t) => t.dedupKey !== dedupKey).slice(-(MAX_TOASTS - 1));
         const keptIds = new Set(kept.map((t) => t.id));
         for (const prev of state.toasts) {
-          if (!keptIds.has(prev.id)) {
-            const prevTimer = syncState.toastDismissTimers.get(prev.id);
-            if (prevTimer !== undefined) {
-              clearTimeout(prevTimer as ReturnType<typeof setTimeout>);
-              syncState.toastDismissTimers.delete(prev.id);
-            }
-          }
+          if (!keptIds.has(prev.id)) clearToastTimer(prev.id);
         }
         return {
           toasts: [...kept, { ...toast, id, dedupKey }],
         };
       });
-      if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
-        const timer = window.setTimeout(() => {
-          syncState.toastDismissTimers.delete(id);
-          get().dismissToast(id);
-        }, 4000);
-        syncState.toastDismissTimers.set(id, timer);
+      // 错误提示常驻到手动关闭；其余按 TOAST_DURATION_MS 计时，暂停期间推来的先不计时
+      if (toast.tone !== 'error' && typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+        syncState.toastDismissTimers.set(id, { handle: null, remainingMs: TOAST_DURATION_MS, startedAt: 0 });
+        if (!syncState.toastsPaused) startToastTimer(id, get().dismissToast);
       }
     },
 
     dismissToast: (id) => {
-      const timer = syncState.toastDismissTimers.get(id);
-      if (timer !== undefined) {
-        clearTimeout(timer as ReturnType<typeof setTimeout>);
-        syncState.toastDismissTimers.delete(id);
-      }
+      clearToastTimer(id);
       set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
+    },
+
+    pauseToasts: () => {
+      syncState.toastsPaused = true;
+      const now = Date.now();
+      for (const timer of syncState.toastDismissTimers.values()) {
+        if (timer.handle === null) continue;
+        clearTimeout(timer.handle as ReturnType<typeof setTimeout>);
+        timer.handle = null;
+        timer.remainingMs = Math.max(0, timer.remainingMs - (now - timer.startedAt));
+      }
+    },
+
+    resumeToasts: () => {
+      syncState.toastsPaused = false;
+      for (const id of syncState.toastDismissTimers.keys()) startToastTimer(id, get().dismissToast);
     },
 
     handleNotificationTarget: (target) =>

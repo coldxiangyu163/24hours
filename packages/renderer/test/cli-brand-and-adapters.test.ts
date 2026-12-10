@@ -204,7 +204,7 @@ describe('CliBrandIcon, adapterPreferences, AdaptersSection workbench & CliInsta
     expect(brandEl.dataset.renderMode).toBe('mask');
     const brandMask = brandEl.querySelector<HTMLElement>('[data-brand-icon="night-watch"]')!;
     expect(brandMask).not.toBeNull();
-    expect(brandMask.className).toContain('forced-colors:bg-[CanvasText]');
+    expect(brandMask.dataset.size).toBe('fill');
 
     // Skill target resolution covers every target cleanly without false positives on substrings
     expect(resolveSkillBrandId('Agents (Universal)', '.agents/skills')).toBe('universal');

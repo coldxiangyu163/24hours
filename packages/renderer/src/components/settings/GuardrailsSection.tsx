@@ -34,7 +34,7 @@ import {
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { toVerifyCommandConfigs } from '../../utils/verifyCommands';
-import { Switch } from '../common/Switch';
+import { Switch } from '../ui/switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { useSettingsDraftGuard } from './useSettingsDraftGuard';
 

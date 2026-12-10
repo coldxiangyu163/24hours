@@ -1,10 +1,10 @@
 // 规范页的基础分区：品牌、令牌的可视化、焦点与状态表达。数值都由浏览器按计算样式读出，切主题、字号后重读，不手抄。
 import { useEffect, useId, useState, type ComponentPropsWithoutRef } from 'react';
 import { AlertTriangle, Check, ChevronDown, Copy, Plus, Search, Trash2, X } from 'lucide-react';
-import { BrandIcon } from '../components/common/BrandIcon';
+import { BrandIcon, type BrandIconSize } from '../components/common/BrandIcon';
 import { CliBrandIcon, type CliBrandIconSize } from '../components/common/CliBrandIcon';
 import { CopyButton } from '../components/common/CopyButton';
-import { Switch } from '../components/common/Switch';
+import { Switch } from '../components/ui/switch';
 import { Button, type ButtonSize } from '../components/ui/button';
 import {
   Faint,
@@ -28,7 +28,7 @@ const TYPE: SectionEntry = { id: 'type', title: '字体与字号', doc: ['字体
 const COLOR: SectionEntry = { id: 'color', title: '颜色', doc: '颜色', Demo: ColorDemo };
 const RADIUS: SectionEntry = { id: 'radius', title: '圆角', doc: '圆角', Demo: RadiusDemo };
 const SHADOW: SectionEntry = { id: 'shadow', title: '阴影', doc: '阴影与描边', Demo: ShadowDemo };
-const HEIGHT: SectionEntry = { id: 'height', title: '高度', doc: ['间距', '按钮已实现'], Demo: HeightDemo };
+const HEIGHT: SectionEntry = { id: 'height', title: '高度', doc: ['间距', '按钮'], Demo: HeightDemo };
 const SPACING: SectionEntry = { id: 'spacing', title: '间距', doc: '间距', Demo: SpacingDemo };
 const MOTION: SectionEntry = { id: 'motion', title: '动效', doc: '动效', Demo: MotionDemo };
 const LAYER: SectionEntry = { id: 'layer', title: '层级', doc: '层级', Demo: LayerDemo };
@@ -94,12 +94,11 @@ const readTransition = (node: HTMLElement) => {
 };
 
 // ── 品牌 ──
-// BrandIcon 没有 size 属性，这里列应用里现有的写法和位置
-const BRAND_SIZES = [
-  { name: 'size-[18px]', use: '侧栏展开时左上角的品牌键' },
-  { name: 'size-5', use: '侧栏收起时的品牌键' },
-  { name: 'size-7', use: '快捷键与关于弹窗' },
-  { name: 'size-8', use: '首次使用的引导页' },
+const BRAND_SIZES: { size: BrandIconSize; use: string }[] = [
+  { size: 18, use: '侧栏展开时左上角的品牌键' },
+  { size: 20, use: '侧栏收起时的品牌键' },
+  { size: 28, use: '快捷键与关于弹窗' },
+  { size: 32, use: '首次使用的引导页' },
 ];
 const CLI_IDS = ['claude', 'codex', 'gemini', 'agy', 'opencode', 'shell', '24hours'];
 const CLI_SIZES: { size: CliBrandIconSize; use: string }[] = [
@@ -110,15 +109,15 @@ const CLI_SIZES: { size: CliBrandIconSize; use: string }[] = [
 ];
 const CLI_STATUSES = ['none', 'detected', 'missing', 'warning'] as const;
 
-function BrandRow({ name, use }: { name: string; use: string }) {
+function BrandRow({ size, use }: { size: BrandIconSize; use: string }) {
   const [ref, value] = useComputed(readFirstChildSize);
   return (
-    <Row label={name}>
+    <Row label={`size={${size}}`}>
       <span ref={ref} className="flex">
-        <BrandIcon className={name} />
+        <BrandIcon size={size} />
       </span>
       <Faint>{use}</Faint>
-      <Readout end>{value}</Readout>
+      <Readout>{value}</Readout>
     </Row>
   );
 }
@@ -133,7 +132,7 @@ function CliRow({ size, use }: { size: CliBrandIconSize; use: string }) {
         ))}
       </span>
       <Faint>{use}</Faint>
-      <Readout end>{value}</Readout>
+      <Readout>{value}</Readout>
     </Row>
   );
 }
@@ -143,11 +142,11 @@ function BrandDemo() {
     <Section
       entry={BRAND}
       source="src/components/common/BrandIcon.tsx、CliBrandIcon.tsx"
-      note="品牌图标原样使用，不着色。BrandIcon 的遮罩图用相对路径 ./brand/…，在 /design/ 下解析到 /design/brand/… 读不到，图形显示为空（CLI 图标里的 24hours 同理）。"
+      note="品牌图标原样使用，不着色；尺寸只用 size 属性的几档，随界面字号缩放。"
     >
       <GroupTitle>BrandIcon</GroupTitle>
       {BRAND_SIZES.map((size) => (
-        <BrandRow key={size.name} {...size} />
+        <BrandRow key={size.size} {...size} />
       ))}
       <GroupTitle>CliBrandIcon</GroupTitle>
       {CLI_SIZES.map((size) => (
@@ -157,12 +156,11 @@ function BrandDemo() {
         {CLI_STATUSES.map((status) => (
           <span key={status} className="flex items-center gap-2">
             <CliBrandIcon id="claude" size="md" framed status={status} />
-            <Readout>{status}</Readout>
+            <span className="font-mono-code text-12 text-[var(--text-muted)]">{status}</span>
           </span>
         ))}
         <Faint>状态点：已检测、未安装、有警告</Faint>
       </Row>
-      <Note>CLI 图标的尺寸写成内联像素，不随界面字号缩放。</Note>
     </Section>
   );
 }
@@ -622,7 +620,7 @@ function LucideRow({ name }: { name: string }) {
           <Icon key={index} aria-hidden="true" className={name} />
         ))}
       </span>
-      <Readout end>{value}</Readout>
+      <Readout>{value}</Readout>
     </Row>
   );
 }

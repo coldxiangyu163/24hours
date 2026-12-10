@@ -240,7 +240,7 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     const expandedBrand = sidebarHeader.querySelector<HTMLButtonElement>('[data-testid="sidebar-brand-button"]')!;
     expect(expandedBrand).toBe(expandedHeaderButtons[0]);
     expect(expandedBrand.classList.contains('mac-titlebar-no-drag')).toBe(true);
-    expect(expandedBrand.querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-[18px]');
+    expect(expandedBrand.querySelector('[data-brand-icon="night-watch"]')?.getAttribute('data-size')).toBe('18');
     const collapseBtn = sidebarHeader.querySelector<HTMLButtonElement>('[data-testid="sidebar-collapse-button"]')!;
     expect(collapseBtn).toBe(expandedHeaderButtons[1]);
     expect(collapseBtn.classList.contains('mac-titlebar-no-drag')).toBe(true);
@@ -290,7 +290,7 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
       '[data-testid="sidebar-workspaces"] [data-testid="sidebar-brand-button"]',
     );
     expect(relocatedBrand).not.toBeNull();
-    expect(relocatedBrand!.querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-5');
+    expect(relocatedBrand!.querySelector('[data-brand-icon="night-watch"]')?.getAttribute('data-size')).toBe('20');
     act(() => useAppStore.setState({ activeView: 'settings' }));
     act(() => relocatedBrand!.click());
     expect(useAppStore.getState().activeView).toBe('panes');
@@ -333,7 +333,7 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     expect(sidebarHeader.classList.contains('border-b-0')).toBe(false);
     const fullscreenBrand = sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]');
     expect(fullscreenBrand).not.toBeNull();
-    expect(fullscreenBrand?.querySelector('[data-brand-icon="night-watch"]')?.className).toContain('size-[18px]');
+    expect(fullscreenBrand?.querySelector('[data-brand-icon="night-watch"]')?.getAttribute('data-size')).toBe('18');
     expect(topBar.dataset.macTrafficLightInset).toBe('none');
     expect(topBar.classList.contains('shell-titlebar-header')).toBe(true);
     expect(topBar.classList.contains('mac-titlebar-header')).toBe(false);

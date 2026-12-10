@@ -1,0 +1,430 @@
+// @vitest-environment jsdom
+import { act, createElement, useState, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hasOverlayAbove } from '../src/components/common/overlayStack';
+import { ToggleButton } from '../src/components/ui/toggle-button';
+import { Checkbox, Radio } from '../src/components/ui/checkbox';
+import { Field } from '../src/components/ui/field';
+import { Input, SearchInput } from '../src/components/ui/input';
+import { Select, type SelectOption } from '../src/components/ui/listbox';
+import { SegmentedControl, type SegmentedOption } from '../src/components/ui/segmented-control';
+import { NumberInput, Stepper } from '../src/components/ui/stepper';
+import { Switch } from '../src/components/ui/switch';
+import { useAppStore } from '../src/store/appStore';
+
+// 表单组件的契约（docs/design-system.md「组件契约」）：键盘、aria、data-* 与受控值，断言不绑定 Tailwind 类名。
+
+let root: Root;
+let host: HTMLDivElement;
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  useAppStore.setState({ locale: 'en' });
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+async function render(node: ReactNode) {
+  await act(async () => root.render(node));
+}
+
+async function key(target: Element, name: string) {
+  const event = new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
+  await act(async () => {
+    target.dispatchEvent(event);
+  });
+  return event;
+}
+
+async function click(target: Element) {
+  await act(async () => {
+    (target as HTMLElement).click();
+  });
+}
+
+const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const $$ = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector));
+
+/** 受控外壳：组件只报告新值，状态由测试持有，和页面的用法一致。 */
+function Controlled<T>({ initial, children }: { initial: T; children: (value: T, set: (next: T) => void) => ReactNode }) {
+  const [value, setValue] = useState(initial);
+  return children(value, setValue);
+}
+
+describe('SegmentedControl', () => {
+  type Filter = 'all' | 'open' | 'blocked' | 'done';
+  const options: SegmentedOption<Filter>[] = [
+    { value: 'all', label: 'All', count: 4 },
+    { value: 'open', label: 'Open' },
+    { value: 'blocked', label: 'Blocked', disabled: true },
+    { value: 'done', label: 'Done' },
+  ];
+
+  it('默认是 radiogroup：只有当前项可 Tab 进入，方向键移动焦点并选中，跳过禁用项', async () => {
+    const onChange = vi.fn();
+    await render(
+      createElement(Controlled<Filter>, {
+        initial: 'all',
+        children: (value, set) =>
+          createElement(SegmentedControl<Filter>, {
+            value,
+            onChange: (next: Filter) => {
+              onChange(next);
+              set(next);
+            },
+            options,
+            size: 'lg',
+            'aria-label': 'Filter',
+          }),
+      }),
+    );
+    const group = $('[role="radiogroup"]');
+    expect(group.getAttribute('aria-label')).toBe('Filter');
+    expect(group.dataset.size).toBe('lg');
+    expect(group.dataset.variant).toBe('tray');
+    const radios = $$('[role="radio"]');
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([0, -1, -1, -1]);
+    expect(radios[0]!.getAttribute('aria-checked')).toBe('true');
+    expect(radios[0]!.dataset.state).toBe('checked');
+
+    radios[0]!.focus();
+    await key(radios[0]!, 'ArrowRight');
+    expect(onChange).toHaveBeenLastCalledWith('open');
+    expect(document.activeElement).toBe(radios[1]);
+    expect(radios[1]!.getAttribute('aria-checked')).toBe('true');
+
+    await key(radios[1]!, 'ArrowRight');
+    expect(onChange).toHaveBeenLastCalledWith('done');
+    expect(document.activeElement).toBe(radios[3]);
+
+    // 循环到开头；Home、End 跳到两端的可用项
+    await key(radios[3]!, 'ArrowRight');
+    expect(onChange).toHaveBeenLastCalledWith('all');
+    await key(radios[0]!, 'End');
+    expect(onChange).toHaveBeenLastCalledWith('done');
+    await key(radios[3]!, 'Home');
+    expect(onChange).toHaveBeenLastCalledWith('all');
+    expect($$('[role="radio"]').map((radio) => radio.tabIndex)).toEqual([0, -1, -1, -1]);
+  });
+
+  it('kind="tabs" 输出 tablist / tab，选中写 aria-selected，带 aria-controls', async () => {
+    await render(
+      createElement(SegmentedControl<'a' | 'b'>, {
+        kind: 'tabs',
+        variant: 'underline',
+        value: 'b',
+        onChange: () => undefined,
+        options: [
+          { value: 'a', label: 'A', id: 'tab-a', controls: 'panel-a' },
+          { value: 'b', label: 'B', id: 'tab-b', controls: 'panel-b' },
+        ],
+        'aria-label': 'Panels',
+      }),
+    );
+    expect($('[role="tablist"]').dataset.variant).toBe('underline');
+    const tabs = $$('[role="tab"]');
+    expect(tabs.map((tab) => tab.getAttribute('aria-selected'))).toEqual(['false', 'true']);
+    expect(tabs.map((tab) => tab.getAttribute('aria-controls'))).toEqual(['panel-a', 'panel-b']);
+    expect(tabs[1]!.id).toBe('tab-b');
+    expect(tabs.every((tab) => !tab.hasAttribute('aria-checked'))).toBe(true);
+  });
+});
+
+describe('ToggleButton', () => {
+  it('输出 aria-pressed 与 data-state、data-size，切换由调用方的 onClick 完成', async () => {
+    await render(
+      createElement(Controlled<boolean>, {
+        initial: false,
+        children: (pressed, set) =>
+          createElement(ToggleButton, { pressed, size: 'sm', onClick: () => set(!pressed) }, 'Wrap'),
+      }),
+    );
+    const button = $('button');
+    expect(button.getAttribute('type')).toBe('button');
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(button.dataset.size).toBe('sm');
+    await click(button);
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.dataset.state).toBe('checked');
+  });
+});
+
+describe('Field', () => {
+  it('给控件写好 id、aria-describedby；有错误时写 aria-invalid，错误顶替说明', async () => {
+    await render(
+      createElement(Controlled<string>, {
+        initial: '',
+        children: (value, set) =>
+          createElement(
+            Field,
+            { label: 'Task name', description: 'Shown on cards', error: value ? undefined : 'Required' },
+            createElement(Input, { size: 'lg', value, onChange: (event) => set(event.target.value) }),
+          ),
+      }),
+    );
+    const input = $<HTMLInputElement>('input');
+    const label = $<HTMLLabelElement>('label');
+    expect(label.htmlFor).toBe(input.id);
+    expect(input.dataset.size).toBe('lg');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    const message = document.getElementById(input.getAttribute('aria-describedby')!)!;
+    expect(message.textContent).toBe('Required');
+    expect(host.textContent).not.toContain('Shown on cards');
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Fix');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(input.hasAttribute('aria-invalid')).toBe(false);
+    expect(document.getElementById(input.getAttribute('aria-describedby')!)!.textContent).toBe('Shown on cards');
+  });
+
+  it('row 布局给不能被 label 关联的 group 写 aria-labelledby，给开关写 id', async () => {
+    await render(
+      createElement('div', null,
+        createElement(Field, { layout: 'row', label: 'Parallel tasks' },
+          createElement(Stepper, { value: 3, onChange: () => undefined, min: 1, max: 10 })),
+        createElement(Field, { layout: 'row', label: 'Launch at login', description: 'Runs in the background' },
+          createElement(Switch, { checked: true, onChange: () => undefined })),
+      ),
+    );
+    const [stepperLabel, switchLabel] = $$('label');
+    expect($('[role="group"]').getAttribute('aria-labelledby')).toBe(stepperLabel!.id);
+    const toggle = $('[role="switch"]');
+    expect((switchLabel as HTMLLabelElement).htmlFor).toBe(toggle.id);
+    expect(document.getElementById(toggle.getAttribute('aria-describedby')!)!.textContent).toBe('Runs in the background');
+  });
+});
+
+describe('SearchInput', () => {
+  it('有内容时出现清除键；点清除键或按 Esc 清空并留在输入框，Esc 不传给外层', async () => {
+    const outer = vi.fn();
+    window.addEventListener('keydown', outer);
+    await render(
+      createElement(Controlled<string>, {
+        initial: 'merge',
+        children: (value, set) =>
+          createElement(SearchInput, { value, onChange: (event) => set(event.target.value), 'aria-label': 'Search' }),
+      }),
+    );
+    const input = $<HTMLInputElement>('input[type="search"]');
+    const clear = $<HTMLButtonElement>('button[aria-label="Clear search"]');
+    expect(clear.dataset.size).toBe('sm');
+    await click(clear);
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(input);
+    expect(document.querySelector('button[aria-label="Clear search"]')).toBeNull();
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'gate');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const escape = await key(input, 'Escape');
+    expect(escape.defaultPrevented).toBe(true);
+    expect(input.value).toBe('');
+    expect(outer).not.toHaveBeenCalled();
+
+    // 已空：Esc 不拦截，交给外层浮层
+    const again = await key(input, 'Escape');
+    expect(again.defaultPrevented).toBe(false);
+    expect(outer).toHaveBeenCalledTimes(1);
+    window.removeEventListener('keydown', outer);
+  });
+});
+
+describe('Select', () => {
+  const options: SelectOption[] = [
+    { value: 'bash', label: 'Bash' },
+    { value: 'go', label: 'Go' },
+    { value: 'java', label: 'Java', disabled: true },
+    { value: 'javascript', label: 'JavaScript' },
+    { value: 'rust', label: 'Rust' },
+  ];
+
+  async function mountSelect(onChange = vi.fn()) {
+    await render(
+      createElement(Controlled<string>, {
+        initial: 'go',
+        children: (value, set) =>
+          createElement(Select, {
+            value,
+            onChange: (next: string) => {
+              onChange(next);
+              set(next);
+            },
+            options,
+            size: 'lg',
+            'aria-label': 'Language',
+          }),
+      }),
+    );
+    const trigger = $<HTMLButtonElement>('[role="combobox"]');
+    trigger.focus();
+    return trigger;
+  }
+
+  const active = (trigger: HTMLElement) =>
+    document.getElementById(trigger.getAttribute('aria-activedescendant') ?? '')?.textContent;
+
+  it('↑↓ 打开并移动高亮（跳过禁用项），aria-selected 只标当前值，Enter 选中后关闭并留在触发键', async () => {
+    const onChange = vi.fn();
+    const trigger = await mountSelect(onChange);
+    expect(trigger.dataset.size).toBe('lg');
+    expect(trigger.getAttribute('aria-haspopup')).toBe('listbox');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    await key(trigger, 'ArrowDown');
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(trigger.dataset.state).toBe('open');
+    const listbox = document.getElementById(trigger.getAttribute('aria-controls')!)!;
+    expect(listbox.getAttribute('role')).toBe('listbox');
+    expect(active(trigger)).toBe('Go');
+
+    await key(trigger, 'ArrowDown');
+    expect(active(trigger)).toBe('JavaScript');
+    const selected = $$('[role="option"][aria-selected="true"]');
+    expect(selected.map((option) => option.textContent)).toEqual(['Go']);
+    expect($$('[role="option"][data-highlighted="true"]').map((option) => option.textContent)).toEqual(['JavaScript']);
+
+    await key(trigger, 'End');
+    expect(active(trigger)).toBe('Rust');
+    await key(trigger, 'Home');
+    expect(active(trigger)).toBe('Bash');
+
+    await key(trigger, 'Enter');
+    expect(onChange).toHaveBeenCalledWith('bash');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.textContent).toBe('Bash');
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('首字母跳转：关着时打开并跳到匹配项，跳过禁用项；连续输入拼成前缀，停顿后重新开始', async () => {
+    let now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const trigger = await mountSelect();
+    await key(trigger, 'j');
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(active(trigger)).toBe('JavaScript');
+    await key(trigger, 'r');
+    expect(active(trigger)).toBe('JavaScript');
+    now += 600;
+    await key(trigger, 'r');
+    expect(active(trigger)).toBe('Rust');
+    vi.restoreAllMocks();
+  });
+
+  it('打开时 Esc 只关弹层、不改值、不传给外层；弹层在浮层栈里；关着时 Esc 不拦截', async () => {
+    const outer = vi.fn();
+    const onWindowKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') outer();
+    };
+    window.addEventListener('keydown', onWindowKey);
+    const onChange = vi.fn();
+    const trigger = await mountSelect(onChange);
+
+    const closed = await key(trigger, 'Escape');
+    expect(closed.defaultPrevented).toBe(false);
+    expect(outer).toHaveBeenCalledTimes(1);
+
+    await key(trigger, 'ArrowDown');
+    expect(hasOverlayAbove(host)).toBe(true);
+    await key(trigger, 'ArrowDown');
+    const escape = await key(trigger, 'Escape');
+    expect(escape.defaultPrevented).toBe(true);
+    expect(outer).toHaveBeenCalledTimes(1);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(onChange).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+    expect(hasOverlayAbove(host)).toBe(false);
+    window.removeEventListener('keydown', onWindowKey);
+  });
+
+  it('点选项选中并关闭；点禁用项不选中；禁用时不打开', async () => {
+    const onChange = vi.fn();
+    const trigger = await mountSelect(onChange);
+    await click(trigger);
+    const java = $$('[role="option"]').find((option) => option.textContent === 'Java')!;
+    expect(java.getAttribute('aria-disabled')).toBe('true');
+    await click(java);
+    expect(onChange).not.toHaveBeenCalled();
+    await click($$('[role="option"]').find((option) => option.textContent === 'Rust')!);
+    expect(onChange).toHaveBeenCalledWith('rust');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    await render(createElement(Select, { value: 'go', onChange, options, disabled: true, 'aria-label': 'Language' }));
+    const disabled = $<HTMLButtonElement>('[role="combobox"]');
+    expect(disabled.disabled).toBe(true);
+    await key(disabled, 'ArrowDown');
+    expect(disabled.getAttribute('aria-expanded')).toBe('false');
+  });
+});
+
+describe('Stepper 与 NumberInput', () => {
+  it('外层 role=group，减、加键的名称来自 i18n，到上下限时禁用', async () => {
+    await render(
+      createElement(Controlled<number>, {
+        initial: 9,
+        children: (value, set) =>
+          createElement(Stepper, { value, onChange: set, min: 1, max: 10, 'aria-label': 'Parallel tasks' }),
+      }),
+    );
+    expect($('[role="group"]').getAttribute('aria-label')).toBe('Parallel tasks');
+    const decrease = $<HTMLButtonElement>('button[aria-label="Decrease"]');
+    const increase = $<HTMLButtonElement>('button[aria-label="Increase"]');
+    expect(decrease.dataset.step).toBe('decrement');
+    await click(increase);
+    expect($('output').textContent).toBe('10');
+    expect(increase.disabled).toBe(true);
+    await click(decrease);
+    expect($('output').textContent).toBe('9');
+  });
+
+  it('数值输入是 type=number，单位经 aria-describedby 读出', async () => {
+    await render(createElement(NumberInput, { defaultValue: '300', unit: 'ms', 'aria-label': 'Delay', size: 'lg' }));
+    const input = $<HTMLInputElement>('input');
+    expect(input.type).toBe('number');
+    expect(input.dataset.size).toBe('lg');
+    expect(document.getElementById(input.getAttribute('aria-describedby')!)!.textContent).toBe('ms');
+  });
+});
+
+describe('Switch、Checkbox、Radio', () => {
+  it('Switch 是 role=switch，点击切换，输出 data-size 与 data-state', async () => {
+    await render(
+      createElement(Controlled<boolean>, {
+        initial: false,
+        children: (checked, set) => createElement(Switch, { checked, onChange: set, size: 'sm', 'aria-label': 'Wrap' }),
+      }),
+    );
+    const toggle = $('[role="switch"]');
+    expect(toggle.dataset.size).toBe('sm');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    await click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.dataset.state).toBe('checked');
+  });
+
+  it('Checkbox 的 indeterminate 写到 DOM 属性上，文字包在 label 里；Radio 是原生单选', async () => {
+    await render(
+      createElement('div', null,
+        createElement(Checkbox, { checked: false, indeterminate: true, onChange: () => undefined }, 'Select all'),
+        createElement(Radio, { name: 'freq', checked: true, onChange: () => undefined }, 'Daily'),
+      ),
+    );
+    const checkbox = $<HTMLInputElement>('input[type="checkbox"]');
+    expect(checkbox.indeterminate).toBe(true);
+    expect(checkbox.dataset.state).toBe('indeterminate');
+    expect(checkbox.closest('label')!.textContent).toBe('Select all');
+    const radio = $<HTMLInputElement>('input[type="radio"]');
+    expect(radio.checked).toBe(true);
+    expect(radio.dataset.state).toBe('checked');
+  });
+});

@@ -21,7 +21,6 @@ const PENDING = [
   'components/panes/PanesView.tsx',
   'components/panes/TerminalView.tsx',
   'components/common/FontPicker.tsx',
-  'components/common/Switch.tsx',
 ];
 // 组件层与规范页本身可以写按钮配方
 const OWNERS = ['components/ui/', 'design/'];
