@@ -281,7 +281,11 @@ export async function startDaemonServer(
           severity: info.exitCode && info.exitCode !== 0 ? 'error' : 'warning',
           title: `Pane exited unexpectedly: ${info.paneName}`,
           message: `Pane "${info.paneName}" exited with code ${info.exitCode ?? 'unknown'}.${
-            info.autoRestart ? ` Auto-restarting (attempt #${info.restartCount + 1}).` : ''
+            info.autoRestart
+              ? ` Auto-restarting (attempt #${info.restartCount + 1}).`
+              : info.autoRestartSuspended
+                ? ` Auto-restart stopped after ${info.quickExitCount} quick exits in a row; fix the cause, then start the pane manually.`
+                : ''
           }`,
           paneId: info.paneId,
         });

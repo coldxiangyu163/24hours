@@ -728,3 +728,69 @@ setInterval(() => {}, 1000);
     }
   });
 });
+
+describe('Auto-restart after quick exits', () => {
+  it('stops auto-restarting after five quick exits in a row and says so in the alert', async () => {
+    const dataDir = makeTempDir('24h-quick-exit-');
+    const repoDir = initTempGitRepo();
+    const launchLog = join(dataDir, 'launches.log');
+    const crashScript = join(dataDir, 'crash.mjs');
+    writeFileSync(
+      crashScript,
+      `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(launchLog)}, 'launch\\n', 'utf8');
+process.exit(1);
+`,
+      'utf8',
+    );
+    chmodSync(crashScript, 0o755);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      restartBackoffBaseMs: 10,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Quick Exit WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'Crasher',
+          role: 'dev',
+          adapterId: 'shell',
+          command: crashScript,
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart: true,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = ws.panes[0]!;
+    daemon.ptyManager.startPane(ws.id, pane.id);
+
+    const exitAlerts = await waitFor(
+      () => daemon.store.listAlerts(ws.id).filter((alert) => alert.kind === 'pane_exited'),
+      (alerts) => alerts.some((alert) => alert.message.includes('Auto-restart stopped')),
+      10_000,
+    );
+    const countLaunches = () => readFileSync(launchLog, 'utf8').trim().split('\n').length;
+    expect(countLaunches()).toBe(5);
+    expect(exitAlerts).toHaveLength(5);
+    expect(exitAlerts.find((alert) => alert.message.includes('Auto-restart stopped'))?.message).toContain(
+      'after 5 quick exits in a row',
+    );
+
+    // No further launches once suspended
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(countLaunches()).toBe(5);
+  });
+});

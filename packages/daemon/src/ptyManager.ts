@@ -256,6 +256,10 @@ const PANE_SIZE_SAVE_DELAY_MS = 1_000;
 const DEFAULT_SILENCE_IDLE_MS = 3_000;
 const DEFAULT_STALL_CHECK_INTERVAL_MS = 5_000;
 const DEFAULT_RESTART_BACKOFF_BASE_MS = 1_000;
+// An exit this soon after launch counts as a quick exit. A launch that fails the same way every time
+// (bad arguments, a session that can't be resumed) would otherwise auto-restart forever.
+const AUTO_RESTART_QUICK_EXIT_MS = 15_000;
+const AUTO_RESTART_MAX_QUICK_EXITS = 5;
 const EXPLICIT_STATUS_GRACE_MS = 400;
 const DRAFT_STATUS_THROTTLE_MS = 1_000;
 const SESSION_LOG_CAPTURE_INTERVAL_MS = 1_500;
@@ -364,6 +368,8 @@ interface PaneSession {
   manualStop: boolean;
   removing?: boolean;
   hasLaunchedBefore: boolean;
+  /** Consecutive exits within AUTO_RESTART_QUICK_EXIT_MS of launch; reset by any longer run. */
+  quickExitStreak: number;
   lastLaunch?: { seq: number; cwd: string };
   launchedConfigSignature?: string;
   worktreePath: string | null;
@@ -424,7 +430,11 @@ export interface PtyManagerCallbacks {
     paneId: string;
     paneName: string;
     exitCode: number | null;
+    /** True when this exit schedules an automatic restart. */
     autoRestart: boolean;
+    /** True when the pane has auto-restart on but it was stopped after too many quick exits in a row. */
+    autoRestartSuspended: boolean;
+    quickExitCount: number;
     restartCount: number;
   }) => void;
   onStalled?: (info: {
@@ -806,6 +816,7 @@ export class PtyManager {
         seq: 0,
         manualStop: false,
         hasLaunchedBefore: false,
+        quickExitStreak: 0,
         worktreePath: null,
         lastExplicitStatusAtMs: 0,
         explicitActivitySeq: 0,
@@ -2882,13 +2893,19 @@ export class PtyManager {
     const pane = this.store.getPane(session.paneId);
     if (!pane) return;
 
-    const autoRestart = pane.autoRestart;
+    const startedAtMs = session.state.startedAt ? Date.parse(session.state.startedAt) : Number.NaN;
+    const quickExit = Number.isFinite(startedAtMs) && Date.now() - startedAtMs < AUTO_RESTART_QUICK_EXIT_MS;
+    session.quickExitStreak = quickExit ? session.quickExitStreak + 1 : 0;
+    const autoRestartSuspended = pane.autoRestart && session.quickExitStreak >= AUTO_RESTART_MAX_QUICK_EXITS;
+    const autoRestart = pane.autoRestart && !autoRestartSuspended;
     this.callbacks.onUnexpectedExit?.({
       workspaceId: session.workspaceId,
       paneId: session.paneId,
       paneName: pane.name,
       exitCode,
       autoRestart,
+      autoRestartSuspended,
+      quickExitCount: session.quickExitStreak,
       restartCount: session.state.restartCount,
     });
 
