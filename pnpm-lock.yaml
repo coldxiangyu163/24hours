@@ -41,6 +41,13 @@ importers:
       '@24hours/shared':
         specifier: workspace:*
         version: link:../shared
+      semver:
+        specifier: ^7.8.6
+        version: 7.8.6
+    devDependencies:
+      '@types/semver':
+        specifier: ^7.8.0
+        version: 7.8.0
 
   packages/daemon:
     dependencies:

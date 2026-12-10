@@ -333,6 +333,15 @@ export function isPackagedOrEphemeralPath(
   return false;
 }
 
+export function isSourceCliCheckout(entryPath: string = resolveBuiltCliEntry()): boolean {
+  const entry = safeRealpath(entryPath);
+  if (isPackagedOrEphemeralPath(entry)) return false;
+  const cliRoot = resolve(dirname(entry), '..');
+  return basename(cliRoot) === 'cli' && basename(dirname(cliRoot)) === 'packages' &&
+    existsSync(join(cliRoot, 'src', 'index.ts')) &&
+    existsSync(resolve(cliRoot, '..', '..', 'pnpm-workspace.yaml'));
+}
+
 export function resolveSkillDir(options: ResolveSkillDirOptions = {}): string {
   const candidates: string[] = [];
   const seen = new Set<string>();
@@ -393,9 +402,11 @@ function filesHaveIdenticalBytes(pathA: string, pathB: string): boolean {
   }
 }
 
+const DURABLE_CLI_DEPENDENCIES = ['@24hours/shared', 'semver'] as const;
+
 /**
  * Syncs a self-contained copy of the packaged/ephemeral CLI runtime (`package.json`, `dist/`,
- * `node_modules/@24hours/shared`, `skills/24hours/`) into persistent `<dataDir>/cli/` so global
+ * `node_modules/`, `skills/24hours/`) into persistent `<dataDir>/cli/` so global
  * `24h` shims remain functional even after an AppImage exits and unmounts.
  */
 export function syncDurableCliRuntime(
@@ -431,13 +442,15 @@ export function syncDurableCliRuntime(
     cpSync(resolvedEntry, durableEntryPath, { force: true });
   }
 
-  // 3. node_modules/@24hours/shared
-  const sourceShared = join(sourceCliRoot, 'node_modules', '@24hours', 'shared');
-  const destShared = join(durableCliRoot, 'node_modules', '@24hours', 'shared');
-  if (safeIsDirectory(sourceShared)) {
-    rmSync(destShared, { recursive: true, force: true });
-    mkdirSync(dirname(destShared), { recursive: true });
-    cpSync(sourceShared, destShared, { recursive: true, force: true });
+  // 3. Runtime dependencies
+  for (const dependency of DURABLE_CLI_DEPENDENCIES) {
+    const source = join(sourceCliRoot, 'node_modules', dependency);
+    const destination = join(durableCliRoot, 'node_modules', dependency);
+    if (safeIsDirectory(source)) {
+      rmSync(destination, { recursive: true, force: true });
+      mkdirSync(dirname(destination), { recursive: true });
+      cpSync(source, destination, { recursive: true, force: true });
+    }
   }
 
   // 4. skills/24hours
@@ -480,11 +493,13 @@ function isDurableCliRuntimeUpToDate(
     return false;
   }
 
-  const sourceShared = join(sourceCliRoot, 'node_modules', '@24hours', 'shared');
-  if (safeIsDirectory(sourceShared)) {
-    const destShared = join(durableCliRoot, 'node_modules', '@24hours', 'shared');
-    if (!safeIsDirectory(destShared) || !directoriesHaveIdenticalContent(sourceShared, destShared)) {
-      return false;
+  for (const dependency of DURABLE_CLI_DEPENDENCIES) {
+    const source = join(sourceCliRoot, 'node_modules', dependency);
+    if (safeIsDirectory(source)) {
+      const destination = join(durableCliRoot, 'node_modules', dependency);
+      if (!safeIsDirectory(destination) || !directoriesHaveIdenticalContent(source, destination)) {
+        return false;
+      }
     }
   }
 

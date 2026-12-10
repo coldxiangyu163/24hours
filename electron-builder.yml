@@ -45,6 +45,10 @@ files:
       - 'dist/**/*'
       - '!**/*.map'
       - '!**/*.d.ts'
+  - from: packages/cli/node_modules/semver
+    to: node_modules/semver
+    filter:
+      - '**/*'
   - from: packages/daemon/node_modules/@xterm/headless
     to: node_modules/@xterm/headless
     filter:
@@ -78,7 +82,7 @@ asarUnpack:
   - '**/*.node'
   - 'packages/cli/dist/**/*'
 
-# Bundle standalone `24h` CLI + its `@24hours/shared` runtime in resources/cli/
+# Bundle standalone `24h` CLI + its runtime dependencies in resources/cli/
 # so both ELECTRON_RUN_AS_NODE=1 and plain Node shims work on Linux, macOS, and Windows.
 extraResources:
   - from: packages/cli
@@ -95,6 +99,10 @@ extraResources:
       - 'dist/**/*'
       - '!**/*.map'
       - '!**/*.d.ts'
+  - from: packages/cli/node_modules/semver
+    to: cli/node_modules/semver
+    filter:
+      - '**/*'
   - from: skills/24hours
     to: cli/skills/24hours
     filter:

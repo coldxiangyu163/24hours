@@ -69,6 +69,13 @@ const COMMAND_VALUE_FLAGS = new Set([
   '--since',
 ]);
 
+const UPDATE_VALUE_FLAGS: Readonly<Record<string, true>> = {
+  '--version': true,
+  '--repo': true,
+  '--format': true,
+  '--install-dir': true,
+};
+
 const COMMAND_MULTI_VALUE_FLAGS = new Set([
   '--label',
   '--target',
@@ -93,6 +100,8 @@ const COMMAND_BOOLEAN_FLAGS = new Set([
   '--auto-start',
   '--copy',
   '--dry-run',
+  '--check',
+  '--no-verify',
   '--yes',
   '--enable',
   '--disable',
@@ -185,6 +194,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
       continue;
     }
 
+    const isUpdateCommand = positionals[0] === 'update';
     if (raw === '--json') {
       globals.json = true;
       continue;
@@ -193,7 +203,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
       globals.help = true;
       continue;
     }
-    if (raw === '--version' || raw === '-v') {
+    if (raw === '-v' || (raw === '--version' && !isUpdateCommand)) {
       globals.version = true;
       continue;
     }
@@ -212,7 +222,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
         globals[globalKey] = val;
         continue;
       }
-      if (COMMAND_VALUE_FLAGS.has(flag)) {
+      if (COMMAND_VALUE_FLAGS.has(flag) || (isUpdateCommand && UPDATE_VALUE_FLAGS[flag] === true)) {
         setOption(options, flag, val);
         continue;
       }
@@ -236,9 +246,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
       continue;
     }
 
-    if (COMMAND_VALUE_FLAGS.has(normalized)) {
+    const isUpdateValue = isUpdateCommand && UPDATE_VALUE_FLAGS[normalized] === true;
+    if (COMMAND_VALUE_FLAGS.has(normalized) || isUpdateValue) {
       const next = argv[i + 1];
-      if (next === undefined) {
+      if (next === undefined || (isUpdateValue && next.startsWith('-'))) {
         throw new CliUsageError(`Option ${raw} requires a value.`);
       }
       setOption(options, normalized, next);

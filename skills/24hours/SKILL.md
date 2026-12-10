@@ -139,6 +139,22 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h webhooks test <id\|name>` | Send a synthetic test notification and report HTTP status & latency |
 | `24h --skill` / `24h skill [show\|path\|install]` | Print, locate, or install this Agent Skill (`--target`, `--copy`, `--force`, `--dry-run`; defaults to `copy` in packaged builds and `symlink` in source checkouts) |
 | `24h install-bin [--dir <dir>] [--force] [--dry-run]` | Install `24h` CLI into `~/.local/bin/24h` (routes packaged/Electron builds via the stable `<dataDir>/bin/24h` shim with `ELECTRON_RUN_AS_NODE=1`) |
+| `24h update --check [--version <ver\|latest>] [--repo <owner/repo>] [--format <fmt>] [--json]` | Check GitHub Releases and compare versions without a daemon or downloading an installer |
+| `24h update [--version <ver\|latest>] [--repo <owner/repo>] [--format <fmt>] [--install-dir <dir>] [--dry-run] [--no-verify] [--json]` | Download a SHA-256-verified release, atomically install a Linux AppImage, or show manual installer steps |
+
+### Check and install release updates
+
+`24h update` operates without the daemon. Use `--check` for release metadata and `--dry-run` for a network-free plan. A dry run of `latest` uses version/tag placeholders. The `--version` flag after `update` selects the target release, while top-level `24h --version` prints the current version. The default `latest` installs only a newer version; an explicit version selects that release.
+
+```bash
+24h update --check --json
+24h update --version v0.1.0 --format AppImage --dry-run
+24h update --format deb
+```
+
+Formats and default destinations follow `scripts/install.sh` and `scripts/install.ps1`: Linux AppImage (default, `~/.local/bin`) or deb, macOS dmg (default) or zip, Windows x64 exe/NSIS (default) or zip (all other formats default to `~/Downloads`). Command options override the corresponding `TWENTYFOUR_REPO`, `TWENTYFOUR_VERSION`, `TWENTYFOUR_FORMAT` and `TWENTYFOUR_INSTALL_DIR` variables. Set `TWENTYFOUR_INSTALL_OS` and `TWENTYFOUR_INSTALL_ARCH` to override the detected OS and architecture. The default repo is `coldxiangyu163/24hours`.
+
+The command requires the matching `SHA256SUMS.txt` hash unless the user explicitly passes `--no-verify`. AppImage installation updates the `24hours` symlink atomically and refuses to replace a regular file. Other formats are downloaded with manual installation instructions, including the macOS `xattr -cr "/Applications/24hours.app"` unlock hint. Source checkouts permit previews and use `git pull && pnpm build` for upgrades. `--check` and `--dry-run` are separate modes.
 
 ### Delete a task
 

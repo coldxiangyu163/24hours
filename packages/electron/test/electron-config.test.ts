@@ -1330,12 +1330,14 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
 
     // app.asar node_modules maps @24hours/cli so embedded @24hours/daemon resolves @24hours/cli/install
     expect(builderYaml).toMatch(/from:\s+packages\/cli\r?\n\s+to:\s+node_modules\/@24hours\/cli/);
+    expect(builderYaml).toMatch(/from:\s+packages\/cli\/node_modules\/semver\r?\n\s+to:\s+node_modules\/semver/);
 
     // extraResources ships standalone CLI + @24hours/shared + canonical skills/24hours/SKILL.md
     expect(builderYaml).toMatch(/from:\s+packages\/cli\r?\n\s+to:\s+cli/);
     expect(builderYaml).toMatch(
       /from:\s+packages\/shared\r?\n\s+to:\s+cli\/node_modules\/@24hours\/shared/,
     );
+    expect(builderYaml).toMatch(/from:\s+packages\/cli\/node_modules\/semver\r?\n\s+to:\s+cli\/node_modules\/semver/);
     expect(builderYaml).toMatch(/from:\s+skills\/24hours\r?\n\s+to:\s+cli\/skills\/24hours/);
     expect(builderYaml).toMatch(
       /from:\s+packages\/renderer\/public\/licenses\r?\n\s+to:\s+licenses/,
