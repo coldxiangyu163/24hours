@@ -3,7 +3,6 @@ import { existsSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import {
   DEFAULT_PATROL_TIMEOUT_MS,
-  getPatrolStarterPreset,
   type Alert,
   type PatrolConfig,
   type PatrolRun,
@@ -17,9 +16,6 @@ import type { DaemonStore } from './store.js';
 
 // Node timers accept at most a signed 32-bit millisecond delay.
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
-
-const GITHUB_ISSUE_RADAR_COMMAND = getPatrolStarterPreset('github-new-issues-radar')?.command;
-const GITHUB_PR_RADAR_COMMAND = getPatrolStarterPreset('github-new-prs-radar')?.command;
 
 export interface PatrolEngineCallbacks {
   onPatrolRun?: (workspaceId: string, run: PatrolRun) => void;
@@ -399,25 +395,6 @@ export class PatrolEngine {
     return { ok: true, output: summary, exitCode: 0 };
   }
 
-  private getRadarChanges(patrol: PatrolConfig, output: string) {
-    if (patrol.kind !== 'issue_poll' || !patrol.command || !output) return undefined;
-    const prRadar = patrol.command === GITHUB_PR_RADAR_COMMAND;
-    if (!prRadar && patrol.command !== GITHUB_ISSUE_RADAR_COMMAND) return undefined;
-
-    // Use the preset rows for display and track URL and revision across successful polls.
-    const rows = output.split(/\r?\n/).flatMap((line) => {
-      const url = / \((https?:\/\/[^\s)]+)\)$/.exec(line)?.[1];
-      const revision = prRadar ? /^#\d+ @([0-9a-f]{7}) /.exec(line)?.[1] : '';
-      return url && revision !== undefined ? [{ url, revision, line }] : [];
-    });
-    const seen = this.store.getPatrolRadarItems(patrol.id, rows.map(({ url }) => url));
-    const changed = rows.filter(({ url, revision }) => seen.get(url) !== revision);
-    return {
-      items: changed.map(({ url, revision }): [string, string] => [url, revision]),
-      output: changed.map(({ line }) => line).join('\n'),
-    };
-  }
-
   /**
    * Executes one patrol tick with quiet-by-default SHA-256 output-hash deduplication.
    * Empty or unchanged output records `outcome: 'quiet'` with ZERO agent wake and ZERO tasks.
@@ -589,9 +566,7 @@ export class PatrolEngine {
         return run;
       }
 
-      const output = probe.output.trim();
-      const radarChanges = this.getRadarChanges(patrol, output);
-      const normalizedOutput = radarChanges?.output ?? output;
+      const normalizedOutput = probe.output.trim();
 
       // Empty output => quiet (0 tokens, no wake)
       if (normalizedOutput.length === 0 && !probe.hasNonEmptyOutput) {
@@ -613,9 +588,7 @@ export class PatrolEngine {
         return run;
       }
 
-      const outputHash = probe.outputHash ?? sha256(
-        radarChanges ? JSON.stringify(radarChanges.items) : normalizedOutput,
-      );
+      const outputHash = probe.outputHash ?? sha256(normalizedOutput);
       const outputSnippet = normalizedOutput.slice(0, 1000);
 
       // Unchanged output hash => quiet (0 tokens, no wake)
@@ -648,7 +621,6 @@ export class PatrolEngine {
           lastOutcome: 'quiet',
           lastOutputHash: outputHash,
         });
-        if (radarChanges) this.store.updatePatrolRadarItems(patrolId, radarChanges.items);
         this.callbacks.onPatrolRun?.(workspaceId, run);
         return run;
       }
@@ -740,7 +712,6 @@ export class PatrolEngine {
         lastOutcome: 'triggered',
         lastOutputHash: outputHash,
       });
-      if (radarChanges) this.store.updatePatrolRadarItems(patrolId, radarChanges.items);
 
       this.callbacks.onPatrolRun?.(workspaceId, run);
       return run;

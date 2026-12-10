@@ -160,7 +160,7 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
       );
       expect(host.querySelector<HTMLSelectElement>('#patrol-kind-select')?.value).toBe('issue_poll');
       expect(host.querySelector<HTMLInputElement>('#patrol-command-input')?.value).toContain(
-        'gh issue list --label agent-ready --search sort:created-desc --state open --json number,title,url --template ',
+        'gh issue list --label agent-ready --state open --limit 100 --json number,title,url --template ',
       );
       expect(host.querySelector<HTMLInputElement>('#patrol-interval-input')?.value).toBe('300');
 
@@ -178,8 +178,8 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
 
       expect(host.querySelectorAll('[data-testid^="patrol-preset-"]')).toHaveLength(9);
       const presets = [
-        ['github-new-issues-radar', 'githubIssueRadar', 'gh issue list --state open', false],
-        ['github-new-prs-radar', 'githubPrRadar', 'gh pr list --state open', false],
+        ['github-new-issues-radar', 'githubIssueRadar', 'gh issue list', false],
+        ['github-new-prs-radar', 'githubPrRadar', 'gh pr list', false],
         ['github-pr-review-poll', 'githubPrReview', 'gh pr list --label agent-review', true],
       ] as const;
       for (const [id, key, command, wakes] of presets) {
@@ -190,7 +190,9 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
           translate(locale, `patrols.modal.preset.${key}.label`),
         );
         expect(host.querySelector<HTMLSelectElement>('#patrol-kind-select')?.value).toBe('issue_poll');
-        expect(host.querySelector<HTMLInputElement>('#patrol-command-input')?.value).toContain(command);
+        expect(host.querySelector<HTMLInputElement>('#patrol-command-input')?.value).toContain(
+          `${command} --state open --limit 100`,
+        );
         expect(host.querySelector('#patrol-create-task-switch')?.getAttribute('aria-checked')).toBe(String(wakes));
         expect(host.querySelector('#patrol-wake-switch')?.getAttribute('aria-checked')).toBe(String(wakes));
         const prompt = host.querySelector<HTMLTextAreaElement>('#patrol-prompt-textarea')!;

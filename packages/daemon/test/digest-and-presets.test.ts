@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   API_ROUTES,
   PATROL_STARTER_PRESETS,
@@ -13,7 +13,6 @@ import {
 } from '@24hours/shared';
 import { openDaemonDatabase } from '../src/db.js';
 import { buildWorkspaceDigest } from '../src/digest.js';
-import * as execUtil from '../src/execUtil.js';
 import { startDaemonServer, type DaemonServerHandle } from '../src/server.js';
 import { DaemonStore } from '../src/store.js';
 import { WebhookNotifier, computeWebhookSignature } from '../src/webhookNotifier.js';
@@ -39,10 +38,10 @@ afterEach(async () => {
 describe('0-Token open-source patrol presets', () => {
   it('defines portable GitHub and CI presets passing patrol validation', () => {
     const githubPresets = [
-      ['github-issue-label-poll', 'issue list --label agent-ready --search sort:created-desc', 'number,title,url', true],
+      ['github-issue-label-poll', 'issue list --label agent-ready', 'number,title,url', true],
       ['github-new-issues-radar', 'issue list', 'number,title,url', false],
       ['github-new-prs-radar', 'pr list', 'number,title,isDraft,headRefOid,url', false],
-      ['github-pr-review-poll', 'pr list --label agent-review --search sort:created-desc', 'number,title,isDraft,headRefOid,url', true],
+      ['github-pr-review-poll', 'pr list --label agent-review', 'number,title,isDraft,headRefOid,url', true],
     ] as const;
     for (const [id, command, fields, wakes] of githubPresets) {
       const preset = PATROL_STARTER_PRESETS.find((p) => p.id === id);
@@ -51,9 +50,9 @@ describe('0-Token open-source patrol presets', () => {
         createTaskOnTrigger: wakes,
         wakePaneOnTrigger: wakes,
       });
-      expect(preset?.command).toContain(`gh ${command} --state open --json ${fields} --template `);
+      expect(preset?.command).toContain(`gh ${command} --state open --limit 100 --json ${fields} --template `);
       expect(preset?.command).toMatch(/^[^"\\$`%]+ --template "[^"\\$`%]+"$/);
-      expect(preset?.command).not.toMatch(/updatedAt|\blabels\b/);
+      expect(preset?.command).not.toMatch(/--search\b|updatedAt|\blabels\b/);
     }
 
     const ciPreset = PATROL_STARTER_PRESETS.find((p) => p.id === 'ci-failure-watch');
@@ -79,51 +78,6 @@ describe('0-Token open-source patrol presets', () => {
       });
       expect(check.ok, check.ok ? '' : `${preset.id}: ${check.errors.join('; ')}`).toBe(true);
     }
-  });
-
-  it('alerts on new PRs and commits without waking a pane or creating a task', async () => {
-    const dataDir = createTempDir('24h-pr-radar-');
-    const daemon = await startDaemonServer({
-      port: 0,
-      dataDir,
-      dbPath: ':memory:',
-      enablePatrolScheduler: false,
-    });
-    handles.push(daemon);
-    const workspace = daemon.store.createWorkspace({ name: 'PR Radar', repoPath: dataDir });
-    const preset = PATROL_STARTER_PRESETS.find((p) => p.id === 'github-new-prs-radar')!;
-    const patrol = daemon.store.createPatrol(workspace.id, preset)!;
-    const first = '#12 @abc1234 [draft] First PR (https://github.com/example/repo/pull/12)';
-    const edited = first.replace('[draft] First PR', 'Renamed PR');
-    const pushed = edited.replace('abc1234', 'def5678');
-    const second = '#13 @0123456 Second PR (https://github.com/example/repo/pull/13)';
-    const polls = [
-      ['', undefined],
-      [first, first],
-      [edited, undefined],
-      ['', undefined],
-      [edited, undefined],
-      [`${second}\n${edited}`, second],
-      [`${second}\n${pushed}`, pushed],
-    ] as const;
-    const runShell = vi.spyOn(execUtil, 'runShellCommand');
-    try {
-      for (const [stdout, changed] of polls) {
-        runShell.mockResolvedValueOnce({
-          stdout, stderr: '', combinedTail: stdout, exitCode: 0, timedOut: false, durationMs: 1,
-        });
-        const run = await daemon.patrolEngine.runPatrol(workspace.id, patrol.id);
-        expect(run.outcome).toBe(changed ? 'triggered' : 'quiet');
-        expect(run.outputSnippet).toBe(changed);
-      }
-    } finally {
-      runShell.mockRestore();
-    }
-    expect(daemon.store.listAlerts(workspace.id).map((alert) => alert.message).sort()).toEqual(
-      [first, pushed, second].sort(),
-    );
-    expect(daemon.store.listTasks(workspace.id)).toEqual([]);
-    expect(daemon.store.listHandoffs(workspace.id)).toEqual([]);
   });
 });
 

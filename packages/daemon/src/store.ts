@@ -598,14 +598,6 @@ export class DaemonStore {
     return patrolsAlertsWebhooks.updatePatrolLastRun(this.ctx, patrolId, patch);
   }
 
-  getPatrolRadarItems(patrolId: string, urls: string[]): Map<string, string> {
-    return patrolsAlertsWebhooks.getPatrolRadarItems(this.ctx, patrolId, urls);
-  }
-
-  updatePatrolRadarItems(patrolId: string, items: [url: string, revision: string][]): void {
-    patrolsAlertsWebhooks.updatePatrolRadarItems(this.ctx, patrolId, items);
-  }
-
   deletePatrol(workspaceId: string, patrolId: string): boolean {
     return patrolsAlertsWebhooks.deletePatrol(this.ctx, workspaceId, patrolId);
   }
