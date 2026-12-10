@@ -491,6 +491,69 @@ export function geminiSessionFileExists(
   return false;
 }
 
+/**
+ * Checks whether Codex has saved a rollout for `<sessionId>` under
+ * `<CODEX_HOME|~/.codex>/sessions/<yyyy>/<mm>/<dd>/rollout-<timestamp>-<sessionId>.jsonl`.
+ * Codex prints its session ID as soon as it starts, but the rollout may never be written (e.g. a session
+ * that never got a message); `codex resume <id>` then exits with "No saved session found".
+ */
+export function codexSessionFileExists(
+  sessionId: string,
+  options: { env?: NodeJS.ProcessEnv; homeDir?: string } = {},
+): boolean {
+  const trimmed = sessionId.trim().toLowerCase();
+  if (!trimmed) return false;
+  const env = options.env ?? process.env;
+  const codexHome = env.CODEX_HOME?.trim() || join(options.homeDir ?? homedir(), '.codex');
+  const suffix = `-${trimmed}.jsonl`;
+  const listSubdirs = (dir: string): string[] => {
+    try {
+      return readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => join(dir, entry.name));
+    } catch {
+      return [];
+    }
+  };
+
+  for (const yearDir of listSubdirs(join(codexHome, 'sessions'))) {
+    for (const monthDir of listSubdirs(yearDir)) {
+      for (const dayDir of listSubdirs(monthDir)) {
+        let files: string[];
+        try {
+          files = readdirSync(dayDir);
+        } catch {
+          continue;
+        }
+        for (const file of files) {
+          if (!file.toLowerCase().endsWith(suffix)) continue;
+          try {
+            if (statSync(join(dayDir, file)).size > 0) return true;
+          } catch {
+            // ignore transient races
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a session ID captured from a `captured_id` adapter's output can still be resumed.
+ * Codex is checked on disk; adapters whose session store is not known here (opencode) are trusted as captured.
+ */
+export function isCapturedSessionResumable(
+  adapterId: string,
+  sessionId: string,
+  options: { env?: NodeJS.ProcessEnv; homeDir?: string } = {},
+): boolean {
+  if (adapterId === 'codex') {
+    return codexSessionFileExists(sessionId, options);
+  }
+  return true;
+}
+
 export function hasExplicitUuidSessionOnDisk(
   adapterId: string,
   sessionId: string,

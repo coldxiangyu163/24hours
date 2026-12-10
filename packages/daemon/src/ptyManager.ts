@@ -128,6 +128,7 @@ import {
   hasExplicitUuidSessionOnDisk,
   hasSavedSessionFiles,
   isCanonicalPathInsideOrEqual,
+  isCapturedSessionResumable,
   isEphemeralTaskWorktreePath,
   isPathInsideOrEqual,
   mergeEnvWithPrependedPath,
@@ -223,6 +224,7 @@ export { EraseSavedLinesFilter, ScrollbackBuffer } from './pty/scrollback.js';
 
 export {
   claudeSessionFileExists,
+  codexSessionFileExists,
   computePaneStartupConfigSignature,
   ensureClaudeScopedHookSettings,
   ensureCliShim,
@@ -235,6 +237,7 @@ export {
   hasExplicitUuidSessionOnDisk,
   hasSavedSessionFiles,
   injectGitHooksPathEnv,
+  isCapturedSessionResumable,
   mergeEnvWithPrependedPath,
   resolveDarwinLsofExecutable,
   resolveDefaultCliEntryPath,
@@ -1670,11 +1673,17 @@ export class PtyManager {
       case 'captured_id': {
         if (shouldResume) {
           if (pane.sessionId) {
-            sessionId = pane.sessionId;
-            if (preset.resumePlacement === 'subcommand') {
-              subcommandResumeArgs.push('resume', pane.sessionId);
-            } else if (preset.resumeByIdFlag) {
-              flagResumeArgs.push(preset.resumeByIdFlag, pane.sessionId);
+            // A captured ID whose session was never saved can't be resumed. Launch fresh rather than falling
+            // back to the shared `resume --last` / `-c`, which would attach to an unrelated session in this cwd.
+            const resumable =
+              options.persistedSessionExists ?? isCapturedSessionResumable(pane.adapterId, pane.sessionId);
+            if (resumable) {
+              sessionId = pane.sessionId;
+              if (preset.resumePlacement === 'subcommand') {
+                subcommandResumeArgs.push('resume', pane.sessionId);
+              } else if (preset.resumeByIdFlag) {
+                flagResumeArgs.push(preset.resumeByIdFlag, pane.sessionId);
+              }
             }
           } else if (!hasSiblingInSameCwd && preset.resumeArgs?.length) {
             if (preset.resumePlacement === 'subcommand') {
@@ -2069,8 +2078,9 @@ export class PtyManager {
           pane.sessionId && hasExplicitUuidSessionOnDisk(pane.adapterId, pane.sessionId),
         );
       case 'log_capture':
-      case 'captured_id':
         return Boolean(pane.sessionId);
+      case 'captured_id':
+        return Boolean(pane.sessionId && isCapturedSessionResumable(pane.adapterId, pane.sessionId));
       default:
         return false;
     }
@@ -2170,6 +2180,20 @@ export class PtyManager {
       return { ...session.state };
     }
 
+    // A captured session ID that was never saved (codex prints its ID at startup, but may not save that session)
+    // can't be resumed.
+    // Drop it so this launch starts fresh and the new session's ID gets captured; skip resuming altogether,
+    // since the shared `resume --last` fallback would attach to an unrelated session.
+    let droppedUnsavedSession = false;
+    if (
+      preset?.sessionIsolationMode === 'captured_id' &&
+      pane.sessionId &&
+      !isCapturedSessionResumable(pane.adapterId, pane.sessionId)
+    ) {
+      pane = this.store.setPaneSessionId(pane.id, null) ?? { ...pane, sessionId: undefined };
+      droppedUnsavedSession = true;
+    }
+
     const cwd = this.resolveEffectiveStartCwd(pane, session, 'start');
 
     if (session.restartTimer) {
@@ -2180,7 +2204,9 @@ export class PtyManager {
 
     const hasSiblingInSameCwd = this.hasSiblingPaneInSameCwd(pane, cwd);
     const hasPersisted = this.hasPersistedPaneSession(pane);
-    const shouldResume = options.resume ?? (session.hasLaunchedBefore || hasPersisted);
+    const shouldResume = droppedUnsavedSession
+      ? false
+      : (options.resume ?? (session.hasLaunchedBefore || hasPersisted));
     const spawnSpec = this.resolveSpawnSpecForPane(
       pane,
       hasSiblingInSameCwd ? { resume: shouldResume, hasSiblingInSameCwd: true } : { resume: shouldResume },

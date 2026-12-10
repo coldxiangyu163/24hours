@@ -18,10 +18,12 @@ import {
   LATEST_SCHEMA_VERSION,
   PtyManager,
   claudeSessionFileExists,
+  codexSessionFileExists,
   extractAgyConversationIdFromLog,
   extractCapturedSessionIdFromOutput,
   geminiSessionFileExists,
   hasSavedSessionFiles,
+  isCapturedSessionResumable,
   listSchemaMigrations,
   openDaemonDatabase,
   resolvePaneLogFilePath,
@@ -106,7 +108,7 @@ describe('Per-pane session isolation helpers & DB migration v6', () => {
     ).toBe('ses_abc123456789');
   });
 
-  it('detects saved session files across flat and nested session dirs, claude projects, and gemini chats', () => {
+  it('detects saved session files across flat and nested session dirs, claude projects, gemini chats, and codex rollouts', () => {
     const dir = makeTempDir('24h-session-files-');
     expect(hasSavedSessionFiles(dir)).toBe(false);
 
@@ -142,6 +144,24 @@ describe('Per-pane session isolation helpers & DB migration v6', () => {
     mkdirSync(geminiChats, { recursive: true });
     writeFileSync(join(geminiChats, 'session-2026-11-27-12345678.json'), '{}', 'utf8');
     expect(geminiSessionFileExists(geminiUuid, { homeDir: fakeHome })).toBe(true);
+
+    // Codex rollout lookup under <CODEX_HOME>/sessions/<yyyy>/<mm>/<dd>/: a printed ID with no (or an empty)
+    // rollout is not resumable
+    const fakeCodexHome = makeTempDir('24h-fake-codex-');
+    const codexEnv = { env: { CODEX_HOME: fakeCodexHome } };
+    const codexUuid = '01a25f38-86d8-7132-9dfd-6db53e882af4';
+    expect(codexSessionFileExists(codexUuid, codexEnv)).toBe(false);
+    const codexDay = join(fakeCodexHome, 'sessions', '2026', '12', '10');
+    mkdirSync(codexDay, { recursive: true });
+    const rollout = join(codexDay, `rollout-2026-12-10T10-00-00-${codexUuid}.jsonl`);
+    writeFileSync(rollout, '', 'utf8');
+    expect(codexSessionFileExists(codexUuid, codexEnv)).toBe(false);
+    writeFileSync(rollout, '{"type":"session_meta"}\n', 'utf8');
+    expect(codexSessionFileExists(codexUuid.toUpperCase(), codexEnv)).toBe(true);
+    expect(isCapturedSessionResumable('codex', codexUuid, codexEnv)).toBe(true);
+    expect(isCapturedSessionResumable('codex', '01a25f38-0000-7000-8000-000000000000', codexEnv)).toBe(false);
+    // Adapters whose session store is unknown keep trusting the captured ID
+    expect(isCapturedSessionResumable('opencode', 'ses_9876543210')).toBe(true);
   });
 
   it('persists pane session_id via SQLite v6 without leaking into .24hours/workspace.json and clears it on adapter change', () => {
@@ -302,12 +322,21 @@ describe('Per-pane spawn isolation across all 4 modes', () => {
 
       const codexTargeted = ptyManager.resolveSpawnSpecForPane(
         mkPane({ id: 'pane_codex_1', adapterId: 'codex', sessionId: 'c0de0000-1111-4222-8333-444444444444' }),
-        { resume: true, hasSiblingInSameCwd: true },
+        { resume: true, hasSiblingInSameCwd: true, persistedSessionExists: true },
       );
       expect(codexTargeted.args.slice(0, 2)).toEqual([
         'resume',
         'c0de0000-1111-4222-8333-444444444444',
       ]);
+
+      // A captured ID that was never saved is not resumed, and does not fall back to the shared `resume --last`
+      const codexUnsaved = ptyManager.resolveSpawnSpecForPane(
+        mkPane({ id: 'pane_codex_1', adapterId: 'codex', sessionId: 'c0de0000-1111-4222-8333-444444444444' }),
+        { resume: true, persistedSessionExists: false },
+      );
+      expect(codexUnsaved.args).not.toContain('resume');
+      expect(codexUnsaved.args).not.toContain('--last');
+      expect(codexUnsaved.sessionId).toBeUndefined();
 
       const opencodeBlocked = ptyManager.resolveSpawnSpecForPane(
         mkPane({ id: 'pane_oc_1', adapterId: 'opencode' }),
@@ -617,5 +646,85 @@ setInterval(() => {}, 1000);
     expect(devRes.task.status).toBe('active');
     expect(devRes.task.assignedPaneId).toBe(devPane.id);
     expect(devRes.task.worktreePath).toBeTruthy();
+  });
+});
+
+describe('Unsaved captured sessions', () => {
+  it('drops a codex session ID that was never saved, launches fresh instead of resuming, and captures the new ID', async () => {
+    const dataDir = makeTempDir('24h-codex-unsaved-');
+    const repoDir = initTempGitRepo();
+    const codexHome = makeTempDir('24h-codex-home-');
+    const argsLog = join(dataDir, 'codex-args.jsonl');
+    const unsavedId = '01a25f38-86d8-7132-9dfd-6db53e882af4';
+    const freshId = '01a25f99-0000-7000-8000-000000000001';
+
+    // Fake codex: `resume <id>` fails like the real CLI does for an unsaved session; a fresh launch prints its ID
+    const fakeCodex = join(dataDir, 'fake-codex.mjs');
+    writeFileSync(
+      fakeCodex,
+      `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(argsLog)}, JSON.stringify(args) + '\\n', 'utf8');
+if (args[0] === 'resume' && args[1] && args[1] !== '--last') {
+  process.stdout.write('ERROR: No saved session found with ID ' + args[1] + '\\n');
+  process.exit(1);
+}
+process.stdout.write('OpenAI Codex (fake)\\nsession id: ${freshId}\\n');
+setInterval(() => {}, 1000);
+`,
+      'utf8',
+    );
+    chmodSync(fakeCodex, 0o755);
+
+    const previousCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = codexHome;
+    try {
+      const daemon = await startDaemonServer({
+        port: 0,
+        dataDir,
+        dbPath: ':memory:',
+        enablePatrolScheduler: false,
+        enableAutoStartPanes: false,
+      });
+      handles.push(daemon);
+
+      const ws = daemon.store.createWorkspace({
+        name: 'Codex Unsaved WS',
+        repoPath: repoDir,
+        worktreeEnabled: false,
+        panes: [
+          {
+            name: 'Review',
+            role: 'review',
+            adapterId: 'codex',
+            command: fakeCodex,
+            args: [],
+            permissionScope: 'read-only',
+            autoRestart: false,
+            persistent: true,
+            order: 0,
+          },
+        ],
+      });
+      const pane = ws.panes[0]!;
+      daemon.store.setPaneSessionId(pane.id, unsavedId);
+
+      daemon.ptyManager.startPane(ws.id, pane.id);
+
+      const captured = await waitFor(
+        () => daemon.store.getPane(pane.id)?.sessionId,
+        (id) => id === freshId,
+      );
+      expect(captured).toBe(freshId);
+      const launches = readFileSync(argsLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as string[]);
+      expect(launches).toHaveLength(1);
+      expect(launches[0]).not.toContain('resume');
+      expect(launches[0]).not.toContain(unsavedId);
+      expect(daemon.ptyManager.getPaneState(daemon.store.getPane(pane.id)!).status).not.toBe('exited');
+    } finally {
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
+    }
   });
 });
