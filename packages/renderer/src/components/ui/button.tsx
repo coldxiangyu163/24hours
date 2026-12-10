@@ -21,9 +21,9 @@ const BASE =
 
 // 高 24 / 28 / 32；字号 12 / 13 / 13（13 号汉字笔画在偶数高的框里能上下居中）；图标 12 / 14 / 14
 const SIZE: Record<ButtonSize, string> = {
-  sm: 'h-6 gap-1 rounded-md px-2 text-xs [&_svg]:size-3',
-  md: 'h-7 gap-1.5 rounded-md px-2.5 text-[0.8125rem] [&_svg]:size-3.5',
-  lg: 'h-8 gap-1.5 rounded-lg px-3 text-[0.8125rem] [&_svg]:size-3.5',
+  sm: 'h-6 gap-1 rounded-md px-2 text-12 [&_svg]:size-3',
+  md: 'h-7 gap-1.5 rounded-md px-2.5 text-13 [&_svg]:size-3.5',
+  lg: 'h-8 gap-1.5 rounded-lg px-3 text-13 [&_svg]:size-3.5',
 };
 
 const ICON_ONLY: Record<ButtonSize, string> = {
@@ -41,7 +41,7 @@ const VARIANT: Record<ButtonVariant, string> = {
     'bg-[var(--accent-soft)] text-[var(--accent-fg)] ring-1 ring-inset ring-[var(--accent-border)] enabled:hover:bg-[var(--accent-fg)]/20',
   // 删除、停止这类不可逆或破坏性操作
   danger:
-    'bg-rose-500/10 text-rose-700 ring-1 ring-inset ring-rose-500/30 enabled:hover:bg-rose-500/15 dark:text-rose-300',
+    'bg-[var(--danger-bg)] text-[var(--danger-fg)] ring-1 ring-inset ring-[var(--danger-border)] enabled:hover:bg-[color-mix(in_oklab,var(--danger-dot)_15%,transparent)]',
 };
 
 export function buttonClass(

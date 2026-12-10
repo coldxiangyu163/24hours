@@ -117,7 +117,7 @@ function SwitchDemo() {
 
 // ── 复选框与单选：文档规定用原生元素加这几个类，没有另建组件 ──
 const CHOICE_CLASS = 'focus-ring size-3.5 shrink-0 accent-[var(--accent)]';
-const LABEL_CLASS = 'flex items-center gap-2 text-[0.8125rem] text-[var(--text-primary)]';
+const LABEL_CLASS = 'flex items-center gap-2 text-13 text-[var(--text-primary)]';
 const readAccent = (node: HTMLElement) => `accent-color ${getComputedStyle(node).accentColor}`;
 
 function ChoiceDemo() {
@@ -151,7 +151,7 @@ function ChoiceDemo() {
         <Readout end>{accent}</Readout>
       </Row>
       <div role="radiogroup" aria-label="巡检频率" className="flex flex-wrap items-center gap-3">
-        <span className="w-28 flex-none text-xs text-[var(--text-muted)] max-sm:w-full">单选</span>
+        <span className="w-28 flex-none text-12 text-[var(--text-muted)] max-sm:w-full">单选</span>
         <label className={LABEL_CLASS}>
           <input type="radio" name="design-frequency" className={CHOICE_CLASS} defaultChecked />
           每天

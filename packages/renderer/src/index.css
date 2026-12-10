@@ -3,10 +3,22 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* 13 号与 20 行高成对：控件和设置行的主文字。13 号中文笔画占 12 行，放进 28、32 这类偶数高的框里能上下居中 */
+/* 字号阶梯：text-11 … text-20，字号与行高成对（docs/design-system.md「字号与行高」）。
+   用 rem 写，界面字号档位改的是根字号，阶梯跟着等比缩放。
+   13 号中文笔画占 12 行，放进 28、32 这类偶数高的框里能上下居中，所以控件用 13/20。 */
 @theme {
+  --text-11: 0.6875rem;
+  --text-11--line-height: 1rem;
+  --text-12: 0.75rem;
+  --text-12--line-height: 1rem;
   --text-13: 0.8125rem;
   --text-13--line-height: 1.25rem;
+  --text-14: 0.875rem;
+  --text-14--line-height: 1.25rem;
+  --text-16: 1rem;
+  --text-16--line-height: 1.5rem;
+  --text-20: 1.25rem;
+  --text-20--line-height: 1.75rem;
 }
 
 :root {
@@ -16,7 +28,13 @@
   --z-drawer-bottom: 40;
   --z-sheet-docked: 46;
   --z-overlay: 50;
-  --z-toast: 60;
+  --z-popover: 55;
+  --z-confirm: 60;
+  --z-toast: 70;
+  /* 弹窗与抽屉的遮罩，亮暗主题同值 */
+  --scrim: rgb(0 0 0 / 0.55);
+  /* 缓动曲线（D11）：起步快、收尾缓 */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Resolve derived tokens at each theme boundary, including a settings preview. */
@@ -33,7 +51,27 @@
   --shadow-control: 0 1px 2px 0 rgb(0 0 0 / 0.06), inset 0 0 0 1px var(--border-default);
   --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.045), 0 1px 1px -1px rgb(0 0 0 / 0.03);
   --shadow-card-hover: 0 6px 16px -6px rgb(0 0 0 / 0.11), 0 2px 4px -1px rgb(0 0 0 / 0.045);
+  /* 菜单、气泡、Toast：比可点卡片悬停再强一档，自带 1px 描边，弹层不再另写 border */
+  --shadow-pop: 0 0 0 1px var(--border-default), 0 12px 32px -8px rgb(0 0 0 / 0.16), 0 4px 8px -2px rgb(0 0 0 / 0.06);
   --shadow-accent-btn: inset 0 1px 0 0 rgb(255 255 255 / 0.18), 0 1px 2px 0 rgb(0 0 0 / 0.14);
+  /* 状态色先不随主题取值（D18）：底取 500 的 10%，描边 30%，圆点 500；文字亮色 700，暗色在下面换成 300。
+     与 Tailwind 的 bg-rose-500/10 一样在 oklab 里混色，旧写法换成令牌时外观不变。 */
+  --ok-bg: color-mix(in oklab, var(--color-emerald-500) 10%, transparent);
+  --ok-fg: var(--color-emerald-700);
+  --ok-border: color-mix(in oklab, var(--color-emerald-500) 30%, transparent);
+  --ok-dot: var(--color-emerald-500);
+  --warn-bg: color-mix(in oklab, var(--color-amber-500) 10%, transparent);
+  --warn-fg: var(--color-amber-700);
+  --warn-border: color-mix(in oklab, var(--color-amber-500) 30%, transparent);
+  --warn-dot: var(--color-amber-500);
+  --danger-bg: color-mix(in oklab, var(--color-rose-500) 10%, transparent);
+  --danger-fg: var(--color-rose-700);
+  --danger-border: color-mix(in oklab, var(--color-rose-500) 30%, transparent);
+  --danger-dot: var(--color-rose-500);
+  --info-bg: color-mix(in oklab, var(--color-sky-500) 10%, transparent);
+  --info-fg: var(--color-sky-700);
+  --info-border: color-mix(in oklab, var(--color-sky-500) 30%, transparent);
+  --info-dot: var(--color-sky-500);
 }
 
 :where(.dark),
@@ -52,7 +90,12 @@
   --shadow-control: inset 0 1px 0 0 rgb(255 255 255 / 0.07), inset 0 0 0 1px var(--border-default), 0 1px 2px 0 rgb(0 0 0 / 0.28);
   --shadow-card: inset 0 1px 0 0 rgb(255 255 255 / 0.055), 0 1px 2px 0 rgb(0 0 0 / 0.22);
   --shadow-card-hover: inset 0 1px 0 0 rgb(255 255 255 / 0.085), 0 8px 20px -8px rgb(0 0 0 / 0.48), 0 2px 4px -1px rgb(0 0 0 / 0.24);
+  --shadow-pop: inset 0 1px 0 0 rgb(255 255 255 / 0.1), 0 0 0 1px var(--border-default), 0 16px 36px -10px rgb(0 0 0 / 0.6), 0 4px 10px -2px rgb(0 0 0 / 0.32);
   --shadow-accent-btn: inset 0 1px 0 0 rgb(255 255 255 / 0.16), 0 1px 2px 0 rgb(0 0 0 / 0.35);
+  --ok-fg: var(--color-emerald-300);
+  --warn-fg: var(--color-amber-300);
+  --danger-fg: var(--color-rose-300);
+  --info-fg: var(--color-sky-300);
 }
 
 :where(:root), [data-theme='light'] {
@@ -477,6 +520,15 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+/* 焦点兜底：没写焦点样式的可聚焦元素也有键盘焦点外框。:where() 把优先级压到零，再放进 base 层：
+   不分层的样式不论优先级都压过分层的，放在层外会盖掉组件层、工具层自带的焦点样式（含 focus-visible:outline-none）。 */
+@layer base {
+  :where(:focus-visible) {
+    outline: 2px solid var(--focus-ring-color);
+    outline-offset: 2px;
+  }
+}
+
 /* Unified keyboard focus-ring contract across modals, drawers, and interactive controls */
 .focus-ring:focus-visible {
   outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--accent-fg));
@@ -494,7 +546,7 @@ body,
   .ui-button {
     display: inline-flex;
     transition-property: color, background-color, border-color, box-shadow, filter;
-    transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+    transition-timing-function: var(--ease);
     transition-duration: 150ms;
   }
 }

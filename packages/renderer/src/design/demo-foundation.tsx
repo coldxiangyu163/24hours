@@ -173,7 +173,7 @@ function FontRow({ label, mono, text }: { label: string; mono?: boolean; text: s
   return (
     <Row label={label}>
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <p ref={ref} className={`text-sm text-[var(--text-primary)] ${mono ? 'font-mono-code' : ''}`}>
+        <p ref={ref} className={`text-14 text-[var(--text-primary)] ${mono ? 'font-mono-code' : ''}`}>
           {text}
         </p>
         <Readout>{family}</Readout>
@@ -182,28 +182,24 @@ function FontRow({ label, mono, text }: { label: string; mono?: boolean; text: s
   );
 }
 
-// 字号阶梯令牌待建：样本按 rem 写，随界面字号缩放
+// 字号阶梯：index.css 的 @theme 定义，类名写全 Tailwind 才扫得到；size/leading 是界面字号 13 档（根字号 16）时的设计值
 const TYPE_STEPS = [
-  { size: 11, leading: 16, text: '3.4 MB · 12/48 · v0.1.1 · Count & file size' },
-  { size: 12, leading: 16, text: '说明文字 Caption · 巡检每 30 分钟运行一次' },
-  { size: 13, leading: 20, text: '控件与正文 Controls & body · 创建任务并交给 Advisor' },
-  { size: 14, leading: 20, text: '弹窗标题 Dialog title · 新建巡检' },
-  { size: 16, leading: 24, text: '页面标题 Page title · 任务看板' },
-  { size: 20, leading: 28, text: '大标题 Display · 欢迎使用 24hours' },
+  { name: 'text-11', size: 11, leading: 16, text: '3.4 MB · 12/48 · v0.1.1 · Count & file size' },
+  { name: 'text-12', size: 12, leading: 16, text: '说明文字 Caption · 巡检每 30 分钟运行一次' },
+  { name: 'text-13', size: 13, leading: 20, text: '控件与正文 Controls & body · 创建任务并交给 Advisor' },
+  { name: 'text-14', size: 14, leading: 20, text: '弹窗标题 Dialog title · 新建巡检' },
+  { name: 'text-16', size: 16, leading: 24, text: '页面标题 Page title · 任务看板' },
+  { name: 'text-20', size: 20, leading: 28, text: '大标题 Display · 欢迎使用 24hours' },
 ];
 
-function TypeLine({ size, leading, text }: (typeof TYPE_STEPS)[number]) {
+function TypeLine({ name, size, leading, text }: (typeof TYPE_STEPS)[number]) {
   const [ref, value] = useComputed(readType);
   return (
     <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-      <span className="w-24 flex-none text-xs text-[var(--text-muted)]">
-        {size}/{leading}
+      <span className="w-28 flex-none text-12 text-[var(--text-muted)]">
+        {name} · {size}/{leading}
       </span>
-      <span
-        ref={ref}
-        className="min-w-0 flex-1 basis-80 text-[var(--text-primary)]"
-        style={{ fontSize: `${size / 16}rem`, lineHeight: `${leading / 16}rem` }}
-      >
+      <span ref={ref} className={`min-w-0 flex-1 basis-80 text-[var(--text-primary)] ${name}`}>
         {text}
       </span>
       <Readout end>{value}</Readout>
@@ -215,8 +211,8 @@ function TypeDemo() {
   return (
     <Section
       entry={TYPE}
-      source="src/utils/fonts.ts"
-      note="字体按本机的偏好设置解析，回退栈只在 fonts.ts 写一份。字号阶梯令牌待建：样本按 rem 写，随界面字号缩放，右侧是实际读数；11 号只放数字和短标记，不放中文。"
+      source="src/utils/fonts.ts、src/index.css"
+      note="字体按本机的偏好设置解析，回退栈只在 fonts.ts 写一份。字号阶梯是 index.css @theme 里的 text-11 到 text-20，字号和行高成对，用 rem 写，随界面字号缩放；右侧是实际读数。11 号只放数字和短标记，不放中文。"
     >
       <FontRow label="界面" text="冷静的工作台 Autonomous Engineering Workspace 0123456789" />
       <FontRow mono label="等宽" text="packages/renderer/src/index.css · 416aa81 · 任务 #42 已合并" />
@@ -226,92 +222,115 @@ function TypeDemo() {
         ))}
       </div>
       <Row label="字重">
-        <span className="text-[0.8125rem] font-normal text-[var(--text-primary)]">24hours 工作台 400</span>
-        <span className="text-[0.8125rem] font-medium text-[var(--text-primary)]">24hours 工作台 500</span>
-        <span className="text-[0.8125rem] font-semibold text-[var(--text-primary)]">24hours 工作台 600</span>
+        <span className="text-13 font-normal text-[var(--text-primary)]">24hours 工作台 400</span>
+        <span className="text-13 font-medium text-[var(--text-primary)]">24hours 工作台 500</span>
+        <span className="text-13 font-semibold text-[var(--text-primary)]">24hours 工作台 600</span>
       </Row>
     </Section>
   );
 }
 
 // ── 颜色 ──
+// 字号阶梯（--text-13 这类）也以 --text- 开头，文字色只取字母开头的
 const COLOR_GROUPS = [
   { title: '表面', names: declaredTokens(/^--bg-/) },
-  { title: '文字', names: declaredTokens(/^--text-/) },
+  { title: '文字', names: declaredTokens(/^--text-[a-z]/) },
   { title: '描边', names: declaredTokens(/^--border-/) },
   { title: '强调', names: declaredTokens(/^--accent/) },
 ];
-const COLOR_NAMES = COLOR_GROUPS.flatMap((group) => group.names);
+const SCRIM_GROUP = { title: '遮罩', names: declaredTokens(/^--scrim$/) };
+// 样本的类名写全，Tailwind 才扫得到
+const STATUS_TONES = [
+  {
+    tone: 'ok',
+    hue: 'emerald',
+    text: '任务已合并到 main',
+    className: 'border-[var(--ok-border)] bg-[var(--ok-bg)] text-[var(--ok-fg)]',
+    dot: 'bg-[var(--ok-dot)]',
+  },
+  {
+    tone: 'warn',
+    hue: 'amber',
+    text: '巡检超时，下一轮会自动重试',
+    className: 'border-[var(--warn-border)] bg-[var(--warn-bg)] text-[var(--warn-fg)]',
+    dot: 'bg-[var(--warn-dot)]',
+  },
+  {
+    tone: 'danger',
+    hue: 'rose',
+    text: '合并失败，工作树有未提交的改动',
+    className: 'border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-fg)]',
+    dot: 'bg-[var(--danger-dot)]',
+  },
+  {
+    tone: 'info',
+    hue: 'sky',
+    text: '有新版本可以安装',
+    className: 'border-[var(--info-border)] bg-[var(--info-bg)] text-[var(--info-fg)]',
+    dot: 'bg-[var(--info-dot)]',
+  },
+].map((status) => ({ ...status, names: declaredTokens(new RegExp(`^--${status.tone}-`)) }));
+const COLOR_NAMES = [...COLOR_GROUPS, SCRIM_GROUP, ...STATUS_TONES].flatMap((group) => group.names);
 
 function Swatch({ name, declared }: { name: string; declared: string }) {
-  // 用 color 读出解析后的颜色；令牌本身写的是十六进制时直接显示原值
+  // 用 color 读出解析后的颜色，先在 srgb 里混一次，oklch、oklab 写的令牌也读成 rgb；
+  // 令牌本身写的是十六进制时直接显示原值
   const [ref, resolved] = useComputed(readColor);
   return (
     <Tile name={name} value={declared.startsWith('#') ? declared : resolved}>
       <span
         ref={ref}
         className="block h-12 rounded-lg bg-[var(--bg-surface)] shadow-[inset_0_0_0_1px_var(--border-subtle)]"
-        style={{ backgroundImage: `linear-gradient(var(${name}), var(${name}))`, color: `var(${name})` }}
+        style={{
+          backgroundImage: `linear-gradient(var(${name}), var(${name}))`,
+          color: `color-mix(in srgb, var(${name}) 100%, transparent)`,
+        }}
       />
     </Tile>
   );
 }
 
-// 状态色令牌待建，样本取现在最常见的写法
-const STATUS_SAMPLES = [
-  {
-    role: 'danger · rose',
-    text: '合并失败，工作树有未提交的改动',
-    className: 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300',
-    dot: 'bg-rose-500',
-  },
-  {
-    role: 'warn · amber',
-    text: '巡检超时，下一轮会自动重试',
-    className: 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300',
-    dot: 'bg-amber-500',
-  },
-  {
-    role: 'ok · emerald',
-    text: '任务已合并到 main',
-    className: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
-    dot: 'bg-emerald-500',
-  },
-  {
-    role: 'info · sky',
-    text: '有新版本可以安装',
-    className: 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300',
-    dot: 'bg-sky-500',
-  },
-];
+function SwatchGroup({ title, names, values }: { title: string; names: string[]; values: Record<string, string> }) {
+  return (
+    <div className="flex flex-col gap-4">
+      <GroupTitle>{title}</GroupTitle>
+      <TokenGrid>
+        {names.map((name) => (
+          <Swatch key={name} name={name} declared={values[name] ?? ''} />
+        ))}
+      </TokenGrid>
+    </div>
+  );
+}
 
 function ColorDemo() {
   const values = useRootTokens(COLOR_NAMES);
   return (
     <Section entry={COLOR} source="src/index.css" note="令牌名从 index.css 读出，11 套主题同名；半透明的令牌叠在卡片底色上显示，切换主题后数值重读。">
       {COLOR_GROUPS.map((group) => (
-        <div key={group.title} className="flex flex-col gap-4">
-          <GroupTitle>{group.title}</GroupTitle>
+        <SwatchGroup key={group.title} {...group} values={values} />
+      ))}
+      <GroupTitle>状态</GroupTitle>
+      <Note>只表达真实状态，不用来分类或装饰。先不随主题取值（D18）：底、描边、圆点亮暗同值，文字亮色取 700、暗色取 300。</Note>
+      {STATUS_TONES.map((status) => (
+        <div key={status.tone} className="flex flex-col gap-3">
+          <Row label={`${status.tone} · ${status.hue}`}>
+            <span className={`flex items-center gap-2 rounded-md border px-3 py-2 text-12 ${status.className}`}>
+              <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${status.dot}`} />
+              {status.text}
+            </span>
+            <Readout>
+              {status.className} · {status.dot}
+            </Readout>
+          </Row>
           <TokenGrid>
-            {group.names.map((name) => (
+            {status.names.map((name) => (
               <Swatch key={name} name={name} declared={values[name] ?? ''} />
             ))}
           </TokenGrid>
         </div>
       ))}
-      <GroupTitle>状态（现状写法）</GroupTitle>
-      <Note>状态色令牌待建，样本是现状写法：淡底、描边、文字，加一个圆点。</Note>
-      {STATUS_SAMPLES.map((sample) => (
-        <Row key={sample.role} label={sample.role}>
-          <span className={`flex items-center gap-2 rounded-md border px-3 py-2 text-xs ${sample.className}`}>
-            <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${sample.dot}`} />
-            {sample.text}
-          </span>
-          <Readout>
-            {sample.className} · {sample.dot}
-          </Readout>
-        </Row>
-      ))}
+      <SwatchGroup {...SCRIM_GROUP} values={values} />
     </Section>
   );
 }
@@ -345,6 +364,7 @@ const SHADOWS = [
   { name: '--shadow-control', use: '控件的内阴影描边' },
   { name: '--shadow-card', use: '卡片与弹窗' },
   { name: '--shadow-card-hover', use: '可点卡片悬停' },
+  { name: '--shadow-pop', use: '菜单、气泡、Toast' },
 ];
 const SHADOW_NAMES = SHADOWS.map((shadow) => shadow.name);
 const BORDERS = declaredTokens(/^--border-/);
@@ -361,12 +381,12 @@ function BorderTile({ name }: { name: string }) {
 function ShadowDemo() {
   const values = useRootTokens(SHADOW_NAMES);
   return (
-    <Section entry={SHADOW} note="--shadow-pop 待建；--shadow-accent-btn 随实心按钮废弃，不再使用。">
+    <Section entry={SHADOW} note="--shadow-pop 自带 1px 描边，弹层不再另写 border；--shadow-accent-btn 随实心按钮废弃，不再使用。">
       <TokenGrid>
         {SHADOWS.map((shadow) => (
           <Tile key={shadow.name} name={shadow.name} value={values[shadow.name]}>
             <div
-              className="flex h-20 flex-col justify-end rounded-xl bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--text-muted)]"
+              className="flex h-20 flex-col justify-end rounded-xl bg-[var(--bg-surface)] p-2.5 text-12 text-[var(--text-muted)]"
               style={{ boxShadow: `var(${shadow.name})` }}
             >
               {shadow.use}
@@ -532,10 +552,35 @@ function MotionSample({ variant }: { variant: 'secondary' | 'tinted' }) {
   );
 }
 
+const MOTION_TOKENS = declaredTokens(/^--ease$/);
+
+/** 方块在轨道两端来回，看 --ease 的起步和收尾；240ms 是抽屉、弹窗那一档。 */
+function EaseSample() {
+  const [atEnd, setAtEnd] = useState(false);
+  return (
+    <div className="flex items-center gap-3">
+      <Button size="sm" onClick={() => setAtEnd((value) => !value)}>
+        播放
+      </Button>
+      <span className="relative h-6 w-48 rounded-md bg-[var(--bg-elevated)]">
+        <span
+          aria-hidden="true"
+          className={`absolute top-1 left-1 size-4 rounded-sm bg-[var(--accent-fg)] transition-transform duration-[240ms] ease-[var(--ease)] ${atEnd ? 'translate-x-[10.5rem]' : ''}`}
+        />
+      </span>
+    </div>
+  );
+}
+
 function MotionDemo() {
   const reduced = useReducedMotion();
+  const values = useRootTokens(MOTION_TOKENS);
   return (
-    <Section entry={MOTION} note="颜色和底色变化 150ms；缓动令牌 --ease 待建。减弱动态效果由 index.css 的全局规则处理，过渡压到 0.01ms，页面不写 motion-reduce:。">
+    <Section entry={MOTION} note="颜色和底色变化 150ms，展开、抽屉、弹窗 180–240ms；缓动统一用 --ease，写 ease-[var(--ease)]。减弱动态效果由 index.css 的全局规则处理，过渡压到 0.01ms，页面不写 motion-reduce:。">
+      <Row label="缓动">
+        <EaseSample />
+        <Readout>--ease · {values['--ease']}</Readout>
+      </Row>
       <Row label="悬停">
         <MotionSample variant="secondary" />
         <MotionSample variant="tinted" />
@@ -598,7 +643,7 @@ function SampleInput(props: ComponentPropsWithoutRef<'input'>) {
   return (
     <input
       {...props}
-      className="focus-ring-inset h-8 w-56 rounded-lg bg-[var(--bg-surface)] px-3 text-[0.8125rem] shadow-[var(--shadow-control)] placeholder:text-[var(--text-faint)] aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-rose-500/60 aria-[invalid=true]:ring-inset"
+      className="focus-ring-inset h-8 w-56 rounded-lg bg-[var(--bg-surface)] px-3 text-13 shadow-[var(--shadow-control)] placeholder:text-[var(--text-faint)] aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-rose-500/60 aria-[invalid=true]:ring-inset"
     />
   );
 }
@@ -617,6 +662,12 @@ function FocusDemo() {
       <Row label=".focus-ring-inset">
         <SampleInput aria-label="焦点样本" placeholder="输入框" />
         <Faint>文字输入框和列表行：外框压在边框上，只有一层。输入框是临时样本，正式组件待建</Faint>
+      </Row>
+      <Row label="兜底">
+        <a href="#focus" className="text-13 text-[var(--accent-fg)] underline underline-offset-2">
+          没写焦点样式的链接
+        </a>
+        <Faint>:where(:focus-visible) 零优先级、放在 base 层，组件自带的焦点样式都能盖过它</Faint>
       </Row>
       <TokenGrid>
         {FOCUS_TOKENS.map((name) => (
@@ -655,7 +706,7 @@ function StateDemo() {
       </Row>
       <Row label="错误">
         <SampleInput aria-label="任务名称" aria-invalid="true" aria-describedby={errorId} placeholder="任务名称" />
-        <span id={errorId} className="text-xs text-rose-700 dark:text-rose-300">
+        <span id={errorId} className="text-12 text-[var(--danger-fg)]">
           任务名称不能为空
         </span>
         <Faint>aria-invalid 驱动描边，并给出文字说明</Faint>

@@ -237,6 +237,29 @@ describe('shell and terminal presets', () => {
     }
   });
 
+  // 状态色先不随主题取值（D18），只分亮暗：暗色主题都要在 index.css 的暗色选择器组里，文字才会换成 300。
+  // jsdom 会展开 var()，这里把 Tailwind 的色板变量换成色名，读出来就是用到的色阶
+  it.each(THEME_PRESETS)('$id resolves the fixed status tokens for its appearance', (preset) => {
+    const tones = [['ok', 'emerald'], ['warn', 'amber'], ['danger', 'rose'], ['info', 'sky']] as const;
+    const palette = document.createElement('style');
+    palette.textContent = `:root { ${tones
+      .flatMap(([, hue]) => [300, 500, 700].map((step) => `--color-${hue}-${step}: ${hue}-${step};`))
+      .join(' ')} }`;
+    document.head.append(palette);
+    try {
+      const color = shellColors(preset);
+      const fg = preset.appearance === 'dark' ? 300 : 700;
+      for (const [tone, hue] of tones) {
+        expect(color(`--${tone}-fg`), tone).toBe(`${hue}-${fg}`);
+        expect(color(`--${tone}-bg`), tone).toBe(`color-mix(in oklab, ${hue}-500 10%, transparent)`);
+        expect(color(`--${tone}-border`), tone).toBe(`color-mix(in oklab, ${hue}-500 30%, transparent)`);
+        expect(color(`--${tone}-dot`), tone).toBe(`${hue}-500`);
+      }
+    } finally {
+      palette.remove();
+    }
+  });
+
   it.each(THEME_PRESETS)('$id keeps focus foreground (--accent-fg / --focus-ring-color) at >= 3:1 contrast against app, surface, and elevated inputs', (preset) => {
     const color = shellColors(preset);
     const focusFg = color('--accent-fg');

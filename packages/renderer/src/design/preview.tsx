@@ -127,23 +127,23 @@ function Preview() {
 
   return (
     <RevisionContext.Provider value={`${theme}|${fontSize}|${locale}|${fontsVersion}`}>
-      <div className="flex min-h-screen bg-[var(--bg-app)] text-[0.8125rem] leading-5 text-[var(--text-primary)]">
+      <div className="flex min-h-screen bg-[var(--bg-app)] text-13 text-[var(--text-primary)]">
         <nav
           aria-label="规范目录"
           className="sticky top-0 flex h-screen w-48 flex-none flex-col gap-4 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3 py-6 max-md:hidden"
         >
           {GROUPS.map((group) => (
             <div key={group.title} className="flex flex-col gap-0.5">
-              <p className="px-2 pb-1 text-xs font-semibold text-[var(--text-primary)]">{group.title}</p>
+              <p className="px-2 pb-1 text-12 font-semibold text-[var(--text-primary)]">{group.title}</p>
               {group.sections.map((section) => (
                 <a
                   key={section.id}
                   href={`#${section.id}`}
                   aria-current={active === section.id ? 'location' : undefined}
-                  className="focus-ring-inset flex items-baseline justify-between gap-2 rounded-md px-2 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] aria-[current=location]:font-medium aria-[current=location]:text-[var(--text-primary)]"
+                  className="focus-ring-inset flex items-baseline justify-between gap-2 rounded-md px-2 py-1 text-12 text-[var(--text-muted)] hover:text-[var(--text-primary)] aria-[current=location]:font-medium aria-[current=location]:text-[var(--text-primary)]"
                 >
                   {section.title}
-                  {!section.Demo && <span className="flex-none text-xs font-normal text-[var(--text-faint)]">待建</span>}
+                  {!section.Demo && <span className="flex-none text-12 font-normal text-[var(--text-faint)]">待建</span>}
                 </a>
               ))}
             </div>
@@ -156,13 +156,13 @@ function Preview() {
               <div className="flex items-start justify-between gap-4 max-sm:flex-col">
                 <div className="min-w-0">
                   <h1 className="text-[1.625rem] leading-8 font-semibold text-[var(--text-primary)]">24hours 组件规范</h1>
-                  <p className="mt-1 text-xs text-[var(--text-muted)]">
+                  <p className="mt-1 text-12 text-[var(--text-muted)]">
                     样本都是 src/components/ui/ 和 common/ 的正式组件；令牌来自 src/index.css，数值是浏览器读出的计算值；规则见
                     docs/design-system.md
                   </p>
                 </div>
                 <div className="flex flex-none flex-wrap items-center gap-3">
-                  <label className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                  <label className="flex items-center gap-1.5 text-12 text-[var(--text-muted)]">
                     主题
                     <select className={SELECT_CLASS} value={theme} onChange={(e) => changeTheme(e.target.value as ThemePresetId)}>
                       {THEME_PRESETS.map((preset) => (
@@ -172,7 +172,7 @@ function Preview() {
                       ))}
                     </select>
                   </label>
-                  <label className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                  <label className="flex items-center gap-1.5 text-12 text-[var(--text-muted)]">
                     界面字号
                     <select className={SELECT_CLASS} value={fontSize} onChange={(e) => changeFontSize(Number(e.target.value))}>
                       {FONT_SIZES.map((size) => (
@@ -182,7 +182,7 @@ function Preview() {
                       ))}
                     </select>
                   </label>
-                  <label className="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+                  <label className="flex items-center gap-1.5 text-12 text-[var(--text-muted)]">
                     语言
                     <select className={SELECT_CLASS} value={locale} onChange={(e) => changeLocale(e.target.value as Locale)}>
                       {LOCALES.map((value) => (

@@ -55,11 +55,14 @@ export const declaredTokens = (pattern: RegExp) => DECLARED.filter((name) => pat
 /** 像素值保留两位小数，去掉单位。 */
 export const px = (value: string) => String(Math.round(parseFloat(value) * 100) / 100);
 
-/** 浏览器把 color-mix() 解析成 color(srgb …)，换成好读的 rgba()。 */
+/**
+ * 浏览器把 color-mix() 解析成 color(srgb …)，换成好读的 rgba()。
+ * Tailwind 色板有超出 sRGB 的颜色，分量会小于 0 或大于 1，截到 0–255，与 sRGB 屏上的显示一致。
+ */
 export function formatColor(value: string): string {
   const match = /^color\(srgb ([\d.e-]+) ([\d.e-]+) ([\d.e-]+)(?: \/ ([\d.e-]+))?\)$/.exec(value);
   if (!match) return value;
-  const [r, g, b] = match.slice(1, 4).map((channel) => Math.round(Number(channel) * 255));
+  const [r, g, b] = match.slice(1, 4).map((channel) => Math.min(255, Math.max(0, Math.round(Number(channel) * 255))));
   const alpha = match[4] === undefined ? 1 : Math.round(Number(match[4]) * 1000) / 1000;
   return alpha === 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
@@ -86,7 +89,7 @@ export function Section({
       aria-labelledby={headingId}
       className="flex scroll-mt-4 flex-col gap-4 border-t border-[var(--border-subtle)] py-8"
     >
-      <h2 id={headingId} className="text-xl font-semibold text-[var(--text-primary)]">
+      <h2 id={headingId} className="text-20 font-semibold text-[var(--text-primary)]">
         {entry.title}
       </h2>
       {(note || docLine) && (
@@ -117,13 +120,13 @@ export function PendingSection({ entry }: { entry: SectionEntry }) {
 }
 
 export function GroupTitle({ children }: { children: ReactNode }) {
-  return <h3 className="mt-2 text-[0.8125rem] leading-5 font-semibold text-[var(--text-primary)]">{children}</h3>;
+  return <h3 className="mt-2 text-13 font-semibold text-[var(--text-primary)]">{children}</h3>;
 }
 
 export function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-3">
-      <span className="w-28 flex-none text-xs text-[var(--text-muted)] max-sm:w-full">{label}</span>
+      <span className="w-28 flex-none text-12 text-[var(--text-muted)] max-sm:w-full">{label}</span>
       {children}
     </div>
   );
@@ -131,18 +134,18 @@ export function Row({ label, children }: { label: string; children: ReactNode })
 
 /** 段落说明 */
 export function Note({ children }: { children: ReactNode }) {
-  return <p className="text-xs text-[var(--text-muted)]">{children}</p>;
+  return <p className="text-12 text-[var(--text-muted)]">{children}</p>;
 }
 
 /** 行内的灰字说明 */
 export function Faint({ children }: { children: ReactNode }) {
-  return <span className="text-xs text-[var(--text-muted)]">{children}</span>;
+  return <span className="text-12 text-[var(--text-muted)]">{children}</span>;
 }
 
 /** 测量值：等宽 12/16；end 时在行尾右对齐。 */
 export function Readout({ end, children }: { end?: boolean; children: ReactNode }) {
   return (
-    <span className={`font-mono-code text-xs break-all text-[var(--text-muted)] ${end ? 'ml-auto' : ''}`}>
+    <span className={`font-mono-code text-12 break-all text-[var(--text-muted)] ${end ? 'ml-auto' : ''}`}>
       {children}
     </span>
   );
@@ -158,9 +161,9 @@ export function Tile({ name, value, children }: { name: string; value?: string; 
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {children}
-      <span className="text-xs [overflow-wrap:anywhere] text-[var(--text-primary)]">{name}</span>
+      <span className="text-12 [overflow-wrap:anywhere] text-[var(--text-primary)]">{name}</span>
       {value !== undefined && (
-        <span className="font-mono-code text-[0.6875rem] leading-4 [overflow-wrap:anywhere] text-[var(--text-muted)]">
+        <span className="font-mono-code text-11 [overflow-wrap:anywhere] text-[var(--text-muted)]">
           {value}
         </span>
       )}

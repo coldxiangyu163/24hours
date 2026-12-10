@@ -45,14 +45,14 @@ function DialogDemo() {
       </Row>
       <ModalShell open={open !== null} onClose={close} ariaLabelledBy={titleId} ariaDescribedBy={descriptionId}>
         <div className="flex shrink-0 items-center justify-between gap-3 px-5 py-3.5">
-          <h2 id={titleId} className="text-sm font-semibold">
+          <h2 id={titleId} className="text-14 font-semibold">
             新建巡检
           </h2>
           <Button variant="secondary" size="md" iconOnly aria-label={t('common.close')} onClick={close}>
             <X aria-hidden="true" />
           </Button>
         </div>
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4 text-[0.8125rem] leading-5 text-[var(--text-secondary)]">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4 text-13 text-[var(--text-secondary)]">
           <p id={descriptionId}>巡检按计划检查工作区，发现问题时提醒你。</p>
           {open === 'long' &&
             Array.from({ length: 24 }, (_, index) => (
@@ -60,7 +60,7 @@ function DialogDemo() {
             ))}
         </div>
         <div className="flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
-          <span className="mr-auto text-xs text-[var(--text-muted)]">Esc 关闭</span>
+          <span className="mr-auto text-12 text-[var(--text-muted)]">Esc 关闭</span>
           <Button variant="secondary" size="lg" onClick={close}>
             {t('common.cancel')}
           </Button>
@@ -95,7 +95,7 @@ function ConfirmDemo() {
           <Trash2 aria-hidden="true" />
           危险款
         </Button>
-        <span role="status" className="text-xs text-[var(--text-secondary)]">
+        <span role="status" className="text-12 text-[var(--text-secondary)]">
           结果：{result}
         </span>
       </Row>
@@ -154,12 +154,12 @@ function DrawerDemo() {
       <DrawerShell open={side !== null} side={side ?? 'right'} onClose={close} ariaLabel="任务详情（演示）">
         <div className="flex h-full min-w-0 flex-col">
           <div className="flex h-12 shrink-0 items-center justify-between gap-3 px-5">
-            <h2 className="text-sm font-semibold">任务详情</h2>
+            <h2 className="text-14 font-semibold">任务详情</h2>
             <Button variant="secondary" size="md" iconOnly aria-label={t('common.close')} onClick={close}>
               <X aria-hidden="true" />
             </Button>
           </div>
-          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4 text-[0.8125rem] leading-5 text-[var(--text-secondary)]">
+          <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4 text-13 text-[var(--text-secondary)]">
             <p>抽屉覆盖在页面上，用来看详情，不打断当前页面。</p>
           </div>
         </div>
