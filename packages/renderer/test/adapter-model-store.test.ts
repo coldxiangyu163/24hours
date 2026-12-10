@@ -1,4 +1,4 @@
-import { ADAPTER_MODELS_TTL_MS, type GetAdapterModelsResponse } from '@24hours/shared';
+import { ADAPTER_MODELS_FALLBACK_TTL_MS, ADAPTER_MODELS_TTL_MS, type GetAdapterModelsResponse } from '@24hours/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiClient, DaemonApiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
@@ -56,6 +56,35 @@ describe('renderer adapter model discovery', () => {
     expect(get.mock.calls.slice(2)).toEqual([['omp', true], ['omp', false]]);
   });
 
+  it.each(['old-first', 'refresh-first'] as const)('lets an explicit refresh replace an ordinary request (%s)', async (order) => {
+    const first = Promise.withResolvers<GetAdapterModelsResponse>();
+    const next = Promise.withResolvers<GetAdapterModelsResponse>();
+    const get = vi.spyOn(apiClient, 'getAdapterModels').mockReturnValueOnce(first.promise).mockReturnValueOnce(next.promise);
+    const load = state().fetchAdapterModels;
+    const ordinary = load('codex');
+    expect(state().adapterModels.get('codex')).toMatchObject({ loading: true, refreshing: false });
+    const refreshed = load('codex', true);
+    expect(load('codex', true)).toBe(refreshed);
+    expect(load('codex')).toBe(refreshed);
+    expect(state().adapterModels.get('codex')).toMatchObject({ loading: true, refreshing: true });
+    if (order === 'old-first') {
+      first.resolve(catalog('codex', 'outdated'));
+      await ordinary;
+      expect(state().adapterModels.get('codex')).toMatchObject({ loading: true, refreshing: true });
+      expect(load('codex')).toBe(refreshed);
+      next.resolve(catalog('codex', 'updated'));
+      await refreshed;
+    } else {
+      next.resolve(catalog('codex', 'updated'));
+      await refreshed;
+      first.resolve(catalog('codex', 'outdated'));
+      await ordinary;
+    }
+    expect(state().adapterModels.get('codex')).toMatchObject({ loading: false, result: { models: [{ id: 'updated' }] } });
+    await load('codex');
+    expect(get.mock.calls).toEqual([['codex', false], ['codex', true]]);
+  });
+
   it('expires a cached daemon response five minutes after discovery', async () => {
     vi.useFakeTimers();
     vi.spyOn(apiClient, 'getAdapterModels').mockResolvedValueOnce({
@@ -66,6 +95,25 @@ describe('renderer adapter model discovery', () => {
     vi.advanceTimersByTime(1001);
     await state().fetchAdapterModels('agy');
     expect(state().adapterModels.get('agy')?.result?.models[0]?.id).toBe('fresh');
+  });
+
+  it('retries a cached fallback after its shorter TTL measured from the daemon discovery time', async () => {
+    vi.useFakeTimers();
+    const fallback = catalog('claude', 'sonnet');
+    const get = vi.spyOn(apiClient, 'getAdapterModels').mockResolvedValueOnce({
+      ...fallback, source: 'fallback', fallbackReason: 'failed', cached: true,
+      checkedAt: new Date(Date.now() - ADAPTER_MODELS_FALLBACK_TTL_MS + 1000).toISOString(),
+      models: fallback.models.map((model) => ({ ...model, source: 'fallback' })),
+    }).mockResolvedValueOnce(catalog('claude', 'recovered'));
+    const load = state().fetchAdapterModels;
+    await load('claude');
+    vi.advanceTimersByTime(999);
+    await load('claude');
+    expect(get).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    await load('claude');
+    expect(state().adapterModels.get('claude')?.result?.models[0]?.id).toBe('recovered');
+    expect(get).toHaveBeenCalledTimes(2);
   });
 
   it('keeps the last choices on transport failure and permits a retry', async () => {

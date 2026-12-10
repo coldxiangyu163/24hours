@@ -95,6 +95,7 @@ export type TerminalRendererMode = 'auto' | 'webgl' | 'dom';
 
 export interface AdapterModelsState {
   loading: boolean;
+  refreshing?: boolean;
   result?: GetAdapterModelsResponse;
   error?: string;
   expiresAt?: number;

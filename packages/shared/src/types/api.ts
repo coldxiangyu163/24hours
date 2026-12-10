@@ -187,6 +187,7 @@ export interface GetAdapterModelsResponse {
   cached?: boolean;
   checkedAt: string;
   warning?: string;
+  fallbackReason?: 'unsupported' | 'not_found' | 'failed';
 }
 
 // --- Global CLI & Agent Skill Installation ---

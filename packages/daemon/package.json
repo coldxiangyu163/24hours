@@ -22,6 +22,7 @@
     "@24hours/shared": "workspace:*",
     "@xterm/headless": "^6.0.0",
     "node-pty": "^1.1.0",
+    "smol-toml": "^1.9.1",
     "ws": "^8.23.0"
   },
   "devDependencies": {
