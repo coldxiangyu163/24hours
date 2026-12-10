@@ -31,6 +31,7 @@ import {
 import { FontPicker } from '../common/FontPicker';
 import { Switch } from '../common/Switch';
 import { THEME_GROUPS, ThemePreview } from '../common/ThemePreview';
+import { SoftwareUpdateSection } from './SoftwareUpdateSection';
 
 interface TypographyRowProps {
   kind: 'ui' | 'terminal';
@@ -256,6 +257,9 @@ export function GeneralSection() {
   const hasSystemFontsBridge = Boolean(
     typeof window !== 'undefined' && window.twentyFourHours?.listSystemFonts,
   );
+  const hasDesktopUpdateBridge = Boolean(
+    typeof window !== 'undefined' && window.twentyFourHours?.getUpdateState,
+  );
   const [systemFonts, setSystemFonts] = useState<string[]>([]);
   const [systemFontsLoading, setSystemFontsLoading] = useState<boolean>(hasSystemFontsBridge);
   const [minimizeToTrayOnClose, setMinimizeToTrayOnClose] = useState<boolean>(true);
@@ -458,6 +462,8 @@ export function GeneralSection() {
         </h3>
         <p className="mt-1 text-xs text-[var(--text-muted)]">{t('settings.general.subtitle')}</p>
       </div>
+
+      {hasDesktopUpdateBridge && <SoftwareUpdateSection />}
 
       {/* Card 1: Appearance & Language */}
       <div className="space-y-2">
@@ -889,9 +895,11 @@ export function GeneralSection() {
                 <span className="text-xs font-medium text-[var(--text-primary)]">
                   {t('settings.general.shortcutsAndVersion')}
                 </span>
-                <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)]">
-                  {t('settings.general.version', { version: APP_VERSION })}
-                </span>
+                {!hasDesktopUpdateBridge && (
+                  <span className="font-mono-code tabular-nums rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)]">
+                    {t('settings.general.version', { version: APP_VERSION })}
+                  </span>
+                )}
               </div>
               <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                 {t('settings.general.shortcutsHint')}

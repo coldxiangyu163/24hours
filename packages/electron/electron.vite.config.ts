@@ -8,6 +8,11 @@ const rendererRoot = resolve(__dirname, '../renderer');
 export default defineConfig({
   main: {
     build: {
+      // The root app.asar layout packages workspace modules separately. Bundle
+      // these dependencies and their runtime dependency trees into the main output.
+      externalizeDeps: {
+        exclude: ['electron-updater', 'semver'],
+      },
       outDir: 'out/main',
       rollupOptions: {
         input: resolve(__dirname, 'src/main/index.ts'),

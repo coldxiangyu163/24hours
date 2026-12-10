@@ -4,6 +4,8 @@ import { TRAY_SUSPEND_GRACE_MS } from '../src/main/tray.js';
 import { MAXIMIZE_RESTORE_TIMEOUT_MS } from '../src/main/windowState.js';
 import { IPC_CHANNELS } from '../src/shared/ipc.js';
 
+vi.mock('electron-updater', () => ({ default: { get autoUpdater() { throw new Error('Unexpected native updater initialization'); } } }));
+
 type IpcHandler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 type EventListener = (...args: unknown[]) => void;
 
@@ -269,6 +271,7 @@ vi.mock('electron', () => {
     app: {
       name: '24hours',
       isPackaged: false,
+      getVersion: () => '0.1.0',
       commandLine: { getSwitchValue: () => '' },
       getLocale: () => 'en-US',
       getPath: () => '/tmp',

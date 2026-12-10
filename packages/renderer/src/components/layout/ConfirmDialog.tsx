@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { ModalShell } from '../common/ModalShell';
@@ -7,6 +7,7 @@ export interface ConfirmDialogProps {
   open: boolean;
   title: string;
   description: string;
+  details?: ReactNode;
   error?: string | null;
   confirmLabel?: string;
   cancelLabel?: string;
@@ -21,6 +22,7 @@ export function ConfirmDialog({
   open,
   title,
   description,
+  details,
   error,
   confirmLabel,
   cancelLabel,
@@ -89,6 +91,8 @@ export function ConfirmDialog({
       >
         {description}
       </p>
+
+      {details}
 
       {error && (
         <div

@@ -210,6 +210,21 @@ describe('Electron desktop config security & tray preferences', () => {
     expect(loadedLegacy.minimizeToTrayOnClose).toBe(true);
   });
 
+  it('defaults to update notifications and persists opt-out and the ignored release', () => {
+    const configPath = join(tempDir, 'update-config.json');
+    expect(loadDesktopConfig(configPath).updatePolicy).toBe('notify');
+    writeFileSync(configPath, JSON.stringify({ updatePolicy: 'invalid', ignoredVersion: 'not-a-version' }));
+    expect(loadDesktopConfig(configPath)).toMatchObject({ updatePolicy: 'notify' });
+    expect(loadDesktopConfig(configPath).ignoredVersion).toBeUndefined();
+
+    saveDesktopConfig({
+      ...structuredClone(DEFAULT_DESKTOP_CONFIG),
+      updatePolicy: 'off',
+      ignoredVersion: 'v1.10.0',
+    }, configPath);
+    expect(loadDesktopConfig(configPath)).toMatchObject({ updatePolicy: 'off', ignoredVersion: '1.10.0' });
+  });
+
   it('persists minimizeToTrayOnClose false and true accurately across save/load cycles', () => {
     const configPath = join(tempDir, 'desktop-config.json');
 
@@ -1347,6 +1362,7 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
     const builderDoc = yaml.load(builderRaw) as {
       files: Array<string | { from?: string; to?: string }>;
       linux: { maintainer: string };
+      publish: { provider: string; owner: string; repo: string };
     };
     expect(
       builderDoc.files.some(
@@ -1355,6 +1371,11 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
     ).toBe(false);
     expect(builderDoc.linux.maintainer).toMatch(/^[^<>]+<[^<>\s@]+@[^<>\s@.]+\.[^<>\s@]+>$/);
     expect(builderDoc.linux.maintainer).not.toMatch(/\.local\b/i);
+    expect(builderDoc.publish).toMatchObject({
+      provider: 'github',
+      owner: 'coldxiangyu163',
+      repo: '24hours',
+    });
 
     // 2. packages/daemon/package.json: @xterm/addon-serialize moved out of production dependencies into devDependencies
     const daemonPkg = JSON.parse(
@@ -1437,6 +1458,8 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
           permissions: { contents: string };
           steps: Array<{
             name?: string;
+            uses?: string;
+            with?: { 'merge-multiple'?: boolean };
             run?: string;
             if?: string;
             env?: Record<string, string>;
@@ -1482,6 +1505,8 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
     expect(uploadPaths).toContain('release/*/*.deb');
     expect(uploadPaths).toContain('release/*/*.dmg');
     expect(uploadPaths).toContain('release/*/*.zip');
+    expect(uploadPaths).toContain('release/*/latest*.yml');
+    expect(uploadPaths).toContain('release/*/*.blockmap');
     expect(uploadPaths).toContain('release/*/*.exe');
     expect(uploadPaths).not.toContain('release/**/*.exe');
     expect(uploadPaths).toContain('!release/**/win-unpacked/**');
@@ -1489,6 +1514,10 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
     expect(uploadPaths).toContain('!release/**/mac*/**');
 
     expect(releaseDoc.jobs.release.needs).toBe('package');
+    const downloadStep = releaseDoc.jobs.release.steps.find((s) =>
+      s.uses?.startsWith('actions/download-artifact'),
+    );
+    expect(downloadStep?.with?.['merge-multiple']).toBe(false);
     expect(releaseDoc.jobs.release.permissions.contents).toBe('write');
     const collectStep = releaseDoc.jobs.release.steps.find((s) =>
       s.run?.includes('SHA256SUMS.txt'),
@@ -1500,6 +1529,8 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
     expect(collectStep?.run).toContain('-prune');
     expect(collectStep?.run).toContain('if [[ -e "assets/${base}" ]]');
     expect(collectStep?.run).toContain('Duplicate release asset filename detected');
+    expect(collectStep?.run).toContain("-name 'latest*.yml'");
+    expect(collectStep?.run).toContain("-name '*.blockmap'");
 
     // Publish GitHub Release step runs without checkout, so GH_REPO + --repo MUST be configured
     const publishStep = releaseDoc.jobs.release.steps.find((s) =>

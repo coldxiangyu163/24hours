@@ -1,5 +1,10 @@
 /// <reference types="vite/client" />
-import type { TaskAttachment } from '@24hours/shared';
+import type {
+  DesktopUpdateInstallResult,
+  DesktopUpdatePolicy,
+  DesktopUpdateState,
+  TaskAttachment,
+} from '@24hours/shared';
 
 export type NavViewId = 'panes' | 'board' | 'patrols' | 'settings';
 
@@ -243,6 +248,13 @@ export interface TwentyFourHoursBridge {
     launchAtLogin?: boolean;
     locale?: DesktopLocale;
   }) => Promise<DesktopPreferences>;
+  getUpdateState?: () => Promise<DesktopUpdateState>;
+  onUpdateStateChange?: (cb: (state: DesktopUpdateState) => void) => () => void;
+  checkForUpdates?: () => Promise<DesktopUpdateState>;
+  setUpdatePolicy?: (policy: DesktopUpdatePolicy) => Promise<DesktopUpdateState>;
+  ignoreUpdate?: (version: string) => Promise<DesktopUpdateState>;
+  downloadUpdate?: () => Promise<DesktopUpdateState>;
+  installUpdate?: (force?: boolean) => Promise<DesktopUpdateInstallResult>;
   listSystemFonts?: () => Promise<string[]>;
   onNavigate?: (cb: (view: string) => void) => () => void;
   setWindowTheme?: (payload: WindowThemePayload) => Promise<void> | void;

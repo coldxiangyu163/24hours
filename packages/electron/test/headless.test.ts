@@ -152,6 +152,20 @@ describe('createQuitController', () => {
     expect(quit).toHaveBeenCalledOnce();
   });
 
+  it('runs the explicitly confirmed installer after normal shutdown with tray interception disabled', async () => {
+    const { controller, shutdown, quit, getActivePaneCount, confirmQuit } = quitFixture();
+    const install = vi.fn(() => {
+      expect(controller.isQuitting).toBe(true);
+      expect(controller.shutdownComplete).toBe(true);
+      expect(shutdown).toHaveBeenCalledOnce();
+    });
+    await controller.requestQuit({ force: true, onQuit: install });
+    expect(getActivePaneCount).not.toHaveBeenCalled();
+    expect(confirmQuit).not.toHaveBeenCalled();
+    expect(install).toHaveBeenCalledOnce();
+    expect(quit).not.toHaveBeenCalled();
+  });
+
   it('confirms once and waits for a single shutdown across overlapping quit requests', async () => {
     const { controller, getActivePaneCount, confirmQuit, shutdown, quit } = quitFixture();
     const confirmation = Promise.withResolvers<boolean>();

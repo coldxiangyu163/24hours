@@ -11,7 +11,14 @@ import {
   powerMonitor,
   shell,
 } from 'electron';
-import { APP_NAME, APP_VERSION } from '@24hours/shared';
+import electronUpdater from 'electron-updater';
+import {
+  APP_NAME,
+  APP_VERSION,
+  DEFAULT_DAEMON_HOST,
+  DEFAULT_DAEMON_PORT,
+  type DesktopUpdatePolicy,
+} from '@24hours/shared';
 import {
   IPC_CHANNELS,
   type AppInfo,
@@ -59,6 +66,7 @@ import {
 } from './menu.js';
 import { createQuitController } from './quit.js';
 import { listSystemFonts } from './systemFonts.js';
+import { DesktopUpdater, detectDesktopUpdateCapability, listLocalWorkingPanes } from './updater.js';
 import {
   TRAY_SUSPEND_GRACE_MS,
   applyMacDockIcon,
@@ -104,6 +112,7 @@ let appTray: AppTrayHandle | null = null;
 let desktopConfig: DesktopConfig = structuredClone(DEFAULT_DESKTOP_CONFIG);
 let daemonBridge: DaemonBridge | null = null;
 let machineController: MachineController | null = null;
+let desktopUpdater: DesktopUpdater | null = null;
 let powerResumeBound = false;
 let isAppInitialized = false;
 let pendingSecondInstanceFocus = false;
@@ -125,6 +134,69 @@ const quitController = createQuitController({
   quit: () => app.quit(),
   exit: () => app.exit(0),
 });
+
+function createDesktopUpdater(): DesktopUpdater {
+  return new DesktopUpdater({
+    currentVersion: app.getVersion() || APP_VERSION,
+    capability: detectDesktopUpdateCapability({
+      isPackaged: app.isPackaged,
+      platform: process.platform,
+      resourcesPath: process.resourcesPath,
+      executablePath: process.execPath,
+      env: process.env,
+    }),
+    preferences: desktopConfig,
+    savePreferences: (preferences) => {
+      const next = { ...desktopConfig, ...preferences };
+      saveDesktopConfig(next, undefined, { throwOnError: true });
+      desktopConfig = next;
+    },
+    // The package exposes a lazy getter; only auto-capable builds access it.
+    getNativeUpdater: async () => electronUpdater.autoUpdater,
+    listWorkingPanes: () => {
+      const info = daemonBridge?.getInfo();
+      if (info && info.mode !== 'remote' && info.url) {
+        return listLocalWorkingPanes({ url: info.url, authToken: info.authToken });
+      }
+      const local = desktopConfig.machines.find((machine) => machine.kind === 'local');
+      const host = local?.host || desktopConfig.daemon.host || DEFAULT_DAEMON_HOST;
+      const port = local?.port ?? desktopConfig.daemon.port ?? DEFAULT_DAEMON_PORT;
+      const probeHost = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '::1' : host;
+      const urlHost = probeHost.includes(':') && !probeHost.startsWith('[') ? `[${probeHost}]` : probeHost;
+      return listLocalWorkingPanes({
+        url: `http://${urlHost}:${port}`,
+        authToken: local?.authToken ?? (desktopConfig.daemon.mode === 'local' ? desktopConfig.daemon.authToken : undefined),
+      });
+    },
+    install: async (quitAndInstall) => {
+      if (quitController.isQuitting) throw new Error('The application is already shutting down.');
+      try {
+        await quitController.requestQuit({
+          force: true,
+          onQuit: () => {
+            // AppImage may launch the new executable immediately, before app.quit().
+            app.releaseSingleInstanceLock();
+            quitAndInstall();
+          },
+        });
+      } catch (error) {
+        const title = getActiveLocale() === 'zh-CN' ? '更新安装失败' : 'Update installation failed';
+        dialog.showErrorBox(title, error instanceof Error ? error.message : String(error));
+        app.quit();
+        throw error;
+      }
+    },
+    onStateChange: (state) => {
+      if (isWebContentsAlive(mainWindow)) {
+        try {
+          mainWindow.webContents.send(IPC_CHANNELS.UPDATE_STATE_CHANGE_EVENT, state);
+        } catch {
+          // The renderer may be closing or suspended in the tray.
+        }
+      }
+    },
+  });
+}
 
 function getActiveLocale(): DesktopLocale {
   if (desktopConfig.locale) {
@@ -939,6 +1011,19 @@ function registerIpcHandlers(): void {
     },
   );
 
+  ipcMain.handle(IPC_CHANNELS.UPDATE_GET_STATE, async () => desktopUpdater!.getState());
+  ipcMain.handle(IPC_CHANNELS.UPDATE_CHECK, async () => desktopUpdater!.checkForUpdates());
+  ipcMain.handle(IPC_CHANNELS.UPDATE_SET_POLICY, async (_event, policy: DesktopUpdatePolicy) =>
+    desktopUpdater!.setPolicy(policy),
+  );
+  ipcMain.handle(IPC_CHANNELS.UPDATE_IGNORE, async (_event, version: string) =>
+    desktopUpdater!.ignoreUpdate(version),
+  );
+  ipcMain.handle(IPC_CHANNELS.UPDATE_DOWNLOAD, async () => desktopUpdater!.downloadUpdate());
+  ipcMain.handle(IPC_CHANNELS.UPDATE_INSTALL, async (_event, force?: boolean) =>
+    desktopUpdater!.installUpdate(force === true),
+  );
+
   ipcMain.handle(IPC_CHANNELS.FONTS_LIST, async (): Promise<string[]> => listSystemFonts());
 
   ipcMain.handle(IPC_CHANNELS.APP_GET_INFO, async (): Promise<AppInfo> => ({
@@ -994,6 +1079,7 @@ function registerIpcHandlers(): void {
 }
 
 async function performShutdown(): Promise<void> {
+  desktopUpdater?.dispose();
   cancelTrayWindowSuspend();
   isWindowSuspendedInTray = false;
   stopBackgroundAlertWatcher();
@@ -1119,6 +1205,7 @@ if (gotSingleInstanceLock) {
       onStateChange: broadcastMachineStateChange,
     });
     await machineController.initialize();
+    desktopUpdater = createDesktopUpdater();
 
     const monitor = getElectronPowerMonitor();
     if (typeof monitor?.on === 'function') {
@@ -1171,6 +1258,7 @@ if (gotSingleInstanceLock) {
         showMainWindow();
       }
     }
+    desktopUpdater.start();
 
     app.on('activate', () => {
       showMainWindow();

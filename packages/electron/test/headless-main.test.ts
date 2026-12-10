@@ -2,6 +2,8 @@ import { expect, it, vi } from 'vitest';
 import type * as DesktopConfig from '../src/main/config.js';
 import { IPC_CHANNELS } from '../src/shared/ipc.js';
 
+vi.mock('electron-updater', () => ({ default: { get autoUpdater() { throw new Error('Unexpected native updater initialization'); } } }));
+
 type IpcHandler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 
 const {
@@ -62,6 +64,8 @@ vi.mock('electron', () => {
     app: {
       commandLine: { getSwitchValue: (name: string) => name === 'ozone-platform' ? 'headless' : '' },
       getLocale: () => 'en-US',
+      isPackaged: false,
+      getVersion: () => '0.1.0',
       on: vi.fn(),
       requestSingleInstanceLock: () => true,
       setAppUserModelId: vi.fn(),
@@ -106,6 +110,9 @@ it('returns canceled picker results and skips native notifications through headl
     await import('../src/main/index.js');
     await rendererLoading.promise;
 
+    await expect(ipcHandlers.get(IPC_CHANNELS.UPDATE_GET_STATE)!(null)).resolves.toMatchObject({
+      currentVersion: '0.1.0', source: 'source', canAutoUpdate: false, policy: 'notify', status: 'idle',
+    });
     await expect(ipcHandlers.get(IPC_CHANNELS.DIALOG_PICK_DIRECTORY)!(null)).resolves.toBeNull();
     await expect(ipcHandlers.get(IPC_CHANNELS.ATTACHMENTS_PICK_FILES)!(null)).resolves.toEqual([]);
     await expect(ipcHandlers.get(IPC_CHANNELS.ATTACHMENTS_READ_BYTES)!(null, '')).resolves.toMatchObject({

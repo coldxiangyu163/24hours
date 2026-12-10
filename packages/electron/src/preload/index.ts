@@ -1,5 +1,13 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
-import { APP_VERSION, DEFAULT_DAEMON_URL, HOOK_ENV_VARS, type TaskAttachment } from '@24hours/shared';
+import {
+  APP_VERSION,
+  DEFAULT_DAEMON_URL,
+  HOOK_ENV_VARS,
+  type DesktopUpdateInstallResult,
+  type DesktopUpdatePolicy,
+  type DesktopUpdateState,
+  type TaskAttachment,
+} from '@24hours/shared';
 import {
   IPC_CHANNELS,
   type AppInfo,
@@ -212,6 +220,38 @@ const bridge: TwentyFourHoursBridge = {
       payload.locale = patch.locale;
     }
     return ipcRenderer.invoke(IPC_CHANNELS.PREFS_SET, payload);
+  },
+
+  getUpdateState(): Promise<DesktopUpdateState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.UPDATE_GET_STATE);
+  },
+
+  onUpdateStateChange(callback: (state: DesktopUpdateState) => void): () => void {
+    const listener = (_event: IpcRendererEvent, state: DesktopUpdateState) => callback(state);
+    ipcRenderer.on(IPC_CHANNELS.UPDATE_STATE_CHANGE_EVENT, listener);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.UPDATE_STATE_CHANGE_EVENT, listener);
+    };
+  },
+
+  checkForUpdates(): Promise<DesktopUpdateState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CHECK);
+  },
+
+  setUpdatePolicy(policy: DesktopUpdatePolicy): Promise<DesktopUpdateState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.UPDATE_SET_POLICY, policy);
+  },
+
+  ignoreUpdate(version: string): Promise<DesktopUpdateState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.UPDATE_IGNORE, version);
+  },
+
+  downloadUpdate(): Promise<DesktopUpdateState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD);
+  },
+
+  installUpdate(force = false): Promise<DesktopUpdateInstallResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.UPDATE_INSTALL, force === true);
   },
 
   listSystemFonts(): Promise<string[]> {

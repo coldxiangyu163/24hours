@@ -13,7 +13,7 @@ export function createQuitController(callbacks: QuitCallbacks) {
   let shutdownComplete = false;
   let exitAfterShutdown = false;
 
-  async function requestQuit({ force = false } = {}): Promise<void> {
+  async function requestQuit({ force = false, onQuit = callbacks.quit } = {}): Promise<void> {
     if (isQuitting || (isConfirming && !force)) return;
 
     if (!force && !callbacks.shouldSkipConfirmation()) {
@@ -34,7 +34,7 @@ export function createQuitController(callbacks: QuitCallbacks) {
       shutdownComplete = true;
       if (exitAfterShutdown) callbacks.exit();
     }
-    if (!exitAfterShutdown) callbacks.quit();
+    if (!exitAfterShutdown) onQuit();
   }
 
   function requestExit(): void {
