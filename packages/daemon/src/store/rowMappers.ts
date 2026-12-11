@@ -206,6 +206,7 @@ export function mapPatrol(row: Row): PatrolConfig {
     name: String(row.name),
     enabled: toBool(row.enabled),
     kind: String(row.kind) as PatrolKind,
+    diffMode: row.diff_mode === 'new_lines' ? 'new_lines' : 'snapshot',
     intervalSeconds: Number(row.interval_seconds),
     command: asOptionalString(row.command),
     url: asOptionalString(row.url),
@@ -216,6 +217,7 @@ export function mapPatrol(row: Row): PatrolConfig {
     dedupWindowSeconds: Number(row.dedup_window_seconds ?? DEFAULT_PATROL_DEDUP_SECONDS),
     timeoutMs: asOptionalNumber(row.timeout_ms),
     lastRunAt: asOptionalString(row.last_run_at),
+    lastTriggeredAt: asOptionalString(row.last_triggered_at),
     lastOutputHash: asOptionalString(row.last_output_hash),
     lastOutcome: asOptionalString(row.last_outcome) as PatrolOutcome | undefined,
   };

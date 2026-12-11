@@ -22,8 +22,11 @@ import type {
   PaneRuntimeState,
   PaneStatus,
   PatrolConfig,
+  PatrolDiffMode,
+  PatrolDryRunResult,
   PatrolKind,
   PatrolRun,
+  PatrolStats24h,
   PrPreview,
   RepoConfigTrustSummary,
   ReviewMode,
@@ -602,6 +605,7 @@ export interface WorkspaceSnapshotResponse {
   handoffTotal?: number;
   patrols: PatrolConfig[];
   recentPatrolRuns: PatrolRun[];
+  patrolStats24h?: PatrolStats24h;
   alerts: Alert[];
 }
 
@@ -861,6 +865,7 @@ export interface CreatePatrolRequest {
   name: string;
   enabled?: boolean;
   kind: PatrolKind;
+  diffMode?: PatrolDiffMode;
   intervalSeconds: number;
   command?: string;
   url?: string;
@@ -875,6 +880,7 @@ export interface CreatePatrolRequest {
 export interface UpdatePatrolRequest {
   name?: string;
   enabled?: boolean;
+  diffMode?: PatrolDiffMode;
   intervalSeconds?: number;
   command?: string | null;
   url?: string | null;
@@ -889,14 +895,28 @@ export interface UpdatePatrolRequest {
 export interface ListPatrolsResponse {
   patrols: PatrolConfig[];
   recentRuns: PatrolRun[];
+  patrolStats24h?: PatrolStats24h;
 }
 
 export interface PatrolResponse {
   patrol: PatrolConfig;
 }
 
+export interface RunPatrolRequest {
+  dryRun?: boolean;
+}
+
+export interface PatrolDryRunResponse {
+  preview: PatrolDryRunResult;
+}
+
+export interface DeletePatrolResponse extends DeleteResponse {
+  patrolStats24h?: PatrolStats24h;
+}
+
 export interface PatrolRunResponse {
   run: PatrolRun;
+  patrolStats24h?: PatrolStats24h;
 }
 
 // --- Alerts ---

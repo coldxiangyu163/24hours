@@ -17,6 +17,7 @@ import type {
   PaneRuntimeState,
   PatrolConfig,
   PatrolRun,
+  PatrolStats24h,
   RecordReviewRequest,
   SendPaneMessageRequest,
   ShortcutBinding,
@@ -133,6 +134,7 @@ export interface WarmWorkspaceStageSnapshot {
   handoffsTotal: number | null;
   patrols: PatrolConfig[];
   recentPatrolRuns: PatrolRun[];
+  patrolStats24h?: PatrolStats24h;
   alerts: Alert[];
   unseenCompletedPaneIds: string[];
   pendingPaneActions: PendingPaneActions;
@@ -243,6 +245,7 @@ export interface AppState {
   handoffsTotal: number | null;
   patrols: PatrolConfig[];
   recentPatrolRuns: PatrolRun[];
+  patrolStats24h?: PatrolStats24h;
   alerts: Alert[];
   webhooks: WebhookTarget[];
   webhooksLoading: boolean;

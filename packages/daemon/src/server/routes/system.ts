@@ -73,8 +73,9 @@ export async function handleSystemPreAuthRoutes(
       authEnabled: ctx.authEnabled,
       insecureNonLoopback: ctx.insecureNonLoopback,
       securityWarnings: [...ctx.securityWarnings],
+      capabilities: { patrolDryRun: true },
     };
-    sendJson(res, 200, health, corsHeaders);
+    sendJson(res, 200, health, noStoreHeaders);
     return true;
   }
 

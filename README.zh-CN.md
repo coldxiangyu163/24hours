@@ -56,7 +56,7 @@
 - **SHA 绑定本地 Merge Gate 与精简合并提交信息**：每个任务在独立 Git Worktree 中隔离开发；校验结果、评审结论与合并批准全部绑定到精确分支 HEAD SHA。Merge Gate 自动生成精简、单行、技术型的推荐合并提交信息（当任务标题过长、包含多行或偏口语化时给出非阻塞提示），并支持合并前直接内联编辑或一键重置，再执行仅本地的 `merge` / `squash` / `ff-only` 合并。
 - **硬禁 `git push` 与人工显式 GitHub PR 导出**：所有受管窗格（包括 Dev、Review 与 Advisor）默认硬禁 `git push`（`blockGitPush` 默认 `true`），并在 CLI 与 Daemon API 双层永久禁止调用 `24h tasks pr`。需要推送远端提 PR 时，由人工在桌面端 Merge Gate 或外部终端显式执行 `24h tasks pr --confirm-push`。
 - **声明式 `.24hours/workspace.json` 蓝图与 `repoConfigTrusted` 安全审核**：将团队拓扑、`verifyCommands` 与 `patrols` 沉淀在仓库 `<repo>/.24hours/workspace.json` 中（可直接复制 [`examples/`](examples/README.md) 模板）。克隆陌生仓库时默认 fail-closed（`repoConfigTrusted: false`）：仅读取安全布局元数据，任何可执行命令、提示词覆盖、放宽 `blockGitPush` 或后台巡检均保持暂停，直到人工确认信任后才生效。
-- **0-Token 巡检、Advisor Watchdog、出站 Webhook 与 Morning Digest 战报**：内置 **6 套 0-Token 巡检预设**，覆盖 **GitHub Issue 标签巡检**（`issue_poll`）、**CI / 回归失败监控**、**Git 工作树监控**、脚本探针、HTTP 端点探针与 TODO 检查，输出未变化时消耗零模型 token；支持 5 种出站 Webhook 模板（`generic`、`slack`、`discord`、`feishu`、`telegram`）、守护式 **Advisor Watchdog** 与 **Draft Shield**，以及一键生成并推送过夜交付战报的 `24h digest`。
+- **0-Token 巡检、Advisor Watchdog、出站 Webhook 与 Morning Digest 战报**。内置 **9 套 0-Token 巡检预设**，覆盖 GitHub Issue 标签巡检、仅告警的 GitHub 新 Issue 和新 PR 雷达、基于 `agent-review` 的 PR 只读初审、CI 失败监控、Git 工作树监控、脚本探针、HTTP 探针与 TODO 检查。巡检状态无变化时消耗零模型 token。支持 5 种出站 Webhook 模板（`generic`、`slack`、`discord`、`feishu`、`telegram`）、守护式 **Advisor Watchdog** 与 **Draft Shield**，以及一键生成并推送过夜交付战报的 `24h digest`。
 - **内置 SSH 远程主机管理与 Opt-in 远程 Web UI**：桌面端内置远程主机管理（支持导入 `~/.ssh/config` 主机并自动维护 SSH 端口转发隧道，或直连远端 Daemon URL），也支持显式开启安全加固的远程/移动端 Web UI（`TWENTYFOUR_ENABLE_WEB_UI=1` + 强制 `TWENTYFOUR_AUTH_TOKEN`）。
 
 ---

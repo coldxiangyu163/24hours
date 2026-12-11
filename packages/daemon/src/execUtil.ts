@@ -160,6 +160,8 @@ export async function execFileCapture(
 }
 
 export interface ShellCommandResult {
+  /** True when truncation was detected and stdout contained non-whitespace text. */
+  stdoutTruncated?: boolean;
   stdout: string;
   stderr: string;
   combinedTail: string;
@@ -243,6 +245,7 @@ export function runShellCommand(
     env?: NodeJS.ProcessEnv;
     timeoutMs: number;
     maxCaptureBytes?: number;
+    detectStdoutTruncation?: boolean;
   },
 ): Promise<ShellCommandResult> {
   const startedMs = Date.now();
@@ -266,6 +269,8 @@ export function runShellCommand(
     });
 
     let stdout = '';
+    let stdoutTruncated = false;
+    let stdoutHasContent = false;
     let stderr = '';
     let combined = '';
     let timedOut = false;
@@ -276,8 +281,13 @@ export function runShellCommand(
       return next.length > maxCapture ? next.slice(next.length - maxCapture) : next;
     };
 
+    if (options.detectStdoutTruncation) child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (buf: Buffer | string) => {
       const text = buf.toString();
+      if (options.detectStdoutTruncation) {
+        stdoutTruncated ||= stdout.length + text.length > maxCapture;
+        stdoutHasContent ||= /\S/.test(text);
+      }
       stdout = appendBounded(stdout, text);
       combined = appendBounded(combined, text);
     });
@@ -294,6 +304,7 @@ export function runShellCommand(
       clearTimeout(timer);
       resolve({
         stdout,
+        ...(stdoutTruncated && stdoutHasContent ? { stdoutTruncated: true } : {}),
         stderr,
         combinedTail: combined.slice(-8192),
         exitCode,

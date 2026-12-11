@@ -843,19 +843,19 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).toContain('默认静默 · 无变化时不消耗 AI 额度');
     expect(html).not.toContain('SHA-256 输出哈希');
     expect(html).toContain('新建巡检');
-    expect(html).toContain('静默跳过率');
-    expect(html).toContain('Agent 唤醒');
-    expect(html).toContain('启用巡检');
-    expect(html).toContain('运行健康');
-    expect(html).toContain('全部正常');
+    expect(html).toContain('静默率');
+    expect(html).toContain('唤醒次数');
+    expect(html).toContain('已启用巡检');
+    expect(html).toContain('有效触发');
+    expect(html).toContain('异常数');
     expect(html).toContain('已配置巡检');
     expect(html).toContain('命令检查');
     expect(html).toContain('Git 状态监控');
     expect(html).toContain('每 5m');
-    expect(html).toContain('去重 30m');
     expect(html).toContain('静默跳过');
     expect(html).toContain('已触发');
-    expect(html).toContain('>运行<');
+    expect(html).toContain('>立即执行<');
+    expect(html).toContain('显示静默心跳');
     expect(html).toContain('近期巡检记录');
     expect(html).toContain('>全部<');
     expect(html).toContain('>静默<');
@@ -867,9 +867,7 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(html).not.toContain('>SHA-256<');
     expect(html).toContain('>耗时<');
     expect(html).toContain('>输出摘要<');
-    expect(html).toContain('data-testid="patrol-run-dedup-run-2"');
-    expect(html).toContain('= 去重');
-    expect(html).toContain('无输出变化');
+    expect(html).not.toContain('data-testid="patrol-run-row-run-2"');
 
     // No leftover English PatrolsView chrome
     expect(html).not.toContain('24h Patrols &amp; Triggers');

@@ -185,7 +185,7 @@ describe('UX audit high-priority fixes', () => {
     expect(targetSpy).toHaveBeenCalledWith({ workspaceId: ws.id, view: 'patrols' });
   });
 
-  it('uses semantic colors for 0% patrol quiet rate, keeps card actions visible, and deduplicates identical error/output', async () => {
+  it('highlights patrol errors, keeps card actions visible, and deduplicates identical error/output', async () => {
     const ws = makeWorkspace();
     const patrol: PatrolConfig = {
       id: 'pat-1',
@@ -222,6 +222,10 @@ describe('UX audit high-priority fixes', () => {
       activeWorkspaceId: ws.id,
       patrols: [patrol],
       recentPatrolRuns: [errorRun],
+      patrolStats24h: {
+        totalRuns: 1, triggeredRuns: 0, wakeCount: 0, errorRuns: 1, quietRuns: 0, skippedRuns: 0,
+        quietRatePct: 0, windowHours: 24, generatedAt: TS,
+      },
       tasks: [],
     });
 
@@ -229,10 +233,11 @@ describe('UX audit high-priority fixes', () => {
       root.render(createElement(PatrolsView));
     });
 
-    // 0% quiet rate with errors should be danger, NOT ok
-    const quietRateEl = host.querySelector<HTMLElement>('[data-testid="patrol-quiet-rate-value"]');
-    expect(quietRateEl?.textContent).toBe('0%');
-    expect(quietRateEl?.getAttribute('data-tone')).toBe('danger');
+    // 有异常时异常数用 danger 色，静默率只给数值
+    const errors = host.querySelector<HTMLElement>('[data-testid="patrol-stat-errors"]');
+    expect(errors?.textContent).toBe('1');
+    expect(errors?.getAttribute('data-tone')).toBe('danger');
+    expect(host.querySelector('[data-testid="patrol-quiet-rate-value"]')?.textContent).toBe('0%');
 
     // Delete action remains subtly visible (sm:opacity-55, not hidden sm:opacity-0)
     const deleteBtn = host.querySelector<HTMLButtonElement>('[data-testid="patrol-delete-pat-1"]');

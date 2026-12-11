@@ -1,12 +1,18 @@
-import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { createServer, type ServerResponse } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket from 'ws';
 import {
   API_ROUTES,
+  PATROL_SEEN_LINES_LIMIT,
   type CreateHandoffResponse,
+  type PatrolDryRunResponse,
+  type PatrolDryRunResult,
+  type PatrolResponse,
   type PatrolRunResponse,
   type RecordReviewResponse,
   type TaskDetailResponse,
@@ -263,29 +269,38 @@ describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
 
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     try {
+      const startedMs = Date.now();
       daemon.patrolEngine.start();
       await vi.advanceTimersByTimeAsync(10);
       expect(history()).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(monthMs - 11);
       expect(history()).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(1);
-      expect(history().map((run) => run.outcome)).toEqual(['quiet']);
-      await vi.advanceTimersByTimeAsync(monthMs);
-      expect(history()).toHaveLength(2);
+      const firstMonthlyRun = history()[0];
+      expect(firstMonthlyRun).toMatchObject({ outcome: 'quiet', finishedAt: new Date(startedMs + monthMs).toISOString() });
+      await vi.advanceTimersByTimeAsync(monthMs - 1);
+      expect(history()[0]).toEqual(firstMonthlyRun);
+      await vi.advanceTimersByTimeAsync(1);
+      const secondMonthlyRun = history()[0];
+      expect(secondMonthlyRun).toMatchObject({ outcome: 'quiet', finishedAt: new Date(startedMs + 2 * monthMs).toISOString() });
 
       await vi.advanceTimersByTimeAsync(25 * 24 * 60 * 60 * 1000);
       daemon.patrolEngine.syncPatrol({ ...patrol, enabled: false });
       await vi.advanceTimersByTimeAsync(monthMs);
-      expect(history()).toHaveLength(2);
+      expect(history()[0]).toEqual(secondMonthlyRun);
 
       daemon.patrolEngine.syncPatrol({ ...patrol, intervalSeconds: 5 });
+      const shortIntervalStartedMs = Date.now();
       await vi.advanceTimersByTimeAsync(4999);
-      expect(history()).toHaveLength(2);
+      expect(history()[0]).toEqual(secondMonthlyRun);
       await vi.advanceTimersByTimeAsync(5001);
-      expect(history()).toHaveLength(4);
+      expect(history().slice(0, 2)).toMatchObject([10000, 5000].map((delay) => ({
+        outcome: 'quiet', finishedAt: new Date(shortIntervalStartedMs + delay).toISOString(),
+      })));
+      const lastRun = history()[0];
       daemon.patrolEngine.removePatrol(patrol.id);
       await vi.advanceTimersByTimeAsync(monthMs);
-      expect(history()).toHaveLength(4);
+      expect(history()[0]).toEqual(lastRun);
     } finally {
       daemon.patrolEngine.stop();
       vi.useRealTimers();
@@ -322,7 +337,7 @@ describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
       const lateRun = daemon.patrolEngine.runPatrol(workspace.id, patrol.id);
       const rejection = expect(lateRun).rejects.toMatchObject({ code: 'PATROL_NOT_FOUND' });
       const successfulDelete = await fetchBeforeMock(deleteUrl, { method: 'DELETE' });
-      expect(await successfulDelete.json()).toEqual({ deleted: true });
+      expect(await successfulDelete.json()).toMatchObject({ deleted: true });
       late.resolve(new Response('Late finding'));
       await rejection;
       expect(daemon.store.listPatrolRuns(workspace.id)).toHaveLength(0);
@@ -413,7 +428,7 @@ describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
   });
 
   it('supports http_poll patrols with hash deduplication', async () => {
-    let payload = 'status: ok';
+    let payload = ' \n';
     const mockHttp = createServer((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/plain' });
       res.end(payload);
@@ -447,6 +462,11 @@ describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
         wakePaneOnTrigger: false,
       })!;
 
+      const empty = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
+      expect(empty).toMatchObject({ outcome: 'quiet', exitCode: 200 });
+      expect(empty.outputHash).toBeUndefined();
+
+      payload = 'status: ok';
       const r1 = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
       expect(r1.outcome).toBe('triggered');
 
@@ -458,6 +478,332 @@ describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
       expect(r3.outcome).toBe('triggered');
     } finally {
       await new Promise<void>((resolve) => mockHttp.close(() => resolve()));
+    }
+  });
+
+  it('previews real probe decisions without recording or broadcasting patrol activity', async () => {
+    let status = 200;
+    let payload = ' \n\t';
+    const source = createServer((_req, res) => {
+      res.writeHead(status, { 'Content-Type': 'text/plain' });
+      res.end(payload);
+    });
+    const listening = once(source, 'listening');
+    source.listen(0, '127.0.0.1');
+    await listening;
+    try {
+      const dataDir = makeTempDir('24h-patrol-preview-');
+      const daemon = await startDaemonServer({
+        port: 0, dataDir, dbPath: ':memory:', enablePatrolScheduler: false, enableAdvisorWatchdog: false,
+      });
+      handles.push(daemon);
+      const health = await fetch(`${daemon.url}${API_ROUTES.HEALTH}`);
+      expect(await health.json()).toMatchObject({ capabilities: { patrolDryRun: true } });
+      const workspace = daemon.store.createWorkspace({ name: 'Preview', repoPath: dataDir, worktreeEnabled: false });
+      const { port } = source.address() as AddressInfo;
+      const patrol = daemon.store.createPatrol(workspace.id, {
+        name: 'Health endpoint', kind: 'http_poll', url: `http://127.0.0.1:${port}/health`,
+        intervalSeconds: 60, dedupWindowSeconds: 600, createTaskOnTrigger: true, wakePaneOnTrigger: true,
+      })!;
+      const postRun = (dryRun: boolean) => fetch(`${daemon.url}${API_ROUTES.patrolRun(workspace.id, patrol.id)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dryRun }),
+      });
+      const run = () => daemon.patrolEngine.runPatrol(workspace.id, patrol.id);
+      const { ws: socket, events } = await connectWs(daemon.url.replace(/^http/, 'ws') + API_ROUTES.WS);
+      const notifyAlert = vi.spyOn(daemon.webhookNotifier, 'notifyAlert');
+      try {
+        socket.send(JSON.stringify({ type: 'workspace:subscribe', workspaceId: workspace.id }));
+        const flushSocket = async () => {
+          const pong = once(socket, 'pong');
+          socket.ping();
+          await pong;
+        };
+        const state = () => ({
+          patrol: daemon.store.getPatrolInWorkspace(workspace.id, patrol.id),
+          history: daemon.store.listPatrolRuns(workspace.id),
+          tasks: daemon.store.listTasks(workspace.id),
+          handoffs: daemon.store.listHandoffs(workspace.id),
+          alerts: daemon.store.listAlerts(workspace.id),
+          webhookCalls: notifyAlert.mock.calls.length,
+          events: events.slice(),
+        });
+        const preview = async () => {
+          await flushSocket();
+          const before = state();
+          const response = await postRun(true);
+          expect(response.status).toBe(200);
+          const { preview: result } = (await response.json()) as { preview: PatrolDryRunResult };
+          await flushSocket();
+          expect(state()).toEqual(before);
+          return result;
+        };
+
+        expect(await preview()).toMatchObject({ outcome: 'quiet', reason: 'empty_output', wouldTrigger: false, exitCode: 200 });
+
+        payload = ' healthy \n';
+        const first = await preview();
+        expect(first).toMatchObject({
+          outcome: 'triggered', reason: 'changed_output', wouldTrigger: true, outputSnippet: 'healthy',
+          outputHash: expect.stringMatching(/^[\da-f]{64}$/), checkedAt: expect.any(String), durationMs: expect.any(Number),
+        });
+
+        status = 502;
+        payload = 'gateway error';
+        const firstFailure = await preview();
+        expect(firstFailure).toMatchObject({
+          outcome: 'error', reason: 'probe_error', wouldTrigger: true,
+          outputSnippet: 'HTTP 502: gateway error', exitCode: 502, error: 'HTTP 502 Bad Gateway',
+        });
+
+        status = 200;
+        payload = 'healthy';
+        const response = await postRun(false);
+        expect(response.status).toBe(200);
+        const { run: persisted } = (await response.json()) as PatrolRunResponse;
+        expect(persisted).toMatchObject({ outcome: 'triggered', outputHash: first.outputHash });
+        expect(await preview()).toMatchObject({ outcome: 'quiet', reason: 'unchanged_output', wouldTrigger: false });
+
+        payload = 'degraded';
+        expect(await run()).toMatchObject({ outcome: 'triggered' });
+        payload = 'healthy';
+        expect(await preview()).toMatchObject({ outcome: 'quiet', reason: 'dedup_window', wouldTrigger: false });
+
+        status = 502;
+        payload = 'gateway error';
+        expect(await run()).toMatchObject({ outcome: 'error', outputHash: firstFailure.outputHash });
+        expect(await preview()).toMatchObject({
+          outcome: 'error', reason: 'unchanged_output', wouldTrigger: false, error: firstFailure.error,
+        });
+        payload = 'another error';
+        expect(await preview()).toMatchObject({ outcome: 'error', reason: 'probe_error', wouldTrigger: true });
+        expect(await run()).toMatchObject({ outcome: 'error' });
+        payload = 'gateway error';
+        expect(await preview()).toMatchObject({
+          outcome: 'error', reason: 'dedup_window', wouldTrigger: false, error: firstFailure.error,
+        });
+        expect(events).toContainEqual(expect.objectContaining({ type: 'patrol:run', run: expect.objectContaining({ id: persisted.id }) }));
+        expect(notifyAlert).toHaveBeenCalledWith(workspace.id, expect.objectContaining({ severity: 'warning' }));
+      } finally {
+        notifyAlert.mockRestore();
+        socket.close();
+      }
+    } finally {
+      const closed = once(source, 'close');
+      source.close();
+      await closed;
+    }
+  });
+
+  it('reports only unseen lines and keeps the seen set through shrinkage, empty responses and errors', async () => {
+    let status = 200;
+    let payload = ' \r\n\t';
+    const source = createServer((_req, res) => {
+      res.writeHead(status, { 'Content-Type': 'text/plain' });
+      res.end(payload);
+    });
+    const listening = once(source, 'listening');
+    source.listen(0, '127.0.0.1');
+    await listening;
+    try {
+      const dataDir = makeTempDir('24h-patrol-new-lines-');
+      const daemon = await startDaemonServer({
+        port: 0, dataDir, dbPath: ':memory:', enablePatrolScheduler: false, enableAdvisorWatchdog: false,
+      });
+      handles.push(daemon);
+      const workspace = daemon.store.createWorkspace({ name: 'List watch', repoPath: dataDir, worktreeEnabled: false });
+      const endpoint = `http://127.0.0.1:${(source.address() as AddressInfo).port}/issues`;
+      const post = (path: string, body: object, method = 'POST') => fetch(`${daemon.url}${path}`, {
+        method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const created = await post(API_ROUTES.patrols(workspace.id), {
+        name: 'Issues', kind: 'issue_poll', diffMode: 'new_lines', url: endpoint,
+        intervalSeconds: 60, promptTemplate: 'Review these lines:\n{{output}}',
+      });
+      expect(created.status).toBe(201);
+      const { patrol } = (await created.json()) as PatrolResponse;
+      const runPath = API_ROUTES.patrolRun(workspace.id, patrol.id);
+      const seenRows = () => daemon.database.db.prepare(
+        'SELECT line_hash, seen_at FROM patrol_seen_lines WHERE patrol_id = ? ORDER BY line_hash',
+      ).all(patrol.id);
+      const preview = async () => {
+        const response = await post(runPath, { dryRun: true });
+        expect(response.status).toBe(200);
+        return ((await response.json()) as PatrolDryRunResponse).preview;
+      };
+      const run = () => daemon.patrolEngine.runPatrol(workspace.id, patrol.id);
+
+      expect(await run()).toMatchObject({ outcome: 'quiet' });
+      expect(seenRows()).toEqual([]);
+      payload = '  #1 Active  \r\n#2 Will close\n\n#1 Active\n';
+      expect(await preview()).toMatchObject({ outcome: 'triggered', wouldTrigger: true, outputSnippet: '#1 Active\n#2 Will close' });
+      expect(seenRows()).toEqual([]);
+      expect(await run()).toMatchObject({ outcome: 'triggered', outputSnippet: '#1 Active\n#2 Will close' });
+      expect(seenRows()).toHaveLength(2);
+
+      for (const next of ['#2 Will close\n#1 Active', '#1 Active', '\n\t', '#1 Active\n#2 Will close']) {
+        payload = next;
+        const quiet = await run();
+        expect(quiet.outcome).toBe('quiet');
+        expect(quiet.outputSnippet).toBeUndefined();
+      }
+      expect(daemon.store.listTasks(workspace.id)).toHaveLength(1);
+      expect(daemon.store.listHandoffs(workspace.id)).toHaveLength(1);
+      const remembered = seenRows();
+      status = 502;
+      payload = '#4 Looks like a line in the error body';
+      expect(await run()).toMatchObject({ outcome: 'error' });
+      expect(seenRows()).toEqual(remembered);
+      status = 200;
+      payload = '#1 Active';
+      expect(await run()).toMatchObject({ outcome: 'quiet' });
+
+      const additions = '#4 New $& {{error}}\n#3 New';
+      payload = `#1 Active\n${additions}\n#2 Will close\n#3 New\n`;
+      const beforePreview = seenRows();
+      expect(await preview()).toMatchObject({ outcome: 'triggered', wouldTrigger: true, outputSnippet: additions });
+      expect(seenRows()).toEqual(beforePreview);
+      const triggered = await run();
+      expect(triggered).toMatchObject({ outcome: 'triggered', outputSnippet: additions });
+      const task = daemon.store.listTasks(workspace.id).find(({ id }) => id === triggered.triggeredTaskId);
+      expect(task?.description).toBe(additions);
+      const handoff = daemon.store.listHandoffs(workspace.id).find(({ id }) => id === triggered.triggeredHandoffId);
+      expect(handoff?.message).toContain(`Review these lines:\n${additions}`);
+      expect(handoff?.message).not.toContain('#1 Active');
+      expect(daemon.store.listAlerts(workspace.id)).toContainEqual(expect.objectContaining({ message: additions }));
+      const afterTrigger = seenRows();
+      expect(await preview()).toMatchObject({ outcome: 'quiet', reason: 'unchanged_output', wouldTrigger: false });
+      expect(seenRows()).toEqual(afterTrigger);
+
+      payload = `#1 Active\n${Array.from({ length: 4 }, (_, i) => `${i + 5}: ${'x'.repeat(400)}`).join('\n')}`;
+      const truncated = await run();
+      expect(truncated.outputSnippet).toMatch(/^5: x.+\n[^]*4 new lines, 2 shortened or omitted\)$/);
+      expect(truncated.outputSnippet?.length).toBeLessThanOrEqual(1000);
+      const alert = daemon.store.listAlerts(workspace.id).find(({ taskId }) => taskId === truncated.triggeredTaskId);
+      expect(alert?.message).toMatch(/^5: x.+\n… \(4 new lines, 4 shortened or omitted\)$/);
+      expect(alert?.message.length).toBeLessThanOrEqual(300);
+
+      const patch = (body: object) => post(API_ROUTES.patrol(workspace.id, patrol.id), body, 'PATCH');
+      const beforeEdit = seenRows();
+      expect((await patch({ name: 'Open issues', enabled: false, intervalSeconds: 120, promptTemplate: '{{output}}' })).status).toBe(200);
+      expect(seenRows()).toEqual(beforeEdit);
+      expect((await patch({ url: `${endpoint}?state=open` })).status).toBe(200);
+      expect(seenRows()).toEqual([]);
+      payload = '#1 Active';
+      expect(await run()).toMatchObject({ outcome: 'triggered' });
+      expect((await patch({ command: 'echo #1 Active' })).status).toBe(200);
+      expect(seenRows()).toEqual([]);
+      expect((await patch({ command: null })).status).toBe(200);
+      expect(await run()).toMatchObject({ outcome: 'triggered' });
+      expect((await patch({ diffMode: 'snapshot' })).status).toBe(200);
+      expect(seenRows()).toEqual([]);
+    } finally {
+      const closed = once(source, 'close');
+      source.close();
+      await closed;
+    }
+  });
+
+  it('reports oversized lists without remembering a partial result', async () => {
+    const dataDir = makeTempDir('24h-patrol-list-limit-');
+    const daemon = await startDaemonServer({ port: 0, dataDir, dbPath: ':memory:', enablePatrolScheduler: false });
+    handles.push(daemon);
+    const workspace = daemon.store.createWorkspace({ name: 'List limit', repoPath: dataDir, worktreeEnabled: false });
+    const patrol = daemon.store.createPatrol(workspace.id, {
+      name: 'List limit', kind: 'command', diffMode: 'new_lines', intervalSeconds: 60,
+      command: `"${process.execPath}" -e "for(let i=0;i<${PATROL_SEEN_LINES_LIMIT + 1};i++) console.log(i)"`,
+      createTaskOnTrigger: false, wakePaneOnTrigger: false,
+    })!;
+    const run = () => daemon.patrolEngine.runPatrol(workspace.id, patrol.id);
+    expect(await run()).toMatchObject({ outcome: 'error', error: expect.stringContaining('2000 distinct lines') });
+    daemon.store.updatePatrol(workspace.id, patrol.id, {
+      command: `"${process.execPath}" -e "process.stdout.write('x'.repeat(70000))"`,
+    });
+    expect(await run()).toMatchObject({ outcome: 'error', error: expect.stringContaining('capture limit') });
+    daemon.store.updatePatrol(workspace.id, patrol.id, {
+      command: `"${process.execPath}" -e "process.stdout.write(' '.repeat(70000))"`,
+    });
+    expect(await run()).toMatchObject({ outcome: 'quiet' });
+    expect(daemon.store.getPatrolSeenLineHashes(patrol.id).size).toBe(0);
+  });
+
+  it.each(['snapshot', 'new_lines'] as const)('keeps real runs independent of previews and aborts pending previews on stop or deletion (%s)', async (diffMode) => {
+    let holdResponse: ((res: ServerResponse) => void) | undefined;
+    const source = createServer((_req, res) => {
+      if (holdResponse) {
+        const resolve = holdResponse;
+        holdResponse = undefined;
+        resolve(res);
+      } else {
+        res.end('finding');
+      }
+    });
+    const holdNextProbe = () => {
+      const pending = Promise.withResolvers<ServerResponse>();
+      holdResponse = pending.resolve;
+      return pending.promise;
+    };
+    const listening = once(source, 'listening');
+    source.listen(0, '127.0.0.1');
+    await listening;
+    try {
+      const dataDir = makeTempDir('24h-patrol-preview-lifecycle-');
+      const daemon = await startDaemonServer({ port: 0, dataDir, dbPath: ':memory:', enablePatrolScheduler: false });
+      handles.push(daemon);
+      const workspace = daemon.store.createWorkspace({ name: 'Preview lifecycle', repoPath: dataDir, worktreeEnabled: false });
+      const { port } = source.address() as AddressInfo;
+      const patrol = daemon.store.createPatrol(workspace.id, {
+        name: 'Delayed endpoint', kind: 'http_poll', url: `http://127.0.0.1:${port}/health`,
+        diffMode,
+        intervalSeconds: 60, dedupWindowSeconds: 0, createTaskOnTrigger: false, wakePaneOnTrigger: false,
+      })!;
+      const preview = () => daemon.patrolEngine.previewPatrolRun(workspace.id, patrol.id);
+
+      const heldPreview = holdNextProbe();
+      const previewing = preview();
+      const previewResponse = await heldPreview;
+      expect(await daemon.patrolEngine.runPatrol(workspace.id, patrol.id)).toMatchObject({ outcome: 'triggered' });
+      previewResponse.end('finding');
+      expect(await previewing).toMatchObject({ outcome: 'quiet', reason: 'unchanged_output', wouldTrigger: false });
+
+      const heldRun = holdNextProbe();
+      const running = daemon.patrolEngine.runPatrol(workspace.id, patrol.id);
+      const runResponse = await heldRun;
+      expect(await preview()).toMatchObject({ outcome: 'skipped', reason: 'already_running', wouldTrigger: false });
+      runResponse.end('finding');
+      expect(await running).toMatchObject({ outcome: 'quiet' });
+
+      const stopping = holdNextProbe();
+      const rejectedOnStop = expect(preview()).rejects.toThrow('Patrol engine stopped.');
+      await stopping;
+      daemon.patrolEngine.stop();
+      await rejectedOnStop;
+      await expect(preview()).rejects.toThrow('Patrol engine stopped.');
+      expect(daemon.store.listPatrolRuns(workspace.id)).toHaveLength(2);
+      daemon.patrolEngine.start();
+
+      if (diffMode === 'new_lines') {
+        const probing = holdNextProbe();
+        const outdated = expect(daemon.patrolEngine.runPatrol(workspace.id, patrol.id))
+          .rejects.toMatchObject({ code: 'PATROL_PROBE_CHANGED' });
+        const response = await probing;
+        daemon.store.updatePatrol(workspace.id, patrol.id, { url: `${patrol.url}?changed=1` });
+        response.end('outdated');
+        await outdated;
+        expect(daemon.store.getPatrolSeenLineHashes(patrol.id).size).toBe(0);
+      }
+
+      const deleting = holdNextProbe();
+      const rejectedOnDeletion = expect(preview()).rejects.toMatchObject({ code: 'PATROL_NOT_FOUND' });
+      await deleting;
+      const response = await fetch(`${daemon.url}${API_ROUTES.patrols(workspace.id)}/${patrol.id}`, { method: 'DELETE' });
+      expect(await response.json()).toMatchObject({ deleted: true });
+      await rejectedOnDeletion;
+      expect(daemon.store.listPatrolRuns(workspace.id)).toHaveLength(0);
+    } finally {
+      const closed = once(source, 'close');
+      source.close();
+      source.closeAllConnections();
+      await closed;
     }
   });
 

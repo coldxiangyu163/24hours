@@ -286,6 +286,18 @@ describe('@24hours/shared contracts', () => {
     ).toBe(false);
   });
 
+  it('accepts only known patrol diff modes on create and update', () => {
+    const create = { name: 'List check', kind: 'issue_poll', intervalSeconds: 60 };
+    for (const diffMode of ['snapshot', 'new_lines']) {
+      expect(validateCreatePatrolRequest({ ...create, diffMode })).toMatchObject({ ok: true, data: { diffMode } });
+      expect(validateUpdatePatrolRequest({ diffMode })).toMatchObject({ ok: true, data: { diffMode } });
+    }
+    for (const diffMode of ['lines', '', null, 1]) {
+      expect(validateCreatePatrolRequest({ ...create, diffMode }).ok).toBe(false);
+      expect(validateUpdatePatrolRequest({ diffMode }).ok).toBe(false);
+    }
+  });
+
   it('validates WebSocket client & server protocol messages', () => {
     expect(isWsClientMessage({ type: 'pty:input', paneId: 'p1', data: 'ls\r' })).toBe(true);
     for (const [cols, rows] of [[2, 2], [8, 21], [120, 36], [500, 200]]) {

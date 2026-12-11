@@ -1,6 +1,9 @@
 import { useState, useEffect, useRef, type ComponentType, type FormEvent } from 'react';
 import {
+  CircleDot,
+  FileSearch,
   GitBranch,
+  GitPullRequest,
   Globe,
   ListChecks,
   Plus,
@@ -15,6 +18,7 @@ import {
   type PatrolStarterPresetId,
   type WorkspaceConfig,
   type PatrolConfig,
+  type PatrolDiffMode,
   type PatrolKind,
 } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
@@ -44,6 +48,7 @@ interface PatrolModalProps {
 interface PatrolFormSnapshot {
   name: string;
   kind: PatrolKind;
+  diffMode: PatrolDiffMode;
   intervalInput: string;
   dedupInput: string;
   command: string;
@@ -59,6 +64,7 @@ function arePatrolSnapshotsEqual(a: PatrolFormSnapshot, b: PatrolFormSnapshot): 
   return (
     a.name === b.name &&
     a.kind === b.kind &&
+    a.diffMode === b.diffMode &&
     a.intervalInput === b.intervalInput &&
     a.dedupInput === b.dedupInput &&
     a.command === b.command &&
@@ -86,6 +92,7 @@ interface StarterPreset {
   labelKey: TranslationKey;
   promptKey: TranslationKey;
   kind: PatrolKind;
+  diffMode: PatrolDiffMode;
   intervalSeconds: number;
   icon: ComponentType<{ className?: string }>;
   command?: string;
@@ -114,6 +121,21 @@ const STARTER_PRESET_UI: Readonly<
     promptKey: 'patrols.modal.preset.githubIssuePoll.prompt',
     icon: Tag,
   },
+  'github-new-issues-radar': {
+    labelKey: 'patrols.modal.preset.githubIssueRadar.label',
+    promptKey: 'patrols.modal.preset.githubIssueRadar.prompt',
+    icon: CircleDot,
+  },
+  'github-new-prs-radar': {
+    labelKey: 'patrols.modal.preset.githubPrRadar.label',
+    promptKey: 'patrols.modal.preset.githubPrRadar.prompt',
+    icon: GitPullRequest,
+  },
+  'github-pr-review-poll': {
+    labelKey: 'patrols.modal.preset.githubPrReview.label',
+    promptKey: 'patrols.modal.preset.githubPrReview.prompt',
+    icon: FileSearch,
+  },
   'ci-failure-watch': {
     labelKey: 'patrols.modal.preset.ciFailureWatch.label',
     promptKey: 'patrols.modal.preset.ciFailureWatch.prompt',
@@ -139,6 +161,7 @@ const STARTER_PRESET_UI: Readonly<
 const STARTER_PRESETS: readonly StarterPreset[] = PATROL_STARTER_PRESETS.map((preset) => ({
   id: preset.id,
   kind: preset.kind,
+  diffMode: preset.diffMode ?? 'snapshot',
   intervalSeconds: preset.intervalSeconds,
   command: preset.command,
   url: preset.url,
@@ -187,6 +210,7 @@ function PatrolForm({
   const [baselineSnapshot, setBaselineSnapshot] = useState<PatrolFormSnapshot>(() => ({
     name: editingPatrol?.name ?? '',
     kind: editingPatrol?.kind ?? 'command',
+    diffMode: editingPatrol?.diffMode ?? 'snapshot',
     intervalInput: String(editingPatrol?.intervalSeconds ?? 300),
     dedupInput: String(editingPatrol?.dedupWindowSeconds ?? DEFAULT_PATROL_DEDUP_SECONDS),
     command: editingPatrol?.command ?? '',
@@ -201,6 +225,7 @@ function PatrolForm({
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
   const [name, setName] = useState(editingPatrol?.name ?? '');
   const [kind, setKind] = useState<PatrolKind>(editingPatrol?.kind ?? 'command');
+  const [diffMode, setDiffMode] = useState<PatrolDiffMode>(editingPatrol?.diffMode ?? 'snapshot');
   const [intervalInput, setIntervalInput] = useState(String(editingPatrol?.intervalSeconds ?? 300));
   const [dedupInput, setDedupInput] = useState(String(editingPatrol?.dedupWindowSeconds ?? DEFAULT_PATROL_DEDUP_SECONDS));
   const [command, setCommand] = useState(editingPatrol?.command ?? '');
@@ -227,6 +252,7 @@ function PatrolForm({
   const currentSnapshot: PatrolFormSnapshot = {
     name,
     kind,
+    diffMode,
     intervalInput,
     dedupInput,
     command,
@@ -266,6 +292,7 @@ function PatrolForm({
     setValidationError(null);
     setName(nextName);
     setKind(preset.kind);
+    setDiffMode(preset.diffMode);
     setIntervalInput(nextInterval);
     setCommand(nextCommand);
     setUrl(nextUrl);
@@ -275,6 +302,7 @@ function PatrolForm({
     setBaselineSnapshot({
       name: nextName,
       kind: preset.kind,
+      diffMode: preset.diffMode,
       intervalInput: nextInterval,
       dedupInput,
       command: nextCommand,
@@ -356,6 +384,7 @@ function PatrolForm({
         await updatePatrol(editingPatrol.id, {
           name: name.trim(),
           enabled,
+          diffMode,
           intervalSeconds,
           dedupWindowSeconds,
           command: safeCommand,
@@ -370,6 +399,7 @@ function PatrolForm({
           name: name.trim(),
           enabled,
           kind,
+          diffMode,
           intervalSeconds,
           dedupWindowSeconds,
           command: safeCommand ?? undefined,
@@ -435,7 +465,7 @@ function PatrolForm({
                   <SectionLabel as="h3" className="mb-2">
                     {t('patrols.modal.starterPresets')}
                   </SectionLabel>
-                  <div className="grid grid-cols-1 gap-2 @[29rem]:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-2 @[29rem]:grid-cols-2 @[34rem]:grid-cols-3">
                     {STARTER_PRESETS.map((preset, index) => {
                       const Icon = preset.icon;
                       const isSelected = selectedPresetId === preset.id;
@@ -578,6 +608,27 @@ function PatrolForm({
                   />
                 </Field>
               )}
+
+              <Field
+                id="patrol-diff-mode-select"
+                label={t('patrols.modal.diffModeLabel')}
+                description={diffMode === 'new_lines' ? t('patrols.modal.diffNewLinesHint') : undefined}
+              >
+                <Select
+                  size="lg"
+                  data-testid="patrol-diff-mode-select"
+                  value={diffMode}
+                  options={[
+                    { value: 'snapshot' as const, label: t('patrols.modal.diffSnapshot') },
+                    { value: 'new_lines' as const, label: t('patrols.modal.diffNewLines') },
+                  ]}
+                  onChange={(next) => {
+                    setDiffMode(next);
+                    setSelectedPresetId(null);
+                    setValidationError(null);
+                  }}
+                />
+              </Field>
 
               {/* Cadence Quick Presets + Numeric Interval and Target Pane */}
               <div className="space-y-3">

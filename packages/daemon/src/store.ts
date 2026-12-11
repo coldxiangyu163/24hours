@@ -1,4 +1,5 @@
 import type { StatementSync } from 'node:sqlite';
+import { PATROL_RECENT_RUN_LIMIT } from '@24hours/shared';
 import type {
   Alert,
   AlertKind,
@@ -7,6 +8,7 @@ import type {
   CreateTaskRequest,
   CreateWebhookRequest,
   CreateWorkspaceRequest,
+  DigestPatrolSummary,
   HandoffDeliveryStatus,
   HandoffEvent,
   HandoffKind,
@@ -15,6 +17,7 @@ import type {
   PatrolConfig,
   PatrolOutcome,
   PatrolRun,
+  PatrolStats24h,
   Task,
   TaskEvent,
   TaskEventType,
@@ -602,12 +605,28 @@ export class DaemonStore {
     return patrolsAlertsWebhooks.deletePatrol(this.ctx, workspaceId, patrolId);
   }
 
-  addPatrolRun(run: Omit<PatrolRun, 'id'>): PatrolRun {
-    return patrolsAlertsWebhooks.addPatrolRun(this.ctx, run);
+  addPatrolRun(
+    run: Omit<PatrolRun, 'id'>,
+    nowMs?: number,
+    observedLineHashes?: ReadonlySet<string>,
+  ): PatrolRun {
+    return patrolsAlertsWebhooks.addPatrolRun(this.ctx, run, nowMs, observedLineHashes);
   }
 
-  listPatrolRuns(workspaceId: string, limit = 50): PatrolRun[] {
+  getPatrolSeenLineHashes(patrolId: string): Set<string> {
+    return patrolsAlertsWebhooks.getPatrolSeenLineHashes(this.ctx, patrolId);
+  }
+
+  listPatrolRuns(workspaceId: string, limit: number = PATROL_RECENT_RUN_LIMIT): PatrolRun[] {
     return patrolsAlertsWebhooks.listPatrolRuns(this.ctx, workspaceId, limit);
+  }
+
+  summarizePatrolRuns(workspaceId: string, sinceIso: string, untilIso: string): DigestPatrolSummary {
+    return patrolsAlertsWebhooks.summarizePatrolRuns(this.ctx, workspaceId, sinceIso, untilIso);
+  }
+
+  getPatrolStats24h(workspaceId: string, nowMs = Date.now()): PatrolStats24h {
+    return patrolsAlertsWebhooks.getPatrolStats24h(this.ctx, workspaceId, nowMs);
   }
 
   listPatrolRunsSince(

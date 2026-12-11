@@ -3,8 +3,10 @@ import { existsSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import {
   DEFAULT_PATROL_TIMEOUT_MS,
+  PATROL_SEEN_LINES_LIMIT,
   type Alert,
   type PatrolConfig,
+  type PatrolDryRunResult,
   type PatrolRun,
   type Task,
   type WorkspaceConfig,
@@ -16,6 +18,8 @@ import type { DaemonStore } from './store.js';
 
 // Node timers accept at most a signed 32-bit millisecond delay.
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+const RUN_SNIPPET_LENGTH = 1000;
+const ALERT_SNIPPET_LENGTH = 300;
 
 export interface PatrolEngineCallbacks {
   onPatrolRun?: (workspaceId: string, run: PatrolRun) => void;
@@ -28,14 +32,63 @@ interface PatrolProbeResult {
   output: string;
   exitCode: number | null;
   error?: string;
+  /** The captured text does not contain the whole probe output. */
+  outputTruncated?: boolean;
   /** Streaming full-body SHA-256 hash when HTTP body exceeds the 2 MiB text preview cap. */
   outputHash?: string;
   /** True when streamed body contained non-whitespace content beyond the preview cap. */
   hasNonEmptyOutput?: boolean;
 }
 
+type PatrolSuppressionReason = 'unchanged_output' | 'dedup_window';
+
+type PatrolProbeDecision =
+  | {
+      outcome: 'quiet';
+      reason: 'empty_output' | PatrolSuppressionReason;
+      wouldTrigger: false;
+      outputHash?: string;
+      outputSnippet?: string;
+      observedLineHashes?: ReadonlySet<string>;
+      error?: never;
+    }
+  | ({ output: string; outputHash: string; outputSnippet: string } & (
+      | {
+          outcome: 'triggered';
+          reason: 'changed_output';
+          wouldTrigger: true;
+          error?: never;
+          observedLineHashes?: ReadonlySet<string>;
+          alertSnippet?: string;
+        }
+      | {
+          outcome: 'error';
+          reason: 'probe_error' | PatrolSuppressionReason;
+          wouldTrigger: boolean;
+          error: string;
+        }
+    ));
+
 function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function summarizeNewLines(lines: readonly string[], outputLength: number, limit: number): string {
+  if (outputLength <= limit) return lines.join('\n');
+
+  const omissionNote = (count: number) => `\n… (${lines.length} new lines, ${count} shortened or omitted)`;
+  const budget = limit - omissionNote(lines.length).length;
+  let snippet = '';
+  let included = 0;
+  for (const line of lines) {
+    const separator = included > 0 ? '\n' : '';
+    const remaining = budget - snippet.length - separator.length;
+    if (remaining <= 0) break;
+    snippet += separator + line.slice(0, remaining);
+    if (line.length > remaining) break;
+    included++;
+  }
+  return snippet + omissionNote(lines.length - included);
 }
 
 const UNTRUSTED_PATROL_OUTPUT_TAG = 'untrusted_patrol_output';
@@ -61,12 +114,25 @@ function renderPrompt(
   errorInfo?: { exitCode: number | null; error: string },
 ): string {
   if (patrol.promptTemplate && patrol.promptTemplate.trim().length > 0) {
+    const values = {
+      name: patrol.name,
+      output: outputSnippet,
+      taskId: taskId ?? '',
+      error: errorInfo?.error ?? '',
+      exitCode: errorInfo?.exitCode == null ? '' : String(errorInfo.exitCode),
+    };
+    if (patrol.diffMode === 'new_lines') {
+      return patrol.promptTemplate.replace(
+        /\{\{(name|output|taskId|error|exitCode)\}\}/g,
+        (_, key: keyof typeof values) => values[key],
+      );
+    }
     return patrol.promptTemplate
-      .replaceAll('{{name}}', patrol.name)
-      .replaceAll('{{output}}', outputSnippet)
-      .replaceAll('{{taskId}}', taskId ?? '')
-      .replaceAll('{{error}}', errorInfo?.error ?? '')
-      .replaceAll('{{exitCode}}', errorInfo?.exitCode !== undefined && errorInfo?.exitCode !== null ? String(errorInfo.exitCode) : '');
+      .replaceAll('{{name}}', values.name)
+      .replaceAll('{{output}}', values.output)
+      .replaceAll('{{taskId}}', values.taskId)
+      .replaceAll('{{error}}', values.error)
+      .replaceAll('{{exitCode}}', values.exitCode);
   }
   const taskSuffix = taskId ? ` (task: ${taskId})` : '';
   if (errorInfo) {
@@ -90,6 +156,8 @@ export class PatrolEngine {
   private readonly schedulerEnabled: boolean;
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly inFlight = new Map<string, AbortController>();
+  // Previews are abortable without taking the lock used by scheduled and manual runs.
+  private readonly previewInFlight = new Map<AbortController, string>();
   private stopped = false;
 
   constructor(options: {
@@ -119,14 +187,19 @@ export class PatrolEngine {
       clearTimeout(timer);
     }
     this.timers.clear();
+    const reason = new Error('Patrol engine stopped.');
     for (const controller of this.inFlight.values()) {
       try {
-        controller.abort(new Error('Patrol engine stopped.'));
+        controller.abort(reason);
       } catch {
         // ignore abort errors
       }
     }
     this.inFlight.clear();
+    for (const controller of this.previewInFlight.keys()) {
+      controller.abort(reason);
+    }
+    this.previewInFlight.clear();
   }
 
   syncPatrol(patrol: PatrolConfig): void {
@@ -165,15 +238,48 @@ export class PatrolEngine {
 
   removePatrol(patrolId: string): void {
     this.clearTimer(patrolId);
-    this.inFlight.get(patrolId)?.abort(
-      new DaemonHttpError(404, 'PATROL_NOT_FOUND', `Patrol ${patrolId} was deleted.`),
-    );
+    const reason = new DaemonHttpError(404, 'PATROL_NOT_FOUND', `Patrol ${patrolId} was deleted.`);
+    this.inFlight.get(patrolId)?.abort(reason);
+    for (const [controller, previewPatrolId] of this.previewInFlight) {
+      if (previewPatrolId === patrolId) controller.abort(reason);
+    }
   }
 
   removeWorkspacePatrols(workspaceId: string): void {
     for (const patrol of this.store.listPatrols(workspaceId)) {
       this.removePatrol(patrol.id);
     }
+  }
+
+  private requireWorkspace(workspaceId: string): WorkspaceConfig {
+    const workspace = this.store.getWorkspace(workspaceId);
+    if (!workspace) {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+    }
+    return workspace;
+  }
+
+  private requirePatrol(workspaceId: string, patrolId: string): PatrolConfig {
+    const patrol = this.store.getPatrolInWorkspace(workspaceId, patrolId);
+    if (!patrol) {
+      throw new DaemonHttpError(
+        404,
+        'PATROL_NOT_FOUND',
+        `Patrol ${patrolId} not found in workspace ${workspaceId}.`,
+      );
+    }
+    return patrol;
+  }
+
+  private requireUnchangedProbe(patrol: PatrolConfig): PatrolConfig {
+    const current = this.requirePatrol(patrol.workspaceId, patrol.id);
+    if (
+      (patrol.diffMode === 'new_lines' || current.diffMode === 'new_lines') &&
+      (current.diffMode !== patrol.diffMode || current.command !== patrol.command || current.url !== patrol.url)
+    ) {
+      throw new DaemonHttpError(409, 'PATROL_PROBE_CHANGED', 'The patrol source or trigger mode changed during the check.');
+    }
+    return current;
   }
 
   private async executeProbe(
@@ -183,12 +289,13 @@ export class PatrolEngine {
   ): Promise<PatrolProbeResult> {
     const timeoutMs = patrol.timeoutMs ?? DEFAULT_PATROL_TIMEOUT_MS;
     const cwd = existsSync(workspace.repoPath) ? workspace.repoPath : process.cwd();
+    const commandOptions = { cwd, timeoutMs, detectStdoutTruncation: patrol.diffMode === 'new_lines' };
 
     if (patrol.kind === 'command') {
       if (!patrol.command || !patrol.command.trim()) {
         return { ok: false, output: '', exitCode: null, error: 'Patrol command is empty' };
       }
-      const res = await runShellCommand(patrol.command, { cwd, timeoutMs });
+      const res = await runShellCommand(patrol.command, commandOptions);
       if (res.timedOut) {
         return {
           ok: false,
@@ -205,7 +312,7 @@ export class PatrolEngine {
           error: `Patrol command exited with code ${res.exitCode}`,
         };
       }
-      return { ok: true, output: res.stdout, exitCode: 0 };
+      return { ok: true, output: res.stdout, exitCode: 0, outputTruncated: res.stdoutTruncated };
     }
 
     if (patrol.kind === 'git_status') {
@@ -325,6 +432,7 @@ export class PatrolEngine {
           ok: true,
           output: body,
           exitCode: response.status,
+          outputTruncated: truncated && hasNonEmptyOutput,
           ...(truncated && fullStreamHash ? { outputHash: fullStreamHash, hasNonEmptyOutput } : {}),
         };
       } catch (err) {
@@ -339,7 +447,7 @@ export class PatrolEngine {
 
     // issue_poll (or custom fallback): run configured command or URL, else check unacked alerts
     if (patrol.command && patrol.command.trim()) {
-      const res = await runShellCommand(patrol.command, { cwd, timeoutMs });
+      const res = await runShellCommand(patrol.command, commandOptions);
       if (res.timedOut || res.exitCode !== 0) {
         return {
           ok: false,
@@ -350,7 +458,7 @@ export class PatrolEngine {
             : `Patrol exited with code ${res.exitCode}`,
         };
       }
-      return { ok: true, output: res.stdout, exitCode: 0 };
+      return { ok: true, output: res.stdout, exitCode: 0, outputTruncated: res.stdoutTruncated };
     }
 
     if (patrol.url && patrol.url.trim()) {
@@ -366,6 +474,7 @@ export class PatrolEngine {
           output: body,
           exitCode: response.status,
           error: ok ? undefined : `HTTP ${response.status}`,
+          outputTruncated: truncated && hasNonEmptyOutput,
           ...(truncated && fullStreamHash
             ? {
                 outputHash: ok
@@ -395,26 +504,175 @@ export class PatrolEngine {
     return { ok: true, output: summary, exitCode: 0 };
   }
 
+  private evaluateNewLines(patrolId: string, output: string): PatrolProbeDecision | undefined {
+    if (!output.trim()) return { outcome: 'quiet', reason: 'empty_output', wouldTrigger: false };
+
+    const known = this.store.getPatrolSeenLineHashes(patrolId);
+    const observedLineHashes = new Set<string>();
+    const additions: string[] = [];
+    let digest: ReturnType<typeof createHash> | undefined;
+    let outputLength = 0;
+    for (const raw of output.split('\n')) {
+      const line = raw.trim();
+      if (!line) continue;
+      const hash = sha256(line);
+      if (observedLineHashes.has(hash)) continue;
+      observedLineHashes.add(hash);
+      if (observedLineHashes.size > PATROL_SEEN_LINES_LIMIT) return undefined;
+      if (known.has(hash)) continue;
+
+      if (digest) {
+        digest.update('\n');
+        outputLength++;
+      } else {
+        digest = createHash('sha256');
+      }
+      digest.update(line, 'utf8');
+      outputLength += line.length;
+      additions.push(line);
+    }
+
+    if (!digest) {
+      return { outcome: 'quiet', reason: 'unchanged_output', wouldTrigger: false, observedLineHashes };
+    }
+    return {
+      outcome: 'triggered',
+      reason: 'changed_output',
+      wouldTrigger: true,
+      output: additions[0]!,
+      outputHash: digest.digest('hex'),
+      outputSnippet: summarizeNewLines(additions, outputLength, RUN_SNIPPET_LENGTH),
+      alertSnippet: summarizeNewLines(additions, outputLength, ALERT_SNIPPET_LENGTH),
+      observedLineHashes,
+    };
+  }
+
+  private evaluateProbe(
+    patrol: PatrolConfig,
+    probe: PatrolProbeResult,
+    checkedMs: number,
+  ): PatrolProbeDecision {
+    if (probe.ok && patrol.diffMode === 'new_lines') {
+      const decision = probe.outputTruncated ? undefined : this.evaluateNewLines(patrol.id, probe.output);
+      if (decision) return decision;
+      probe = {
+        ok: false,
+        output: '',
+        exitCode: probe.exitCode,
+        error: probe.outputTruncated
+          ? 'Patrol output exceeds the capture limit. Reduce the size of the list.'
+          : `Patrol output exceeds ${PATROL_SEEN_LINES_LIMIT} distinct lines. Reduce the size of the list.`,
+      };
+    }
+
+    const output = probe.output.trim();
+    if (probe.ok && !output && !probe.hasNonEmptyOutput) {
+      return { outcome: 'quiet', reason: 'empty_output', wouldTrigger: false };
+    }
+
+    const error = probe.ok ? undefined : (probe.error ?? 'Patrol probe failed');
+    const body = output || error || '';
+    const outputHash = probe.outputHash ?? sha256(
+      probe.ok ? output : `error:${probe.exitCode ?? 'null'}:${body}`,
+    );
+    const outputSnippet = body.slice(0, RUN_SNIPPET_LENGTH);
+
+    let quietReason: PatrolSuppressionReason | undefined;
+    if (patrol.lastOutputHash === outputHash) {
+      quietReason = 'unchanged_output';
+    } else if (patrol.dedupWindowSeconds > 0) {
+      const windowStartIso = new Date(checkedMs - patrol.dedupWindowSeconds * 1000).toISOString();
+      const recentSame = probe.ok
+        ? this.store.findRecentTriggeredRunByHash(patrol.id, outputHash, windowStartIso)
+        : this.store.findRecentRunByHash(patrol.id, outputHash, windowStartIso, ['error']);
+      if (recentSame) quietReason = 'dedup_window';
+    }
+
+    if (error !== undefined) {
+      return {
+        outcome: 'error',
+        reason: quietReason ?? 'probe_error',
+        wouldTrigger: quietReason === undefined,
+        output,
+        outputHash,
+        outputSnippet,
+        error,
+      };
+    }
+    if (quietReason) {
+      return { outcome: 'quiet', reason: quietReason, wouldTrigger: false, outputHash, outputSnippet };
+    }
+    return {
+      outcome: 'triggered',
+      reason: 'changed_output',
+      wouldTrigger: true,
+      output,
+      outputHash,
+      outputSnippet,
+    };
+  }
+
+  async previewPatrolRun(workspaceId: string, patrolId: string): Promise<PatrolDryRunResult> {
+    if (this.stopped) throw new Error('Patrol engine stopped.');
+    const workspace = this.requireWorkspace(workspaceId);
+    const patrol = this.requirePatrol(workspaceId, patrolId);
+    const startedMs = Date.now();
+
+    if (this.inFlight.has(patrolId)) {
+      return {
+        outcome: 'skipped',
+        reason: 'already_running',
+        wouldTrigger: false,
+        exitCode: null,
+        durationMs: 0,
+        checkedAt: new Date(startedMs).toISOString(),
+      };
+    }
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    // Command and Git probes use their own process timeouts. Release the preview request on abort.
+    let rejectPreview!: (reason: unknown) => void;
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      rejectPreview = reject;
+    });
+    const rejectOnAbort = () => rejectPreview(signal.reason);
+    signal.addEventListener('abort', rejectOnAbort, { once: true });
+    this.previewInFlight.set(controller, patrolId);
+    try {
+      const probe = await Promise.race([this.executeProbe(workspace, patrol, signal), cancelled]);
+      signal.throwIfAborted();
+      const checkedMs = Date.now();
+      // A real run can update the last hash while a preview's probe is in progress.
+      const latestPatrol = this.requireUnchangedProbe(patrol);
+      const { outcome, reason, wouldTrigger, outputHash, outputSnippet, error } =
+        this.evaluateProbe(latestPatrol, probe, checkedMs);
+      return {
+        outcome,
+        reason,
+        wouldTrigger,
+        outputHash,
+        outputSnippet: outcome === 'error' ? outputSnippet || undefined : outputSnippet,
+        exitCode: probe.exitCode,
+        durationMs: checkedMs - startedMs,
+        error,
+        checkedAt: new Date(checkedMs).toISOString(),
+      };
+    } finally {
+      signal.removeEventListener('abort', rejectOnAbort);
+      this.previewInFlight.delete(controller);
+    }
+  }
+
   /**
-   * Executes one patrol tick with quiet-by-default SHA-256 output-hash deduplication.
-   * Empty or unchanged output records `outcome: 'quiet'` with ZERO agent wake and ZERO tasks.
+   * Executes one patrol tick using the configured output comparison mode.
+   * Quiet results do not create tasks or wake panes.
    * Non-zero command exits and HTTP >= 400 / network failures record `exitCode` & `error`,
    * emit a deduped `warning` Alert, and wake/trigger on changed failure output.
    */
   async runPatrol(workspaceId: string, patrolId: string): Promise<PatrolRun> {
-    const workspace = this.store.getWorkspace(workspaceId);
-    if (!workspace) {
-      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
-    }
-
-    const patrol = this.store.getPatrolInWorkspace(workspaceId, patrolId);
-    if (!patrol) {
-      throw new DaemonHttpError(
-        404,
-        'PATROL_NOT_FOUND',
-        `Patrol ${patrolId} not found in workspace ${workspaceId}.`,
-      );
-    }
+    const workspace = this.requireWorkspace(workspaceId);
+    const patrol = this.requirePatrol(workspaceId, patrolId);
 
     const startedAt = new Date().toISOString();
     const startedMs = Date.now();
@@ -438,36 +696,18 @@ export class PatrolEngine {
     try {
       const probe = await this.executeProbe(workspace, patrol, controller.signal);
       controller.signal.throwIfAborted();
-      const finishedAt = new Date().toISOString();
-      const durationMs = Date.now() - startedMs;
+      const finishedMs = Date.now();
+      const finishedAt = new Date(finishedMs).toISOString();
+      const durationMs = finishedMs - startedMs;
+      this.requireUnchangedProbe(patrol);
+      const decision = this.evaluateProbe(patrol, probe, finishedMs);
 
-      if (!probe.ok) {
-        const errorMessage = probe.error ?? 'Patrol probe failed';
-        const failureOutput = probe.output.trim();
-        const failureBody = failureOutput || errorMessage;
-        const outputSnippet = failureBody.slice(0, 1000);
-        const errorHash = probe.outputHash ?? sha256(`error:${probe.exitCode ?? 'null'}:${failureBody}`);
-
-        const sameAsLast = patrol.lastOutputHash === errorHash;
-        let suppressedByDedupWindow = false;
-        if (!sameAsLast && patrol.dedupWindowSeconds > 0) {
-          const windowStartIso = new Date(
-            Date.now() - patrol.dedupWindowSeconds * 1000,
-          ).toISOString();
-          const recentSame = this.store.findRecentRunByHash(
-            patrolId,
-            errorHash,
-            windowStartIso,
-            ['error'],
-          );
-          suppressedByDedupWindow = Boolean(recentSame);
-        }
-
-        const isChangedFailure = !sameAsLast && !suppressedByDedupWindow;
+      if (decision.outcome === 'error') {
+        const { error: errorMessage, output: failureOutput, outputHash: errorHash, outputSnippet } = decision;
         let triggeredTaskId: string | undefined;
         let triggeredHandoffId: string | undefined;
 
-        if (isChangedFailure) {
+        if (decision.wouldTrigger) {
           const errorFingerprint = `patrol-err:${patrol.id}:${errorHash.slice(0, 16)}`;
 
           if (patrol.createTaskOnTrigger) {
@@ -475,7 +715,7 @@ export class PatrolEngine {
             if (existingTask) {
               triggeredTaskId = existingTask.id;
             } else {
-              const firstLine = failureBody.split(/\r?\n/)[0]?.trim() || errorMessage;
+              const firstLine = (failureOutput || errorMessage).split(/\r?\n/, 1)[0]?.trim() || errorMessage;
               const title = `[Patrol Error] ${patrol.name}: ${firstLine}`.slice(0, 140);
               const createdTask = this.store.createTask(
                 workspaceId,
@@ -566,66 +806,30 @@ export class PatrolEngine {
         return run;
       }
 
-      const normalizedOutput = probe.output.trim();
-
-      // Empty output => quiet (0 tokens, no wake)
-      if (normalizedOutput.length === 0 && !probe.hasNonEmptyOutput) {
+      if (decision.outcome === 'quiet') {
         const run = this.store.addPatrolRun({
           patrolId,
           workspaceId,
           outcome: 'quiet',
+          ...(decision.reason === 'empty_output'
+            ? {}
+            : { outputHash: decision.outputHash, outputSnippet: decision.outputSnippet }),
           exitCode: probe.exitCode,
           durationMs,
           startedAt,
           finishedAt,
-        });
+        }, undefined, decision.observedLineHashes);
         this.store.updatePatrolLastRun(patrolId, {
           lastRunAt: finishedAt,
           lastOutcome: 'quiet',
-          lastOutputHash: null,
-        });
-        this.callbacks.onPatrolRun?.(workspaceId, run);
-        return run;
-      }
-
-      const outputHash = probe.outputHash ?? sha256(normalizedOutput);
-      const outputSnippet = normalizedOutput.slice(0, 1000);
-
-      // Unchanged output hash => quiet (0 tokens, no wake)
-      const sameAsLast = patrol.lastOutputHash === outputHash;
-      let suppressedByDedupWindow = false;
-      if (!sameAsLast && patrol.dedupWindowSeconds > 0) {
-        const windowStartIso = new Date(Date.now() - patrol.dedupWindowSeconds * 1000).toISOString();
-        const recentSame = this.store.findRecentTriggeredRunByHash(
-          patrolId,
-          outputHash,
-          windowStartIso,
-        );
-        suppressedByDedupWindow = Boolean(recentSame);
-      }
-
-      if (sameAsLast || suppressedByDedupWindow) {
-        const run = this.store.addPatrolRun({
-          patrolId,
-          workspaceId,
-          outcome: 'quiet',
-          outputHash,
-          outputSnippet,
-          exitCode: probe.exitCode,
-          durationMs,
-          startedAt,
-          finishedAt,
-        });
-        this.store.updatePatrolLastRun(patrolId, {
-          lastRunAt: finishedAt,
-          lastOutcome: 'quiet',
-          lastOutputHash: outputHash,
+          lastOutputHash: decision.outputHash ?? null,
         });
         this.callbacks.onPatrolRun?.(workspaceId, run);
         return run;
       }
 
       // Real change detected -> triggered!
+      const { output, outputHash, outputSnippet } = decision;
       let triggeredTaskId: string | undefined;
       let triggeredHandoffId: string | undefined;
 
@@ -635,7 +839,7 @@ export class PatrolEngine {
         if (existingTask) {
           triggeredTaskId = existingTask.id;
         } else {
-          const firstLine = normalizedOutput.split(/\r?\n/)[0]?.trim() || patrol.name;
+          const firstLine = output.split(/\r?\n/, 1)[0]?.trim() || patrol.name;
           const title = `[Patrol] ${patrol.name}: ${firstLine}`.slice(0, 140);
           const createdTask = this.store.createTask(
             workspaceId,
@@ -677,6 +881,7 @@ export class PatrolEngine {
             { fromRole: 'patrol', skipTaskContextPrefix: true },
           );
           controller.signal.throwIfAborted();
+          if (decision.observedLineHashes) this.requireUnchangedProbe(patrol);
           triggeredHandoffId = handoff.id;
         }
       }
@@ -686,7 +891,7 @@ export class PatrolEngine {
         kind: 'patrol_triggered',
         severity: 'info',
         title: `Patrol triggered: ${patrol.name}`,
-        message: outputSnippet.slice(0, 300),
+        message: decision.alertSnippet ?? outputSnippet.slice(0, ALERT_SNIPPET_LENGTH),
         patrolId: patrol.id,
         taskId: triggeredTaskId,
         fingerprint: `patrol:${patrol.id}:${outputHash.slice(0, 16)}`,
@@ -705,7 +910,7 @@ export class PatrolEngine {
         triggeredHandoffId,
         startedAt,
         finishedAt,
-      });
+      }, undefined, decision.observedLineHashes);
 
       this.store.updatePatrolLastRun(patrolId, {
         lastRunAt: finishedAt,
@@ -716,7 +921,7 @@ export class PatrolEngine {
       this.callbacks.onPatrolRun?.(workspaceId, run);
       return run;
     } finally {
-      this.inFlight.delete(patrolId);
+      if (this.inFlight.get(patrolId) === controller) this.inFlight.delete(patrolId);
     }
   }
 }

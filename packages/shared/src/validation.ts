@@ -35,6 +35,8 @@ import {
   PANE_ROLES,
   PANE_STATUSES,
   PANE_WAITING_INPUT_ERROR_CODE,
+  PATROL_DIFF_MODES,
+  PATROL_DRY_RUN_REASONS,
   PATROL_KINDS,
   PATROL_OUTCOMES,
   REVIEW_MODES,
@@ -57,7 +59,9 @@ import {
   type InstallCliAndSkillsRequest,
   type InstallTarget,
   type MergeTaskRequest,
+  type PatrolDryRunResponse,
   type RecordReviewRequest,
+  type RunPatrolRequest,
   type SendPaneMessageRequest,
   type SendWorkspaceDigestRequest,
   type TransferTaskRequest,
@@ -80,6 +84,7 @@ import {
   type PanePermissionScope,
   type PaneRole,
   type PaneStatus,
+  type PatrolDiffMode,
   type PatrolKind,
   type PatrolOutcome,
   type ReviewMode,
@@ -328,6 +333,10 @@ export function isHandoffKind(value: unknown): value is HandoffKind {
 
 export function isPatrolKind(value: unknown): value is PatrolKind {
   return typeof value === 'string' && (PATROL_KINDS as readonly string[]).includes(value);
+}
+
+export function isPatrolDiffMode(value: unknown): value is PatrolDiffMode {
+  return typeof value === 'string' && (PATROL_DIFF_MODES as readonly string[]).includes(value);
 }
 
 export function isPatrolOutcome(value: unknown): value is PatrolOutcome {
@@ -1246,6 +1255,9 @@ export function validateCreatePatrolRequest(
   if (!isPatrolKind(input.kind)) {
     errors.push(`kind must be one of: ${PATROL_KINDS.join(', ')}.`);
   }
+  if (input.diffMode !== undefined && !isPatrolDiffMode(input.diffMode)) {
+    errors.push(`diffMode must be one of: ${PATROL_DIFF_MODES.join(', ')}.`);
+  }
   if (!isPositiveInt(input.intervalSeconds) || input.intervalSeconds < 5) {
     errors.push('intervalSeconds must be an integer >= 5.');
   }
@@ -1294,6 +1306,9 @@ export function validateUpdatePatrolRequest(
   if (input.enabled !== undefined && typeof input.enabled !== 'boolean') {
     errors.push('enabled must be a boolean.');
   }
+  if (input.diffMode !== undefined && !isPatrolDiffMode(input.diffMode)) {
+    errors.push(`diffMode must be one of: ${PATROL_DIFF_MODES.join(', ')}.`);
+  }
   if (
     input.intervalSeconds !== undefined &&
     (!isPositiveInt(input.intervalSeconds) || input.intervalSeconds < 5)
@@ -1339,6 +1354,30 @@ export function validateUpdatePatrolRequest(
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as UpdatePatrolRequest };
+}
+
+export function validateRunPatrolRequest(input: unknown): ValidationResult<RunPatrolRequest> {
+  if (!isRecord(input)) return { ok: false, errors: ['Request body must be an object.'] };
+  if (input.dryRun !== undefined && typeof input.dryRun !== 'boolean') {
+    return { ok: false, errors: ['dryRun must be a boolean.'] };
+  }
+  return { ok: true, data: { dryRun: input.dryRun } };
+}
+
+export function isPatrolDryRunResponse(input: unknown): input is PatrolDryRunResponse {
+  if (!isRecord(input) || !isRecord(input.preview)) return false;
+  const { wouldTrigger, outcome, reason, exitCode, durationMs, checkedAt, error, outputSnippet, outputHash } = input.preview;
+  return (
+    typeof wouldTrigger === 'boolean' &&
+    isPatrolOutcome(outcome) &&
+    typeof reason === 'string' && (PATROL_DRY_RUN_REASONS as readonly string[]).includes(reason) &&
+    (exitCode === null || (typeof exitCode === 'number' && Number.isInteger(exitCode))) &&
+    typeof durationMs === 'number' && Number.isFinite(durationMs) &&
+    typeof checkedAt === 'string' && Number.isFinite(Date.parse(checkedAt)) &&
+    (error === undefined || typeof error === 'string') &&
+    (outputSnippet === undefined || typeof outputSnippet === 'string') &&
+    (outputHash === undefined || typeof outputHash === 'string')
+  );
 }
 
 // --- Outbound Webhook Validation & SSRF Host Guards ---
@@ -1967,7 +2006,11 @@ export function isWsServerEvent(value: unknown): value is WsServerEvent {
           (typeof value.total === 'number' && Number.isFinite(value.total) && value.total >= 0))
       );
     case 'patrol:run':
-      return isNonEmptyString(value.workspaceId) && isRecord(value.run);
+      return (
+        isNonEmptyString(value.workspaceId) &&
+        isRecord(value.run) &&
+        (value.patrolStats24h === undefined || isRecord(value.patrolStats24h))
+      );
     case 'patrol:updated':
       return (
         isNonEmptyString(value.workspaceId) &&
@@ -1976,6 +2019,7 @@ export function isWsServerEvent(value: unknown): value is WsServerEvent {
           value.action === 'updated' ||
           value.action === 'deleted') &&
         (value.patrol === undefined || isRecord(value.patrol)) &&
+        (value.patrolStats24h === undefined || isRecord(value.patrolStats24h)) &&
         isNonEmptyString(value.ts)
       );
     case 'alert:created':

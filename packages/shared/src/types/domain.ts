@@ -10,6 +10,8 @@ import type {
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
   PANE_STATUSES,
+  PATROL_DIFF_MODES,
+  PATROL_DRY_RUN_REASONS,
   PATROL_KINDS,
   PATROL_OUTCOMES,
   REVIEW_MODES,
@@ -52,6 +54,7 @@ export type HandoffKind = (typeof HANDOFF_KINDS)[number];
 export type HandoffDeliveryStatus = (typeof HANDOFF_DELIVERY_STATUSES)[number];
 
 export type PatrolKind = (typeof PATROL_KINDS)[number];
+export type PatrolDiffMode = (typeof PATROL_DIFF_MODES)[number];
 export type PatrolOutcome = (typeof PATROL_OUTCOMES)[number];
 
 export type AlertSeverity = (typeof ALERT_SEVERITIES)[number];
@@ -402,7 +405,7 @@ export interface HandoffEvent {
 
 /**
  * Quiet-by-default background Patrol / Trigger configuration.
- * Only wakes an agent pane or creates a task when output is non-empty and changed (output-hash dedup).
+ * Triggers on changed output or previously unseen lines, depending on the selected mode.
  */
 export interface PatrolConfig {
   id: string;
@@ -410,6 +413,8 @@ export interface PatrolConfig {
   name: string;
   enabled: boolean;
   kind: PatrolKind;
+  /** Defaults to 'snapshot' when omitted. */
+  diffMode?: PatrolDiffMode;
   intervalSeconds: number;
   command?: string;
   url?: string;
@@ -421,6 +426,7 @@ export interface PatrolConfig {
   dedupWindowSeconds: number;
   timeoutMs?: number;
   lastRunAt?: string;
+  lastTriggeredAt?: string;
   lastOutputHash?: string;
   lastOutcome?: PatrolOutcome;
 }
@@ -443,6 +449,32 @@ export interface PatrolRun {
   error?: string | null;
   startedAt: string;
   finishedAt: string;
+}
+
+export interface PatrolStats24h {
+  totalRuns: number;
+  triggeredRuns: number;
+  wakeCount: number;
+  errorRuns: number;
+  quietRuns: number;
+  skippedRuns: number;
+  quietRatePct: number | null;
+  windowHours: 24;
+  generatedAt: string;
+}
+
+export type PatrolDryRunReason = (typeof PATROL_DRY_RUN_REASONS)[number];
+
+export interface PatrolDryRunResult {
+  wouldTrigger: boolean;
+  outcome: PatrolOutcome;
+  reason: PatrolDryRunReason;
+  outputSnippet?: string;
+  outputHash?: string;
+  exitCode: number | null;
+  durationMs: number;
+  error?: string;
+  checkedAt: string;
 }
 
 /**
@@ -790,4 +822,6 @@ export interface DaemonHealth {
   insecureNonLoopback?: boolean;
   /** Runtime security warnings surfaced in UI warning banners. */
   securityWarnings?: string[];
+  /** Optional features supported by this daemon version. */
+  capabilities?: { patrolDryRun?: boolean };
 }

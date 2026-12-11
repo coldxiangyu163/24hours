@@ -1,6 +1,8 @@
 import {
   API_ROUTES,
+  PATROL_DIFF_MODES,
   PATROL_KINDS,
+  isPatrolDiffMode,
   type AlertResponse,
   type CreatePatrolRequest,
   type DeleteResponse,
@@ -72,13 +74,18 @@ export async function handlePatrolsCommand(ctx: CliCommandContext): Promise<numb
     const kindRaw = getStringOption(options, 'kind')?.trim();
     if (!name || !kindRaw) {
       throw new CliUsageError(
-        'Usage: 24h patrols create <name> --kind <command|http_poll|git_status|issue_poll> [--pane <role-or-pane-id>] [--cmd <shellCmd>] [--endpoint <httpUrl>] [--interval <sec>] [--prompt <wakePrompt>]',
+        'Usage: 24h patrols create <name> --kind <command|http_poll|git_status|issue_poll> [--diff-mode <snapshot|new_lines>] [--pane <role-or-pane-id>] [--cmd <shellCmd>] [--endpoint <httpUrl>] [--interval <sec>] [--prompt <wakePrompt>]',
       );
     }
     if (!isPatrolKind(kindRaw)) {
       throw new CliUsageError(
         `Invalid --kind "${kindRaw}". Valid patrol kinds: ${PATROL_KINDS.join(', ')}`,
       );
+    }
+
+    const diffMode = getStringOption(options, 'diff-mode');
+    if (diffMode !== undefined && !isPatrolDiffMode(diffMode)) {
+      throw new CliUsageError(`Invalid --diff-mode "${diffMode}". Choose ${PATROL_DIFF_MODES.join(' or ')}.`);
     }
 
     const cmd = getStringOption(options, 'cmd')?.trim();
@@ -106,6 +113,7 @@ export async function handlePatrolsCommand(ctx: CliCommandContext): Promise<numb
       kind: kindRaw,
       intervalSeconds,
       enabled: true,
+      ...(diffMode !== undefined ? { diffMode } : {}),
       ...(cmd ? { command: cmd } : {}),
       ...(endpoint ? { url: endpoint } : {}),
       ...(targetPaneId ? { targetPaneId } : {}),

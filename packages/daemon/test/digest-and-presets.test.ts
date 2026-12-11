@@ -36,16 +36,25 @@ afterEach(async () => {
 });
 
 describe('0-Token open-source patrol presets', () => {
-  it('includes GitHub Issue Label Poll and CI / Regression Failure Watch presets passing patrol validation', () => {
-    const issuePreset = PATROL_STARTER_PRESETS.find((p) => p.id === 'github-issue-label-poll');
-    expect(issuePreset).toBeDefined();
-    expect(issuePreset?.kind).toBe('issue_poll');
-    expect(issuePreset?.command).toContain(
-      'gh issue list --label agent-ready --state open --json number,title,url,updatedAt',
-    );
-    expect(issuePreset?.command).toContain('if length == 0 then empty else . end');
-    expect(issuePreset?.createTaskOnTrigger).toBe(true);
-    expect(issuePreset?.wakePaneOnTrigger).toBe(true);
+  it('defines portable GitHub and CI presets passing patrol validation', () => {
+    const githubPresets = [
+      ['github-issue-label-poll', 'issue list --label agent-ready', 'number,title,url', true],
+      ['github-new-issues-radar', 'issue list', 'number,title,url', false],
+      ['github-new-prs-radar', 'pr list', 'number,title,isDraft,headRefOid,url', false],
+      ['github-pr-review-poll', 'pr list --label agent-review', 'number,title,isDraft,headRefOid,url', true],
+    ] as const;
+    for (const [id, command, fields, wakes] of githubPresets) {
+      const preset = PATROL_STARTER_PRESETS.find((p) => p.id === id);
+      expect(preset).toMatchObject({
+        kind: 'issue_poll',
+        diffMode: 'new_lines',
+        createTaskOnTrigger: wakes,
+        wakePaneOnTrigger: wakes,
+      });
+      expect(preset?.command).toContain(`gh ${command} --state open --limit 100 --json ${fields} --template `);
+      expect(preset?.command).toMatch(/^[^"\\$`%]+ --template "[^"\\$`%]+"$/);
+      expect(preset?.command).not.toMatch(/--search\b|updatedAt|\blabels\b/);
+    }
 
     const ciPreset = PATROL_STARTER_PRESETS.find((p) => p.id === 'ci-failure-watch');
     expect(ciPreset).toBeDefined();
@@ -61,6 +70,7 @@ describe('0-Token open-source patrol presets', () => {
       const check = validateCreatePatrolRequest({
         name: preset.name,
         kind: preset.kind,
+        diffMode: preset.diffMode,
         intervalSeconds: preset.intervalSeconds,
         command: preset.command,
         url: preset.url,
@@ -77,6 +87,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
   it('validates sinceHours bounds strictly', () => {
     expect(validateDigestSinceHours(undefined)).toEqual({ ok: true, data: 12 });
     expect(validateDigestSinceHours('24')).toEqual({ ok: true, data: 24 });
+    expect(validateDigestSinceHours('720')).toEqual({ ok: true, data: 720 });
     expect(validateDigestSinceHours('0.5')).toEqual({ ok: true, data: 0.5 });
     for (const invalid of ['', '0', '-4', 'abc', '12h', '721', 0, -1, Number.NaN, 1000]) {
       expect(validateDigestSinceHours(invalid).ok, `Expected invalid: ${String(invalid)}`).toBe(
@@ -239,7 +250,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
         durationMs: 25,
         startedAt: inWindowIso,
         finishedAt: inWindowIso,
-      });
+      }, nowMs);
       store.addPatrolRun({
         patrolId: patrol.id,
         workspaceId: ws.id,
@@ -249,7 +260,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
         durationMs: 30,
         startedAt: inWindowIso,
         finishedAt: inWindowIso,
-      });
+      }, nowMs);
       store.addPatrolRun({
         patrolId: patrol.id,
         workspaceId: ws.id,
@@ -257,7 +268,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
         durationMs: 0,
         startedAt: inWindowIso,
         finishedAt: inWindowIso,
-      });
+      }, nowMs);
       store.addPatrolRun({
         patrolId: patrol.id,
         workspaceId: ws.id,
@@ -268,7 +279,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
         triggeredHandoffId: 'hof-wake-1',
         startedAt: inWindowIso2,
         finishedAt: inWindowIso2,
-      });
+      }, nowMs);
       store.addPatrolRun({
         patrolId: patrol.id,
         workspaceId: ws.id,
@@ -278,7 +289,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
         triggeredHandoffId: 'hof-wake-old',
         startedAt: oldIso,
         finishedAt: oldIso,
-      });
+      }, nowMs);
 
       // Alerts: 1 unacknowledged + 1 acknowledged
       store.createAlert({

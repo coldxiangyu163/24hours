@@ -244,7 +244,7 @@ export function createMachinesSlice(
         const endpointChanged = nextUrl !== prev.daemonUrl || nextToken !== prev.authToken;
 
         apiClient.setConfig(canConnect ? nextUrl : '', canConnect ? nextToken : '');
-        if (machineChanged || endpointChanged) {
+        if (machineChanged || endpointChanged || (!canConnect && prev.machineRuntime.status === 'connected')) {
           syncState.pendingModelRequests.clear();
           wsClient.disconnect();
           resetWorkspaceSync();
@@ -259,6 +259,7 @@ export function createMachinesSlice(
             authToken: nextToken,
             machineSwitching: false,
             health: null,
+            patrolStats24h: undefined,
             adapters: machineChanged ? [] : state.adapters,
             adaptersError: null,
             templates: machineChanged ? [...SQUAD_TEMPLATES] : state.templates,
@@ -288,7 +289,7 @@ export function createMachinesSlice(
             machineSwitching: false,
             ...(canConnect
               ? {}
-              : { loadingWorkspaces: false, health: null, ...clearWarmWorkspaces() }),
+              : { loadingWorkspaces: false, health: null, patrolStats24h: undefined, ...clearWarmWorkspaces() }),
           });
         }
 
@@ -421,9 +422,9 @@ export function createMachinesSlice(
           authToken: nextToken,
           machineSwitching: false,
           ...(!switchingDifferentMachine && (endpointChanged || !canConnect)
-            ? clearWarmWorkspaces()
+            ? { ...clearWarmWorkspaces(), health: null, patrolStats24h: undefined }
             : {}),
-          ...(canConnect ? {} : { loadingWorkspaces: false, health: null }),
+          ...(canConnect ? {} : { loadingWorkspaces: false }),
         });
 
         // Release IPC switch lock before async HTTP fetches so an SSH port-change push
@@ -561,7 +562,7 @@ export function createMachinesSlice(
 
           set((state) => ({
             ...(endpointChanged ? clearWorkspaceDisplay(state) : {}),
-            ...(endpointChanged || !canConnect ? clearWarmWorkspaces() : {}),
+            ...clearWarmWorkspaces(),
             machines,
             activeMachineId: res.activeMachineId,
             machineRuntime: res.runtime,
@@ -569,9 +570,10 @@ export function createMachinesSlice(
             daemonUrl: nextUrl,
             authToken: nextToken,
             machineSwitching: false,
+            health: null,
+            patrolStats24h: undefined,
             ...(endpointChanged
               ? {
-                  health: null,
                   adapters: [],
                   adaptersError: null,
                   templates: [...SQUAD_TEMPLATES],
@@ -590,7 +592,7 @@ export function createMachinesSlice(
                 }
               : canConnect
                 ? {}
-                : { health: null, loadingWorkspaces: false }),
+                : { loadingWorkspaces: false }),
           }));
 
           if (canConnect) {
@@ -866,8 +868,10 @@ export function createMachinesSlice(
           daemonUrl: nextUrl,
           authToken: nextToken,
           machineSwitching: false,
-          ...(endpointChanged || !canConnect ? clearWarmWorkspaces() : {}),
-          ...(canConnect ? {} : { health: null, loadingWorkspaces: false }),
+          ...(endpointChanged || !canConnect
+            ? { ...clearWarmWorkspaces(), health: null, patrolStats24h: undefined }
+            : {}),
+          ...(canConnect ? {} : { loadingWorkspaces: false }),
         });
 
         // Release IPC switch lock before awaiting HTTP refreshes so subsequent SSH port-change pushes recover cleanly.
@@ -1034,7 +1038,7 @@ export function createMachinesSlice(
       }
 
       // Same machine (e.g., SSH tunnel auto-reconnect after sleep onto a new local ephemeral port)
-      if (endpointChanged) {
+      if (endpointChanged || (!canConnect && prev.machineRuntime.status === 'connected')) {
         syncState.pendingModelRequests.clear();
         wsClient.disconnect();
         resetWorkspaceSync();
@@ -1045,8 +1049,10 @@ export function createMachinesSlice(
         daemonInfo: nextDaemonInfo,
         daemonUrl: nextUrl,
         authToken: nextToken,
-        ...(endpointChanged || !canConnect ? clearWarmWorkspaces() : {}),
-        ...(canConnect ? {} : { health: null, loadingWorkspaces: false }),
+        ...(endpointChanged || !canConnect
+          ? { ...clearWarmWorkspaces(), health: null, patrolStats24h: undefined }
+          : {}),
+        ...(canConnect ? {} : { loadingWorkspaces: false }),
       });
 
       if (canConnect) {
