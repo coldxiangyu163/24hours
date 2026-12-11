@@ -12,7 +12,7 @@ import {
   type WorkspaceConfig,
 } from '@24hours/shared';
 import { DaemonHttpError } from './errors.js';
-import { execFileCapture, runShellCommand } from './execUtil.js';
+import { execFileCapture, runShellCommand, sha256 } from './execUtil.js';
 import type { Orchestrator } from './orchestrator.js';
 import type { DaemonStore } from './store.js';
 
@@ -70,10 +70,6 @@ type PatrolProbeDecision =
           remoteFailureCount?: number;
         }
     ));
-
-function sha256(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex');
-}
 
 type PatrolSource = Pick<PatrolConfig, 'command' | 'url'>;
 
@@ -298,10 +294,7 @@ export class PatrolEngine {
 
   private requireUnchangedProbe(patrol: PatrolConfig): PatrolConfig {
     const current = this.requirePatrol(patrol.workspaceId, patrol.id);
-    if (
-      (isRemotePatrol(patrol) || patrol.diffMode === 'new_lines' || current.diffMode === 'new_lines') &&
-      (current.diffMode !== patrol.diffMode || !samePatrolSource(current, patrol))
-    ) {
+    if (current.diffMode !== patrol.diffMode || !samePatrolSource(current, patrol)) {
       throw new DaemonHttpError(409, 'PATROL_PROBE_CHANGED', 'The patrol source or trigger mode changed during the check.');
     }
     return current;
@@ -795,6 +788,7 @@ export class PatrolEngine {
                 { fromRole: 'patrol', skipTaskContextPrefix: true },
               );
               controller.signal.throwIfAborted();
+              this.requireUnchangedProbe(patrol);
               triggeredHandoffId = handoff.id;
             }
           }
@@ -917,7 +911,7 @@ export class PatrolEngine {
             { fromRole: 'patrol', skipTaskContextPrefix: true },
           );
           controller.signal.throwIfAborted();
-          if (decision.observedLineHashes) this.requireUnchangedProbe(patrol);
+          this.requireUnchangedProbe(patrol);
           triggeredHandoffId = handoff.id;
         }
       }

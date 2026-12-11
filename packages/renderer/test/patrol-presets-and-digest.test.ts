@@ -10,6 +10,7 @@ import type {
   WorkspaceDigest,
 } from '@24hours/shared';
 import { apiClient } from '../src/api/client';
+import { ExternalPrReviewActions } from '../src/components/common/ExternalPrReviewActions';
 import { AlertsPopover } from '../src/components/layout/AlertsPopover';
 import { PatrolsView } from '../src/components/patrols/PatrolsView';
 import { translate } from '../src/i18n';
@@ -175,6 +176,55 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    ['en', 'Review PR', '+1 more'],
+    ['zh-CN', '评审 PR', '+1 条'],
+  ] as const)('previews the first nonempty line and only badges a quiet repeat (%s)', async (locale, reviewLabel, moreLabel) => {
+    const firstLine = `#12 @abc1234 [draft] Improve startup (${prUrl})`;
+    const secondLine = '#14 @fedcba9 Simplify review (https://github.com/Owner/REPO/pull/14)';
+    const outputSnippet = `\n  \n${firstLine}\r\n\t\r\n${secondLine}\n`;
+    const previous = {
+      id: 'previous', workspaceId: workspace.id, patrolId: 'pr-radar', outcome: 'triggered' as const,
+      outputSnippet, outputHash: 'same', startedAt: '2026-12-07T07:00:00.000Z', finishedAt: '2026-12-07T07:00:00.000Z', durationMs: 5,
+    };
+    useAppStore.setState({ locale, recentPatrolRuns: [
+      { ...previous, id: 'quiet', outcome: 'quiet', startedAt: '2026-12-07T09:00:00.000Z', finishedAt: '2026-12-07T09:00:00.000Z' },
+      { ...previous, id: 'triggered', startedAt: timestamp, finishedAt: timestamp },
+      previous,
+    ] });
+    await act(async () => root.render(createElement(PatrolsView)));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="patrol-runs-show-heartbeats"]')!.click());
+
+    const row = host.querySelector('[data-testid="patrol-run-row-triggered"]')!;
+    expect(row.querySelector('[data-testid="patrol-run-dedup-triggered"]')).toBeNull();
+    expect(host.querySelector('[data-testid="patrol-run-dedup-quiet"]')?.textContent).toBe(translate(locale, 'patrols.runs.dedupBadge'));
+    const summary = row.querySelector('code')!;
+    expect(summary.textContent).toBe(firstLine);
+    expect(summary.parentElement?.textContent).toBe(firstLine + moreLabel);
+    expect(summary.title).toBe(outputSnippet);
+    expect(Array.from(row.querySelectorAll('button[title^="Owner/"]'), (button) => button.textContent)).toEqual([
+      `${reviewLabel} #12`, `${reviewLabel} #14`,
+    ]);
+  });
+
+  it('adds a repository qualifier only in mixed groups and uses owners for name collisions', async () => {
+    const entries = parseExternalPrEntries([
+      `#12 @abc1234 [draft] Improve startup (${prUrl})`,
+      'https://github.com/Other/repo/pull/12',
+      'https://github.com/Org/Unique/pull/12',
+      'https://github.com/ORG/unique/pull/14',
+    ].join('\n'));
+    await act(async () => root.render(createElement(ExternalPrReviewActions, {
+      workspaceId: workspace.id, entries, observedAt: timestamp, tasks: [{ ...reviewTask, status: 'ready' }],
+    })));
+    expect(Array.from(host.querySelectorAll('button'), ({ textContent, title }) => [textContent, title])).toEqual([
+      ['View #42 · Owner/Repo#12', 'Owner/Repo#12 · Improve startup'],
+      ['Review PR #12 · Other/repo#12', 'Other/repo#12'],
+      ['Review PR #12 · Unique#12', 'Org/Unique#12'],
+      ['Review PR #14 · unique#14', 'ORG/unique#14'],
+    ]);
+  });
+
   it('arranges review from a run row and opens the same review from the inspector without a second request', async () => {
     const schedule = vi.spyOn(apiClient, 'scheduleExternalPrReview').mockResolvedValue({
       task: reviewTask, action: 'created', handoff: advisorDispatch,
@@ -189,7 +239,7 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
     });
     await act(async () => root.render(createElement(PatrolsView)));
     const row = host.querySelector('[data-testid="patrol-run-row-pr-run"]')!;
-    const arrange = Array.from(row.querySelectorAll('button')).find((button) => button.textContent === '安排 PR 评审')!;
+    const arrange = Array.from(row.querySelectorAll('button')).find((button) => button.textContent === '评审 PR #12')!;
     await act(async () => arrange.click());
     expect(schedule).toHaveBeenCalledWith(workspace.id, { ...pr, observedAt: timestamp });
     expect(useAppStore.getState().selectedTaskId).toBe(reviewTask.id);
@@ -221,7 +271,7 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
     });
     await act(async () => root.render(createElement(AlertsPopover)));
     const alert = document.querySelector('[data-testid="alert-item-alert-pr"]')!;
-    const arrange = Array.from(alert.querySelectorAll('button')).find((button) => button.textContent === 'Arrange PR review')!;
+    const arrange = Array.from(alert.querySelectorAll('button')).find((button) => button.textContent === 'Review PR #12')!;
     await act(async () => arrange.click());
     expect(schedule).toHaveBeenCalledOnce();
     expect(schedule).toHaveBeenCalledWith(workspace.id, { ...pr, headSha, observedAt });
@@ -256,7 +306,7 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
     await act(async () => root.render(createElement(source === 'alert' ? AlertsPopover : PatrolsView)));
     const entryId = source === 'alert' ? 'alert-item-old-pr-alert' : 'patrol-run-row-old-pr-run';
     const entry = document.querySelector(`[data-testid="${entryId}"]`)!;
-    const open = Array.from(entry.querySelectorAll('button')).find((button) => button.textContent === 'View review #42')!;
+    const open = Array.from(entry.querySelectorAll('button')).find((button) => button.textContent === 'View #42')!;
     await act(async () => open.click());
     expect(schedule).not.toHaveBeenCalled();
     expect(useAppStore.getState()).toMatchObject({ selectedTaskId: reviewTask.id, activeView: 'board', tasks: [completed] });
@@ -277,7 +327,7 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
     await act(async () => root.render(createElement(PatrolsView)));
     const row = host.querySelector('[data-testid="patrol-run-row-retry-run"]')!;
     const arrange = Array.from(row.querySelectorAll('button')).find((button) =>
-      button.textContent === translate(locale, 'board.externalPr.schedule'),
+      button.textContent === translate(locale, 'board.externalPr.schedule', { number: 12 }),
     )!;
     await act(async () => arrange.click());
     expect(useAppStore.getState()).toMatchObject({ activeView: 'patrols', selectedTaskId: null, tasks: [reviewTask] });

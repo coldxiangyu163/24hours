@@ -18,6 +18,15 @@ export function ExternalPrReviewActions({ workspaceId, entries, observedAt, task
   const openTask = useAppStore((s) => s.handleNotificationTarget);
   const [pending, setPending] = useState<string | null>(null);
 
+  const repos = new Set(entries.map(({ repo }) => repo.toLowerCase()));
+  const repoNameCounts = new Map<string, number>();
+  if (repos.size > 1) {
+    for (const repo of repos) {
+      const name = repo.slice(repo.indexOf('/') + 1);
+      repoNameCounts.set(name, (repoNameCounts.get(name) ?? 0) + 1);
+    }
+  }
+
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
       {entries.map((entry) => {
@@ -32,11 +41,13 @@ export function ExternalPrReviewActions({ workspaceId, entries, observedAt, task
             (task.status === 'done' || !hasNewExternalPrHead(pr, observation));
         });
         const action = pending === key
-          ? t('board.externalPr.scheduling')
+          ? t('board.externalPr.scheduling', { number: entry.number })
           : existing?.seq !== undefined
             ? t('board.externalPr.openReviewNumber', { seq: existing.seq })
-            : t(existing ? 'board.externalPr.openReview' : 'board.externalPr.schedule');
+            : t(existing ? 'board.externalPr.openReview' : 'board.externalPr.schedule', { number: entry.number });
         const Icon = existing ? ArrowUpRight : GitPullRequest;
+        const repoName = entry.repo.slice(entry.repo.indexOf('/') + 1);
+        const displayRepo = repoNameCounts.get(repoName.toLowerCase()) === 1 ? repoName : entry.repo;
 
         return (
           <button
@@ -66,7 +77,7 @@ export function ExternalPrReviewActions({ workspaceId, entries, observedAt, task
             className="focus-ring inline-flex min-w-0 items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-left text-[0.6875rem] font-medium leading-snug text-[var(--accent-fg)] transition hover:brightness-95 disabled:opacity-60"
           >
             <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 wrap-anywhere">{action}{entries.length > 1 ? ` · ${label}` : ''}</span>
+            <span className="min-w-0 wrap-anywhere">{action}{repos.size > 1 ? ` · ${displayRepo}#${entry.number}` : ''}</span>
           </button>
         );
       })}

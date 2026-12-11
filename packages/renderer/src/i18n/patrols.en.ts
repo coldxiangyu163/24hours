@@ -100,6 +100,7 @@ export const PATROLS_EN = {
   'patrols.runs.colOutcome': 'Outcome',
   'patrols.runs.colDuration': 'Duration',
   'patrols.runs.colOutput': 'Output / Summary',
+  'patrols.runs.moreOutputLines': '+{count} more',
   'patrols.runs.colInspect': 'Inspect',
   'patrols.runs.errorBadge': '· error',
   'patrols.runs.wakeTargetUnavailable': 'Original wake target unavailable',

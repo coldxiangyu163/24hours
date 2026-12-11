@@ -274,7 +274,7 @@ function WorkspacePatrols({
   const [deletingPatrol, setDeletingPatrol] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  // Compute SHA-256 dedup matches against each patrol's immediately prior run
+  // Compare adjacent runs of each patrol and only badge quiet or failed repeats.
   const dedupMatchedRunIds = useMemo(() => {
     const matched = new Set<string>();
     const byPatrol = new Map<string, Array<{ run: PatrolRun; index: number }>>();
@@ -289,7 +289,7 @@ function WorkspacePatrols({
     });
 
     for (const entries of byPatrol.values()) {
-      const chronological = entries.slice().sort((a, b) => {
+      const chronological = entries.sort((a, b) => {
         const ta = Date.parse(a.run.finishedAt || a.run.startedAt) || 0;
         const tb = Date.parse(b.run.finishedAt || b.run.startedAt) || 0;
         if (ta !== tb) return ta - tb;
@@ -300,9 +300,10 @@ function WorkspacePatrols({
       for (let i = 1; i < chronological.length; i += 1) {
         const current = chronological[i].run;
         const previous = chronological[i - 1].run;
+        const outcome = resolveRunOutcome(current);
         if (
+          (outcome === 'quiet' || outcome === 'error') &&
           current.outputHash &&
-          previous.outputHash &&
           current.outputHash === previous.outputHash
         ) {
           matched.add(current.id);
@@ -1003,7 +1004,10 @@ function WorkspacePatrols({
                       const pill = getRunPillStyle(outcome, t);
                       const fullOutcomeMeta = getPatrolOutcomeMeta(outcome, locale);
                       const isDedupMatch = dedupMatchedRunIds.has(run.id);
-                      const hasOutput = Boolean(run.error || run.outputSnippet);
+                      const outputLines = run.outputSnippet?.split(/\r?\n/).filter((line) => line.trim());
+                      const firstOutputLine = outputLines?.[0];
+                      const moreOutputLines = (outputLines?.length ?? 1) - 1;
+                      const hasOutput = Boolean(run.error || firstOutputLine);
                       const patrolConfig = patrolById.get(run.patrolId);
                       const patrolName = patrolConfig?.name ?? t('patrols.filter.deletedPatrol', { id: run.patrolId.slice(0, 8) });
                       const runTimestamp = run.finishedAt || run.startedAt;
@@ -1174,16 +1178,18 @@ function WorkspacePatrols({
                                       {run.error}
                                     </div>
                                   )}
-                                  {run.outputSnippet &&
-                                    (!run.error ||
-                                      run.outputSnippet.trim() !== run.error.trim()) && (
-                                      <code
-                                        className="font-mono-code block truncate"
-                                        title={run.outputSnippet}
-                                      >
-                                        {run.outputSnippet}
+                                  {firstOutputLine && run.outputSnippet?.trim() !== run.error?.trim() && (
+                                    <div className="flex min-w-0 items-baseline gap-1.5">
+                                      <code className="font-mono-code min-w-0 truncate" title={run.outputSnippet}>
+                                        {firstOutputLine}
                                       </code>
-                                    )}
+                                      {moreOutputLines > 0 && (
+                                        <span className="shrink-0 whitespace-nowrap text-[var(--text-muted)]">
+                                          {t('patrols.runs.moreOutputLines', { count: moreOutputLines })}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
                               ) : !run.triggeredTaskId ? (
                                 <span className="text-[var(--text-faint)]">

@@ -20,7 +20,7 @@ import {
   type WebhookTemplate,
 } from '@24hours/shared';
 import { DaemonHttpError } from '../../errors.js';
-import { newId } from '../../execUtil.js';
+import { newId, sha256 } from '../../execUtil.js';
 import {
   getPanePermissionAlertFingerprint,
   type CreateAlertRecordInput,
@@ -132,14 +132,17 @@ export function updatePatrol(
   const existing = getPatrolInWorkspace(ctx, workspaceId, patrolId);
   if (!existing) return undefined;
 
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
   const name = req.name !== undefined ? req.name.trim() : existing.name;
   const enabled = req.enabled ?? existing.enabled;
   const intervalSeconds = req.intervalSeconds ?? existing.intervalSeconds;
   const command = resolveNullableString(req.command, existing.command, { trim: true });
   const url = resolveNullableString(req.url, existing.url, { trim: true });
-  const diffMode = req.diffMode ?? existing.diffMode ?? 'snapshot';
-  const resetSeenLines = command !== existing.command || url !== existing.url || diffMode !== existing.diffMode;
+  const previousDiffMode = existing.diffMode ?? 'snapshot';
+  const diffMode = req.diffMode ?? previousDiffMode;
+  const sourceChanged = command !== existing.command || url !== existing.url;
+  // A previous source or a new-lines delta cannot seed a future snapshot baseline.
+  const resetBaseline = sourceChanged || (previousDiffMode === 'new_lines' && diffMode === 'snapshot');
   const targetPaneId = resolveNullableString(req.targetPaneId, existing.targetPaneId, {
     trim: true,
   });
@@ -153,7 +156,8 @@ export function updatePatrol(
     `UPDATE patrols SET
       name = ?, enabled = ?, interval_seconds = ?, command = ?, url = ?,
       target_pane_id = ?, create_task_on_trigger = ?, wake_pane_on_trigger = ?,
-      prompt_template = ?, dedup_window_seconds = ?, timeout_ms = ?, diff_mode = ?, updated_at = ?
+      prompt_template = ?, dedup_window_seconds = ?, timeout_ms = ?, diff_mode = ?,
+      last_output_hash = CASE WHEN ? THEN NULL ELSE last_output_hash END, updated_at = ?
      WHERE workspace_id = ? AND id = ?`,
   );
   ctx.writeWorkspaceChild(workspaceId, () => {
@@ -170,14 +174,18 @@ export function updatePatrol(
       dedupWindowSeconds,
       timeoutMs ?? null,
       diffMode,
-      now,
+      resetBaseline ? 1 : 0,
+      new Date(nowMs).toISOString(),
       workspaceId,
       patrolId,
     ).changes) > 0;
-    if (changed && resetSeenLines) {
+    if (!changed) return false;
+    if (resetBaseline) {
       ctx.stmt('DELETE FROM patrol_seen_lines WHERE patrol_id = ?').run(patrolId);
+    } else if (previousDiffMode === 'snapshot' && diffMode === 'new_lines') {
+      seedSeenLinesFromSnapshot(ctx, existing, nowMs);
     }
-    return changed;
+    return true;
   });
 
   return getPatrol(ctx, patrolId)!;
@@ -243,6 +251,27 @@ function rememberPatrolLines(
       ORDER BY seen_at DESC, line_hash LIMIT -1 OFFSET ?
     )
   `).run(patrolId, patrolId, PATROL_SEEN_LINES_LIMIT);
+}
+
+function seedSeenLinesFromSnapshot(ctx: StoreContext, patrol: PatrolConfig, nowMs: number): void {
+  const { id, lastOutputHash } = patrol;
+  if (!lastOutputHash || ctx.stmt('SELECT 1 FROM patrol_seen_lines WHERE patrol_id = ? LIMIT 1').get(id)) return;
+
+  const latest = ctx.stmt(`
+    SELECT output_hash, output_snippet FROM patrol_runs
+    WHERE patrol_id = ? AND outcome IN ('triggered', 'quiet')
+    ORDER BY started_at DESC, rowid DESC LIMIT 1
+  `).get(id) as { output_hash: string | null; output_snippet: string | null } | undefined;
+  const snippet = latest?.output_snippet?.trim();
+  // The stored snippet may be shorter than the output used to compute the snapshot hash.
+  if (latest?.output_hash !== lastOutputHash || !snippet || sha256(snippet) !== lastOutputHash) return;
+
+  const hashes = new Set<string>();
+  for (const raw of snippet.split('\n')) {
+    const line = raw.trim();
+    if (line) hashes.add(sha256(line));
+  }
+  rememberPatrolLines(ctx, id, hashes, nowMs);
 }
 
 function prunePatrolRuns(ctx: StoreContext, patrolId: string, nowMs: number): void {
