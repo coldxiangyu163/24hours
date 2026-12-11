@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ensureMacAppBundle } from './lib/macos-app-bundle.mjs';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const daemonEntry = join(rootDir, 'packages', 'daemon', 'dist', 'index.js');
@@ -156,8 +157,10 @@ async function main() {
   }
 
   console.log('[24hours] Launching compiled Electron desktop workbench...');
+  // macOS 从改名的 24hours.app 启动，菜单栏、程序坞才显示 24hours；其他平台照旧
+  const electronCommand = ensureMacAppBundle(rootDir) ?? electronBin;
   const electronLogFd = detach ? openSync(electronLogPath, 'a') : null;
-  electronChild = spawn(electronBin, ['.'], {
+  electronChild = spawn(electronCommand, ['.'], {
     cwd: electronDir,
     env: cleanEnv,
     detached: detach,

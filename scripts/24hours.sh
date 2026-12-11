@@ -128,9 +128,11 @@ find_daemon_pids() {
   )
 }
 
+# Electron 进程：packages/electron 下启动的（含 macOS 改名的 24hours.app），或 node_modules 里的 Electron
+# （Linux、Windows 是 electron/dist/electron，macOS 是 electron/dist/Electron.app/…）
 find_electron_main_pids() {
   ps -eo pid=,args= | awk -v root="$ROOT_DIR" -v self="$$" -v parent="$PPID" '
-    $1 != self && $1 != parent && index($0, " --type=") == 0 && (index($0, root "/packages/electron") > 0 || (index($0, root "/node_modules/") > 0 && index($0, "electron/dist/electron") > 0)) {
+    $1 != self && $1 != parent && index($0, " --type=") == 0 && (index($0, root "/packages/electron") > 0 || (index($0, root "/node_modules/") > 0 && (index($0, "electron/dist/electron") > 0 || index($0, "electron/dist/Electron.app/") > 0))) {
       print $1
     }
   '
@@ -138,7 +140,7 @@ find_electron_main_pids() {
 
 find_electron_pids() {
   ps -eo pid=,args= | awk -v root="$ROOT_DIR" -v self="$$" -v parent="$PPID" '
-    $1 != self && $1 != parent && (index($0, root "/packages/electron") > 0 || (index($0, root "/node_modules/") > 0 && index($0, "electron/dist/electron") > 0)) {
+    $1 != self && $1 != parent && (index($0, root "/packages/electron") > 0 || (index($0, root "/node_modules/") > 0 && (index($0, "electron/dist/electron") > 0 || index($0, "electron/dist/Electron.app/") > 0))) {
       print $1
     }
   '

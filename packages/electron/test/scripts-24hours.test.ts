@@ -296,6 +296,28 @@ printf '  42003 %s/node_modules/electron/dist/electron --type=renderer' ${JSON.s
     expect(populatedStatus.stdout).toContain('Daemon PIDs:   42001');
     expect(populatedStatus.stdout).toContain('Electron PIDs: 42002 42003');
   });
+
+  it('recognizes macOS Electron processes: the npm Electron.app and the renamed 24hours.app', () => {
+    const { repoRoot, binDir } = createFixtureRepo();
+    const isolatedTmp = mkdtempSync(join(tmpdir(), '24h-sh-mac-'));
+    tempDirs.push(isolatedTmp);
+    const realRepoRoot = realpathSync(repoRoot);
+    // macOS 的路径是 electron/dist/Electron.app/…，原来只认 Linux 的小写路径，重启窗口时找不到旧窗口
+    writeFileSync(
+      join(binDir, 'ps'),
+      `#!/usr/bin/env bash
+printf '  43001 %s/node_modules/.pnpm/electron@45.4.1/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron .\\n' ${JSON.stringify(realRepoRoot)}
+printf '  43002 %s/packages/electron/node_modules/.cache/24hours-app/24hours.app/Contents/MacOS/Electron .\\n' ${JSON.stringify(realRepoRoot)}
+printf '  43003 /Applications/Other.app/Contents/MacOS/Electron .\\n'
+`,
+      'utf8',
+    );
+    chmodSync(join(binDir, 'ps'), 0o755);
+
+    const res = runScript(repoRoot, binDir, ['status'], { TMPDIR: isolatedTmp, TWENTYFOUR_PORT: '1' });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('Electron PIDs: 43001 43002');
+  });
 });
 
 describe('scripts/24hours.sh systemd user services and relative daemon paths', () => {
