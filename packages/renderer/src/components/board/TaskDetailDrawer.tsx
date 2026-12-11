@@ -20,6 +20,7 @@ import {
   FolderGit2,
   GitBranch,
   GitMerge,
+  GitPullRequest,
   Maximize2,
   Minimize2,
   Paperclip,
@@ -33,6 +34,7 @@ import {
 } from 'lucide-react';
 import {
   KANBAN_COLUMNS,
+  getTaskExternalPr,
   isSafeHttpUrl,
   shouldEscalateReview,
   type HandoffEvent,
@@ -95,6 +97,7 @@ interface TaskDetailDrawerProps {
 
 type DrawerTabId = 'overview' | 'changes' | 'activity';
 const DRAWER_TABS: readonly DrawerTabId[] = ['overview', 'changes', 'activity'];
+const EXTERNAL_PR_DRAWER_TABS: readonly DrawerTabId[] = ['overview', 'activity'];
 type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
 
 const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
@@ -335,9 +338,11 @@ export function TaskDetailDrawer({
   const jumpToPane = useAppStore((s) => s.jumpToPane);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [activeTab, setActiveTab] = useState<DrawerTabId>(() =>
-    scrollToMergeGate || (!task.archived && task.status === 'ready') ? 'changes' : 'overview',
-  );
+  const externalPr = getTaskExternalPr(task);
+  const drawerTabs = externalPr ? EXTERNAL_PR_DRAWER_TABS : DRAWER_TABS;
+
+  const initialTab = !externalPr && (scrollToMergeGate || (!task.archived && task.status === 'ready')) ? 'changes' : 'overview';
+  const [activeTab, setActiveTab] = useState<DrawerTabId>(initialTab);
   const tabIdPrefix = useId();
   const activeTaskIdRef = useRef(task.id);
   activeTaskIdRef.current = task.id;
@@ -359,8 +364,8 @@ export function TaskDetailDrawer({
     currentTab: DrawerTabId,
   ) => {
     if (isImeComposingEvent(event.nativeEvent)) return;
-    const index = DRAWER_TABS.indexOf(currentTab);
-    const last = DRAWER_TABS.length - 1;
+    const index = drawerTabs.indexOf(currentTab);
+    const last = drawerTabs.length - 1;
     let nextIndex: number;
     switch (event.key) {
       case 'ArrowLeft':
@@ -379,7 +384,7 @@ export function TaskDetailDrawer({
         return;
     }
     event.preventDefault();
-    const nextTab = DRAWER_TABS[nextIndex]!;
+    const nextTab = drawerTabs[nextIndex]!;
     setActiveTab(nextTab);
     tabRefs.current[nextTab]?.focus();
   };
@@ -460,9 +465,7 @@ export function TaskDetailDrawer({
 
   // Context-smart tab selection when switching tasks
   useEffect(() => {
-    setActiveTab(
-      scrollToMergeGate || (!task.archived && task.status === 'ready') ? 'changes' : 'overview',
-    );
+    setActiveTab(initialTab);
     setWideOverride(null);
     setMergeSummary(null);
     setNewLabelInput('');
@@ -478,10 +481,10 @@ export function TaskDetailDrawer({
 
   // Switch directly to Changes & Merge when triggered via Open Merge Gate
   useEffect(() => {
-    if (!scrollToMergeGate) return;
+    if (!scrollToMergeGate || externalPr) return;
     setActiveTab('changes');
     onMergeGateScrolled?.();
-  }, [scrollToMergeGate, onMergeGateScrolled]);
+  }, [scrollToMergeGate, externalPr, onMergeGateScrolled]);
 
   // Open inline Verdict or Ask Advisor composer when triggered directly from a review card CTA
   useEffect(() => {
@@ -1070,6 +1073,7 @@ export function TaskDetailDrawer({
     }
   };
 
+  const conclusionPlaceholder = t(externalPr ? 'board.externalPr.conclusionPlaceholder' : 'board.drawer.conclusionPlaceholder');
   const conclusionBarClass = escalated
     ? 'border-l-rose-500 bg-rose-500/[0.06]'
     : task.status === 'ready'
@@ -1161,7 +1165,7 @@ export function TaskDetailDrawer({
               >
                 {KANBAN_COLUMNS.map((col) => (
                   <option key={col} value={col}>
-                    {getTaskStatusLabel(col, locale)}
+                    {externalPr && col === 'ready' ? t('board.externalPr.ready') : getTaskStatusLabel(col, locale)}
                   </option>
                 ))}
               </select>
@@ -1194,7 +1198,7 @@ export function TaskDetailDrawer({
             >
               {escalated && <AlertTriangle className="h-3 w-3 shrink-0" />}
               <span>
-                R{task.reviewRound}/{task.maxReviewRounds}
+                R{task.reviewRound}{!externalPr && `/${task.maxReviewRounds}`}
                 {escalated ? t('board.drawer.escalatedSuffix') : ''}
               </span>
             </span>
@@ -1308,7 +1312,7 @@ export function TaskDetailDrawer({
             )}
           </button>
 
-          <button
+          {!externalPr && <button
             ref={(el) => {
               tabRefs.current.changes = el;
             }}
@@ -1344,7 +1348,7 @@ export function TaskDetailDrawer({
             {activeTab === 'changes' && (
               <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-t-full bg-[var(--accent-fg)]" />
             )}
-          </button>
+          </button>}
 
           <button
             ref={(el) => {
@@ -1377,7 +1381,7 @@ export function TaskDetailDrawer({
           </button>
         </nav>
 
-        {DRAWER_TABS.map(
+        {drawerTabs.map(
           (tabId) =>
             tabId !== activeTab && (
               <div
@@ -1478,6 +1482,33 @@ export function TaskDetailDrawer({
               )}
             </div>
 
+            {externalPr && (
+              <section className="space-y-2" data-testid="drawer-external-pr">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                  <a
+                    href={externalPr.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="focus-ring inline-flex min-w-0 items-center gap-1.5 rounded-sm font-medium text-[var(--accent-fg)] hover:underline"
+                  >
+                    <GitPullRequest className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{externalPr.repo}#{externalPr.number}</span>
+                    <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  </a>
+                  {externalPr.headSha && <code className="font-mono-code text-[var(--text-muted)]">{externalPr.headSha}</code>}
+                </div>
+                {externalPr.draftReviewComment && (
+                  <div className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-medium text-[var(--text-secondary)]">{t('board.externalPr.draft')}</h3>
+                      <CopyButton text={externalPr.draftReviewComment} variant="secondary" size="xs" />
+                    </div>
+                    <p className="whitespace-pre-wrap text-sm text-[var(--text-primary)]">{externalPr.draftReviewComment}</p>
+                  </div>
+                )}
+              </section>
+            )}
+
             {/* Wrapping Editable Conclusion Callout */}
             <section
               data-testid="task-conclusion-card"
@@ -1525,7 +1556,7 @@ export function TaskDetailDrawer({
                   aria-hidden="true"
                   className="pointer-events-none invisible col-start-1 row-start-1 min-h-[1.625rem] whitespace-pre-wrap break-words py-0.5 text-[0.8125rem] font-medium leading-relaxed"
                 >
-                  {(conclusionInput || t('board.drawer.conclusionPlaceholder')) + '\u200b'}
+                  {(conclusionInput || conclusionPlaceholder) + '\u200b'}
                 </div>
                 <textarea
                   id="task-conclusion-field"
@@ -1553,14 +1584,14 @@ export function TaskDetailDrawer({
                       void handleSaveConclusion();
                     }
                   }}
-                  placeholder={t('board.drawer.conclusionPlaceholder')}
+                  placeholder={conclusionPlaceholder}
                   className="col-start-1 row-start-1 h-full w-full resize-none overflow-hidden break-words rounded-sm bg-transparent py-0.5 text-[0.8125rem] font-medium leading-[1.65] text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-faint)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-fg)]/60"
                 />
               </div>
             </section>
 
             {/* Stage-Primary Workflow Action + Default-Collapsed Secondary Actions (before attachments) */}
-            <section data-testid="drawer-workflow-actions" className="space-y-3">
+            {!externalPr && <section data-testid="drawer-workflow-actions" className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 {primaryActionKey && renderWorkflowActionButton(primaryActionKey, true)}
 
@@ -1752,7 +1783,7 @@ export function TaskDetailDrawer({
                   </div>
                 </div>
               )}
-            </section>
+            </section>}
 
             {/* Native Local Attachments */}
             <section
@@ -2118,7 +2149,7 @@ export function TaskDetailDrawer({
         )}
 
         {/* Tab 2: Changes & Merge (Full-Bleed inside Wide Drawer) */}
-        {activeTab === 'changes' && (
+        {!externalPr && activeTab === 'changes' && (
           <div
             id={`${tabIdPrefix}-panel-changes`}
             role="tabpanel"

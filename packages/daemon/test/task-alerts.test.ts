@@ -16,6 +16,7 @@ import {
   type HandoffKind,
   type PaneConfig,
   type RecordReviewRequest,
+  type ScheduleExternalPrReviewResponse,
   type RecordReviewResponse,
   type ReviewMode,
   type Task,
@@ -181,6 +182,113 @@ async function fixture(reviewMode: ReviewMode = 'advisor_synthesizes', withAdvis
 afterEach(async () => {
   while (daemons.length > 0) await daemons.pop()!.stop();
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+describe('external GitHub PR reviews', () => {
+  const prUrl = 'https://github.com/Owner/Repo/pull/12';
+
+  it('deduplicates concurrent requests, routes only to the review squad, and never creates a checkout', async () => {
+    const f = await fixture('single');
+    const { daemon, workspace, advisor, reviewA, dev, send } = f;
+    initRepo(workspace.repoPath);
+    daemon.store.updateWorkspace(workspace.id, { worktreeEnabled: true });
+    const ensureWorktree = vi.spyOn(daemon.gitManager, 'ensureTaskWorktree');
+    const path = API_ROUTES.externalPrReview(workspace.id);
+    const [first, second] = await Promise.all([
+      send(path, 'POST', { url: prUrl, headSha: 'ABC1234', title: 'Improve startup' }),
+      send(path, 'POST', { url: prUrl.toLowerCase(), headSha: 'abc1234', title: 'Improve startup' }),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([200, 201]);
+    const a = await first.json() as ScheduleExternalPrReviewResponse;
+    const b = await second.json() as ScheduleExternalPrReviewResponse;
+    const task = a.task;
+    expect(b.task.id).toBe(task.id);
+    expect([a.action, b.action].sort()).toEqual(['created', 'existing']);
+    expect(task).toMatchObject({
+      status: 'review', assignedPaneId: advisor.id, metadata: { externalPr: { number: 12, headSha: 'abc1234' } },
+    });
+    expect(task.prUrl).toBeUndefined();
+    expect(task.branchName).toBeUndefined();
+    expect(task.worktreePath).toBeUndefined();
+    expect(daemon.store.listHandoffs(workspace.id, { taskId: task.id })).toEqual([
+      expect.objectContaining({ toPaneId: advisor.id, deliveryStatus: 'queued' }),
+    ]);
+
+    const handoffPath = API_ROUTES.taskHandoff(workspace.id, task.id);
+    expect((await send(handoffPath, 'POST', { toPaneId: dev.id, kind: 'assign', message: 'Assign' })).status).toBe(409);
+    const toReview = await send(handoffPath, 'POST', {
+      fromPaneId: advisor.id, toPaneId: reviewA.id, kind: 'review_request', message: 'Review this PR', queueIfStopped: true,
+    });
+    expect(toReview.status).toBe(200);
+    const { handoff } = await toReview.json() as { handoff: { message: string } };
+    expect(handoff.message).toContain(`gh pr diff`);
+    expect(handoff.message).toContain('--sha abc1234');
+    expect((await send(API_ROUTES.taskVerify(workspace.id, task.id), 'POST', {})).status).toBe(409);
+    expect(ensureWorktree).not.toHaveBeenCalled();
+    expect(git(workspace.repoPath, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).toBe('main');
+  });
+
+  it('binds both reviewers and the contribution draft to the PR HEAD across new commits', async () => {
+    const { daemon, workspace, advisor, reviewA, reviewB, send } = await fixture('single');
+    const localHead = initRepo(workspace.repoPath);
+    const schedule = (payload: object) => send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl, ...payload });
+    const head = '1234abc'.padEnd(40, '0');
+    const { task } = await (await schedule({})).json() as ScheduleExternalPrReviewResponse;
+    const review = (pane: PaneConfig, headSha: string | undefined, decision = 'approved', summary = 'Ready') =>
+      send(API_ROUTES.taskReview(workspace.id, task.id), 'POST', { reviewerPaneId: pane.id, headSha, decision, summary });
+    expect((await review(reviewA, undefined)).status).toBe(400);
+    expect((await review(reviewA, head.slice(0, 7))).status).toBe(400);
+    const firstVote = await review(reviewA, head);
+    expect(await firstVote.json()).toMatchObject({
+      pendingReviewerPaneIds: [reviewB.id], verdict: { headSha: head }, task: { status: 'review' },
+    });
+    expect((await review(advisor, head)).status).toBe(409);
+    expect((await review(reviewB, localHead, 'changes_requested')).status).toBe(409);
+    const secondVote = await review(reviewB, head, 'changes_requested', 'Restore the removed regression check.');
+    expect(await secondVote.json()).toMatchObject({
+      pendingReviewerPaneIds: [], task: { status: 'review' }, handoff: { toPaneId: advisor.id },
+    });
+
+    const draft = 'Thanks for the PR. Please restore the regression check.';
+    const finalVote = await review(advisor, head, 'changes_requested', draft);
+    expect(await finalVote.json()).toMatchObject({
+      consensusReached: true, task: { status: 'ready', reviewedSha: head, metadata: { externalPr: { draftReviewComment: draft } } },
+    });
+    expect(daemon.store.listAlerts(workspace.id).filter((alert) => alert.kind === 'merge_ready')).toEqual([]);
+    daemon.store.createTask(workspace.id, { title: 'Local ready task', status: 'ready' });
+    const list = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`);
+    expect(await list.json()).toMatchObject({ summaries: { [workspace.id]: { readyTaskCount: 1 } } });
+    const duplicate = await schedule({ headSha: head.slice(0, 7) });
+    expect(await duplicate.json()).toMatchObject({ action: 'existing', task: { id: task.id, status: 'ready' } });
+
+    const oldHandoffCount = daemon.store.listHandoffs(workspace.id, { taskId: task.id }).length;
+    const nextSha = 'fedcba9';
+    const reopened = await (await schedule({ headSha: nextSha })).json() as ScheduleExternalPrReviewResponse;
+    expect(reopened).toMatchObject({
+      action: 'reopened', task: { id: task.id, status: 'review', metadata: { externalPr: { headSha: nextSha } } },
+    });
+    expect(reopened.task.metadata?.externalPr).not.toHaveProperty('draftReviewComment');
+    expect(reopened.task.reviewedSha).toBeUndefined();
+    expect(reopened.task.reviewVerdicts ?? []).toEqual([]);
+    expect((await review(reviewA, head)).status).toBe(409);
+    expect((await review(reviewA, nextSha)).status).toBe(200);
+    expect(daemon.store.listHandoffs(workspace.id, { taskId: task.id })).toHaveLength(oldHandoffCount + 1);
+    expect(daemon.store.listTaskEvents(task.id)).toContainEqual(expect.objectContaining({
+      payload: { previousHeadSha: head, headSha: nextSha },
+    }));
+    await send(API_ROUTES.task(workspace.id, task.id), 'PATCH', { archived: true });
+    const rescheduled = await (await schedule({ headSha: nextSha })).json() as ScheduleExternalPrReviewResponse;
+    expect(rescheduled.action).toBe('created');
+    expect(rescheduled.task.id).not.toBe(task.id);
+    expect((await send(API_ROUTES.task(workspace.id, task.id), 'PATCH', { archived: false })).status).toBe(409);
+  });
+
+  it('reports a missing Advisor without creating a stranded review task', async () => {
+    const { workspace, send, daemon } = await fixture('single', false);
+    const response = await send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl });
+    expect(response.status).toBe(409);
+    expect(daemon.store.listTasks(workspace.id)).toHaveLength(0);
+  });
 });
 
 describe('task alert lifecycle', () => {

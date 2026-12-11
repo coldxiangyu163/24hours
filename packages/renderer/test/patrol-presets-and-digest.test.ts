@@ -4,13 +4,16 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   SendWorkspaceDigestResponse,
+  Task,
   WorkspaceConfig,
   WorkspaceDigest,
 } from '@24hours/shared';
 import { apiClient } from '../src/api/client';
+import { AlertsPopover } from '../src/components/layout/AlertsPopover';
 import { PatrolsView } from '../src/components/patrols/PatrolsView';
 import { translate } from '../src/i18n';
 import { useAppStore } from '../src/store/appStore';
+import { parseExternalPrEntries } from '../src/utils/externalPr';
 
 const timestamp = '2026-12-07T08:00:00.000Z';
 const workspace: WorkspaceConfig = {
@@ -110,6 +113,30 @@ function makeDigest(overrides: Partial<WorkspaceDigest> = {}): WorkspaceDigest {
   };
 }
 
+const prUrl = 'https://github.com/Owner/Repo/pull/12';
+const pr = { url: prUrl, repo: 'Owner/Repo', number: 12, headSha: 'abc1234', draft: true, title: 'Improve startup' };
+
+it('keeps PR radar versions and draft markers, deduplicating case-insensitive bare and formatted links', () => {
+  const text = [
+    `${prUrl.toLowerCase()}.`,
+    `#12 @ABC1234 [draft] Improve startup (${prUrl})`,
+    '#14 @fedcba9 Simplify review (https://github.com/Owner/Repo/pull/14)',
+    'See https://github.com/Org/Other/pull/12 and https://github.com/Org/Other/pull/19/files',
+  ].join('\r\n');
+  expect(parseExternalPrEntries(text)).toEqual([
+    pr,
+    { repo: 'Owner/Repo', number: 14, headSha: 'fedcba9', draft: false, title: 'Simplify review', url: 'https://github.com/Owner/Repo/pull/14' },
+    { repo: 'Org/Other', number: 12, url: 'https://github.com/Org/Other/pull/12' },
+  ]);
+});
+
+const reviewTask: Task = {
+  id: 'review-pr', seq: 42, workspaceId: workspace.id, title: pr.title,
+  status: 'review', description: '', priority: 'medium', source: 'manual', labels: [],
+  archived: false, reviewRound: 0, maxReviewRounds: 2, createdAt: timestamp, updatedAt: timestamp,
+  metadata: { externalPr: pr },
+};
+
 describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
   const originalState = useAppStore.getState();
   let host: HTMLDivElement;
@@ -137,6 +164,53 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
     useAppStore.setState(originalState, true);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('arranges review from a run row and opens the same review from the inspector without a second request', async () => {
+    const schedule = vi.spyOn(apiClient, 'scheduleExternalPrReview').mockResolvedValue({ task: reviewTask, action: 'created' });
+    useAppStore.setState({
+      locale: 'zh-CN', activeView: 'patrols', selectedTaskId: null,
+      recentPatrolRuns: [{
+        id: 'pr-run', workspaceId: workspace.id, patrolId: 'pr-radar', outcome: 'triggered',
+        outputSnippet: `#12 @abc1234 [draft] Improve startup (${prUrl})`,
+        startedAt: timestamp, finishedAt: timestamp, durationMs: 5,
+      }],
+    });
+    await act(async () => root.render(createElement(PatrolsView)));
+    const row = host.querySelector('[data-testid="patrol-run-row-pr-run"]')!;
+    const arrange = Array.from(row.querySelectorAll('button')).find((button) => button.textContent === '安排 PR 评审')!;
+    await act(async () => arrange.click());
+    expect(schedule).toHaveBeenCalledWith(workspace.id, pr);
+    expect(useAppStore.getState().selectedTaskId).toBe(reviewTask.id);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="patrol-run-view-pr-run"]')!.click());
+    const inspector = Array.from(document.querySelectorAll('[role="dialog"]')).find((dialog) =>
+      dialog.querySelector('[data-testid="patrol-output-copy"]'),
+    )!;
+    const open = Array.from(inspector.querySelectorAll('button')).find((button) => button.textContent === '查看评审 #42')!;
+    await act(async () => open.click());
+    expect(schedule).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState()).toMatchObject({ selectedTaskId: reviewTask.id, activeView: 'board' });
+  });
+
+  it('arranges a new SHA from an alert even when the PR already has a review card', async () => {
+    const headSha = 'fedcba9';
+    const updated = { ...reviewTask, metadata: { externalPr: { ...pr, headSha } } };
+    const schedule = vi.spyOn(apiClient, 'scheduleExternalPrReview').mockResolvedValue({ task: updated, action: 'reopened' });
+    useAppStore.setState({
+      activeView: 'patrols', alertsPopoverOpen: true, tasks: [reviewTask], workspaces: [workspace],
+      alerts: [{
+        id: 'alert-pr', workspaceId: workspace.id, kind: 'patrol_triggered', severity: 'info', title: 'PR radar',
+        message: `#12 @${headSha} [draft] Improve startup (${prUrl})`, acknowledged: false, createdAt: timestamp,
+      }],
+    });
+    await act(async () => root.render(createElement(AlertsPopover)));
+    const alert = document.querySelector('[data-testid="alert-item-alert-pr"]')!;
+    const arrange = Array.from(alert.querySelectorAll('button')).find((button) => button.textContent === 'Arrange PR review')!;
+    await act(async () => arrange.click());
+    expect(schedule).toHaveBeenCalledOnce();
+    expect(schedule).toHaveBeenCalledWith(workspace.id, { ...pr, headSha });
+    expect(useAppStore.getState()).toMatchObject({ selectedTaskId: reviewTask.id, activeView: 'board', alertsPopoverOpen: false, tasks: [updated] });
   });
 
   it.each(['en', 'zh-CN'] as const)(

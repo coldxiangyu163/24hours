@@ -95,6 +95,7 @@ export interface LightweightTaskSummaryRow {
   priority: TaskPriority;
   assignedPaneId?: string;
   archived: boolean;
+  readyForMerge: boolean;
 }
 
 export interface StoreContext {

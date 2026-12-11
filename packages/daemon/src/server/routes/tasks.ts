@@ -1,6 +1,7 @@
 import {
   DEFAULT_MERGE_AUTHORITY,
   PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
+  getTaskExternalPr,
   isTaskStatus,
   validateCreateHandoffRequest,
   validateCreateTaskRequest,
@@ -8,6 +9,7 @@ import {
   validateMergeRequest,
   validateRecordReviewRequest,
   validateTransferTaskRequest,
+  validateScheduleExternalPrReviewRequest,
   validateUpdateTaskRequest,
 } from '@24hours/shared';
 import { updateTaskWithAlerts } from '../../taskAlerts.js';
@@ -25,6 +27,17 @@ export async function handleWorkspaceTasksRoutes(
 ): Promise<boolean> {
   const { req, res, url, method, parts, corsHeaders, workspaceId, workspace } = wsCtx;
   const section = parts[3];
+
+  if (section === 'external-prs' && parts.length === 5 && parts[4] === 'review' && method === 'POST') {
+    const validated = validateScheduleExternalPrReviewRequest(await readJsonBody(req));
+    if (!validated.ok) {
+      sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors, corsHeaders);
+      return true;
+    }
+    const result = await ctx.orchestrator.scheduleExternalPrReview(workspaceId, validated.data);
+    sendJson(res, result.action === 'created' ? 201 : 200, result, corsHeaders);
+    return true;
+  }
 
   if (section !== 'tasks') {
     return false;
@@ -55,6 +68,10 @@ export async function handleWorkspaceTasksRoutes(
           validated.errors,
           corsHeaders,
         );
+        return true;
+      }
+      if (validated.data.metadata && typeof validated.data.metadata === 'object' && 'externalPr' in validated.data.metadata) {
+        sendError(res, 400, 'VALIDATION_ERROR', 'Use the external PR review endpoint to create an external PR task.', undefined, corsHeaders);
         return true;
       }
       const rawHeaderKey = req.headers['idempotency-key'];
@@ -128,6 +145,7 @@ export async function handleWorkspaceTasksRoutes(
     return true;
   }
   const taskId = task.id;
+  const externalPr = getTaskExternalPr(task);
 
   if (parts.length === 5) {
     if (method === 'GET') {
@@ -157,7 +175,24 @@ export async function handleWorkspaceTasksRoutes(
         );
         return true;
       }
-      const result = updateTaskWithAlerts(ctx.store, workspaceId, taskId, validated.data);
+      const patch = validated.data;
+      const latestTask = ctx.store.getTask(taskId);
+      const currentExternalPr = latestTask && getTaskExternalPr(latestTask);
+      if (patch.metadata && 'externalPr' in patch.metadata) {
+        sendError(res, 400, 'VALIDATION_ERROR', 'Use the external PR review endpoint to update PR metadata.', undefined, corsHeaders);
+        return true;
+      }
+      if (currentExternalPr && (patch.branchName !== undefined || patch.worktreePath !== undefined)) {
+        sendError(res, 409, 'EXTERNAL_PR_READ_ONLY', 'External PR tasks have no local branch or worktree.', undefined, corsHeaders);
+        return true;
+      }
+      if (currentExternalPr && latestTask?.archived && patch.archived === false &&
+          ctx.store.findExternalPrTask(workspaceId, currentExternalPr.repo, currentExternalPr.number)) {
+        sendError(res, 409, 'EXTERNAL_PR_REVIEW_EXISTS', 'An active review already exists for this external PR.', undefined, corsHeaders);
+        return true;
+      }
+      if (currentExternalPr && patch.metadata !== undefined) patch.metadata = { ...patch.metadata, externalPr: currentExternalPr };
+      const result = updateTaskWithAlerts(ctx.store, workspaceId, taskId, patch);
       if (!result) {
         sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`, undefined, corsHeaders);
         return true;
@@ -183,6 +218,11 @@ export async function handleWorkspaceTasksRoutes(
 
   if (parts.length === 6) {
     const action = parts[5];
+    if (externalPr && (action === 'verify' || action === 'diff' || action === 'merge' ||
+        action === 'merge-preview' || action === 'pr-preview' || action === 'export-pr')) {
+      sendError(res, 409, 'EXTERNAL_PR_READ_ONLY', 'Use GitHub for the external PR diff and checks.', undefined, corsHeaders);
+      return true;
+    }
     if (action === 'transfer' && method === 'POST') {
       const validated = validateTransferTaskRequest(await readJsonBody(req));
       if (!validated.ok) {

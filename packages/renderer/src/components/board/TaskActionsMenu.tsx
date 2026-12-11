@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Archive, ArchiveRestore, ArrowRightLeft, Check, Copy, MoreHorizontal, Trash2 } from 'lucide-react';
-import type { Task } from '@24hours/shared';
+import { isExternalPrTask, type Task } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 
 export interface TaskActions {
@@ -178,7 +178,7 @@ export function TaskActionsMenu({
           onKeyUp={(event) => event.stopPropagation()}
           className="fixed z-[var(--z-overlay)] w-48 overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] shadow-xl forced-colors:border-[CanvasText]"
         >
-          {canTransfer && (
+          {canTransfer && !isExternalPrTask(task) && (
             <button type="button" role="menuitem" tabIndex={-1} data-testid="task-transfer-button" className={ITEM_CLASS} onClick={() => choose('transfer')}>
               <ArrowRightLeft aria-hidden="true" className="size-3.5 shrink-0" />
               {t('board.transferTask.action')}

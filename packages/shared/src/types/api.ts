@@ -100,6 +100,8 @@ export const API_ROUTES = {
   paneStatus: (workspaceId: string, paneId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/panes/${encodeURIComponent(paneId)}/status`,
   tasks: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks`,
+  externalPrReview: (workspaceId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/external-prs/review`,
   task: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}`,
   taskTransfer: (workspaceId: string, taskId: string) =>
@@ -735,6 +737,19 @@ export interface CreateTaskRequest {
   fingerprint?: string;
   clientRequestId?: string;
   metadata?: Record<string, unknown>;
+}
+
+export interface ScheduleExternalPrReviewRequest {
+  url: string;
+  headSha?: string;
+  title?: string;
+  author?: string;
+  draft?: boolean;
+}
+
+export interface ScheduleExternalPrReviewResponse {
+  task: Task;
+  action: 'created' | 'existing' | 'reopened';
 }
 
 export interface UpdateTaskRequest {

@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { Bell, Check, CheckCheck, ExternalLink, Radar, X } from 'lucide-react';
-import type { AlertSeverity } from '@24hours/shared';
+import type { AlertSeverity, Task } from '@24hours/shared';
+import { apiClient } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
 import {
   getGlobalAlerts,
   getGlobalUnackedAlertCount,
   useAppStore,
 } from '../../store/appStore';
+import { parseExternalPrEntries } from '../../utils/externalPr';
 import { formatRelativeTime } from '../../utils/format';
+import { ExternalPrReviewActions } from '../common/ExternalPrReviewActions';
 import { getFocusableElements, useOverlayLayer } from '../common/overlayStack';
 
 type AlertFilterMode = 'all' | 'unread';
@@ -105,6 +108,7 @@ function AlertsPopoverContent({
   const open = useAppStore((s) => s.alertsPopoverOpen);
   const setOpen = useAppStore((s) => s.setAlertsPopoverOpen);
   const alerts = useAppStore((s) => s.alerts);
+  const tasks = useAppStore((s) => s.tasks);
   const workspaces = useAppStore((s) => s.workspaces);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
@@ -172,6 +176,24 @@ function AlertsPopoverContent({
   const unackedCount = getGlobalUnackedAlertCount(alerts, currentWorkspaceId, workspaceSummaries);
   const visibleAlerts =
     filterMode === 'unread' ? globalAlerts.filter((a) => !a.acknowledged) : globalAlerts;
+
+  const prEntriesByAlert = visibleAlerts.map((alert) => parseExternalPrEntries(`${alert.title}\n${alert.message}`));
+  const foreignWorkspaceIds = [...new Set(visibleAlerts.flatMap((alert, index) =>
+    alert.workspaceId !== currentWorkspaceId && prEntriesByAlert[index]!.length > 0 ? [alert.workspaceId] : [],
+  ))].sort().join('\n');
+  const [foreignTasks, setForeignTasks] = useState<Record<string, Task[]>>({});
+  useEffect(() => {
+    if (!foreignWorkspaceIds) return;
+    let current = true;
+    void Promise.allSettled(foreignWorkspaceIds.split('\n').map(async (id) => {
+      const { tasks: otherTasks } = await apiClient.listTasks(id, false);
+      return [id, otherTasks] as const;
+    })).then((results) => {
+      if (!current) return;
+      setForeignTasks(Object.fromEntries(results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])));
+    });
+    return () => { current = false; };
+  }, [foreignWorkspaceIds]);
 
   return (
     <div
@@ -273,7 +295,8 @@ function AlertsPopoverContent({
               : t('alerts.empty')}
           </div>
         ) : (
-          visibleAlerts.map((alert) => {
+          visibleAlerts.map((alert, index) => {
+            const prEntries = prEntriesByAlert[index]!;
             const severityLabel = t(SEVERITY_LABEL_KEYS[alert.severity] ?? 'alerts.severity.info');
             const workspaceName =
               currentWorkspaceId && alert.workspaceId !== currentWorkspaceId
@@ -314,6 +337,14 @@ function AlertsPopoverContent({
                   {alert.message}
                 </p>
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-3.5 pt-0.5">
+                  {prEntries.length > 0 && (
+                    <ExternalPrReviewActions
+                      entries={prEntries}
+                      workspaceId={alert.workspaceId}
+                      tasks={alert.workspaceId === currentWorkspaceId ? tasks : foreignTasks[alert.workspaceId]}
+                      onOpen={() => closePopover('navigate')}
+                    />
+                  )}
                   {alert.paneId && (
                     <button
                       type="button"

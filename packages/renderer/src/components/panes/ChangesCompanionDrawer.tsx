@@ -19,9 +19,10 @@ import {
   WrapText,
   X,
 } from 'lucide-react';
-import type {
-  WorkspaceGitChangeFile,
-  WorkspaceGitChangesResponse,
+import {
+  isExternalPrTask,
+  type WorkspaceGitChangeFile,
+  type WorkspaceGitChangesResponse,
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { wsClient } from '../../api/ws';
@@ -250,7 +251,7 @@ export function ChangesCompanionDrawer({
   const openTasks = useMemo(() => {
     const rank: Record<string, number> = { ready: 0, review: 1, active: 2, inbox: 3 };
     return tasks
-      .filter((item) => !item.archived && item.status !== 'done')
+      .filter((item) => !item.archived && item.status !== 'done' && !isExternalPrTask(item))
       .slice()
       .sort((a, b) => {
         const ra = rank[a.status] ?? 9;

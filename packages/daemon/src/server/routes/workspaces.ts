@@ -82,7 +82,7 @@ export async function handleWorkspaceCollectionRoutes(
           const isOpen = !t.archived && t.status !== 'done';
           if (isOpen) {
             openTaskCount += 1;
-            if (t.status === 'ready') readyTaskCount += 1;
+            if (t.readyForMerge) readyTaskCount += 1;
           }
           if (boundTaskIds.has(t.id) || isOpen) {
             taskSummaries.push({

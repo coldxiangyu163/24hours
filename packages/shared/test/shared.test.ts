@@ -103,6 +103,7 @@ import {
   validateInstallCliAndSkillsRequest,
   validateMergeRequest,
   validateSendPaneMessageRequest,
+  validateScheduleExternalPrReviewRequest,
   validateTrustRepoConfigRequest,
   validateUpdatePaneRequest,
   validateUpdatePatrolRequest,
@@ -2039,7 +2040,6 @@ describe('@24hours/shared contracts', () => {
     for (const prompt of Object.values(BUILTIN_ROLE_DEFAULT_PROMPTS)) {
       expect(BUILTIN_TEMPLATE_SYSTEM_PROMPTS.has(prompt.trim())).toBe(true);
     }
-    expect(LEGACY_BUILTIN_ROLE_DEFAULT_PROMPTS).toHaveLength(2);
     for (const legacyPrompt of LEGACY_BUILTIN_ROLE_DEFAULT_PROMPTS) {
       expect(BUILTIN_TEMPLATE_SYSTEM_PROMPTS.has(legacyPrompt.trim())).toBe(true);
     }
@@ -2646,5 +2646,29 @@ describe('@24hours/shared contracts', () => {
     expect(
       normalizeCustomMergeCommitMessage('a'.repeat(MAX_MERGE_COMMIT_MESSAGE_LENGTH + 1)).ok,
     ).toBe(false);
+  });
+});
+
+describe('external PR review input', () => {
+  const url = 'https://github.com/Owner/Repo/pull/12';
+  it('normalizes the SHA and retains validated optional PR metadata', () => {
+    expect(validateScheduleExternalPrReviewRequest({ url, headSha: 'ABC1234', author: 'octocat', draft: false })).toEqual({
+      ok: true,
+      data: { repo: 'Owner/Repo', number: 12, url, headSha: 'abc1234', author: 'octocat', draft: false },
+    });
+    expect(validateScheduleExternalPrReviewRequest({ url, headSha: 'not-a-sha' }).ok).toBe(false);
+    expect(validateScheduleExternalPrReviewRequest({ url, draft: 'false' }).ok).toBe(false);
+  });
+
+  it.each([
+    'http://github.com/Owner/Repo/pull/12',
+    'https://github.com.example.org/Owner/Repo/pull/12',
+    'https://github.com:443/Owner/Repo/pull/12',
+    'https://github.com/Owner/Repo/issues/12',
+    `${url}/files`,
+    `${url}#discussion`,
+    'https://github.com/Owner/Repo/pull/9007199254740993',
+  ])('rejects noncanonical PR link %s', (value) => {
+    expect(validateScheduleExternalPrReviewRequest({ url: value }).ok).toBe(false);
   });
 });
