@@ -20,6 +20,7 @@ import type { DaemonStore } from './store.js';
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const RUN_SNIPPET_LENGTH = 1000;
 const ALERT_SNIPPET_LENGTH = 300;
+const REMOTE_PATROL_FAILURE_THRESHOLD = 3;
 
 export interface PatrolEngineCallbacks {
   onPatrolRun?: (workspaceId: string, run: PatrolRun) => void;
@@ -66,11 +67,30 @@ type PatrolProbeDecision =
           reason: 'probe_error' | PatrolSuppressionReason;
           wouldTrigger: boolean;
           error: string;
+          remoteFailureCount?: number;
         }
     ));
 
 function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+type PatrolSource = Pick<PatrolConfig, 'command' | 'url'>;
+
+interface RemotePatrolFailureStreak extends PatrolSource {
+  count: number;
+}
+
+function isRemotePatrol(patrol: PatrolConfig): boolean {
+  return patrol.kind === 'issue_poll' || patrol.kind === 'http_poll';
+}
+
+function samePatrolSource(a: PatrolSource, b: PatrolSource): boolean {
+  return a.command === b.command && a.url === b.url;
+}
+
+function patrolErrorFingerprint(patrolId: string, outputHash: string): string {
+  return `patrol-err:${patrolId}:${outputHash.slice(0, 16)}`;
 }
 
 function summarizeNewLines(lines: readonly string[], outputLength: number, limit: number): string {
@@ -156,6 +176,7 @@ export class PatrolEngine {
   private readonly schedulerEnabled: boolean;
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly inFlight = new Map<string, AbortController>();
+  private readonly remoteFailureStreaks = new Map<string, RemotePatrolFailureStreak>();
   // Previews are abortable without taking the lock used by scheduled and manual runs.
   private readonly previewInFlight = new Map<AbortController, string>();
   private stopped = false;
@@ -187,6 +208,7 @@ export class PatrolEngine {
       clearTimeout(timer);
     }
     this.timers.clear();
+    this.remoteFailureStreaks.clear();
     const reason = new Error('Patrol engine stopped.');
     for (const controller of this.inFlight.values()) {
       try {
@@ -203,6 +225,8 @@ export class PatrolEngine {
   }
 
   syncPatrol(patrol: PatrolConfig): void {
+    const streak = this.remoteFailureStreaks.get(patrol.id);
+    if (streak && !samePatrolSource(streak, patrol)) this.remoteFailureStreaks.delete(patrol.id);
     this.clearTimer(patrol.id);
     if (this.stopped || !this.schedulerEnabled || !patrol.enabled) {
       return;
@@ -238,6 +262,7 @@ export class PatrolEngine {
 
   removePatrol(patrolId: string): void {
     this.clearTimer(patrolId);
+    this.remoteFailureStreaks.delete(patrolId);
     const reason = new DaemonHttpError(404, 'PATROL_NOT_FOUND', `Patrol ${patrolId} was deleted.`);
     this.inFlight.get(patrolId)?.abort(reason);
     for (const [controller, previewPatrolId] of this.previewInFlight) {
@@ -274,8 +299,8 @@ export class PatrolEngine {
   private requireUnchangedProbe(patrol: PatrolConfig): PatrolConfig {
     const current = this.requirePatrol(patrol.workspaceId, patrol.id);
     if (
-      (patrol.diffMode === 'new_lines' || current.diffMode === 'new_lines') &&
-      (current.diffMode !== patrol.diffMode || current.command !== patrol.command || current.url !== patrol.url)
+      (isRemotePatrol(patrol) || patrol.diffMode === 'new_lines' || current.diffMode === 'new_lines') &&
+      (current.diffMode !== patrol.diffMode || !samePatrolSource(current, patrol))
     ) {
       throw new DaemonHttpError(409, 'PATROL_PROBE_CHANGED', 'The patrol source or trigger mode changed during the check.');
     }
@@ -577,6 +602,16 @@ export class PatrolEngine {
     );
     const outputSnippet = body.slice(0, RUN_SNIPPET_LENGTH);
 
+    if (error !== undefined && isRemotePatrol(patrol)) {
+      const streak = this.remoteFailureStreaks.get(patrol.id);
+      const consecutiveFailures = streak && samePatrolSource(streak, patrol) ? streak.count : 0;
+      const remoteFailureCount = Math.min(consecutiveFailures + 1, REMOTE_PATROL_FAILURE_THRESHOLD);
+      // Only an existing warning can suppress the threshold alert. Prior failures may have logged no alert.
+      const wouldTrigger = remoteFailureCount >= REMOTE_PATROL_FAILURE_THRESHOLD &&
+        !this.store.findUnacknowledgedAlertByFingerprint(patrol.workspaceId, patrolErrorFingerprint(patrol.id, outputHash));
+      return { outcome: 'error', reason: 'probe_error', wouldTrigger, output, outputHash, outputSnippet, error, remoteFailureCount };
+    }
+
     let quietReason: PatrolSuppressionReason | undefined;
     if (patrol.lastOutputHash === outputHash) {
       quietReason = 'unchanged_output';
@@ -667,8 +702,7 @@ export class PatrolEngine {
   /**
    * Executes one patrol tick using the configured output comparison mode.
    * Quiet results do not create tasks or wake panes.
-   * Non-zero command exits and HTTP >= 400 / network failures record `exitCode` & `error`,
-   * emit a deduped `warning` Alert, and wake/trigger on changed failure output.
+   * Local probe failures can create a task or wake a pane. Remote failures warn after a streak.
    */
   async runPatrol(workspaceId: string, patrolId: string): Promise<PatrolRun> {
     const workspace = this.requireWorkspace(workspaceId);
@@ -703,14 +737,15 @@ export class PatrolEngine {
       const decision = this.evaluateProbe(patrol, probe, finishedMs);
 
       if (decision.outcome === 'error') {
-        const { error: errorMessage, output: failureOutput, outputHash: errorHash, outputSnippet } = decision;
+        const { error: errorMessage, output: failureOutput, outputHash: errorHash, outputSnippet, remoteFailureCount } = decision;
+        const remoteFailure = remoteFailureCount !== undefined;
         let triggeredTaskId: string | undefined;
         let triggeredHandoffId: string | undefined;
 
         if (decision.wouldTrigger) {
-          const errorFingerprint = `patrol-err:${patrol.id}:${errorHash.slice(0, 16)}`;
+          const errorFingerprint = patrolErrorFingerprint(patrol.id, errorHash);
 
-          if (patrol.createTaskOnTrigger) {
+          if (!remoteFailure && patrol.createTaskOnTrigger) {
             const existingTask = this.store.findTaskByFingerprint(workspaceId, errorFingerprint);
             if (existingTask) {
               triggeredTaskId = existingTask.id;
@@ -737,7 +772,7 @@ export class PatrolEngine {
             }
           }
 
-          if (patrol.wakePaneOnTrigger) {
+          if (!remoteFailure && patrol.wakePaneOnTrigger) {
             const targetPane =
               (patrol.targetPaneId
                 ? this.store.getPaneInWorkspace(workspaceId, patrol.targetPaneId)
@@ -764,11 +799,7 @@ export class PatrolEngine {
             }
           }
 
-          const existingAlert = this.store.findUnacknowledgedAlertByFingerprint(
-            workspaceId,
-            errorFingerprint,
-          );
-          if (!existingAlert) {
+          if (remoteFailure || !this.store.findUnacknowledgedAlertByFingerprint(workspaceId, errorFingerprint)) {
             const alert = this.store.createAlert({
               workspaceId,
               kind: 'patrol_triggered',
@@ -800,11 +831,16 @@ export class PatrolEngine {
         this.store.updatePatrolLastRun(patrolId, {
           lastRunAt: finishedAt,
           lastOutcome: 'error',
-          lastOutputHash: errorHash,
+          ...(remoteFailure ? {} : { lastOutputHash: errorHash }),
         });
+        if (remoteFailureCount !== undefined) {
+          this.remoteFailureStreaks.set(patrolId, { command: patrol.command, url: patrol.url, count: remoteFailureCount });
+        }
         this.callbacks.onPatrolRun?.(workspaceId, run);
         return run;
       }
+
+      this.remoteFailureStreaks.delete(patrolId);
 
       if (decision.outcome === 'quiet') {
         const run = this.store.addPatrolRun({
