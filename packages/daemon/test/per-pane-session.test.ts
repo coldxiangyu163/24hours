@@ -4,12 +4,14 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isatty } from 'node:tty';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { PaneConfig } from '@24hours/shared';
 import {
@@ -775,6 +777,9 @@ process.exit(1);
       ],
     });
     const pane = ws.panes[0]!;
+    // node-pty 1.1.0 on macOS left an extra /dev/ptmx open on every launch, so a crash loop used up the system's PTYs.
+    const countTtyFds = () => readdirSync('/dev/fd').filter((fd) => isatty(Number(fd))).length;
+    const ttyFdsBefore = countTtyFds();
     daemon.ptyManager.startPane(ws.id, pane.id);
 
     const exitAlerts = await waitFor(
@@ -792,5 +797,8 @@ process.exit(1);
     // No further launches once suspended
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(countLaunches()).toBe(5);
+
+    // Each exited launch closes its PTY. Earlier tests' PTYs may still be closing, so the count can only drop.
+    expect(await waitFor(countTtyFds, (count) => count <= ttyFdsBefore)).toBeLessThanOrEqual(ttyFdsBefore);
   });
 });

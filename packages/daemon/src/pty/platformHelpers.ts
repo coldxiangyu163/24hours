@@ -46,7 +46,7 @@ export interface EnsureDarwinSpawnHelperOptions {
 /**
  * Ensures `node-pty`'s macOS `spawn-helper` binary has owner-execute permission (`0o100`).
  * Some tarballs / unpackers on macOS drop the executable bit on prebuilt `spawn-helper`,
- * causing `posix_spawnp failed`. Checks both dev `node_modules` and packaged
+ * causing `posix_spawn failed`. Checks both dev `node_modules` and packaged
  * `app.asar.unpacked` locations; failures degrade silently and never block pane startup.
  */
 export function ensureDarwinSpawnHelperExecutable(
