@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isatty } from 'node:tty';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PaneConfig } from '@24hours/shared';
 import {
   CliScanner,
@@ -71,6 +71,7 @@ async function waitFor<T>(
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   while (handles.length > 0) {
     await handles.pop()!.stop();
   }
@@ -808,5 +809,114 @@ process.exit(1);
       1_000, 1_000, 2_000, 4_000, 8_000,
     ]);
     expect(autoRestartDelayMs(10_000, 4)).toBe(30_000);
+  });
+});
+
+describe('Pane start failures', () => {
+  it('raises an alert when an automatic restart cannot launch the pane', async () => {
+    const dataDir = makeTempDir('24h-restart-fail-');
+    const repoDir = initTempGitRepo();
+    const crashScript = join(dataDir, 'crash.mjs');
+    writeFileSync(crashScript, `#!${process.execPath}\nprocess.exit(1);\n`, 'utf8');
+    chmodSync(crashScript, 0o755);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      restartBackoffBaseMs: 10,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+    const ws = daemon.store.createWorkspace({
+      name: 'Restart Fail WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'Crasher',
+          role: 'dev',
+          adapterId: 'shell',
+          command: crashScript,
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart: true,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = ws.panes[0]!;
+    daemon.ptyManager.startPane(ws.id, pane.id);
+    // The scheduled restart fails the way it did once the system ran out of PTYs
+    vi.spyOn(daemon.ptyManager, 'startPane').mockImplementation(() => {
+      throw new Error('out of pty devices');
+    });
+
+    const alerts = await waitFor(
+      () => daemon.store.listAlerts(ws.id),
+      (list) => list.some((alert) => alert.title === 'Pane failed to start: Crasher'),
+    );
+    expect(alerts.find((alert) => alert.title === 'Pane failed to start: Crasher')).toMatchObject({
+      kind: 'pane_exited',
+      severity: 'error',
+      paneId: pane.id,
+      message:
+        'Pane "Crasher" could not be restarted automatically: out of pty devices. Fix the cause, then start the pane manually.',
+    });
+  });
+
+  it('raises an alert when a pane cannot be started with the daemon', async () => {
+    const dataDir = makeTempDir('24h-boot-fail-');
+    const repoDir = initTempGitRepo();
+    const dbPath = join(dataDir, '24hours.db');
+    const first = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    const ws = first.store.createWorkspace({
+      name: 'Boot Fail WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      autoStartPanes: true,
+      panes: [
+        {
+          name: 'Shell',
+          role: 'dev',
+          adapterId: 'shell',
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    await first.stop();
+
+    vi.spyOn(PtyManager.prototype, 'startPane').mockImplementation(() => {
+      throw new Error('out of pty devices');
+    });
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: true,
+    });
+    handles.push(daemon);
+
+    expect(daemon.store.listAlerts(ws.id)).toContainEqual(
+      expect.objectContaining({
+        kind: 'pane_exited',
+        title: 'Pane failed to start: Shell',
+        message:
+          'Pane "Shell" could not be started with the daemon: out of pty devices. Fix the cause, then start the pane manually.',
+      }),
+    );
   });
 });

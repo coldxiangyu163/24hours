@@ -250,6 +250,25 @@ export async function startDaemonServer(
 
   const taskIdempotencyCache = createTaskIdempotencyCache(store);
 
+  // A pane that fails to launch on its own stays exited with nothing retrying it, so always raise an alert.
+  const alertPaneStartFailed = (
+    workspaceId: string,
+    paneId: string,
+    paneName: string,
+    failure: string,
+    error: string,
+  ) => {
+    const alert = store.createAlert({
+      workspaceId,
+      kind: 'pane_exited',
+      severity: 'error',
+      title: `Pane failed to start: ${paneName}`,
+      message: `Pane "${paneName}" ${failure}: ${error.replace(/\.+$/, '')}. Fix the cause, then start the pane manually.`,
+      paneId,
+    });
+    wsHub.broadcastAlert(workspaceId, alert);
+  };
+
   const shortTmpDirManager = new ShortTmpDirManager(
     options.shortTmpBaseDir ? { baseDir: options.shortTmpBaseDir } : {},
   );
@@ -290,6 +309,15 @@ export async function startDaemonServer(
           paneId: info.paneId,
         });
         wsHub.broadcastAlert(info.workspaceId, alert);
+      },
+      onAutoRestartFailed: (info) => {
+        alertPaneStartFailed(
+          info.workspaceId,
+          info.paneId,
+          info.paneName,
+          'could not be restarted automatically',
+          info.error,
+        );
       },
       onStalled: (info) => {
         const alert = store.createAlert({
@@ -619,8 +647,15 @@ export async function startDaemonServer(
       for (const pane of ws.panes) {
         try {
           ptyManager.startPane(ws.id, pane.id);
-        } catch {
-          // non-fatal if CLI binary isn't available at boot
+        } catch (err) {
+          // Non-fatal for the daemon; the other panes still start.
+          alertPaneStartFailed(
+            ws.id,
+            pane.id,
+            pane.name,
+            'could not be started with the daemon',
+            err instanceof Error ? err.message : String(err),
+          );
         }
       }
     }

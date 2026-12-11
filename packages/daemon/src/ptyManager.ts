@@ -447,6 +447,13 @@ export interface PtyManagerCallbacks {
     quickExitCount: number;
     restartCount: number;
   }) => void;
+  /** An automatic restart scheduled by `onUnexpectedExit` could not launch the pane. */
+  onAutoRestartFailed?: (info: {
+    workspaceId: string;
+    paneId: string;
+    paneName: string;
+    error: string;
+  }) => void;
   onStalled?: (info: {
     workspaceId: string;
     paneId: string;
@@ -2929,8 +2936,14 @@ export class PtyManager {
         if (!freshPane) return;
         try {
           this.startPane(session.workspaceId, session.paneId, { resume: freshPane.persistent });
-        } catch {
-          // ignore restart errors; next exit/manual start can recover
+        } catch (err) {
+          // The pane stays exited with no further restart, so say why instead of stopping silently.
+          this.callbacks.onAutoRestartFailed?.({
+            workspaceId: session.workspaceId,
+            paneId: session.paneId,
+            paneName: freshPane.name,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }, backoffMs);
       session.restartTimer.unref();
