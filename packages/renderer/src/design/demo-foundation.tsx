@@ -1,11 +1,26 @@
 // 规范页的基础分区：品牌、令牌的可视化、焦点与状态表达。数值都由浏览器按计算样式读出，切主题、字号后重读，不手抄。
-import { useEffect, useId, useState, type ComponentPropsWithoutRef } from 'react';
-import { AlertTriangle, Check, ChevronDown, Copy, Plus, Search, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  AddIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  CopyIcon,
+  DeleteIcon,
+  SearchIcon,
+  WarningIcon,
+} from '../components/ui/icons';
 import { BrandIcon, type BrandIconSize } from '../components/common/BrandIcon';
 import { CliBrandIcon, type CliBrandIconSize } from '../components/common/CliBrandIcon';
 import { CopyButton } from '../components/common/CopyButton';
 import { Switch } from '../components/ui/switch';
+import { Badge } from '../components/ui/badge';
+import { Checkbox } from '../components/ui/checkbox';
+import { Field } from '../components/ui/field';
+import { Input } from '../components/ui/input';
 import { Button, type ButtonSize } from '../components/ui/button';
+import { Notice } from '../components/ui/notice';
+import { ToggleButton } from '../components/ui/toggle-button';
 import {
   Faint,
   GroupTitle,
@@ -237,39 +252,42 @@ const COLOR_GROUPS = [
   { title: '强调', names: declaredTokens(/^--accent/) },
 ];
 const SCRIM_GROUP = { title: '遮罩', names: declaredTokens(/^--scrim$/) };
-// 样本的类名写全，Tailwind 才扫得到
+// 状态色只给图形（D23）：样本用 Notice 演示成句的提示，用 Badge 演示短标签；圆点类名写全，Tailwind 才扫得到
 const STATUS_TONES = [
   {
-    tone: 'ok',
+    tone: 'ok' as const,
     hue: 'emerald',
     text: '任务已合并到 main',
-    className: 'border-[var(--ok-border)] bg-[var(--ok-bg)] text-[var(--ok-fg)]',
+    badge: '已合并',
     dot: 'bg-[var(--ok-dot)]',
   },
   {
-    tone: 'warn',
+    tone: 'warn' as const,
     hue: 'amber',
     text: '巡检超时，下一轮会自动重试',
-    className: 'border-[var(--warn-border)] bg-[var(--warn-bg)] text-[var(--warn-fg)]',
+    badge: '超时',
     dot: 'bg-[var(--warn-dot)]',
   },
   {
-    tone: 'danger',
+    tone: 'danger' as const,
     hue: 'rose',
     text: '合并失败，工作树有未提交的改动',
-    className: 'border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-fg)]',
+    badge: '失败',
     dot: 'bg-[var(--danger-dot)]',
   },
   {
-    tone: 'info',
+    tone: 'info' as const,
     hue: 'sky',
     text: '有新版本可以安装',
-    className: 'border-[var(--info-border)] bg-[var(--info-bg)] text-[var(--info-fg)]',
+    badge: '新版本',
     dot: 'bg-[var(--info-dot)]',
   },
 ].map((status) => ({ ...status, names: declaredTokens(new RegExp(`^--${status.tone}-`)) }));
 const DIFF_NAMES = declaredTokens(/^--diff-/);
-const COLOR_NAMES = [...COLOR_GROUPS, SCRIM_GROUP, ...STATUS_TONES].flatMap((group) => group.names).concat(DIFF_NAMES);
+const GIT_LANE_NAMES = declaredTokens(/^--git-lane-/);
+const COLOR_NAMES = [...COLOR_GROUPS, SCRIM_GROUP, ...STATUS_TONES]
+  .flatMap((group) => group.names)
+  .concat(DIFF_NAMES, GIT_LANE_NAMES);
 
 function Swatch({ name, declared }: { name: string; declared: string }) {
   // 用 color 读出解析后的颜色，先在 srgb 里混一次，oklch、oklab 写的令牌也读成 rgb；
@@ -310,17 +328,15 @@ function ColorDemo() {
         <SwatchGroup key={group.title} {...group} values={values} />
       ))}
       <GroupTitle>状态</GroupTitle>
-      <Note>只表达真实状态，不用来分类或装饰。先不随主题取值（D18）：底、描边、圆点亮暗同值，文字亮色取 700、暗色取 300。</Note>
+      <Note>只表达真实状态，不用来分类或装饰；只给图形上色，成句的文字保持中性（D23）。先不随主题取值（D18）：底、描边、圆点亮暗同值，-fg 亮色取 700、暗色取 300。</Note>
       {STATUS_TONES.map((status) => (
         <div key={status.tone} className="flex flex-col gap-3">
           <Row label={`${status.tone} · ${status.hue}`}>
-            <span className={`flex items-center gap-2 rounded-md border px-3 py-2 text-12 ${status.className}`}>
-              <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${status.dot}`} />
+            <Notice tone={status.tone} live="off">
               {status.text}
-            </span>
-            <Readout>
-              {status.className} · {status.dot}
-            </Readout>
+            </Notice>
+            <Badge tone={status.tone}>{status.badge}</Badge>
+            <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${status.dot}`} />
           </Row>
           <TokenGrid>
             {status.names.map((name) => (
@@ -336,6 +352,16 @@ function ColorDemo() {
       </Note>
       <TokenGrid>
         {DIFF_NAMES.map((name) => (
+          <Swatch key={name} name={name} declared={values[name] ?? ''} />
+        ))}
+      </TokenGrid>
+      <GroupTitle>提交图泳道</GroupTitle>
+      <Note>
+        分类色的唯一例外（D38）：标识「同一条历史线」，不表达状态；只用在提交图的泳道、节点、引用徽标和提交说明前的竖条，
+        经 ui/git-lane.ts 的 gitLaneColor 和 Badge 的 lane 取。同亮度同彩度只换色相，两套 Everforest 单独取值。
+      </Note>
+      <TokenGrid>
+        {GIT_LANE_NAMES.map((name) => (
           <Swatch key={name} name={name} declared={values[name] ?? ''} />
         ))}
       </TokenGrid>
@@ -371,9 +397,9 @@ function RadiusDemo() {
 // ── 阴影与描边 ──
 const SHADOWS = [
   { name: '--shadow-control', use: '控件的内阴影描边' },
-  { name: '--shadow-card', use: '卡片与弹窗' },
+  { name: '--shadow-card', use: '卡片' },
   { name: '--shadow-card-hover', use: '可点卡片悬停' },
-  { name: '--shadow-pop', use: '菜单、气泡、Toast' },
+  { name: '--shadow-pop', use: '弹窗、抽屉、菜单、气泡、Toast' },
 ];
 const SHADOW_NAMES = SHADOWS.map((shadow) => shadow.name);
 const BORDERS = declaredTokens(/^--border-/);
@@ -476,7 +502,7 @@ function CheckboxHeight() {
   return (
     <div className="flex flex-col items-start gap-1">
       <span ref={ref} className="flex">
-        <input type="checkbox" aria-label="复选框尺寸" className="focus-ring size-3.5 accent-[var(--accent)]" defaultChecked />
+        <Checkbox aria-label="复选框尺寸" defaultChecked />
       </span>
       <Readout>{value}</Readout>
     </div>
@@ -584,7 +610,7 @@ function MotionDemo() {
   const reduced = useReducedMotion();
   const values = useRootTokens(MOTION_TOKENS);
   return (
-    <Section entry={MOTION} note="颜色和底色变化 150ms，展开、抽屉、弹窗 180–240ms；缓动统一用 --ease，写 ease-[var(--ease)]。减弱动态效果由 index.css 的全局规则处理，过渡压到 0.01ms，页面不写 motion-reduce:。">
+    <Section entry={MOTION} note="常规交互：颜色和底色变化 150ms，展开、抽屉、弹窗 180–240ms，缓动用 --ease，写 ease-[var(--ease)]。看板编排另有一档（停留 900、滑行 560），取 utils/motion.ts 的 BOARD_MOTION。减弱动态效果由 index.css 的全局规则处理，过渡压到 0.01ms，页面不写 motion-reduce:。">
       <Row label="缓动">
         <EaseSample />
         <Readout>--ease · {values['--ease']}</Readout>
@@ -618,15 +644,15 @@ function LayerDemo() {
 }
 
 // ── 图标 ──
-const LUCIDE_SIZES = ['size-3', 'size-3.5', 'size-4'];
-const LUCIDE_ICONS = [Plus, Search, X, Copy, Check, ChevronDown, Trash2, AlertTriangle];
+const ICON_SIZES = ['size-3', 'size-3.5', 'size-4'];
+const ICON_SAMPLES = [AddIcon, SearchIcon, CloseIcon, CopyIcon, CheckIcon, ChevronDownIcon, DeleteIcon, WarningIcon];
 
-function LucideRow({ name }: { name: string }) {
+function IconRow({ name }: { name: string }) {
   const [ref, value] = useComputed(readFirstChildSize);
   return (
     <Row label={name}>
       <span ref={ref} className="flex items-center gap-3 text-[var(--text-primary)]">
-        {LUCIDE_ICONS.map((Icon, index) => (
+        {ICON_SAMPLES.map((Icon, index) => (
           <Icon key={index} aria-hidden="true" className={name} />
         ))}
       </span>
@@ -637,39 +663,33 @@ function LucideRow({ name }: { name: string }) {
 
 function IconDemo() {
   return (
-    <Section entry={ICON} note="通用图标用 lucide 三档，描边用默认值；按钮里的图标尺寸由按钮统一。品牌图标见「品牌」。">
-      {LUCIDE_SIZES.map((name) => (
-        <LucideRow key={name} name={name} />
+    <Section
+      entry={ICON}
+      source="src/components/ui/icons.tsx"
+      note="通用图标只从 ui/icons.tsx 取（Hugeicons 免费款，按用途命名），三档尺寸，描边用图标自带的 1.5；按钮里的图标尺寸由按钮统一。状态用 StatusGlyph（见「徽标」），品牌图标见「品牌」。"
+    >
+      {ICON_SIZES.map((name) => (
+        <IconRow key={name} name={name} />
       ))}
     </Section>
   );
 }
 
 // ── 焦点与状态表达 ──
-/** ui/input 待建：焦点和错误样本用的临时输入框，只写到能看出外框和错误描边。组件落地后换成正式组件。 */
-function SampleInput(props: ComponentPropsWithoutRef<'input'>) {
-  return (
-    <input
-      {...props}
-      className="focus-ring-inset h-8 w-56 rounded-lg bg-[var(--bg-surface)] px-3 text-13 shadow-[var(--shadow-control)] placeholder:text-[var(--text-faint)] aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-[var(--danger-border)] aria-[invalid=true]:ring-inset"
-    />
-  );
-}
-
 const FOCUS_TOKENS = declaredTokens(/^--focus-ring/);
 
 function FocusDemo() {
   const values = useRootTokens(FOCUS_TOKENS);
   return (
-    <Section entry={FOCUS} note="用 Tab 键查看：外框只在键盘操作时出现，鼠标点击不出现。">
+    <Section entry={FOCUS} note="用 Tab 键查看：按钮的外框只在键盘操作时出现；文字输入框一获得焦点就显示内嵌外框，鼠标点进去也会。">
       <Row label=".focus-ring">
         <Button>按钮</Button>
         <Button variant="tinted">强调按钮</Button>
         <Faint>按钮和其他点击控件：外扩 2px，间隔 2px</Faint>
       </Row>
       <Row label=".focus-ring-inset">
-        <SampleInput aria-label="焦点样本" placeholder="输入框" />
-        <Faint>文字输入框和列表行：外框压在边框上，只有一层。输入框是临时样本，正式组件待建</Faint>
+        <Input size="lg" aria-label="焦点样本" placeholder="输入框" className="w-56" />
+        <Faint>文字输入框和列表行：外框压在边框上，只有一层</Faint>
       </Row>
       <Row label="兜底">
         <a href="#focus" className="text-13 text-[var(--accent-fg)] underline underline-offset-2">
@@ -687,12 +707,12 @@ function FocusDemo() {
 }
 
 function StateDemo() {
-  const errorId = useId();
+  const [pressed, setPressed] = useState(true);
   return (
     <Section entry={STATE} note="强调、选中、焦点长得不一样：强调是动作，选中是中性底色，焦点是只在键盘操作时出现的外框。">
       <Row label="强调">
         <Button variant="tinted">
-          <Plus aria-hidden="true" />
+          <AddIcon aria-hidden="true" />
           新建任务
         </Button>
         <Faint>Button tinted，每处最多一个</Faint>
@@ -713,14 +733,18 @@ function StateDemo() {
         <Faint>原生 disabled，透明度 50%</Faint>
       </Row>
       <Row label="错误">
-        <SampleInput aria-label="任务名称" aria-invalid="true" aria-describedby={errorId} placeholder="任务名称" />
-        <span id={errorId} className="text-12 text-[var(--danger-fg)]">
-          任务名称不能为空
-        </span>
-        <Faint>aria-invalid 驱动描边，并给出文字说明</Faint>
+        <div className="w-56">
+          <Field label="任务名称" error="任务名称不能为空">
+            <Input size="lg" placeholder="任务名称" />
+          </Field>
+        </div>
+        <Faint>Field 的 error 给控件写 aria-invalid（描边变 danger），并在下面给出一行文字说明</Faint>
       </Row>
       <Row label="选中">
-        <Faint>待建 · 契约见 docs/design-system.md#状态表达（分段切换、开关按钮落地时一起建）</Faint>
+        <ToggleButton pressed={pressed} onClick={() => setPressed((value) => !value)}>
+          自动换行
+        </ToggleButton>
+        <Faint>中性的 --bg-selected 底、主文字色，和上面的强调按钮、焦点外框都不一样；分段与列表行见各自分区</Faint>
       </Row>
     </Section>
   );

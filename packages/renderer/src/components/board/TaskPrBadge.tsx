@@ -1,4 +1,4 @@
-import { ExternalLink, GitPullRequest } from 'lucide-react';
+import { ExternalLinkIcon, PullRequestIcon } from '../ui/icons';
 import { isSafeHttpUrl, type Task } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { Badge } from '../ui/badge';
@@ -40,14 +40,14 @@ export function TaskPrBadge({
       className={`focus-ring inline-flex shrink-0 rounded-sm ${className}`}
     >
       <Badge tone={task.prDraft ? 'neutral' : 'accent'}>
-        <GitPullRequest aria-hidden="true" />
+        <PullRequestIcon aria-hidden="true" />
         <span>{label}</span>
         {task.prDraft && (
           <span className="rounded-sm bg-[var(--bg-surface)] px-1 text-[var(--text-muted)]">
             {t('board.pr.draftTag')}
           </span>
         )}
-        {!compact && <ExternalLink aria-hidden="true" className="opacity-70" />}
+        {!compact && <ExternalLinkIcon aria-hidden="true" className="opacity-70" />}
       </Badge>
     </a>
   );

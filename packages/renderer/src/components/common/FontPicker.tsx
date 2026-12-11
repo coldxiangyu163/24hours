@@ -8,7 +8,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDownIcon } from '../ui/icons';
 import { useI18n } from '../../i18n';
 import {
   buildMonoCodeFontFamilyCss,
@@ -307,7 +307,7 @@ export function FontPicker({
         >
           {value}
         </span>
-        <ChevronDown aria-hidden="true" className="text-[var(--text-faint)]" />
+        <ChevronDownIcon aria-hidden="true" className="text-[var(--text-faint)]" />
       </button>
 
       {portalTarget &&

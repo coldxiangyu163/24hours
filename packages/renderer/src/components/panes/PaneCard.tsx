@@ -1,21 +1,21 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronUp,
-  Folder,
-  GitBranch,
-  Lock,
-  Maximize2,
-  Minimize2,
-  Play,
-  RotateCw,
-  Search,
-  Shield,
-  Square,
-  X,
-  Zap,
-} from 'lucide-react';
+  BranchIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  CloseIcon,
+  ExpandIcon,
+  FlashIcon,
+  FolderIcon,
+  LockIcon,
+  PlayIcon,
+  RetryIcon,
+  SearchIcon,
+  ShieldIcon,
+  ShrinkIcon,
+  StopIcon,
+  WarningIcon,
+} from '../ui/icons';
 import type { PaneConfig, PaneRuntimeState, PaneStatus } from '@24hours/shared';
 import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
@@ -26,11 +26,11 @@ import {
   selectWorkspaceUnseenCompletedPaneIds,
   useAppStore,
 } from '../../store/appStore';
-import { getPaneStatusLabel, getRoleLabel, PANE_STATUS_META } from '../../utils/format';
+import { getPaneStatusLabel, getRoleLabel, PANE_STATUS_META, paneStatusGlyph } from '../../utils/format';
 import { formatModShortcut } from '../../utils/shortcuts';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { Badge, StatusDot } from '../ui/badge';
-import { TONE_TEXT_CLASS } from '../ui/tone';
+import { StatusGlyph } from '../ui/status-glyph';
 import { Button } from '../ui/button';
 import { Spinner } from '../ui/spinner';
 import { Tooltip } from '../ui/tooltip';
@@ -109,7 +109,7 @@ function DraftShieldBadge({
           : t('panes.card.draftShieldDeferredAria')
       }
     >
-      <Shield aria-hidden="true" />
+      <ShieldIcon aria-hidden="true" />
       <span className="font-mono-code tabular-nums">
         {remainingSec > 0 ? `${remainingSec}s` : t('panes.card.draftShieldDeferredBadge')}
       </span>
@@ -341,11 +341,11 @@ export function PaneCard({
         ? 'attention'
         : 'idle';
 
-  // 状态条只在等待输入（warn）和阻塞（danger）时出现，配色随 PANE_STATUS_META 的 tone
+  // 状态条只在等待输入（warn）和阻塞（danger）时出现：照横幅，只有左侧色条和状态图形带状态色，底和文字中性
   const stripTintClass =
     statusMeta.tone === 'danger'
-      ? 'border-l-[var(--danger-dot)] bg-[var(--danger-bg)] text-[var(--danger-fg)]'
-      : 'border-l-[var(--warn-dot)] bg-[var(--warn-bg)] text-[var(--warn-fg)]';
+      ? 'border-l-[var(--danger-dot)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+      : 'border-l-[var(--warn-dot)] bg-[var(--bg-surface)] text-[var(--text-primary)]';
 
   return (
     <section
@@ -382,7 +382,7 @@ export function PaneCard({
       >
         {/* Left: Status dot + Name + Quiet adapter/model + Optional Lock + Wide-only dir */}
         <div className="flex min-w-[min(4.5rem,42%)] flex-1 items-center gap-1 overflow-hidden @[9rem]:gap-1.5">
-          <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} />
+          <StatusGlyph {...paneStatusGlyph(status)} size="sm" />
 
           <span
             data-testid={`pane-name-${config.id}`}
@@ -427,7 +427,7 @@ export function PaneCard({
               title={t('panes.card.readOnlyTitle')}
               aria-label={t('panes.card.readOnlyAria')}
             >
-              <Lock className="size-3" />
+              <LockIcon className="size-3" />
             </span>
           )}
 
@@ -438,7 +438,7 @@ export function PaneCard({
               title={t('panes.card.autoApproveTitle')}
               aria-label={t('panes.card.autoApproveAria')}
             >
-              <Zap aria-hidden="true" />
+              <FlashIcon aria-hidden="true" />
               <span className="hidden @[18rem]:inline">{t('panes.card.autoApproveBadge')}</span>
             </Badge>
           )}
@@ -455,9 +455,9 @@ export function PaneCard({
               className="font-mono-code hidden min-w-0 max-w-[150px] shrink items-center gap-1 overflow-hidden text-12 text-[var(--text-muted)] @[31.25rem]:inline-flex"
             >
               {isWorktree ? (
-                <GitBranch className="size-3 shrink-0 text-[var(--accent-fg)]" />
+                <BranchIcon className="size-3 shrink-0 text-[var(--accent-fg)]" />
               ) : (
-                <Folder className="size-3 shrink-0" />
+                <FolderIcon className="size-3 shrink-0" />
               )}
               <span className="truncate">{dirBasename}</span>
             </span>
@@ -500,7 +500,7 @@ export function PaneCard({
 
                 {runtime?.stalled && (
                   <Badge tone="danger" title={t('panes.card.stalledTitle')}>
-                    <AlertTriangle aria-hidden="true" />
+                    <WarningIcon aria-hidden="true" />
                     <span>{t('panes.card.stalled')}</span>
                   </Badge>
                 )}
@@ -527,7 +527,7 @@ export function PaneCard({
                       {pendingAction === 'restart' ? (
                         <Spinner size={12} decorative />
                       ) : (
-                        <AlertTriangle aria-hidden="true" className="text-[var(--warn-fg)]" />
+                        <WarningIcon aria-hidden="true" className="text-[var(--warn-fg)]" />
                       )}
                       <span className="hidden @[22rem]:inline">
                         {pendingAction === 'restart'
@@ -570,8 +570,8 @@ export function PaneCard({
                 <span
                   role="status"
                   className={`whitespace-nowrap text-right text-12 font-medium ${
-                    // 状态文字随 PANE_STATUS_META 的 tone 着色；已退出的再弱一档
-                    status === 'exited' ? 'text-[var(--text-faint)]' : TONE_TEXT_CLASS[statusMeta.tone]
+                    // 状态文字中性，颜色交给前面的状态图形；已退出的再弱一档
+                    status === 'exited' ? 'text-[var(--text-faint)]' : 'text-[var(--text-secondary)]'
                   }`}
                   title={pendingLabel ?? headerTooltip}
                 >
@@ -587,7 +587,7 @@ export function PaneCard({
                     disabled={Boolean(pendingAction)}
                     onClick={() => void paneAction(config.id, 'start')}
                   >
-                    <Play />
+                    <PlayIcon />
                   </PaneActionButton>
                 ) : (
                   <>
@@ -597,7 +597,7 @@ export function PaneCard({
                       disabled={Boolean(pendingAction)}
                       onClick={() => void paneAction(config.id, 'interrupt')}
                     >
-                      <Zap />
+                      <FlashIcon />
                     </PaneActionButton>
                     <PaneActionButton
                       testId={`pane-stop-${config.id}`}
@@ -606,7 +606,7 @@ export function PaneCard({
                       disabled={Boolean(pendingAction)}
                       onClick={() => void paneAction(config.id, 'stop')}
                     >
-                      <Square />
+                      <StopIcon />
                     </PaneActionButton>
                   </>
                 )}
@@ -617,7 +617,7 @@ export function PaneCard({
                   disabled={Boolean(pendingAction)}
                   onClick={() => void paneAction(config.id, 'restart')}
                 >
-                  <RotateCw />
+                  <RetryIcon />
                 </PaneActionButton>
 
                 <PaneActionButton
@@ -628,7 +628,7 @@ export function PaneCard({
                     setSearchRequestSeq((n) => n + 1);
                   }}
                 >
-                  <Search />
+                  <SearchIcon />
                 </PaneActionButton>
 
                 {isCompareCompanion && onCloseCompare ? (
@@ -637,7 +637,7 @@ export function PaneCard({
                     label={t('topbar.compareExitTitle')}
                     onClick={onCloseCompare}
                   >
-                    <X />
+                    <CloseIcon />
                   </PaneActionButton>
                 ) : (
                   canZoom && (
@@ -646,7 +646,7 @@ export function PaneCard({
                       label={isMaximized ? t('panes.card.restoreTitle') : t('panes.card.maximizeTitle')}
                       onClick={() => toggleMaximizePane(config.id)}
                     >
-                      {isMaximized ? <Minimize2 /> : <Maximize2 />}
+                      {isMaximized ? <ShrinkIcon /> : <ExpandIcon />}
                     </PaneActionButton>
                   )
                 )}
@@ -710,10 +710,10 @@ export function PaneCard({
                   detailExpanded ? 'items-start' : 'flex-1 items-center'
                 }`}
               >
-                <StatusDot
-                  tone={statusMeta.tone}
-                  pulse={statusMeta.pulse}
-                  className={detailExpanded ? 'mt-1.5' : undefined}
+                <StatusGlyph
+                  {...paneStatusGlyph(status)}
+                  size="sm"
+                  className={detailExpanded ? 'mt-1' : undefined}
                 />
                 <span
                   data-testid={`pane-status-detail-text-${config.id}`}
@@ -726,9 +726,9 @@ export function PaneCard({
                   {displayStatusDetail}
                 </span>
                 {detailExpanded ? (
-                  <ChevronUp className="mt-0.5 size-3 shrink-0 opacity-75" aria-hidden="true" />
+                  <ChevronUpIcon className="mt-0.5 size-3 shrink-0 opacity-75" aria-hidden="true" />
                 ) : (
-                  <ChevronDown className="size-3 shrink-0 opacity-75" aria-hidden="true" />
+                  <ChevronDownIcon className="size-3 shrink-0 opacity-75" aria-hidden="true" />
                 )}
               </button>
 
@@ -844,9 +844,9 @@ export function PaneCard({
                       <span aria-hidden="true" className="opacity-50">·</span>
                       <span className="inline-flex items-center gap-1 text-[var(--text-faint)]">
                         {isWorktree ? (
-                          <GitBranch className="size-3 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
+                          <BranchIcon className="size-3 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
                         ) : (
-                          <Folder className="size-3 shrink-0" aria-hidden="true" />
+                          <FolderIcon className="size-3 shrink-0" aria-hidden="true" />
                         )}
                         <span className="max-w-[9rem] truncate">{dirBasename}</span>
                       </span>
@@ -866,7 +866,7 @@ export function PaneCard({
                 }}
                 className="max-w-full"
               >
-                <Play aria-hidden="true" />
+                <PlayIcon aria-hidden="true" />
                 <span className="truncate">{pendingLabel ?? t('panes.card.startSession')}</span>
               </Button>
             </div>
@@ -899,7 +899,7 @@ export function PaneCard({
                 void paneAction(config.id, 'start');
               }}
             >
-              <Play aria-hidden="true" />
+              <PlayIcon aria-hidden="true" />
               <span>{pendingLabel ?? t('panes.card.start')}</span>
             </Button>
           </div>

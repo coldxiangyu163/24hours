@@ -1,12 +1,12 @@
 import {
-  ChevronsUpDown,
-  Globe,
-  Monitor,
-  Plus,
-  RefreshCw,
-  Server,
-  SlidersHorizontal,
-} from 'lucide-react';
+  AddIcon,
+  ChevronUpDownIcon,
+  GlobeIcon,
+  MonitorIcon,
+  OptionsIcon,
+  RefreshIcon,
+  ServerIcon,
+} from '../ui/icons';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import {
@@ -37,11 +37,11 @@ function MachineKindIcon({
 }) {
   switch (kind) {
     case 'ssh':
-      return <Server className={className} strokeWidth={1.6} aria-hidden="true" />;
+      return <ServerIcon className={className} aria-hidden="true" />;
     case 'http':
-      return <Globe className={className} strokeWidth={1.6} aria-hidden="true" />;
+      return <GlobeIcon className={className} aria-hidden="true" />;
     default:
-      return <Monitor className={className} strokeWidth={1.6} aria-hidden="true" />;
+      return <MonitorIcon className={className} aria-hidden="true" />;
   }
 }
 
@@ -203,9 +203,8 @@ export function SidebarMachineSwitcher({
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
                   <StatusDot {...statusDot} data-testid="sidebar-machine-status-dot" data-status={effectiveStatus} />
-                  <ChevronsUpDown
+                  <ChevronUpDownIcon
                     className="size-3 shrink-0 text-[var(--text-faint)] group-hover:text-[var(--text-muted)]"
-                    strokeWidth={1.8}
                     aria-hidden="true"
                   />
                 </span>
@@ -225,7 +224,7 @@ export function SidebarMachineSwitcher({
             title={<span className="[overflow-wrap:anywhere]">{errorGuidance?.title ?? statusLabel}</span>}
           />
           <MenuItem
-            icon={<RefreshCw />}
+            icon={<RefreshIcon />}
             data-testid="machine-switcher-retry"
             disabled={machineSwitching}
             onSelect={handleRetry}
@@ -234,7 +233,7 @@ export function SidebarMachineSwitcher({
           </MenuItem>
           {!remoteEnvOverride && (
             <MenuItem
-              icon={<Monitor />}
+              icon={<MonitorIcon />}
               data-testid="machine-switcher-fallback-local"
               disabled={machineSwitching}
               onSelect={handleSwitchLocal}
@@ -293,11 +292,11 @@ export function SidebarMachineSwitcher({
 
       <MenuSeparator />
       {isDesktop && (
-        <MenuItem icon={<Plus />} data-testid="machine-switcher-add" onSelect={handleAddRemote}>
+        <MenuItem icon={<AddIcon />} data-testid="machine-switcher-add" onSelect={handleAddRemote}>
           {t('machines.addRemote')}
         </MenuItem>
       )}
-      <MenuItem icon={<SlidersHorizontal />} data-testid="machine-switcher-manage" onSelect={handleManageMachines}>
+      <MenuItem icon={<OptionsIcon />} data-testid="machine-switcher-manage" onSelect={handleManageMachines}>
         {isDesktop ? t('machines.manageMachines') : t('machines.manageEndpoint')}
       </MenuItem>
     </Menu>

@@ -1,5 +1,12 @@
 import { useState, useEffect, useCallback, useId, useMemo, useRef, type FormEvent } from 'react';
-import { CheckCircle2, ChevronRight, FolderOpen, Layers, Rocket, Sparkles } from 'lucide-react';
+import {
+  ChevronRightIcon,
+  FolderOpenIcon,
+  LayersIcon,
+  RocketIcon,
+  SparklesIcon,
+  SuccessIcon,
+} from '../ui/icons';
 import {
   DEFAULT_AGENT_LANGUAGE,
   DEFAULT_DRAFT_WAIT_MS,
@@ -646,7 +653,7 @@ export function WorkspaceCreatorForm({
               data-testid="workspace-browse-button"
               onClick={handleBrowse}
             >
-              <FolderOpen />
+              <FolderOpenIcon />
               <span>{t('newWorkspace.browse')}</span>
             </Button>
           )}
@@ -667,9 +674,9 @@ export function WorkspaceCreatorForm({
         {currentInspection?.valid && (
           <div
             data-testid="repo-validation-ok"
-            className="flex flex-wrap items-center gap-1.5 text-12 text-[var(--ok-fg)]"
+            className="flex flex-wrap items-center gap-1.5 text-12 text-[var(--text-secondary)]"
           >
-            <CheckCircle2 aria-hidden="true" className="size-3.5 shrink-0" />
+            <SuccessIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--ok-fg)]" />
             <span>
               {currentInspection.defaultBranch
                 ? t('newWorkspace.validRepoWithBranch', {
@@ -789,7 +796,7 @@ export function WorkspaceCreatorForm({
             aria-controls={`${formId}-team-picker`}
             onClick={() => setTeamPickerOpen((prev) => !prev)}
           >
-            <ChevronRight
+            <ChevronRightIcon
               aria-hidden="true"
               className={`transition-transform duration-150 ease-[var(--ease)] ${teamPickerOpen ? 'rotate-90' : ''}`}
             />
@@ -1068,7 +1075,7 @@ export function WorkspaceCreatorForm({
             onChange={(e) => setWorktreeEnabled(e.target.checked)}
           >
             <span className="flex items-center gap-1.5">
-              <Layers aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+              <LayersIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
               <span>{t('newWorkspace.worktreeIsolation')}</span>
             </span>
           </Checkbox>
@@ -1080,7 +1087,7 @@ export function WorkspaceCreatorForm({
             onChange={(e) => setAutoStartPanes(e.target.checked)}
           >
             <span className="flex items-center gap-1.5">
-              <Sparkles aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+              <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
               <span>{t('newWorkspace.launchPanesImmediately')}</span>
             </span>
           </Checkbox>
@@ -1116,7 +1123,7 @@ export function WorkspaceCreatorForm({
           data-testid="create-workspace-submit"
           disabled={submitting}
         >
-          <Rocket />
+          <RocketIcon />
           <span>
             {autoStartPanes
               ? submitting

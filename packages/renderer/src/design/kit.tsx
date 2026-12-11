@@ -9,8 +9,7 @@ export interface SectionEntry {
   title: string;
   /** docs/design-system.md 对应章节的锚点，按 GitHub 的规则从标题生成 */
   doc: string | readonly string[];
-  /** 分区内容；没有就是待建组件，只占一个写着「待建」的分区 */
-  Demo?: ComponentType;
+  Demo: ComponentType;
 }
 
 const DOC_PATH = 'docs/design-system.md';
@@ -72,15 +71,12 @@ export function Section({
   entry,
   source,
   note,
-  docLine = true,
   children,
 }: {
   entry: SectionEntry;
   /** 组件或令牌的源码位置 */
   source?: string;
   note?: ReactNode;
-  /** 标题下写源码和文档路径；待建分区在「状态」行里写，这里不重复 */
-  docLine?: boolean;
   children: ReactNode;
 }) {
   const headingId = `${entry.id}-heading`;
@@ -93,30 +89,15 @@ export function Section({
       <h2 id={headingId} className="text-20 font-semibold text-[var(--text-primary)]">
         {entry.title}
       </h2>
-      {(note || docLine) && (
-        <div className="flex flex-col gap-1">
-          {note && <Note>{note}</Note>}
-          {docLine && (
-            <Note>
-              {source && `${source} · `}
-              {docPaths(entry.doc)}
-            </Note>
-          )}
-        </div>
-      )}
+      <div className="flex flex-col gap-1">
+        {note && <Note>{note}</Note>}
+        <Note>
+          {source && `${source} · `}
+          {docPaths(entry.doc)}
+        </Note>
+      </div>
       {children}
     </section>
-  );
-}
-
-/** 待建组件也占一个分区，目录能跳到；契约只写在文档里。 */
-export function PendingSection({ entry }: { entry: SectionEntry }) {
-  return (
-    <Section entry={entry} docLine={false}>
-      <Row label="状态">
-        <Faint>待建 · 契约见 {docPaths(entry.doc)}</Faint>
-      </Row>
-    </Section>
   );
 }
 
@@ -141,7 +122,7 @@ export function Row({ label, children }: { label: string; children: ReactNode })
   return (
     <div className="grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 max-sm:grid-cols-1">
       <span className="text-12 text-[var(--text-muted)]">{label}</span>
-      {/* 只有文字的行（如待建分区）样本行是空的，隐藏后文字行补到标签右边 */}
+      {/* 只有文字的行样本行是空的，隐藏后文字行补到标签右边 */}
       <div className="flex min-w-0 flex-wrap items-center gap-3 empty:hidden">
         <RowTextLine.Provider value={textLine}>{children}</RowTextLine.Provider>
       </div>

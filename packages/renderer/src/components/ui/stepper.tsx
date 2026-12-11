@@ -1,5 +1,5 @@
 import type { ReactNode, Ref } from 'react';
-import { Minus, Plus } from 'lucide-react';
+import { AddIcon, MinusIcon } from './icons';
 import { useI18n } from '../../i18n';
 import { useFieldControl } from './field';
 import { Input, type InputProps } from './input';
@@ -87,7 +87,7 @@ export function Stepper({
         onClick={() => adjust(-1)}
         className={STEP}
       >
-        <Minus aria-hidden="true" />
+        <MinusIcon aria-hidden="true" />
       </button>
       <output aria-live="polite" className={VALUE}>
         {format ? format(value) : value}
@@ -101,7 +101,7 @@ export function Stepper({
         onClick={() => adjust(1)}
         className={STEP}
       >
-        <Plus aria-hidden="true" />
+        <AddIcon aria-hidden="true" />
       </button>
     </div>
   );

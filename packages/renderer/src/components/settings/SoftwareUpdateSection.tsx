@@ -1,5 +1,10 @@
 import { useState } from 'react';
-import { ArrowUpRight, Download, RefreshCw } from 'lucide-react';
+import {
+  ArrowUpRightIcon,
+  DownloadIcon,
+  LoadingIcon,
+  RefreshIcon,
+} from '../ui/icons';
 import { APP_VERSION, type DesktopUpdateInstallResult } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -114,7 +119,7 @@ export function SoftwareUpdateSection() {
           </div>
           {checkForUpdates && (
             <Button size="lg" data-testid="desktop-update-check" disabled={busy} onClick={() => void checkForUpdates()}>
-              <RefreshCw aria-hidden="true" className={status === 'checking' ? 'animate-spin' : undefined} />
+              {status === 'checking' ? <LoadingIcon className="animate-spin" aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
               {t('settings.updates.check')}
             </Button>
           )}
@@ -170,7 +175,7 @@ export function SoftwareUpdateSection() {
                   disabled={busy}
                   onClick={() => void downloadUpdate?.()}
                 >
-                  <Download aria-hidden="true" />
+                  <DownloadIcon aria-hidden="true" />
                   {t('settings.updates.download')}
                 </Button>
               )}
@@ -188,7 +193,7 @@ export function SoftwareUpdateSection() {
               {release && (
                 <Button size="lg" data-testid="desktop-update-release" onClick={() => void openRelease()}>
                   {t('settings.updates.openRelease')}
-                  <ArrowUpRight aria-hidden="true" />
+                  <ArrowUpRightIcon aria-hidden="true" />
                 </Button>
               )}
               {release && ignoreUpdate && !ignored && (status === 'available' || status === 'downloaded' || status === 'error') && (

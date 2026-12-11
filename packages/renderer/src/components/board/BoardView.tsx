@@ -11,19 +11,14 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Check,
-  ChevronDown,
-  ChevronUp,
-  CircleCheck,
-  CircleDashed,
-  CircleDot,
-  Filter,
-  LoaderCircle,
-  Radar,
-  Send,
-  X,
-  type LucideIcon,
-} from 'lucide-react';
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  CloseIcon,
+  FilterIcon,
+  PatrolIcon,
+  SendIcon,
+} from '../ui/icons';
 import {
   shouldEscalateReview,
   type Alert,
@@ -40,21 +35,23 @@ import {
   getPaneStatusLabel,
   getTaskStatusLabel,
   shortSha,
+  taskStatusGlyph,
 } from '../../utils/format';
+import { BOARD_MOTION, MOTION_EASE, canAnimate, play } from '../../utils/motion';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { hasExternalBlockingModal } from '../common/overlayStack';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { Badge, CountBadge, StatusDot } from '../ui/badge';
 import { Button } from '../ui/button';
-import { Card } from '../ui/card';
 import { Field } from '../ui/field';
 import { SearchInput } from '../ui/input';
-import { Kbd } from '../ui/kbd';
 import { Select, type SelectOption } from '../ui/listbox';
 import { Banner } from '../ui/notice';
 import { Popover } from '../ui/popover';
 import { mergeRefs } from '../ui/refs';
 import { SegmentedControl, type SegmentedOption } from '../ui/segmented-control';
+import { SkeletonGroup } from '../ui/skeleton';
+import { StatusGlyph } from '../ui/status-glyph';
 import {
   BOARD_SOURCE_OPTIONS,
   BoardArchiveView,
@@ -63,9 +60,10 @@ import {
 } from './BoardArchiveView';
 import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import type { TaskActions } from './TaskActionsMenu';
-import { TaskCard } from './TaskCard';
+import { TaskCard, TaskCardSkeleton } from './TaskCard';
 import { TaskDetailDrawer } from './TaskDetailDrawer';
 import { TransferTaskModal } from './TransferTaskModal';
+import { laneOfTask, useBoardFlip, useHeldLanes, type LaneEntry } from './useBoardMotion';
 
 interface BoardViewProps {
   newTaskModalOpen: boolean;
@@ -77,33 +75,19 @@ interface TaskActionDialog {
   trigger: HTMLButtonElement;
 }
 
-// 列是分类不是状态，图标统一用中性色（状态色只表达真实状态）
+// 列头用任务状态的形状、中性色（D19：列是分类，状态色只给卡片上的真实状态）
 const ACTIVE_COLUMNS: Array<{
   id: Exclude<TaskStatus, 'done'>;
   subtitleKey: TranslationKey;
-  icon: LucideIcon;
 }> = [
-  {
-    id: 'inbox',
-    subtitleKey: 'board.col.inbox.subtitle',
-    icon: CircleDashed,
-  },
-  {
-    id: 'active',
-    subtitleKey: 'board.col.active.subtitle',
-    icon: LoaderCircle,
-  },
-  {
-    id: 'review',
-    subtitleKey: 'board.col.review.subtitle',
-    icon: CircleDot,
-  },
-  {
-    id: 'ready',
-    subtitleKey: 'board.col.ready.subtitle',
-    icon: CircleCheck,
-  },
+  { id: 'inbox', subtitleKey: 'board.col.inbox.subtitle' },
+  { id: 'active', subtitleKey: 'board.col.active.subtitle' },
+  { id: 'review', subtitleKey: 'board.col.review.subtitle' },
+  { id: 'ready', subtitleKey: 'board.col.ready.subtitle' },
 ];
+
+// 加载时每列放几张骨架卡：待分配最多，往后依次减少
+const BOARD_SKELETON_CARDS = [3, 2, 2, 1];
 
 // 优先级不是状态，不配状态色（D19）
 const PRIORITY_FILTER_OPTIONS: Array<{
@@ -288,6 +272,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const loadingSnapshot = useAppStore((s) => s.loadingSnapshot);
   const workspaces = useAppStore((s) => s.workspaces);
   const panes = useAppStore((s) => s.panes);
   const paneStatusSince = useAppStore((s) => s.paneStatusSince);
@@ -311,6 +296,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
   const [taskActionDialog, setTaskActionDialog] = useState<TaskActionDialog | null>(null);
   const boardWorkspaceId = activeWorkspace?.id === activeWorkspaceId ? activeWorkspaceId : null;
+  // 切换工作区、快照还没回来：列头照常，列里放骨架，不显示上一个工作区的卡片
+  const showBoardSkeleton = loadingSnapshot && boardWorkspaceId === null;
   const visibleTaskActionDialog = taskActionDialog?.task.workspaceId === boardWorkspaceId
     ? taskActionDialog
     : null;
@@ -508,6 +495,24 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     [tasks],
   );
 
+  // 停留：状态刚变的卡片先在原列原地显示新状态，停留结束再换列（useBoardMotion.ts）。
+  // 要离场（进入已完成或归档）的卡片在换列前克隆下来，飞到「归档」页签后才计入归档数。
+  const laneEntries = useMemo<LaneEntry[]>(
+    () => indexedTasks.map(({ task, updatedMs }) => ({ id: task.id, lane: laneOfTask(task), updatedMs })),
+    [indexedTasks],
+  );
+  const captureBeforeSyncRef = useRef<(movingIds: readonly string[], leavingIds: readonly string[]) => string[]>(() => []);
+  const [arrivingIds, setArrivingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const { held: heldLanes, settleImmediately } = useHeldLanes(laneEntries, (moving) => {
+    const leaving = moving.filter((entry) => entry.lane === 'history').map((entry) => entry.id);
+    // 只有真正克隆到、要飞过去的卡片等到达后才计数；看板上没显示的（在归档页、被筛选掉）立即计入
+    const flying = captureBeforeSyncRef.current(
+      moving.map((entry) => entry.id),
+      leaving,
+    );
+    if (flying.length > 0) setArrivingIds((current) => new Set([...current, ...flying]));
+  });
+
   const {
     totalActiveCount,
     totalArchiveCount,
@@ -530,9 +535,12 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
     for (const entry of indexedTasks) {
       const task = entry.task;
-      const isHistory = task.status === 'done' || Boolean(task.archived);
+      // 按正在显示的列分：停留中的卡片还在原列，飞往归档的卡片到达后才算进归档数
+      const held = heldLanes.get(task.id);
+      const lane = held?.lane ?? laneOfTask(task);
+      const isHistory = lane === 'history';
       if (isHistory) {
-        archiveCount += 1;
+        if (!arrivingIds.has(task.id)) archiveCount += 1;
       } else {
         activeCount += 1;
         if (task.workspaceId === boardWorkspaceId) {
@@ -557,9 +565,9 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         doneMatched.push(task);
       } else {
         activeMatched.push(task);
-        byCol[task.status as Exclude<TaskStatus, 'done'>].push({
+        byCol[lane as Exclude<TaskStatus, 'done'>].push({
           task,
-          updatedMs: entry.updatedMs,
+          updatedMs: held?.sortMs ?? entry.updatedMs,
         });
       }
     }
@@ -581,6 +589,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     };
   }, [
     indexedTasks,
+    heldLanes,
+    arrivingIds,
     boardWorkspaceId,
     priorityFilter,
     effectiveAssigneeFilter,
@@ -588,6 +598,44 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     statusFilter,
     query,
   ]);
+
+  // 滑行与离场（useBoardMotion.ts）：各列卡片顺序变了就从旧位置滑过去；搜索逐字输入时不滑
+  const boardRootRef = useRef<HTMLDivElement>(null);
+  const droppedRef = useRef<Set<string>>(new Set());
+  const layoutKey = ACTIVE_COLUMNS.map((col) => `${col.id}:${activeColumnTasksByStatus[col.id].map((task) => task.id).join(',')}`).join('|');
+  const lastQueryRef = useRef(query);
+  const captureBeforeSync = useBoardFlip({
+    rootRef: boardRootRef,
+    layoutKey,
+    quiet: lastQueryRef.current !== query,
+    droppedRef,
+    archiveTarget: () => document.getElementById(archiveTabId),
+    onArrive: (ids) =>
+      setArrivingIds((current) => {
+        const next = new Set(current);
+        for (const id of ids) next.delete(id);
+        return next;
+      }),
+  });
+  captureBeforeSyncRef.current = captureBeforeSync;
+  useLayoutEffect(() => {
+    lastQueryRef.current = query;
+  }, [query]);
+
+  // 归档数增加时（离场卡片到达、拖进归档）计数轻跳一下；切换工作区时不跳
+  const lastArchiveCountRef = useRef<{ workspaceId: string | null; count: number } | null>(null);
+  useLayoutEffect(() => {
+    const last = lastArchiveCountRef.current;
+    lastArchiveCountRef.current = { workspaceId: boardWorkspaceId, count: totalArchiveCount };
+    if (!last || last.workspaceId !== boardWorkspaceId || totalArchiveCount <= last.count) return;
+    const countEl = document.getElementById(archiveTabId)?.querySelector('[data-segmented-count]');
+    if (countEl && canAnimate(countEl)) {
+      play(countEl, [{ transform: 'scale(1)' }, { transform: 'scale(1.3)' }, { transform: 'scale(1)' }], {
+        duration: BOARD_MOTION.popMs,
+        easing: MOTION_EASE,
+      });
+    }
+  }, [totalArchiveCount, boardWorkspaceId, archiveTabId]);
 
   const unackedEscalations = useMemo(
     () =>
@@ -756,9 +804,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     if (!task) return;
     const restore = task.archived && targetStatus !== 'done';
     if (task.status === targetStatus && !restore) return;
+    settleImmediately(task.id);
+    droppedRef.current.add(task.id);
     void updateTask(task.id, {
       status: targetStatus,
       ...(restore ? { archived: false } : {}),
+    }).then((updated) => {
+      // 没改成功，卡片留在原列，不再算刚拖放
+      if (!updated) droppedRef.current.delete(task.id);
     });
   };
 
@@ -834,6 +887,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
   const handleAckPatrolTasks = async (patrolTasks: Task[]) => {
     if (patrolTasks.length === 0 || ackingPatrols) return;
+    // 巡检发现画在分区里，原地看不出完成态：确认后直接离开，不停留
+    for (const item of patrolTasks) settleImmediately(item.id);
     setAckingPatrols(true);
     try {
       const updated = await Promise.all(
@@ -868,14 +923,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     {
       value: 'board',
       label: t('board.view.board'),
-      count: totalActiveCount,
+      count: showBoardSkeleton ? undefined : totalActiveCount,
       id: boardTabId,
       controls: boardPanelId,
     },
     {
       value: 'archive',
       label: isDoneDropTarget ? t('board.view.archiveDropHint') : t('board.view.archive'),
-      count: isDoneDropTarget ? undefined : totalArchiveCount,
+      count: isDoneDropTarget || showBoardSkeleton ? undefined : totalArchiveCount,
       id: archiveTabId,
       controls: archivePanelId,
     },
@@ -900,6 +955,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
   return (
     <div
+      ref={boardRootRef}
       data-testid="board-view"
       inert={Boolean(visibleTaskActionDialog)}
       className="@container flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-x-hidden bg-[var(--bg-app)]"
@@ -961,15 +1017,10 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 data-testid="board-filter-trigger"
                 title={t('board.toolbar.filterTitle')}
               >
-                <Filter aria-hidden="true" />
+                <FilterIcon aria-hidden="true" />
                 <span>{t('board.toolbar.filter')}</span>
-                {hasActiveFilter ? (
-                  <StatusDot tone="info" data-testid="board-filter-active-dot" />
-                ) : (
-                  <Kbd aria-hidden="true" className="hidden @[34rem]:inline-flex">
-                    /
-                  </Kbd>
-                )}
+                {/* 有筛选时标一个 info 圆点；快捷键 / 写在悬停提示里，按钮上不放键帽 */}
+                {hasActiveFilter && <StatusDot tone="info" data-testid="board-filter-active-dot" />}
               </Button>
             )}
           >
@@ -1124,7 +1175,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 filterTriggerRef.current?.focus();
               }}
             >
-              <X aria-hidden="true" />
+              <CloseIcon aria-hidden="true" />
               <span>{t('board.toolbar.clearFilters')}</span>
             </Button>
           </div>
@@ -1235,7 +1286,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 data-testid="board-alerts-ack"
                 onClick={() => void ackAlert(unackedEscalations[0].id)}
               >
-                <Check aria-hidden="true" />
+                <CheckIcon aria-hidden="true" />
                 <span>{t('board.alerts.ack')}</span>
               </Button>
             </>
@@ -1307,7 +1358,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           className="grid min-h-0 w-full min-w-0 flex-1 grid-cols-1 auto-rows-max content-start gap-3 overflow-x-hidden overflow-y-auto px-3 py-3 sm:px-4 sm:py-3 md:@[26rem]:grid-cols-2 md:@[26rem]:content-stretch md:@[26rem]:gap-x-3 md:@[26rem]:gap-y-4 lg:@[46rem]:grid-cols-4 lg:@[46rem]:auto-rows-auto lg:@[46rem]:gap-0 lg:@[46rem]:overflow-hidden lg:@[46rem]:px-[14px] lg:@[46rem]:py-3"
         >
         {ACTIVE_COLUMNS.map((col, colIndex) => {
-          const ColIcon = col.icon;
           const colTitle = getTaskStatusLabel(col.id, locale);
           const colSubtitle = t(col.subtitleKey);
           const colTasks = activeColumnTasksByStatus[col.id];
@@ -1320,7 +1370,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             ? colTasks.filter((item) => item.source === 'patrol')
             : [];
 
-          const isEmptyColumn = primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0;
+          // 骨架期间列不算空：窄屏单列时不收起
+          const isEmptyColumn = !showBoardSkeleton && primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0;
           const isDropTarget = dragOverCol === col.id;
           const collapseEmptySingleCol = isEmptyColumn && !isDropTarget;
           const desktopEdgePadClass =
@@ -1366,11 +1417,11 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <ColIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+                  <StatusGlyph {...taskStatusGlyph(col.id)} tone="neutral" />
                   <h3 className="truncate text-13 font-medium text-[var(--text-primary)]">
                     {colTitle}
                   </h3>
-                  <CountBadge count={colTasks.length} />
+                  {!showBoardSkeleton && <CountBadge count={colTasks.length} />}
                 </div>
                 {collapseEmptySingleCol && draggingTaskId && (
                   <span className="truncate text-12 text-[var(--text-faint)] md:@[26rem]:hidden">
@@ -1382,6 +1433,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               {/* Card Stack */}
               <div
                 data-testid={`kanban-col-body-${col.id}`}
+                data-motion-lane={col.id}
                 className={`relative space-y-2 px-0.5 pb-2 pt-1.5 lg:@[46rem]:min-h-0 lg:@[46rem]:flex-1 lg:@[46rem]:overflow-y-auto ${
                   collapseEmptySingleCol ? 'hidden md:@[26rem]:block' : ''
                 }`.trim()}
@@ -1393,7 +1445,13 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   />
                 )}
 
-                {primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0 ? (
+                {showBoardSkeleton ? (
+                  <SkeletonGroup className="space-y-2" data-testid={`kanban-col-skeleton-${col.id}`}>
+                    {Array.from({ length: BOARD_SKELETON_CARDS[colIndex] ?? 1 }, (_, index) => (
+                      <TaskCardSkeleton key={index} index={index} />
+                    ))}
+                  </SkeletonGroup>
+                ) : primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0 ? (
                   isDropTarget || hasActiveFilter ? (
                     <div
                       data-testid={`kanban-col-empty-${col.id}`}
@@ -1454,15 +1512,15 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                             type="button"
                             aria-expanded={patrolExpanded}
                             onClick={() => setPatrolExpanded((v) => !v)}
-                            className="focus-ring flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm text-left text-12 font-medium text-[var(--warn-fg)]"
+                            className="focus-ring flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm text-left text-12 font-medium text-[var(--text-secondary)]"
                           >
-                            <Radar aria-hidden="true" className="size-3 shrink-0" />
+                            <PatrolIcon aria-hidden="true" className="size-3 shrink-0 text-[var(--warn-fg)]" />
                             <span className="truncate">{t('board.patrol.sectionTitle')}</span>
-                            <CountBadge count={patrolInboxTasks.length} tone="warn" />
+                            <CountBadge count={patrolInboxTasks.length} />
                             {patrolExpanded ? (
-                              <ChevronUp aria-hidden="true" className="size-3 shrink-0 opacity-65" />
+                              <ChevronUpIcon aria-hidden="true" className="size-3 shrink-0 opacity-65" />
                             ) : (
-                              <ChevronDown aria-hidden="true" className="size-3 shrink-0 opacity-65" />
+                              <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-65" />
                             )}
                           </button>
 
@@ -1479,58 +1537,34 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                         </div>
 
                         {patrolExpanded && (
-                          <div className="space-y-1.5">
+                          // 巡检发现和普通任务同一张卡：眉行写「巡检」来源，主操作「交给 Dev」旁边是「已知悉」；
+                          // 在等你分拣，顶部画强调色条（D41）。不拖动，也不带菜单
+                          <div className="flex flex-col gap-2">
                             {patrolInboxTasks.map((pt) => (
-                              <Card
-                                key={pt.id}
-                                density="compact"
-                                tone="warn"
-                                data-testid={`patrol-finding-${pt.id}`}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setScrollToMergeGate(false);
-                                    setSelectedTaskId(pt.id);
-                                  }}
-                                  className="focus-ring w-full cursor-pointer rounded-sm text-left"
-                                >
-                                  <div className="flex items-start justify-between gap-2">
-                                    <span className="line-clamp-2 break-words [overflow-wrap:anywhere] text-12 font-medium text-[var(--text-primary)]">
-                                      {pt.title}
-                                    </span>
-                                    <span className="tabular-nums shrink-0 text-12 text-[var(--text-faint)]">
-                                      {formatRelativeTime(pt.updatedAt, locale)}
-                                    </span>
-                                  </div>
-                                </button>
-                                <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1">
-                                  <Button
-                                    variant="secondary"
-                                    size="sm"
-                                    data-testid={`task-quick-dispatch-${pt.id}`}
-                                    disabled={!intakePane || pendingTaskHandoffs.has(pt.id)}
-                                    aria-busy={pendingTaskHandoffs.has(pt.id)}
-                                    onClick={() => handleQuickDispatch(pt)}
-                                    className="max-w-full"
-                                  >
-                                    <Send />
-                                    <span className="min-w-0 truncate">
-                                      {pendingTaskHandoffs.has(pt.id)
-                                        ? t('board.card.handoffPending')
-                                        : intakePane ? t('board.card.dispatchTo', { name: intakePane.name }) : t('board.card.dispatch')}
-                                    </span>
-                                  </Button>
-                                  <Button
-                                    variant="secondary"
-                                    size="sm"
-                                    disabled={ackingPatrols}
-                                    onClick={() => void handleAckPatrolTasks([pt])}
-                                  >
-                                    {t('board.patrol.ackOne')}
-                                  </Button>
-                                </div>
-                              </Card>
+                              <div key={pt.id} data-testid={`patrol-finding-${pt.id}`}>
+                                <TaskCard
+                                  task={pt}
+                                  workspaceId={activeWorkspace.id}
+                                  defaultBranch={activeWorkspace.defaultBranch}
+                                  reviewMode={activeWorkspace.reviewMode}
+                                  panes={activeWorkspace.panes}
+                                  paneRuntimes={panes}
+                                  paneStatusSince={paneStatusSince}
+                                  nowMs={nowMs}
+                                  isSelected={selectedTaskId === pt.id}
+                                  handoffPending={pendingTaskHandoffs.has(pt.id)}
+                                  hasDevPane={Boolean(intakePane)}
+                                  dispatchTargetName={intakePane?.name}
+                                  hasReviewPane={Boolean(reviewPane)}
+                                  hasAdvisorPane={Boolean(advisorPane)}
+                                  draggable={false}
+                                  onClick={stableCardClick}
+                                  onQuickDispatch={stableQuickDispatch}
+                                  onQuickReview={stableQuickReview}
+                                  onAcknowledge={(task) => void handleAckPatrolTasks([task])}
+                                  acknowledging={ackingPatrols}
+                                />
+                              </div>
                             ))}
                           </div>
                         )}

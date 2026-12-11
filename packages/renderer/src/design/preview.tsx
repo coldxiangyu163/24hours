@@ -21,7 +21,7 @@ import { displaySections } from './demo-display';
 import { formSections } from './demo-form';
 import { foundationSections } from './demo-foundation';
 import { overlaySections } from './demo-overlay';
-import { PendingSection, RevisionContext } from './kit';
+import { RevisionContext } from './kit';
 
 const GROUPS = [
   { title: '基础', sections: foundationSections },
@@ -57,7 +57,7 @@ const hashTarget = () => document.getElementById(decodeURIComponent(location.has
 
 /**
  * 当前分区：顶边越过视口顶部下方 48px 那条线的最后一个分区（锚点跳转后分区停在 scroll-margin 16 处）。
- * 待建分区很矮，线放低会把下一个分区算进来。滚到底时，靠后的分区到不了那条线，这时优先取地址里的锚点。
+ * 线放低会把矮分区的下一个分区算进来。滚到底时，靠后的分区到不了那条线，这时优先取地址里的锚点。
  */
 function useActiveSection() {
   const [active, setActive] = useState(IDS[0]);
@@ -143,7 +143,6 @@ function Preview() {
                   className="focus-ring-inset flex items-baseline justify-between gap-2 rounded-md px-2 py-1 text-12 text-[var(--text-muted)] hover:text-[var(--text-primary)] aria-[current=location]:font-medium aria-[current=location]:text-[var(--text-primary)]"
                 >
                   {section.title}
-                  {!section.Demo && <span className="flex-none text-12 font-normal text-[var(--text-faint)]">待建</span>}
                 </a>
               ))}
             </div>
@@ -196,9 +195,9 @@ function Preview() {
               </div>
             </header>
 
-            {SECTIONS.map(({ Demo, ...entry }) =>
-              Demo ? <Demo key={entry.id} /> : <PendingSection key={entry.id} entry={entry} />,
-            )}
+            {SECTIONS.map(({ Demo, id }) => (
+              <Demo key={id} />
+            ))}
           </main>
         </div>
       </div>

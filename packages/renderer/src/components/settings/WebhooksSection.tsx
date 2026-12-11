@@ -1,14 +1,17 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  BellRing,
-  Lock,
-  Pencil,
-  Plus,
-  RefreshCw,
-  Send,
-  ShieldAlert,
-  Trash2,
-} from 'lucide-react';
+  AddIcon,
+  BellRingIcon,
+  DeleteIcon,
+  EditIcon,
+  ErrorIcon,
+  LoadingIcon,
+  LockIcon,
+  RefreshIcon,
+  SendIcon,
+  ShieldWarningIcon,
+  SuccessIcon,
+} from '../ui/icons';
 import {
   ALERT_KINDS,
   WEBHOOK_TEMPLATES,
@@ -333,11 +336,11 @@ export function WebhooksSection() {
             onClick={handleRefresh}
             disabled={webhooksLoading}
           >
-            <RefreshCw aria-hidden="true" className={webhooksLoading ? 'animate-spin' : undefined} />
+            {webhooksLoading ? <LoadingIcon className="animate-spin" aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
             <span>{t('settings.webhooks.refreshButton')}</span>
           </Button>
           <Button variant="tinted" data-testid="webhook-add-button" onClick={openAddForm}>
-            <Plus aria-hidden="true" />
+            <AddIcon aria-hidden="true" />
             <span>{t('settings.webhooks.addButton')}</span>
           </Button>
         </div>
@@ -561,7 +564,7 @@ export function WebhooksSection() {
       {webhooks.length === 0 ? (
         <EmptyState
           data-testid="webhooks-empty-state"
-          icon={<BellRing />}
+          icon={<BellRingIcon />}
           title={t('settings.webhooks.emptyTitle')}
           description={t('settings.webhooks.emptyDesc')}
         />
@@ -589,13 +592,13 @@ export function WebhooksSection() {
                       <Badge>{scopeLabel}</Badge>
                       {target.hasSecret && (
                         <Badge tone="ok" data-testid={`webhook-signed-badge-${target.id}`}>
-                          <Lock aria-hidden="true" />
+                          <LockIcon aria-hidden="true" />
                           {t('settings.webhooks.badgeSigned')}
                         </Badge>
                       )}
                       {target.allowPrivateHost && (
                         <Badge tone="warn">
-                          <ShieldAlert aria-hidden="true" />
+                          <ShieldWarningIcon aria-hidden="true" />
                           {t('settings.webhooks.badgePrivateHost')}
                         </Badge>
                       )}
@@ -611,8 +614,13 @@ export function WebhooksSection() {
                       {target.lastStatus !== undefined ? (
                         <span
                           data-testid={`webhook-last-status-${target.id}`}
-                          className={lastStatusOk ? 'text-[var(--ok-fg)]' : 'text-[var(--danger-fg)]'}
+                          className="inline-flex items-center gap-1"
                         >
+                          {lastStatusOk ? (
+                            <SuccessIcon aria-hidden="true" className="size-3 shrink-0 text-[var(--ok-fg)]" />
+                          ) : (
+                            <ErrorIcon aria-hidden="true" className="size-3 shrink-0 text-[var(--danger-fg)]" />
+                          )}
                           {t(
                             lastStatusOk
                               ? 'settings.webhooks.lastStatusOk'
@@ -648,7 +656,7 @@ export function WebhooksSection() {
                       disabled={isTesting}
                       onClick={() => handleTest(target)}
                     >
-                      {isTesting ? <Spinner size={12} aria-hidden="true" /> : <Send aria-hidden="true" />}
+                      {isTesting ? <Spinner size={12} aria-hidden="true" /> : <SendIcon aria-hidden="true" />}
                       <span>
                         {isTesting
                           ? t('settings.webhooks.testing')
@@ -660,7 +668,7 @@ export function WebhooksSection() {
                       data-testid={`webhook-edit-${target.id}`}
                       onClick={() => openEditForm(target)}
                     >
-                      <Pencil aria-hidden="true" />
+                      <EditIcon aria-hidden="true" />
                       <span>{t('settings.webhooks.editButton')}</span>
                     </Button>
                     <Button
@@ -671,7 +679,7 @@ export function WebhooksSection() {
                       onClick={() => setDeleteTarget(target)}
                       aria-label={t('settings.webhooks.deleteButton')}
                     >
-                      <Trash2 aria-hidden="true" />
+                      <DeleteIcon aria-hidden="true" />
                     </Button>
                   </div>
                 </div>

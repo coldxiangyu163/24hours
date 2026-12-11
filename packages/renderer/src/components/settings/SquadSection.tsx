@@ -1,6 +1,16 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { shallow } from 'zustand/shallow';
-import { FolderGit2, Pencil, Plus, RotateCw, Save, Trash2, X, Zap } from 'lucide-react';
+import {
+  AddIcon,
+  CloseIcon,
+  DeleteIcon,
+  EditIcon,
+  FlashIcon,
+  LoadingIcon,
+  RepositoryIcon,
+  RetryIcon,
+  SaveIcon,
+} from '../ui/icons';
 import {
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
@@ -31,11 +41,13 @@ import {
   PANE_STATUS_META,
   ROLE_META,
   type DetectedAdapter,
+  paneStatusGlyph,
 } from '../../utils/format';
 import { CliAdapterPicker } from '../common/CliAdapterPicker';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { ModelCombobox } from '../common/ModelCombobox';
-import { Badge, StatusDot } from '../ui/badge';
+import { Badge } from '../ui/badge';
+import { StatusGlyph } from '../ui/status-glyph';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
 import { EmptyState } from '../ui/empty-state';
@@ -195,7 +207,7 @@ function PaneInlineEditor({
               })}
         </h2>
         <Button size="sm" iconOnly onClick={onCancel} aria-label={t('settings.squad.closePaneEditor')}>
-          <X aria-hidden="true" />
+          <CloseIcon aria-hidden="true" />
         </Button>
       </div>
 
@@ -349,7 +361,7 @@ function PaneInlineEditor({
               layout="row"
               label={
                 <span className="inline-flex items-center gap-1.5">
-                  <Zap
+                  <FlashIcon
                     className={`size-3.5 shrink-0 ${
                       autoApproveChecked ? 'text-[var(--warn-fg)]' : 'text-[var(--text-muted)]'
                     }`}
@@ -470,7 +482,7 @@ function PaneInlineEditor({
           {t('settings.squad.cancel')}
         </Button>
         <Button variant="tinted" size="lg" type="submit" data-testid="pane-form-submit" disabled={saving}>
-          <Save aria-hidden="true" />
+          <SaveIcon aria-hidden="true" />
           <span>
             {saving
               ? t('settings.squad.saving')
@@ -749,7 +761,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
               title={activeWorkspace.name}
               className="min-w-0 max-w-full lg:@[46rem]/settings:hidden"
             >
-              <FolderGit2 aria-hidden="true" />
+              <RepositoryIcon aria-hidden="true" />
               <span className="truncate">{activeWorkspace.name}</span>
             </Badge>
             <Badge className="tabular-nums">
@@ -774,7 +786,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
             disabled={saving}
             onClick={openNew}
           >
-            <Plus aria-hidden="true" />
+            <AddIcon aria-hidden="true" />
             <span>{t('settings.squad.addPane')}</span>
           </Button>
         </div>
@@ -875,7 +887,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                           data-testid={`squad-pane-auto-approve-${pane.id}`}
                           title={t('settings.squad.autoApproveBadgeTitle')}
                         >
-                          <Zap aria-hidden="true" />
+                          <FlashIcon aria-hidden="true" />
                           <span>{t('settings.squad.autoApproveBadge')}</span>
                         </Badge>
                       )}
@@ -885,7 +897,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                           data-testid={`squad-pane-needs-restart-${pane.id}`}
                           title={t('settings.squad.needsRestartBadgeTitle')}
                         >
-                          <RotateCw aria-hidden="true" />
+                          <RetryIcon aria-hidden="true" />
                           <span>{t('settings.squad.needsRestartBadge')}</span>
                         </Badge>
                       )}
@@ -943,13 +955,13 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                   </span>
                 </div>
 
-                {/* Col 4: Live Status：圆点的颜色与呼吸动画取 PANE_STATUS_META，文字保持中性 */}
+                {/* Col 4: Live Status：状态图形的形状、颜色与转动取 PANE_STATUS_META，文字保持中性 */}
                 <div className="flex min-w-0 items-center pl-12 @[45rem]:pl-0">
                   <span
                     className="inline-flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]"
                     title={shortStatusLabel}
                   >
-                    <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} />
+                    <StatusGlyph {...paneStatusGlyph(status)} size="sm" />
                     <span>{shortStatusLabel}</span>
                   </span>
                 </div>
@@ -972,7 +984,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                       aria-label={t('settings.squad.editPaneAria', { name: pane.name })}
                       aria-expanded={isEditing}
                     >
-                      <Pencil aria-hidden="true" />
+                      <EditIcon aria-hidden="true" />
                     </Button>
                   </Tooltip>
                   <Tooltip content={t('settings.squad.removePane')}>
@@ -985,7 +997,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                       onClick={() => { setDeleteError(null); setPendingDeletePane(pane); }}
                       aria-label={t('settings.squad.removePaneAria', { name: pane.name })}
                     >
-                      <Trash2 aria-hidden="true" />
+                      <DeleteIcon aria-hidden="true" />
                     </Button>
                   </Tooltip>
                 </div>
@@ -1008,10 +1020,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                         void paneAction(pane.id, 'restart');
                       }}
                     >
-                      <RotateCw
-                        className={pendingPaneAction === 'restart' ? 'animate-spin' : undefined}
-                        aria-hidden="true"
-                      />
+                      {pendingPaneAction === 'restart' ? <LoadingIcon className="animate-spin" aria-hidden="true" /> : <RetryIcon aria-hidden="true" />}
                       <span>
                         {pendingPaneAction === 'restart'
                           ? t('settings.squad.restarting')

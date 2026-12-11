@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
-import { ArrowDown, ChevronDown, ChevronUp, FileUp, X } from 'lucide-react';
+import {
+  ArrowDownIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  CloseIcon,
+  FileUploadIcon,
+} from '../ui/icons';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
@@ -2952,7 +2958,7 @@ export function TerminalView({
           className="pointer-events-none absolute inset-1.5 z-20 flex items-center justify-center rounded-md border border-dashed border-[var(--accent)] bg-[var(--bg-app)]/80 backdrop-blur-[1px]"
         >
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--bg-surface)]/95 px-3 py-1 text-12 font-medium text-[var(--accent-fg)] shadow-[var(--shadow-card)]">
-            <FileUp className="size-3.5 shrink-0" aria-hidden="true" />
+            <FileUploadIcon className="size-3.5 shrink-0" aria-hidden="true" />
             <span>{t('panes.terminal.dropHint')}</span>
           </span>
         </div>
@@ -3043,7 +3049,7 @@ export function TerminalView({
                 disabled={!searchQuery}
                 onClick={() => runSearch('prev')}
               >
-                <ChevronUp aria-hidden="true" />
+                <ChevronUpIcon aria-hidden="true" />
               </Button>
             </Tooltip>
 
@@ -3056,7 +3062,7 @@ export function TerminalView({
                 disabled={!searchQuery}
                 onClick={() => runSearch('next')}
               >
-                <ChevronDown aria-hidden="true" />
+                <ChevronDownIcon aria-hidden="true" />
               </Button>
             </Tooltip>
 
@@ -3068,7 +3074,7 @@ export function TerminalView({
                 aria-label={t('panes.terminal.closeSearchTitle')}
                 onClick={closeSearch}
               >
-                <X aria-hidden="true" />
+                <CloseIcon aria-hidden="true" />
               </Button>
             </Tooltip>
           </div>
@@ -3117,7 +3123,7 @@ export function TerminalView({
           className="absolute right-3 bottom-3 z-10"
           title={t('panes.terminal.jumpBottomTitle')}
         >
-          <ArrowDown aria-hidden="true" />
+          <ArrowDownIcon aria-hidden="true" />
           <span>{t('panes.terminal.jumpBottom')}</span>
         </Button>
       )}

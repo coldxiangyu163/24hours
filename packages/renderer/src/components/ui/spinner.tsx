@@ -1,5 +1,5 @@
 import type { ComponentPropsWithRef } from 'react';
-import { LoaderCircle } from 'lucide-react';
+import { LoadingIcon } from './icons';
 import { useI18n } from '../../i18n';
 
 // 加载指示的唯一来源，规则见 docs/design-system.md「加载」。
@@ -35,7 +35,7 @@ export function Spinner({ size = 14, label, decorative = false, className, ...re
       className={['ui-spinner shrink-0 items-center text-[var(--text-muted)]', className].filter(Boolean).join(' ')}
       {...rest}
     >
-      <LoaderCircle aria-hidden="true" className={`animate-spin ${SIZE[size]}`} />
+      <LoadingIcon aria-hidden="true" className={`animate-spin ${SIZE[size]}`} />
       {!decorative && <span className="sr-only">{label ?? t('common.loading')}</span>}
     </span>
   );

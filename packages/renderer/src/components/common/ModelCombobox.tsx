@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ChevronDown, RefreshCw, X } from 'lucide-react';
+import {
+  ChevronDownIcon,
+  CloseIcon,
+  LoadingIcon,
+  RefreshIcon,
+} from '../ui/icons';
 import { isValidModelSelector, type AdapterId, type AdapterModelOption } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -190,7 +195,7 @@ export function ModelCombobox({
         onKeyDown={onKeyDown}
         onBlur={() => setSearch(null)}
         // 下箭头一直占着位置：插槽出现、消失会换掉输入框外层，正在输入的框会失焦
-        trailing={shell ? undefined : <ChevronDown aria-hidden="true" />}
+        trailing={shell ? undefined : <ChevronDownIcon aria-hidden="true" />}
         className="font-mono-code flex-1"
       />
       {/* 搜索草稿不会作为模型覆盖提交 */}
@@ -205,7 +210,7 @@ export function ModelCombobox({
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => choose('')}
           >
-            <X aria-hidden="true" />
+            <CloseIcon aria-hidden="true" />
           </Button>
         </Tooltip>
       )}
@@ -225,7 +230,7 @@ export function ModelCombobox({
               else inputRef.current?.focus({ preventScroll: true });
             }}
           >
-            <RefreshCw aria-hidden="true" className={entry?.loading ? 'animate-spin' : undefined} />
+            {entry?.loading ? <LoadingIcon className="animate-spin" aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
           </Button>
         </Tooltip>
       )}

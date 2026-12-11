@@ -48,6 +48,18 @@
   --bg-selected: color-mix(in srgb, var(--text-primary) 14%, transparent);
   /* 分段托盘底：主文字色混 6%，叠在 --bg-app 和 --bg-surface 上都比底色深（暗色主题是浅）一档，看得出边界 */
   --bg-tray: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  /* 骨架：底取主文字色混 7%，扫过一道白光；暗色主题的扫光在下面换成很淡的白 */
+  --skeleton-fill: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  --skeleton-sheen: rgb(255 255 255 / 0.7);
+  /* 提交图泳道色（D38）：分类色的唯一例外，标识「同一条历史线」，不表达状态；只经 ui/git-lane.ts 和 Badge 的 lane 取。
+     同亮度同彩度只换色相（255/305/155/65/205/15）。线、节点对底色至少 3:1；徽标文字朝主文字色混一半，至少 4.5:1。
+     暗色主题在下面换一套，两套 Everforest 主文字对比度偏低，在各自的主题块里单独取值 */
+  --git-lane-0: oklch(0.56 0.13 255);
+  --git-lane-1: oklch(0.56 0.13 305);
+  --git-lane-2: oklch(0.58 0.12 155);
+  --git-lane-3: oklch(0.62 0.13 65);
+  --git-lane-4: oklch(0.58 0.11 205);
+  --git-lane-5: oklch(0.58 0.14 15);
   --focus-ring-color: var(--accent-fg);
   --focus-ring-offset-color: var(--bg-surface);
   --focus-ring-width: 2px;
@@ -106,6 +118,14 @@
   --shadow-card: inset 0 1px 0 0 rgb(255 255 255 / 0.055), 0 1px 2px 0 rgb(0 0 0 / 0.22);
   --shadow-card-hover: inset 0 1px 0 0 rgb(255 255 255 / 0.085), 0 8px 20px -8px rgb(0 0 0 / 0.48), 0 2px 4px -1px rgb(0 0 0 / 0.24);
   --shadow-pop: inset 0 1px 0 0 rgb(255 255 255 / 0.1), 0 0 0 1px var(--border-default), 0 16px 36px -10px rgb(0 0 0 / 0.6), 0 4px 10px -2px rgb(0 0 0 / 0.32);
+  --skeleton-fill: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  --skeleton-sheen: rgb(255 255 255 / 0.06);
+  --git-lane-0: oklch(0.72 0.12 255);
+  --git-lane-1: oklch(0.72 0.12 305);
+  --git-lane-2: oklch(0.74 0.12 155);
+  --git-lane-3: oklch(0.78 0.12 70);
+  --git-lane-4: oklch(0.74 0.1 205);
+  --git-lane-5: oklch(0.72 0.13 15);
   --ok-fg: var(--color-emerald-300);
   --warn-fg: var(--color-amber-300);
   --danger-fg: var(--color-rose-300);
@@ -179,6 +199,13 @@
   --accent: #52633d;
   --accent-fg: #a7c080;
   color-scheme: dark;
+  /* 主文字对比度偏低：泳道色比通用的一套更亮，徽标文字才够 4.5:1 */
+  --git-lane-0: oklch(0.79 0.11 255);
+  --git-lane-1: oklch(0.79 0.11 305);
+  --git-lane-2: oklch(0.8 0.11 155);
+  --git-lane-3: oklch(0.83 0.11 70);
+  --git-lane-4: oklch(0.8 0.09 205);
+  --git-lane-5: oklch(0.79 0.12 15);
 }
 
 [data-theme='tokyo-night'] {
@@ -291,6 +318,13 @@
   --accent: #506335;
   --accent-fg: #486127;
   color-scheme: light;
+  /* 主文字对比度偏低：泳道色比通用的一套更深，徽标文字才够 4.5:1 */
+  --git-lane-0: oklch(0.5 0.12 255);
+  --git-lane-1: oklch(0.5 0.12 305);
+  --git-lane-2: oklch(0.52 0.11 155);
+  --git-lane-3: oklch(0.55 0.12 65);
+  --git-lane-4: oklch(0.52 0.1 205);
+  --git-lane-5: oklch(0.52 0.13 15);
 }
 
 ::selection {
@@ -653,6 +687,35 @@ body,
     display: inline-block;
   }
 
+  /* 状态图形：尺寸由组件写在行内样式上（md 13 / sm 11 / xs 9），随界面字号缩放 */
+  .ui-status-glyph {
+    display: inline-block;
+  }
+
+  /* 骨架：同步扫光，周期 1.6s，前 60% 扫过、后 40% 停顿 */
+  .ui-skeleton {
+    position: relative;
+    display: block;
+    flex: none;
+    overflow: hidden;
+    border-radius: 0.25rem;
+    background: var(--skeleton-fill);
+  }
+
+  .ui-skeleton::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    translate: -100% 0;
+    background: linear-gradient(90deg, transparent, var(--skeleton-sheen), transparent);
+    animation: ui-skeleton-sweep 1.6s var(--ease) infinite;
+  }
+
+  /* 骨架组 150ms 后才淡入：150ms 内加载完的就看不到骨架 */
+  .ui-skeleton-group {
+    animation: ui-skeleton-in 300ms ease 150ms both;
+  }
+
   .ui-radio-group {
     display: flex;
     flex-wrap: wrap;
@@ -718,30 +781,6 @@ body,
     border: 1px solid CanvasText;
   }
 
-  .workspace-status-indicator {
-    forced-color-adjust: none;
-    background-color: CanvasText;
-    border: 1px solid CanvasText;
-    outline-color: Canvas;
-  }
-
-  .workspace-status-indicator.ui-status-dot-pulse {
-    animation: none;
-  }
-
-  .workspace-status-indicator[data-workspace-status='blocked'],
-  .workspace-status-indicator[data-workspace-status='ready'] {
-    background-color: Highlight;
-  }
-
-  .workspace-status-indicator[data-workspace-status='waiting_input'] {
-    background-color: Canvas;
-    border-width: 2px;
-  }
-
-  .workspace-status-indicator::before {
-    display: none;
-  }
 }
 
 /* Archive row quick-restore stays quiet at rest on desktop, reveals on hover/focus,
@@ -833,6 +872,19 @@ body,
 
 /* 状态圆点的呼吸动画：向外扩一圈同色淡光。颜色取圆点上的 --status-dot（StatusDot 按 tone 设置，
    侧栏工作区的形状指示器自己设）。 */
+@keyframes ui-skeleton-sweep {
+  60%,
+  100% {
+    translate: 100% 0;
+  }
+}
+
+@keyframes ui-skeleton-in {
+  from {
+    opacity: 0;
+  }
+}
+
 @keyframes pulse-ring {
   0% {
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-dot) 50%, transparent);

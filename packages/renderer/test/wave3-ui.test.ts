@@ -1310,7 +1310,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
 
     // 3. Same-SHA 2/2 approved shows full green checkmark
     const fullDual = summarizeLatestRoundVerdicts([revAApproved, revBApprovedSameSha], dualPanes, tEn, 'dual_consensus');
-    expect(fullDual.label).toBe('✓ 2/2');
+    expect(fullDual.label).toBe('2/2 approved');
     expect(fullDual.tone).toBe('ok');
 
     // 4. 2 review panes + Advisor: Advisor never inflates denominator (✓ 2/2, NOT ✓ 3/3)
@@ -1320,7 +1320,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       tEn,
       'advisor_synthesizes',
     );
-    expect(dualWithAdvisorAllApproved.label).toBe('✓ 2/2');
+    expect(dualWithAdvisorAllApproved.label).toBe('2/2 approved');
     expect(dualWithAdvisorAllApproved.tone).toBe('ok');
     expect(dualWithAdvisorAllApproved.tooltip).toContain('R1 Advisor: Approved');
 
@@ -1331,7 +1331,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       tEn,
       'advisor_synthesizes',
     );
-    expect(advisorFinalOnPartial.label).toBe('✓ 1/2');
+    expect(advisorFinalOnPartial.label).toBe('1/2 approved');
     expect(advisorFinalOnPartial.tone).toBe('ok');
     expect(advisorFinalOnPartial.tooltip).not.toContain('Pending');
 
@@ -1341,7 +1341,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       tEn,
       'advisor_synthesizes',
     );
-    expect(advisorOverrulesChanges.label).toBe('✓ 1/2');
+    expect(advisorOverrulesChanges.label).toBe('1/2 approved');
     expect(advisorOverrulesChanges.tone).toBe('ok');
 
     // Under dual_consensus, Advisor approval must NOT bypass a missing review seat or inflate denominator
@@ -1356,13 +1356,13 @@ describe('appStore desktop notifications & deep-link click routing', () => {
 
     // 5. reviewMode: 'single' with 2 review panes matches daemon gate (1 approval -> ✓ 1/1 green)
     const singleModeWithTwoPanes = summarizeLatestRoundVerdicts([revAApproved], dualPanes, tEn, 'single');
-    expect(singleModeWithTwoPanes.label).toBe('✓ 1/1');
+    expect(singleModeWithTwoPanes.label).toBe('1/1 approved');
     expect(singleModeWithTwoPanes.tone).toBe('ok');
     expect(singleModeWithTwoPanes.tooltip).not.toContain('Pending');
 
     // Single review pane preserves existing ✓ 1/1 green behavior unchanged
     const singleOk = summarizeLatestRoundVerdicts([revAApproved], singlePanes, tEn, 'single');
-    expect(singleOk.label).toBe('✓ 1/1');
+    expect(singleOk.label).toBe('1/1 approved');
     expect(singleOk.tone).toBe('ok');
 
     // 6. Late old-SHA verdict must NOT regress activeSha back to SHA1 to forge green ✓ 2/2
@@ -1424,7 +1424,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       'dual_consensus',
       { taskStatus: 'ready', activeReviewRequestRound: 2, verifiedSha: 'sha222' },
     );
-    expect(stillReady.label).toBe('✓ 2/2');
+    expect(stillReady.label).toBe('2/2 approved');
     expect(stillReady.tone).toBe('ok');
   });
 

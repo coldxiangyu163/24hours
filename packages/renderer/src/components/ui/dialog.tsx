@@ -1,5 +1,5 @@
 import { createContext, useContext, useId, useLayoutEffect, useState, type ReactNode, type Ref } from 'react';
-import { X } from 'lucide-react';
+import { CloseIcon } from './icons';
 import { useI18n } from '../../i18n';
 import {
   ModalShell,
@@ -112,7 +112,7 @@ export function DialogHeader({ children, icon, description, showClose = true, cl
           // 有副标题时关闭键（28）上下各收 4，对齐标题行（20）
           className={hasDescription ? '-my-1' : undefined}
         >
-          <X aria-hidden="true" />
+          <CloseIcon aria-hidden="true" />
         </Button>
       )}
     </div>

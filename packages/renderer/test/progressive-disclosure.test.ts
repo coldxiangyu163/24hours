@@ -104,18 +104,19 @@ function makeHandoff(id: string, workspaceId = 'ws-a'): HandoffEvent {
   };
 }
 
+// 「其他流程操作」的菜单挂在 body 上，所以在整个文档里找；抽屉本身也在文档里
 function byId<T extends HTMLElement = HTMLElement>(testId: string): T {
-  const el = container.querySelector<T>(`[data-testid="${testId}"]`);
+  const el = document.querySelector<T>(`[data-testid="${testId}"]`);
   if (!el) throw new Error(`Missing [data-testid="${testId}"]`);
   return el;
 }
 
 function query<T extends HTMLElement = HTMLElement>(testId: string): T | null {
-  return container.querySelector<T>(`[data-testid="${testId}"]`);
+  return document.querySelector<T>(`[data-testid="${testId}"]`);
 }
 
 function queryAll<T extends HTMLElement = HTMLElement>(testId: string): T[] {
-  return Array.from(container.querySelectorAll<T>(`[data-testid="${testId}"]`));
+  return Array.from(document.querySelectorAll<T>(`[data-testid="${testId}"]`));
 }
 
 /** 任务详情抽屉的页签，按 SegmentedControl 输出的 data-value 找。 */
@@ -247,7 +248,7 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
   };
 
   it.each(['en', 'zh-CN'] as const)(
-    'places workflow actions between conclusion and attachments and collapses secondary actions out of Tab order in %s',
+    'places workflow actions right under the description, before the conclusion and attachments, and collapses secondary actions out of Tab order in %s',
     async (locale) => {
       const task = makeTask({ status: 'inbox', conclusion: 'Needs Dev implementation' });
       await renderDrawer(task, { locale });
@@ -255,15 +256,22 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
       const conclusion = byId('task-conclusion-card');
       const workflow = byId('drawer-workflow-actions');
       const attachments = byId('drawer-attachments-section');
-      expect(isBefore(conclusion, workflow)).toBe(true);
-      expect(isBefore(workflow, attachments)).toBe(true);
+      // 标题、描述和阶段主操作放在一起，结论、附件在下面（docs/design-system.md「详情面板」）
+      expect(isBefore(workflow, conclusion)).toBe(true);
+      expect(isBefore(conclusion, attachments)).toBe(true);
 
-      // Single stage-primary action for inbox: Dispatch to Dev
-      expect(byId('task-dispatch-dev').getAttribute('data-variant')).toBe('tinted');
+      // 待分配：当下最要紧的是交给谁，写成标题下的一节（docs/board-interaction.md「详情抽屉」）。
+      // 派给 Dev 仍是唯一的强调按钮，请示顾问并排一行
+      const routes = byId('drawer-stage-routes');
+      expect(isBefore(routes, workflow)).toBe(true);
+      expect(isBefore(routes, conclusion)).toBe(true);
+      expect(routes.querySelector('[data-testid="task-dispatch-dev"]')?.getAttribute('data-variant')).toBe('tinted');
+      expect(routes.querySelector('[data-testid="task-ask-advisor"]')?.getAttribute('data-variant')).toBe('secondary');
       expect(query('task-handoff-review')).toBeNull();
       expect(query('task-record-review-toggle')).toBeNull();
-      expect(query('task-ask-advisor')).toBeNull();
       expect(query('task-run-verify')).toBeNull();
+      // 还没有分支，不显示「变更」页签
+      expect(document.querySelector('[role="tab"][data-value="changes"]')).toBeNull();
 
       // Native disclosure button collapsed by default
       const toggle = byId<HTMLButtonElement>('drawer-other-workflow-toggle');
@@ -272,12 +280,13 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
       expect(toggle.textContent).toContain(translate(locale, 'board.drawer.action.otherWorkflow'));
       expect(query('drawer-other-workflow-panel')).toBeNull();
 
-      // Expanding reveals remaining actions strictly once (never duplicating primary Dispatch)
+      // Expanding reveals remaining actions strictly once (never duplicating the routes)
       await click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
       const panel = byId('drawer-other-workflow-panel');
       expect(queryAll('task-dispatch-dev')).toHaveLength(1);
       expect(panel.querySelector('[data-testid="task-dispatch-dev"]')).toBeNull();
+      expect(panel.querySelector('[data-testid="task-ask-advisor"]')).toBeNull();
       expect(queryAll('task-handoff-review')).toHaveLength(1);
       expect(queryAll('task-record-review-toggle')).toHaveLength(1);
       expect(queryAll('task-ask-advisor')).toHaveLength(1);
@@ -355,7 +364,9 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
     expect(query('task-review-and-merge')).toBeNull();
     expect(query('task-dispatch-dev')).toBeNull();
     expect(query('task-run-verify')).toBeNull();
-    expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('false');
+    // 已完成、已归档只读：不给派发、评审、合并入口，结论不能编辑
+    expect(query('drawer-other-workflow-toggle')).toBeNull();
+    expect(query('task-conclusion-input')).toBeNull();
 
     // Done task: no primary button, verification result stays visible, workflow buttons collapsed
     const doneTask = makeTask({
@@ -374,7 +385,8 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
     expect(query('task-dispatch-dev')).toBeNull();
     expect(query('task-run-verify')).toBeNull();
     expect(byId('drawer-verify-result')).toBeTruthy();
-    expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(query('drawer-other-workflow-toggle')).toBeNull();
+    expect(byId('task-conclusion-readonly').textContent).toBe('Shipped');
   });
 
   it('surfaces Run Verify next to a failed verification result once and never duplicates it in collapsed actions', async () => {
@@ -392,6 +404,8 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
     await renderDrawer(failedVerifyTask);
 
     const verifySection = byId('drawer-verify-result');
+    // 每步通过与否不只靠颜色：失败图标给读屏名称
+    expect(verifySection.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe(translate('en', 'board.drawer.verify.stepFailed'));
     expect(verifySection.querySelector('[data-testid="task-run-verify"]')).not.toBeNull();
     expect(queryAll('task-run-verify')).toHaveLength(1);
 
@@ -409,12 +423,15 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
     expect(document.activeElement).toBe(summaryInput);
     await fill(summaryInput, 'Draft verdict text');
 
-    // Collapse secondary workflow buttons -> inline verdict form & draft stay mounted and intact
+    // 选了菜单项，菜单就收起；再开合菜单，已经展开的结论表单和草稿都还在
+    expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('false');
+    await click(byId('drawer-other-workflow-toggle'));
+    expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('true');
     await click(byId('drawer-other-workflow-toggle'));
     expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('false');
     expect(byId<HTMLTextAreaElement>('review-summary-input').value).toBe('Draft verdict text');
 
-    // Re-expand then switch task.id -> resets otherWorkflowOpen to collapsed
+    // 菜单开着时切换任务：菜单收起
     await click(byId('drawer-other-workflow-toggle'));
     expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('true');
     const second = makeTask({ id: 'task-b', status: 'review' });

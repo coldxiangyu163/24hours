@@ -12,6 +12,7 @@ import { resolveTaskTargetPane, shouldShowTaskJumpButton } from '../src/componen
 import { translate, type TranslationKey } from '../src/i18n';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 import { PANE_STATUS_META } from '../src/utils/format';
+import { BOARD_MOTION } from '../src/utils/motion';
 
 vi.mock('../src/components/panes/PanesView', () => ({ PanesView: () => null }));
 
@@ -439,6 +440,9 @@ describe('task actions', () => {
     await openActions('card');
     await clickMenuItem('archive');
     expect(apiClient.updateTask).toHaveBeenCalledWith(source.id, inboxTask.id, { archived: true });
+    // 卡片先在原地显示「已归档」，停留结束才离开看板（docs/board-interaction.md）
+    expect(byId(`task-card-settled-${inboxTask.id}`).textContent).toBe(translate('en', 'board.archived'));
+    await act(() => new Promise((resolve) => setTimeout(resolve, BOARD_MOTION.holdMs + 20)));
     expect(query(card(inboxTask))).toBeNull();
     await clickViewTab('archive');
     expect(byId(`archive-row-${inboxTask.id}`)).toBeTruthy();
@@ -488,6 +492,73 @@ describe('task actions', () => {
     expect(query('confirm-dialog')).toBeNull();
     expect(query('task-detail-drawer')).toBeNull();
     expect(document.activeElement).toBe(byId('board-filter-trigger'));
+  });
+});
+
+describe('board motion', () => {
+  const wait = (ms: number) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const lane = (task: Task) => byId(card(task)).closest('section')?.getAttribute('data-testid');
+  const setStatus = (status: Task['status'], minute: number) =>
+    act(() =>
+      useAppStore.setState({
+        tasks: [{ ...inboxTask, status, updatedAt: `2026-12-11T00:${String(minute).padStart(2, '0')}:00.000Z` }, doneTask],
+      }),
+    );
+
+  it('shows a new status in place, moves the card after the hold, and restarts the hold on another change', async () => {
+    await setStatus('active', 1);
+    // 原地变化：卡片还在待分配，眉行图形已经换成进行中
+    expect(lane(inboxTask)).toBe('kanban-col-inbox');
+    expect(byId(`task-status-glyph-${inboxTask.id}`).getAttribute('data-shape')).toBe('running');
+    await wait(BOARD_MOTION.holdMs / 2);
+    // 停留期间又变了：重新计时，卡片仍在原列
+    await setStatus('review', 2);
+    await wait(BOARD_MOTION.holdMs / 2 + 100);
+    expect(lane(inboxTask)).toBe('kanban-col-inbox');
+    await wait(BOARD_MOTION.holdMs / 2 + 100);
+    expect(lane(inboxTask)).toBe('kanban-col-review');
+    expect(byId('kanban-col-review').textContent).toContain(inboxTask.title);
+  });
+
+  it('times each held card on its own: another card changing does not delay it', async () => {
+    const other = makeTask('other');
+    const set = (first: Task['status'], second: Task['status']) =>
+      act(() => useAppStore.setState({ tasks: [{ ...inboxTask, status: first }, { ...other, status: second }, doneTask] }));
+    await set('inbox', 'inbox');
+    await set('active', 'inbox');
+    await wait(BOARD_MOTION.holdMs * 0.6);
+    await set('active', 'review');
+    await wait(BOARD_MOTION.holdMs * 0.4 + 100);
+    expect(lane(inboxTask)).toBe('kanban-col-active');
+    expect(lane(other)).toBe('kanban-col-inbox');
+    await wait(BOARD_MOTION.holdMs * 0.6 + 100);
+    expect(lane(other)).toBe('kanban-col-review');
+  });
+
+  it('counts a task that finishes while the archive view is open (no card on the board to fly)', async () => {
+    const archiveTab = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.id.endsWith('-tab-archive'))!;
+    const archiveCount = () => archiveTab().querySelector('[data-segmented-count]')?.textContent;
+    expect(archiveCount()).toBe('1');
+    await act(() => archiveTab().click());
+    await setStatus('done', 1);
+    await wait(BOARD_MOTION.holdMs + 100);
+    expect(archiveCount()).toBe('2');
+  });
+
+  it('disables dispatching a patrol finding once it has really left the inbox, even while it is still held in place', async () => {
+    const finding: Task = { ...makeTask('finding', advisorTarget.id), source: 'patrol' };
+    await act(() =>
+      useAppStore.setState({ activeWorkspaceId: advisorTarget.id, activeWorkspace: advisorTarget, tasks: [finding] }),
+    );
+    expect(byId<HTMLButtonElement>(`task-quick-dispatch-${finding.id}`).disabled).toBe(false);
+    // 在等你分拣：顶部画强调色条（D41）
+    expect(byId(`task-card-${finding.id}`).dataset.attention).toBe('true');
+    await act(() => useAppStore.setState({ tasks: [{ ...finding, status: 'active' }] }));
+    // 停留期间卡片还在巡检分区，但已经派出去了：原地换成进行中，不能再派一次
+    expect(byId(`patrol-finding-${finding.id}`)).toBeTruthy();
+    expect(query(`task-quick-dispatch-${finding.id}`)).toBeNull();
+    expect(byId(`task-card-${finding.id}`).dataset.attention).toBeUndefined();
   });
 });
 
@@ -895,7 +966,7 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     // 1. TaskCard shows 1/2 pending (not ✓ 1/1 green) for single approval in a dual-review workspace
     const verdictChip = byId('task-card-verdicts');
     expect(verdictChip.textContent).toBe('1/2 pending');
-    expect(verdictChip.dataset.tone).toBe('info');
+    expect(verdictChip.dataset.verdictTone).toBe('info');
 
     // 2. Quick Review on TaskCard sends review_request to BOTH Review A and Review B
     await click(`task-quick-review-${activeTask.id}`);
@@ -917,8 +988,8 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
       }),
     );
     const singleModeChip = byId('task-card-verdicts');
-    expect(singleModeChip.textContent).toBe('✓ 1/1');
-    expect(singleModeChip.dataset.tone).toBe('ok');
+    expect(singleModeChip.textContent).toBe('1/1 approved');
+    expect(singleModeChip.dataset.verdictTone).toBe('ok');
 
     // 5. R2 review_request handoff on a task with R1 2/2 approvals renders 0/2 pending (NOT stale R1 green)
     const r1ApprovedInR2Task: Task = {
@@ -971,7 +1042,7 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     );
     const r2PendingChip = byId('task-card-verdicts');
     expect(r2PendingChip.textContent).toBe('0/2 pending');
-    expect(r2PendingChip.dataset.tone).toBe('info');
+    expect(r2PendingChip.dataset.verdictTone).toBe('info');
   });
 
   it('defaults MergeGateCard cleanupWorktree switch to true and respects manual toggle off', async () => {
@@ -1467,7 +1538,7 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     const activeRuntimePill = byId(`task-pane-runtime-${assignedActive.id}-p-dev`);
     expect(activeRuntimePill.textContent).toContain('Dev');
     expect(activeRuntimePill.textContent).toContain('Working');
-    expect(byId(`task-pane-runtime-duration-${assignedActive.id}-p-dev`).textContent).toBe('3m');
+    expect(byId(`task-pane-runtime-duration-${assignedActive.id}-p-dev`).textContent).toBe('3m 15s');
     expect(query(`task-jump-pane-${assignedActive.id}`)).toBeNull();
     await act(() => activeRuntimePill.click());
     expect(jumpSpy).toHaveBeenCalledWith('p-dev');
@@ -1478,16 +1549,17 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(revPills.textContent).toContain('Review A');
     expect(revPills.textContent).toContain('Blocked');
     expect(revPills.textContent).toContain('Review B');
-    expect(byId(`task-pane-runtime-duration-${unassignedReview.id}-p-rev-b`).textContent).toBe('2m');
+    expect(byId(`task-pane-runtime-duration-${unassignedReview.id}-p-rev-b`).textContent).toBe('2m 15s');
     expect(byId(`task-pane-runtime-${unassignedReview.id}-p-rev-a`).getAttribute('title')).toContain('Permission prompt');
     expect(query(`task-jump-pane-${unassignedReview.id}`)).toBeNull();
 
     expect(query(`task-live-runtimes-${unrelatedUnassignedReview.id}`)).toBeNull();
     const unrelatedJump = byId(`task-jump-pane-${unrelatedUnassignedReview.id}`);
     expect(unrelatedJump.getAttribute('data-assigned')).toBe('false');
-    expect(unrelatedJump.textContent).toBe('Terminal');
-    expect(unrelatedJump.textContent).not.toContain('Rev');
-    expect(unrelatedJump.getAttribute('title')).toContain('Unassigned');
+    // 打开终端收成图标按钮，未指派时读屏名称写明「未指派」和要打开的窗格
+    expect(unrelatedJump.textContent).toBe('');
+    expect(unrelatedJump.getAttribute('aria-label')).toContain('Unassigned');
+    expect(unrelatedJump.getAttribute('aria-label')).toContain('Review A');
     await act(() => unrelatedJump.click());
     expect(jumpSpy).toHaveBeenCalledWith('p-rev-a');
 
@@ -1503,7 +1575,7 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(query(`task-live-runtimes-${assignedActive.id}`)).toBeNull();
     const idleAssignedJump = byId(`task-jump-pane-${assignedActive.id}`);
     expect(idleAssignedJump.getAttribute('data-assigned')).toBe('true');
-    expect(idleAssignedJump.textContent).toBe('Dev');
+    expect(idleAssignedJump.getAttribute('aria-label')).toContain('Dev');
     expect(query(`task-live-runtimes-${unrelatedUnassignedReview.id}`)).toBeNull();
     expect(resolveTaskTargetPane(unrelatedUnassignedReview, squadWorkspace.panes)?.id).toBe('p-rev-a');
     expect(resolveTaskTargetPane(unassignedReview, squadWorkspace.panes)?.id).toBe('p-rev-a');
@@ -1530,8 +1602,11 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
         ],
       }),
     );
-    expect(byId(`task-jump-pane-${unrelatedUnassignedReview.id}`).textContent).toBe('打开终端');
+    expect(byId(`task-jump-pane-${unrelatedUnassignedReview.id}`).getAttribute('aria-label')).toContain('未指派');
     expect(byId(`task-pane-runtime-${assignedActive.id}-p-dev`).textContent).toContain('等待输入');
+    // 负责的窗格在等输入：这张卡在等你，顶部画强调色条（D41）；只是退出了的不算
+    expect(byId(`task-card-${assignedActive.id}`).dataset.attention).toBe('true');
+    expect(byId(`task-card-${unassignedReview.id}`).dataset.attention).toBeUndefined();
     expect(byId(`task-pane-runtime-${unassignedReview.id}-p-rev-a`).textContent).toContain('已退出');
   });
 
@@ -1602,7 +1677,7 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     const highCard = byId(`task-card-${distinctHighInbox.id}`);
     expect(highCard.querySelector('[data-testid="task-card-description"]')?.textContent).toBe('补充独立的验收细节说明');
     expect(highCard.querySelector('[data-testid="task-priority-high"]')).toBeTruthy();
-    expect(byId(`task-jump-pane-${distinctHighInbox.id}`).textContent).toBe('Dev');
+    expect(byId(`task-jump-pane-${distinctHighInbox.id}`).getAttribute('aria-label')).toContain('Dev');
 
     // 4. Conclusion aligns flush left without legacy border-l-2 pl-2 indentation, urgent priority visible
     const urgentCard = byId(`task-card-${urgentConcludedActive.id}`);
@@ -1945,8 +2020,9 @@ describe('Task #93 board phase-2 polish (5 refinements)', () => {
 
     const advPill = byId(`task-pane-runtime-${escalatedReview.id}-p-adv`);
     expect(advPill.getAttribute('data-tone')).toBe('neutral');
-    const advDot = advPill.querySelector('[data-pulse]');
-    expect(advDot?.getAttribute('data-tone')).toBe(PANE_STATUS_META.working.tone);
+    const advGlyph = advPill.querySelector('svg[data-shape]');
+    expect(advGlyph?.getAttribute('data-tone')).toBe(PANE_STATUS_META.working.tone);
+    expect(advGlyph?.hasAttribute('data-spin')).toBe(true);
 
     const askAdvisorBtn = byId(`task-quick-advisor-${escalatedReview.id}`);
     expect(askAdvisorBtn.dataset.advisorWorking).toBe('true');
@@ -1968,7 +2044,7 @@ describe('Task #93 board phase-2 polish (5 refinements)', () => {
       }),
     ).toBe(false);
     // Unassigned idle review task preserves its Terminal jump entrypoint
-    expect(byId(`task-jump-pane-${unassignedIdleReview.id}`).textContent).toBe('打开终端');
+    expect(byId(`task-jump-pane-${unassignedIdleReview.id}`).getAttribute('aria-label')).toContain('未指派');
 
     // When Advisor stops working & all alerts are acked: Ask Advisor becomes the tinted action and toolbar fallback appears
     await act(() =>

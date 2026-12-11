@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUpRight,
-  ChevronRight,
-  FileText,
-  Pencil,
-  Play,
-  Plus,
-  Radar,
-  RotateCw,
-  Terminal,
-  Trash2,
-} from 'lucide-react';
+  AddIcon,
+  ArrowUpRightIcon,
+  ChevronRightIcon,
+  DeleteIcon,
+  EditIcon,
+  ErrorIcon,
+  FileIcon,
+  LoadingIcon,
+  PatrolIcon,
+  PlayIcon,
+  RetryIcon,
+  TerminalIcon,
+} from '../ui/icons';
 import type {
   PatrolConfig,
   PatrolDryRunReason,
@@ -455,7 +457,7 @@ function WorkspacePatrols({
                 <span className="tabular-nums">
                   {t('patrols.header.inboxFindings', { count: patrolInboxCount })}
                 </span>
-                <ArrowUpRight />
+                <ArrowUpRightIcon />
               </Button>
             )}
             <Button
@@ -465,7 +467,7 @@ function WorkspacePatrols({
               onClick={() => setDigestModalOpen(true)}
               title={t('patrols.header.morningDigestTitle')}
             >
-              <FileText />
+              <FileIcon />
               <span>{t('patrols.header.morningDigest')}</span>
             </Button>
             {hasPatrols && (
@@ -476,7 +478,7 @@ function WorkspacePatrols({
                 ref={newPatrolRef}
                 onClick={openNewPatrol}
               >
-                <Plus />
+                <AddIcon />
                 <span>{t('patrols.header.newPatrol')}</span>
               </Button>
             )}
@@ -545,7 +547,7 @@ function WorkspacePatrols({
           {!hasPatrols ? (
             <EmptyState
               data-testid="patrols-empty-state"
-              icon={<Radar />}
+              icon={<PatrolIcon />}
               title={t('patrols.configured.emptyTitle')}
               description={t('patrols.configured.emptyDesc')}
               action={
@@ -556,7 +558,7 @@ function WorkspacePatrols({
                   data-testid="new-patrol-button"
                   onClick={openNewPatrol}
                 >
-                  <Plus />
+                  <AddIcon />
                   <span>{t('patrols.configured.emptyCta')}</span>
                 </Button>
               }
@@ -673,7 +675,7 @@ function WorkspacePatrols({
                           title={t('patrols.card.jumpTargetPaneTitle', { name: targetPane.name })}
                           className="max-w-full"
                         >
-                          <Terminal className="size-3 shrink-0" aria-hidden="true" />
+                          <TerminalIcon className="size-3 shrink-0" aria-hidden="true" />
                           <span className="truncate">{t('patrols.card.wakesPane', { name: targetPane.name })}</span>
                         </Badge>
                       )}
@@ -745,7 +747,7 @@ function WorkspacePatrols({
                             aria-label={t('patrols.card.editAria', { name: patrol.name })}
                             className="focus-visible:opacity-100 sm:opacity-55 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:pointer-coarse:opacity-100"
                           >
-                            <Pencil />
+                            <EditIcon />
                           </Button>
                         </Tooltip>
                         <Tooltip content={t('patrols.card.deleteTitle')}>
@@ -762,7 +764,7 @@ function WorkspacePatrols({
                             aria-label={t('patrols.card.deleteAria', { name: patrol.name })}
                             className="focus-visible:opacity-100 sm:opacity-55 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 sm:pointer-coarse:opacity-100"
                           >
-                            <Trash2 />
+                            <DeleteIcon />
                           </Button>
                         </Tooltip>
                         <Button
@@ -785,9 +787,9 @@ function WorkspacePatrols({
                           className={patrol.enabled ? undefined : 'opacity-60'}
                         >
                           {isRunning ? (
-                            <RotateCw className="animate-spin" />
+                            <LoadingIcon className="animate-spin" />
                           ) : (
-                            <Play />
+                            <PlayIcon />
                           )}
                           <span>
                             {isRunning ? t('patrols.card.running') : t('patrols.card.run')}
@@ -1029,7 +1031,7 @@ function WorkspacePatrols({
                                             ? t('patrols.runs.openTask', { seq: triggeredTask.seq })
                                             : t('patrols.runs.openTaskFallback')}
                                         </span>
-                                        <ArrowUpRight className="size-3 shrink-0" aria-hidden="true" />
+                                        <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden="true" />
                                       </button>
                                     ) : (
                                       <Badge
@@ -1054,7 +1056,7 @@ function WorkspacePatrols({
                                       })}
                                       className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded-sm px-1 font-medium text-[var(--text-secondary)] transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                     >
-                                      <Terminal className="size-3 shrink-0" aria-hidden="true" />
+                                      <TerminalIcon className="size-3 shrink-0" aria-hidden="true" />
                                       <span>→ {runTargetPane.name}</span>
                                     </button>
                                   )}
@@ -1067,10 +1069,13 @@ function WorkspacePatrols({
                                 <div className="space-y-0.5">
                                   {run.error && (
                                     <div
-                                      className={`truncate font-medium ${outcome === 'skipped' ? 'text-[var(--text-secondary)]' : 'text-[var(--danger-fg)]'}`}
+                                      className="flex min-w-0 items-center gap-1 font-medium text-[var(--text-secondary)]"
                                       title={run.error}
                                     >
-                                      {run.error}
+                                      {outcome !== 'skipped' && (
+                                        <ErrorIcon aria-hidden="true" className="size-3 shrink-0 text-[var(--danger-fg)]" />
+                                      )}
+                                      <span className="truncate">{run.error}</span>
                                     </div>
                                   )}
                                   {run.outputSnippet &&
@@ -1122,7 +1127,7 @@ function WorkspacePatrols({
                                     : '@[34rem]:opacity-40 @[34rem]:group-hover:opacity-75'
                                 }`}
                               >
-                                <ChevronRight />
+                                <ChevronRightIcon />
                               </Button>
                             </Tooltip>
                           </td>
@@ -1326,7 +1331,7 @@ function WorkspacePatrols({
                       {selectedRun.error && !skipped ? (
                         <StatusDot tone="danger" />
                       ) : (
-                        <Terminal className="size-3.5 text-[var(--text-muted)]" />
+                        <TerminalIcon className="size-3.5 text-[var(--text-muted)]" />
                       )}
                       <span>
                         {selectedRun.error && !skipped
@@ -1356,7 +1361,7 @@ function WorkspacePatrols({
                                 ? t('patrols.runs.openTask', { seq: inspectorTriggeredTask.seq })
                                 : t('patrols.runs.openTaskFallback')}
                             </span>
-                            <ArrowUpRight aria-hidden="true" />
+                            <ArrowUpRightIcon aria-hidden="true" />
                           </Button>
                         ) : (
                           <Badge
@@ -1381,7 +1386,7 @@ function WorkspacePatrols({
                             name: inspectorTargetPane.name,
                           })}
                         >
-                          <Terminal aria-hidden="true" />
+                          <TerminalIcon aria-hidden="true" />
                           <span>{t('patrols.inspector.jumpPane', { name: inspectorTargetPane.name })}</span>
                         </Button>
                       )}
@@ -1409,7 +1414,7 @@ function WorkspacePatrols({
                           disabled={isRerunning}
                           onClick={() => void handleRunNow(selectedRun.patrolId, selectedRun.id)}
                         >
-                          <RotateCw className={isRerunning ? 'animate-spin' : undefined} />
+                          {isRerunning ? <LoadingIcon className="animate-spin" /> : <RetryIcon />}
                           <span>
                             {isRerunning
                               ? t('patrols.card.running')
@@ -1422,8 +1427,9 @@ function WorkspacePatrols({
 
                   <div className="max-h-[55vh] overflow-auto">
                     {selectedRun.error && (
-                      <div className={`px-3 py-3 ${skipped ? 'text-[var(--text-secondary)]' : 'bg-[var(--danger-bg)] text-[var(--danger-fg)]'}`}>
-                        <div className="text-12 font-semibold">
+                      <div className="px-3 py-3 text-[var(--text-secondary)]">
+                        <div className="flex items-center gap-1.5 text-12 font-semibold text-[var(--text-primary)]">
+                          {!skipped && <ErrorIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--danger-fg)]" />}
                           {reasonLabel}
                         </div>
                         <pre

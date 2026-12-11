@@ -7,7 +7,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Plus } from 'lucide-react';
+import { AddIcon } from '../ui/icons';
 import { DEFAULT_DRAFT_WAIT_MS } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import {
@@ -547,7 +547,7 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
                   setActiveView('settings');
                 }}
               >
-                <Plus aria-hidden="true" />
+                <AddIcon aria-hidden="true" />
                 <span>{t('panes.empty.configureSquad')}</span>
               </Button>
             }

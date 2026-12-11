@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, FolderOpen } from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, FolderOpenIcon } from '../ui/icons';
 import type {
   GitChangeFileStatus,
   WorkspaceGitChangeFile,
@@ -67,7 +67,7 @@ function OpenInFilesButton({
       data-path={file.path}
       onClick={() => onOpenFile(file)}
     >
-      <FolderOpen aria-hidden="true" />
+      <FolderOpenIcon aria-hidden="true" />
       <span>{t('panes.changes.openInFiles')}</span>
     </Button>
   );
@@ -121,9 +121,9 @@ export function GitDiffFileList({
             >
               <div className="flex min-w-0 items-center gap-1.5">
                 {isOpen ? (
-                  <ChevronDown className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                  <ChevronDownIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                 ) : (
-                  <ChevronRight className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                  <ChevronRightIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                 )}
                 <Badge tone={badge.tone} data-file-status={file.status} className="font-mono-code">
                   {badge.code}

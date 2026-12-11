@@ -1,5 +1,13 @@
 import { useRef, type KeyboardEvent, type SyntheticEvent } from 'react';
-import { Archive, ArchiveRestore, ArrowRightLeft, Check, Copy, MoreHorizontal, Trash2 } from 'lucide-react';
+import {
+  ArchiveIcon,
+  CheckIcon,
+  CopyIcon,
+  DeleteIcon,
+  MoreIcon,
+  TransferIcon,
+  UnarchiveIcon,
+} from '../ui/icons';
 import type { Task } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
@@ -65,29 +73,29 @@ export function TaskActionsMenu({
                   : 'absolute right-0 top-1/2 -translate-y-1/2 opacity-0 transition-[opacity,background-color,color] group-hover:opacity-100 group-focus-within:opacity-100 aria-expanded:opacity-100 pointer-coarse:static pointer-coarse:translate-y-0 pointer-coarse:opacity-100'
               }
             >
-              <MoreHorizontal aria-hidden="true" />
+              <MoreIcon aria-hidden="true" />
             </Button>
           </Tooltip>
         )}
       >
         {canTransfer && (
-          <MenuItem icon={<ArrowRightLeft />} onSelect={choose('transfer')}>
+          <MenuItem icon={<TransferIcon />} onSelect={choose('transfer')}>
             {t('board.transferTask.action')}
           </MenuItem>
         )}
-        <MenuItem icon={task.archived ? <ArchiveRestore /> : <Archive />} onSelect={choose('archive')}>
+        <MenuItem icon={task.archived ? <UnarchiveIcon /> : <ArchiveIcon />} onSelect={choose('archive')}>
           {t(task.archived ? 'board.drawer.restoreTask' : 'board.drawer.archiveTask')}
         </MenuItem>
         {onCopyId && (
           <MenuItem
-            icon={copiedId ? <Check className="text-[var(--ok-fg)]" /> : <Copy />}
+            icon={copiedId ? <CheckIcon className="text-[var(--ok-fg)]" /> : <CopyIcon />}
             onSelect={onCopyId}
           >
             {t(copiedId ? 'board.drawer.copiedId' : 'board.drawer.copyTaskId')}
           </MenuItem>
         )}
         <MenuSeparator />
-        <MenuItem tone="danger" icon={<Trash2 />} onSelect={choose('delete')}>
+        <MenuItem tone="danger" icon={<DeleteIcon />} onSelect={choose('delete')}>
           {t('board.drawer.deleteTask')}
         </MenuItem>
       </Menu>

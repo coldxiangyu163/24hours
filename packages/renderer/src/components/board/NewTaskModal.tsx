@@ -9,7 +9,13 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import { Flag, Folder, GitBranch, ListChecks, Tag } from 'lucide-react';
+import {
+  BranchIcon,
+  ChecklistIcon,
+  FolderIcon,
+  PriorityIcon,
+  TagIcon,
+} from '../ui/icons';
 import {
   type Task,
   type TaskAttachment,
@@ -485,7 +491,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                           setError(null);
                         }}
                       >
-                        <ListChecks aria-hidden="true" />
+                        <ChecklistIcon aria-hidden="true" />
                         <span>
                           {t('board.batchCreate.previewAsBatch', { count: parsedMultiLines.length })}
                         </span>
@@ -545,7 +551,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 <div className="flex flex-wrap items-center gap-2">
                   <Select
                     size="lg"
-                    leading={<Flag />}
+                    leading={<PriorityIcon />}
                     data-testid="task-priority-select"
                     aria-label={t('board.field.priority')}
                     value={priority}
@@ -556,7 +562,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   <Input
                     size="lg"
                     type="text"
-                    leading={<Tag aria-hidden="true" />}
+                    leading={<TagIcon aria-hidden="true" />}
                     value={labelsInput}
                     onChange={(e) => setLabelsInput(e.target.value)}
                     placeholder={t('board.newTaskModal.labelsPlaceholder')}
@@ -567,7 +573,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   <Input
                     size="lg"
                     type="text"
-                    leading={<GitBranch aria-hidden="true" />}
+                    leading={<BranchIcon aria-hidden="true" />}
                     value={branchName}
                     onChange={(e) => setBranchName(e.target.value)}
                     placeholder={t('board.newTaskModal.branchPlaceholder')}
@@ -578,7 +584,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   {(workspaces.length >= 2 || !selectedWorkspace) && (
                     <Select
                       size="lg"
-                      leading={<Folder />}
+                      leading={<FolderIcon />}
                       data-testid="new-task-workspace-select"
                       aria-label={t('board.newTaskModal.targetWorkspace')}
                       value={targetWorkspaceId ?? ''}

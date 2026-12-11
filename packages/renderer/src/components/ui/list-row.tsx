@@ -7,7 +7,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
 } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRightIcon } from './icons';
 
 // 列表行与树节点的唯一来源，规则见 docs/design-system.md「列表行与树」「状态表达」。
 // 页面只选 density、selected、multiline；className 只用来摆放（外边距、宽度、显隐），行内的图标、文字、计数由 children 组合。
@@ -124,7 +124,7 @@ export function TreeItem({ level, expanded, children, style, ...rest }: TreeItem
       {...rest}
       style={{ ...treeIndent(level), ...style }}
     >
-      <ChevronRight
+      <ChevronRightIcon
         aria-hidden="true"
         className={`size-3.5 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
           expanded ? 'rotate-90' : ''

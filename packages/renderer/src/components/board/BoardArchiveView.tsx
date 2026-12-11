@@ -7,11 +7,17 @@ import {
   useState,
   type RefObject,
 } from 'react';
-import { Archive, ArchiveRestore, CircleCheckBig, RotateCcw, X } from 'lucide-react';
+import {
+  ArchiveIcon,
+  CloseIcon,
+  ResetIcon,
+  UnarchiveIcon,
+} from '../ui/icons';
 import type { Task, TaskPriority, TaskSource, TaskStatus } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { BoardSourceFilter } from '../../store/appStore';
-import { formatRelativeTime, getTaskStatusLabel, shortSha } from '../../utils/format';
+import { formatRelativeTime, getTaskStatusLabel, shortSha, taskStatusGlyph } from '../../utils/format';
+import { StatusGlyph } from '../ui/status-glyph';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { EmptyState } from '../ui/empty-state';
@@ -488,7 +494,7 @@ export function BoardArchiveView({
               className="max-w-full min-w-0"
             >
               <span className="min-w-0 truncate">{chip.text}</span>
-              <X aria-hidden="true" />
+              <CloseIcon aria-hidden="true" />
             </Badge>
           ) : null,
         )}
@@ -503,7 +509,7 @@ export function BoardArchiveView({
               effectiveSearchRef.current?.focus();
             }}
           >
-            <X aria-hidden="true" />
+            <CloseIcon aria-hidden="true" />
             <span>{t('board.toolbar.clearFilters')}</span>
           </Button>
         )}
@@ -519,7 +525,7 @@ export function BoardArchiveView({
           <EmptyState
             data-testid="archive-empty-state"
             kind={hasActiveArchiveFilter ? 'no-results' : 'empty'}
-            icon={hasActiveArchiveFilter ? undefined : <Archive />}
+            icon={hasActiveArchiveFilter ? undefined : <ArchiveIcon />}
             title={t(hasActiveArchiveFilter ? 'board.archive.emptyFiltered' : 'board.archive.empty')}
             action={
               hasActiveArchiveFilter && (
@@ -593,16 +599,17 @@ export function BoardArchiveView({
                             className="focus-ring-inset flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm py-0.5 text-left"
                           >
                             {isManualArchived ? (
-                              <Archive
+                              <ArchiveIcon
                                 data-testid={`archive-row-icon-archived-${task.id}`}
                                 aria-label={t('board.archived')}
                                 className="size-3.5 shrink-0 text-[var(--text-muted)]"
                               />
                             ) : (
-                              <CircleCheckBig
+                              <StatusGlyph
+                                {...taskStatusGlyph('done')}
+                                size="sm"
                                 data-testid={`archive-row-icon-done-${task.id}`}
-                                aria-label={t('board.archive.status.done')}
-                                className="size-3.5 shrink-0 text-[var(--ok-fg)]"
+                                label={t('board.archive.status.done')}
                               />
                             )}
 
@@ -684,9 +691,9 @@ export function BoardArchiveView({
                               className="archive-row-restore transition-[opacity,background-color,color] @[36rem]:min-w-[6.25rem]"
                             >
                               {isManualArchived ? (
-                                <ArchiveRestore aria-hidden="true" />
+                                <UnarchiveIcon aria-hidden="true" />
                               ) : (
-                                <RotateCcw aria-hidden="true" />
+                                <ResetIcon aria-hidden="true" />
                               )}
                               <span className="hidden @[36rem]:inline">{restoreLabel}</span>
                             </Button>

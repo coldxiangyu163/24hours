@@ -9,7 +9,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { X } from 'lucide-react';
+import { CloseIcon } from './icons';
 import { useI18n } from '../../i18n';
 import { getFocusableElements } from '../common/overlayStack';
 import { Button } from './button';
@@ -213,7 +213,7 @@ export function Popover({
                   {header}
                 </h2>
                 <Button size="sm" iconOnly aria-label={t('common.close')} onClick={closeAndReturn}>
-                  <X aria-hidden="true" />
+                  <CloseIcon aria-hidden="true" />
                 </Button>
               </div>
             )}

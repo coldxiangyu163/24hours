@@ -1,13 +1,13 @@
 import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import {
-  AlertTriangle,
-  ChevronRight,
-  FolderGit2,
-  Plus,
-  RotateCcw,
-  Save,
-  Trash2,
-} from 'lucide-react';
+  AddIcon,
+  ChevronRightIcon,
+  DeleteIcon,
+  RepositoryIcon,
+  ResetIcon,
+  SaveIcon,
+  WarningIcon,
+} from '../ui/icons';
 import {
   DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
   DEFAULT_ADVISOR_WATCHDOG_ENABLED,
@@ -457,7 +457,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
               title={activeWorkspace.name}
               className="min-w-0 max-w-full lg:@[46rem]/settings:hidden"
             >
-              <FolderGit2 aria-hidden="true" />
+              <RepositoryIcon aria-hidden="true" />
               <span className="truncate">{activeWorkspace.name}</span>
             </Badge>
           </span>
@@ -576,7 +576,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
                 </div>
 
                 <Button data-testid="add-verify-command" onClick={addVerifyCommand}>
-                  <Plus aria-hidden="true" />
+                  <AddIcon aria-hidden="true" />
                   <span>{t('settings.policy.addCommand')}</span>
                 </Button>
               </div>
@@ -592,7 +592,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
                       data-testid="guardrails-enable-recommended-verify"
                       onClick={enableRecommendedVerifyCommands}
                     >
-                      <Plus aria-hidden="true" />
+                      <AddIcon aria-hidden="true" />
                       <span>{t('settings.policy.enableRecommendedVerify')}</span>
                     </Button>
                   }
@@ -692,7 +692,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
                                   onClick={() => removeVerifyRow(idx)}
                                   aria-label={removeLabel}
                                 >
-                                  <Trash2 aria-hidden="true" />
+                                  <DeleteIcon aria-hidden="true" />
                                 </Button>
                               </Tooltip>
                             </div>
@@ -751,7 +751,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
             className="focus-ring-inset flex min-h-[3.25rem] w-full cursor-pointer flex-wrap items-center justify-between gap-2 py-3 pl-4 pr-3 text-left transition-colors hover:bg-[var(--bg-elevated)]/50"
           >
             <span className="flex items-center gap-2">
-              <ChevronRight
+              <ChevronRightIcon
                 className={`size-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
                   advancedOpen ? 'rotate-90' : ''
                 }`}
@@ -760,7 +760,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
               <span className={settingsLabelClass}>{t('settings.policy.advancedSafeguards')}</span>
               {advancedInvalid && (
                 <Badge tone="danger" data-testid="guardrails-advanced-error-indicator">
-                  <AlertTriangle aria-hidden="true" />
+                  <WarningIcon aria-hidden="true" />
                   <span>{t('settings.policy.advancedErrorBadge')}</span>
                 </Badge>
               )}
@@ -1056,7 +1056,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               <Button size="lg" disabled={saving} onClick={resetDraft}>
-                <RotateCcw aria-hidden="true" />
+                <ResetIcon aria-hidden="true" />
                 <span>{t('settings.policy.reset')}</span>
               </Button>
               <Button
@@ -1066,7 +1066,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
                 data-testid="save-guardrails-button"
                 disabled={saving || hasValidationErrors}
               >
-                <Save aria-hidden="true" />
+                <SaveIcon aria-hidden="true" />
                 <span>{saving ? t('settings.policy.saving') : t('settings.policy.savePolicy')}</span>
               </Button>
             </div>
@@ -1090,7 +1090,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
           data-testid="delete-workspace-button"
           onClick={() => { setDeleteError(null); setDeleteDialogOpen(true); }}
         >
-          <Trash2 aria-hidden="true" />
+          <DeleteIcon aria-hidden="true" />
           <span>{t('settings.policy.deleteWorkspace')}</span>
         </Button>
       </Card>

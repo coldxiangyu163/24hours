@@ -1,5 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { CircleAlert, CircleCheck, Info, TriangleAlert, X } from 'lucide-react';
+import {
+  AlertIcon,
+  CloseIcon,
+  InfoIcon,
+  SuccessIcon,
+  WarningIcon,
+} from '../ui/icons';
 import { useI18n } from '../../i18n';
 import { useAppStore, type ToastItem } from '../../store/appStore';
 import { Button } from '../ui/button';
@@ -12,10 +18,10 @@ import { Button } from '../ui/button';
 type ToastTone = ToastItem['tone'];
 
 const ICON: Record<ToastTone, ReactNode> = {
-  info: <Info />,
-  success: <CircleCheck />,
-  warning: <TriangleAlert />,
-  error: <CircleAlert />,
+  info: <InfoIcon />,
+  success: <SuccessIcon />,
+  warning: <WarningIcon />,
+  error: <AlertIcon />,
 };
 
 const ICON_TONE: Record<ToastTone, string> = {
@@ -86,7 +92,7 @@ export function ToastContainer() {
         )}
       </div>
       <Button variant="secondary" size="sm" iconOnly onClick={() => dismissToast(toast.id)} aria-label={t('toast.dismissAria')}>
-        <X />
+        <CloseIcon />
       </Button>
     </div>
   );

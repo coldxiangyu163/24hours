@@ -1,17 +1,17 @@
 import { useState, useEffect, useRef, type ComponentType, type FormEvent } from 'react';
 import {
-  CircleDot,
-  FileSearch,
-  GitBranch,
-  GitPullRequest,
-  Globe,
-  ListChecks,
-  Plus,
-  Radar,
-  ShieldAlert,
-  Tag,
-  Terminal,
-} from 'lucide-react';
+  AddIcon,
+  BranchIcon,
+  ChecklistIcon,
+  FileReviewIcon,
+  GlobeIcon,
+  IssueIcon,
+  PatrolIcon,
+  PullRequestIcon,
+  ShieldWarningIcon,
+  TagIcon,
+  TerminalIcon,
+} from '../ui/icons';
 import {
   DEFAULT_PATROL_DEDUP_SECONDS,
   PATROL_STARTER_PRESETS,
@@ -114,47 +114,47 @@ const STARTER_PRESET_UI: Readonly<
   'git-status-watch': {
     labelKey: 'patrols.modal.preset.gitWatch.label',
     promptKey: 'patrols.modal.preset.gitWatch.prompt',
-    icon: GitBranch,
+    icon: BranchIcon,
   },
   'github-issue-label-poll': {
     labelKey: 'patrols.modal.preset.githubIssuePoll.label',
     promptKey: 'patrols.modal.preset.githubIssuePoll.prompt',
-    icon: Tag,
+    icon: TagIcon,
   },
   'github-new-issues-radar': {
     labelKey: 'patrols.modal.preset.githubIssueRadar.label',
     promptKey: 'patrols.modal.preset.githubIssueRadar.prompt',
-    icon: CircleDot,
+    icon: IssueIcon,
   },
   'github-new-prs-radar': {
     labelKey: 'patrols.modal.preset.githubPrRadar.label',
     promptKey: 'patrols.modal.preset.githubPrRadar.prompt',
-    icon: GitPullRequest,
+    icon: PullRequestIcon,
   },
   'github-pr-review-poll': {
     labelKey: 'patrols.modal.preset.githubPrReview.label',
     promptKey: 'patrols.modal.preset.githubPrReview.prompt',
-    icon: FileSearch,
+    icon: FileReviewIcon,
   },
   'ci-failure-watch': {
     labelKey: 'patrols.modal.preset.ciFailureWatch.label',
     promptKey: 'patrols.modal.preset.ciFailureWatch.prompt',
-    icon: ShieldAlert,
+    icon: ShieldWarningIcon,
   },
   'script-probe': {
     labelKey: 'patrols.modal.preset.scriptProbe.label',
     promptKey: 'patrols.modal.preset.scriptProbe.prompt',
-    icon: Terminal,
+    icon: TerminalIcon,
   },
   'http-endpoint': {
     labelKey: 'patrols.modal.preset.httpEndpoint.label',
     promptKey: 'patrols.modal.preset.httpEndpoint.prompt',
-    icon: Globe,
+    icon: GlobeIcon,
   },
   'todo-check': {
     labelKey: 'patrols.modal.preset.todoCheck.label',
     promptKey: 'patrols.modal.preset.todoCheck.prompt',
-    icon: ListChecks,
+    icon: ChecklistIcon,
   },
 };
 
@@ -452,7 +452,7 @@ function PatrolForm({
         initialFocusRef={focusPresetsInitially && !editingPatrol ? firstPresetRef : nameInputRef}
         testId="patrol-modal"
       >
-        <DialogHeader icon={<Radar aria-hidden="true" className="size-4 shrink-0 text-[var(--text-muted)]" />}>
+        <DialogHeader icon={<PatrolIcon aria-hidden="true" className="size-4 shrink-0 text-[var(--text-muted)]" />}>
           {editingPatrol ? t('patrols.modal.editTitle') : t('patrols.modal.newTitle')}
         </DialogHeader>
 
@@ -789,7 +789,7 @@ function PatrolForm({
               data-testid="patrol-submit-button"
               disabled={submitting}
             >
-              <Plus />
+              <AddIcon />
               <span>
                 {submitting
                   ? t('patrols.modal.saving')

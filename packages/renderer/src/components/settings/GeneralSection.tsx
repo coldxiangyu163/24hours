@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, Keyboard, Moon, Sun } from 'lucide-react';
+import {
+  ChevronRightIcon,
+  KeyboardIcon,
+  MoonIcon,
+  SunIcon,
+} from '../ui/icons';
 import { APP_VERSION } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import {
@@ -516,7 +521,7 @@ export function GeneralSection() {
               {THEME_GROUPS.map(({ appearance, labelKey, presets }) => (
                 <fieldset key={appearance} className="min-w-0">
                   <legend className="mb-2 flex items-center gap-1.5 text-12 text-[var(--text-muted)]">
-                    {appearance === 'dark' ? <Moon className="size-3.5" aria-hidden="true" /> : <Sun className="size-3.5" aria-hidden="true" />}
+                    {appearance === 'dark' ? <MoonIcon className="size-3.5" aria-hidden="true" /> : <SunIcon className="size-3.5" aria-hidden="true" />}
                     {t(labelKey)}
                   </legend>
                   <div className="grid grid-cols-2 gap-2 @md:grid-cols-3">
@@ -817,7 +822,7 @@ export function GeneralSection() {
             </div>
 
             <Button size="lg" data-testid="open-shortcuts-button" onClick={() => setShortcutsModalOpen(true)}>
-              <Keyboard aria-hidden="true" />
+              <KeyboardIcon aria-hidden="true" />
               <span>{t('settings.general.keyboardShortcuts')}</span>
             </Button>
           </div>
@@ -835,7 +840,7 @@ export function GeneralSection() {
           className="focus-ring-inset flex min-h-[3.25rem] w-full cursor-pointer items-center justify-between gap-3 py-3 pl-4 pr-3 text-left transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)]"
         >
           <div className="flex min-w-0 items-center gap-2">
-            <ChevronRight
+            <ChevronRightIcon
               className={`size-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
                 advancedOpen ? 'rotate-90' : ''
               }`}

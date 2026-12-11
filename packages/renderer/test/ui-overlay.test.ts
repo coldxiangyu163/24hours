@@ -4,7 +4,7 @@
 import { act, createElement, createRef, Fragment, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DrawerHeader, DrawerShell } from '../src/components/common/DrawerShell';
+import { DRAWER_MAX_VIEWPORT_RATIO, DrawerHeader, DrawerShell } from '../src/components/common/DrawerShell';
 import { getOverlayStackDepth, hasExternalBlockingModal } from '../src/components/common/overlayStack';
 import { placePopup } from '../src/components/common/placePopup';
 import { ConfirmDialog } from '../src/components/layout/ConfirmDialog';
@@ -13,6 +13,7 @@ import { Button } from '../src/components/ui/button';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../src/components/ui/dialog';
 import { Menu, MenuGroup, MenuItem, MenuLabel, MenuRadioItem, MenuSeparator } from '../src/components/ui/menu';
 import { Popover } from '../src/components/ui/popover';
+import { useResizableWidth } from '../src/components/ui/resize-handle';
 import { Tooltip, TOOLTIP_DELAY_MS } from '../src/components/ui/tooltip';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 
@@ -127,13 +128,13 @@ describe('DialogHeader 与 DrawerHeader 的扩展', () => {
     expect(closeRef.current?.getAttribute('aria-label')).toBe('Close');
   });
 
-  it('DrawerHeader 有 meta 一行，关闭键接受 closeTestId 和 onClosePointerDown；xl 档写 data-size', () => {
+  it('DrawerHeader 有 meta 一行，关闭键接受 closeTestId 和 onClosePointerDown；尺寸档写 data-size', () => {
     const onClosePointerDown = vi.fn();
     const onClose = vi.fn();
     render(
       createElement(
         DrawerShell,
-        { open: true, onClose, size: 'xl', testId: 'drawer' },
+        { open: true, onClose, size: 'sm', testId: 'drawer' },
         createElement(
           DrawerHeader,
           { meta: createElement('span', null, '#128'), closeTestId: 'drawer-close', onClosePointerDown },
@@ -142,7 +143,7 @@ describe('DialogHeader 与 DrawerHeader 的扩展', () => {
       ),
     );
     expect($('[data-drawer-meta]')?.textContent).toBe('#128');
-    expect($('[data-testid="drawer"] aside')?.dataset.size).toBe('xl');
+    expect($('[data-testid="drawer"] aside')?.dataset.size).toBe('sm');
     const close = $<HTMLButtonElement>('[data-testid="drawer-close"]')!;
     pointer(close, 'pointerdown');
     expect(onClosePointerDown).toHaveBeenCalledTimes(1);
@@ -232,6 +233,80 @@ describe('DrawerShell', () => {
     expect(drawer.getAttribute('aria-label')).toBe('Changes');
     expect(drawer.hasAttribute('aria-labelledby')).toBe(false);
     expect(drawer.querySelector('aside')?.dataset.size).toBe('lg');
+  });
+
+  it('传 resize 时左边缘可拖拽调宽：拖动、方向键、Home / End、双击回默认，松手存下', () => {
+    const KEY = 'test:drawerWidth';
+    localStorage.removeItem(KEY);
+    vi.stubGlobal('innerWidth', 1000);
+    function ResizableDrawer() {
+      const resize = useResizableWidth({ storageKey: KEY, edge: 'left', defaultWidth: 680, maxViewportRatio: DRAWER_MAX_VIEWPORT_RATIO });
+      return createElement(DrawerShell, { open: true, onClose: vi.fn(), testId: 'drawer', resize }, 'Body');
+    }
+    render(createElement(ResizableDrawer));
+    const panel = $('[data-testid="drawer"] aside')!;
+    const handle = $('[data-testid="drawer-resize-handle"]')!;
+    const width = () => panel.style.getPropertyValue('--drawer-width');
+    expect(panel.dataset.size).toBeUndefined();
+    expect(panel.dataset.resizable).toBe('true');
+    expect(width()).toBe('680px');
+    expect(handle.getAttribute('role')).toBe('separator');
+    expect(handle.getAttribute('aria-valuemax')).toBe('920');
+
+    // 往左拖 100：变宽到 780，松手才存
+    act(() => {
+      handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 500 }));
+      window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 400 }));
+    });
+    expect(width()).toBe('780px');
+    expect(handle.dataset.resizing).toBe('true');
+    expect(localStorage.getItem(KEY)).toBeNull();
+    act(() => window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 400 })));
+    expect(handle.dataset.resizing).toBe('false');
+    expect(localStorage.getItem(KEY)).toBe('780');
+
+    // 拖过头按视口 92% 夹住
+    act(() => {
+      handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 500 }));
+      window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 0 }));
+      window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 0 }));
+    });
+    expect(width()).toBe('920px');
+
+    key(handle, 'ArrowRight');
+    expect(width()).toBe('896px');
+    key(handle, 'Home');
+    expect(width()).toBe('360px');
+    key(handle, 'ArrowLeft');
+    expect(width()).toBe('384px');
+    key(handle, 'End');
+    expect(width()).toBe('920px');
+    act(() => handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+    expect(width()).toBe('680px');
+    expect(localStorage.getItem(KEY)).toBe('680');
+
+    // 重新打开读回存下的宽度
+    key(handle, 'ArrowLeft');
+    act(() => root.render(null));
+    render(createElement(ResizableDrawer));
+    expect($('[data-testid="drawer"] aside')!.style.getPropertyValue('--drawer-width')).toBe('704px');
+  });
+
+  it('调宽记住的是偏好：窄窗口里打开时按视口夹住，拉宽窗口后回到存下的宽度', () => {
+    const KEY = 'test:drawerWidthPreference';
+    localStorage.setItem(KEY, '850');
+    vi.stubGlobal('innerWidth', 800);
+    function ResizableDrawer() {
+      const resize = useResizableWidth({ storageKey: KEY, edge: 'left', defaultWidth: 680, maxViewportRatio: DRAWER_MAX_VIEWPORT_RATIO });
+      return createElement(DrawerShell, { open: true, onClose: vi.fn(), testId: 'drawer', resize }, 'Body');
+    }
+    render(createElement(ResizableDrawer));
+    const width = () => $('[data-testid="drawer"] aside')!.style.getPropertyValue('--drawer-width');
+    expect(width()).toBe('736px');
+    vi.stubGlobal('innerWidth', 1200);
+    act(() => window.dispatchEvent(new Event('resize')));
+    expect(width()).toBe('850px');
+    expect(localStorage.getItem(KEY)).toBe('850');
   });
 });
 

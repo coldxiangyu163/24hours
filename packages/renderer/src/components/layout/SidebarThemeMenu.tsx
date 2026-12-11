@@ -1,5 +1,5 @@
 import { Fragment } from 'react';
-import { Palette } from 'lucide-react';
+import { ThemeIcon } from '../ui/icons';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { THEME_GROUPS, ThemePreview } from '../common/ThemePreview';
@@ -36,7 +36,7 @@ export function SidebarThemeMenu({ collapsed = false }: { collapsed?: boolean })
               collapsed ? 'justify-center' : 'w-auto shrink-0 justify-center pointer-coarse:min-w-11',
             )}
           >
-            <Palette className="size-[15px]" strokeWidth={1.6} aria-hidden="true" />
+            <ThemeIcon className="size-[15px]" aria-hidden="true" />
           </button>
         </Tooltip>
       )}

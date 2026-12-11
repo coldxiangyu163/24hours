@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { ResetIcon } from '../ui/icons';
 import {
   CUSTOMIZABLE_SHORTCUT_GROUPS,
   countCustomizedShortcuts,
@@ -392,7 +392,7 @@ export function ShortcutsSection() {
                 clearFeedback();
               }}
             >
-              <RotateCcw aria-hidden="true" />
+              <ResetIcon aria-hidden="true" />
               <span>{t('settings.shortcuts.resetAll')}</span>
             </Button>
           </div>
@@ -456,7 +456,7 @@ export function ShortcutsSection() {
                               }}
                               aria-label={t('settings.shortcuts.resetItemAria', { name: label })}
                             >
-                              <RotateCcw aria-hidden="true" />
+                              <ResetIcon aria-hidden="true" />
                               <span>{t('settings.shortcuts.resetItem')}</span>
                             </Button>
                           )}

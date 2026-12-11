@@ -1,8 +1,9 @@
 import { useId, useRef, type ReactNode } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { WarningIcon } from '../ui/icons';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
+import { Notice } from '../ui/notice';
 
 // 规则见 docs/design-system.md「确认弹窗」：alertdialog，焦点落在取消键；Esc 关闭，点遮罩不关闭；不放右上角关闭键（D20）。
 
@@ -63,7 +64,7 @@ export function ConfirmDialog({
         icon={
           destructive && (
             <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-[var(--danger-bg)] text-[var(--danger-fg)]">
-              <AlertTriangle aria-hidden="true" className="size-4" />
+              <WarningIcon aria-hidden="true" className="size-4" />
             </span>
           )
         }
@@ -76,13 +77,9 @@ export function ConfirmDialog({
         </p>
         {details}
         {error && (
-          <div
-            data-testid="confirm-dialog-error"
-            role="alert"
-            className="rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 py-2 text-12 [overflow-wrap:anywhere] text-[var(--danger-fg)]"
-          >
+          <Notice data-testid="confirm-dialog-error" tone="danger" className="[overflow-wrap:anywhere]">
             {error}
-          </div>
+          </Notice>
         )}
       </DialogBody>
       <DialogFooter>

@@ -1,4 +1,4 @@
-import { Download } from 'lucide-react';
+import { DownloadIcon } from '../ui/icons';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { useDesktopUpdates } from '../../store/desktopUpdates';
@@ -26,7 +26,7 @@ export function DesktopUpdateNotice() {
     <Banner
       data-testid="desktop-update-notice"
       tone="neutral"
-      icon={<Download />}
+      icon={<DownloadIcon />}
       className="shrink-0"
       action={
         <>

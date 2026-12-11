@@ -12,6 +12,7 @@ import type {
   TaskStatus,
 } from '@24hours/shared';
 import type { StatusDotTone } from '../components/ui/badge';
+import type { StatusGlyphShape, StatusGlyphStyle } from '../components/ui/status-glyph';
 import type { StatusTone } from '../components/ui/tone';
 import type { TranslationKey } from '../i18n/en';
 import { translate } from '../i18n/translate';
@@ -155,44 +156,55 @@ export const ROLE_META: Record<
   custom: { label: 'Custom', shortLabel: 'AUX' },
 };
 
-// 窗格状态的配色只在这里定：tone、pulse 直接给 StatusDot（<StatusDot tone={meta.tone} pulse={meta.pulse} />）。
-// pulse 给还在进行、可能要人处理的状态：运行中、等待输入、已阻塞。
+// 窗格状态的形状、配色只在这里定，各处写 <StatusGlyph {...paneStatusGlyph(status)} />。
+// 只有工作中会转（spin）：等待输入、已阻塞靠形状和颜色区分，不再闪烁（动就表示在跑）。
 export const PANE_STATUS_META: Record<
   PaneStatus,
   {
     label: string;
     tone: StatusDotTone;
-    pulse?: boolean;
+    glyph: StatusGlyphShape;
+    spin?: boolean;
   }
 > = {
   working: {
     label: 'Working',
     tone: 'ok',
-    pulse: true,
+    glyph: 'running',
+    spin: true,
   },
   idle: {
     label: 'Idle',
     tone: 'neutral',
+    glyph: 'idle',
   },
   waiting_input: {
     label: 'Waiting Input',
     tone: 'warn',
-    pulse: true,
+    glyph: 'waiting',
   },
   blocked: {
     label: 'Blocked',
     tone: 'danger',
-    pulse: true,
+    glyph: 'blocked',
   },
   done: {
     label: 'Done',
     tone: 'ok',
+    glyph: 'done',
   },
   exited: {
     label: 'Exited',
     tone: 'neutral',
+    glyph: 'stopped',
   },
 };
+
+/** 窗格状态 → StatusGlyph 的形状、色调与转动；未知状态按已退出处理。 */
+export function paneStatusGlyph(status: PaneStatus): StatusGlyphStyle {
+  const meta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
+  return { shape: meta.glyph, tone: meta.tone, spin: meta.spin };
+}
 
 // 优先级不是状态，不配颜色（D19）：页面用默认 neutral 的 Badge
 export const PRIORITY_LABELS: Record<TaskPriority, string> = {
@@ -210,7 +222,7 @@ export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   done: 'Done',
 };
 
-/** 任务状态圆点的 tone（给 StatusDot）：收件箱没有状态色，进行中 info，评审中 warn，可合并与已完成 ok。 */
+/** 任务状态的 tone：收件箱没有状态色，进行中 info，评审中 warn，可合并与已完成 ok。 */
 export const TASK_STATUS_TONE: Record<TaskStatus, StatusDotTone> = {
   inbox: 'neutral',
   active: 'info',
@@ -218,6 +230,20 @@ export const TASK_STATUS_TONE: Record<TaskStatus, StatusDotTone> = {
   ready: 'ok',
   done: 'ok',
 };
+
+/** 任务状态的形状（给 StatusGlyph）：看板列头、卡片眉行、详情抽屉共用。任务状态都是静态图形，不转。 */
+export const TASK_STATUS_GLYPH: Record<TaskStatus, StatusGlyphShape> = {
+  inbox: 'queued',
+  active: 'running',
+  review: 'review',
+  ready: 'ready',
+  done: 'done',
+};
+
+/** 任务状态 → StatusGlyph 的形状与色调。 */
+export function taskStatusGlyph(status: TaskStatus): StatusGlyphStyle {
+  return { shape: TASK_STATUS_GLYPH[status] ?? 'queued', tone: TASK_STATUS_TONE[status] ?? 'neutral' };
+}
 
 export const HANDOFF_KIND_LABELS: Record<HandoffKind, string> = {
   assign: 'Assign',
@@ -414,11 +440,11 @@ export const ALERT_SEVERITY_TONE: Record<AlertSeverity, StatusTone> = {
   critical: 'danger',
 };
 
-export function formatRelativeTime(iso?: string, locale: Locale = 'en'): string {
+export function formatRelativeTime(iso?: string, locale: Locale = 'en', nowMs: number = Date.now()): string {
   if (!iso) return '—';
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return iso;
-  const diffSec = Math.floor((Date.now() - ms) / 1000);
+  const diffSec = Math.floor((nowMs - ms) / 1000);
   if (diffSec < 5) return translate(locale, 'fmt.time.justNow');
   if (diffSec < 60) return translate(locale, 'fmt.time.secondsAgo', { n: diffSec });
   const diffMin = Math.floor(diffSec / 60);
@@ -442,14 +468,21 @@ export function formatDurationMs(ms: number): string {
 }
 
 /** Formats elapsed time since `sinceMs` into compact minute/hour tokens (`1m`, `2h`) once >= 60s. */
-export function formatCompactDuration(sinceMs: number | undefined, nowMs: number): string | null {
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+/**
+ * 运行时长：从 0s 起显示，42s → 3m 07s → 1h 05m → 2d 3h（docs/design-system.md「状态表达」）。
+ * 没有起始时间时返回 null；页面上用 components/common/RuntimeDuration 每秒走字。
+ */
+export function formatRuntimeDuration(sinceMs: number | undefined, nowMs: number): string | null {
   if (!sinceMs) return null;
-  const elapsedSec = Math.floor((nowMs - sinceMs) / 1000);
-  if (elapsedSec < 60) return null;
-  const mins = Math.floor(elapsedSec / 60);
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  return `${hrs}h`;
+  const sec = Math.max(0, Math.floor((nowMs - sinceMs) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ${pad2(sec % 60)}s`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ${pad2(min % 60)}m`;
+  return `${Math.floor(hr / 24)}d ${hr % 24}h`;
 }
 
 export function shortSha(sha?: string): string {
