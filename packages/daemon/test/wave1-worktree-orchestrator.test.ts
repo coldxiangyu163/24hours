@@ -869,7 +869,7 @@ describe('Wave 1 Review & Escalation honesty + no-Advisor self-loop elimination'
   });
 });
 
-describe('Wave 1 Patrol non-zero exit code & HTTP >= 400 alerting/waking with dedup', () => {
+describe('Wave 1 Patrol command failure actions and HTTP warnings', () => {
   it('records exitCode & error on command failure, emits deduped warning alert & wakes target pane on changed failure only', async () => {
     const dataDir = makeTempDir('24h-patrol-err-');
     const repoDir = initTempGitRepo();
@@ -932,7 +932,7 @@ describe('Wave 1 Patrol non-zero exit code & HTTP >= 400 alerting/waking with de
     expect(daemon.store.listAlerts(ws.id)).toHaveLength(2);
     expect(daemon.store.listHandoffs(ws.id)).toHaveLength(2);
 
-    // 4. HTTP >= 400 patrol error -> records status code as exitCode and emits warning alert
+    // HTTP failures record the status code immediately and warn after three consecutive failures.
     const mockErrServer = createServer((_req, res) => {
       res.writeHead(503, { 'Content-Type': 'text/plain' });
       res.end('Service Unavailable');
@@ -955,6 +955,9 @@ describe('Wave 1 Patrol non-zero exit code & HTTP >= 400 alerting/waking with de
       expect(httpRun.outcome).toBe('error');
       expect(httpRun.exitCode).toBe(503);
       expect(httpRun.error).toContain('503');
+      expect(daemon.store.listAlerts(ws.id).some((a) => a.patrolId === httpPatrol.id)).toBe(false);
+      await daemon.patrolEngine.runPatrol(ws.id, httpPatrol.id);
+      await daemon.patrolEngine.runPatrol(ws.id, httpPatrol.id);
       expect(daemon.store.listAlerts(ws.id).some((a) => a.patrolId === httpPatrol.id && a.severity === 'warning')).toBe(
         true,
       );
