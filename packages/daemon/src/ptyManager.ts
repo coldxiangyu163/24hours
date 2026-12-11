@@ -128,6 +128,7 @@ import {
   hasExplicitUuidSessionOnDisk,
   hasSavedSessionFiles,
   isCanonicalPathInsideOrEqual,
+  isCapturedSessionResumable,
   isEphemeralTaskWorktreePath,
   isPathInsideOrEqual,
   mergeEnvWithPrependedPath,
@@ -223,6 +224,7 @@ export { EraseSavedLinesFilter, ScrollbackBuffer } from './pty/scrollback.js';
 
 export {
   claudeSessionFileExists,
+  codexSessionFileExists,
   computePaneStartupConfigSignature,
   ensureClaudeScopedHookSettings,
   ensureCliShim,
@@ -235,6 +237,7 @@ export {
   hasExplicitUuidSessionOnDisk,
   hasSavedSessionFiles,
   injectGitHooksPathEnv,
+  isCapturedSessionResumable,
   mergeEnvWithPrependedPath,
   resolveDarwinLsofExecutable,
   resolveDefaultCliEntryPath,
@@ -253,6 +256,20 @@ const PANE_SIZE_SAVE_DELAY_MS = 1_000;
 const DEFAULT_SILENCE_IDLE_MS = 3_000;
 const DEFAULT_STALL_CHECK_INTERVAL_MS = 5_000;
 const DEFAULT_RESTART_BACKOFF_BASE_MS = 1_000;
+// An exit this soon after launch counts as a quick exit. A launch that fails the same way every time
+// (bad arguments, a session that can't be resumed) would otherwise auto-restart forever.
+const AUTO_RESTART_QUICK_EXIT_MS = 15_000;
+const AUTO_RESTART_MAX_QUICK_EXITS = 5;
+const AUTO_RESTART_MAX_DELAY_MS = 30_000;
+
+/**
+ * Delay before an automatic restart. It doubles with each quick exit in a row and drops back to `baseMs`
+ * once the pane has run longer than AUTO_RESTART_QUICK_EXIT_MS, so a pane that rarely crashes restarts promptly.
+ */
+export function autoRestartDelayMs(baseMs: number, quickExitStreak: number): number {
+  return Math.min(AUTO_RESTART_MAX_DELAY_MS, baseMs * 2 ** Math.max(0, quickExitStreak - 1));
+}
+
 const EXPLICIT_STATUS_GRACE_MS = 400;
 const DRAFT_STATUS_THROTTLE_MS = 1_000;
 const SESSION_LOG_CAPTURE_INTERVAL_MS = 1_500;
@@ -361,6 +378,8 @@ interface PaneSession {
   manualStop: boolean;
   removing?: boolean;
   hasLaunchedBefore: boolean;
+  /** Consecutive exits within AUTO_RESTART_QUICK_EXIT_MS of launch; reset by any longer run. */
+  quickExitStreak: number;
   lastLaunch?: { seq: number; cwd: string };
   launchedConfigSignature?: string;
   worktreePath: string | null;
@@ -421,8 +440,19 @@ export interface PtyManagerCallbacks {
     paneId: string;
     paneName: string;
     exitCode: number | null;
+    /** True when this exit schedules an automatic restart. */
     autoRestart: boolean;
+    /** True when the pane has auto-restart on but it was stopped after too many quick exits in a row. */
+    autoRestartSuspended: boolean;
+    quickExitCount: number;
     restartCount: number;
+  }) => void;
+  /** An automatic restart scheduled by `onUnexpectedExit` could not launch the pane. */
+  onAutoRestartFailed?: (info: {
+    workspaceId: string;
+    paneId: string;
+    paneName: string;
+    error: string;
   }) => void;
   onStalled?: (info: {
     workspaceId: string;
@@ -803,6 +833,7 @@ export class PtyManager {
         seq: 0,
         manualStop: false,
         hasLaunchedBefore: false,
+        quickExitStreak: 0,
         worktreePath: null,
         lastExplicitStatusAtMs: 0,
         explicitActivitySeq: 0,
@@ -1670,11 +1701,17 @@ export class PtyManager {
       case 'captured_id': {
         if (shouldResume) {
           if (pane.sessionId) {
-            sessionId = pane.sessionId;
-            if (preset.resumePlacement === 'subcommand') {
-              subcommandResumeArgs.push('resume', pane.sessionId);
-            } else if (preset.resumeByIdFlag) {
-              flagResumeArgs.push(preset.resumeByIdFlag, pane.sessionId);
+            // A captured ID whose session was never saved can't be resumed. Launch fresh rather than falling
+            // back to the shared `resume --last` / `-c`, which would attach to an unrelated session in this cwd.
+            const resumable =
+              options.persistedSessionExists ?? isCapturedSessionResumable(pane.adapterId, pane.sessionId);
+            if (resumable) {
+              sessionId = pane.sessionId;
+              if (preset.resumePlacement === 'subcommand') {
+                subcommandResumeArgs.push('resume', pane.sessionId);
+              } else if (preset.resumeByIdFlag) {
+                flagResumeArgs.push(preset.resumeByIdFlag, pane.sessionId);
+              }
             }
           } else if (!hasSiblingInSameCwd && preset.resumeArgs?.length) {
             if (preset.resumePlacement === 'subcommand') {
@@ -2069,8 +2106,9 @@ export class PtyManager {
           pane.sessionId && hasExplicitUuidSessionOnDisk(pane.adapterId, pane.sessionId),
         );
       case 'log_capture':
-      case 'captured_id':
         return Boolean(pane.sessionId);
+      case 'captured_id':
+        return Boolean(pane.sessionId && isCapturedSessionResumable(pane.adapterId, pane.sessionId));
       default:
         return false;
     }
@@ -2170,6 +2208,20 @@ export class PtyManager {
       return { ...session.state };
     }
 
+    // A captured session ID that was never saved (codex prints its ID at startup, but may not save that session)
+    // can't be resumed.
+    // Drop it so this launch starts fresh and the new session's ID gets captured; skip resuming altogether,
+    // since the shared `resume --last` fallback would attach to an unrelated session.
+    let droppedUnsavedSession = false;
+    if (
+      preset?.sessionIsolationMode === 'captured_id' &&
+      pane.sessionId &&
+      !isCapturedSessionResumable(pane.adapterId, pane.sessionId)
+    ) {
+      pane = this.store.setPaneSessionId(pane.id, null) ?? { ...pane, sessionId: undefined };
+      droppedUnsavedSession = true;
+    }
+
     const cwd = this.resolveEffectiveStartCwd(pane, session, 'start');
 
     if (session.restartTimer) {
@@ -2180,7 +2232,9 @@ export class PtyManager {
 
     const hasSiblingInSameCwd = this.hasSiblingPaneInSameCwd(pane, cwd);
     const hasPersisted = this.hasPersistedPaneSession(pane);
-    const shouldResume = options.resume ?? (session.hasLaunchedBefore || hasPersisted);
+    const shouldResume = droppedUnsavedSession
+      ? false
+      : (options.resume ?? (session.hasLaunchedBefore || hasPersisted));
     const spawnSpec = this.resolveSpawnSpecForPane(
       pane,
       hasSiblingInSameCwd ? { resume: shouldResume, hasSiblingInSameCwd: true } : { resume: shouldResume },
@@ -2856,21 +2910,24 @@ export class PtyManager {
     const pane = this.store.getPane(session.paneId);
     if (!pane) return;
 
-    const autoRestart = pane.autoRestart;
+    const startedAtMs = session.state.startedAt ? Date.parse(session.state.startedAt) : Number.NaN;
+    const quickExit = Number.isFinite(startedAtMs) && Date.now() - startedAtMs < AUTO_RESTART_QUICK_EXIT_MS;
+    session.quickExitStreak = quickExit ? session.quickExitStreak + 1 : 0;
+    const autoRestartSuspended = pane.autoRestart && session.quickExitStreak >= AUTO_RESTART_MAX_QUICK_EXITS;
+    const autoRestart = pane.autoRestart && !autoRestartSuspended;
     this.callbacks.onUnexpectedExit?.({
       workspaceId: session.workspaceId,
       paneId: session.paneId,
       paneName: pane.name,
       exitCode,
       autoRestart,
+      autoRestartSuspended,
+      quickExitCount: session.quickExitStreak,
       restartCount: session.state.restartCount,
     });
 
     if (autoRestart) {
-      const backoffMs = Math.min(
-        30_000,
-        this.restartBackoffBaseMs * 2 ** Math.min(session.state.restartCount, 5),
-      );
+      const backoffMs = autoRestartDelayMs(this.restartBackoffBaseMs, session.quickExitStreak);
       session.state.restartCount += 1;
       session.restartTimer = setTimeout(() => {
         session.restartTimer = undefined;
@@ -2879,8 +2936,14 @@ export class PtyManager {
         if (!freshPane) return;
         try {
           this.startPane(session.workspaceId, session.paneId, { resume: freshPane.persistent });
-        } catch {
-          // ignore restart errors; next exit/manual start can recover
+        } catch (err) {
+          // The pane stays exited with no further restart, so say why instead of stopping silently.
+          this.callbacks.onAutoRestartFailed?.({
+            workspaceId: session.workspaceId,
+            paneId: session.paneId,
+            paneName: freshPane.name,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }, backoffMs);
       session.restartTimer.unref();

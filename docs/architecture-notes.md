@@ -64,7 +64,7 @@ Verified on Linux x64 (Wayland/XWayland), with automated CI verification across 
 | Node.js | `24.21.0` (ABI `137`) | LTS runtime for daemon, CLI, and tooling, pinned in [`.nvmrc`](../.nvmrc) |
 | pnpm | `12.11.2` | Workspace manager with `allowBuilds` in [`pnpm-workspace.yaml`](../pnpm-workspace.yaml) |
 | Electron | `45.4.1` (Node `24.22.3`, ABI `150`) | Chromium desktop shell |
-| `node-pty` | `1.1.0` (`node-addon-api@7.1.1`) | The same N-API `pty.node` binary runs in plain Node (ABI `137`) and Electron (ABI `150`) |
+| `node-pty` | `1.2.0-beta.19` (`node-addon-api@7.1.1`) | The same N-API `pty.node` binary runs in plain Node (ABI `137`) and Electron (ABI `150`). Stays on the beta until a stable release has the macOS fix: `1.1.0` leaks a `/dev/ptmx`, the slave fd and a kqueue fd on every spawn |
 | SQLite | Built-in `node:sqlite` (`DatabaseSync`) | WAL works in plain Node `24.21.0` and Electron `45.4.1` with zero C++ SQLite rebuilds |
 | `electron-vite` | `6.0.0` (Vite `8.3.8`) | Builds Electron main, preload, and the renderer |
 | `electron-builder` | `26.18.0` | [`electron-builder.yml`](../electron-builder.yml) configures Linux (`AppImage`, `deb`), macOS (`dmg`, `zip`), and Windows (`nsis`, `zip`) |

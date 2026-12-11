@@ -4,13 +4,15 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { isatty } from 'node:tty';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PaneConfig } from '@24hours/shared';
 import {
   CliScanner,
@@ -18,10 +20,12 @@ import {
   LATEST_SCHEMA_VERSION,
   PtyManager,
   claudeSessionFileExists,
+  codexSessionFileExists,
   extractAgyConversationIdFromLog,
   extractCapturedSessionIdFromOutput,
   geminiSessionFileExists,
   hasSavedSessionFiles,
+  isCapturedSessionResumable,
   listSchemaMigrations,
   openDaemonDatabase,
   resolvePaneLogFilePath,
@@ -29,6 +33,7 @@ import {
   startDaemonServer,
   type DaemonServerHandle,
 } from '../src/index.js';
+import { autoRestartDelayMs } from '../src/ptyManager.js';
 
 const handles: DaemonServerHandle[] = [];
 const tempDirs: string[] = [];
@@ -66,6 +71,7 @@ async function waitFor<T>(
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   while (handles.length > 0) {
     await handles.pop()!.stop();
   }
@@ -106,7 +112,7 @@ describe('Per-pane session isolation helpers & DB migration v6', () => {
     ).toBe('ses_abc123456789');
   });
 
-  it('detects saved session files across flat and nested session dirs, claude projects, and gemini chats', () => {
+  it('detects saved session files across flat and nested session dirs, claude projects, gemini chats, and codex rollouts', () => {
     const dir = makeTempDir('24h-session-files-');
     expect(hasSavedSessionFiles(dir)).toBe(false);
 
@@ -142,6 +148,24 @@ describe('Per-pane session isolation helpers & DB migration v6', () => {
     mkdirSync(geminiChats, { recursive: true });
     writeFileSync(join(geminiChats, 'session-2026-11-27-12345678.json'), '{}', 'utf8');
     expect(geminiSessionFileExists(geminiUuid, { homeDir: fakeHome })).toBe(true);
+
+    // Codex rollout lookup under <CODEX_HOME>/sessions/<yyyy>/<mm>/<dd>/: a printed ID with no (or an empty)
+    // rollout is not resumable
+    const fakeCodexHome = makeTempDir('24h-fake-codex-');
+    const codexEnv = { env: { CODEX_HOME: fakeCodexHome } };
+    const codexUuid = '01a25f38-86d8-7132-9dfd-6db53e882af4';
+    expect(codexSessionFileExists(codexUuid, codexEnv)).toBe(false);
+    const codexDay = join(fakeCodexHome, 'sessions', '2026', '12', '10');
+    mkdirSync(codexDay, { recursive: true });
+    const rollout = join(codexDay, `rollout-2026-12-10T10-00-00-${codexUuid}.jsonl`);
+    writeFileSync(rollout, '', 'utf8');
+    expect(codexSessionFileExists(codexUuid, codexEnv)).toBe(false);
+    writeFileSync(rollout, '{"type":"session_meta"}\n', 'utf8');
+    expect(codexSessionFileExists(codexUuid.toUpperCase(), codexEnv)).toBe(true);
+    expect(isCapturedSessionResumable('codex', codexUuid, codexEnv)).toBe(true);
+    expect(isCapturedSessionResumable('codex', '01a25f38-0000-7000-8000-000000000000', codexEnv)).toBe(false);
+    // Adapters whose session store is unknown keep trusting the captured ID
+    expect(isCapturedSessionResumable('opencode', 'ses_9876543210')).toBe(true);
   });
 
   it('persists pane session_id via SQLite v6 without leaking into .24hours/workspace.json and clears it on adapter change', () => {
@@ -302,12 +326,21 @@ describe('Per-pane spawn isolation across all 4 modes', () => {
 
       const codexTargeted = ptyManager.resolveSpawnSpecForPane(
         mkPane({ id: 'pane_codex_1', adapterId: 'codex', sessionId: 'c0de0000-1111-4222-8333-444444444444' }),
-        { resume: true, hasSiblingInSameCwd: true },
+        { resume: true, hasSiblingInSameCwd: true, persistedSessionExists: true },
       );
       expect(codexTargeted.args.slice(0, 2)).toEqual([
         'resume',
         'c0de0000-1111-4222-8333-444444444444',
       ]);
+
+      // A captured ID that was never saved is not resumed, and does not fall back to the shared `resume --last`
+      const codexUnsaved = ptyManager.resolveSpawnSpecForPane(
+        mkPane({ id: 'pane_codex_1', adapterId: 'codex', sessionId: 'c0de0000-1111-4222-8333-444444444444' }),
+        { resume: true, persistedSessionExists: false },
+      );
+      expect(codexUnsaved.args).not.toContain('resume');
+      expect(codexUnsaved.args).not.toContain('--last');
+      expect(codexUnsaved.sessionId).toBeUndefined();
 
       const opencodeBlocked = ptyManager.resolveSpawnSpecForPane(
         mkPane({ id: 'pane_oc_1', adapterId: 'opencode' }),
@@ -617,5 +650,273 @@ setInterval(() => {}, 1000);
     expect(devRes.task.status).toBe('active');
     expect(devRes.task.assignedPaneId).toBe(devPane.id);
     expect(devRes.task.worktreePath).toBeTruthy();
+  });
+});
+
+describe('Unsaved captured sessions', () => {
+  it('drops a codex session ID that was never saved, launches fresh instead of resuming, and captures the new ID', async () => {
+    const dataDir = makeTempDir('24h-codex-unsaved-');
+    const repoDir = initTempGitRepo();
+    const codexHome = makeTempDir('24h-codex-home-');
+    const argsLog = join(dataDir, 'codex-args.jsonl');
+    const unsavedId = '01a25f38-86d8-7132-9dfd-6db53e882af4';
+    const freshId = '01a25f99-0000-7000-8000-000000000001';
+
+    // Fake codex: `resume <id>` fails like the real CLI does for an unsaved session; a fresh launch prints its ID
+    const fakeCodex = join(dataDir, 'fake-codex.mjs');
+    writeFileSync(
+      fakeCodex,
+      `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(argsLog)}, JSON.stringify(args) + '\\n', 'utf8');
+if (args[0] === 'resume' && args[1] && args[1] !== '--last') {
+  process.stdout.write('ERROR: No saved session found with ID ' + args[1] + '\\n');
+  process.exit(1);
+}
+process.stdout.write('OpenAI Codex (fake)\\nsession id: ${freshId}\\n');
+setInterval(() => {}, 1000);
+`,
+      'utf8',
+    );
+    chmodSync(fakeCodex, 0o755);
+
+    const previousCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = codexHome;
+    try {
+      const daemon = await startDaemonServer({
+        port: 0,
+        dataDir,
+        dbPath: ':memory:',
+        enablePatrolScheduler: false,
+        enableAutoStartPanes: false,
+      });
+      handles.push(daemon);
+
+      const ws = daemon.store.createWorkspace({
+        name: 'Codex Unsaved WS',
+        repoPath: repoDir,
+        worktreeEnabled: false,
+        panes: [
+          {
+            name: 'Review',
+            role: 'review',
+            adapterId: 'codex',
+            command: fakeCodex,
+            args: [],
+            permissionScope: 'read-only',
+            autoRestart: false,
+            persistent: true,
+            order: 0,
+          },
+        ],
+      });
+      const pane = ws.panes[0]!;
+      daemon.store.setPaneSessionId(pane.id, unsavedId);
+
+      daemon.ptyManager.startPane(ws.id, pane.id);
+
+      const captured = await waitFor(
+        () => daemon.store.getPane(pane.id)?.sessionId,
+        (id) => id === freshId,
+      );
+      expect(captured).toBe(freshId);
+      const launches = readFileSync(argsLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as string[]);
+      expect(launches).toHaveLength(1);
+      expect(launches[0]).not.toContain('resume');
+      expect(launches[0]).not.toContain(unsavedId);
+      expect(daemon.ptyManager.getPaneState(daemon.store.getPane(pane.id)!).status).not.toBe('exited');
+    } finally {
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
+    }
+  });
+});
+
+describe('Auto-restart after quick exits', () => {
+  it('stops auto-restarting after five quick exits in a row and says so in the alert', async () => {
+    const dataDir = makeTempDir('24h-quick-exit-');
+    const repoDir = initTempGitRepo();
+    const launchLog = join(dataDir, 'launches.log');
+    const crashScript = join(dataDir, 'crash.mjs');
+    writeFileSync(
+      crashScript,
+      `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(launchLog)}, 'launch\\n', 'utf8');
+process.exit(1);
+`,
+      'utf8',
+    );
+    chmodSync(crashScript, 0o755);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      restartBackoffBaseMs: 10,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Quick Exit WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'Crasher',
+          role: 'dev',
+          adapterId: 'shell',
+          command: crashScript,
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart: true,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = ws.panes[0]!;
+    // node-pty 1.1.0 on macOS left an extra /dev/ptmx open on every launch, so a crash loop used up the system's PTYs.
+    const countTtyFds = () => readdirSync('/dev/fd').filter((fd) => isatty(Number(fd))).length;
+    const ttyFdsBefore = countTtyFds();
+    daemon.ptyManager.startPane(ws.id, pane.id);
+
+    const exitAlerts = await waitFor(
+      () => daemon.store.listAlerts(ws.id).filter((alert) => alert.kind === 'pane_exited'),
+      (alerts) => alerts.some((alert) => alert.message.includes('Auto-restart stopped')),
+      10_000,
+    );
+    const countLaunches = () => readFileSync(launchLog, 'utf8').trim().split('\n').length;
+    expect(countLaunches()).toBe(5);
+    expect(exitAlerts).toHaveLength(5);
+    expect(exitAlerts.find((alert) => alert.message.includes('Auto-restart stopped'))?.message).toContain(
+      'after 5 quick exits in a row',
+    );
+
+    // No further launches once suspended
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(countLaunches()).toBe(5);
+
+    // Each exited launch closes its PTY. Earlier tests' PTYs may still be closing, so the count can only drop.
+    expect(await waitFor(countTtyFds, (count) => count <= ttyFdsBefore)).toBeLessThanOrEqual(ttyFdsBefore);
+  });
+
+  it('backs off by quick exits in a row and starts over after a longer run', () => {
+    expect([0, 1, 2, 3, 4].map((streak) => autoRestartDelayMs(1_000, streak))).toEqual([
+      1_000, 1_000, 2_000, 4_000, 8_000,
+    ]);
+    expect(autoRestartDelayMs(10_000, 4)).toBe(30_000);
+  });
+});
+
+describe('Pane start failures', () => {
+  it('raises an alert when an automatic restart cannot launch the pane', async () => {
+    const dataDir = makeTempDir('24h-restart-fail-');
+    const repoDir = initTempGitRepo();
+    const crashScript = join(dataDir, 'crash.mjs');
+    writeFileSync(crashScript, `#!${process.execPath}\nprocess.exit(1);\n`, 'utf8');
+    chmodSync(crashScript, 0o755);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      restartBackoffBaseMs: 10,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+    const ws = daemon.store.createWorkspace({
+      name: 'Restart Fail WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'Crasher',
+          role: 'dev',
+          adapterId: 'shell',
+          command: crashScript,
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart: true,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = ws.panes[0]!;
+    daemon.ptyManager.startPane(ws.id, pane.id);
+    // The scheduled restart fails the way it did once the system ran out of PTYs
+    vi.spyOn(daemon.ptyManager, 'startPane').mockImplementation(() => {
+      throw new Error('out of pty devices');
+    });
+
+    const alerts = await waitFor(
+      () => daemon.store.listAlerts(ws.id),
+      (list) => list.some((alert) => alert.title === 'Pane failed to start: Crasher'),
+    );
+    expect(alerts.find((alert) => alert.title === 'Pane failed to start: Crasher')).toMatchObject({
+      kind: 'pane_exited',
+      severity: 'error',
+      paneId: pane.id,
+      message:
+        'Pane "Crasher" could not be restarted automatically: out of pty devices. Fix the cause, then start the pane manually.',
+    });
+  });
+
+  it('raises an alert when a pane cannot be started with the daemon', async () => {
+    const dataDir = makeTempDir('24h-boot-fail-');
+    const repoDir = initTempGitRepo();
+    const dbPath = join(dataDir, '24hours.db');
+    const first = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    const ws = first.store.createWorkspace({
+      name: 'Boot Fail WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      autoStartPanes: true,
+      panes: [
+        {
+          name: 'Shell',
+          role: 'dev',
+          adapterId: 'shell',
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    await first.stop();
+
+    vi.spyOn(PtyManager.prototype, 'startPane').mockImplementation(() => {
+      throw new Error('out of pty devices');
+    });
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: true,
+    });
+    handles.push(daemon);
+
+    expect(daemon.store.listAlerts(ws.id)).toContainEqual(
+      expect.objectContaining({
+        kind: 'pane_exited',
+        title: 'Pane failed to start: Shell',
+        message:
+          'Pane "Shell" could not be started with the daemon: out of pty devices. Fix the cause, then start the pane manually.',
+      }),
+    );
   });
 });
