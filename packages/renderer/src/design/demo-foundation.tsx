@@ -390,7 +390,7 @@ function BorderTile({ name }: { name: string }) {
 function ShadowDemo() {
   const values = useRootTokens(SHADOW_NAMES);
   return (
-    <Section entry={SHADOW} note="--shadow-pop 自带 1px 描边，弹层不再另写 border；--shadow-accent-btn 随实心按钮废弃，不再使用。">
+    <Section entry={SHADOW} note="--shadow-pop 自带 1px 描边，弹层不再另写 border。">
       <TokenGrid>
         {SHADOWS.map((shadow) => (
           <Tile key={shadow.name} name={shadow.name} value={values[shadow.name]}>
@@ -651,7 +651,7 @@ function SampleInput(props: ComponentPropsWithoutRef<'input'>) {
   return (
     <input
       {...props}
-      className="focus-ring-inset h-8 w-56 rounded-lg bg-[var(--bg-surface)] px-3 text-13 shadow-[var(--shadow-control)] placeholder:text-[var(--text-faint)] aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-rose-500/60 aria-[invalid=true]:ring-inset"
+      className="focus-ring-inset h-8 w-56 rounded-lg bg-[var(--bg-surface)] px-3 text-13 shadow-[var(--shadow-control)] placeholder:text-[var(--text-faint)] aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-[var(--danger-border)] aria-[invalid=true]:ring-inset"
     />
   );
 }

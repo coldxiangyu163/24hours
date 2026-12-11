@@ -253,7 +253,7 @@ describe('sidebar workspace tree', () => {
     expect(waiting.classList.contains('border-2')).toBe(true);
     expect(working.classList.contains('rounded-full')).toBe(true);
     expect(working.classList.contains('border-2')).toBe(false);
-    expect(working.classList.contains('status-pulse-working')).toBe(true);
+    expect(working.classList.contains('ui-status-dot-pulse')).toBe(true);
   });
 
   it('puts aggregate or ready status on workspace avatars in the narrow rail', () => {
@@ -794,10 +794,8 @@ describe('sidebar workspace tree', () => {
     expect(host.querySelector('[data-testid^="workspace-toggle-"]')).toBeNull();
     expect(rowA.classList.contains('sidebar-workspace-row')).toBe(true);
     expect(rowA.classList.contains('group/ws')).toBe(true);
-    expect(rowA.classList.contains('px-2')).toBe(true);
-    expect(rowA.classList.contains('min-h-[44px]')).toBe(true);
-    expect(rowA.classList.contains('md:min-h-[30px]')).toBe(true);
-    expect(rowA.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);
+    // 导航行是 ListRow 的 compact 档：28 高、触屏 44
+    expect(rowA.dataset.density).toBe('compact');
     expect(rowA.classList.contains('pointer-coarse:pr-1')).toBe(true);
     expect(rowA.contains(optionA)).toBe(true);
     expect(rowA.contains(menuA)).toBe(true);
@@ -844,7 +842,7 @@ describe('sidebar workspace tree', () => {
     expect(chevronSvgB.getAttribute('class')).toContain('transition-[rotate,transform,color]');
     expect(chevronSvgB.getAttribute('class')).toContain('rotate-0');
     expect(chevronSvgB.getAttribute('class')).not.toContain('rotate-90');
-    expect(item('workspace-row-beta').className).toContain('hover:bg-[var(--bg-elevated)]/55');
+    expect(item('workspace-row-beta').dataset.selected).toBeUndefined();
 
     // Right metadata + chevron reserve min-w-5 on fine pointers (0px on coarse), and gate fade-out strictly via pointer-fine:
     expect(metaB).not.toBeNull();
@@ -852,7 +850,6 @@ describe('sidebar workspace tree', () => {
     expect(metaB.classList.contains('justify-end')).toBe(true);
     expect(metaB.classList.contains('min-w-5')).toBe(true);
     expect(metaB.classList.contains('pointer-coarse:min-w-0')).toBe(true);
-    expect(metaB.classList.contains('pointer-coarse:ml-0.5')).toBe(true);
     expect(metaB.classList.contains('pointer-coarse:gap-1')).toBe(true);
     expect(metaB.classList.contains('pointer-fine:group-hover/ws:opacity-0')).toBe(true);
     expect(metaB.classList.contains('pointer-fine:group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0')).toBe(true);
@@ -888,17 +885,18 @@ describe('sidebar workspace tree', () => {
     expect(selectWorkspace).not.toHaveBeenCalled();
     expect(onCloseMobile).not.toHaveBeenCalled();
 
-    // Parent/child tonal hierarchy: without focused child in view, selected row uses clean frameless elevated surface
-    expect(rowA.classList.contains('bg-[var(--bg-elevated)]')).toBe(true);
+    // Parent/child tonal hierarchy: without focused child in view, the selected workspace row holds the selected surface
+    expect(rowA.dataset.selected).toBe('true');
     expect(rowA.className).not.toContain('shadow-[');
 
     // When child pane is focused in panes view, parent workspace drops background box (pure text emphasis) while focused agent holds sole highlight
     act(() => useAppStore.setState({ focusedPaneId: 'alpha-dev' }));
-    expect(rowA.classList.contains('bg-[var(--bg-elevated)]')).toBe(false);
-    expect(rowA.classList.contains('text-[var(--text-primary)]')).toBe(true);
+    expect(rowA.dataset.selected).toBeUndefined();
+    expect(optionA.getAttribute('aria-current')).toBe('true');
     expect(rowA.className).not.toContain('shadow-[');
     const focusedAgent = item('live-agent-alpha-dev');
-    expect(focusedAgent.classList.contains('bg-[var(--bg-elevated)]')).toBe(true);
+    expect(focusedAgent.dataset.selected).toBe('true');
+    expect(focusedAgent.getAttribute('aria-current')).toBe('true');
     expect(focusedAgent.className).not.toContain('shadow-[');
     expect(host.querySelector('[data-testid="live-agent-task-alpha-dev"]')).toBeNull();
     const pinnedTask = item('workspace-active-task-alpha');
@@ -938,24 +936,23 @@ describe('sidebar workspace tree', () => {
     expect(agentsA.getAttribute('aria-hidden')).toBe('true');
     expect(spineA.classList.contains('-translate-y-1')).toBe(true);
     expect(spineA.classList.contains('opacity-0')).toBe(true);
-    expect(rowA.classList.contains('bg-[var(--bg-elevated)]')).toBe(true);
+    expect(rowA.dataset.selected).toBe('true');
     expect(rowA.className).not.toContain('shadow-[');
     expect(onCloseMobile).not.toHaveBeenCalled();
 
-    // Collapsed desktop rail removes aria-expanded / sub-tree and preserves aligned h-11 md:h-8 rhythm & 15px Plus
+    // Collapsed desktop rail removes aria-expanded / sub-tree; options and the Plus button are compact nav rows with a 15px Plus
     render(false);
     act(() => useAppStore.setState({ railCollapsed: true }));
     expect(host.querySelector('[data-testid^="workspace-toggle-"]')).toBeNull();
     const collapsedOptA = item('workspace-option-alpha');
     expect(collapsedOptA.getAttribute('aria-expanded')).toBeNull();
     expect(collapsedOptA.getAttribute('aria-controls')).toBeNull();
-    expect(collapsedOptA.classList.contains('h-11')).toBe(true);
-    expect(collapsedOptA.classList.contains('md:h-8')).toBe(true);
+    expect(collapsedOptA.dataset.density).toBe('compact');
+    expect(collapsedOptA.getAttribute('aria-current')).toBe('true');
     expect(collapsedOptA.className).not.toContain('shadow-[');
     expect(collapsedOptA.querySelector('[data-workspace-monogram]')?.textContent).toBe('A');
     const collapsedNewWs = item('new-workspace-button');
-    expect(collapsedNewWs.classList.contains('h-11')).toBe(true);
-    expect(collapsedNewWs.classList.contains('md:h-8')).toBe(true);
+    expect(collapsedNewWs.dataset.density).toBe('compact');
     expect(collapsedNewWs.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
 
     // Focus ring & forced-colors CSS contracts in index.css (system borders only in forced-colors)
@@ -1173,7 +1170,7 @@ describe('sidebar workspace tree', () => {
     expect(stack.className).not.toContain('h-px');
     expect(stack.children).toHaveLength(4);
 
-    // Unified 15px icon scale & strokeWidth=1.6 + frameless active/inactive surfaces + physical 44px/30px cadence
+    // Unified 15px icon scale & strokeWidth=1.6; every footer entry is a compact nav row (28 tall, 44 on touch) with a neutral selected surface
     const patrolsBtn = item('nav-patrols');
     const alertsBtn = item('alerts-button');
     const machineSwitcherBtn = item('sidebar-machine-switcher');
@@ -1181,26 +1178,20 @@ describe('sidebar workspace tree', () => {
     const settingsBtn = item('nav-settings');
     expect(settingsRow.contains(settingsBtn)).toBe(true);
     expect(settingsRow.classList.contains('gap-0')).toBe(true);
-    expect(settingsBtn.classList.contains('py-1')).toBe(true);
-    expect(settingsBtn.classList.contains('pl-2')).toBe(true);
-    expect(settingsBtn.classList.contains('pr-0.5')).toBe(true);
     const settingsLabel = settingsBtn.querySelector('div > span');
     expect(settingsLabel?.classList.contains('wrap-anywhere')).toBe(true);
     expect(settingsLabel?.classList.contains('leading-4')).toBe(true);
     expect(settingsLabel?.classList.contains('truncate')).toBe(false);
     expect(patrolsBtn.getAttribute('aria-current')).toBe('page');
-    expect(patrolsBtn.className).toContain('bg-[var(--bg-elevated)]');
+    expect(patrolsBtn.dataset.selected).toBe('true');
     expect(patrolsBtn.className).not.toContain('shadow-[inset_');
     expect(patrolsBtn.querySelector('.w-0\\.5')).toBeNull();
     expect(settingsBtn.getAttribute('aria-current')).toBeNull();
-    expect(settingsBtn.className).toContain('text-[var(--text-primary)]/85');
+    expect(settingsBtn.dataset.selected).toBeUndefined();
     for (const btn of [patrolsBtn, alertsBtn, machineSwitcherBtn, settingsBtn]) {
-      expect(btn.classList.contains('min-h-[44px]')).toBe(true);
-      expect(btn.classList.contains('md:min-h-[30px]')).toBe(true);
-      expect(btn.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);
-      expect(btn.classList.contains('min-h-11')).toBe(false);
+      expect(btn.dataset.density).toBe('compact');
       // Uniform icon-to-label gap-2 across all expanded footer rows
-      expect(btn.querySelector('div')?.classList.contains('gap-2')).toBe(true);
+      expect(btn.firstElementChild?.classList.contains('gap-2')).toBe(true);
       const icon = btn.querySelector('svg');
       expect(icon?.getAttribute('class')).toContain('size-[15px]');
       expect(icon?.getAttribute('stroke-width')).toBe('1.6');
@@ -1239,12 +1230,9 @@ describe('sidebar workspace tree', () => {
     expect(themeToggle.textContent).toBe('');
     expect(host.querySelector('[data-testid="theme-toggle-swatch"]')).toBeNull();
     expect(themeToggle.className).not.toContain('shadow-[');
-    expect(themeToggle.classList.contains('min-h-[44px]')).toBe(true);
-    expect(themeToggle.classList.contains('min-w-[44px]')).toBe(true);
-    expect(themeToggle.classList.contains('md:min-h-[30px]')).toBe(true);
-    expect(themeToggle.classList.contains('md:min-w-[26px]')).toBe(true);
-    expect(themeToggle.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);
-    expect(themeToggle.classList.contains('md:pointer-coarse:min-w-[44px]')).toBe(true);
+    expect(themeToggle.dataset.density).toBe('compact');
+    // 只放图标、按内容宽，触屏时点击区放到 44 见方
+    expect(themeToggle.classList.contains('pointer-coarse:min-w-11')).toBe(true);
     expect(themeToggle.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
     expect(themeToggle.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.6');
 
@@ -1252,29 +1240,24 @@ describe('sidebar workspace tree', () => {
     act(() => useAppStore.setState({ wsStatus: 'reconnecting', activeView: 'settings', settingsTab: 'general' }));
     expect(stack.children).toHaveLength(5);
     expect(item('nav-settings').getAttribute('aria-current')).toBe('page');
-    expect(item('nav-settings').className).toContain('bg-[var(--bg-elevated)]');
+    expect(item('nav-settings').dataset.selected).toBe('true');
     expect(item('nav-settings').className).not.toContain('shadow-[inset_');
     expect(item('nav-settings').querySelector('.w-0\\.5')).toBeNull();
     const daemonBtn = item('daemon-status');
-    expect(daemonBtn.classList.contains('gap-2')).toBe(true);
-    expect(daemonBtn.classList.contains('min-h-[44px]')).toBe(true);
-    expect(daemonBtn.classList.contains('md:min-h-[30px]')).toBe(true);
-    expect(daemonBtn.classList.contains('md:pointer-coarse:min-h-[44px]')).toBe(true);
+    expect(daemonBtn.dataset.density).toBe('compact');
     expect(item('daemon-status-dot').parentElement?.className).toContain('size-[15px]');
     expect(item('theme-toggle').textContent).toBe('');
     expect(host.querySelector('[data-testid="theme-toggle-swatch"]')).toBeNull();
 
-    // Collapsed mode preserves full-bleed hairline, compact 30px/44px heights, concentric beacon, frameless alerts pill, and PanelLeftOpen
+    // Collapsed mode preserves full-bleed hairline, compact nav rows, concentric beacon, frameless alerts pill, and PanelLeftOpen
     act(() => useAppStore.setState({ railCollapsed: true }));
     expect(footer.classList.contains('border-t')).toBe(true);
     expect(footer.className).toContain('p-1.5');
     const expandBtn = footer.querySelector<HTMLButtonElement>('button[aria-label="Expand sidebar"]')!;
+    // 只在桌面宽度显示：hidden 排在 flex 之后生效，md:flex 再放出来
     expect(expandBtn.classList.contains('hidden')).toBe(true);
     expect(expandBtn.classList.contains('md:flex')).toBe(true);
-    expect(expandBtn.classList.contains('flex')).toBe(false);
-    expect(expandBtn.classList.contains('h-[44px]')).toBe(true);
-    expect(expandBtn.classList.contains('md:h-[30px]')).toBe(true);
-    expect(expandBtn.classList.contains('md:pointer-coarse:h-[44px]')).toBe(true);
+    expect(expandBtn.dataset.density).toBe('compact');
     expect(expandBtn.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
     for (const collapsedBtn of [
       item('nav-patrols'),
@@ -1284,10 +1267,7 @@ describe('sidebar workspace tree', () => {
       item('theme-toggle'),
       item('daemon-status'),
     ]) {
-      expect(collapsedBtn.classList.contains('h-[44px]')).toBe(true);
-      expect(collapsedBtn.classList.contains('md:h-[30px]')).toBe(true);
-      expect(collapsedBtn.classList.contains('md:pointer-coarse:h-[44px]')).toBe(true);
-      expect(collapsedBtn.classList.contains('h-11')).toBe(false);
+      expect(collapsedBtn.dataset.density).toBe('compact');
     }
     expect(item('alerts-count').dataset.tone).toBe('warn');
     expect(item('alerts-count').textContent).toBe('9');
@@ -1349,9 +1329,9 @@ describe('sidebar workspace tree', () => {
       navigate();
     });
 
-    // 1. Unified emerald working hue in PANE_STATUS_META (never warm accent-fg yellow clash)
-    expect(PANE_STATUS_META.working.dotClass).toContain('bg-emerald-500');
-    expect(PANE_STATUS_META.working.textClass).toBe('text-emerald-700 dark:text-emerald-400');
+    // 1. Working is the ok tone in PANE_STATUS_META (emerald via --ok-*, never the accent hue) and its dot breathes
+    expect(PANE_STATUS_META.working.tone).toBe('ok');
+    expect(PANE_STATUS_META.working.pulse).toBe(true);
 
     // 2. Attachment repro: 4 panes bound to #75 (Dev idle + Advisor/Review A/Review B working)
     useAppStore.setState({
@@ -1398,6 +1378,10 @@ describe('sidebar workspace tree', () => {
       expect(statusEl.textContent).toBe('工作中');
       expect(statusEl.dataset.tone).toBe('ok');
       expect(statusEl.className).not.toContain('accent-fg');
+      // 状态点是 StatusDot：tone 取 PANE_STATUS_META，运行中带呼吸动画
+      const dot = item(`live-agent-${workingId}`).querySelector<HTMLElement>('[data-tone][aria-hidden="true"]');
+      expect(dot?.dataset.tone).toBe('ok');
+      expect(dot?.dataset.pulse).toBe('true');
     }
     expect(item('live-agent-status-p-dev').textContent).toBe('空闲');
     expect(item('live-agent-status-p-dev').className).toContain('text-[var(--text-faint)]');

@@ -20,23 +20,25 @@ import {
   formatRelativeTime,
   getPatrolKindLabel,
   getPatrolOutcomeMeta,
+  getPatrolOutcomeTone,
 } from '../../utils/format';
 import { CopyButton } from '../common/CopyButton';
 import { hasBlockingModalOver } from '../common/overlayStack';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
-import { Badge, StatusDot } from '../ui/badge';
+import { Badge, StatusDot, type StatusDotTone } from '../ui/badge';
+import { TONE_TEXT_CLASS } from '../ui/tone';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
 import { Dialog, DialogBody, DialogHeader } from '../ui/dialog';
 import { EmptyState } from '../ui/empty-state';
 import { Select } from '../ui/listbox';
-import { PageHeader, SectionLabel } from '../ui/page-header';
+import { PageHeader } from '../ui/page-header';
 import { SegmentedControl } from '../ui/segmented-control';
 import { Switch } from '../ui/switch';
 import { Tooltip } from '../ui/tooltip';
 import { MorningDigestModal } from './MorningDigestModal';
 import { PatrolModal } from './PatrolModal';
-import { settingsToolbarClass, settingsToolbarEndClass } from '../settings/settingsStyles';
+import { settingsHeadingClass, settingsToolbarClass, settingsToolbarEndClass } from '../settings/settingsStyles';
 
 interface PatrolsViewProps {
   newPatrolModalOpen?: boolean;
@@ -67,37 +69,26 @@ function getRunCodeLabel(run: PatrolRun, patrol: PatrolConfig | undefined, t: Tr
   return t('patrols.inspector.exitCode', { code });
 }
 
-type OutcomeTone = 'ok' | 'warn' | 'danger' | 'neutral';
+const OUTCOME_LABEL_KEYS: Record<PatrolOutcome, TranslationKey> = {
+  quiet: 'patrols.outcome.quiet',
+  triggered: 'patrols.outcome.triggered',
+  error: 'patrols.outcome.error',
+  skipped: 'patrols.outcome.skipped',
+};
 
-/** 巡检结果只映射到状态色：静默正常、已触发要留意、异常是错误；跳过和未运行没有状态色。 */
+/** 列表里的短标签；tone 和完整说明（getPatrolOutcomeMeta）同出 getPatrolOutcomeTone。 */
 function getOutcomeDisplay(
   outcome: PatrolOutcome | string | undefined,
   t: TranslateFn,
   fallbackLabel: string,
-): { label: string; tone: OutcomeTone } {
-  switch (outcome) {
-    case 'quiet':
-      return { label: t('patrols.outcome.quiet'), tone: 'ok' };
-    case 'triggered':
-      return { label: t('patrols.outcome.triggered'), tone: 'warn' };
-    case 'error':
-      return { label: t('patrols.outcome.error'), tone: 'danger' };
-    case 'skipped':
-      return { label: t('patrols.outcome.skipped'), tone: 'neutral' };
-    default:
-      return { label: fallbackLabel, tone: 'neutral' };
-  }
+): { label: string; tone: StatusDotTone } {
+  const key = outcome ? OUTCOME_LABEL_KEYS[outcome as PatrolOutcome] : undefined;
+  return { label: key ? t(key) : fallbackLabel, tone: getPatrolOutcomeTone(outcome) };
 }
 
 const getRunOutcomeDisplay = (outcome: PatrolOutcome | string | undefined, t: TranslateFn) =>
   getOutcomeDisplay(outcome, t, outcome || t('patrols.outcome.unknown'));
 
-const OUTCOME_TEXT: Record<OutcomeTone, string> = {
-  ok: 'text-[var(--ok-fg)]',
-  warn: 'text-[var(--warn-fg)]',
-  danger: 'text-[var(--danger-fg)]',
-  neutral: 'text-[var(--text-muted)]',
-};
 
 function formatCompactHash(hash: string): string {
   if (hash.length <= 18) return hash;
@@ -169,6 +160,8 @@ function WorkspacePatrols({
   const [pendingActions, setPendingActions] = useState<ReadonlySet<string>>(() => new Set());
   const viewRef = useRef<HTMLDivElement>(null);
   const newPatrolRef = useRef<HTMLButtonElement>(null);
+  // 运行详情打开时焦点落在关闭键：详情是只读内容，先给用户一个能直接关掉的落点
+  const inspectorCloseRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (explicitPatrolsFocusSeq <= 0 || explicitPatrolsFocusSeq <= lastFocusedPatrolsSeq) return;
@@ -266,7 +259,7 @@ function WorkspacePatrols({
   }, [patrols, recentPatrolRuns]);
 
   // 静默率过半算正常；全部异常算错误；其余要留意
-  const quietRateTone: OutcomeTone =
+  const quietRateTone: StatusDotTone =
     roiStats.quietRatePct === null
       ? 'neutral'
       : roiStats.quietRatePct >= 50
@@ -462,122 +455,122 @@ function WorkspacePatrols({
 
         {/* Compact 4-Stat 0-Token ROI Strip (revealed after the first recorded run) */}
         {hasPatrolRuns && (
-        <div
-          data-testid="patrol-roi-strip"
-          className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--border-subtle)] md:@[32rem]:grid-cols-4"
-        >
-          {/* 1. 0-Token Quiet Rate */}
-          <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
-            <div className="text-12 font-medium text-[var(--text-muted)]">
-              {t('patrols.stats.quietRate')}
-            </div>
-            <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              <span
-                data-testid="patrol-quiet-rate-value"
-                data-tone={quietRateTone}
-                className={`tabular-nums text-16 font-semibold tracking-[-0.02em] ${OUTCOME_TEXT[quietRateTone]}`}
-              >
-                {roiStats.quietRatePct !== null ? formatPercent(roiStats.quietRatePct) : '—'}
-              </span>
-              <span className="tabular-nums text-12 text-[var(--text-muted)]">
-                {t('patrols.stats.ticksQuiet', {
-                  quiet: roiStats.quietRuns,
-                  total: roiStats.totalRuns,
-                })}
-              </span>
-            </div>
-          </div>
-
-          {/* 2. Agent Wakes */}
-          <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
-            <div className="text-12 font-medium text-[var(--text-muted)]">
-              {t('patrols.stats.agentWakes')}
-            </div>
-            <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-              <span
-                className={`tabular-nums text-16 font-semibold tracking-[-0.02em] ${
-                  roiStats.wakeRequests > 0 ? 'text-[var(--warn-fg)]' : 'text-[var(--text-primary)]'
-                }`}
-              >
-                {roiStats.wakeRequests}
-              </span>
-            </div>
-          </div>
-
-          {/* 3. Active Patrols */}
-          <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
-            <div className="text-12 font-medium text-[var(--text-muted)]">
-              {t('patrols.stats.activePatrols')}
-            </div>
-            <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-              <span className="tabular-nums text-16 font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-                {roiStats.enabledPatrols} / {roiStats.totalPatrols}
-              </span>
-              <span className="text-12 text-[var(--text-muted)]">
-                {t('patrols.stats.enabled')}
-              </span>
-            </div>
-          </div>
-
-          {/* 4. Health / Errors */}
-          <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
-            <div className="text-12 font-medium text-[var(--text-muted)]">
-              {t('patrols.stats.health')}
-            </div>
-            <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              {roiStats.totalPatrols === 0 ? (
+        <Card data-testid="patrol-roi-strip" padding="none">
+          {/* 格子之间的分隔线：网格底色取描边色，格子各自铺卡片底，1px 间隙露出来就是线；两行两列和一行四列都适用 */}
+          <div className="grid grid-cols-2 gap-px bg-[var(--border-subtle)] md:@[32rem]:grid-cols-4">
+            {/* 1. 0-Token Quiet Rate */}
+            <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
+              <div className="text-12 font-medium text-[var(--text-muted)]">
+                {t('patrols.stats.quietRate')}
+              </div>
+              <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <span
-                  data-testid="patrol-health-unconfigured"
-                  className="inline-flex items-baseline gap-1.5 text-[var(--text-muted)]"
+                  data-testid="patrol-quiet-rate-value"
+                  data-tone={quietRateTone}
+                  className={`tabular-nums text-16 font-semibold tracking-[-0.02em] ${TONE_TEXT_CLASS[quietRateTone]}`}
                 >
-                  <span className="tabular-nums text-16 font-semibold tracking-[-0.02em]">
-                    —
-                  </span>
-                  <span className="text-12">
-                    {t('patrols.stats.notConfigured')}
-                  </span>
+                  {roiStats.quietRatePct !== null ? formatPercent(roiStats.quietRatePct) : '—'}
                 </span>
-              ) : roiStats.failingPatrols > 0 ? (
-                <>
-                  <span className="inline-flex items-center gap-1.5 text-16 font-semibold tracking-[-0.02em] text-[var(--danger-fg)]">
-                    <StatusDot tone="danger" />
-                    <span className="tabular-nums">
-                      {t('patrols.stats.failingCount', { count: roiStats.failingPatrols })}
+                <span className="tabular-nums text-12 text-[var(--text-muted)]">
+                  {t('patrols.stats.ticksQuiet', {
+                    quiet: roiStats.quietRuns,
+                    total: roiStats.totalRuns,
+                  })}
+                </span>
+              </div>
+            </div>
+
+            {/* 2. Agent Wakes */}
+            <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
+              <div className="text-12 font-medium text-[var(--text-muted)]">
+                {t('patrols.stats.agentWakes')}
+              </div>
+              <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                <span
+                  className={`tabular-nums text-16 font-semibold tracking-[-0.02em] ${
+                    roiStats.wakeRequests > 0 ? 'text-[var(--warn-fg)]' : 'text-[var(--text-primary)]'
+                  }`}
+                >
+                  {roiStats.wakeRequests}
+                </span>
+              </div>
+            </div>
+
+            {/* 3. Active Patrols */}
+            <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
+              <div className="text-12 font-medium text-[var(--text-muted)]">
+                {t('patrols.stats.activePatrols')}
+              </div>
+              <div className="mt-1 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                <span className="tabular-nums text-16 font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
+                  {roiStats.enabledPatrols} / {roiStats.totalPatrols}
+                </span>
+                <span className="text-12 text-[var(--text-muted)]">
+                  {t('patrols.stats.enabled')}
+                </span>
+              </div>
+            </div>
+
+            {/* 4. Health / Errors */}
+            <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
+              <div className="text-12 font-medium text-[var(--text-muted)]">
+                {t('patrols.stats.health')}
+              </div>
+              <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                {roiStats.totalPatrols === 0 ? (
+                  <span
+                    data-testid="patrol-health-unconfigured"
+                    className="inline-flex items-baseline gap-1.5 text-[var(--text-muted)]"
+                  >
+                    <span className="tabular-nums text-16 font-semibold tracking-[-0.02em]">
+                      —
+                    </span>
+                    <span className="text-12">
+                      {t('patrols.stats.notConfigured')}
                     </span>
                   </span>
-                  {roiStats.errorRuns > 0 && (
-                    <span className="tabular-nums text-12 text-[var(--text-muted)]">
-                      {t(
-                        roiStats.errorRuns === 1
-                          ? 'patrols.stats.errorTickSingle'
-                          : 'patrols.stats.errorTickPlural',
-                        { count: roiStats.errorRuns },
-                      )}
+                ) : roiStats.failingPatrols > 0 ? (
+                  <>
+                    <span className="inline-flex items-center gap-1.5 text-16 font-semibold tracking-[-0.02em] text-[var(--danger-fg)]">
+                      <StatusDot tone="danger" />
+                      <span className="tabular-nums">
+                        {t('patrols.stats.failingCount', { count: roiStats.failingPatrols })}
+                      </span>
                     </span>
-                  )}
-                </>
-              ) : roiStats.uncheckedPatrols > 0 ? (
-                <span className="text-12 font-medium text-[var(--text-secondary)]">
-                  {t('patrols.stats.awaitingResult', { count: roiStats.uncheckedPatrols })}
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 text-14 font-medium text-[var(--text-muted)]">
-                  <StatusDot tone="ok" />
-                  <span>{t('patrols.stats.allNominal')}</span>
-                </span>
-              )}
+                    {roiStats.errorRuns > 0 && (
+                      <span className="tabular-nums text-12 text-[var(--text-muted)]">
+                        {t(
+                          roiStats.errorRuns === 1
+                            ? 'patrols.stats.errorTickSingle'
+                            : 'patrols.stats.errorTickPlural',
+                          { count: roiStats.errorRuns },
+                        )}
+                      </span>
+                    )}
+                  </>
+                ) : roiStats.uncheckedPatrols > 0 ? (
+                  <span className="text-12 font-medium text-[var(--text-secondary)]">
+                    {t('patrols.stats.awaitingResult', { count: roiStats.uncheckedPatrols })}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-14 font-medium text-[var(--text-muted)]">
+                    <StatusDot tone="ok" />
+                    <span>{t('patrols.stats.allNominal')}</span>
+                  </span>
+                )}
+              </div>
             </div>
           </div>
-        </div>
+        </Card>
         )}
 
         {/* Configured Patrols */}
-        <section className="space-y-2.5">
+        <section className="space-y-3">
           {hasPatrols && (
-            <SectionLabel>
+            <h2 className={settingsHeadingClass}>
               {t('patrols.configured.heading')}{' '}
               <span className="tabular-nums">({patrols.length})</span>
-            </SectionLabel>
+            </h2>
           )}
 
           {!hasPatrols ? (
@@ -748,7 +741,7 @@ function WorkspacePatrols({
                         </span>
                         <span
                           className={`inline-flex items-center gap-1.5 font-medium ${
-                            patrol.enabled ? OUTCOME_TEXT[outcomeDisplay.tone] : 'text-[var(--text-muted)]'
+                            patrol.enabled ? TONE_TEXT_CLASS[outcomeDisplay.tone] : 'text-[var(--text-muted)]'
                           }`}
                           title={
                             patrol.lastRunAt
@@ -831,9 +824,9 @@ function WorkspacePatrols({
 
         {/* Scannable Run History Ledger (hidden until a patrol exists or runs exist) */}
         {(hasPatrols || hasPatrolRuns) && (
-        <section className="space-y-2.5">
+        <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <SectionLabel>
+            <h2 className={settingsHeadingClass}>
               {t('patrols.runs.heading')}{' '}
               <span className="tabular-nums">
                 (
@@ -842,7 +835,7 @@ function WorkspacePatrols({
                   : recentPatrolRuns.length}
                 )
               </span>
-            </SectionLabel>
+            </h2>
 
             {/* Inline Outcome Filter Pills + Patrol Filter Select (shown once runs exist) */}
             {hasPatrolRuns && (
@@ -870,10 +863,7 @@ function WorkspacePatrols({
             )}
           </div>
 
-          <div
-            data-testid="patrol-runs-list"
-            className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-          >
+          <Card data-testid="patrol-runs-list" padding="none">
             {recentPatrolRuns.length === 0 ? (
               <EmptyState
                 title={t(patrols.length ? 'patrols.runs.emptyNoRuns' : 'patrols.runs.emptyBeforeSetup')}
@@ -1144,7 +1134,7 @@ function WorkspacePatrols({
                 </table>
               </div>
             )}
-          </div>
+          </Card>
         </section>
         )}
       </div>
@@ -1185,10 +1175,11 @@ function WorkspacePatrols({
               open
               size="lg"
               onClose={() => setSelectedRun(null)}
+              initialFocusRef={inspectorCloseRef}
               testId="patrol-output-modal"
               ariaLabel={t('patrols.inspector.dialogAria')}
             >
-              <DialogHeader>{patrolName}</DialogHeader>
+              <DialogHeader closeRef={inspectorCloseRef}>{patrolName}</DialogHeader>
               <DialogBody>
                 {/* 结果与完成时间 */}
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">

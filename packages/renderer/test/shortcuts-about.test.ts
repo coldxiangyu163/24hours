@@ -575,9 +575,9 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     const untrustedHtml = renderToStaticMarkup(createElement(UntrustedRepoConfigBanner));
     expect(untrustedHtml).toContain('信任并应用仓库配置');
 
-    const alertsHtml = renderToStaticMarkup(createElement(AlertsPopover));
-    expect(alertsHtml).toContain('告警与升级');
-    expect(alertsHtml).toContain('0 条未读');
+    // 告警弹层是贴着触发键的气泡，挂在 body 上：静态渲染没有锚点，不输出内容。
+    // 挂载后的内容和焦点在 p2-accessibility-focus 里测
+    expect(renderToStaticMarkup(createElement(AlertsPopover))).toBe('');
 
     const confirmHtml = renderToStaticMarkup(
       createElement(ConfirmDialog, {

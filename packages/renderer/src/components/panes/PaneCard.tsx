@@ -29,7 +29,9 @@ import {
 import { getPaneStatusLabel, getRoleLabel, PANE_STATUS_META } from '../../utils/format';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { Badge, StatusDot } from '../ui/badge';
+import { TONE_TEXT_CLASS } from '../ui/tone';
 import { Button } from '../ui/button';
+import { Spinner } from '../ui/spinner';
 import { Tooltip } from '../ui/tooltip';
 import { PaneFocusOwl, type PaneOwlMood } from './PaneFocusOwl';
 import { PANE_HEADER_HEIGHT_REM, PANE_STATUS_DETAIL_HEIGHT_REM } from './splitLayout';
@@ -122,7 +124,9 @@ function getPathBasename(rawPath?: string | null): string {
   return segments[segments.length - 1] || cleaned;
 }
 
-// 状态条里的快捷键：条高 24，放不下 24 高的 Button sm，先保留紧凑写法（见汇报）
+// 状态条里的快捷键保留紧凑写法，不用 Button sm：条高 24（PANE_STATUS_DETAIL_HEIGHT_REM，含 1px 下边线），
+// 放不下 24 高的 Button sm。加高到刚好放下（25）按钮会顶住上下边，留出边距要 28，
+// 每个等待输入、阻塞的窗格都要让出这几像素终端高度，splitLayout 的最小高度也按 24 算，所以不改条高。
 const DETAIL_ACTION_CLASS =
   'focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center rounded-sm border border-current/25 bg-[var(--bg-surface)]/80 px-1.5 transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-surface)]';
 
@@ -336,8 +340,9 @@ export function PaneCard({
         ? 'attention'
         : 'idle';
 
+  // 状态条只在等待输入（warn）和阻塞（danger）时出现，配色随 PANE_STATUS_META 的 tone
   const stripTintClass =
-    status === 'blocked'
+    statusMeta.tone === 'danger'
       ? 'border-l-[var(--danger-dot)] bg-[var(--danger-bg)] text-[var(--danger-fg)]'
       : 'border-l-[var(--warn-dot)] bg-[var(--warn-bg)] text-[var(--warn-fg)]';
 
@@ -376,11 +381,7 @@ export function PaneCard({
       >
         {/* Left: Status dot + Name + Quiet adapter/model + Optional Lock + Wide-only dir */}
         <div className="flex min-w-[min(4.5rem,42%)] flex-1 items-center gap-1 overflow-hidden @[9rem]:gap-1.5">
-          {/* 窗格状态的点与文字从 PANE_STATUS_META 取（含运行中的呼吸动画），它还没有 tone，暂不换 StatusDot */}
-          <span
-            className={`size-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`}
-            aria-hidden="true"
-          />
+          <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} />
 
           <span
             data-testid={`pane-name-${config.id}`}
@@ -504,43 +505,41 @@ export function PaneCard({
                 )}
 
                 {isRunning && runtime?.needsRestart && (
-                  <button
-                    type="button"
-                    data-testid={`pane-needs-restart-${config.id}`}
-                    disabled={Boolean(pendingAction)}
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void paneAction(config.id, 'restart');
-                    }}
-                    title={
+                  <Tooltip
+                    content={
                       status === 'working'
                         ? t('panes.card.needsRestartWorkingTitle')
                         : t('panes.card.needsRestartTitle')
                     }
-                    aria-label={
-                      status === 'working'
-                        ? t('panes.card.needsRestartWorkingTitle')
-                        : t('panes.card.needsRestartTitle')
-                    }
-                    // Button 没有 warn 配色，先保留 warn 令牌的胶囊按钮（见汇报）
-                    className="focus-ring inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-sm px-1.5 text-12 font-medium text-[var(--warn-fg)] ring-1 ring-inset ring-[var(--warn-border)] bg-[var(--warn-bg)] transition-colors duration-150 ease-[var(--ease)] hover:bg-[color-mix(in_oklab,var(--warn-dot)_20%,transparent)] disabled:cursor-wait disabled:opacity-50"
                   >
-                    <RotateCw
-                      className={`size-3 shrink-0 ${pendingAction === 'restart' ? 'animate-spin' : ''}`}
-                      aria-hidden="true"
-                    />
-                    <span className="hidden @[22rem]:inline">
-                      {pendingAction === 'restart'
-                        ? t('panes.card.pending.restart')
-                        : t('panes.card.needsRestartBadge')}
-                    </span>
-                    <span className="@[22rem]:hidden">
-                      {pendingAction === 'restart'
-                        ? t('panes.card.pending.restart')
-                        : t('panes.card.needsRestartBadgeShort')}
-                    </span>
-                  </button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      data-testid={`pane-needs-restart-${config.id}`}
+                      disabled={Boolean(pendingAction)}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void paneAction(config.id, 'restart');
+                      }}
+                    >
+                      {pendingAction === 'restart' ? (
+                        <Spinner size={12} decorative />
+                      ) : (
+                        <AlertTriangle aria-hidden="true" className="text-[var(--warn-fg)]" />
+                      )}
+                      <span className="hidden @[22rem]:inline">
+                        {pendingAction === 'restart'
+                          ? t('panes.card.pending.restart')
+                          : t('panes.card.needsRestartBadge')}
+                      </span>
+                      <span className="@[22rem]:hidden">
+                        {pendingAction === 'restart'
+                          ? t('panes.card.pending.restart')
+                          : t('panes.card.needsRestartBadgeShort')}
+                      </span>
+                    </Button>
+                  </Tooltip>
                 )}
 
                 {isRunning && fitMismatchSize && (
@@ -570,7 +569,8 @@ export function PaneCard({
                 <span
                   role="status"
                   className={`whitespace-nowrap text-right text-12 font-medium ${
-                    status === 'exited' ? 'text-[var(--text-faint)]' : statusMeta.textClass
+                    // 状态文字随 PANE_STATUS_META 的 tone 着色；已退出的再弱一档
+                    status === 'exited' ? 'text-[var(--text-faint)]' : TONE_TEXT_CLASS[statusMeta.tone]
                   }`}
                   title={pendingLabel ?? headerTooltip}
                 >
@@ -709,11 +709,10 @@ export function PaneCard({
                   detailExpanded ? 'items-start' : 'flex-1 items-center'
                 }`}
               >
-                <span
-                  aria-hidden="true"
-                  className={`size-1.5 shrink-0 rounded-full ${
-                    detailExpanded ? 'mt-1.5' : ''
-                  } ${statusMeta.dotClass}`}
+                <StatusDot
+                  tone={statusMeta.tone}
+                  pulse={statusMeta.pulse}
+                  className={detailExpanded ? 'mt-1.5' : undefined}
                 />
                 <span
                   data-testid={`pane-status-detail-text-${config.id}`}

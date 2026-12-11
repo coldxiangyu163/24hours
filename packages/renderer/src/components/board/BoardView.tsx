@@ -49,6 +49,7 @@ import { Button } from '../ui/button';
 import { Card } from '../ui/card';
 import { Field } from '../ui/field';
 import { SearchInput } from '../ui/input';
+import { Kbd } from '../ui/kbd';
 import { Select, type SelectOption } from '../ui/listbox';
 import { Banner } from '../ui/notice';
 import { Popover } from '../ui/popover';
@@ -76,35 +77,31 @@ interface TaskActionDialog {
   trigger: HTMLButtonElement;
 }
 
+// 列是分类不是状态，图标统一用中性色（状态色只表达真实状态）
 const ACTIVE_COLUMNS: Array<{
   id: Exclude<TaskStatus, 'done'>;
   subtitleKey: TranslationKey;
   icon: LucideIcon;
-  iconClass: string;
 }> = [
   {
     id: 'inbox',
     subtitleKey: 'board.col.inbox.subtitle',
     icon: CircleDashed,
-    iconClass: 'text-[var(--text-muted)]',
   },
   {
     id: 'active',
     subtitleKey: 'board.col.active.subtitle',
     icon: LoaderCircle,
-    iconClass: 'text-[var(--info-fg)]',
   },
   {
     id: 'review',
     subtitleKey: 'board.col.review.subtitle',
     icon: CircleDot,
-    iconClass: 'text-[var(--warn-fg)]',
   },
   {
     id: 'ready',
     subtitleKey: 'board.col.ready.subtitle',
     icon: CircleCheck,
-    iconClass: 'text-[var(--ok-fg)]',
   },
 ];
 
@@ -392,6 +389,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const archiveSearchInputRef = useRef<HTMLInputElement>(null);
   const filterTriggerRef = useRef<HTMLButtonElement>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
   const pendingArchiveFocusRef = useRef(false);
   const viewTabsId = useId();
   const boardTabId = `${viewTabsId}-tab-board`;
@@ -435,9 +433,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         archiveSearchInputRef.current?.select();
         return;
       }
-      // 临时：Popover 还没有受控的 open，'/' 借触发键自己的点击打开筛选弹层（弹层打开后焦点进入搜索框）
-      const trigger = filterTriggerRef.current;
-      if (trigger && trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+      // 打开筛选弹层（打开后焦点进入搜索框），下一帧选中已有的搜索词
+      setFilterOpen(true);
       window.requestAnimationFrame(() => {
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
@@ -724,6 +721,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     if (options?.focusSearch) {
       pendingArchiveFocusRef.current = true;
     }
+    // 筛选弹层只在看板视图渲染，切走时收起，回来时不会自己弹开
+    setFilterOpen(false);
     setViewMode('archive');
     if (nextArchiveStatus !== undefined) {
       setArchiveStatusFilter(nextArchiveStatus);
@@ -949,6 +948,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         {viewMode === 'board' && (
           <Popover
             aria-label={t('board.toolbar.filter')}
+            open={filterOpen}
+            onOpenChange={setFilterOpen}
             testId="board-filter-popover"
             minWidth={320}
             trigger={(props) => (
@@ -965,92 +966,83 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 {hasActiveFilter ? (
                   <StatusDot tone="info" data-testid="board-filter-active-dot" />
                 ) : (
-                  <kbd
-                    aria-hidden="true"
-                    className="font-mono-code hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1 text-11 font-normal text-[var(--text-faint)] @[34rem]:inline"
-                  >
+                  <Kbd aria-hidden="true" className="hidden @[34rem]:inline-flex">
                     /
-                  </kbd>
+                  </Kbd>
                 )}
               </Button>
             )}
           >
-            {(close) => (
-              <div className="flex flex-col gap-4">
-                <SearchInput
-                  ref={searchInputRef}
-                  data-testid="board-search"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  // 收起弹层时保留搜索词：Esc 直接关弹层，不先清空（筛选条件留在看板上）
-                  onKeyDown={(e) => {
-                    if (e.key !== 'Escape' || isImeComposingEvent(e.nativeEvent)) return;
-                    e.preventDefault();
-                    close();
-                  }}
-                  placeholder={t('board.search.placeholder')}
-                  aria-label={t('board.search.aria')}
+            <div className="flex flex-col gap-4">
+              <SearchInput
+                ref={searchInputRef}
+                data-testid="board-search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                // 收起弹层时保留搜索词：Esc 直接交给弹层关闭，不先清空（筛选条件留在看板上）
+                escapeBehavior="propagate"
+                placeholder={t('board.search.placeholder')}
+                aria-label={t('board.search.aria')}
+                className="w-full"
+              />
+
+              <Field label={t('board.field.priority')}>
+                <SegmentedControl
+                  data-testid="board-filter-priority"
+                  value={priorityFilter}
+                  onChange={setPriorityFilter}
+                  options={priorityOptions}
+                />
+              </Field>
+
+              <Field label={t('board.field.assignedPane')}>
+                <Select
+                  data-testid="board-filter-assignee"
+                  value={effectiveAssigneeFilter}
+                  onChange={setAssigneeFilter}
+                  options={assigneeOptions}
                   className="w-full"
                 />
+              </Field>
 
-                <Field label={t('board.field.priority')}>
-                  <SegmentedControl
-                    data-testid="board-filter-priority"
-                    value={priorityFilter}
-                    onChange={setPriorityFilter}
-                    options={priorityOptions}
-                  />
-                </Field>
+              <Field label={t('board.filter.sourceLabel')}>
+                <SegmentedControl
+                  data-testid="board-filter-source"
+                  value={sourceFilter}
+                  onChange={setSourceFilter}
+                  options={sourceOptions}
+                />
+              </Field>
 
-                <Field label={t('board.field.assignedPane')}>
-                  <Select
-                    data-testid="board-filter-assignee"
-                    value={effectiveAssigneeFilter}
-                    onChange={setAssigneeFilter}
-                    options={assigneeOptions}
-                    className="w-full"
-                  />
-                </Field>
+              <Field label={t('board.filter.statusLabel')}>
+                <SegmentedControl
+                  data-testid="board-filter-status"
+                  value={statusFilter}
+                  onChange={(next) => {
+                    setStatusFilter(next);
+                    if (next === 'done') {
+                      switchToArchiveView('done', { focusSearch: true });
+                    }
+                  }}
+                  options={statusOptions}
+                />
+              </Field>
 
-                <Field label={t('board.filter.sourceLabel')}>
-                  <SegmentedControl
-                    data-testid="board-filter-source"
-                    value={sourceFilter}
-                    onChange={setSourceFilter}
-                    options={sourceOptions}
-                  />
-                </Field>
-
-                <Field label={t('board.filter.statusLabel')}>
-                  <SegmentedControl
-                    data-testid="board-filter-status"
-                    value={statusFilter}
-                    onChange={(next) => {
-                      setStatusFilter(next);
-                      if (next === 'done') {
-                        switchToArchiveView('done', { focusSearch: true });
-                      }
-                    }}
-                    options={statusOptions}
-                  />
-                </Field>
-
-                {hasActiveFilter && (
-                  <Button
-                    variant="secondary"
-                    size="md"
-                    data-testid="board-filter-clear"
-                    onClick={() => {
-                      clearBoardFilters();
-                      searchInputRef.current?.focus();
-                    }}
-                    className="w-full"
-                  >
-                    {t('board.toolbar.clearFilters')}
-                  </Button>
-                )}
-              </div>
-            )}
+              {hasActiveFilter && (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  data-testid="board-filter-clear"
+                  onClick={() => {
+                    clearBoardFilters();
+                    searchInputRef.current?.focus();
+                  }}
+                  className="w-full"
+                >
+                  {t('board.toolbar.clearFilters')}
+                </Button>
+              )}
+            </div>
           </Popover>
         )}
 
@@ -1374,7 +1366,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <ColIcon aria-hidden="true" className={`size-3.5 shrink-0 ${col.iconClass}`} />
+                  <ColIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
                   <h3 className="truncate text-13 font-medium text-[var(--text-primary)]">
                     {colTitle}
                   </h3>

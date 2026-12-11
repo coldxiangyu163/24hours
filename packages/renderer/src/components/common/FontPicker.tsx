@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useId,
   useLayoutEffect,
   useMemo,
@@ -7,8 +8,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from 'react';
-import { createPortal } from 'react-dom';
-import { ChevronsUpDown } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
   buildMonoCodeFontFamilyCss,
@@ -18,11 +18,10 @@ import {
 } from '../../utils/fonts';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
 import { SearchInput } from '../ui/input';
-import { ListboxOption, listboxPopupClass } from '../ui/listbox';
+import { ListboxOption, listboxPopupClass, selectTriggerClass, useListboxNavigation } from '../ui/listbox';
 import { SectionLabel } from '../ui/page-header';
-import { popupPortalTarget, usePopupLayer } from '../ui/popup-layer';
+import { popupPortal, popupPortalTarget, usePopupLayer } from '../ui/popup-layer';
 
 export interface FontPickerProps {
   kind: 'ui' | 'terminal';
@@ -76,8 +75,6 @@ export function FontPicker({
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [activeIndex, setActiveIndex] = useState(0);
-  const [pointerMode, setPointerMode] = useState(false);
 
   const baseId = useId();
   const listId = `${baseId}-listbox`;
@@ -198,24 +195,14 @@ export function FontPicker({
     return map;
   }, [flatOptions]);
 
-  const clampedActiveIndex =
-    flatOptions.length === 0 ? -1 : Math.min(Math.max(activeIndex, 0), flatOptions.length - 1);
-  const optionId = (index: number) => `${listId}-opt-${index}`;
-
-  const openPopover = () => {
-    setQuery('');
-    setPointerMode(false);
-    const currentIdx = flatOptions.findIndex(
-      (option) => option.value.toLowerCase() === value.toLowerCase(),
-    );
-    setActiveIndex(currentIdx >= 0 ? currentIdx : 0);
-    setOpen(true);
-  };
+  const optionId = useCallback((index: number) => `${listId}-opt-${index}`, [listId]);
+  const selectedIndex = flatOptions.findIndex(
+    (option) => !option.isCustomAction && option.value.toLowerCase() === value.toLowerCase(),
+  );
 
   const closePopover = (restoreFocus: boolean) => {
     setOpen(false);
     setQuery('');
-    setPointerMode(false);
     lastPointerRef.current = null;
     if (restoreFocus) {
       triggerRef.current?.focus({ preventScroll: true });
@@ -226,6 +213,30 @@ export function FontPicker({
     onChange(fontName);
     closePopover(true);
   };
+
+  // 焦点在搜索框里（editable）：字母和空格是搜索词，Home、End 移动光标，搜不到时 Enter 不关弹层。
+  // Esc、Tab 都关上弹层并先把焦点还给触发键：Tab 不拦截，从触发键照常走到相邻控件
+  const nav = useListboxNavigation({
+    items: flatOptions.map((option) => ({ label: option.value })),
+    selectedIndex,
+    open,
+    onOpenChange: (next) => {
+      if (next) {
+        setQuery('');
+        setOpen(true);
+      } else {
+        closePopover(true);
+      }
+    },
+    onSelect: (index) => {
+      const chosen = flatOptions[index];
+      if (chosen) selectFont(chosen.value);
+    },
+    loop: true,
+    editable: true,
+    optionId,
+  });
+  const activeIndex = nav.active < flatOptions.length ? nav.active : -1;
 
   // 至少与触发键同宽（最窄 304），右边与触发键对齐；Esc（焦点不在搜索框里时经浮层栈转来）关闭后回到触发键
   usePopupLayer({
@@ -244,78 +255,34 @@ export function FontPicker({
     searchInputRef.current?.focus({ preventScroll: true });
   }, [open]);
 
-  // 键盘移动时让高亮项留在列表可见范围内，只滚列表
-  useLayoutEffect(() => {
-    if (!open || pointerMode || clampedActiveIndex < 0) return;
-    document.getElementById(optionId(clampedActiveIndex))?.scrollIntoView?.({ block: 'nearest' });
-  }, [clampedActiveIndex, open, pointerMode, listId]);
-
+  // 触发键只负责打开：↑↓ 和点击一样打开并高亮当前值，之后的按键都在搜索框里
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !open) {
       event.preventDefault();
-      if (!open) openPopover();
-    } else if (event.key === 'Escape' && open) {
-      event.preventDefault();
-      event.stopPropagation();
-      closePopover(true);
+      nav.openAt();
     }
   };
 
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    // 输入法组字时的按键不传给外层弹窗（Esc 是取消组字）
     if (isImeComposingEvent(event.nativeEvent)) {
       event.stopPropagation();
       return;
     }
-    switch (event.key) {
-      case 'ArrowDown': {
-        event.preventDefault();
-        event.stopPropagation();
-        if (flatOptions.length === 0) return;
-        setPointerMode(false);
-        setActiveIndex((prev) => (prev + 1) % flatOptions.length);
-        break;
-      }
-      case 'ArrowUp': {
-        event.preventDefault();
-        event.stopPropagation();
-        if (flatOptions.length === 0) return;
-        setPointerMode(false);
-        setActiveIndex((prev) => (prev <= 0 ? flatOptions.length - 1 : prev - 1));
-        break;
-      }
-      case 'Enter': {
-        event.preventDefault();
-        event.stopPropagation();
-        const chosen = clampedActiveIndex >= 0 ? flatOptions[clampedActiveIndex] : undefined;
-        if (chosen) {
-          selectFont(chosen.value);
-        }
-        break;
-      }
-      case 'Escape': {
-        // 有搜索词时也直接关闭弹层，不只清空（preventDefault 让搜索框跳过自己的清空）
-        event.preventDefault();
-        event.stopPropagation();
-        closePopover(true);
-        break;
-      }
-      case 'Tab': {
-        // 弹层挂在 body 上：先把焦点还给触发键再关闭，不 preventDefault，Tab / Shift+Tab 照常走到相邻控件
-        triggerRef.current?.focus({ preventScroll: true });
-        closePopover(false);
-        break;
-      }
-    }
+    // 有搜索词时 Esc 也直接关闭弹层：导航拦下 Esc 时 preventDefault，搜索框就跳过自己的清空
+    nav.onKeyDown(event);
   };
 
-  const activeOptionId = clampedActiveIndex >= 0 ? optionId(clampedActiveIndex) : undefined;
+  const activeOptionId = activeIndex >= 0 ? optionId(activeIndex) : undefined;
   const portalTarget = open ? popupPortalTarget(triggerRef.current) : null;
 
   return (
     <>
-      <Button
+      <button
         ref={triggerRef}
-        size="lg"
+        type="button"
+        data-size="lg"
+        data-state={open ? 'open' : 'closed'}
         data-testid={`${testId}-trigger`}
         aria-label={label}
         aria-haspopup="listbox"
@@ -323,23 +290,23 @@ export function FontPicker({
         aria-controls={open ? listId : undefined}
         onClick={() => {
           if (open) closePopover(false);
-          else openPopover();
+          else nav.openAt();
         }}
         onKeyDown={handleTriggerKeyDown}
-        className="min-w-[9.5rem] flex-1 sm:w-52 sm:min-w-0 sm:flex-none"
+        className={selectTriggerClass({ size: 'lg' }, 'min-w-[9.5rem] flex-1 sm:w-52 sm:min-w-0 sm:flex-none')}
       >
         <span
           data-testid={`${testId}-value`}
           style={{ fontFamily: resolvePreviewFont(value) }}
-          className="min-w-0 flex-1 truncate text-left"
+          className="min-w-0 flex-1 truncate"
         >
           {value}
         </span>
-        <ChevronsUpDown aria-hidden="true" />
-      </Button>
+        <ChevronDown aria-hidden="true" className="text-[var(--text-faint)]" />
+      </button>
 
       {portalTarget &&
-        createPortal(
+        popupPortal(
           <div
             ref={popupRef}
             data-testid={`${testId}-popover`}
@@ -367,8 +334,8 @@ export function FontPicker({
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
-                setPointerMode(false);
-                setActiveIndex(0);
+                // 搜索词变了，高亮回到第一项
+                nav.setActive(0);
               }}
               onKeyDown={handleSearchKeyDown}
               className="-mx-1 -mt-1 mb-1 shrink-0"
@@ -421,7 +388,7 @@ export function FontPicker({
                             key={option.id}
                             id={optionId(flatIndex)}
                             selected={isSelected}
-                            highlighted={flatIndex === clampedActiveIndex}
+                            highlighted={flatIndex === activeIndex}
                             data-option-index={flatIndex}
                             data-font-value={option.value}
                             data-testid={option.isCustomAction ? `${testId}-use-custom` : undefined}
@@ -431,10 +398,7 @@ export function FontPicker({
                               const prev = lastPointerRef.current;
                               if (prev?.x === event.clientX && prev.y === event.clientY) return;
                               lastPointerRef.current = { x: event.clientX, y: event.clientY };
-                              if (flatIndex >= 0 && flatIndex !== clampedActiveIndex) {
-                                setPointerMode(true);
-                                setActiveIndex(flatIndex);
-                              }
+                              if (flatIndex >= 0 && flatIndex !== activeIndex) nav.setActive(flatIndex, 'pointer');
                             }}
                             onClick={() => selectFont(option.value)}
                           >

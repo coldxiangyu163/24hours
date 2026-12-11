@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  Columns2,
   FileDiff,
   FolderOpen,
   Kanban,
@@ -36,7 +37,9 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { CountBadge, StatusDot } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { Kbd } from '../ui/kbd';
 import { Menu, MenuItem, MenuLabel, MenuRadioItem, MenuSeparator } from '../ui/menu';
+import { SegmentedControl, type SegmentedOption } from '../ui/segmented-control';
 import { Spinner } from '../ui/spinner';
 import { ToggleButton } from '../ui/toggle-button';
 import { Tooltip } from '../ui/tooltip';
@@ -63,6 +66,11 @@ interface TopBarProps {
   onOpenCommandPalette: () => void;
   onOpenMobileNav: () => void;
 }
+
+// 看板页签在视图页签里的值；面板页签的 id 都带 pane: 或 group: 前缀，不会撞上
+const BOARD_TAB_VALUE = 'view:board';
+/** 改名输入框最窄 112，短名字的页签也放得下 */
+const RENAME_INPUT_MIN_WIDTH = 112;
 
 const PANE_STATUS_KEYS: Record<PaneStatus, TranslationKey> = {
   working: 'shell.paneStatus.working',
@@ -214,31 +222,14 @@ export function TopBar({
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [renamingGroupName, setRenamingGroupName] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  // 改名输入框盖在被改名的页签上：位置相对页签条的外层量出来，页签条横向滚动时跟着走
+  const [renameBox, setRenameBox] = useState<{ left: number; width: number } | null>(null);
+  // 小队菜单记下是在哪个视图、哪个工作区打开的
+  const [squadMenuScope, setSquadMenuScope] = useState<string | null>(null);
 
-  const tabStripRef = useRef<HTMLDivElement>(null);
-  const hasActiveWorkspace = Boolean(activeWorkspace);
-
-  useEffect(() => {
-    const el = tabStripRef.current;
-    if (!el) return;
-    const onWheel = (event: WheelEvent) => {
-      if (event.ctrlKey || event.metaKey) return;
-      if (el.scrollWidth <= el.clientWidth) return;
-      if (event.deltaY === 0 || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-      const deltaPx =
-        event.deltaMode === 1
-          ? event.deltaY * 16
-          : event.deltaMode === 2
-            ? event.deltaY * (el.clientWidth || 100)
-            : event.deltaY;
-      event.preventDefault();
-      el.scrollLeft += deltaPx;
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => {
-      el.removeEventListener('wheel', onWheel);
-    };
-  }, [hasActiveWorkspace]);
+  const tabStripWrapRef = useRef<HTMLDivElement>(null);
+  const tabButtonsRef = useRef(new Map<string, HTMLButtonElement>());
+  const renameEndedRef = useRef(false);
 
   const draftWaitMs = activeWorkspace?.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
   const workspaceId = activeWorkspace?.id ?? '';
@@ -353,9 +344,47 @@ export function TopBar({
     await batchUpdatePaneTabs(updates, t('topbar.tabsGroupedToast'));
   };
 
-  const handleCommitGroupRename = async (oldGroupName: string) => {
-    const nextName = renameDraft.trim();
+  const renamingTabId = renamingGroupName === null ? null : `group:${renamingGroupName}`;
+
+  useLayoutEffect(() => {
+    const wrap = tabStripWrapRef.current;
+    const tab = renamingTabId ? tabButtonsRef.current.get(renamingTabId) : undefined;
+    if (!wrap || !tab) {
+      setRenameBox(null);
+      return;
+    }
+    const measure = () => {
+      const wrapRect = wrap.getBoundingClientRect();
+      const tabRect = tab.getBoundingClientRect();
+      setRenameBox({ left: tabRect.left - wrapRect.left, width: tabRect.width });
+    };
+    measure();
+    const strip = tab.parentElement;
+    strip?.addEventListener('scroll', measure);
+    return () => strip?.removeEventListener('scroll', measure);
+  }, [renamingTabId]);
+
+  const startGroupRename = (groupName: string) => {
+    renameEndedRef.current = false;
+    setRenamingGroupName(groupName);
+    setRenameDraft(groupName);
+  };
+
+  /**
+   * 结束改名，只结束一次：按 Enter、Esc 时把焦点还给页签，焦点一离开输入框又会触发 blur 再来一次。
+   * 失焦（点到别处）结束时焦点留在用户点的地方。
+   */
+  const endGroupRename = (groupName: string, returnFocus: boolean): boolean => {
+    if (renameEndedRef.current) return false;
+    renameEndedRef.current = true;
     setRenamingGroupName(null);
+    if (returnFocus) tabButtonsRef.current.get(`group:${groupName}`)?.focus({ preventScroll: true });
+    return true;
+  };
+
+  const handleCommitGroupRename = async (oldGroupName: string, returnFocus: boolean) => {
+    const nextName = renameDraft.trim();
+    if (!endGroupRename(oldGroupName, returnFocus)) return;
     if (!nextName || nextName === oldGroupName) return;
     const members = orderedConfigs.filter((c) => (c.tab ?? '').trim() === oldGroupName);
     if (members.length === 0) return;
@@ -385,6 +414,97 @@ export function TopBar({
       .join(' + ');
     return `${tab.label} (${memberNames}) — ${statusLabel}`;
   };
+
+  const menuScope = `${activeView}:${workspaceId}`;
+  // 切换视图或工作区时关上打开着的小队菜单，回来时也不会自己再打开
+  if (squadMenuScope !== null && squadMenuScope !== menuScope) setSquadMenuScope(null);
+  const viewTabValue =
+    activeView === 'board' ? BOARD_TAB_VALUE : activeView === 'panes' ? (resolvedTab?.id ?? '') : '';
+
+  const paneTabOptions = workspaceTabs.map((tab): SegmentedOption => {
+    const statuses = tab.paneIds.map((id) => runtimeMap.get(id)?.status ?? 'exited');
+    const aggStatus = resolveAggregateStatus(statuses);
+    const hasUnseenDone = tab.paneIds.some((id) => unseenCompletedSet.has(id));
+    const statusMeta = PANE_STATUS_META[aggStatus] ?? PANE_STATUS_META.exited;
+    const isPairedRight =
+      activeView === 'panes' &&
+      tab.kind === 'pane' &&
+      Boolean(splitComparePaneId && tab.paneIds[0] === splitComparePaneId);
+
+    // 只有发往这个页签里窗格的交接被草稿保护推迟时，才显示倒计时
+    const tabPaneIdSet = new Set(tab.paneIds);
+    const hasDeferredHandoff = handoffs.some(
+      (h) => h.deliveryStatus === 'waiting_draft_shield' && tabPaneIdSet.has(h.toPaneId),
+    );
+    let shieldUntil: number | null = null;
+    if (hasDeferredHandoff) {
+      for (const pid of tab.paneIds) {
+        const rt = runtimeMap.get(pid);
+        const ts = resolveDraftShieldUntilMs(rt?.draftProtectedUntil, rt?.lastHumanInputAt, draftWaitMs);
+        if (ts !== null && (shieldUntil === null || ts > shieldUntil)) {
+          shieldUntil = ts;
+        }
+      }
+    }
+
+    const singleConfig = tab.kind === 'pane' ? configMap.get(tab.paneIds[0]!) : undefined;
+    const groupName = tab.kind === 'group' ? tab.groupName : undefined;
+    return {
+      value: tab.id,
+      'data-testid': singleConfig ? `pane-pill-${singleConfig.id}` : `workspace-tab-${tab.id}`,
+      'data-tab-id': tab.id,
+      'data-pane-role': singleConfig?.role ?? 'group',
+      'data-pane-status': aggStatus,
+      'data-unseen-done': hasUnseenDone ? 'true' : undefined,
+      title: renderTabTooltip(tab, aggStatus),
+      ref: (node: HTMLButtonElement | null) => {
+        if (node) tabButtonsRef.current.set(tab.id, node);
+        else tabButtonsRef.current.delete(tab.id);
+      },
+      draggable: true,
+      onDragStart: () => setDraggingTabId(tab.id),
+      onDragOver: (e) => {
+        if (draggingTabId && draggingTabId !== tab.id) e.preventDefault();
+      },
+      onDrop: (e) => {
+        e.preventDefault();
+        if (draggingTabId && draggingTabId !== tab.id) reorderWorkspaceTabs(draggingTabId, tab.id);
+        setDraggingTabId(null);
+      },
+      onDragEnd: () => setDraggingTabId(null),
+      onDoubleClick: groupName ? () => startGroupRename(groupName) : undefined,
+      label: (
+        <>
+          <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} />
+          <span className="max-w-24 truncate sm:max-w-32">{tab.label}</span>
+          {/* 并排对照时在右侧的那个窗格：页签只能有一个选中，这里用图标标出来 */}
+          {isPairedRight && <Columns2 role="img" aria-label={t('topbar.compare')} />}
+          {hasUnseenDone && (
+            <StatusDot tone="ok" data-testid={`tab-unseen-done-${tab.id}`} label={t('panes.tab.unseenDoneTitle')} />
+          )}
+          {tab.paneIds.length > 1 && <CountBadge count={tab.paneIds.length} />}
+          <DraftShieldTimer tabId={tab.id} deferred={hasDeferredHandoff} draftShieldUntil={shieldUntil} />
+        </>
+      ),
+    };
+  });
+
+  const viewTabOptions: SegmentedOption[] = [
+    ...paneTabOptions,
+    {
+      value: BOARD_TAB_VALUE,
+      'data-testid': 'topbar-tab-board',
+      title: t('palette.viewBoardSubtitle'),
+      icon: <Kanban aria-hidden="true" />,
+      label: (
+        <>
+          <span>{t('nav.board')}</span>
+          {/* 有待合并的任务时计数取 ok 色 */}
+          {openTaskCount > 0 && <CountBadge tone={readyTaskCount > 0 ? 'ok' : 'neutral'} count={openTaskCount} />}
+        </>
+      ),
+    },
+  ];
 
   const titleBarLayout = resolveWindowTitleBarLayout({
     bridge: typeof window !== 'undefined' ? window.twentyFourHours : undefined,
@@ -453,182 +573,47 @@ export function TopBar({
         )}
       </div>
 
-      {/* Center / Main: Unified Role-Native Canvas Tab Strip (Terminal Tabs + Board Tab + Squad Menu) */}
+      {/* 视图页签：面板页签（拖动排序、双击分组页签改名）加看板页签；右边是小队菜单 */}
       {activeWorkspace && (
         <div className="order-last flex w-full min-w-0 items-center gap-1 md:order-none md:w-auto md:flex-[1_1_8rem]">
-          <div
-            ref={tabStripRef}
-            data-testid="top-pane-pills"
-            role="tablist"
-            aria-label={t('panes.tabs.ariaLabel')}
-            className="mac-titlebar-no-drag flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5 md:flex-initial md:py-0"
-          >
-            {workspaceTabs.map((tab) => {
-              const statuses = tab.paneIds.map((id) => runtimeMap.get(id)?.status ?? 'exited');
-              const aggStatus = resolveAggregateStatus(statuses);
-              const hasUnseenDone = tab.paneIds.some((id) => unseenCompletedSet.has(id));
-              const statusMeta = PANE_STATUS_META[aggStatus] ?? PANE_STATUS_META.exited;
-              const isTabActive = activeView === 'panes' && resolvedTab?.id === tab.id;
-              const isPairedRight =
-                activeView === 'panes' &&
-                tab.kind === 'pane' &&
-                Boolean(splitComparePaneId && tab.paneIds[0] === splitComparePaneId);
-
-              // Show Draft Shield countdown only when a handoff targeting a pane in this tab is deferred.
-              const tabPaneIdSet = new Set(tab.paneIds);
-              const hasDeferredHandoff = handoffs.some(
-                (h) => h.deliveryStatus === 'waiting_draft_shield' && tabPaneIdSet.has(h.toPaneId),
-              );
-              let shieldUntil: number | null = null;
-              if (hasDeferredHandoff) {
-                for (const pid of tab.paneIds) {
-                  const rt = runtimeMap.get(pid);
-                  const ts = resolveDraftShieldUntilMs(
-                    rt?.draftProtectedUntil,
-                    rt?.lastHumanInputAt,
-                    draftWaitMs,
-                  );
-                  if (ts !== null && (shieldUntil === null || ts > shieldUntil)) {
-                    shieldUntil = ts;
-                  }
-                }
-              }
-
-              const singleConfig = tab.kind === 'pane' ? configMap.get(tab.paneIds[0]!) : undefined;
-              const isRenamingThis =
-                tab.kind === 'group' &&
-                tab.groupName !== undefined &&
-                renamingGroupName === tab.groupName;
-
-              if (isRenamingThis && tab.groupName) {
-                const groupName = tab.groupName;
-                return (
-                  <Input
-                    key={tab.id}
-                    type="text"
-                    aria-label={t('topbar.renameTabAria', { name: groupName })}
-                    autoFocus
-                    value={renameDraft}
-                    onChange={(e) => setRenameDraft(e.target.value)}
-                    onBlur={() => void handleCommitGroupRename(groupName)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleCommitGroupRename(groupName);
-                      } else if (e.key === 'Escape') {
-                        e.preventDefault();
-                        setRenamingGroupName(null);
-                      }
-                    }}
-                    className="mac-titlebar-no-drag w-28 shrink-0"
-                  />
-                );
-              }
-
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isTabActive}
-                  draggable
-                  onDragStart={() => setDraggingTabId(tab.id)}
-                  onDragOver={(e) => {
-                    if (draggingTabId && draggingTabId !== tab.id) {
-                      e.preventDefault();
-                    }
-                  }}
-                  onDrop={(e) => {
+          <div ref={tabStripWrapRef} className="relative flex min-w-0 flex-1 items-center md:flex-initial">
+            <SegmentedControl
+              kind="tabs"
+              data-testid="top-pane-pills"
+              aria-label={t('panes.tabs.ariaLabel')}
+              value={viewTabValue}
+              onChange={(value) => (value === BOARD_TAB_VALUE ? setActiveView('board') : selectWorkspaceTab(value))}
+              options={viewTabOptions}
+              className="mac-titlebar-no-drag"
+            />
+            {renamingGroupName !== null && renameBox && (
+              <Input
+                type="text"
+                aria-label={t('topbar.renameTabAria', { name: renamingGroupName })}
+                autoFocus
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onBlur={() => void handleCommitGroupRename(renamingGroupName, false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
                     e.preventDefault();
-                    if (draggingTabId && draggingTabId !== tab.id) {
-                      reorderWorkspaceTabs(draggingTabId, tab.id);
-                    }
-                    setDraggingTabId(null);
-                  }}
-                  onDragEnd={() => setDraggingTabId(null)}
-                  data-testid={
-                    singleConfig ? `pane-pill-${singleConfig.id}` : `workspace-tab-${tab.id}`
+                    void handleCommitGroupRename(renamingGroupName, true);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    endGroupRename(renamingGroupName, true);
                   }
-                  data-tab-id={tab.id}
-                  data-pane-role={singleConfig?.role ?? 'group'}
-                  data-pane-status={aggStatus}
-                  data-unseen-done={hasUnseenDone ? 'true' : undefined}
-                  onClick={() => selectWorkspaceTab(tab.id)}
-                  onDoubleClick={() => {
-                    if (tab.kind === 'group' && tab.groupName) {
-                      setRenamingGroupName(tab.groupName);
-                      setRenameDraft(tab.groupName);
-                    }
-                  }}
-                  title={renderTabTooltip(tab, aggStatus)}
-                  className={`mac-titlebar-no-drag focus-ring relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-12 transition-colors ${
-                    isTabActive
-                      ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-control)]'
-                      : isPairedRight
-                        ? 'bg-[var(--bg-selected)] font-medium text-[var(--text-primary)]'
-                        : 'bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/75 hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
-                  <span className="max-w-24 truncate sm:max-w-32">{tab.label}</span>
-                  {hasUnseenDone && (
-                    <StatusDot
-                      tone="ok"
-                      data-testid={`tab-unseen-done-${tab.id}`}
-                      label={t('panes.tab.unseenDoneTitle')}
-                    />
-                  )}
-                  {tab.paneIds.length > 1 && <CountBadge count={tab.paneIds.length} />}
-                  <DraftShieldTimer
-                    tabId={tab.id}
-                    deferred={hasDeferredHandoff}
-                    draftShieldUntil={shieldUntil}
-                  />
-                </button>
-              );
-            })}
-
-            {/* Separator between Terminal Tabs and First-Class Kanban Board Tab */}
-            {workspaceTabs.length > 0 && (
-              <span
-                aria-hidden="true"
-                className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-default)]"
+                }}
+                style={{ left: renameBox.left, width: Math.max(renameBox.width, RENAME_INPUT_MIN_WIDTH) }}
+                className="mac-titlebar-no-drag absolute top-1/2 -translate-y-1/2"
               />
             )}
-
-            {/* First-Class Board Tab */}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeView === 'board'}
-              data-testid="topbar-tab-board"
-              onClick={() => setActiveView('board')}
-              title={t('palette.viewBoardSubtitle')}
-              className={`mac-titlebar-no-drag focus-ring relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-12 transition-colors ${
-                activeView === 'board'
-                  ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-control)]'
-                  : 'bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/75 hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Kanban
-                aria-hidden="true"
-                className={`size-3.5 shrink-0 ${
-                  activeView === 'board' ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
-                }`}
-              />
-              <span>{t('nav.board')}</span>
-              {openTaskCount > 0 && (
-                // 有待合并的任务时计数取 ok 色
-                <CountBadge tone={readyTaskCount > 0 ? 'ok' : 'neutral'} count={openTaskCount} />
-              )}
-            </button>
           </div>
 
-          {/* Compact Squad & Tab Organization Menu (in live terminal & board views) */}
+          {/* 小队菜单：在终端和看板视图里显示 */}
           {showSquadMenu && (
             <Menu
-              // 切换视图或工作区时菜单换一份，打开着的会关上
-              key={`${activeView}:${workspaceId}`}
+              open={squadMenuScope === menuScope}
+              onOpenChange={(next) => setSquadMenuScope(next ? menuScope : null)}
               align="end"
               testId="topbar-squad-menu"
               aria-label={t('topbar.squadMenuTitle')}
@@ -692,18 +677,20 @@ export function TopBar({
                   <MenuSeparator />
                   <MenuLabel>{t('topbar.compareMenuHeading')}</MenuLabel>
                   {compareCandidates.map((candidate) => {
-                    const rt = runtimeMap.get(candidate.id);
-                    const st = rt?.status ?? 'exited';
-                    const meta = PANE_STATUS_META[st] ?? PANE_STATUS_META.exited;
+                    const meta = PANE_STATUS_META[runtimeMap.get(candidate.id)?.status ?? 'exited'] ?? PANE_STATUS_META.exited;
                     const selected = splitComparePaneId === candidate.id;
                     return (
                       <MenuRadioItem
                         key={candidate.id}
                         checked={selected}
+                        // 圆点放进 14 宽的图标位，名称和其他菜单项对齐
+                        icon={
+                          <span className="flex size-3.5 items-center justify-center">
+                            <StatusDot tone={meta.tone} pulse={meta.pulse} />
+                          </span>
+                        }
                         onSelect={() => setSplitComparePaneId(selected ? null : candidate.id)}
                       >
-                        {/* MenuRadioItem 只有文字位：状态点、名称和 CLI 排成一行 */}
-                        <span aria-hidden="true" className={`mr-2 inline-block size-1.5 rounded-full align-middle ${meta.dotClass}`} />
                         {candidate.name}
                         <span className="ml-2 font-mono-code text-12 text-[var(--text-muted)]">{candidate.adapterId}</span>
                       </MenuRadioItem>
@@ -759,7 +746,6 @@ export function TopBar({
             data-testid="topbar-mobile-alerts"
             aria-haspopup="dialog"
             aria-expanded={alertsPopoverOpen}
-            aria-controls={alertsPopoverOpen ? 'alerts-popover-dialog' : undefined}
             aria-label={t('topbar.alertsTitle')}
             onClick={() => setAlertsPopoverOpen(!alertsPopoverOpen)}
             className="relative md:hidden"
@@ -812,9 +798,9 @@ export function TopBar({
             <Search aria-hidden="true" />
             <span className="hidden lg:@[32rem]:inline">{t('topbar.commands')}</span>
             {paletteShortcut && (
-              <kbd className="font-mono-code hidden rounded-sm bg-[var(--bg-elevated)] px-1 py-0.5 text-11 text-[var(--text-muted)] md:@[26rem]:inline-block">
+              <Kbd aria-hidden="true" className="hidden md:@[26rem]:inline-flex">
                 {paletteShortcut}
-              </kbd>
+              </Kbd>
             )}
           </Button>
         </Tooltip>

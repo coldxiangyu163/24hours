@@ -57,7 +57,6 @@
   --shadow-card-hover: 0 6px 16px -6px rgb(0 0 0 / 0.11), 0 2px 4px -1px rgb(0 0 0 / 0.045);
   /* 菜单、气泡、Toast：比可点卡片悬停再强一档，自带 1px 描边，弹层不再另写 border */
   --shadow-pop: 0 0 0 1px var(--border-default), 0 12px 32px -8px rgb(0 0 0 / 0.16), 0 4px 8px -2px rgb(0 0 0 / 0.06);
-  --shadow-accent-btn: inset 0 1px 0 0 rgb(255 255 255 / 0.18), 0 1px 2px 0 rgb(0 0 0 / 0.14);
   /* 状态色先不随主题取值（D18）：底取 500 的 10%，描边 30%，圆点 500；文字亮色 700，暗色在下面换成 300。
      与 Tailwind 的 bg-rose-500/10 一样在 oklab 里混色，旧写法换成令牌时外观不变。 */
   --ok-bg: color-mix(in oklab, var(--color-emerald-500) 10%, transparent);
@@ -107,7 +106,6 @@
   --shadow-card: inset 0 1px 0 0 rgb(255 255 255 / 0.055), 0 1px 2px 0 rgb(0 0 0 / 0.22);
   --shadow-card-hover: inset 0 1px 0 0 rgb(255 255 255 / 0.085), 0 8px 20px -8px rgb(0 0 0 / 0.48), 0 2px 4px -1px rgb(0 0 0 / 0.24);
   --shadow-pop: inset 0 1px 0 0 rgb(255 255 255 / 0.1), 0 0 0 1px var(--border-default), 0 16px 36px -10px rgb(0 0 0 / 0.6), 0 4px 10px -2px rgb(0 0 0 / 0.32);
-  --shadow-accent-btn: inset 0 1px 0 0 rgb(255 255 255 / 0.16), 0 1px 2px 0 rgb(0 0 0 / 0.35);
   --ok-fg: var(--color-emerald-300);
   --warn-fg: var(--color-amber-300);
   --danger-fg: var(--color-rose-300);
@@ -560,8 +558,10 @@ body,
   outline-offset: -2px;
 }
 
-/* Button、Badge 的显示方式与过渡放在组件层：页面 className 里的 hidden、sm:inline-flex、transition-[…] 属于工具层，
-   排在组件层之后，能覆盖它们（docs/design-system.md「按钮」「徽标与胶囊」）。 */
+/* 共用组件根元素的显示方式、手形指针与过渡放在组件层：页面 className 里的 hidden、sm:inline-flex、
+   transition-[…]、cursor-grab 属于工具层，排在组件层之后，能覆盖它们。写在工具类里的话，同一属性的两个工具类
+   谁生效取决于 Tailwind 的排序（inline-flex 排在 hidden 之后，会盖掉它），不由页面决定。
+   规则见 docs/design-system.md「组件契约」。 */
 @layer components {
   .ui-button {
     display: inline-flex;
@@ -575,6 +575,59 @@ body,
     transition-property: color, background-color, box-shadow;
     transition-timing-function: var(--ease);
     transition-duration: 150ms;
+  }
+
+  .ui-kbd {
+    display: inline-flex;
+  }
+
+  .ui-card-interactive {
+    cursor: pointer;
+    transition-property: box-shadow;
+    transition-timing-function: var(--ease);
+    transition-duration: 150ms;
+  }
+
+  .ui-list-row {
+    display: flex;
+    cursor: pointer;
+    transition-property: color, background-color;
+    transition-timing-function: var(--ease);
+    transition-duration: 150ms;
+  }
+
+  .ui-select-trigger {
+    display: inline-flex;
+    cursor: pointer;
+    transition-property: background-color, box-shadow;
+    transition-timing-function: var(--ease);
+    transition-duration: 150ms;
+  }
+
+  .ui-stepper,
+  .ui-choice,
+  .ui-segmented,
+  .ui-input-group,
+  .ui-spinner {
+    display: inline-flex;
+  }
+
+  /* 下划线页签、弹层顶部的搜索框占满一行 */
+  .ui-segmented[data-variant='underline'],
+  .ui-input-group[data-variant='popover'] {
+    display: flex;
+  }
+
+  .ui-switch {
+    display: inline-flex;
+    cursor: pointer;
+    transition-property: color, background-color;
+    transition-timing-function: var(--ease);
+    transition-duration: 150ms;
+  }
+
+  .ui-status-dot {
+    display: inline-block;
   }
 }
 
@@ -644,7 +697,7 @@ body,
     outline-color: Canvas;
   }
 
-  .workspace-status-indicator.status-pulse-working {
+  .workspace-status-indicator.ui-status-dot-pulse {
     animation: none;
   }
 
@@ -750,11 +803,11 @@ body,
   min-height: 100%;
 }
 
-/* 状态圆点的呼吸动画：向外扩一圈同色淡光。颜色取圆点上的 --status-dot（StatusDot 按 tone 设置）；
-   旧的 .status-pulse-working 没有 --status-dot，退回翠绿，PANE_STATUS_META 的 dotClass 迁完后删掉这个类。 */
+/* 状态圆点的呼吸动画：向外扩一圈同色淡光。颜色取圆点上的 --status-dot（StatusDot 按 tone 设置，
+   侧栏工作区的形状指示器自己设）。 */
 @keyframes pulse-ring {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-dot, var(--status-working, #10b981)) 50%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-dot) 50%, transparent);
   }
   70% {
     box-shadow: 0 0 0 0.375rem transparent;
@@ -764,7 +817,6 @@ body,
   }
 }
 
-.status-pulse-working,
 .ui-status-dot-pulse {
   animation: pulse-ring 1.8s cubic-bezier(0.24, 0, 0.38, 1) infinite;
 }
@@ -861,33 +913,9 @@ body,
     padding-bottom: 0;
     max-height: 38px;
     overflow-y: hidden;
-    scrollbar-width: auto;
-    scrollbar-color: auto;
   }
 
-  @supports not selector(::-webkit-scrollbar) {
-    :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
-      [data-testid='top-pane-pills'] {
-      scrollbar-width: thin;
-      scrollbar-color: var(--border-default) transparent;
-    }
-  }
-
-  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
-    [data-testid='top-pane-pills']::-webkit-scrollbar {
-    height: 4px;
-  }
-
-  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
-    [data-testid='top-pane-pills']::-webkit-scrollbar-thumb {
-    background-color: var(--border-default);
-    border-radius: 9999px;
-  }
-
-  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
-    [data-testid='top-pane-pills']::-webkit-scrollbar-thumb:hover {
-    background-color: var(--border-strong);
-  }
+  /* 页签条是 SegmentedControl 的托盘：溢出时滚动条由组件隐藏、滚轮转横向，这里不再另配滚动条 */
 
   :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
     :is(button, input, .h-7):not([data-testid='topbar-squad-menu'] *) {

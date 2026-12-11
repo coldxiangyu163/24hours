@@ -223,6 +223,10 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
       await vi.waitFor(() =>
         expect(host.querySelector('[data-testid="morning-digest-modal"]')).not.toBeNull(),
       );
+      // 打开后焦点落在右上角的关闭键
+      expect(document.activeElement).toBe(
+        host.querySelector('[data-testid="morning-digest-modal"] [data-dialog-header] button[aria-label]'),
+      );
       await vi.waitFor(() =>
         expect(host.querySelector('[data-testid="digest-stat-merged"]')?.textContent).toBe('1'),
       );

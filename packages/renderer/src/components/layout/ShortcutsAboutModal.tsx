@@ -18,11 +18,8 @@ import { BrandIcon } from '../common/BrandIcon';
 import { buildWorkspaceTabs, loadWorkspaceTabOrder } from '../panes/splitLayout';
 import { Button } from '../ui/button';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
+import { Kbd } from '../ui/kbd';
 import { SectionLabel } from '../ui/page-header';
-
-// 快捷键标签：等宽、小号、带框
-const KBD_CLASS =
-  'font-mono-code rounded-sm border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-11 font-medium text-[var(--text-primary)]';
 
 export interface ShortcutRow {
   id: ShortcutActionId;
@@ -268,7 +265,7 @@ export function ShortcutsAboutModal({
                       row.keys.map((combo, idx) => (
                         <span key={combo} className="inline-flex items-center gap-1">
                           {idx > 0 && <span className="text-11 text-[var(--text-faint)]">/</span>}
-                          <kbd className={KBD_CLASS}>{combo}</kbd>
+                          <Kbd>{combo}</Kbd>
                         </span>
                       ))
                     )}

@@ -378,8 +378,9 @@ describe('Task #84 Part 2: SettingsView Tools & connections disclosure & DaemonC
       expect(toggle.tagName).toBe('BUTTON');
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       expect(toggle.classList.contains('focus-ring-inset')).toBe(true);
-      expect(toggle.classList.contains('rounded-xl')).toBe(true);
-      expect(toggle.parentElement?.classList.contains('overflow-hidden')).toBe(false);
+      // 开关是贴边的行：卡片不留内边距、按圆角裁切悬停底，焦点框画在按钮里面，不会被裁掉
+      const card = toggle.parentElement!;
+      expect(card.dataset.padding).toBe('none');
       expect(toggle.textContent).toContain(translate(locale, 'settings.daemon.diagnosticsCardTitle'));
       expect(query('daemon-diagnostics-panel')).toBeNull();
       expect(query('daemon-diagnostics-pty-status')).toBeNull();
@@ -395,7 +396,9 @@ describe('Task #84 Part 2: SettingsView Tools & connections disclosure & DaemonC
       // Expanding reveals platform, node, sqlite, PTY, PID, uptime, and client
       await click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
-      expect(toggle.classList.contains('rounded-t-xl')).toBe(true);
+      // 展开的面板是同一张卡的下一行，由卡片的行分隔线隔开
+      expect(card.hasAttribute('data-divided')).toBe(true);
+      expect(byId('daemon-diagnostics-panel').parentElement).toBe(card);
       const panelText = byId('daemon-diagnostics-panel').textContent ?? '';
       expect(panelText).toContain('linux');
       expect(panelText).toContain('v22.14.0');

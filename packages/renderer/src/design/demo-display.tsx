@@ -182,7 +182,7 @@ function CardSelectSample() {
         <p className="pr-6 text-13 font-medium text-[var(--text-primary)]">Card selected</p>
         <p className="mt-1 text-12 text-[var(--text-secondary)]">不可点，只展示外观</p>
       </Card>
-      <Faint>--border-strong 描边加 --bg-selected 底，对勾可选；选中语义由 button 的 aria-pressed 给</Faint>
+      <Faint>1px --border-strong 环加 --bg-selected 底，对勾可选；选中语义由 button 的 aria-pressed 给</Faint>
     </Row>
   );
 }
@@ -196,20 +196,17 @@ const WORKTREES = [
 function CardListSample() {
   const [ref, value] = useComputed(readCard);
   return (
-    <Row label='padding="none"'>
-      <Card ref={ref} padding="none" className="w-72">
+    <Row label='padding="none" divided'>
+      <Card ref={ref} padding="none" divided className="w-72">
         {WORKTREES.map(({ name, state }) => (
-          <div
-            key={name}
-            className="flex items-center gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5 text-13 text-[var(--text-primary)] last:border-b-0"
-          >
+          <div key={name} className="flex items-center gap-2 px-4 py-2.5 text-13 text-[var(--text-primary)]">
             <GitBranch className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate">{name}</span>
             <Badge>{state}</Badge>
           </div>
         ))}
       </Card>
-      <Faint>行列表卡片：行自己负责内边距和分隔线，内容按卡片圆角裁切</Faint>
+      <Faint>行列表卡片：行自己负责内边距，divided 在行与行之间画 0.5px 内阴影线，内容按卡片圆角裁切</Faint>
       <Readout>{value}</Readout>
     </Row>
   );
@@ -220,7 +217,7 @@ function CardDemo() {
     <Section
       entry={CARD}
       source="src/components/ui/card.tsx"
-      note="圆角 12（D6）；可点的卡悬停换描边与阴影，不上移（D24）。整张卡可点时用 button 加 cardClass()。选中是中性的描边加底色（D7），不用强调色。"
+      note="圆角 12（D6）；外框是 0.5px 发丝环加 --shadow-card（D5）。可点的卡悬停环加深、换阴影，不上移（D24）。整张卡可点时用 button 加 cardClass()。选中是中性的 1px 环加底色（D7），不用强调色。"
     >
       <CardSample label="默认" />
       <CardSample label="compact" density="compact" />

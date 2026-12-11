@@ -10,6 +10,7 @@ import { Input, SearchInput, Textarea } from '../src/components/ui/input';
 import { Kbd } from '../src/components/ui/kbd';
 import { ListboxOption, Select, useListboxNavigation, type SelectOption } from '../src/components/ui/listbox';
 import { SegmentedControl, type SegmentedOption } from '../src/components/ui/segmented-control';
+import { Popover } from '../src/components/ui/popover';
 import { NumberInput, Stepper } from '../src/components/ui/stepper';
 import { Switch } from '../src/components/ui/switch';
 import { useAppStore } from '../src/store/appStore';
@@ -171,6 +172,55 @@ describe('SegmentedControl 透传与 ref', () => {
     await click(a);
     expect(controlRef.current).toBe(a);
   });
+
+  it('选项可以作拖动源：draggable、dragstart、dragend 写到选项按钮上', async () => {
+    const onDragStart = vi.fn();
+    const onDragEnd = vi.fn();
+    const options: SegmentedOption[] = [
+      { value: 'a', label: 'A', 'data-testid': 'tab-a', draggable: true, onDragStart, onDragEnd },
+      { value: 'b', label: 'B', 'data-testid': 'tab-b' },
+    ];
+    await render(createElement(SegmentedControl, { value: 'a', onChange: () => undefined, options, kind: 'tabs', 'aria-label': 'Tabs' }));
+    const a = $('[data-testid="tab-a"]');
+    expect(a.getAttribute('draggable')).toBe('true');
+    expect($('[data-testid="tab-b"]').hasAttribute('draggable')).toBe(false);
+    await act(async () => {
+      a.dispatchEvent(new Event('dragstart', { bubbles: true }));
+      a.dispatchEvent(new Event('dragend', { bubbles: true }));
+    });
+    expect(onDragStart).toHaveBeenCalledTimes(1);
+    expect(onDragEnd).toHaveBeenCalledTimes(1);
+  });
+
+  it('托盘溢出时竖向滚轮转成横向滚动；没溢出、横向手势和 Ctrl / ⌘ 加滚轮不拦截', async () => {
+    const options: SegmentedOption[] = ['a', 'b', 'c'].map((value) => ({ value, label: value.toUpperCase() }));
+    await render(
+      createElement(SegmentedControl, { value: 'a', onChange: () => undefined, options, 'data-testid': 'tray', 'aria-label': 'Tray' }),
+    );
+    const tray = $('[data-testid="tray"]');
+    let scrollWidth = 200;
+    Object.defineProperty(tray, 'scrollWidth', { configurable: true, get: () => scrollWidth });
+    Object.defineProperty(tray, 'clientWidth', { configurable: true, get: () => 200 });
+    const wheel = (init: WheelEventInit) => {
+      const event = new WheelEvent('wheel', { cancelable: true, ...init });
+      tray.dispatchEvent(event);
+      return event;
+    };
+
+    expect(wheel({ deltaY: 120 }).defaultPrevented).toBe(false);
+    expect(tray.scrollLeft).toBe(0);
+
+    scrollWidth = 600;
+    expect(wheel({ deltaY: 120 }).defaultPrevented).toBe(true);
+    expect(tray.scrollLeft).toBe(120);
+    // 按行滚动：一行折成 16px
+    expect(wheel({ deltaY: 3, deltaMode: 1 }).defaultPrevented).toBe(true);
+    expect(tray.scrollLeft).toBe(168);
+    expect(wheel({ deltaY: 120, ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(wheel({ deltaY: 120, metaKey: true }).defaultPrevented).toBe(false);
+    expect(wheel({ deltaX: 60 }).defaultPrevented).toBe(false);
+    expect(tray.scrollLeft).toBe(168);
+  });
 });
 
 describe('ToggleButton', () => {
@@ -193,6 +243,25 @@ describe('ToggleButton', () => {
 });
 
 describe('Field', () => {
+  it('关联不穿过弹层：字段里的触发键打开的弹层，里面的输入框不拿字段的 id 和说明', async () => {
+    await render(
+      createElement(
+        Field,
+        { label: 'Font', description: 'Used across the app' },
+        createElement(Popover, {
+          'aria-label': 'Fonts',
+          trigger: (props) => createElement('button', { ...props, type: 'button' }, 'Choose'),
+          children: createElement(SearchInput, { 'aria-label': 'Search fonts' }),
+        }),
+      ),
+    );
+    await click($('button'));
+    const search = $<HTMLInputElement>('input[aria-label="Search fonts"]');
+    const label = $<HTMLLabelElement>('label');
+    expect(search.id).not.toBe(label.htmlFor);
+    expect(search.getAttribute('aria-describedby')).toBeNull();
+  });
+
   it('给控件写好 id、aria-describedby；有错误时写 aria-invalid，错误顶替说明', async () => {
     await render(
       createElement(Controlled<string>, {
@@ -259,6 +328,19 @@ describe('Field', () => {
     const toggle = $('[role="switch"]');
     expect((switchLabel as HTMLLabelElement).htmlFor).toBe(toggle.id);
     expect(document.getElementById(toggle.getAttribute('aria-describedby')!)!.textContent).toBe('Runs in the background');
+  });
+
+  it('row 布局的上下排断点默认 26rem，可以用 stackBelow 选宽一档', async () => {
+    await render(
+      createElement('div', null,
+        createElement(Field, { layout: 'row', label: 'Language' }, createElement(Input, null)),
+        createElement(Field, { layout: 'row', label: 'Font', stackBelow: '40rem' }, createElement(Input, null), createElement(Input, null)),
+      ),
+    );
+    const rows = $$('[data-layout="row"]');
+    expect(rows.map((row) => row.dataset.stackBelow)).toEqual(['26rem', '40rem']);
+    // 几个控件放在同一列里，都拿得到 Field 的关联
+    expect(rows[1]!.querySelectorAll('input')).toHaveLength(2);
   });
 });
 
@@ -510,12 +592,12 @@ describe('Select ref、选项说明与 useListboxNavigation', () => {
     expect(second!.querySelector('[data-slot="description"]')).toBeNull();
   });
 
-  it('钩子：可输入的组合框关掉首字母和空格选中，loop 时 ↓ 到底绕回第一项', async () => {
+  it('钩子：可输入的组合框关掉首字母和空格选中，Home、End 留给光标，loop 时 ↓ 到底绕回第一项', async () => {
     const onSelect = vi.fn();
     const items = [{ label: 'Alpha' }, { label: 'Beta', disabled: true }, { label: 'Gamma' }];
     function Combo() {
       const [open, setOpen] = useState(false);
-      const nav = useListboxNavigation({ items, selectedIndex: -1, open, onOpenChange: setOpen, onSelect, loop: true, typeahead: false, selectOnSpace: false });
+      const nav = useListboxNavigation({ items, selectedIndex: -1, open, onOpenChange: setOpen, onSelect, loop: true, editable: true });
       return createElement(
         'div',
         null,
@@ -535,11 +617,33 @@ describe('Select ref、选项说明与 useListboxNavigation', () => {
     expect(input.dataset.active).toBe('2');
     await key(input, 'ArrowDown');
     expect(input.dataset.active).toBe('0');
+    expect((await key(input, 'End')).defaultPrevented).toBe(false);
+    expect((await key(input, 'Home')).defaultPrevented).toBe(false);
+    expect(input.dataset.active).toBe('0');
     await key(input, 'Enter');
     expect(onSelect).toHaveBeenCalledWith(0);
     const escape = await key(input, 'Escape');
     expect(escape.defaultPrevented).toBe(true);
     expect(input.dataset.open).toBe('false');
+  });
+
+  it('钩子：openWhenEmpty 时空列表也能用 ↓ 打开；可输入的框没有高亮项时 Enter 交给调用方，不关弹层', async () => {
+    const onSelect = vi.fn();
+    function Combo({ openWhenEmpty }: { openWhenEmpty: boolean }) {
+      const [open, setOpen] = useState(false);
+      const nav = useListboxNavigation({ items: [], selectedIndex: -1, open, onOpenChange: setOpen, onSelect, editable: true, openWhenEmpty });
+      return createElement('input', { 'data-testid': `combo-${openWhenEmpty}`, 'data-open': open, onKeyDown: nav.onKeyDown });
+    }
+    await render(createElement('div', null, createElement(Combo, { openWhenEmpty: false }), createElement(Combo, { openWhenEmpty: true })));
+    const closedOnly = $<HTMLInputElement>('[data-testid="combo-false"]');
+    await key(closedOnly, 'ArrowDown');
+    expect(closedOnly.dataset.open).toBe('false');
+    const input = $<HTMLInputElement>('[data-testid="combo-true"]');
+    await key(input, 'ArrowDown');
+    expect(input.dataset.open).toBe('true');
+    expect((await key(input, 'Enter')).defaultPrevented).toBe(false);
+    expect(input.dataset.open).toBe('true');
+    expect(onSelect).not.toHaveBeenCalled();
   });
 });
 

@@ -180,7 +180,7 @@ export const PATROLS_EN = {
     'Open a deduplicated Inbox task when new output is detected',
   'patrols.modal.promptLabel': 'Natural-Language Wake Prompt (optional)',
   'patrols.modal.promptPlaceholder':
-    'Concise 1-2 line prompt sent only when new changes are detected...',
+    'Concise 1-2 line prompt sent only when new changes are detected…',
   'patrols.modal.validation.nameRequired': 'Please enter a patrol name.',
   'patrols.modal.validation.commandRequired':
     'Please enter a shell command for this check.',

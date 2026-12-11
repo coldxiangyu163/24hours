@@ -1,14 +1,23 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { RepoConfigTrustSummary } from '@24hours/shared';
 import { translate, useI18n, type Locale } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Banner } from '../ui/notice';
 
-// 标题里的主机名、配置路径：等宽小标签
-const CODE_CHIP_CLASS =
-  'font-mono-code rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-11 font-normal';
+/**
+ * 标题里的主机名、配置路径：中性徽标加等宽字。和新建工作区里推荐的验证命令同一种写法，
+ * 短标签一律用 Badge，不另做一种小标签；路径太长时在徽标里截断。
+ */
+export function CodeChip({ children }: { children: ReactNode }) {
+  return (
+    <Badge className="mx-0.5 max-w-full align-middle font-mono-code">
+      <code className="truncate">{children}</code>
+    </Badge>
+  );
+}
 
 export function formatPausedRepoConfigFields(
   summary: RepoConfigTrustSummary,
@@ -72,7 +81,7 @@ export function InsecureNetworkBanner() {
       title={
         <>
           {t('banners.insecureTitlePrefix')}
-          <code className={CODE_CHIP_CLASS}>{host}</code>
+          <CodeChip>{host}</CodeChip>
           {t('banners.insecureTitleMiddle')}
           <code className="font-mono-code text-11">TWENTYFOUR_AUTH_TOKEN</code>
           {t('banners.insecureTitleSuffix')}
@@ -127,7 +136,7 @@ export function UntrustedRepoConfigBanner() {
       title={
         <>
           {t('banners.untrustedTitlePrefix')}
-          <code className={CODE_CHIP_CLASS}>{summary.sourcePath || '.24hours/workspace.json'}</code>
+          <CodeChip>{summary.sourcePath || '.24hours/workspace.json'}</CodeChip>
         </>
       }
       action={

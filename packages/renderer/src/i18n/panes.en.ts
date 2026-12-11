@@ -92,7 +92,7 @@ export const PANES_EN = {
   'panes.tab.unseenDoneTitle': 'Has unseen completed pane',
 
   // TerminalView — Search bar & scroll overlay
-  'panes.terminal.searchPlaceholder': 'Search terminal...',
+  'panes.terminal.searchPlaceholder': 'Search terminal…',
   'panes.terminal.matchCountTitle': 'Matches: {label}',
   'panes.terminal.caseSensitiveTitle': 'Toggle case sensitivity',
   'panes.terminal.prevMatchTitle': 'Previous match (Shift+Enter)',
@@ -106,7 +106,6 @@ export const PANES_EN = {
   'panes.handoff.activity': 'Activity',
   'panes.handoff.activityTitle': 'Activity',
   'panes.handoff.activityToggleTitle': 'View live handoff activity',
-  'panes.handoff.closeActivityTitle': 'Close activity (Esc)',
   'panes.handoff.activityEmpty':
     'No pane handoffs yet. Messages sent via UI or `24h handoff` appear live here.',
   'panes.handoff.showingCount': 'Showing {shown} of {total}',

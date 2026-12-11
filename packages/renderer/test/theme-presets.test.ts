@@ -293,7 +293,7 @@ describe('shell and terminal presets', () => {
     expect(html).toContain("'dark': ['dark', '#121316']");
 
     const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
-    expect(css).toContain('var(--status-working, #10b981)');
+    expect(css).not.toContain('--status-working');
     expect(css).not.toContain('rgba(16, 185, 129');
   });
 });

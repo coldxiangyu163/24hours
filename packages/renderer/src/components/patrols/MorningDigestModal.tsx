@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, FileText, Loader2, RotateCw, Send } from 'lucide-react';
 import {
   DEFAULT_DIGEST_SINCE_HOURS,
-  type AlertSeverity,
   type SendWorkspaceDigestResponse,
   type WorkspaceConfig,
   type WorkspaceDigest,
@@ -10,8 +9,9 @@ import {
 import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { ALERT_SEVERITY_TONE } from '../../utils/format';
 import { CopyButton } from '../common/CopyButton';
-import { Badge, type BadgeTone } from '../ui/badge';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Dialog, DialogBody, DialogHeader } from '../ui/dialog';
 import { Notice } from '../ui/notice';
@@ -21,14 +21,6 @@ import { Spinner } from '../ui/spinner';
 import { Tooltip } from '../ui/tooltip';
 
 const DIGEST_WINDOW_OPTIONS = [6, 12, 24, 72] as const;
-
-// 告警级别只映射到状态色，不另配颜色
-const SEVERITY_TONE: Record<AlertSeverity, BadgeTone> = {
-  info: 'info',
-  warning: 'warn',
-  error: 'danger',
-  critical: 'danger',
-};
 
 interface MorningDigestModalProps {
   open: boolean;
@@ -53,6 +45,8 @@ export function MorningDigestModal({
   const [sending, setSending] = useState(false);
   const [lastSendResult, setLastSendResult] = useState<SendWorkspaceDigestResponse | null>(null);
   const reqIdRef = useRef(0);
+  // 打开时焦点落在关闭键：摘要是只读内容，先给用户一个能直接关掉的落点
+  const closeRef = useRef<HTMLButtonElement>(null);
 
   const fetchDigest = useCallback(
     async (hours: number) => {
@@ -132,9 +126,13 @@ export function MorningDigestModal({
       size="lg"
       onClose={onClose}
       closeDisabled={sending}
+      initialFocusRef={closeRef}
       testId="morning-digest-modal"
     >
-      <DialogHeader icon={<FileText aria-hidden="true" className="size-4 shrink-0 text-[var(--text-muted)]" />}>
+      <DialogHeader
+        closeRef={closeRef}
+        icon={<FileText aria-hidden="true" className="size-4 shrink-0 text-[var(--text-muted)]" />}
+      >
         {t('patrols.digest.title')}
       </DialogHeader>
 
@@ -397,7 +395,7 @@ export function MorningDigestModal({
                     {digest.unacknowledgedAlerts.map((alert) => (
                       <li key={alert.id} className="px-3 py-2 text-12">
                         <div className="flex items-center gap-1.5">
-                          <Badge tone={SEVERITY_TONE[alert.severity]}>{alert.severity}</Badge>
+                          <Badge tone={ALERT_SEVERITY_TONE[alert.severity]}>{alert.severity}</Badge>
                           <span className="font-medium text-[var(--text-primary)]">{alert.title}</span>
                         </div>
                         {alert.message && (

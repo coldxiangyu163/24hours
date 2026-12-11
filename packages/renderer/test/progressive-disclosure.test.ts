@@ -521,6 +521,75 @@ describe('TopBar view-scoped denoise & CommandPalette workspace navigation (#83)
     expect(squadMenu()).toBeNull();
   });
 
+  it('视图页签是一组 tab（看板也在里面）：拖动页签排序，双击分组页签改名，按 Enter 提交后焦点回到页签', async () => {
+    const base = makeWorkspace('ws-a');
+    const ws: WorkspaceConfig = {
+      ...base,
+      panes: base.panes.map((pane) => (pane.role === 'review' ? pane : { ...pane, tab: 'Main' })),
+    };
+    const reorderWorkspaceTabs = vi.fn();
+    const batchUpdatePaneTabs = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      workspaces: [ws],
+      activeView: 'panes',
+      splitComparePaneId: null,
+      panes: [],
+      tasks: [],
+      handoffs: [],
+      reorderWorkspaceTabs,
+      batchUpdatePaneTabs,
+    });
+    await act(async () => {
+      root.render(
+        createElement(TopBar, { onQuickNewTask: () => {}, onOpenCommandPalette: () => {}, onOpenMobileNav: () => {} }),
+      );
+    });
+
+    const strip = byId('top-pane-pills');
+    expect(strip.getAttribute('role')).toBe('tablist');
+    const tabs = Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]'));
+    expect(tabs.map((tab) => tab.dataset.testid)).toEqual(['workspace-tab-group:Main', 'pane-pill-ws-a-review', 'topbar-tab-board']);
+    const [groupTab, reviewTab, boardTab] = tabs as [HTMLElement, HTMLElement, HTMLElement];
+    expect(groupTab.getAttribute('aria-selected')).toBe('true');
+    expect(reviewTab.getAttribute('draggable')).toBe('true');
+    expect(boardTab.hasAttribute('draggable')).toBe(false);
+
+    await click(boardTab);
+    expect(useAppStore.getState().activeView).toBe('board');
+    expect(boardTab.getAttribute('aria-selected')).toBe('true');
+    expect(groupTab.getAttribute('aria-selected')).toBe('false');
+
+    // 把评审页签拖到分组页签上
+    await act(async () => reviewTab.dispatchEvent(new Event('dragstart', { bubbles: true })));
+    await act(async () => {
+      groupTab.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }));
+      groupTab.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+    });
+    expect(reorderWorkspaceTabs).toHaveBeenCalledWith('pane:ws-a-review', 'group:Main');
+
+    // 双击分组页签：改名框盖在页签上并获得焦点；Enter 提交，焦点回到页签
+    await act(async () => groupTab.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+    const input = container.querySelector<HTMLInputElement>(
+      `input[aria-label="${translate('en', 'topbar.renameTabAria', { name: 'Main' })}"]`,
+    )!;
+    expect(input).not.toBeNull();
+    expect(document.activeElement).toBe(input);
+    await fill(input, 'Lead');
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('input[type="text"]')).toBeNull();
+    expect(batchUpdatePaneTabs).toHaveBeenCalledTimes(1);
+    expect(batchUpdatePaneTabs.mock.calls[0]![0]).toEqual([
+      { paneId: 'ws-a-dev', tab: 'Lead' },
+      { paneId: 'ws-a-advisor', tab: 'Lead' },
+    ]);
+    expect(document.activeElement).toBe(byId('workspace-tab-group:Main'));
+  });
+
   it('switches workspace via CommandPalette using navigateToWorkspace and enters panes view', async () => {
     const wsA = makeWorkspace('ws-a');
     const wsB = makeWorkspace('ws-b');
@@ -619,10 +688,12 @@ describe('QuickHandoffBar exception-first ordering & activity disclosure (#83)',
     expect(timeline()).toBeTruthy();
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
 
-    // Count drops to 0 while expanded -> the timeline closes together with its toggle (no orphaned popup)
+    // Count drops to 0 while expanded -> toggle stays visible so user can close it, then hides once closed
     await act(async () => {
       useAppStore.setState({ handoffs: [], handoffsTotal: 0 });
     });
+    expect(byId('toggle-handoff-timeline')).toBeTruthy();
+    await click(byId('toggle-handoff-timeline'));
     expect(timeline()).toBeNull();
     expect(query('toggle-handoff-timeline')).toBeNull();
 

@@ -16,6 +16,7 @@ import { CliBrandIcon, resolveSkillBrandId } from '../common/CliBrandIcon';
 import { CopyButton, CopyablePath } from '../common/CopyButton';
 import { Badge, StatusDot } from '../ui/badge';
 import { Button } from '../ui/button';
+import { Card, dividedClass } from '../ui/card';
 import { Notice } from '../ui/notice';
 import { SectionLabel } from '../ui/page-header';
 import { Spinner } from '../ui/spinner';
@@ -278,7 +279,7 @@ export function CliInstallCard() {
       </div>
 
       {/* Main card surface */}
-      <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <Card padding="none" divided>
         {/* Initial loading or error */}
         {!status && loading && (
           <div
@@ -523,7 +524,8 @@ export function CliInstallCard() {
                 </Button>
               </div>
 
-              <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30">
+              {/* 卡里的子列表不再套框：行贴着本行的左右边，只用分隔线隔开 */}
+              <div className={dividedClass}>
                 {status.skills.map((skill, idx) => {
                   const tone = getStatusTone(skill.status);
                   const rowKey = `skill-${idx}`;
@@ -539,7 +541,7 @@ export function CliInstallCard() {
                       key={skill.target}
                       data-testid={`cli-install-skill-row-${idx}`}
                       data-status={skill.status}
-                      className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2"
+                      className="flex flex-wrap items-center justify-between gap-2.5 py-2"
                     >
                       <div className="flex min-w-0 flex-1 items-center gap-2.5">
                         <CliBrandIcon
@@ -606,7 +608,7 @@ export function CliInstallCard() {
                 <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
-                      <span className="w-9 shrink-0 text-11 font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                      <span className="w-9 shrink-0 text-11 font-medium text-[var(--text-muted)]">
                         {t('settings.cliInstall.cmdCliLabel')}
                       </span>
                       <code
@@ -646,7 +648,7 @@ export function CliInstallCard() {
                 <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
-                      <span className="w-9 shrink-0 text-11 font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                      <span className="w-9 shrink-0 text-11 font-medium text-[var(--text-muted)]">
                         {t('settings.cliInstall.cmdSkillLabel')}
                       </span>
                       <code
@@ -689,7 +691,7 @@ export function CliInstallCard() {
                       <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
                         <span
                           data-testid="cli-install-cmd-path-label"
-                          className="shrink-0 text-11 font-medium uppercase tracking-wider text-[var(--warn-fg)]"
+                          className="shrink-0 text-11 font-medium text-[var(--warn-fg)]"
                         >
                           {status.platform === 'win32'
                             ? t('settings.cliInstall.cmdPathPowerShellLabel')
@@ -733,7 +735,7 @@ export function CliInstallCard() {
             </div>
           </>
         )}
-      </div>
+      </Card>
     </div>
   );
 }

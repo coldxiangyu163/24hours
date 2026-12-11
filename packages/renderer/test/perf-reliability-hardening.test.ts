@@ -197,12 +197,15 @@ describe('Task #104 Renderer performance & lifecycle hardening', () => {
             onNewTask: () => {},
             onNewPatrol: () => {},
           }),
+          // 告警弹层贴着侧栏的铃铛摆放，没有铃铛就没有锚点
+          createElement('button', { type: 'button', 'data-testid': 'alerts-button' }),
           createElement(AlertsPopover),
         ),
       );
     });
     expect(host!.querySelector('[data-testid="command-palette"]')).toBeNull();
-    expect(host!.querySelector('[data-testid="alerts-popover"]')).toBeNull();
+    // 弹层挂在 body 上
+    expect(document.querySelector('[data-testid="alerts-popover"]')).toBeNull();
 
     await act(async () => {
       useAppStore.setState({ alertsPopoverOpen: true });
@@ -216,12 +219,14 @@ describe('Task #104 Renderer performance & lifecycle hardening', () => {
             onNewTask: () => {},
             onNewPatrol: () => {},
           }),
+          // 告警弹层贴着侧栏的铃铛摆放，没有铃铛就没有锚点
+          createElement('button', { type: 'button', 'data-testid': 'alerts-button' }),
           createElement(AlertsPopover),
         ),
       );
     });
     expect(host!.querySelector('[data-testid="command-palette"]')).not.toBeNull();
-    expect(host!.querySelector('[data-testid="alerts-popover"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="alerts-popover"]')).not.toBeNull();
   });
 
   it('appStore cleans workspaceTabOrder on removeWorkspace, deduplicates concurrent loadMoreHandoffs, and clears toast timers on dismissToast', async () => {

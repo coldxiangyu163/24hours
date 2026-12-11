@@ -32,11 +32,7 @@ export interface DetectedAdapter extends CliAdapterPreset {
 export interface AdapterBadge {
   id: 'hooks' | 'resume' | 'osc' | 'readOnly';
   label: string;
-  className: string;
 }
-
-const MONOCHROME_BADGE_CLASS =
-  'border bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
 
 /**
  * Returns capability badges that genuinely belong to an individual CLI adapter.
@@ -52,28 +48,24 @@ export function getAdapterBadges(
     badges.push({
       id: 'hooks',
       label: translate(locale, 'fmt.adapterBadge.hooks'),
-      className: MONOCHROME_BADGE_CLASS,
     });
   }
   if (adapter.capabilities.resume) {
     badges.push({
       id: 'resume',
       label: translate(locale, 'fmt.adapterBadge.resume'),
-      className: MONOCHROME_BADGE_CLASS,
     });
   }
   if (adapter.capabilities.osc) {
     badges.push({
       id: 'osc',
       label: translate(locale, 'fmt.adapterBadge.osc'),
-      className: MONOCHROME_BADGE_CLASS,
     });
   }
   if (adapter.capabilities.readOnly) {
     badges.push({
       id: 'readOnly',
       label: translate(locale, 'fmt.adapterBadge.readOnly'),
-      className: MONOCHROME_BADGE_CLASS,
     });
   }
   return badges;
@@ -149,23 +141,18 @@ export function normalizeAdapters(rawResponse: unknown): DetectedAdapter[] {
   });
 }
 
-const ROLE_BADGE_CLASS =
-  'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
-
 // 角色是类别，不配颜色（D19）：页面用默认 neutral 的 Badge 显示 shortLabel
 export const ROLE_META: Record<
   PaneRole,
   {
     label: string;
     shortLabel: string;
-    /** @deprecated 临时：页面迁到 neutral 的 Badge 后删掉 */
-    badgeClass: string;
   }
 > = {
-  dev: { label: 'Dev', shortLabel: 'DEV', badgeClass: ROLE_BADGE_CLASS },
-  review: { label: 'Review', shortLabel: 'REV', badgeClass: ROLE_BADGE_CLASS },
-  advisor: { label: 'Advisor', shortLabel: 'ADV', badgeClass: ROLE_BADGE_CLASS },
-  custom: { label: 'Custom', shortLabel: 'AUX', badgeClass: ROLE_BADGE_CLASS },
+  dev: { label: 'Dev', shortLabel: 'DEV' },
+  review: { label: 'Review', shortLabel: 'REV' },
+  advisor: { label: 'Advisor', shortLabel: 'ADV' },
+  custom: { label: 'Custom', shortLabel: 'AUX' },
 };
 
 // 窗格状态的配色只在这里定：tone、pulse 直接给 StatusDot（<StatusDot tone={meta.tone} pulse={meta.pulse} />）。
@@ -176,50 +163,34 @@ export const PANE_STATUS_META: Record<
     label: string;
     tone: StatusDotTone;
     pulse?: boolean;
-    /** @deprecated 临时：页面迁到 StatusDot 后删掉 */
-    dotClass: string;
-    /** @deprecated 临时：页面迁到 tone 后删掉 */
-    textClass: string;
   }
 > = {
   working: {
     label: 'Working',
     tone: 'ok',
     pulse: true,
-    dotClass: 'bg-emerald-500 status-pulse-working',
-    textClass: 'text-emerald-700 dark:text-emerald-400',
   },
   idle: {
     label: 'Idle',
     tone: 'neutral',
-    dotClass: 'bg-zinc-400 dark:bg-zinc-500',
-    textClass: 'text-[var(--text-muted)]',
   },
   waiting_input: {
     label: 'Waiting Input',
     tone: 'warn',
     pulse: true,
-    dotClass: 'bg-amber-500 animate-pulse',
-    textClass: 'text-amber-600 dark:text-amber-400',
   },
   blocked: {
     label: 'Blocked',
     tone: 'danger',
     pulse: true,
-    dotClass: 'bg-rose-500 animate-pulse',
-    textClass: 'text-rose-600 dark:text-rose-400',
   },
   done: {
     label: 'Done',
     tone: 'ok',
-    dotClass: 'bg-emerald-500/70',
-    textClass: 'text-[var(--text-secondary)]',
   },
   exited: {
     label: 'Exited',
     tone: 'neutral',
-    dotClass: 'border border-zinc-400 dark:border-zinc-500 bg-transparent',
-    textClass: 'text-[var(--text-muted)]',
   },
 };
 
@@ -239,6 +210,15 @@ export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   done: 'Done',
 };
 
+/** 任务状态圆点的 tone（给 StatusDot）：收件箱没有状态色，进行中 info，评审中 warn，可合并与已完成 ok。 */
+export const TASK_STATUS_TONE: Record<TaskStatus, StatusDotTone> = {
+  inbox: 'neutral',
+  active: 'info',
+  review: 'warn',
+  ready: 'ok',
+  done: 'ok',
+};
+
 export const HANDOFF_KIND_LABELS: Record<HandoffKind, string> = {
   assign: 'Assign',
   review_request: 'Review Req',
@@ -252,42 +232,13 @@ export const HANDOFF_KIND_LABELS: Record<HandoffKind, string> = {
 };
 
 // 交接的投递状态：tone 给 Badge（<Badge tone={meta.tone}>）。只有被草稿保护拦住和投递失败是要人留意的状态
-export const HANDOFF_DELIVERY_META: Record<
-  HandoffDeliveryStatus,
-  {
-    label: string;
-    tone: StatusDotTone;
-    /** @deprecated 临时：页面迁到 Badge 后删掉 */
-    className: string;
-  }
-> = {
-  queued: { label: 'Queued', tone: 'neutral', className: MONOCHROME_BADGE_CLASS },
-  waiting_draft_shield: {
-    label: 'Draft Shield',
-    tone: 'warn',
-    className: 'border bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
-  },
-  waiting_idle: {
-    label: 'Waiting Idle',
-    tone: 'neutral',
-    className: MONOCHROME_BADGE_CLASS,
-  },
-  delivered: {
-    label: 'Delivered',
-    tone: 'neutral',
-    className: MONOCHROME_BADGE_CLASS,
-  },
-  failed: {
-    label: 'Failed',
-    tone: 'danger',
-    className: 'border bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
-  },
-  cancelled: {
-    label: 'Cancelled',
-    tone: 'neutral',
-    className:
-      'border bg-[var(--bg-elevated)] text-[var(--text-muted)] border-[var(--border-subtle)]',
-  },
+export const HANDOFF_DELIVERY_META: Record<HandoffDeliveryStatus, { label: string; tone: StatusDotTone }> = {
+  queued: { label: 'Queued', tone: 'neutral' },
+  waiting_draft_shield: { label: 'Draft Shield', tone: 'warn' },
+  waiting_idle: { label: 'Waiting Idle', tone: 'neutral' },
+  delivered: { label: 'Delivered', tone: 'neutral' },
+  failed: { label: 'Failed', tone: 'danger' },
+  cancelled: { label: 'Cancelled', tone: 'neutral' },
 };
 
 export const PATROL_KIND_LABELS: Record<PatrolKind, string> = {
@@ -420,6 +371,27 @@ export function getPatrolKindLabel(kind: PatrolKind, locale: Locale = 'en'): str
 }
 
 /** 巡检最近一次结果的文案与 tone（给 Badge 或 StatusDot）；还没运行过和跳过的没有状态色。 */
+/** 巡检结果的 tone：静默是正常，已触发要留意，异常是错误；跳过和未运行没有状态色。 */
+export function getPatrolOutcomeTone(outcome?: PatrolOutcome | string): StatusDotTone {
+  switch (outcome) {
+    case 'quiet':
+      return 'ok';
+    case 'triggered':
+      return 'warn';
+    case 'error':
+      return 'danger';
+    default:
+      return 'neutral';
+  }
+}
+
+const PATROL_OUTCOME_KEYS: Record<PatrolOutcome, TranslationKey> = {
+  quiet: 'fmt.patrolOutcome.quiet',
+  triggered: 'fmt.patrolOutcome.triggered',
+  error: 'fmt.patrolOutcome.error',
+  skipped: 'fmt.patrolOutcome.skipped',
+};
+
 export function getPatrolOutcomeMeta(
   outcome?: PatrolOutcome | string,
   locale: Locale = 'en',
@@ -427,18 +399,11 @@ export function getPatrolOutcomeMeta(
   label: string;
   tone: StatusDotTone;
 } {
-  switch (outcome) {
-    case 'quiet':
-      return { label: translate(locale, 'fmt.patrolOutcome.quiet'), tone: 'ok' };
-    case 'triggered':
-      return { label: translate(locale, 'fmt.patrolOutcome.triggered'), tone: 'warn' };
-    case 'error':
-      return { label: translate(locale, 'fmt.patrolOutcome.error'), tone: 'danger' };
-    case 'skipped':
-      return { label: translate(locale, 'fmt.patrolOutcome.skipped'), tone: 'neutral' };
-    default:
-      return { label: translate(locale, 'fmt.patrolOutcome.never'), tone: 'neutral' };
-  }
+  const key = outcome ? PATROL_OUTCOME_KEYS[outcome as PatrolOutcome] : undefined;
+  return {
+    label: translate(locale, key ?? 'fmt.patrolOutcome.never'),
+    tone: getPatrolOutcomeTone(outcome),
+  };
 }
 
 /** 告警级别对应的状态色；error 和 critical 同为 danger，级别靠文字区分。 */

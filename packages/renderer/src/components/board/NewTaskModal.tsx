@@ -449,8 +449,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                   id="new-task-description"
                   label={t('board.newTaskModal.descAria')}
                   description={t('board.newTaskModal.descHint')}
-                  // 临时：Field 的错误文字不播报，这里包一层 role="alert"，提交后出现的错误才能读出
-                  error={missingContent ? <span role="alert">{t('board.newTaskModal.emptyContent')}</span> : undefined}
+                  error={missingContent ? t('board.newTaskModal.emptyContent') : undefined}
                 >
                   <Textarea
                     ref={descriptionInput}
@@ -574,36 +573,25 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                         options={TASK_PRIORITIES.map((value) => ({ value, label: getPriorityLabel(value, locale) }))}
                       />
 
-                      {/* 临时：Input 没有前置图标位，标签与分支两个带图标的输入框先保持原写法 */}
-                      <div className="relative flex items-center">
-                        <Tag
-                          aria-hidden="true"
-                          className="pointer-events-none absolute left-2 size-3 text-[var(--text-faint)]"
-                        />
-                        <input
-                          type="text"
-                          value={labelsInput}
-                          onChange={(e) => setLabelsInput(e.target.value)}
-                          placeholder={t('board.newTaskModal.labelsPlaceholder')}
-                          aria-label={t('board.field.labels')}
-                          className="focus-ring-inset h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-12 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
-                        />
-                      </div>
+                      <Input
+                        type="text"
+                        leading={<Tag aria-hidden="true" />}
+                        value={labelsInput}
+                        onChange={(e) => setLabelsInput(e.target.value)}
+                        placeholder={t('board.newTaskModal.labelsPlaceholder')}
+                        aria-label={t('board.field.labels')}
+                        className="w-32"
+                      />
 
-                      <div className="relative flex min-w-0 flex-[1_1_9.25rem] items-center">
-                        <GitBranch
-                          aria-hidden="true"
-                          className="pointer-events-none absolute left-2 size-3 text-[var(--text-faint)]"
-                        />
-                        <input
-                          type="text"
-                          value={branchName}
-                          onChange={(e) => setBranchName(e.target.value)}
-                          placeholder={t('board.newTaskModal.branchPlaceholder')}
-                          aria-label={t('board.newTaskModal.branchAria')}
-                          className="focus-ring-inset font-mono-code h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 pl-6 pr-2 text-12 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent-fg)]"
-                        />
-                      </div>
+                      <Input
+                        type="text"
+                        leading={<GitBranch aria-hidden="true" />}
+                        value={branchName}
+                        onChange={(e) => setBranchName(e.target.value)}
+                        placeholder={t('board.newTaskModal.branchPlaceholder')}
+                        aria-label={t('board.newTaskModal.branchAria')}
+                        className="min-w-0 flex-[1_1_9.25rem] font-mono-code"
+                      />
 
                       {(workspaces.length >= 2 || !selectedWorkspace) && (
                         <Select

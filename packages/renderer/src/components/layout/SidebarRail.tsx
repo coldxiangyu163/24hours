@@ -41,7 +41,7 @@ import { useI18n } from '../../i18n';
 import { useAppStore, getGlobalUnackedAlertCount } from '../../store/appStore';
 import { formatCompactDuration, getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
 import { detectRendererPlatform } from '../../utils/platform';
-import { isImeComposingEvent } from '../../utils/shortcuts';
+import { formatAltArrowShortcut, isImeComposingEvent } from '../../utils/shortcuts';
 import {
   getWindowControlsOverlay,
   hasWindowsLeftOverlay,
@@ -49,10 +49,11 @@ import {
   resolveWindowTitleBarLayout,
 } from '../../utils/windowChrome';
 import { BrandIcon } from '../common/BrandIcon';
-import { CountBadge } from '../ui/badge';
-import type { StatusTone } from '../ui/tone';
+import { CountBadge, StatusDot } from '../ui/badge';
+import { TONE_TEXT_CLASS, type StatusTone } from '../ui/tone';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { ListRow, listRowClass } from '../ui/list-row';
 import { Menu, MenuItem, MenuSeparator } from '../ui/menu';
 import { SectionLabel } from '../ui/page-header';
 import { Tooltip } from '../ui/tooltip';
@@ -108,11 +109,11 @@ type WorkspaceAggregateStatus = 'blocked' | 'waiting_input' | 'working';
 
 type WorkspaceStatus = WorkspaceAggregateStatus | 'ready';
 
-// 形状区分状态（菱形、空心圈、实心点、方块），颜色取状态令牌的圆点色
+// 形状区分状态（菱形、空心圈、实心点、方块），颜色取状态令牌的圆点色；运行中的呼吸动画和 StatusDot 同一个
 const WORKSPACE_STATUS_CLASSES: Record<WorkspaceStatus, string> = {
   blocked: 'rotate-45 rounded-[1px] bg-[var(--danger-dot)]',
   waiting_input: 'rounded-full border-2 border-[var(--warn-dot)] before:absolute before:inset-0 before:rounded-full before:bg-[var(--warn-bg)] before:animate-pulse',
-  working: 'rounded-full bg-[var(--ok-dot)] status-pulse-working',
+  working: 'rounded-full bg-[var(--ok-dot)] [--status-dot:var(--ok-dot)] ui-status-dot-pulse',
   ready: 'rounded-[2px] bg-[var(--ok-dot)]',
 };
 
@@ -165,10 +166,10 @@ const AGENT_STATUS_TONE: Partial<Record<PaneStatus, StatusTone>> = {
   working: 'ok',
 };
 // 要人处理的（阻塞、等待输入）加粗
-const AGENT_STATUS_TEXT: Partial<Record<StatusTone, string>> = {
-  danger: 'font-semibold text-[var(--danger-fg)]',
-  warn: 'font-semibold text-[var(--warn-fg)]',
-  ok: 'font-medium text-[var(--ok-fg)]',
+const AGENT_STATUS_WEIGHT: Partial<Record<StatusTone, string>> = {
+  danger: 'font-semibold',
+  warn: 'font-semibold',
+  ok: 'font-medium',
 };
 
 const EXPANDED_WORKSPACES_KEY = '24hours:sidebarExpandedWorkspaces';
@@ -189,37 +190,15 @@ function resolveWorkspaceDropEdge(clientY: number, groupElement: HTMLElement): W
   return clientY < rect.top + rect.height / 2 ? 'before' : 'after';
 }
 
-// 侧栏文字照 AffectUI App Shell：导航项 13/20，30 高的行里上下居中；状态、计数这类补充信息 12 号界面字体加等宽数字，
-// 中文状态不用等宽字体（等宽字体没有汉字，会回退成更小的苹方）。
-const SIDEBAR_FOOTER_ITEM_BASE =
-  'group focus-ring-inset relative w-full cursor-pointer items-center rounded-md text-13 transition-colors';
-const SIDEBAR_FOOTER_EXPANDED_CLASS =
-  `${SIDEBAR_FOOTER_ITEM_BASE} flex min-h-[44px] justify-between gap-2 px-2 md:min-h-[30px] md:pointer-coarse:min-h-[44px]`;
-const SIDEBAR_FOOTER_COLLAPSED_CLASS =
-  `${SIDEBAR_FOOTER_ITEM_BASE} flex h-[44px] justify-center px-0 md:h-[30px] md:pointer-coarse:h-[44px]`;
-const SIDEBAR_FOOTER_ACTIVE_SURFACE =
-  'bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)]';
-const SIDEBAR_FOOTER_INACTIVE_SURFACE =
-  'text-[var(--text-primary)]/85 hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]';
+// 侧栏的导航行都是 ListRow 的 compact 档：28 高、触屏 44，选中是中性的选中底（D7）。
+// 状态、计数这类补充信息 12 号界面字体加等宽数字，中文状态不用等宽字体（等宽字体没有汉字，会回退成更小的苹方）。
+// group 给行里的图标跟着悬停变色
+const NAV_ROW_EXPANDED = 'group relative justify-between';
+const NAV_ROW_COLLAPSED = 'group relative justify-center';
 
-const WORKSPACE_AVATAR_TONES = [
-  'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300',
-  'bg-sky-500/12 text-sky-700 dark:bg-sky-400/14 dark:text-sky-300',
-  'bg-amber-500/12 text-amber-800 dark:bg-amber-300/14 dark:text-amber-200',
-  'bg-violet-500/12 text-violet-700 dark:bg-violet-400/14 dark:text-violet-300',
-  'bg-zinc-500/12 text-zinc-700 dark:bg-zinc-400/14 dark:text-zinc-300',
-] as const;
-
-const WORKSPACE_MONOGRAM_BASE_CLASS =
-  'flex size-[18px] shrink-0 items-center justify-center rounded-[5px] text-11 font-semibold';
-
-function getWorkspaceAvatarTone(workspaceId: string): string {
-  let hash = 0;
-  for (let i = 0; i < workspaceId.length; i += 1) {
-    hash = (hash * 31 + workspaceId.charCodeAt(i)) >>> 0;
-  }
-  return WORKSPACE_AVATAR_TONES[hash % WORKSPACE_AVATAR_TONES.length]!;
-}
+// 工作区头像只用来认名字，不是状态，用中性的底和次要文字色，不按工作区分颜色（D19）；不加描边
+const WORKSPACE_MONOGRAM_CLASS =
+  'flex size-[18px] shrink-0 items-center justify-center rounded-[5px] bg-[var(--bg-elevated)] text-11 font-semibold text-[var(--text-secondary)]';
 
 function getWorkspaceInitial(name: string): string {
   const trimmed = name.trim();
@@ -1051,8 +1030,8 @@ export function SidebarRail({
           : ''
       }${t('settings.workspaces.deleteDialogDesc', { name: pendingDeleteWorkspace.name })}`
     : '';
-  const moveUpShortcutLabel = platform === 'darwin' ? '⌥↑' : 'Alt+↑';
-  const moveDownShortcutLabel = platform === 'darwin' ? '⌥↓' : 'Alt+↓';
+  const moveUpShortcut = formatAltArrowShortcut('up', platform);
+  const moveDownShortcut = formatAltArrowShortcut('down', platform);
 
   return (
     <>
@@ -1301,11 +1280,8 @@ export function SidebarRail({
                 isExpanded &&
                 activeView === 'panes' &&
                 agents.some((agent) => agent.paneId === focusedPaneId);
-              const expandedRowSurfaceClass = isSelected
-                ? hasFocusedChildInView
-                  ? 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/55'
-                  : 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/55 hover:text-[var(--text-primary)]';
+              // 选中的工作区里聚焦着某个窗格时，选中底让给那个窗格的行
+              const rowSelected = isSelected && !hasFocusedChildInView;
               const handleSelectWorkspace = () => {
                 if (draggingWorkspaceIdRef.current || suppressClickAfterDragRef.current) {
                   return;
@@ -1399,6 +1375,8 @@ export function SidebarRail({
                     data-testid={`workspace-row-${ws.id}`}
                     draggable={canDragWorkspace}
                     data-dragging={isDraggingRow ? 'true' : undefined}
+                    data-density={!effectiveCollapsed && !isRenaming ? 'compact' : undefined}
+                    data-selected={!effectiveCollapsed && !isRenaming && rowSelected ? 'true' : undefined}
                     onDragStart={(e: ReactDragEvent<HTMLDivElement>) => {
                       if (!canDragWorkspace) {
                         e.preventDefault();
@@ -1421,9 +1399,13 @@ export function SidebarRail({
                     onDragEnd={() => {
                       clearWorkspaceDragState(true);
                     }}
+                    // 展开的侧栏里整行是导航行的外观，行里的按钮用 ::after 撑满整行接点击
                     className={`${
                       !effectiveCollapsed && !isRenaming
-                        ? `sidebar-workspace-row group/ws mac-titlebar-no-drag win-titlebar-no-drag relative flex min-h-[44px] items-center rounded-md px-2 transition-[background-color,color,opacity] duration-150 md:min-h-[30px] pointer-coarse:pr-1 md:pointer-coarse:min-h-[44px] ${expandedRowSurfaceClass}`
+                        ? listRowClass(
+                            { density: 'compact', selected: rowSelected },
+                            'sidebar-workspace-row group/ws mac-titlebar-no-drag win-titlebar-no-drag relative pointer-coarse:pr-1',
+                          )
                         : 'mac-titlebar-no-drag win-titlebar-no-drag relative flex items-stretch gap-0.5 transition-opacity duration-150'
                     }${isDraggingRow ? ' opacity-50' : ''}`}
                   >
@@ -1478,23 +1460,16 @@ export function SidebarRail({
                       </form>
                     ) : effectiveCollapsed ? (
                       <Tooltip content={<span className="whitespace-pre-line">{tooltip}</span>}>
-                      <button
-                        type="button"
+                      <ListRow
+                        density="compact"
+                        selected={isSelected}
                         data-testid={`workspace-option-${ws.id}`}
-                        aria-current={isSelected || undefined}
                         aria-label={workspaceLabel}
                         onClick={handleSelectWorkspace}
                         onKeyDown={(e) => handleWorkspaceOptionKeyDown(e, ws.id, idx, false)}
-                        className={`relative flex h-11 w-full cursor-pointer items-center justify-center rounded-md text-left transition-colors md:h-8 md:pointer-coarse:h-11 ${
-                          isSelected
-                            ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/55 hover:text-[var(--text-primary)]'
-                        }`}
+                        className="relative justify-center"
                       >
-                        <span
-                          data-workspace-monogram=""
-                          className={`relative ${WORKSPACE_MONOGRAM_BASE_CLASS} ${getWorkspaceAvatarTone(ws.id)}`}
-                        >
+                        <span data-workspace-monogram="" className={`relative ${WORKSPACE_MONOGRAM_CLASS}`}>
                           {getWorkspaceInitial(ws.name)}
                           {(aggregate || readyCount > 0) && (
                             <WorkspaceStatusIndicator
@@ -1504,7 +1479,7 @@ export function SidebarRail({
                             />
                           )}
                         </span>
-                      </button>
+                      </ListRow>
                       </Tooltip>
                     ) : (
                       <>
@@ -1518,13 +1493,9 @@ export function SidebarRail({
                           title={`${tooltip}\n${toggleLabel}`}
                           onClick={handleSelectWorkspace}
                           onKeyDown={(e) => handleWorkspaceOptionKeyDown(e, ws.id, idx, true)}
-                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-1 text-left after:absolute after:inset-0 after:rounded-md after:content-[''] pointer-coarse:gap-1.5"
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 self-stretch text-left after:absolute after:inset-0 after:rounded-md after:content-[''] pointer-coarse:gap-1.5"
                         >
-                          <span
-                            aria-hidden="true"
-                            data-workspace-monogram=""
-                            className={`${WORKSPACE_MONOGRAM_BASE_CLASS} ${getWorkspaceAvatarTone(ws.id)}`}
-                          >
+                          <span aria-hidden="true" data-workspace-monogram="" className={WORKSPACE_MONOGRAM_CLASS}>
                             {getWorkspaceInitial(ws.name)}
                           </span>
                           <span
@@ -1539,7 +1510,7 @@ export function SidebarRail({
                         <span
                           data-workspace-meta=""
                           // 悬停、键盘聚焦或菜单打开时让位给「更多」键
-                          className="pointer-events-none ml-1.5 flex min-w-5 shrink-0 items-center justify-end gap-1.5 transition-opacity duration-150 ease-[var(--ease)] pointer-coarse:ml-0.5 pointer-coarse:min-w-0 pointer-coarse:gap-1 pointer-fine:group-hover/ws:opacity-0 pointer-fine:group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0 pointer-fine:group-has-[.workspace-menu-trigger[aria-expanded=true]]/ws:opacity-0"
+                          className="pointer-events-none flex min-w-5 shrink-0 items-center justify-end gap-1.5 transition-opacity duration-150 ease-[var(--ease)] pointer-coarse:min-w-0 pointer-coarse:gap-1 pointer-fine:group-hover/ws:opacity-0 pointer-fine:group-has-[.workspace-menu-trigger:focus-visible]/ws:opacity-0 pointer-fine:group-has-[.workspace-menu-trigger[aria-expanded=true]]/ws:opacity-0"
                         >
                           {aggregate && <WorkspaceStatusIndicator {...aggregate} />}
                           {agents.length > 0 && (
@@ -1621,23 +1592,20 @@ export function SidebarRail({
                               <MenuItem
                                 icon={<ArrowUp />}
                                 disabled={idx === 0}
+                                shortcut={moveUpShortcut.label}
+                                aria-keyshortcuts={moveUpShortcut.ariaKeyShortcuts}
                                 onSelect={() => moveWorkspaceAndKeepFocus(ws.id, 'up')}
                               >
                                 {t('shell.workspaceMoveUp')}
-                                {/* MenuItem 没有快捷键位，提示跟在文字后面 */}
-                                <span aria-hidden="true" className="ml-2 font-mono-code text-11 text-[var(--text-faint)]">
-                                  {moveUpShortcutLabel}
-                                </span>
                               </MenuItem>
                               <MenuItem
                                 icon={<ArrowDown />}
                                 disabled={idx === workspaceGroups.length - 1}
+                                shortcut={moveDownShortcut.label}
+                                aria-keyshortcuts={moveDownShortcut.ariaKeyShortcuts}
                                 onSelect={() => moveWorkspaceAndKeepFocus(ws.id, 'down')}
                               >
                                 {t('shell.workspaceMoveDown')}
-                                <span aria-hidden="true" className="ml-2 font-mono-code text-11 text-[var(--text-faint)]">
-                                  {moveDownShortcutLabel}
-                                </span>
                               </MenuItem>
                             </>
                           )}
@@ -1704,15 +1672,15 @@ export function SidebarRail({
                         >
                           {primaryTask && (
                             <div className="mb-1 border-b border-[var(--border-subtle)]/70 pb-1">
-                              <button
-                                type="button"
+                              <ListRow
+                                density="compact"
                                 data-testid={`workspace-active-task-${ws.id}`}
                                 onClick={() => {
                                   void handleOpenWorkspaceTask(ws.id, primaryTask.id);
                                 }}
                                 title={primaryTaskTooltip}
                                 aria-label={primaryTaskTooltip}
-                                className="group/task focus-ring-inset flex min-h-[44px] w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-left transition-colors hover:bg-[var(--bg-elevated)]/60 md:min-h-[26px] md:pointer-coarse:min-h-[44px]"
+                                className="group/task"
                               >
                                 <span
                                   data-testid={`workspace-active-task-seq-${ws.id}`}
@@ -1726,7 +1694,7 @@ export function SidebarRail({
                                 >
                                   {primaryTaskTitle}
                                 </span>
-                              </button>
+                              </ListRow>
                             </div>
                           )}
 
@@ -1774,35 +1742,33 @@ export function SidebarRail({
                         }
                         const tooltip = tooltipLines.join('\n');
                         const statusTone = AGENT_STATUS_TONE[agent.status];
+                        // 状态文字只给要注意的状态着色；已完成、空闲、已退出用中性的弱化文字
                         const statusClass = statusTone
-                          ? AGENT_STATUS_TEXT[statusTone]
+                          ? `${AGENT_STATUS_WEIGHT[statusTone]} ${TONE_TEXT_CLASS[statusTone]}`
                           : agent.status === 'idle'
                             ? 'text-[var(--text-faint)]'
                             : agent.status === 'exited'
                               ? 'text-[var(--text-faint)] opacity-75'
-                              : statusMeta.textClass;
+                              : 'text-[var(--text-secondary)]';
 
                         return (
-                          <button
+                          <ListRow
                             key={agent.paneId}
-                            type="button"
+                            density="compact"
+                            multiline
+                            selected={isFocused}
                             data-testid={`live-agent-${agent.paneId}`}
-                            aria-current={isFocused || undefined}
                             aria-label={label}
                             title={tooltip}
                             onClick={() => {
                               closeDrawer();
                               void jumpToWorkspacePane(ws.id, agent.paneId);
                             }}
-                            className={`flex min-h-11 w-full cursor-pointer flex-col justify-center gap-0.5 rounded-md px-2 py-1 text-left transition-colors md:min-h-[28px] md:pointer-coarse:min-h-11 ${
-                              isFocused
-                                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                                : 'hover:bg-[var(--bg-elevated)]/55'
-                            }`}
                           >
+                            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                             <span className="flex w-full min-w-0 items-center justify-between gap-1.5">
                               <span className="flex min-w-0 items-center gap-1.5">
-                                <span aria-hidden="true" className={`size-[0.4375rem] shrink-0 rounded-full ${statusMeta.dotClass}`} />
+                                <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} />
                                 <span className={`truncate text-13 ${
                                   agent.status === 'exited'
                                     ? isFocused
@@ -1842,12 +1808,13 @@ export function SidebarRail({
                             {exclusiveStatusDetail && (
                               <span
                                 data-testid={`live-agent-detail-${agent.paneId}`}
-                                className="w-full truncate pl-[0.8125rem] text-12 text-[var(--text-muted)]"
+                                className="w-full truncate pl-3 text-12 text-[var(--text-muted)]"
                               >
                                 {exclusiveStatusDetail}
                               </span>
                             )}
-                          </button>
+                            </span>
+                          </ListRow>
                         );
                         }) : (
                           <p className="px-2 py-1.5 text-12 text-[var(--text-muted)]">
@@ -1865,18 +1832,18 @@ export function SidebarRail({
 
             {effectiveCollapsed && effectiveWorkspaces.length > 0 && (
               <Tooltip content={t('shell.newWorkspaceShort')}>
-                <button
-                  type="button"
+                <ListRow
+                  density="compact"
                   data-testid="new-workspace-button"
                   onClick={() => {
                     closeDrawer();
                     setNewWorkspaceModalOpen(true);
                   }}
                   aria-label={t('shell.newWorkspaceShort')}
-                  className="mt-0.5 flex h-11 w-full cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-primary)] md:h-8 md:pointer-coarse:h-11"
+                  className="mt-0.5 justify-center"
                 >
                   <Plus aria-hidden="true" className="size-[15px]" strokeWidth={1.6} />
-                </button>
+                </ListRow>
               </Tooltip>
             )}
           </div>
@@ -1892,22 +1859,23 @@ export function SidebarRail({
             {/* Desktop expand toggle when rail is collapsed */}
             {effectiveCollapsed && (
               <Tooltip content={t('shell.expandSidebar')}>
-                <button
-                  type="button"
+                <ListRow
+                  density="compact"
                   onClick={toggleRailCollapsed}
-                  className="focus-ring-inset hidden h-[44px] w-full cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)] md:flex md:h-[30px] md:pointer-coarse:h-[44px]"
+                  className="hidden justify-center md:flex"
                   aria-label={t('shell.expandSidebar')}
                 >
                   <PanelLeftOpen aria-hidden="true" className="size-[15px]" strokeWidth={1.6} />
-                </button>
+                </ListRow>
               </Tooltip>
             )}
 
             {/* 24h Patrols (shown on demand for the active workspace) */}
             {showPatrolsNav && (
             <Tooltip content={t('nav.patrols')}>
-            <button
-              type="button"
+            <ListRow
+              density="compact"
+              selected={patrolsOpen}
               data-testid="nav-patrols"
               aria-current={patrolsOpen ? 'page' : undefined}
               aria-label={effectiveCollapsed ? t('nav.patrols') : undefined}
@@ -1915,13 +1883,7 @@ export function SidebarRail({
                 openPatrols();
                 closeDrawer();
               }}
-              className={`${
-                effectiveCollapsed ? SIDEBAR_FOOTER_COLLAPSED_CLASS : SIDEBAR_FOOTER_EXPANDED_CLASS
-              } ${
-                patrolsOpen
-                  ? SIDEBAR_FOOTER_ACTIVE_SURFACE
-                  : SIDEBAR_FOOTER_INACTIVE_SURFACE
-              }`}
+              className={effectiveCollapsed ? NAV_ROW_COLLAPSED : NAV_ROW_EXPANDED}
             >
               <div className="flex min-w-0 items-center gap-2">
                 <Radar
@@ -1943,32 +1905,29 @@ export function SidebarRail({
                   {enabledPatrolCount}
                 </span>
               )}
-            </button>
+            </ListRow>
             </Tooltip>
             )}
 
             {/* Alerts trigger */}
             <Tooltip content={t('shell.alertsAndEscalations')}>
+            {/* 弹层打开时是选中底；它不是当前页，不写 aria-current，状态由 aria-expanded 表达 */}
             <button
               type="button"
               data-testid="alerts-button"
+              data-density="compact"
+              data-selected={alertsPopoverOpen || undefined}
               aria-label={effectiveCollapsed ? t('shell.alerts') : undefined}
               aria-haspopup="dialog"
               aria-expanded={alertsPopoverOpen}
-              aria-controls={alertsPopoverOpen ? 'alerts-popover-dialog' : undefined}
               onClick={() => {
                 setAlertsPopoverOpen(!alertsPopoverOpen);
                 closeDrawer();
               }}
-              className={`${
-                effectiveCollapsed ? SIDEBAR_FOOTER_COLLAPSED_CLASS : SIDEBAR_FOOTER_EXPANDED_CLASS
-              } ${
-                alertsPopoverOpen
-                  ? SIDEBAR_FOOTER_ACTIVE_SURFACE
-                  : unackedAlertCount > 0
-                    ? 'text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]/65'
-                    : SIDEBAR_FOOTER_INACTIVE_SURFACE
-              }`}
+              className={listRowClass(
+                { density: 'compact', selected: alertsPopoverOpen },
+                effectiveCollapsed ? NAV_ROW_COLLAPSED : NAV_ROW_EXPANDED,
+              )}
             >
               <div className="flex min-w-0 items-center gap-2">
                 {/* 有未读时铃铛取 warn 色；浮层打开是选中态，按 D7 用主文字色，和设置、巡检一致 */}
@@ -2001,8 +1960,9 @@ export function SidebarRail({
               <>
                 <SidebarMachineSwitcher collapsed onCloseDrawer={closeDrawer} />
                 <Tooltip content={settingsTooltip}>
-                <button
-                  type="button"
+                <ListRow
+                  density="compact"
+                  selected={settingsNavActive}
                   data-testid="nav-settings"
                   aria-current={settingsNavActive ? 'page' : undefined}
                   aria-label={t('nav.settings')}
@@ -2010,11 +1970,7 @@ export function SidebarRail({
                     setActiveView('settings');
                     closeDrawer();
                   }}
-                  className={`${SIDEBAR_FOOTER_COLLAPSED_CLASS} ${
-                    settingsNavActive
-                      ? SIDEBAR_FOOTER_ACTIVE_SURFACE
-                      : SIDEBAR_FOOTER_INACTIVE_SURFACE
-                  }`}
+                  className={NAV_ROW_COLLAPSED}
                 >
                   <Settings
                     className={`size-[15px] shrink-0 ${
@@ -2024,23 +1980,23 @@ export function SidebarRail({
                     }`}
                     strokeWidth={1.6}
                   />
-                </button>
+                </ListRow>
                 </Tooltip>
                 <SidebarThemeMenu collapsed />
                 {showDaemonStatus && (
                   <Tooltip content={<span className="whitespace-pre-line">{daemonTooltip}</span>}>
-                    <button
-                      type="button"
+                    <ListRow
+                      density="compact"
                       data-testid="daemon-status"
                       aria-label={daemonStatusLabel}
                       onClick={() => {
                         openSettingsTab('daemon');
                         closeDrawer();
                       }}
-                      className="focus-ring-inset flex h-[44px] w-full cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-elevated)]/65 md:h-[30px] md:pointer-coarse:h-[44px]"
+                      className={NAV_ROW_COLLAPSED}
                     >
                       <DaemonStatusBeacon isOnline={isOnline} isWsLive={isWsLive} />
-                    </button>
+                    </ListRow>
                   </Tooltip>
                 )}
               </>
@@ -2049,19 +2005,16 @@ export function SidebarRail({
                 <SidebarMachineSwitcher onCloseDrawer={closeDrawer} />
                 <div data-testid="sidebar-settings-row" className="flex min-w-0 items-center gap-0">
                   <Tooltip content={settingsTooltip}>
-                  <button
-                    type="button"
+                  <ListRow
+                    density="compact"
+                    selected={settingsNavActive}
                     data-testid="nav-settings"
                     aria-current={settingsNavActive ? 'page' : undefined}
                     onClick={() => {
                       setActiveView('settings');
                       closeDrawer();
                     }}
-                    className={`group focus-ring-inset relative flex min-h-[44px] min-w-0 flex-1 cursor-pointer items-center justify-between rounded-md py-1 pl-2 pr-0.5 text-13 transition-colors md:min-h-[30px] md:pointer-coarse:min-h-[44px] ${
-                      settingsNavActive
-                        ? SIDEBAR_FOOTER_ACTIVE_SURFACE
-                        : SIDEBAR_FOOTER_INACTIVE_SURFACE
-                    }`}
+                    className={`${NAV_ROW_EXPANDED} flex-1`}
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <Settings
@@ -2083,7 +2036,7 @@ export function SidebarRail({
                         {settingsShortcut}
                       </span>
                     )}
-                  </button>
+                  </ListRow>
                   </Tooltip>
 
                   <SidebarThemeMenu key="sidebar-theme-menu" />
@@ -2091,18 +2044,18 @@ export function SidebarRail({
 
                 {showDaemonStatus && (
                   <Tooltip content={<span className="whitespace-pre-line">{daemonTooltip}</span>}>
-                    <button
-                      type="button"
+                    <ListRow
+                      density="compact"
                       data-testid="daemon-status"
                       onClick={() => {
                         openSettingsTab('daemon');
                         closeDrawer();
                       }}
-                      className="focus-ring-inset mt-0.5 flex min-h-[44px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-12 font-medium transition-colors hover:bg-[var(--bg-elevated)]/65 md:min-h-[30px] md:pointer-coarse:min-h-[44px]"
+                      className="mt-0.5"
                     >
                       <DaemonStatusBeacon isOnline={isOnline} isWsLive={isWsLive} />
                       <span
-                        className={`truncate ${
+                        className={`truncate text-12 font-medium ${
                           isOnline && isWsLive
                             ? 'text-[var(--text-muted)]'
                             : isOnline
@@ -2112,7 +2065,7 @@ export function SidebarRail({
                       >
                         {daemonStatusLabel}
                       </span>
-                    </button>
+                    </ListRow>
                   </Tooltip>
                 )}
               </>

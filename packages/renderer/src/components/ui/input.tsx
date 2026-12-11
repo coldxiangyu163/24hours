@@ -151,7 +151,8 @@ export function Input({ size = 'md', variant = 'default', leading, trailing, cla
     paddingInlineStart: hasLeading ? slotPadding(leadingWidth, inset.rem) : undefined,
     paddingInlineEnd: hasTrailing ? slotPadding(trailingWidth, inset.rem) : undefined,
   };
-  const wrapper = 'relative inline-flex items-center';
+  // 外层的显示方式在 index.css 的 .ui-input-group（组件层），页面的 hidden 这类能覆盖
+  const wrapper = 'ui-input-group relative items-center';
   const slotText = variant === 'inline' ? '' : 'text-13';
   return (
     <span data-size={size} className={className ? `${wrapper} ${className}` : wrapper}>
@@ -307,8 +308,9 @@ export function SearchInput({
     clear();
   };
 
+  // 外层的显示方式在 index.css 的 .ui-input-group（组件层）：弹层顶部款占满一行，其余行内
   const wrapper =
-    variant === 'popover' ? 'relative flex items-center border-b border-[var(--border-subtle)]' : 'relative inline-flex items-center';
+    variant === 'popover' ? 'ui-input-group relative items-center border-b border-[var(--border-subtle)]' : 'ui-input-group relative items-center';
 
   return (
     <span

@@ -11,6 +11,7 @@ import { MergeGateCard } from '../src/components/board/MergeGateCard';
 import { resolveTaskTargetPane, shouldShowTaskJumpButton } from '../src/components/board/TaskCard';
 import { translate, type TranslationKey } from '../src/i18n';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
+import { PANE_STATUS_META } from '../src/utils/format';
 
 vi.mock('../src/components/panes/PanesView', () => ({ PanesView: () => null }));
 
@@ -197,7 +198,23 @@ function press(element: Element, key: string, modifiers: KeyboardEventInit = {})
 
 const card = (task: Task) => `task-card-${task.id}`;
 const cardMenu = (task: Task) => `task-card-menu-${task.id}`;
-const selector = () => byId<HTMLSelectElement>('transfer-task-workspace-select');
+const selector = () => byId<HTMLButtonElement>('transfer-task-workspace-select');
+const transferTargetOption = (value: string) =>
+  document.querySelector<HTMLElement>(`[data-testid="transfer-task-workspace-select-listbox"] [role="option"][data-value="${value}"]`);
+
+/** 目标工作区下拉的选项：打开下拉读出各项的值，再关上。 */
+async function transferTargetOptions(): Promise<string[]> {
+  await act(() => selector().click());
+  const options = document.querySelectorAll<HTMLElement>('[data-testid="transfer-task-workspace-select-listbox"] [role="option"]');
+  const values = Array.from(options, (option) => option.dataset.value ?? '');
+  await act(() => selector().click());
+  return values;
+}
+
+async function chooseTransferTarget(value: string) {
+  await act(() => selector().click());
+  await act(() => transferTargetOption(value)!.click());
+}
 const dispatchAdvisor = () => byId<HTMLInputElement>('transfer-task-dispatch-advisor');
 const submitTransfer = () => byId<HTMLButtonElement>('transfer-task-submit');
 
@@ -486,7 +503,7 @@ describe('task transfer', () => {
     expect(modal.parentElement).toBe(document.body);
     await click('topbar-new-task');
     expect(query('new-task-modal')).toBeNull();
-    expect(Array.from(selector().options, (option) => option.value)).toEqual([advisorTarget.id, queueTarget.id]);
+    expect(await transferTargetOptions()).toEqual([advisorTarget.id, queueTarget.id]);
     expect(selector().labels?.[0]?.textContent).toBe('Target workspace');
     expect(dispatchAdvisor().checked).toBe(true);
     expect(dispatchAdvisor().disabled).toBe(false);
@@ -507,11 +524,7 @@ describe('task transfer', () => {
     await clickMenuItem('transfer');
     const target = origin === 'card' ? advisorTarget : queueTarget;
     if (origin === 'drawer') {
-      await act(() => {
-        const select = selector();
-        select.value = target.id;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-      });
+      await chooseTransferTarget(target.id);
       expect(dispatchAdvisor().checked).toBe(false);
       expect(dispatchAdvisor().disabled).toBe(true);
       const hint = document.getElementById(dispatchAdvisor().getAttribute('aria-describedby')!);
@@ -548,7 +561,7 @@ describe('task transfer', () => {
     await act(() => request.reject(new ApiClientError(409, 'TASK_TRANSFER_HAS_CODE_CHANGES', 'Backend conflict', { reason })));
     expect(byId('transfer-task-modal').querySelector('[role="alert"]')?.textContent)
       .toBe(translate('zh-CN', `board.transferTask.error.${reason}`));
-    expect(selector().value).toBe(advisorTarget.id);
+    expect(selector().dataset.value).toBe(advisorTarget.id);
     expect(dispatchAdvisor().checked).toBe(true);
     expect(submitTransfer().disabled).toBe(false);
     expect(document.activeElement).toBe(submitTransfer());
@@ -569,14 +582,14 @@ describe('task transfer', () => {
     await act(() => useAppStore.setState({ activeWorkspace: advisorTarget, tasks: [nextTask], loadingSnapshot: false }));
     await click(cardMenu(nextTask));
     await clickMenuItem('transfer');
-    expect(selector().value).toBe(source.id);
+    expect(selector().dataset.value).toBe(source.id);
 
     await act(() => pending.resolve({
       task: makeTask('transferred-inbox', advisorTarget.id),
       deletedSourceTaskId: inboxTask.id,
     }));
     expect(byId('transfer-task-modal').textContent).toContain(nextTask.title);
-    expect(selector().value).toBe(source.id);
+    expect(selector().dataset.value).toBe(source.id);
     await click('transfer-task-submit');
     expect(apiClient.transferTask).toHaveBeenNthCalledWith(1, source.id, inboxTask.id, {
       targetWorkspaceId: advisorTarget.id, dispatchToAdvisor: true,
@@ -1922,7 +1935,7 @@ describe('Task #93 board phase-2 polish (5 refinements)', () => {
     expect(multilineRound.message).not.toContain('Round 2/3');
     expect(multilineRound.fullTooltip).toContain('首行评审发现\n次行补充说明');
 
-    // 3) Escalated card purification: neutral conclusion color, low-saturation working pills,
+    // 3) Escalated card purification: neutral conclusion color, neutral working pills with a toned status dot,
     //    softened Ask Advisor while Advisor is working, and suppressed irrelevant Dev jump
     const escCard = byId(`task-card-${escalatedReview.id}`);
     const conclusionEl = escCard.querySelector('[data-testid="task-card-conclusion"]')!;
@@ -1931,7 +1944,9 @@ describe('Task #93 board phase-2 polish (5 refinements)', () => {
     expect(conclusionEl.className).not.toContain('dark:text-rose-300');
 
     const advPill = byId(`task-pane-runtime-${escalatedReview.id}-p-adv`);
-    expect(advPill.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe('neutral');
+    expect(advPill.getAttribute('data-tone')).toBe('neutral');
+    const advDot = advPill.querySelector('[data-pulse]');
+    expect(advDot?.getAttribute('data-tone')).toBe(PANE_STATUS_META.working.tone);
 
     const askAdvisorBtn = byId(`task-quick-advisor-${escalatedReview.id}`);
     expect(askAdvisorBtn.dataset.advisorWorking).toBe('true');

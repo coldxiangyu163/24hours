@@ -149,11 +149,19 @@ describe('UX audit high-priority fixes', () => {
       handleNotificationTarget: targetSpy,
     });
 
+    // 告警弹层贴着侧栏的铃铛摆放，挂在 body 上
     await act(async () => {
-      root.render(createElement(AlertsPopover));
+      root.render(
+        createElement(
+          'div',
+          null,
+          createElement('button', { type: 'button', 'data-testid': 'alerts-button' }),
+          createElement(AlertsPopover),
+        ),
+      );
     });
 
-    const items = Array.from(host.querySelectorAll<HTMLElement>('[data-testid^="alert-item-"]'));
+    const items = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="alert-item-"]'));
     expect(items.map((el) => el.dataset.testid)).toEqual([
       'alert-item-al-patrol-unread',
       'alert-item-al-acked-new',
@@ -161,13 +169,13 @@ describe('UX audit high-priority fixes', () => {
 
     // Filter to unread only
     await act(async () => {
-      host.querySelector<HTMLButtonElement>('[role="radio"][data-value="unread"]')?.click();
+      document.querySelector<HTMLButtonElement>('[role="radio"][data-value="unread"]')?.click();
     });
-    expect(host.querySelector('[role="radio"][data-value="unread"]')?.getAttribute('aria-checked')).toBe('true');
-    expect(host.querySelectorAll('[data-testid^="alert-item-"]').length).toBe(1);
+    expect(document.querySelector('[role="radio"][data-value="unread"]')?.getAttribute('aria-checked')).toBe('true');
+    expect(document.querySelectorAll('[data-testid^="alert-item-"]').length).toBe(1);
 
     // Click "Open Patrols" action on patrol alert without taskId/paneId
-    const openPatrolsBtn = host.querySelector<HTMLButtonElement>(
+    const openPatrolsBtn = document.querySelector<HTMLButtonElement>(
       '[data-testid="alert-open-patrols-al-patrol-unread"]',
     );
     expect(openPatrolsBtn?.textContent).toContain('查看巡检');

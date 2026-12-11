@@ -282,7 +282,8 @@ function createMockDesktopBridge(overrides: Partial<TwentyFourHoursBridge> = {})
 }
 
 function byTestId<T extends HTMLElement = HTMLElement>(id: string): T {
-  const el = host.querySelector<T>(`[data-testid="${id}"]`);
+  // 菜单挂在 body 上，不在 host 里
+  const el = document.querySelector<T>(`[data-testid="${id}"]`);
   if (!el) throw new Error(`Missing [data-testid="${id}"]`);
   return el;
 }
@@ -1311,10 +1312,10 @@ describe('R1 audit regressions: cross-origin token isolation, SSH port/seq races
     expect(switcher.dataset.machineKind).toBe('http');
     expect(tooltipText(switcher)).toContain('127.0.0.1:19999');
     expect(tooltipText(switcher)).not.toContain('Local ·');
-    // Collapsed dot uses --bg-rail instead of non-existent --bg-sidebar
-    const dotClass = byTestId('sidebar-machine-status-dot').className;
-    expect(dotClass).toContain('ring-[var(--bg-rail)]');
-    expect(dotClass).not.toContain('--bg-sidebar');
+    // 状态点是 StatusDot，颜色按连接状态取 tone
+    const dot = byTestId('sidebar-machine-status-dot');
+    expect(dot.dataset.tone).toBe('ok');
+    expect(dot.getAttribute('aria-hidden')).toBe('true');
 
     // Settings page shows remote HTTP target and hides local-only loopback disclosure
     expect(byTestId('active-machine-card').textContent).toContain('127.0.0.1:19999');

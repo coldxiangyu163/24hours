@@ -52,6 +52,7 @@ import { Button } from '../ui/button';
 import { EmptyState } from '../ui/empty-state';
 import { Field } from '../ui/field';
 import { Input, Textarea } from '../ui/input';
+import { ListRow } from '../ui/list-row';
 import { Select } from '../ui/listbox';
 import { Banner, Notice } from '../ui/notice';
 import { SegmentedControl } from '../ui/segmented-control';
@@ -239,9 +240,9 @@ function InlineFileDiff({
       className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]"
     >
       {loading && !diffFile && (
-        <div className="flex items-center gap-2 px-3 py-3 text-12 text-[var(--text-muted)] @[34rem]:px-5">
-          <Spinner label={t('board.merge.diff.loading')} />
-          <span aria-hidden="true">{t('board.merge.diff.loading')}</span>
+        <div role="status" className="flex items-center gap-2 px-3 py-3 text-12 text-[var(--text-muted)] @[34rem]:px-5">
+          <Spinner decorative />
+          <span>{t('board.merge.diff.loading')}</span>
         </div>
       )}
 
@@ -1266,9 +1267,9 @@ export function MergeGateCard({
         )}
 
         {shouldLoadPreview && loading && !preview && (
-          <div className="flex items-center gap-2 px-3 py-8 text-12 text-[var(--text-muted)] @[34rem]:px-5">
-            <Spinner size={16} label={t('board.merge.loadingPreview')} />
-            <span aria-hidden="true">{t('board.merge.loadingPreview')}</span>
+          <div role="status" className="flex items-center gap-2 px-3 py-8 text-12 text-[var(--text-muted)] @[34rem]:px-5">
+            <Spinner size={16} decorative />
+            <span>{t('board.merge.loadingPreview')}</span>
           </div>
         )}
 
@@ -1418,41 +1419,42 @@ export function MergeGateCard({
 
                     return (
                       <div key={f.path}>
-                        <button
-                          type="button"
-                          data-testid={`diff-file-toggle-${index}`}
-                          aria-expanded={isExpanded}
-                          onClick={() => handleToggleFileDiff(f.path)}
-                          className="focus-ring-inset sticky top-0 z-10 flex w-full cursor-pointer items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 px-3 py-2 text-left text-12 backdrop-blur-xs transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)] @[34rem]:px-5"
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            {isExpanded ? (
-                              <ChevronDown className="size-3.5 shrink-0 text-[var(--text-muted)]" />
-                            ) : (
-                              <ChevronRight className="size-3.5 shrink-0 text-[var(--text-muted)]" />
-                            )}
-                            <Badge tone={chip.tone} title={chip.title}>
-                              {chip.code}
-                            </Badge>
-                            <span
-                              className="font-mono-code truncate font-medium text-[var(--text-primary)]"
-                              title={f.path}
-                            >
-                              {f.path}
+                        {/* 吸顶条负责不透明底、分隔线和与卡片对齐的左右留白（12，宽时 20，含行自己的 8）；里面的行是 ListRow */}
+                        <div className="sticky top-0 z-10 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/95 px-1 backdrop-blur-xs @[34rem]:px-3">
+                          <ListRow
+                            data-testid={`diff-file-toggle-${index}`}
+                            aria-expanded={isExpanded}
+                            onClick={() => handleToggleFileDiff(f.path)}
+                          >
+                            <span className="flex min-w-0 flex-1 items-center gap-2">
+                              {isExpanded ? (
+                                <ChevronDown className="size-3.5 text-[var(--text-muted)]" />
+                              ) : (
+                                <ChevronRight className="size-3.5 text-[var(--text-muted)]" />
+                              )}
+                              <Badge tone={chip.tone} title={chip.title}>
+                                {chip.code}
+                              </Badge>
+                              <span
+                                className="font-mono-code truncate text-12 font-medium text-[var(--text-primary)]"
+                                title={f.path}
+                              >
+                                {f.path}
+                              </span>
                             </span>
-                          </span>
 
-                          {isBinary ? (
-                            <span className="shrink-0 text-[var(--text-muted)]">
-                              {t('board.merge.files.binary')}
-                            </span>
-                          ) : (
-                            <span className="font-mono-code tabular-nums shrink-0 text-11 font-medium">
-                              <span className="text-[var(--ok-fg)]">+{f.insertions}</span>{' '}
-                              <span className="text-[var(--danger-fg)]">-{f.deletions}</span>
-                            </span>
-                          )}
-                        </button>
+                            {isBinary ? (
+                              <span className="shrink-0 text-12 text-[var(--text-muted)]">
+                                {t('board.merge.files.binary')}
+                              </span>
+                            ) : (
+                              <span className="font-mono-code tabular-nums shrink-0 text-11 font-medium">
+                                <span className="text-[var(--ok-fg)]">+{f.insertions}</span>{' '}
+                                <span className="text-[var(--danger-fg)]">-{f.deletions}</span>
+                              </span>
+                            )}
+                          </ListRow>
+                        </div>
 
                         {isExpanded && (
                           <InlineFileDiff
@@ -1523,45 +1525,43 @@ export function MergeGateCard({
               data-testid="merge-commit-message-section"
               className="mb-3 space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-3 py-2"
             >
-              {/* 标签行右侧要放「恢复推荐」，Field 没有这个位置，标签与错误先手写 */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label
-                  htmlFor="task-merge-message"
-                  className="text-12 font-medium text-[var(--text-secondary)]"
-                >
-                  {t('board.merge.commitMessage.label')}
-                </label>
-                {strategy !== 'ff-only' && isCommitMessageEdited && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    data-testid="merge-commit-message-reset"
-                    disabled={advisorOnlyAuthority || merging}
-                    onClick={() => {
-                      commitMessageDirtyRef.current = false;
-                      setCommitMessage(recommendedCommitMessage);
-                    }}
-                  >
-                    <RotateCcw aria-hidden="true" />
-                    <span>{t('board.merge.commitMessage.reset')}</span>
-                  </Button>
-                )}
-              </div>
-
-              {strategy === 'ff-only' ? (
-                <Notice data-testid="merge-commit-message-ff-notice">
-                  {t('board.merge.commitMessage.ffOnlyNotice')}
-                </Notice>
-              ) : (
-                <>
+              <Field
+                id="task-merge-message"
+                label={t('board.merge.commitMessage.label')}
+                labelAction={
+                  strategy !== 'ff-only' &&
+                  isCommitMessageEdited && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      data-testid="merge-commit-message-reset"
+                      disabled={advisorOnlyAuthority || merging}
+                      onClick={() => {
+                        commitMessageDirtyRef.current = false;
+                        setCommitMessage(recommendedCommitMessage);
+                      }}
+                    >
+                      <RotateCcw aria-hidden="true" />
+                      <span>{t('board.merge.commitMessage.reset')}</span>
+                    </Button>
+                  )
+                }
+                error={
+                  strategy !== 'ff-only' && commitMessageError ? (
+                    <span data-testid="merge-commit-message-error">{commitMessageError}</span>
+                  ) : undefined
+                }
+              >
+                {strategy === 'ff-only' ? (
+                  <Notice data-testid="merge-commit-message-ff-notice">
+                    {t('board.merge.commitMessage.ffOnlyNotice')}
+                  </Notice>
+                ) : (
                   <Textarea
-                    id="task-merge-message"
                     data-testid="merge-commit-message-input"
                     rows={2}
                     value={commitMessage}
                     disabled={advisorOnlyAuthority || merging}
-                    aria-invalid={commitMessageError ? true : undefined}
-                    aria-describedby={commitMessageError ? 'task-merge-message-error' : undefined}
                     onChange={(e) => {
                       commitMessageDirtyRef.current = true;
                       setCommitMessage(e.target.value);
@@ -1569,26 +1569,20 @@ export function MergeGateCard({
                     placeholder={
                       recommendedCommitMessage || t('board.merge.options.commitMessagePlaceholder')
                     }
-                    className="font-mono-code w-full"
+                    className="font-mono-code"
                   />
-                  {commitMessageError && (
-                    <p
-                      id="task-merge-message-error"
-                      data-testid="merge-commit-message-error"
-                      className="text-12 text-[var(--danger-fg)]"
-                    >
-                      {commitMessageError}
-                    </p>
-                  )}
-                  {preview.commitMessageHint && preview.commitMessageHint.reasons.length > 0 && (
-                    <Notice data-testid="merge-commit-message-hint" tone="info">
-                      {t('board.merge.commitMessage.hint', {
-                        reasons: formatCommitMessageHintReasons(preview.commitMessageHint.reasons),
-                      })}
-                    </Notice>
-                  )}
-                </>
-              )}
+                )}
+              </Field>
+
+              {strategy !== 'ff-only' &&
+                preview.commitMessageHint &&
+                preview.commitMessageHint.reasons.length > 0 && (
+                  <Notice data-testid="merge-commit-message-hint" tone="info">
+                    {t('board.merge.commitMessage.hint', {
+                      reasons: formatCommitMessageHintReasons(preview.commitMessageHint.reasons),
+                    })}
+                  </Notice>
+                )}
             </div>
           )}
 
@@ -1756,9 +1750,9 @@ export function MergeGateCard({
                 className="mt-2.5 max-h-[52vh] space-y-3 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 text-12"
               >
                 {prLoading && !prPreview ? (
-                  <div className="flex items-center gap-2 py-2 text-[var(--text-muted)]">
-                    <Spinner label={t('board.pr.loadingPreview')} />
-                    <span aria-hidden="true">{t('board.pr.loadingPreview')}</span>
+                  <div role="status" className="flex items-center gap-2 py-2 text-[var(--text-muted)]">
+                    <Spinner decorative />
+                    <span>{t('board.pr.loadingPreview')}</span>
                   </div>
                 ) : (
                   <>

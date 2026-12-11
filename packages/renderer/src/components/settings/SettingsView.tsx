@@ -240,6 +240,7 @@ export function SettingsView({
       return (
         <StatusDot
           tone={isOnline && isWsLive ? 'ok' : isOnline ? 'warn' : 'danger'}
+          pulse={isOnline && !isWsLive}
           label={
             isOnline
               ? isWsLive
@@ -247,8 +248,6 @@ export function SettingsView({
                 : t('settings.status.daemonReconnecting')
               : t('settings.status.daemonOffline')
           }
-          // 重连中闪烁：StatusDot 还没有进行中的呼吸动画，先在这里加
-          className={isOnline && !isWsLive ? 'animate-pulse' : undefined}
         />
       );
     }

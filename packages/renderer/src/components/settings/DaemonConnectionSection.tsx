@@ -21,6 +21,7 @@ import {
   LOCAL_MACHINE_ID,
   formatMachineErrorGuidance,
   getMachineDisplayName,
+  getMachineStatusDot,
   getMachineStatusLabel,
   getMachineTargetSummary,
   hasDesktopMachinesBridge,
@@ -29,41 +30,27 @@ import {
   resolveEffectiveMachineStatus,
 } from '../../utils/machines';
 import type { MachineKind, MachineProfile } from '../../vite-env';
-import type { EffectiveMachineIndicatorStatus } from '../../utils/machines';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { Badge, StatusDot, type StatusDotTone } from '../ui/badge';
 import { Button } from '../ui/button';
-import { cardClass } from '../ui/card';
+import { Card, cardClass } from '../ui/card';
 import { Field } from '../ui/field';
 import { Input } from '../ui/input';
 import { Notice } from '../ui/notice';
-import { PageHeader, SectionLabel } from '../ui/page-header';
+import { PageHeader } from '../ui/page-header';
 import { Tooltip } from '../ui/tooltip';
 import { useSettingsDraftGuard } from './useSettingsDraftGuard';
-import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
+import { settingsHeadingClass, settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
 
 const LAN_DAEMON_COMMAND =
   'TWENTYFOUR_HOST=0.0.0.0 TWENTYFOUR_AUTH_TOKEN=<secret> node packages/daemon/dist/index.js';
 
-/** 连接状态的语气：已连接 ok，连接与重连中 warn，出错 danger。 */
-function machineStatusTone(status: EffectiveMachineIndicatorStatus): StatusDotTone {
-  switch (status) {
-    case 'connected':
-      return 'ok';
-    case 'connecting':
-    case 'reconnecting':
-      return 'warn';
-    case 'error':
-      return 'danger';
-  }
-}
-
-/** 连接状态胶囊：已连接用中性底，只靠圆点表达；连接中、出错连文字一起着色。 */
-function ConnectionStatusBadge({ tone, children }: { tone: StatusDotTone; children: string }) {
+/** 连接状态胶囊：已连接用中性底，只靠圆点表达；连接中、出错连文字一起着色。连接中、重连中的圆点带呼吸动画。 */
+function ConnectionStatusBadge({ tone, pulse, children }: { tone: StatusDotTone; pulse: boolean; children: string }) {
   return (
     <Badge data-testid="daemon-connection-status" role="status" tone={tone === 'ok' ? 'neutral' : tone}>
-      <StatusDot tone={tone} className={tone === 'warn' ? 'animate-pulse' : undefined} />
+      <StatusDot tone={tone} pulse={pulse} />
       <span>{children}</span>
     </Badge>
   );
@@ -174,16 +161,14 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
   if (!health) return null;
 
   return (
-    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+    <Card padding="none" divided>
       <button
         type="button"
         data-testid="daemon-diagnostics-toggle"
         aria-expanded={diagnosticsOpen}
         aria-controls={diagnosticsPanelId}
         onClick={() => setDiagnosticsOpen((prev) => !prev)}
-        className={`focus-ring-inset flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)] ${
-          diagnosticsOpen ? 'rounded-t-xl' : 'rounded-xl'
-        }`}
+        className="focus-ring-inset flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)]"
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <ChevronRight
@@ -205,7 +190,7 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
         <div
           id={diagnosticsPanelId}
           data-testid="daemon-diagnostics-panel"
-          className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-[var(--border-subtle)] px-4 py-3.5 text-12 @[31rem]:grid-cols-4"
+          className="grid grid-cols-2 gap-x-4 gap-y-3 px-4 py-3.5 text-12 @[31rem]:grid-cols-4"
         >
           <div className="min-w-0">
             <div className="text-12 text-[var(--text-muted)]">
@@ -249,7 +234,7 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
           </div>
         </div>
       )}
-    </div>
+    </Card>
   );
 }
 
@@ -300,7 +285,7 @@ function DesktopMachinesSection() {
   });
 
   const statusLabel = getMachineStatusLabel(effectiveStatus, reconnectAttempt, t);
-  const statusTone = machineStatusTone(effectiveStatus);
+  const statusDot = getMachineStatusDot(effectiveStatus);
   const apiEndpointUrl = daemonUrl || machineRuntime.resolvedUrl || '';
   const isLocalLoopback =
     activeMachine.kind === 'local' &&
@@ -353,7 +338,7 @@ function DesktopMachinesSection() {
 
       <div className={settingsToolbarClass}>
         <div className={settingsToolbarEndClass}>
-          <ConnectionStatusBadge tone={statusTone}>{statusLabel}</ConnectionStatusBadge>
+          <ConnectionStatusBadge {...statusDot}>{statusLabel}</ConnectionStatusBadge>
 
           <Button
             variant="tinted"
@@ -367,12 +352,9 @@ function DesktopMachinesSection() {
       </div>
 
       {/* Card 1: Active Machine Status & Resolved API Endpoint */}
-      <div className="space-y-2">
-        <SectionLabel className="px-0.5">{t('machines.activeCardTitle')}</SectionLabel>
-        <div
-          data-testid="active-machine-card"
-          className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-        >
+      <div className="space-y-3">
+        <h2 className={settingsHeadingClass}>{t('machines.activeCardTitle')}</h2>
+        <Card data-testid="active-machine-card" padding="none" divided>
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
             <div className="flex min-w-0 flex-[1_1_13rem] items-center gap-2.5">
               <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
@@ -454,16 +436,13 @@ function DesktopMachinesSection() {
           )}
 
           {isLocalLoopback && <LoopbackDisclosure daemonUrl={apiEndpointUrl} />}
-        </div>
+        </Card>
       </div>
 
       {/* Card 2: Saved Machines List */}
-      <div className="space-y-2">
-        <SectionLabel className="px-0.5">{t('machines.savedListTitle')}</SectionLabel>
-        <div
-          data-testid="saved-machines-card"
-          className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-        >
+      <div className="space-y-3">
+        <h2 className={settingsHeadingClass}>{t('machines.savedListTitle')}</h2>
+        <Card data-testid="saved-machines-card" padding="none" divided>
           {machineList.map((machine) => {
             const isActive = !remoteEnvOverride && machine.id === activeMachine.id;
             const name = getMachineDisplayName(machine, t, true);
@@ -490,7 +469,7 @@ function DesktopMachinesSection() {
                       {isActive && (
                         // 当前机器是选中态，用中性徽标；圆点表达连接状态
                         <Badge>
-                          <StatusDot tone={statusTone} />
+                          <StatusDot {...statusDot} />
                           <span>{t('machines.activeBadge')}</span>
                         </Badge>
                       )}
@@ -549,7 +528,7 @@ function DesktopMachinesSection() {
               {t('machines.savedEmptyHint')}
             </div>
           )}
-        </div>
+        </Card>
       </div>
 
       {/* Card 3: Default-Collapsed Daemon Runtime Diagnostics */}
@@ -668,7 +647,10 @@ function BrowserEndpointSection() {
 
       <div className={settingsToolbarClass}>
         <div className={settingsToolbarEndClass}>
-          <ConnectionStatusBadge tone={isOnline && isWsLive ? 'ok' : isOnline ? 'warn' : 'danger'}>
+          <ConnectionStatusBadge
+            tone={isOnline && isWsLive ? 'ok' : isOnline ? 'warn' : 'danger'}
+            pulse={isOnline && !isWsLive}
+          >
             {isOnline
               ? t('settings.daemon.connected', { status: wsStatusLabel })
               : t('settings.daemon.disconnected')}
@@ -677,9 +659,9 @@ function BrowserEndpointSection() {
       </div>
 
       {/* Card 1: Local / Remote Daemon API Endpoint + Collapsible Loopback Disclosure */}
-      <div className="space-y-2">
-        <SectionLabel className="px-0.5">{t('settings.daemon.remoteAccessCardTitle')}</SectionLabel>
-        <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <div className="space-y-3">
+        <h2 className={settingsHeadingClass}>{t('settings.daemon.remoteAccessCardTitle')}</h2>
+        <Card padding="none" divided>
           <div className="px-4 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-[1_1_13rem]">
@@ -696,12 +678,12 @@ function BrowserEndpointSection() {
           </div>
 
           {isLoopback && <LoopbackDisclosure daemonUrl={daemonUrl} />}
-        </div>
+        </Card>
       </div>
 
       {/* Card 2: Target Daemon Switcher */}
-      <div className="space-y-2">
-        <SectionLabel className="px-0.5">{t('settings.daemon.targetCardTitle')}</SectionLabel>
+      <div className="space-y-3">
+        <h2 className={settingsHeadingClass}>{t('settings.daemon.targetCardTitle')}</h2>
         <form
           onSubmit={handleConnect}
           noValidate

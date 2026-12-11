@@ -186,9 +186,9 @@ export function GitDiffFileList({
                 )}
 
                 {isLoadingThis ? (
-                  <div className="flex items-center gap-1.5 px-3 py-2 text-12 text-[var(--text-muted)]">
-                    <Spinner size={12} />
-                    <span aria-hidden="true">{t('common.loading')}</span>
+                  <div role="status" className="flex items-center gap-1.5 px-3 py-2 text-12 text-[var(--text-muted)]">
+                    <Spinner size={12} decorative />
+                    <span>{t('common.loading')}</span>
                   </div>
                 ) : fileError ? (
                   <Notice

@@ -12,9 +12,8 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { isImeComposingEvent } from '../../utils/shortcuts';
-import { popupPortalTarget } from './popup-layer';
+import { popupPortal, popupPortalTarget } from './popup-layer';
 
 // 提示的唯一来源（D21 自建），规则见 docs/design-system.md「提示（Tooltip）」。
 // 悬停 500ms 出现，键盘聚焦立即出现，Esc 关闭；同一时间只显示一个；触屏不弹出。
@@ -180,7 +179,7 @@ export function Tooltip({ content, children, side = 'top' }: TooltipProps) {
     <>
       {trigger}
       {portalTarget &&
-        createPortal(
+        popupPortal(
           <div
             ref={tipRef}
             id={id}

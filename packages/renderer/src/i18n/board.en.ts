@@ -1,6 +1,6 @@
 export const BOARD_EN = {
   // BoardView toolbar & filters
-  'board.search.placeholder': 'Filter tasks...',
+  'board.search.placeholder': 'Filter tasks…',
   'board.search.aria': 'Filter tasks',
   'board.filter.unassigned': 'Unassigned',
   'board.filter.sourceLabel': 'Source',
@@ -42,7 +42,7 @@ export const BOARD_EN = {
   'board.view.board': 'Board',
   'board.view.archive': 'Archive',
   'board.view.archiveDropHint': 'Drop here to mark Done',
-  'board.archive.searchPlaceholder': 'Search #seq, title, conclusion, or commit ID...',
+  'board.archive.searchPlaceholder': 'Search #seq, title, conclusion, or commit ID…',
   'board.archive.searchAria': 'Search completed and archived tasks',
   'board.archive.statusFilterAria': 'Filter archive by status',
   'board.archive.status.all': 'All',
@@ -128,7 +128,7 @@ export const BOARD_EN = {
   'board.newTaskModal.titlePlaceholder': 'Auto-derived from first line if left blank',
   'board.newTaskModal.titleAria': 'Task title',
   'board.newTaskModal.descPlaceholder':
-    'Write the task prompt, context, reproduction steps, or acceptance criteria...',
+    'Write the task prompt, context, reproduction steps, or acceptance criteria…',
   'board.newTaskModal.descHint': 'The first line becomes the title unless you enter one.',
   'board.newTaskModal.descAria': 'Prompt / Description',
   'board.newTaskModal.targetWorkspace': 'Target workspace',
@@ -149,7 +149,7 @@ export const BOARD_EN = {
   'board.newTaskModal.dispatchNone': 'Queue only',
   'board.newTaskModal.dispatchAdvisor': '{name} (Intake)',
   'board.newTaskModal.dispatchDev': '{name} (Direct)',
-  'board.newTaskModal.creating': 'Creating...',
+  'board.newTaskModal.creating': 'Creating…',
   'board.newTaskModal.create': 'Create Task',
   'board.newTaskModal.createAndDispatch': 'Create & Send to {name}',
   'board.newTaskModal.queueOnly': 'Queue only',
@@ -259,7 +259,6 @@ export const BOARD_EN = {
   'board.drawer.archiveTask': 'Archive task',
   'board.drawer.restoreTask': 'Restore task',
   'board.drawer.deleteTask': 'Delete task',
-  'board.drawer.closeAria': 'Close task drawer',
   'board.drawer.tabsAria': 'Task detail sections',
   'board.drawer.tab.overview': 'Overview',
   'board.drawer.tab.changes': 'Changes & Merge',
@@ -267,13 +266,13 @@ export const BOARD_EN = {
   'board.drawer.mergedAria': 'Merged',
   'board.drawer.mergeableAria': 'Mergeable',
   'board.drawer.descPlaceholder':
-    'Add task details, reproduction notes, or acceptance criteria...',
+    'Add task details, reproduction notes, or acceptance criteria…',
   'board.drawer.discard': 'Discard',
-  'board.drawer.saving': 'Saving...',
+  'board.drawer.saving': 'Saving…',
   'board.drawer.conclusion': 'Conclusion',
   'board.drawer.clear': 'Clear',
   'board.drawer.conclusionPlaceholder':
-    'Add concise Advisor headline or merge readiness conclusion...',
+    'Add concise Advisor headline or merge readiness conclusion…',
   'board.drawer.mergedSha': 'Merged {sha}',
   'board.drawer.jumpToPaneTitle': 'Jump to {name} pane',
   'board.drawer.openTerminal': 'Open {name}',
@@ -281,7 +280,7 @@ export const BOARD_EN = {
   'board.drawer.copyBranch': 'Copy branch name',
   'board.drawer.copyWorktree': 'Copy task directory path',
   'board.drawer.removeLabelAria': 'Remove label {label}',
-  'board.drawer.addLabelPlaceholder': 'Add label...',
+  'board.drawer.addLabelPlaceholder': 'Add label…',
   'board.drawer.addLabel': 'Add',
 
   // TaskDetailDrawer workflow actions & inline forms
@@ -297,12 +296,12 @@ export const BOARD_EN = {
   'board.drawer.action.askAdvisorTitle': 'Ask {name} for guidance',
   'board.drawer.action.noAdvisorPane': 'No Advisor pane in this squad',
   'board.drawer.action.runVerify': 'Run Verify',
-  'board.drawer.action.verifying': 'Verifying...',
+  'board.drawer.action.verifying': 'Verifying…',
   'board.drawer.action.otherWorkflow': 'Other workflow actions',
   'board.drawer.advisor.placeholder':
-    'Question for {name} (leave blank for automatic check-in)...',
+    'Question for {name} (leave blank for automatic check-in)…',
   'board.drawer.advisor.send': 'Send to Advisor',
-  'board.drawer.verdict.placeholder': 'Concise review verdict summary...',
+  'board.drawer.verdict.placeholder': 'Concise review verdict summary…',
   'board.drawer.verdict.reviewer': 'Reviewer pane',
   'board.drawer.verdict.decision': 'Review decision',
   'board.drawer.verdict.summary': 'Review summary',
@@ -310,7 +309,7 @@ export const BOARD_EN = {
   'board.drawer.verdict.pullTitle':
     'Pull the latest review verdict summary from the selected reviewer pane buffer',
   'board.drawer.verdict.pullFromPane': 'Pull from pane',
-  'board.drawer.verdict.pulling': 'Pulling...',
+  'board.drawer.verdict.pulling': 'Pulling…',
   'board.drawer.verdictsTitle': 'Reviewer Verdicts',
   'board.drawer.verify.passed': 'Verification Passed',
   'board.drawer.verify.failed': 'Verification Failed',
@@ -340,7 +339,7 @@ export const BOARD_EN = {
   'board.merge.fileStatus.deleted': 'Deleted',
   'board.merge.fileStatus.renamed': 'Renamed',
   'board.merge.fileStatus.modified': 'Modified',
-  'board.merge.diff.loading': 'Loading unified diff...',
+  'board.merge.diff.loading': 'Loading unified diff…',
   'board.merge.diff.loadFailed': 'Failed to load diff: {error}',
   'board.merge.diff.truncatedFallback':
     'Diff output was truncated to stay within size/line limits.',
@@ -384,7 +383,7 @@ export const BOARD_EN = {
     'Once a task branch has commits, the merge preview, inline diff viewer, and local merge controls will appear here.',
   'board.merge.alreadyMergedPrefix': 'Merged locally into target branch at ',
   'board.merge.alreadyMergedSuffix': '.',
-  'board.merge.loadingPreview': 'Inspecting task branch & directory...',
+  'board.merge.loadingPreview': 'Inspecting task branch & directory…',
   'board.merge.indeterminate.title': 'Merge conflict pre-check could not be verified',
   'board.merge.indeterminate.fallback':
     'Git merge-tree check was indeterminate (for example, Git < 2.38). Do not assume zero conflicts — inspect the diff carefully before merging.',
@@ -452,7 +451,7 @@ export const BOARD_EN = {
   'board.merge.squashMergeLocally': 'Squash into One Commit & Merge',
   'board.merge.confirm.mergePrefix': 'Merge ',
   'board.merge.confirm.localNoPush': '(local only, no push)',
-  'board.merge.confirm.merging': 'Merging...',
+  'board.merge.confirm.merging': 'Merging…',
   'board.merge.confirm.button': 'Confirm Local Merge',
 
   // GitHub PR Export (Merge Gate human-explicit bypass)

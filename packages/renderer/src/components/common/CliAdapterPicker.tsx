@@ -1,24 +1,12 @@
-import {
-  Fragment,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from 'react';
-import { createPortal } from 'react-dom';
+import { Fragment, useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { getAdapterPreset } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { DetectedAdapter } from '../../utils/format';
-import { isImeComposingEvent } from '../../utils/shortcuts';
 import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
-import { ListboxOption, listboxPopupClass } from '../ui/listbox';
+import { ListboxOption, listboxPopupClass, selectTriggerClass, useListboxNavigation } from '../ui/listbox';
 import { SectionLabel } from '../ui/page-header';
-import { popupPortalTarget, usePopupLayer } from '../ui/popup-layer';
+import { popupPortal, popupPortalTarget, usePopupLayer } from '../ui/popup-layer';
 import { CliBrandIcon, type CliBrandIconStatus } from './CliBrandIcon';
 import { formatCompactAdapterVersion } from './formatVersion';
 
@@ -54,8 +42,6 @@ export interface CliAdapterPickerProps {
   disabled?: boolean;
   className?: string;
 }
-
-const TYPEAHEAD_RESET_MS = 500;
 
 export function getCliAdapterStatus(option: CliAdapterPickerOption): CliBrandIconStatus {
   if (option.detected === true) return 'detected';
@@ -123,25 +109,46 @@ export function CliAdapterPicker({
   const { t } = useI18n();
   const listId = `${useId()}-cli-adapters`;
   const [openState, setOpenState] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(-1);
-  const [pointerActive, setPointerActive] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
-  const typeahead = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const open = openState && !disabled;
 
   const sections = useMemo(() => buildCliAdapterPickerSections(adapters, value), [adapters, value]);
   const entries = useMemo(() => sections.flatMap((section) => section.entries), [sections]);
+  // 首字母跳转按名称比对，也比对第二行显示的 id：Interactive Shell 这类名称和 id 开头不同的，两种都能跳到
+  const navItems = useMemo(() => entries.map((entry) => ({ label: entry.name, keywords: [entry.id] })), [entries]);
   const pinned = useMemo(() => new Set(pinnedIds ?? []), [pinnedIds]);
-  const selected = entries.find((entry) => entry.id === value);
-  const optionId = (index: number) => `${listId}-option-${index}`;
+  const selectedIndex = entries.findIndex((entry) => entry.id === value);
+  const selected = entries[selectedIndex];
+  const optionId = useCallback((index: number) => `${listId}-option-${index}`, [listId]);
 
   function close(focusTrigger = false) {
     setOpenState(false);
     lastPointer.current = null;
     if (focusTrigger) buttonRef.current?.focus({ preventScroll: true });
   }
+
+  function choose(index: number) {
+    const entry = entries[index];
+    if (!entry) return;
+    close(true);
+    if (entry.id !== value) onChange(entry.id);
+  }
+
+  const nav = useListboxNavigation({
+    items: navItems,
+    selectedIndex,
+    open,
+    onOpenChange: (next) => {
+      if (!next) close();
+      // 外层 fieldset 禁用时按钮自己的 disabled 是 false，要看 :disabled
+      else if (!disabled && !buttonRef.current?.matches(':disabled')) setOpenState(true);
+    },
+    onSelect: choose,
+    loop: true,
+    optionId,
+  });
 
   // 至少与触发键同宽（最窄 280）；Esc（焦点不在触发键上时经浮层栈转来）关闭后回到触发键，点外部和触发键看不见时只关闭
   usePopupLayer({
@@ -153,117 +160,6 @@ export function CliAdapterPicker({
     minWidth: 280,
     maxHeight: 360,
   });
-
-  // 键盘移动时让高亮项留在弹层可见范围内，只滚弹层
-  useLayoutEffect(() => {
-    if (!open || pointerActive || activeIndex < 0) return;
-    document.getElementById(optionId(activeIndex))?.scrollIntoView?.({ block: 'nearest' });
-  }, [activeIndex, listId, open, pointerActive]);
-
-  function isUnavailable(): boolean {
-    return disabled || Boolean(buttonRef.current?.matches(':disabled'));
-  }
-
-  function openList(index?: number, keepTypeahead = false) {
-    if (isUnavailable() || entries.length === 0) return;
-    const current = entries.findIndex((entry) => entry.id === value);
-    // 打开列表的那个首字母要留在缓冲里，下一个字母接着拼
-    if (!keepTypeahead) typeahead.current = { text: '', at: 0 };
-    setActiveIndex(index ?? Math.max(0, current));
-    setPointerActive(false);
-    setOpenState(true);
-  }
-
-  function moveTo(index: number, keepTypeahead = false) {
-    if (!entries.length) return;
-    if (!open) {
-      openList(index, keepTypeahead);
-      return;
-    }
-    setPointerActive(false);
-    setActiveIndex(index);
-  }
-
-  function choose(index: number) {
-    const entry = entries[index];
-    if (!entry) return;
-    typeahead.current = { text: '', at: 0 };
-    close(true);
-    if (entry.id !== value) onChange(entry.id);
-  }
-
-  function findTypeaheadMatch(key: string): number {
-    const now = Date.now();
-    const previous = typeahead.current;
-    const char = key.toLowerCase();
-    const text = (now - previous.at < TYPEAHEAD_RESET_MS ? previous.text : '') + char;
-    typeahead.current = { text, at: now };
-    // WAI-ARIA 首字母跳转：同一个字母连按在以它开头的项之间轮换，不同字母拼成前缀
-    const query = [...text].every((typed) => typed === char) ? char : text;
-    const origin = open ? activeIndex : entries.findIndex((entry) => entry.id === value);
-    const start = query.length === 1 ? origin + 1 : Math.max(origin, 0);
-    for (let step = 0; step < entries.length; step += 1) {
-      const index = (start + step + entries.length) % entries.length;
-      const entry = entries[index];
-      if (entry.name.toLowerCase().startsWith(query) || entry.id.toLowerCase().startsWith(query)) {
-        return index;
-      }
-    }
-    return -1;
-  }
-
-  function onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    if (isImeComposingEvent(event.nativeEvent)) return;
-    const last = entries.length - 1;
-    switch (event.key) {
-      case 'Escape':
-        if (open) {
-          // 打开时吃掉 Esc，外层弹窗、抽屉不跟着关
-          event.stopPropagation();
-          event.preventDefault();
-          close();
-        }
-        return;
-      case 'Tab':
-        if (open) close();
-        return;
-      case 'Enter':
-      case ' ':
-        event.stopPropagation();
-        event.preventDefault();
-        if (open) choose(activeIndex);
-        else openList();
-        return;
-      case 'ArrowDown':
-      case 'ArrowUp': {
-        event.stopPropagation();
-        event.preventDefault();
-        if (!open) {
-          openList();
-          return;
-        }
-        const next = event.key === 'ArrowDown'
-          ? (activeIndex + 1) % entries.length
-          : activeIndex <= 0 ? last : activeIndex - 1;
-        moveTo(next);
-        return;
-      }
-      case 'Home':
-      case 'End':
-        event.stopPropagation();
-        event.preventDefault();
-        moveTo(event.key === 'Home' ? 0 : last);
-        return;
-      default:
-        if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
-          const match = findTypeaheadMatch(event.key);
-          if (match >= 0) {
-            event.preventDefault();
-            moveTo(match, true);
-          }
-        }
-    }
-  }
 
   const selectedName = selected?.name ?? value;
   const selectedState = selected ? describeAdapterState(selected, t) : null;
@@ -279,7 +175,9 @@ export function CliAdapterPicker({
         key={entry.id}
         id={optionId(index)}
         selected={entry.id === value}
-        highlighted={activeIndex === index}
+        highlighted={nav.active === index}
+        // 第二行是 id 与就绪状态（版本、未安装这类），等宽
+        description={meta ? <span className="font-mono-code tabular-nums">{meta}</span> : undefined}
         data-value={entry.id}
         data-testid={testId ? `${testId}-option-${entry.id}` : undefined}
         icon={
@@ -297,10 +195,7 @@ export function CliAdapterPicker({
           const previous = lastPointer.current;
           if (previous?.x === event.clientX && previous.y === event.clientY) return;
           lastPointer.current = { x: event.clientX, y: event.clientY };
-          if (index !== activeIndex) {
-            setPointerActive(true);
-            setActiveIndex(index);
-          }
+          if (index !== nav.active) nav.setActive(index, 'pointer');
         }}
         onClick={() => choose(index)}
       >
@@ -312,11 +207,6 @@ export function CliAdapterPicker({
             {entry.name}
           </span>
           {pinned.has(entry.id) && <Badge data-cli-picker-pinned={entry.id}>{t('cliPicker.pinned')}</Badge>}
-          {meta && (
-            <span className="font-mono-code max-w-[50%] shrink-0 truncate text-12 tabular-nums text-[var(--text-muted)]">
-              {meta}
-            </span>
-          )}
         </span>
       </ListboxOption>
     );
@@ -325,41 +215,44 @@ export function CliAdapterPicker({
   let flatIndex = 0;
   return (
     <>
-      <Button
+      <button
         ref={buttonRef}
+        type="button"
         role="combobox"
         id={id}
         data-testid={testId}
         data-value={value}
+        data-size="md"
+        data-state={open ? 'open' : 'closed'}
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
-        aria-activedescendant={open && activeIndex >= 0 ? optionId(activeIndex) : undefined}
+        aria-activedescendant={open && nav.active >= 0 ? optionId(nav.active) : undefined}
         title={selectedState ? `${selectedName} · ${selectedState}` : selectedName}
-        onClick={() => (open ? close() : openList())}
-        onKeyDown={onKeyDown}
+        onClick={() => (open ? close() : nav.openAt())}
+        onKeyDown={nav.onKeyDown}
         onKeyUp={(event) => {
           // 空格在 keyup 时触发按钮点击，keydown 已经处理过
           if (event.key === ' ') event.preventDefault();
         }}
         onBlur={() => close()}
-        className={className ? `w-full min-w-0 ${className}` : 'w-full min-w-0'}
+        className={selectTriggerClass({}, className ? `w-full ${className}` : 'w-full')}
       >
         <CliBrandIcon id={value} size="xs" framed status={selected ? getCliAdapterStatus(selected) : 'none'} />
-        <span className="min-w-0 flex-1 truncate text-left">{selectedName}</span>
+        <span className="min-w-0 flex-1 truncate">{selectedName}</span>
         {selectedState && (
           <span
             data-testid={testId ? `${testId}-state` : undefined}
-            className="font-mono-code max-w-[45%] shrink-0 truncate text-12 font-normal tabular-nums text-[var(--text-muted)]"
+            className="font-mono-code max-w-[45%] shrink-0 truncate text-12 tabular-nums text-[var(--text-muted)]"
           >
             {selectedState}
           </span>
         )}
-        <ChevronDown aria-hidden="true" />
-      </Button>
+        <ChevronDown aria-hidden="true" className="text-[var(--text-faint)]" />
+      </button>
       {name && <input type="hidden" name={name} value={value} />}
-      {portal && createPortal(
+      {portal && popupPortal(
         <div
           ref={popupRef}
           id={listId}

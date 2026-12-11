@@ -25,6 +25,7 @@ import { CopyButton, CopyablePath } from '../common/CopyButton';
 import { formatCompactAdapterVersion } from '../common/formatVersion';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { Card, dividedClass } from '../ui/card';
 import { EmptyState } from '../ui/empty-state';
 import { SearchInput } from '../ui/input';
 import { Notice } from '../ui/notice';
@@ -315,10 +316,7 @@ function AdapterRow({
               </div>
             </div>
           ) : (
-            <div
-              data-testid={`adapter-install-guide-${adapter.id}`}
-              className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5"
-            >
+            <div data-testid={`adapter-install-guide-${adapter.id}`} className="space-y-1.5">
               <SectionLabel as="p">{t('settings.adapters.installGuideLabel')}</SectionLabel>
               {installHintKey && (
                 <p className="text-12 text-[var(--text-secondary)]">
@@ -350,7 +348,7 @@ function AdapterRow({
                   key={cap.id}
                   title={cap.tip}
                   data-testid={`adapter-cap-${adapter.id}-${cap.id}`}
-                  className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-2.5 py-1.5"
+                  className="flex items-start gap-2"
                 >
                   <Badge>{cap.label}</Badge>
                   <span className="min-w-0 text-12 text-[var(--text-muted)]">
@@ -613,6 +611,7 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
       <div className={settingsToolbarClass}>
         {adapters.length > 0 && (
           <SearchInput
+            size="lg"
             data-testid="adapters-search-input"
             aria-label={t('settings.adapters.searchPlaceholder')}
             placeholder={t('settings.adapters.searchPlaceholder')}
@@ -652,13 +651,13 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
       </div>
 
       {/* Main CLI workbench card */}
-      <div className="@container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <Card padding="none" divided className="@container">
         {/* Primary detected CLIs */}
         {visibleActive.length > 0 && renderGroupRows(visibleActive)}
 
         {/* Gentle undetected group */}
         {visibleUndetected.length > 0 && (
-          <div data-testid="adapters-undetected-group" className="divide-y divide-[var(--border-subtle)]">
+          <div data-testid="adapters-undetected-group" className={dividedClass}>
             <div className="flex items-center justify-between bg-[var(--bg-elevated)]/45 px-4 py-1.5">
               <SectionLabel as="p">
                 {t('settings.adapters.groupUndetected', { count: visibleUndetected.length })}
@@ -670,7 +669,7 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
 
         {/* Default-collapsed Hidden CLIs disclosure */}
         {visibleHidden.length > 0 && (
-          <div data-testid="adapters-hidden-group">
+          <div data-testid="adapters-hidden-group" className={dividedClass}>
             <button
               type="button"
               data-testid="adapters-hidden-toggle"
@@ -704,7 +703,7 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
               <div
                 id="adapters-hidden-list"
                 data-testid="adapters-hidden-list"
-                className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)]/15"
+                className={`${dividedClass} bg-[var(--bg-elevated)]/15`}
               >
                 <p className="px-4 py-2 text-12 text-[var(--text-faint)]">
                   {t('settings.adapters.groupHiddenHint')}
@@ -745,7 +744,7 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
         {adapters.length === 0 && !adaptersLoading && !adaptersError && (
           <EmptyState role="status" title={t('settings.adapters.empty')} />
         )}
-      </div>
+      </Card>
 
       <CliInstallCard key={daemonUrl} />
     </section>

@@ -12,9 +12,11 @@ import type { Task, TaskPriority, TaskSource, TaskStatus } from '@24hours/shared
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { BoardSourceFilter } from '../../store/appStore';
 import { formatRelativeTime, getTaskStatusLabel, shortSha } from '../../utils/format';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { EmptyState } from '../ui/empty-state';
 import { SearchInput } from '../ui/input';
+import { Kbd } from '../ui/kbd';
 import { ListRow } from '../ui/list-row';
 import { Select, type SelectOption } from '../ui/listbox';
 import { SectionLabel } from '../ui/page-header';
@@ -450,6 +452,7 @@ export function BoardArchiveView({
           onChange={(e) => onSearchChange(e.target.value)}
           placeholder={t('board.archive.searchPlaceholder')}
           aria-label={t('board.archive.searchAria')}
+          trailing={<Kbd aria-hidden="true">/</Kbd>}
           className="min-w-0 flex-[1_1_12rem] sm:max-w-sm"
         />
 
@@ -472,9 +475,9 @@ export function BoardArchiveView({
         {/* Carried-over Board Status / Priority / Assignee chips (shown only when active) */}
         {filterChips.map((chip) =>
           chip.text ? (
-            <button
+            <Badge
+              as="button"
               key={chip.id}
-              type="button"
               data-testid={`archive-filter-chip-${chip.id}`}
               title={chip.text}
               aria-label={t('board.archive.clearFilterChipAria', { label: chip.text })}
@@ -482,11 +485,11 @@ export function BoardArchiveView({
                 chip.onClear?.();
                 effectiveSearchRef.current?.focus();
               }}
-              className="focus-ring inline-flex h-7 max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md bg-[var(--bg-surface)] px-2 text-12 font-medium text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-default)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] forced-colors:border forced-colors:border-[ButtonText]"
+              className="max-w-full min-w-0"
             >
               <span className="min-w-0 truncate">{chip.text}</span>
-              <X className="size-3 shrink-0" aria-hidden="true" />
-            </button>
+              <X aria-hidden="true" />
+            </Badge>
           ) : null,
         )}
 
@@ -552,12 +555,9 @@ export function BoardArchiveView({
                 >
                   <header className="sticky top-0 z-10 flex h-7 w-full min-w-0 items-center gap-2 border-b border-[var(--border-subtle)]/65 bg-[var(--bg-app)] px-3 sm:px-4">
                     <SectionLabel as="h3">{t(ARCHIVE_GROUP_LABEL_KEYS[group.id])}</SectionLabel>
-                    <span
-                      data-testid={`archive-group-count-${group.id}`}
-                      className="tabular-nums text-11 text-[var(--text-muted)]"
-                    >
+                    <Badge data-testid={`archive-group-count-${group.id}`} className="tabular-nums">
                       {groupCountLabel}
-                    </span>
+                    </Badge>
                   </header>
 
                   <div className="border-b border-[var(--border-subtle)]/50 px-1 py-1 sm:px-2">

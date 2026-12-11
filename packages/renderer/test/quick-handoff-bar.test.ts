@@ -650,5 +650,11 @@ describe('terminal status bar', () => {
     expect(byId('panes-status-bar').classList.contains('min-h-7')).toBe(true);
     expect(byId('panes-status-bar').classList.contains('min-h-[1.375rem]')).toBe(false);
     expect(byId('panes-status-bar').dataset.quiet).toBe('true');
+
+    // 时间线展开时状态栏换成非安静样式，关上后回到安静
+    await act(() => byId('toggle-handoff-timeline').click());
+    expect(byId('panes-status-bar').dataset.quiet).toBe('false');
+    await act(() => byId('toggle-handoff-timeline').click());
+    expect(byId('panes-status-bar').dataset.quiet).toBe('true');
   });
 });

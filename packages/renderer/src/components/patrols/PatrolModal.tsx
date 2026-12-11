@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef, type ComponentType, type FormEvent } from 'react';
 import {
-  Check,
   ChevronRight,
   GitBranch,
   Globe,
@@ -24,7 +23,7 @@ import { useAppStore } from '../../store/appStore';
 import { formatInterval, formatPaneWithRole, getPatrolKindLabel } from '../../utils/format';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { Button } from '../ui/button';
-import { cardClass } from '../ui/card';
+import { CardSelectedIndicator, cardClass } from '../ui/card';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
 import { Field } from '../ui/field';
 import { Input, Textarea } from '../ui/input';
@@ -430,7 +429,7 @@ function PatrolForm({
         <form ref={formRef} onSubmit={handleSubmit} noValidate className="@container flex min-h-0 flex-1 flex-col">
           <DialogBody>
             <fieldset disabled={submitting} className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
-              {/* 快速预设：可选择的卡片，选中用中性的主文字色描边加对勾 */}
+              {/* 快速预设：可选择的卡片，选中用卡片的选中态（中性描边、选中底）加右上角对勾 */}
               {!editingPatrol && (
                 <div>
                   <SectionLabel as="h3" className="mb-2">
@@ -449,8 +448,8 @@ function PatrolForm({
                           aria-pressed={isSelected}
                           onClick={() => handleSelectPreset(preset.id)}
                           className={cardClass(
-                            { interactive: true, density: 'compact' },
-                            `group flex items-start gap-2.5 ${isSelected ? 'ring-1 ring-[var(--text-primary)]' : ''}`,
+                            { interactive: true, density: 'compact', selected: isSelected },
+                            'group flex items-start gap-2.5',
                           )}
                         >
                           <span
@@ -462,7 +461,8 @@ function PatrolForm({
                           >
                             <Icon className="size-3.5" />
                           </span>
-                          <div className="min-w-0 flex-1">
+                          {/* 右侧留出对勾的位置 */}
+                          <div className="min-w-0 flex-1 pr-3">
                             <div className="text-13 font-medium wrap-anywhere text-[var(--text-primary)]">
                               {t(preset.labelKey)}
                             </div>
@@ -478,9 +478,7 @@ function PatrolForm({
                               </span>
                             </div>
                           </div>
-                          {isSelected && (
-                            <Check aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-[var(--text-primary)]" />
-                          )}
+                          {isSelected && <CardSelectedIndicator />}
                         </button>
                       );
                     })}

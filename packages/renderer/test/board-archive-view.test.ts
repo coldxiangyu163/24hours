@@ -831,8 +831,10 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
       const labelSpan = chip.querySelector('span');
       expect(labelSpan?.className).toContain('min-w-0');
       expect(labelSpan?.className).toContain('truncate');
-      const iconSvg = chip.querySelector('svg');
-      expect(iconSvg?.getAttribute('class') ?? '').toContain('shrink-0');
+      // 可点的 Badge 自己让图标不被压缩（[&_svg]:shrink-0），这里只确认用的是它
+      expect(chip.tagName).toBe('BUTTON');
+      expect(chip.hasAttribute('data-interactive')).toBe(true);
+      expect(chip.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
     }
   });
 });

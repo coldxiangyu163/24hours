@@ -9,10 +9,11 @@ import { mergeRefs } from './refs';
 // 有文字时纵向放到 44、横向至少 44，没有文字时外面包一层 label，放成 44 见方。
 
 const CONTROL = 'focus-ring size-3.5 shrink-0 cursor-pointer accent-[var(--accent)] disabled:cursor-not-allowed';
+// 外层 label 的显示方式在 index.css 的 .ui-choice（组件层），页面的 hidden 这类能覆盖
 const LABEL =
-  'relative inline-flex w-fit items-center gap-2 text-13 text-[var(--text-primary)] has-[:disabled]:cursor-not-allowed pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:top-1/2 pointer-coarse:before:h-11 pointer-coarse:before:min-w-11 pointer-coarse:before:-translate-y-1/2';
+  'ui-choice relative w-fit items-center gap-2 text-13 text-[var(--text-primary)] has-[:disabled]:cursor-not-allowed pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:top-1/2 pointer-coarse:before:h-11 pointer-coarse:before:min-w-11 pointer-coarse:before:-translate-y-1/2';
 const BARE =
-  'relative inline-flex shrink-0 has-[:disabled]:cursor-not-allowed pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:size-11 pointer-coarse:before:-translate-1/2';
+  'ui-choice relative shrink-0 has-[:disabled]:cursor-not-allowed pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:size-11 pointer-coarse:before:-translate-1/2';
 // 原生控件禁用时浏览器已经调淡，文字跟着降到 50%
 const TEXT = 'peer-disabled:opacity-50';
 

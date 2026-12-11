@@ -6,8 +6,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type FocusEvent,
-  type KeyboardEvent,
   type ReactNode,
   type RefObject,
 } from 'react';
@@ -26,12 +24,13 @@ import { CopyButton } from '../common/CopyButton';
 import { Button } from '../ui/button';
 import { EmptyState } from '../ui/empty-state';
 import { SearchInput } from '../ui/input';
-import { ListRow, TreeItem } from '../ui/list-row';
+import { ListRow, TreeItem, treeIndent, useTreeNavigation, type TreeNavigationItem } from '../ui/list-row';
 import { Notice } from '../ui/notice';
 import { SectionLabel } from '../ui/page-header';
 import { SegmentedControl } from '../ui/segmented-control';
 import { Spinner } from '../ui/spinner';
 import { ToggleButton } from '../ui/toggle-button';
+import { mergeRefs } from '../ui/refs';
 import { Tooltip } from '../ui/tooltip';
 import { WorkspaceFileCode } from './WorkspaceFileCode';
 import { WorkspaceHtmlPreview, WorkspaceMarkdownPreview } from './WorkspaceFilePreview';
@@ -43,7 +42,6 @@ const MAX_TOTAL_VIEWER_BYTES = 4 * 1024 * 1024;
 const MIN_APPEND_CAPACITY_BYTES = 8;
 const MAX_SEARCH_RESULTS = 100;
 const SEARCH_DEBOUNCE_MS = 150;
-const TREE_ITEM_SELECTOR = '[role="treeitem"]:not([aria-disabled="true"])';
 
 interface WorkspaceFilesPanelProps {
   workspaceId: string;
@@ -101,11 +99,6 @@ function parentPath(path: string) {
   return path.slice(0, Math.max(0, path.lastIndexOf('/')));
 }
 
-/** 树里不是节点的提示行（加载、空目录、截断、出错）与同层节点的左缘对齐；数值同 TreeItem 的缩进（左 8，每层 12）。 */
-function treeIndent(depth: number) {
-  return `calc(0.5rem + ${depth} * 0.75rem)`;
-}
-
 function RequestError({ message, onRetry, path, viewer = false }: {
   message: TranslationKey;
   onRetry: () => void;
@@ -157,6 +150,7 @@ function DirectoryContents({ path, depth, directory, load, children }: {
     if (!directory) load(path);
   }, [directory, load, path]);
 
+  // 不是节点的提示行（截断、空目录、加载、出错）与这一层的节点左缘对齐：这一层节点的 level 是 depth + 1
   if (directory?.status === 'ready') {
     const { entries, truncated } = directory.data;
     return (
@@ -166,7 +160,7 @@ function DirectoryContents({ path, depth, directory, load, children }: {
             data-testid="workspace-files-truncated"
             data-path={path}
             className="py-1 pe-2 text-12 text-[var(--text-secondary)]"
-            style={{ paddingInlineStart: treeIndent(depth) }}
+            style={treeIndent(depth + 1)}
           >
             {t('panes.files.folderTruncated', { count: entries.length.toLocaleString(locale) })}
           </p>
@@ -174,7 +168,7 @@ function DirectoryContents({ path, depth, directory, load, children }: {
         {entries.length > 0 ? children(entries) : depth === 0 ? (
           <EmptyState title={t('panes.files.emptyFolder')} />
         ) : (
-          <p className="py-1 pe-2 text-12 text-[var(--text-muted)]" style={{ paddingInlineStart: treeIndent(depth) }}>
+          <p className="py-1 pe-2 text-12 text-[var(--text-muted)]" style={treeIndent(depth + 1)}>
             {t('panes.files.emptyFolder')}
           </p>
         )}
@@ -183,13 +177,13 @@ function DirectoryContents({ path, depth, directory, load, children }: {
   }
 
   return (
-    <div className="py-1 pe-2 text-12 text-[var(--text-muted)]" style={{ paddingInlineStart: treeIndent(depth) }}>
+    <div className="py-1 pe-2 text-12 text-[var(--text-muted)]" style={treeIndent(depth + 1)}>
       {directory?.status === 'error' ? (
         <RequestError message={directory.message} path={path} onRetry={() => load(path)} />
       ) : (
-        <p className="flex items-center gap-1.5">
-          <Spinner size={12} label={t('panes.files.loadingFolder')} />
-          <span aria-hidden="true">{t('panes.files.loadingFolder')}</span>
+        <p role="status" className="flex items-center gap-1.5">
+          <Spinner size={12} decorative />
+          <span>{t('panes.files.loadingFolder')}</span>
         </p>
       )}
     </div>
@@ -491,9 +485,9 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
       ) : (
         <div className="min-h-0 overflow-y-auto px-2.5 py-3 text-12 text-[var(--text-secondary)]">
           {file.status === 'loading' && (
-            <p className="flex items-center gap-1.5">
-              <Spinner size={12} label={t('panes.files.loadingFile')} />
-              <span aria-hidden="true">{t('panes.files.loadingFile')}</span>
+            <p role="status" className="flex items-center gap-1.5">
+              <Spinner size={12} decorative />
+              <span>{t('panes.files.loadingFile')}</span>
             </p>
           )}
           {file.status === 'error' && <RequestError message={file.message} path={file.path} onRetry={retry} viewer />}
@@ -535,7 +529,6 @@ function WorkspaceFilesScope({
   const backRef = useRef<HTMLButtonElement>(null);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const treeRef = useRef<HTMLDivElement>(null);
-  const treeNodeRef = useRef<HTMLDivElement>(null);
   const wasViewing = useRef(false);
   const savedListScrollTopRef = useRef<number | null>(null);
   const restoreScrollOnReturnRef = useRef(false);
@@ -930,6 +923,49 @@ function WorkspaceFilesScope({
     return ancestors;
   }, [directories, locale, needle]);
 
+  // 节点的显隐与展开：renderDirectory 和树的键盘导航共用这一套规则
+  const isDirectoryEntry = (entry: WorkspaceFileEntry) =>
+    entry.kind === 'directory' || (entry.path !== undefined && directoryLinks.has(entry.path));
+  // 筛选时文件按名字过滤，目录都留着，好继续往里找
+  const isEntryShown = (entry: WorkspaceFileEntry, isDirectory: boolean) =>
+    !needle || isDirectory || entry.name.toLocaleLowerCase(locale).includes(needle);
+  // 筛选命中的祖先目录自动展开，除非用户手动收起过
+  const isDirectoryOpen = (path: string) =>
+    expanded.has(path) || (matchingAncestors.has(path) && !collapsedMatches.has(path));
+
+  function setDirectoryOpen(path: string, open: boolean) {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (open) next.add(path);
+      else next.delete(path);
+      return next;
+    });
+    if (!open && matchingAncestors.has(path)) setCollapsedMatches((current) => new Set(current).add(path));
+  }
+
+  // 看得见的节点，按显示顺序；名字不可用的条目不能聚焦，不放进来
+  const visibleTreeItems: TreeNavigationItem[] = [];
+  const collectTreeItems = (path: string, level: number) => {
+    const directory = directories.get(path);
+    if (directory?.status !== 'ready') return;
+    for (const entry of directory.data.entries) {
+      if (entry.path === undefined) continue;
+      const isDirectory = isDirectoryEntry(entry);
+      if (!isEntryShown(entry, isDirectory)) continue;
+      const isOpen = isDirectory && isDirectoryOpen(entry.path);
+      visibleTreeItems.push({ id: entry.path, level, expanded: isDirectory ? isOpen : undefined });
+      if (isOpen) collectTreeItems(entry.path, level + 1);
+    }
+  };
+  collectTreeItems('', 1);
+
+  // 方向键与 roving tabindex（整棵树一个 Tab 停靠点）交给 useTreeNavigation；→ ← 展开、收起目录
+  const treeNavigation = useTreeNavigation({
+    items: visibleTreeItems,
+    onExpandedChange: setDirectoryOpen,
+    selectedId: selectedPath ?? undefined,
+  });
+
   function renderDirectory(path: string, depth: number): ReactNode {
     return (
       <DirectoryContents path={path} depth={depth} directory={directories.get(path)} load={loadDirectory}>
@@ -938,8 +974,8 @@ function WorkspaceFilesScope({
           <ul role="none" className="space-y-px">
             {entries.map((entry) => {
               const entryPath = entry.path;
-              const isDirectory = entry.kind === 'directory' || (entryPath !== undefined && directoryLinks.has(entryPath));
-              if (needle && !isDirectory && !entry.name.toLocaleLowerCase(locale).includes(needle)) return null;
+              const isDirectory = isDirectoryEntry(entry);
+              if (!isEntryShown(entry, isDirectory)) return null;
               const isLink = entry.kind === 'symlink' || entry.isSymlink;
               if (entryPath === undefined) {
                 const Icon = isLink ? Link2 : isDirectory ? Folder : FileText;
@@ -960,8 +996,7 @@ function WorkspaceFilesScope({
                   </li>
                 );
               }
-              const matched = matchingAncestors.has(entryPath);
-              const isOpen = expanded.has(entryPath) || (matched && !collapsedMatches.has(entryPath));
+              const isOpen = isDirectoryOpen(entryPath);
               const active = selectedPath === entryPath;
               const attachTreeSelectedRef =
                 active &&
@@ -974,10 +1009,12 @@ function WorkspaceFilesScope({
                 );
               const Icon = isLink ? Link2 : isDirectory ? (isOpen ? FolderOpen : Folder) : FileText;
               const size = formatAttachmentSize(entry.sizeBytes);
+              const itemProps = treeNavigation.getItemProps(entryPath);
               return (
                 <li key={`path:${entryPath}`} role="none">
                   <TreeItem
-                    ref={attachTreeSelectedRef ? selectedRef : undefined}
+                    {...itemProps}
+                    ref={mergeRefs(itemProps.ref, attachTreeSelectedRef ? selectedRef : undefined)}
                     level={depth + 1}
                     expanded={isDirectory ? isOpen : undefined}
                     density="compact"
@@ -993,13 +1030,7 @@ function WorkspaceFilesScope({
                         void loadFile(entryPath);
                         return;
                       }
-                      setExpanded((current) => {
-                        const next = new Set(current);
-                        if (isOpen) next.delete(entryPath);
-                        else next.add(entryPath);
-                        return next;
-                      });
-                      if (isOpen && matched) setCollapsedMatches((current) => new Set(current).add(entryPath));
+                      setDirectoryOpen(entryPath, !isOpen);
                     }}
                   >
                     <Icon
@@ -1028,78 +1059,6 @@ function WorkspaceFilesScope({
       </DirectoryContents>
     );
   }
-
-  // 树只有一个 Tab 停靠点（roving tabindex）：键盘焦点所在的节点，其次是选中的节点，再其次是第一个节点。
-  // 节点随目录异步加载增减，每次渲染后按 DOM 重新指定；焦点在树内移动时由 onFocus 即时改。
-  useLayoutEffect(() => {
-    const tree = treeNodeRef.current;
-    if (!tree) return;
-    const items = Array.from(tree.querySelectorAll<HTMLElement>(TREE_ITEM_SELECTOR));
-    const stop =
-      items.find((item) => item === document.activeElement) ??
-      items.find((item) => item.dataset.path === selectedPath) ??
-      items[0];
-    for (const item of items) item.tabIndex = item === stop ? 0 : -1;
-  });
-
-  const handleTreeFocus = (event: FocusEvent<HTMLDivElement>) => {
-    const target = event.target;
-    if (!(target instanceof HTMLElement) || !target.matches(TREE_ITEM_SELECTOR)) return;
-    for (const item of event.currentTarget.querySelectorAll<HTMLElement>(TREE_ITEM_SELECTOR)) {
-      item.tabIndex = item === target ? 0 : -1;
-    }
-  };
-
-  // 树的方向键（WAI-ARIA tree）：↑↓ 移动，Home / End 到首尾；→ 展开收起的目录、已展开时进入第一个子节点；← 收起展开的目录、否则回到父目录
-  const handleTreeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const target = event.target;
-    if (!(target instanceof HTMLElement) || !target.matches(TREE_ITEM_SELECTOR)) return;
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(TREE_ITEM_SELECTOR));
-    const index = items.indexOf(target);
-    const level = Number(target.getAttribute('aria-level'));
-    const expandedState = target.getAttribute('aria-expanded');
-    let next: HTMLElement | undefined;
-    switch (event.key) {
-      case 'ArrowDown':
-        next = items[index + 1];
-        break;
-      case 'ArrowUp':
-        next = items[index - 1];
-        break;
-      case 'Home':
-        next = items[0];
-        break;
-      case 'End':
-        next = items.at(-1);
-        break;
-      case 'ArrowRight':
-        if (expandedState === 'false') {
-          event.preventDefault();
-          target.click();
-          return;
-        }
-        if (expandedState === 'true' && Number(items[index + 1]?.getAttribute('aria-level')) === level + 1) {
-          next = items[index + 1];
-        }
-        break;
-      case 'ArrowLeft':
-        if (expandedState === 'true') {
-          event.preventDefault();
-          target.click();
-          return;
-        }
-        next = items
-          .slice(0, index)
-          .reverse()
-          .find((item) => Number(item.getAttribute('aria-level')) === level - 1);
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    next?.focus();
-  };
 
   const root = directories.get('');
   const refreshLabel = t('panes.files.refreshTree');
@@ -1195,9 +1154,9 @@ function WorkspaceFilesScope({
                 )}
               </div>
               {searchState.status === 'loading' && (
-                <p className="flex items-center gap-1.5 px-2 py-1 text-[var(--text-secondary)]">
-                  <Spinner size={12} label={t('panes.files.searching')} />
-                  <span aria-hidden="true">{t('panes.files.searching')}</span>
+                <p role="status" className="flex items-center gap-1.5 px-2 py-1 text-[var(--text-secondary)]">
+                  <Spinner size={12} decorative />
+                  <span>{t('panes.files.searching')}</span>
                 </p>
               )}
               {searchState.status === 'error' && (
@@ -1273,13 +1232,7 @@ function WorkspaceFilesScope({
             !matchingAncestors.has('') && (
             <p role="status" className="px-2 py-1 text-[var(--text-secondary)]">{t('panes.files.noMatches')}</p>
           )}
-          <div
-            ref={treeNodeRef}
-            role="tree"
-            aria-label={t('panes.files.treeLabel')}
-            onKeyDown={handleTreeKeyDown}
-            onFocus={handleTreeFocus}
-          >
+          <div {...treeNavigation.treeProps} aria-label={t('panes.files.treeLabel')}>
             {renderDirectory('', 0)}
           </div>
         </div>

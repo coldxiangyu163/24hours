@@ -676,8 +676,9 @@ export function WebhooksSection() {
                   </div>
                 </div>
 
+                {/* 常驻的「最近一次失败」打开页面就在，不播报；测试结果是这次操作的反馈，照常播报 */}
                 {target.lastError && (
-                  <Notice tone="danger" data-testid={`webhook-last-error-${target.id}`} className="mt-2">
+                  <Notice tone="danger" live="off" data-testid={`webhook-last-error-${target.id}`} className="mt-2">
                     <span className="break-all">{target.lastError}</span>
                   </Notice>
                 )}

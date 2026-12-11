@@ -268,8 +268,9 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     // Draggable tabs, board tab, squad menu trigger, mobile nav toggle, and right cluster stay no-drag
     const devTab = topBar.querySelector<HTMLButtonElement>('[data-testid="pane-pill-pane-dev"]')!;
     expect(devTab.draggable).toBe(true);
-    expect(devTab.classList.contains('mac-titlebar-no-drag')).toBe(true);
-    expect(topBar.querySelector('[data-testid="topbar-tab-board"]')?.classList.contains('mac-titlebar-no-drag')).toBe(true);
+    // 页签在 SegmentedControl 里，不能逐个加类名：整条页签栏是 no-drag
+    expect(devTab.closest('.mac-titlebar-no-drag')).not.toBeNull();
+    expect(topBar.querySelector('[data-testid="topbar-tab-board"]')?.closest('.mac-titlebar-no-drag')).not.toBeNull();
     expect(topBar.querySelector('[data-testid="mobile-nav-toggle"]')?.classList.contains('mac-titlebar-no-drag')).toBe(true);
     expect(topBar.querySelector('[data-testid="topbar-squad-menu-trigger"]')?.closest('.mac-titlebar-no-drag')).not.toBeNull();
     expect(topBar.querySelector('[data-testid="command-palette-trigger"]')?.closest('.mac-titlebar-no-drag')).not.toBeNull();
@@ -522,10 +523,8 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     expect(css).toContain(":is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)\n    [data-testid='top-pane-pills']");
     expect(css).toContain('max-height: 38px;');
     expect(css).toContain('overflow-y: hidden;');
-    expect(css).toContain('scrollbar-width: thin;');
-    expect(css).not.toContain('scrollbar-width: none;');
-    expect(css).toContain(":is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)\n    [data-testid='top-pane-pills']::-webkit-scrollbar");
-    expect(css).toContain('height: 4px;');
+    // 页签条的滚动条由 SegmentedControl 统一处理，顶栏不再另配
+    expect(css).not.toContain("[data-testid='top-pane-pills']::-webkit-scrollbar");
     expect(css).toContain(":is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)\n    :is(button, input, .h-7):not([data-testid='topbar-squad-menu'] *)");
     expect(css).toContain('max-height: 32px;');
     expect(css).toContain(":is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)\n    [data-testid='top-pane-pills']\n    :is(button, input, .h-7)");

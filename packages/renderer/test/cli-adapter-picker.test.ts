@@ -227,6 +227,17 @@ describe('CliAdapterPicker', () => {
     expect(trigger().dataset.value).toBe('shell');
   });
 
+  it('matches typeahead against the visible name as well as the id on the second line', async () => {
+    await render(createElement(Harness, { initial: 'codex' }));
+    await act(async () => trigger().focus());
+    // 名称 Interactive Shell 以 i 开头，id 是 shell
+    await press('i');
+    expect(activeValue()).toBe('shell');
+    await press('Escape');
+    await press('s');
+    expect(activeValue()).toBe('shell');
+  });
+
   it('cycles same-letter typeahead within the window and still builds multi-character prefixes', async () => {
     let now = 10_000;
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);

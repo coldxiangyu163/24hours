@@ -34,20 +34,18 @@ import {
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
-import { getTaskStatusLabel, PANE_STATUS_META } from '../../utils/format';
+import { getTaskStatusLabel, PANE_STATUS_META, TASK_STATUS_TONE } from '../../utils/format';
 import { detectRendererPlatform } from '../../utils/platform';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { ModalShell } from '../common/ModalShell';
+import { StatusDot, type StatusDotTone } from '../ui/badge';
 import { EmptyState } from '../ui/empty-state';
 import { SearchInput } from '../ui/input';
+import { Kbd } from '../ui/kbd';
 import { ListRow } from '../ui/list-row';
 import { SectionLabel } from '../ui/page-header';
-
-// 快捷键与按键提示：等宽、小号、带框
-const KBD_CLASS =
-  'font-mono-code inline-flex shrink-0 items-center justify-center rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-11 text-[var(--text-secondary)]';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -66,20 +64,12 @@ export interface PaletteItem {
   shortcut?: string;
   icon: typeof Terminal;
   cliBrandId?: string;
-  statusDotClass?: string;
+  /** 结果行的状态圆点：窗格状态取 PANE_STATUS_META，任务状态取 TASK_STATUS_TONE */
+  statusDot?: { tone: StatusDotTone; pulse?: boolean };
   /** When true, hidden from the unfiltered default list and surfaced when searching. */
   searchOnly?: boolean;
   run: () => void;
 }
-
-// 任务状态圆点取状态令牌：进行中 info、待评审 warn、可合并 ok，已完成是淡一档的 ok
-const TASK_STATUS_DOT: Record<TaskStatus, string> = {
-  inbox: 'bg-[var(--text-muted)]',
-  active: 'bg-[var(--info-dot)]',
-  review: 'bg-[var(--warn-dot)]',
-  ready: 'bg-[var(--ok-dot)]',
-  done: 'bg-[var(--ok-dot)]/50',
-};
 
 const TASK_STATUS_ORDER: Record<TaskStatus, number> = {
   ready: 0,
@@ -637,7 +627,8 @@ function CommandPaletteBody({
           keywords: `jump pane ${pane.role} ${pane.name} ${pane.adapterId} ${pane.tab ?? ''} ${hasUnseenDone ? 'unseen done completed 未读 完成' : ''} focus terminal 跳转 终端`,
           icon: Terminal,
           cliBrandId: pane.adapterId,
-          statusDotClass: hasUnseenDone ? 'bg-[var(--ok-dot)]' : statusMeta.dotClass,
+          // 有没看过的完成结果时显示成 ok
+          statusDot: hasUnseenDone ? { tone: 'ok' } : statusMeta,
           run: () => jumpToPane(pane.id),
         });
       }
@@ -681,7 +672,7 @@ function CommandPaletteBody({
           aliases,
           keywords: `task ${task.status} ${task.priority} ${task.labels.join(' ')} ${task.branchName ?? ''} 任务 看板`,
           icon: Kanban,
-          statusDotClass: TASK_STATUS_DOT[task.status] ?? TASK_STATUS_DOT.inbox,
+          statusDot: { tone: TASK_STATUS_TONE[task.status] ?? 'neutral' },
           searchOnly: !showInDefault,
           run: () => {
             requestSettingsNavigation(() => {
@@ -708,7 +699,7 @@ function CommandPaletteBody({
             subtitle: `${pane.adapterId} (${roleLabel})`,
             keywords: `start pane ${pane.role} ${pane.name} launch boot 启动 终端`,
             icon: Play,
-            statusDotClass: statusMeta.dotClass,
+            statusDot: statusMeta,
             run: () => void paneAction(pane.id, 'start'),
           });
         } else {
@@ -719,7 +710,7 @@ function CommandPaletteBody({
             subtitle: `${pane.adapterId} (${roleLabel})`,
             keywords: `stop pane ${pane.role} ${pane.name} halt kill 停止 终端`,
             icon: Square,
-            statusDotClass: statusMeta.dotClass,
+            statusDot: statusMeta,
             run: () => void paneAction(pane.id, 'stop'),
           });
         }
@@ -731,7 +722,7 @@ function CommandPaletteBody({
           subtitle: `${pane.adapterId} (${roleLabel})`,
           keywords: `restart pane ${pane.role} ${pane.name} reboot reload 重启 终端`,
           icon: RotateCw,
-          statusDotClass: statusMeta.dotClass,
+          statusDot: statusMeta,
           run: () => void paneAction(pane.id, 'restart'),
         });
       }
@@ -761,7 +752,7 @@ function CommandPaletteBody({
           keywords: `jump pane agent ${ws.name} ${pane.role} ${pane.name} ${pane.adapterId} 跳转 跨工作区 终端`,
           icon: Terminal,
           cliBrandId: pane.adapterId,
-          statusDotClass: statusMeta.dotClass,
+          statusDot: statusMeta,
           run: () => void jumpToWorkspacePane(ws.id, pane.id),
         });
       }
@@ -777,9 +768,8 @@ function CommandPaletteBody({
         subtitle: isCurrent ? t('palette.currentWorkspace', { path: ws.repoPath }) : ws.repoPath,
         keywords: `switch workspace repo project ${ws.defaultBranch} 切换 工作区 仓库`,
         shortcut: idx < 9 ? `Alt+${idx + 1}` : undefined,
+        // 当前工作区由副标题「当前 · 路径」标出；圆点位只给状态用
         icon: FolderGit2,
-        // 当前主题是选中态，用中性的主文字色（D7）
-        statusDotClass: isCurrent ? 'bg-[var(--text-primary)]' : undefined,
         run: () => void navigateToWorkspace(ws.id, () => setActiveView('panes')),
       });
     });
@@ -899,13 +889,14 @@ function CommandPaletteBody({
   };
 
   return (
+    // 有意的例外：命令面板不用 Dialog，直接用 ModalShell 自己排面板。Dialog 在视口里垂直居中，
+    // 命令面板要贴在上方，结果随输入变多变少时输入框的位置不跳；它也没有标题栏和底栏，顶部就是搜索框
     <ModalShell
       open={open}
       onClose={onClose}
       initialFocusRef={inputRef}
       testId="command-palette"
       ariaLabel={t('palette.title')}
-      // 命令面板贴在上方：结果随输入变多变少时，输入框的位置不跳
       backdropClassName="z-[var(--z-overlay)] flex items-start justify-center bg-[var(--scrim)] px-3 pt-[10vh] backdrop-blur-xs sm:px-4"
       panelClassName="flex max-h-[76vh] w-full max-w-xl flex-col overflow-hidden rounded-xl bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-pop)] forced-colors:border forced-colors:border-[CanvasText]"
     >
@@ -1001,12 +992,7 @@ function CommandPaletteBody({
                           }`}
                         />
                       )}
-                      {item.statusDotClass && (
-                        <span
-                          aria-hidden="true"
-                          className={`size-1.5 shrink-0 rounded-full ${item.statusDotClass}`}
-                        />
-                      )}
+                      {item.statusDot && <StatusDot tone={item.statusDot.tone} pulse={item.statusDot.pulse} />}
                       <div className="flex min-w-0 items-baseline overflow-hidden">
                         <span className="min-w-0 shrink truncate font-medium text-[var(--text-primary)]">
                           {renderHighlightedTitle(item.title, query)}
@@ -1018,7 +1004,7 @@ function CommandPaletteBody({
                         )}
                       </div>
                     </div>
-                    {item.shortcut && <kbd className={KBD_CLASS}>{item.shortcut}</kbd>}
+                    {item.shortcut && <Kbd>{item.shortcut}</Kbd>}
                   </ListRow>
                 </div>
               );
@@ -1029,24 +1015,16 @@ function CommandPaletteBody({
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3.5 py-1.5 text-12 text-[var(--text-muted)]">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="inline-flex items-center gap-1">
-              <kbd className={KBD_CLASS}>
-                ↑
-              </kbd>
-              <kbd className={KBD_CLASS}>
-                ↓
-              </kbd>
+              <Kbd>↑</Kbd>
+              <Kbd>↓</Kbd>
               <span>{t('palette.footerNavigate')}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className={KBD_CLASS}>
-                ↵
-              </kbd>
+              <Kbd>↵</Kbd>
               <span>{t('palette.footerSelect')}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className={KBD_CLASS}>
-                Esc
-              </kbd>
+              <Kbd>Esc</Kbd>
               <span>{t('common.close')}</span>
             </span>
           </div>

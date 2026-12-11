@@ -1,6 +1,8 @@
-import { useCallback, useLayoutEffect, useRef, type RefObject } from 'react';
+import { createElement, useCallback, useLayoutEffect, useRef, type ReactNode, type ReactPortal, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { isWithinOverlayAbove, useOverlayLayer } from '../common/overlayStack';
 import { placePopup, type PlacePopupOptions } from '../common/placePopup';
+import { FieldBoundary } from './field';
 
 // 贴着触发键的弹层（菜单、气泡弹层、下拉选择）共用：定位、进浮层栈、点外部关闭、触发键看不见时关闭。
 // Esc、Tab 和焦点怎么走由各组件在自己的 keydown 里处理。
@@ -131,4 +133,12 @@ export function usePopupLayer({
 export function popupPortalTarget(anchor: HTMLElement | null): HTMLElement | null {
   if (!anchor) return null;
   return anchor.closest<HTMLElement>('dialog, [aria-modal="true"]') ?? anchor.ownerDocument.body;
+}
+
+/**
+ * 把弹层挂到 popupPortalTarget 上。弹层一律经它挂出去：它截断触发键所在 Field 的 context（FieldBoundary），
+ * 弹层里的搜索框、输入框不会拿到外面字段的 id、说明和错误状态。
+ */
+export function popupPortal(children: ReactNode, target: Element): ReactPortal {
+  return createPortal(createElement(FieldBoundary, null, children), target);
 }

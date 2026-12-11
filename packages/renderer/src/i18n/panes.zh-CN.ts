@@ -90,7 +90,7 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.tab.unseenDoneTitle': '包含未读完成窗格',
 
   // TerminalView — Search bar & scroll overlay
-  'panes.terminal.searchPlaceholder': '搜索终端输出...',
+  'panes.terminal.searchPlaceholder': '搜索终端输出…',
   'panes.terminal.matchCountTitle': '匹配数：{label}',
   'panes.terminal.caseSensitiveTitle': '区分大小写',
   'panes.terminal.prevMatchTitle': '上一个匹配项（Shift+Enter）',
@@ -104,7 +104,6 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.handoff.activity': '动态',
   'panes.handoff.activityTitle': '交接动态',
   'panes.handoff.activityToggleTitle': '查看实时交接动态',
-  'panes.handoff.closeActivityTitle': '关闭动态（Esc）',
   'panes.handoff.activityEmpty':
     '暂无终端交接记录。通过界面或 `24h handoff` 发送的消息会实时显示在此处。',
   'panes.handoff.showingCount': '已显示 {shown} / 共 {total} 条',

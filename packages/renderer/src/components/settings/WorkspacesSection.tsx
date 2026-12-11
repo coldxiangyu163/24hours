@@ -23,6 +23,7 @@ import { CopyablePath } from '../common/CopyButton';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { Badge, CountBadge, StatusDot } from '../ui/badge';
 import { Button } from '../ui/button';
+import { Card } from '../ui/card';
 import { EmptyState } from '../ui/empty-state';
 import { Input, SearchInput } from '../ui/input';
 import { Notice } from '../ui/notice';
@@ -252,6 +253,7 @@ export function WorkspacesSection() {
         {workspaces.length > 0 && (
           <>
             <SearchInput
+              size="lg"
               data-testid="workspaces-search"
               value={query}
               onChange={(e) => changeFilter(e.target.value)}
@@ -329,7 +331,7 @@ export function WorkspacesSection() {
           action={<Button onClick={() => setQuery('')}>{t('settings.workspaces.noMatchesReset')}</Button>}
         />
       ) : (
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <Card padding="none" divided>
           {/* Table header for the column layout */}
           <div className="hidden bg-[var(--bg-elevated)]/50 px-4 py-2 text-12 font-medium text-[var(--text-muted)] @[50rem]:grid @[50rem]:grid-cols-[minmax(0,2.5fr)_minmax(11.25rem,1.2fr)_minmax(11.25rem,1.25fr)_13.75rem] @[50rem]:gap-3">
             <span>{t('settings.workspaces.colWorkspacePath')}</span>
@@ -466,7 +468,7 @@ export function WorkspacesSection() {
                   <div className="flex items-center gap-1.5 text-12">
                     <StatusDot
                       tone={summary.runningPaneCount > 0 ? 'ok' : 'neutral'}
-                      className={summary.runningPaneCount > 0 ? 'animate-pulse' : undefined}
+                      pulse={summary.runningPaneCount > 0}
                     />
                     <span
                       className={`tabular-nums truncate font-medium ${
@@ -562,7 +564,7 @@ export function WorkspacesSection() {
               </div>
             );
           })}
-        </div>
+        </Card>
       )}
 
       <ConfirmDialog

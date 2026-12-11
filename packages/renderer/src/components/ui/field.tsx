@@ -15,6 +15,14 @@ export interface FieldControl {
 
 const FieldContext = createContext<FieldControl | null>(null);
 
+/**
+ * Field 的关联只到这里为止。弹层挂到 body 上，DOM 已经不在字段里，但 React 的 context 仍会穿过 portal 传下去，
+ * 弹层里的搜索框会拿到外面字段的 id 和说明；所以弹层的 portal（popup-layer.ts 的 popupPortal）都包一层它。
+ */
+export function FieldBoundary({ children }: { children: ReactNode }) {
+  return <FieldContext.Provider value={null}>{children}</FieldContext.Provider>;
+}
+
 interface ControlAria {
   id?: string;
   'aria-describedby'?: string;
@@ -40,6 +48,9 @@ export function useFieldControl<P extends ControlAria>(props: P): P & ControlAri
 
 export type FieldLayout = 'column' | 'row';
 
+/** row 版式在 Field 窄于这个宽度时上下排；取文档「窄屏与触屏」里容器断点的四档 */
+export type FieldStackBelow = '26rem' | '34rem' | '40rem' | '46rem';
+
 export interface FieldProps {
   label: ReactNode;
   /** 标签行右侧的操作，比如「恢复默认」；放 Button size="sm" 或链接，不撑高标签行 */
@@ -52,13 +63,19 @@ export interface FieldProps {
   replaceHint?: boolean;
   /**
    * column：标签在上；row：标签和说明在左、控件在右，给设置页用。
-   * row 按 Field 自己的宽度排：窄于 26rem 时控件换到说明下面。
+   * row 按 Field 自己的宽度排：窄于 stackBelow 时控件换到说明下面。
    */
   layout?: FieldLayout;
+  /**
+   * 只对 row 有效：窄于多宽时上下排，默认 26rem。
+   * 控件列有几个控件（字体选择加字号这类）时选宽一档，免得左侧标签被挤窄；上下排时控件放不下一行会换行。
+   */
+  stackBelow?: FieldStackBelow;
   /** 控件的 id；不传时用 useId 生成 */
   id?: string;
-  /** 只用来摆放 */
+  /** 只用来摆放；设置页的行卡片里也用它给整行留内边距 */
   className?: string;
+  'data-testid'?: string;
   children: ReactNode;
 }
 
@@ -68,6 +85,26 @@ const ERROR = 'text-12 text-[var(--danger-fg)]';
 
 const present = (node: ReactNode) => node !== undefined && node !== null && node !== false && node !== '';
 
+// 容器查询的类名要写全，Tailwind 才扫得到
+const ROW_LAYOUT: Record<FieldStackBelow, { row: string; text: string }> = {
+  '26rem': {
+    row: '@[26rem]:flex-row @[26rem]:items-center @[26rem]:justify-between @[26rem]:gap-4',
+    text: '@[26rem]:flex-1',
+  },
+  '34rem': {
+    row: '@[34rem]:flex-row @[34rem]:items-center @[34rem]:justify-between @[34rem]:gap-4',
+    text: '@[34rem]:flex-1',
+  },
+  '40rem': {
+    row: '@[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-4',
+    text: '@[40rem]:flex-1',
+  },
+  '46rem': {
+    row: '@[46rem]:flex-row @[46rem]:items-center @[46rem]:justify-between @[46rem]:gap-4',
+    text: '@[46rem]:flex-1',
+  },
+};
+
 export function Field({
   label,
   labelAction,
@@ -75,8 +112,10 @@ export function Field({
   error,
   replaceHint = true,
   layout = 'column',
+  stackBelow = '26rem',
   id,
   className,
+  'data-testid': testId,
   children,
 }: FieldProps) {
   const baseId = useId();
@@ -122,18 +161,25 @@ export function Field({
     <FieldContext.Provider value={control}>
       {row ? (
         // 自己是查询容器：按 Field 的宽度决定左右排还是上下排，不看视口
-        <div data-layout="row" data-invalid={invalid || undefined} className={['@container', className].filter(Boolean).join(' ')}>
-          <div className="flex flex-col gap-2 @[26rem]:flex-row @[26rem]:items-center @[26rem]:justify-between @[26rem]:gap-4">
-            <div className="flex min-w-0 flex-col gap-1 @[26rem]:flex-1">
+        <div
+          data-testid={testId}
+          data-layout="row"
+          data-stack-below={stackBelow}
+          data-invalid={invalid || undefined}
+          className={['@container', className].filter(Boolean).join(' ')}
+        >
+          <div className={`flex flex-col gap-2 ${ROW_LAYOUT[stackBelow].row}`}>
+            <div className={`flex min-w-0 flex-col gap-1 ${ROW_LAYOUT[stackBelow].text}`}>
               {labelRow}
               {descriptionNode}
               {errorNode}
             </div>
-            <div className="flex shrink-0 items-center">{children}</div>
+            {/* 左右排时控件列按内容宽、不收缩；上下排时占满一行，几个控件放不下时换行 */}
+            <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-y-2">{children}</div>
           </div>
         </div>
       ) : (
-        <div data-layout="column" data-invalid={invalid || undefined} className={['flex flex-col', className].filter(Boolean).join(' ')}>
+        <div data-testid={testId} data-layout="column" data-invalid={invalid || undefined} className={['flex flex-col', className].filter(Boolean).join(' ')}>
           {labelRow}
           <div className="mt-1.5 flex flex-col">{children}</div>
           {descriptionNode}

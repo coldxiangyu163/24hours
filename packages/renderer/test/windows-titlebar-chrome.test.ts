@@ -354,8 +354,9 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     // Interactive controls, draggable tabs, menus, and right action cluster remain no-drag
     const devTab = topBar.querySelector<HTMLButtonElement>('[data-testid="pane-pill-pane-dev"]')!;
     expect(devTab.draggable).toBe(true);
-    expect(devTab.classList.contains('mac-titlebar-no-drag')).toBe(true);
-    expect(topBar.querySelector('[data-testid="topbar-tab-board"]')?.classList.contains('mac-titlebar-no-drag')).toBe(true);
+    // 页签在 SegmentedControl 里，不能逐个加类名：整条页签栏是 no-drag
+    expect(devTab.closest('.mac-titlebar-no-drag')).not.toBeNull();
+    expect(topBar.querySelector('[data-testid="topbar-tab-board"]')?.closest('.mac-titlebar-no-drag')).not.toBeNull();
     expect(topBar.querySelector('[data-testid="mobile-nav-toggle"]')?.classList.contains('mac-titlebar-no-drag')).toBe(true);
     expect(topBar.querySelector('[data-testid="topbar-squad-menu-trigger"]')?.closest('.mac-titlebar-no-drag')).not.toBeNull();
     expect(topBar.querySelector('[data-testid="command-palette-trigger"]')?.closest('.mac-titlebar-no-drag')).not.toBeNull();
@@ -617,10 +618,7 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     expect(css).toContain('max-height: 38px');
     expect(css).toContain('max-height: 32px');
     expect(css).toContain('max-height: 30px');
-    expect(css).toContain('scrollbar-width: thin');
-    expect(css).toContain('height: 4px');
-    expect(css).not.toContain('scrollbar-width: none');
-    expect(css).toContain("[data-testid='top-pane-pills']::-webkit-scrollbar");
+    expect(css).not.toContain("[data-testid='top-pane-pills']::-webkit-scrollbar");
     expect(css).toContain("[data-testid='sidebar-collapse-button']");
     expect(css).toContain('--win-titlebar-overlay-left: clamp(0px, env(titlebar-area-x, 0px), 220px)');
     expect(css).toContain('--win-titlebar-overlay-right: clamp(\n    0px,');

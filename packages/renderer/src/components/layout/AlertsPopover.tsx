@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
-import { Bell, Check, CheckCheck, ExternalLink, Radar, X } from 'lucide-react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Bell, Check, CheckCheck, ExternalLink, Radar } from 'lucide-react';
 import type { AlertSeverity } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import {
@@ -7,15 +7,15 @@ import {
   getGlobalUnackedAlertCount,
   useAppStore,
 } from '../../store/appStore';
-import { formatRelativeTime } from '../../utils/format';
-import { BLOCKING_MODAL_SELECTOR, getFocusableElements, useOverlayLayer } from '../common/overlayStack';
-import { Badge, StatusDot, type StatusDotTone } from '../ui/badge';
+import { ALERT_SEVERITY_TONE, formatRelativeTime } from '../../utils/format';
+import { BLOCKING_MODAL_SELECTOR } from '../common/overlayStack';
+import { Badge, StatusDot } from '../ui/badge';
 import { Button } from '../ui/button';
 import { EmptyState } from '../ui/empty-state';
+import { Popover } from '../ui/popover';
 import { SegmentedControl } from '../ui/segmented-control';
 
 type AlertFilterMode = 'all' | 'unread';
-type AlertsCloseReason = 'dismiss' | 'navigate' | 'outside';
 
 function isElementFocusableVisible(el: HTMLElement | null): el is HTMLElement {
   if (!el || !el.isConnected) return false;
@@ -25,15 +25,19 @@ function isElementFocusableVisible(el: HTMLElement | null): el is HTMLElement {
   return true;
 }
 
-function resolveAlertsFocusTarget(opener: HTMLElement | null): HTMLElement | null {
-  if (typeof document === 'undefined') return null;
+/**
+ * 告警弹层贴着哪个键、关上后焦点回到哪里：打开它的那个键还看得见就用它；
+ * 宽屏是侧栏的铃铛；窄屏从手机侧栏里打开时侧栏已经收起，改用顶栏的菜单键。
+ */
+function resolveAlertsAnchor(opener: Element | null): HTMLElement | null {
   const isDesktop =
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(min-width: 48rem)').matches
       : true;
   if (
     !isDesktop &&
-    opener?.matches?.('[data-testid="topbar-mobile-alerts"]') &&
+    opener instanceof HTMLElement &&
+    opener.matches('[data-testid="topbar-mobile-alerts"]') &&
     isElementFocusableVisible(opener)
   ) {
     return opener;
@@ -54,14 +58,6 @@ function resolveAlertsFocusTarget(opener: HTMLElement | null): HTMLElement | nul
   return isElementFocusableVisible(alertsButton) ? alertsButton : null;
 }
 
-// 告警级别对应的状态色；info 没有状态色，用中性圆点
-const SEVERITY_TONE: Record<AlertSeverity, StatusDotTone> = {
-  info: 'neutral',
-  warning: 'warn',
-  error: 'danger',
-  critical: 'danger',
-};
-
 // 告警里的跳转是链接样式的操作：强调色文字，悬停加下划线
 const ALERT_LINK_CLASS =
   'focus-ring inline-flex cursor-pointer items-center gap-1 rounded-sm text-12 font-medium text-[var(--accent-fg)] hover:underline';
@@ -73,43 +69,12 @@ const SEVERITY_LABEL_KEYS: Record<AlertSeverity, TranslationKey> = {
   critical: 'alerts.severity.critical',
 };
 
+/**
+ * 告警弹层：由 store 打开，触发键有两个（侧栏铃铛、手机顶栏的铃铛），所以弹层不自带触发键，
+ * 打开时按当时看得见的键定锚点（见 resolveAlertsAnchor），受控开关。
+ * 点「跳转」时直接经 store 关上，弹层不挪焦点，焦点留给跳转的目标。
+ */
 export function AlertsPopover() {
-  const open = useAppStore((s) => s.alertsPopoverOpen);
-  const closeReasonRef = useRef<AlertsCloseReason>('dismiss');
-  const wasOpenRef = useRef(false);
-  const openerRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (open) {
-      if (!wasOpenRef.current && typeof document !== 'undefined') {
-        openerRef.current =
-          document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      }
-      wasOpenRef.current = true;
-      closeReasonRef.current = 'dismiss';
-      return;
-    }
-    if (wasOpenRef.current) {
-      wasOpenRef.current = false;
-      const reason = closeReasonRef.current;
-      const opener = openerRef.current;
-      closeReasonRef.current = 'dismiss';
-      openerRef.current = null;
-      if (reason === 'dismiss') {
-        resolveAlertsFocusTarget(opener)?.focus({ preventScroll: true });
-      }
-    }
-  }, [open]);
-
-  if (!open) return null;
-  return <AlertsPopoverContent closeReasonRef={closeReasonRef} />;
-}
-
-function AlertsPopoverContent({
-  closeReasonRef,
-}: {
-  closeReasonRef: MutableRefObject<AlertsCloseReason>;
-}) {
   const { locale, t } = useI18n();
   const open = useAppStore((s) => s.alertsPopoverOpen);
   const setOpen = useAppStore((s) => s.setAlertsPopoverOpen);
@@ -123,51 +88,21 @@ function AlertsPopoverContent({
   const handleNotificationTarget = useAppStore((s) => s.handleNotificationTarget);
 
   const [filterMode, setFilterMode] = useState<AlertFilterMode>('all');
-  const popoverRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLElement | null>(null);
+  const filterRef = useRef<HTMLButtonElement>(null);
+  // 锚点在打开后的布局阶段才定：从手机侧栏打开时，侧栏要先收起，才知道该贴着哪个键
+  const [anchored, setAnchored] = useState(false);
 
-  const closePopover = (reason: AlertsCloseReason) => {
-    closeReasonRef.current = reason;
-    setOpen(false);
-  };
-
-  useOverlayLayer({
-    open,
-    containerRef: popoverRef,
-    onClose: () => closePopover('dismiss'),
-    blocking: false,
-    trapFocus: false,
-    autoFocus: false,
-    restoreFocus: false,
-  });
-
-  useEffect(() => {
-    const onMouseDown = (e: MouseEvent) => {
-      const target = e.target as Element | null;
-      if (popoverRef.current?.contains(target)) return;
-      // Let the sidebar / mobile topbar alerts button handle its own toggle click cleanly
-      if (
-        target?.closest?.('[data-testid="alerts-button"]') ||
-        target?.closest?.('[data-testid="topbar-mobile-alerts"]')
-      ) {
-        return;
-      }
-      closeReasonRef.current = 'outside';
-      setOpen(false);
-    };
-
-    document.addEventListener('mousedown', onMouseDown);
-    return () => {
-      document.removeEventListener('mousedown', onMouseDown);
-    };
-  }, [setOpen, closeReasonRef]);
-
-  useEffect(() => {
-    const popover = popoverRef.current;
-    if (popover) {
-      const focusables = getFocusableElements(popover);
-      (focusables[0] ?? popover).focus({ preventScroll: true });
+  useLayoutEffect(() => {
+    if (!open) {
+      anchorRef.current = null;
+      setAnchored(false);
+      return;
     }
-  }, []);
+    anchorRef.current = resolveAlertsAnchor(document.activeElement);
+    setAnchored(anchorRef.current !== null);
+    setFilterMode('all');
+  }, [open]);
 
   const currentWorkspaceId = activeWorkspace?.id ?? activeWorkspaceId;
   const globalAlerts = useMemo(() => {
@@ -182,57 +117,35 @@ function AlertsPopoverContent({
   const visibleAlerts =
     filterMode === 'unread' ? globalAlerts.filter((a) => !a.acknowledged) : globalAlerts;
 
-  return (
-    <div
-      id="alerts-popover-dialog"
-      ref={popoverRef}
-      data-testid="alerts-popover"
-      role="dialog"
-      aria-label={t('alerts.ariaLabel')}
-      tabIndex={-1}
-      className="fixed bottom-3 left-3 right-3 z-[var(--z-popover)] flex max-h-[75dvh] flex-col overflow-hidden rounded-lg bg-[var(--bg-surface)] shadow-[var(--shadow-pop)] forced-colors:border forced-colors:border-[CanvasText] md:left-[calc(var(--rail-width)+0.75rem)] md:right-auto md:w-96 md:max-w-[calc(100vw-var(--rail-width)-1.5rem)]"
-    >
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] px-3 py-2.5">
-        <div className="flex max-w-full flex-wrap items-center gap-x-2 gap-y-1">
-          <Bell aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
-          <h3 className="text-13 font-semibold text-[var(--text-primary)]">
-            {t('alerts.title')}
-          </h3>
-          <Badge className="tabular-nums">{t('alerts.unreadCount', { count: unackedCount })}</Badge>
-        </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          {unackedCount > 0 && (
-            <Button
-              variant="secondary"
-              size="sm"
-              data-testid="alerts-ack-all"
-              onClick={() => {
-                popoverRef.current
-                  ?.querySelector<HTMLElement>('[data-testid="alerts-close-button"]')
-                  ?.focus({ preventScroll: true });
-                void ackAllAlerts();
-              }}
-            >
-              <CheckCheck />
-              <span>{t('alerts.ackAll')}</span>
-            </Button>
-          )}
-          <Button
-            variant="secondary"
-            size="sm"
-            iconOnly
-            data-testid="alerts-close-button"
-            onClick={() => closePopover('dismiss')}
-            aria-label={t('alerts.closeAria')}
-          >
-            <X />
-          </Button>
-        </div>
-      </div>
+  const jumpTo = (target: Parameters<typeof handleNotificationTarget>[0]) => {
+    void handleNotificationTarget(target);
+    setOpen(false);
+  };
 
+  return (
+    <Popover
+      anchorRef={anchorRef}
+      open={open && anchored}
+      onOpenChange={setOpen}
+      testId="alerts-popover"
+      aria-label={t('alerts.ariaLabel')}
+      header={
+        <span className="flex min-w-0 items-center gap-2">
+          <Bell aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+          <span className="truncate">{t('alerts.title')}</span>
+          <Badge className="tabular-nums">{t('alerts.unreadCount', { count: unackedCount })}</Badge>
+        </span>
+      }
+      padding="none"
+      minWidth={320}
+      maxWidth={384}
+      maxHeight={560}
+    >
       {globalAlerts.length > 0 && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
+        // 筛选行吸顶，列表在它下面滚动
+        <div className="sticky top-0 z-[1] flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
           <SegmentedControl
+            ref={filterRef}
             aria-label={t('alerts.filterAria')}
             value={filterMode}
             onChange={setFilterMode}
@@ -241,10 +154,25 @@ function AlertsPopoverContent({
               { value: 'unread', label: t('alerts.filterUnread'), count: unackedCount },
             ]}
           />
+          {unackedCount > 0 && (
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="alerts-ack-all"
+              onClick={() => {
+                // 全部已读后这个键会消失：焦点先挪到筛选上
+                filterRef.current?.focus({ preventScroll: true });
+                void ackAllAlerts();
+              }}
+            >
+              <CheckCheck />
+              <span>{t('alerts.ackAll')}</span>
+            </Button>
+          )}
         </div>
       )}
 
-      <div className="min-h-0 flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto overscroll-contain">
+      <div className="divide-y divide-[var(--border-subtle)]">
         {visibleAlerts.length === 0 ? (
           <EmptyState
             kind={filterMode === 'unread' && globalAlerts.length > 0 ? 'no-results' : 'empty'}
@@ -275,7 +203,7 @@ function AlertsPopoverContent({
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex min-w-0 items-start gap-2">
                     <StatusDot
-                      tone={SEVERITY_TONE[alert.severity] ?? 'neutral'}
+                      tone={ALERT_SEVERITY_TONE[alert.severity] ?? 'info'}
                       label={severityLabel}
                       className="mt-[0.4375rem]"
                     />
@@ -298,15 +226,13 @@ function AlertsPopoverContent({
                     <button
                       type="button"
                       data-testid={`alert-open-pane-${alert.id}`}
-                      onClick={() => {
-                        closeReasonRef.current = 'navigate';
-                        void handleNotificationTarget({
+                      onClick={() =>
+                        jumpTo({
                           workspaceId: alert.workspaceId,
                           paneId: alert.paneId,
                           view: 'panes',
-                        });
-                        setOpen(false);
-                      }}
+                        })
+                      }
                       className={ALERT_LINK_CLASS}
                     >
                       <ExternalLink aria-hidden="true" className="size-3" />
@@ -317,15 +243,13 @@ function AlertsPopoverContent({
                     <button
                       type="button"
                       data-testid={`alert-open-task-${alert.id}`}
-                      onClick={() => {
-                        closeReasonRef.current = 'navigate';
-                        void handleNotificationTarget({
+                      onClick={() =>
+                        jumpTo({
                           workspaceId: alert.workspaceId,
                           taskId: alert.taskId,
                           view: 'board',
-                        });
-                        setOpen(false);
-                      }}
+                        })
+                      }
                       className={ALERT_LINK_CLASS}
                     >
                       <ExternalLink aria-hidden="true" className="size-3" />
@@ -336,14 +260,12 @@ function AlertsPopoverContent({
                     <button
                       type="button"
                       data-testid={`alert-open-patrols-${alert.id}`}
-                      onClick={() => {
-                        closeReasonRef.current = 'navigate';
-                        void handleNotificationTarget({
+                      onClick={() =>
+                        jumpTo({
                           workspaceId: alert.workspaceId,
                           view: 'patrols',
-                        });
-                        setOpen(false);
-                      }}
+                        })
+                      }
                       className={ALERT_LINK_CLASS}
                     >
                       <Radar aria-hidden="true" className="size-3" />
@@ -367,6 +289,6 @@ function AlertsPopoverContent({
           })
         )}
       </div>
-    </div>
+    </Popover>
   );
 }

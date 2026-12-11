@@ -1,5 +1,6 @@
 import {
   CUSTOMIZABLE_SHORTCUT_IDS,
+  formatShortcutBinding,
   getEffectiveShortcutBinding,
   isAllowedShortcutCode,
   normalizeShortcutOverrides,
@@ -8,7 +9,7 @@ import {
   type ShortcutOverrides,
 } from '@24hours/shared';
 import type { NavViewId } from '../vite-env';
-import { detectRendererPlatform } from './platform';
+import { detectRendererPlatform, type RendererPlatform } from './platform';
 
 export type GlobalAppShortcutAction =
   | 'toggle-palette'
@@ -174,6 +175,31 @@ export function saveShortcutOverrides(overrides: ShortcutOverrides): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+export type ArrowDirection = 'up' | 'down' | 'left' | 'right';
+
+const ARROW_KEYS: Readonly<Record<ArrowDirection, { glyph: string; key: string }>> = {
+  up: { glyph: '↑', key: 'ArrowUp' },
+  down: { glyph: '↓', key: 'ArrowDown' },
+  left: { glyph: '←', key: 'ArrowLeft' },
+  right: { glyph: '→', key: 'ArrowRight' },
+};
+
+/**
+ * Alt 加方向键（侧栏里上移、下移工作区这类固定快捷键）的显示文案和给读屏的写法。
+ * 修饰键的写法和可自定义的快捷键一致（formatShortcutBinding）：macOS 是 ⌥↑，Linux、Windows 是 Alt+↑；
+ * ariaKeyShortcuts 写到 aria-keyshortcuts 上，是 Alt+ArrowUp。
+ */
+export function formatAltArrowShortcut(
+  direction: ArrowDirection,
+  platform: RendererPlatform = detectRendererPlatform(),
+): { label: string; ariaKeyShortcuts: string } {
+  const { glyph, key } = ARROW_KEYS[direction];
+  return {
+    label: formatShortcutBinding({ code: glyph, mod: false, alt: true }, platform),
+    ariaKeyShortcuts: `Alt+${key}`,
+  };
 }
 
 /**

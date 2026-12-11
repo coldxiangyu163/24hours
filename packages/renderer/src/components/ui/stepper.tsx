@@ -28,9 +28,10 @@ export interface StepperProps {
   className?: string;
 }
 
-// 高 32、圆角 8，内阴影描边不占布局；w-fit 让它放进纵向弹性布局（Field）时不被拉宽
+// 高 32、圆角 8，内阴影描边不占布局；w-fit 让它放进纵向弹性布局（Field）时不被拉宽。
+// 显示方式在 index.css 的 .ui-stepper（组件层），页面的 hidden 这类能覆盖
 const GROUP =
-  'inline-flex h-8 w-fit shrink-0 items-center overflow-hidden rounded-lg bg-[var(--bg-surface)] shadow-[var(--shadow-control)] pointer-coarse:min-h-11 forced-colors:border forced-colors:border-[ButtonText]';
+  'ui-stepper h-8 w-fit shrink-0 items-center overflow-hidden rounded-lg bg-[var(--bg-surface)] shadow-[var(--shadow-control)] pointer-coarse:min-h-11 forced-colors:border forced-colors:border-[ButtonText]';
 // 两侧按钮 32 见方（触屏 44）；容器裁掉了圆角外的部分，焦点框用内嵌款
 const STEP =
   'focus-ring-inset inline-flex h-full w-8 shrink-0 cursor-pointer items-center justify-center text-[var(--text-muted)] transition-colors duration-150 ease-[var(--ease)] enabled:hover:bg-[var(--bg-elevated)] enabled:hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:w-11 [&_svg]:size-3.5';

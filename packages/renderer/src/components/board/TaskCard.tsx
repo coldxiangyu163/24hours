@@ -42,8 +42,9 @@ import {
   PANE_STATUS_META,
   shortSha,
 } from '../../utils/format';
-import { Badge, type BadgeTone } from '../ui/badge';
+import { Badge, StatusDot, type BadgeTone } from '../ui/badge';
 import { Button } from '../ui/button';
+import { cardClass } from '../ui/card';
 import { Tooltip } from '../ui/tooltip';
 import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
 import { TaskPrBadge } from './TaskPrBadge';
@@ -115,6 +116,9 @@ export function resolveTaskTargetPane(
       return findRole('dev') ?? panes[0] ?? null;
   }
 }
+
+// 卡片能拖动：静止时是抓手，按下时换成抓取（盖过 cardClass 可点卡片的手形指针）
+const DRAG_CURSOR = 'cursor-grab active:cursor-grabbing';
 
 function getRoleShortLabel(role: PaneRole, t: TranslateFn): string {
   switch (role) {
@@ -540,67 +544,67 @@ export const TaskCard = memo(function TaskCard({
         onClick={() => onClick(task.id)}
         onDragStart={handleDragStart}
         onDragEnd={() => onDragEnd?.()}
-        // 临时：Card / cardClass 没有选中态，也不能换成拖拽光标，卡片外框先保持手写（选中态仍是强调色描边）
-        className={`group flex w-full min-w-0 cursor-grab flex-col gap-1 overflow-hidden rounded-lg border px-3 py-2 text-left transition-[border-color,background-color,box-shadow] duration-150 ease-[var(--ease)] select-none active:cursor-grabbing forced-colors:border-[CanvasText] ${
-          isSelected
-            ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/35 forced-colors:border-[Highlight]'
-            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)]'
-        } ${task.archived ? 'opacity-70' : ''} ${
-          isDragging ? 'opacity-50 shadow-[var(--shadow-card-hover)] ring-1 ring-[var(--accent-border)]' : ''
-        }`}
+        data-selected={isSelected || undefined}
+        // 已完成区是两行的紧凑卡：卡片不留内边距，由里面一层给 12/8，比 compact 的 12 更矮
+        className={cardClass(
+          { padding: 'none', interactive: true, selected: isSelected },
+          `group w-full min-w-0 select-none ${DRAG_CURSOR} ${task.archived ? 'opacity-70' : ''} ${isDragging ? 'opacity-50' : ''}`,
+        )}
       >
-        <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-2 gap-y-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {typeof task.seq === 'number' && (
+        <div className="flex min-w-0 flex-col gap-1 px-3 py-2">
+          <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              {typeof task.seq === 'number' && (
+                <span
+                  data-testid={`task-seq-${task.id}`}
+                  className="font-mono-code tabular-nums shrink-0 text-11 text-[var(--text-muted)]"
+                >
+                  #{task.seq}
+                </span>
+              )}
+              {task.mergedSha && (
+                <span
+                  title={t('board.card.mergedAtTitle', { sha: shortSha(task.mergedSha) })}
+                  className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 text-11 text-[var(--text-muted)]"
+                >
+                  <CheckCircle2 aria-hidden="true" className="size-3 shrink-0 text-[var(--info-fg)]" />
+                  <span>{shortSha(task.mergedSha)}</span>
+                </span>
+              )}
+              <TaskPrBadge task={task} testId={`task-pr-badge-${task.id}`} compact />
+              {task.source === 'patrol' && (
+                <Radar
+                  aria-label={t('board.source.patrol')}
+                  className="size-3 shrink-0 text-[var(--text-faint)]"
+                />
+              )}
+              {task.archived && (
+                <Archive
+                  aria-label={t('board.archived')}
+                  className="size-3 shrink-0 text-[var(--text-faint)]"
+                />
+              )}
+            </div>
+            <div className="relative ml-auto flex shrink-0 items-center justify-end gap-1">
               <span
-                data-testid={`task-seq-${task.id}`}
-                className="font-mono-code tabular-nums shrink-0 text-11 text-[var(--text-muted)]"
+                className={`tabular-nums whitespace-nowrap text-12 text-[var(--text-muted)] transition-opacity duration-150 ${
+                  actionsMenu
+                    ? 'group-hover:opacity-0 group-focus-within:opacity-0 group-has-[[aria-expanded="true"]]:opacity-0 pointer-coarse:opacity-100'
+                    : ''
+                }`.trim()}
               >
-                #{task.seq}
+                {formatRelativeTime(task.updatedAt, locale)}
               </span>
-            )}
-            {task.mergedSha && (
-              <span
-                title={t('board.card.mergedAtTitle', { sha: shortSha(task.mergedSha) })}
-                className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 text-11 text-[var(--text-muted)]"
-              >
-                <CheckCircle2 aria-hidden="true" className="size-3 shrink-0 text-[var(--info-fg)]" />
-                <span>{shortSha(task.mergedSha)}</span>
-              </span>
-            )}
-            <TaskPrBadge task={task} testId={`task-pr-badge-${task.id}`} compact />
-            {task.source === 'patrol' && (
-              <Radar
-                aria-label={t('board.source.patrol')}
-                className="size-3 shrink-0 text-[var(--text-faint)]"
-              />
-            )}
-            {task.archived && (
-              <Archive
-                aria-label={t('board.archived')}
-                className="size-3 shrink-0 text-[var(--text-faint)]"
-              />
-            )}
+              {actionsMenu}
+            </div>
           </div>
-          <div className="relative ml-auto flex shrink-0 items-center justify-end gap-1">
-            <span
-              className={`tabular-nums whitespace-nowrap text-12 text-[var(--text-muted)] transition-opacity duration-150 ${
-                actionsMenu
-                  ? 'group-hover:opacity-0 group-focus-within:opacity-0 group-has-[[aria-expanded="true"]]:opacity-0 pointer-coarse:opacity-100'
-                  : ''
-              }`.trim()}
-            >
-              {formatRelativeTime(task.updatedAt, locale)}
-            </span>
-            {actionsMenu}
-          </div>
-        </div>
 
-        <h4 className="text-12 font-medium text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
-          <button type="button" className="focus-ring line-clamp-2 w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere]">
-            {task.title}
-          </button>
-        </h4>
+          <h4 className="text-12 font-medium text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
+            <button type="button" className="focus-ring line-clamp-2 w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere]">
+              {task.title}
+            </button>
+          </h4>
+        </div>
       </div>
     );
   }
@@ -750,15 +754,12 @@ export const TaskCard = memo(function TaskCard({
       onClick={() => onClick(task.id)}
       onDragStart={handleDragStart}
       onDragEnd={() => onDragEnd?.()}
-      // 临时：Card / cardClass 没有选中态，也不能换成拖拽光标，卡片外框先保持手写（选中态仍是强调色描边）。
-      // 悬停不上移（D24）；待合并的卡片照 Card 的 tone 在顶部画 ok 状态条
-      className={`group relative flex w-full min-w-0 cursor-grab flex-col gap-2.5 overflow-hidden rounded-[10px] border p-3.5 text-left transition-[border-color,background-color,box-shadow] duration-150 ease-[var(--ease)] select-none active:cursor-grabbing forced-colors:border-[CanvasText] ${
-        isReady ? 'inset-shadow-[0_2px_0_0_var(--ok-dot)]' : ''
-      } ${
-        isSelected
-          ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/40 shadow-[var(--shadow-card-hover)] forced-colors:border-[Highlight]'
-          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] hover:border-[var(--border-default)] hover:shadow-[var(--shadow-card-hover)]'
-      } ${isDragging ? 'opacity-50 shadow-[var(--shadow-card-hover)] ring-1 ring-[var(--accent-border)]' : ''}`}
+      data-selected={isSelected || undefined}
+      // 待合并的卡片在顶部画 ok 状态条
+      className={cardClass(
+        { density: 'compact', interactive: true, selected: isSelected, tone: isReady ? 'ok' : undefined },
+        `group relative flex w-full min-w-0 flex-col gap-2.5 overflow-hidden select-none ${DRAG_CURSOR} ${isDragging ? 'opacity-50' : ''}`,
+      )}
     >
       {/* Zone 1: Quiet Eyebrow */}
       <div className="flex min-h-5 items-center justify-between gap-2">
@@ -859,13 +860,9 @@ export const TaskCard = memo(function TaskCard({
                           detail,
                         })
                       : t('board.card.paneRuntimeTitle', { name: rt.name, status: statusText });
-                    // 临时：PANE_STATUS_META 还没有 tone，胶囊的状态色在这里按窗格状态取；圆点仍用它的 dotClass（带运行中的呼吸动画）
-                    const pillTone: BadgeTone =
-                      rt.status === 'blocked' ? 'danger' : rt.status === 'waiting_input' ? 'warn' : 'neutral';
-
-                    const pill = (
-                      <Badge tone={pillTone} className="max-w-full">
-                        <span className={`size-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} aria-hidden="true" />
+                    const pillContent = (
+                      <>
+                        <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} />
                         <span className="max-w-20 truncate">{rt.name}</span>
                         <span aria-hidden="true" className="opacity-45">·</span>
                         <span className="whitespace-nowrap">{statusLabel}</span>
@@ -877,34 +874,32 @@ export const TaskCard = memo(function TaskCard({
                             {duration}
                           </span>
                         )}
-                      </Badge>
+                      </>
                     );
+                    // 胶囊保持中性，状态只由圆点的颜色和文字表达：一排都在运行时不至于满眼状态色
+                    const pillProps = {
+                      'data-testid': `task-pane-runtime-${task.id}-${rt.paneId}`,
+                      'data-pane-status': rt.status,
+                      title: tooltip,
+                      className: 'max-w-full',
+                    };
 
                     return onJumpToPane ? (
-                      <button
+                      <Badge
                         key={rt.paneId}
-                        type="button"
-                        data-testid={`task-pane-runtime-${task.id}-${rt.paneId}`}
-                        data-pane-status={rt.status}
-                        title={tooltip}
+                        as="button"
+                        {...pillProps}
                         onClick={(e) => {
                           e.stopPropagation();
                           onJumpToPane(rt.paneId);
                         }}
-                        className="focus-ring inline-flex max-w-full cursor-pointer rounded-sm"
                       >
-                        {pill}
-                      </button>
+                        {pillContent}
+                      </Badge>
                     ) : (
-                      <span
-                        key={rt.paneId}
-                        data-testid={`task-pane-runtime-${task.id}-${rt.paneId}`}
-                        data-pane-status={rt.status}
-                        title={tooltip}
-                        className="inline-flex max-w-full"
-                      >
-                        {pill}
-                      </span>
+                      <Badge key={rt.paneId} {...pillProps}>
+                        {pillContent}
+                      </Badge>
                     );
                   })}
                 </div>

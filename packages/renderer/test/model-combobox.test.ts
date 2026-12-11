@@ -163,6 +163,24 @@ describe('ModelCombobox', () => {
     expect(submitted).not.toHaveBeenCalled();
   });
 
+  it('leaves Home and End to the caret and opens on ArrowDown with only the status line while loading', async () => {
+    await mount();
+    await open();
+    await key('ArrowDown');
+    const highlighted = activeOption()?.id;
+    expect(highlighted).toBeTruthy();
+    expect((await key('End')).defaultPrevented).toBe(false);
+    expect((await key('Home')).defaultPrevented).toBe(false);
+    expect(activeOption()?.id).toBe(highlighted);
+
+    await updateEntry({ loading: true });
+    await key('Escape');
+    expect(input().getAttribute('aria-expanded')).toBe('false');
+    await key('ArrowDown');
+    expect(input().getAttribute('aria-expanded')).toBe('true');
+    expect(options()).toHaveLength(0);
+  });
+
   it('moves the highlight with keyboard focus while the current value keeps its check', async () => {
     await mount('codex', 'gpt-5');
     await open();

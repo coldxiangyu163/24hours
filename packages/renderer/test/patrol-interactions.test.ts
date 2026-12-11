@@ -156,9 +156,9 @@ describe('patrol workflows', () => {
     const opener = button('patrol-run-view-old');
     opener.focus();
     await click('patrol-run-view-old');
-    // 打开后焦点进入弹窗本身（DialogHeader 的关闭键不接受 ref，没法指定为初始焦点）
-    expect(document.activeElement).toBe(button('patrol-output-modal'));
+    // 打开后焦点落在右上角的关闭键
     expect(inspectorClose()).not.toBeNull();
+    expect(document.activeElement).toBe(inspectorClose());
     await act(async () => {
       document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
     });

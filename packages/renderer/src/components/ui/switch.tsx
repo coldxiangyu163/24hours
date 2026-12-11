@@ -28,8 +28,9 @@ const SIZE: Record<SwitchSize, { track: string; thumb: string; on: string }> = {
   md: { track: 'h-5 w-9', thumb: 'size-4', on: 'translate-x-4' },
 };
 
+// 显示方式、手形指针与过渡在 index.css 的 .ui-switch（组件层），页面的 hidden 这类能覆盖
 const TRACK =
-  "focus-ring relative inline-flex shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-150 ease-[var(--ease)] disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:size-11 pointer-coarse:before:-translate-1/2 forced-colors:border forced-colors:border-[ButtonText]";
+  "ui-switch focus-ring relative shrink-0 items-center rounded-full p-0.5 disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:before:absolute pointer-coarse:before:top-1/2 pointer-coarse:before:left-1/2 pointer-coarse:before:size-11 pointer-coarse:before:-translate-1/2 forced-colors:border forced-colors:border-[ButtonText]";
 
 const THUMB =
   'pointer-events-none block rounded-full shadow-[var(--shadow-card)] transition-transform duration-150 ease-[var(--ease)] forced-colors:bg-[ButtonText]';

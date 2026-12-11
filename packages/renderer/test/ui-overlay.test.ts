@@ -501,6 +501,26 @@ describe('Menu 的扩展', () => {
     expect(document.activeElement?.textContent).toBe('nord');
     expect(document.activeElement?.querySelector('[aria-hidden="true"] svg')).not.toBeNull();
   });
+
+  it('单选项也能带第二行说明，名称和说明都算进它的文字', () => {
+    render(
+      createElement(
+        Menu,
+        { trigger: (props) => createElement(Button, { ...props, 'data-testid': 'machines' }, 'Machine') },
+        createElement(MenuRadioItem, { checked: true, description: 'user@build-box', 'data-testid': 'remote' }, 'Build box'),
+        createElement(MenuRadioItem, { checked: false, 'data-testid': 'local' }, 'This Mac'),
+      ),
+    );
+    const trigger = $<HTMLButtonElement>('[data-testid="machines"]')!;
+    act(() => trigger.focus());
+    key(trigger, 'ArrowDown');
+    const remote = $('[data-testid="remote"]')!;
+    expect(document.activeElement).toBe(remote);
+    expect(remote.getAttribute('aria-checked')).toBe('true');
+    expect(remote.querySelector('[data-slot="description"]')?.textContent).toBe('user@build-box');
+    expect(remote.textContent).toBe('Build boxuser@build-box');
+    expect($('[data-testid="local"]')!.querySelector('[data-slot="description"]')).toBeNull();
+  });
 });
 
 describe('popup layer', () => {

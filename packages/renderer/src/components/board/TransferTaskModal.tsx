@@ -6,6 +6,7 @@ import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
 import { Field } from '../ui/field';
+import { Select } from '../ui/listbox';
 import { Notice } from '../ui/notice';
 
 interface TransferTaskModalProps {
@@ -37,11 +38,10 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
   const [error, setError] = useState<TranslationKey | null>(null);
   const pending = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
-  const selectRef = useRef<HTMLSelectElement>(null);
+  const selectRef = useRef<HTMLButtonElement>(null);
   const submitRef = useRef<HTMLButtonElement>(null);
   const id = useId();
   const taskTitleId = `${id}-task`;
-  const selectId = `${id}-workspace`;
   const advisorHintId = `${id}-advisor-hint`;
   const target = targets.find((workspace) => workspace.id === targetWorkspaceId);
   const hasAdvisor = target?.panes.some((pane) => pane.role === 'advisor') ?? false;
@@ -99,23 +99,20 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
         <DialogBody>
           <p id={taskTitleId} className="[overflow-wrap:anywhere]">{task.title}</p>
 
-          {/* 临时：Select 不转发 ref，做不了弹窗的初始焦点和出错后的回焦，目标工作区先保留原生 select */}
-          <Field id={selectId} label={t('board.transferTask.targetWorkspace')}>
-            <select
+          <Field label={t('board.transferTask.targetWorkspace')}>
+            <Select
               ref={selectRef}
-              id={selectId}
               data-testid="transfer-task-workspace-select"
+              size="lg"
               value={targetWorkspaceId}
               disabled={submitting}
-              onChange={(event) => {
-                setTargetWorkspaceId(event.target.value);
+              placeholder={t('board.newTaskModal.targetUnavailable')}
+              options={targets.map((workspace) => ({ value: workspace.id, label: workspace.name }))}
+              onChange={(value) => {
+                setTargetWorkspaceId(value);
                 setError(null);
               }}
-              className="focus-ring h-9 w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 text-13 disabled:opacity-60 forced-colors:border-[ButtonText] pointer-coarse:h-11"
-            >
-              {!target && <option value={targetWorkspaceId} disabled>{t('board.newTaskModal.targetUnavailable')}</option>}
-              {targets.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
-            </select>
+            />
           </Field>
 
           <div>

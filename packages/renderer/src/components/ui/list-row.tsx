@@ -30,9 +30,10 @@ export type ListRowProps =
   | (ComponentPropsWithRef<'button'> & ListRowOwnProps & { as?: 'button' })
   | (ComponentPropsWithRef<'div'> & ListRowOwnProps & { as: 'div' });
 
-// 触屏放大到 44 高的点击区；禁用时不响应悬停
+// 触屏放大到 44 高的点击区；禁用时不响应悬停。显示方式、手形指针与过渡在 index.css 的 .ui-list-row（组件层），
+// 页面写的 hidden md:flex、cursor-grab 这类能覆盖
 const BASE =
-  'focus-ring-inset flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-13 transition-colors duration-150 ease-[var(--ease)] pointer-coarse:min-h-11 disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:shrink-0';
+  'ui-list-row focus-ring-inset w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-13 pointer-coarse:min-h-11 disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:shrink-0';
 
 const DENSITY: Record<ListRowDensity, string> = {
   default: 'h-9',

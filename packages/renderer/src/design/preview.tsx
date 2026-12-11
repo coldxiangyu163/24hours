@@ -155,7 +155,7 @@ function Preview() {
             <header className="flex flex-col gap-4 pb-6">
               <div className="flex items-start justify-between gap-4 max-sm:flex-col">
                 <div className="min-w-0">
-                  <h1 className="text-[1.625rem] leading-8 font-semibold text-[var(--text-primary)]">24hours 组件规范</h1>
+                  <h1 className="text-20 font-semibold text-[var(--text-primary)]">24hours 组件规范</h1>
                   <p className="mt-1 text-12 text-[var(--text-muted)]">
                     样本都是 src/components/ui/ 和 common/ 的正式组件；令牌来自 src/index.css，数值是浏览器读出的计算值；规则见
                     docs/design-system.md

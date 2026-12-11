@@ -126,7 +126,8 @@ export function StatusDot({ tone = 'neutral', pulse = false, label, className, .
       data-pulse={pulse || undefined}
       {...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': true })}
       className={[
-        'inline-block size-1.5 shrink-0 rounded-full bg-[var(--status-dot)] forced-colors:bg-[CanvasText]',
+        // 显示方式在 index.css 的 .ui-status-dot（组件层），页面的 hidden 这类能覆盖
+        'ui-status-dot size-1.5 shrink-0 rounded-full bg-[var(--status-dot)] forced-colors:bg-[CanvasText]',
         DOT[tone],
         pulse && 'ui-status-dot-pulse',
         className,

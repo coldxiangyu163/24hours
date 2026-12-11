@@ -31,7 +31,8 @@ export function Spinner({ size = 14, label, decorative = false, className, ...re
       {...(decorative ? { 'aria-hidden': true } : { role: 'status' })}
       data-size={size}
       data-decorative={decorative || undefined}
-      className={['inline-flex shrink-0 items-center text-[var(--text-muted)]', className].filter(Boolean).join(' ')}
+      // 显示方式在 index.css 的 .ui-spinner（组件层），页面的 hidden 这类能覆盖
+      className={['ui-spinner shrink-0 items-center text-[var(--text-muted)]', className].filter(Boolean).join(' ')}
       {...rest}
     >
       <LoaderCircle aria-hidden="true" className={`animate-spin ${SIZE[size]}`} />

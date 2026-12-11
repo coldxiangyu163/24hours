@@ -66,6 +66,7 @@ import {
   getTaskStatusLabel,
   HANDOFF_DELIVERY_META,
   shortSha,
+  TASK_STATUS_TONE,
 } from '../../utils/format';
 import {
   mergeAttachments,
@@ -73,7 +74,7 @@ import {
 } from '../../utils/nativeAttachments';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
-import { DrawerShell } from '../common/DrawerShell';
+import { DrawerHeader, DrawerShell } from '../common/DrawerShell';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { Badge, CountBadge, StatusDot, type BadgeTone, type StatusDotTone } from '../ui/badge';
@@ -107,15 +108,6 @@ interface TaskDetailDrawerProps {
 type DrawerTabId = 'overview' | 'changes' | 'activity';
 const DRAWER_TABS: readonly DrawerTabId[] = ['overview', 'changes', 'activity'];
 type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
-
-// 状态选择器里各状态圆点的语气：收件箱没有状态色，进行中 info，评审中 warn，就绪与完成 ok
-const TASK_STATUS_TONE: Record<TaskStatus, StatusDotTone> = {
-  inbox: 'neutral',
-  active: 'info',
-  review: 'warn',
-  ready: 'ok',
-  done: 'ok',
-};
 
 const VERDICT_TONE: Record<ReviewVerdict['decision'], BadgeTone> = {
   approved: 'ok',
@@ -1111,134 +1103,121 @@ export function TaskDetailDrawer({
         />
       }
     >
-        {/* 头部留在页面里写：DrawerHeader 是固定 48 高的单行，只有 h2 标题槽，关闭键也接不了下面的 holdConclusionSave */}
-        <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2 @[24rem]:px-5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {activeTab !== 'overview' && (
-              <h2 title={task.title} className="max-w-52 truncate text-14 font-semibold text-[var(--text-primary)]">
-                {task.title}
-              </h2>
-            )}
-            <div className="inline-flex shrink-0 items-center gap-0.5">
-              {typeof task.seq === 'number' && (
-                <span
-                  data-testid="drawer-task-seq"
-                  className="shrink-0 text-12 font-semibold tabular-nums text-[var(--text-muted)]"
-                >
-                  #{task.seq}
-                </span>
-              )}
-              <CopyButton
-                text={task.id}
-                iconOnly
-                variant="secondary"
-                size="sm"
-                title={t('board.drawer.copyTaskIdTitle', { id: task.id })}
-                aria-label={t('board.drawer.copyTaskId')}
-              />
-            </div>
-
-            <Select
-              data-testid="drawer-status-select"
-              aria-label={t('board.drawer.statusAria')}
-              value={status}
-              onChange={(next) => void handleStatusChange(next)}
-              options={KANBAN_COLUMNS.map((col) => ({
-                value: col,
-                label: getTaskStatusLabel(col, locale),
-                icon: <StatusDot tone={TASK_STATUS_TONE[col]} />,
-              }))}
-            />
-
-            <Select
-              data-testid="drawer-priority-select"
-              aria-label={t('board.drawer.priorityAria')}
-              value={priority}
-              onChange={(next) => void handlePriorityChange(next)}
-              options={PRIORITY_OPTIONS.map((value) => ({ value, label: getPriorityLabel(value, locale) }))}
-            />
-
-            {/* Review Round / Escalation Indicator */}
-            <Badge data-testid="drawer-review-rounds" tone={reviewRoundsTone} className="tabular-nums">
-              {escalated && <AlertTriangle aria-hidden="true" />}
-              <span>
-                R{task.reviewRound}/{task.maxReviewRounds}
-                {escalated ? t('board.drawer.escalatedSuffix') : ''}
+        <DrawerHeader
+          closeTestId="close-task-drawer"
+          // 按下关闭键时先拦住结论框的失焦保存，交给关闭前的未保存确认
+          onClosePointerDown={holdConclusionSave}
+          meta={
+            <>
+              <span className="inline-flex shrink-0 items-center gap-0.5">
+                {typeof task.seq === 'number' && (
+                  <span data-testid="drawer-task-seq" className="shrink-0 font-semibold tabular-nums">
+                    #{task.seq}
+                  </span>
+                )}
+                <CopyButton
+                  text={task.id}
+                  iconOnly
+                  variant="secondary"
+                  size="sm"
+                  title={t('board.drawer.copyTaskIdTitle', { id: task.id })}
+                  aria-label={t('board.drawer.copyTaskId')}
+                />
               </span>
-            </Badge>
 
-            {inlineSaved && (
-              <Badge data-testid="drawer-inline-saved" role="status" aria-live="polite" tone="ok">
-                <Check aria-hidden="true" />
-                <span>{t('board.drawer.inlineSaved')}</span>
-              </Badge>
-            )}
-          </div>
-
-          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
-            {/* Persistent One-Click Jump to Task Terminal (available across all drawer tabs) */}
-            {headerTargetPane && (
-              <Button
-                variant="secondary"
-                size="md"
-                data-testid="drawer-header-jump-pane"
-                onPointerDown={holdConclusionSave}
-                onMouseDown={holdConclusionSave}
-                onClick={() => openTerminal(headerTargetPane.id)}
-                title={t('board.drawer.jumpToPaneTitle', { name: headerTargetPane.name })}
-              >
-                <Terminal />
-                <span className="max-w-24 truncate">
-                  {t('board.drawer.openTerminal', { name: headerTargetPane.name })}
-                </span>
-                <ArrowUpRight />
-              </Button>
-            )}
-
-            {/* Wide / Compact Drawer Toggle */}
-            <Tooltip content={widthToggleLabel}>
-              <Button
-                variant="secondary"
-                size="md"
-                iconOnly
-                data-testid="drawer-width-toggle"
-                onClick={() => setWideOverride(!isWide)}
-                aria-label={widthToggleLabel}
-                className="max-sm:hidden"
-              >
-                {isWide ? <Minimize2 /> : <Maximize2 />}
-              </Button>
-            </Tooltip>
-
-            {taskActions && (
-              <TaskActionsMenu
-                key={task.id}
-                task={task}
-                location="drawer"
-                copiedId={copiedTaskId}
-                onCopyId={() => void copyTaskId(task.id)}
-                {...taskActions}
-                onAction={(kind, selected, trigger) => {
-                  if (kind === 'transfer') requestLeave(() => taskActions.onAction(kind, selected, trigger));
-                  else taskActions.onAction(kind, selected, trigger);
-                }}
+              <Select
+                data-testid="drawer-status-select"
+                aria-label={t('board.drawer.statusAria')}
+                value={status}
+                onChange={(next) => void handleStatusChange(next)}
+                options={KANBAN_COLUMNS.map((col) => ({
+                  value: col,
+                  label: getTaskStatusLabel(col, locale),
+                  icon: <StatusDot tone={TASK_STATUS_TONE[col]} />,
+                }))}
               />
-            )}
 
-            <Button
-              variant="secondary"
-              size="md"
-              iconOnly
-              data-testid="close-task-drawer"
-              onPointerDown={holdConclusionSave}
-              onMouseDown={holdConclusionSave}
-              onClick={() => requestLeave(closeDrawer)}
-              aria-label={t('board.drawer.closeAria')}
-            >
-              <X />
-            </Button>
-          </div>
-        </header>
+              <Select
+                data-testid="drawer-priority-select"
+                aria-label={t('board.drawer.priorityAria')}
+                value={priority}
+                onChange={(next) => void handlePriorityChange(next)}
+                options={PRIORITY_OPTIONS.map((value) => ({ value, label: getPriorityLabel(value, locale) }))}
+              />
+
+              {/* Review Round / Escalation Indicator */}
+              <Badge data-testid="drawer-review-rounds" tone={reviewRoundsTone} className="tabular-nums">
+                {escalated && <AlertTriangle aria-hidden="true" />}
+                <span>
+                  R{task.reviewRound}/{task.maxReviewRounds}
+                  {escalated ? t('board.drawer.escalatedSuffix') : ''}
+                </span>
+              </Badge>
+
+              {inlineSaved && (
+                <Badge data-testid="drawer-inline-saved" role="status" aria-live="polite" tone="ok">
+                  <Check aria-hidden="true" />
+                  <span>{t('board.drawer.inlineSaved')}</span>
+                </Badge>
+              )}
+            </>
+          }
+          actions={
+            <>
+              {/* Persistent One-Click Jump to Task Terminal (available across all drawer tabs) */}
+              {headerTargetPane && (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  data-testid="drawer-header-jump-pane"
+                  onPointerDown={holdConclusionSave}
+                  onMouseDown={holdConclusionSave}
+                  onClick={() => openTerminal(headerTargetPane.id)}
+                  title={t('board.drawer.jumpToPaneTitle', { name: headerTargetPane.name })}
+                >
+                  <Terminal />
+                  <span className="max-w-24 truncate">
+                    {t('board.drawer.openTerminal', { name: headerTargetPane.name })}
+                  </span>
+                  <ArrowUpRight />
+                </Button>
+              )}
+
+              {/* Wide / Compact Drawer Toggle */}
+              <Tooltip content={widthToggleLabel}>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  iconOnly
+                  data-testid="drawer-width-toggle"
+                  onClick={() => setWideOverride(!isWide)}
+                  aria-label={widthToggleLabel}
+                  className="max-sm:hidden"
+                >
+                  {isWide ? <Minimize2 /> : <Maximize2 />}
+                </Button>
+              </Tooltip>
+
+              {taskActions && (
+                <TaskActionsMenu
+                  key={task.id}
+                  task={task}
+                  location="drawer"
+                  copiedId={copiedTaskId}
+                  onCopyId={() => void copyTaskId(task.id)}
+                  {...taskActions}
+                  onAction={(kind, selected, trigger) => {
+                    if (kind === 'transfer') requestLeave(() => taskActions.onAction(kind, selected, trigger));
+                    else taskActions.onAction(kind, selected, trigger);
+                  }}
+                />
+              )}
+            </>
+          }
+        >
+          {/* 概览页签的正文里有可编辑的大标题，头部的标题只给读屏 */}
+          {activeTab === 'overview' ? <span className="sr-only">{task.title}</span> : task.title}
+        </DrawerHeader>
 
         <SegmentedControl
           kind="tabs"
@@ -1307,22 +1286,25 @@ export function TaskDetailDrawer({
                 });
               }}
             >
-              {/* 标题换行会被去掉，不能拉伸；Textarea 的 inline 款固定 resize-y，className 盖不住，这里仍写原生 textarea */}
-              <textarea
-                rows={1}
-                data-testid="drawer-title-input"
-                value={title}
-                readOnly={saving}
-                onChange={(e) => setTitle(e.target.value.replace(/[\r\n]+/g, ' '))}
-                onKeyDown={(e) => {
-                  if (e.key !== 'Enter' || isImeComposingEvent(e.nativeEvent)) return;
-                  e.preventDefault();
-                  if ((e.metaKey || e.ctrlKey) && isDirty) void handleSave();
-                }}
-                aria-label={t('board.newTaskModal.titleAria')}
-                className="focus-ring-inset -mx-1.5 block max-h-32 w-[calc(100%+0.75rem)] field-sizing-content resize-none overflow-y-auto rounded-md bg-transparent px-1.5 py-1 text-16 font-semibold wrap-anywhere text-[var(--text-primary)] transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)]"
-              />
-              {/* inline 款不定字号和颜色，随外层 */}
+              {/* inline 款不定字号和颜色，随外层；标题里的换行会被去掉，不能拉伸 */}
+              <div className="text-16 font-semibold text-[var(--text-primary)]">
+                <Textarea
+                  variant="inline"
+                  resize="none"
+                  rows={1}
+                  data-testid="drawer-title-input"
+                  value={title}
+                  readOnly={saving}
+                  onChange={(e) => setTitle(e.target.value.replace(/[\r\n]+/g, ' '))}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter' || isImeComposingEvent(e.nativeEvent)) return;
+                    e.preventDefault();
+                    if ((e.metaKey || e.ctrlKey) && isDirty) void handleSave();
+                  }}
+                  aria-label={t('board.newTaskModal.titleAria')}
+                  className="-mx-1.5 block max-h-32 w-[calc(100%+0.75rem)] field-sizing-content overflow-y-auto wrap-anywhere"
+                />
+              </div>
               <div className="text-13 text-[var(--text-secondary)]">
                 <Textarea
                   variant="inline"
@@ -1409,16 +1391,18 @@ export function TaskDetailDrawer({
                   </div>
                 )}
               </div>
-              {/* 隐藏的镜像撑出高度，输入框随内容长高；镜像和输入框共用外层的字号与行高。
-                  不能拉伸，Textarea 的 inline 款固定 resize-y，这里仍写原生 textarea */}
-              <div className="mt-1 grid grid-cols-[minmax(0,1fr)] text-13 font-medium">
+              {/* 隐藏的镜像撑出高度，输入框随内容长高；镜像和输入框共用外层的字号、行高与颜色，
+                  镜像的内边距同 inline 款（左右 6、上下 2），外层左移 6 让文字和标签对齐 */}
+              <div className="-mx-1.5 mt-1 grid grid-cols-[minmax(0,1fr)] text-13 font-medium text-[var(--text-primary)]">
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none invisible col-start-1 row-start-1 min-h-6 whitespace-pre-wrap break-words py-0.5"
+                  className="pointer-events-none invisible col-start-1 row-start-1 min-h-6 whitespace-pre-wrap break-words px-1.5 py-0.5"
                 >
                   {(conclusionInput || t('board.drawer.conclusionPlaceholder')) + '\u200b'}
                 </div>
-                <textarea
+                <Textarea
+                  variant="inline"
+                  resize="none"
                   id="task-conclusion-field"
                   data-testid="task-conclusion-input"
                   rows={1}
@@ -1445,7 +1429,7 @@ export function TaskDetailDrawer({
                     }
                   }}
                   placeholder={t('board.drawer.conclusionPlaceholder')}
-                  className="focus-ring-inset col-start-1 row-start-1 h-full w-full resize-none overflow-hidden break-words rounded-sm bg-transparent py-0.5 text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-faint)]"
+                  className="col-start-1 row-start-1 h-full w-full overflow-hidden break-words"
                 />
               </div>
             </Card>
@@ -2064,12 +2048,9 @@ export function TaskDetailDrawer({
                           <Badge tone={item.escalated ? 'danger' : 'neutral'}>{item.badge}</Badge>
                           <span className="text-[var(--text-muted)]">{item.actor}</span>
                           {item.deliveryStatus && (
-                            // 投递状态的配色还在 utils/format.ts 的 HANDOFF_DELIVERY_META 里，等它改成 tone 后换 Badge
-                            <span
-                              className={`rounded-sm px-1.5 py-0.5 text-12 font-medium ${HANDOFF_DELIVERY_META[item.deliveryStatus].className}`}
-                            >
+                            <Badge tone={HANDOFF_DELIVERY_META[item.deliveryStatus].tone}>
                               {getHandoffDeliveryLabel(item.deliveryStatus, locale)}
-                            </span>
+                            </Badge>
                           )}
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">

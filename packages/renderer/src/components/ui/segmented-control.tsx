@@ -1,4 +1,4 @@
-import { useRef, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref } from 'react';
+import { useEffect, useRef, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref } from 'react';
 import { useFieldControl } from './field';
 import { mergeRefs, type DataAttributes } from './refs';
 
@@ -6,7 +6,7 @@ import { mergeRefs, type DataAttributes } from './refs';
 // 默认是单选组（radiogroup / radio）；kind="tabs" 输出 tablist / tab，面板由调用方渲染并加 role="tabpanel"。
 // 只有当前项可以 Tab 进入；方向键、Home、End 移动焦点并直接选中，跳过禁用项。
 // 选中态是中性的（D7）：托盘款浮起一块底色加阴影和 0.5px 描边；下划线款用主文字色的指示条。
-// 选项多到放不下时托盘横向滚动，不撑破容器；滚动条隐藏，方向键移到的选项会被滚进可见范围。
+// 选项多到放不下时托盘横向滚动，不撑破容器；滚动条隐藏，方向键移到的选项会被滚进可见范围，竖向滚轮也转成横向滚动。
 
 export type SegmentedControlSize = 'md' | 'lg';
 export type SegmentedControlKind = 'radio' | 'tabs';
@@ -27,7 +27,11 @@ export interface SegmentedOption<T extends string = string> extends DataAttribut
   title?: string;
   /** 双击，比如双击页签重命名 */
   onDoubleClick?: (event: MouseEvent<HTMLButtonElement>) => void;
-  /** 拖放：把东西拖到某个页签上 */
+  /** 拖动源：可以拖起这个选项，比如拖动页签排序 */
+  draggable?: boolean;
+  onDragStart?: (event: DragEvent<HTMLButtonElement>) => void;
+  onDragEnd?: (event: DragEvent<HTMLButtonElement>) => void;
+  /** 拖放目标：把东西拖到某个页签上 */
   onDragEnter?: (event: DragEvent<HTMLButtonElement>) => void;
   onDragOver?: (event: DragEvent<HTMLButtonElement>) => void;
   onDragLeave?: (event: DragEvent<HTMLButtonElement>) => void;
@@ -55,9 +59,10 @@ export interface SegmentedControlProps<T extends string = string> {
 }
 
 // 托盘：--bg-tray 底、无边框、内边距 2、圆角 8；w-fit 让它放进纵向弹性布局（Field）时不被拉宽。
-// 最宽不超过父级，放不下时横向滚动，滚动条隐藏（托盘只有 28 高，滚动条会压住选项）
+// 最宽不超过父级，放不下时横向滚动，滚动条隐藏（托盘只有 28 高，滚动条会压住选项）。
+// 根元素的显示方式在 index.css 的 .ui-segmented（组件层），页面的 hidden 这类能覆盖
 const TRAY =
-  'inline-flex w-fit max-w-full shrink-0 items-center gap-0.5 overflow-x-auto overscroll-x-contain rounded-lg bg-[var(--bg-tray)] p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
+  'ui-segmented w-fit max-w-full shrink-0 items-center gap-0.5 overflow-x-auto overscroll-x-contain rounded-lg bg-[var(--bg-tray)] p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
 const TRAY_SIZE: Record<SegmentedControlSize, { track: string; item: string }> = {
   md: { track: 'h-7', item: 'h-6 gap-1 px-2 text-12 [&_svg]:size-3' },
   lg: { track: 'h-8', item: 'h-7 gap-1.5 px-3 text-13 [&_svg]:size-3.5' },
@@ -76,12 +81,42 @@ const TRAY_ITEM = {
 };
 
 // 下划线页签：高 36，底部一条 --border-subtle 分隔线；指示条 2px、主文字色（D7），压在分隔线上
-const UNDERLINE = 'flex items-stretch gap-4 border-b border-[var(--border-subtle)]';
+const UNDERLINE = 'ui-segmented items-stretch gap-4 border-b border-[var(--border-subtle)]';
 const UNDERLINE_ITEM = {
   base: "relative -mb-px h-9 gap-1.5 px-1 text-13 [&_svg]:size-3.5 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-full",
   on: 'text-[var(--text-primary)] after:bg-[var(--text-primary)] forced-colors:after:bg-[Highlight]',
   off: 'text-[var(--text-muted)] enabled:hover:text-[var(--text-primary)]',
 };
+
+/** 滚轮一格按行计（deltaMode 1）时，一行折算成的像素 */
+const WHEEL_LINE_PX = 16;
+
+/**
+ * 托盘溢出时把竖向滚轮转成横向滚动。只在托盘确实放不下时拦截；
+ * 横向手势、Ctrl / ⌘ 加滚轮（缩放）照常交给浏览器，托盘没有溢出时也不影响页面滚动。
+ */
+function useWheelToHorizontalScroll(ref: { current: HTMLElement | null }, enabled: boolean) {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !enabled) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) return;
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (event.deltaY === 0 || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      const delta =
+        event.deltaMode === 1
+          ? event.deltaY * WHEEL_LINE_PX
+          : event.deltaMode === 2
+            ? event.deltaY * (el.clientWidth || 100)
+            : event.deltaY;
+      event.preventDefault();
+      el.scrollLeft += delta;
+    };
+    // 要能 preventDefault，不能用 React 的 onWheel（被动监听）
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [ref, enabled]);
+}
 
 const enabledIndex = (options: readonly SegmentedOption[], from: number, step: 1 | -1, disabled: boolean) => {
   if (disabled) return -1;
@@ -107,6 +142,7 @@ export function SegmentedControl<T extends string>({
 }: SegmentedControlProps<T>) {
   const { labelId, 'aria-describedby': describedBy } = useFieldControl<{ 'aria-describedby'?: string }>({});
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const containerRef = useRef<HTMLDivElement>(null);
   const tabs = kind === 'tabs';
   const selectedIndex = options.findIndex((option) => option.value === value);
   // 只有一个选项能 Tab 进入：当前值；当前值不在选项里或被禁用时，取第一个可用项
@@ -145,12 +181,15 @@ export function SegmentedControl<T extends string>({
   };
 
   const underline = variant === 'underline';
+  // 下划线款不滚动，只有托盘需要
+  useWheelToHorizontalScroll(containerRef, !underline);
   const container = underline ? UNDERLINE : `${TRAY} ${TRAY_SIZE[size].track}`;
   const look = underline ? UNDERLINE_ITEM : TRAY_ITEM;
   const itemSize = underline ? '' : TRAY_SIZE[size].item;
 
   return (
     <div
+      ref={containerRef}
       role={tabs ? 'tablist' : 'radiogroup'}
       aria-labelledby={aria['aria-label'] ? undefined : (aria['aria-labelledby'] ?? labelId)}
       aria-label={aria['aria-label']}
@@ -173,6 +212,9 @@ export function SegmentedControl<T extends string>({
           controls,
           title,
           onDoubleClick,
+          draggable,
+          onDragStart,
+          onDragEnd,
           onDragEnter,
           onDragOver,
           onDragLeave,
@@ -204,6 +246,9 @@ export function SegmentedControl<T extends string>({
               if (!selected) onChange(optionValue);
             }}
             onDoubleClick={onDoubleClick}
+            draggable={draggable}
+            onDragStart={onDragStart}
+            onDragEnd={onDragEnd}
             onDragEnter={onDragEnter}
             onDragOver={onDragOver}
             onDragLeave={onDragLeave}

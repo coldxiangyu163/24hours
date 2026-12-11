@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronRight, Keyboard, Moon, Sun } from 'lucide-react';
+import { ChevronRight, Keyboard, Moon, Sun } from 'lucide-react';
 import { APP_VERSION } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import {
@@ -29,6 +29,7 @@ import {
 } from '../../utils/fonts';
 import { FontPicker } from '../common/FontPicker';
 import { Button } from '../ui/button';
+import { Card, CardSelectedIndicator, cardClass, dividedClass } from '../ui/card';
 import { Field } from '../ui/field';
 import { PageHeader } from '../ui/page-header';
 import { SegmentedControl, type SegmentedOption } from '../ui/segmented-control';
@@ -37,7 +38,6 @@ import { Switch } from '../ui/switch';
 import { THEME_GROUPS, ThemePreview } from '../common/ThemePreview';
 import { SoftwareUpdateSection } from './SoftwareUpdateSection';
 import {
-  settingsCardClass,
   settingsHeadingClass,
   settingsHintClass,
   settingsLabelClass,
@@ -95,10 +95,11 @@ type TypographySize =
       onReset: () => void;
     };
 
-// 排版卡片里的行有字体、字号、重置几个控件，窄容器里要换行；Field 的 row 版式不换行，所以这几行用设置页自己的版式
-const typographyRowClass = `flex flex-col gap-2.5 ${settingsRowBoxClass} @[40rem]:flex-row @[40rem]:items-center @[40rem]:justify-between @[40rem]:gap-6`;
+// 排版卡片的行用 Field 的 row 版式，控件列有字体、字号、重置几个控件，所以窄于 40rem 就上下排（下面的 @[40rem] 都按 Field 的宽度算）。
+// 上下排时控件占满一行，重置按钮换到控件下面，点加减键时控件不跳；左右排时重置按钮在控件左边。
+// 外层 div 承载行内边距和 data-testid（Field 不透传属性）
 const typographyControlsClass =
-  'flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap';
+  'flex w-full min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1.5 @[40rem]:w-auto @[40rem]:flex-nowrap';
 const typographyResetsClass = 'order-2 flex w-full shrink-0 items-center justify-end gap-2 @[40rem]:order-1 @[40rem]:w-auto';
 
 /** 重置后焦点留在控件上，不落到消失的重置按钮：分段选项按值找，步进器按加减键找。 */
@@ -154,12 +155,7 @@ function TypographyRow({
   };
 
   return (
-    <div data-testid={`${fontTestId}-row`} className={typographyRowClass}>
-      <div className="min-w-0 flex-1">
-        <div className={settingsLabelClass}>{label}</div>
-        <p className={settingsHintClass}>{hint}</p>
-      </div>
-
+    <Field data-testid={`${fontTestId}-row`} className={settingsRowBoxClass} layout="row" stackBelow="40rem" label={label} description={hint}>
       <div className={typographyControlsClass}>
         {hasResets && (
           <div data-testid={`${fontTestId}-resets`} className={typographyResetsClass}>
@@ -227,7 +223,7 @@ function TypographyRow({
           )}
         </div>
       </div>
-    </div>
+    </Field>
   );
 }
 
@@ -489,7 +485,7 @@ export function GeneralSection() {
         <h2 className={settingsHeadingClass}>
           {t('settings.general.appearanceLanguage')}
         </h2>
-        <div className={settingsCardClass}>
+        <Card padding="none" divided>
           <Field
             layout="row"
             label={t('settings.general.language')}
@@ -505,7 +501,7 @@ export function GeneralSection() {
             />
           </Field>
 
-          {/* Theme：深色、浅色上下两组，各自三列；选中用中性的描边加对勾，蓝色只留给键盘焦点 */}
+          {/* Theme：深色、浅色上下两组，各自三列；选中的缩略图卡片用中性描边、选中底加右上角对勾，蓝色只留给键盘焦点 */}
           <div className="@container py-3.5 pl-4 pr-3">
             <div className={settingsLabelClass}>
               {t('settings.general.theme')}
@@ -530,17 +526,14 @@ export function GeneralSection() {
                           data-testid={`theme-switch-${preset.id}`}
                           aria-pressed={active}
                           onClick={() => setThemePreset(preset.id)}
-                          className={`focus-ring flex min-w-0 cursor-pointer flex-col gap-1.5 rounded-lg p-1 text-left transition-[background-color,box-shadow] duration-150 ease-[var(--ease)] ${
-                            active
-                              ? 'bg-[var(--bg-selected)] ring-1 ring-[var(--text-primary)]'
-                              : 'ring-[0.5px] ring-[var(--border-default)] hover:bg-[var(--bg-hover)]'
-                          }`}
+                          // 缩略图卡片：内边距只留 4，让预览贴近卡边
+                          className={cardClass({ padding: 'none', interactive: true, selected: active }, 'flex min-w-0 flex-col gap-1.5 p-1')}
                         >
                           <ThemePreview preset={preset} />
-                          <span className="grid w-full grid-cols-[1fr_0.875rem] items-center gap-1 px-1.5 pb-1 text-13 font-medium text-[var(--text-primary)]">
-                            <span className="min-w-0 truncate">{t(`theme.preset.${preset.id}`)}</span>
-                            {active && <Check aria-hidden="true" className="size-3.5 text-[var(--text-primary)]" strokeWidth={2.5} />}
+                          <span className="min-w-0 truncate px-1.5 pb-1 text-13 font-medium text-[var(--text-primary)]">
+                            {t(`theme.preset.${preset.id}`)}
                           </span>
+                          {active && <CardSelectedIndicator />}
                         </button>
                       );
                     })}
@@ -549,7 +542,7 @@ export function GeneralSection() {
               ))}
             </div>
           </div>
-        </div>
+        </Card>
       </div>
 
       {/* Card 2: Typography */}
@@ -557,10 +550,7 @@ export function GeneralSection() {
         <h2 className={settingsHeadingClass}>
           {t('settings.general.typography')}
         </h2>
-        <div
-          data-testid="typography-card"
-          className={`@container ${settingsCardClass}`}
-        >
+        <Card data-testid="typography-card" padding="none" divided>
           <TypographyRow
             kind="ui"
             label={t('settings.general.uiFont')}
@@ -629,19 +619,18 @@ export function GeneralSection() {
           />
 
           {/* Terminal Line Height */}
-          <div data-testid="terminal-line-height-row" className={typographyRowClass}>
-            <div className="min-w-0 flex-1">
-              <div className={settingsLabelClass}>
-                {t('settings.general.terminalLineHeight')}
-              </div>
-              <p className={settingsHintClass}>
-                {t('settings.general.terminalLineHeightHint', {
-                  value: DEFAULT_TERMINAL_LINE_HEIGHT.toFixed(2),
-                  min: MIN_TERMINAL_LINE_HEIGHT.toFixed(2),
-                  max: MAX_TERMINAL_LINE_HEIGHT.toFixed(2),
-                })}
-              </p>
-            </div>
+          <Field
+            data-testid="terminal-line-height-row"
+            className={settingsRowBoxClass}
+            layout="row"
+            stackBelow="40rem"
+            label={t('settings.general.terminalLineHeight')}
+            description={t('settings.general.terminalLineHeightHint', {
+              value: DEFAULT_TERMINAL_LINE_HEIGHT.toFixed(2),
+              min: MIN_TERMINAL_LINE_HEIGHT.toFixed(2),
+              max: MAX_TERMINAL_LINE_HEIGHT.toFixed(2),
+            })}
+          >
             <div ref={lineHeightControlsRef} className={typographyControlsClass}>
               {terminalLineHeight !== DEFAULT_TERMINAL_LINE_HEIGHT && (
                 <div data-testid="terminal-line-height-resets" className={typographyResetsClass}>
@@ -675,18 +664,17 @@ export function GeneralSection() {
                 onChange={(next) => adjustTerminalLineHeight(next > terminalLineHeight ? TERMINAL_LINE_HEIGHT_STEP : -TERMINAL_LINE_HEIGHT_STEP)}
               />
             </div>
-          </div>
+          </Field>
 
           {/* Terminal Font Weight */}
-          <div data-testid="terminal-font-weight-row" className={typographyRowClass}>
-            <div className="min-w-0 flex-1">
-              <div className={settingsLabelClass}>
-                {t('settings.general.terminalFontWeight')}
-              </div>
-              <p className={settingsHintClass}>
-                {t('settings.general.terminalFontWeightHint')}
-              </p>
-            </div>
+          <Field
+            data-testid="terminal-font-weight-row"
+            className={settingsRowBoxClass}
+            layout="row"
+            stackBelow="40rem"
+            label={t('settings.general.terminalFontWeight')}
+            description={t('settings.general.terminalFontWeightHint')}
+          >
             <div ref={fontWeightControlsRef} className={typographyControlsClass}>
               {terminalFontWeight !== DEFAULT_TERMINAL_FONT_WEIGHT && (
                 <div data-testid="terminal-font-weight-resets" className={typographyResetsClass}>
@@ -716,18 +704,17 @@ export function GeneralSection() {
                 onChange={(value) => setTerminalFontWeight(value === 'auto' ? 'auto' : (Number(value) as TerminalFontWeightPreference))}
               />
             </div>
-          </div>
+          </Field>
 
           {/* Terminal Minimum Contrast Ratio */}
-          <div data-testid="terminal-min-contrast-row" className={typographyRowClass}>
-            <div className="min-w-0 flex-1">
-              <div className={settingsLabelClass}>
-                {t('settings.general.terminalMinContrast')}
-              </div>
-              <p className={settingsHintClass}>
-                {t('settings.general.terminalMinContrastHint')}
-              </p>
-            </div>
+          <Field
+            data-testid="terminal-min-contrast-row"
+            className={settingsRowBoxClass}
+            layout="row"
+            stackBelow="40rem"
+            label={t('settings.general.terminalMinContrast')}
+            description={t('settings.general.terminalMinContrastHint')}
+          >
             <div ref={minContrastControlsRef} className={typographyControlsClass}>
               {terminalMinContrast !== DEFAULT_TERMINAL_MIN_CONTRAST && (
                 <div data-testid="terminal-min-contrast-resets" className={typographyResetsClass}>
@@ -757,8 +744,8 @@ export function GeneralSection() {
                 onChange={(value) => setTerminalMinContrast(Number(value) as TerminalMinimumContrastRatio)}
               />
             </div>
-          </div>
-        </div>
+          </Field>
+        </Card>
       </div>
 
       {/* Card 3: Desktop & Shortcuts */}
@@ -766,7 +753,7 @@ export function GeneralSection() {
         <h2 className={settingsHeadingClass}>
           {t('settings.general.desktopShortcuts')}
         </h2>
-        <div className={settingsCardClass}>
+        <Card padding="none" divided>
           {hasDesktopPrefsBridge && trayPrefLoading && (
             <p role="status" className={`flex items-center ${settingsRowBoxClass} text-13 text-[var(--text-muted)]`}>{t('settings.general.loadingPreferences')}</p>
           )}
@@ -831,11 +818,11 @@ export function GeneralSection() {
               <span>{t('settings.general.keyboardShortcuts')}</span>
             </Button>
           </div>
-        </div>
+        </Card>
       </div>
 
       {/* L3: Advanced Performance & Compatibility (default collapsed) */}
-      <div className={`overflow-hidden ${settingsCardClass}`}>
+      <Card padding="none" divided>
         <button
           type="button"
           data-testid="general-advanced-toggle"
@@ -869,7 +856,7 @@ export function GeneralSection() {
           <div
             id="general-advanced-panel"
             data-testid="general-advanced-panel"
-            className="[&>*+*]:shadow-[inset_0_0.5px_0_var(--border-default)]"
+            className={dividedClass}
           >
             <Field
               layout="row"
@@ -904,7 +891,7 @@ export function GeneralSection() {
             )}
           </div>
         )}
-      </div>
+      </Card>
     </section>
   );
 }

@@ -27,12 +27,14 @@ import {
 import { hasBlockingModalOver, hasOverlayAbove } from '../common/overlayStack';
 import { buildWorkspaceTabs, loadWorkspaceTabOrder } from '../panes/splitLayout';
 import { Button } from '../ui/button';
+import { Card } from '../ui/card';
 import { EmptyState } from '../ui/empty-state';
 import { SearchInput } from '../ui/input';
+import { Kbd } from '../ui/kbd';
 import { Notice } from '../ui/notice';
-import { PageHeader, SectionLabel } from '../ui/page-header';
+import { PageHeader } from '../ui/page-header';
 import { ToggleButton } from '../ui/toggle-button';
-import { settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
+import { settingsHeadingClass, settingsLabelClass, settingsToolbarClass, settingsToolbarEndClass } from './settingsStyles';
 
 const ACTION_LABEL_KEYS: Record<ShortcutActionId, TranslationKey> = {
   command_palette: 'palette.title',
@@ -370,6 +372,7 @@ export function ShortcutsSection() {
       {/* 列表工具栏：左边搜索，右边“全部恢复默认”（改过快捷键才出现） */}
       <div className={settingsToolbarClass}>
         <SearchInput
+          size="lg"
           ref={searchInputRef}
           data-testid="shortcuts-search"
           value={query}
@@ -417,9 +420,9 @@ export function ShortcutsSection() {
         <>
           {/* Customizable Groups 1–3 */}
           {visibleCustomizableGroups.map((group) => (
-            <div key={group.id} data-testid={`shortcuts-group-${group.id}`} className="space-y-2">
-              <SectionLabel className="px-0.5">{group.title}</SectionLabel>
-              <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+            <div key={group.id} data-testid={`shortcuts-group-${group.id}`} className="space-y-3">
+              <h2 className={settingsHeadingClass}>{group.title}</h2>
+              <Card padding="none" divided>
                 {group.items.map((id) => {
                   const label = getLabel(id);
                   const activeShortcut = getEffectiveShortcutLabel(id, platform, shortcutOverrides);
@@ -437,7 +440,7 @@ export function ShortcutsSection() {
                     >
                       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 sm:flex-nowrap">
                         <div className="min-w-0 flex-1">
-                          <span className="block wrap-anywhere text-12 font-medium text-[var(--text-primary)]">
+                          <span className={`block wrap-anywhere ${settingsLabelClass}`}>
                             {label}
                           </span>
                         </div>
@@ -577,15 +580,15 @@ export function ShortcutsSection() {
                     </div>
                   );
                 })}
-              </div>
+              </Card>
             </div>
           ))}
 
           {/* Group 4: Fixed Terminal & Desktop Shortcuts */}
           {visibleFixedItems.length > 0 && (
-            <div data-testid="shortcuts-group-fixed" className="space-y-2">
-              <SectionLabel className="px-0.5">{t('settings.shortcuts.group.fixed')}</SectionLabel>
-              <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+            <div data-testid="shortcuts-group-fixed" className="space-y-3">
+              <h2 className={settingsHeadingClass}>{t('settings.shortcuts.group.fixed')}</h2>
+              <Card padding="none" divided>
                 {visibleFixedItems.map((item) => (
                   <div
                     key={item.id}
@@ -593,7 +596,7 @@ export function ShortcutsSection() {
                     className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-4 py-3 sm:flex-nowrap"
                   >
                     <div className="min-w-0 flex-1">
-                      <span className="block wrap-anywhere text-12 font-medium text-[var(--text-primary)]">
+                      <span className={`block wrap-anywhere ${settingsLabelClass}`}>
                         {getLabel(item.id)}
                       </span>
                       {item.id === 'switch_top_tab' && (
@@ -612,15 +615,13 @@ export function ShortcutsSection() {
                           {idx > 0 && (
                             <span className="text-11 text-[var(--text-faint)]">/</span>
                           )}
-                          <kbd className="rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 px-2 py-0.5 font-mono-code text-11 font-medium text-[var(--text-secondary)]">
-                            {combo}
-                          </kbd>
+                          <Kbd>{combo}</Kbd>
                         </span>
                       ))}
                     </div>
                   </div>
                 ))}
-              </div>
+              </Card>
             </div>
           )}
         </>

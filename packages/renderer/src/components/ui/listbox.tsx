@@ -9,11 +9,10 @@ import {
   type ReactNode,
   type Ref,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { useFieldControl } from './field';
-import { popupPortalTarget, usePopupLayer } from './popup-layer';
+import { popupPortal, popupPortalTarget, usePopupLayer } from './popup-layer';
 import { mergeRefs } from './refs';
 
 // 下拉选择，规则见 docs/design-system.md「下拉选择」。
@@ -55,9 +54,10 @@ export interface SelectProps<T extends string = string> {
   className?: string;
 }
 
-// 与 Input 同高同圆角；它是点击控件，焦点用外扩的 .focus-ring；aria-invalid 时叠一圈 danger 描边
+// 与 Input 同高同圆角；它是点击控件，焦点用外扩的 .focus-ring；aria-invalid 时叠一圈 danger 描边。
+// 显示方式、手形指针与过渡在 index.css 的 .ui-select-trigger（组件层），页面的 hidden 这类能覆盖
 const TRIGGER =
-  'focus-ring inline-flex min-w-0 cursor-pointer items-center gap-2 bg-[var(--bg-surface)] text-left text-13 text-[var(--text-primary)] shadow-[var(--shadow-control)] transition-[background-color,box-shadow] duration-150 ease-[var(--ease)] enabled:hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-inset aria-[invalid=true]:ring-[var(--danger-border)] pointer-coarse:min-h-11 forced-colors:border forced-colors:border-[ButtonText] [&_svg]:size-3.5 [&_svg]:shrink-0';
+  'ui-select-trigger focus-ring min-w-0 items-center gap-2 bg-[var(--bg-surface)] text-left text-13 text-[var(--text-primary)] shadow-[var(--shadow-control)] enabled:hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-inset aria-[invalid=true]:ring-[var(--danger-border)] pointer-coarse:min-h-11 forced-colors:border forced-colors:border-[ButtonText] [&_svg]:size-3.5 [&_svg]:shrink-0';
 const TRIGGER_SIZE: Record<SelectSize, string> = {
   md: 'h-7 rounded-md px-2.5',
   lg: 'h-8 rounded-lg px-3',
@@ -144,8 +144,10 @@ export function ListboxOption({
 const TYPEAHEAD_RESET_MS = 500;
 
 export interface ListboxNavigationItem {
-  /** 首字母跳转比对的文字 */
+  /** 首字母跳转比对的文字：选项上显示的名称 */
   label: string;
+  /** 首字母跳转也比对这些文字，比如显示在第二行的 id */
+  keywords?: readonly string[];
   disabled?: boolean;
 }
 
@@ -160,10 +162,16 @@ export interface ListboxNavigationOptions {
   onSelect: (index: number) => void;
   /** ↑↓ 到头后绕回另一端，默认 false */
   loop?: boolean;
-  /** 首字母跳转，默认 true；焦点在可输入的框里时传 false */
-  typeahead?: boolean;
-  /** 空格当作 Enter，默认 true；焦点在可输入的框里时传 false，空格照常输入 */
-  selectOnSpace?: boolean;
+  /**
+   * 焦点在可输入的框里（组合框、带搜索的弹层），默认 false。这时字母和空格照常输入，不做首字母跳转；
+   * Home、End 留给光标；没有高亮项时 Enter 不处理，交给调用方（比如提交输入的内容）
+   */
+  editable?: boolean;
+  /**
+   * 列表为空时也能打开，默认 false。弹层里除了选项还有加载中、出错这类状态行时传 true，
+   * 否则空列表不打开
+   */
+  openWhenEmpty?: boolean;
   /** 选项的 id：键盘移动高亮时把它滚进弹层的可见范围，只滚弹层 */
   optionId?: (index: number) => string;
 }
@@ -191,8 +199,8 @@ export function useListboxNavigation({
   onOpenChange,
   onSelect,
   loop = false,
-  typeahead: typeaheadEnabled = true,
-  selectOnSpace = true,
+  editable = false,
+  openWhenEmpty = false,
   optionId,
 }: ListboxNavigationOptions): ListboxNavigation {
   const [active, setActiveState] = useState(-1);
@@ -219,7 +227,7 @@ export function useListboxNavigation({
   }, []);
 
   const openAt = (index?: number) => {
-    if (items.length === 0) return;
+    if (items.length === 0 && !openWhenEmpty) return;
     setActive(index ?? (enabled(selectedIndex) ? selectedIndex : first()));
     onOpenChange(true);
   };
@@ -245,9 +253,11 @@ export function useListboxNavigation({
     const query = [...text].every((typed) => typed === char) ? char : text;
     const origin = open ? active : selectedIndex;
     const start = query.length === 1 ? origin + 1 : Math.max(origin, 0);
+    const matches = (text: string) => text.toLowerCase().startsWith(query);
     for (let step = 0; step < items.length; step += 1) {
       const index = (start + step + items.length) % items.length;
-      if (enabled(index) && items[index]!.label.toLowerCase().startsWith(query)) return index;
+      const item = items[index]!;
+      if (enabled(index) && (matches(item.label) || item.keywords?.some(matches))) return index;
     }
     return -1;
   };
@@ -268,8 +278,8 @@ export function useListboxNavigation({
       }
       case 'Home':
       case 'End': {
-        // 可输入的框关着时，Home、End 留给光标
-        if (!open && !typeaheadEnabled) return;
+        // 可输入的框里，Home、End 留给光标
+        if (editable) return;
         event.preventDefault();
         const edge = event.key === 'Home' ? first() : last();
         if (open) setActive(edge);
@@ -278,7 +288,8 @@ export function useListboxNavigation({
       }
       case ' ':
       case 'Enter':
-        if (event.key === ' ' && !selectOnSpace) return;
+        if (event.key === ' ' && editable) return;
+        if (editable && open && !enabled(active)) return;
         event.preventDefault();
         if (!open) openAt();
         else if (enabled(active)) onSelect(active);
@@ -295,7 +306,7 @@ export function useListboxNavigation({
         if (open) onOpenChange(false);
         return;
       default: {
-        if (!typeaheadEnabled || event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (editable || event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey) return;
         const match = findTypeahead(event.key);
         if (match < 0) return;
         event.preventDefault();
@@ -402,7 +413,7 @@ export function Select<T extends string>({
         <ChevronDown aria-hidden="true" className="text-[var(--text-faint)]" />
       </button>
       {portal &&
-        createPortal(
+        popupPortal(
           <div
             ref={popupRef}
             id={listId}

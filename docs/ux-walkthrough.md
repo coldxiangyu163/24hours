@@ -33,6 +33,6 @@
 
 ## 待排期改进
 
-本次走查梳理的全部改进项均已完成收口并纳入上方「已处理的关键流程」。设计规范（[design-system.md](design-system.md)）的组件落地进度见其「落地状态」，待拍板的事项见其「待定」。另有一项临时安排：
+本次走查梳理的全部改进项均已完成收口并纳入上方「已处理的关键流程」。设计规范（[design-system.md](design-system.md)）的落地情况见其「落地状态」，待拍板的事项见其「待定」。另有：
 
-- **（临时）按钮迁移白名单**：设置页改版分支 `ui/settings-foundation` 正在改的文件暂未迁到 `Button`（`settings/` 全部，`layout/` 的 `SidebarRail`、`SidebarMachineSwitcher`、`CommandPalette`、`DesktopUpdateNotice`，`panes/` 的 `PaneCard`、`PanesView`、`TerminalView`，`common/` 的 `FontPicker`、`Switch`），由 `test/design-system.test.ts` 的 `PENDING` 暂时放行。该分支合入后补迁这些文件并删掉白名单，同时：把 `CopyButton` 的尺寸名 `xs`、`sm` 改成和 `Button` 一致的 `sm`、`md`；删掉随实心按钮废弃的 `--shadow-accent-btn` 令牌。
+- **变更抽屉的内容会重新挂载**：窄屏时变更抽屉随工作区藏到后台而收起，内容卸载，回来后文件面板里打开的文件会丢；窗口宽度跨过 80rem、在停靠与覆盖两种形态之间切换时也会重新挂载。根因是文件面板的状态（打开的文件、滚动位置）放在组件里，要挪进 store 才能跨挂载保留。

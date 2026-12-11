@@ -35,7 +35,7 @@ import {
 import { CliAdapterPicker } from '../common/CliAdapterPicker';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { ModelCombobox } from '../common/ModelCombobox';
-import { Badge } from '../ui/badge';
+import { Badge, StatusDot } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
 import { EmptyState } from '../ui/empty-state';
@@ -797,7 +797,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
       </div>
 
       {/* Column-aligned pane table + inline creation/edit accordion */}
-      <div className="@container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <Card padding="none" divided className="@container">
         {/* Inline creation drawer at top when clicking + Add Pane */}
         {editingPaneId === 'new' && (
           <PaneInlineEditor
@@ -959,14 +959,14 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                   </span>
                 </div>
 
-                {/* Col 4: Live Status（颜色取 PANE_STATUS_META，它还没有 tone，暂用它的类名） */}
+                {/* Col 4: Live Status：圆点的颜色与呼吸动画取 PANE_STATUS_META，文字保持中性 */}
                 <div className="flex min-w-0 items-center pl-12 @[45rem]:pl-0">
                   <span
-                    className="inline-flex min-w-0 items-center gap-1.5 text-12 [overflow-wrap:anywhere]"
+                    className="inline-flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]"
                     title={shortStatusLabel}
                   >
-                    <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
-                    <span className={statusMeta.textClass}>{shortStatusLabel}</span>
+                    <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} />
+                    <span>{shortStatusLabel}</span>
                   </span>
                 </div>
 
@@ -1075,7 +1075,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
         {orderedPanes.length === 0 && editingPaneId !== 'new' && (
           <EmptyState title={t('settings.squad.emptyTitle')} description={t('settings.squad.emptyHint')} />
         )}
-      </div>
+      </Card>
 
       <ConfirmDialog
         destructive

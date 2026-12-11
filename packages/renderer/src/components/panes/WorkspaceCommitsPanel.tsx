@@ -4,7 +4,6 @@ import {
   GitBranch,
   GitCommitHorizontal,
   GitMerge,
-  Loader2,
   RefreshCw,
   WrapText,
 } from 'lucide-react';
@@ -648,11 +647,12 @@ function WorkspaceCommitsScope({
           <GitBranch className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
           {branchLoading ? (
             <span
+              role="status"
               data-testid="commits-branch-loading"
               className="inline-flex min-w-0 items-center gap-1 truncate text-[var(--text-muted)]"
             >
-              <Spinner size={12} label={t('panes.commits.loadingBranch')} />
-              <span aria-hidden="true" className="truncate">{t('panes.commits.loadingBranch')}</span>
+              <Spinner size={12} decorative />
+              <span className="truncate">{t('panes.commits.loadingBranch')}</span>
             </span>
           ) : resolvedBranch ? (
             <span
@@ -742,9 +742,9 @@ function WorkspaceCommitsScope({
           className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-2.5"
         >
           {listLoading && commits.length === 0 ? (
-            <div className="flex items-center justify-center gap-2 py-12 text-[var(--text-muted)]">
-              <Spinner label={t('panes.commits.loading')} />
-              <span aria-hidden="true">{t('panes.commits.loading')}</span>
+            <div role="status" className="flex items-center justify-center gap-2 py-12 text-[var(--text-muted)]">
+              <Spinner decorative />
+              <span>{t('panes.commits.loading')}</span>
             </div>
           ) : listError && commits.length === 0 ? (
             <EmptyState
@@ -789,23 +789,31 @@ function WorkspaceCommitsScope({
                     typeof commit.deletions === 'number' ||
                     typeof commit.filesChanged === 'number';
                   return (
-                    <li key={commit.sha} className="flex min-w-0 items-center gap-1">
-                      {/* 两行：标题与增删统计；短哈希、标记、作者与时间。上次打开的提交用选中底标出 */}
+                    <li key={commit.sha} className="flex min-w-0 items-start gap-1">
+                      {/* 三行：短哈希、标记与增删统计；标题（最多两行）；作者与时间。上次打开的提交用选中底标出 */}
                       <ListRow
                         ref={isLastSelected ? selectedCommitBtnRef : undefined}
+                        multiline
                         selected={isLastSelected}
                         data-testid={`commit-item-${commit.sha}`}
                         data-commit-sha={commit.sha}
                         onClick={() => void loadCommitDetail(commit)}
                         className="flex-1"
                       >
-                        <span className="flex min-w-0 flex-1 flex-col">
-                          <span className="flex min-w-0 items-center gap-1.5 text-12 font-medium text-[var(--text-primary)]">
-                            <span title={commit.subject} className="min-w-0 flex-1 truncate">
-                              {commit.subject}
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="flex min-w-0 items-center gap-1.5 text-12 font-normal">
+                            <span className="font-mono-code shrink-0 font-medium text-[var(--text-secondary)]">
+                              {commit.shortSha}
                             </span>
+                            {commit.isMerge && (
+                              <Badge data-testid={`commit-merge-badge-${commit.sha}`}>
+                                <GitMerge aria-hidden="true" />
+                                {t('panes.commits.mergeBadge')}
+                              </Badge>
+                            )}
+                            {commit.parents.length === 0 && <Badge>{t('panes.commits.rootBadge')}</Badge>}
                             {hasStats && (
-                              <span className="font-mono-code tabular-nums flex shrink-0 items-center gap-1 text-11 font-normal">
+                              <span className="font-mono-code tabular-nums ms-auto flex shrink-0 items-center gap-1 text-11">
                                 {additions > 0 && (
                                   <span className="text-[var(--ok-fg)]">+{additions}</span>
                                 )}
@@ -824,17 +832,10 @@ function WorkspaceCommitsScope({
                               </span>
                             )}
                           </span>
+                          <span className="line-clamp-2 text-12 font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
+                            {commit.subject}
+                          </span>
                           <span className="flex min-w-0 items-center gap-1.5 text-12 font-normal text-[var(--text-muted)]">
-                            <span className="font-mono-code shrink-0 text-[var(--text-secondary)]">
-                              {commit.shortSha}
-                            </span>
-                            {commit.isMerge && (
-                              <Badge data-testid={`commit-merge-badge-${commit.sha}`}>
-                                <GitMerge aria-hidden="true" />
-                                {t('panes.commits.mergeBadge')}
-                              </Badge>
-                            )}
-                            {commit.parents.length === 0 && <Badge>{t('panes.commits.rootBadge')}</Badge>}
                             <span className="min-w-0 truncate">{commit.authorName}</span>
                             <span aria-hidden="true">·</span>
                             <time
@@ -858,6 +859,8 @@ function WorkspaceCommitsScope({
                         title={t('panes.commits.copyShaTitle', { sha: commit.shortSha })}
                         aria-label={t('panes.commits.copyShaTitle', { sha: commit.shortSha })}
                         data-testid={`commit-copy-${commit.sha}`}
+                        // 与第一行文字居中对齐：行上内边距 6 加半行 8，减去按钮半高 12
+                        className="mt-0.5"
                       />
                     </li>
                   );
@@ -876,7 +879,7 @@ function WorkspaceCommitsScope({
                     onClick={handleLoadMore}
                     className="w-full"
                   >
-                    {loadingMore && <Loader2 className="animate-spin" aria-hidden="true" />}
+                    {loadingMore && <Spinner decorative />}
                     <span>
                       {loadingMore ? t('panes.commits.loadingMore') : t('panes.commits.loadMore')}
                     </span>
@@ -1060,9 +1063,9 @@ function WorkspaceCommitsScope({
             {/* Diff Files Section */}
             <div className="mt-2.5">
               {detailLoading ? (
-                <div className="flex items-center justify-center gap-2 py-8 text-[var(--text-muted)]">
-                  <Spinner label={t('panes.commits.loadingDetail')} />
-                  <span aria-hidden="true">{t('panes.commits.loadingDetail')}</span>
+                <div role="status" className="flex items-center justify-center gap-2 py-8 text-[var(--text-muted)]">
+                  <Spinner decorative />
+                  <span>{t('panes.commits.loadingDetail')}</span>
                 </div>
               ) : detailError ? (
                 <EmptyState

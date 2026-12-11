@@ -24,6 +24,7 @@ import { toVerifyCommandConfigs } from '../../utils/verifyCommands';
 import { ModelCombobox } from '../common/ModelCombobox';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { cardClass, CardSelectedIndicator } from '../ui/card';
 import { Checkbox } from '../ui/checkbox';
 import { Dialog, DialogBody, DialogHeader } from '../ui/dialog';
 import { Field } from '../ui/field';
@@ -32,7 +33,7 @@ import { Notice } from '../ui/notice';
 import { SectionLabel } from '../ui/page-header';
 import { Spinner } from '../ui/spinner';
 import { Stepper } from '../ui/stepper';
-import { formatPausedRepoConfigFields } from './SecurityBanners';
+import { CodeChip, formatPausedRepoConfigFields } from './SecurityBanners';
 
 interface WorkspaceCreatorFormProps {
   onSuccess?: () => void;
@@ -42,9 +43,6 @@ interface WorkspaceCreatorFormProps {
 
 type PaneOverride = Pick<PaneConfig, 'adapterId' | 'model'>;
 
-// 推荐验证命令：等宽小标签
-const CODE_CHIP_CLASS =
-  'font-mono-code rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-app)] px-1.5 py-0.5 text-11 text-[var(--text-secondary)]';
 
 function inferWorkspaceNameFromPath(rawPath: string): string {
   const cleaned = rawPath.trim().replace(/[\\/]+$/, '');
@@ -700,12 +698,7 @@ export function WorkspaceCreatorForm({
             </Checkbox>
             <div className="flex flex-wrap items-center gap-1.5 pl-5.5">
               {recommendedVerifyCommands.map((cmd) => (
-                <code
-                  key={cmd}
-                  className={CODE_CHIP_CLASS}
-                >
-                  {cmd}
-                </code>
+                <CodeChip key={cmd}>{cmd}</CodeChip>
               ))}
             </div>
           </div>
@@ -834,13 +827,12 @@ export function WorkspaceCreatorForm({
                     setTeamPickerOpen(false);
                     changeTeamButtonRef.current?.focus();
                   }}
-                  className={`focus-ring flex cursor-pointer flex-col rounded-lg border px-3 py-2 text-left transition-colors duration-150 ease-[var(--ease)] ${
-                    selected
-                      ? 'border-[var(--border-strong)] bg-[var(--bg-selected)]'
-                      : 'border-[var(--border-subtle)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]'
-                  }`}
+                  // 可点的卡片：选中是中性的描边加选中底，右上角打对勾（D7）
+                  className={cardClass({ density: 'compact', interactive: true, selected }, 'flex flex-col')}
                 >
-                  <div className="flex min-w-0 items-center justify-between gap-2">
+                  {selected && <CardSelectedIndicator />}
+                  {/* 右边让出对勾的位置，选中前后文字不跳 */}
+                  <div className="flex min-w-0 items-center justify-between gap-2 pr-4">
                     <span className="min-w-0 text-13 font-semibold text-[var(--text-primary)]">
                       {tmplName}
                     </span>
@@ -848,9 +840,6 @@ export function WorkspaceCreatorForm({
                       <span className="tabular-nums text-12 text-[var(--text-muted)]">
                         {t('shell.paneCountShort', { count: tmpl.panes.length })}
                       </span>
-                      {selected && (
-                        <CheckCircle2 aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-primary)]" />
-                      )}
                     </div>
                   </div>
                   <div className="mt-0.5 text-12 wrap-anywhere text-[var(--text-muted)]">
@@ -1024,7 +1013,8 @@ export function WorkspaceCreatorForm({
               </div>
               <div className="space-y-2">
                 {paneDrafts.map((pane, idx) => {
-                  const roleMeta = ROLE_META[pane.role] ?? ROLE_META.custom;
+                  // 角色是类别，不配颜色（D19）：中性徽标
+                  const roleShortLabel = (ROLE_META[pane.role] ?? ROLE_META.custom).shortLabel;
                   const firstIdxForRole = paneDrafts.findIndex((p) => p.role === pane.role);
                   const roleSuffix = idx === firstIdxForRole ? pane.role : `${pane.role}-${idx}`;
                   const adapterFieldId = `${formId}-role-adapter-${idx}`;
@@ -1036,11 +1026,7 @@ export function WorkspaceCreatorForm({
                       className="grid grid-cols-1 items-center gap-2 @[22rem]:grid-cols-2 @[33rem]:grid-cols-12"
                     >
                       <div className="flex min-w-0 flex-wrap items-center gap-1.5 @[22rem]:col-span-2 @[33rem]:col-span-3">
-                        <span
-                          className={`inline-flex shrink-0 items-center rounded-sm border px-1.5 py-0.5 text-11 font-medium uppercase ${roleMeta.badgeClass}`}
-                        >
-                          {roleMeta.shortLabel}
-                        </span>
+                        <Badge>{roleShortLabel}</Badge>
                         <span className="min-w-0 text-13 font-medium text-[var(--text-primary)]">
                           {pane.name}
                         </span>

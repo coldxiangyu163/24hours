@@ -1,14 +1,13 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { createPortal } from 'react-dom';
-import { RefreshCw, X } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { ChevronDown, RefreshCw, X } from 'lucide-react';
 import { isValidModelSelector, type AdapterId, type AdapterModelOption } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { ListboxOption, listboxPopupClass } from '../ui/listbox';
-import { popupPortalTarget, usePopupLayer } from '../ui/popup-layer';
+import { ListboxOption, listboxPopupClass, useListboxNavigation } from '../ui/listbox';
+import { popupPortal, popupPortalTarget, usePopupLayer } from '../ui/popup-layer';
 import { Tooltip } from '../ui/tooltip';
 import { rankModelOptions } from './rankModelOptions';
 
@@ -26,9 +25,8 @@ interface ModelComboboxProps {
 
 interface Search {
   adapterId: AdapterId;
+  /** 搜索草稿；null 表示刚打开、还没输入 */
   query: string | null;
-  activeId?: string;
-  pointer?: boolean;
 }
 
 type Choice = Pick<AdapterModelOption, 'id' | 'label' | 'provider'>;
@@ -52,7 +50,8 @@ export function ModelCombobox({
   const inputRef = useRef<HTMLInputElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
-  const matches = useMemo(() => open ? rankModelOptions(models, query) : EMPTY_MODELS, [models, open, query]);
+  // 关着时也给出完整列表：键盘打开（↓、Enter）时导航要知道有哪些项、当前值在哪
+  const matches = useMemo(() => open ? rankModelOptions(models, query) : models, [models, open, query]);
   const validQuery = isValidModelSelector(query);
   const choices = useMemo<readonly Choice[]>(() => {
     if (validQuery && !matches.some((model) => model.id === query)) {
@@ -60,10 +59,7 @@ export function ModelCombobox({
     }
     return matches;
   }, [matches, query, t, validQuery]);
-  const markedId = search?.activeId ?? (draft === null ? value : undefined);
-  let activeIndex = choices.findIndex((option) => option.id === markedId);
-  if (activeIndex < 0 && query.trim() && choices.length) activeIndex = 0;
-  const optionId = (index: number) => `${listId}-${index}`;
+  const optionId = useCallback((index: number) => `${listId}-${index}`, [listId]);
 
   useEffect(() => {
     setSearch((current) => current?.adapterId === adapterId ? current : null);
@@ -83,16 +79,11 @@ export function ModelCombobox({
     minWidth: 320,
   });
 
-  // 只滚选项列表：滚动角色行所在的表单会把输入框带走
-  useLayoutEffect(() => {
-    if (!open || activeIndex < 0 || search?.pointer) return;
-    document.getElementById(optionId(activeIndex))?.scrollIntoView?.({ block: 'nearest' });
-  }, [activeIndex, choices, open, search?.pointer]);
-
-  function openList() {
-    if (open || shell) return;
-    setSearch({ adapterId, query: null });
-    void fetchModels(adapterId);
+  /** 打开列表并拉取模型；刷新键已经强制拉取过时传 false */
+  function show(fetch = true) {
+    if (shell) return;
+    setSearch((current) => current?.adapterId === adapterId ? current : { adapterId, query: null });
+    if (fetch) void fetchModels(adapterId);
   }
 
   function choose(next: string) {
@@ -102,43 +93,42 @@ export function ModelCombobox({
     setSearch(null);
   }
 
+  // 焦点在输入框里（editable）：字母和空格是搜索词，Home、End 移动光标；Esc、Tab 和关上弹层都丢掉草稿。
+  // 弹层里还有加载中、出错的状态行，所以列表为空时 ↓ 也打开（openWhenEmpty）
+  const nav = useListboxNavigation({
+    items: choices,
+    selectedIndex: choices.findIndex((option) => option.id === value),
+    open,
+    onOpenChange: (next) => (next ? show() : setSearch(null)),
+    onSelect: (index) => choose(choices[index].id),
+    loop: true,
+    editable: true,
+    openWhenEmpty: true,
+    optionId,
+  });
+  const activeIndex = nav.active < choices.length ? nav.active : -1;
+
+  /** 聚焦、点击输入框或刷新时打开：高亮当前值，当前值不在列表里就不高亮 */
+  function openList(fetch = true) {
+    if (open || shell) return;
+    nav.setActive(models.findIndex((option) => option.id === value));
+    show(fetch);
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    // 输入法组字时的按键不传给外层弹窗（Esc 是取消组字）
     if (isImeComposingEvent(event.nativeEvent)) {
       event.stopPropagation();
       return;
     }
-    switch (event.key) {
-      case 'Escape':
-        if (open) {
-          event.stopPropagation();
-          event.preventDefault();
-          setSearch(null);
-        }
-        break;
-      case 'Tab':
-        setSearch(null);
-        break;
-      case 'Enter':
-        event.stopPropagation();
-        event.preventDefault();
-        if (!open) openList();
-        else if (activeIndex >= 0) choose(choices[activeIndex].id);
-        else if (draft === '') choose('');
-        break;
-      case 'ArrowDown':
-      case 'ArrowUp': {
-        event.stopPropagation();
-        event.preventDefault();
-        if (!open) openList();
-        const options = open ? choices : models;
-        if (!options.length) break;
-        const next = event.key === 'ArrowDown'
-          ? (activeIndex + 1) % options.length
-          : activeIndex <= 0 ? options.length - 1 : activeIndex - 1;
-        setSearch({ adapterId, query: draft, activeId: options[next].id });
-        break;
-      }
+    // 没有高亮项时 Enter 由这里处理（导航在 editable 下不管）：
+    // 清空了输入框就清掉模型覆盖；无效的 ID 留着弹层，状态行显示原因
+    if (event.key === 'Enter' && open && activeIndex < 0) {
+      event.preventDefault();
+      if (draft === '') choose('');
+      return;
     }
+    nav.onKeyDown(event);
   }
 
   let status: TranslationKey = 'modelPicker.loading';
@@ -191,10 +181,16 @@ export function ModelCombobox({
           if (!open && value) event.currentTarget.select();
           openList();
         }}
-        onClick={openList}
-        onChange={(event) => setSearch({ adapterId, query: event.target.value })}
+        onClick={() => openList()}
+        onChange={(event) => {
+          setSearch({ adapterId, query: event.target.value });
+          // 有搜索词时高亮第一项，Enter 直接选它；清空时不高亮
+          nav.setActive(event.target.value.trim() ? 0 : -1);
+        }}
         onKeyDown={onKeyDown}
         onBlur={() => setSearch(null)}
+        // 下箭头一直占着位置：插槽出现、消失会换掉输入框外层，正在输入的框会失焦
+        trailing={shell ? undefined : <ChevronDown aria-hidden="true" />}
         className="font-mono-code min-w-0 flex-1"
       />
       {/* 搜索草稿不会作为模型覆盖提交 */}
@@ -224,15 +220,16 @@ export function ModelCombobox({
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               void fetchModels(adapterId, true);
-              inputRef.current?.focus({ preventScroll: true });
-              setSearch((current) => current?.adapterId === adapterId ? current : { adapterId, query: null });
+              // 输入框聚焦时经 onFocus 打开列表；已经聚焦（按下这个键不抢焦点）时直接打开
+              if (document.activeElement === inputRef.current) openList(false);
+              else inputRef.current?.focus({ preventScroll: true });
             }}
           >
             <RefreshCw aria-hidden="true" className={entry?.loading ? 'animate-spin' : undefined} />
           </Button>
         </Tooltip>
       )}
-      {portal && createPortal(
+      {portal && popupPortal(
         <div
           ref={popupRef}
           // 按下弹层时不让输入框失焦：焦点留在输入框里，弹层不会因为 blur 关掉
@@ -264,25 +261,26 @@ export function ModelCombobox({
                 id={optionId(index)}
                 selected={option.id === value}
                 highlighted={activeIndex === index}
+                // 第二行是模型 ID 与提供方
+                description={
+                  option.id !== option.label || option.provider ? (
+                    <>
+                      {option.id !== option.label && <span className="font-mono-code">{option.id}</span>}
+                      {option.provider && <span>{option.id !== option.label && ' · '}{option.provider}</span>}
+                    </>
+                  ) : undefined
+                }
                 onPointerMove={(event) => {
                   if (event.pointerType === 'touch') return;
                   // 指针没动（列表随键盘滚动时）不抢键盘的高亮
                   const previous = lastPointer.current;
                   if (previous?.x === event.clientX && previous.y === event.clientY) return;
                   lastPointer.current = { x: event.clientX, y: event.clientY };
-                  if (index !== activeIndex) setSearch({ adapterId, query: draft, activeId: option.id, pointer: true });
+                  if (index !== activeIndex) nav.setActive(index, 'pointer');
                 }}
                 onClick={() => choose(option.id)}
               >
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="min-w-0 truncate">{option.label}</span>
-                  {(option.id !== option.label || option.provider) && (
-                    <span className="ml-auto min-w-0 max-w-[60%] truncate text-12 text-[var(--text-muted)]">
-                      {option.id !== option.label && <span className="font-mono-code">{option.id}</span>}
-                      {option.provider && <span>{option.id !== option.label && ' · '}{option.provider}</span>}
-                    </span>
-                  )}
-                </span>
+                {option.label}
               </ListboxOption>
             ))}
           </div>

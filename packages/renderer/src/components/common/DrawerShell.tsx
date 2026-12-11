@@ -48,6 +48,12 @@ export interface DrawerShellProps {
   blocking?: boolean;
   /** Exposes `data-dirty="true" | "false"` so App shortcut guards protect unsaved edits. */
   dirty?: boolean;
+  /**
+   * 工作台的伴随面板（变更、文件）：宽屏停靠在工作台旁边，窄屏才用抽屉盖上去。
+   * 它不挡全局入口（快捷键、托盘跳转、新建），两种形态表现一致，所以开着时 Ctrl+Shift+D / E 照常切换、关闭它。
+   * 其余非模态抽屉（任务详情这类检视抽屉）开着时挡住全局入口，见 App 的 isGlobalEntryBlocked。
+   */
+  companion?: boolean;
   side?: 'right' | 'left';
   /** Width of the default panel; ignored when `panelClassName` is given. Default: `md`. */
   size?: DrawerSize;
@@ -83,6 +89,7 @@ export function DrawerShell({
   closeDisabled = false,
   blocking = false,
   dirty,
+  companion = false,
   side = 'right',
   size = 'md',
   initialFocusRef,
@@ -162,6 +169,7 @@ export function DrawerShell({
         ref={containerRef}
         data-testid={testId}
         data-overlay-role="drawer"
+        data-companion={companion || undefined}
         data-dirty={dirty !== undefined ? (dirty ? 'true' : 'false') : undefined}
         data-win-titlebar-overlay-offset={
           respectWindowsTitlebarOffset ? (offsetTop ? 'top' : 'none') : undefined

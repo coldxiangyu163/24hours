@@ -9,12 +9,11 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { getFocusableElements } from '../common/overlayStack';
 import { Button } from './button';
-import { popupPortalTarget, usePopupLayer, type PopupAlign } from './popup-layer';
+import { type PopupAlign, popupPortal, popupPortalTarget, usePopupLayer } from './popup-layer';
 
 // 气泡弹层的唯一来源，规则见 docs/design-system.md「气泡弹层」：
 // 非模态 role="dialog"，名称必填（aria-label，或 header 的标题）；Esc 和点外部关闭，Esc 后焦点回到触发键。
@@ -184,7 +183,7 @@ export function Popover({
         onClick: () => (open ? close(true) : setOpen(true)),
       })}
       {portalTarget &&
-        createPortal(
+        popupPortal(
           <div
             ref={popupRef}
             id={popupId}

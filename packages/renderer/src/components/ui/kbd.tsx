@@ -6,9 +6,10 @@ import type { ComponentPropsWithRef } from 'react';
 
 export type KbdProps = ComponentPropsWithRef<'kbd'>;
 
-// 等宽 11/16，高 18（1px 描边加 16 的行高）、单个字符时见方，左右 4、圆角 4；--border-default 描边、--bg-elevated 底
+// 等宽 11/16，高 18（1px 描边加 16 的行高）、单个字符时见方，左右 4、圆角 4；--border-default 描边、--bg-elevated 底。
+// 显示方式在 index.css 的 .ui-kbd（组件层），页面的 hidden、@[34rem]:inline-flex 能覆盖
 const KBD =
-  'font-mono-code inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-sm border border-[var(--border-default)] bg-[var(--bg-elevated)] px-1 text-11 font-normal whitespace-nowrap text-[var(--text-muted)]';
+  'ui-kbd font-mono-code h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-sm border border-[var(--border-default)] bg-[var(--bg-elevated)] px-1 text-11 font-normal whitespace-nowrap text-[var(--text-muted)]';
 
 /** 键帽。className 只用来摆放。 */
 export function Kbd({ className, ...rest }: KbdProps) {

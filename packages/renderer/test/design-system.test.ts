@@ -5,21 +5,19 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { Button, buttonClass } from '../src/components/ui/button';
 
-// 守护 docs/design-system.md 的按钮契约：页面不手写主按钮、次按钮的配方，Button 的 className 只用来摆放。
+// 守护 docs/design-system.md 的契约：页面不手写按钮配方，Button 的 className 只用来摆放；
+// 颜色、层级、字号、焦点只用令牌和共用组件。
 
 const SRC = join(__dirname, '..', 'src');
 
-// 临时：ui/settings-foundation 正在改这些文件，合入 main 后补迁到 Button 并删掉对应条目
-// （见 docs/ux-walkthrough.md「待排期改进」）。
-const PENDING: string[] = [];
-// 组件层与规范页本身可以写按钮配方
+// 组件层与规范页本身可以写按钮配方、原生 select
 const OWNERS = ['components/ui/', 'design/'];
 
 function sourceFiles(dir = SRC): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
     if (statSync(path).isDirectory()) return sourceFiles(path);
-    return path.endsWith('.tsx') ? [path] : [];
+    return /\.tsx?$/.test(path) ? [path] : [];
   });
 }
 
@@ -74,20 +72,36 @@ function classTokens(attrs: string): string[] {
 /** 去掉 hover:、sm:、max-md:、group-hover: 这类前缀，留下基础工具类。 */
 const baseUtility = (token: string) => token.slice(token.lastIndexOf(':') + 1).replace(/^!/, '');
 
-// 主按钮与次按钮的配方：只能出现在 Button 里
-const BUTTON_RECIPES = ['bg-[var(--accent)]', 'shadow-[var(--shadow-accent-btn)]', 'shadow-[var(--shadow-control)]'];
+// 实心强调底与次按钮的描边配方：只能出现在 Button 里
+const BUTTON_RECIPES = ['bg-[var(--accent)]', 'shadow-[var(--shadow-control)]'];
 // Button 的 className 不能覆盖的尺寸与外观；等宽字体 font-mono-code 是内容排版（提交哈希这类标签），允许
 const OVERRIDES =
   /^(?!font-mono-code$)(?:h|min-h|max-h|size|p|px|py|pl|pr|pt|pb|gap|rounded|text|font|bg|border|ring|shadow)(?:-|$)/;
 
-const files = sourceFiles().map((path) => ({ path: relPath(path), source: readFileSync(path, 'utf8') }));
+const allFiles = sourceFiles().map((path) => ({ path: relPath(path), source: readFileSync(path, 'utf8') }));
+// JSX 标签只在 .tsx 里；类名常量在 .ts 里也有
+const files = allFiles.filter(({ path }) => path.endsWith('.tsx'));
+
+/** 逐行找 pattern，返回「路径:行号 命中的文字」。 */
+function lineHits(pattern: RegExp, skip: (path: string) => boolean = () => false): string[] {
+  const global = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+  const hits: string[] = [];
+  for (const { path, source } of allFiles) {
+    if (skip(path)) continue;
+    source.split('\n').forEach((text, index) => {
+      const found = text.match(global);
+      if (found) hits.push(`${path}:${index + 1} ${found.join(' ')}`);
+    });
+  }
+  return hits;
+}
 
 describe('设计规范守护（docs/design-system.md「按钮」）', () => {
   it('页面里的原生 button 不手写主按钮、次按钮的配方', () => {
     const violations: string[] = [];
     let scanned = 0;
     for (const { path, source } of files) {
-      if (startsWithAny(path, OWNERS) || startsWithAny(path, PENDING)) continue;
+      if (startsWithAny(path, OWNERS)) continue;
       for (const { line, attrs } of openingTags(source, 'button')) {
         scanned += 1;
         // 菜单项、页签、选中态开关属于后续的菜单与分段组件，不在按钮契约里
@@ -104,7 +118,7 @@ describe('设计规范守护（docs/design-system.md「按钮」）', () => {
     const solidAccent = /(?<![\w-])bg-\[var\(--accent\)\](?![\w/-])/;
     const violations: string[] = [];
     for (const { path, source } of files) {
-      if (startsWithAny(path, OWNERS) || startsWithAny(path, PENDING)) continue;
+      if (startsWithAny(path, OWNERS)) continue;
       source.split('\n').forEach((text, index) => {
         if (solidAccent.test(text) && /(?<![\w-])text-white(?![\w/-])/.test(text)) {
           violations.push(`${path}:${index + 1}`);
@@ -117,7 +131,7 @@ describe('设计规范守护（docs/design-system.md「按钮」）', () => {
   it('Button 与 CopyButton 的 className 只用来摆放，不覆盖尺寸和外观', () => {
     const violations: string[] = [];
     for (const { path, source } of files) {
-      if (startsWithAny(path, OWNERS) || startsWithAny(path, PENDING)) continue;
+      if (startsWithAny(path, OWNERS)) continue;
       const tags = [...openingTags(source, 'Button'), ...openingTags(source, 'CopyButton')];
       for (const { line, attrs } of tags) {
         const hits = classTokens(attrs).filter((token) => OVERRIDES.test(baseUtility(token)));
@@ -127,13 +141,41 @@ describe('设计规范守护（docs/design-system.md「按钮」）', () => {
     expect(violations, '需要新外观时改 Button 组件，不在页面覆盖').toEqual([]);
   });
 
-  it('白名单里的路径都还存在', () => {
-    for (const entry of PENDING) {
-      expect(
-        files.some(({ path }) => path.startsWith(entry)),
-        `${entry} 已不存在，从 PENDING 删掉`,
-      ).toBe(true);
-    }
+});
+
+describe('设计规范守护（docs/design-system.md「令牌」「焦点」「组件契约」）', () => {
+  it('不去掉焦点外框：outline 是高对比度模式下唯一留得住的焦点指示', () => {
+    expect(lineHits(/(?<![\w-])(?:[\w-]+:)*outline-(?:none|hidden)(?![\w-])/), '用 .focus-ring 或 .focus-ring-inset').toEqual([]);
+  });
+
+  it('数字 z 值只用于组件内部的局部层叠（不超过 20），全局层用 --z-* 令牌', () => {
+    const hits = lineHits(/(?<![\w-])(?:[\w-]+:)*-?z-(?:\d+|\[\d+\])(?![\w-])/).filter((hit) =>
+      hit
+        .slice(hit.indexOf(' ') + 1)
+        .split(' ')
+        .some((token) => Number(token.replace(/^.*z-\[?(\d+)\]?$/, '$1')) > 20),
+    );
+    expect(hits, '改用 z-[var(--z-sticky)] … z-[var(--z-tooltip)]').toEqual([]);
+  });
+
+  it('状态色只用 --ok/--warn/--danger/--info 令牌，不用 Tailwind 调色板', () => {
+    const palette =
+      /(?<![\w-])(?:[\w-]+:)*(?:text|bg|border|ring|outline|fill|stroke|from|via|to|divide|decoration|shadow|accent|caret)-(?:red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}(?:\/\d+)?(?![\w-])/;
+    expect(lineHits(palette), '改用 tone 或 -bg/-fg/-border/-dot 令牌').toEqual([]);
+  });
+
+  it('字号只用 text-11 … text-20 这一档字阶，不写任意值', () => {
+    // 主题缩略图是按比例缩小的示意画，文字不属于界面字阶
+    const illustrations = ['components/common/ThemePreview.tsx'];
+    const arbitrary = /(?<![\w-])(?:[\w-]+:)*text-\[(?:length:)?[\d.]+(?:rem|px|em)\](?![\w-])/;
+    expect(lineHits(arbitrary, (path) => illustrations.includes(path)), '改用 @theme 里的 text-11 … text-20').toEqual([]);
+  });
+
+  it('页面不用原生 select：下拉用 components/ui/listbox.tsx 的 Select', () => {
+    const violations = files
+      .filter(({ path }) => !startsWithAny(path, OWNERS))
+      .flatMap(({ path, source }) => openingTags(source, 'select').map(({ line }) => `${path}:${line}`));
+    expect(violations).toEqual([]);
   });
 });
 

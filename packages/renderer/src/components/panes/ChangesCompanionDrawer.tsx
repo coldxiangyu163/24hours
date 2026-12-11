@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   FileDiff,
   GitBranch,
@@ -33,8 +34,8 @@ import {
   useAppStore,
 } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
-import { isImeComposingEvent } from '../../utils/shortcuts';
 import { MergeGateCard } from '../board/MergeGateCard';
+import { DrawerShell } from '../common/DrawerShell';
 import { StatusDot } from '../ui/badge';
 import { Button } from '../ui/button';
 import { EmptyState } from '../ui/empty-state';
@@ -164,7 +165,7 @@ export function ChangesCompanionDrawer({
   const changesScope = useMemo(() => JSON.stringify([workspaceId, paneId, contextPath]), [workspaceId, paneId, contextPath]);
 
   const tabId = useId();
-  const asideRef = useRef<HTMLElement>(null);
+  const asideRef = useRef<HTMLDivElement>(null);
   const wasOverlayVisibleRef = useRef(false);
   const [snapshot, setSnapshot] = useState<{
     scope: string;
@@ -514,20 +515,6 @@ export function ChangesCompanionDrawer({
     }
   }, [isOverlayViewport, isViewVisible, activeTab, isFilesMode]);
 
-  const handleAsideKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (
-      isOverlayViewport &&
-      isViewVisible &&
-      event.key === 'Escape' &&
-      !event.defaultPrevented &&
-      !isImeComposingEvent(event.nativeEvent)
-    ) {
-      event.preventDefault();
-      event.stopPropagation();
-      setChangesDrawerOpen(false);
-    }
-  };
-
   if (!activeWorkspace) return null;
 
   const chosenTaskId = taskChoice?.paneId === paneId ? taskChoice?.taskId : undefined;
@@ -800,9 +787,9 @@ export function ChangesCompanionDrawer({
             {error ? (
               <Notice tone="danger">{error}</Notice>
             ) : !changes ? (
-              <div className="flex items-center justify-center gap-2 py-12 text-12 text-[var(--text-muted)]">
-                <Spinner label={t('panes.changes.loading')} />
-                <span aria-hidden="true">{t('panes.changes.loading')}</span>
+              <div role="status" className="flex items-center justify-center gap-2 py-12 text-12 text-[var(--text-muted)]">
+                <Spinner decorative />
+                <span>{t('panes.changes.loading')}</span>
               </div>
             ) : changes.clean || changes.files.length === 0 ? (
               <EmptyState
@@ -919,39 +906,62 @@ export function ChangesCompanionDrawer({
     </>
   );
 
-  // 窄于 80rem 时覆盖在工作区舞台上（不是 DrawerShell）：Esc 关闭、焦点落点由这里处理，回焦由 PanesView 负责。
-  // 改走 DrawerShell 要先让 App 的全局快捷键守卫放行这个抽屉，见交接说明。
+  const drawerAttrs = {
+    ref: asideRef,
+    id: isViewVisible ? 'changes-companion-drawer' : undefined,
+    'data-testid': 'changes-companion-drawer',
+    'data-drawer-mode': isFilesMode ? 'files' : 'changes',
+    'data-overlay': isOverlayViewport ? 'true' : 'false',
+  } as const;
+
+  // 窄于 80rem 时是盖在工作台上的非模态抽屉，挂到 body：Esc、点遮罩关闭和焦点圈定由 DrawerShell 负责，
+  // 打开时的焦点落点由上面的 useLayoutEffect 决定，回焦由 PanesView 负责（它知道该回到哪个窗格的终端），所以不让 DrawerShell 回焦。
+  // 它是伴随面板（companion），不挡 App 的全局入口，和宽屏停靠时一样，Ctrl+Shift+D / E 照常切换、关闭它。
+  // 工作区藏到后台时（切到别的工作区或看板）抽屉跟着收起，回来时再打开。
+  if (isOverlayViewport) {
+    if (typeof document === 'undefined') return null;
+    return createPortal(
+      <DrawerShell
+        open={isViewVisible}
+        onClose={() => setChangesDrawerOpen(false)}
+        companion
+        size="lg"
+        restoreFocus={false}
+        ariaLabel={drawerLabel}
+      >
+        <div {...drawerAttrs} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {content}
+        </div>
+      </DrawerShell>,
+      document.body,
+    );
+  }
+
+  // 宽屏时停靠在工作区右侧，是版面的一部分，左边缘可拖动调宽
   return (
     <aside
-      ref={asideRef}
-      id={isViewVisible ? 'changes-companion-drawer' : undefined}
-      data-testid="changes-companion-drawer"
-      data-drawer-mode={isFilesMode ? 'files' : 'changes'}
-      data-overlay={isOverlayViewport ? 'true' : 'false'}
+      {...drawerAttrs}
       aria-label={drawerLabel}
-      onKeyDown={handleAsideKeyDown}
-      style={isOverlayViewport ? undefined : { width: `${effectiveDrawerWidth}px` }}
-      className="absolute inset-0 z-[var(--z-drawer-bottom)] flex min-w-0 flex-col overflow-hidden bg-[var(--bg-surface)] xl:relative xl:inset-auto xl:z-auto xl:h-full xl:shrink-0 xl:border-l xl:border-[var(--border-subtle)]"
+      style={{ width: `${effectiveDrawerWidth}px` }}
+      className="relative flex h-full min-w-0 shrink-0 flex-col overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]"
     >
-      {!isOverlayViewport && (
-        <div
-          role="separator"
-          tabIndex={0}
-          data-testid="companion-drawer-resize-handle"
-          aria-orientation="vertical"
-          aria-label={t('panes.changes.resizeHandleTitle')}
-          aria-valuemin={MIN_COMPANION_DRAWER_WIDTH}
-          aria-valuemax={maxDrawerWidth}
-          aria-valuenow={effectiveDrawerWidth}
-          title={t('panes.changes.resizeHandleTitle')}
-          onPointerDown={handleResizePointerDown}
-          onDoubleClick={handleResizeDoubleClick}
-          onKeyDown={handleResizeKeyDown}
-          className={`focus-ring-inset absolute inset-y-0 left-0 z-20 hidden w-1.5 cursor-col-resize select-none transition-colors duration-150 ease-[var(--ease)] xl:block ${
-            isResizing ? 'bg-[var(--accent-fg)]/70' : 'hover:bg-[var(--accent-fg)]/40'
-          }`}
-        />
-      )}
+      <div
+        role="separator"
+        tabIndex={0}
+        data-testid="companion-drawer-resize-handle"
+        aria-orientation="vertical"
+        aria-label={t('panes.changes.resizeHandleTitle')}
+        aria-valuemin={MIN_COMPANION_DRAWER_WIDTH}
+        aria-valuemax={maxDrawerWidth}
+        aria-valuenow={effectiveDrawerWidth}
+        title={t('panes.changes.resizeHandleTitle')}
+        onPointerDown={handleResizePointerDown}
+        onDoubleClick={handleResizeDoubleClick}
+        onKeyDown={handleResizeKeyDown}
+        className={`focus-ring-inset absolute inset-y-0 left-0 z-20 w-1.5 cursor-col-resize select-none transition-colors duration-150 ease-[var(--ease)] ${
+          isResizing ? 'bg-[var(--accent-fg)]/70' : 'hover:bg-[var(--accent-fg)]/40'
+        }`}
+      />
       {content}
     </aside>
   );

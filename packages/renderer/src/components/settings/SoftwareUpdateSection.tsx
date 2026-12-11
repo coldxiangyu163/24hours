@@ -6,12 +6,12 @@ import { useAppStore } from '../../store/appStore';
 import { useDesktopUpdates } from '../../store/desktopUpdates';
 import { CopyButton } from '../common/CopyButton';
 import { Button } from '../ui/button';
+import { Card } from '../ui/card';
 import { Field } from '../ui/field';
 import { Notice } from '../ui/notice';
 import { Switch } from '../ui/switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import {
-  settingsCardClass,
   settingsHeadingClass,
   settingsHintClass,
   settingsLabelClass,
@@ -96,7 +96,7 @@ export function SoftwareUpdateSection() {
       <h2 className={settingsHeadingClass}>
         {t('settings.updates.title')}
       </h2>
-      <div className={settingsCardClass}>
+      <Card padding="none" divided>
         <div className={`flex flex-wrap items-center justify-between gap-6 ${settingsRowBoxClass}`}>
           <div className="min-w-0">
             <div className={`flex flex-wrap items-baseline gap-2 ${settingsLabelClass}`}>
@@ -148,6 +148,7 @@ export function SoftwareUpdateSection() {
                 {progress !== undefined && <span className="tabular-nums">{progress}%</span>}
               </div>
               <div role="progressbar" aria-label={t('settings.updates.progress')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} className="h-1.5 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+                {/* 例外：进度条填充用强调色 --accent。它表示用户刚发起的下载在推进，不是选中，也不是状态色能表达的结果 */}
                 <div className={`h-full rounded-full bg-[var(--accent)] ${progress === undefined ? 'w-1/4 animate-pulse' : ''}`} style={progress === undefined ? undefined : { width: `${progress}%` }} />
               </div>
             </div>
@@ -206,7 +207,7 @@ export function SoftwareUpdateSection() {
 
         {state?.upgradeCommand && <UpdateCommand label={t('settings.updates.upgradeCommand')} text={state.upgradeCommand} copyLabel={t('settings.updates.copyUpgradeCommand')} testId="desktop-update-copy-upgrade" />}
         {state?.postInstallCommand && <UpdateCommand label={t('settings.updates.postInstallCommand')} text={state.postInstallCommand} copyLabel={t('settings.updates.copyPostInstallCommand')} testId="desktop-update-copy-post-install" />}
-      </div>
+      </Card>
 
       <ConfirmDialog
         destructive

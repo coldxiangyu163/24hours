@@ -305,19 +305,6 @@ export function getMachineStatusDot(status: EffectiveMachineIndicatorStatus): { 
   }
 }
 
-/** @deprecated 临时：SidebarMachineSwitcher 迁到 StatusDot 和 getMachineStatusDot 后删掉 */
-export function getMachineStatusDotClass(status: EffectiveMachineIndicatorStatus): string {
-  switch (status) {
-    case 'connected':
-      return 'bg-emerald-500';
-    case 'connecting':
-    case 'reconnecting':
-      return 'bg-amber-500 motion-safe:animate-pulse';
-    case 'error':
-      return 'bg-rose-500';
-  }
-}
-
 export function formatMachineErrorGuidance(
   t: (key: TranslationKey, params?: TranslationParams) => string,
   errorCode?: MachineErrorCode,

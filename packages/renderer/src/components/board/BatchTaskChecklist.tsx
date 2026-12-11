@@ -483,9 +483,9 @@ export function BatchTaskChecklistView({
 
                   {/* Row status chip */}
                   {row.status === 'creating' && (
-                    <span className="inline-flex shrink-0 items-center gap-1 text-12 text-[var(--text-muted)]">
-                      <Spinner size={12} label={t('board.batchCreate.status.creating')} />
-                      <span aria-hidden="true">{t('board.batchCreate.status.creating')}</span>
+                    <span role="status" className="inline-flex shrink-0 items-center gap-1 text-12 text-[var(--text-muted)]">
+                      <Spinner size={12} decorative />
+                      <span>{t('board.batchCreate.status.creating')}</span>
                     </span>
                   )}
                   {row.status === 'created' && (
@@ -544,11 +544,12 @@ export function BatchTaskChecklistView({
       <DialogFooter>
         {uploadingAttachments ? (
           <span
+            role="status"
             data-testid="batch-task-uploading-hint"
             className="mr-auto flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]"
           >
-            <Spinner label={t('board.attachments.uploadingWaitHint')} />
-            <span aria-hidden="true" className="truncate">{t('board.attachments.uploadingWaitHint')}</span>
+            <Spinner decorative />
+            <span className="truncate">{t('board.attachments.uploadingWaitHint')}</span>
           </span>
         ) : onSwitchToSingle && !hasCreatedAny && !isRetryPhase ? (
           <Button

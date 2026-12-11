@@ -130,37 +130,36 @@ function isElementVisible(el: HTMLElement): boolean {
   return el.checkVisibility?.({ visibilityProperty: true }) !== false;
 }
 
-function hasVisibleBlockingModal(excludedContainer?: HTMLElement | null): boolean {
+// 抽屉都由 DrawerShell 渲染，根节点带 data-overlay-role="drawer"；伴随面板另带 data-companion，未保存修改带 data-dirty="true"
+const DIRTY_DRAWER_SELECTOR = '[data-overlay-role="drawer"][data-dirty="true"]';
+const INSPECTION_DRAWER_SELECTOR = `[data-overlay-role="drawer"]:not([data-companion]), ${DIRTY_DRAWER_SELECTOR}`;
+
+interface GlobalEntryGuard {
+  /** 发起方所在的浮层（命令面板、手机侧栏）：它和它里面的弹窗都不算 */
+  within?: HTMLElement | null;
+  /** 只有它本身不算（设置浮层）：在设置里另开的弹窗（新建巡检、添加机器等）仍然挡住 */
+  self?: HTMLElement | null;
+  /** 没有未保存修改的检视抽屉也放行：只给「跳到下一个待处理」，它本来就是在任务之间跳 */
+  passCleanDrawers?: boolean;
+}
+
+/**
+ * 全局入口（快捷键、托盘跳转、顶栏新建、命令面板）是否被挡住，所有入口共用这一条规则：
+ * - 可见的阻塞弹窗（BLOCKING_MODAL_SELECTOR，含模态抽屉）挡住；
+ * - 可见的检视抽屉（任务详情这类非模态抽屉）挡住，开着时不在上面再叠新建、面板，也不切走；
+ * - 伴随面板（变更、文件，DrawerShell 的 companion）不挡，窄屏盖上来时和宽屏停靠时一样；
+ * - 任何抽屉有未保存修改时都挡住。
+ */
+function isGlobalEntryBlocked({ within, self, passCleanDrawers = false }: GlobalEntryGuard = {}): boolean {
   for (const dialog of document.querySelectorAll<HTMLElement>(BLOCKING_MODAL_SELECTOR)) {
-    if (!excludedContainer?.contains(dialog) && isElementVisible(dialog)) {
-      return true;
-    }
+    if (dialog === self || within?.contains(dialog)) continue;
+    if (isElementVisible(dialog)) return true;
+  }
+  const drawers = passCleanDrawers ? DIRTY_DRAWER_SELECTOR : INSPECTION_DRAWER_SELECTOR;
+  for (const drawer of document.querySelectorAll<HTMLElement>(drawers)) {
+    if (isElementVisible(drawer)) return true;
   }
   return false;
-}
-
-/** 除了 except（设置浮层本身）以外，还有没有可见的阻塞弹窗；在设置里再打开的弹窗也算。 */
-function hasVisibleBlockingModalExcept(except: HTMLElement | null): boolean {
-  for (const dialog of document.querySelectorAll<HTMLElement>(BLOCKING_MODAL_SELECTOR)) {
-    if (dialog !== except && isElementVisible(dialog)) return true;
-  }
-  return false;
-}
-
-function hasVisibleDrawer(onlyDirty = false): boolean {
-  const selector = onlyDirty
-    ? '[data-testid="task-detail-drawer"][data-dirty="true"], [data-overlay-role="drawer"][data-dirty="true"]'
-    : '[data-testid="task-detail-drawer"], [data-overlay-role="drawer"]';
-  for (const drawer of document.querySelectorAll<HTMLElement>(selector)) {
-    if (isElementVisible(drawer)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function hasVisibleModal(excludedContainer?: HTMLElement | null): boolean {
-  return hasVisibleBlockingModal(excludedContainer) || hasVisibleDrawer(false);
 }
 
 export function App() {
@@ -204,7 +203,7 @@ export function App() {
   const mobileNavOpen = navigationDialog === 'drawer';
   const commandPaletteOpen = navigationDialog === 'palette';
   const closeNavigationDialog = useCallback(() => setNavigationDialog(null), []);
-  const canOpenCommandPalette = useCallback(() => !hasVisibleModal(sidebarRef.current), []);
+  const canOpenCommandPalette = useCallback(() => !isGlobalEntryBlocked({ within: sidebarRef.current }), []);
   const hasTaskWorkspace = activeWorkspace !== null && activeWorkspace.id === activeWorkspaceId;
   const taskDialogVisible = newTaskModalOpen && hasTaskWorkspace;
   const workspaceInert = taskDialogVisible || commandPaletteOpen;
@@ -319,7 +318,7 @@ export function App() {
     }
 
     const unsubNav = bridge.onNavigate?.((view) => {
-      if (hasVisibleModal()) return;
+      if (isGlobalEntryBlocked()) return;
       // 托盘菜单的“巡检”是跳转目标：打开设置里的巡检页签
       if (view === 'patrols') {
         useAppStore.getState().openPatrols();
@@ -388,8 +387,7 @@ export function App() {
       };
       if (action === 'jump-next-attention') {
         if (
-          hasVisibleBlockingModalExcept(settingsOverlay) ||
-          hasVisibleDrawer(true) ||
+          isGlobalEntryBlocked({ self: settingsOverlay, passCleanDrawers: true }) ||
           isEditableInputTarget(e.target)
         ) {
           return;
@@ -401,7 +399,7 @@ export function App() {
         });
         return;
       }
-      if (hasVisibleBlockingModalExcept(settingsOverlay) || hasVisibleDrawer(false)) return;
+      if (isGlobalEntryBlocked({ self: settingsOverlay })) return;
       if (
         isEditableInputTarget(e.target) &&
         (action === 'toggle-zoom' ||
@@ -676,7 +674,7 @@ export function App() {
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden" inert={workspaceInert}>
         <TopBar
           onQuickNewTask={() => {
-            if (!hasVisibleModal()) setNewTaskModalOpen(true);
+            if (!isGlobalEntryBlocked()) setNewTaskModalOpen(true);
           }}
           onOpenCommandPalette={() => {
             if (canOpenCommandPalette()) setNavigationDialog('palette');
@@ -751,7 +749,7 @@ export function App() {
           open={commandPaletteOpen}
           onClose={closeNavigationDialog}
           onNewTask={() => {
-            if (!hasVisibleModal(commandPaletteRef.current)) setNewTaskModalOpen(true);
+            if (!isGlobalEntryBlocked({ within: commandPaletteRef.current })) setNewTaskModalOpen(true);
           }}
           onNewPatrol={() => setNewPatrolModalOpen(true)}
         />

@@ -35,18 +35,18 @@ import { useAppStore } from '../../store/appStore';
 import { toVerifyCommandConfigs } from '../../utils/verifyCommands';
 import { Badge, CountBadge, StatusDot } from '../ui/badge';
 import { Button } from '../ui/button';
-import { Card } from '../ui/card';
+import { Card, dividedClass } from '../ui/card';
 import { Field } from '../ui/field';
 import { Input, Textarea } from '../ui/input';
 import { Select, type SelectOption } from '../ui/listbox';
 import { Notice } from '../ui/notice';
-import { PageHeader, SectionLabel } from '../ui/page-header';
+import { PageHeader } from '../ui/page-header';
 import { NumberInput, Stepper } from '../ui/stepper';
 import { Switch } from '../ui/switch';
 import { Tooltip } from '../ui/tooltip';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import {
-  settingsCardClass,
+  settingsHeadingClass,
   settingsHintClass,
   settingsLabelClass,
   settingsRowBoxClass,
@@ -470,9 +470,9 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
       <form onSubmit={handleSubmit} noValidate aria-busy={saving}>
         <fieldset disabled={saving} className="min-w-0 space-y-6">
         {/* Card 1: Workspace & Git */}
-        <div className="space-y-2">
-          <SectionLabel className="px-0.5">{t('settings.policy.workspaceGit')}</SectionLabel>
-          <div className={settingsCardClass}>
+        <div className="space-y-3">
+          <h2 className={settingsHeadingClass}>{t('settings.policy.workspaceGit')}</h2>
+          <Card padding="none" divided>
             {/* Row 1: Workspace Name + Default Target Branch */}
             <div className={`grid grid-cols-1 gap-4 ${settingsRowBoxClass} @[25rem]:grid-cols-2`}>
               <Field
@@ -535,13 +535,13 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
                 className="w-44 @[34rem]:w-64"
               />
             </Field>
-          </div>
+          </Card>
         </div>
 
         {/* Card 2: Merge Gate & Verification */}
-        <div className="space-y-2">
-          <SectionLabel className="px-0.5">{t('settings.policy.mergeGate')}</SectionLabel>
-          <div className={settingsCardClass}>
+        <div className="space-y-3">
+          <h2 className={settingsHeadingClass}>{t('settings.policy.mergeGate')}</h2>
+          <Card padding="none" divided>
             {/* Row 1: Merge Authority */}
             <div className={`space-y-3 ${settingsRowBoxClass}`}>
               <Field
@@ -626,96 +626,99 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
                 </Notice>
               )}
 
-              <div className="@container divide-y divide-[var(--border-subtle)] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/40">
+              {/* 卡里的子列表不再套框：表头和各行贴着本行的左右边，行之间只用分隔线隔开 */}
+              <div className="@container">
                 {verifyCommands.length > 0 ? (
                   <>
-                    <div className="hidden bg-[var(--bg-elevated)]/60 px-3 py-1.5 text-12 font-medium text-[var(--text-muted)] @[30rem]:grid @[30rem]:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_4.5rem_2rem] @[30rem]:gap-2.5">
+                    <div className="hidden pb-1.5 text-12 font-medium text-[var(--text-muted)] @[30rem]:grid @[30rem]:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_4.5rem_2rem] @[30rem]:gap-2.5">
                       <span className="px-2.5">{t('settings.policy.verifyStepName')}</span>
                       <span className="px-2.5">{t('settings.policy.verifyShellCommand')}</span>
                       <span className="text-center">{t('settings.policy.verifyOptional')}</span>
                       <span className="sr-only">{t('settings.policy.verifyRemove')}</span>
                     </div>
 
-                    {verifyCommands.map((cmd, idx) => {
-                      const removeLabel = t('settings.policy.verifyRemoveAria', {
-                        name: cmd.name || t('settings.policy.verifyStepName'),
-                      });
-                      return (
-                        <div
-                          key={cmd.id}
-                          className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-2 @[30rem]:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_4.5rem_2rem] @[30rem]:gap-2.5"
-                        >
-                          <Input
-                            type="text"
-                            required
-                            aria-invalid={!cmd.name.trim()}
-                            aria-describedby={!cmd.name.trim() ? `verify-error-${cmd.id}` : undefined}
-                            value={cmd.name}
-                            onChange={(e) => updateVerifyRow(idx, { name: e.target.value })}
-                            placeholder={t('settings.policy.verifyStepPlaceholder')}
-                            aria-label={t('settings.policy.verifyStepName')}
-                            className="col-span-2 w-full @[30rem]:col-span-1"
-                          />
-                          <Input
-                            type="text"
-                            required
-                            aria-invalid={!cmd.command.trim()}
-                            aria-describedby={!cmd.command.trim() ? `verify-error-${cmd.id}` : undefined}
-                            value={cmd.command}
-                            onChange={(e) => updateVerifyRow(idx, { command: e.target.value })}
-                            placeholder={t('settings.policy.verifyCommandPlaceholder')}
-                            aria-label={t('settings.policy.verifyShellCommand')}
-                            className="font-mono-code col-span-2 w-full @[30rem]:col-span-1"
-                          />
-                          <div className="flex items-center gap-2 @[30rem]:justify-center">
-                            <span className="text-12 text-[var(--text-muted)] @[30rem]:hidden">
-                              {t('settings.policy.verifyOptional')}
-                            </span>
-                            <Switch
-                              size="sm"
-                              checked={Boolean(cmd.optional)}
-                              onChange={(checked) => updateVerifyRow(idx, { optional: checked })}
-                              aria-label={t('settings.policy.verifyOptionalAria', {
-                                name: cmd.name || t('settings.policy.verifyStepName'),
-                              })}
+                    <div className={dividedClass}>
+                      {verifyCommands.map((cmd, idx) => {
+                        const removeLabel = t('settings.policy.verifyRemoveAria', {
+                          name: cmd.name || t('settings.policy.verifyStepName'),
+                        });
+                        return (
+                          <div
+                            key={cmd.id}
+                            className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-2 @[30rem]:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_4.5rem_2rem] @[30rem]:gap-2.5"
+                          >
+                            <Input
+                              type="text"
+                              required
+                              aria-invalid={!cmd.name.trim()}
+                              aria-describedby={!cmd.name.trim() ? `verify-error-${cmd.id}` : undefined}
+                              value={cmd.name}
+                              onChange={(e) => updateVerifyRow(idx, { name: e.target.value })}
+                              placeholder={t('settings.policy.verifyStepPlaceholder')}
+                              aria-label={t('settings.policy.verifyStepName')}
+                              className="col-span-2 w-full @[30rem]:col-span-1"
                             />
-                          </div>
-                          <div className="flex justify-end">
-                            <Tooltip content={t('settings.policy.verifyRemove')}>
-                              <Button
-                                variant="danger"
+                            <Input
+                              type="text"
+                              required
+                              aria-invalid={!cmd.command.trim()}
+                              aria-describedby={!cmd.command.trim() ? `verify-error-${cmd.id}` : undefined}
+                              value={cmd.command}
+                              onChange={(e) => updateVerifyRow(idx, { command: e.target.value })}
+                              placeholder={t('settings.policy.verifyCommandPlaceholder')}
+                              aria-label={t('settings.policy.verifyShellCommand')}
+                              className="font-mono-code col-span-2 w-full @[30rem]:col-span-1"
+                            />
+                            <div className="flex items-center gap-2 @[30rem]:justify-center">
+                              <span className="text-12 text-[var(--text-muted)] @[30rem]:hidden">
+                                {t('settings.policy.verifyOptional')}
+                              </span>
+                              <Switch
                                 size="sm"
-                                iconOnly
-                                onClick={() => removeVerifyRow(idx)}
-                                aria-label={removeLabel}
-                              >
-                                <Trash2 aria-hidden="true" />
-                              </Button>
-                            </Tooltip>
+                                checked={Boolean(cmd.optional)}
+                                onChange={(checked) => updateVerifyRow(idx, { optional: checked })}
+                                aria-label={t('settings.policy.verifyOptionalAria', {
+                                  name: cmd.name || t('settings.policy.verifyStepName'),
+                                })}
+                              />
+                            </div>
+                            <div className="flex justify-end">
+                              <Tooltip content={t('settings.policy.verifyRemove')}>
+                                <Button
+                                  variant="danger"
+                                  size="sm"
+                                  iconOnly
+                                  onClick={() => removeVerifyRow(idx)}
+                                  aria-label={removeLabel}
+                                >
+                                  <Trash2 aria-hidden="true" />
+                                </Button>
+                              </Tooltip>
+                            </div>
+                            {(!cmd.name.trim() || !cmd.command.trim()) && (
+                              <p id={`verify-error-${cmd.id}`} role="alert" className="col-span-full text-12 text-[var(--danger-fg)]">
+                                {t('settings.policy.verifyIncomplete')}
+                              </p>
+                            )}
                           </div>
-                          {(!cmd.name.trim() || !cmd.command.trim()) && (
-                            <p id={`verify-error-${cmd.id}`} role="alert" className="col-span-full text-12 text-[var(--danger-fg)]">
-                              {t('settings.policy.verifyIncomplete')}
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </>
                 ) : (
-                  <p className="px-3.5 py-2.5 text-12 text-[var(--text-muted)]">
+                  <p className="text-12 text-[var(--text-muted)]">
                     {t('settings.policy.verifyEmpty')}
                   </p>
                 )}
               </div>
             </div>
-          </div>
+          </Card>
         </div>
 
         {/* Card 3: Advisor Idle Auto-Wake Watchdog */}
-        <div className="space-y-2">
-          <SectionLabel className="px-0.5">{t('settings.policy.advisorWatchdogSection')}</SectionLabel>
-          <div className={settingsCardClass}>
+        <div className="space-y-3">
+          <h2 className={settingsHeadingClass}>{t('settings.policy.advisorWatchdogSection')}</h2>
+          <Card padding="none" divided>
             <div className={`space-y-3 ${settingsRowBoxClass}`}>
               <Field
                 layout="row"
@@ -733,11 +736,11 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
                 {t('settings.policy.advisorWatchdogBoundary')}
               </Notice>
             </div>
-          </div>
+          </Card>
         </div>
 
         {/* Collapsible Card 4: L3 Advanced guardrails & tuning (collapsed by default) */}
-        <div className={`overflow-hidden ${settingsCardClass}`}>
+        <Card padding="none" divided>
           <button
             type="button"
             data-testid="guardrails-advanced-toggle"
@@ -765,7 +768,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
             {!advancedOpen && (
               <span
                 data-testid="guardrails-advanced-summary"
-                className="tabular-nums max-w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-12 [overflow-wrap:anywhere] text-[var(--text-muted)]"
+                className={`max-w-full tabular-nums [overflow-wrap:anywhere] ${settingsHintClass}`}
               >
                 {advancedSummary}
               </span>
@@ -775,7 +778,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
           {advancedOpen && (
             <div
               id="guardrails-advanced-panel"
-              className="[&>*+*]:shadow-[inset_0_0.5px_0_var(--border-default)]"
+              className={dividedClass}
             >
               {/* Worktree Link Paths, Setup Hook & Base Directory */}
               {worktreeEnabled && (
@@ -1036,7 +1039,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
               </div>
             </div>
           )}
-        </div>
+        </Card>
 
         {/* Sticky Dirty-State Save Bar — shown ONLY when policy differs from saved workspace */}
         {saveError && <Notice tone="danger">{saveError}</Notice>}

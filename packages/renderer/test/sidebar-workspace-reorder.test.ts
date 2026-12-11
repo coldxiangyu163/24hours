@@ -15,7 +15,7 @@ import {
   saveWorkspaceOrder,
   useAppStore,
 } from '../src/store/appStore';
-import { resolveGlobalAppShortcut } from '../src/utils/shortcuts';
+import { formatAltArrowShortcut, resolveGlobalAppShortcut } from '../src/utils/shortcuts';
 
 function makeWorkspace(id: string, name: string): WorkspaceConfig {
   return {
@@ -694,6 +694,9 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
   ] as const)(
     'maintains three-platform drag & menu shortcut parity on $platform',
     ({ platform, expectedUp, expectedDown }) => {
+      // 文案由 shortcuts.ts 统一格式化，读屏写法与平台无关
+      expect(formatAltArrowShortcut('up', platform)).toEqual({ label: expectedUp, ariaKeyShortcuts: 'Alt+ArrowUp' });
+      expect(formatAltArrowShortcut('down', platform)).toEqual({ label: expectedDown, ariaKeyShortcuts: 'Alt+ArrowDown' });
       (window as unknown as { twentyFourHours?: { platform: string } }).twentyFourHours = {
         platform,
       };
@@ -706,6 +709,10 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
       act(() => el('sidebar-workspace-menu-trigger-beta').click());
       expect(menuItem('beta', 'Move up').textContent).toContain(expectedUp);
       expect(menuItem('beta', 'Move down').textContent).toContain(expectedDown);
+      // 快捷键在键帽里，读屏经 aria-keyshortcuts 读到
+      expect(menuItem('beta', 'Move up').querySelector('kbd')?.textContent).toBe(expectedUp);
+      expect(menuItem('beta', 'Move up').getAttribute('aria-keyshortcuts')).toBe('Alt+ArrowUp');
+      expect(menuItem('beta', 'Move down').getAttribute('aria-keyshortcuts')).toBe('Alt+ArrowDown');
     },
   );
 

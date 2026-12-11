@@ -80,8 +80,8 @@ describe('terminal companion drawer', () => {
   let root: Root;
 
   function item<T extends HTMLElement = HTMLElement>(testId: string): T {
-    // 以 [ 开头的按选择器找（页签），其余按 data-testid 找
-    const element = host.querySelector<T>(testId.startsWith('[') ? testId : `[data-testid="${testId}"]`);
+    // 以 [ 开头的按选择器找（页签），其余按 data-testid 找；窄屏时抽屉挂在 body 上，按整个文档找
+    const element = document.querySelector<T>(testId.startsWith('[') ? testId : `[data-testid="${testId}"]`);
     if (!element) throw new Error(`Missing ${testId}`);
     return element;
   }
@@ -239,9 +239,12 @@ describe('terminal companion drawer', () => {
     const panel = item(drawer);
     expect(useAppStore.getState().activeView).toBe('panes');
     expect(stage.parentElement?.hasAttribute('inert')).toBe(true);
-    expect(panel.parentElement).toBe(stage.parentElement?.parentElement);
+    // 窄屏时是挂在 body 上的非模态抽屉，名称落在 DrawerShell 的 region 上
+    const region = panel.closest<HTMLElement>('[data-overlay-role="drawer"]');
+    expect(region?.parentElement).toBe(document.body);
+    expect(region?.getAttribute('role')).toBe('region');
     expect(panel.getAttribute('data-drawer-mode')).toBe('files');
-    expect(panel.getAttribute('aria-label')).toBe('Workspace files drawer');
+    expect(region?.getAttribute('aria-label')).toBe('Workspace files drawer');
     expectPressed(false, true);
     expect(panel.querySelector('[role="tablist"]')).toBeNull();
     expect(panel.querySelector('[data-testid="changes-review-tabs"]')).toBeNull();
@@ -256,7 +259,7 @@ describe('terminal companion drawer', () => {
     // Switch directly to 3-tab Git Changes review mode via TopBar Changes button
     await click(changesToggle);
     expect(panel.getAttribute('data-drawer-mode')).toBe('changes');
-    expect(panel.getAttribute('aria-label')).toBe('Changes and Local Merge companion drawer');
+    expect(region?.getAttribute('aria-label')).toBe('Changes and Local Merge companion drawer');
     expectPressed(true, false);
     expect(item(changesTab).getAttribute('aria-selected')).toBe('true');
     expect(item(changesTab).textContent).toBe('Diff');
@@ -295,7 +298,7 @@ describe('terminal companion drawer', () => {
 
     // Clicking active TopBar Changes button while on Merge Gate closes the drawer
     await click(changesToggle);
-    expect(host.contains(panel)).toBe(false);
+    expect(document.body.contains(panel)).toBe(false);
     expect(stage.parentElement?.hasAttribute('inert')).toBe(false);
     expect(item(terminalId)).toBe(terminal);
     expectPressed(false, false);
@@ -309,7 +312,7 @@ describe('terminal companion drawer', () => {
     expectPressed(false, true);
     await click(filesToggle);
     expectPressed(false, false);
-    expect(host.querySelector(`[data-testid="${drawer}"]`)).toBeNull();
+    expect(document.querySelector(`[data-testid="${drawer}"]`)).toBeNull();
   });
 
   it('opens a diff file seamlessly from Diff mode into pure Files viewer mode', async () => {
@@ -350,6 +353,16 @@ describe('terminal companion drawer', () => {
     expect(readFile).toHaveBeenCalledWith(workspaceA.id, expect.objectContaining({ path: 'feature.txt', paneId: config.id }));
     expect(item('workspace-file-current-name').textContent).toBe('feature.txt');
     expect(document.activeElement).toBe(item('workspace-file-back'));
+  });
+
+  it('lets global entries through while the narrow companion drawer is open', async () => {
+    await renderApp(true);
+    await click(changesToggle);
+    const region = item(drawer).closest<HTMLElement>('[data-overlay-role="drawer"]');
+    expect(region?.hasAttribute('data-companion')).toBe(true);
+    // 伴随面板和宽屏停靠时一样不挡全局入口：Ctrl+K 照常打开命令面板
+    expect(await press(document.body, 'k', { ctrlKey: true })).toBe(true);
+    expect(document.querySelector('[data-testid="command-palette"]')).not.toBeNull();
   });
 
   it('passes the resolved pane and resets Files when the worktree changes or its pane disappears', async () => {
@@ -602,7 +615,7 @@ describe('terminal companion drawer', () => {
     await renderApp(true);
     expect(item(drawer).getAttribute('data-overlay')).toBe('true');
     expect(item('panes-stage').parentElement?.hasAttribute('inert')).toBe(true);
-    expect(host.querySelector('[data-testid="companion-drawer-resize-handle"]')).toBeNull();
+    expect(document.querySelector('[data-testid="companion-drawer-resize-handle"]')).toBeNull();
 
     // GitDiffFileList renders diff hunks with overflow-x-auto and NO max-h-72 nested vertical cap
     const diffHost = document.body.appendChild(document.createElement('div'));
@@ -940,7 +953,7 @@ describe('terminal companion drawer', () => {
     await click(changesToggle);
 
     // 1. 页签是 SegmentedControl 的 tabs 款，放在抽屉头部
-    const tablist = host.querySelector<HTMLElement>('[data-testid="changes-drawer-header"] [role="tablist"]');
+    const tablist = document.querySelector<HTMLElement>('[data-testid="changes-drawer-header"] [role="tablist"]');
     expect(tablist).not.toBeNull();
     expect(tablist!.dataset.kind).toBe('tabs');
     const tabs = Array.from(tablist!.querySelectorAll<HTMLElement>('[role="tab"]'));
@@ -988,7 +1001,7 @@ describe('terminal companion drawer', () => {
     expect(emptyGateContext.className).toBe(COMPANION_SUBHEADER_STRIP_CLASS);
     expect(emptyGateContext.textContent).toContain(workspaceA.defaultBranch);
     expect(emptyGateContext.textContent).toContain(config.name);
-    expect(host.querySelector('[data-testid="companion-gate-task-select"]')).toBeNull();
+    expect(document.querySelector('[data-testid="companion-gate-task-select"]')).toBeNull();
 
     // 5. Populated Merge Gate keeps the same unified sub-strip and coordinates select height on max-lg
     const openTask: Task = {

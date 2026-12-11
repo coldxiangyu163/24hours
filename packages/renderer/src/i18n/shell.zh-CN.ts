@@ -353,7 +353,6 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'alerts.filterAria': '筛选告警',
   'alerts.filterEmptyUnread': '暂无未读告警。',
   'alerts.ackAll': '全部已读',
-  'alerts.closeAria': '关闭告警面板',
   'alerts.empty': '一切正常——暂无告警或升级事项。',
   'alerts.openPane': '打开终端',
   'alerts.openTask': '查看任务',

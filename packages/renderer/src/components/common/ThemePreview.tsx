@@ -43,7 +43,8 @@ export function ThemePreview({ preset, compact = false }: ThemePreviewProps) {
   }
 
   return (
-    <span data-theme={id} aria-hidden="true" className="flex h-[56px] w-full overflow-hidden rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-app)]">
+    // 圆角 8：放在设置页内边距 4、圆角 12 的卡片里，内外圆角同心
+    <span data-theme={id} aria-hidden="true" className="flex h-[56px] w-full overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]">
       <span className="flex w-1/5 max-w-[40px] shrink-0 flex-col gap-[4px] border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] px-[6px] py-[8px]">
         <span className="mb-[2px] size-[6px] rounded-[2px] bg-[var(--accent)]" />
         <span className="h-[2px] w-full rounded-full bg-[var(--text-muted)]" />

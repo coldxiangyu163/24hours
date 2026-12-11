@@ -557,7 +557,7 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
       ),
     );
     const transferDialog = host.querySelector<HTMLElement>('[data-testid="transfer-task-modal"]')!;
-    const selectEl = host.querySelector<HTMLSelectElement>('[data-testid="transfer-task-workspace-select"]')!;
+    const selectEl = host.querySelector<HTMLButtonElement>('[data-testid="transfer-task-workspace-select"]')!;
     expect(transferDialog.getAttribute('role')).toBe('dialog');
     expect(transferDialog.getAttribute('aria-modal')).toBe('true');
     expect(document.activeElement).toBe(selectEl);

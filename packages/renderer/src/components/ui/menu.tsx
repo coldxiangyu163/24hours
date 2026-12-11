@@ -12,10 +12,9 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
-import { createPortal } from 'react-dom';
 import { Check } from 'lucide-react';
 import { Kbd } from './kbd';
-import { popupPortalTarget, usePopupLayer, type PopupAlign } from './popup-layer';
+import { type PopupAlign, popupPortal, popupPortalTarget, usePopupLayer } from './popup-layer';
 import type { DataAttributes } from './refs';
 
 // 菜单的唯一来源，规则见 docs/design-system.md「菜单」。
@@ -235,7 +234,7 @@ export function Menu({
         },
       })}
       {portalTarget &&
-        createPortal(
+        popupPortal(
           <MenuContext.Provider value={context}>
             <div
               ref={menuRef}
@@ -300,6 +299,19 @@ function useItemPointer() {
 
 const present = (node: ReactNode) => node !== undefined && node !== null && node !== false && node !== '';
 
+/** 项的文字：一行时截断；有说明时名称一行截断，说明在第二行、可以换行。 */
+function ItemText({ description, children }: { description?: ReactNode; children: ReactNode }) {
+  if (!present(description)) return <span className="min-w-0 flex-1 truncate">{children}</span>;
+  return (
+    <span className="flex min-w-0 flex-1 flex-col">
+      <span className="truncate">{children}</span>
+      <span data-slot="description" className="text-12 text-[var(--text-muted)]">
+        {description}
+      </span>
+    </span>
+  );
+}
+
 export interface MenuItemProps extends ItemBaseProps {
   /** 删除这类破坏性操作：文字用 --danger-fg。 */
   tone?: 'danger';
@@ -343,16 +355,7 @@ export function MenuItem({
           {icon}
         </span>
       )}
-      {twoLine ? (
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate">{children}</span>
-          <span data-slot="description" className="text-12 text-[var(--text-muted)]">
-            {description}
-          </span>
-        </span>
-      ) : (
-        <span className="min-w-0 flex-1 truncate">{children}</span>
-      )}
+      <ItemText description={description}>{children}</ItemText>
       {present(shortcut) && (
         <span className={`${LEAD} ml-2`}>
           <Kbd aria-hidden="true">{shortcut}</Kbd>
@@ -365,11 +368,23 @@ export function MenuItem({
 export interface MenuRadioItemProps extends ItemBaseProps {
   /** 是不是当前值；当前值在行尾打对勾。 */
   checked: boolean;
+  /** 第二行说明，同 MenuItem：12/16 --text-muted，可以换行；项高随内容，最矮 28。 */
+  description?: ReactNode;
 }
 
-export function MenuRadioItem({ onSelect, disabled, checked, icon, title, children, ...rest }: MenuRadioItemProps) {
+export function MenuRadioItem({
+  onSelect,
+  disabled,
+  checked,
+  icon,
+  description,
+  title,
+  children,
+  ...rest
+}: MenuRadioItemProps) {
   const { select } = useMenu();
   const pointer = useItemPointer();
+  const twoLine = present(description);
   return (
     <button
       {...rest}
@@ -381,15 +396,19 @@ export function MenuRadioItem({ onSelect, disabled, checked, icon, title, childr
       title={title}
       onClick={() => select(onSelect)}
       {...pointer}
-      className={`${ITEM_CLASS} ${ITEM_ONE_LINE}`}
+      className={`${ITEM_CLASS} ${twoLine ? ITEM_TWO_LINE : ITEM_ONE_LINE}`}
     >
       {icon && (
         <span aria-hidden="true" className={LEAD}>
           {icon}
         </span>
       )}
-      <span className="min-w-0 flex-1 truncate">{children}</span>
-      {checked && <Check aria-hidden="true" />}
+      <ItemText description={description}>{children}</ItemText>
+      {checked && (
+        <span className={LEAD}>
+          <Check aria-hidden="true" />
+        </span>
+      )}
     </button>
   );
 }
