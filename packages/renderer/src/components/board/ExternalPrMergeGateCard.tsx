@@ -49,17 +49,36 @@ interface ExternalPrMergeGateCardProps {
   onUpdated?: (task: Task) => void;
 }
 
+interface ReviewState {
+  round: number;
+  headSha?: string;
+  editedDraft?: string;
+  confirmation?: ExternalPrActionRequest;
+  error?: Error;
+}
+
 export function ExternalPrMergeGateCard({ workspaceId, task, pr, onUpdated }: ExternalPrMergeGateCardProps) {
   const { t } = useI18n();
   const panes = useAppStore((state) => state.activeWorkspace?.panes);
   const draftId = useId();
-  const [editedDraft, setEditedDraft] = useState<string | null>(null);
-  const [strategy, setStrategy] = useState<ExternalPrMergeStrategy>('merge');
-  const [confirmation, setConfirmation] = useState<ExternalPrActionRequest | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
-
+  const round = task.reviewRound;
   const headSha = normalizeExternalPrHeadSha(pr.headSha);
+  const [review, setReview] = useState<ReviewState>(() => ({ round, headSha }));
+  const [strategy, setStrategy] = useState<ExternalPrMergeStrategy>('merge');
+  const [busy, setBusy] = useState(false);
+
+  const previousHead = review.headSha;
+  const sameHead = previousHead === headSha || (
+    previousHead && headSha && (headSha.startsWith(previousHead) || previousHead.startsWith(headSha))
+  );
+  if (review.round !== round || !sameHead) {
+    setReview({ round, headSha });
+  } else if (headSha && previousHead && headSha.length > previousHead.length) {
+    // Keep the more precise binding when a radar SHA expands to the full commit ID.
+    setReview({ ...review, headSha });
+  }
+
+  const { editedDraft, confirmation, error } = review;
   const draft = editedDraft ?? pr.draftReviewComment ?? '';
   const tooLong = draft.length > MAX_EXTERNAL_PR_COMMENT_LENGTH;
   const closed = task.archived || task.status === 'done';
@@ -70,21 +89,25 @@ export function ExternalPrMergeGateCard({ workspaceId, task, pr, onUpdated }: Ex
   ) ? confirmation : null;
 
   function prepare(request: ExternalPrActionRequest) {
-    setError(null);
-    setConfirmation(request);
+    setReview((current) => ({ ...current, error: undefined, confirmation: request }));
   }
 
   async function confirmAction() {
     if (!pending || busy) return;
     setBusy(true);
+    let actionError: Error | undefined;
     try {
       const { task: updated } = await apiClient.runExternalPrAction(workspaceId, task.id, pending);
       onUpdated?.(updated);
-      if (pending.action === 'request_changes') setEditedDraft(null);
     } catch (err) {
-      setError(err instanceof Error ? err : new Error());
+      actionError = err instanceof Error ? err : new Error();
     } finally {
-      setConfirmation(null);
+      setReview((current) => current.confirmation === pending ? {
+        ...current,
+        confirmation: undefined,
+        error: actionError,
+        editedDraft: !actionError && pending.action === 'request_changes' ? undefined : current.editedDraft,
+      } : current);
       setBusy(false);
     }
   }
@@ -150,7 +173,10 @@ export function ExternalPrMergeGateCard({ workspaceId, task, pr, onUpdated }: Ex
             value={draft}
             readOnly={closed || Boolean(pr.changesRequest)}
             disabled={busy}
-            onChange={(event) => setEditedDraft(event.target.value)}
+            onChange={(event) => {
+              const editedDraft = event.target.value;
+              setReview((current) => ({ ...current, editedDraft }));
+            }}
             className="focus-ring block w-full resize-y rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--text-primary)] disabled:opacity-60"
           />
           {tooLong && <p className="text-xs text-[var(--text-secondary)]">{t('board.externalPr.draftTooLong', { max: MAX_EXTERNAL_PR_COMMENT_LENGTH })}</p>}
@@ -233,7 +259,7 @@ export function ExternalPrMergeGateCard({ workspaceId, task, pr, onUpdated }: Ex
             <code className="font-mono-code mt-2 block break-all text-xs text-[var(--text-secondary)]">{pending.headSha}</code>
           )}
           onConfirm={confirmAction}
-          onCancel={() => setConfirmation(null)}
+          onCancel={() => setReview((current) => ({ ...current, confirmation: undefined }))}
         />
       )}
     </section>

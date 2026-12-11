@@ -733,7 +733,7 @@ export class Orchestrator {
     if (remoteState !== 'MERGED') {
       throw new DaemonHttpError(409, 'EXTERNAL_PR_MERGE_PENDING', 'GitHub has not merged this PR yet. Check its status on GitHub.');
     }
-    if (remoteHead !== headSha) {
+    if (normalizeExternalPrHeadSha(remoteHead) !== headSha) {
       throw new DaemonHttpError(409, 'EXTERNAL_PR_HEAD_CHANGED', 'The PR merged on GitHub with a different HEAD.');
     }
     const mergedSha = normalizeExternalPrHeadSha(mergeCommit);

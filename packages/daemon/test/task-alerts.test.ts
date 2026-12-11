@@ -513,7 +513,7 @@ describe('human external PR actions', () => {
     expect(daemon.store.getTask(prTask.id)).toEqual(ready);
 
     const mergedSha = 'f'.repeat(40);
-    gh.mockResolvedValueOnce(success()).mockResolvedValueOnce(success(`MERGED\t${headSha}\t${mergedSha}`));
+    gh.mockResolvedValueOnce(success()).mockResolvedValueOnce(success(`MERGED\t${headSha.toUpperCase()}\t${mergedSha}`));
     const merged = await action({ ...merge, ...confirmed });
     expect(merged.status).toBe(200);
     expect(gh).toHaveBeenNthCalledWith(3, 'gh', ['pr', 'merge', '12', '--repo', 'Owner/Repo', '--squash', '--match-head-commit', headSha], expect.any(Object));

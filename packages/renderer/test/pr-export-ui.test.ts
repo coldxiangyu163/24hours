@@ -224,7 +224,7 @@ describe('GitHub PR export bilingual UI & safe badge rendering', () => {
     useAppStore.setState(initialState);
   });
 
-  it.each(['en', 'zh-CN'] as const)('keeps edited external PR text through updates and confirms the exact request (%s)', async (locale) => {
+  it.each(['en', 'zh-CN'] as const)('keeps edits through refresh and full SHA binding, then submits the exact draft (%s)', async (locale) => {
     const pr = { ...externalPr, headSha: 'abc1234' };
     const workspace = makeWorkspace();
     workspace.panes = [
@@ -260,19 +260,28 @@ describe('GitHub PR export bilingual UI & safe badge rendering', () => {
     await act(async () => useAppStore.setState({ tasks: [refreshed] }));
     await render(refreshed);
     expect(byId<HTMLTextAreaElement>('external-pr-draft').value).toBe(comment);
+
+    const fullPr = { ...pr, headSha: pr.headSha.padEnd(40, '0'), draftReviewComment: 'Draft from the full commit.' };
+    const fullTask: Task = {
+      ...refreshed, updatedAt: '2026-12-07T12:02:00.000Z', metadata: { externalPr: fullPr },
+    };
+    await act(async () => useAppStore.setState({ tasks: [fullTask] }));
+    await render(fullTask);
+    expect(byId<HTMLTextAreaElement>('external-pr-draft').value).toBe(comment);
+    expect(gate.querySelector('code')?.textContent).toBe(fullPr.headSha);
     expect(byId('external-pr-request-changes').textContent).toBe(translate(locale, 'board.externalPr.requestChanges'));
     await act(async () => byId('external-pr-request-changes').click());
     expect(action).not.toHaveBeenCalled();
     await act(async () => byId('confirm-dialog-confirm').click());
     expect(action).toHaveBeenCalledWith(workspace.id, task.id, {
-      action: 'request_changes', confirmHumanApproval: true, headSha: pr.headSha, comment,
+      action: 'request_changes', confirmHumanApproval: true, headSha: fullPr.headSha, comment,
     });
     expect(byId<HTMLButtonElement>('confirm-dialog-confirm').disabled).toBe(true);
     expect(byId<HTMLButtonElement>('external-pr-mark-done').disabled).toBe(true);
 
     const updated: Task = {
-      ...refreshed, status: 'active', updatedAt: '2026-12-07T12:02:00.000Z',
-      metadata: { externalPr: { ...pr, draftReviewComment: comment, changesRequest: { headSha: pr.headSha, submittedAt: timestamp } } },
+      ...fullTask, status: 'active', updatedAt: '2026-12-07T12:03:00.000Z',
+      metadata: { externalPr: { ...fullPr, draftReviewComment: comment, changesRequest: { headSha: fullPr.headSha, submittedAt: timestamp } } },
     };
     await act(async () => response.resolve({ task: updated }));
     await render(useAppStore.getState().tasks[0]!);
@@ -280,6 +289,36 @@ describe('GitHub PR export bilingual UI & safe badge rendering', () => {
     expect(byId<HTMLTextAreaElement>('external-pr-draft').value).toBe(comment);
     expect(byId<HTMLButtonElement>('external-pr-request-changes').disabled).toBe(true);
     for (const preview of previews) expect(preview).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a different commit', 'abc1234'.padEnd(40, '1'), 1],
+    ['a new round on the same commit', 'abc1234'.padEnd(40, '0'), 2],
+    ['a new round on a different commit', 'def5678', 2],
+  ] as const)('uses the current draft after %s', async (_change, nextHead, nextRound) => {
+    const pr = { ...externalPr, headSha: 'abc1234'.padEnd(40, '0') };
+    const task = makeExternalTask(pr);
+    const response = Promise.withResolvers<{ task: Task }>();
+    const action = vi.spyOn(apiClient, 'runExternalPrAction').mockReturnValue(response.promise);
+    const render = (item: Task) => act(async () => root.render(createElement(MergeGateCard, { workspaceId: item.workspaceId, task: item })));
+    await render(task);
+    await act(async () => setInputValue(byId<HTMLTextAreaElement>('external-pr-draft'), 'Edited reply for the previous review.'));
+    await act(async () => byId('external-pr-request-changes').click());
+    await act(async () => byId('confirm-dialog-confirm').click());
+    expect(action).toHaveBeenCalledOnce();
+
+    const nextPr = { ...pr, headSha: nextHead, draftReviewComment: undefined };
+    const next = makeExternalTask(nextPr, { status: 'review', reviewRound: nextRound });
+    await render(next);
+    expect(byId<HTMLTextAreaElement>('external-pr-draft').value).toBe('');
+    await act(async () => response.reject(new ApiClientError(409, 'EXTERNAL_PR_HEAD_CHANGED', 'Previous review became stale')));
+    expect(byId('drawer-external-pr').querySelector('[role="alert"]')).toBeNull();
+    expect(byId<HTMLButtonElement>('external-pr-request-changes').disabled).toBe(true);
+
+    const draft = 'Advisor’s reply for the current review.';
+    await render({ ...next, metadata: { externalPr: { ...nextPr, draftReviewComment: draft } } });
+    expect(byId<HTMLTextAreaElement>('external-pr-draft').value).toBe(draft);
+    expect(byId<HTMLButtonElement>('external-pr-request-changes').disabled).toBe(false);
   });
 
   it('confirms the chosen external merge strategy, reports a drift error, and offers local completion', async () => {
