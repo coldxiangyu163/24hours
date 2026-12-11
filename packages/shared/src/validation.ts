@@ -45,7 +45,13 @@ import {
   WEBHOOK_TEMPLATES,
   type DeliveryBlockedErrorCode,
 } from './constants.js';
-import { normalizeExternalPrHeadSha, parseExternalPrUrl, type ExternalPrRef } from './externalPr.js';
+import {
+  EXTERNAL_PR_MERGE_STRATEGIES,
+  MAX_EXTERNAL_PR_COMMENT_LENGTH,
+  normalizeExternalPrHeadSha,
+  parseExternalPrUrl,
+  type ExternalPrRef,
+} from './externalPr.js';
 import { normalizeCustomMergeCommitMessage } from './mergeCommitMessage.js';
 import {
   INSTALL_TARGETS,
@@ -55,6 +61,7 @@ import {
   type CreateTaskRequest,
   type CreateWebhookRequest,
   type CreateWorkspaceRequest,
+  type ExternalPrActionRequest,
   type ExportTaskPrRequest,
   type InspectRepoRequest,
   type InstallCliAndSkillsRequest,
@@ -1149,6 +1156,33 @@ export function validateScheduleExternalPrReviewRequest(input: unknown): Validat
   if (author?.trim()) data.author = author.trim();
   if (draft !== undefined) data.draft = draft;
   return { ok: true, data };
+}
+
+export function validateExternalPrActionRequest(input: unknown): ValidationResult<ExternalPrActionRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const { action, confirmHumanApproval } = input;
+  if (action === 'mark_done') return { ok: true, data: { action } };
+  if (action !== 'request_changes' && action !== 'merge') {
+    return { ok: false, errors: ['action must be request_changes, merge, or mark_done.'] };
+  }
+  if (confirmHumanApproval !== true) {
+    return { ok: false, errors: ['confirmHumanApproval must be true.'] };
+  }
+
+  // The daemon compares the submitted SHA with the locked task binding and reports a conflict.
+  const headSha = typeof input.headSha === 'string' ? input.headSha : '';
+  if (action === 'request_changes') {
+    const comment = typeof input.comment === 'string' ? input.comment : '';
+    if (!comment.trim() || comment.length > MAX_EXTERNAL_PR_COMMENT_LENGTH || comment.includes('\0')) {
+      return { ok: false, errors: [`Provide a non-empty review comment of at most ${MAX_EXTERNAL_PR_COMMENT_LENGTH} characters without NUL bytes.`] };
+    }
+    return { ok: true, data: { action, confirmHumanApproval, headSha, comment } };
+  }
+  const strategy = EXTERNAL_PR_MERGE_STRATEGIES.find((option) => option === input.strategy);
+  if (!strategy) return { ok: false, errors: ['strategy must be merge, squash, or rebase.'] };
+  return { ok: true, data: { action, confirmHumanApproval, headSha, strategy } };
 }
 
 export function validateTransferTaskRequest(input: unknown): ValidationResult<TransferTaskRequest> {

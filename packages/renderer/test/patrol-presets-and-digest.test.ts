@@ -228,16 +228,19 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
     expect(useAppStore.getState()).toMatchObject({ selectedTaskId: reviewTask.id, activeView: 'board', alertsPopoverOpen: false, tasks: [updated] });
   });
 
-  it.each(['run', 'alert'] as const)('opens the newer draft from a never-scheduled older %s', async (source) => {
+  it.each([
+    ['run', 'ready', '2026-12-07T07:00:00.000Z'],
+    ['alert', 'ready', '2026-12-07T07:00:00.000Z'],
+    ['alert', 'done', '2026-12-07T09:00:00.000Z'],
+  ] as const)('opens the existing review from a %s when the task is %s', async (source, status, observedAt) => {
     const schedule = vi.spyOn(apiClient, 'scheduleExternalPrReview');
     const completed: Task = {
-      ...reviewTask, status: 'ready',
+      ...reviewTask, status,
       metadata: { externalPr: {
         ...pr, headSha: 'fedcba9', headObservedAt: timestamp, seenHeadShas: ['fedcba9'],
         draftReviewComment: 'Thanks for the update.',
       } },
     };
-    const observedAt = '2026-12-07T07:00:00.000Z';
     const message = `#12 @abc1234 Improve startup (${prUrl})`;
     useAppStore.setState({
       activeView: 'patrols', alertsPopoverOpen: source === 'alert', tasks: [completed], workspaces: [workspace],

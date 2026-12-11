@@ -26,6 +26,7 @@ import {
   type WsServerEvent,
 } from '@24hours/shared';
 import { startDaemonServer, type DaemonServerHandle } from '../src/index.js';
+import * as execUtil from '../src/execUtil.js';
 
 const daemons: DaemonServerHandle[] = [];
 const tempDirs: string[] = [];
@@ -223,7 +224,7 @@ describe('external GitHub PR reviews', () => {
     expect(toReview.status).toBe(200);
     const { handoff } = await toReview.json() as { handoff: { message: string } };
     expect(handoff.message).toContain(`gh pr diff`);
-    expect(handoff.message).toContain('--sha abc1234');
+    expect(handoff.message).toContain('matches abc1234. Pass the full PR HEAD from gh pr view to --sha.');
     expect((await send(API_ROUTES.taskVerify(workspace.id, task.id), 'POST', {})).status).toBe(409);
     expect(ensureWorktree).not.toHaveBeenCalled();
     expect(git(workspace.repoPath, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).toBe('main');
@@ -234,14 +235,16 @@ describe('external GitHub PR reviews', () => {
     const localHead = initRepo(workspace.repoPath);
     const schedule = (payload: object) => send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl, ...payload });
     const head = '1234abc'.padEnd(40, '0');
-    const { task } = await (await schedule({})).json() as ScheduleExternalPrReviewResponse;
+    const { task } = await (await schedule({ observedAt: '2000-01-01T00:00:00Z' })).json() as ScheduleExternalPrReviewResponse;
     const review = (pane: PaneConfig, headSha: string | undefined, decision = 'approved', summary = 'Ready') =>
       send(API_ROUTES.taskReview(workspace.id, task.id), 'POST', { reviewerPaneId: pane.id, headSha, decision, summary });
     expect((await review(reviewA, undefined)).status).toBe(400);
     expect((await review(reviewA, head.slice(0, 7))).status).toBe(400);
     const firstVote = await review(reviewA, head);
-    expect(await firstVote.json()).toMatchObject({
-      pendingReviewerPaneIds: [reviewB.id], verdict: { headSha: head }, task: { status: 'review' },
+    const bound = await firstVote.json() as RecordReviewResponse;
+    expect(bound).toMatchObject({
+      pendingReviewerPaneIds: [reviewB.id], verdict: { headSha: head },
+      task: { status: 'review', metadata: { externalPr: { headObservedAt: bound.verdict.createdAt } } },
     });
     expect((await review(advisor, head)).status).toBe(409);
     expect((await review(reviewB, localHead, 'changes_requested')).status).toBe(409);
@@ -255,6 +258,8 @@ describe('external GitHub PR reviews', () => {
     expect(await finalVote.json()).toMatchObject({
       consensusReached: true, task: { status: 'ready', reviewedSha: head, metadata: { externalPr: { draftReviewComment: draft } } },
     });
+    const olderObservation = await schedule({ headSha: 'abc1234', observedAt: '2000-01-02T00:00:00Z' });
+    expect(await olderObservation.json()).toMatchObject({ action: 'existing', task: { status: 'ready', reviewedSha: head } });
     expect(daemon.store.listAlerts(workspace.id).filter((alert) => alert.kind === 'merge_ready')).toEqual([]);
     daemon.store.createTask(workspace.id, { title: 'Local ready task', status: 'ready' });
     const list = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`);
@@ -393,6 +398,142 @@ describe('external GitHub PR reviews', () => {
     const response = await send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl });
     expect(response.status).toBe(409);
     expect(daemon.store.listTasks(workspace.id)).toHaveLength(0);
+  });
+});
+
+describe('human external PR actions', () => {
+  const url = 'https://github.com/Owner/Repo/pull/12';
+  const headSha = 'abc1234'.padEnd(40, '0');
+  const requestChanges = { action: 'request_changes', headSha, comment: 'Please restore the check.' };
+  const merge = { action: 'merge', strategy: 'squash', headSha };
+  const confirmed = { confirmHumanApproval: true };
+  const success = (stdout = '') => ({ stdout, stderr: '', exitCode: 0 });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  async function actionFixture(initialHead?: string) {
+    const f = await fixture('single');
+    const schedule = async (headSha?: string) => {
+      const response = await f.send(API_ROUTES.externalPrReview(f.workspace.id), 'POST', { url, headSha });
+      expect(response.ok).toBe(true);
+      return await response.json() as ScheduleExternalPrReviewResponse;
+    };
+    const { task: prTask } = await schedule(initialHead);
+    const path = API_ROUTES.taskExternalPrAction(f.workspace.id, prTask.id);
+    const action = (body: object, headers?: Record<string, string>) => fetch(f.daemon.url + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+    });
+    const gh = vi.spyOn(execUtil, 'execFileCapture').mockRejectedValue(new Error('Unexpected subprocess in isolated PR test.'));
+    return { ...f, prTask, schedule, action, gh };
+  }
+
+  it('rejects missing confirmation, managed callers, unusable bindings, and ineligible tasks before GitHub', async () => {
+    const { workspace, advisor, prTask, task, send, action, gh } = await actionFixture(headSha);
+    for (const payload of [requestChanges, { ...merge, confirmHumanApproval: 'true' }, { ...requestChanges, ...confirmed, comment: ' ' }]) {
+      expect((await action(payload)).status).toBe(400);
+    }
+    for (const payload of [requestChanges, merge, { action: 'mark_done' }]) {
+      expect((await action(payload, { 'X-Pane-Id': advisor.id })).status).toBe(403);
+      expect((await action(payload, { 'X-Hook-Token': 'pane-hook' })).status).toBe(403);
+      expect((await action({ ...payload, callerPaneId: null })).status).toBe(403);
+    }
+    for (const invalidSha of [undefined, 'invalid', headSha.slice(0, 7), 'def1234'.padEnd(40, '0')]) {
+      expect((await action({ ...merge, ...confirmed, headSha: invalidSha })).status).toBe(409);
+    }
+    expect((await action({ ...requestChanges, ...confirmed, headSha: 'def1234' })).status).toBe(409);
+    expect((await send(API_ROUTES.taskExternalPrAction(workspace.id, task('ready').id), 'POST', { action: 'mark_done' })).status).toBe(409);
+    await send(API_ROUTES.task(workspace.id, prTask.id), 'PATCH', { archived: true });
+    expect((await action({ action: 'mark_done' })).status).toBe(409);
+    expect(gh).not.toHaveBeenCalled();
+  });
+
+  it('serializes requests for changes, keeps the posted explanation, and reopens for a new HEAD', async () => {
+    const shortSha = headSha.slice(0, 7);
+    const { daemon, workspace, advisor, prTask, send, action, gh, schedule } = await actionFixture(shortSha);
+    const comment = '    example()\nPlease preserve $value and "quotes".';
+    gh.mockResolvedValueOnce(success(headSha)).mockResolvedValueOnce(success());
+    const payload = { ...requestChanges, ...confirmed, headSha: shortSha, comment };
+    const responses = await Promise.all([action(payload), action(payload)]);
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
+    expect(gh.mock.calls.map(([file, args]) => [file, args])).toEqual([
+      ['gh', ['pr', 'view', '12', '--repo', 'Owner/Repo', '--json', 'headRefOid', '--jq', '.headRefOid']],
+      ['gh', ['pr', 'review', '12', '--repo', 'Owner/Repo', '--request-changes', '--body', comment]],
+    ]);
+    expect(daemon.store.getTask(prTask.id)).toMatchObject({
+      status: 'active', metadata: { externalPr: { headSha: shortSha, draftReviewComment: comment,
+        changesRequest: { headSha, submittedAt: expect.any(String) } } },
+    });
+    expect(daemon.store.listTaskEvents(prTask.id)).toContainEqual(expect.objectContaining({
+      actor: 'user', payload: expect.objectContaining({ action: 'request_changes', comment, headSha }),
+    }));
+    expect((await send(API_ROUTES.taskReview(workspace.id, prTask.id), 'POST', {
+      reviewerPaneId: advisor.id, headSha: shortSha, decision: 'approved', summary: 'Late verdict',
+    })).status).toBe(409);
+    const newHead = 'def1234';
+    const reopened = await schedule(newHead);
+    expect(reopened).toMatchObject({ action: 'reopened', task: { id: prTask.id, status: 'review', metadata: { externalPr: { headSha: newHead } } } });
+    expect(reopened.task.metadata?.externalPr).not.toHaveProperty('changesRequest');
+    expect(reopened.task.metadata?.externalPr).not.toHaveProperty('draftReviewComment');
+  });
+
+  it('detects drift before posting and passes through a GitHub failure without advancing the card', async () => {
+    const { prTask, daemon, action, gh } = await actionFixture(headSha);
+    gh.mockResolvedValueOnce(success('b'.repeat(40)));
+    expect((await action({ ...requestChanges, ...confirmed })).status).toBe(409);
+    expect(gh).toHaveBeenCalledOnce();
+    gh.mockResolvedValueOnce(success(headSha)).mockResolvedValueOnce({
+      exitCode: 1, stdout: '', stderr: 'GitHub denied review: insufficient permission.',
+    });
+    const failed = await action({ ...requestChanges, ...confirmed });
+    expect(failed.status).toBe(502);
+    expect(await failed.json()).toMatchObject({ error: { message: 'GitHub denied review: insufficient permission.' } });
+    expect(daemon.store.getTask(prTask.id)).toEqual(prTask);
+  });
+
+  it('promotes a reviewed short SHA, keeps the Review verdicts, and finishes only after a SHA-bound merge', async () => {
+    const shortSha = headSha.slice(0, 7);
+    const { workspace, advisor, reviewA, reviewB, prTask, send, daemon, action, gh } = await actionFixture(shortSha);
+    const vote = (pane: PaneConfig, headSha: string) => send(API_ROUTES.taskReview(workspace.id, prTask.id), 'POST', {
+      reviewerPaneId: pane.id, headSha, decision: 'approved', summary: pane.name,
+    });
+    expect((await action({ ...merge, ...confirmed, headSha: shortSha })).status).toBe(409);
+    expect((await vote(reviewA, shortSha)).status).toBe(200);
+    expect((await vote(reviewB, headSha)).status).toBe(200);
+    const finalVote = await vote(advisor, headSha);
+    expect(finalVote.status).toBe(200);
+    const { task: ready } = await finalVote.json() as RecordReviewResponse;
+    expect(ready).toMatchObject({ status: 'ready', reviewedSha: headSha, metadata: { externalPr: { headSha } } });
+    expect(ready.reviewVerdicts?.map(({ reviewerPaneId, headSha: sha }) => [reviewerPaneId, sha]))
+      .toEqual([reviewA, reviewB, advisor].map((pane) => [pane.id, headSha]));
+
+    gh.mockResolvedValueOnce(success()).mockResolvedValueOnce(success('OPEN'));
+    const queued = await action({ ...merge, ...confirmed });
+    expect(queued.status).toBe(409);
+    expect(await queued.json()).toMatchObject({ error: { code: 'EXTERNAL_PR_MERGE_PENDING' } });
+    expect(daemon.store.getTask(prTask.id)).toEqual(ready);
+
+    const mergedSha = 'f'.repeat(40);
+    gh.mockResolvedValueOnce(success()).mockResolvedValueOnce(success(`MERGED\t${headSha.toUpperCase()}\t${mergedSha}`));
+    const merged = await action({ ...merge, ...confirmed });
+    expect(merged.status).toBe(200);
+    expect(gh).toHaveBeenNthCalledWith(3, 'gh', ['pr', 'merge', '12', '--repo', 'Owner/Repo', '--squash', '--match-head-commit', headSha], expect.any(Object));
+    expect(await merged.json()).toMatchObject({ task: { status: 'done', metadata: { externalPr: { merge: {
+      headSha, mergedSha, strategy: 'squash', mergedAt: expect.any(String),
+    } } } } });
+    expect(daemon.store.listTaskEvents(prTask.id)).toContainEqual(expect.objectContaining({
+      type: 'merged', payload: expect.objectContaining({ action: 'merge', headSha, mergedSha }),
+    }));
+  });
+
+  it('marks a PR complete locally once and keeps the card complete when patrol history is opened', async () => {
+    const { daemon, prTask, action, gh, schedule } = await actionFixture();
+    for (const _ of [1, 2]) {
+      const response = await action({ action: 'mark_done' });
+      expect(await response.json()).toMatchObject({ task: { id: prTask.id, status: 'done' } });
+    }
+    expect(await schedule(headSha)).toMatchObject({ action: 'existing', task: { id: prTask.id, status: 'done' } });
+    expect(daemon.store.listTaskEvents(prTask.id).filter((event) => event.payload?.action === 'mark_done')).toHaveLength(1);
+    expect(gh).not.toHaveBeenCalled();
   });
 });
 

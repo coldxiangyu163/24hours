@@ -6,6 +6,7 @@ import {
   validateCreateHandoffRequest,
   validateCreateTaskRequest,
   validateExportPrRequest,
+  validateExternalPrActionRequest,
   validateMergeRequest,
   validateRecordReviewRequest,
   validateTransferTaskRequest,
@@ -313,27 +314,34 @@ export async function handleWorkspaceTasksRoutes(
       sendJson(res, 200, { preview }, corsHeaders);
       return true;
     }
-    if (action === 'export-pr' && method === 'POST') {
-      const raw = await readJsonBody(req);
-
-      // HARD SECURITY BOUNDARY: Never allow ANY managed pane (including Dev, Review, and Advisor)
-      // to trigger remote `git push` / GitHub PR export via the daemon API.
-      const hasHeaderPaneId = req.headers['x-pane-id'] !== undefined;
-      const hasHeaderHookToken = req.headers['x-hook-token'] !== undefined;
-      const hasBodyCallerPaneId =
-        typeof raw === 'object' &&
-        raw !== null &&
-        'callerPaneId' in raw &&
-        (raw as Record<string, unknown>).callerPaneId !== undefined;
-      if (hasHeaderPaneId || hasHeaderHookToken || hasBodyCallerPaneId) {
+    if ((action === 'export-pr' || action === 'external-pr-action') && method === 'POST') {
+      // Managed panes, including Advisor, cannot write to a GitHub remote.
+      const hasPaneHeader = req.headers['x-pane-id'] !== undefined || req.headers['x-hook-token'] !== undefined;
+      const raw = hasPaneHeader ? undefined : await readJsonBody(req);
+      const hasBodyCallerPaneId = typeof raw === 'object' && raw !== null && 'callerPaneId' in raw;
+      if (hasPaneHeader || hasBodyCallerPaneId) {
+        const exportPr = action === 'export-pr';
         sendError(
           res,
           403,
-          PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
-          'GitHub PR export (remote git push) is strictly forbidden from any 24hours-managed pane, including Advisor. Execute manually from an external human terminal or the desktop UI.',
+          exportPr ? PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE : 'EXTERNAL_PR_ACTION_FORBIDDEN_IN_PANE',
+          exportPr
+            ? 'GitHub PR export (remote git push) is strictly forbidden from any 24hours-managed pane, including Advisor. Execute manually from an external human terminal or the desktop UI.'
+            : 'External PR actions are human-only and forbidden from any 24hours-managed pane, including Advisor.',
           undefined,
           corsHeaders,
         );
+        return true;
+      }
+
+      if (action === 'external-pr-action') {
+        const validated = validateExternalPrActionRequest(raw);
+        if (!validated.ok) {
+          sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors, corsHeaders);
+          return true;
+        }
+        const updated = await ctx.orchestrator.runExternalPrAction(workspaceId, taskId, validated.data);
+        sendJson(res, 200, { task: updated }, corsHeaders);
         return true;
       }
 

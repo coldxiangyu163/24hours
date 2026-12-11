@@ -22,6 +22,7 @@ import {
   type DeleteResponse,
   type ExportPrResponse,
   type ExportTaskPrRequest,
+  type ExternalPrActionRequest,
   type GetAdapterModelsResponse,
   type InspectRepoResponse,
   type InstallCliAndSkillsRequest,
@@ -547,6 +548,13 @@ export class DaemonApiClient {
     workspaceId: string, payload: ScheduleExternalPrReviewRequest,
   ): Promise<ScheduleExternalPrReviewResponse> {
     return this.request<ScheduleExternalPrReviewResponse>(API_ROUTES.externalPrReview(workspaceId), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  runExternalPrAction(workspaceId: string, taskId: string, payload: ExternalPrActionRequest): Promise<TaskResponse> {
+    return this.request<TaskResponse>(API_ROUTES.taskExternalPrAction(workspaceId, taskId), {
       method: 'POST',
       body: JSON.stringify(payload),
     });

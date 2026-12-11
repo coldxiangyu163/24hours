@@ -20,7 +20,6 @@ import {
   FolderGit2,
   GitBranch,
   GitMerge,
-  GitPullRequest,
   Maximize2,
   Minimize2,
   Paperclip,
@@ -1483,30 +1482,15 @@ export function TaskDetailDrawer({
             </div>
 
             {externalPr && (
-              <section className="space-y-2" data-testid="drawer-external-pr">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                  <a
-                    href={externalPr.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="focus-ring inline-flex min-w-0 items-center gap-1.5 rounded-sm font-medium text-[var(--accent-fg)] hover:underline"
-                  >
-                    <GitPullRequest className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>{externalPr.repo}#{externalPr.number}</span>
-                    <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  </a>
-                  {externalPr.headSha && <code className="font-mono-code text-[var(--text-muted)]">{externalPr.headSha}</code>}
-                </div>
-                {externalPr.draftReviewComment && (
-                  <div className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-xs font-medium text-[var(--text-secondary)]">{t('board.externalPr.draft')}</h3>
-                      <CopyButton text={externalPr.draftReviewComment} variant="secondary" size="xs" />
-                    </div>
-                    <p className="whitespace-pre-wrap text-sm text-[var(--text-primary)]">{externalPr.draftReviewComment}</p>
-                  </div>
-                )}
-              </section>
+              <MergeGateCard
+                workspaceId={task.workspaceId}
+                task={task}
+                onExternalPrUpdated={(updatedTask) => {
+                  useAppStore.setState((state) => ({
+                    tasks: state.tasks.map((current) => current.id === updatedTask.id && current.updatedAt <= updatedTask.updatedAt ? updatedTask : current),
+                  }));
+                }}
+              />
             )}
 
             {/* Wrapping Editable Conclusion Callout */}
