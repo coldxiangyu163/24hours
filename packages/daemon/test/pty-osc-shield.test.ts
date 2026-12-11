@@ -325,14 +325,19 @@ describe('Real node-pty manager, scrollback, OSC/hooks, draft shield, auto-resta
       4_000,
     );
     expect(delivered?.deliveryStatus).toBe('delivered');
-    expect(
-      events.some(
-        (e) =>
-          e.type === 'handoff:created' &&
-          e.handoff.id === shieldedHandoff.id &&
-          e.handoff.deliveryStatus === 'delivered',
-      ),
-    ).toBe(true);
+    // 库里先记成已投递，广播随后经 WebSocket 到达；负载高时会晚一点，等到了再断言
+    const deliveredBroadcast = await waitFor(
+      () =>
+        events.some(
+          (e) =>
+            e.type === 'handoff:created' &&
+            e.handoff.id === shieldedHandoff.id &&
+            e.handoff.deliveryStatus === 'delivered',
+        ),
+      (seen) => seen,
+      4_000,
+    );
+    expect(deliveredBroadcast).toBe(true);
 
     ws.close();
   });
