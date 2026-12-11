@@ -8,6 +8,7 @@ import {
   DEFAULT_MERGE_AUTHORITY,
   MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   isDraftShieldActive,
+  isExternalPrTask,
   shouldEscalateReview,
   type Alert,
   type AlertKind,
@@ -292,7 +293,7 @@ export function isTaskActionableForAdvisor(
   advisorPaneId: string,
   mergeAuthority: MergeAuthority = DEFAULT_MERGE_AUTHORITY,
 ): boolean {
-  if (task.archived) return false;
+  if (task.archived || isExternalPrTask(task)) return false;
   switch (task.status) {
     case 'active':
     case 'review':

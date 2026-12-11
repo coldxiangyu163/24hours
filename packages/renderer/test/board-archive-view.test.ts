@@ -216,6 +216,39 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(['en', 'zh-CN'] as const)('separates external PRs and reveals their cards after navigation (%s)', async (locale) => {
+    const url = 'https://github.com/Owner/Repo/pull/12';
+    const development = makeTask(wsA.id, { id: 'local', title: 'Local change', status: 'active', prUrl: url, prNumber: 12 });
+    const external = makeTask(wsA.id, {
+      id: 'external', title: 'Contributor change', status: 'ready', seq: 14,
+      metadata: { externalPr: { repo: 'Owner/Repo', url, number: 12, headSha: 'abc1234', draftReviewComment: 'Thanks for the PR.' } },
+    });
+    const archive = { ...external, id: 'archived-pr', archived: true };
+    const done = { ...external, id: 'done-pr', status: 'done' as const };
+    useAppStore.setState({ locale, tasks: [development, external, archive, done] });
+    await act(async () => root.render(createElement(BoardView, { newTaskModalOpen: false })));
+
+    expect(byId('board-scope-development').getAttribute('aria-checked')).toBe('true');
+    expect(byId('board-scope-external').querySelector('[data-segmented-count]')?.textContent).toBe('1');
+    expect(query('task-card-local')).not.toBeNull();
+    expect(query('task-card-external')).toBeNull();
+    await click('board-scope-external');
+    expect(query('task-card-local')).toBeNull();
+    expect(query('task-card-external')).not.toBeNull();
+    await click('board-scope-all');
+    expect(query('task-card-local')).not.toBeNull();
+    expect(query('task-card-external')).not.toBeNull();
+    await click('board-scope-development');
+
+    await act(() => useAppStore.getState().handleNotificationTarget({ workspaceId: wsA.id, taskId: external.id, view: 'board' }));
+    expect(byId('board-scope-external').getAttribute('aria-checked')).toBe('true');
+    expect(query('task-card-external')).not.toBeNull();
+    expect(document.querySelector('[data-testid="drawer-external-pr"]')?.textContent).toContain('Thanks for the PR.');
+    expect(document.querySelector('[data-testid="drawer-tabs"] [data-value="overview"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="drawer-tabs"] [data-value="changes"]')).toBeNull();
+    expect(apiClient.getMergePreview).not.toHaveBeenCalled();
+  });
+
   it('handles dual-view switching, status=done preset/filter routing, keyboard /, and resetting done status when returning to board', async () => {
     const activeInbox = makeTask(wsA.id, {
       id: 't-active',

@@ -14,6 +14,7 @@ import {
   LoadingIcon,
   MergeIcon,
   PatrolIcon,
+  PullRequestIcon,
   SendIcon,
   SuccessIcon,
   TerminalIcon,
@@ -23,6 +24,8 @@ import {
 } from '../ui/icons';
 import {
   DEFAULT_REVIEW_MODE,
+  getTaskExternalPr,
+  isExternalPrTask,
   type MergePreview,
   type PaneConfig,
   type PaneRole,
@@ -104,16 +107,18 @@ type InlineMergePhase =
  * explicit `assignedPaneId` first, then a role-appropriate fallback by task stage.
  */
 export function resolveTaskTargetPane(
-  task: Pick<Task, 'assignedPaneId' | 'status'>,
+  task: Pick<Task, 'assignedPaneId' | 'status' | 'metadata'>,
   panes: readonly PaneConfig[],
 ): PaneConfig | null {
   if (panes.length === 0) return null;
+  const externalPr = isExternalPrTask(task);
   if (task.assignedPaneId) {
     const direct = panes.find((p) => p.id === task.assignedPaneId);
-    if (direct) return direct;
+    if (direct && (!externalPr || direct.role === 'review' || direct.role === 'advisor')) return direct;
   }
 
   const findRole = (role: PaneRole) => panes.find((p) => p.role === role) ?? null;
+  if (externalPr) return findRole('advisor') ?? findRole('review');
 
   switch (task.status) {
     case 'inbox':
@@ -506,6 +511,7 @@ export const TaskCard = memo(function TaskCard({
 }: TaskCardProps) {
   const { locale, t } = useI18n();
   const [mergePhase, setMergePhase] = useState<InlineMergePhase>({ kind: 'idle' });
+  const externalPr = getTaskExternalPr(task);
   const actionsMenu = taskActions && <TaskActionsMenu task={task} {...taskActions} />;
 
   const assignedPane = task.assignedPaneId
@@ -598,12 +604,12 @@ export const TaskCard = memo(function TaskCard({
     }
   };
 
-  // 已完成、已归档的卡片只在离场前短暂停在看板上：不给操作，底部写完成结果
-  const showQuickDispatch = !isDone && task.status === 'inbox' && Boolean(onQuickDispatch);
-  const showQuickReview = !isDone && task.status === 'active' && Boolean(onQuickReview);
-  const showQuickAdvisor = !isDone && isReview && escalated && hasAdvisorPane && Boolean(onQuickAdvisor);
-  const showQuickVerdict = !isDone && isReview && !showQuickAdvisor && Boolean(onQuickVerdict);
-  const showQuickMerge = !isDone && isReady && Boolean(onOpenMergeGate);
+  // 已完成、已归档的卡片只在离场前短暂停在看板上：不给操作，底部写完成结果；外部 PR 评审卡走评审流程，不给开发流程的快捷操作
+  const showQuickDispatch = !isDone && !externalPr && task.status === 'inbox' && Boolean(onQuickDispatch);
+  const showQuickReview = !isDone && !externalPr && task.status === 'active' && Boolean(onQuickReview);
+  const showQuickAdvisor = !isDone && !externalPr && isReview && escalated && hasAdvisorPane && Boolean(onQuickAdvisor);
+  const showQuickVerdict = !isDone && !externalPr && isReview && !showQuickAdvisor && Boolean(onQuickVerdict);
+  const showQuickMerge = !isDone && !externalPr && isReady && Boolean(onOpenMergeGate);
 
   const showVerdictChip =
     !escalated && Boolean(verdictSummary) && (isReview || isReady || task.reviewRound > 0);
@@ -752,7 +758,15 @@ export const TaskCard = memo(function TaskCard({
             </span>
           )}
           <PriorityIndicator priority={task.priority} locale={locale} t={t} />
-          <TaskPrBadge task={task} testId={`task-pr-badge-${task.id}`} compact />
+          {externalPr ? (
+            <span
+              data-testid={`task-external-pr-${task.id}`}
+              className="inline-flex min-w-0 items-center gap-0.5 text-12 text-[var(--text-secondary)]"
+            >
+              <PullRequestIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+              <span className="truncate">{externalPr.repo}#{externalPr.number}</span>
+            </span>
+          ) : <TaskPrBadge task={task} testId={`task-pr-badge-${task.id}`} compact />}
         </div>
 
         <div className="relative ml-auto flex shrink-0 items-center justify-end gap-1">

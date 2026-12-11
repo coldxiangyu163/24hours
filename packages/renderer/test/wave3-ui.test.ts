@@ -635,6 +635,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
     const initialTasks = useAppStore.getState().tasks;
     useAppStore.setState({
       workspaceSummaries: {
+        'ws-1': { runningPaneCount: 1, openTaskCount: 1, readyTaskCount: 0, enabledPatrolCount: 0 },
         'ws-bg': {
           runningPaneCount: 1,
           openTaskCount: 1,
@@ -787,6 +788,27 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       openTaskCount: 1,
       readyTaskCount: 0,
     });
+
+    for (const workspaceId of ['ws-1', 'ws-bg']) {
+      const externalPr = makeTask({
+        id: `${workspaceId}-pr`, workspaceId, status: 'review', title: 'Contributor patch',
+        metadata: { externalPr: { repo: 'Owner/Repo', number: 12, url: 'https://github.com/Owner/Repo/pull/12' } },
+      }) as Task;
+      useAppStore.getState().handleWsEvent({
+        type: 'board:updated', workspaceId, reason: 'task_created', taskId: externalPr.id, task: externalPr,
+        ts: '2026-01-01T00:14:31.000Z',
+      });
+      useAppStore.getState().handleWsEvent({
+        type: 'board:updated', workspaceId, reason: 'task_updated', taskId: externalPr.id,
+        task: { ...externalPr, status: 'ready' }, ts: '2026-01-01T00:14:32.000Z',
+      });
+      expect(useAppStore.getState().workspaceSummaries[workspaceId]?.readyTaskCount).toBe(0);
+      expect(showNotification).toHaveBeenCalledTimes(3);
+      useAppStore.getState().handleWsEvent({
+        type: 'board:updated', workspaceId, reason: 'task_deleted', taskId: externalPr.id,
+        ts: '2026-01-01T00:14:33.000Z',
+      });
+    }
 
     // 4. Cross-workspace alert:created updates summary unread count + notifies, alert:updated acks it
     const bgAlert: Alert = {

@@ -3,6 +3,7 @@ import {
   DEFAULT_PTY_COLS,
   DEFAULT_PTY_ROWS,
   PATROL_RECENT_RUN_LIMIT,
+  isLocalTaskReadyForMerge,
   type AdapterId,
   type Alert,
   type HandoffEvent,
@@ -441,7 +442,7 @@ function mergeWorkspaceSummaryTasks(
 export function toTrackedTaskFlags(task: Task, seq: number, synced = true): TrackedTaskFlags {
   return {
     open: !task.archived && task.status !== 'done',
-    ready: !task.archived && task.status === 'ready',
+    ready: isLocalTaskReadyForMerge(task),
     status: task.status,
     archived: Boolean(task.archived),
     seq,
@@ -1767,7 +1768,7 @@ export function applyWorkspaceSnapshot(
       [workspaceId]: {
         runningPaneCount: panes.filter((p) => p.status !== 'exited').length,
         openTaskCount: snap.tasks.filter((t) => !t.archived && t.status !== 'done').length,
-        readyTaskCount: snap.tasks.filter((t) => !t.archived && t.status === 'ready').length,
+        readyTaskCount: snap.tasks.filter(isLocalTaskReadyForMerge).length,
         enabledPatrolCount: patrols.filter((p) => p.enabled).length,
         panes,
         tasks: toWorkspaceTaskSummaries(snap.tasks, panes),

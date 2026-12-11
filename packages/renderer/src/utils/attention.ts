@@ -1,4 +1,4 @@
-import type { PaneConfig, PaneRuntimeState, Task } from '@24hours/shared';
+import { isLocalTaskReadyForMerge, type PaneConfig, type PaneRuntimeState, type Task } from '@24hours/shared';
 import { isTaskEscalated } from './briefing';
 
 export type AttentionTargetKind =
@@ -104,7 +104,7 @@ export function buildAttentionQueue(params: {
   const escalated: AttentionTarget[] = [];
 
   for (const task of openTasks) {
-    if (task.status === 'ready') {
+    if (isLocalTaskReadyForMerge(task)) {
       mergeReady.push({
         kind: 'merge_ready',
         taskId: task.id,

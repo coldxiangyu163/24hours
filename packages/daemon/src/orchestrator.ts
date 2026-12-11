@@ -6,14 +6,24 @@ import {
   DEFAULT_MERGE_AUTHORITY,
   DEFAULT_REVIEW_MODE,
   buildHandoffLanguageReminder,
+  EXTERNAL_PR_ADVISOR_GUIDANCE,
+  EXTERNAL_PR_READ_ONLY_GUIDANCE,
+  GH_AUTH_REQUIRED_ERROR_CODE,
+  GH_CLI_NOT_FOUND_ERROR_CODE,
+  getTaskExternalPr,
+  hasNewExternalPrHead,
   isDraftShieldActive,
   isPaneBlockedForAutomatedDelivery,
+  isExternalPrTask,
+  normalizeExternalPrHeadSha,
   shouldEscalateReview,
   type AgentLanguage,
   type Alert,
   type CreateHandoffRequest,
   type CreateHandoffResponse,
   type HandoffEvent,
+  type ExternalPrRef,
+  type ExternalPrActionRequest,
   type HandoffKind,
   type MergeAuthority,
   type PaneConfig,
@@ -21,8 +31,10 @@ import {
   type RecordReviewResponse,
   type ReviewVerdict,
   type ReviewMode,
+  type ScheduleExternalPrReviewResponse,
   type SendPaneMessageRequest,
   type Task,
+  type TaskEvent,
   type TaskAttachment,
   type TaskStatus,
   type TransferTaskRequest,
@@ -30,8 +42,10 @@ import {
   type WorkspaceConfig,
 } from '@24hours/shared';
 import { DaemonHttpError, taskTransferConflict } from './errors.js';
+import { execFileCapture } from './execUtil.js';
 import type { GitManager } from './gitManager.js';
 import { appendMissingAttachments, computeSynthesisKey, formatCollectedReviews } from './handoffMessage.js';
+import { sanitizePrCliOutput } from './prExporter.js';
 import type { PtyManager } from './ptyManager.js';
 import type { ShortTmpDirManager } from './shortTmpDir.js';
 import type { CreateAlertRecordInput, DaemonStore, InternalTaskUpdatePatch } from './store.js';
@@ -88,6 +102,21 @@ interface SendToPaneContext {
   maxRounds?: number;
   escalatedToAdvisor?: boolean;
   skipTaskContextPrefix?: boolean;
+}
+
+const EXTERNAL_PR_HEAD_HISTORY_LIMIT = 32;
+
+async function runExternalPrGh(pr: ExternalPrRef, command: 'view' | 'review' | 'merge', args: string[]): Promise<string> {
+  const result = await execFileCapture('gh', ['pr', command, String(pr.number), '--repo', pr.repo, ...args], {
+    env: { ...process.env, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1', GH_DEBUG: '', NO_COLOR: '1' },
+  });
+  if (result.exitCode === 0) return result.stdout.trim();
+
+  const message = sanitizePrCliOutput(result.stderr || result.stdout) || 'GitHub CLI failed.';
+  const code = message.startsWith('spawn gh ENOENT') ? GH_CLI_NOT_FOUND_ERROR_CODE
+    : result.exitCode === 4 ? GH_AUTH_REQUIRED_ERROR_CODE
+      : 'EXTERNAL_PR_GITHUB_FAILED';
+  throw new DaemonHttpError(502, code, message);
 }
 
 function matchesReviewHead(head: ReviewHead, sha: string | undefined): boolean {
@@ -230,11 +259,16 @@ export class Orchestrator {
     const willFailBlocked = this.isPaneBlockedForDelivery(toPane, req.allowWhenBlocked);
 
     let effectiveText = req.text;
+    const externalPr = task && getTaskExternalPr(task);
+    if (externalPr && toPane.role !== 'review' && toPane.role !== 'advisor') {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_READ_ONLY', 'An external PR can only be sent to a Review or Advisor pane.');
+    }
     if (task) {
       if (!isCompletedApprovalNotice(task, req.kind) && !willFailBlocked) {
         // Ensure task worktree exists when dispatching to Dev in a worktree-enabled workspace.
         // Never eagerly create a worktree when handing off to Advisor (unified intake) or Review.
         if (
+          !externalPr &&
           workspace.worktreeEnabled &&
           !task.worktreePath &&
           (toPane.role === 'dev' ||
@@ -274,6 +308,19 @@ export class Orchestrator {
       }
     } else if (req.attachments && req.attachments.length > 0) {
       effectiveText = appendMissingAttachments(effectiveText, req.attachments);
+    }
+
+    if (task && externalPr && req.kind === 'review_request' && toPane.role === 'review') {
+      const binding = externalPr.headSha
+        ? `Verify the current PR HEAD matches ${externalPr.headSha}. Pass the full PR HEAD from gh pr view to --sha.`
+        : 'Use --sha with the full PR HEAD from gh pr view.';
+      effectiveText = [
+        `[External PR read-only review] ${externalPr.url}`,
+        EXTERNAL_PR_READ_ONLY_GUIDANCE,
+        `Record the verdict with 24h tasks review ${task.id}. ${binding}`,
+        buildHandoffLanguageReminder(workspace.agentLanguage),
+        effectiveText,
+      ].join('\n');
     }
 
     const effectiveAttachments = mergeUniqueAttachments(
@@ -541,6 +588,8 @@ export class Orchestrator {
   }
 
   private async resolveReviewHead(task: Task, repoPath: string): Promise<ReviewHead> {
+    const externalPr = getTaskExternalPr(task);
+    if (externalPr) return { git: true, sha: externalPr.headSha };
     const worktree = task.worktreePath && await this.gitManager.isGitRepo(task.worktreePath)
       ? task.worktreePath : undefined;
     if (!worktree && !(await this.gitManager.isGitRepo(repoPath))) return { git: false };
@@ -551,6 +600,202 @@ export class Orchestrator {
       sha = await this.gitManager.getHeadSha(dir, 'HEAD').catch(() => undefined);
     }
     return { git: true, sha };
+  }
+
+  async scheduleExternalPrReview(
+    workspaceId: string,
+    pr: ExternalPrRef,
+  ): Promise<ScheduleExternalPrReviewResponse> {
+    const workspace = this.store.getWorkspace(workspaceId);
+    if (!workspace) throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+
+    const existing = this.store.findExternalPrTask(workspaceId, pr.repo, pr.number);
+    if (!existing) {
+      const advisor = this.requireExternalPrReviewTeam(workspace);
+      const { observedAt, ...ref } = pr;
+      const externalPr = {
+        ...ref,
+        headObservedAt: observedAt ?? new Date().toISOString(),
+        ...(pr.headSha ? { seenHeadShas: [pr.headSha] } : {}),
+      };
+      const task = this.store.createTask(workspaceId, {
+        title: pr.title ?? `${pr.repo}#${pr.number}`,
+        status: 'review',
+        assignedPaneId: advisor.id,
+        metadata: { externalPr },
+      })!;
+      this.callbacks.onBoardUpdated?.(workspaceId, 'task_created', task);
+      const handoff = await this.notifyAdvisorOfExternalPr(workspace, advisor, task, externalPr);
+      return { task, action: 'created', handoff };
+    }
+
+    return this.withTaskReviewLock(existing.id, async () => {
+      const task = this.store.getTask(existing.id);
+      if (!task || task.archived) return this.scheduleExternalPrReview(workspaceId, pr);
+      const prior = getTaskExternalPr(task)!;
+      if (task.status === 'done') return { task, action: 'existing' };
+      if (!hasNewExternalPrHead(prior, pr)) {
+        const advisor = task.status === 'review' ? workspace.panes.find((pane) => pane.role === 'advisor') : undefined;
+        const handoff = advisor ? await this.notifyAdvisorOfExternalPr(workspace, advisor, task, prior) : undefined;
+        return { task, action: 'existing', handoff };
+      }
+
+      const advisor = this.requireExternalPrReviewTeam(workspace);
+      const seenHeads = new Set(prior.seenHeadShas);
+      if (prior.headSha) seenHeads.add(prior.headSha);
+      if (pr.headSha) seenHeads.add(pr.headSha);
+      const { observedAt, ...ref } = pr;
+      const externalPr = {
+        ...prior, ...ref,
+        headObservedAt: observedAt ?? new Date().toISOString(),
+        seenHeadShas: [...seenHeads].slice(-EXTERNAL_PR_HEAD_HISTORY_LIMIT),
+        draftReviewComment: undefined,
+        changesRequest: undefined,
+      };
+      const updated = this.store.updateTaskWith(workspaceId, task.id, {
+        status: 'review',
+        title: pr.title ?? task.title,
+        assignedPaneId: advisor.id,
+        conclusion: null,
+        reviewedSha: null,
+        lastReviewVerdict: null,
+        reviewVerdicts: null,
+        reviewRound: Math.max(1, task.reviewRound) + 1,
+        metadata: { ...task.metadata, externalPr },
+      }, 'user', (_previous, next) => {
+        this.store.addTaskEvent({
+          workspaceId, taskId: next.id, type: 'comment', actor: 'user',
+          summary: `External PR updated to ${pr.headSha}. Review reopened.`,
+          payload: { previousHeadSha: prior.headSha, headSha: pr.headSha },
+        });
+        return next;
+      })!;
+      this.ptyManager.cancelDeliveriesForTask(workspaceId, task.id, 'The external PR HEAD changed.');
+      this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', updated);
+      const handoff = await this.notifyAdvisorOfExternalPr(workspace, advisor, updated, externalPr);
+      return { task: updated, action: 'reopened', handoff };
+    });
+  }
+
+  async runExternalPrAction(workspaceId: string, taskId: string, req: ExternalPrActionRequest): Promise<Task> {
+    // External writes, scheduled HEAD updates, and verdicts share the same task lock.
+    return this.withTaskReviewLock(taskId, () =>
+      this.runTaskOperation(workspaceId, taskId, (task) => this.applyExternalPrAction(task, req)),
+    );
+  }
+
+  private async applyExternalPrAction(task: Task, req: ExternalPrActionRequest): Promise<Task> {
+    const pr = getTaskExternalPr(task);
+    if (!pr || task.archived || (task.status === 'done' && req.action !== 'mark_done')) {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_ACTION_UNAVAILABLE', 'This task is unavailable for external PR actions.');
+    }
+    if (req.action === 'mark_done') {
+      if (task.status === 'done') return task;
+      return this.saveExternalPrAction(task, pr, 'done', {
+        type: 'comment', summary: 'External PR marked complete by hand.', payload: { action: req.action, url: pr.url },
+      });
+    }
+
+    const headSha = normalizeExternalPrHeadSha(req.headSha);
+    if (!headSha || normalizeExternalPrHeadSha(pr.headSha) !== headSha) {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_HEAD_CHANGED', 'The submitted SHA does not match the current PR review.');
+    }
+    if (req.action === 'request_changes') {
+      if (pr.changesRequest) {
+        throw new DaemonHttpError(409, 'EXTERNAL_PR_CHANGES_ALREADY_REQUESTED', 'Changes were already requested for this PR HEAD.');
+      }
+      const remoteHead = normalizeExternalPrHeadSha(await runExternalPrGh(pr, 'view', ['--json', 'headRefOid', '--jq', '.headRefOid']));
+      if (remoteHead?.length !== 40 || !remoteHead.startsWith(headSha)) {
+        throw new DaemonHttpError(409, 'EXTERNAL_PR_HEAD_CHANGED', 'The PR HEAD on GitHub has changed. Review the new commit first.');
+      }
+      const current = this.requireTask(task.workspaceId, task.id);
+      if (current.archived || current.status === 'done') {
+        throw new DaemonHttpError(409, 'EXTERNAL_PR_ACTION_UNAVAILABLE', 'This task is unavailable for external PR actions.');
+      }
+      const headObservedAt = new Date().toISOString();
+      await runExternalPrGh(pr, 'review', ['--request-changes', '--body', req.comment]);
+      const changesRequest = { headSha: remoteHead, submittedAt: new Date().toISOString() };
+      return this.saveExternalPrAction(task, { ...pr, headObservedAt, draftReviewComment: req.comment, changesRequest }, 'active', {
+        type: 'comment', summary: 'Requested changes on GitHub. Waiting for a new commit.',
+        payload: { action: req.action, url: pr.url, ...changesRequest, comment: req.comment },
+      });
+    }
+
+    if (headSha.length !== 40) {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_FULL_HEAD_REQUIRED', 'A full 40-character PR HEAD is required to merge.');
+    }
+    await runExternalPrGh(pr, 'merge', [`--${req.strategy}`, '--match-head-commit', headSha]);
+    // GitHub can accept the merge request into a queue without having merged the PR yet.
+    const state = await runExternalPrGh(pr, 'view', [
+      '--json', 'state,headRefOid,mergeCommit', '--jq', '[.state, .headRefOid, .mergeCommit.oid] | @tsv',
+    ]);
+    const [remoteState, remoteHead, mergeCommit] = state.split('\t');
+    if (remoteState !== 'MERGED') {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_MERGE_PENDING', 'GitHub has not merged this PR yet. Check its status on GitHub.');
+    }
+    if (normalizeExternalPrHeadSha(remoteHead) !== headSha) {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_HEAD_CHANGED', 'The PR merged on GitHub with a different HEAD.');
+    }
+    const mergedSha = normalizeExternalPrHeadSha(mergeCommit);
+    const merge = {
+      headSha, strategy: req.strategy, mergedAt: new Date().toISOString(),
+      ...(mergedSha?.length === 40 ? { mergedSha } : {}),
+    };
+    return this.saveExternalPrAction(task, { ...pr, merge }, 'done', {
+      type: 'merged', summary: 'Merged external PR on GitHub.', payload: { action: req.action, url: pr.url, ...merge },
+    });
+  }
+
+  private saveExternalPrAction(
+    task: Task,
+    externalPr: ExternalPrRef,
+    status: 'active' | 'done',
+    event: Pick<TaskEvent, 'type' | 'summary' | 'payload'>,
+  ): Task {
+    const { workspaceId, id } = task;
+    const current = this.requireTask(workspaceId, id);
+    const saved = this.store.updateTaskWith(workspaceId, id, {
+      status: current.status === 'done' ? 'done' : status,
+      metadata: { ...current.metadata, externalPr },
+    }, 'user', (previous, updated) => {
+      this.store.addTaskEvent({ ...event, workspaceId, taskId: id, actor: 'user' });
+      const kinds = resolveStaleAlertKindsForTaskTransition(previous, updated, false, false);
+      return { task: updated, acknowledgedAlerts: this.store.acknowledgeAlertsByTask(workspaceId, id, kinds) };
+    })!;
+    if (saved.task.status === 'done') {
+      this.ptyManager.clearActiveTaskForTaskId(workspaceId, id);
+      this.ptyManager.cancelDeliveriesForTask(workspaceId, id, 'The external PR review is complete.');
+    }
+    for (const alert of saved.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
+    this.callbacks.onBoardUpdated?.(workspaceId, event.type === 'merged' ? 'task_merged' : 'task_updated', saved.task);
+    return saved.task;
+  }
+
+  private requireExternalPrReviewTeam(workspace: WorkspaceConfig): PaneConfig {
+    const advisor = workspace.panes.find((pane) => pane.role === 'advisor');
+    if (!advisor || !workspace.panes.some((pane) => pane.role === 'review')) {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_REVIEW_TEAM_REQUIRED', 'Arrange PR reviews in a workspace with an Advisor and a Review pane.');
+    }
+    return advisor;
+  }
+
+  private async notifyAdvisorOfExternalPr(
+    workspace: WorkspaceConfig, advisor: PaneConfig, task: Task, pr: ExternalPrRef,
+  ): Promise<HandoffEvent | undefined> {
+    const round = Math.max(1, task.reviewRound);
+    const synthesisKey = `external_pr_intake:${round}`;
+    if (this.store.getSynthesisDeliveryState(task.id, advisor.id, synthesisKey) === 'active_or_delivered') return;
+    return this.sendToPane(workspace.id, advisor.id, {
+      taskId: task.id,
+      kind: 'assign',
+      waitForIdle: true,
+      queueIfStopped: true,
+      text: [
+        `[External PR review] ${pr.url}${pr.headSha ? ` @${pr.headSha}` : ''}`,
+        EXTERNAL_PR_ADVISOR_GUIDANCE,
+        buildHandoffLanguageReminder(workspace.agentLanguage),
+      ].join('\n'),
+    }, { round, synthesisKey });
   }
 
   private async applyApprovalHandoff(
@@ -616,6 +861,9 @@ export class Orchestrator {
       throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
     }
     const source = this.requireTask(workspaceId, taskId);
+    if (isExternalPrTask(source)) {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_READ_ONLY', 'Arrange the external PR from the destination workspace.');
+    }
     this.assertTaskIdle(source.id);
     this.transferringTasks.add(source.id);
     try {
@@ -764,6 +1012,11 @@ export class Orchestrator {
       );
     }
 
+    const externalPr = isExternalPrTask(task);
+    if (externalPr && requestedTarget.role !== 'review' && requestedTarget.role !== 'advisor') {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_READ_ONLY', 'An external PR can only be sent to a Review or Advisor pane.');
+    }
+
     const fromPane = req.fromPaneId
       ? this.store.getPaneInWorkspace(workspaceId, req.fromPaneId)
       : undefined;
@@ -772,7 +1025,7 @@ export class Orchestrator {
       task.maxReviewRounds || workspace.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
 
     const isApproval = req.kind === 'review_approved';
-    const isReviewBounce = !isApproval && (req.kind === 'review_feedback' ||
+    const isReviewBounce = !externalPr && !isApproval && (req.kind === 'review_feedback' ||
       (fromPane?.role === 'review' && requestedTarget.role === 'dev'));
     const isReviewSubmit = !isApproval && (req.kind === 'review_request' ||
       (fromPane?.role === 'dev' && requestedTarget.role === 'review'));
@@ -784,7 +1037,7 @@ export class Orchestrator {
     if (isReviewBounce && countedRound === undefined && !(advisorRework && shouldEscalateReview(reviewRound, maxRounds))) {
       reviewRound += 1;
     }
-    const capExceeded = countedRound === undefined && !advisorRework && (isReviewBounce || isReviewSubmit) &&
+    const capExceeded = !externalPr && countedRound === undefined && !advisorRework && (isReviewBounce || isReviewSubmit) &&
       shouldEscalateReview(reviewRound, maxRounds);
 
     const manualEscalation = req.kind === 'advisor_escalation' && !capExceeded;
@@ -794,7 +1047,8 @@ export class Orchestrator {
       ? this.store.findPaneByRole(workspaceId, 'advisor')
       : undefined;
 
-    const displayRound = isReviewSubmit && !escalated ? reviewRound + 1 : reviewRound;
+    const displayRound = externalPr ? Math.max(1, reviewRound)
+      : isReviewSubmit && !escalated ? reviewRound + 1 : reviewRound;
     // A late handoff reports its own round while the task keeps its highest completed round.
     const completedRounds = Math.max(task.reviewRound, reviewRound);
 
@@ -931,6 +1185,7 @@ export class Orchestrator {
     // Lazily provision an isolated worktree when dispatching to Dev if repo is a valid Git checkout.
     // Never eagerly provision a worktree for Advisor intake or Review handoffs.
     if (
+      !externalPr &&
       !escalated &&
       !isCompletedApprovalNotice(task, req.kind) &&
       workspace.worktreeEnabled &&
@@ -961,9 +1216,9 @@ export class Orchestrator {
       extraAttachments: req.attachments,
     });
 
-    if (isApproval) {
+    if (!externalPr && isApproval) {
       task = await this.applyApprovalHandoff(workspace, task.id, fromPane);
-    } else {
+    } else if (!externalPr) {
       let nextStatus = task.status;
       let assignedPaneId = task.assignedPaneId;
       if (escalated) {
@@ -1184,11 +1439,104 @@ export class Orchestrator {
     );
   }
 
+  private async applyExternalPrReview(
+    workspace: WorkspaceConfig,
+    task: Task,
+    pr: ExternalPrRef,
+    req: RecordReviewRequest,
+  ): Promise<RecordReviewResponse> {
+    const { id: workspaceId } = workspace;
+    const boundSha = pr.headSha;
+    const headSha = normalizeExternalPrHeadSha(req.headSha);
+    if (!headSha || (!boundSha && headSha.length !== 40)) {
+      throw new DaemonHttpError(400, 'EXTERNAL_PR_SHA_REQUIRED', 'Provide the verified external PR HEAD with --sha.');
+    }
+    const expandsHead = Boolean(boundSha && boundSha.length < 40 && headSha.length === 40 && headSha.startsWith(boundSha));
+    if (boundSha && headSha !== boundSha && !expandsHead) {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_HEAD_CHANGED', `This external PR review is bound to ${boundSha}.`);
+    }
+    const reviewer = workspace.panes.find((pane) => pane.id === req.reviewerPaneId);
+    if (!reviewer || (reviewer.role !== 'review' && reviewer.role !== 'advisor')) {
+      throw new DaemonHttpError(400, 'EXTERNAL_PR_REVIEWER_REQUIRED', 'Select a Review or Advisor pane for an external PR.');
+    }
+    if (task.archived || task.status === 'done' || pr.changesRequest || (task.status === 'ready' && reviewer.role === 'review')) {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_REVIEW_CLOSED', 'This external PR review is closed.');
+    }
+
+    const reviewPanes = workspace.panes.filter((pane) => pane.role === 'review');
+    const round = Math.max(1, task.reviewRound);
+    const votes = new Map(this.reviewVerdicts(task)
+      .filter((vote) => vote.round === round && (vote.headSha === headSha || (expandsHead && vote.headSha === boundSha)))
+      .map((vote) => [vote.reviewerPaneId, vote.headSha === headSha ? vote : { ...vote, headSha }]));
+    const verdict: ReviewVerdict = {
+      round, headSha, reviewerPaneId: reviewer.id, decision: req.decision,
+      summary: req.summary, createdAt: new Date().toISOString(),
+    };
+    votes.set(reviewer.id, verdict);
+    const pendingReviewerPaneIds = reviewPanes.filter((pane) => !votes.has(pane.id)).map((pane) => pane.id);
+    const finalize = reviewer.role === 'advisor' && req.decision !== 'escalated';
+    if (finalize && (reviewPanes.length === 0 || pendingReviewerPaneIds.length > 0)) {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_REVIEWS_PENDING', 'Wait for the Review panes to report on this PR HEAD.');
+    }
+
+    const roundVerdicts = [...votes.values()];
+    task = this.store.updateTaskWith(workspaceId, task.id, {
+      status: finalize ? 'ready' : 'review',
+      reviewRound: round,
+      lastReviewVerdict: verdict,
+      reviewVerdicts: roundVerdicts,
+      ...(finalize || (expandsHead && task.reviewedSha === boundSha) ? { reviewedSha: headSha } : {}),
+      metadata: {
+        ...task.metadata,
+        externalPr: {
+          ...pr, headSha,
+          headObservedAt: pr.headSha ? pr.headObservedAt : verdict.createdAt,
+          seenHeadShas: pr.seenHeadShas ?? [headSha],
+          ...(finalize ? { draftReviewComment: req.summary } : {}),
+        },
+      },
+    }, reviewer.name, (_previous, updated) => {
+      this.store.addTaskEvent({
+        workspaceId, taskId: updated.id, type: 'review_recorded', actor: reviewer.name,
+        summary: `External PR review round ${round}: ${req.decision} — ${req.summary}`,
+        payload: { round, headSha, decision: req.decision, consensusReached: finalize },
+      });
+      return updated;
+    })!;
+    this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', task);
+
+    const advisor = workspace.panes.find((pane) => pane.role === 'advisor');
+    let handoff: HandoffEvent | undefined;
+    if (reviewer.role === 'review' && advisor && pendingReviewerPaneIds.length === 0) {
+      const key = computeSynthesisKey(round, headSha, reviewPanes, votes);
+      if (this.store.getSynthesisDeliveryState(task.id, advisor.id, key) !== 'active_or_delivered') {
+        handoff = await this.sendToPane(workspaceId, advisor.id, {
+          taskId: task.id,
+          fromPaneId: reviewer.id,
+          kind: 'advisor_report',
+          waitForIdle: true,
+          queueIfStopped: true,
+          text: [
+            `[External PR review complete] ${pr.url} @${headSha}`,
+            'Summarize the findings into a draft for the contributor. Save it with 24h tasks review on this SHA. Keep the card at ready for a human to publish the draft.',
+            EXTERNAL_PR_READ_ONLY_GUIDANCE,
+            buildHandoffLanguageReminder(workspace.agentLanguage),
+            formatCollectedReviews(reviewPanes, votes),
+          ].join('\n'),
+        }, { round, synthesisKey: key });
+      }
+    }
+
+    return { task, verdict, roundVerdicts, pendingReviewerPaneIds, consensusReached: finalize, escalated: false, handoff };
+  }
+
   private async applyReview(
     workspace: WorkspaceConfig,
     task: Task,
     req: RecordReviewRequest,
   ): Promise<RecordReviewResponse> {
+    const externalPr = getTaskExternalPr(task);
+    if (externalPr) return this.applyExternalPrReview(workspace, task, externalPr, req);
     const workspaceId = workspace.id;
     const isApproval = req.decision === 'approved';
     let resolvedHeadSha = req.headSha?.trim() || undefined;
@@ -1789,7 +2137,7 @@ export class Orchestrator {
       }
     }
 
-    const reviewTasks = unarchivedTasks.filter((t) => !t.archived && t.status === 'review');
+    const reviewTasks = unarchivedTasks.filter((t) => !t.archived && t.status === 'review' && !isExternalPrTask(t));
 
     for (const candidate of reviewTasks) {
       try {
@@ -2100,7 +2448,7 @@ export class Orchestrator {
       latestAdvisorCanMerge && change.previousMergeAuthority === 'human';
     if (mergeAuthorityOpenedForAdvisor) {
       for (const task of this.store.listTasks(workspaceId, { includeArchived: false })) {
-        if (!task.archived && task.status === 'ready') {
+        if (!task.archived && task.status === 'ready' && !isExternalPrTask(task)) {
           mergeReminderCandidates.set(task.id, task);
         }
       }

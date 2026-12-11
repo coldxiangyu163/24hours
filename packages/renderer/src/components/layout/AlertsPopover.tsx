@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BellIcon,
   CheckAllIcon,
@@ -6,14 +6,17 @@ import {
   ExternalLinkIcon,
   PatrolIcon,
 } from '../ui/icons';
-import type { AlertSeverity } from '@24hours/shared';
+import type { AlertSeverity, Task } from '@24hours/shared';
+import { apiClient } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
 import {
   getGlobalAlerts,
   getGlobalUnackedAlertCount,
   useAppStore,
 } from '../../store/appStore';
+import { parseExternalPrEntries } from '../../utils/externalPr';
 import { ALERT_SEVERITY_TONE, formatRelativeTime } from '../../utils/format';
+import { ExternalPrReviewActions } from '../common/ExternalPrReviewActions';
 import { BLOCKING_MODAL_SELECTOR } from '../common/overlayStack';
 import { Badge, StatusDot } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -85,6 +88,7 @@ export function AlertsPopover() {
   const open = useAppStore((s) => s.alertsPopoverOpen);
   const setOpen = useAppStore((s) => s.setAlertsPopoverOpen);
   const alerts = useAppStore((s) => s.alerts);
+  const tasks = useAppStore((s) => s.tasks);
   const workspaces = useAppStore((s) => s.workspaces);
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
@@ -127,6 +131,24 @@ export function AlertsPopover() {
     void handleNotificationTarget(target);
     setOpen(false);
   };
+
+  const prEntriesByAlert = visibleAlerts.map((alert) => parseExternalPrEntries(`${alert.title}\n${alert.message}`));
+  const foreignWorkspaceIds = [...new Set(visibleAlerts.flatMap((alert, index) =>
+    alert.workspaceId !== currentWorkspaceId && prEntriesByAlert[index]!.length > 0 ? [alert.workspaceId] : [],
+  ))].sort().join('\n');
+  const [foreignTasks, setForeignTasks] = useState<Record<string, Task[]>>({});
+  useEffect(() => {
+    if (!foreignWorkspaceIds) return;
+    let current = true;
+    void Promise.allSettled(foreignWorkspaceIds.split('\n').map(async (id) => {
+      const { tasks: otherTasks } = await apiClient.listTasks(id, false);
+      return [id, otherTasks] as const;
+    })).then((results) => {
+      if (!current) return;
+      setForeignTasks(Object.fromEntries(results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])));
+    });
+    return () => { current = false; };
+  }, [foreignWorkspaceIds]);
 
   return (
     <Popover
@@ -191,7 +213,8 @@ export function AlertsPopover() {
             }
           />
         ) : (
-          visibleAlerts.map((alert) => {
+          visibleAlerts.map((alert, index) => {
+            const prEntries = prEntriesByAlert[index]!;
             const severityLabel = t(SEVERITY_LABEL_KEYS[alert.severity] ?? 'alerts.severity.info');
             const workspaceName =
               currentWorkspaceId && alert.workspaceId !== currentWorkspaceId
@@ -227,6 +250,15 @@ export function AlertsPopover() {
                   {alert.message}
                 </p>
                 <div className="col-start-2 flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5">
+                  {prEntries.length > 0 && (
+                    <ExternalPrReviewActions
+                      entries={prEntries}
+                      workspaceId={alert.workspaceId}
+                      observedAt={alert.createdAt}
+                      tasks={alert.workspaceId === currentWorkspaceId ? tasks : foreignTasks[alert.workspaceId]}
+                      onOpen={() => setOpen(false)}
+                    />
+                  )}
                   {alert.paneId && (
                     <button
                       type="button"

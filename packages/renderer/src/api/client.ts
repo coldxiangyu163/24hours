@@ -22,6 +22,7 @@ import {
   type DeleteResponse,
   type ExportPrResponse,
   type ExportTaskPrRequest,
+  type ExternalPrActionRequest,
   type GetAdapterModelsResponse,
   type InspectRepoResponse,
   type InstallCliAndSkillsRequest,
@@ -44,6 +45,8 @@ import {
   type PrPreviewResponse,
   type RecordReviewRequest,
   type RecordReviewResponse,
+  type ScheduleExternalPrReviewRequest,
+  type ScheduleExternalPrReviewResponse,
   type SendPaneMessageRequest,
   type SendPaneMessageResponse,
   type SendWorkspaceDigestRequest,
@@ -537,6 +540,22 @@ export class DaemonApiClient {
       ...(payload.clientRequestId
         ? { headers: { 'Idempotency-Key': payload.clientRequestId } }
         : {}),
+      body: JSON.stringify(payload),
+    });
+  }
+
+  scheduleExternalPrReview(
+    workspaceId: string, payload: ScheduleExternalPrReviewRequest,
+  ): Promise<ScheduleExternalPrReviewResponse> {
+    return this.request<ScheduleExternalPrReviewResponse>(API_ROUTES.externalPrReview(workspaceId), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  runExternalPrAction(workspaceId: string, taskId: string, payload: ExternalPrActionRequest): Promise<TaskResponse> {
+    return this.request<TaskResponse>(API_ROUTES.taskExternalPrAction(workspaceId, taskId), {
+      method: 'POST',
       body: JSON.stringify(payload),
     });
   }

@@ -21,6 +21,8 @@ import {
 import {
   DEFAULT_DRAFT_WAIT_MS,
   getEffectiveShortcutLabel,
+  isExternalPrTask,
+  isLocalTaskReadyForMerge,
   type CustomizableShortcutId,
   type PaneRole,
   type PaneStatus,
@@ -260,11 +262,11 @@ export function TopBar({
   const configMap = useMemo(() => new Map(orderedConfigs.map((c) => [c.id, c])), [orderedConfigs]);
 
   const openTaskCount = useMemo(
-    () => tasks.filter((item) => !item.archived && item.status !== 'done').length,
+    () => tasks.filter((item) => !item.archived && item.status !== 'done' && !isExternalPrTask(item)).length,
     [tasks],
   );
   const readyTaskCount = useMemo(
-    () => tasks.filter((item) => !item.archived && item.status === 'ready').length,
+    () => tasks.filter(isLocalTaskReadyForMerge).length,
     [tasks],
   );
 

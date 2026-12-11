@@ -100,6 +100,7 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.runs.colOutcome': '结果',
   'patrols.runs.colDuration': '耗时',
   'patrols.runs.colOutput': '输出摘要',
+  'patrols.runs.moreOutputLines': '+{count} 条',
   'patrols.runs.colInspect': '查看详情',
   'patrols.runs.errorBadge': '· 出错',
   'patrols.runs.wakeTargetUnavailable': '当时的唤醒目标不可用',

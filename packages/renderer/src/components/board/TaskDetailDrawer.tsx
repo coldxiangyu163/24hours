@@ -33,6 +33,8 @@ import {
 } from '../ui/icons';
 import {
   KANBAN_COLUMNS,
+  getTaskExternalPr,
+  isExternalPrTask,
   isSafeHttpUrl,
   shouldEscalateReview,
   type HandoffEvent,
@@ -121,9 +123,10 @@ const DRAWER_TABS: readonly DrawerTabId[] = ['overview', 'changes', 'activity'];
 /**
  * 待分配、还没有分支的任务没有变更可看，不显示「变更」页签；其余阶段都显示
  * （没开工作树的任务也要从这里进合并闸门，看它给的原因）。
+ * 外部 PR 评审卡没有本地分支，评审和合并在概览里的 PR 卡片上做，也不显示。
  */
-const taskHasChanges = (task: Pick<Task, 'status' | 'branchName' | 'mergedSha'>) =>
-  task.status !== 'inbox' || Boolean(task.branchName || task.mergedSha);
+const taskHasChanges = (task: Pick<Task, 'status' | 'branchName' | 'mergedSha' | 'metadata'>) =>
+  !isExternalPrTask(task) && (task.status !== 'inbox' || Boolean(task.branchName || task.mergedSha));
 
 /** 打开时的页签：待合并（或从「合入」入口打开）直接进变更与合并，其余进概览 */
 function defaultDrawerTab(task: Task, toMergeGate: boolean): DrawerTabId {
@@ -408,6 +411,8 @@ export function TaskDetailDrawer({
 
   const paneRuntimeStates = useAppStore((s) => s.panes);
   const paneStatusSince = useAppStore((s) => s.paneStatusSince);
+
+  const externalPr = getTaskExternalPr(task);
 
   const [activeTab, setActiveTab] = useState<DrawerTabId>(() => defaultDrawerTab(task, Boolean(scrollToMergeGate)));
   const tabIdPrefix = useId();
@@ -957,8 +962,10 @@ export function TaskDetailDrawer({
   // Check archived / done first, then surface the single stage-appropriate primary action
   type SecondaryWorkflowActionKey = 'dispatch' | 'review' | 'verdict' | 'advisor' | 'verify';
   const isTerminalWorkflowState = Boolean(task.archived || task.status === 'done');
+  // 外部 PR 评审卡不走开发流程：评审和合并在概览里的 PR 卡片上做，派发、校验这些入口都不给
+  const hasDevWorkflow = !isTerminalWorkflowState && !externalPr;
   const primaryActionKey: 'dispatch' | 'review' | 'verdict' | 'advisor' | 'merge' | null =
-    isTerminalWorkflowState
+    !hasDevWorkflow
       ? null
       : task.status === 'inbox'
         ? 'dispatch'
@@ -973,14 +980,14 @@ export function TaskDetailDrawer({
               : null;
 
   const verifyInlineInFailedResult =
-    !isTerminalWorkflowState && task.lastVerifyResult?.passed === false;
+    hasDevWorkflow && task.lastVerifyResult?.passed === false;
 
   // 待分配时，派发和请示顾问写成「交给谁」一节（按阶段把当下最要紧的一块放在标题下，docs/board-interaction.md）
-  const routesInFocus = !isTerminalWorkflowState && task.status === 'inbox';
+  const routesInFocus = hasDevWorkflow && task.status === 'inbox';
   const hasSafePrUrl = Boolean(task.prUrl && isSafeHttpUrl(task.prUrl));
 
   // 已完成、已归档只读：不给派发、评审、合并这些入口
-  const otherWorkflowKeys: SecondaryWorkflowActionKey[] = isTerminalWorkflowState
+  const otherWorkflowKeys: SecondaryWorkflowActionKey[] = !hasDevWorkflow
     ? []
     : (['dispatch', 'review', 'verdict', 'advisor', 'verify'] as const).filter((key) => {
         if (key === primaryActionKey) return false;
@@ -990,11 +997,12 @@ export function TaskDetailDrawer({
       });
   const heroPrimaryKey = routesInFocus ? null : primaryActionKey;
   const showWorkflowSection =
-    Boolean(heroPrimaryKey) ||
-    otherWorkflowKeys.length > 0 ||
-    handoffPending ||
-    advisorPromptOpen ||
-    reviewFormOpen;
+    !externalPr &&
+    (Boolean(heroPrimaryKey) ||
+      otherWorkflowKeys.length > 0 ||
+      handoffPending ||
+      advisorPromptOpen ||
+      reviewFormOpen);
 
   // 进行中、评审中：先看窗格在做什么（评审中是评审进度），评审记录提到属性前面
   const stageRuntimes =
@@ -1259,6 +1267,7 @@ export function TaskDetailDrawer({
     );
 
   const reviewRoundsTone: BadgeTone = escalated ? 'danger' : task.reviewRound > 0 ? 'warn' : 'neutral';
+  const conclusionPlaceholder = t(externalPr ? 'board.externalPr.conclusionPlaceholder' : 'board.drawer.conclusionPlaceholder');
 
   return (
     <DrawerShell
@@ -1333,7 +1342,7 @@ export function TaskDetailDrawer({
                 onChange={(next) => void handleStatusChange(next)}
                 options={KANBAN_COLUMNS.map((col) => ({
                   value: col,
-                  label: getTaskStatusLabel(col, locale),
+                  label: externalPr && col === 'ready' ? t('board.externalPr.ready') : getTaskStatusLabel(col, locale),
                   icon: <StatusGlyph {...taskStatusGlyph(col)} size="sm" />,
                 }))}
               />
@@ -1350,7 +1359,7 @@ export function TaskDetailDrawer({
               <Badge data-testid="drawer-review-rounds" tone={reviewRoundsTone} className="tabular-nums">
                 {escalated && <WarningIcon aria-hidden="true" />}
                 <span>
-                  R{task.reviewRound}/{task.maxReviewRounds}
+                  R{task.reviewRound}{!externalPr && `/${task.maxReviewRounds}`}
                   {escalated ? t('board.drawer.escalatedSuffix') : ''}
                 </span>
               </Badge>
@@ -1744,6 +1753,19 @@ export function TaskDetailDrawer({
 
             {/* 按阶段把当下最要紧的一块放在标题下面：待分配是交给谁（在标题区里），进行中是窗格在做什么，评审中是评审进度，已完成是结果 */}
 
+            {/* 外部 PR 评审卡：评审结论、给贡献者的草稿和合并都在这张卡上，最要紧，放在标题下面 */}
+            {externalPr && (
+              <MergeGateCard
+                workspaceId={task.workspaceId}
+                task={task}
+                onExternalPrUpdated={(updatedTask) => {
+                  useAppStore.setState((state) => ({
+                    tasks: state.tasks.map((current) => current.id === updatedTask.id && current.updatedAt <= updatedTask.updatedAt ? updatedTask : current),
+                  }));
+                }}
+              />
+            )}
+
             {stageRuntimes.length > 0 && (
               <DetailSection
                 data-testid="drawer-stage-panes"
@@ -1976,7 +1998,7 @@ export function TaskDetailDrawer({
                   aria-hidden="true"
                   className="pointer-events-none invisible col-start-1 row-start-1 min-h-6 whitespace-pre-wrap break-words px-1.5 py-0.5"
                 >
-                  {(conclusionInput || t('board.drawer.conclusionPlaceholder')) + '\u200b'}
+                  {(conclusionInput || conclusionPlaceholder) + '\u200b'}
                 </div>
                 <Textarea
                   variant="inline"
@@ -2006,7 +2028,7 @@ export function TaskDetailDrawer({
                       void handleSaveConclusion();
                     }
                   }}
-                  placeholder={t('board.drawer.conclusionPlaceholder')}
+                  placeholder={conclusionPlaceholder}
                   className="col-start-1 row-start-1 h-full w-full overflow-hidden break-words"
                 />
               </div>
@@ -2143,7 +2165,7 @@ export function TaskDetailDrawer({
         )}
 
         {/* Tab 2: Changes & Merge (Full-Bleed inside Wide Drawer) */}
-        {activeTab === 'changes' && (
+        {hasChanges && activeTab === 'changes' && (
           <div
             id={panelId('changes')}
             role="tabpanel"

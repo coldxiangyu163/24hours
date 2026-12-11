@@ -398,7 +398,7 @@ describe('NewTaskModal', () => {
     expect(byId('new-task-more-options-badge').textContent).toBe('1');
     await choose(destination(), empty.id);
     // 没有可派发的窗格：不显示单选，只留路线说明；主按钮就是仅入队，底栏不再另放一个
-    expect(container.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(byId('new-task-route').querySelector('[role="radiogroup"]')).toBeNull();
     expect(byId('new-task-route').textContent).toContain(translate('en', 'board.newTaskModal.queueOnlyHint'));
     expect(container.querySelector('[data-testid="create-task-queue-only"]')).toBeNull();
     expect(submit().textContent).toContain('Queue only');

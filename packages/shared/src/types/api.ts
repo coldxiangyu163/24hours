@@ -1,3 +1,4 @@
+import type { ExternalPrMergeStrategy } from '../externalPr.js';
 import type {
   AdapterId,
   AgentLanguage,
@@ -100,8 +101,12 @@ export const API_ROUTES = {
   paneStatus: (workspaceId: string, paneId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/panes/${encodeURIComponent(paneId)}/status`,
   tasks: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks`,
+  externalPrReview: (workspaceId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/external-prs/review`,
   task: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}`,
+  taskExternalPrAction: (workspaceId: string, taskId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/external-pr-action`,
   taskTransfer: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/transfer`,
   taskHandoff: (workspaceId: string, taskId: string) =>
@@ -736,6 +741,26 @@ export interface CreateTaskRequest {
   clientRequestId?: string;
   metadata?: Record<string, unknown>;
 }
+
+export interface ScheduleExternalPrReviewRequest {
+  url: string;
+  headSha?: string;
+  observedAt?: string;
+  title?: string;
+  author?: string;
+  draft?: boolean;
+}
+
+export interface ScheduleExternalPrReviewResponse {
+  task: Task;
+  action: 'created' | 'existing' | 'reopened';
+  handoff?: HandoffEvent;
+}
+
+export type ExternalPrActionRequest =
+  | { action: 'request_changes'; confirmHumanApproval: true; headSha: string; comment: string }
+  | { action: 'merge'; confirmHumanApproval: true; headSha: string; strategy: ExternalPrMergeStrategy }
+  | { action: 'mark_done' };
 
 export interface UpdateTaskRequest {
   title?: string;

@@ -8,7 +8,7 @@ import {
   TransferIcon,
   UnarchiveIcon,
 } from '../ui/icons';
-import type { Task } from '@24hours/shared';
+import { isExternalPrTask, type Task } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Menu, MenuItem, MenuSeparator } from '../ui/menu';
@@ -78,7 +78,7 @@ export function TaskActionsMenu({
           </Tooltip>
         )}
       >
-        {canTransfer && (
+        {canTransfer && !isExternalPrTask(task) && (
           <MenuItem icon={<TransferIcon />} onSelect={choose('transfer')}>
             {t('board.transferTask.action')}
           </MenuItem>
