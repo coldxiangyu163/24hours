@@ -781,6 +781,89 @@ setInterval(() => {}, 1000);
       else process.env.CODEX_HOME = previousCodexHome;
     }
   });
+  it('keeps launching fresh after dropping an unsaved session ID until a new ID is captured, instead of resuming the last session', async () => {
+    const dataDir = makeTempDir('24h-codex-unsaved-retry-');
+    const repoDir = initTempGitRepo();
+    const codexHome = makeTempDir('24h-codex-home-');
+    const argsLog = join(dataDir, 'codex-args.jsonl');
+    const unsavedId = '01a25f38-86d8-7132-9dfd-6db53e882af6';
+    const freshId = '01a25f99-0000-7000-8000-000000000002';
+
+    // 第一次全新启动在打印会话号之前就退出；`resume --last` 会接上一个无关会话并一直运行
+    const fakeCodex = join(dataDir, 'fake-codex.mjs');
+    writeFileSync(
+      fakeCodex,
+      `#!${process.execPath}
+import { appendFileSync, readFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(argsLog)}, JSON.stringify(args) + '\\n', 'utf8');
+if (args[0] === 'resume') {
+  process.stdout.write('resumed an unrelated session\\n');
+  setInterval(() => {}, 1000);
+} else {
+  const launches = readFileSync(${JSON.stringify(argsLog)}, 'utf8').trim().split('\\n').length;
+  if (launches === 1) process.exit(1);
+  process.stdout.write('OpenAI Codex (fake)\\nsession id: ${freshId}\\n');
+  setInterval(() => {}, 1000);
+}
+`,
+      'utf8',
+    );
+    chmodSync(fakeCodex, 0o755);
+
+    const previousCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = codexHome;
+    try {
+      const daemon = await startDaemonServer({
+        port: 0,
+        dataDir,
+        dbPath: ':memory:',
+        restartBackoffBaseMs: 10,
+        enablePatrolScheduler: false,
+        enableAutoStartPanes: false,
+      });
+      handles.push(daemon);
+
+      const ws = daemon.store.createWorkspace({
+        name: 'Codex Unsaved Retry WS',
+        repoPath: repoDir,
+        worktreeEnabled: false,
+        panes: [
+          {
+            name: 'Review',
+            role: 'review',
+            adapterId: 'codex',
+            command: fakeCodex,
+            args: [],
+            permissionScope: 'read-only',
+            autoRestart: true,
+            persistent: true,
+            order: 0,
+          },
+        ],
+      });
+      const pane = ws.panes[0]!;
+      daemon.store.setPaneSessionId(pane.id, unsavedId);
+
+      daemon.ptyManager.startPane(ws.id, pane.id);
+
+      const launches = await waitFor(
+        'the automatic restart to launch fresh and capture the new session ID',
+        () => ({ launches: readJsonLines<string[]>(argsLog), sessionId: daemon.store.getPane(pane.id)?.sessionId }),
+        (v) => v.launches.length >= 2 && (v.sessionId === freshId || v.launches.some((args) => args.includes('resume'))),
+      );
+      // 修复前自动重启带 resume，退回 `codex resume --last`
+      expect(launches.launches).toHaveLength(2);
+      for (const args of launches.launches) {
+        expect(args).not.toContain('resume');
+        expect(args).not.toContain('--last');
+      }
+      expect(launches.sessionId).toBe(freshId);
+    } finally {
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
+    }
+  });
 });
 
 describe('Saved sessions under a pane-level session directory', () => {
@@ -1128,6 +1211,118 @@ setInterval(() => {}, 1000);
     expect(exitAlerts.find((alert) => alert.message.includes('Auto-restart stopped'))?.message).toContain(
       'after 5 quick exits in a row',
     );
+  });
+  /** 一直启动就退出的窗格：每次启动往 launchLog 追加一行 */
+  async function startCrashingPaneDaemon(prefix: string, autoRestart: boolean) {
+    const dataDir = makeTempDir(prefix);
+    const repoDir = initTempGitRepo();
+    const launchLog = join(dataDir, 'launches.log');
+    const crashScript = join(dataDir, 'crash.mjs');
+    writeFileSync(
+      crashScript,
+      `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(launchLog)}, 'launch\\n', 'utf8');
+process.exit(1);
+`,
+      'utf8',
+    );
+    chmodSync(crashScript, 0o755);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      restartBackoffBaseMs: 10,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Crash Loop WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'Crasher',
+          role: 'dev',
+          adapterId: 'shell',
+          command: crashScript,
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = ws.panes[0]!;
+    const countLaunches = () => countCompleteLines(launchLog);
+    const suspendedAlerts = () =>
+      daemon.store
+        .listAlerts(ws.id)
+        .filter((alert) => alert.kind === 'pane_exited' && alert.message.includes('Auto-restart stopped'));
+    // 熔断后等一会儿，确认没有再启动
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
+    return { daemon, ws, pane, countLaunches, suspendedAlerts, settle };
+  }
+
+  it('gives a full round of auto-restarts again when a person starts the pane after auto-restart stopped, but not when a delivery starts it', async () => {
+    const { daemon, ws, pane, countLaunches, suspendedAlerts, settle } = await startCrashingPaneDaemon(
+      '24h-quick-exit-reset-',
+      true,
+    );
+
+    daemon.ptyManager.startPane(ws.id, pane.id);
+    await waitFor('auto-restart to stop after five quick exits', suspendedAlerts, (alerts) => alerts.length === 1);
+    await settle();
+    expect(countLaunches()).toBe(5);
+
+    // 投递消息时自动拉起（不是人工启动）：不清零，这一次退出就又停下
+    daemon.ptyManager.startPane(ws.id, pane.id);
+    await waitFor('auto-restart to stop again after the delivery start', suspendedAlerts, (alerts) => alerts.length === 2);
+    await settle();
+    expect(countLaunches()).toBe(6);
+    expect(suspendedAlerts().some((alert) => alert.message.includes('after 6 quick exits in a row'))).toBe(true);
+
+    // 人工重启、人工启动：重新给满一轮，自动重启到第 5 次才停（修复前第 1 次退出就停，告警写第 7 次）
+    for (const [round, startByHand] of [
+      [3, () => daemon.ptyManager.restartPane(ws.id, pane.id)],
+      [4, () => daemon.ptyManager.startPane(ws.id, pane.id, { manual: true })],
+    ] as const) {
+      const launchesBefore = countLaunches();
+      startByHand();
+      await waitFor(`auto-restart to stop after the manual start #${round}`, suspendedAlerts, (alerts) => alerts.length === round);
+      await settle();
+      expect(countLaunches()).toBe(launchesBefore + 5);
+    }
+    expect(suspendedAlerts().filter((alert) => alert.message.includes('after 5 quick exits in a row'))).toHaveLength(3);
+  });
+
+  it('does not count exits while auto-restart is off, so turning it on later still allows a full round', async () => {
+    const { daemon, ws, pane, countLaunches, suspendedAlerts, settle } = await startCrashingPaneDaemon(
+      '24h-quick-exit-off-',
+      false,
+    );
+    const paneState = () => daemon.ptyManager.getPaneState(daemon.store.getPane(pane.id)!);
+
+    // 关着自动重启时退出 5 次
+    for (let launch = 1; launch <= 5; launch += 1) {
+      daemon.ptyManager.startPane(ws.id, pane.id);
+      await waitFor(`launch #${launch} to exit`, () => ({ launches: countLaunches(), status: paneState().status }), (v) =>
+        v.launches >= launch && v.status === 'exited',
+      );
+    }
+    expect(suspendedAlerts()).toHaveLength(0);
+
+    // 打开自动重启后再拉起（不是人工启动）：修复前计数已经是 5，第一次退出就熔断
+    daemon.store.updatePane(ws.id, pane.id, { autoRestart: true });
+    daemon.ptyManager.startPane(ws.id, pane.id);
+    await waitFor('auto-restart to stop after five quick exits', suspendedAlerts, (alerts) => alerts.length === 1);
+    await settle();
+    expect(countLaunches()).toBe(10);
+    expect(suspendedAlerts()[0]?.message).toContain('after 5 quick exits in a row');
   });
 });
 

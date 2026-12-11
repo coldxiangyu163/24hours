@@ -200,7 +200,7 @@ export async function handleWorkspacePanesRoutes(
     if (parts.length === 6) {
       const action = parts[5];
       if (action === 'start' && method === 'POST') {
-        const runtime = ctx.ptyManager.startPane(workspaceId, paneId);
+        const runtime = ctx.ptyManager.startPane(workspaceId, paneId, { manual: true });
         sendJson(res, 200, { runtime }, corsHeaders);
         return true;
       }

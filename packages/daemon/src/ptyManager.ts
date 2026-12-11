@@ -384,6 +384,11 @@ interface PaneSession {
   hasLaunchedBefore: boolean;
   /** Consecutive exits within AUTO_RESTART_QUICK_EXIT_MS of launch; reset by any longer run. */
   quickExitStreak: number;
+  /**
+   * 丢掉过没保存的会话号（captured_id）：抓到新会话号之前，每次启动（自动重启也算）都全新开始，
+   * 不按 resume 退回 `resume --last`，那样可能接上同目录里一个无关的会话
+   */
+  startFreshUntilCaptured: boolean;
   lastLaunch?: { seq: number; cwd: string };
   launchedConfigSignature?: string;
   worktreePath: string | null;
@@ -407,6 +412,7 @@ interface PaneSession {
   silenceTimer?: NodeJS.Timeout;
   draftShieldTimer?: NodeJS.Timeout;
   restartTimer?: NodeJS.Timeout;
+  latePidTimer?: NodeJS.Timeout;
   stoppedQueueFlushTimer?: NodeJS.Timeout;
   sessionCaptureTimer?: NodeJS.Timeout;
   activeWrite?: ActiveAutomatedWrite;
@@ -852,6 +858,7 @@ export class PtyManager {
         manualStop: false,
         hasLaunchedBefore: false,
         quickExitStreak: 0,
+        startFreshUntilCaptured: false,
         worktreePath: null,
         lastExplicitStatusAtMs: 0,
         explicitActivitySeq: 0,
@@ -2231,7 +2238,11 @@ export class PtyManager {
   startPane(
     workspaceId: string,
     paneId: string,
-    options: { resume?: boolean } = {},
+    options: {
+      resume?: boolean;
+      /** 人从界面、CLI 或 API 直接启动、重启；自动重启和投递时自动拉起都不算 */
+      manual?: boolean;
+    } = {},
   ): PaneRuntimeState {
     if (this.stopped) throw new Error('PTY manager stopped');
     let pane = this.store.getPaneInWorkspace(workspaceId, paneId);
@@ -2252,6 +2263,11 @@ export class PtyManager {
     if (session.ptyProcess && session.state.status !== 'exited') {
       return { ...session.state };
     }
+    // 熔断后由人启动、重启：原因已经处理，重新给满一轮自动重试。
+    // 没熔断时手动启动不清零，免得反复手动重启绕过熔断；投递消息时自动拉起也不清零，免得自动化一直把崩溃循环重新点着
+    if (options.manual && session.quickExitStreak >= AUTO_RESTART_MAX_QUICK_EXITS) {
+      session.quickExitStreak = 0;
+    }
 
     const cwd = this.resolveEffectiveStartCwd(pane, session, 'start');
     // 按这次启动的环境和目录探测一次，丢弃失效会话号、判断能否恢复、拼恢复参数都用这个结果
@@ -2259,13 +2275,14 @@ export class PtyManager {
 
     // A captured session ID that was never saved (codex prints its ID at startup, but may not save that session)
     // can't be resumed.
-    // Drop it so this launch starts fresh and the new session's ID gets captured; skip resuming altogether,
-    // since the shared `resume --last` fallback would attach to an unrelated session.
-    let droppedUnsavedSession = false;
+    // Drop it and start fresh until the new session's ID gets captured; skip resuming altogether until then
+    // (auto-restarts included), since the shared `resume --last` fallback would attach to an unrelated session.
     if (preset?.sessionIsolationMode === 'captured_id' && pane.sessionId && !sessionOnDisk) {
       pane = this.store.setPaneSessionId(pane.id, null) ?? { ...pane, sessionId: undefined };
       sessionOnDisk = undefined;
-      droppedUnsavedSession = true;
+      session.startFreshUntilCaptured = true;
+    } else if (pane.sessionId) {
+      session.startFreshUntilCaptured = false;
     }
 
     if (session.restartTimer) {
@@ -2276,7 +2293,7 @@ export class PtyManager {
 
     const hasSiblingInSameCwd = this.hasSiblingPaneInSameCwd(pane, cwd);
     const hasPersisted = this.hasPersistedPaneSession(pane, sessionOnDisk);
-    const shouldResume = droppedUnsavedSession
+    const shouldResume = session.startFreshUntilCaptured
       ? false
       : (options.resume ?? (session.hasLaunchedBefore || hasPersisted));
     const spawnSpec = this.resolveSpawnSpecForPane(pane, {
@@ -2908,6 +2925,7 @@ export class PtyManager {
   }
 
   private handlePtyExit(session: PaneSession, exitCode: number, { ready = true }: { ready?: boolean } = {}): void {
+    this.clearLatePidTimer(session);
     const trailingOutput = session.eraseSavedLinesFilter.flush();
     if (trailingOutput.length > 0) {
       this.processFilteredPtyOutput(session, trailingOutput);
@@ -2959,8 +2977,10 @@ export class PtyManager {
     const pane = this.store.getPane(session.paneId);
     if (!pane) return;
 
+    // 熔断只管自动重启：关着自动重启时的退出不计数，免得之后打开自动重启，第一次退出就熔断。
     // 终端从没就绪的退出一律算快速退出：退出回调可能因为调度延迟在 15 秒后才处理，按运行时长算会清零计数、绕过熔断
-    session.quickExitStreak = !ready || this.endedQuickly(session) ? session.quickExitStreak + 1 : 0;
+    session.quickExitStreak =
+      pane.autoRestart && (!ready || this.endedQuickly(session)) ? session.quickExitStreak + 1 : 0;
     const autoRestartSuspended = pane.autoRestart && session.quickExitStreak >= AUTO_RESTART_MAX_QUICK_EXITS;
     const autoRestart = pane.autoRestart && !autoRestartSuspended;
     const exitInfo = {
@@ -2983,9 +3003,11 @@ export class PtyManager {
         session.restartTimer = undefined;
         if (this.stopped || session.manualStop) return;
         const freshPane = this.store.getPaneInWorkspace(session.workspaceId, session.paneId);
-        if (!freshPane) return;
+        // 等待重启期间关掉了自动重启，就不再启动
+        if (!freshPane?.autoRestart) return;
         try {
-          this.startPane(session.workspaceId, session.paneId, { resume: freshPane.persistent });
+          // 是否恢复会话和手动重启一样由 startPane 决定；不持久化的窗格总是全新启动
+          this.startPane(session.workspaceId, session.paneId, freshPane.persistent === false ? { resume: false } : {});
         } catch (err) {
           // The pane stays exited with no further restart, so say why instead of stopping silently.
           this.callbacks.onAutoRestartFailed?.({
@@ -3011,14 +3033,22 @@ export class PtyManager {
 
   /** spawn 时还没有 PID（ConPTY 管道未就绪）：有上限地轮询，拿到、进程换了或超出次数就停，不依赖终端输出 */
   private pollLatePid(session: PaneSession, proc: NodePty.IPty): void {
+    this.clearLatePidTimer(session);
     let attempts = 0;
-    const timer = setInterval(() => {
+    session.latePidTimer = setInterval(() => {
       attempts += 1;
       if (session.ptyProcess !== proc || this.recordLatePid(session, proc) || attempts >= LATE_PID_POLL_MAX_ATTEMPTS) {
-        clearInterval(timer);
+        this.clearLatePidTimer(session);
       }
     }, LATE_PID_POLL_MS);
-    timer.unref();
+    session.latePidTimer.unref();
+  }
+
+  private clearLatePidTimer(session: PaneSession): void {
+    if (session.latePidTimer) {
+      clearInterval(session.latePidTimer);
+      session.latePidTimer = undefined;
+    }
   }
 
   /** 这一轮运行是否在启动后 AUTO_RESTART_QUICK_EXIT_MS 内就结束了 */
@@ -3045,6 +3075,7 @@ export class PtyManager {
       clearTimeout(session.restartTimer);
       session.restartTimer = undefined;
     }
+    this.clearLatePidTimer(session);
     if (session.silenceTimer) {
       clearTimeout(session.silenceTimer);
       session.silenceTimer = undefined;
@@ -3061,7 +3092,7 @@ export class PtyManager {
     }
 
     const proc = session.ptyProcess;
-    // 稳定运行过一段再手动停止，也结束这一轮快速退出计数；启动后很快就停掉的不算，手动启动本身也不清零
+    // 稳定运行过一段再手动停止，也结束这一轮快速退出计数；启动后很快就停掉的不算。手动启动只在熔断后清零（见 startPane）
     if (proc && !this.endedQuickly(session)) session.quickExitStreak = 0;
     session.ptyProcess = undefined;
     session.launchedConfigSignature = undefined;
@@ -3111,7 +3142,10 @@ export class PtyManager {
       session.state.restartCount += 1;
     }
     // 是否恢复会话由 startPane 按启动目录探测后决定（启动过或磁盘上有会话就恢复）；不持久化的窗格总是全新启动
-    return this.startPane(workspaceId, paneId, refreshedPane?.persistent === false ? { resume: false } : {});
+    return this.startPane(workspaceId, paneId, {
+      manual: true,
+      ...(refreshedPane?.persistent === false ? { resume: false } : {}),
+    });
   }
 
   removePaneSession(
@@ -3135,6 +3169,7 @@ export class PtyManager {
       this.clearPendingOscIdle(session);
       this.clearAuthWaitingBuffers(session);
       if (session.restartTimer) clearTimeout(session.restartTimer);
+      this.clearLatePidTimer(session);
       if (session.silenceTimer) clearTimeout(session.silenceTimer);
       if (session.draftShieldTimer) {
         clearTimeout(session.draftShieldTimer);
