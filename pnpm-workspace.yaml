@@ -7,3 +7,6 @@ allowBuilds:
   esbuild: true
   node-pty: true
   '@swc/core': true
+
+patchedDependencies:
+  node-pty@1.2.0-beta.19: patches/node-pty@1.2.0-beta.19.patch

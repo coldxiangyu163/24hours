@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  node-pty@1.2.0-beta.19: 109922088cbeba424571ce192c674ce7413d894e0799ac8be35d4d5ecc86ab58
+
 importers:
 
   .:
@@ -62,7 +65,7 @@ importers:
         version: 6.0.0
       node-pty:
         specifier: ^1.2.0-beta.19
-        version: 1.2.0-beta.19
+        version: 1.2.0-beta.19(patch_hash=109922088cbeba424571ce192c674ce7413d894e0799ac8be35d4d5ecc86ab58)
       smol-toml:
         specifier: ^1.9.1
         version: 1.9.1
@@ -3830,7 +3833,7 @@ snapshots:
 
   node-int64@0.4.0: {}
 
-  node-pty@1.2.0-beta.19:
+  node-pty@1.2.0-beta.19(patch_hash=109922088cbeba424571ce192c674ce7413d894e0799ac8be35d4d5ecc86ab58):
     dependencies:
       node-addon-api: 7.1.1
 

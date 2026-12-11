@@ -99,7 +99,7 @@ irm https://raw.githubusercontent.com/coldxiangyu163/24hours/main/scripts/instal
 
 ### 方式二：从源码构建运行
 
-环境要求：Git、Node.js `>= 24`（[`.nvmrc`](.nvmrc) 固定为 `24.21.0`）、pnpm `>= 10.26.0`（CI 使用 `12.11.2`）。本机配置至少一个编码 CLI，或先以 `shell` 适配器体验。
+环境要求：Git、Node.js `>= 24`（[`.nvmrc`](.nvmrc) 固定为 `24.21.0`）、pnpm `>= 10.26.0`（CI 使用 `12.11.2`）。在 macOS 上，`pnpm install` 会从源码编译打过补丁的 `node-pty`，还需要 C++ 工具链（Xcode Command Line Tools：`xcode-select --install`）和 Python 3，原因见[架构说明](docs/architecture-notes.md)。本机配置至少一个编码 CLI，或先以 `shell` 适配器体验。
 
 ```bash
 pnpm install
