@@ -292,6 +292,30 @@ describe('GitHub PR export bilingual UI & safe badge rendering', () => {
   });
 
   it.each([
+    ['keeps the known SHA', 'abc1234', 'abc1234'],
+    ['expands the short SHA', 'abc1234', 'abc1234'.padEnd(40, '0')],
+    ['binds the bare PR link', undefined, 'abc1234'.padEnd(40, '0')],
+  ] as const)('keeps the edited draft when the first verdict %s', async (_scenario, initialHead, reviewedHead) => {
+    const render = (reviewRound: number, headSha?: string) => {
+      const task = makeExternalTask({ ...externalPr, headSha, draftReviewComment: undefined }, { status: 'review', reviewRound });
+      return act(async () => root.render(createElement(MergeGateCard, { workspaceId: task.workspaceId, task })));
+    };
+    const draft = () => byId<HTMLTextAreaElement>('external-pr-draft');
+    const requestChanges = () => byId<HTMLButtonElement>('external-pr-request-changes');
+    const comment = 'Please preserve the timer regression check.';
+
+    await render(0, initialHead);
+    await act(async () => setInputValue(draft(), comment));
+    await render(1, reviewedHead);
+    expect(draft().value).toBe(comment);
+    expect(requestChanges().disabled).toBe(false);
+
+    await render(2, 'def5678');
+    expect(draft().value).toBe('');
+    expect(requestChanges().disabled).toBe(true);
+  });
+
+  it.each([
     ['a different commit', 'abc1234'.padEnd(40, '1'), 1],
     ['a new round on the same commit', 'abc1234'.padEnd(40, '0'), 2],
     ['a new round on a different commit', 'def5678', 2],

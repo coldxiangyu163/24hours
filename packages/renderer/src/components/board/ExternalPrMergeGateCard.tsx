@@ -61,20 +61,20 @@ export function ExternalPrMergeGateCard({ workspaceId, task, pr, onUpdated }: Ex
   const { t } = useI18n();
   const panes = useAppStore((state) => state.activeWorkspace?.panes);
   const draftId = useId();
-  const round = task.reviewRound;
+  const round = Math.max(1, task.reviewRound);
   const headSha = normalizeExternalPrHeadSha(pr.headSha);
   const [review, setReview] = useState<ReviewState>(() => ({ round, headSha }));
   const [strategy, setStrategy] = useState<ExternalPrMergeStrategy>('merge');
   const [busy, setBusy] = useState(false);
 
   const previousHead = review.headSha;
-  const sameHead = previousHead === headSha || (
-    previousHead && headSha && (headSha.startsWith(previousHead) || previousHead.startsWith(headSha))
-  );
-  if (review.round !== round || !sameHead) {
+  const headMatches = previousHead === undefined || (headSha !== undefined && (
+    headSha.startsWith(previousHead) || previousHead.startsWith(headSha)
+  ));
+  if (review.round !== round || !headMatches) {
     setReview({ round, headSha });
-  } else if (headSha && previousHead && headSha.length > previousHead.length) {
-    // Keep the more precise binding when a radar SHA expands to the full commit ID.
+  } else if (headSha && (!previousHead || headSha.length > previousHead.length)) {
+    // Bind the draft to the first SHA and retain the most precise binding for this review.
     setReview({ ...review, headSha });
   }
 
