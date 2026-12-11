@@ -46,7 +46,7 @@ export interface EnsureDarwinSpawnHelperOptions {
 /**
  * Ensures `node-pty`'s macOS `spawn-helper` binary has owner-execute permission (`0o100`).
  * Some tarballs / unpackers on macOS drop the executable bit on prebuilt `spawn-helper`,
- * causing `posix_spawnp failed`. Checks both dev `node_modules` and packaged
+ * causing `posix_spawn failed`. Checks both dev `node_modules` and packaged
  * `app.asar.unpacked` locations; failures degrade silently and never block pane startup.
  */
 export function ensureDarwinSpawnHelperExecutable(
@@ -417,17 +417,70 @@ export function extractCapturedSessionIdFromOutput(
 }
 
 /**
+ * 在哪个环境里找 CLI 的会话目录：传窗格子进程实际拿到的环境和启动目录，结果才和 CLI 自己读写的位置一致。
+ */
+export interface SessionStoreLookup {
+  env?: NodeJS.ProcessEnv;
+  /** 直接指定主目录（测试用）；不给时按 CLI 的规则取，见 SESSION_STORES */
+  homeDir?: string;
+  /** 子进程的平台：Windows 上环境变量名不分大小写 */
+  platform?: NodeJS.Platform;
+  /** 子进程的启动目录：路径变量写相对路径时，CLI 按它解析 */
+  cwd?: string;
+}
+
+/** 按子进程看到的方式读一个路径变量：Windows 上变量名不分大小写，相对路径按子进程启动目录解析。 */
+function readChildPathVar(name: string, lookup: SessionStoreLookup): string | undefined {
+  const env = lookup.env ?? process.env;
+  const key =
+    (lookup.platform ?? process.platform) === 'win32'
+      ? Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase())
+      : name;
+  const value = key ? env[key]?.trim() : undefined;
+  return value ? resolve(lookup.cwd ?? process.cwd(), value) : undefined;
+}
+
+/**
+ * 各 CLI 的会话目录：显式变量（dirVar）有值就用它，否则是 CLI 主目录下的 defaultDir。
+ * 主目录在 Unix 上都读子进程的 HOME；Windows 上按 CLI 的实现语言不同：
+ * - Node 写的 claude、gemini 用 os.homedir()，读子进程环境里的 USERPROFILE；
+ * - Rust 写的 codex 用 dirs::home_dir()，取系统配置文件目录（SHGetKnownFolderPath(FOLDERID_Profile)），不看 USERPROFILE。
+ */
+const SESSION_STORES = {
+  claude: { dirVar: 'CLAUDE_CONFIG_DIR', defaultDir: '.claude', windowsHome: 'USERPROFILE' },
+  gemini: { dirVar: undefined, defaultDir: '.gemini', windowsHome: 'USERPROFILE' },
+  codex: { dirVar: 'CODEX_HOME', defaultDir: '.codex', windowsHome: 'system-profile' },
+} as const satisfies Record<
+  string,
+  { dirVar: string | undefined; defaultDir: string; windowsHome: 'USERPROFILE' | 'system-profile' }
+>;
+
+function resolveSessionStoreDir(cli: keyof typeof SESSION_STORES, lookup: SessionStoreLookup): string {
+  const store = SESSION_STORES[cli];
+  const explicit = store.dirVar ? readChildPathVar(store.dirVar, lookup) : undefined;
+  if (explicit) return explicit;
+  let home = lookup.homeDir;
+  if (!home) {
+    if ((lookup.platform ?? process.platform) !== 'win32') {
+      home = readChildPathVar('HOME', lookup);
+    } else if (store.windowsHome === 'USERPROFILE') {
+      home = readChildPathVar('USERPROFILE', lookup);
+    }
+    // 取不到时用 daemon 自己的 os.homedir()。Windows 上 codex 的系统配置文件目录 daemon 这边取不到，
+    // 也用它近似：daemon 自己的 USERPROFILE 通常就是系统配置文件目录，窗格改 USERPROFILE 影响不到 codex
+    home ??= homedir();
+  }
+  return join(home, store.defaultDir);
+}
+
+/**
  * Checks whether Claude Code has persisted `<sessionId>.jsonl` under `<CLAUDE_CONFIG_DIR|~/.claude>/projects/<project>/`.
  * Needed because `claude --resume <uuid>` exits with an error if no turn was ever persisted for `<uuid>`.
  */
-export function claudeSessionFileExists(
-  sessionId: string,
-  options: { env?: NodeJS.ProcessEnv; homeDir?: string } = {},
-): boolean {
+export function claudeSessionFileExists(sessionId: string, options: SessionStoreLookup = {}): boolean {
   const trimmed = sessionId.trim();
   if (!trimmed) return false;
-  const env = options.env ?? process.env;
-  const configDir = env.CLAUDE_CONFIG_DIR?.trim() || join(options.homeDir ?? homedir(), '.claude');
+  const configDir = resolveSessionStoreDir('claude', options);
   const projectsDir = join(configDir, 'projects');
   if (!existsSync(projectsDir)) return false;
 
@@ -455,13 +508,10 @@ export function claudeSessionFileExists(
  * Checks whether Gemini CLI has persisted a chat session file for `<sessionId>` under `~/.gemini/tmp/<project>/chats/`.
  * Needed because `gemini --resume <uuid>` fails if no session exists yet for `<uuid>`.
  */
-export function geminiSessionFileExists(
-  sessionId: string,
-  options: { env?: NodeJS.ProcessEnv; homeDir?: string } = {},
-): boolean {
+export function geminiSessionFileExists(sessionId: string, options: SessionStoreLookup = {}): boolean {
   const trimmed = sessionId.trim().toLowerCase();
   if (!trimmed) return false;
-  const tmpBase = join(options.homeDir ?? homedir(), '.gemini', 'tmp');
+  const tmpBase = join(resolveSessionStoreDir('gemini', options), 'tmp');
   if (!existsSync(tmpBase)) return false;
 
   const shortPrefix = trimmed.slice(0, 8);
@@ -491,10 +541,69 @@ export function geminiSessionFileExists(
   return false;
 }
 
+/**
+ * Checks whether Codex has saved a rollout for `<sessionId>` under
+ * `<CODEX_HOME|~/.codex>/sessions/<yyyy>/<mm>/<dd>/rollout-<timestamp>-<sessionId>.jsonl`.
+ * Codex prints its session ID as soon as it starts, but the rollout may never be written (e.g. a session
+ * that never got a message); `codex resume <id>` then exits with "No saved session found".
+ */
+export function codexSessionFileExists(sessionId: string, options: SessionStoreLookup = {}): boolean {
+  const trimmed = sessionId.trim().toLowerCase();
+  if (!trimmed) return false;
+  const codexHome = resolveSessionStoreDir('codex', options);
+  const suffix = `-${trimmed}.jsonl`;
+  const listSubdirs = (dir: string): string[] => {
+    try {
+      return readdirSync(dir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => join(dir, entry.name));
+    } catch {
+      return [];
+    }
+  };
+
+  for (const yearDir of listSubdirs(join(codexHome, 'sessions'))) {
+    for (const monthDir of listSubdirs(yearDir)) {
+      for (const dayDir of listSubdirs(monthDir)) {
+        let files: string[];
+        try {
+          files = readdirSync(dayDir);
+        } catch {
+          continue;
+        }
+        for (const file of files) {
+          if (!file.toLowerCase().endsWith(suffix)) continue;
+          try {
+            if (statSync(join(dayDir, file)).size > 0) return true;
+          } catch {
+            // ignore transient races
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a session ID captured from a `captured_id` adapter's output can still be resumed.
+ * Codex is checked on disk; adapters whose session store is not known here (opencode) are trusted as captured.
+ */
+export function isCapturedSessionResumable(
+  adapterId: string,
+  sessionId: string,
+  options: SessionStoreLookup = {},
+): boolean {
+  if (adapterId === 'codex') {
+    return codexSessionFileExists(sessionId, options);
+  }
+  return true;
+}
+
 export function hasExplicitUuidSessionOnDisk(
   adapterId: string,
   sessionId: string,
-  options: { env?: NodeJS.ProcessEnv; homeDir?: string } = {},
+  options: SessionStoreLookup = {},
 ): boolean {
   if (adapterId === 'claude') {
     return claudeSessionFileExists(sessionId, options);

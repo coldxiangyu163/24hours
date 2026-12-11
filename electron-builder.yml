@@ -159,15 +159,15 @@ mac:
   category: public.app-category.developer-tools
   darkModeSupport: true
   artifactName: '${productName}-${version}-mac-${arch}.${ext}'
+  # 只打 arm64，和 release.yml 一致：macOS 上的 node-pty 打了补丁、按本机架构从源码编译，
+  # 在 Apple Silicon 上交叉打 x64 会带上 arm64 的 pty.node 和没打补丁的 x64 预编译
   target:
     - target: dmg
       arch:
         - arm64
-        - x64
     - target: zip
       arch:
         - arm64
-        - x64
   hardenedRuntime: false
 
 win:

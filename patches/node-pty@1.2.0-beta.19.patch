@@ -1,0 +1,36 @@
+diff --git a/scripts/prebuild.js b/scripts/prebuild.js
+index 17f1d980e62e017d77058627a7a15c4c29f9470c..2681fb91cad6c81410eed1d08db5e911e4bbd910 100644
+--- a/scripts/prebuild.js
++++ b/scripts/prebuild.js
+@@ -24,6 +24,14 @@ if (process.env.npm_config_build_from_source === 'true') {
+   process.exit(1);
+ }
+ 
++// 24hours patch: src/unix/pty.cc 修了耗尽伪终端时的越界关闭。出问题的 pty_posix_spawn 只在 macOS 上编译
++// （Linux 走 forkpty），自带的 macOS 预编译里还是旧代码，所以只有 macOS 改为从源码编译；
++// 编译结果在 build/Release，加载时排在 prebuilds 前面。Linux、Windows 继续用预编译。
++if (process.platform === 'darwin') {
++  console.log('\x1b[33m> Rebuilding from source: 24hours patched src/unix/pty.cc\x1b[0m');
++  process.exit(1);
++}
++
+ // Check whether the correct prebuilt files exist
+ console.log('\x1b[32m> Checking prebuilds...\x1b[0m');
+ if (!fs.existsSync(PREBUILD_DIR)) {
+diff --git a/src/unix/pty.cc b/src/unix/pty.cc
+index 2083367bdbb61e25dce9735a4549b2482830d969..5b03e377e1e040dd3cd96647672c5f190dda91e6 100644
+--- a/src/unix/pty.cc
++++ b/src/unix/pty.cc
+@@ -881,8 +881,10 @@ done:
+     close(slave);
+   }
+ 
+-  for (size_t i = 0; i <= count; i++) {
+-    close(low_fds[i]);
++  // 24hours patch: posix_openpt 三次都失败时 count 为 3，原来的 i <= count 会读越界的 low_fds[3] 并关掉它；
++  // 只关闭数组内成功打开的描述符。
++  for (size_t i = 0; i <= count && i < 3; i++) {
++    if (low_fds[i] >= 0) close(low_fds[i]);
+   }
+ }
+ #endif
