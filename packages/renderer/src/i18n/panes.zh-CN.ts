@@ -15,9 +15,6 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.tabs.ariaLabel': '终端标签分组',
   'panes.tabs.default': '默认',
   'panes.exitFocus': '退出聚焦',
-  'panes.font.decreaseTitle': '缩小终端字号（Cmd/Ctrl+-）',
-  'panes.font.resetTitle': '重置终端字号为 14px（Cmd/Ctrl+0）',
-  'panes.font.increaseTitle': '放大终端字号（Cmd/Ctrl+=）',
   'panes.startAll': '全部启动',
   'panes.stopAll': '全部停止',
   'panes.squad': '团队',
@@ -25,7 +22,7 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
 
   // PanesView — Empty state & Dividers
   'panes.empty.title': '当前工作区暂无终端窗格',
-  'panes.empty.description': '前往「设置与环境」添加交互式 Dev、Review 或 Advisor 窗格。',
+  'panes.empty.description': '前往「设置」添加交互式 Dev、Review 或 Advisor 窗格。',
   'panes.empty.configureSquad': '配置团队',
   'panes.divider.resizeTitle': '拖动或按方向键调整比例 · 双击或按 0 重置',
   'panes.divider.verticalAriaLabel': '调整终端列宽比例',
@@ -67,7 +64,7 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.card.pending.stop': '正在停止…',
   'panes.card.pending.restart': '正在重启…',
   'panes.card.pending.interrupt': '正在中断…',
-  'panes.card.searchTitle': '搜索终端输出（Cmd/Ctrl+F）',
+  'panes.card.searchTitle': '搜索终端输出（{shortcut}）',
   'panes.card.restoreTitle': '还原布局',
   'panes.card.maximizeTitle': '最大化终端',
   'panes.card.paneStopped': '终端已停止',
@@ -90,7 +87,7 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.tab.unseenDoneTitle': '包含未读完成窗格',
 
   // TerminalView — Search bar & scroll overlay
-  'panes.terminal.searchPlaceholder': '搜索终端输出...',
+  'panes.terminal.searchPlaceholder': '搜索终端输出…',
   'panes.terminal.matchCountTitle': '匹配数：{label}',
   'panes.terminal.caseSensitiveTitle': '区分大小写',
   'panes.terminal.prevMatchTitle': '上一个匹配项（Shift+Enter）',
@@ -104,7 +101,6 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.handoff.activity': '动态',
   'panes.handoff.activityTitle': '交接动态',
   'panes.handoff.activityToggleTitle': '查看实时交接动态',
-  'panes.handoff.closeActivityTitle': '关闭动态（Esc）',
   'panes.handoff.activityEmpty':
     '暂无终端交接记录。通过界面或 `24h handoff` 发送的消息会实时显示在此处。',
   'panes.handoff.showingCount': '已显示 {shown} / 共 {total} 条',
@@ -129,7 +125,6 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.changes.tabTaskGate': '本地合并',
   'panes.changes.refreshTitle': '刷新 Git 变更',
   'panes.changes.closeTitle': '关闭伴读栏',
-  'panes.changes.resizeHandleTitle': '拖动调整伴读栏宽度 · 双击重置',
   'panes.changes.loading': '正在检查工作区变更…',
   'panes.changes.loadError': '无法加载 Git 变更。',
   'panes.changes.cleanTitle': '工作区干净',

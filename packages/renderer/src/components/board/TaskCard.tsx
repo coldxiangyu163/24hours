@@ -1,25 +1,27 @@
-import { memo, useState, type DragEvent } from 'react';
+import { memo, useLayoutEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import {
-  AlertCircle,
-  AlertTriangle,
-  Archive,
-  ArrowDown,
-  ArrowRight,
-  ArrowUpRight,
-  Check,
-  CheckCircle2,
-  ClipboardCheck,
-  Compass,
-  GitMerge,
-  GitPullRequest,
-  Loader2,
-  Paperclip,
-  Radar,
-  Send,
-  ShieldCheck,
-  X,
-  XCircle,
-} from 'lucide-react';
+  AdvisorIcon,
+  AlertIcon,
+  ArchiveIcon,
+  ArrowDownIcon,
+  ArrowRightIcon,
+  ArrowUpIcon,
+  AttachmentIcon,
+  CheckIcon,
+  CloseIcon,
+  ErrorIcon,
+  InfoIcon,
+  LoadingIcon,
+  MergeIcon,
+  PatrolIcon,
+  PullRequestIcon,
+  SendIcon,
+  SuccessIcon,
+  TerminalIcon,
+  VerdictIcon,
+  VerifiedIcon,
+  WarningIcon,
+} from '../ui/icons';
 import {
   DEFAULT_REVIEW_MODE,
   getTaskExternalPr,
@@ -38,13 +40,22 @@ import { apiClient } from '../../api/client';
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { isTaskEscalated } from '../../utils/briefing';
 import {
-  formatCompactDuration,
   formatRelativeTime,
   getPaneStatusLabel,
   getPriorityLabel,
-  PANE_STATUS_META,
+  getTaskStatusLabel,
   shortSha,
+  taskStatusGlyph,
+  paneStatusGlyph,
 } from '../../utils/format';
+import { BOARD_MOTION, MOTION_EASE, canAnimate, play } from '../../utils/motion';
+import { Badge, type BadgeTone } from '../ui/badge';
+import { StatusGlyph } from '../ui/status-glyph';
+import { RuntimeDuration } from '../common/RuntimeDuration';
+import { Button } from '../ui/button';
+import { cardClass } from '../ui/card';
+import { Skeleton } from '../ui/skeleton';
+import { Tooltip } from '../ui/tooltip';
 import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
 import { TaskPrBadge } from './TaskPrBadge';
 
@@ -76,6 +87,11 @@ interface TaskCardProps {
   onOpenMergeGate?: (task: Task) => void;
   onJumpToPane?: (paneId: string) => void;
   onInlineMerged?: (task: Task, mergedSha?: string) => void;
+  /** 巡检发现：「已知悉」。传了才显示，和主操作并排 */
+  onAcknowledge?: (task: Task) => void;
+  acknowledging?: boolean;
+  /** 能否拖到别的列；巡检发现在分区里，不拖 */
+  draggable?: boolean;
 }
 
 type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
@@ -117,6 +133,9 @@ export function resolveTaskTargetPane(
       return findRole('dev') ?? panes[0] ?? null;
   }
 }
+
+// 卡片能拖动：静止时是抓手，按下时换成抓取（盖过 cardClass 可点卡片的手形指针）
+const DRAG_CURSOR = 'cursor-grab active:cursor-grabbing';
 
 function getRoleShortLabel(role: PaneRole, t: TranslateFn): string {
   switch (role) {
@@ -251,6 +270,8 @@ export function shouldShowTaskJumpButton(opts: {
   return true;
 }
 
+const PRIORITY_ICON = { urgent: AlertIcon, high: ArrowUpIcon, low: ArrowDownIcon } as const;
+
 function PriorityIndicator({
   priority,
   locale,
@@ -266,45 +287,27 @@ function PriorityIndicator({
   }
 
   const priorityLabel = getPriorityLabel(priority, locale);
-  const priorityTitle = t('board.card.priorityTitle', { priority: priorityLabel });
-
-  if (priority === 'urgent') {
-    return (
-      <span
-        data-testid="task-priority-urgent"
-        title={priorityTitle}
-        className="inline-flex shrink-0 items-center gap-0.5 rounded-sm bg-rose-500/12 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-rose-700 ring-1 ring-inset ring-rose-500/20 dark:bg-rose-400/14 dark:text-rose-300 dark:ring-rose-400/22"
-      >
-        <AlertCircle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-        <span>{priorityLabel}</span>
-      </span>
-    );
-  }
-
-  if (priority === 'high') {
-    return (
-      <span
-        data-testid="task-priority-high"
-        title={priorityTitle}
-        className="inline-flex shrink-0 items-center gap-1 text-[0.65625rem] font-medium leading-none text-amber-700 dark:text-amber-400"
-      >
-        <span className="h-2.5 w-[2px] rounded-full bg-amber-500/90 dark:bg-amber-400/90" aria-hidden="true" />
-        <span>{priorityLabel}</span>
-      </span>
-    );
-  }
-
+  const Icon = PRIORITY_ICON[priority];
+  // 优先级不是状态，不用状态色（D19）：紧急、高、低同一种写法，图标加字，次要文字色
   return (
     <span
-      data-testid="task-priority-low"
-      title={priorityTitle}
-      aria-label={priorityTitle}
-      className="inline-flex shrink-0 items-center gap-0.5 text-[0.625rem] leading-none text-[var(--text-faint)]"
+      data-testid={`task-priority-${priority}`}
+      title={t('board.card.priorityTitle', { priority: priorityLabel })}
+      className="inline-flex shrink-0 items-center gap-0.5 text-12 text-[var(--text-secondary)]"
     >
-      <ArrowDown className="h-2.5 w-2.5 shrink-0 opacity-75" aria-hidden="true" />
+      <Icon className="size-3 shrink-0" aria-hidden="true" />
       <span>{priorityLabel}</span>
     </span>
   );
+}
+
+/** 评审结论的计数写成话：「1 位通过 · 1 位要求修改」，没有的项不写 */
+function verdictCountsLabel(approved: number, changes: number, escalated: number, t: TranslateFn): string {
+  const parts: string[] = [];
+  if (approved > 0) parts.push(t('board.card.verdictApprovedCount', { count: approved }));
+  if (changes > 0) parts.push(t('board.card.verdictChangesCount', { count: changes }));
+  if (escalated > 0) parts.push(t('board.card.verdictEscalatedCount', { count: escalated }));
+  return parts.join(' · ');
 }
 
 function normalizeVerdictSha(headSha?: string): string | undefined {
@@ -327,7 +330,7 @@ export function summarizeLatestRoundVerdicts(
 ): {
   label: string;
   tooltip: string;
-  toneClass: string;
+  tone: BadgeTone;
 } {
   const latestRound = verdicts.reduce((max, v) => Math.max(max, v.round), 0);
   const sameRound = verdicts.filter((v) => v.round === latestRound);
@@ -375,8 +378,7 @@ export function summarizeLatestRoundVerdicts(
     return {
       label: t('board.card.verdictPending', { approved: 0, total: expectedSeats }),
       tooltip: tooltipLines.join('\n'),
-      toneClass:
-        'bg-sky-500/[0.10] text-sky-700 ring-1 ring-inset ring-sky-500/18 dark:bg-sky-400/[0.10] dark:text-sky-300 dark:ring-sky-400/20',
+      tone: 'info',
     };
   }
 
@@ -400,27 +402,14 @@ export function summarizeLatestRoundVerdicts(
     const changesCount = roundVerdicts.filter((v) => v.decision === 'changes_requested').length;
     const escalatedCount = roundVerdicts.filter((v) => v.decision === 'escalated').length;
 
-    let label: string;
-    if (escalatedCount > 0) {
-      const parts: string[] = [];
-      if (approvedCount > 0) parts.push(`${approvedCount}✓`);
-      if (changesCount > 0) parts.push(`${changesCount}✗`);
-      parts.push(`${escalatedCount}!`);
-      label = parts.join(' ');
-    } else if (changesCount > 0) {
-      label = approvedCount > 0 ? `${approvedCount}✓ ${changesCount}✗` : `${changesCount}✗`;
-    } else {
-      label = `✓ ${approvedCount}/${Math.max(1, roundVerdicts.length)}`;
-    }
+    const label =
+      escalatedCount > 0 || changesCount > 0
+        ? verdictCountsLabel(approvedCount, changesCount, escalatedCount, t)
+        : t('board.card.verdictApproved', { approved: approvedCount, total: Math.max(1, roundVerdicts.length) });
 
-    const toneClass =
-      escalatedCount > 0
-        ? 'bg-rose-500/[0.10] text-rose-700 ring-1 ring-inset ring-rose-500/20 dark:bg-rose-400/[0.11] dark:text-rose-300 dark:ring-rose-400/22'
-        : changesCount > 0
-          ? 'bg-amber-500/[0.08] text-amber-800 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-400/[0.09] dark:text-amber-300 dark:ring-amber-400/20'
-          : 'bg-emerald-500/[0.10] text-emerald-700 ring-1 ring-inset ring-emerald-500/18 dark:bg-emerald-400/[0.10] dark:text-emerald-300 dark:ring-emerald-400/20';
+    const tone: BadgeTone = escalatedCount > 0 ? 'danger' : changesCount > 0 ? 'warn' : 'ok';
 
-    return { label, tooltip: tooltipLines.join('\n'), toneClass };
+    return { label, tooltip: tooltipLines.join('\n'), tone };
   }
 
   // Multi-review (`dual_consensus` | `advisor_synthesizes`) with >= 2 review panes:
@@ -447,37 +436,45 @@ export function summarizeLatestRoundVerdicts(
   }
 
   let label: string;
-  let toneClass: string;
+  let tone: BadgeTone;
   if (advisorApproved) {
-    label = seatApprovedCount > 0 ? `✓ ${seatApprovedCount}/${expectedSeats}` : '✓';
-    toneClass =
-      'bg-emerald-500/[0.10] text-emerald-700 ring-1 ring-inset ring-emerald-500/18 dark:bg-emerald-400/[0.10] dark:text-emerald-300 dark:ring-emerald-400/20';
+    label =
+      seatApprovedCount > 0
+        ? t('board.card.verdictApproved', { approved: seatApprovedCount, total: expectedSeats })
+        : t('board.card.verdictAdvisorApproved');
+    tone = 'ok';
   } else if (totalEscalated > 0) {
-    const parts: string[] = [];
-    if (seatApprovedCount > 0) parts.push(`${seatApprovedCount}✓`);
-    if (totalChanges > 0) parts.push(`${totalChanges}✗`);
-    parts.push(`${totalEscalated}!`);
-    label = parts.join(' ');
-    toneClass =
-      'bg-rose-500/[0.10] text-rose-700 ring-1 ring-inset ring-rose-500/20 dark:bg-rose-400/[0.11] dark:text-rose-300 dark:ring-rose-400/22';
+    label = verdictCountsLabel(seatApprovedCount, totalChanges, totalEscalated, t);
+    tone = 'danger';
   } else if (totalChanges > 0) {
-    label = seatApprovedCount > 0 ? `${seatApprovedCount}✓ ${totalChanges}✗` : `${totalChanges}✗`;
-    toneClass =
-      'bg-amber-500/[0.08] text-amber-800 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-400/[0.09] dark:text-amber-300 dark:ring-amber-400/20';
+    label = verdictCountsLabel(seatApprovedCount, totalChanges, 0, t);
+    tone = 'warn';
   } else if (seatApprovedCount < expectedSeats) {
     label = t('board.card.verdictPending', {
       approved: seatApprovedCount,
       total: expectedSeats,
     });
-    toneClass =
-      'bg-sky-500/[0.10] text-sky-700 ring-1 ring-inset ring-sky-500/18 dark:bg-sky-400/[0.10] dark:text-sky-300 dark:ring-sky-400/20';
+    tone = 'info';
   } else {
-    label = `✓ ${seatApprovedCount}/${expectedSeats}`;
-    toneClass =
-      'bg-emerald-500/[0.10] text-emerald-700 ring-1 ring-inset ring-emerald-500/18 dark:bg-emerald-400/[0.10] dark:text-emerald-300 dark:ring-emerald-400/20';
+    label = t('board.card.verdictApproved', { approved: seatApprovedCount, total: expectedSeats });
+    tone = 'ok';
   }
 
-  return { label, tooltip: tooltipLines.join('\n'), toneClass };
+  return { label, tooltip: tooltipLines.join('\n'), tone };
+}
+
+/** 卡片徽标里的结论图标：通过是中性色，要求修改黄、升级红，待评审最淡（只给需要处理的上色） */
+function VerdictToneIcon({ tone }: { tone: BadgeTone }) {
+  switch (tone) {
+    case 'warn':
+      return <WarningIcon aria-hidden="true" className="text-[var(--warn-fg)]" />;
+    case 'danger':
+      return <ErrorIcon aria-hidden="true" className="text-[var(--danger-fg)]" />;
+    case 'ok':
+      return <SuccessIcon aria-hidden="true" className="text-[var(--text-muted)]" />;
+    default:
+      return <InfoIcon aria-hidden="true" className="text-[var(--text-faint)]" />;
+  }
 }
 
 export const TaskCard = memo(function TaskCard({
@@ -508,6 +505,9 @@ export const TaskCard = memo(function TaskCard({
   onOpenMergeGate,
   onJumpToPane,
   onInlineMerged,
+  onAcknowledge,
+  acknowledging = false,
+  draggable = true,
 }: TaskCardProps) {
   const { locale, t } = useI18n();
   const [mergePhase, setMergePhase] = useState<InlineMergePhase>({ kind: 'idle' });
@@ -546,80 +546,20 @@ export const TaskCard = memo(function TaskCard({
     onDragStart?.(task.id);
   };
 
-  // Compact 2-row resolved variant for Done & Archived section
-  if (isDone) {
-    return (
-      <div
-        draggable
-        data-testid={`task-card-${task.id}`}
-        data-task-status={task.status}
-        style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 56px' }}
-        onClick={() => onClick(task.id)}
-        onDragStart={handleDragStart}
-        onDragEnd={() => onDragEnd?.()}
-        className={`group flex w-full min-w-0 cursor-grab flex-col gap-1 overflow-hidden rounded-lg border px-3 py-2 text-left transition-[border-color,background-color,box-shadow] duration-150 select-none active:cursor-grabbing forced-colors:border-[CanvasText] ${
-          isSelected
-            ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/35 forced-colors:border-[Highlight]'
-            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)]'
-        } ${task.archived ? 'opacity-70' : ''} ${
-          isDragging ? 'opacity-50 shadow-lg ring-1 ring-[var(--accent-border)]' : ''
-        }`}
-      >
-        <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-2 gap-y-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {typeof task.seq === 'number' && (
-              <span
-                data-testid={`task-seq-${task.id}`}
-                className="font-mono-code tabular-nums shrink-0 text-[0.65625rem] text-[var(--text-muted)]"
-              >
-                #{task.seq}
-              </span>
-            )}
-            {task.mergedSha && (
-              <span
-                title={t('board.card.mergedAtTitle', { sha: shortSha(task.mergedSha) })}
-                className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 text-[0.625rem] text-[var(--text-muted)]"
-              >
-                <CheckCircle2 className="h-3 w-3 shrink-0 text-sky-500/80" />
-                <span>{shortSha(task.mergedSha)}</span>
-              </span>
-            )}
-            <TaskPrBadge task={task} testId={`task-pr-badge-${task.id}`} compact />
-            {task.source === 'patrol' && (
-              <Radar
-                aria-label={t('board.source.patrol')}
-                className="h-2.5 w-2.5 shrink-0 text-[var(--text-faint)]"
-              />
-            )}
-            {task.archived && (
-              <Archive
-                aria-label={t('board.archived')}
-                className="h-2.5 w-2.5 shrink-0 text-[var(--text-faint)]"
-              />
-            )}
-          </div>
-          <div className="relative ml-auto flex shrink-0 items-center justify-end gap-1">
-            <span
-              className={`tabular-nums whitespace-nowrap text-[0.625rem] text-[var(--text-muted)] transition-opacity duration-150 motion-reduce:transition-none ${
-                actionsMenu
-                  ? 'group-hover:opacity-0 group-focus-within:opacity-0 group-has-[[aria-expanded="true"]]:opacity-0 pointer-coarse:opacity-100'
-                  : ''
-              }`.trim()}
-            >
-              {formatRelativeTime(task.updatedAt, locale)}
-            </span>
-            {actionsMenu}
-          </div>
-        </div>
-
-        <h4 className="text-xs font-medium leading-[1.45] text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]">
-          <button type="button" className="line-clamp-2 w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight]">
-            {task.title}
-          </button>
-        </h4>
-      </div>
-    );
-  }
+  // 状态原地变化时，眉行的状态图形轻跳一下（停留结束后卡片才换列，见 useBoardMotion.ts）
+  const statusGlyphRef = useRef<SVGSVGElement>(null);
+  const lastStatusRef = useRef(task.status);
+  useLayoutEffect(() => {
+    if (lastStatusRef.current === task.status) return;
+    lastStatusRef.current = task.status;
+    const glyph = statusGlyphRef.current;
+    if (glyph && canAnimate(glyph)) {
+      play(glyph, [{ opacity: 0, transform: 'scale(0.6)' }, { opacity: 1, transform: 'none' }], {
+        duration: BOARD_MOTION.popMs,
+        easing: MOTION_EASE,
+      });
+    }
+  }, [task.status]);
 
   const handleStartInlineMerge = async () => {
     if (!workspaceId) {
@@ -664,11 +604,12 @@ export const TaskCard = memo(function TaskCard({
     }
   };
 
-  const showQuickDispatch = !externalPr && task.status === 'inbox' && Boolean(onQuickDispatch);
-  const showQuickReview = !externalPr && task.status === 'active' && Boolean(onQuickReview);
-  const showQuickAdvisor = !externalPr && isReview && escalated && hasAdvisorPane && Boolean(onQuickAdvisor);
-  const showQuickVerdict = !externalPr && isReview && !showQuickAdvisor && Boolean(onQuickVerdict);
-  const showQuickMerge = !externalPr && isReady && Boolean(onOpenMergeGate);
+  // 已完成、已归档的卡片只在离场前短暂停在看板上：不给操作，底部写完成结果；外部 PR 评审卡走评审流程，不给开发流程的快捷操作
+  const showQuickDispatch = !isDone && !externalPr && task.status === 'inbox' && Boolean(onQuickDispatch);
+  const showQuickReview = !isDone && !externalPr && task.status === 'active' && Boolean(onQuickReview);
+  const showQuickAdvisor = !isDone && !externalPr && isReview && escalated && hasAdvisorPane && Boolean(onQuickAdvisor);
+  const showQuickVerdict = !isDone && !externalPr && isReview && !showQuickAdvisor && Boolean(onQuickVerdict);
+  const showQuickMerge = !isDone && !externalPr && isReady && Boolean(onOpenMergeGate);
 
   const showVerdictChip =
     !escalated && Boolean(verdictSummary) && (isReview || isReady || task.reviewRound > 0);
@@ -700,7 +641,19 @@ export const TaskCard = memo(function TaskCard({
   const isConfirmingInlineMerge =
     showQuickMerge && (mergePhase.kind === 'confirming' || mergePhase.kind === 'merging');
 
+  const isPatrolFinding = task.source === 'patrol';
+  const showAcknowledge = !isDone && isPatrolFinding && task.status === 'inbox' && Boolean(onAcknowledge);
+  // 顶条只表示「这张卡在等你」：巡检发现待分拣，或负责的窗格在等输入、被阻塞（D41）
+  const waitingOnYou =
+    !isDone &&
+    ((isPatrolFinding && task.status === 'inbox') ||
+      liveRuntimes.some((rt) => rt.status === 'waiting_input' || rt.status === 'blocked'));
+  // 没有能接手的窗格时不放灰按钮，就地写明原因
+  const dispatchUnavailable = showQuickDispatch && !hasDevPane;
+  const reviewUnavailable = showQuickReview && !hasReviewPane;
+
   const showJumpButton =
+    !isDone &&
     !isConfirmingInlineMerge &&
     shouldShowTaskJumpButton({
       taskStatus: task.status,
@@ -716,6 +669,7 @@ export const TaskCard = memo(function TaskCard({
     });
 
   const showActionFooter =
+    showAcknowledge ||
     showQuickDispatch ||
     showQuickReview ||
     showQuickAdvisor ||
@@ -724,7 +678,7 @@ export const TaskCard = memo(function TaskCard({
     showJumpButton;
 
   const hasPrimarySignals =
-    liveRuntimes.length > 0 ||
+    (!isDone && liveRuntimes.length > 0) ||
     hasReviewOrVerdictChips ||
     verifyFailed ||
     showVerifiedIcon ||
@@ -739,48 +693,77 @@ export const TaskCard = memo(function TaskCard({
         count: attachmentCount,
         names: (task.attachments ?? []).map((a) => a.name).join(', '),
       })}
-      className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-0.5 text-[0.65625rem] text-[var(--text-faint)]"
+      className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-0.5 text-11 text-[var(--text-faint)]"
     >
-      <Paperclip className="h-2.5 w-2.5 shrink-0 opacity-80" aria-hidden="true" />
+      <AttachmentIcon className="size-3 shrink-0" aria-hidden="true" />
       <span>{attachmentCount}</span>
     </span>
   ) : null;
 
-  const routineGhostCtaClass =
-    'inline-flex h-6 min-w-0 max-w-full -ml-1.5 cursor-pointer items-center gap-1.5 rounded-md border border-transparent bg-transparent px-1.5 text-left text-[0.71875rem] font-medium text-[var(--text-muted)] transition-[color,background-color,border-color] duration-150 group-hover:border-[var(--border-subtle)] group-hover:bg-[var(--bg-elevated)]/65 group-hover:text-[var(--text-primary)] group-focus-within:border-[var(--border-subtle)] group-focus-within:bg-[var(--bg-elevated)]/65 group-focus-within:text-[var(--text-primary)] hover:!border-[var(--border-default)] hover:!bg-[var(--bg-hover)]/85 hover:!text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:ml-0 pointer-coarse:min-h-9 pointer-coarse:border-[var(--border-subtle)] pointer-coarse:bg-[var(--bg-elevated)]/60 pointer-coarse:px-2.5 pointer-coarse:text-[var(--text-primary)] forced-colors:border-[ButtonText]';
+  const routineCtaPlacement = 'min-w-0 max-w-full';
+  const quickAdvisorProps = {
+    'data-testid': `task-quick-advisor-${task.id}`,
+    'data-advisor-working': advisorWorking ? 'true' : 'false',
+    title: advisorWorking ? t('board.card.askAdvisorWorkingTitle') : t('board.card.askAdvisorTitle'),
+    onClick: (e: MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      onQuickAdvisor?.(task);
+    },
+  };
 
   return (
     <div
-      draggable
+      draggable={draggable}
       data-testid={`task-card-${task.id}`}
       data-task-status={task.status}
+      data-attention={waitingOnYou || undefined}
+      data-motion-card={task.id}
       style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 108px' }}
       onClick={() => onClick(task.id)}
-      onDragStart={handleDragStart}
-      onDragEnd={() => onDragEnd?.()}
-      className={`group relative flex w-full min-w-0 cursor-grab flex-col gap-2.5 overflow-hidden rounded-[10px] border p-3.5 text-left transition-[border-color,background-color,box-shadow,translate,transform] duration-150 ease-out select-none active:cursor-grabbing hover:-translate-y-[1px] motion-reduce:hover:translate-y-0 forced-colors:border-[CanvasText] ${
-        isSelected
-          ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/40 shadow-[var(--shadow-card-hover)] forced-colors:border-[Highlight]'
-          : isReady
-            ? 'border-emerald-500/28 bg-[var(--bg-surface)] shadow-[inset_0_2px_0_0_rgb(16_185_129/0.48),var(--shadow-card)] hover:border-emerald-500/45 hover:shadow-[inset_0_2px_0_0_rgb(16_185_129/0.68),var(--shadow-card-hover)]'
-            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] hover:border-[var(--border-default)] hover:shadow-[var(--shadow-card-hover)]'
-      } ${isDragging ? 'opacity-50 shadow-lg ring-1 ring-[var(--accent-border)]' : ''}`}
+      onDragStart={draggable ? handleDragStart : undefined}
+      onDragEnd={draggable ? () => onDragEnd?.() : undefined}
+      data-selected={isSelected || undefined}
+      // 卡片不画状态条：状态由眉行的状态图形表达。顶部只在「在等你」时画一道强调色光带（D41）
+      className={cardClass(
+        { density: 'compact', interactive: true, selected: isSelected, attention: waitingOnYou },
+        `group relative flex w-full min-w-0 flex-col gap-2 overflow-hidden select-none ${draggable ? DRAG_CURSOR : ''} ${isDragging ? 'opacity-50' : ''}`,
+      )}
     >
       {/* Zone 1: Quiet Eyebrow */}
       <div className="flex min-h-5 items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {/* 任务状态：和所在列的列头同形状，取状态色；状态一变先在这里原地换形。
+              停留期间卡片还在旧列、列名代表旧状态，所以图形自己给读屏名称 */}
+          <StatusGlyph
+            ref={statusGlyphRef}
+            {...taskStatusGlyph(task.status)}
+            label={getTaskStatusLabel(task.status, locale)}
+            data-testid={`task-status-glyph-${task.id}`}
+          />
           {typeof task.seq === 'number' && (
             <span
               data-testid={`task-seq-${task.id}`}
-              className="font-mono-code tabular-nums shrink-0 text-[0.6875rem] font-medium text-[var(--text-faint)]"
+              className="font-mono-code tabular-nums shrink-0 text-11 font-medium text-[var(--text-faint)]"
             >
               #{task.seq}
             </span>
           )}
+          {isPatrolFinding && (
+            <span
+              data-testid={`task-source-patrol-${task.id}`}
+              className="inline-flex shrink-0 items-center gap-0.5 text-12 text-[var(--text-secondary)]"
+            >
+              <PatrolIcon className="size-3 shrink-0 text-[var(--warn-fg)]" aria-hidden="true" />
+              <span>{t('board.card.sourcePatrol')}</span>
+            </span>
+          )}
           <PriorityIndicator priority={task.priority} locale={locale} t={t} />
           {externalPr ? (
-            <span className="inline-flex min-w-0 items-center gap-1 text-[0.625rem] text-[var(--text-muted)]">
-              <GitPullRequest className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span
+              data-testid={`task-external-pr-${task.id}`}
+              className="inline-flex min-w-0 items-center gap-0.5 text-12 text-[var(--text-secondary)]"
+            >
+              <PullRequestIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
               <span className="truncate">{externalPr.repo}#{externalPr.number}</span>
             </span>
           ) : <TaskPrBadge task={task} testId={`task-pr-badge-${task.id}`} compact />}
@@ -788,13 +771,13 @@ export const TaskCard = memo(function TaskCard({
 
         <div className="relative ml-auto flex shrink-0 items-center justify-end gap-1">
           <span
-            className={`tabular-nums whitespace-nowrap text-[0.65625rem] text-[var(--text-faint)] transition-opacity duration-150 motion-reduce:transition-none ${
+            className={`tabular-nums whitespace-nowrap text-12 text-[var(--text-faint)] transition-opacity duration-150 ${
               actionsMenu
                 ? 'group-hover:opacity-0 group-focus-within:opacity-0 group-has-[[aria-expanded="true"]]:opacity-0 pointer-coarse:opacity-100'
                 : ''
             }`.trim()}
           >
-            {formatRelativeTime(task.updatedAt, locale)}
+            {formatRelativeTime(task.updatedAt, locale, effectiveNowMs)}
           </span>
           {actionsMenu}
         </div>
@@ -802,10 +785,10 @@ export const TaskCard = memo(function TaskCard({
 
       {/* Zone 2: Hero Title + Flush-Aligned Summary (tight 6px intra-group rhythm) */}
       <div className="min-w-0 space-y-1.5">
-        <h4 className="text-[0.875rem] font-medium leading-[1.5] text-[var(--text-primary)]">
+        <h4 className="text-14 font-medium text-[var(--text-primary)]">
           <button
             type="button"
-            className="block w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere] transition-colors group-hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)] forced-colors:focus-visible:outline-[Highlight]"
+            className="focus-ring block w-full cursor-pointer rounded-sm text-left [overflow-wrap:anywhere]"
           >
             {task.title}
           </button>
@@ -814,18 +797,18 @@ export const TaskCard = memo(function TaskCard({
         {trimmedConclusion ? (
           <p
             data-testid="task-card-conclusion"
-            className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[0.75rem] leading-[1.6] text-[var(--text-secondary)]"
+            className="line-clamp-2 break-words [overflow-wrap:anywhere] text-12 text-[var(--text-secondary)]"
           >
             {escalated && (
-              <AlertTriangle
+              <WarningIcon
                 aria-hidden="true"
-                className="mr-1 inline-block h-3 w-3 align-[-2px] text-rose-500/75 dark:text-rose-400/75"
+                className="mr-1 inline-block size-3 align-[-2px] text-[var(--danger-fg)]"
               />
             )}
             {!escalated && isReady && (
-              <CheckCircle2
+              <SuccessIcon
                 aria-hidden="true"
-                className="mr-1 inline-block h-3 w-3 align-[-2px] text-emerald-600 dark:text-emerald-400"
+                className="mr-1 inline-block size-3 align-[-2px] text-[var(--ok-fg)]"
               />
             )}
             {trimmedConclusion}
@@ -834,13 +817,34 @@ export const TaskCard = memo(function TaskCard({
           showDistinctDescription && (
             <p
               data-testid="task-card-description"
-              className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[0.75rem] leading-[1.6] text-[var(--text-muted)]"
+              className="line-clamp-2 break-words [overflow-wrap:anywhere] text-12 text-[var(--text-muted)]"
             >
               {trimmedDescription}
             </p>
           )
         )}
       </div>
+
+      {/* 离场前的完成结果：已合并写提交，已归档写归档 */}
+      {isDone && (
+        <div
+          data-testid={`task-card-settled-${task.id}`}
+          className="flex min-w-0 items-center gap-1.5 text-12 font-medium text-[var(--text-secondary)]"
+        >
+          {task.status === 'done' ? (
+            <StatusGlyph {...taskStatusGlyph('done')} size="sm" />
+          ) : (
+            <ArchiveIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+          )}
+          <span className="truncate tabular-nums">
+            {task.mergedSha
+              ? t('board.card.mergedAtTitle', { sha: shortSha(task.mergedSha) })
+              : task.status === 'done'
+                ? getTaskStatusLabel('done', locale)
+                : t('board.archived')}
+          </span>
+        </div>
+      )}
 
       {/* Zone 3: Unified Signal & Action Area (zero border-t hard rule) */}
       {(showSignalRow || showActionFooter) && (
@@ -853,129 +857,108 @@ export const TaskCard = memo(function TaskCard({
                   className="inline-flex min-w-0 flex-wrap items-center gap-1.5"
                 >
                   {liveRuntimes.map((rt) => {
-                    const statusMeta = PANE_STATUS_META[rt.status] ?? PANE_STATUS_META.exited;
                     const statusLabel = getPaneStatusLabel(rt.status, locale);
-                    const duration =
+                    // 工作中、等待输入、已阻塞显示持续时长，从 0s 起每秒走字；悬停提示只写状态，时长每秒在变，看胶囊里的
+                    const durationSince =
                       rt.status === 'working' ||
                       rt.status === 'waiting_input' ||
                       rt.status === 'blocked'
-                        ? formatCompactDuration(paneStatusSince[rt.paneId], effectiveNowMs)
-                        : null;
+                        ? paneStatusSince[rt.paneId]
+                        : undefined;
                     const detail = rt.statusDetail?.trim() || '';
-                    const statusText = duration ? `${statusLabel} ${duration}` : statusLabel;
                     const tooltip = detail
                       ? t('board.card.paneRuntimeDetailTitle', {
                           name: rt.name,
-                          status: statusText,
+                          status: statusLabel,
                           detail,
                         })
-                      : t('board.card.paneRuntimeTitle', { name: rt.name, status: statusText });
-                    const pillToneClass =
-                      rt.status === 'blocked'
-                        ? 'bg-rose-500/[0.09] text-rose-700/90 ring-1 ring-inset ring-rose-500/20 dark:bg-rose-400/[0.09] dark:text-rose-300/90 dark:ring-rose-400/20'
-                        : rt.status === 'waiting_input'
-                          ? 'bg-amber-500/[0.08] text-amber-800/90 ring-1 ring-inset ring-amber-500/18 dark:bg-amber-400/[0.08] dark:text-amber-300/90 dark:ring-amber-400/18'
-                          : rt.status === 'exited'
-                            ? 'bg-[var(--bg-elevated)]/55 text-[var(--text-muted)] ring-1 ring-inset ring-[var(--border-subtle)]'
-                            : 'bg-[var(--bg-elevated)]/70 text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-subtle)] hover:bg-[var(--bg-hover)]/80 hover:text-[var(--text-primary)]';
-
-                    const content = (
+                      : t('board.card.paneRuntimeTitle', { name: rt.name, status: statusLabel });
+                    const pillContent = (
                       <>
-                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} aria-hidden="true" />
-                        <span className="max-w-20 truncate font-medium">{rt.name}</span>
+                        <StatusGlyph {...paneStatusGlyph(rt.status)} size="sm" />
+                        <span className="max-w-20 truncate">{rt.name}</span>
                         <span aria-hidden="true" className="opacity-45">·</span>
                         <span className="whitespace-nowrap">{statusLabel}</span>
-                        {duration && (
-                          <span
-                            data-testid={`task-pane-runtime-duration-${task.id}-${rt.paneId}`}
-                            className="font-mono-code tabular-nums opacity-80"
-                          >
-                            {duration}
-                          </span>
-                        )}
+                        <RuntimeDuration
+                          since={durationSince}
+                          data-testid={`task-pane-runtime-duration-${task.id}-${rt.paneId}`}
+                          className="opacity-80"
+                        />
                       </>
                     );
+                    // 胶囊保持中性，状态只由状态图形的颜色和文字表达：一排都在运行时不至于满眼状态色
+                    const pillProps = {
+                      'data-testid': `task-pane-runtime-${task.id}-${rt.paneId}`,
+                      'data-pane-status': rt.status,
+                      title: tooltip,
+                      className: 'max-w-full',
+                    };
 
                     return onJumpToPane ? (
-                      <button
+                      <Badge
                         key={rt.paneId}
-                        type="button"
-                        data-testid={`task-pane-runtime-${task.id}-${rt.paneId}`}
-                        data-pane-status={rt.status}
-                        title={tooltip}
+                        as="button"
+                        {...pillProps}
                         onClick={(e) => {
                           e.stopPropagation();
                           onJumpToPane(rt.paneId);
                         }}
-                        className={`focus-ring inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.65625rem] leading-tight transition hover:brightness-95 dark:hover:brightness-110 forced-colors:border forced-colors:border-[ButtonText] ${pillToneClass}`}
                       >
-                        {content}
-                      </button>
+                        {pillContent}
+                      </Badge>
                     ) : (
-                      <span
-                        key={rt.paneId}
-                        data-testid={`task-pane-runtime-${task.id}-${rt.paneId}`}
-                        data-pane-status={rt.status}
-                        title={tooltip}
-                        className={`inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.65625rem] leading-tight ${pillToneClass}`}
-                      >
-                        {content}
-                      </span>
+                      <Badge key={rt.paneId} {...pillProps}>
+                        {pillContent}
+                      </Badge>
                     );
                   })}
                 </div>
               )}
 
               {escalated ? (
-                <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded-md bg-rose-500/[0.08] px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-700/90 ring-1 ring-inset ring-rose-500/18 dark:bg-rose-400/[0.09] dark:text-rose-300/90 dark:ring-rose-400/18">
-                  <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                <Badge>
+                  <WarningIcon aria-hidden="true" className="text-[var(--danger-fg)]" />
                   <span>
                     {t('board.card.escalatedRound', {
                       round: task.reviewRound,
                       max: task.maxReviewRounds,
                     })}
                   </span>
-                </span>
+                </Badge>
               ) : showVerdictChip && verdictSummary ? (
-                <span
-                  data-testid="task-card-verdicts"
-                  title={verdictSummary.tooltip}
-                  className={`font-mono-code tabular-nums inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[0.65625rem] font-medium leading-tight ${verdictSummary.toneClass}`}
-                >
-                  {verdictSummary.label}
-                </span>
+                <Badge data-testid="task-card-verdicts" data-verdict-tone={verdictSummary.tone} title={verdictSummary.tooltip}>
+                  <VerdictToneIcon tone={verdictSummary.tone} />
+                  <span>{verdictSummary.label}</span>
+                </Badge>
               ) : (
                 showReviewRoundFallback && (
-                  <span className="font-mono-code tabular-nums inline-flex shrink-0 items-center rounded-md bg-amber-500/[0.08] px-1.5 py-0.5 text-[0.65625rem] font-medium leading-tight text-amber-800 ring-1 ring-inset ring-amber-500/20 dark:bg-amber-400/[0.09] dark:text-amber-300 dark:ring-amber-400/20">
+                  <Badge>
                     R{task.reviewRound}/{task.maxReviewRounds}
-                  </span>
+                  </Badge>
                 )
               )}
 
               {verifyFailed && (
-                <span
-                  title={t('board.card.verifyFailedTitle')}
-                  aria-label={t('board.card.verifyFailedAria')}
-                  className="inline-flex shrink-0 items-center text-rose-600 dark:text-rose-400"
-                >
-                  <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                </span>
+                <Badge data-testid={`task-card-verify-failed-${task.id}`} title={t('board.card.verifyFailedTitle')}>
+                  <ErrorIcon aria-hidden="true" className="text-[var(--danger-fg)]" />
+                  <span>{t('board.card.verifyFailedAria')}</span>
+                </Badge>
               )}
 
               {showVerifiedIcon && (
-                <span
+                <Badge
+                  data-testid={`task-card-verified-${task.id}`}
                   title={t('board.card.verifiedAtTitle', { sha: shortSha(task.verifiedSha) })}
-                  aria-label={t('board.card.verifiedAria')}
-                  className="inline-flex shrink-0 items-center text-emerald-600 dark:text-emerald-400"
                 >
-                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                </span>
+                  <VerifiedIcon aria-hidden="true" className="text-[var(--text-muted)]" />
+                  <span>{t('board.card.verifiedAria')}</span>
+                </Badge>
               )}
 
               {!inlineAttachmentsInFooter && attachmentIndicator}
 
               {visibleLabels.map((label) => (
-                <span key={label} className="truncate text-[0.65625rem] text-[var(--text-faint)]">
+                <span key={label} className="truncate text-12 text-[var(--text-faint)]">
                   #{label}
                 </span>
               ))}
@@ -985,103 +968,120 @@ export const TaskCard = memo(function TaskCard({
           {showActionFooter && (
             <div className="flex flex-nowrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 items-center gap-1">
-                {showQuickDispatch && (
-                  <button
-                    type="button"
+                {dispatchUnavailable && (
+                  <span
+                    data-testid={`task-quick-dispatch-unavailable-${task.id}`}
+                    className="inline-flex min-w-0 items-center gap-1 text-12 text-[var(--text-faint)]"
+                  >
+                    <InfoIcon aria-hidden="true" className="size-3 shrink-0" />
+                    <span className="truncate">{t('board.card.noDevPane')}</span>
+                  </span>
+                )}
+
+                {showQuickDispatch && !dispatchUnavailable && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     data-testid={`task-quick-dispatch-${task.id}`}
-                    disabled={!hasDevPane || handoffPending}
+                    disabled={handoffPending}
                     aria-busy={handoffPending}
-                    title={
-                      hasDevPane
-                        ? t('board.card.dispatchTitle', { name: dispatchTargetName ?? 'Dev' })
-                        : t('board.card.noDevPane')
-                    }
+                    title={t('board.card.dispatchTitle', { name: dispatchTargetName ?? 'Dev' })}
                     onClick={(e) => {
                       e.stopPropagation();
                       onQuickDispatch?.(task);
                     }}
-                    className={routineGhostCtaClass}
+                    className={routineCtaPlacement}
                   >
-                    <Send className="h-3 w-3 shrink-0 text-[var(--accent-fg)]/85" aria-hidden="true" />
+                    <SendIcon aria-hidden="true" />
                     <span className="truncate">
                       {handoffPending
                         ? t('board.card.handoffPending')
                         : dispatchTargetName ? t('board.card.dispatchTo', { name: dispatchTargetName }) : t('board.card.dispatch')}
                     </span>
-                  </button>
+                  </Button>
                 )}
 
-                {showQuickReview && (
-                  <button
-                    type="button"
+                {reviewUnavailable && (
+                  <span
+                    data-testid={`task-quick-review-unavailable-${task.id}`}
+                    className="inline-flex min-w-0 items-center gap-1 text-12 text-[var(--text-faint)]"
+                  >
+                    <InfoIcon aria-hidden="true" className="size-3 shrink-0" />
+                    <span className="truncate">{t('board.card.noReviewPane')}</span>
+                  </span>
+                )}
+
+                {showQuickReview && !reviewUnavailable && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     data-testid={`task-quick-review-${task.id}`}
-                    disabled={!hasReviewPane || handoffPending}
+                    disabled={handoffPending}
                     aria-busy={handoffPending}
-                    title={
-                      hasReviewPane ? t('board.card.reviewTitle') : t('board.card.noReviewPane')
-                    }
+                    title={t('board.card.reviewTitle')}
                     onClick={(e) => {
                       e.stopPropagation();
                       onQuickReview?.(task);
                     }}
-                    className={routineGhostCtaClass}
+                    className={routineCtaPlacement}
                   >
-                    <ArrowRight className="h-3 w-3 shrink-0 text-amber-600/85 dark:text-amber-400/85" aria-hidden="true" />
+                    <ArrowRightIcon aria-hidden="true" />
                     <span className="truncate">{t(handoffPending ? 'board.card.handoffPending' : 'board.card.sendToReview')}</span>
-                  </button>
+                  </Button>
+                )}
+
+                {showAcknowledge && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid={`task-ack-patrol-${task.id}`}
+                    disabled={acknowledging}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAcknowledge?.(task);
+                    }}
+                    className={routineCtaPlacement}
+                  >
+                    <span className="truncate">{t('board.patrol.ackOne')}</span>
+                  </Button>
                 )}
 
                 {showQuickAdvisor && (
-                  <button
-                    type="button"
-                    data-testid={`task-quick-advisor-${task.id}`}
-                    data-advisor-working={advisorWorking ? 'true' : 'false'}
-                    title={
-                      advisorWorking
-                        ? t('board.card.askAdvisorWorkingTitle')
-                        : t('board.card.askAdvisorTitle')
-                    }
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onQuickAdvisor?.(task);
-                    }}
-                    className={
-                      advisorWorking
-                        ? routineGhostCtaClass
-                        : 'inline-flex h-6.5 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-rose-500/25 bg-rose-500/[0.08] px-2.5 text-left text-[0.71875rem] font-medium text-rose-700 transition-[background-color,border-color,color] hover:border-rose-500/40 hover:bg-rose-500/[0.14] dark:border-rose-400/25 dark:bg-rose-400/[0.09] dark:text-rose-300 dark:hover:bg-rose-400/[0.16] forced-colors:border-[ButtonText]'
-                    }
+                  // 顾问空闲时，请示升级任务是这张卡上的强调操作；顾问正忙时降为 secondary。升级状态由上方的 danger 徽标表达
+                  <Button
+                    variant={advisorWorking ? 'secondary' : 'tinted'}
+                    size="sm"
+                    className={routineCtaPlacement}
+                    {...quickAdvisorProps}
                   >
-                    <Compass
-                      className={`h-3 w-3 shrink-0 ${
-                        advisorWorking ? 'text-[var(--text-muted)]' : ''
-                      }`}
-                      aria-hidden="true"
-                    />
+                    <AdvisorIcon aria-hidden="true" />
                     <span className="truncate">{t('board.card.askAdvisor')}</span>
-                  </button>
+                  </Button>
                 )}
 
                 {showQuickVerdict && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     data-testid={`task-quick-verdict-${task.id}`}
                     title={t('board.card.recordVerdictTitle')}
                     onClick={(e) => {
                       e.stopPropagation();
                       onQuickVerdict?.(task);
                     }}
-                    className={routineGhostCtaClass}
+                    className={routineCtaPlacement}
                   >
-                    <ClipboardCheck className="h-3 w-3 shrink-0 text-amber-600/85 dark:text-amber-400/85" aria-hidden="true" />
+                    <VerdictIcon aria-hidden="true" />
                     <span className="truncate">{t('board.card.recordVerdict')}</span>
-                  </button>
+                  </Button>
                 )}
 
                 {showQuickMerge &&
                   (mergePhase.kind === 'confirming' || mergePhase.kind === 'merging' ? (
                     <div className="flex w-full min-w-0 flex-wrap items-center gap-1">
-                      <button
-                        type="button"
+                      <Button
+                        variant="tinted"
+                        size="sm"
                         data-testid={`task-confirm-merge-${task.id}`}
                         disabled={mergePhase.kind === 'merging'}
                         title={mergePhase.preview.recommendedCommitMessage || undefined}
@@ -1089,12 +1089,12 @@ export const TaskCard = memo(function TaskCard({
                           e.stopPropagation();
                           void handleConfirmInlineMerge(mergePhase.preview);
                         }}
-                        className="inline-flex min-h-6.5 max-w-full cursor-pointer items-center gap-1 rounded-md bg-[var(--accent)] px-2 py-0.5 text-left text-[0.6875rem] font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:opacity-60 forced-colors:border forced-colors:border-[ButtonText]"
+                        className="max-w-full"
                       >
                         {mergePhase.kind === 'merging' ? (
-                          <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" aria-hidden="true" />
+                          <LoadingIcon className="animate-spin" aria-hidden="true" />
                         ) : (
-                          <Check className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                          <CheckIcon aria-hidden="true" />
                         )}
                         <span className="tabular-nums whitespace-nowrap">
                           {mergePhase.kind === 'merging'
@@ -1103,25 +1103,29 @@ export const TaskCard = memo(function TaskCard({
                                 sha: shortSha(mergePhase.preview.headSha),
                               })}
                         </span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`task-cancel-merge-${task.id}`}
-                        disabled={mergePhase.kind === 'merging'}
-                        title={t('common.cancel')}
-                        aria-label={t('common.cancel')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setMergePhase({ kind: 'idle' });
-                        }}
-                        className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        <X className="h-3 w-3" aria-hidden="true" />
-                      </button>
+                      </Button>
+                      <Tooltip content={t('common.cancel')}>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          iconOnly
+                          data-testid={`task-cancel-merge-${task.id}`}
+                          disabled={mergePhase.kind === 'merging'}
+                          aria-label={t('common.cancel')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMergePhase({ kind: 'idle' });
+                          }}
+                        >
+                          <CloseIcon aria-hidden="true" />
+                        </Button>
+                      </Tooltip>
                     </div>
                   ) : (
-                    <button
-                      type="button"
+                    // 待合并卡片的主操作，用 tinted；确认阶段换成上面的「确认合并」，同一时刻只有一个
+                    <Button
+                      variant="tinted"
+                      size="sm"
                       data-testid={`task-quick-merge-${task.id}`}
                       disabled={mergePhase.kind === 'checking'}
                       title={t('board.card.mergeGate')}
@@ -1129,19 +1133,19 @@ export const TaskCard = memo(function TaskCard({
                         e.stopPropagation();
                         void handleStartInlineMerge();
                       }}
-                      className="inline-flex h-6.5 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 text-left text-[0.71875rem] font-medium text-emerald-700 transition-[background-color,border-color,color] hover:border-emerald-500/50 hover:bg-emerald-500/20 disabled:opacity-60 dark:border-emerald-400/30 dark:bg-emerald-400/12 dark:text-emerald-300 dark:hover:bg-emerald-400/20 forced-colors:border-[ButtonText]"
+                      className={routineCtaPlacement}
                     >
                       {mergePhase.kind === 'checking' ? (
-                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+                        <LoadingIcon className="animate-spin" aria-hidden="true" />
                       ) : (
-                        <GitMerge className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <MergeIcon aria-hidden="true" />
                       )}
                       <span className="truncate">
                         {mergePhase.kind === 'checking'
                           ? t('board.card.mergeChecking')
                           : t('board.card.mergeMain', { branch: defaultBranch })}
                       </span>
-                    </button>
+                    </Button>
                   ))}
               </div>
 
@@ -1149,20 +1153,24 @@ export const TaskCard = memo(function TaskCard({
                 <div className="ml-auto flex shrink-0 items-center gap-2">
                   {inlineAttachmentsInFooter && attachmentIndicator}
                   {showJumpButton && targetPane && jumpButtonLabel && onJumpToPane && (
-                    <button
-                      type="button"
-                      data-testid={`task-jump-pane-${task.id}`}
-                      data-assigned={assignedPane ? 'true' : 'false'}
-                      title={jumpButtonTitle}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onJumpToPane(targetPane.id);
-                      }}
-                      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 text-[0.65625rem] font-medium text-[var(--text-faint)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] group-hover:text-[var(--text-muted)]"
-                    >
-                      <span>{jumpButtonLabel}</span>
-                      <ArrowUpRight className="h-2.5 w-2.5 shrink-0 opacity-75" aria-hidden="true" />
-                    </button>
+                    // 打开终端是次要入口，收成右下的图标按钮；窗格名写在提示和读屏名称里
+                    <Tooltip content={jumpButtonTitle}>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        iconOnly
+                        data-testid={`task-jump-pane-${task.id}`}
+                        data-assigned={assignedPane ? 'true' : 'false'}
+                        data-pane-id={targetPane.id}
+                        aria-label={jumpButtonTitle}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onJumpToPane(targetPane.id);
+                        }}
+                      >
+                        <TerminalIcon aria-hidden="true" />
+                      </Button>
+                    </Tooltip>
                   )}
                 </div>
               )}
@@ -1173,3 +1181,25 @@ export const TaskCard = memo(function TaskCard({
     </div>
   );
 });
+
+const SKELETON_TITLE_WIDTHS = ['88%', '72%', '80%'] as const;
+
+/** 加载中的任务卡：和 TaskCard 同版式（眉行、标题、说明、底部按钮），加载完换成真卡时版面不跳。 */
+export function TaskCardSkeleton({ index }: { index: number }) {
+  return (
+    <div className={cardClass({ density: 'compact' }, 'flex flex-col gap-2')}>
+      <div className="flex h-5 items-center gap-1.5">
+        <Skeleton width="0.8125rem" height="0.8125rem" radius={9999} />
+        <Skeleton width={24} height={8} />
+        <Skeleton width={40} height={8} className="ml-auto" />
+      </div>
+      <div className="flex h-5 items-center">
+        <Skeleton width={SKELETON_TITLE_WIDTHS[index % SKELETON_TITLE_WIDTHS.length]} height={10} />
+      </div>
+      <div className="flex h-4 items-center">
+        <Skeleton width="56%" height={8} />
+      </div>
+      <Skeleton width={96} height={24} radius={6} />
+    </div>
+  );
+}

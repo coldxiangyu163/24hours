@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type DragEvent } from 'react';
-import { ArrowDown, ChevronDown, ChevronUp, FileUp, X } from 'lucide-react';
+import {
+  ArrowDownIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  CloseIcon,
+  FileUploadIcon,
+} from '../ui/icons';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
@@ -16,7 +22,6 @@ import {
 import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import {
-  DEFAULT_TERMINAL_FONT_SIZE,
   DEFAULT_TERMINAL_FONT_WEIGHT,
   DEFAULT_TERMINAL_LINE_HEIGHT,
   DEFAULT_TERMINAL_MIN_CONTRAST,
@@ -26,6 +31,11 @@ import {
   type TerminalRendererMode,
 } from '../../store/appStore';
 import { webglContextPool } from './webglPool';
+import { Button } from '../ui/button';
+import { Input } from '../ui/input';
+import { ToggleButton } from '../ui/toggle-button';
+import { Tooltip } from '../ui/tooltip';
+import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
 import { getSearchDecorations, getThemePreset } from '../../theme/presets';
 import { copyToClipboard } from '../../utils/format';
 import {
@@ -844,7 +854,7 @@ export function TerminalView({
 
   const { t } = useI18n();
   const themePreset = useAppStore((s) => s.themePreset);
-  const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE);
+  const terminalFontSize = useAppStore((s) => s.terminalFontSize ?? DEFAULT_UI_FONT_SIZE);
   const terminalFontFamily = useAppStore((s) => s.terminalFontFamily ?? DEFAULT_TERMINAL_FONT_NAME);
   const terminalLineHeight = useAppStore(
     (s) => s.terminalLineHeight ?? DEFAULT_TERMINAL_LINE_HEIGHT,
@@ -1112,7 +1122,7 @@ export function TerminalView({
     );
     const term = new Terminal({
       fontFamily: initialTerminalFontCss,
-      fontSize: initialState.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE,
+      fontSize: initialState.terminalFontSize ?? DEFAULT_UI_FONT_SIZE,
       fontWeight: initialFontWeights.fontWeight,
       fontWeightBold: initialFontWeights.fontWeightBold,
       drawBoldTextInBrightColors: false,
@@ -2689,7 +2699,7 @@ export function TerminalView({
     );
     const descriptor = resolveTerminalFontLoadDescriptor(
       terminalFontFamily,
-      state.terminalFontSize ?? DEFAULT_TERMINAL_FONT_SIZE,
+      state.terminalFontSize ?? DEFAULT_UI_FONT_SIZE,
       fontWeight,
     );
     void Promise.resolve(fonts.load(descriptor))
@@ -2947,8 +2957,8 @@ export function TerminalView({
           aria-live="polite"
           className="pointer-events-none absolute inset-1.5 z-20 flex items-center justify-center rounded-md border border-dashed border-[var(--accent)] bg-[var(--bg-app)]/80 backdrop-blur-[1px]"
         >
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--bg-surface)]/95 px-3 py-1 text-xs font-medium text-[var(--accent-fg)] shadow-sm">
-            <FileUp className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] bg-[var(--bg-surface)]/95 px-3 py-1 text-12 font-medium text-[var(--accent-fg)] shadow-[var(--shadow-card)]">
+            <FileUploadIcon className="size-3.5 shrink-0" aria-hidden="true" />
             <span>{t('panes.terminal.dropHint')}</span>
           </span>
         </div>
@@ -2965,10 +2975,11 @@ export function TerminalView({
             event.stopPropagation();
             closeSearch();
           }}
-          className="absolute top-2 right-2 z-20 flex max-h-[calc(100%-1rem)] w-max max-w-[calc(100%-1rem)] flex-wrap items-center gap-1 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2 py-1 shadow-lg backdrop-blur-xs @max-[9rem]/terminal:inset-x-0.5 @max-[9rem]/terminal:w-auto @max-[9rem]/terminal:max-w-none @max-[9rem]/terminal:px-0.5"
+          // --shadow-pop 自带 1px 描边，不另写 border；高对比度模式去掉阴影后补系统色边框
+          className="absolute top-2 right-2 z-20 flex max-h-[calc(100%-1rem)] w-max max-w-[calc(100%-1rem)] flex-wrap items-center gap-1 overflow-y-auto rounded-lg bg-[var(--bg-surface)]/95 px-2 py-1 shadow-[var(--shadow-pop)] backdrop-blur-xs forced-colors:border forced-colors:border-[CanvasText] @max-[9rem]/terminal:inset-x-0.5 @max-[9rem]/terminal:w-auto @max-[9rem]/terminal:max-w-none @max-[9rem]/terminal:px-0.5"
         >
           <div className="flex min-w-[min(5rem,100%)] flex-1 basis-28 items-center sm:basis-36 @max-[9rem]/terminal:basis-full">
-            <input
+            <Input
               ref={searchInputRef}
               type="text"
               data-testid="terminal-search-input"
@@ -2993,7 +3004,7 @@ export function TerminalView({
               }}
               placeholder={t('panes.terminal.searchPlaceholder')}
               aria-label={t('panes.terminal.searchPlaceholder')}
-              className="min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-0.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)] focus:outline-none @max-[9rem]/terminal:px-1"
+              className="flex-1"
             />
           </div>
 
@@ -3002,73 +3013,78 @@ export function TerminalView({
               <span
                 data-testid="terminal-search-count"
                 title={t('panes.terminal.matchCountTitle', { label: matchLabel })}
-                className="font-mono-code tabular-nums max-w-full shrink-0 truncate px-1 text-[0.625rem] text-[var(--text-muted)] @max-[9rem]/terminal:px-0.5"
+                className="font-mono-code tabular-nums max-w-full shrink-0 truncate px-1 text-11 text-[var(--text-muted)] @max-[9rem]/terminal:px-0.5"
               >
                 {matchLabel}
               </span>
             )}
-            <button
-              type="button"
-              data-testid="terminal-search-case"
-              aria-pressed={caseSensitive}
-              onClick={() => {
-                const nextCase = !caseSensitive;
-                setCaseSensitive(nextCase);
-                if (searchQuery) {
-                  // The addon caches decorated matches by query text.
-                  searchAddonRef.current?.clearDecorations();
-                  runSearch('next', searchQuery, nextCase, false);
-                }
-              }}
-              className={`font-mono-code shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] font-semibold transition ${
-                caseSensitive
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)] ring-1 ring-[var(--accent-border)]'
-                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-              }`}
-              title={t('panes.terminal.caseSensitiveTitle')}
-            >
-              Aa
-            </button>
+            <Tooltip content={t('panes.terminal.caseSensitiveTitle')}>
+              <ToggleButton
+                size="sm"
+                iconOnly
+                pressed={caseSensitive}
+                data-testid="terminal-search-case"
+                aria-label={t('panes.terminal.caseSensitiveTitle')}
+                onClick={() => {
+                  const nextCase = !caseSensitive;
+                  setCaseSensitive(nextCase);
+                  if (searchQuery) {
+                    // The addon caches decorated matches by query text.
+                    searchAddonRef.current?.clearDecorations();
+                    runSearch('next', searchQuery, nextCase, false);
+                  }
+                }}
+                className="font-mono-code"
+              >
+                Aa
+              </ToggleButton>
+            </Tooltip>
 
-            <button
-              type="button"
-              data-testid="terminal-search-prev"
-              disabled={!searchQuery}
-              onClick={() => runSearch('prev')}
-              className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-              title={t('panes.terminal.prevMatchTitle')}
-            >
-              <ChevronUp className="size-3.5 shrink-0" />
-            </button>
+            <Tooltip content={t('panes.terminal.prevMatchTitle')}>
+              <Button
+                size="sm"
+                iconOnly
+                data-testid="terminal-search-prev"
+                aria-label={t('panes.terminal.prevMatchTitle')}
+                disabled={!searchQuery}
+                onClick={() => runSearch('prev')}
+              >
+                <ChevronUpIcon aria-hidden="true" />
+              </Button>
+            </Tooltip>
 
-            <button
-              type="button"
-              data-testid="terminal-search-next"
-              disabled={!searchQuery}
-              onClick={() => runSearch('next')}
-              className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-              title={t('panes.terminal.nextMatchTitle')}
-            >
-              <ChevronDown className="size-3.5 shrink-0" />
-            </button>
+            <Tooltip content={t('panes.terminal.nextMatchTitle')}>
+              <Button
+                size="sm"
+                iconOnly
+                data-testid="terminal-search-next"
+                aria-label={t('panes.terminal.nextMatchTitle')}
+                disabled={!searchQuery}
+                onClick={() => runSearch('next')}
+              >
+                <ChevronDownIcon aria-hidden="true" />
+              </Button>
+            </Tooltip>
 
-            <button
-              type="button"
-              data-testid="terminal-search-close"
-              onClick={closeSearch}
-              className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              title={t('panes.terminal.closeSearchTitle')}
-            >
-              <X className="size-3.5 shrink-0" />
-            </button>
+            <Tooltip content={t('panes.terminal.closeSearchTitle')}>
+              <Button
+                size="sm"
+                iconOnly
+                data-testid="terminal-search-close"
+                aria-label={t('panes.terminal.closeSearchTitle')}
+                onClick={closeSearch}
+              >
+                <CloseIcon aria-hidden="true" />
+              </Button>
+            </Tooltip>
           </div>
         </div>
       )}
 
       {/* Jump to Bottom Floating Pill */}
       {scrolledUp && (
-        <button
-          type="button"
+        <Button
+          size="sm"
           data-testid="terminal-jump-bottom"
           onClick={(e) => {
             e.stopPropagation();
@@ -3104,12 +3120,12 @@ export function TerminalView({
             setScrolledUp(false);
             safeFocusTerminal();
           }}
-          className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-primary)] shadow-md backdrop-blur-xs transition hover:border-[var(--accent-border)] hover:bg-[var(--bg-elevated)] hover:text-[var(--accent-fg)]"
+          className="absolute right-3 bottom-3 z-10"
           title={t('panes.terminal.jumpBottomTitle')}
         >
-          <ArrowDown className="h-3 w-3 text-[var(--accent-fg)]" />
+          <ArrowDownIcon aria-hidden="true" />
           <span>{t('panes.terminal.jumpBottom')}</span>
-        </button>
+        </Button>
       )}
     </div>
   );

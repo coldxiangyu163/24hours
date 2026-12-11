@@ -1,6 +1,6 @@
 import { MIN_PTY_DIMENSION } from '@24hours/shared';
 import type { PaneLayoutMode } from '../../store/appStore';
-import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
+import { UI_DESIGN_FONT_SIZE } from '../../utils/uiFontSize';
 
 export const DEFAULT_PANE_TAB = 'Default' as const;
 export const COMPANION_OVERLAY_QUERY = '(width < 80rem)';
@@ -128,15 +128,20 @@ export function clampRatio(
   return Math.min(hi, Math.max(lo, value));
 }
 
+// 默认终端字体 JetBrains Mono 的行框是 1.32em（ascender − descender）。xterm 每行高约为
+// 字号 × 行框 × 行高倍数（14px、行高 1.0 实测 18px）；换了别的字体只是估算，偏大更安全。
+export const TERMINAL_CELL_HEIGHT_EM = 1.32;
+
 export function getMinimumPaneHeight(
   uiFontSize: number,
   terminalFontSize: number,
+  terminalLineHeight: number,
   hasStatusDetail: boolean,
 ): number {
-  const rootFontSizePx = (uiFontSize / DEFAULT_UI_FONT_SIZE) * 16;
+  const rootFontSizePx = (uiFontSize / UI_DESIGN_FONT_SIZE) * 16;
   const chromeRem = PANE_HEADER_HEIGHT_REM + (hasStatusDetail ? PANE_STATUS_DETAIL_HEIGHT_REM : 0);
-  // The 13px terminal measures about 22px per cell. Allow for device-pixel rounding.
-  const cellHeight = Math.ceil((terminalFontSize * 22) / 13) + 1;
+  // 多留 1px 给设备像素取整
+  const cellHeight = Math.ceil(terminalFontSize * TERMINAL_CELL_HEIGHT_EM * terminalLineHeight) + 1;
   // Account for slot padding, card borders and xterm padding. FitAddon floors the host height.
   return Math.ceil(chromeRem * rootFontSizePx) + 4 + 2 + 12 + MIN_PTY_DIMENSION * cellHeight + 1;
 }

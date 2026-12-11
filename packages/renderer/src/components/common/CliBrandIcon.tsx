@@ -28,18 +28,19 @@ export interface CliBrandIconProps {
   title?: string;
 }
 
-const SIZE_PX: Record<CliBrandIconSize, number> = {
-  xs: 13,
-  sm: 15,
-  md: 18,
-  lg: 20,
+// 图标 12、14、16、20，用 rem 随界面字号缩放
+const SIZE_CLASS: Record<CliBrandIconSize, string> = {
+  xs: 'size-3',
+  sm: 'size-3.5',
+  md: 'size-4',
+  lg: 'size-5',
 };
 
 const FRAME_SIZE_CLASS: Record<CliBrandIconSize, string> = {
-  xs: 'h-5 w-5 rounded-md',
-  sm: 'h-6 w-6 rounded-md',
-  md: 'h-8 w-8 rounded-lg',
-  lg: 'h-9 w-9 rounded-lg',
+  xs: 'size-5 rounded-md',
+  sm: 'size-6 rounded-md',
+  md: 'size-8 rounded-lg',
+  lg: 'size-9 rounded-lg',
 };
 
 const COLOR_ICON_URLS: Readonly<Partial<Record<CliBrandId, string>>> = {
@@ -55,11 +56,16 @@ const COLOR_ICON_URLS: Readonly<Partial<Record<CliBrandId, string>>> = {
  */
 const FULL_BLEED_TILE_IDS: ReadonlySet<CliBrandId> = new Set(['codex', 'gemini']);
 
+// 未安装没有状态色，和 StatusDot 的 neutral 一样用最弱的文字色
 const STATUS_DOT_CLASS: Record<Exclude<CliBrandIconStatus, 'none'>, string> = {
-  detected: 'bg-emerald-500',
-  missing: 'bg-zinc-400/70 dark:bg-zinc-500/70',
-  warning: 'bg-amber-500',
+  detected: 'bg-[var(--ok-dot)]',
+  missing: 'bg-[var(--text-faint)]',
+  warning: 'bg-[var(--warn-dot)]',
 };
+
+// 单色字形的尺寸写在行内样式里：图标放进 Button、ListboxOption 这类给后代 svg 统一定尺寸的组件时，保持自己的大小
+const GLYPH_FULL = { width: '100%', height: '100%' } as const;
+const GLYPH_INSET = { width: '88%', height: '88%' } as const;
 
 export function normalizeCliBrandId(rawId: string | undefined | null): CliBrandId {
   const key = (rawId ?? '').trim().toLowerCase();
@@ -111,7 +117,8 @@ function renderMonochromeGlyph(id: CliBrandId) {
           viewBox="0 0 24 24"
           fill="currentColor"
           fillRule="evenodd"
-          className="h-full w-full text-[var(--text-primary)] forced-colors:text-[CanvasText]"
+          style={GLYPH_FULL}
+          className="text-[var(--text-primary)] forced-colors:text-[CanvasText]"
         >
           <path d="M16 6H8v12h8V6zm4 16H4V2h16v20z" />
         </svg>
@@ -123,7 +130,8 @@ function renderMonochromeGlyph(id: CliBrandId) {
           viewBox="12 16 40 40"
           fill="currentColor"
           fillRule="evenodd"
-          className="h-full w-full text-[var(--text-primary)] forced-colors:text-[CanvasText]"
+          style={GLYPH_FULL}
+          className="text-[var(--text-primary)] forced-colors:text-[CanvasText]"
         >
           <path d="M14 16h36v8H40v32h-8V24h-6v22h-8V24h-4z" />
         </svg>
@@ -135,7 +143,8 @@ function renderMonochromeGlyph(id: CliBrandId) {
           viewBox="0 0 24 24"
           fill="currentColor"
           fillRule="evenodd"
-          className="h-[88%] w-[88%] text-[var(--text-primary)] forced-colors:text-[CanvasText]"
+          style={GLYPH_INSET}
+          className="text-[var(--text-primary)] forced-colors:text-[CanvasText]"
         >
           <path
             clipRule="evenodd"
@@ -154,7 +163,8 @@ function renderMonochromeGlyph(id: CliBrandId) {
           strokeWidth="1.9"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="h-full w-full text-[var(--text-primary)] forced-colors:text-[CanvasText]"
+          style={GLYPH_FULL}
+          className="text-[var(--text-primary)] forced-colors:text-[CanvasText]"
         >
           <circle cx="12" cy="12" r="3" />
           <circle cx="5.5" cy="6.5" r="2" />
@@ -176,7 +186,8 @@ function renderMonochromeGlyph(id: CliBrandId) {
           strokeWidth="2"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="h-full w-full text-[var(--text-secondary)] forced-colors:text-[CanvasText]"
+          style={GLYPH_FULL}
+          className="text-[var(--text-secondary)] forced-colors:text-[CanvasText]"
         >
           <polyline points="4 17 10 11 4 5" />
           <line x1="12" y1="19" x2="20" y2="19" />
@@ -204,7 +215,6 @@ export function CliBrandIcon({
   const brandId = normalizeCliBrandId(id);
   const colorUrl = COLOR_ICON_URLS[brandId];
   const isTile = isFullBleedTileBrand(brandId);
-  const px = SIZE_PX[size];
   const renderMode = brandId === '24hours' ? 'mask' : colorUrl ? 'img' : 'svg';
 
   const glyph = (
@@ -213,14 +223,14 @@ export function CliBrandIcon({
       data-cli-icon={brandId}
       data-render-mode={renderMode}
       data-optical-scale={isTile ? 'tile' : 'normal'}
+      data-size={size}
       title={framed ? undefined : title}
-      style={{ width: `${px}px`, height: `${px}px` }}
-      className={`inline-flex shrink-0 items-center justify-center select-none ${
+      className={`inline-flex shrink-0 items-center justify-center select-none ${SIZE_CLASS[size]} ${
         !framed && className ? className : ''
       }`}
     >
       {brandId === '24hours' ? (
-        <BrandIcon className="h-full w-full forced-colors:bg-[CanvasText]" />
+        <BrandIcon size="fill" />
       ) : colorUrl ? (
         <img
           src={colorUrl}
@@ -229,7 +239,7 @@ export function CliBrandIcon({
           style={isTile ? { width: '84%', height: '84%' } : undefined}
           className={`block object-contain ${isTile ? '' : 'h-full w-full'} ${
             brandId === 'codex'
-              ? 'rounded-[3px] ring-1 ring-black/10 dark:ring-white/10'
+              ? 'rounded-[3px] ring-1 ring-[var(--border-subtle)]'
               : ''
           }`}
         />
@@ -256,7 +266,7 @@ export function CliBrandIcon({
         <span
           aria-hidden="true"
           data-cli-status-dot={status}
-          className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg-surface)] forced-colors:border forced-colors:border-[CanvasText] ${STATUS_DOT_CLASS[status]}`}
+          className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-[var(--bg-surface)] forced-colors:border forced-colors:border-[CanvasText] ${STATUS_DOT_CLASS[status]}`}
         />
       )}
     </span>

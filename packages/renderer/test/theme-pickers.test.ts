@@ -15,8 +15,21 @@ function button(selector: string): HTMLButtonElement {
 }
 
 const setting = (id: ThemePresetId) => button(`[data-testid="theme-switch-${id}"]`);
-const option = (id: ThemePresetId) => button(`[role="menuitemradio"][data-preset="${id}"]`);
-const menu = () => document.querySelector<HTMLElement>('[role="menu"]');
+/** 主题菜单的单选项：预览块带 data-theme，往上找所在的菜单项。 */
+function option(id: ThemePresetId): HTMLButtonElement {
+  const node = document.querySelector('[role="menu"] [data-theme="' + id + '"]')?.closest<HTMLButtonElement>('[role="menuitemradio"]');
+  if (!node) throw new Error(`Missing theme option ${id}`);
+  return node;
+}
+const menu = () => document.querySelector<HTMLElement>('[data-testid="sidebar-theme-menu"]');
+
+/** 真实点击先有 pointerdown：Menu 靠它判断点在了菜单外。 */
+function clickOutside(node: HTMLElement) {
+  act(() => {
+    node.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    node.click();
+  });
+}
 
 function click(node: HTMLButtonElement) {
   act(() => node.click());
@@ -78,21 +91,17 @@ describe('theme pickers', () => {
     expect(trigger.textContent).toBe('');
     expect(document.querySelector('[data-testid="theme-toggle-swatch"]')).toBeNull();
     expect(trigger.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
-    expect(trigger.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.6');
+    // 描边用图标自带的 1.5，不在 svg 上另设（docs/design-system.md「图标」）
+    expect(trigger.querySelector('svg')?.getAttribute('stroke-width')).toBeNull();
     click(trigger);
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(trigger.getAttribute('aria-controls')).toBe(menu()?.id);
-    expect(trigger.parentElement?.classList.contains('relative')).toBe(true);
-    expect(menu()?.classList.contains('bottom-full')).toBe(true);
-    expect(menu()?.classList.contains('right-0')).toBe(true);
-    expect(menu()?.classList.contains('mb-1.5')).toBe(true);
-    expect(menu()?.classList.contains('max-w-[calc(min(16rem,85vw)-1rem)]')).toBe(true);
-    expect(menu()?.classList.contains('md:fixed')).toBe(true);
-    expect(menu()?.classList.contains('md:right-auto')).toBe(true);
-    expect(menu()?.classList.contains('md:mb-0')).toBe(true);
-    expect(menu()?.classList.contains('md:max-w-none')).toBe(true);
+    // 收起的窄侧栏里菜单向右展开（起边对齐），展开的侧栏里右边对齐触发键
+    expect(menu()?.dataset.align).toBe(railCollapsed ? 'start' : 'end');
+    expect(menu()?.getAttribute('aria-label')).toBe(translate('en', 'settings.general.theme'));
     expect(menu()?.querySelectorAll('[role="menuitemradio"]')).toHaveLength(11);
     expect(menu()?.querySelector('[aria-checked="true"]')).toBe(option('nord'));
+    // 选择型菜单用键盘（Enter、空格）打开时焦点落在当前值上（Menu 契约）
     expect(document.activeElement).toBe(option('nord'));
     for (const preset of THEME_PRESETS) {
       expect(option(preset.id).querySelector(`[data-theme="${preset.id}"]`)).not.toBeNull();
@@ -107,8 +116,9 @@ describe('theme pickers', () => {
 
     click(trigger);
     expect(menu()?.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
+    expect(option('everforest-light').getAttribute('aria-checked')).toBe('true');
     expect(document.activeElement).toBe(option('everforest-light'));
-    click(button('[data-testid="locale-switch-en"]'));
+    clickOutside(button('[data-testid="locale-switch"] [data-value="en"]'));
     expect(menu()).toBeNull();
     expect(useAppStore.getState().themePreset).toBe('everforest-light');
   });
@@ -126,9 +136,13 @@ describe('theme pickers', () => {
     expect(document.querySelector('[data-testid="daemon-status"]')).toBeNull();
     click(trigger);
     expect(document.activeElement).toBe(option('everforest-dark'));
+    // 抽屉是模态的：菜单挂进抽屉里，焦点不离开抽屉
+    expect(button('aside').contains(menu())).toBe(true);
 
     expect(press(option('everforest-dark'), 'Tab').defaultPrevented).toBe(true);
     expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(press(trigger, 'Tab').defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(first);
     expect(press(first, 'Tab', true).defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(trigger);
@@ -139,7 +153,7 @@ describe('theme pickers', () => {
     click(trigger);
     expect(document.activeElement).toBe(option('everforest-dark'));
 
-    expect(press(option('everforest-dark'), 'Tab').defaultPrevented).toBe(false);
+    expect(press(option('everforest-dark'), 'Tab').defaultPrevented).toBe(true);
     expect(menu()).toBeNull();
     expect(document.activeElement).toBe(trigger);
     act(() => daemonBtn.focus());
@@ -153,7 +167,10 @@ describe('theme pickers', () => {
     act(() => root.render(createElement(SidebarRail)));
     const trigger = button('[data-testid="theme-toggle"]');
     act(() => trigger.focus());
+    // ↑ 打开也落在当前值上；再按 ↑ 绕到最后一项
     press(trigger, 'ArrowUp');
+    expect(document.activeElement).toBe(option('everforest-dark'));
+    press(option('everforest-dark'), 'ArrowUp');
     expect(document.activeElement).toBe(option('everforest-light'));
     press(option('everforest-light'), 'ArrowDown');
     expect(document.activeElement).toBe(option('everforest-dark'));
@@ -171,8 +188,10 @@ describe('theme pickers', () => {
 
     press(trigger, 'ArrowDown');
     expect(document.activeElement).toBe(option('everforest-dark'));
-    expect(press(option('everforest-dark'), 'Tab').defaultPrevented).toBe(false);
+    // Tab 关上菜单、焦点回到触发键（Menu 契约），不把焦点丢到页面别处
+    expect(press(option('everforest-dark'), 'Tab').defaultPrevented).toBe(true);
     expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 
   it('keeps SidebarThemeMenu mounted, menu open, and keyboard focus intact across showDaemonStatus transitions', () => {

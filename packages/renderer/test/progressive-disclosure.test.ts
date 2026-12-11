@@ -104,22 +104,43 @@ function makeHandoff(id: string, workspaceId = 'ws-a'): HandoffEvent {
   };
 }
 
+// 「其他流程操作」的菜单挂在 body 上，所以在整个文档里找；抽屉本身也在文档里
 function byId<T extends HTMLElement = HTMLElement>(testId: string): T {
-  const el = container.querySelector<T>(`[data-testid="${testId}"]`);
+  const el = document.querySelector<T>(`[data-testid="${testId}"]`);
   if (!el) throw new Error(`Missing [data-testid="${testId}"]`);
   return el;
 }
 
 function query<T extends HTMLElement = HTMLElement>(testId: string): T | null {
-  return container.querySelector<T>(`[data-testid="${testId}"]`);
+  return document.querySelector<T>(`[data-testid="${testId}"]`);
 }
 
 function queryAll<T extends HTMLElement = HTMLElement>(testId: string): T[] {
-  return Array.from(container.querySelectorAll<T>(`[data-testid="${testId}"]`));
+  return Array.from(document.querySelectorAll<T>(`[data-testid="${testId}"]`));
+}
+
+/** 任务详情抽屉的页签，按 SegmentedControl 输出的 data-value 找。 */
+function drawerTab(value: 'overview' | 'changes' | 'activity'): HTMLElement {
+  const tab = document.querySelector<HTMLElement>(`[data-testid="drawer-tabs"] [role="tab"][data-value="${value}"]`);
+  if (!tab) throw new Error(`Missing drawer tab ${value}`);
+  return tab;
 }
 
 function click(el: HTMLElement) {
   return act(() => el.click());
+}
+
+/** 顶栏小队菜单（Menu 挂在 body 上），按 testId 找菜单本身。 */
+const squadMenu = () => document.querySelector<HTMLElement>('[data-testid="topbar-squad-menu"]');
+
+/** 菜单项按角色和文字找（Menu 的项不带 testId）。 */
+function menuItem(key: Parameters<typeof translate>[1]): HTMLElement | null {
+  const label = translate('en', key);
+  return (
+    Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')).find((item) =>
+      item.textContent?.includes(label),
+    ) ?? null
+  );
 }
 
 function fill(control: HTMLInputElement | HTMLTextAreaElement, value: string) {
@@ -127,6 +148,14 @@ function fill(control: HTMLInputElement | HTMLTextAreaElement, value: string) {
     Reflect.set(Object.getPrototypeOf(control), 'value', value, control);
     control.dispatchEvent(new Event('input', { bubbles: true }));
   });
+}
+
+// 「+ 任务」是全局操作：所有视图同一套浅色调样式，实心强调色只留给弹窗里的提交按钮
+function expectGlobalNewTaskStyle() {
+  const button = byId('topbar-new-task');
+  expect(button.hasAttribute('data-emphasis')).toBe(false);
+  expect(button.getAttribute('data-variant')).toBe('tinted');
+  expect(button.getAttribute('data-size')).toBe('md');
 }
 
 function isBefore(a: HTMLElement, b: HTMLElement): boolean {
@@ -219,7 +248,7 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
   };
 
   it.each(['en', 'zh-CN'] as const)(
-    'places workflow actions between conclusion and attachments and collapses secondary actions out of Tab order in %s',
+    'places workflow actions right under the description, before the conclusion and attachments, and collapses secondary actions out of Tab order in %s',
     async (locale) => {
       const task = makeTask({ status: 'inbox', conclusion: 'Needs Dev implementation' });
       await renderDrawer(task, { locale });
@@ -227,15 +256,22 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
       const conclusion = byId('task-conclusion-card');
       const workflow = byId('drawer-workflow-actions');
       const attachments = byId('drawer-attachments-section');
-      expect(isBefore(conclusion, workflow)).toBe(true);
-      expect(isBefore(workflow, attachments)).toBe(true);
+      // 标题、描述和阶段主操作放在一起，结论、附件在下面（docs/design-system.md「详情面板」）
+      expect(isBefore(workflow, conclusion)).toBe(true);
+      expect(isBefore(conclusion, attachments)).toBe(true);
 
-      // Single stage-primary action for inbox: Dispatch to Dev
-      expect(byId('task-dispatch-dev').classList.contains('bg-[var(--accent)]')).toBe(true);
+      // 待分配：当下最要紧的是交给谁，写成标题下的一节（docs/board-interaction.md「详情抽屉」）。
+      // 派给 Dev 仍是唯一的强调按钮，请示顾问并排一行
+      const routes = byId('drawer-stage-routes');
+      expect(isBefore(routes, workflow)).toBe(true);
+      expect(isBefore(routes, conclusion)).toBe(true);
+      expect(routes.querySelector('[data-testid="task-dispatch-dev"]')?.getAttribute('data-variant')).toBe('tinted');
+      expect(routes.querySelector('[data-testid="task-ask-advisor"]')?.getAttribute('data-variant')).toBe('secondary');
       expect(query('task-handoff-review')).toBeNull();
       expect(query('task-record-review-toggle')).toBeNull();
-      expect(query('task-ask-advisor')).toBeNull();
       expect(query('task-run-verify')).toBeNull();
+      // 还没有分支，不显示「变更」页签
+      expect(document.querySelector('[role="tab"][data-value="changes"]')).toBeNull();
 
       // Native disclosure button collapsed by default
       const toggle = byId<HTMLButtonElement>('drawer-other-workflow-toggle');
@@ -244,12 +280,13 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
       expect(toggle.textContent).toContain(translate(locale, 'board.drawer.action.otherWorkflow'));
       expect(query('drawer-other-workflow-panel')).toBeNull();
 
-      // Expanding reveals remaining actions strictly once (never duplicating primary Dispatch)
+      // Expanding reveals remaining actions strictly once (never duplicating the routes)
       await click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
       const panel = byId('drawer-other-workflow-panel');
       expect(queryAll('task-dispatch-dev')).toHaveLength(1);
       expect(panel.querySelector('[data-testid="task-dispatch-dev"]')).toBeNull();
+      expect(panel.querySelector('[data-testid="task-ask-advisor"]')).toBeNull();
       expect(queryAll('task-handoff-review')).toHaveLength(1);
       expect(queryAll('task-record-review-toggle')).toHaveLength(1);
       expect(queryAll('task-ask-advisor')).toHaveLength(1);
@@ -278,12 +315,12 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
   it('chooses Ask Advisor when review task is escalated with an Advisor pane, else Record Verdict', async () => {
     // Non-escalated review -> Record Verdict
     await renderDrawer(makeTask({ id: 'r-1', status: 'review', reviewRound: 1, maxReviewRounds: 2 }));
-    expect(byId('task-record-review-toggle').classList.contains('bg-[var(--accent)]')).toBe(true);
+    expect(byId('task-record-review-toggle').getAttribute('data-variant')).toBe('tinted');
     expect(query('task-ask-advisor')).toBeNull();
 
     // Escalated review with Advisor -> Ask Advisor
     await renderDrawer(makeTask({ id: 'r-2', status: 'review', reviewRound: 2, maxReviewRounds: 2 }));
-    expect(byId('task-ask-advisor').classList.contains('bg-[var(--accent)]')).toBe(true);
+    expect(byId('task-ask-advisor').getAttribute('data-variant')).toBe('tinted');
     expect(query('task-record-review-toggle')).toBeNull();
 
     // Escalated review WITHOUT Advisor pane -> falls back to Record Verdict
@@ -291,21 +328,21 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
       makeTask({ id: 'r-3', status: 'review', reviewRound: 2, maxReviewRounds: 2 }),
       { workspace: makeWorkspace('ws-a', ['dev', 'review']) },
     );
-    expect(byId('task-record-review-toggle').classList.contains('bg-[var(--accent)]')).toBe(true);
+    expect(byId('task-record-review-toggle').getAttribute('data-variant')).toBe('tinted');
     expect(query('task-ask-advisor')).toBeNull();
   });
 
   it('opens ready tasks to Changes & Merge, offers Review & Merge on Overview, and checks archived first', async () => {
     const readyTask = makeTask({ id: 'ready-1', status: 'ready' });
     await renderDrawer(readyTask);
-    expect(byId('drawer-tab-changes').getAttribute('aria-selected')).toBe('true');
+    expect(drawerTab('changes').getAttribute('aria-selected')).toBe('true');
 
     // Manually switch to Overview -> primary button returns to Changes tab
-    await click(byId('drawer-tab-overview'));
+    await click(drawerTab('overview'));
     const mergeBtn = byId('task-review-and-merge');
-    expect(mergeBtn.classList.contains('bg-[var(--accent)]')).toBe(true);
+    expect(mergeBtn.getAttribute('data-variant')).toBe('tinted');
     await click(mergeBtn);
-    expect(byId('drawer-tab-changes').getAttribute('aria-selected')).toBe('true');
+    expect(drawerTab('changes').getAttribute('aria-selected')).toBe('true');
 
     // Archived ready task: checked BEFORE stage -> opens Overview with no primary workflow button
     const archivedReady = makeTask({
@@ -322,12 +359,14 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
       },
     });
     await renderDrawer(archivedReady);
-    expect(byId('drawer-tab-overview').getAttribute('aria-selected')).toBe('true');
+    expect(drawerTab('overview').getAttribute('aria-selected')).toBe('true');
     expect(byId('task-conclusion-card').textContent).toContain('Archived summary');
     expect(query('task-review-and-merge')).toBeNull();
     expect(query('task-dispatch-dev')).toBeNull();
     expect(query('task-run-verify')).toBeNull();
-    expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('false');
+    // 已完成、已归档只读：不给派发、评审、合并入口，结论不能编辑
+    expect(query('drawer-other-workflow-toggle')).toBeNull();
+    expect(query('task-conclusion-input')).toBeNull();
 
     // Done task: no primary button, verification result stays visible, workflow buttons collapsed
     const doneTask = makeTask({
@@ -346,7 +385,8 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
     expect(query('task-dispatch-dev')).toBeNull();
     expect(query('task-run-verify')).toBeNull();
     expect(byId('drawer-verify-result')).toBeTruthy();
-    expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(query('drawer-other-workflow-toggle')).toBeNull();
+    expect(byId('task-conclusion-readonly').textContent).toBe('Shipped');
   });
 
   it('surfaces Run Verify next to a failed verification result once and never duplicates it in collapsed actions', async () => {
@@ -364,6 +404,8 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
     await renderDrawer(failedVerifyTask);
 
     const verifySection = byId('drawer-verify-result');
+    // 每步通过与否不只靠颜色：失败图标给读屏名称
+    expect(verifySection.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe(translate('en', 'board.drawer.verify.stepFailed'));
     expect(verifySection.querySelector('[data-testid="task-run-verify"]')).not.toBeNull();
     expect(queryAll('task-run-verify')).toHaveLength(1);
 
@@ -381,12 +423,15 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
     expect(document.activeElement).toBe(summaryInput);
     await fill(summaryInput, 'Draft verdict text');
 
-    // Collapse secondary workflow buttons -> inline verdict form & draft stay mounted and intact
+    // 选了菜单项，菜单就收起；再开合菜单，已经展开的结论表单和草稿都还在
+    expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('false');
+    await click(byId('drawer-other-workflow-toggle'));
+    expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('true');
     await click(byId('drawer-other-workflow-toggle'));
     expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('false');
     expect(byId<HTMLTextAreaElement>('review-summary-input').value).toBe('Draft verdict text');
 
-    // Re-expand then switch task.id -> resets otherWorkflowOpen to collapsed
+    // 菜单开着时切换任务：菜单收起
     await click(byId('drawer-other-workflow-toggle'));
     expect(byId('drawer-other-workflow-toggle').getAttribute('aria-expanded')).toBe('true');
     const second = makeTask({ id: 'task-b', status: 'review' });
@@ -399,7 +444,7 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
 });
 
 describe('TopBar view-scoped denoise & CommandPalette workspace navigation (#83)', () => {
-  it('keeps Squad menu in panes & board (without split-compare in board), scopes Changes/Files to panes, auto-closes menu on view changes, and demotes New Task in settings/patrols', async () => {
+  it('keeps Squad menu in panes & board (without split-compare in board), scopes Changes/Files to panes, auto-closes menu on view changes, and keeps New Task styled the same in every view', async () => {
     const wsA = makeWorkspace('ws-a');
     const wsB = makeWorkspace('ws-b');
     const comparePaneId = wsA.panes[1]!.id;
@@ -425,69 +470,141 @@ describe('TopBar view-scoped denoise & CommandPalette workspace navigation (#83)
       );
     });
 
-    // Panes view: Squad menu (with activeComparePane highlight + compare items) + separate Changes & Files buttons + primary accent New Task
+    // Panes view: Squad menu (with activeComparePane highlight + compare items) + separate Changes & Files buttons + global tinted New Task
     expect(byId('topbar-changes-toggle').nextElementSibling).toBe(byId('topbar-files-toggle'));
-    expect(byId('topbar-new-task').getAttribute('data-emphasis')).toBe('primary');
-    expect(byId('topbar-new-task').classList.contains('bg-[var(--accent)]')).toBe(true);
-    expect(byId('topbar-squad-menu-trigger').classList.contains('bg-[var(--accent-soft)]')).toBe(true);
+    expectGlobalNewTaskStyle();
+    // 对比中的面板由页签自己标出（选中底），「更多」键不再用强调色表示状态（D7）
+    expect(byId('topbar-squad-menu-trigger').getAttribute('data-variant')).toBe('secondary');
     await click(byId('topbar-squad-menu-trigger'));
-    expect(byId('topbar-squad-menu')).toBeTruthy();
-    expect(query(`compare-option-${comparePaneId}`)).not.toBeNull();
-    expect(query('topbar-split-compare-clear')).not.toBeNull();
+    expect(squadMenu()).toBeTruthy();
+    const compareName = wsA.panes[1]!.name;
+    expect(
+      Array.from(squadMenu()!.querySelectorAll('[role="menuitemradio"]')).find((item) => item.textContent?.includes(compareName))
+        ?.getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(menuItem('topbar.compareExitTitle')).not.toBeNull();
 
-    // Switching panes -> board: open menu auto-closes, companion toggles hide, Squad menu trigger stays visible without compare highlight
+    // Switching panes -> board: open menu auto-closes, companion toggles hide, Squad menu trigger stays visible
     await act(async () => useAppStore.getState().setActiveView('board'));
-    expect(query('topbar-squad-menu')).toBeNull();
+    expect(squadMenu()).toBeNull();
     expect(byId('topbar-squad-menu-trigger')).toBeTruthy();
-    expect(byId('topbar-squad-menu-trigger').classList.contains('bg-[var(--accent-soft)]')).toBe(false);
     expect(query('topbar-changes-toggle')).toBeNull();
     expect(query('topbar-files-toggle')).toBeNull();
-    expect(byId('topbar-new-task').getAttribute('data-emphasis')).toBe('primary');
-    expect(byId('topbar-new-task').classList.contains('bg-[var(--accent)]')).toBe(true);
+    expectGlobalNewTaskStyle();
 
     // Opening Squad menu in board shows squad/tab actions without split-compare entries
     await click(byId('topbar-squad-menu-trigger'));
-    expect(byId('topbar-squad-menu')).toBeTruthy();
-    expect(byId('start-all-panes')).toBeTruthy();
-    expect(byId('stop-all-panes')).toBeTruthy();
-    expect(byId('topbar-group-by-role')).toBeTruthy();
-    expect(byId('topbar-add-pane')).toBeTruthy();
-    expect(byId('topbar-manage-squad')).toBeTruthy();
-    expect(container.querySelector('[data-testid^="compare-option-"]')).toBeNull();
-    expect(query('topbar-split-compare-clear')).toBeNull();
+    expect(squadMenu()).toBeTruthy();
+    expect(menuItem('panes.startAll')).toBeTruthy();
+    expect(menuItem('panes.stopAll')).toBeTruthy();
+    expect(menuItem('topbar.groupByRole')).toBeTruthy();
+    expect(menuItem('settings.squad.addPane')).toBeTruthy();
+    expect(menuItem('panes.manageSquadTitle')).toBeTruthy();
+    expect(squadMenu()!.querySelector('[role="menuitemradio"]')).toBeNull();
+    expect(menuItem('topbar.compareExitTitle')).toBeNull();
 
-    // Switching board -> panes auto-closes open Squad menu and restores compare highlight
+    // Switching board -> panes auto-closes open Squad menu
     await act(async () => useAppStore.getState().setActiveView('panes'));
-    expect(query('topbar-squad-menu')).toBeNull();
-    expect(byId('topbar-squad-menu-trigger').classList.contains('bg-[var(--accent-soft)]')).toBe(true);
+    expect(squadMenu()).toBeNull();
 
     // Triggering Manage Squad from board cleanly closes menu and enters settings
     await act(async () => useAppStore.getState().setActiveView('board'));
     await click(byId('topbar-squad-menu-trigger'));
-    await click(byId('topbar-manage-squad'));
+    await click(menuItem('panes.manageSquadTitle')!);
     expect(useAppStore.getState().activeView).toBe('settings');
-    expect(query('topbar-squad-menu')).toBeNull();
+    expect(squadMenu()).toBeNull();
     expect(query('topbar-squad-menu-trigger')).toBeNull();
 
-    // Settings & Patrols -> Squad menu & companion buttons hidden, New Task demoted to secondary emphasis
-    for (const view of ['settings', 'patrols'] as const) {
-      await act(async () => useAppStore.getState().setActiveView(view));
+    // Settings & Patrols (a settings tab) -> Squad menu & companion buttons hidden, New Task keeps the same global style
+    const openSettings = () => useAppStore.getState().setActiveView('settings');
+    const openPatrols = () => useAppStore.getState().openPatrols();
+    for (const open of [openSettings, openPatrols]) {
+      await act(async () => open());
+      expect(useAppStore.getState().activeView).toBe('settings');
       expect(query('topbar-squad-menu-trigger')).toBeNull();
       expect(query('topbar-changes-toggle')).toBeNull();
       expect(query('topbar-files-toggle')).toBeNull();
-      expect(byId('topbar-new-task').getAttribute('data-emphasis')).toBe('secondary');
-      expect(byId('topbar-new-task').classList.contains('bg-[var(--accent)]')).toBe(false);
+      expectGlobalNewTaskStyle();
     }
 
     // Returning to panes keeps Squad menu closed; opening it then switching workspace auto-closes it
     await act(async () => useAppStore.getState().setActiveView('panes'));
-    expect(query('topbar-squad-menu')).toBeNull();
+    expect(squadMenu()).toBeNull();
     await click(byId('topbar-squad-menu-trigger'));
-    expect(byId('topbar-squad-menu')).toBeTruthy();
+    expect(squadMenu()).toBeTruthy();
     await act(async () => {
       useAppStore.setState({ activeWorkspaceId: wsB.id, activeWorkspace: wsB });
     });
-    expect(query('topbar-squad-menu')).toBeNull();
+    expect(squadMenu()).toBeNull();
+  });
+
+  it('视图页签是一组 tab（看板也在里面）：拖动页签排序，双击分组页签改名，按 Enter 提交后焦点回到页签', async () => {
+    const base = makeWorkspace('ws-a');
+    const ws: WorkspaceConfig = {
+      ...base,
+      panes: base.panes.map((pane) => (pane.role === 'review' ? pane : { ...pane, tab: 'Main' })),
+    };
+    const reorderWorkspaceTabs = vi.fn();
+    const batchUpdatePaneTabs = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      workspaces: [ws],
+      activeView: 'panes',
+      splitComparePaneId: null,
+      panes: [],
+      tasks: [],
+      handoffs: [],
+      reorderWorkspaceTabs,
+      batchUpdatePaneTabs,
+    });
+    await act(async () => {
+      root.render(
+        createElement(TopBar, { onQuickNewTask: () => {}, onOpenCommandPalette: () => {}, onOpenMobileNav: () => {} }),
+      );
+    });
+
+    const strip = byId('top-pane-pills');
+    expect(strip.getAttribute('role')).toBe('tablist');
+    const tabs = Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]'));
+    expect(tabs.map((tab) => tab.dataset.testid)).toEqual(['workspace-tab-group:Main', 'pane-pill-ws-a-review', 'topbar-tab-board']);
+    const [groupTab, reviewTab, boardTab] = tabs as [HTMLElement, HTMLElement, HTMLElement];
+    expect(groupTab.getAttribute('aria-selected')).toBe('true');
+    expect(reviewTab.getAttribute('draggable')).toBe('true');
+    expect(boardTab.hasAttribute('draggable')).toBe(false);
+
+    await click(boardTab);
+    expect(useAppStore.getState().activeView).toBe('board');
+    expect(boardTab.getAttribute('aria-selected')).toBe('true');
+    expect(groupTab.getAttribute('aria-selected')).toBe('false');
+
+    // 把评审页签拖到分组页签上
+    await act(async () => reviewTab.dispatchEvent(new Event('dragstart', { bubbles: true })));
+    await act(async () => {
+      groupTab.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }));
+      groupTab.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+    });
+    expect(reorderWorkspaceTabs).toHaveBeenCalledWith('pane:ws-a-review', 'group:Main');
+
+    // 双击分组页签：改名框盖在页签上并获得焦点；Enter 提交，焦点回到页签
+    await act(async () => groupTab.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })));
+    const input = container.querySelector<HTMLInputElement>(
+      `input[aria-label="${translate('en', 'topbar.renameTabAria', { name: 'Main' })}"]`,
+    )!;
+    expect(input).not.toBeNull();
+    expect(document.activeElement).toBe(input);
+    await fill(input, 'Lead');
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    expect(container.querySelector('input[type="text"]')).toBeNull();
+    expect(batchUpdatePaneTabs).toHaveBeenCalledTimes(1);
+    expect(batchUpdatePaneTabs.mock.calls[0]![0]).toEqual([
+      { paneId: 'ws-a-dev', tab: 'Lead' },
+      { paneId: 'ws-a-advisor', tab: 'Lead' },
+    ]);
+    expect(document.activeElement).toBe(byId('workspace-tab-group:Main'));
   });
 
   it('switches workspace via CommandPalette using navigateToWorkspace and enters panes view', async () => {
@@ -581,9 +698,12 @@ describe('QuickHandoffBar exception-first ordering & activity disclosure (#83)',
     await act(async () => {
       useAppStore.setState({ handoffs: [makeHandoff('ho-1')], handoffsTotal: 1 });
     });
+    // 时间线是挂在 body 上的 Popover，按整个文档查
+    const timeline = () => document.querySelector<HTMLElement>('[data-testid="handoff-timeline"]');
     const toggle = byId<HTMLButtonElement>('toggle-handoff-timeline');
     await click(toggle);
-    expect(byId('handoff-timeline')).toBeTruthy();
+    expect(timeline()).toBeTruthy();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
 
     // Count drops to 0 while expanded -> toggle stays visible so user can close it, then hides once closed
     await act(async () => {
@@ -591,7 +711,7 @@ describe('QuickHandoffBar exception-first ordering & activity disclosure (#83)',
     });
     expect(byId('toggle-handoff-timeline')).toBeTruthy();
     await click(byId('toggle-handoff-timeline'));
-    expect(query('handoff-timeline')).toBeNull();
+    expect(timeline()).toBeNull();
     expect(query('toggle-handoff-timeline')).toBeNull();
 
     // Reopen with handoffs then switch workspace -> timeline automatically collapses
@@ -599,7 +719,7 @@ describe('QuickHandoffBar exception-first ordering & activity disclosure (#83)',
       useAppStore.setState({ handoffs: [makeHandoff('ho-2')], handoffsTotal: 1 });
     });
     await click(byId('toggle-handoff-timeline'));
-    expect(byId('handoff-timeline')).toBeTruthy();
+    expect(timeline()).toBeTruthy();
     await act(async () => {
       useAppStore.setState({
         activeWorkspaceId: wsB.id,
@@ -611,7 +731,7 @@ describe('QuickHandoffBar exception-first ordering & activity disclosure (#83)',
         handoffsTotal: 0,
       });
     });
-    expect(query('handoff-timeline')).toBeNull();
+    expect(timeline()).toBeNull();
     expect(query('toggle-handoff-timeline')).toBeNull();
     // Quiet bar preserves locked min-h-7 & branch/running summary
     expect(byId('panes-status-bar').classList.contains('min-h-7')).toBe(true);

@@ -4,24 +4,32 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { performance } from 'node:perf_hooks';
+import { isatty } from 'node:tty';
+import { inspect } from 'node:util';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PaneConfig } from '@24hours/shared';
+import type { IPty } from 'node-pty';
 import {
   CliScanner,
   DaemonStore,
   LATEST_SCHEMA_VERSION,
   PtyManager,
   claudeSessionFileExists,
+  codexSessionFileExists,
   extractAgyConversationIdFromLog,
   extractCapturedSessionIdFromOutput,
   geminiSessionFileExists,
   hasSavedSessionFiles,
+  isCapturedSessionResumable,
   listSchemaMigrations,
   openDaemonDatabase,
   resolvePaneLogFilePath,
@@ -29,6 +37,7 @@ import {
   startDaemonServer,
   type DaemonServerHandle,
 } from '../src/index.js';
+import { autoRestartDelayMs } from '../src/ptyManager.js';
 
 const handles: DaemonServerHandle[] = [];
 const tempDirs: string[] = [];
@@ -50,22 +59,75 @@ function initTempGitRepo(): string {
   return repoDir;
 }
 
+// 依赖真实 PTY 启动的等待：全仓并行跑测试时，进程启动和退出可能要好几秒
+const PTY_WAIT_MS = 15_000;
+// 一个用例里串着几段这样的等待，默认的单用例 20 秒不够
+vi.setConfig({ testTimeout: 60_000 });
+
+/**
+ * 等到 predicate 成立。超时时报出在等什么、最后看到的值，不把最后的值当结果交给后面的断言。
+ * 用 performance.now() 计时，有的用例只假 Date。
+ */
 async function waitFor<T>(
+  stage: string,
   check: () => T | Promise<T>,
   predicate: (v: T) => boolean,
-  timeoutMs = 5_000,
+  timeoutMs = PTY_WAIT_MS,
   intervalMs = 40,
 ): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   let last: T = await check();
-  while (!predicate(last) && Date.now() < deadline) {
+  while (!predicate(last)) {
+    if (performance.now() >= deadline) {
+      throw new Error(
+        `Timed out after ${timeoutMs}ms waiting for ${stage}; last value: ${inspect(last, { depth: 4, breakLength: Infinity })}`,
+      );
+    }
     await new Promise((r) => setTimeout(r, intervalMs));
     last = await check();
   }
   return last;
 }
 
+/** 读子进程追加写的 JSON 行日志：只取以换行结尾、能解析的行；写到一半的行当作还没写完 */
+function readJsonLines<T>(path: string): T[] {
+  if (!existsSync(path)) return [];
+  const parsed: T[] = [];
+  for (const line of readFileSync(path, 'utf8').split('\n').slice(0, -1)) {
+    if (!line.trim()) continue;
+    try {
+      parsed.push(JSON.parse(line) as T);
+    } catch {
+      break;
+    }
+  }
+  return parsed;
+}
+
+/**
+ * 模拟 Windows 上 ConPTY 就绪前 pid 为 0：只改 daemon 读到的 pid，返回真实 PID。
+ * Unix 上 node-pty 的 kill() 按 this.pid 发信号，pid 为 0 会把 SIGHUP 发给整个进程组（测试进程也在里面），所以 kill 仍用真实 PID。
+ */
+function hidePidUntilReady(proc: IPty, isReady: () => boolean): number {
+  const realPid = proc.pid;
+  Object.defineProperty(proc, 'pid', { configurable: true, get: () => (isReady() ? realPid : 0) });
+  proc.kill = (signal?: string) => {
+    try {
+      process.kill(realPid, signal ?? 'SIGHUP');
+    } catch {
+      // 进程已经退出
+    }
+  };
+  return realPid;
+}
+
+/** 子进程每次启动追加一行：只数以换行结尾的行 */
+function countCompleteLines(path: string): number {
+  return existsSync(path) ? readFileSync(path, 'utf8').split('\n').length - 1 : 0;
+}
+
 afterEach(async () => {
+  vi.restoreAllMocks();
   while (handles.length > 0) {
     await handles.pop()!.stop();
   }
@@ -106,7 +168,7 @@ describe('Per-pane session isolation helpers & DB migration v6', () => {
     ).toBe('ses_abc123456789');
   });
 
-  it('detects saved session files across flat and nested session dirs, claude projects, and gemini chats', () => {
+  it('detects saved session files across flat and nested session dirs, claude projects, gemini chats, and codex rollouts', () => {
     const dir = makeTempDir('24h-session-files-');
     expect(hasSavedSessionFiles(dir)).toBe(false);
 
@@ -142,6 +204,24 @@ describe('Per-pane session isolation helpers & DB migration v6', () => {
     mkdirSync(geminiChats, { recursive: true });
     writeFileSync(join(geminiChats, 'session-2026-11-27-12345678.json'), '{}', 'utf8');
     expect(geminiSessionFileExists(geminiUuid, { homeDir: fakeHome })).toBe(true);
+
+    // Codex rollout lookup under <CODEX_HOME>/sessions/<yyyy>/<mm>/<dd>/: a printed ID with no (or an empty)
+    // rollout is not resumable
+    const fakeCodexHome = makeTempDir('24h-fake-codex-');
+    const codexEnv = { env: { CODEX_HOME: fakeCodexHome } };
+    const codexUuid = '01a25f38-86d8-7132-9dfd-6db53e882af4';
+    expect(codexSessionFileExists(codexUuid, codexEnv)).toBe(false);
+    const codexDay = join(fakeCodexHome, 'sessions', '2026', '12', '10');
+    mkdirSync(codexDay, { recursive: true });
+    const rollout = join(codexDay, `rollout-2026-12-10T10-00-00-${codexUuid}.jsonl`);
+    writeFileSync(rollout, '', 'utf8');
+    expect(codexSessionFileExists(codexUuid, codexEnv)).toBe(false);
+    writeFileSync(rollout, '{"type":"session_meta"}\n', 'utf8');
+    expect(codexSessionFileExists(codexUuid.toUpperCase(), codexEnv)).toBe(true);
+    expect(isCapturedSessionResumable('codex', codexUuid, codexEnv)).toBe(true);
+    expect(isCapturedSessionResumable('codex', '01a25f38-0000-7000-8000-000000000000', codexEnv)).toBe(false);
+    // Adapters whose session store is unknown keep trusting the captured ID
+    expect(isCapturedSessionResumable('opencode', 'ses_9876543210')).toBe(true);
   });
 
   it('persists pane session_id via SQLite v6 without leaking into .24hours/workspace.json and clears it on adapter change', () => {
@@ -302,12 +382,21 @@ describe('Per-pane spawn isolation across all 4 modes', () => {
 
       const codexTargeted = ptyManager.resolveSpawnSpecForPane(
         mkPane({ id: 'pane_codex_1', adapterId: 'codex', sessionId: 'c0de0000-1111-4222-8333-444444444444' }),
-        { resume: true, hasSiblingInSameCwd: true },
+        { resume: true, hasSiblingInSameCwd: true, persistedSessionExists: true },
       );
       expect(codexTargeted.args.slice(0, 2)).toEqual([
         'resume',
         'c0de0000-1111-4222-8333-444444444444',
       ]);
+
+      // A captured ID that was never saved is not resumed, and does not fall back to the shared `resume --last`
+      const codexUnsaved = ptyManager.resolveSpawnSpecForPane(
+        mkPane({ id: 'pane_codex_1', adapterId: 'codex', sessionId: 'c0de0000-1111-4222-8333-444444444444' }),
+        { resume: true, persistedSessionExists: false },
+      );
+      expect(codexUnsaved.args).not.toContain('resume');
+      expect(codexUnsaved.args).not.toContain('--last');
+      expect(codexUnsaved.sessionId).toBeUndefined();
 
       const opencodeBlocked = ptyManager.resolveSpawnSpecForPane(
         mkPane({ id: 'pane_oc_1', adapterId: 'opencode' }),
@@ -420,12 +509,12 @@ setInterval(() => {}, 1000);
 
     // Wait for both fake agy processes to emit logs and daemon to capture UUIDs
     await waitFor(
+      'both agy panes to capture their conversation UUIDs',
       () => ({
         a: daemon1.store.getPane(paneA.id)?.sessionId,
         b: daemon1.store.getPane(paneB.id)?.sessionId,
       }),
       (v) => v.a === uuidA && v.b === uuidB,
-      5_000,
     );
 
     expect(daemon1.store.getPane(paneA.id)?.sessionId).toBe(uuidA);
@@ -435,20 +524,13 @@ setInterval(() => {}, 1000);
     daemon1.ptyManager.restartPane(ws.id, paneA.id);
     daemon1.ptyManager.restartPane(ws.id, paneB.id);
 
-    const readRuns = (paneId: string) => {
-      const p = join(recordDir, `${paneId}.jsonl`);
-      if (!existsSync(p)) return [];
-      return readFileSync(p, 'utf8')
-        .trim()
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as { args: string[]; convArg: string | null });
-    };
+    const readRuns = (paneId: string) =>
+      readJsonLines<{ args: string[]; convArg: string | null }>(join(recordDir, `${paneId}.jsonl`));
 
     await waitFor(
+      'both agy panes to relaunch after restartPane',
       () => ({ a: readRuns(paneA.id).length, b: readRuns(paneB.id).length }),
       (v) => v.a >= 2 && v.b >= 2,
-      5_000,
     );
 
     const runsA = readRuns(paneA.id);
@@ -481,9 +563,9 @@ setInterval(() => {}, 1000);
     daemon2.ptyManager.startPane(ws.id, paneB.id);
 
     await waitFor(
+      'both agy panes to resume in the restarted daemon',
       () => ({ a: readRuns(paneA.id).length, b: readRuns(paneB.id).length }),
       (v) => v.a >= 3 && v.b >= 3,
-      5_000,
     );
 
     expect(readRuns(paneA.id)[2].convArg).toBe(uuidA);
@@ -617,5 +699,738 @@ setInterval(() => {}, 1000);
     expect(devRes.task.status).toBe('active');
     expect(devRes.task.assignedPaneId).toBe(devPane.id);
     expect(devRes.task.worktreePath).toBeTruthy();
+  });
+});
+
+describe('Unsaved captured sessions', () => {
+  it('drops a codex session ID that was never saved, launches fresh instead of resuming, and captures the new ID', async () => {
+    const dataDir = makeTempDir('24h-codex-unsaved-');
+    const repoDir = initTempGitRepo();
+    const codexHome = makeTempDir('24h-codex-home-');
+    const argsLog = join(dataDir, 'codex-args.jsonl');
+    const unsavedId = '01a25f38-86d8-7132-9dfd-6db53e882af4';
+    const freshId = '01a25f99-0000-7000-8000-000000000001';
+
+    // Fake codex: `resume <id>` fails like the real CLI does for an unsaved session; a fresh launch prints its ID
+    const fakeCodex = join(dataDir, 'fake-codex.mjs');
+    writeFileSync(
+      fakeCodex,
+      `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(argsLog)}, JSON.stringify(args) + '\\n', 'utf8');
+if (args[0] === 'resume' && args[1] && args[1] !== '--last') {
+  process.stdout.write('ERROR: No saved session found with ID ' + args[1] + '\\n');
+  process.exit(1);
+}
+process.stdout.write('OpenAI Codex (fake)\\nsession id: ${freshId}\\n');
+setInterval(() => {}, 1000);
+`,
+      'utf8',
+    );
+    chmodSync(fakeCodex, 0o755);
+
+    const previousCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = codexHome;
+    try {
+      const daemon = await startDaemonServer({
+        port: 0,
+        dataDir,
+        dbPath: ':memory:',
+        enablePatrolScheduler: false,
+        enableAutoStartPanes: false,
+      });
+      handles.push(daemon);
+
+      const ws = daemon.store.createWorkspace({
+        name: 'Codex Unsaved WS',
+        repoPath: repoDir,
+        worktreeEnabled: false,
+        panes: [
+          {
+            name: 'Review',
+            role: 'review',
+            adapterId: 'codex',
+            command: fakeCodex,
+            args: [],
+            permissionScope: 'read-only',
+            autoRestart: false,
+            persistent: true,
+            order: 0,
+          },
+        ],
+      });
+      const pane = ws.panes[0]!;
+      daemon.store.setPaneSessionId(pane.id, unsavedId);
+
+      daemon.ptyManager.startPane(ws.id, pane.id);
+
+      const captured = await waitFor(
+        'the fresh codex session ID to be captured',
+        () => daemon.store.getPane(pane.id)?.sessionId,
+        (id) => id === freshId,
+      );
+      expect(captured).toBe(freshId);
+      const launches = readJsonLines<string[]>(argsLog);
+      expect(launches).toHaveLength(1);
+      expect(launches[0]).not.toContain('resume');
+      expect(launches[0]).not.toContain(unsavedId);
+      expect(daemon.ptyManager.getPaneState(daemon.store.getPane(pane.id)!).status).not.toBe('exited');
+    } finally {
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
+    }
+  });
+});
+
+describe('Saved sessions under a pane-level session directory', () => {
+  it.each(['absolute', 'relative'] as const)(
+    'resumes a codex session saved under the %s CODEX_HOME set in the pane env instead of dropping its ID',
+    async (pathKind) => {
+      const dataDir = makeTempDir('24h-codex-pane-home-');
+      const repoDir = initTempGitRepo();
+      const daemonCodexHome = makeTempDir('24h-codex-daemon-home-');
+      // 相对路径由 codex 按自己的启动目录（窗格 cwd，这里是仓库目录）解析，不是 daemon 的工作目录
+      const paneCodexHome = pathKind === 'absolute' ? makeTempDir('24h-codex-pane-home-dir-') : join(repoDir, 'codex-state');
+      const paneCodexHomeSetting = pathKind === 'absolute' ? paneCodexHome : './codex-state';
+      const argsLog = join(dataDir, 'codex-args.jsonl');
+      const savedId = '01a25f38-86d8-7132-9dfd-6db53e882af5';
+      // 会话只存在窗格自己的 CODEX_HOME 里，daemon 的 CODEX_HOME 下没有
+      const codexDay = join(paneCodexHome, 'sessions', '2026', '12', '11');
+      mkdirSync(codexDay, { recursive: true });
+      writeFileSync(join(codexDay, `rollout-2026-12-11T10-00-00-${savedId}.jsonl`), '{"type":"session_meta"}\n', 'utf8');
+
+      const fakeCodex = join(dataDir, 'fake-codex.mjs');
+      writeFileSync(
+        fakeCodex,
+        `#!${process.execPath}
+  import { appendFileSync } from 'node:fs';
+  appendFileSync(${JSON.stringify(argsLog)}, JSON.stringify(process.argv.slice(2)) + '\\n', 'utf8');
+  process.stdout.write('OpenAI Codex (fake)\\n');
+  setInterval(() => {}, 1000);
+  `,
+        'utf8',
+      );
+      chmodSync(fakeCodex, 0o755);
+
+      const previousCodexHome = process.env.CODEX_HOME;
+      process.env.CODEX_HOME = daemonCodexHome;
+      try {
+        const daemon = await startDaemonServer({
+          port: 0,
+          dataDir,
+          dbPath: ':memory:',
+          enablePatrolScheduler: false,
+          enableAutoStartPanes: false,
+        });
+        handles.push(daemon);
+
+        const ws = daemon.store.createWorkspace({
+          name: 'Codex Pane Home WS',
+          repoPath: repoDir,
+          worktreeEnabled: false,
+          panes: [
+            {
+              name: 'Review',
+              role: 'review',
+              adapterId: 'codex',
+              command: fakeCodex,
+              args: [],
+              env: { CODEX_HOME: paneCodexHomeSetting },
+              permissionScope: 'read-only',
+              autoRestart: false,
+              persistent: true,
+              order: 0,
+            },
+          ],
+        });
+        const pane = ws.panes[0]!;
+        daemon.store.setPaneSessionId(pane.id, savedId);
+
+        daemon.ptyManager.startPane(ws.id, pane.id);
+
+        const launches = await waitFor(
+          'the fake codex to record its launch arguments',
+          () => readJsonLines<string[]>(argsLog),
+          (lines) => lines.length >= 1,
+        );
+        expect(launches).toHaveLength(1);
+        const resumeAt = launches[0]!.indexOf('resume');
+        expect(resumeAt).toBeGreaterThanOrEqual(0);
+        expect(launches[0]![resumeAt + 1]).toBe(savedId);
+        expect(daemon.store.getPane(pane.id)?.sessionId).toBe(savedId);
+      } finally {
+        if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+        else process.env.CODEX_HOME = previousCodexHome;
+      }
+    },
+  );
+
+  // Unix 上两个 CLI 都读子进程的 HOME；Windows 上 claude（Node）读子进程的 USERPROFILE，
+  // codex（Rust 的 dirs::home_dir）用系统配置文件目录，不跟随窗格改的 USERPROFILE
+  it.each([
+    { platform: 'darwin', homeVar: 'HOME', codexFollows: true },
+    { platform: 'win32', homeVar: 'UserProfile', codexFollows: false },
+  ] as const)(
+    'looks up sessions under a pane env that only overrides $homeVar on $platform (codex follows it: $codexFollows)',
+    ({ platform, homeVar, codexFollows }) => {
+      // 窗格只改主目录、不设 CODEX_HOME / CLAUDE_CONFIG_DIR
+      const paneHome = makeTempDir('24h-pane-home-');
+      const codexId = '01a25f38-86d8-7132-9dfd-6db53e882af7';
+      const codexDay = join(paneHome, '.codex', 'sessions', '2026', '12', '11');
+      mkdirSync(codexDay, { recursive: true });
+      writeFileSync(join(codexDay, `rollout-2026-12-11T10-00-00-${codexId}.jsonl`), '{"type":"session_meta"}\n', 'utf8');
+      const claudeId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeee01';
+      mkdirSync(join(paneHome, '.claude', 'projects', 'repo'), { recursive: true });
+      writeFileSync(join(paneHome, '.claude', 'projects', 'repo', `${claudeId}.jsonl`), '{}\n', 'utf8');
+
+      const saved = { CODEX_HOME: process.env.CODEX_HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+      delete process.env.CODEX_HOME;
+      delete process.env.CLAUDE_CONFIG_DIR;
+      try {
+        const ptyManager = new PtyManager({
+          store: new DaemonStore(openDaemonDatabase(':memory:')),
+          scanner: new CliScanner(),
+          dataDir: makeTempDir('24h-pane-home-spawn-'),
+          daemonUrl: 'http://127.0.0.1:0',
+          platform,
+        });
+        const pane = (adapterId: 'codex' | 'claude', sessionId: string): PaneConfig => ({
+          id: `pane_home_${adapterId}`,
+          workspaceId: 'ws_home',
+          name: 'Review',
+          role: 'review',
+          adapterId,
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+          sessionId,
+          env: { [homeVar]: paneHome },
+        });
+        const codexArgs = ptyManager.resolveSpawnSpecForPane(pane('codex', codexId), { resume: true }).args;
+        if (codexFollows) expect(codexArgs[codexArgs.indexOf('resume') + 1]).toBe(codexId);
+        else expect(codexArgs).not.toContain(codexId);
+        const claudeArgs = ptyManager.resolveSpawnSpecForPane(pane('claude', claudeId), { resume: true }).args;
+        expect(claudeArgs[claudeArgs.indexOf('--resume') + 1]).toBe(claudeId);
+      } finally {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value !== undefined) process.env[key] = value;
+        }
+      }
+    },
+  );
+
+  it('finds a session under a mixed-case CODEX_HOME or CLAUDE_CONFIG_DIR key on Windows, where env names ignore case', () => {
+    const codexHome = makeTempDir('24h-win-codex-home-');
+    const codexId = '01a25f38-86d8-7132-9dfd-6db53e882af6';
+    const codexDay = join(codexHome, 'sessions', '2026', '12', '11');
+    mkdirSync(codexDay, { recursive: true });
+    writeFileSync(join(codexDay, `rollout-2026-12-11T10-00-00-${codexId}.jsonl`), '{"type":"session_meta"}\n', 'utf8');
+    const claudeDir = makeTempDir('24h-win-claude-dir-');
+    const claudeId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeef';
+    mkdirSync(join(claudeDir, 'projects', 'repo'), { recursive: true });
+    writeFileSync(join(claudeDir, 'projects', 'repo', `${claudeId}.jsonl`), '{}\n', 'utf8');
+
+    expect(codexSessionFileExists(codexId, { env: { Codex_Home: codexHome }, platform: 'win32' })).toBe(true);
+    expect(claudeSessionFileExists(claudeId, { env: { claude_config_dir: claudeDir }, platform: 'win32' })).toBe(true);
+    // 其他平台的变量名区分大小写，CLI 也读不到这样写的变量
+    expect(codexSessionFileExists(codexId, { env: { Codex_Home: codexHome }, platform: 'linux' })).toBe(false);
+
+    // 窗格「环境变量」里写成 Codex_Home：Windows 上合并后保留这个键名，探测仍要找到它
+    const previousCodexHome = process.env.CODEX_HOME;
+    delete process.env.CODEX_HOME;
+    try {
+      const ptyManager = new PtyManager({
+        store: new DaemonStore(openDaemonDatabase(':memory:')),
+        scanner: new CliScanner(),
+        dataDir: makeTempDir('24h-win-spawn-'),
+        daemonUrl: 'http://127.0.0.1:0',
+        platform: 'win32',
+      });
+      const spec = ptyManager.resolveSpawnSpecForPane(
+        {
+          id: 'pane_win_codex',
+          workspaceId: 'ws_win',
+          name: 'Review',
+          role: 'review',
+          adapterId: 'codex',
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+          sessionId: codexId,
+          env: { Codex_Home: codexHome },
+        },
+        { resume: true },
+      );
+      const resumeAt = spec.args.indexOf('resume');
+      expect(resumeAt).toBeGreaterThanOrEqual(0);
+      expect(spec.args[resumeAt + 1]).toBe(codexId);
+    } finally {
+      if (previousCodexHome !== undefined) process.env.CODEX_HOME = previousCodexHome;
+    }
+  });
+});
+
+describe('Auto-restart after quick exits', () => {
+  it('stops auto-restarting after five quick exits in a row and says so in the alert', async () => {
+    const dataDir = makeTempDir('24h-quick-exit-');
+    const repoDir = initTempGitRepo();
+    const launchLog = join(dataDir, 'launches.log');
+    const crashScript = join(dataDir, 'crash.mjs');
+    writeFileSync(
+      crashScript,
+      `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(launchLog)}, 'launch\\n', 'utf8');
+process.exit(1);
+`,
+      'utf8',
+    );
+    chmodSync(crashScript, 0o755);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      restartBackoffBaseMs: 10,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Quick Exit WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'Crasher',
+          role: 'dev',
+          adapterId: 'shell',
+          command: crashScript,
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart: true,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = ws.panes[0]!;
+    // node-pty 1.1.0 on macOS left an extra /dev/ptmx open on every launch, so a crash loop used up the system's PTYs.
+    const countTtyFds = () => readdirSync('/dev/fd').filter((fd) => isatty(Number(fd))).length;
+    const ttyFdsBefore = countTtyFds();
+    daemon.ptyManager.startPane(ws.id, pane.id);
+
+    const exitAlerts = await waitFor(
+      'auto-restart to stop after five quick exits',
+      () => daemon.store.listAlerts(ws.id).filter((alert) => alert.kind === 'pane_exited'),
+      (alerts) => alerts.some((alert) => alert.message.includes('Auto-restart stopped')),
+    );
+    const countLaunches = () => countCompleteLines(launchLog);
+    expect(countLaunches()).toBe(5);
+    expect(exitAlerts).toHaveLength(5);
+    expect(exitAlerts.find((alert) => alert.message.includes('Auto-restart stopped'))?.message).toContain(
+      'after 5 quick exits in a row',
+    );
+
+    // No further launches once suspended
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(countLaunches()).toBe(5);
+
+    // Each exited launch closes its PTY. Earlier tests' PTYs may still be closing, so the count can only drop.
+    expect(await waitFor('exited launches to close their PTYs', countTtyFds, (count) => count <= ttyFdsBefore)).toBeLessThanOrEqual(
+      ttyFdsBefore,
+    );
+  });
+
+  it('backs off by quick exits in a row and starts over after a longer run', () => {
+    expect([0, 1, 2, 3, 4].map((streak) => autoRestartDelayMs(1_000, streak))).toEqual([
+      1_000, 1_000, 2_000, 4_000, 8_000,
+    ]);
+    expect(autoRestartDelayMs(10_000, 4)).toBe(30_000);
+  });
+
+  it('ends the quick-exit streak when a longer run is stopped by hand, so the next quick exit keeps auto-restarting', async () => {
+    const dataDir = makeTempDir('24h-quick-exit-manual-');
+    const repoDir = initTempGitRepo();
+    const launchLog = join(dataDir, 'launches.log');
+    const flakyScript = join(dataDir, 'flaky.mjs');
+    // 第 5 次启动一直运行，其余每次启动就退出
+    writeFileSync(
+      flakyScript,
+      `#!${process.execPath}
+import { appendFileSync, readFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(launchLog)}, 'launch\\n', 'utf8');
+const launches = readFileSync(${JSON.stringify(launchLog)}, 'utf8').trim().split('\\n').length;
+if (launches !== 5) process.exit(1);
+setInterval(() => {}, 1000);
+`,
+      'utf8',
+    );
+    chmodSync(flakyScript, 0o755);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      restartBackoffBaseMs: 10,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Quick Exit Manual WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'Flaky',
+          role: 'dev',
+          adapterId: 'shell',
+          command: flakyScript,
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart: true,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = ws.panes[0]!;
+    const countLaunches = () => countCompleteLines(launchLog);
+
+    // 前 4 次快速退出后自动重启到第 5 次，它一直运行
+    daemon.ptyManager.startPane(ws.id, pane.id);
+    await waitFor('the fifth launch, which keeps running', countLaunches, (count) => count >= 5);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(countLaunches()).toBe(5);
+    expect(daemon.ptyManager.getPaneState(daemon.store.getPane(pane.id)!).status).not.toBe('exited');
+
+    // 把时钟拨过快速退出窗口再手动停止：这一轮算稳定运行
+    const realNow = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 20_000);
+    daemon.ptyManager.stopPane(ws.id, pane.id);
+    clock.mockRestore();
+
+    // 手动启动后又是连续快速退出：从 1 重新计数，第 6–10 次退出后才停止自动重启（修复前第 6 次就停）
+    daemon.ptyManager.startPane(ws.id, pane.id);
+    const exitAlerts = await waitFor(
+      'auto-restart to stop after five quick exits following the manual start',
+      () => daemon.store.listAlerts(ws.id).filter((alert) => alert.kind === 'pane_exited'),
+      (alerts) => alerts.some((alert) => alert.message.includes('Auto-restart stopped')),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(countLaunches()).toBe(10);
+    expect(exitAlerts.find((alert) => alert.message.includes('Auto-restart stopped'))?.message).toContain(
+      'after 5 quick exits in a row',
+    );
+  });
+});
+
+describe('Pane PID', () => {
+  // 模拟 Windows 上的 node-pty：ConPTY 连上数据管道前 pid 是 0
+  it.each([
+    { when: 'once the data pipe connects, without any output', output: false },
+    { when: 'with the first output', output: true },
+  ])('records the PID $when', async ({ output }) => {
+    const dataDir = makeTempDir('24h-late-pid-');
+    const repoDir = initTempGitRepo();
+    const script = join(dataDir, 'late-pid.mjs');
+    writeFileSync(
+      script,
+      `#!${process.execPath}
+${output ? "setTimeout(() => process.stdout.write('ready\\n'), 200);" : ''}
+setInterval(() => {}, 1000);
+`,
+      'utf8',
+    );
+    chmodSync(script, 0o755);
+
+    const nodePty = createRequire(import.meta.url)('node-pty') as typeof import('node-pty');
+    const realSpawn = nodePty.spawn;
+    let spawnedPid = 0;
+    vi.spyOn(nodePty, 'spawn').mockImplementation((file, args, options) => {
+      const proc = realSpawn(file, args, options);
+      let connected = false;
+      spawnedPid = hidePidUntilReady(proc, () => connected);
+      if (output) {
+        proc.onData(() => {
+          connected = true;
+        });
+      } else {
+        setTimeout(() => {
+          connected = true;
+        }, 150);
+      }
+      return proc;
+    });
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Late PID WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'Late',
+          role: 'dev',
+          adapterId: 'shell',
+          command: script,
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = ws.panes[0]!;
+
+    const started = daemon.ptyManager.startPane(ws.id, pane.id);
+    expect(started.pid).toBeUndefined();
+    expect(spawnedPid).toBeGreaterThan(0);
+    const pid = await waitFor(
+      'the pane state to pick up the late PID',
+      () => daemon.ptyManager.getPaneState(daemon.store.getPane(pane.id)!).pid,
+      (value) => value !== undefined,
+    );
+    expect(pid).toBe(spawnedPid);
+  });
+});
+
+describe('Pane start failures', () => {
+  it('raises an alert when an automatic restart cannot launch the pane', async () => {
+    const dataDir = makeTempDir('24h-restart-fail-');
+    const repoDir = initTempGitRepo();
+    const crashScript = join(dataDir, 'crash.mjs');
+    writeFileSync(crashScript, `#!${process.execPath}\nprocess.exit(1);\n`, 'utf8');
+    chmodSync(crashScript, 0o755);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      restartBackoffBaseMs: 10,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+    const ws = daemon.store.createWorkspace({
+      name: 'Restart Fail WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'Crasher',
+          role: 'dev',
+          adapterId: 'shell',
+          command: crashScript,
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart: true,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = ws.panes[0]!;
+    daemon.ptyManager.startPane(ws.id, pane.id);
+    // The scheduled restart fails the way it did once the system ran out of PTYs
+    vi.spyOn(daemon.ptyManager, 'startPane').mockImplementation(() => {
+      throw new Error('out of pty devices');
+    });
+
+    const alerts = await waitFor(
+      'the failed automatic restart to raise an alert',
+      () => daemon.store.listAlerts(ws.id),
+      (list) => list.some((alert) => alert.title === 'Pane failed to start: Crasher'),
+    );
+    expect(alerts.find((alert) => alert.title === 'Pane failed to start: Crasher')).toMatchObject({
+      kind: 'pane_exited',
+      severity: 'error',
+      paneId: pane.id,
+      message:
+        'Pane "Crasher" could not be restarted automatically: out of pty devices. Fix the cause, then start the pane manually.',
+    });
+  });
+
+  // 模拟 Windows 上连不上数据管道的 ConPTY：一直没给出 PID 就退出
+  // exitHandledAfterMs：在 daemon 处理退出前把（只假 Date 的）时钟往后拨，模拟退出回调因调度延迟很晚才处理
+  async function startUnreadyCrasher(autoRestart: boolean, { exitHandledAfterMs }: { exitHandledAfterMs?: number } = {}) {
+    const dataDir = makeTempDir('24h-not-ready-');
+    const repoDir = initTempGitRepo();
+    const crashScript = join(dataDir, 'crash.mjs');
+    writeFileSync(crashScript, `#!${process.execPath}\nprocess.exit(1);\n`, 'utf8');
+    chmodSync(crashScript, 0o755);
+    const nodePty = createRequire(import.meta.url)('node-pty') as typeof import('node-pty');
+    const realSpawn = nodePty.spawn;
+    vi.spyOn(nodePty, 'spawn').mockImplementation((file, args, options) => {
+      const proc = realSpawn(file, args, options);
+      hidePidUntilReady(proc, () => false);
+      // 先于 daemon 注册，先执行
+      if (exitHandledAfterMs) proc.onExit(() => vi.setSystemTime(Date.now() + exitHandledAfterMs));
+      return proc;
+    });
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      restartBackoffBaseMs: 10,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+    const ws = daemon.store.createWorkspace({
+      name: 'Not Ready WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      panes: [
+        {
+          name: 'Unready',
+          role: 'dev',
+          adapterId: 'shell',
+          command: crashScript,
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    const pane = ws.panes[0]!;
+    const startSpy = vi.spyOn(daemon.ptyManager, 'startPane');
+    daemon.ptyManager.startPane(ws.id, pane.id);
+    return { daemon, ws, pane, startSpy };
+  }
+
+  it('reports an exit before the terminal is ready (ConPTY never connected) as a start failure, not as an unexpected exit', async () => {
+    const { daemon, ws, pane, startSpy } = await startUnreadyCrasher(false);
+
+    const alerts = await waitFor(
+      'the exit before the terminal was ready to raise a start failure',
+      () => daemon.store.listAlerts(ws.id),
+      (list) => list.some((alert) => alert.title === 'Pane failed to start: Unready'),
+    );
+    expect(alerts.find((alert) => alert.title === 'Pane failed to start: Unready')).toMatchObject({
+      kind: 'pane_exited',
+      severity: 'error',
+      paneId: pane.id,
+      message: 'Pane "Unready" exited before its terminal was ready: exit code 1. Fix the cause, then start the pane manually.',
+    });
+    // 没开自动重启：只告警一次，不另发「Pane exited unexpectedly」
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(daemon.store.listAlerts(ws.id).filter((alert) => alert.kind === 'pane_exited')).toHaveLength(1);
+  });
+
+  it('retries a pane that exits before its terminal is ready with backoff and stops after five quick exits in a row', async () => {
+    const { daemon, ws, startSpy } = await startUnreadyCrasher(true);
+
+    const alerts = await waitFor(
+      'auto-restart to stop after five exits before the terminal was ready',
+      () => daemon.store.listAlerts(ws.id).filter((alert) => alert.kind === 'pane_exited'),
+      (list) => list.some((alert) => alert.message.includes('Auto-restart stopped')),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // 一次临时的连接失败会照常退避重试；连续 5 次快速退出后熔断，之后不再启动
+    expect(startSpy).toHaveBeenCalledTimes(5);
+    expect(alerts).toHaveLength(5);
+    expect(alerts.every((alert) => alert.title === 'Pane failed to start: Unready')).toBe(true);
+    expect(alerts.map((alert) => alert.message).sort()).toEqual(
+      [
+        ...[1, 2, 3, 4].map(
+          (attempt) =>
+            `Pane "Unready" exited before its terminal was ready: exit code 1. Auto-restarting (attempt #${attempt}).`,
+        ),
+        'Pane "Unready" exited before its terminal was ready: exit code 1. Auto-restart stopped after 5 quick exits in a row; fix the cause, then start the pane manually.',
+      ].sort(),
+    );
+  });
+
+  it('counts an exit before the terminal is ready as a quick exit even when it is handled 15 seconds after launch', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+    try {
+      const { daemon, ws, startSpy } = await startUnreadyCrasher(true, { exitHandledAfterMs: 20_000 });
+      // 按运行时长算会把每次都当成非快速退出、计数清零，永远不熔断；启动超过 5 次就不再等，免得一直重启
+      const alerts = await waitFor(
+        'auto-restart to stop after five late-handled exits before the terminal was ready',
+        () => daemon.store.listAlerts(ws.id).filter((alert) => alert.kind === 'pane_exited'),
+        (list) => list.some((alert) => alert.message.includes('Auto-restart stopped')) || startSpy.mock.calls.length > 5,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(startSpy).toHaveBeenCalledTimes(5);
+      expect(alerts.find((alert) => alert.message.includes('Auto-restart stopped'))?.message).toContain(
+        'after 5 quick exits in a row',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('raises an alert when a pane cannot be started with the daemon', async () => {
+    const dataDir = makeTempDir('24h-boot-fail-');
+    const repoDir = initTempGitRepo();
+    const dbPath = join(dataDir, '24hours.db');
+    const first = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    const ws = first.store.createWorkspace({
+      name: 'Boot Fail WS',
+      repoPath: repoDir,
+      worktreeEnabled: false,
+      autoStartPanes: true,
+      panes: [
+        {
+          name: 'Shell',
+          role: 'dev',
+          adapterId: 'shell',
+          args: [],
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: false,
+          order: 0,
+        },
+      ],
+    });
+    await first.stop();
+
+    vi.spyOn(PtyManager.prototype, 'startPane').mockImplementation(() => {
+      throw new Error('out of pty devices');
+    });
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath,
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: true,
+    });
+    handles.push(daemon);
+
+    expect(daemon.store.listAlerts(ws.id)).toContainEqual(
+      expect.objectContaining({
+        kind: 'pane_exited',
+        title: 'Pane failed to start: Shell',
+        message:
+          'Pane "Shell" could not be started with the daemon: out of pty devices. Fix the cause, then start the pane manually.',
+      }),
+    );
   });
 });

@@ -1,17 +1,29 @@
 import { useState } from 'react';
-import { ArrowUpRight, Download, RefreshCw } from 'lucide-react';
+import {
+  ArrowUpRightIcon,
+  DownloadIcon,
+  LoadingIcon,
+  RefreshIcon,
+} from '../ui/icons';
 import { APP_VERSION, type DesktopUpdateInstallResult } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { useDesktopUpdates } from '../../store/desktopUpdates';
 import { CopyButton } from '../common/CopyButton';
-import { Switch } from '../common/Switch';
+import { Button } from '../ui/button';
+import { Card } from '../ui/card';
+import { Field } from '../ui/field';
+import { Notice } from '../ui/notice';
+import { Switch } from '../ui/switch';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import {
+  settingsHeadingClass,
+  settingsHintClass,
+  settingsLabelClass,
+  settingsRowBoxClass,
+} from './settingsStyles';
 
 type InstallConfirmation = Extract<DesktopUpdateInstallResult, { status: 'confirmation-required' }>;
-
-const secondaryButtonClass = 'focus-ring inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11';
-const primaryButtonClass = 'focus-ring inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11';
 
 function UpdateCommand({ label, text, copyLabel, testId }: {
   label: string;
@@ -20,10 +32,10 @@ function UpdateCommand({ label, text, copyLabel, testId }: {
   testId: string;
 }) {
   return (
-    <div className="space-y-2 px-4 py-3.5">
-      <div className="text-xs font-medium text-[var(--text-primary)]">{label}</div>
+    <div className={`space-y-2 ${settingsRowBoxClass}`}>
+      <div className={settingsLabelClass}>{label}</div>
       <div className="flex items-start gap-2">
-        <code className="font-mono-code min-w-0 flex-1 whitespace-pre-wrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[0.6875rem] leading-relaxed [overflow-wrap:anywhere] text-[var(--text-secondary)]">
+        <code className="font-mono-code min-w-0 flex-1 whitespace-pre-wrap rounded-lg bg-[var(--bg-app)] px-3 py-1.5 text-12 [overflow-wrap:anywhere] text-[var(--text-secondary)]">
           {text}
         </code>
         <CopyButton text={text} aria-label={copyLabel} data-testid={testId} />
@@ -85,122 +97,114 @@ export function SoftwareUpdateSection() {
   };
 
   return (
-    <div className="space-y-2" data-testid="software-update-section">
-      <h4 className="px-0.5 text-xs font-medium text-[var(--text-secondary)]">
+    <div className="space-y-3" data-testid="software-update-section">
+      <h2 className={settingsHeadingClass}>
         {t('settings.updates.title')}
-      </h4>
-      <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+      </h2>
+      <Card padding="none" divided>
+        <div className={`flex flex-wrap items-center justify-between gap-6 ${settingsRowBoxClass}`}>
+          <div className="min-w-0">
+            <div className={`flex flex-wrap items-baseline gap-2 ${settingsLabelClass}`}>
               {t('settings.updates.currentVersion')}
-              <span className="font-mono-code tabular-nums text-[var(--text-secondary)]">
+              <span className="text-12 font-normal tabular-nums text-[var(--text-muted)]">
                 {t('settings.general.version', { version: state?.currentVersion ?? window.twentyFourHours?.version ?? APP_VERSION })}
               </span>
             </div>
             {state && (
-              <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+              <p className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 ${settingsHintClass}`}>
                 {t('settings.updates.installSource')}
                 <span className="text-[var(--text-secondary)]">{t(`settings.updates.source.${state.source}`)}</span>
               </p>
             )}
           </div>
           {checkForUpdates && (
-            <button type="button" data-testid="desktop-update-check" className={secondaryButtonClass} disabled={busy} onClick={() => void checkForUpdates()}>
-              <RefreshCw aria-hidden="true" className={`size-3.5 text-[var(--text-muted)] ${status === 'checking' ? 'motion-safe:animate-spin' : ''}`} />
+            <Button size="lg" data-testid="desktop-update-check" disabled={busy} onClick={() => void checkForUpdates()}>
+              {status === 'checking' ? <LoadingIcon className="animate-spin" aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
               {t('settings.updates.check')}
-            </button>
+            </Button>
           )}
         </div>
 
         {state && setUpdatePolicy && (
-          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
-            <div className="min-w-0">
-              <label htmlFor="desktop-update-policy-input" className="cursor-pointer text-xs font-medium text-[var(--text-primary)]">
-                {t('settings.updates.notify')}
-              </label>
-              <p className="mt-0.5 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">{t('settings.updates.notifyHint')}</p>
-            </div>
+          <Field
+            layout="row"
+            label={t('settings.updates.notify')}
+            description={t('settings.updates.notifyHint')}
+            className={settingsRowBoxClass}
+          >
             <Switch
-              id="desktop-update-policy-input"
               data-testid="desktop-update-policy"
               checked={state.policy === 'notify'}
               disabled={pendingAction !== null || status === 'installing'}
               onChange={(next) => void setUpdatePolicy(next ? 'notify' : 'off')}
-              aria-label={t('settings.updates.notify')}
             />
-          </div>
+          </Field>
         )}
 
-        <div className="space-y-3 px-4 py-3.5">
+        <div className={`flex flex-col justify-center gap-3 ${settingsRowBoxClass}`}>
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <p role="status" data-testid="desktop-update-status" className="text-xs font-medium text-[var(--text-primary)]">{statusLabel}</p>
-            {release && <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-secondary)]">{t('settings.updates.releaseVersion', { version: release.version })}</span>}
+            <p role="status" data-testid="desktop-update-status" className={settingsLabelClass}>{statusLabel}</p>
+            {release && <span className="text-12 tabular-nums text-[var(--text-muted)]">{t('settings.updates.releaseVersion', { version: release.version })}</span>}
           </div>
           {status === 'downloading' && (
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-[0.6875rem] text-[var(--text-secondary)]">
+              <div className="flex items-center justify-between gap-2 text-12 text-[var(--text-muted)]">
                 <span>{t('settings.updates.progress')}</span>
-                {progress !== undefined && <span className="font-mono-code tabular-nums">{progress}%</span>}
+                {progress !== undefined && <span className="tabular-nums">{progress}%</span>}
               </div>
               <div role="progressbar" aria-label={t('settings.updates.progress')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} className="h-1.5 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                <div className={`h-full rounded-full bg-[var(--accent)] ${progress === undefined ? 'w-1/4 motion-safe:animate-pulse' : ''}`} style={progress === undefined ? undefined : { width: `${progress}%` }} />
+                {/* 例外：进度条填充用强调色 --accent。它表示用户刚发起的下载在推进，不是选中，也不是状态色能表达的结果 */}
+                <div className={`h-full rounded-full bg-[var(--accent)] ${progress === undefined ? 'w-1/4 animate-pulse' : ''}`} style={progress === undefined ? undefined : { width: `${progress}%` }} />
               </div>
             </div>
           )}
           {displayError && (
-            <p role="alert" data-testid="desktop-update-error" className="text-xs leading-relaxed [overflow-wrap:anywhere] text-rose-700 dark:text-rose-300">{displayError}</p>
+            <p role="alert" data-testid="desktop-update-error" className="text-12 [overflow-wrap:anywhere] text-[var(--danger-fg)]">{displayError}</p>
           )}
           {ignored && release && (
-            <p className="text-[0.6875rem] text-[var(--text-muted)]">{t('settings.updates.ignored', { version: release.version })}</p>
+            <p className={settingsHintClass}>{t('settings.updates.ignored', { version: release.version })}</p>
           )}
 
           {(release || canDownload || canInstall) && (
             <div className="flex flex-wrap items-center gap-2">
               {canDownload && (
-                <button
-                  type="button"
+                <Button
+                  variant="tinted"
+                  size="lg"
                   data-testid="desktop-update-download"
-                  className={primaryButtonClass}
                   disabled={busy}
                   onClick={() => void downloadUpdate?.()}
                 >
-                  <Download aria-hidden="true" className="size-3.5" />
+                  <DownloadIcon aria-hidden="true" />
                   {t('settings.updates.download')}
-                </button>
+                </Button>
               )}
               {canInstall && (
-                <button
-                  type="button"
+                <Button
+                  variant="tinted"
+                  size="lg"
                   data-testid="desktop-update-install"
-                  className={primaryButtonClass}
                   disabled={busy}
                   onClick={() => void handleInstall()}
                 >
                   {t('settings.updates.install')}
-                </button>
+                </Button>
               )}
               {release && (
-                <button
-                  type="button"
-                  data-testid="desktop-update-release"
-                  className={secondaryButtonClass}
-                  onClick={() => void openRelease()}
-                >
+                <Button size="lg" data-testid="desktop-update-release" onClick={() => void openRelease()}>
                   {t('settings.updates.openRelease')}
-                  <ArrowUpRight aria-hidden="true" className="size-3.5 text-[var(--text-muted)]" />
-                </button>
+                  <ArrowUpRightIcon aria-hidden="true" />
+                </Button>
               )}
               {release && ignoreUpdate && !ignored && (status === 'available' || status === 'downloaded' || status === 'error') && (
-                <button
-                  type="button"
+                <Button
+                  size="lg"
                   data-testid="desktop-update-ignore"
-                  className="focus-ring inline-flex h-8 shrink-0 cursor-pointer items-center rounded-lg px-2 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11"
                   disabled={busy}
                   onClick={() => void ignoreUpdate(release.version)}
                 >
                   {t('settings.updates.ignore')}
-                </button>
+                </Button>
               )}
             </div>
           )}
@@ -208,14 +212,15 @@ export function SoftwareUpdateSection() {
 
         {state?.upgradeCommand && <UpdateCommand label={t('settings.updates.upgradeCommand')} text={state.upgradeCommand} copyLabel={t('settings.updates.copyUpgradeCommand')} testId="desktop-update-copy-upgrade" />}
         {state?.postInstallCommand && <UpdateCommand label={t('settings.updates.postInstallCommand')} text={state.postInstallCommand} copyLabel={t('settings.updates.copyPostInstallCommand')} testId="desktop-update-copy-post-install" />}
-      </div>
+      </Card>
 
       <ConfirmDialog
+        destructive
         open={confirmation !== null}
         title={t('settings.updates.confirmTitle')}
         description={t('settings.updates.confirmDescription')}
         details={confirmation && (
-          <div className="mt-3 space-y-2 text-xs leading-relaxed [overflow-wrap:anywhere] text-[var(--text-secondary)]">
+          <div className="mt-3 space-y-2 text-12 [overflow-wrap:anywhere] text-[var(--text-secondary)]">
             {confirmation.panes.length > 0 && (
               <div>
                 <p className="mb-1 font-medium text-[var(--text-primary)]">{t('settings.updates.workingPanes')}</p>
@@ -229,16 +234,15 @@ export function SoftwareUpdateSection() {
               </div>
             )}
             {confirmation.probeError && (
-              <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2">
-                <p className="font-medium text-[var(--text-primary)]">{t('settings.updates.unknownPaneStatus')}</p>
-                <p className="mt-1 text-[0.6875rem]">{confirmation.probeError}</p>
-              </div>
+              <Notice title={t('settings.updates.unknownPaneStatus')}>
+                <p className="mt-1">{confirmation.probeError}</p>
+              </Notice>
             )}
           </div>
         )}
         confirmLabel={t('settings.updates.forceInstall')}
         cancelLabel={t('settings.updates.postpone')}
-        manageFocus
+        stopKeyPropagation
         busy={pendingAction === 'install'}
         onConfirm={() => handleInstall(true)}
         onCancel={() => setConfirmation(null)}

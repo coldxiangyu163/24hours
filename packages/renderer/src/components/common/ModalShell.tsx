@@ -1,4 +1,6 @@
 import {
+  useId,
+  useMemo,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -11,9 +13,39 @@ import { isImeComposingEvent } from '../../utils/shortcuts';
 import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
 import {
   isTopmostOverlay,
+  OverlayShellContext,
   trapFocusWithin,
   useOverlayLayer,
 } from './overlayStack';
+
+export type ModalSize = 'sm' | 'md' | 'lg';
+export type ModalLayer = 'overlay' | 'confirm';
+
+// 宽 448 / 576 / 672（docs/design-system.md「弹窗」）
+const MODAL_WIDTH: Record<ModalSize, string> = {
+  sm: 'max-w-md',
+  md: 'max-w-xl',
+  lg: 'max-w-2xl',
+};
+
+// 普通弹窗在 --z-overlay，确认弹窗在 --z-confirm，盖住菜单与气泡（--z-popover）
+const MODAL_LAYER: Record<ModalLayer, string> = {
+  overlay: 'z-[var(--z-overlay)]',
+  confirm: 'z-[var(--z-confirm)]',
+};
+
+/** 遮罩：层级、--scrim、面板居中。 */
+export function modalBackdropClass(layer: ModalLayer = 'overlay'): string {
+  return `${MODAL_LAYER[layer]} flex items-center justify-center bg-[var(--scrim)] p-4 backdrop-blur-xs`;
+}
+
+/**
+ * 面板：最高 min(90dvh, 100dvh - 2rem)，圆角 12，--shadow-pop 自带 1px 描边；
+ * 高对比度模式会去掉阴影，补一圈系统色边框。
+ */
+export function modalPanelClass(size: ModalSize = 'md'): string {
+  return `flex max-h-[min(90dvh,calc(100dvh-2rem))] w-full ${MODAL_WIDTH[size]} flex-col overflow-hidden rounded-xl bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-pop)] forced-colors:border forced-colors:border-[CanvasText]`;
+}
 
 export interface ModalShellProps {
   open: boolean;
@@ -24,6 +56,8 @@ export interface ModalShellProps {
   closeDisabled?: boolean;
   /** Render a backdrop-wrapped `<div>` (default) or native top-layer `<dialog>`. */
   as?: 'div' | 'dialog';
+  /** `alertdialog` for confirmations that interrupt the user (ConfirmDialog). Default: `dialog`. */
+  role?: 'dialog' | 'alertdialog';
   /** Element to focus when the modal opens. */
   initialFocusRef?: RefObject<HTMLElement | null>;
   /** Focus the dialog container when `initialFocusRef` is absent/disabled. Default: `true`. */
@@ -46,6 +80,7 @@ export interface ModalShellProps {
   dialogRef?: RefObject<HTMLElement | null>;
   testId?: string;
   ariaLabel?: string;
+  /** Defaults to the title rendered by `DialogHeader` when neither `ariaLabel` nor `ariaLabelledBy` is given. */
   ariaLabelledBy?: string;
   ariaDescribedBy?: string;
   ariaBusy?: boolean;
@@ -64,6 +99,7 @@ export function ModalShell({
   onBeforeClose,
   closeDisabled = false,
   as = 'div',
+  role = 'dialog',
   initialFocusRef,
   autoFocus = true,
   trapFocus = true,
@@ -91,6 +127,7 @@ export function ModalShell({
   const containerRef = dialogRef ?? internalRef;
   const imeComposingRef = useRef(false);
   const lastImeEscapeTsRef = useRef(0);
+  const titleId = useId();
 
   const { overlayId, requestClose } = useOverlayLayer({
     open,
@@ -105,6 +142,11 @@ export function ModalShell({
     restoreFocus,
     focusSyncKey,
   });
+  const shellContext = useMemo(
+    () => ({ titleId, requestClose, closeDisabled }),
+    [titleId, requestClose, closeDisabled],
+  );
+  const labelledBy = ariaLabelledBy ?? (ariaLabel ? undefined : titleId);
 
   if (!open) return null;
 
@@ -159,10 +201,10 @@ export function ModalShell({
         ref={containerRef as RefObject<HTMLDialogElement | null>}
         data-testid={testId}
         data-overlay-role="modal"
-        role="dialog"
+        role={role}
         aria-modal="true"
         aria-label={ariaLabel}
-        aria-labelledby={ariaLabelledBy}
+        aria-labelledby={labelledBy}
         aria-describedby={ariaDescribedBy}
         aria-busy={ariaBusy ? true : undefined}
         tabIndex={-1}
@@ -186,10 +228,10 @@ export function ModalShell({
         onMouseDown={handleMouseDown}
         className={
           backdropClassName ??
-          'fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl backdrop:bg-black/55 forced-colors:border-[CanvasText]'
+          'fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-xl bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-pop)] backdrop:bg-[var(--scrim)] forced-colors:border forced-colors:border-[CanvasText]'
         }
       >
-        {children}
+        <OverlayShellContext.Provider value={shellContext}>{children}</OverlayShellContext.Provider>
       </dialog>
     );
   }
@@ -212,10 +254,10 @@ export function ModalShell({
       data-win-titlebar-overlay-offset={
         respectWindowsTitlebarOffset ? (offsetTop ? 'top' : 'none') : undefined
       }
-      role="dialog"
+      role={role}
       aria-modal="true"
       aria-label={ariaLabel}
-      aria-labelledby={ariaLabelledBy}
+      aria-labelledby={labelledBy}
       aria-describedby={ariaDescribedBy}
       aria-busy={ariaBusy ? true : undefined}
       tabIndex={-1}
@@ -228,23 +270,11 @@ export function ModalShell({
       onKeyDown={handleKeyDown}
       onPointerDown={handlePointerDown}
       onMouseDown={handleMouseDown}
-      className={`fixed ${positioningClass} focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)] ${
-        backdropClassName ??
-        'z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs'
-      }`}
+      className={`fixed ${positioningClass} focus-ring-inset ${backdropClassName ?? modalBackdropClass()}`}
     >
-      {bare ? (
-        children
-      ) : (
-        <div
-          className={
-            panelClassName ??
-            'flex max-h-[min(90dvh,calc(100dvh-2rem))] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl'
-          }
-        >
-          {children}
-        </div>
-      )}
+      <OverlayShellContext.Provider value={shellContext}>
+        {bare ? children : <div className={panelClassName ?? modalPanelClass()}>{children}</div>}
+      </OverlayShellContext.Provider>
     </div>
   );
 }

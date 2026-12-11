@@ -15,7 +15,7 @@ import {
   saveWorkspaceOrder,
   useAppStore,
 } from '../src/store/appStore';
-import { resolveGlobalAppShortcut } from '../src/utils/shortcuts';
+import { formatAltArrowShortcut, resolveGlobalAppShortcut } from '../src/utils/shortcuts';
 
 function makeWorkspace(id: string, name: string): WorkspaceConfig {
   return {
@@ -408,6 +408,16 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
     return found;
   }
 
+  /** 工作区菜单里的项（Menu 的项不带 testId），按菜单的 testId 和项的文字找：上移、下移、重命名。 */
+  function menuItem(workspaceId: string, label: string): HTMLButtonElement {
+    const menu = document.querySelector(`[data-testid="sidebar-workspace-menu-${workspaceId}"]`);
+    const found = Array.from(menu?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []).find((node) =>
+      node.textContent?.includes(label),
+    );
+    if (!found) throw new Error(`Missing ${label} in workspace menu ${workspaceId}`);
+    return found;
+  }
+
   function renderedWorkspaceOrder(): string[] {
     return Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="workspace-row-"]')).map(
       (node) => node.getAttribute('data-testid')!.replace('workspace-row-', ''),
@@ -462,6 +472,10 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
     act(() => el('sidebar-workspace-menu-trigger-alpha').click());
     expect(document.querySelector('[data-testid="sidebar-workspace-menu-alpha"]')).not.toBeNull();
 
+    // 真实拖拽先有 pointerdown：按在菜单外即关上菜单
+    act(() => {
+      gammaRow.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    });
     const dt = createMockDataTransfer();
     dispatchDragEvent(gammaRow, 'dragstart', { dataTransfer: dt });
     expect(document.querySelector('[data-testid="sidebar-workspace-menu-alpha"]')).toBeNull();
@@ -554,7 +568,7 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
     render();
     // Open rename on alpha -> alpha row must disable draggable while beta stays draggable
     act(() => el('sidebar-workspace-menu-trigger-alpha').click());
-    act(() => el('sidebar-workspace-menu-rename-alpha').click());
+    act(() => menuItem('alpha', 'Rename workspace').click());
     expect(el('workspace-row-alpha').getAttribute('draggable')).toBe('false');
     expect(el('workspace-row-beta').getAttribute('draggable')).toBe('true');
 
@@ -568,8 +582,8 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
     });
     expect(el('workspace-row-alpha').getAttribute('draggable')).toBe('false');
     act(() => el('sidebar-workspace-menu-trigger-alpha').click());
-    expect(document.querySelector('[data-testid="sidebar-workspace-menu-move-up-alpha"]')).toBeNull();
-    expect(document.querySelector('[data-testid="sidebar-workspace-menu-move-down-alpha"]')).toBeNull();
+    expect(el('sidebar-workspace-menu-alpha').textContent).not.toContain('Move up');
+    expect(el('sidebar-workspace-menu-alpha').textContent).not.toContain('Move down');
   });
 
   it('supports Alt+ArrowUp/Down keyboard reorder with focus retention while preserving ArrowLeft/ArrowRight', () => {
@@ -626,8 +640,8 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
 
     // First item (alpha): Move up disabled, Move down enabled
     act(() => el('sidebar-workspace-menu-trigger-alpha').click());
-    const alphaUp = el('sidebar-workspace-menu-move-up-alpha') as HTMLButtonElement;
-    const alphaDown = el('sidebar-workspace-menu-move-down-alpha') as HTMLButtonElement;
+    const alphaUp = menuItem('alpha', 'Move up');
+    const alphaDown = menuItem('alpha', 'Move down');
     expect(alphaUp.disabled).toBe(true);
     expect(alphaDown.disabled).toBe(false);
     expect(alphaUp.textContent).toContain('Move up');
@@ -637,18 +651,18 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
 
     // Switch to zh-CN to verify symmetric bilingual copy
     act(() => useAppStore.setState({ locale: 'zh-CN' }));
-    expect(el('sidebar-workspace-menu-move-up-alpha').textContent).toContain('上移');
-    expect(el('sidebar-workspace-menu-move-down-alpha').textContent).toContain('下移');
+    expect(menuItem('alpha', '上移').textContent).toContain('⌥↑');
+    expect(menuItem('alpha', '下移').textContent).toContain('⌥↓');
 
     // Click Move down on alpha -> [beta, alpha, gamma] and focus follows alpha
-    act(() => el('sidebar-workspace-menu-move-down-alpha').click());
+    act(() => menuItem('alpha', '下移').click());
     expect(renderedWorkspaceOrder()).toEqual(['beta', 'alpha', 'gamma']);
     expect(document.activeElement).toBe(el('workspace-option-alpha'));
 
     // Last item (gamma): Move up enabled, Move down disabled
     act(() => el('sidebar-workspace-menu-trigger-gamma').click());
-    const gammaUp = el('sidebar-workspace-menu-move-up-gamma') as HTMLButtonElement;
-    const gammaDown = el('sidebar-workspace-menu-move-down-gamma') as HTMLButtonElement;
+    const gammaUp = menuItem('gamma', '上移');
+    const gammaDown = menuItem('gamma', '下移');
     expect(gammaUp.disabled).toBe(false);
     expect(gammaDown.disabled).toBe(true);
 
@@ -680,6 +694,9 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
   ] as const)(
     'maintains three-platform drag & menu shortcut parity on $platform',
     ({ platform, expectedUp, expectedDown }) => {
+      // 文案由 shortcuts.ts 统一格式化，读屏写法与平台无关
+      expect(formatAltArrowShortcut('up', platform)).toEqual({ label: expectedUp, ariaKeyShortcuts: 'Alt+ArrowUp' });
+      expect(formatAltArrowShortcut('down', platform)).toEqual({ label: expectedDown, ariaKeyShortcuts: 'Alt+ArrowDown' });
       (window as unknown as { twentyFourHours?: { platform: string } }).twentyFourHours = {
         platform,
       };
@@ -690,8 +707,12 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
       expect(row.className).toContain('win-titlebar-no-drag');
 
       act(() => el('sidebar-workspace-menu-trigger-beta').click());
-      expect(el('sidebar-workspace-menu-move-up-beta').textContent).toContain(expectedUp);
-      expect(el('sidebar-workspace-menu-move-down-beta').textContent).toContain(expectedDown);
+      expect(menuItem('beta', 'Move up').textContent).toContain(expectedUp);
+      expect(menuItem('beta', 'Move down').textContent).toContain(expectedDown);
+      // 快捷键在键帽里，读屏经 aria-keyshortcuts 读到
+      expect(menuItem('beta', 'Move up').querySelector('kbd')?.textContent).toBe(expectedUp);
+      expect(menuItem('beta', 'Move up').getAttribute('aria-keyshortcuts')).toBe('Alt+ArrowUp');
+      expect(menuItem('beta', 'Move down').getAttribute('aria-keyshortcuts')).toBe('Alt+ArrowDown');
     },
   );
 
@@ -767,7 +788,7 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
     }
   });
 
-  it('measures real workspace menu height in a short viewport (640px) and flips/clamps so bottom <= viewportH - 8', () => {
+  it('flips the workspace menu above its trigger in a short viewport (640px) and caps its height to the room above', () => {
     const prevInnerHeight = window.innerHeight;
     const prevInnerWidth = window.innerWidth;
     Object.defineProperty(window, 'innerHeight', { value: 640, configurable: true });
@@ -775,8 +796,7 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
     try {
       render();
       const trigger = el('sidebar-workspace-menu-trigger-gamma') as HTMLButtonElement;
-      // Position trigger near the lower area where an initial 196px estimate fits below (426 + 4 + 196 = 626 <= 632)
-      // while a real 18px-font menu height of 244px would overflow (426 + 4 + 244 = 674 > 632).
+      // 触发键靠下：下方只剩 640 - 426 - 4 - 8 = 202，不够菜单最高 320，上方有 400 - 4 - 8 = 388
       vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
         top: 400,
         bottom: 426,
@@ -789,59 +809,14 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
         toJSON: () => ({}),
       } as DOMRect);
 
-      const measuredHeight = 244;
-      const protoSpy = vi
-        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-        .mockImplementation(function (this: HTMLElement) {
-          if (this.getAttribute('data-testid') === 'sidebar-workspace-menu-gamma') {
-            return {
-              top: 0,
-              bottom: measuredHeight,
-              left: 0,
-              right: 192,
-              width: 192,
-              height: measuredHeight,
-              x: 0,
-              y: 0,
-              toJSON: () => ({}),
-            } as DOMRect;
-          }
-          if (this === trigger) {
-            return {
-              top: 400,
-              bottom: 426,
-              left: 180,
-              right: 204,
-              width: 24,
-              height: 26,
-              x: 180,
-              y: 400,
-              toJSON: () => ({}),
-            } as DOMRect;
-          }
-          return {
-            top: 0,
-            bottom: 0,
-            left: 0,
-            right: 0,
-            width: 0,
-            height: 0,
-            x: 0,
-            y: 0,
-            toJSON: () => ({}),
-          } as DOMRect;
-        });
-
       act(() => trigger.click());
-      protoSpy.mockRestore();
 
+      // 共用的 usePopupLayer 定位：翻到触发键上方，底边距触发键 4，高度不超过上方可用空间，菜单内部滚动
       const menu = el('sidebar-workspace-menu-gamma');
-      const top = Number.parseFloat(menu.style.top);
-      expect(top).toBeGreaterThanOrEqual(8);
-      expect(top + measuredHeight).toBeLessThanOrEqual(640 - 8);
-      // Should flip cleanly above triggerTop (400 - 244 - 4 = 152)
-      expect(top).toBe(152);
-      expect(menu.className).toContain('max-h-[calc(100dvh-16px)]');
+      expect(menu.style.top).toBe('auto');
+      expect(Number.parseFloat(menu.style.bottom)).toBe(640 - 400 + 4);
+      expect(Number.parseFloat(menu.style.maxHeight)).toBeLessThanOrEqual(388);
+      expect(Number.parseFloat(menu.style.left)).toBeGreaterThanOrEqual(8);
       expect(menu.className).toContain('overflow-y-auto');
     } finally {
       Object.defineProperty(window, 'innerHeight', { value: prevInnerHeight, configurable: true });
@@ -849,60 +824,45 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
     }
   });
 
-  it('re-focuses the first menuitem when pressing ArrowDown on the trigger while its workspace menu is already open', async () => {
-    const flushRaf = () =>
-      act(async () => {
-        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+  it('opens the workspace menu from the keyboard on the first item (ArrowDown, Enter) or the last item (ArrowUp)', () => {
+    const keydown = (target: HTMLElement, key: string) => {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      act(() => {
+        target.dispatchEvent(event);
       });
+      return event;
+    };
 
     render();
     const trigger = el('sidebar-workspace-menu-trigger-beta') as HTMLButtonElement;
     act(() => trigger.focus());
 
-    // Open menu via click -> focuses first item (Rename)
+    // Enter / Space fire a click with detail 0 -> focuses first item (Rename)
     act(() => trigger.click());
-    await flushRaf();
-    const renameBtn = el('sidebar-workspace-menu-rename-beta');
-    expect(document.activeElement).toBe(renameBtn);
-
-    // Return focus to trigger while menu remains open, then press ArrowDown -> must re-focus first menuitem
-    act(() => trigger.focus());
+    expect(document.activeElement).toBe(menuItem('beta', 'Rename workspace'));
+    expect(keydown(menuItem('beta', 'Rename workspace'), 'Escape').defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(trigger);
-    act(() => {
-      trigger.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
-      );
-    });
-    await flushRaf();
-    expect(document.querySelector('[data-testid="sidebar-workspace-menu-beta"]')).not.toBeNull();
-    expect(document.activeElement).toBe(renameBtn);
+
+    // ArrowDown opens on the first item, ArrowUp on the last one (Remove); neither reorders the workspace
+    expect(keydown(trigger, 'ArrowDown').defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(menuItem('beta', 'Rename workspace'));
+    keydown(menuItem('beta', 'Rename workspace'), 'Escape');
+    keydown(trigger, 'ArrowUp');
+    expect(document.activeElement).toBe(menuItem('beta', 'Remove workspace'));
+    expect(renderedWorkspaceOrder()).toEqual(['alpha', 'beta', 'gamma']);
   });
 
-  it('recomputes and flips open workspace menu on window resize from 900px down to 640px so bottom <= viewportH - 8', () => {
+  it('recomputes and flips open workspace menu above its trigger on window resize from 900px down to 640px', () => {
     const prevInnerHeight = window.innerHeight;
     const prevInnerWidth = window.innerWidth;
     Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true });
     Object.defineProperty(window, 'innerWidth', { value: 960, configurable: true });
-    const measuredHeight = 244;
-    let triggerTop = 440;
-    let triggerBottom = 466;
+    const triggerTop = 440;
+    const triggerBottom = 466;
     const protoSpy = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function (this: HTMLElement) {
         const testId = this.getAttribute('data-testid');
-        if (testId === 'sidebar-workspace-menu-gamma') {
-          return {
-            top: 0,
-            bottom: measuredHeight,
-            left: 0,
-            right: 192,
-            width: 192,
-            height: measuredHeight,
-            x: 0,
-            y: 0,
-            toJSON: () => ({}),
-          } as DOMRect;
-        }
         if (testId === 'sidebar-workspace-menu-trigger-gamma') {
           return {
             top: triggerTop,
@@ -933,20 +893,21 @@ describe('SidebarRail workspace drag-and-drop, keyboard, menu, and shortcut sync
       const trigger = el('sidebar-workspace-menu-trigger-gamma') as HTMLButtonElement;
       act(() => trigger.click());
 
-      // In 900px tall window, menu opens cleanly below trigger (466 + 4 = 470, bottom = 714 <= 892)
+      // In 900px tall window, menu opens cleanly below trigger (466 + 4 = 470)
       const menu = el('sidebar-workspace-menu-gamma');
       expect(Number.parseFloat(menu.style.top)).toBe(470);
+      expect(menu.style.bottom).toBe('auto');
 
-      // Shrink window height to 640px while menu stays open and fire resize
+      // Shrink window height to 640px while menu stays open and fire resize -> flips above the trigger (440 - 4)
       Object.defineProperty(window, 'innerHeight', { value: 640, configurable: true });
       act(() => {
         window.dispatchEvent(new Event('resize'));
       });
 
-      const flippedTop = Number.parseFloat(el('sidebar-workspace-menu-gamma').style.top);
-      expect(flippedTop).toBe(192); // 440 - 244 - 4
-      expect(flippedTop).toBeGreaterThanOrEqual(8);
-      expect(flippedTop + measuredHeight).toBeLessThanOrEqual(640 - 8);
+      const flipped = el('sidebar-workspace-menu-gamma');
+      expect(flipped.style.top).toBe('auto');
+      expect(Number.parseFloat(flipped.style.bottom)).toBe(640 - 440 + 4);
+      expect(Number.parseFloat(flipped.style.maxHeight)).toBeLessThanOrEqual(440 - 4 - 8);
     } finally {
       protoSpy.mockRestore();
       Object.defineProperty(window, 'innerHeight', { value: prevInnerHeight, configurable: true });

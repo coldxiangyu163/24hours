@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  BookOpen,
-  Check,
-  Download,
-  RefreshCw,
-} from 'lucide-react';
+  CheckIcon,
+  DocsIcon,
+  DownloadIcon,
+  LoadingIcon,
+  RefreshIcon,
+  WarningIcon,
+} from '../ui/icons';
 import {
   INSTALL_CONFLICT_ERROR_CODE,
   type AgentSkillInstallState,
@@ -20,6 +21,14 @@ import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { CliBrandIcon, resolveSkillBrandId } from '../common/CliBrandIcon';
 import { CopyButton, CopyablePath } from '../common/CopyButton';
+import { Badge, StatusDot } from '../ui/badge';
+import { Button } from '../ui/button';
+import { Card, dividedClass } from '../ui/card';
+import { Notice } from '../ui/notice';
+import { SectionLabel } from '../ui/page-header';
+import { Spinner } from '../ui/spinner';
+import type { StatusTone } from '../ui/tone';
+import { settingsHeadingClass, settingsHintClass } from './settingsStyles';
 
 function formatCompactPath(filePath: string): string {
   return filePath
@@ -32,38 +41,18 @@ interface PendingConflictState {
   conflicts: InstallConflictDetail[];
 }
 
-function getStatusTone(state: CliBinInstallState | AgentSkillInstallState): {
-  dot: string;
-  badge: string;
-} {
+/** 安装状态的语气：已安装 ok，过期与冲突 warn，不可用 danger，未安装没有状态色。 */
+function getStatusTone(state: CliBinInstallState | AgentSkillInstallState): StatusTone | 'neutral' {
   switch (state) {
     case 'installed':
-      return {
-        dot: 'bg-emerald-500',
-        badge:
-          'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
-      };
+      return 'ok';
     case 'outdated':
-      return {
-        dot: 'bg-amber-500',
-        badge: 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300',
-      };
     case 'conflict':
-      return {
-        dot: 'bg-amber-500',
-        badge: 'border-amber-500/35 bg-amber-500/12 text-amber-800 dark:text-amber-200',
-      };
+      return 'warn';
     case 'unavailable':
-      return {
-        dot: 'bg-rose-500',
-        badge: 'border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-300',
-      };
+      return 'danger';
     default:
-      return {
-        dot: 'bg-zinc-500/40',
-        badge:
-          'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-muted)]',
-      };
+      return 'neutral';
   }
 }
 
@@ -248,43 +237,34 @@ export function CliInstallCard() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-[1_1_14rem]">
           <div className="flex flex-wrap items-center gap-2">
-            <h4 className="text-sm font-semibold leading-5 tracking-[-0.01em] text-[var(--text-primary)]">
-              {t('settings.cliInstall.title')}
-            </h4>
+            <h2 className={settingsHeadingClass}>{t('settings.cliInstall.title')}</h2>
             {status?.packaged && (
-              <span
-                data-testid="cli-install-packaged-badge"
-                className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)]"
-              >
-                {t('settings.cliInstall.packagedBadge')}
-              </span>
+              <Badge data-testid="cli-install-packaged-badge">{t('settings.cliInstall.packagedBadge')}</Badge>
             )}
           </div>
-          <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+          <p className={`mt-0.5 ${settingsHintClass}`}>
             {t('settings.cliInstall.subtitle', { url: daemonUrl })}
           </p>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <button
-            type="button"
+          <Button
+            size="lg"
             data-testid="cli-install-refresh-btn"
             ref={refreshRef}
             disabled={loading || isBusy}
             onClick={() => void fetchStatus()}
-            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <RefreshCw
-              aria-hidden="true"
-              className={`h-3.5 w-3.5 text-[var(--text-muted)] ${loading ? 'animate-spin' : ''}`}
-            />
+            {loading ? <LoadingIcon className="animate-spin" aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
             <span>
               {loading ? t('settings.cliInstall.refreshing') : t('settings.cliInstall.refresh')}
             </span>
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          {/* 全部同步后按钮停在禁用态，图标换成对勾 */}
+          <Button
+            variant="tinted"
+            size="lg"
             data-testid="cli-install-all-btn"
             disabled={loading || isBusy || !canInstallAll}
             onClick={() => {
@@ -292,19 +272,8 @@ export function CliInstallCard() {
                 void runInstall({ target: installAllTarget }, 'all');
               }
             }}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/50 ${
-              allSynced
-                ? 'cursor-default border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                : loading || isBusy || !canInstallAll
-                  ? 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-muted)]'
-                  : 'cursor-pointer border-transparent bg-[var(--accent)] text-white shadow-2xs hover:brightness-110'
-            }`}
           >
-            {allSynced ? (
-              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-            ) : (
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
+            {allSynced ? <CheckIcon aria-hidden="true" /> : <DownloadIcon aria-hidden="true" />}
             <span>
               {busyKey === 'all'
                 ? t('settings.cliInstall.installing')
@@ -312,114 +281,87 @@ export function CliInstallCard() {
                   ? t('settings.cliInstall.allSynced')
                   : t('settings.cliInstall.installAll')}
             </span>
-          </button>
+          </Button>
         </div>
       </div>
 
       {/* Main card surface */}
-      <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <Card padding="none" divided>
         {/* Initial loading or error */}
         {!status && loading && (
           <div
             data-testid="cli-install-loading"
-            className="px-4 py-5 text-xs text-[var(--text-muted)]"
+            className="flex items-center gap-2 px-4 py-5 text-12 text-[var(--text-muted)]"
           >
-            {t('settings.cliInstall.loading')}
+            <Spinner label={t('settings.cliInstall.loading')} />
+            <span aria-hidden="true">{t('settings.cliInstall.loading')}</span>
           </div>
         )}
 
         {!status && !loading && loadError !== null && (
-          <div
-            data-testid="cli-install-error"
-            role="alert"
-            className="flex flex-wrap items-center justify-between gap-3 px-4 py-4"
-          >
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-[var(--text-primary)]">
-                {t('settings.cliInstall.loadError')}
-              </div>
-              {loadError && (
-                <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">{loadError}</p>
-              )}
-            </div>
-            <button
-              type="button"
-              data-testid="cli-install-retry-btn"
-              onClick={() => void fetchStatus()}
-              className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)]"
+          <div className="px-4 py-4">
+            <Notice
+              tone="danger"
+              data-testid="cli-install-error"
+              title={t('settings.cliInstall.loadError')}
+              action={
+                <Button size="sm" data-testid="cli-install-retry-btn" onClick={() => void fetchStatus()}>
+                  {t('settings.cliInstall.retry')}
+                </Button>
+              }
             >
-              {t('settings.cliInstall.retry')}
-            </button>
+              {loadError && <p className="[overflow-wrap:anywhere]">{loadError}</p>}
+            </Notice>
           </div>
         )}
 
         {status && !loading && loadError !== null && (
-          <div
-            data-testid="cli-install-refresh-error"
-            role="alert"
-            className="flex flex-wrap items-center justify-between gap-3 bg-rose-500/10 px-4 py-2.5"
-          >
-            <div className="flex min-w-0 items-start gap-2">
-              <AlertTriangle
-                aria-hidden="true"
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400"
-              />
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--text-primary)]">
-                  {t('settings.cliInstall.loadError')}
-                </div>
-                {loadError && (
-                  <p className="text-[0.6875rem] text-[var(--text-muted)]">{loadError}</p>
-                )}
-              </div>
-            </div>
-            <button
-              type="button"
-              data-testid="cli-install-retry-btn"
-              onClick={() => void fetchStatus()}
-              className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)]"
+          <div className="px-4 py-3">
+            <Notice
+              tone="danger"
+              data-testid="cli-install-refresh-error"
+              title={t('settings.cliInstall.loadError')}
+              action={
+                <Button size="sm" data-testid="cli-install-retry-btn" onClick={() => void fetchStatus()}>
+                  {t('settings.cliInstall.retry')}
+                </Button>
+              }
             >
-              {t('settings.cliInstall.retry')}
-            </button>
+              {loadError && <p className="[overflow-wrap:anywhere]">{loadError}</p>}
+            </Notice>
           </div>
         )}
 
-        {installError && <p role="alert" className="px-4 py-3 text-xs text-rose-600 dark:text-rose-400">{installError}</p>}
+        {installError && (
+          <div className="px-4 py-3">
+            <Notice tone="danger">{installError}</Notice>
+          </div>
+        )}
 
         {/* Explicit conflict overwrite confirmation banner */}
         {pendingConflict && (
-          <div
-            data-testid="cli-install-conflict-confirm"
-            role="alertdialog"
-            aria-label={t('settings.cliInstall.conflictTitle')}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape' && !isBusy) {
-                event.stopPropagation();
-                setPendingConflict(null);
-              }
-            }}
-            className="bg-amber-500/10 px-4 py-3.5"
-          >
-            <div className="flex items-start gap-2.5">
-              <AlertTriangle
-                aria-hidden="true"
-                className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
-              />
-              <div className="min-w-0 flex-1 space-y-2">
-                <div>
-                  <div className="text-xs font-semibold text-[var(--text-primary)]">
-                    {t('settings.cliInstall.conflictTitle')}
-                  </div>
-                  <p className="mt-0.5 text-[0.6875rem] text-[var(--text-secondary)]">
-                    {t('settings.cliInstall.conflictDesc')}
-                  </p>
-                </div>
+          <div className="px-4 py-3">
+            <Notice
+              tone="warn"
+              data-testid="cli-install-conflict-confirm"
+              role="alertdialog"
+              aria-label={t('settings.cliInstall.conflictTitle')}
+              title={t('settings.cliInstall.conflictTitle')}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && !isBusy) {
+                  event.stopPropagation();
+                  setPendingConflict(null);
+                }
+              }}
+            >
+              <div className="space-y-2">
+                <p className="text-[var(--text-secondary)]">{t('settings.cliInstall.conflictDesc')}</p>
 
                 <ul className="space-y-1">
                   {pendingConflict.conflicts.map((conflict, idx) => (
                     <li
                       key={`${conflict.kind}-${conflict.target}-${idx}`}
-                      className="rounded-md border border-amber-500/25 bg-[var(--bg-surface)]/80 px-2.5 py-1.5 text-[0.6875rem]"
+                      className="rounded-md border border-[var(--warn-border)] bg-[var(--bg-surface)]/80 px-3 py-1.5"
                     >
                       {conflict.target && (
                         <div className="font-mono-code break-all font-medium text-[var(--text-primary)]">
@@ -432,37 +374,34 @@ export function CliInstallCard() {
                 </ul>
 
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <button
-                    type="button"
-                    data-testid="cli-install-conflict-confirm-btn"
-                    disabled={isBusy}
-                    onClick={handleConfirmOverwrite}
-                    className="inline-flex h-7 cursor-pointer items-center rounded-md bg-amber-600 px-2.5 text-xs font-medium text-white transition hover:bg-amber-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/50 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {busyKey === 'confirm-overwrite'
-                      ? t('settings.cliInstall.installing')
-                      : t('settings.cliInstall.conflictConfirm')}
-                  </button>
-                  <button
-                    type="button"
+                  <Button
                     data-testid="cli-install-conflict-cancel"
                     ref={conflictCancelRef}
                     disabled={isBusy}
                     onClick={() => setPendingConflict(null)}
-                    className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {t('settings.cliInstall.conflictCancel')}
-                  </button>
+                  </Button>
+                  <Button
+                    variant="danger"
+                    data-testid="cli-install-conflict-confirm-btn"
+                    disabled={isBusy}
+                    onClick={handleConfirmOverwrite}
+                  >
+                    {busyKey === 'confirm-overwrite'
+                      ? t('settings.cliInstall.installing')
+                      : t('settings.cliInstall.conflictConfirm')}
+                  </Button>
                 </div>
               </div>
-            </div>
+            </Notice>
           </div>
         )}
 
         {status && (
           <>
             {/* Row 1: Global 24h CLI */}
-            <div data-testid="cli-install-bin-row" className="px-4 py-3.5">
+            <div data-testid="cli-install-bin-row" className="px-4 py-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex min-w-0 flex-1 items-start gap-3">
                   <CliBrandIcon
@@ -479,31 +418,23 @@ export function CliInstallCard() {
                   />
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-medium text-[var(--text-primary)]">
+                      <span className="text-13 font-medium text-[var(--text-primary)]">
                         {t('settings.cliInstall.globalCliTitle')}
                       </span>
-                      <span
+                      <Badge
+                        tone={cliTone}
                         data-testid="cli-install-bin-status"
                         data-status={status.cli.status}
-                        className={`inline-flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[0.625rem] font-medium ${cliTone.badge}`}
                       >
-                        <span
-                          aria-hidden="true"
-                          className={`h-1.5 w-1.5 rounded-full ${cliTone.dot}`}
-                        />
+                        <StatusDot tone={cliTone} />
                         <span>{t(`settings.cliInstall.status.${status.cli.status}`)}</span>
-                      </span>
+                      </Badge>
                       {status.cli.onPath && (
-                        <span
-                          data-testid="cli-install-on-path-badge"
-                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)]"
-                        >
-                          {t('settings.cliInstall.onPath')}
-                        </span>
+                        <Badge data-testid="cli-install-on-path-badge">{t('settings.cliInstall.onPath')}</Badge>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.6875rem] text-[var(--text-muted)]">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-12 text-[var(--text-muted)]">
                       <CopyablePath
                         fullPath={status.cli.target}
                         displayPath={formatCompactPath(status.cli.target)}
@@ -528,29 +459,31 @@ export function CliInstallCard() {
                     {!status.cli.onPath && (
                       <p
                         data-testid="cli-install-not-on-path-hint"
-                        className="text-[0.6875rem] text-amber-700 dark:text-amber-300"
+                        className="flex items-start gap-1 text-12 text-[var(--text-secondary)]"
                       >
-                        {t(
-                          status.platform === 'win32'
-                            ? 'settings.cliInstall.notOnPathPowerShell'
-                            : 'settings.cliInstall.notOnPath',
-                          {
-                            dir: formatCompactPath(status.cli.dir),
-                          },
-                        )}
+                        <WarningIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0 text-[var(--warn-fg)]" />
+                        <span>
+                          {t(
+                            status.platform === 'win32'
+                              ? 'settings.cliInstall.notOnPathPowerShell'
+                              : 'settings.cliInstall.notOnPath',
+                            {
+                              dir: formatCompactPath(status.cli.dir),
+                            },
+                          )}
+                        </span>
                       </p>
                     )}
 
                     {status.cli.conflictReason && (
-                      <p className="text-[0.6875rem] text-[var(--text-muted)]">
+                      <p className="text-12 text-[var(--text-muted)]">
                         {status.cli.conflictReason}
                       </p>
                     )}
                   </div>
                 </div>
 
-                <button
-                  type="button"
+                <Button
                   data-testid="cli-install-bin-btn"
                   disabled={
                     loading ||
@@ -559,46 +492,37 @@ export function CliInstallCard() {
                     status.cli.status === 'unavailable'
                   }
                   onClick={() => void runInstall({ target: 'cli' }, 'cli')}
-                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {busyKey === 'cli'
                     ? t('settings.cliInstall.installing')
                     : getActionLabel(status.cli.status)}
-                </button>
+                </Button>
               </div>
             </div>
 
             {/* Row 2: Detected Agent Skills */}
-            <div data-testid="cli-install-skills-section" className="px-4 py-3.5 space-y-2.5">
+            <div data-testid="cli-install-skills-section" className="px-4 py-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <BookOpen
-                    aria-hidden="true"
-                    className="h-4 w-4 shrink-0 text-[var(--text-muted)]"
-                  />
-                  <span className="text-xs font-medium text-[var(--text-primary)]">
+                  <DocsIcon aria-hidden="true" className="size-4 shrink-0 text-[var(--text-muted)]" />
+                  <span className="text-13 font-medium text-[var(--text-primary)]">
                     {t('settings.cliInstall.skillsTitle')}
                   </span>
-                  <span className="font-mono-code tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)]">
+                  <Badge>
                     {t('settings.cliInstall.skillsCount', {
                       installed: installedSkillCount,
                       total: totalSkillCount,
                     })}
-                  </span>
-                  <span
-                    data-testid="cli-install-default-skill-mode"
-                    className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]"
-                  >
+                  </Badge>
+                  <Badge data-testid="cli-install-default-skill-mode">
                     {t(`settings.cliInstall.mode.${status.defaultSkillMode}`)}
-                  </span>
+                  </Badge>
                 </div>
 
-                <button
-                  type="button"
+                <Button
                   data-testid="cli-install-skills-btn"
                   disabled={loading || isBusy || !skillsNeedAction}
                   onClick={() => void runInstall({ target: 'skill' }, 'skill-all')}
-                  className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {busyKey === 'skill-all'
                     ? t('settings.cliInstall.installing')
@@ -607,10 +531,11 @@ export function CliInstallCard() {
                       : installedSkillCount > 0 && skillsNeedAction
                         ? t('settings.cliInstall.updateSkills')
                         : t('settings.cliInstall.installSkills')}
-                </button>
+                </Button>
               </div>
 
-              <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/30">
+              {/* 卡里的子列表不再套框：行贴着本行的左右边，只用分隔线隔开 */}
+              <div className={dividedClass}>
                 {status.skills.map((skill, idx) => {
                   const tone = getStatusTone(skill.status);
                   const rowKey = `skill-${idx}`;
@@ -626,9 +551,9 @@ export function CliInstallCard() {
                       key={skill.target}
                       data-testid={`cli-install-skill-row-${idx}`}
                       data-status={skill.status}
-                      className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2"
+                      className="flex flex-wrap items-center justify-between gap-2 py-2"
                     >
-                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
                         <CliBrandIcon
                           id={skillBrandId}
                           size="sm"
@@ -637,21 +562,15 @@ export function CliInstallCard() {
                         />
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-xs font-medium text-[var(--text-primary)]">
+                            <span className="text-12 font-medium text-[var(--text-primary)]">
                               {skill.agent}
                             </span>
-                            <span
-                              className={`rounded border px-1.5 py-0.5 text-[0.625rem] font-medium ${tone.badge}`}
-                            >
-                              {t(`settings.cliInstall.status.${skill.status}`)}
-                            </span>
+                            <Badge tone={tone}>{t(`settings.cliInstall.status.${skill.status}`)}</Badge>
                             {skill.installedMode && (
-                              <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--text-muted)]">
-                                {t(`settings.cliInstall.mode.${skill.installedMode}`)}
-                              </span>
+                              <Badge>{t(`settings.cliInstall.mode.${skill.installedMode}`)}</Badge>
                             )}
                           </div>
-                          <div className="flex flex-wrap items-center gap-x-2 text-[0.6875rem] text-[var(--text-muted)]">
+                          <div className="flex flex-wrap items-center gap-x-2 text-12 text-[var(--text-muted)]">
                             <span
                               title={skill.target}
                               className="font-mono-code select-text whitespace-pre-wrap break-all"
@@ -665,8 +584,8 @@ export function CliInstallCard() {
                         </div>
                       </div>
 
-                      <button
-                        type="button"
+                      <Button
+                        size="sm"
                         data-testid={`cli-install-skill-row-btn-${idx}`}
                         disabled={
                           loading ||
@@ -680,12 +599,11 @@ export function CliInstallCard() {
                             rowKey,
                           )
                         }
-                        className="inline-flex h-6 shrink-0 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {busyKey === rowKey
                           ? t('settings.cliInstall.installing')
                           : getActionLabel(skill.status)}
-                      </button>
+                      </Button>
                     </div>
                   );
                 })}
@@ -694,20 +612,18 @@ export function CliInstallCard() {
 
             {/* Row 3: Copyable terminal commands */}
             <div data-testid="cli-install-commands" className="bg-[var(--bg-elevated)]/30 px-4 py-3 space-y-2">
-              <div className="text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                {t('settings.cliInstall.commandsTitle')}
-              </div>
+              <SectionLabel as="p">{t('settings.cliInstall.commandsTitle')}</SectionLabel>
 
               <div className="space-y-1.5">
-                <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+                <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
-                      <span className="w-9 shrink-0 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                      <span className="w-9 shrink-0 text-11 font-medium text-[var(--text-muted)]">
                         {t('settings.cliInstall.cmdCliLabel')}
                       </span>
                       <code
                         data-testid="cli-install-cmd-cli"
-                        className={`font-mono-code select-text text-[0.6875rem] text-[var(--text-primary)] ${
+                        className={`font-mono-code select-text text-12 text-[var(--text-primary)] ${
                           failedCopyRows.cli ? 'break-all whitespace-pre-wrap' : 'truncate'
                         }`}
                       >
@@ -716,8 +632,8 @@ export function CliInstallCard() {
                     </div>
                     <CopyButton
                       text={status.commands.installCli}
-                      size="xs"
-                      variant="ghost"
+                      size="sm"
+                      variant="secondary"
                       data-testid="cli-install-copy-cli-cmd"
                       resetSignal={copyResetSeq}
                       onCopied={() =>
@@ -732,22 +648,22 @@ export function CliInstallCard() {
                     <p
                       role="alert"
                       data-testid="cli-install-copy-error-cli"
-                      className="text-[0.6875rem] leading-snug text-rose-700 dark:text-rose-300"
+                      className="text-12 text-[var(--danger-fg)]"
                     >
                       {t('copyBtn.failedHint')}
                     </p>
                   )}
                 </div>
 
-                <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+                <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
-                      <span className="w-9 shrink-0 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                      <span className="w-9 shrink-0 text-11 font-medium text-[var(--text-muted)]">
                         {t('settings.cliInstall.cmdSkillLabel')}
                       </span>
                       <code
                         data-testid="cli-install-cmd-skill"
-                        className={`font-mono-code select-text text-[0.6875rem] text-[var(--text-primary)] ${
+                        className={`font-mono-code select-text text-12 text-[var(--text-primary)] ${
                           failedCopyRows.skill ? 'break-all whitespace-pre-wrap' : 'truncate'
                         }`}
                       >
@@ -756,8 +672,8 @@ export function CliInstallCard() {
                     </div>
                     <CopyButton
                       text={status.commands.installSkill}
-                      size="xs"
-                      variant="ghost"
+                      size="sm"
+                      variant="secondary"
                       data-testid="cli-install-copy-skill-cmd"
                       resetSignal={copyResetSeq}
                       onCopied={() =>
@@ -772,7 +688,7 @@ export function CliInstallCard() {
                     <p
                       role="alert"
                       data-testid="cli-install-copy-error-skill"
-                      className="text-[0.6875rem] leading-snug text-rose-700 dark:text-rose-300"
+                      className="text-12 text-[var(--danger-fg)]"
                     >
                       {t('copyBtn.failedHint')}
                     </p>
@@ -780,12 +696,12 @@ export function CliInstallCard() {
                 </div>
 
                 {status.commands.addToPath && (
-                  <div className="space-y-1 rounded-lg border border-amber-500/25 bg-[var(--bg-surface)] px-2.5 py-1.5">
+                  <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
                         <span
                           data-testid="cli-install-cmd-path-label"
-                          className="shrink-0 text-[0.625rem] font-medium uppercase tracking-wider text-amber-700 dark:text-amber-300"
+                          className="shrink-0 text-11 font-medium text-[var(--text-muted)]"
                         >
                           {status.platform === 'win32'
                             ? t('settings.cliInstall.cmdPathPowerShellLabel')
@@ -793,7 +709,7 @@ export function CliInstallCard() {
                         </span>
                         <code
                           data-testid="cli-install-cmd-path"
-                          className={`font-mono-code select-text text-[0.6875rem] text-[var(--text-primary)] ${
+                          className={`font-mono-code select-text text-12 text-[var(--text-primary)] ${
                             failedCopyRows.path ? 'break-all whitespace-pre-wrap' : 'truncate'
                           }`}
                         >
@@ -802,8 +718,8 @@ export function CliInstallCard() {
                       </div>
                       <CopyButton
                         text={status.commands.addToPath}
-                        size="xs"
-                        variant="ghost"
+                        size="sm"
+                        variant="secondary"
                         data-testid="cli-install-copy-path-cmd"
                         resetSignal={copyResetSeq}
                         onCopied={() =>
@@ -818,7 +734,7 @@ export function CliInstallCard() {
                       <p
                         role="alert"
                         data-testid="cli-install-copy-error-path"
-                        className="text-[0.6875rem] leading-snug text-rose-700 dark:text-rose-300"
+                        className="text-12 text-[var(--danger-fg)]"
                       >
                         {t('copyBtn.failedHint')}
                       </p>
@@ -829,7 +745,7 @@ export function CliInstallCard() {
             </div>
           </>
         )}
-      </div>
+      </Card>
     </div>
   );
 }

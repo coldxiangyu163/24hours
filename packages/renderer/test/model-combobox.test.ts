@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { act, createElement, useState, type FormEvent } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -109,16 +107,6 @@ async function updateEntry(entry: AdapterModelsState) {
   await act(async () => useAppStore.setState({ adapterModels: new Map([['codex', entry]]) }));
 }
 
-function applyPickerStyles(media: string) {
-  const style = document.createElement('style');
-  style.textContent = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
-  host.appendChild(style);
-  // jsdom has a fine pointer and no forced colors. Enable the requested media group in this fixture.
-  for (const rule of style.sheet!.cssRules) {
-    if (rule instanceof CSSMediaRule && rule.conditionText === media) rule.media.mediaText = 'all';
-  }
-}
-
 describe('ModelCombobox', () => {
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -162,7 +150,9 @@ describe('ModelCombobox', () => {
     expect(activeOption()).toBe(options()[0]);
     await key('ArrowUp');
     expect(activeOption()).toBe(options()[1]);
-    expect(activeOption()?.getAttribute('aria-selected')).toBe('true');
+    // 高亮写在 data-highlighted；aria-selected 只表示当前值（这里还没有值）
+    expect(activeOption()?.getAttribute('data-highlighted')).toBe('true');
+    expect(options().some((option) => option.getAttribute('aria-selected') === 'true')).toBe(false);
     expect(changed).not.toHaveBeenCalled();
     expect((await key('Enter')).defaultPrevented).toBe(true);
     expect(changed).toHaveBeenCalledWith('o3');
@@ -173,34 +163,49 @@ describe('ModelCombobox', () => {
     expect(submitted).not.toHaveBeenCalled();
   });
 
-  it.each(['screen', '(forced-colors: active)'])('moves the visible outline with keyboard focus in %s', async (media) => {
+  it('leaves Home and End to the caret and opens on ArrowDown with only the status line while loading', async () => {
+    await mount();
+    await open();
+    await key('ArrowDown');
+    const highlighted = activeOption()?.id;
+    expect(highlighted).toBeTruthy();
+    expect((await key('End')).defaultPrevented).toBe(false);
+    expect((await key('Home')).defaultPrevented).toBe(false);
+    expect(activeOption()?.id).toBe(highlighted);
+
+    await updateEntry({ loading: true });
+    await key('Escape');
+    expect(input().getAttribute('aria-expanded')).toBe('false');
+    await key('ArrowDown');
+    expect(input().getAttribute('aria-expanded')).toBe('true');
+    expect(options()).toHaveLength(0);
+  });
+
+  it('moves the highlight with keyboard focus while the current value keeps its check', async () => {
     await mount('codex', 'gpt-5');
-    applyPickerStyles(media);
-    const reference = host.appendChild(document.createElement('span'));
-    reference.style.color = media === '(forced-colors: active)' ? 'Highlight' : 'var(--accent-fg)';
     await open();
     const [first, second] = options();
     for (const current of [first, second]) {
       expect(activeOption()).toBe(current);
-      expect(options().filter((option) => getComputedStyle(option).outlineStyle === 'solid')).toEqual([current]);
-      const style = getComputedStyle(current);
-      expect(style.outlineWidth).toBe('2px');
-      expect(style.outlineColor).toBe(getComputedStyle(reference).color);
+      // 高亮的外观（含高对比度模式的外框）由 ListboxOption 统一，这里只认 data-highlighted
+      expect(options().filter((option) => option.getAttribute('data-highlighted') === 'true')).toEqual([current]);
       if (current === first) await key('ArrowDown');
     }
+    expect(options().filter((option) => option.getAttribute('aria-selected') === 'true')).toEqual([first]);
+    expect(first.querySelector('[data-check]')).not.toBeNull();
     expect(input().value).toBe('gpt-5');
   });
 
   it.each<Locale>(['en', 'zh-CN'])('provides two touch targets with generic names for an unnamed picker in %s', async (locale) => {
     useAppStore.setState({ locale });
     await mount('codex', 'gpt-5');
-    applyPickerStyles('(pointer: coarse)');
     for (const name of [translate(locale, 'modelPicker.clear'), translate(locale, 'modelPicker.refresh')]) {
       const action = button(name);
-      expect(action.title).toBe(name);
-      const style = getComputedStyle(action);
-      expect(parseFloat(style.minWidth)).toBeGreaterThanOrEqual(44);
-      expect(parseFloat(style.minHeight)).toBeGreaterThanOrEqual(44);
+      // 说明放在 Tooltip 里（不用原生 title），经 aria-describedby 关联
+      expect(action.hasAttribute('title')).toBe(false);
+      expect(document.getElementById(action.getAttribute('aria-describedby')!)?.textContent).toBe(name);
+      // 触屏下的 44 见方点击区由共享 Button 统一提供
+      expect(action.getAttribute('data-size')).toBe('md');
     }
   });
 

@@ -5,35 +5,36 @@ import {
   useId,
   useRef,
   type ClipboardEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
 } from 'react';
 import {
-  AlertTriangle,
-  ArrowRight,
-  ArrowUpRight,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  ClipboardCheck,
-  Compass,
-  FolderGit2,
-  GitBranch,
-  GitMerge,
-  Maximize2,
-  Minimize2,
-  Paperclip,
-  Plus,
-  Save,
-  Send,
-  ShieldCheck,
-  Terminal,
-  X,
-  XCircle,
-} from 'lucide-react';
+  AddIcon,
+  AdvisorIcon,
+  ArrowRightIcon,
+  ArrowUpRightIcon,
+  BranchIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  CommitIcon,
+  ErrorIcon,
+  FolderIcon,
+  MergeIcon,
+  PullRequestIcon,
+  SaveIcon,
+  SendIcon,
+  SuccessIcon,
+  TagIcon,
+  TerminalIcon,
+  VerdictIcon,
+  VerifiedIcon,
+  WarningIcon,
+} from '../ui/icons';
 import {
   KANBAN_COLUMNS,
   getTaskExternalPr,
+  isExternalPrTask,
   isSafeHttpUrl,
   shouldEscalateReview,
   type HandoffEvent,
@@ -63,11 +64,14 @@ import {
   formatRelativeTime,
   getHandoffDeliveryLabel,
   getHandoffKindLabel,
+  getPaneStatusLabel,
   getPriorityLabel,
   getRoleLabel,
   getTaskStatusLabel,
   HANDOFF_DELIVERY_META,
+  paneStatusGlyph,
   shortSha,
+  taskStatusGlyph,
 } from '../../utils/format';
 import {
   mergeAttachments,
@@ -75,14 +79,33 @@ import {
 } from '../../utils/nativeAttachments';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
-import { DrawerShell } from '../common/DrawerShell';
+import { DRAWER_MAX_VIEWPORT_RATIO, DrawerHeader, DrawerShell } from '../common/DrawerShell';
+import { useResizableWidth } from '../ui/resize-handle';
+import { DetailRow, DetailRows, DetailSection, ExpandableText, Property, PropertyList, Step, StepList, detailRevealClass } from '../ui/detail';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { Badge, type BadgeTone } from '../ui/badge';
+import { StatusGlyph } from '../ui/status-glyph';
+import { Button } from '../ui/button';
+import { Card } from '../ui/card';
+import { EmptyState } from '../ui/empty-state';
+import { Input, Textarea } from '../ui/input';
+import { Select } from '../ui/listbox';
+import { Menu, MenuItem } from '../ui/menu';
+import { Notice } from '../ui/notice';
+import { SectionLabel } from '../ui/page-header';
+import { SegmentedControl } from '../ui/segmented-control';
+import { Spinner } from '../ui/spinner';
 import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
 import { TaskPrBadge } from './TaskPrBadge';
 import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
-import { resolveTaskTargetPane } from './TaskCard';
+import { resolveTaskLiveRuntimes, resolveTaskTargetPane } from './TaskCard';
+import { RuntimeDuration } from '../common/RuntimeDuration';
+
+export const TASK_DRAWER_WIDTH_STORAGE_KEY = '24hours:taskDrawerWidth';
+/** 默认 680：抽屉 lg 档 */
+export const TASK_DRAWER_DEFAULT_WIDTH = 680;
 
 interface TaskDetailDrawerProps {
   task: Task;
@@ -96,16 +119,29 @@ interface TaskDetailDrawerProps {
 
 type DrawerTabId = 'overview' | 'changes' | 'activity';
 const DRAWER_TABS: readonly DrawerTabId[] = ['overview', 'changes', 'activity'];
-const EXTERNAL_PR_DRAWER_TABS: readonly DrawerTabId[] = ['overview', 'activity'];
+
+/**
+ * 待分配、还没有分支的任务没有变更可看，不显示「变更」页签；其余阶段都显示
+ * （没开工作树的任务也要从这里进合并闸门，看它给的原因）。
+ * 外部 PR 评审卡没有本地分支，评审和合并在概览里的 PR 卡片上做，也不显示。
+ */
+const taskHasChanges = (task: Pick<Task, 'status' | 'branchName' | 'mergedSha' | 'metadata'>) =>
+  !isExternalPrTask(task) && (task.status !== 'inbox' || Boolean(task.branchName || task.mergedSha));
+
+/** 打开时的页签：待合并（或从「合入」入口打开）直接进变更与合并，其余进概览 */
+function defaultDrawerTab(task: Task, toMergeGate: boolean): DrawerTabId {
+  return taskHasChanges(task) && (toMergeGate || (!task.archived && task.status === 'ready')) ? 'changes' : 'overview';
+}
 type TranslateFn = (key: TranslationKey, params?: TranslationParams) => string;
 
-const STATUS_DOT_CLASS: Record<TaskStatus, string> = {
-  inbox: 'bg-zinc-400 dark:bg-zinc-500',
-  active: 'bg-sky-500',
-  review: 'bg-amber-500',
-  ready: 'bg-emerald-500',
-  done: 'bg-emerald-500/55',
+// 评审结论只给图标着色，且只给需要处理的上色（详情面板的规则）：通过用中性色，需修改黄、升级红
+const VERDICT_ICON: Record<ReviewVerdict['decision'], ReactNode> = {
+  approved: <SuccessIcon aria-hidden="true" className="text-[var(--text-muted)]" />,
+  changes_requested: <WarningIcon aria-hidden="true" className="text-[var(--warn-fg)]" />,
+  escalated: <ErrorIcon aria-hidden="true" className="text-[var(--danger-fg)]" />,
 };
+
+const PRIORITY_OPTIONS: readonly TaskPriority[] = ['urgent', 'high', 'medium', 'low'];
 
 const TASK_EVENT_TYPE_KEYS: Record<TaskEventType, TranslationKey> = {
   created: 'board.event.created',
@@ -159,6 +195,42 @@ export function formatStageDelta(deltaMs: number): string | null {
   if (deltaMs < 3_600_000) return `+${Math.round(deltaMs / 60_000)}m`;
   if (deltaMs < 86_400_000) return `+${(deltaMs / 3_600_000).toFixed(1)}h`;
   return `+${Math.round(deltaMs / 86_400_000)}d`;
+}
+
+/** 动态按本地日期分组：今天、昨天，更早的写日期（跨年时带年份）。items 保留在整条时间线里的序号。 */
+export function groupTimelineByDay<T extends { createdAt: string }>(
+  timeline: readonly T[],
+  locale: string,
+  t: (key: 'board.drawer.activityToday' | 'board.drawer.activityYesterday') => string,
+  now: Date = new Date(),
+): Array<{ key: string; label: string; items: Array<{ item: T; index: number }> }> {
+  const dayKey = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+  const today = dayKey(now);
+  const yesterday = dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  const groups: Array<{ key: string; label: string; items: Array<{ item: T; index: number }> }> = [];
+  timeline.forEach((item, index) => {
+    const date = new Date(item.createdAt);
+    const key = Number.isNaN(date.getTime()) ? 'unknown' : dayKey(date);
+    let group = groups[groups.length - 1];
+    if (!group || group.key !== key) {
+      const label =
+        key === today
+          ? t('board.drawer.activityToday')
+          : key === yesterday
+            ? t('board.drawer.activityYesterday')
+            : Number.isNaN(date.getTime())
+              ? '—'
+              : new Intl.DateTimeFormat(locale, {
+                  month: 'long',
+                  day: 'numeric',
+                  ...(date.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
+                }).format(date);
+      group = { key, label, items: [] };
+      groups.push(group);
+    }
+    group.items.push({ item, index });
+  });
+  return groups;
 }
 
 export interface ReviewSubmitRouting {
@@ -337,11 +409,12 @@ export function TaskDetailDrawer({
   const jumpToPane = useAppStore((s) => s.jumpToPane);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const externalPr = getTaskExternalPr(task);
-  const drawerTabs = externalPr ? EXTERNAL_PR_DRAWER_TABS : DRAWER_TABS;
+  const paneRuntimeStates = useAppStore((s) => s.panes);
+  const paneStatusSince = useAppStore((s) => s.paneStatusSince);
 
-  const initialTab = !externalPr && (scrollToMergeGate || (!task.archived && task.status === 'ready')) ? 'changes' : 'overview';
-  const [activeTab, setActiveTab] = useState<DrawerTabId>(initialTab);
+  const externalPr = getTaskExternalPr(task);
+
+  const [activeTab, setActiveTab] = useState<DrawerTabId>(() => defaultDrawerTab(task, Boolean(scrollToMergeGate)));
   const tabIdPrefix = useId();
   const activeTaskIdRef = useRef(task.id);
   activeTaskIdRef.current = task.id;
@@ -352,42 +425,13 @@ export function TaskDetailDrawer({
       drawerMountedRef.current = false;
     };
   }, []);
-  const tabRefs = useRef<Record<DrawerTabId, HTMLButtonElement | null>>({
-    overview: null,
-    changes: null,
-    activity: null,
+  // 宽度由用户拖拽决定并记住，切页签不再自动加宽
+  const drawerResize = useResizableWidth({
+    storageKey: TASK_DRAWER_WIDTH_STORAGE_KEY,
+    edge: 'left',
+    defaultWidth: TASK_DRAWER_DEFAULT_WIDTH,
+    maxViewportRatio: DRAWER_MAX_VIEWPORT_RATIO,
   });
-
-  const handleTabKeyDown = (
-    event: ReactKeyboardEvent<HTMLButtonElement>,
-    currentTab: DrawerTabId,
-  ) => {
-    if (isImeComposingEvent(event.nativeEvent)) return;
-    const index = drawerTabs.indexOf(currentTab);
-    const last = drawerTabs.length - 1;
-    let nextIndex: number;
-    switch (event.key) {
-      case 'ArrowLeft':
-        nextIndex = index <= 0 ? last : index - 1;
-        break;
-      case 'ArrowRight':
-        nextIndex = index >= last ? 0 : index + 1;
-        break;
-      case 'Home':
-        nextIndex = 0;
-        break;
-      case 'End':
-        nextIndex = last;
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    const nextTab = drawerTabs[nextIndex]!;
-    setActiveTab(nextTab);
-    tabRefs.current[nextTab]?.focus();
-  };
-  const [wideOverride, setWideOverride] = useState<boolean | null>(null);
   const [mergeSummary, setMergeSummary] = useState<MergePreviewSummary | null>(null);
 
   const [title, setTitle] = useState(task.title);
@@ -464,8 +508,7 @@ export function TaskDetailDrawer({
 
   // Context-smart tab selection when switching tasks
   useEffect(() => {
-    setActiveTab(initialTab);
-    setWideOverride(null);
+    setActiveTab(defaultDrawerTab(task, Boolean(scrollToMergeGate)));
     setMergeSummary(null);
     setNewLabelInput('');
     setOtherWorkflowOpen(false);
@@ -480,10 +523,16 @@ export function TaskDetailDrawer({
 
   // Switch directly to Changes & Merge when triggered via Open Merge Gate
   useEffect(() => {
-    if (!scrollToMergeGate || externalPr) return;
-    setActiveTab('changes');
+    if (!scrollToMergeGate) return;
+    if (taskHasChanges(task)) setActiveTab('changes');
     onMergeGateScrolled?.();
-  }, [scrollToMergeGate, externalPr, onMergeGateScrolled]);
+  }, [scrollToMergeGate, onMergeGateScrolled, task]);
+
+  // 正看着变更时分支没了（比如任务被退回待分配），回到概览
+  const hasChanges = taskHasChanges(task);
+  useEffect(() => {
+    if (!hasChanges) setActiveTab((tab) => (tab === 'changes' ? 'overview' : tab));
+  }, [hasChanges]);
 
   // Open inline Verdict or Ask Advisor composer when triggered directly from a review card CTA
   useEffect(() => {
@@ -627,7 +676,6 @@ export function TaskDetailDrawer({
 
   if (!activeWorkspace) return null;
 
-  const isWide = wideOverride !== null ? wideOverride : activeTab === 'changes';
   const escalated = isTaskEscalated(task);
 
   const handleSaveConclusion = async (overrideValue?: string | null) => {
@@ -914,8 +962,10 @@ export function TaskDetailDrawer({
   // Check archived / done first, then surface the single stage-appropriate primary action
   type SecondaryWorkflowActionKey = 'dispatch' | 'review' | 'verdict' | 'advisor' | 'verify';
   const isTerminalWorkflowState = Boolean(task.archived || task.status === 'done');
+  // 外部 PR 评审卡不走开发流程：评审和合并在概览里的 PR 卡片上做，派发、校验这些入口都不给
+  const hasDevWorkflow = !isTerminalWorkflowState && !externalPr;
   const primaryActionKey: 'dispatch' | 'review' | 'verdict' | 'advisor' | 'merge' | null =
-    isTerminalWorkflowState
+    !hasDevWorkflow
       ? null
       : task.status === 'inbox'
         ? 'dispatch'
@@ -930,45 +980,130 @@ export function TaskDetailDrawer({
               : null;
 
   const verifyInlineInFailedResult =
-    !isTerminalWorkflowState && task.lastVerifyResult?.passed === false;
+    hasDevWorkflow && task.lastVerifyResult?.passed === false;
 
-  const otherWorkflowKeys: SecondaryWorkflowActionKey[] = (
-    ['dispatch', 'review', 'verdict', 'advisor', 'verify'] as const
-  ).filter((key) => {
-    if (key === primaryActionKey) return false;
-    if (key === 'verify' && verifyInlineInFailedResult) return false;
-    return true;
-  });
+  // 待分配时，派发和请示顾问写成「交给谁」一节（按阶段把当下最要紧的一块放在标题下，docs/board-interaction.md）
+  const routesInFocus = hasDevWorkflow && task.status === 'inbox';
+  const hasSafePrUrl = Boolean(task.prUrl && isSafeHttpUrl(task.prUrl));
 
-  const primaryBtnClass =
-    'focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45';
-  const secondaryBtnClass =
-    'focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45';
+  // 已完成、已归档只读：不给派发、评审、合并这些入口
+  const otherWorkflowKeys: SecondaryWorkflowActionKey[] = !hasDevWorkflow
+    ? []
+    : (['dispatch', 'review', 'verdict', 'advisor', 'verify'] as const).filter((key) => {
+        if (key === primaryActionKey) return false;
+        if (key === 'verify' && verifyInlineInFailedResult) return false;
+        if (routesInFocus && (key === 'dispatch' || (key === 'advisor' && advisorPane))) return false;
+        return true;
+      });
+  const heroPrimaryKey = routesInFocus ? null : primaryActionKey;
+  const showWorkflowSection =
+    !externalPr &&
+    (Boolean(heroPrimaryKey) ||
+      otherWorkflowKeys.length > 0 ||
+      handoffPending ||
+      advisorPromptOpen ||
+      reviewFormOpen);
+
+  // 进行中、评审中：先看窗格在做什么（评审中是评审进度），评审记录提到属性前面
+  const stageRuntimes =
+    task.status === 'active' || task.status === 'review'
+      ? resolveTaskLiveRuntimes(task, panes, paneRuntimeStates)
+      : [];
+  const verdictsFirst = !isTerminalWorkflowState && (task.status === 'active' || task.status === 'review');
+
+  const renderWorkflowMenuItem = (actionKey: SecondaryWorkflowActionKey) => {
+    switch (actionKey) {
+      case 'dispatch':
+        return (
+          <MenuItem
+            key="dispatch"
+            data-testid="task-dispatch-dev"
+            icon={<SendIcon />}
+            disabled={dispatching || !devPane}
+            description={devPane ? undefined : t('board.drawer.action.noDevPane')}
+            onSelect={() => void handleDispatchDev()}
+          >
+            {t('board.drawer.action.dispatchDev')}
+          </MenuItem>
+        );
+      case 'review':
+        return (
+          <MenuItem
+            key="review"
+            data-testid="task-handoff-review"
+            icon={<ArrowRightIcon />}
+            disabled={dispatching || !reviewPane}
+            description={reviewPane ? undefined : t('board.drawer.action.noReviewPane')}
+            onSelect={() => void handleHandoffReview()}
+          >
+            {t('board.drawer.action.handoffReview', { round: task.reviewRound, max: task.maxReviewRounds })}
+          </MenuItem>
+        );
+      case 'verdict':
+        return (
+          <MenuItem
+            key="verdict"
+            data-testid="task-record-review-toggle"
+            icon={<VerdictIcon />}
+            onSelect={() => {
+              setAdvisorPromptOpen(false);
+              setReviewFormOpen(true);
+            }}
+          >
+            {t('board.drawer.action.recordVerdict')}
+          </MenuItem>
+        );
+      case 'advisor':
+        return (
+          <MenuItem
+            key="advisor"
+            data-testid="task-ask-advisor"
+            icon={<AdvisorIcon />}
+            disabled={dispatching || !advisorPane}
+            description={advisorPane ? undefined : t('board.drawer.action.noAdvisorPane')}
+            onSelect={() => {
+              setReviewFormOpen(false);
+              setAdvisorPromptOpen(true);
+            }}
+          >
+            {t('board.drawer.action.askAdvisor')}
+          </MenuItem>
+        );
+      case 'verify':
+        return (
+          <MenuItem key="verify" data-testid="task-run-verify" icon={<VerifiedIcon />} disabled={verifying} onSelect={() => void handleRunVerify()}>
+            {verifying ? t('board.drawer.action.verifying') : t('board.drawer.action.runVerify')}
+          </MenuItem>
+        );
+    }
+  };
 
   const renderWorkflowActionButton = (
     actionKey: SecondaryWorkflowActionKey | 'merge',
     isPrimary: boolean,
+    size: 'sm' | 'lg' = 'lg',
   ) => {
-    const btnClass = isPrimary ? primaryBtnClass : secondaryBtnClass;
+    const variant = isPrimary ? 'tinted' : 'secondary';
     switch (actionKey) {
       case 'merge':
         return (
-          <button
+          <Button
             key="merge"
-            type="button"
+            variant={variant}
+            size={size}
             data-testid="task-review-and-merge"
             onClick={() => setActiveTab('changes')}
-            className={btnClass}
           >
-            <GitMerge className="h-3.5 w-3.5" aria-hidden="true" />
+            <MergeIcon aria-hidden="true" />
             <span>{t('board.drawer.action.reviewAndMerge')}</span>
-          </button>
+          </Button>
         );
       case 'dispatch':
         return (
-          <button
+          <Button
             key="dispatch"
-            type="button"
+            variant={variant}
+            size={size}
             data-testid="task-dispatch-dev"
             disabled={dispatching || !devPane}
             title={
@@ -977,17 +1112,17 @@ export function TaskDetailDrawer({
                 : t('board.drawer.action.noDevPane')
             }
             onClick={() => void handleDispatchDev()}
-            className={btnClass}
           >
-            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            <SendIcon aria-hidden="true" />
             <span>{t('board.drawer.action.dispatchDev')}</span>
-          </button>
+          </Button>
         );
       case 'review':
         return (
-          <button
+          <Button
             key="review"
-            type="button"
+            variant={variant}
+            size={size}
             data-testid="task-handoff-review"
             disabled={dispatching || !reviewPane}
             title={
@@ -998,39 +1133,39 @@ export function TaskDetailDrawer({
                 : t('board.drawer.action.noReviewPane')
             }
             onClick={() => void handleHandoffReview()}
-            className={btnClass}
           >
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            <ArrowRightIcon aria-hidden="true" />
             <span className="tabular-nums">
               {t('board.drawer.action.handoffReview', {
                 round: task.reviewRound,
                 max: task.maxReviewRounds,
               })}
             </span>
-          </button>
+          </Button>
         );
       case 'verdict':
         return (
-          <button
+          <Button
             key="verdict"
-            type="button"
+            variant={variant}
+            size={size}
             data-testid="task-record-review-toggle"
             aria-expanded={reviewFormOpen}
             onClick={() => {
               setAdvisorPromptOpen(false);
               setReviewFormOpen((v) => !v);
             }}
-            className={btnClass}
           >
-            <ClipboardCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            <VerdictIcon aria-hidden="true" />
             <span>{t('board.drawer.action.recordVerdict')}</span>
-          </button>
+          </Button>
         );
       case 'advisor':
         return (
-          <button
+          <Button
             key="advisor"
-            type="button"
+            variant={variant}
+            size={size}
             data-testid="task-ask-advisor"
             aria-expanded={advisorPromptOpen}
             disabled={dispatching || !advisorPane}
@@ -1045,39 +1180,94 @@ export function TaskDetailDrawer({
                 setAdvisorPromptOpen((v) => !v);
               }
             }}
-            className={btnClass}
           >
-            <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+            <AdvisorIcon aria-hidden="true" />
             <span>{t('board.drawer.action.askAdvisor')}</span>
-          </button>
+          </Button>
         );
       case 'verify':
         return (
-          <button
+          <Button
             key="verify"
-            type="button"
+            variant={variant}
+            size={size}
             data-testid="task-run-verify"
             disabled={verifying}
             onClick={() => void handleRunVerify()}
-            className={btnClass}
           >
-            <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+            <VerifiedIcon aria-hidden="true" />
             <span>
               {verifying
                 ? t('board.drawer.action.verifying')
                 : t('board.drawer.action.runVerify')}
             </span>
-          </button>
+          </Button>
         );
     }
   };
 
+  // 结论卡片的状态条：升级为 danger，就绪为 ok，其余不着色
+
+  const tabId = (tab: DrawerTabId) => `${tabIdPrefix}-tab-${tab}`;
+  const visibleTabs = DRAWER_TABS.filter((tab) => tab !== 'changes' || hasChanges);
+  const panelId = (tab: DrawerTabId) => `${tabIdPrefix}-panel-${tab}`;
+  const mergeReady = Boolean(task.mergedSha || mergeSummary?.canMerge);
+  const tabLabels: Record<DrawerTabId, string> = {
+    overview: t('board.drawer.tab.overview'),
+    changes:
+      !task.archived && task.status === 'ready' ? t('board.drawer.tab.changes') : t('board.drawer.tab.changesOnly'),
+    activity: t('board.drawer.tab.activity'),
+  };
+  const tabCounts: Record<DrawerTabId, number | undefined> = {
+    overview: undefined,
+    changes: mergeSummary && mergeSummary.filesCount > 0 ? mergeSummary.filesCount : undefined,
+    activity: activityStatus === 'ready' || timeline.length > 0 ? timeline.length : undefined,
+  };
+  // 评审记录：最新的在上面，每条一行标题，SHA 和时间在右侧，评审意见默认 3 行可展开。
+  // 进行中、评审中提到属性前面（上一轮意见要先看到），其余阶段在结论后面
+  const verdictsSection = task.reviewVerdicts && task.reviewVerdicts.length > 0 && (
+      <DetailSection
+        data-testid="drawer-review-verdicts"
+        title={t('board.drawer.verdictsTitle')}
+        count={task.reviewVerdicts.length}
+      >
+        <DetailRows>
+          {task.reviewVerdicts
+            .slice()
+            .reverse()
+            .map((verdict, idx) => {
+              const reviewerPane = panes.find((p) => p.id === verdict.reviewerPaneId);
+              return (
+                <DetailRow
+                  key={`${verdict.round}-${verdict.reviewerPaneId}-${verdict.createdAt}-${idx}`}
+                  icon={VERDICT_ICON[verdict.decision]}
+                  title={
+                    <>
+                      <span className="tabular-nums">R{verdict.round}</span>
+                      {' · '}
+                      {reviewerPane ? reviewerPane.name : verdict.reviewerPaneId}{' '}
+                      {getVerdictDecisionLabel(verdict.decision, t)}
+                    </>
+                  }
+                  meta={
+                    <>
+                      {verdict.headSha && (
+                        <code className="font-mono-code text-11">@{shortSha(verdict.headSha)}</code>
+                      )}
+                      <span>{formatRelativeTime(verdict.createdAt, locale)}</span>
+                    </>
+                  }
+                >
+                  {verdict.summary && <ExpandableText text={verdict.summary} />}
+                </DetailRow>
+              );
+            })}
+        </DetailRows>
+      </DetailSection>
+    );
+
+  const reviewRoundsTone: BadgeTone = escalated ? 'danger' : task.reviewRound > 0 ? 'warn' : 'neutral';
   const conclusionPlaceholder = t(externalPr ? 'board.externalPr.conclusionPlaceholder' : 'board.drawer.conclusionPlaceholder');
-  const conclusionBarClass = escalated
-    ? 'border-l-rose-500 bg-rose-500/[0.06]'
-    : task.status === 'ready'
-      ? 'border-l-emerald-500 bg-emerald-500/[0.06]'
-      : 'border-l-[var(--border-strong)] bg-[var(--bg-elevated)]/45';
 
   return (
     <DrawerShell
@@ -1090,15 +1280,15 @@ export function TaskDetailDrawer({
       trapFocus
       focusSyncKey={task.id}
       testId="task-detail-drawer"
-      panelClassName={`@container flex h-full min-w-0 flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl transition-[width] duration-200 ease-out ${
-        isWide ? 'w-full sm:w-[920px] sm:max-w-[94vw]' : 'w-full sm:w-[680px] sm:max-w-[92vw]'
-      }`}
+      ariaLabel={task.title}
+      resize={drawerResize}
       onBackdropPointerDown={holdConclusionSave}
       onBackdropMouseDown={holdConclusionSave}
       overlayChildren={
         <ConfirmDialog
+          destructive
           open={discardAction !== null}
-          manageFocus
+          stopKeyPropagation
           title={t('board.drawer.discardDialog.title')}
           description={t('board.drawer.discardDialog.desc')}
           confirmLabel={t('board.drawer.discardDialog.confirm')}
@@ -1121,366 +1311,449 @@ export function TaskDetailDrawer({
         />
       }
     >
-        {/* Sticky header */}
-        <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 @[24rem]:px-5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {activeTab !== 'overview' && (
-              <h2 title={task.title} className="max-w-52 truncate text-sm font-semibold text-[var(--text-primary)]">
-                {task.title}
-              </h2>
-            )}
-            <div className="inline-flex shrink-0 items-center gap-0.5">
-              {typeof task.seq === 'number' && (
-                <span
-                  data-testid="drawer-task-seq"
-                  className="font-mono-code tabular-nums shrink-0 text-xs font-semibold text-[var(--text-muted)]"
-                >
-                  #{task.seq}
-                </span>
-              )}
-              <CopyButton
-                text={task.id}
-                iconOnly
-                variant="ghost"
-                size="xs"
-                title={t('board.drawer.copyTaskIdTitle', { id: task.id })}
-                aria-label={t('board.drawer.copyTaskId')}
-                className="text-[var(--text-faint)] hover:text-[var(--text-secondary)]"
-              />
-            </div>
+        {/* 三个页签的头部都不显示标题：概览正文里有可编辑的标题，读屏仍从头部读到抽屉的名称 */}
+        <DrawerHeader
+          hideTitle
+          closeTestId="close-task-drawer"
+          // 按下关闭键时先拦住结论框的失焦保存，交给关闭前的未保存确认
+          onClosePointerDown={holdConclusionSave}
+          meta={
+            <>
+              <span className="inline-flex shrink-0 items-center gap-0.5">
+                {typeof task.seq === 'number' && (
+                  <span data-testid="drawer-task-seq" className="shrink-0 font-semibold tabular-nums">
+                    #{task.seq}
+                  </span>
+                )}
+                <CopyButton
+                  text={task.id}
+                  iconOnly
+                  variant="secondary"
+                  size="sm"
+                  title={t('board.drawer.copyTaskIdTitle', { id: task.id })}
+                  aria-label={t('board.drawer.copyTaskId')}
+                />
+              </span>
 
-            {/* Clickable Status Selector */}
-            <div className="relative inline-flex shrink-0 items-center">
-              <span
-                aria-hidden="true"
-                className={`pointer-events-none absolute left-2 h-2 w-2 rounded-full ${STATUS_DOT_CLASS[status]}`}
-              />
-              <select
+              <Select
                 data-testid="drawer-status-select"
                 aria-label={t('board.drawer.statusAria')}
                 value={status}
-                onChange={(e) => void handleStatusChange(e.target.value as TaskStatus)}
-                className="focus-ring h-7 cursor-pointer rounded-md border border-transparent bg-[var(--bg-elevated)]/45 pl-5 pr-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]"
-              >
-                {KANBAN_COLUMNS.map((col) => (
-                  <option key={col} value={col}>
-                    {externalPr && col === 'ready' ? t('board.externalPr.ready') : getTaskStatusLabel(col, locale)}
-                  </option>
-                ))}
-              </select>
-            </div>
+                onChange={(next) => void handleStatusChange(next)}
+                options={KANBAN_COLUMNS.map((col) => ({
+                  value: col,
+                  label: externalPr && col === 'ready' ? t('board.externalPr.ready') : getTaskStatusLabel(col, locale),
+                  icon: <StatusGlyph {...taskStatusGlyph(col)} size="sm" />,
+                }))}
+              />
 
-            {/* Clickable Priority Selector */}
-            <select
-              data-testid="drawer-priority-select"
-              aria-label={t('board.drawer.priorityAria')}
-              value={priority}
-              onChange={(e) => void handlePriorityChange(e.target.value as TaskPriority)}
-              className="focus-ring h-7 shrink-0 cursor-pointer rounded-md border border-transparent bg-[var(--bg-elevated)]/45 px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-            >
-              <option value="urgent">{getPriorityLabel('urgent', locale)}</option>
-              <option value="high">{getPriorityLabel('high', locale)}</option>
-              <option value="medium">{getPriorityLabel('medium', locale)}</option>
-              <option value="low">{getPriorityLabel('low', locale)}</option>
-            </select>
+              <Select
+                data-testid="drawer-priority-select"
+                aria-label={t('board.drawer.priorityAria')}
+                value={priority}
+                onChange={(next) => void handlePriorityChange(next)}
+                options={PRIORITY_OPTIONS.map((value) => ({ value, label: getPriorityLabel(value, locale) }))}
+              />
 
-            {/* Review Round / Escalation Indicator */}
-            <span
-              data-testid="drawer-review-rounds"
-              className={`font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium ${
-                escalated
-                  ? 'bg-rose-500/[0.10] text-rose-600 dark:text-rose-400'
-                  : task.reviewRound > 0
-                    ? 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300'
-                    : 'text-[var(--text-muted)]'
-              }`}
-            >
-              {escalated && <AlertTriangle className="h-3 w-3 shrink-0" />}
-              <span>
-                R{task.reviewRound}{!externalPr && `/${task.maxReviewRounds}`}
-                {escalated ? t('board.drawer.escalatedSuffix') : ''}
-              </span>
-            </span>
-
-            {inlineSaved && (
-              <span
-                data-testid="drawer-inline-saved"
-                role="status"
-                aria-live="polite"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/[0.12] px-2 py-0.5 text-[0.6875rem] font-medium text-emerald-700 dark:text-emerald-300"
-              >
-                <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>{t('board.drawer.inlineSaved')}</span>
-              </span>
-            )}
-          </div>
-
-          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
-            {/* Persistent One-Click Jump to Task Terminal (available across all drawer tabs) */}
-            {headerTargetPane && (
-              <button
-                type="button"
-                data-testid="drawer-header-jump-pane"
-                onPointerDown={holdConclusionSave}
-                onMouseDown={holdConclusionSave}
-                onClick={() => openTerminal(headerTargetPane.id)}
-                title={t('board.drawer.jumpToPaneTitle', { name: headerTargetPane.name })}
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Terminal className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                <span className="max-w-24 truncate">
-                  {t('board.drawer.openTerminal', { name: headerTargetPane.name })}
+              {/* Review Round / Escalation Indicator */}
+              <Badge data-testid="drawer-review-rounds" tone={reviewRoundsTone} className="tabular-nums">
+                {escalated && <WarningIcon aria-hidden="true" />}
+                <span>
+                  R{task.reviewRound}{!externalPr && `/${task.maxReviewRounds}`}
+                  {escalated ? t('board.drawer.escalatedSuffix') : ''}
                 </span>
-                <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--text-faint)]" />
-              </button>
-            )}
+              </Badge>
 
-            {/* Wide / Compact Drawer Toggle */}
-            <button
-              type="button"
-              data-testid="drawer-width-toggle"
-              onClick={() => setWideOverride(!isWide)}
-              title={isWide ? t('board.drawer.switchCompact') : t('board.drawer.expandWide')}
-              aria-label={isWide ? t('board.drawer.switchCompact') : t('board.drawer.expandWide')}
-              className="hidden h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:inline-flex"
-            >
-              {isWide ? (
-                <Minimize2 className="h-3.5 w-3.5" />
-              ) : (
-                <Maximize2 className="h-3.5 w-3.5" />
+              {inlineSaved && (
+                <Badge data-testid="drawer-inline-saved" role="status" aria-live="polite" tone="ok">
+                  <CheckIcon aria-hidden="true" />
+                  <span>{t('board.drawer.inlineSaved')}</span>
+                </Badge>
               )}
-            </button>
+            </>
+          }
+          actions={
+            <>
+              {/* Persistent One-Click Jump to Task Terminal (available across all drawer tabs) */}
+              {headerTargetPane && (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  data-testid="drawer-header-jump-pane"
+                  onPointerDown={holdConclusionSave}
+                  onMouseDown={holdConclusionSave}
+                  onClick={() => openTerminal(headerTargetPane.id)}
+                  title={t('board.drawer.jumpToPaneTitle', { name: headerTargetPane.name })}
+                >
+                  <TerminalIcon />
+                  <span className="max-w-24 truncate">
+                    {t('board.drawer.openTerminal', { name: headerTargetPane.name })}
+                  </span>
+                  <ArrowUpRightIcon />
+                </Button>
+              )}
 
-            {taskActions && (
-              <TaskActionsMenu
-                key={task.id}
-                task={task}
-                location="drawer"
-                copiedId={copiedTaskId}
-                onCopyId={() => void copyTaskId(task.id)}
-                {...taskActions}
-                onAction={(kind, selected, trigger) => {
-                  if (kind === 'transfer') requestLeave(() => taskActions.onAction(kind, selected, trigger));
-                  else taskActions.onAction(kind, selected, trigger);
-                }}
-              />
-            )}
-
-            <button
-              type="button"
-              data-testid="close-task-drawer"
-              onPointerDown={holdConclusionSave}
-              onMouseDown={holdConclusionSave}
-              onClick={() => requestLeave(closeDrawer)}
-              aria-label={t('board.drawer.closeAria')}
-              className="focus-ring inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        </header>
-
-        {/* Segmented Tab Bar */}
-        <nav
-          role="tablist"
-          aria-label={t('board.drawer.tabsAria')}
-          className="flex min-h-9 shrink-0 flex-wrap items-stretch gap-x-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 @[24rem]:px-5"
+              {taskActions && (
+                <TaskActionsMenu
+                  key={task.id}
+                  task={task}
+                  location="drawer"
+                  copiedId={copiedTaskId}
+                  onCopyId={() => void copyTaskId(task.id)}
+                  {...taskActions}
+                  onAction={(kind, selected, trigger) => {
+                    if (kind === 'transfer') requestLeave(() => taskActions.onAction(kind, selected, trigger));
+                    else taskActions.onAction(kind, selected, trigger);
+                  }}
+                />
+              )}
+            </>
+          }
         >
-          <button
-            ref={(el) => {
-              tabRefs.current.overview = el;
-            }}
-            id={`${tabIdPrefix}-tab-overview`}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'overview'}
-            aria-controls={`${tabIdPrefix}-panel-overview`}
-            tabIndex={activeTab === 'overview' ? 0 : -1}
-            data-testid="drawer-tab-overview"
-            onClick={() => setActiveTab('overview')}
-            onKeyDown={(e) => handleTabKeyDown(e, 'overview')}
-            className={`focus-ring relative inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-t-sm text-xs font-medium transition ${
-              activeTab === 'overview'
-                ? 'text-[var(--text-primary)]'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
-            }`}
-          >
-            <span>{t('board.drawer.tab.overview')}</span>
-            {activeTab === 'overview' && (
-              <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-t-full bg-[var(--accent-fg)]" />
-            )}
-          </button>
+          {/* 概览页签的正文里有可编辑的大标题，头部的标题只给读屏 */}
+          {task.title}
+        </DrawerHeader>
 
-          {!externalPr && <button
-            ref={(el) => {
-              tabRefs.current.changes = el;
-            }}
-            id={`${tabIdPrefix}-tab-changes`}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'changes'}
-            aria-controls={`${tabIdPrefix}-panel-changes`}
-            tabIndex={activeTab === 'changes' ? 0 : -1}
-            data-testid="drawer-tab-changes"
-            onClick={() => setActiveTab('changes')}
-            onKeyDown={(e) => handleTabKeyDown(e, 'changes')}
-            className={`focus-ring relative inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-t-sm text-xs font-medium transition ${
-              activeTab === 'changes'
-                ? 'text-[var(--text-primary)]'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
-            }`}
-          >
-            <span>{t('board.drawer.tab.changes')}</span>
-            {mergeSummary && mergeSummary.filesCount > 0 && (
-              <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
-                {mergeSummary.filesCount}
-              </span>
-            )}
-            {(task.mergedSha || mergeSummary?.canMerge) && (
-              <CheckCircle2
-                aria-label={
-                  task.mergedSha ? t('board.drawer.mergedAria') : t('board.drawer.mergeableAria')
-                }
-                className="h-3 w-3 text-emerald-500"
-              />
-            )}
-            {activeTab === 'changes' && (
-              <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-t-full bg-[var(--accent-fg)]" />
-            )}
-          </button>}
+        <SegmentedControl
+          kind="tabs"
+          variant="underline"
+          data-testid="drawer-tabs"
+          aria-label={t('board.drawer.tabsAria')}
+          value={activeTab}
+          onChange={setActiveTab}
+          options={visibleTabs.map((tab) => ({
+            value: tab,
+            id: tabId(tab),
+            controls: panelId(tab),
+            count: tabCounts[tab],
+            label:
+              tab === 'changes' && mergeReady ? (
+                <>
+                  {tabLabels[tab]}
+                  <SuccessIcon
+                    aria-label={
+                      task.mergedSha ? t('board.drawer.mergedAria') : t('board.drawer.mergeableAria')
+                    }
+                    className="text-[var(--text-muted)]"
+                  />
+                </>
+              ) : (
+                tabLabels[tab]
+              ),
+          }))}
+          className="shrink-0 px-4 @[24rem]:px-5"
+        />
 
-          <button
-            ref={(el) => {
-              tabRefs.current.activity = el;
-            }}
-            id={`${tabIdPrefix}-tab-activity`}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'activity'}
-            aria-controls={`${tabIdPrefix}-panel-activity`}
-            tabIndex={activeTab === 'activity' ? 0 : -1}
-            data-testid="drawer-tab-activity"
-            onClick={() => setActiveTab('activity')}
-            onKeyDown={(e) => handleTabKeyDown(e, 'activity')}
-            className={`focus-ring relative inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-t-sm text-xs font-medium transition ${
-              activeTab === 'activity'
-                ? 'text-[var(--text-primary)]'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
-            }`}
-          >
-            <span>{t('board.drawer.tab.activity')}</span>
-            {(activityStatus === 'ready' || timeline.length > 0) && (
-              <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
-                {timeline.length}
-              </span>
-            )}
-            {activeTab === 'activity' && (
-              <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-t-full bg-[var(--accent-fg)]" />
-            )}
-          </button>
-        </nav>
-
-        {drawerTabs.map(
-          (tabId) =>
-            tabId !== activeTab && (
-              <div
-                key={tabId}
-                id={`${tabIdPrefix}-panel-${tabId}`}
-                role="tabpanel"
-                aria-labelledby={`${tabIdPrefix}-tab-${tabId}`}
-                hidden
-              />
+        {visibleTabs.map(
+          (tab) =>
+            tab !== activeTab && (
+              <div key={tab} id={panelId(tab)} role="tabpanel" aria-labelledby={tabId(tab)} hidden />
             ),
         )}
 
         {/* Tab 1: Overview */}
         {activeTab === 'overview' && (
           <div
-            id={`${tabIdPrefix}-panel-overview`}
+            id={panelId('overview')}
             role="tabpanel"
-            aria-labelledby={`${tabIdPrefix}-tab-overview`}
+            aria-labelledby={tabId('overview')}
             tabIndex={0}
             data-testid="drawer-panel-overview"
-            className="focus-ring-inset min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] @[24rem]:px-5"
+            className="focus-ring-inset flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 py-5 [overflow-wrap:anywhere] @[24rem]:px-5"
           >
-            {/* Inline-Editable Borderless Hero Title + Description */}
-            <div
-              className="space-y-1.5"
-              onPaste={(e: ClipboardEvent<HTMLDivElement>) => {
-                const originatingTaskId = task.id;
-                void readNativeAttachmentsOnPaste(e).then((pasted) => {
-                  if (
-                    pasted.length > 0 &&
-                    drawerMountedRef.current &&
-                    activeTaskIdRef.current === originatingTaskId
-                  ) {
-                    void enqueueTaskAttachmentMutation(
-                      originatingTaskId,
-                      (latest) => mergeAttachments(latest, pasted),
-                      updateTask,
-                    );
-                  }
-                });
-              }}
-            >
-              <textarea
-                rows={1}
-                data-testid="drawer-title-input"
-                value={title}
-                readOnly={saving}
-                onChange={(e) => setTitle(e.target.value.replace(/[\r\n]+/g, ' '))}
-                onKeyDown={(e) => {
-                  if (e.key !== 'Enter' || isImeComposingEvent(e.nativeEvent)) return;
-                  e.preventDefault();
-                  if ((e.metaKey || e.ctrlKey) && isDirty) void handleSave();
+            {/* 先说清是什么、下一步做什么：标题、描述和阶段主操作放在一起 */}
+            <div className="grid gap-3">
+              {/* Inline-Editable Borderless Hero Title + Description */}
+              <div
+                className="space-y-1.5"
+                onPaste={(e: ClipboardEvent<HTMLDivElement>) => {
+                  const originatingTaskId = task.id;
+                  void readNativeAttachmentsOnPaste(e).then((pasted) => {
+                    if (
+                      pasted.length > 0 &&
+                      drawerMountedRef.current &&
+                      activeTaskIdRef.current === originatingTaskId
+                    ) {
+                      void enqueueTaskAttachmentMutation(
+                        originatingTaskId,
+                        (latest) => mergeAttachments(latest, pasted),
+                        updateTask,
+                      );
+                    }
+                  });
                 }}
-                aria-label={t('board.newTaskModal.titleAria')}
-                className="-mx-1.5 block max-h-32 w-[calc(100%+0.75rem)] field-sizing-content resize-none overflow-y-auto rounded-md bg-transparent px-1.5 py-1 text-[1.0625rem] font-semibold leading-[1.45] wrap-anywhere text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-fg)]/50"
-              />
-              <textarea
-                rows={1}
-                data-testid="drawer-desc-input"
-                value={description}
-                readOnly={saving}
-                onChange={(e) => setDescription(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && isDirty && !isImeComposingEvent(e.nativeEvent)) {
-                    e.preventDefault();
-                    void handleSave();
-                  }
-                }}
-                placeholder={t('board.drawer.descPlaceholder')}
-                aria-label={t('board.newTaskModal.descAria')}
-                className="-mx-1.5 block min-h-[2.75rem] w-[calc(100%+0.75rem)] field-sizing-content resize-y rounded-md bg-transparent px-1.5 py-1 text-[0.8125rem] leading-[1.65] text-[var(--text-secondary)] placeholder:text-[var(--text-faint)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-fg)]/50"
-              />
-
-              {isDirty && (
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => {
-                      setTitle(task.title);
-                      setDescription(task.description);
+              >
+                {/* inline 款不定字号和颜色，随外层；标题里的换行会被去掉，不能拉伸 */}
+                <div className="text-16 font-semibold text-[var(--text-primary)]">
+                  <Textarea
+                    variant="inline"
+                    resize="none"
+                    rows={1}
+                    data-testid="drawer-title-input"
+                    value={title}
+                    readOnly={saving}
+                    onChange={(e) => setTitle(e.target.value.replace(/[\r\n]+/g, ' '))}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter' || isImeComposingEvent(e.nativeEvent)) return;
+                      e.preventDefault();
+                      if ((e.metaKey || e.ctrlKey) && isDirty) void handleSave();
                     }}
-                    className="h-7 rounded-md px-2.5 text-xs font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    {t('board.drawer.discard')}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="drawer-save-button"
-                    disabled={saving || !title.trim()}
-                    onClick={() => void handleSave()}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-50"
-                  >
-                    <Save className="h-3 w-3" />
-                    <span>{saving ? t('board.drawer.saving') : t('common.save')}</span>
-                  </button>
+                    aria-label={t('board.newTaskModal.titleAria')}
+                    className="-mx-1.5 block max-h-32 w-[calc(100%+0.75rem)] field-sizing-content overflow-y-auto wrap-anywhere"
+                  />
                 </div>
+                <div className="text-13 text-[var(--text-secondary)]">
+                  <Textarea
+                    variant="inline"
+                    resize="none"
+                    rows={1}
+                    data-testid="drawer-desc-input"
+                    value={description}
+                    readOnly={saving}
+                    onChange={(e) => setDescription(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && isDirty && !isImeComposingEvent(e.nativeEvent)) {
+                        e.preventDefault();
+                        void handleSave();
+                      }
+                    }}
+                    placeholder={t('board.drawer.descPlaceholder')}
+                    aria-label={t('board.newTaskModal.descAria')}
+                    className="-mx-1.5 block min-h-[2.75rem] w-[calc(100%+0.75rem)] field-sizing-content"
+                  />
+                </div>
+
+                {isDirty && (
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      disabled={saving}
+                      onClick={() => {
+                        setTitle(task.title);
+                        setDescription(task.description);
+                      }}
+                    >
+                      {t('board.drawer.discard')}
+                    </Button>
+                    <Button
+                      variant="tinted"
+                      size="md"
+                      data-testid="drawer-save-button"
+                      disabled={saving || !title.trim()}
+                      onClick={() => void handleSave()}
+                    >
+                      <SaveIcon />
+                      <span>{saving ? t('board.drawer.saving') : t('common.save')}</span>
+                    </Button>
+                  </div>
+                )}
+              </div>
+              {/* 待分配：交给谁紧跟标题，「其他流程操作」在它下面 */}
+              {routesInFocus && (
+                <DetailSection data-testid="drawer-stage-routes" title={t('board.drawer.stage.routes')}>
+                  <DetailRows>
+                    {advisorPane && (
+                      <DetailRow
+                        icon={<AdvisorIcon className="text-[var(--text-muted)]" />}
+                        title={advisorPane.name}
+                        description={t('board.drawer.stage.routeAdvisor')}
+                        meta={renderWorkflowActionButton('advisor', false, 'sm')}
+                      />
+                    )}
+                    <DetailRow
+                      icon={<TerminalIcon className="text-[var(--text-muted)]" />}
+                      title={devPane?.name ?? 'Dev'}
+                      description={
+                        devPane ? (
+                          t('board.drawer.stage.routeDev')
+                        ) : (
+                          <span data-testid="task-dispatch-dev-reason">{t('board.drawer.action.noDevPane')}</span>
+                        )
+                      }
+                      meta={renderWorkflowActionButton('dispatch', true, 'sm')}
+                    />
+                  </DetailRows>
+                </DetailSection>
+              )}
+              {/* Stage-Primary Workflow Action + Default-Collapsed Secondary Actions (before attachments) */}
+              {showWorkflowSection && (
+              <section data-testid="drawer-workflow-actions" className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {heroPrimaryKey && renderWorkflowActionButton(heroPrimaryKey, true)}
+
+                  {heroPrimaryKey === 'dispatch' && !devPane && (
+                    <span
+                      data-testid="task-dispatch-dev-reason"
+                      className="text-12 text-[var(--text-muted)]"
+                    >
+                      {t('board.drawer.action.noDevPane')}
+                    </span>
+                  )}
+
+                  {heroPrimaryKey === 'review' && !reviewPane && (
+                    <span
+                      data-testid="task-handoff-review-reason"
+                      className="text-12 text-[var(--text-muted)]"
+                    >
+                      {t('board.drawer.action.noReviewPane')}
+                    </span>
+                  )}
+
+                  {handoffPending && (
+                    <span role="status" className="text-12 text-[var(--text-secondary)]">
+                      {t('board.card.handoffPending')}
+                    </span>
+                  )}
+
+                  {/* 其他流程操作收进下拉菜单：标题下只留阶段主操作一个按钮；选了评审结论、请示顾问，表单就地展开 */}
+                  {otherWorkflowKeys.length > 0 && (
+                    <Menu
+                      open={otherWorkflowOpen}
+                      onOpenChange={setOtherWorkflowOpen}
+                      testId="drawer-other-workflow-panel"
+                      minWidth={200}
+                      trigger={(props) => (
+                        <Button {...props} variant="secondary" size="lg" data-testid="drawer-other-workflow-toggle">
+                          <span>{t('board.drawer.action.otherWorkflow')}</span>
+                          <ChevronDownIcon aria-hidden="true" />
+                        </Button>
+                      )}
+                    >
+                      {otherWorkflowKeys.map((actionKey) => renderWorkflowMenuItem(actionKey))}
+                    </Menu>
+                  )}
+                </div>
+
+                {/* Inline Ask Advisor Composer (kept outside collapsible button list so drafts persist) */}
+                {advisorPromptOpen && advisorPane && (
+                  <Card density="compact" className="space-y-2">
+                    <Textarea
+                      ref={advisorInput}
+                      aria-label={t('board.drawer.action.askAdvisor')}
+                      rows={2}
+                      value={advisorPrompt}
+                      onChange={(e) => setAdvisorPrompt(e.target.value)}
+                      placeholder={t('board.drawer.advisor.placeholder', {
+                        name: advisorPane.name,
+                      })}
+                      className="w-full"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        onClick={() => { setAdvisorPrompt(''); setAdvisorPromptOpen(false); }}
+                      >
+                        {t('common.cancel')}
+                      </Button>
+                      <Button
+                        variant="tinted"
+                        size="md"
+                        data-testid="confirm-ask-advisor"
+                        disabled={dispatching}
+                        onClick={() => void handleAskAdvisor()}
+                      >
+                        {t('board.drawer.advisor.send')}
+                      </Button>
+                    </div>
+                  </Card>
+                )}
+
+                {/* Inline Record Review Verdict Form (kept outside collapsible button list so drafts persist) */}
+                {reviewFormOpen && (
+                  <Card density="compact" data-testid="record-review-form" className="space-y-2">
+                    <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
+                      <Select
+                        aria-label={t('board.drawer.verdict.reviewer')}
+                        value={reviewerPaneId}
+                        onChange={setReviewerPaneId}
+                        options={panes.map((p) => ({ value: p.id, label: formatPaneWithRole(p, locale) }))}
+                        className="w-full"
+                      />
+                      <Select
+                        data-testid="review-decision-select"
+                        aria-label={t('board.drawer.verdict.decision')}
+                        value={reviewDecision}
+                        onChange={setReviewDecision}
+                        options={[
+                          { value: 'approved', label: t('board.verdict.decision.approved') },
+                          { value: 'changes_requested', label: t('board.verdict.decision.changes_requested') },
+                          { value: 'escalated', label: t('board.verdict.option.escalated') },
+                        ]}
+                        className="w-full"
+                      />
+                    </div>
+                    {panes.length === 0 && (
+                      <p className="text-12 text-[var(--text-secondary)]">{t('board.drawer.verdict.noPanes')}</p>
+                    )}
+                    <Textarea
+                      ref={reviewInput}
+                      aria-label={t('board.drawer.verdict.summary')}
+                      rows={3}
+                      data-testid="review-summary-input"
+                      value={reviewSummary}
+                      onChange={(e) => setReviewSummary(e.target.value)}
+                      placeholder={t('board.drawer.verdict.placeholder')}
+                      className="w-full"
+                    />
+                    {reviewDecision === 'changes_requested' && reviewRouting?.hintText && (
+                      <p
+                        data-testid="review-routing-hint"
+                        className={`flex items-start gap-1 text-12 ${
+                          reviewRouting.willHitReviewCap ? 'text-[var(--text-secondary)]' : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {reviewRouting.willHitReviewCap && (
+                          <WarningIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0 text-[var(--danger-fg)]" />
+                        )}
+                        <span>{reviewRouting.hintText}</span>
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        data-testid="pull-review-from-pane"
+                        disabled={!reviewerPaneId || pullingFromPane}
+                        onClick={() => void handlePullReviewFromPane()}
+                        title={t('board.drawer.verdict.pullTitle')}
+                      >
+                        <TerminalIcon />
+                        <span>
+                          {pullingFromPane
+                            ? t('board.drawer.verdict.pulling')
+                            : t('board.drawer.verdict.pullFromPane')}
+                        </span>
+                      </Button>
+                      <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+                        <Button
+                          variant="secondary"
+                          size="md"
+                          onClick={() => { setReviewSummary(''); setReviewFormOpen(false); }}
+                        >
+                          {t('common.cancel')}
+                        </Button>
+                        <Button
+                          variant="tinted"
+                          size="md"
+                          data-testid="submit-review-verdict"
+                          disabled={!reviewerPaneId || !reviewSummary.trim() || dispatching}
+                          onClick={() => void handleSubmitReview()}
+                        >
+                          {t('board.drawer.action.recordVerdict')}
+                        </Button>
+                      </div>
+                    </div>
+                  </Card>
+                )}
+              </section>
               )}
             </div>
 
+            {/* 按阶段把当下最要紧的一块放在标题下面：待分配是交给谁（在标题区里），进行中是窗格在做什么，评审中是评审进度，已完成是结果 */}
+
+            {/* 外部 PR 评审卡：评审结论、给贡献者的草稿和合并都在这张卡上，最要紧，放在标题下面 */}
             {externalPr && (
               <MergeGateCard
                 workspaceId={task.workspaceId}
@@ -1493,56 +1766,243 @@ export function TaskDetailDrawer({
               />
             )}
 
-            {/* Wrapping Editable Conclusion Callout */}
-            <section
+            {stageRuntimes.length > 0 && (
+              <DetailSection
+                data-testid="drawer-stage-panes"
+                title={t(task.status === 'review' ? 'board.drawer.stage.reviewProgress' : 'board.drawer.stage.panesNow')}
+              >
+                <DetailRows>
+                  {stageRuntimes.map((rt) => (
+                    <DetailRow
+                      key={rt.paneId}
+                      data-pane-status={rt.status}
+                      icon={<StatusGlyph {...paneStatusGlyph(rt.status)} size="sm" />}
+                      title={`${rt.name} ${getPaneStatusLabel(rt.status, locale)}`}
+                      description={rt.statusDetail?.trim() || undefined}
+                      meta={
+                        <RuntimeDuration
+                          since={
+                            rt.status === 'working' || rt.status === 'waiting_input' || rt.status === 'blocked'
+                              ? paneStatusSince[rt.paneId]
+                              : undefined
+                          }
+                        />
+                      }
+                    />
+                  ))}
+                </DetailRows>
+              </DetailSection>
+            )}
+
+            {isTerminalWorkflowState && (task.mergedSha || hasSafePrUrl) && (
+              <DetailSection data-testid="drawer-stage-result" title={t('board.drawer.stage.result')}>
+                <DetailRows>
+                  {task.mergedSha && (
+                    <DetailRow
+                      icon={<MergeIcon className="text-[var(--text-muted)]" />}
+                      title={t('board.drawer.stage.mergedInto', { branch: activeWorkspace?.defaultBranch ?? 'main' })}
+                      meta={
+                        <code data-testid="drawer-merged-sha" className="font-mono-code text-11">
+                          {t('board.drawer.mergedSha', { sha: shortSha(task.mergedSha) })}
+                        </code>
+                      }
+                    />
+                  )}
+                  {hasSafePrUrl && (
+                    <DetailRow
+                      icon={<PullRequestIcon className="text-[var(--text-muted)]" />}
+                      title={<TaskPrBadge task={task} testId="drawer-pr-link" />}
+                    />
+                  )}
+                </DetailRows>
+              </DetailSection>
+            )}
+
+            {verdictsFirst && verdictsSection}
+
+            {/* 属性表：左 76 的标签、右边值；复制这类操作悬停或聚焦这一行时出现，触屏常显 */}
+            <PropertyList>
+              <Property label={t('board.field.assignedPane')} icon={<TerminalIcon />}>
+                {assignedPane ? (
+                  <button
+                    type="button"
+                    onPointerDown={holdConclusionSave}
+                    onMouseDown={holdConclusionSave}
+                    onClick={() => openTerminal(assignedPane.id)}
+                    title={t('board.drawer.jumpToPaneTitle', { name: assignedPane.name })}
+                    className="focus-ring -ml-1.5 inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 rounded-md px-1.5 text-left text-[var(--text-primary)] transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)] hover:text-[var(--accent-fg)]"
+                  >
+                    <span>{assignedPane.name}</span>
+                    {assignedPane.name.trim().toLowerCase() !==
+                      getRoleLabel(assignedPane.role, locale).trim().toLowerCase() && (
+                      <span className="text-[var(--text-muted)]">· {getRoleLabel(assignedPane.role, locale)}</span>
+                    )}
+                    <ArrowUpRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+                  </button>
+                ) : (
+                  <span className="text-[var(--text-faint)]">{t('board.drawer.unassigned')}</span>
+                )}
+              </Property>
+
+              {task.branchName && (
+                <Property label={t('board.field.branch')} icon={<BranchIcon />}>
+                  <code className="font-mono-code min-w-0 truncate text-12" title={task.branchName}>
+                    {task.branchName}
+                  </code>
+                  <CopyButton
+                    text={task.branchName}
+                    iconOnly
+                    variant="secondary"
+                    size="sm"
+                    title={t('board.drawer.copyBranch')}
+                    aria-label={t('board.drawer.copyBranch')}
+                    className={detailRevealClass}
+                  />
+                </Property>
+              )}
+
+              {task.worktreePath && (
+                <Property label={t('board.field.worktree')} icon={<FolderIcon />}>
+                  <code className="font-mono-code min-w-0 truncate text-12 text-[var(--text-secondary)]" title={task.worktreePath}>
+                    {task.worktreePath}
+                  </code>
+                  <CopyButton
+                    text={task.worktreePath}
+                    data-testid="copy-worktree-path"
+                    iconOnly
+                    variant="secondary"
+                    size="sm"
+                    title={t('board.drawer.copyWorktree')}
+                    aria-label={t('board.drawer.copyWorktree')}
+                    className={detailRevealClass}
+                  />
+                </Property>
+              )}
+
+              {task.mergedSha && !isTerminalWorkflowState && (
+                <Property label={t('board.field.mergedCommit')} icon={<CommitIcon />}>
+                  <code data-testid="drawer-merged-sha" className="font-mono-code text-12 text-[var(--text-secondary)]">
+                    {t('board.drawer.mergedSha', { sha: shortSha(task.mergedSha) })}
+                  </code>
+                </Property>
+              )}
+
+              {hasSafePrUrl && !isTerminalWorkflowState && (
+                <Property label={t('board.pr.drawerField')} icon={<PullRequestIcon />}>
+                  <TaskPrBadge task={task} testId="drawer-pr-link" />
+                  {task.prHeadSha && (
+                    <code className="font-mono-code text-11 text-[var(--text-muted)]">{shortSha(task.prHeadSha)}</code>
+                  )}
+                </Property>
+              )}
+
+              <Property label={t('board.field.labels')} icon={<TagIcon />}>
+                {task.labels.map((label) => (
+                  <Badge
+                    key={label}
+                    data-testid={`drawer-label-chip-${label}`}
+                    className="max-w-full"
+                  >
+                    <span className="truncate">#{label}</span>
+                    {/* 胶囊里的移除键：比 Button sm 小，不用 Button */}
+                    <button
+                      type="button"
+                      data-testid={`remove-label-${label}`}
+                      onClick={() => void handleRemoveLabel(label)}
+                      aria-label={t('board.drawer.removeLabelAria', { label })}
+                      className="focus-ring -mr-0.5 shrink-0 cursor-pointer rounded-sm text-[var(--text-faint)] transition-colors duration-150 ease-[var(--ease)] hover:text-[var(--text-primary)]"
+                    >
+                      <CloseIcon aria-hidden="true" />
+                    </button>
+                  </Badge>
+                ))}
+                <span className="inline-flex max-w-full items-center gap-1">
+                  <Input
+                    type="text"
+                    data-testid="drawer-label-input"
+                    value={newLabelInput}
+                    onChange={(e) => setNewLabelInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !isImeComposingEvent(e.nativeEvent)) {
+                        e.preventDefault();
+                        void handleAddLabel();
+                      }
+                    }}
+                    aria-label={t('board.drawer.addLabel')}
+                    placeholder={t('board.drawer.addLabelPlaceholder')}
+                    className="w-28"
+                  />
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    data-testid="drawer-label-add"
+                    disabled={!newLabelInput.trim()}
+                    onClick={() => void handleAddLabel()}
+                  >
+                    <AddIcon />
+                    <span>{t('board.drawer.addLabel')}</span>
+                  </Button>
+                </span>
+              </Property>
+            </PropertyList>
+
+            {/* 已完成、已归档只读：有结论才显示，不给编辑 */}
+            {isTerminalWorkflowState ? (
+              savedConclusion && (
+                <DetailSection data-testid="task-conclusion-card" title={t('board.drawer.conclusion')}>
+                  <p data-testid="task-conclusion-readonly" className="text-13 whitespace-pre-wrap text-[var(--text-primary)]">
+                    {savedConclusion}
+                  </p>
+                </DetailSection>
+              )
+            ) : (
+              <>
+            {/* 结论：和下面各节一样是标题加内容，不套卡片、不画状态条（状态已在头部的状态与评审轮次里） */}
+            <DetailSection
               data-testid="task-conclusion-card"
-              className={`rounded-r-md border-l-2 px-3.5 py-2.5 transition-colors ${conclusionBarClass}`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label
-                  htmlFor="task-conclusion-field"
-                  className="text-[0.6875rem] font-medium text-[var(--text-muted)]"
-                >
-                  {t('board.drawer.conclusion')}
-                </label>
-                {(conclusionDirty || conclusionFocused) && (
-                  <div className="flex items-center gap-1.5">
+              title={<label htmlFor="task-conclusion-field">{t('board.drawer.conclusion')}</label>}
+              actions={
+                (conclusionDirty || conclusionFocused) && (
+                  <>
                     {savedConclusion && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         data-testid="task-conclusion-clear"
                         disabled={savingConclusion}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => void handleSaveConclusion(null)}
-                        className="rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-rose-500 disabled:opacity-50"
                       >
                         {t('board.drawer.clear')}
-                      </button>
+                      </Button>
                     )}
-                    <button
-                      type="button"
+                    <Button
+                      variant="tinted"
+                      size="sm"
                       data-testid="task-conclusion-save"
                       disabled={savingConclusion || !conclusionDirty}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => void handleSaveConclusion()}
-                      className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2 py-0.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110 disabled:opacity-45"
                     >
-                      <Save className="h-2.5 w-2.5" />
-                      <span>
-                        {savingConclusion ? t('board.drawer.saving') : t('common.save')}
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </div>
-              <div className="mt-1 grid grid-cols-[minmax(0,1fr)]">
+                      <SaveIcon />
+                      <span>{savingConclusion ? t('board.drawer.saving') : t('common.save')}</span>
+                    </Button>
+                  </>
+                )
+              }
+            >
+              {/* 隐藏的镜像撑出高度，输入框随内容长高；镜像和输入框共用外层的字号、行高与颜色，
+                  镜像的内边距同 inline 款（左右 6、上下 2），外层左移 6 让文字和标签对齐 */}
+              <div className="-mx-1.5 grid grid-cols-[minmax(0,1fr)] text-13 text-[var(--text-primary)]">
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none invisible col-start-1 row-start-1 min-h-[1.625rem] whitespace-pre-wrap break-words py-0.5 text-[0.8125rem] font-medium leading-relaxed"
+                  className="pointer-events-none invisible col-start-1 row-start-1 min-h-6 whitespace-pre-wrap break-words px-1.5 py-0.5"
                 >
                   {(conclusionInput || conclusionPlaceholder) + '\u200b'}
                 </div>
-                <textarea
+                <Textarea
+                  variant="inline"
+                  resize="none"
                   id="task-conclusion-field"
                   data-testid="task-conclusion-input"
                   rows={1}
@@ -1569,220 +2029,107 @@ export function TaskDetailDrawer({
                     }
                   }}
                   placeholder={conclusionPlaceholder}
-                  className="col-start-1 row-start-1 h-full w-full resize-none overflow-hidden break-words rounded-sm bg-transparent py-0.5 text-[0.8125rem] font-medium leading-[1.65] text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-faint)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-fg)]/60"
+                  className="col-start-1 row-start-1 h-full w-full overflow-hidden break-words"
                 />
               </div>
-            </section>
+            </DetailSection>
+              </>
+            )}
 
-            {/* Stage-Primary Workflow Action + Default-Collapsed Secondary Actions (before attachments) */}
-            {!externalPr && <section data-testid="drawer-workflow-actions" className="space-y-3">
-              <div className="flex flex-wrap items-center gap-2">
-                {primaryActionKey && renderWorkflowActionButton(primaryActionKey, true)}
+            {!verdictsFirst && verdictsSection}
 
-                {primaryActionKey === 'dispatch' && !devPane && (
-                  <span
-                    data-testid="task-dispatch-dev-reason"
-                    className="text-xs text-[var(--text-muted)]"
-                  >
-                    {t('board.drawer.action.noDevPane')}
-                  </span>
-                )}
-
-                {primaryActionKey === 'review' && !reviewPane && (
-                  <span
-                    data-testid="task-handoff-review-reason"
-                    className="text-xs text-[var(--text-muted)]"
-                  >
-                    {t('board.drawer.action.noReviewPane')}
-                  </span>
-                )}
-
-                {handoffPending && (
-                  <span role="status" className="text-xs text-[var(--text-secondary)]">
-                    {t('board.card.handoffPending')}
-                  </span>
-                )}
-
-                {otherWorkflowKeys.length > 0 && (
-                  <button
-                    type="button"
-                    data-testid="drawer-other-workflow-toggle"
-                    aria-expanded={otherWorkflowOpen}
-                    aria-controls="drawer-other-workflow-panel"
-                    onClick={() => setOtherWorkflowOpen((open) => !open)}
-                    className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    <ChevronRight
-                      aria-hidden="true"
-                      className={`h-3.5 w-3.5 shrink-0 transition-transform ${
-                        otherWorkflowOpen ? 'rotate-90' : ''
-                      }`}
-                    />
-                    <span>{t('board.drawer.action.otherWorkflow')}</span>
-                  </button>
-                )}
-              </div>
-
-              {otherWorkflowOpen && otherWorkflowKeys.length > 0 && (
-                <div
-                  id="drawer-other-workflow-panel"
-                  data-testid="drawer-other-workflow-panel"
-                  className="flex flex-wrap items-center gap-2"
-                >
-                  {otherWorkflowKeys.map((actionKey) => renderWorkflowActionButton(actionKey, false))}
-                </div>
-              )}
-
-              {/* Inline Ask Advisor Composer (kept outside collapsible button list so drafts persist) */}
-              {advisorPromptOpen && advisorPane && (
-                <div className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3">
-                  <textarea
-                    ref={advisorInput}
-                    aria-label={t('board.drawer.action.askAdvisor')}
-                    rows={2}
-                    value={advisorPrompt}
-                    onChange={(e) => setAdvisorPrompt(e.target.value)}
-                    placeholder={t('board.drawer.advisor.placeholder', {
-                      name: advisorPane.name,
-                    })}
-                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
+            {/* 最近校验：标题行右侧放 SHA、时间和（失败时的）重新校验；第一行是总体结果，下面每步一行，有输出的能展开 */}
+            {task.lastVerifyResult && (
+              <DetailSection
+                data-testid="drawer-verify-result"
+                title={t('board.drawer.verify.title')}
+                actions={
+                  <>
+                    <code className="font-mono-code text-11">@{shortSha(task.lastVerifyResult.headSha)}</code>
+                    <span>{formatRelativeTime(task.lastVerifyResult.finishedAt, locale)}</span>
+                    {verifyInlineInFailedResult && renderWorkflowActionButton('verify', false)}
+                  </>
+                }
+              >
+                <DetailRows>
+                  <DetailRow
+                    icon={
+                      task.lastVerifyResult.passed ? (
+                        <SuccessIcon aria-hidden="true" className="text-[var(--text-muted)]" />
+                      ) : (
+                        <ErrorIcon aria-hidden="true" className="text-[var(--danger-fg)]" />
+                      )
+                    }
+                    title={
+                      task.lastVerifyResult.passed
+                        ? t('board.drawer.verify.passed')
+                        : t('board.drawer.verify.failed')
+                    }
                   />
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => { setAdvisorPrompt(''); setAdvisorPromptOpen(false); }}
-                      className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      {t('common.cancel')}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="confirm-ask-advisor"
-                      disabled={dispatching}
-                      onClick={() => void handleAskAdvisor()}
-                      className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
-                    >
-                      {t('board.drawer.advisor.send')}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Inline Record Review Verdict Form (kept outside collapsible button list so drafts persist) */}
-              {reviewFormOpen && (
-                <div
-                  data-testid="record-review-form"
-                  className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3"
-                >
-                  <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
-                    <select
-                      aria-label={t('board.drawer.verdict.reviewer')}
-                      value={reviewerPaneId}
-                      onChange={(e) => setReviewerPaneId(e.target.value)}
-                      className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
-                    >
-                      {panes.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {formatPaneWithRole(p, locale)}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      data-testid="review-decision-select"
-                      aria-label={t('board.drawer.verdict.decision')}
-                      value={reviewDecision}
-                      onChange={(e) =>
-                        setReviewDecision(
-                          e.target.value as 'approved' | 'changes_requested' | 'escalated',
-                        )
-                      }
-                      className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
-                    >
-                      <option value="approved">{t('board.verdict.decision.approved')}</option>
-                      <option value="changes_requested">
-                        {t('board.verdict.decision.changes_requested')}
-                      </option>
-                      <option value="escalated">{t('board.verdict.option.escalated')}</option>
-                    </select>
-                  </div>
-                  {panes.length === 0 && (
-                    <p className="text-xs text-[var(--text-secondary)]">{t('board.drawer.verdict.noPanes')}</p>
-                  )}
-                  <textarea
-                    ref={reviewInput}
-                    aria-label={t('board.drawer.verdict.summary')}
-                    rows={3}
-                    data-testid="review-summary-input"
-                    value={reviewSummary}
-                    onChange={(e) => setReviewSummary(e.target.value)}
-                    placeholder={t('board.drawer.verdict.placeholder')}
-                    className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
-                  />
-                  {reviewDecision === 'changes_requested' && reviewRouting?.hintText && (
-                    <p
-                      data-testid="review-routing-hint"
-                      className={`text-[0.6875rem] leading-snug ${
-                        reviewRouting.willHitReviewCap
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : 'text-[var(--text-muted)]'
-                      }`}
-                    >
-                      {reviewRouting.hintText}
-                    </p>
-                  )}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      data-testid="pull-review-from-pane"
-                      disabled={!reviewerPaneId || pullingFromPane}
-                      onClick={() => void handlePullReviewFromPane()}
-                      title={t('board.drawer.verdict.pullTitle')}
-                      className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
-                    >
-                      <Terminal className="h-3 w-3 text-[var(--text-muted)]" />
-                      <span>
-                        {pullingFromPane
-                          ? t('board.drawer.verdict.pulling')
-                          : t('board.drawer.verdict.pullFromPane')}
-                      </span>
-                    </button>
-                    <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => { setReviewSummary(''); setReviewFormOpen(false); }}
-                        className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  {task.lastVerifyResult.steps.map((step) => {
+                    const hasOutput = Boolean(step.outputTail?.trim());
+                    const isOpen = Boolean(expandedVerifySteps[step.commandId]);
+                    return (
+                      <DetailRow
+                        key={step.commandId}
+                        icon={
+                          step.passed ? (
+                            <SuccessIcon
+                              aria-label={t('board.drawer.verify.stepPassed')}
+                              className="text-[var(--text-muted)]"
+                            />
+                          ) : (
+                            <ErrorIcon
+                              aria-label={t('board.drawer.verify.stepFailed')}
+                              className="text-[var(--danger-fg)]"
+                            />
+                          )
+                        }
+                        title={
+                          hasOutput ? (
+                            <button
+                              type="button"
+                              aria-expanded={isOpen}
+                              onClick={() =>
+                                setExpandedVerifySteps((prev) => ({
+                                  ...prev,
+                                  [step.commandId]: !prev[step.commandId],
+                                }))
+                              }
+                              className="focus-ring inline-flex max-w-full cursor-pointer items-center gap-1 rounded-sm text-left hover:text-[var(--accent-fg)]"
+                            >
+                              <span className="font-mono-code truncate text-12">{step.name}</span>
+                              {/* 箭头在步骤名后面，步骤名和没有输出的行对齐；展开换成向下的箭头 */}
+                              {isOpen ? (
+                                <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 text-[var(--text-muted)]" />
+                              ) : (
+                                <ChevronRightIcon aria-hidden="true" className="size-3 shrink-0 text-[var(--text-muted)]" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="font-mono-code text-12">{step.name}</span>
+                          )
+                        }
+                        meta={formatDurationMs(step.durationMs)}
                       >
-                        {t('common.cancel')}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="submit-review-verdict"
-                        disabled={!reviewerPaneId || !reviewSummary.trim() || dispatching}
-                        onClick={() => void handleSubmitReview()}
-                        className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-45"
-                      >
-                        {t('board.drawer.action.recordVerdict')}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </section>}
+                        {hasOutput && isOpen && (
+                          <pre className="font-mono-code max-h-48 overflow-auto rounded-md bg-[var(--bg-app)] p-3 text-12 text-[var(--text-secondary)]">
+                            {step.outputTail}
+                          </pre>
+                        )}
+                      </DetailRow>
+                    );
+                  })}
+                </DetailRows>
+              </DetailSection>
+            )}
 
-            {/* Native Local Attachments */}
-            <section
+            {/* 本地附件 */}
+            <DetailSection
               data-testid="drawer-attachments-section"
-              className="space-y-2"
+              title={t('board.attachments.title')}
+              count={(task.attachments?.length ?? 0) > 0 ? task.attachments!.length : undefined}
             >
-              <div className="flex items-center gap-1.5 text-[0.6875rem] font-medium text-[var(--text-muted)]">
-                <Paperclip className="h-3 w-3 shrink-0" />
-                <span>{t('board.attachments.title')}</span>
-                {(task.attachments?.length ?? 0) > 0 && (
-                  <span className="font-mono-code tabular-nums text-[0.65625rem]">
-                    ({task.attachments!.length})
-                  </span>
-                )}
-              </div>
               <NativeAttachmentStrip
                 key={task.id}
                 attachments={task.attachments ?? []}
@@ -1812,332 +2159,17 @@ export function TaskDetailDrawer({
                 showEmptyPicker
                 testIdPrefix="drawer-attachments"
               />
-            </section>
+            </DetailSection>
 
-            {/* Compact 2-Column Hairline Property Grid */}
-            <dl className="grid grid-cols-[min(5.75rem,28%)_minmax(0,1fr)] items-center gap-x-3 gap-y-2 border-y border-[var(--border-subtle)] py-3 text-xs @[24rem]:gap-x-4">
-              {task.mergedSha && (
-                <>
-                  <dt className="text-[var(--text-muted)]">{t('board.field.mergedCommit')}</dt>
-                  <dd className="flex min-w-0 items-center gap-1.5">
-                    <code
-                      data-testid="drawer-merged-sha"
-                      className="font-mono-code rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-normal text-[var(--text-secondary)]"
-                    >
-                      {t('board.drawer.mergedSha', { sha: shortSha(task.mergedSha) })}
-                    </code>
-                  </dd>
-                </>
-              )}
-
-              {task.prUrl && isSafeHttpUrl(task.prUrl) && (
-                <>
-                  <dt className="text-[var(--text-muted)]">{t('board.pr.drawerField')}</dt>
-                  <dd className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <TaskPrBadge task={task} testId="drawer-pr-link" />
-                    {task.prHeadSha && (
-                      <code className="font-mono-code rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.65625rem] text-[var(--text-muted)]">
-                        {shortSha(task.prHeadSha)}
-                      </code>
-                    )}
-                  </dd>
-                </>
-              )}
-
-              <dt className="text-[var(--text-muted)]">{t('board.field.assignedPane')}</dt>
-              <dd className="flex min-w-0 items-center gap-1.5">
-                {assignedPane ? (
-                  <button
-                    type="button"
-                    onPointerDown={holdConclusionSave}
-                    onMouseDown={holdConclusionSave}
-                    onClick={() => openTerminal(assignedPane.id)}
-                    title={t('board.drawer.jumpToPaneTitle', { name: assignedPane.name })}
-                    className="-ml-1.5 inline-flex min-w-0 max-w-full flex-wrap items-center gap-1 rounded-md px-1.5 py-0.5 text-left font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--accent-fg)]"
-                  >
-                    <span>{assignedPane.name}</span>
-                    {assignedPane.name.trim().toLowerCase() !==
-                      getRoleLabel(assignedPane.role, locale).trim().toLowerCase() && (
-                      <span className="text-[0.6875rem] font-normal text-[var(--text-muted)]">
-                        ({getRoleLabel(assignedPane.role, locale)})
-                      </span>
-                    )}
-                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                  </button>
-                ) : (
-                  <span className="text-[var(--text-faint)]">{t('board.drawer.unassigned')}</span>
-                )}
-              </dd>
-
-              {task.branchName && (
-                <>
-                  <dt className="text-[var(--text-muted)]">{t('board.field.branch')}</dt>
-                  <dd className="flex min-w-0 items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]" />
-                      <code
-                        className="font-mono-code truncate text-xs text-[var(--text-primary)]"
-                        title={task.branchName}
-                      >
-                        {task.branchName}
-                      </code>
-                    </div>
-                    <CopyButton
-                      text={task.branchName}
-                      iconOnly
-                      variant="ghost"
-                      size="xs"
-                      title={t('board.drawer.copyBranch')}
-                      aria-label={t('board.drawer.copyBranch')}
-                    />
-                  </dd>
-                </>
-              )}
-
-              {task.worktreePath && (
-                <>
-                  <dt className="text-[var(--text-muted)]">{t('board.field.worktree')}</dt>
-                  <dd className="flex min-w-0 items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-faint)]" />
-                      <code
-                        className="font-mono-code truncate text-xs text-[var(--text-secondary)]"
-                        title={task.worktreePath}
-                      >
-                        {task.worktreePath}
-                      </code>
-                    </div>
-                    <CopyButton
-                      text={task.worktreePath}
-                      data-testid="copy-worktree-path"
-                      variant="ghost"
-                      size="xs"
-                      title={t('board.drawer.copyWorktree')}
-                    />
-                  </dd>
-                </>
-              )}
-
-              <dt className="self-start pt-1 text-[var(--text-muted)]">
-                {t('board.field.labels')}
-              </dt>
-              <dd className="flex min-w-0 flex-wrap items-center gap-1.5">
-                {task.labels.map((label) => (
-                  <span
-                    key={label}
-                    data-testid={`drawer-label-chip-${label}`}
-                    className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 py-0.5 text-[0.6875rem] text-[var(--text-secondary)]"
-                  >
-                    <span>#{label}</span>
-                    <button
-                      type="button"
-                      data-testid={`remove-label-${label}`}
-                      onClick={() => void handleRemoveLabel(label)}
-                      aria-label={t('board.drawer.removeLabelAria', { label })}
-                      className="shrink-0 rounded p-0.5 text-[var(--text-faint)] transition hover:text-rose-500"
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  </span>
-                ))}
-                <div className="inline-flex max-w-full items-center gap-1">
-                  <input
-                    type="text"
-                    data-testid="drawer-label-input"
-                    value={newLabelInput}
-                    onChange={(e) => setNewLabelInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !isImeComposingEvent(e.nativeEvent)) {
-                        e.preventDefault();
-                        void handleAddLabel();
-                      }
-                    }}
-                    aria-label={t('board.drawer.addLabel')}
-                    placeholder={t('board.drawer.addLabelPlaceholder')}
-                    className="h-6 w-28 min-w-0 rounded-md border border-[var(--border-subtle)] bg-transparent px-2 text-[0.6875rem] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    data-testid="drawer-label-add"
-                    disabled={!newLabelInput.trim()}
-                    onClick={() => void handleAddLabel()}
-                    className="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Plus className="h-3 w-3" />
-                    <span>{t('board.drawer.addLabel')}</span>
-                  </button>
-                </div>
-              </dd>
-            </dl>
-
-            {/* Reviewer Verdicts — Flat Hairline Section */}
-            {task.reviewVerdicts && task.reviewVerdicts.length > 0 && (
-              <section
-                data-testid="drawer-review-verdicts"
-                className="space-y-2 border-t border-[var(--border-subtle)] pt-4"
-              >
-                <div className="flex items-center justify-between">
-                  <h4 className="text-[0.6875rem] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    {t('board.drawer.verdictsTitle')}
-                  </h4>
-                  <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
-                    {task.reviewVerdicts.length}
-                  </span>
-                </div>
-                <div className="divide-y divide-[var(--border-subtle)]">
-                  {task.reviewVerdicts
-                    .slice()
-                    .reverse()
-                    .map((verdict, idx) => {
-                      const reviewerPane = panes.find((p) => p.id === verdict.reviewerPaneId);
-                      const decisionTone =
-                        verdict.decision === 'approved'
-                          ? 'bg-emerald-500/[0.09] text-emerald-700 dark:text-emerald-400'
-                          : verdict.decision === 'escalated'
-                            ? 'bg-rose-500/[0.09] text-rose-600 dark:text-rose-400'
-                            : 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300';
-                      return (
-                        <div
-                          key={`${verdict.round}-${verdict.reviewerPaneId}-${verdict.createdAt}-${idx}`}
-                          className="py-2.5 first:pt-1 last:pb-0"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono-code tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
-                                R{verdict.round}
-                              </span>
-                              <span className="font-medium text-[var(--text-primary)]">
-                                {reviewerPane ? reviewerPane.name : verdict.reviewerPaneId}
-                              </span>
-                              <span
-                                className={`rounded px-1.5 py-0.5 text-[0.65625rem] font-medium ${decisionTone}`}
-                              >
-                                {getVerdictDecisionLabel(verdict.decision, t)}
-                              </span>
-                              {verdict.headSha && (
-                                <code className="font-mono-code text-[0.65625rem] text-[var(--text-muted)]">
-                                  @{shortSha(verdict.headSha)}
-                                </code>
-                              )}
-                            </div>
-                            <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
-                              {formatRelativeTime(verdict.createdAt, locale)}
-                            </span>
-                          </div>
-                          {verdict.summary && (
-                            <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-[var(--text-secondary)]">
-                              {verdict.summary}
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })}
-                </div>
-              </section>
-            )}
-
-            {/* Latest Verification Results — Flat Hairline Section with Collapsible Steps */}
-            {task.lastVerifyResult && (
-              <section
-                data-testid="drawer-verify-result"
-                className="space-y-2 border-t border-[var(--border-subtle)] pt-4"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
-                    {task.lastVerifyResult.passed ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                    ) : (
-                      <XCircle className="h-3.5 w-3.5 text-rose-500" />
-                    )}
-                    <span>
-                      {task.lastVerifyResult.passed
-                        ? t('board.drawer.verify.passed')
-                        : t('board.drawer.verify.failed')}
-                    </span>
-                    <code className="font-mono-code text-[0.6875rem] font-normal text-[var(--text-muted)]">
-                      @{shortSha(task.lastVerifyResult.headSha)}
-                    </code>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {verifyInlineInFailedResult && renderWorkflowActionButton('verify', false)}
-                    <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
-                      {formatRelativeTime(task.lastVerifyResult.finishedAt, locale)}
-                    </span>
-                  </div>
-                </div>
-
-                {task.lastVerifyResult.steps.length > 0 && (
-                  <div className="divide-y divide-[var(--border-subtle)]">
-                    {task.lastVerifyResult.steps.map((step) => {
-                      const hasOutput = Boolean(step.outputTail?.trim());
-                      const isOpen = Boolean(expandedVerifySteps[step.commandId]);
-                      return (
-                        <div key={step.commandId} className="py-1.5">
-                          <button
-                            type="button"
-                            disabled={!hasOutput}
-                            onClick={() => {
-                              if (!hasOutput) return;
-                              setExpandedVerifySteps((prev) => ({
-                                ...prev,
-                                [step.commandId]: !prev[step.commandId],
-                              }));
-                            }}
-                            className={`flex w-full items-center justify-between gap-2 rounded py-0.5 text-left text-xs ${
-                              hasOutput
-                                ? 'cursor-pointer hover:text-[var(--text-primary)]'
-                                : 'cursor-default'
-                            }`}
-                          >
-                            <span className="flex min-w-0 items-center gap-1.5">
-                              {hasOutput ? (
-                                isOpen ? (
-                                  <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                                ) : (
-                                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                                )
-                              ) : (
-                                <span className="w-3 shrink-0" />
-                              )}
-                              <span
-                                className={
-                                  step.passed
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-rose-600 dark:text-rose-400'
-                                }
-                              >
-                                {step.passed ? '✓' : '✗'}
-                              </span>
-                              <span className="truncate font-medium text-[var(--text-primary)]">
-                                {step.name}
-                              </span>
-                            </span>
-                            <span className="font-mono-code tabular-nums shrink-0 text-[0.6875rem] text-[var(--text-muted)]">
-                              {formatDurationMs(step.durationMs)}
-                            </span>
-                          </button>
-
-                          {hasOutput && isOpen && (
-                            <pre className="font-mono-code mt-1.5 max-h-48 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]">
-                              {step.outputTail}
-                            </pre>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            )}
           </div>
         )}
 
         {/* Tab 2: Changes & Merge (Full-Bleed inside Wide Drawer) */}
-        {!externalPr && activeTab === 'changes' && (
+        {hasChanges && activeTab === 'changes' && (
           <div
-            id={`${tabIdPrefix}-panel-changes`}
+            id={panelId('changes')}
             role="tabpanel"
-            aria-labelledby={`${tabIdPrefix}-tab-changes`}
+            aria-labelledby={tabId('changes')}
             tabIndex={0}
             data-testid="drawer-panel-changes"
             className="focus-ring-inset flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -2165,96 +2197,103 @@ export function TaskDetailDrawer({
         {/* Tab 3: Activity — Vertical Timeline Rail */}
         {activeTab === 'activity' && (
           <div
-            id={`${tabIdPrefix}-panel-activity`}
+            id={panelId('activity')}
             role="tabpanel"
-            aria-labelledby={`${tabIdPrefix}-tab-activity`}
+            aria-labelledby={tabId('activity')}
             tabIndex={0}
             data-testid="drawer-panel-activity"
             className="focus-ring-inset min-h-0 flex-1 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] @[24rem]:px-5"
           >
             {activityStatus === 'error' && (
-              <div role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3 py-2 text-xs">
-                <span>{t('board.drawer.activityFailed')}</span>
-                <button type="button" onClick={() => void loadDetail()} className="focus-ring rounded-sm font-medium text-[var(--accent-fg)] hover:underline">
-                  {t('board.drawer.activityRetry')}
-                </button>
+              <Notice
+                tone="danger"
+                className="mb-3"
+                action={
+                  <Button size="sm" onClick={() => void loadDetail()}>
+                    {t('board.drawer.activityRetry')}
+                  </Button>
+                }
+              >
+                {t('board.drawer.activityFailed')}
+              </Notice>
+            )}
+            {timeline.length === 0 && activityStatus === 'loading' && (
+              <div className="flex justify-center py-12">
+                <Spinner />
               </div>
             )}
-            {timeline.length === 0 && activityStatus !== 'error' && (
-              <div role="status" className="py-12 text-center text-xs text-[var(--text-muted)]">
-                {t(activityStatus === 'loading' ? 'common.loading' : 'board.drawer.activityEmpty')}
-              </div>
+            {timeline.length === 0 && activityStatus === 'ready' && (
+              <EmptyState title={t('board.drawer.activityEmpty')} />
             )}
             {timeline.length > 0 && (
-              <ol className="relative ml-2 border-l border-[var(--border-subtle)] pl-5 space-y-5">
-                {timeline.map((item, idx) => {
-                  const prevItem = timeline[idx + 1];
-                  const stageDelta = prevItem
-                    ? formatStageDelta(Date.parse(item.createdAt) - Date.parse(prevItem.createdAt))
-                    : null;
-                  const nodeClass = item.escalated
-                    ? 'bg-rose-500 ring-rose-500/20'
-                    : item.positive
-                      ? 'bg-emerald-500 ring-emerald-500/20'
-                      : 'bg-[var(--text-faint)] ring-[var(--border-subtle)]';
-
-                  return (
-                    <li key={item.id} className="relative">
-                      <span
-                        aria-hidden="true"
-                        className={`absolute -left-[calc(1.5rem+0.5px)] top-1.5 h-2 w-2 rounded-full ring-4 ring-[var(--bg-surface)] ${nodeClass}`}
-                      />
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[0.65625rem] font-medium ${
-                              item.escalated
-                                ? 'bg-rose-500/[0.09] text-rose-600 dark:text-rose-400'
-                                : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
-                            }`}
+              // 照 affectUI 的步骤列表：事件名当标题，谁做的、对应提交、投递状态放第二行，消息默认 3 行可展开；按天分组
+              <div className="grid gap-6">
+                {groupTimelineByDay(timeline, locale, t).map((group, groupIndex) => (
+                  <section key={group.key} className="grid gap-3">
+                    <SectionLabel as="h3">{group.label}</SectionLabel>
+                    <StepList>
+                      {group.items.map(({ item, index }) => {
+                        const prevItem = timeline[index + 1];
+                        const stageDelta = prevItem
+                          ? formatStageDelta(Date.parse(item.createdAt) - Date.parse(prevItem.createdAt))
+                          : null;
+                        const deliveryTone = item.deliveryStatus ? HANDOFF_DELIVERY_META[item.deliveryStatus].tone : null;
+                        return (
+                          <Step
+                            key={item.id}
+                            latest={groupIndex === 0 && index === 0}
+                            data-testid={`activity-item-${item.id}`}
+                            title={
+                              <span className="inline-flex items-center gap-1.5">
+                                {item.escalated && (
+                                  <WarningIcon
+                                    aria-label={t('board.drawer.activityEscalated')}
+                                    className="size-3.5 shrink-0 text-[var(--danger-fg)]"
+                                  />
+                                )}
+                                {item.badge}
+                              </span>
+                            }
+                            time={formatRelativeTime(item.createdAt, locale)}
+                            meta={
+                              <>
+                                <span>{item.actor}</span>
+                                {item.deliveryStatus && (
+                                  <span className="inline-flex items-center gap-1">
+                                    {deliveryTone === 'danger' ? (
+                                      <ErrorIcon aria-hidden="true" className="shrink-0 text-[var(--danger-fg)]" />
+                                    ) : deliveryTone === 'warn' ? (
+                                      <WarningIcon aria-hidden="true" className="shrink-0 text-[var(--warn-fg)]" />
+                                    ) : null}
+                                    {getHandoffDeliveryLabel(item.deliveryStatus, locale)}
+                                  </span>
+                                )}
+                                {stageDelta && (
+                                  <span
+                                    data-testid={`timeline-delta-${item.id}`}
+                                    title={t('board.drawer.activityDeltaTitle', { delta: stageDelta })}
+                                    className="tabular-nums text-[var(--text-faint)]"
+                                  >
+                                    {stageDelta}
+                                  </span>
+                                )}
+                              </>
+                            }
                           >
-                            {item.badge}
-                          </span>
-                          <span className="font-mono-code text-[0.6875rem] text-[var(--text-muted)]">
-                            {item.actor}
-                          </span>
-                          {item.deliveryStatus && (
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[0.625rem] font-medium ${HANDOFF_DELIVERY_META[item.deliveryStatus].className}`}
-                            >
-                              {getHandoffDeliveryLabel(item.deliveryStatus, locale)}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {stageDelta && (
-                            <span
-                              data-testid={`timeline-delta-${item.id}`}
-                              className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]"
-                            >
-                              {stageDelta}
-                            </span>
-                          )}
-                          <span className="tabular-nums text-[0.6875rem] text-[var(--text-muted)]">
-                            {formatRelativeTime(item.createdAt, locale)}
-                          </span>
-                        </div>
-                      </div>
-
-                      {item.text && (
-                        <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-[var(--text-secondary)]">
-                          {item.text}
-                        </p>
-                      )}
-                      {item.deliveryError && (
-                        <p className="mt-1 text-[0.6875rem] text-rose-600 dark:text-rose-400">
-                          {item.deliveryError}
-                        </p>
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
+                            {item.text && <ExpandableText text={item.text} />}
+                            {item.deliveryError && (
+                              <p className="mt-1 flex items-start gap-1 text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                                <ErrorIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0 text-[var(--danger-fg)]" />
+                                <span>{item.deliveryError}</span>
+                              </p>
+                            )}
+                          </Step>
+                        );
+                      })}
+                    </StepList>
+                  </section>
+                ))}
+              </div>
             )}
           </div>
         )}

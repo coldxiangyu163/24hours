@@ -20,8 +20,8 @@ import { buildWorkspaceAgentGroups, getWorkspaceAggregateStatus, isWorkspaceExpa
 import { resolveTaskTargetPane } from '../src/components/board/TaskCard';
 import { formatStageDelta } from '../src/components/board/TaskDetailDrawer';
 import { suggestSmartTabForRole } from '../src/components/settings/SquadSection';
+import { DEFAULT_UI_FONT_SIZE } from '../src/utils/uiFontSize';
 import {
-  DEFAULT_TERMINAL_FONT_SIZE,
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
   isDefaultLocalDaemonUrl,
@@ -36,10 +36,16 @@ import {
   parseShellArgs,
 } from '../src/utils/args';
 import {
+  ALERT_SEVERITY_TONE,
   getAdapterBadges,
+  getPatrolOutcomeMeta,
+  HANDOFF_DELIVERY_META,
   normalizeAdapters,
+  PANE_STATUS_META,
+  TASK_STATUS_GLYPH,
   TASK_STATUS_LABELS,
 } from '../src/utils/format';
+import { getMachineStatusDot } from '../src/utils/machines';
 
 function makePane(overrides: Partial<PaneConfig> & { id: string; name: string }): PaneConfig {
   return {
@@ -107,7 +113,8 @@ function resetStore() {
     activePaneTab: null,
     activeWorkspaceTabId: null,
     workspaceTabOrder: {},
-    terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
+    terminalFontSize: DEFAULT_UI_FONT_SIZE,
+    terminalFontSizeFollowsUi: true,
     focusedPaneId: null,
     maximizedPaneId: null,
     selectedTaskId: null,
@@ -270,6 +277,41 @@ describe('format.ts English copy & adapter capability badges', () => {
     expect(codexBadges.map((b) => b.id)).toEqual(['osc']);
     expect(codexBadges.map((b) => b.label)).toEqual(['Live status']);
     expect(getAdapterBadges(adapters[1], 'zh-CN').map((b) => b.label)).toEqual(['实时状态']);
+  });
+
+  it('状态只给形状、tone 与转动，交给 StatusGlyph、StatusDot、Badge（docs/design-system.md「状态表达」）', () => {
+    // 动就表示在跑：只有工作中会转，等待输入、已阻塞靠形状和颜色区分
+    const paneGlyphs = Object.fromEntries(
+      Object.entries(PANE_STATUS_META).map(([status, meta]) => [status, [meta.glyph, meta.tone, Boolean(meta.spin)]]),
+    );
+    expect(paneGlyphs).toEqual({
+      working: ['running', 'ok', true],
+      idle: ['idle', 'neutral', false],
+      waiting_input: ['waiting', 'warn', false],
+      blocked: ['blocked', 'danger', false],
+      done: ['done', 'ok', false],
+      exited: ['stopped', 'neutral', false],
+    });
+    expect(TASK_STATUS_GLYPH).toEqual({ inbox: 'queued', active: 'running', review: 'review', ready: 'ready', done: 'done' });
+    expect(Object.fromEntries(Object.entries(HANDOFF_DELIVERY_META).map(([status, meta]) => [status, meta.tone]))).toEqual({
+      queued: 'neutral',
+      waiting_draft_shield: 'warn',
+      waiting_idle: 'neutral',
+      delivered: 'neutral',
+      failed: 'danger',
+      cancelled: 'neutral',
+    });
+    expect(['quiet', 'triggered', 'error', 'skipped', undefined].map((outcome) => getPatrolOutcomeMeta(outcome).tone)).toEqual([
+      'ok',
+      'warn',
+      'danger',
+      'neutral',
+      'neutral',
+    ]);
+    expect(ALERT_SEVERITY_TONE).toEqual({ info: 'info', warning: 'warn', error: 'danger', critical: 'danger' });
+    expect(getMachineStatusDot('connected')).toEqual({ tone: 'ok', pulse: false });
+    expect(getMachineStatusDot('reconnecting')).toEqual({ tone: 'warn', pulse: true });
+    expect(getMachineStatusDot('error')).toEqual({ tone: 'danger', pulse: false });
   });
 });
 
@@ -1470,6 +1512,22 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
     vi.restoreAllMocks();
   });
 
+  it('从看板经任何入口进入设置（切视图、打开某个设置页、添加窗格），关闭设置都回到看板', () => {
+    const enter = [
+      () => useAppStore.getState().setActiveView('settings'),
+      () => useAppStore.getState().openSettingsTab('policy'),
+      () => useAppStore.getState().openAddPaneInSettings(),
+    ];
+    for (const open of enter) {
+      useAppStore.getState().setActiveView('board');
+      open();
+      expect(useAppStore.getState().activeView).toBe('settings');
+      expect(useAppStore.getState().settingsReturnView).toBe('board');
+      useAppStore.getState().closeSettings();
+      expect(useAppStore.getState().activeView).toBe('board');
+    }
+  });
+
   it('auto-refreshes active workspace when WS transitions from reconnecting/disconnected to connected', async () => {
     const ws = makeWorkspace([makePane({ id: 'p-dev', name: 'Dev', role: 'dev' })]);
     const snapshot: WorkspaceSnapshotResponse = {
@@ -1674,8 +1732,12 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
     useAppStore.getState().adjustTerminalFontSize(2);
     expect(useAppStore.getState().terminalFontSize).toBe(MIN_TERMINAL_FONT_SIZE + 2);
 
+    // 恢复跟随：终端字号回到当前界面档位
     useAppStore.getState().resetTerminalFontSize();
-    expect(useAppStore.getState().terminalFontSize).toBe(DEFAULT_TERMINAL_FONT_SIZE);
+    expect(useAppStore.getState()).toMatchObject({
+      terminalFontSize: useAppStore.getState().uiFontSize,
+      terminalFontSizeFollowsUi: true,
+    });
 
     const fakeHandoff: HandoffEvent = {
       id: 'ho-1',

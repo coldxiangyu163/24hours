@@ -70,7 +70,6 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
 
   // Test run preview
   'patrols.preview.title': '试跑预览',
-  'patrols.preview.close': '关闭试跑预览',
   'patrols.preview.running': '正在执行试跑…',
   'patrols.preview.wouldTrigger': '将触发巡检动作',
   'patrols.preview.noTrigger': '本次不会触发动作',
@@ -121,7 +120,6 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   // Output Inspector Modal
   'patrols.inspector.dialogAria': '巡检运行输出',
   'patrols.inspector.finishedAt': '完成于 {time}',
-  'patrols.inspector.closeAria': '关闭巡检输出详情',
   'patrols.inspector.exitCode': '退出码 {code}',
   'patrols.inspector.httpStatus': 'HTTP {code}',
   'patrols.inspector.resultCode': '结果码 {code}',
@@ -148,7 +146,6 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   // PatrolModal
   'patrols.modal.newTitle': '新建 24h 巡检',
   'patrols.modal.editTitle': '编辑巡检',
-  'patrols.modal.closeAria': '关闭巡检弹窗',
   'patrols.modal.starterPresets': '快速预设',
   'patrols.modal.preset.gitWatch.label': 'Git 工作区监控',
   'patrols.modal.preset.gitWatch.prompt':
@@ -195,7 +192,6 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.modal.commandOptionalLabel': 'Shell 命令（可选覆盖）',
   'patrols.modal.commandPlaceholder': '例如：node -e "..."',
   'patrols.modal.cadenceLabel': '检查频率',
-  'patrols.modal.cadencePresetsAria': '快捷检查频率预设',
   'patrols.modal.intervalLabel': '间隔（秒）',
   'patrols.modal.dedupLabel': '去重窗口（秒）',
   'patrols.modal.dedupHint': '在此冷却窗口内若输出完全相同则跳过重复唤醒（填 0 关闭）。',
@@ -238,7 +234,6 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   // Morning Digest Modal
   'patrols.digest.title': '自治交付战报',
   'patrols.digest.subtitle': '{workspace} 过去 {hours} 小时自治交付汇总',
-  'patrols.digest.closeAria': '关闭自治战报',
   'patrols.digest.windowLabel': '统计时间窗',
   'patrols.digest.windowHours': '{hours} 小时',
   'patrols.digest.refresh': '刷新',

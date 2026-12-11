@@ -66,7 +66,15 @@ function click(el: HTMLElement) {
   });
 }
 
-function fill(control: HTMLInputElement | HTMLSelectElement, value: string) {
+/** Select 是自建下拉：点开触发键，再点弹层里对应的选项（弹层挂在 body 上）。 */
+async function choose(testId: string, value: string) {
+  await click(byId(testId));
+  const option = document.querySelector<HTMLElement>(`[data-testid="${testId}-listbox"] [role="option"][data-value="${value}"]`);
+  if (!option) throw new Error(`Missing option ${value} in ${testId}`);
+  await click(option);
+}
+
+function fill(control: HTMLInputElement, value: string) {
   return act(async () => {
     const proto = Object.getPrototypeOf(control);
     const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -173,7 +181,8 @@ describe('Settings WebhooksSection & SettingsView integration', () => {
     // 1. Add form: switch to telegram reveals chatId, toggle allowPrivateHost, uncheck one alert kind, submit
     await click(byId('webhook-add-button'));
     expect(query('webhook-form-chat-id')).toBeNull();
-    await fill(byId<HTMLSelectElement>('webhook-form-template'), 'telegram');
+    await choose('webhook-form-template', 'telegram');
+    expect(byId('webhook-form-template').getAttribute('data-value')).toBe('telegram');
     expect(byId('webhook-form-chat-id')).toBeTruthy();
     await fill(byId<HTMLInputElement>('webhook-form-name'), 'Local TG');
     await fill(byId<HTMLInputElement>('webhook-form-url'), 'http://127.0.0.1:9001/bot1:abc/sendMessage');

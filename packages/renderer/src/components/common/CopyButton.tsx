@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Copy } from 'lucide-react';
+import { CheckIcon, CopyIcon, WarningIcon } from '../ui/icons';
 import { useI18n } from '../../i18n';
+import { Button, type ButtonSize } from '../ui/button';
+import { Tooltip } from '../ui/tooltip';
 
 export async function writeTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -127,8 +129,9 @@ export interface CopyButtonProps {
   copiedLabel?: string;
   failedLabel?: string;
   title?: string;
-  variant?: 'ghost' | 'secondary' | 'primary';
-  size?: 'xs' | 'sm';
+  variant?: 'secondary' | 'tinted';
+  /** 同 Button：sm 高 24，md 高 28。 */
+  size?: Extract<ButtonSize, 'sm' | 'md'>;
   className?: string;
   'data-testid'?: string;
   'aria-label'?: string;
@@ -139,59 +142,8 @@ export interface CopyButtonProps {
   resetSignal?: number;
 }
 
-const VARIANT_CLASSES: Record<
-  'ghost' | 'secondary' | 'primary',
-  {
-    idle: string;
-    copied: string;
-    copiedIcon: string;
-    failed: string;
-    failedIcon: string;
-  }
-> = {
-  ghost: {
-    idle: 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
-    copied: 'border-transparent bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
-    copiedIcon: 'text-emerald-600 dark:text-emerald-400',
-    failed: 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300',
-    failedIcon: 'text-rose-600 dark:text-rose-400',
-  },
-  secondary: {
-    idle: 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]',
-    copied:
-      'border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
-    copiedIcon: 'text-emerald-600 dark:text-emerald-400',
-    failed: 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300',
-    failedIcon: 'text-rose-600 dark:text-rose-400',
-  },
-  primary: {
-    idle: 'border-transparent bg-[var(--accent)] text-white hover:brightness-110',
-    copied: 'border-transparent bg-[var(--accent)] text-white',
-    copiedIcon: 'text-emerald-100',
-    failed: 'border-transparent bg-rose-700 text-white',
-    failedIcon: 'text-rose-100',
-  },
-};
-
-const SIZE_CLASSES: Record<
-  'xs' | 'sm',
-  {
-    button: string;
-    iconOnlyButton: string;
-    icon: string;
-  }
-> = {
-  xs: {
-    button: 'h-6 gap-1 px-2 text-[0.6875rem]',
-    iconOnlyButton: 'h-6 w-6 justify-center p-0',
-    icon: 'h-3 w-3 shrink-0',
-  },
-  sm: {
-    button: 'h-7 gap-1.5 px-2.5 text-xs',
-    iconOnlyButton: 'h-7 w-7 justify-center p-0',
-    icon: 'h-3.5 w-3.5 shrink-0',
-  },
-};
+// 复制成功只把对勾染成 ok 色表示状态，按钮外观不变；复制失败整颗按钮换成 danger
+const COPIED_ICON_CLASS = 'text-[var(--ok-fg)]';
 
 export function CopyButton({
   text,
@@ -200,8 +152,8 @@ export function CopyButton({
   failedLabel,
   title,
   variant = 'secondary',
-  size = 'sm',
-  className = '',
+  size = 'md',
+  className,
   'data-testid': dataTestId,
   'aria-label': ariaLabel,
   disabled = false,
@@ -213,8 +165,6 @@ export function CopyButton({
   const { t } = useI18n();
   const { copied, failed, copy, reset } = useCopyFeedback(2000);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const variantStyles = VARIANT_CLASSES[variant];
-  const sizeStyles = SIZE_CLASSES[size];
 
   useEffect(() => {
     reset();
@@ -250,40 +200,37 @@ export function CopyButton({
     }
   };
 
-  return (
-    <button
+  // 只放图标时说明放进 Tooltip；带文字时 title 只是补充说明
+  const button = (
+    <Button
       ref={buttonRef}
-      type="button"
+      variant={failed ? 'danger' : variant}
+      size={size}
+      iconOnly={iconOnly}
       data-testid={dataTestId}
       data-copied={copied ? 'true' : 'false'}
       data-copy-failed={failed ? 'true' : 'false'}
       disabled={disabled}
-      title={resolvedTitle}
+      title={iconOnly ? undefined : resolvedTitle}
       aria-label={resolvedAriaLabel}
       onClick={() => void handleClick()}
-      className={`inline-flex shrink-0 cursor-pointer items-center rounded-md border font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50 ${
-        iconOnly ? sizeStyles.iconOnlyButton : sizeStyles.button
-      } ${
-        copied ? variantStyles.copied : failed ? variantStyles.failed : variantStyles.idle
-      } ${className}`.trim()}
+      className={className}
     >
       {copied ? (
-        <Check className={`${sizeStyles.icon} ${variantStyles.copiedIcon}`} aria-hidden="true" />
+        <CheckIcon className={COPIED_ICON_CLASS} aria-hidden="true" />
       ) : failed ? (
-        <AlertTriangle
-          className={`${sizeStyles.icon} ${variantStyles.failedIcon}`}
-          aria-hidden="true"
-        />
+        <WarningIcon aria-hidden="true" />
       ) : (
-        <Copy className={sizeStyles.icon} aria-hidden="true" />
+        <CopyIcon aria-hidden="true" />
       )}
       {iconOnly ? (
         <span className="sr-only">{displayLabel}</span>
       ) : (
         <span>{displayLabel}</span>
       )}
-    </button>
+    </Button>
   );
+  return iconOnly ? <Tooltip content={resolvedTitle}>{button}</Tooltip> : button;
 }
 
 export interface CopyablePathProps {
@@ -319,6 +266,7 @@ export function CopyablePath({
 
   const resolvedFailedLabel = failedLabel ?? t('copyBtn.failed');
   const resolvedFailedHint = failedHint ?? t('copyBtn.failedHint');
+  const buttonLabel = copied ? copiedLabel : failed ? resolvedFailedLabel : copyTitle;
 
   const handleCopy = async () => {
     const button = buttonRef.current;
@@ -334,7 +282,7 @@ export function CopyablePath({
         <span
           data-testid={testIdPrefix ? `${testIdPrefix}-text` : undefined}
           title={fullPath}
-          className={`font-mono-code select-text min-w-0 text-[0.6875rem] ${
+          className={`font-mono-code select-text min-w-0 text-12 ${
             failed
               ? 'whitespace-pre-wrap break-all text-[var(--text-primary)]'
               : 'truncate text-[var(--text-muted)]'
@@ -342,43 +290,45 @@ export function CopyablePath({
         >
           {failed ? fullPath : displayPath}
         </span>
-        <button
-          ref={buttonRef}
-          type="button"
-          data-testid={testIdPrefix ? `${testIdPrefix}-copy` : undefined}
-          data-copied={copied ? 'true' : 'false'}
-          data-copy-failed={failed ? 'true' : 'false'}
-          onClick={() => void handleCopy()}
-          title={copied ? copiedLabel : failed ? resolvedFailedLabel : copyTitle}
-          aria-label={copied ? copiedLabel : failed ? resolvedFailedLabel : copyTitle}
-          className={`focus-ring inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 py-0.5 text-[0.625rem] font-medium transition ${
-            copied
-              ? 'text-emerald-600 dark:text-emerald-400'
-              : failed
-                ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                : 'text-[var(--text-faint)] opacity-70 hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] hover:opacity-100 focus-visible:opacity-100 group-hover/path:opacity-100'
-          }`}
-        >
-          {copied ? (
-            <>
-              <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>{copiedLabel}</span>
-            </>
-          ) : failed ? (
-            <>
-              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>{resolvedFailedLabel}</span>
-            </>
-          ) : (
-            <Copy className="h-3 w-3 shrink-0" aria-hidden="true" />
-          )}
-        </button>
+        {/* 一直包着 Tooltip：复制前后只放图标与带文字两种形态切换时，按钮不重新挂载、焦点不丢 */}
+        <Tooltip content={buttonLabel}>
+          <Button
+            ref={buttonRef}
+            variant={failed ? 'danger' : 'secondary'}
+            size="sm"
+            iconOnly={!copied && !failed}
+            data-testid={testIdPrefix ? `${testIdPrefix}-copy` : undefined}
+            data-copied={copied ? 'true' : 'false'}
+            data-copy-failed={failed ? 'true' : 'false'}
+            onClick={() => void handleCopy()}
+            aria-label={buttonLabel}
+            className={
+              copied || failed
+                ? undefined
+                : 'opacity-70 hover:opacity-100 focus-visible:opacity-100 group-hover/path:opacity-100'
+            }
+          >
+            {copied ? (
+              <>
+                <CheckIcon className={COPIED_ICON_CLASS} aria-hidden="true" />
+                <span>{copiedLabel}</span>
+              </>
+            ) : failed ? (
+              <>
+                <WarningIcon aria-hidden="true" />
+                <span>{resolvedFailedLabel}</span>
+              </>
+            ) : (
+              <CopyIcon aria-hidden="true" />
+            )}
+          </Button>
+        </Tooltip>
       </div>
       {failed && (
         <p
           role="alert"
           data-testid={testIdPrefix ? `${testIdPrefix}-error` : undefined}
-          className="text-[0.6875rem] leading-snug text-rose-700 dark:text-rose-300"
+          className="text-12 text-[var(--danger-fg)]"
         >
           {resolvedFailedHint}
         </p>

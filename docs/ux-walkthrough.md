@@ -33,4 +33,18 @@
 
 ## 待排期改进
 
-本次走查梳理的全部改进项均已完成收口并纳入上方「已处理的关键流程」。
+本次走查梳理的全部改进项均已完成收口并纳入上方「已处理的关键流程」。设计规范（[design-system.md](design-system.md)）待拍板的事项见其「待定」。另有：
+
+- **设计规范还没收口的写法**：
+  - 原生 `title` 提示还有不少，待逐处换成 `Tooltip`（D21）；有些 `title` 是确认框、表单的属性，不是悬停提示，换之前先区分。
+  - 手机侧栏（`layout/SidebarRail.tsx`）自己处理遮罩、Esc 和焦点，没有走 `DrawerShell`；侧栏的拖宽也是单独写的，没有用 `useResizableWidth` 和 `ResizeHandle`。
+  - 手机判定在 `App.tsx`、`SidebarRail.tsx`、`AlertsPopover.tsx` 各写一遍 `matchMedia('(min-width: 48rem)')`，要收成一个钩子；容器查询还有约 27 种取值，要收成 26、34、40、46rem 四档；设置页快捷键页和命令面板还各自拼写修饰键；`mac-titlebar-no-drag` 被当通用类用了 11 处。
+  - 字体回退栈在 `index.css` 和 `utils/platform.ts` 还各有一份副本，要收进 `fonts.ts`。
+  - 代码区背景按 D26 应是 `--bg-app`，`UnifiedDiffViewer` 还是 `--bg-surface`，改在组件里，不在调用处补背景。
+  - 没有对应组件的写法：告警弹层「跳转」的手写链接样式按钮（`ALERT_LINK_CLASS`）；设置页窄屏导航胶囊（`mobilePillClass`）；守护进程页 Loopback 说明的小框（可换成 `Notice`）。
+  - 待定项的落地：弹窗里的凹陷列表（D32）、不是折叠行的展开箭头（D33，守护测试按「文件#按钮」逐个列着）、列表行就地编辑的尺寸（D34）、弹窗主体的块间距（D35）。
+  - 对齐图标的任意值间距：`settings/SettingsView.tsx` 的 `pl-[1.375rem]`、`settings/AdaptersSection.tsx` 的 `pl-[3.75rem]`、`board/BoardView.tsx` 的 `px-[14px]`、`layout/AlertsPopover.tsx` 的 `mt-[0.4375rem]`、`panes/WorkspaceCommitsPanel.tsx` 的 `py-[2px]`，待改成结构对齐。
+  - 守护测试用正则加花括号配对认 JSX，写在表达式字符串里的标签会被误认，要可靠得换成 TypeScript 语法树；同值的字号预设（`text-xs`）、`.ts` 文件里的图标导入还拦不住。
+
+- **变更抽屉的内容会重新挂载**：窄屏时变更抽屉随工作区藏到后台而收起，内容卸载，回来后文件面板里打开的文件会丢；窗口宽度跨过 80rem、在停靠与覆盖两种形态之间切换时也会重新挂载。根因是文件面板的状态（打开的文件、滚动位置）放在组件里，要挪进 store 才能跨挂载保留。
+- **macOS 26/27 上窗口边缘难拖**：缩放热区大部分在窗口外（外侧约 4pt、内侧 2–3pt），Chromium 的网页视图铺满整个窗口，指针一碰到边缘就把系统的缩放光标改回箭头，光标一闪而过、很难抓住。空白的 Electron 45 窗口（系统标题栏和 `hiddenInset` 都一样）也能复现，和页面内容无关。先等 Chromium / Electron 在光标处理里排除窗口缩放区域后升级；应用内能绕开的办法是在主进程加 macOS 原生插件，限制网页视图在缩放区域内设置光标（参见 [stablyai/orca#48859](https://github.com/stablyai/orca/pull/48859)），代价是替换私有方法、要改构建与签名流程，暂不采用。

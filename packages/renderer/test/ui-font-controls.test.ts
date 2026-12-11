@@ -10,25 +10,23 @@ const scenarios = [
   {
     locale: 'en',
     group: 'Interface Font Size',
-    decrease: 'Decrease interface font size',
-    increase: 'Increase interface font size',
     reset: 'Reset interface font size',
+    follow: 'Follow interface',
     commands: [
       { id: 'increase', query: '放大界面字号', title: 'Increase Interface Font Size', size: 16 },
-      { id: 'decrease', query: '缩小界面字号', title: 'Decrease Interface Font Size', size: 15 },
-      { id: 'reset', query: '重置界面字号', title: 'Reset Interface Font Size (12px)', size: 12 },
+      { id: 'decrease', query: '缩小界面字号', title: 'Decrease Interface Font Size', size: 14 },
+      { id: 'reset', query: '重置界面字号', title: 'Reset Interface Font Size (13px)', size: 13 },
     ],
   },
   {
     locale: 'zh-CN',
     group: '界面字号',
-    decrease: '减小界面字号',
-    increase: '增大界面字号',
     reset: '重置界面字号',
+    follow: '跟随界面',
     commands: [
       { id: 'increase', query: 'increase interface font size', title: '放大界面字号', size: 16 },
-      { id: 'decrease', query: 'decrease interface font size', title: '缩小界面字号', size: 15 },
-      { id: 'reset', query: 'reset interface font size', title: '重置界面字号（12px）', size: 12 },
+      { id: 'decrease', query: 'decrease interface font size', title: '缩小界面字号', size: 14 },
+      { id: 'reset', query: 'reset interface font size', title: '重置界面字号（13px）', size: 13 },
     ],
   },
 ] as const;
@@ -67,42 +65,46 @@ describe.each(scenarios)('interface font controls in $locale', (copy) => {
     vi.unstubAllGlobals();
   });
 
-  it('applies the settings stepper immediately with named controls and disabled limits', () => {
+  it('applies the interface levels immediately and lets a pinned terminal follow again', () => {
     act(() => root.render(createElement(GeneralSection)));
-    const value = find<HTMLOutputElement>('ui-font-size-value');
-    const minus = find<HTMLButtonElement>('ui-font-size-decrease');
-    const plus = find<HTMLButtonElement>('ui-font-size-increase');
-    expect(value.getAttribute('aria-label')).toBe(copy.group);
-    expect(value.value).toBe('12px');
-    expect(minus.getAttribute('aria-label')).toBe(copy.decrease);
-    expect(plus.getAttribute('aria-label')).toBe(copy.increase);
+    const levels = find('ui-font-size-levels');
+    const level = (size: number) =>
+      levels.querySelector<HTMLButtonElement>(`[role="radio"][data-value="${size}"]`)!;
+    const terminalSize = () => find('font-size').querySelector('output')!.textContent;
+    const terminalStep = (step: 'increment' | 'decrement') =>
+      find('font-size').querySelector<HTMLButtonElement>(`[data-step="${step}"]`)!;
+    expect(levels.getAttribute('aria-label')).toBe(copy.group);
+    expect([...levels.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['12', '13', '14', '16', '18']);
+    expect(level(13).getAttribute('aria-checked')).toBe('true');
     expect(host.querySelector('[data-testid="ui-font-size-reset"]')).toBeNull();
 
-    act(() => minus.click());
-    expect(value.value).toBe('11px');
-    expect(minus.disabled).toBe(true);
-    expect(plus.disabled).toBe(false);
-    expect(document.documentElement.dataset.uiFontSize).toBe('11');
-
-    for (let size = 11; size < 18; size++) act(() => plus.click());
-    expect(value.value).toBe('18px');
-    expect(plus.disabled).toBe(true);
-    expect(minus.disabled).toBe(false);
+    act(() => level(12).click());
+    expect(level(12).getAttribute('aria-checked')).toBe('true');
+    expect(document.documentElement.dataset.uiFontSize).toBe('12');
+    act(() => level(18).click());
+    expect(document.documentElement.dataset.uiFontSize).toBe('18');
     const reset = find<HTMLButtonElement>('ui-font-size-reset');
     expect(reset.getAttribute('aria-label')).toBe(copy.reset);
     act(() => reset.click());
-    expect(value.value).toBe('12px');
+    expect(level(13).getAttribute('aria-checked')).toBe('true');
     expect(host.contains(reset)).toBe(false);
-    expect(document.activeElement).toBe(minus);
-    expect(find<HTMLOutputElement>('font-size-value').value).toBe('16px');
+    expect(document.activeElement).toBe(level(13));
 
-    act(() => find<HTMLButtonElement>('font-size-increase').click());
-    expect(find<HTMLOutputElement>('font-size-value').value).toBe('17px');
-    expect(document.documentElement.dataset.uiFontSize).toBe('12');
+    // 终端单独设置过（beforeEach 设为 16）：界面换档不影响它，点“跟随界面”后才一起变
+    expect(terminalSize()).toBe('16px');
+    act(() => terminalStep('increment').click());
+    expect(terminalSize()).toBe('17px');
+    const follow = find<HTMLButtonElement>('font-size-reset');
+    expect(follow.textContent).toBe(copy.follow);
+    act(() => follow.click());
+    expect(terminalSize()).toBe('13px');
+    expect(host.querySelector('[data-testid="font-size-reset"]')).toBeNull();
+    act(() => level(16).click());
+    expect(terminalSize()).toBe('16px');
   });
 
   it('finds and runs all commands with either language’s keywords', async () => {
-    useAppStore.getState().setUiFontSize(15);
+    useAppStore.getState().setUiFontSize(14);
     const onClose = vi.fn();
     await act(async () => {
       root.render(createElement(CommandPalette, { open: true, onClose, onNewTask: vi.fn(), onNewPatrol: vi.fn() }));

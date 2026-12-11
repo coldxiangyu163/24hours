@@ -203,12 +203,13 @@ describe('Task #71 P2 files, handoffs, and patrols polish', () => {
   let host: HTMLDivElement;
   let root: Root;
 
+  // 按整个文档查：交接时间线这类弹层挂在 body 上，不在 host 里
   function q<T extends HTMLElement = HTMLElement>(selector: string): T | null {
-    return host.querySelector<T>(selector);
+    return document.querySelector<T>(selector);
   }
 
   function byId<T extends HTMLElement = HTMLElement>(testId: string): T {
-    const el = host.querySelector<T>(`[data-testid="${testId}"]`);
+    const el = document.querySelector<T>(`[data-testid="${testId}"]`);
     if (!el) throw new Error(`Missing [data-testid="${testId}"]`);
     return el;
   }
@@ -907,7 +908,7 @@ describe('Task #71 P2 files, handoffs, and patrols polish', () => {
     });
 
     useAppStore.setState({
-      activeView: 'patrols',
+      activeView: 'settings', settingsTab: 'patrols',
       tasks: [tPatrolInbox1, tPatrolInbox2, tPatrolActive, tManualInbox, tPatrolArchived],
       patrols: [makePatrol('pat-1', 'Health')],
     });

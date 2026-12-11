@@ -11,7 +11,13 @@ import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
 import { TransferTaskModal } from '../src/components/board/TransferTaskModal';
 import { DrawerShell } from '../src/components/common/DrawerShell';
 import { ModalShell } from '../src/components/common/ModalShell';
-import { getOverlayStackDepth } from '../src/components/common/overlayStack';
+import {
+  getOverlayStackDepth,
+  hasBlockingModalOver,
+  hasOverlayAbove,
+  popOverlay,
+  pushOverlay,
+} from '../src/components/common/overlayStack';
 import { CommandPalette } from '../src/components/layout/CommandPalette';
 import { ConfirmDialog } from '../src/components/layout/ConfirmDialog';
 import { ShortcutsAboutModal } from '../src/components/layout/ShortcutsAboutModal';
@@ -162,7 +168,7 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
             },
             overlayChildren: createElement(ConfirmDialog, {
               open: confirmOpen,
-              manageFocus: true,
+              stopKeyPropagation: true,
               busy: confirmBusy,
               title: 'Discard draft?',
               description: 'You have unsaved changes.',
@@ -419,7 +425,7 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
               testId: 'win-drawer',
               overlayChildren: createElement(ConfirmDialog, {
                 open: true,
-                manageFocus: true,
+                stopKeyPropagation: true,
                 title: 'Discard draft?',
                 description: 'Confirm discard',
                 onConfirm: vi.fn(),
@@ -485,6 +491,9 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
     expect(document.activeElement).toBe(drawer);
     expect(drawer.tabIndex).toBe(-1);
     expect(drawer.getAttribute('data-dirty')).toBe('false');
+    // 宽度靠左边缘拖拽调整，头部不再有加宽 / 收窄键
+    expect(drawer.querySelector('[data-testid="task-detail-drawer-resize-handle"]')?.getAttribute('role')).toBe('separator');
+    expect(drawer.querySelector('[data-testid="drawer-width-toggle"]')).toBeNull();
 
     // Shift+Tab from drawer container wraps to last focusable control INSIDE drawer (never to bgCard)
     fireKey(drawer, 'Tab', { shiftKey: true });
@@ -538,7 +547,7 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
     fireKey(patrolInput, 'Escape');
     expect(closePatrol).toHaveBeenCalledTimes(1);
 
-    // 2. TransferTaskModal (<dialog>) ignores IME-composing Escape AND subsequent native cancel event
+    // 2. TransferTaskModal (Dialog, aria-modal div) ignores IME-composing Escape and closes on normal Escape
     const closeTransfer = vi.fn();
     act(() =>
       root.render(
@@ -550,15 +559,14 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
         }),
       ),
     );
-    const transferDialog = host.querySelector<HTMLDialogElement>('[data-testid="transfer-task-modal"]')!;
-    const selectEl = host.querySelector<HTMLSelectElement>('[data-testid="transfer-task-workspace-select"]')!;
-    expect(transferDialog.open).toBe(true);
+    const transferDialog = host.querySelector<HTMLElement>('[data-testid="transfer-task-modal"]')!;
+    const selectEl = host.querySelector<HTMLButtonElement>('[data-testid="transfer-task-workspace-select"]')!;
+    expect(transferDialog.getAttribute('role')).toBe('dialog');
+    expect(transferDialog.getAttribute('aria-modal')).toBe('true');
     expect(document.activeElement).toBe(selectEl);
 
     fireKey(selectEl, 'Escape', { isComposing: true });
-    act(() => {
-      transferDialog.dispatchEvent(new Event('cancel', { cancelable: true }));
-    });
+    fireKey(window, 'Escape', { isComposing: true });
     fireKey(selectEl, 'Escape', { keyCode: 229 });
     expect(closeTransfer).not.toHaveBeenCalled();
 
@@ -639,5 +647,61 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
     expect(css).toContain('.focus-ring:focus-visible');
     expect(css).toContain('.focus-ring-inset:focus-visible');
     expect(css).toContain('outline-color: Highlight');
+  });
+});
+
+describe('the overlay a component lives in does not count as covering it', () => {
+  // 设置是浮层，里面的页面（巡检、快捷键）判断“前面有没有弹窗”时，不能把自己所在的设置浮层算进去
+  const makeDialog = () => {
+    const el = document.createElement('div');
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-modal', 'true');
+    return el;
+  };
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('ignores the host dialog but counts dialogs opened inside it or elsewhere', () => {
+    const host = makeDialog();
+    const view = document.createElement('div');
+    host.appendChild(view);
+    document.body.appendChild(host);
+    expect(hasBlockingModalOver(view)).toBe(false);
+
+    const nested = makeDialog();
+    host.appendChild(nested);
+    expect(hasBlockingModalOver(view)).toBe(true);
+    nested.remove();
+
+    document.body.appendChild(makeDialog());
+    expect(hasBlockingModalOver(view)).toBe(true);
+  });
+
+  it('treats only an overlay stacked above the host as covering the component', () => {
+    const host = document.createElement('div');
+    const view = document.createElement('div');
+    host.appendChild(view);
+    const above = document.createElement('div');
+    document.body.append(host, above);
+    const entry = (container: HTMLElement) => ({
+      id: Symbol('overlay'),
+      blocking: true,
+      getContainer: () => container,
+      onEscape: () => {},
+      isCloseDisabled: () => false,
+      isTrapFocus: () => false,
+    });
+
+    expect(hasOverlayAbove(view)).toBe(false);
+    const hostEntry = entry(host);
+    pushOverlay(hostEntry);
+    expect(hasOverlayAbove(view)).toBe(false);
+    const aboveEntry = entry(above);
+    pushOverlay(aboveEntry);
+    expect(hasOverlayAbove(view)).toBe(true);
+    popOverlay(aboveEntry.id);
+    popOverlay(hostEntry.id);
+    expect(hasOverlayAbove(view)).toBe(false);
   });
 });

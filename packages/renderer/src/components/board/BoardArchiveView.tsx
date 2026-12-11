@@ -8,18 +8,26 @@ import {
   type RefObject,
 } from 'react';
 import {
-  Archive,
-  ArchiveRestore,
-  ChevronDown,
-  CircleCheckBig,
-  RotateCcw,
-  Search,
-  X,
-} from 'lucide-react';
+  ArchiveIcon,
+  CloseIcon,
+  ResetIcon,
+  UnarchiveIcon,
+} from '../ui/icons';
 import type { Task, TaskPriority, TaskSource, TaskStatus } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { BoardSourceFilter } from '../../store/appStore';
-import { formatRelativeTime, getTaskStatusLabel, shortSha } from '../../utils/format';
+import { formatRelativeTime, getTaskStatusLabel, shortSha, taskStatusGlyph } from '../../utils/format';
+import { StatusGlyph } from '../ui/status-glyph';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { EmptyState } from '../ui/empty-state';
+import { SearchInput } from '../ui/input';
+import { Kbd } from '../ui/kbd';
+import { ListRow } from '../ui/list-row';
+import { Select, type SelectOption } from '../ui/listbox';
+import { SectionLabel } from '../ui/page-header';
+import { SegmentedControl, type SegmentedOption } from '../ui/segmented-control';
+import { Tooltip } from '../ui/tooltip';
 import { TaskPrBadge } from './TaskPrBadge';
 
 export type ArchiveStatusFilter = 'all' | 'done' | 'archived';
@@ -182,6 +190,9 @@ export interface BoardArchiveViewProps {
   onSelectTask: (task: Task) => void;
   onRestoreTask: (task: Task) => void;
   searchInputRef?: RefObject<HTMLInputElement | null>;
+  /** 看板 / 归档切换里归档页签的 id 与本面板的 id，面板据此输出 role="tabpanel"。 */
+  tabId?: string;
+  tabPanelId?: string;
 }
 
 export function BoardArchiveView({
@@ -206,6 +217,8 @@ export function BoardArchiveView({
   onSelectTask,
   onRestoreTask,
   searchInputRef,
+  tabId,
+  tabPanelId,
 }: BoardArchiveViewProps) {
   const { locale, t } = useI18n();
   const [visibleLimit, setVisibleLimit] = useState(ARCHIVE_PAGE_SIZE);
@@ -410,18 +423,26 @@ export function BoardArchiveView({
         })
       : null;
 
-  const statusSegments: ReadonlyArray<{
-    id: ArchiveStatusFilter;
-    labelKey: TranslationKey;
-    count: number;
-  }> = [
-    { id: 'all', labelKey: 'board.archive.status.all', count: statusCounts.all },
-    { id: 'done', labelKey: 'board.archive.status.done', count: statusCounts.done },
-    { id: 'archived', labelKey: 'board.archive.status.archived', count: statusCounts.archived },
+  const statusSegments: SegmentedOption<ArchiveStatusFilter>[] = [
+    { value: 'all', label: t('board.archive.status.all'), count: statusCounts.all },
+    { value: 'done', label: t('board.archive.status.done'), count: statusCounts.done },
+    { value: 'archived', label: t('board.archive.status.archived'), count: statusCounts.archived },
+  ];
+  const sourceOptions: SelectOption<BoardSourceFilter>[] = BOARD_SOURCE_OPTIONS.map((opt) => ({
+    value: opt.id,
+    label: opt.id === 'all' ? t('board.archive.sourceOptionAll') : t(opt.labelKey),
+  }));
+  const filterChips: ReadonlyArray<{ id: string; text: string | null; onClear?: () => void }> = [
+    { id: 'status', text: taskStatusChipText, onClear: onClearTaskStatusFilter },
+    { id: 'priority', text: priorityChipText, onClear: onClearPriorityFilter },
+    { id: 'assignee', text: assigneeChipText, onClear: onClearAssigneeFilter },
   ];
 
   return (
     <div
+      id={tabPanelId}
+      role={tabPanelId ? 'tabpanel' : undefined}
+      aria-labelledby={tabId}
       data-testid="board-archive-view"
       className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-app)]"
     >
@@ -430,166 +451,67 @@ export function BoardArchiveView({
         data-testid="board-archive-toolbar"
         className="flex w-full min-w-0 shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-app)] px-3 py-2 sm:px-4"
       >
-        {/* Instant Search */}
-        <div className="relative flex min-w-0 flex-[1_1_12rem] items-center sm:max-w-sm">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]"
-          />
-          <input
-            ref={effectiveSearchRef}
-            type="text"
-            data-testid="archive-search"
-            value={search}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder={t('board.archive.searchPlaceholder')}
-            aria-label={t('board.archive.searchAria')}
-            className="focus-ring h-7 w-full min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
-          />
-          {search ? (
-            <button
-              type="button"
-              data-testid="archive-search-clear"
-              onClick={() => {
-                onSearchChange('');
-                effectiveSearchRef.current?.focus();
-              }}
-              aria-label={t('board.search.clearAria')}
-              className="focus-ring absolute right-1.5 inline-flex h-4.5 w-4.5 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              <X className="h-3 w-3" aria-hidden="true" />
-            </button>
-          ) : (
-            <kbd
-              aria-hidden="true"
-              className="font-mono-code pointer-events-none absolute right-2 hidden rounded border border-[var(--border-subtle)]/80 bg-[var(--bg-app)]/80 px-1 text-[0.59375rem] leading-tight text-[var(--text-faint)] @[34rem]:inline"
-            >
-              /
-            </kbd>
-          )}
-        </div>
+        <SearchInput
+          ref={effectiveSearchRef}
+          data-testid="archive-search"
+          value={search}
+          onChange={(e) => onSearchChange(e.target.value)}
+          placeholder={t('board.archive.searchPlaceholder')}
+          aria-label={t('board.archive.searchAria')}
+          trailing={<Kbd aria-hidden="true">/</Kbd>}
+          className="min-w-0 flex-[1_1_12rem] sm:max-w-sm"
+        />
 
-        {/* Status Segmented Control: All | Done | Archived */}
-        <div
-          role="group"
+        <SegmentedControl
           data-testid="archive-status-filter"
           aria-label={t('board.archive.statusFilterAria')}
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 p-0.5"
-        >
-          {statusSegments.map((seg) => {
-            const active = statusFilter === seg.id;
-            return (
-              <button
-                key={seg.id}
-                type="button"
-                data-testid={`archive-status-${seg.id}`}
-                aria-pressed={active}
-                onClick={() => onStatusFilterChange(seg.id)}
-                className={`focus-ring inline-flex h-6 cursor-pointer items-center gap-1 whitespace-nowrap rounded-sm border px-2 text-[0.6875rem] font-medium transition ${
-                  active
-                    ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs dark:border-[var(--border-default)] dark:bg-[var(--bg-elevated)] forced-colors:border-[Highlight]'
-                    : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <span>{t(seg.labelKey)}</span>
-                <span
-                  className={`font-mono-code tabular-nums text-[0.65625rem] font-normal ${
-                    active ? 'text-[var(--text-secondary)]' : 'text-[var(--text-faint)]'
-                  }`}
-                >
-                  {seg.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+          value={statusFilter}
+          onChange={onStatusFilterChange}
+          options={statusSegments}
+        />
 
-        {/* Compact Secondary Source Dropdown */}
-        <div className="relative inline-flex shrink-0 items-center">
-          <select
-            data-testid="archive-source-select"
-            aria-label={t('board.filter.sourceAria')}
-            value={sourceFilter}
-            onChange={(e) => onSourceFilterChange(e.target.value as BoardSourceFilter)}
-            className="focus-ring h-7 cursor-pointer appearance-none rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-2.5 pr-6 text-[0.71875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-          >
-            {BOARD_SOURCE_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.id === 'all' ? t('board.archive.sourceOptionAll') : t(opt.labelKey)}
-              </option>
-            ))}
-          </select>
-          <ChevronDown
-            aria-hidden="true"
-            className="pointer-events-none absolute right-1.5 h-3 w-3 text-[var(--text-muted)]"
-          />
-        </div>
+        <Select
+          data-testid="archive-source-select"
+          aria-label={t('board.filter.sourceAria')}
+          value={sourceFilter}
+          onChange={onSourceFilterChange}
+          options={sourceOptions}
+        />
 
         {/* Carried-over Board Status / Priority / Assignee chips (shown only when active) */}
-        {taskStatusChipText && (
-          <button
-            type="button"
-            data-testid="archive-filter-chip-status"
-            title={taskStatusChipText}
-            aria-label={t('board.archive.clearFilterChipAria', { label: taskStatusChipText })}
-            onClick={() => {
-              onClearTaskStatusFilter?.();
-              effectiveSearchRef.current?.focus();
-            }}
-            className="focus-ring inline-flex h-7 max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-soft)]/80"
-          >
-            <span className="min-w-0 truncate">{taskStatusChipText}</span>
-            <X className="h-3 w-3 shrink-0" aria-hidden="true" />
-          </button>
-        )}
-
-        {priorityChipText && (
-          <button
-            type="button"
-            data-testid="archive-filter-chip-priority"
-            title={priorityChipText}
-            aria-label={t('board.archive.clearFilterChipAria', { label: priorityChipText })}
-            onClick={() => {
-              onClearPriorityFilter?.();
-              effectiveSearchRef.current?.focus();
-            }}
-            className="focus-ring inline-flex h-7 max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-soft)]/80"
-          >
-            <span className="min-w-0 truncate">{priorityChipText}</span>
-            <X className="h-3 w-3 shrink-0" aria-hidden="true" />
-          </button>
-        )}
-
-        {assigneeChipText && (
-          <button
-            type="button"
-            data-testid="archive-filter-chip-assignee"
-            title={assigneeChipText}
-            aria-label={t('board.archive.clearFilterChipAria', { label: assigneeChipText })}
-            onClick={() => {
-              onClearAssigneeFilter?.();
-              effectiveSearchRef.current?.focus();
-            }}
-            className="focus-ring inline-flex h-7 max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:bg-[var(--accent-soft)]/80"
-          >
-            <span className="min-w-0 truncate">{assigneeChipText}</span>
-            <X className="h-3 w-3 shrink-0" aria-hidden="true" />
-          </button>
+        {filterChips.map((chip) =>
+          chip.text ? (
+            <Badge
+              as="button"
+              key={chip.id}
+              data-testid={`archive-filter-chip-${chip.id}`}
+              title={chip.text}
+              aria-label={t('board.archive.clearFilterChipAria', { label: chip.text })}
+              onClick={() => {
+                chip.onClear?.();
+                effectiveSearchRef.current?.focus();
+              }}
+              className="max-w-full min-w-0"
+            >
+              <span className="min-w-0 truncate">{chip.text}</span>
+              <CloseIcon aria-hidden="true" />
+            </Badge>
+          ) : null,
         )}
 
         {hasActiveArchiveFilter && (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="md"
             data-testid="archive-filter-clear"
             onClick={() => {
               onClearFilters();
               effectiveSearchRef.current?.focus();
             }}
-            className="focus-ring inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
-            <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <CloseIcon aria-hidden="true" />
             <span>{t('board.toolbar.clearFilters')}</span>
-          </button>
+          </Button>
         )}
       </div>
 
@@ -600,32 +522,28 @@ export function BoardArchiveView({
         className="min-h-0 w-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden"
       >
         {filteredTasks.length === 0 ? (
-          <div
+          <EmptyState
             data-testid="archive-empty-state"
-            className="flex flex-col items-center justify-center gap-2 px-4 py-16 text-center"
-          >
-            <Archive
-              aria-hidden="true"
-              strokeWidth={1.5}
-              className="h-6 w-6 text-[var(--text-faint)]"
-            />
-            <p className="text-xs text-[var(--text-muted)]">
-              {t(hasActiveArchiveFilter ? 'board.archive.emptyFiltered' : 'board.archive.empty')}
-            </p>
-            {hasActiveArchiveFilter && (
-              <button
-                type="button"
-                data-testid="archive-empty-clear"
-                onClick={() => {
-                  onClearFilters();
-                  effectiveSearchRef.current?.focus();
-                }}
-                className="focus-ring mt-1 inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.71875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
-              >
-                {t('board.toolbar.clearFilters')}
-              </button>
-            )}
-          </div>
+            kind={hasActiveArchiveFilter ? 'no-results' : 'empty'}
+            icon={hasActiveArchiveFilter ? undefined : <ArchiveIcon />}
+            title={t(hasActiveArchiveFilter ? 'board.archive.emptyFiltered' : 'board.archive.empty')}
+            action={
+              hasActiveArchiveFilter && (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  data-testid="archive-empty-clear"
+                  onClick={() => {
+                    onClearFilters();
+                    effectiveSearchRef.current?.focus();
+                  }}
+                >
+                  {t('board.toolbar.clearFilters')}
+                </Button>
+              )
+            }
+            className="mx-4 mt-8"
+          />
         ) : (
           <div className="pb-6">
             {visibleGroups.map((group) => {
@@ -642,18 +560,13 @@ export function BoardArchiveView({
                   className="w-full min-w-0"
                 >
                   <header className="sticky top-0 z-10 flex h-7 w-full min-w-0 items-center gap-2 border-b border-[var(--border-subtle)]/65 bg-[var(--bg-app)] px-3 sm:px-4">
-                    <h3 className="text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                      {t(ARCHIVE_GROUP_LABEL_KEYS[group.id])}
-                    </h3>
-                    <span
-                      data-testid={`archive-group-count-${group.id}`}
-                      className="font-mono-code tabular-nums text-[0.65625rem] text-[var(--text-muted)]"
-                    >
+                    <SectionLabel as="h3">{t(ARCHIVE_GROUP_LABEL_KEYS[group.id])}</SectionLabel>
+                    <Badge data-testid={`archive-group-count-${group.id}`} className="tabular-nums">
                       {groupCountLabel}
-                    </span>
+                    </Badge>
                   </header>
 
-                  <div className="divide-y divide-[var(--border-subtle)]/45 border-b border-[var(--border-subtle)]/50">
+                  <div className="border-b border-[var(--border-subtle)]/50 px-1 py-1 sm:px-2">
                     {group.tasks.map((task) => {
                       const isSelected = selectedTaskId === task.id;
                       const isManualArchived = Boolean(task.archived);
@@ -670,43 +583,40 @@ export function BoardArchiveView({
                         : t('board.archive.action.reopenAria', { title: task.title });
 
                       return (
-                        <div
+                        <ListRow
+                          as="div"
                           key={task.id}
+                          selected={isSelected}
                           data-testid={`archive-row-${task.id}`}
                           data-archived={isManualArchived ? 'true' : 'false'}
                           data-selected={isSelected ? 'true' : 'false'}
-                          className={`archive-row group flex min-h-[38px] w-full min-w-0 items-center gap-2 px-3 py-1 transition-colors sm:px-4 ${
-                            isSelected
-                              ? 'bg-[var(--accent-soft)]/55'
-                              : 'hover:bg-[var(--bg-surface)]/80'
-                          }`}
+                          className="archive-row group"
                         >
                           <button
                             type="button"
                             data-testid={`archive-row-open-${task.id}`}
                             onClick={() => onSelectTask(task)}
-                            className="focus-ring-inset flex min-h-[28px] min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm py-0.5 text-left"
+                            className="focus-ring-inset flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-sm py-0.5 text-left"
                           >
                             {isManualArchived ? (
-                              <Archive
+                              <ArchiveIcon
                                 data-testid={`archive-row-icon-archived-${task.id}`}
                                 aria-label={t('board.archived')}
-                                strokeWidth={1.75}
-                                className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                                className="size-3.5 shrink-0 text-[var(--text-muted)]"
                               />
                             ) : (
-                              <CircleCheckBig
+                              <StatusGlyph
+                                {...taskStatusGlyph('done')}
+                                size="sm"
                                 data-testid={`archive-row-icon-done-${task.id}`}
-                                aria-label={t('board.archive.status.done')}
-                                strokeWidth={1.75}
-                                className="h-3.5 w-3.5 shrink-0 text-emerald-600/85 dark:text-emerald-400/85"
+                                label={t('board.archive.status.done')}
                               />
                             )}
 
                             {typeof task.seq === 'number' && (
                               <span
                                 data-testid={`archive-row-seq-${task.id}`}
-                                className="font-mono-code tabular-nums w-9 shrink-0 text-[0.71875rem] text-[var(--text-muted)]"
+                                className="font-mono-code tabular-nums w-9 shrink-0 text-11 text-[var(--text-muted)]"
                               >
                                 #{task.seq}
                               </span>
@@ -715,7 +625,7 @@ export function BoardArchiveView({
                             <span
                               data-testid={`archive-row-title-${task.id}`}
                               title={task.title}
-                              className={`min-w-0 truncate text-[0.8125rem] font-medium leading-snug text-[var(--text-primary)] ${
+                              className={`min-w-0 truncate text-13 font-medium text-[var(--text-primary)] ${
                                 conclusionText
                                   ? 'flex-1 @[48rem]:flex-none @[48rem]:max-w-[52%]'
                                   : 'flex-1'
@@ -728,18 +638,18 @@ export function BoardArchiveView({
                               <span
                                 data-testid={`archive-row-conclusion-${task.id}`}
                                 title={conclusionText}
-                                className="hidden min-w-0 flex-1 truncate text-[0.75rem] font-normal text-[var(--text-muted)] @[48rem]:inline"
+                                className="hidden min-w-0 flex-1 truncate text-12 font-normal text-[var(--text-muted)] @[48rem]:inline"
                               >
                                 {conclusionText}
                               </span>
                             )}
 
-                            <span className="ml-auto flex shrink-0 items-center gap-2.5 pl-1">
+                            <span className="ml-auto flex shrink-0 items-center gap-2 pl-1">
                               {displaySha && (
                                 <span
                                   data-testid={`archive-row-sha-${task.id}`}
                                   title={displaySha}
-                                  className="font-mono-code tabular-nums hidden w-[3.5rem] shrink-0 text-right text-[0.6875rem] text-[var(--text-faint)] @[24rem]:inline"
+                                  className="font-mono-code tabular-nums hidden w-[3.5rem] shrink-0 text-right text-11 text-[var(--text-faint)] @[24rem]:inline"
                                 >
                                   {shortSha(displaySha)}
                                 </span>
@@ -747,7 +657,7 @@ export function BoardArchiveView({
                               <span
                                 data-testid={`archive-row-time-${task.id}`}
                                 title={displayTimestamp}
-                                className="tabular-nums min-w-[3rem] shrink-0 text-right text-[0.6875rem] text-[var(--text-muted)]"
+                                className="tabular-nums min-w-[3rem] shrink-0 text-right text-12 font-normal text-[var(--text-muted)]"
                               >
                                 {formatRelativeTime(displayTimestamp, locale)}
                               </span>
@@ -757,36 +667,38 @@ export function BoardArchiveView({
                           <TaskPrBadge task={task} testId={`archive-row-pr-${task.id}`} compact />
 
                           {/* Fixed-slot lightweight restore/unarchive control: zero layout shift, hover/focus on desktop & always visible on touch */}
-                          <button
-                            type="button"
-                            data-testid={`archive-row-restore-${task.id}`}
-                            aria-label={restoreAria}
-                            title={restoreLabel}
-                            onClick={() => {
-                              const currentIndex = visibleTasks.findIndex((item) => item.id === task.id);
-                              const nextCandidate =
-                                (currentIndex >= 0 ? visibleTasks[currentIndex + 1]?.id : undefined) ??
-                                (currentIndex > 0 ? visibleTasks[currentIndex - 1]?.id : undefined) ??
-                                null;
-                              pendingRestoreFocusRef.current = {
-                                removedId: task.id,
-                                nextId: nextCandidate,
-                                prevArchived: isManualArchived,
-                                prevStatus: task.status,
-                                prevGroupId: group.id,
-                              };
-                              onRestoreTask(task);
-                            }}
-                            className="archive-row-restore focus-ring inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[0.6875rem] font-medium text-[var(--text-secondary)] transition-[opacity,background-color,border-color,color] duration-150 motion-reduce:transition-none hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] @[36rem]:w-auto @[36rem]:min-w-[6.25rem] @[36rem]:px-2"
-                          >
-                            {isManualArchived ? (
-                              <ArchiveRestore className="h-3 w-3 shrink-0" aria-hidden="true" />
-                            ) : (
-                              <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
-                            )}
-                            <span className="hidden @[36rem]:inline">{restoreLabel}</span>
-                          </button>
-                        </div>
+                          <Tooltip content={restoreLabel}>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              data-testid={`archive-row-restore-${task.id}`}
+                              aria-label={restoreAria}
+                              onClick={() => {
+                                const currentIndex = visibleTasks.findIndex((item) => item.id === task.id);
+                                const nextCandidate =
+                                  (currentIndex >= 0 ? visibleTasks[currentIndex + 1]?.id : undefined) ??
+                                  (currentIndex > 0 ? visibleTasks[currentIndex - 1]?.id : undefined) ??
+                                  null;
+                                pendingRestoreFocusRef.current = {
+                                  removedId: task.id,
+                                  nextId: nextCandidate,
+                                  prevArchived: isManualArchived,
+                                  prevStatus: task.status,
+                                  prevGroupId: group.id,
+                                };
+                                onRestoreTask(task);
+                              }}
+                              className="archive-row-restore transition-[opacity,background-color,color] @[36rem]:min-w-[6.25rem]"
+                            >
+                              {isManualArchived ? (
+                                <UnarchiveIcon aria-hidden="true" />
+                              ) : (
+                                <ResetIcon aria-hidden="true" />
+                              )}
+                              <span className="hidden @[36rem]:inline">{restoreLabel}</span>
+                            </Button>
+                          </Tooltip>
+                        </ListRow>
                       );
                     })}
                   </div>
@@ -796,17 +708,17 @@ export function BoardArchiveView({
 
             {remainingCount > 0 && (
               <div className="flex justify-center px-3 pt-4 sm:px-4">
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="lg"
                   data-testid="archive-load-more"
                   onClick={() => {
                     pendingLoadMoreFocusIdRef.current = filteredTasks[visibleTasks.length]?.id ?? null;
                     setVisibleLimit((limit) => limit + ARCHIVE_PAGE_SIZE);
                   }}
-                  className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
                 >
                   {t('board.archive.loadMore', { remaining: remainingCount })}
-                </button>
+                </Button>
               </div>
             )}
           </div>

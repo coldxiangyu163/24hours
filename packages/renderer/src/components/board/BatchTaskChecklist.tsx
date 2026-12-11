@@ -1,12 +1,41 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { AlertTriangle, CheckCircle2, ListChecks, Loader2, RotateCcw, Send, Trash2 } from 'lucide-react';
-import type { Task, TaskAttachment, TaskPriority, WorkspaceConfig } from '@24hours/shared';
+import { useEffect, useMemo, useRef, type KeyboardEvent } from 'react';
+import {
+  ChecklistIcon,
+  DeleteIcon,
+  LoadingIcon,
+  RetryIcon,
+  SendIcon,
+  SuccessIcon,
+  WarningIcon,
+} from '../ui/icons';
+import type { PaneConfig, Task, TaskAttachment, TaskPriority, WorkspaceConfig } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { DialogBody, DialogFooter } from '../ui/dialog';
+import { Field } from '../ui/field';
+import { Input } from '../ui/input';
+import { Select, type SelectOption } from '../ui/listbox';
+import { Notice } from '../ui/notice';
+import { Spinner } from '../ui/spinner';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { runTaskHandoff } from './pendingTaskHandoffs';
 
-export type BatchDispatchTarget = 'advisor' | 'dev' | 'none';
+/** 派发给谁；不派发（仅入队）只经底栏的「仅入队」，不是一个选项 */
+export type BatchDispatchTarget = 'advisor' | 'dev';
+
+/**
+ * 批次第一次提交时定下的路线，之后补上的行、重试的失败项都沿用；target 为 null 是仅入队。
+ * 记下具体窗格的 id：重试按 id 在原工作区里找，派给同一个窗格，不跟着「第一个 Dev」走；
+ * 那个窗格不在了就只入队，不改派给别的窗格，也不把任务写成「进行中」却没有窗格接收。
+ * 它和批次的行同生命周期，由打开清单的一方保存：关掉弹窗再打开、删掉已尝试的行都不会丢。
+ */
+export interface BatchRoute {
+  target: BatchDispatchTarget | null;
+  paneId?: string;
+  paneName?: string;
+}
 
 export interface BatchTaskRow {
   id: string;
@@ -16,6 +45,8 @@ export interface BatchTaskRow {
   createdTask?: Task;
   error?: string;
   handoffError?: string;
+  /** 建好了但需要人处理的情况（比如滞留在「进行中」却没有窗格接收），原文显示 */
+  warning?: string;
 }
 
 const CHECKLIST_PREFIX_PATTERN = /^(?:[-*•]\s+(?:\[[ xX]\]\s+)?|\[\s?[xX]?\]\s+|\d+[.)]\s+)/;
@@ -81,6 +112,9 @@ export interface BatchTaskChecklistViewProps {
   onAllCreated: () => void;
   onSwitchToSingle?: () => void;
   isSessionActive: () => boolean;
+  /** 批次定下的路线；还没提交过是 null */
+  committedRoute: BatchRoute | null;
+  onCommitRoute: (route: BatchRoute) => void;
 }
 
 export function BatchTaskChecklistView({
@@ -102,28 +136,27 @@ export function BatchTaskChecklistView({
   onAllCreated,
   onSwitchToSingle,
   isSessionActive,
+  committedRoute,
+  onCommitRoute,
 }: BatchTaskChecklistViewProps) {
   const { t } = useI18n();
   const createTask = useAppStore((s) => s.createTask);
   const handoffTask = useAppStore((s) => s.handoffTask);
+
+  // 从单条切过来时，原来带焦点的描述框或按钮已经卸载：焦点落到第一条任务上，接着按 ⌘↵ / Ctrl+↵ 才有效
+  const listRef = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
+  }, []);
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   const uploadingAttachmentsRef = useRef(uploadingAttachments);
   uploadingAttachmentsRef.current = uploadingAttachments;
   const runningRef = useRef(false);
-  const [committedDispatchTarget, setCommittedDispatchTarget] = useState<BatchDispatchTarget | null>(
-    null,
-  );
-  const committedDispatchTargetRef = useRef<BatchDispatchTarget | null>(null);
-
-  const hasAnyAttemptedRow = rows.some((row) => row.status !== 'pending');
-  useEffect(() => {
-    if (!hasAnyAttemptedRow && committedDispatchTargetRef.current !== null) {
-      committedDispatchTargetRef.current = null;
-      setCommittedDispatchTarget(null);
-    }
-  }, [hasAnyAttemptedRow]);
+  // 运行开始时读一次；定下路线时先写进 ref 再交给上层，同一次运行里不用等上层重新渲染
+  const committedRouteRef = useRef<BatchRoute | null>(committedRoute);
+  committedRouteRef.current = committedRoute;
 
   const targetWorkspaceId = selectedWorkspaceId ?? activeWorkspace.id;
   const selectedWorkspace =
@@ -132,18 +165,15 @@ export function BatchTaskChecklistView({
       : workspaces.find((ws) => ws.id === targetWorkspaceId);
   const advisorPane = selectedWorkspace?.panes.find((pane) => pane.role === 'advisor');
   const devPane = selectedWorkspace?.panes.find((pane) => pane.role === 'dev');
-  const defaultDispatchTarget: BatchDispatchTarget = advisorPane
-    ? 'advisor'
-    : devPane
-      ? 'dev'
-      : 'none';
+  const defaultDispatchTarget: BatchDispatchTarget | null = advisorPane ? 'advisor' : devPane ? 'dev' : null;
 
-  const preferredDispatchTarget = committedDispatchTarget ?? dispatchTarget ?? defaultDispatchTarget;
-  const effectiveDispatchTarget: BatchDispatchTarget =
+  const preferredDispatchTarget = dispatchTarget ?? defaultDispatchTarget;
+  // 选中的窗格不在了时改派另一个；两个都没有时不派发
+  const effectiveDispatchTarget: BatchDispatchTarget | null =
     preferredDispatchTarget === 'advisor' && !advisorPane
-      ? devPane ? 'dev' : 'none'
+      ? devPane ? 'dev' : null
       : preferredDispatchTarget === 'dev' && !devPane
-        ? advisorPane ? 'advisor' : 'none'
+        ? advisorPane ? 'advisor' : null
         : preferredDispatchTarget;
 
   const routes = useMemo(
@@ -161,17 +191,19 @@ export function BatchTaskChecklistView({
           status: 'active' as const,
           hint: t('board.newTaskModal.dispatchedStartsActive'),
         },
-        none: {
-          pane: undefined,
-          label: t('board.newTaskModal.dispatchNone'),
-          status: 'inbox' as const,
-          hint: t('board.newTaskModal.queueOnlyHint'),
-        },
       }) as const,
     [advisorPane, devPane, t],
   );
 
-  const activeRoute = routes[effectiveDispatchTarget];
+  /** 定下的派发窗格：按 id 在原工作区的全部窗格里找，不在了返回 undefined */
+  const findCommittedPane = (commit: BatchRoute | null) =>
+    commit?.paneId ? selectedWorkspace?.panes.find((pane) => pane.id === commit.paneId) : undefined;
+  // 创建过（包括失败）就沿用当时的路线和窗格，下拉锁住；原定的窗格不在了，重试只入队
+  const committedPane = findCommittedPane(committedRoute);
+  const committedPaneGone = Boolean(committedRoute?.target && !committedPane);
+  const routeTarget = committedRoute ? (committedPane ? committedRoute.target : null) : effectiveDispatchTarget;
+  const routePane = committedRoute ? committedPane : routeTarget ? routes[routeTarget].pane : undefined;
+  const routeHint = routeTarget ? routes[routeTarget].hint : t('board.newTaskModal.queueOnlyHint');
   const createdCount = rows.filter((row) => row.status === 'created').length;
   const failedCount = rows.filter((row) => row.status === 'failed').length;
   const pendingValidCount = rows.filter(
@@ -184,24 +216,48 @@ export function BatchTaskChecklistView({
   const isRetryPhase = failedCount > 0;
   const totalCount = rows.length;
 
+  // 提交后出现失败项时，原来带焦点的提交按钮换成了「重试失败项」：焦点已不在清单里就落到重试按钮上，
+  // 接着按 ⌘↵ / Ctrl+↵ 才能被清单接到
+  const checklistRef = useRef<HTMLDivElement>(null);
+  const retryButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!isRetryPhase || submitting) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && checklistRef.current?.contains(active)) return;
+    retryButtonRef.current?.focus({ preventScroll: true });
+  }, [isRetryPhase, submitting]);
+
+  /** queueOnly：底栏的「仅入队」，只存进「待分配」，不派发 */
   const runRows = async (
     targetStatuses: ReadonlySet<'pending' | 'failed'>,
-    overrideRoute?: BatchDispatchTarget,
+    { queueOnly = false }: { queueOnly?: boolean } = {},
   ) => {
     if (!selectedWorkspace || runningRef.current || uploadingAttachmentsRef.current || !isSessionActive()) {
       return;
     }
     const submitWorkspaceId = selectedWorkspace.id;
-    const resolvedRoute =
-      overrideRoute ?? committedDispatchTargetRef.current ?? effectiveDispatchTarget;
-    if (committedDispatchTargetRef.current === null) {
-      committedDispatchTargetRef.current = resolvedRoute;
-      setCommittedDispatchTarget(resolvedRoute);
-      onSelectDispatchTarget(resolvedRoute);
+    const commit = committedRouteRef.current;
+    let resolvedRoute: BatchDispatchTarget | null;
+    let resolvedTargetPane: PaneConfig | undefined;
+    if (queueOnly) {
+      resolvedRoute = null;
+    } else if (commit) {
+      resolvedTargetPane = findCommittedPane(commit);
+      resolvedRoute = resolvedTargetPane ? commit.target : null;
+    } else {
+      resolvedRoute = effectiveDispatchTarget;
+      resolvedTargetPane = resolvedRoute ? routes[resolvedRoute].pane : undefined;
     }
-    const routeSpec = routes[resolvedRoute];
-    const resolvedTargetPane = routeSpec.pane;
-    const resolvedStatus = routeSpec.status;
+    if (commit === null) {
+      committedRouteRef.current = {
+        target: resolvedRoute,
+        paneId: resolvedTargetPane?.id,
+        paneName: resolvedTargetPane?.name,
+      };
+      onCommitRoute(committedRouteRef.current);
+      if (resolvedRoute) onSelectDispatchTarget(resolvedRoute);
+    }
+    const resolvedStatus = resolvedRoute ? routes[resolvedRoute].status : 'inbox';
 
     const candidates = rowsRef.current.filter(
       (row) =>
@@ -215,6 +271,8 @@ export function BatchTaskChecklistView({
     runningRef.current = true;
     onSubmittingChange(true);
 
+    /** 这次运行里拿回来、滞留在「进行中」却没有窗格可派的卡（标题） */
+    const stranded: string[] = [];
     const statusTracker = new Map<string, BatchTaskRow['status']>(
       rowsRef.current.map((row) => [row.id, row.status]),
     );
@@ -277,15 +335,20 @@ export function BatchTaskChecklistView({
         }
 
         statusTracker.set(currentRow.id, 'created');
+        // 同一个 clientRequestId 重试时，服务端返回的是先前那次已经建好的卡（请求成功、响应丢了）：
+        // 它可能已是「进行中」，而这次没有窗格可派（原定窗格不在了），不能当成正常入队，提示去看板改派
+        const strandedActive = created.status === 'active' && !resolvedTargetPane;
+        const strandedWarning = strandedActive ? t('board.batchCreate.existingActiveNoPane') : undefined;
         if (isSessionActive()) {
           onChangeRows((prev) =>
             prev.map((row) =>
               row.id === currentRow.id
-                ? { ...row, status: 'created', createdTask: created, error: undefined }
+                ? { ...row, status: 'created', createdTask: created, error: undefined, warning: strandedWarning }
                 : row,
             ),
           );
         }
+        if (strandedActive) stranded.push(created.title);
 
         if (created.workspaceId === submitWorkspaceId && resolvedTargetPane) {
           const message =
@@ -327,13 +390,23 @@ export function BatchTaskChecklistView({
       }
     } finally {
       runningRef.current = false;
+      // 要人工改派的卡汇总成一条提示：逐条发的话标题相同会被去重，只剩一条
+      if (stranded.length > 0) {
+        useAppStore.getState().pushToast({
+          title: t('board.batchCreate.strandedSummary', { count: stranded.length }),
+          description: stranded.join('、'),
+          tone: 'warning',
+        });
+      }
       if (isSessionActive()) {
         onSubmittingChange(false);
         const remainingIncomplete = rowsRef.current.some((row) => {
           const tracked = statusTracker.get(row.id) ?? row.status;
           return tracked !== 'created' && row.title.trim().length > 0;
         });
-        if (!remainingIncomplete && rowsRef.current.length > 0) {
+        // 有要人工改派的卡时不自动关：清单留着逐行的提示，由你看过后点「完成关闭」
+        const needsAttention = stranded.length > 0 || rowsRef.current.some((row) => row.warning);
+        if (!remainingIncomplete && !needsAttention && rowsRef.current.length > 0) {
           onAllCreated();
         }
       }
@@ -355,321 +428,322 @@ export function BatchTaskChecklistView({
     }
   };
 
+  const workspaceOptions: SelectOption[] = [
+    ...(workspaces.some((ws) => ws.id === activeWorkspace.id)
+      ? []
+      : [{ value: activeWorkspace.id, label: activeWorkspace.name }]),
+    ...workspaces.map((ws) => ({ value: ws.id, label: ws.name })),
+  ];
+  // 锁定后显示定下的那个窗格（同一角色有几个窗格时，不一定是第一个）
+  const dispatchOptions: SelectOption<BatchDispatchTarget>[] =
+    committedRoute?.target && committedPane
+      ? [
+          {
+            value: committedRoute.target,
+            label: t(committedRoute.target === 'advisor' ? 'board.newTaskModal.dispatchAdvisor' : 'board.newTaskModal.dispatchDev', {
+              name: committedPane.name,
+            }),
+          },
+        ]
+      : [
+          ...(advisorPane ? [{ value: 'advisor' as const, label: routes.advisor.label }] : []),
+          ...(devPane ? [{ value: 'dev' as const, label: routes.dev.label }] : []),
+        ];
+
   return (
     <div
+      ref={checklistRef}
       data-testid="batch-task-checklist"
       onKeyDown={handleChecklistKeyDown}
       className="flex min-h-0 flex-1 flex-col"
     >
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3.5 @[24rem]:px-5">
-        {/* Verification bar: task count, target workspace, dispatch mode */}
-        <div
-          data-testid="batch-task-summary"
-          className="grid grid-cols-1 gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 p-3 @[26rem]:grid-cols-3"
-        >
-          <div className="min-w-0">
-            <div className="text-[0.65625rem] font-medium text-[var(--text-muted)]">
-              {t('board.batchCreate.modalTitle')}
-            </div>
-            <div
-              data-testid="batch-task-count"
-              className="mt-1 flex items-center gap-1.5 text-xs font-semibold tabular-nums text-[var(--text-primary)]"
-            >
-              <ListChecks className="h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
-              <span>{t('board.batchCreate.countLabel', { count: totalCount })}</span>
-            </div>
-          </div>
-
-          <div className="min-w-0">
-            <label
-              htmlFor="batch-task-workspace-select"
-              className="block text-[0.65625rem] font-medium text-[var(--text-muted)]"
-            >
-              {t('board.batchCreate.workspaceLabel')}
-            </label>
-            <select
-              id="batch-task-workspace-select"
-              data-testid="batch-task-workspace-select"
-              value={targetWorkspaceId}
-              disabled={submitting || hasCreatedAny}
-              onChange={(e) => onSelectWorkspaceId(e.target.value)}
-              className="focus-ring mt-1 h-7 w-full truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-65"
-            >
-              {!selectedWorkspace && (
-                <option value={targetWorkspaceId} disabled>
-                  {t('board.newTaskModal.targetUnavailable')}
-                </option>
-              )}
-              {!workspaces.some((ws) => ws.id === activeWorkspace.id) && (
-                <option value={activeWorkspace.id}>{activeWorkspace.name}</option>
-              )}
-              {workspaces.map((ws) => (
-                <option key={ws.id} value={ws.id}>
-                  {ws.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="min-w-0">
-            <label
-              htmlFor="batch-task-dispatch-select"
-              className="block text-[0.65625rem] font-medium text-[var(--text-muted)]"
-            >
-              {t('board.batchCreate.dispatchLabel')}
-            </label>
-            <select
-              id="batch-task-dispatch-select"
-              data-testid="batch-task-dispatch-select"
-              value={effectiveDispatchTarget}
-              disabled={submitting || committedDispatchTarget !== null}
-              onChange={(e) => onSelectDispatchTarget(e.target.value as BatchDispatchTarget)}
-              className="focus-ring mt-1 h-7 w-full truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-65"
-            >
-              {advisorPane && (
-                <option value="advisor">{routes.advisor.label}</option>
-              )}
-              {devPane && (
-                <option value="dev">{routes.dev.label}</option>
-              )}
-              <option value="none">{routes.none.label}</option>
-            </select>
-          </div>
-        </div>
-
-        <p className="text-[0.6875rem] text-[var(--text-muted)]">
-          {activeRoute.hint}
-        </p>
-
-        {!submitting && failedCount > 0 && (
-          <div
-            role="alert"
-            data-testid="batch-task-partial-banner"
-            className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+      <DialogBody>
+        <div className="flex flex-col gap-4">
+          <p
+            data-testid="batch-task-count"
+            className="flex items-center gap-1.5 text-13 font-medium tabular-nums text-[var(--text-primary)]"
           >
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="[overflow-wrap:anywhere]">
+            <ChecklistIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+            <span>{t('board.batchCreate.countLabel', { count: totalCount })}</span>
+          </p>
+
+          {/* 目标工作区与派发路由；派发路由只选派给谁，仅入队走底栏 */}
+          <div data-testid="batch-task-summary" className="grid grid-cols-1 gap-4 @[26rem]:grid-cols-2">
+            <Field label={t('board.newTaskModal.targetWorkspace')} className="min-w-0">
+              <Select
+                size="lg"
+                data-testid="batch-task-workspace-select"
+                value={targetWorkspaceId}
+                options={workspaceOptions}
+                placeholder={t('board.newTaskModal.targetUnavailable')}
+                // 创建过（包括失败）就锁住：重试只在原工作区进行，不改投别的工作区、绕开按工作区的幂等校验
+                disabled={submitting || committedRoute !== null}
+                onChange={onSelectWorkspaceId}
+                className="w-full"
+              />
+            </Field>
+
+            <Field label={t('board.newTaskModal.dispatchLabel')} description={routeHint} className="min-w-0">
+              {routeTarget && (
+                <Select
+                  size="lg"
+                  data-testid="batch-task-dispatch-select"
+                  value={routeTarget}
+                  options={dispatchOptions}
+                  disabled={submitting || committedRoute !== null}
+                  onChange={onSelectDispatchTarget}
+                  className="w-full"
+                />
+              )}
+            </Field>
+          </div>
+
+          {committedPaneGone && committedRoute?.paneName && (
+            <Notice tone="warn" data-testid="batch-task-route-pane-gone">
+              {t('board.batchCreate.routePaneGone', { name: committedRoute.paneName })}
+            </Notice>
+          )}
+
+          {!submitting && failedCount > 0 && (
+            <Notice tone="warn" data-testid="batch-task-partial-banner">
               {t('board.batchCreate.partialSummary', {
                 created: createdCount,
                 total: totalCount,
                 failed: failedCount,
               })}
-            </span>
-          </div>
-        )}
+            </Notice>
+          )}
 
-        {/* Per-row checklist preview & results */}
-        <ol data-testid="batch-task-list" className="space-y-1.5">
-          {rows.map((row, index) => {
-            const locked = submitting || row.status === 'created' || row.status === 'creating';
-            return (
-              <li
-                key={row.id}
-                data-testid={`batch-task-row-${index}`}
-                data-status={row.status}
-                className={`rounded-lg border px-2.5 py-2 transition-colors ${
-                  row.status === 'created'
-                    ? 'border-emerald-500/30 bg-emerald-500/[0.06]'
-                    : row.status === 'failed'
-                      ? 'border-rose-500/35 bg-rose-500/[0.06]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-app)]/60'
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <span className="font-mono-code tabular-nums inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[var(--bg-elevated)] text-[0.625rem] font-semibold text-[var(--text-secondary)]">
-                    {index + 1}
+          {/* 逐条预览与结果：序号一列，标题、状态、移除一行，错误和派发失败的说明排在标题下面、与标题对齐 */}
+          <ol ref={listRef} data-testid="batch-task-list" className="space-y-2">
+            {rows.map((row, index) => {
+              const locked = submitting || row.status === 'created' || row.status === 'creating';
+              return (
+                <li
+                  key={row.id}
+                  data-testid={`batch-task-row-${index}`}
+                  data-status={row.status}
+                  className={`flex items-start gap-2 rounded-lg border px-3 py-2 transition-colors ${
+                    row.status === 'created'
+                      ? 'border-[var(--ok-border)] bg-[var(--ok-bg)]'
+                      : row.status === 'failed'
+                        ? 'border-[var(--danger-border)] bg-[var(--danger-bg)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-app)]'
+                  }`}
+                >
+                  <span className="flex h-7 shrink-0 items-center">
+                    <span className="font-mono-code tabular-nums inline-flex size-5 items-center justify-center rounded-sm bg-[var(--bg-elevated)] text-11 font-semibold text-[var(--text-secondary)]">
+                      {index + 1}
+                    </span>
                   </span>
 
-                  {row.status === 'created' ? (
-                    <span className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--text-primary)]">
-                      {row.title}
-                    </span>
-                  ) : (
-                    <input
-                      type="text"
-                      data-testid={`batch-task-row-input-${index}`}
-                      aria-label={t('board.batchCreate.rowAria', { index: index + 1 })}
-                      value={row.title}
-                      disabled={locked}
-                      onChange={(e) => {
-                        const nextTitle = e.target.value;
-                        onChangeRows((prev) =>
-                          prev.map((item) =>
-                            item.id === row.id ? { ...item, title: nextTitle } : item,
-                          ),
-                        );
-                      }}
-                      className="focus-ring h-7 min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] disabled:opacity-60"
-                    />
-                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-h-7 items-center gap-2">
+                      {row.status === 'created' ? (
+                        <span className="min-w-0 flex-1 truncate text-13 font-medium text-[var(--text-primary)]">
+                          {row.title}
+                        </span>
+                      ) : (
+                        <Input
+                          type="text"
+                          data-testid={`batch-task-row-input-${index}`}
+                          aria-label={t('board.batchCreate.rowAria', { index: index + 1 })}
+                          value={row.title}
+                          disabled={locked}
+                          onChange={(e) => {
+                            const nextTitle = e.target.value;
+                            onChangeRows((prev) =>
+                              prev.map((item) =>
+                                item.id === row.id ? { ...item, title: nextTitle } : item,
+                              ),
+                            );
+                          }}
+                          className="flex-1"
+                        />
+                      )}
 
-                  {/* Row status chip */}
-                  {row.status === 'creating' && (
-                    <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-[var(--text-muted)]">
-                      <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                      <span>{t('board.batchCreate.status.creating')}</span>
-                    </span>
-                  )}
-                  {row.status === 'created' && (
-                    <span
-                      data-testid={`batch-task-row-status-${index}`}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[0.65625rem] font-medium text-emerald-700 dark:text-emerald-300"
-                    >
-                      <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>
-                        {typeof row.createdTask?.seq === 'number'
-                          ? t('board.batchCreate.status.createdSeq', { seq: row.createdTask.seq })
-                          : t('board.batchCreate.status.created')}
-                      </span>
-                    </span>
-                  )}
-                  {row.status === 'failed' && (
-                    <span
-                      data-testid={`batch-task-row-status-${index}`}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[0.65625rem] font-medium text-rose-700 dark:text-rose-300"
-                    >
-                      <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>{t('board.batchCreate.status.failed')}</span>
-                    </span>
-                  )}
+                      {row.status === 'creating' && (
+                        <span role="status" className="inline-flex shrink-0 items-center gap-1 text-12 text-[var(--text-muted)]">
+                          <Spinner size={12} decorative />
+                          <span>{t('board.batchCreate.status.creating')}</span>
+                        </span>
+                      )}
+                      {row.status === 'created' && (
+                        <Badge tone="ok" data-testid={`batch-task-row-status-${index}`}>
+                          <SuccessIcon aria-hidden="true" />
+                          <span>
+                            {typeof row.createdTask?.seq === 'number'
+                              ? t('board.batchCreate.status.createdSeq', { seq: row.createdTask.seq })
+                              : t('board.batchCreate.status.created')}
+                          </span>
+                        </Badge>
+                      )}
+                      {row.status === 'failed' && (
+                        <Badge tone="danger" data-testid={`batch-task-row-status-${index}`}>
+                          <WarningIcon aria-hidden="true" />
+                          <span>{t('board.batchCreate.status.failed')}</span>
+                        </Badge>
+                      )}
 
-                  {!locked && (
-                    <button
-                      type="button"
-                      data-testid={`batch-task-row-remove-${index}`}
-                      aria-label={t('board.batchCreate.removeRowAria', { index: index + 1 })}
-                      onClick={() => {
-                        onChangeRows((prev) => prev.filter((item) => item.id !== row.id));
-                      }}
-                      className="focus-ring inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-rose-600 dark:hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
+                      {/* 与同一行的输入框同高 */}
+                      {!locked && (
+                        <Button
+                          variant="secondary"
+                          size="md"
+                          iconOnly
+                          data-testid={`batch-task-row-remove-${index}`}
+                          aria-label={t('board.batchCreate.removeRowAria', { index: index + 1 })}
+                          onClick={() => {
+                            onChangeRows((prev) => prev.filter((item) => item.id !== row.id));
+                          }}
+                        >
+                          <DeleteIcon aria-hidden="true" />
+                        </Button>
+                      )}
+                    </div>
 
-                {row.status === 'failed' && row.error && (
-                  <p
-                    role="alert"
-                    data-testid={`batch-task-row-error-${index}`}
-                    className="mt-1 pl-7 text-[0.6875rem] [overflow-wrap:anywhere] text-rose-700 dark:text-rose-300"
-                  >
-                    {row.error}
-                  </p>
-                )}
-                {row.status === 'created' && row.handoffError && (
-                  <p className="mt-1 pl-7 text-[0.6875rem] [overflow-wrap:anywhere] text-amber-700 dark:text-amber-300">
-                    {t('board.batchCreate.handoffWarning')} ({row.handoffError})
-                  </p>
-                )}
-              </li>
-            );
-          })}
-        </ol>
-      </div>
+                    {row.status === 'failed' && row.error && (
+                      <p
+                        role="alert"
+                        data-testid={`batch-task-row-error-${index}`}
+                        className="mt-1 text-12 [overflow-wrap:anywhere] text-[var(--danger-fg)]"
+                      >
+                        {row.error}
+                      </p>
+                    )}
+                    {row.status === 'created' && row.handoffError && (
+                      <p className="mt-1 flex items-start gap-1 text-12 [overflow-wrap:anywhere] text-[var(--text-secondary)]">
+                        <WarningIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0 text-[var(--warn-fg)]" />
+                        <span>
+                          {t('board.batchCreate.handoffWarning')} ({row.handoffError})
+                        </span>
+                      </p>
+                    )}
+                    {row.status === 'created' && row.warning && (
+                      <p data-testid={`batch-task-row-warning-${index}`} className="mt-1 flex items-start gap-1 text-12 [overflow-wrap:anywhere] text-[var(--text-secondary)]">
+                        <WarningIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0 text-[var(--warn-fg)]" />
+                        <span>{row.warning}</span>
+                      </p>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      </DialogBody>
 
-      {/* Footer */}
-      <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/50 px-4 py-3 @[24rem]:px-5">
+      <DialogFooter>
         {uploadingAttachments ? (
           <span
             role="status"
             data-testid="batch-task-uploading-hint"
-            className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--accent-fg)]"
+            className="mr-auto flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]"
           >
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            <Spinner decorative />
             <span className="truncate">{t('board.attachments.uploadingWaitHint')}</span>
           </span>
         ) : onSwitchToSingle && !hasCreatedAny && !isRetryPhase ? (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="lg"
             data-testid="batch-task-switch-single"
             disabled={submitting}
             onClick={onSwitchToSingle}
-            className="focus-ring min-h-8 cursor-pointer rounded-md px-2 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            className="mr-auto"
           >
             {t('board.batchCreate.backToSingle')}
-          </button>
+          </Button>
         ) : null}
 
-        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-          <button
-            type="button"
-            data-testid="batch-task-cancel"
-            disabled={submitting}
-            onClick={onCancel}
-            className="focus-ring min-h-9 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
-          >
-            {hasCreatedAny ? t('board.batchCreate.doneClose') : t('common.cancel')}
-          </button>
+        <Button
+          variant="secondary"
+          size="lg"
+          data-testid="batch-task-cancel"
+          disabled={submitting}
+          onClick={onCancel}
+        >
+          {hasCreatedAny ? t('board.batchCreate.doneClose') : t('common.cancel')}
+        </Button>
 
-          {isRetryPhase ? (
-            <button
-              type="button"
-              data-testid="batch-task-retry-failed"
-              disabled={submitting || uploadingAttachments || !selectedWorkspace || retryableFailedCount === 0}
+        {isRetryPhase ? (
+          <Button
+            variant="tinted"
+            size="lg"
+            ref={retryButtonRef}
+            data-testid="batch-task-retry-failed"
+            disabled={submitting || uploadingAttachments || !selectedWorkspace || retryableFailedCount === 0}
+            aria-busy={submitting || uploadingAttachments || undefined}
+            title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
+            onClick={() => void runRows(new Set(['failed']))}
+          >
+            {submitting || uploadingAttachments ? (
+              <LoadingIcon className="animate-spin" aria-hidden="true" />
+            ) : (
+              <RetryIcon aria-hidden="true" />
+            )}
+            <span>
+              {submitting
+                ? t('board.batchCreate.retrying')
+                : uploadingAttachments
+                  ? t('board.attachments.uploading')
+                  : t('board.batchCreate.retryFailed', { count: retryableFailedCount })}
+            </span>
+          </Button>
+        ) : hasCreatedAny && pendingValidCount === 0 ? null : (
+          <>
+            {/* 仅入队只有这一个入口；没有可派发的窗格时主按钮就是它 */}
+            {/* 批次的路线在第一次提交时定下；之后剩下的行也按它提交，不再提供另一种动作 */}
+            {routePane && committedRoute === null && (
+              <Button
+                variant="secondary"
+                size="lg"
+                data-testid="batch-task-queue-only"
+                disabled={submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
+                title={
+                  uploadingAttachments
+                    ? t('board.attachments.uploadingWaitHint')
+                    : t('board.newTaskModal.queueOnlyTitle')
+                }
+                onClick={() => void runRows(new Set(['pending']), { queueOnly: true })}
+              >
+                {t('board.batchCreate.queueOnlyCount', { count: pendingValidCount })}
+              </Button>
+            )}
+            <Button
+              variant="tinted"
+              size="lg"
+              data-testid="batch-task-submit"
+              disabled={submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
               aria-busy={submitting || uploadingAttachments || undefined}
-              title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
-              onClick={() => void runRows(new Set(['failed']))}
-              className="focus-ring inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1 text-xs font-semibold text-white transition enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+              title={
+                uploadingAttachments
+                  ? t('board.attachments.uploadingWaitHint')
+                  : routePane ? undefined : t('board.newTaskModal.queueOnlyTitle')
+              }
+              onClick={() => void runRows(new Set(['pending']))}
             >
               {submitting || uploadingAttachments ? (
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              ) : (
-                <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              )}
+                <LoadingIcon className="animate-spin" aria-hidden="true" />
+              ) : routePane ? (
+                <SendIcon aria-hidden="true" />
+              ) : null}
               <span>
                 {submitting
-                  ? t('board.batchCreate.retrying')
+                  ? t('board.newTaskModal.creating')
                   : uploadingAttachments
                     ? t('board.attachments.uploading')
-                    : t('board.batchCreate.retryFailed', { count: retryableFailedCount })}
+                    : routePane
+                      ? t('board.batchCreate.createAndSendCount', {
+                          count: pendingValidCount,
+                          name: routePane.name,
+                        })
+                      : t('board.batchCreate.queueOnlyCount', { count: pendingValidCount })}
               </span>
-            </button>
-          ) : hasCreatedAny && pendingValidCount === 0 ? null : (
-            <>
-              {activeRoute.pane && (
-                <button
-                  type="button"
-                  data-testid="batch-task-queue-only"
-                  disabled={submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
-                  title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
-                  onClick={() => void runRows(new Set(['pending']), 'none')}
-                  className="focus-ring min-h-9 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {t('board.batchCreate.queueOnlyCount', { count: pendingValidCount })}
-                </button>
-              )}
-              <button
-                type="button"
-                data-testid="batch-task-submit"
-                disabled={submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
-                aria-busy={submitting || uploadingAttachments || undefined}
-                title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
-                onClick={() => void runRows(new Set(['pending']))}
-                className="focus-ring inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1 text-xs font-semibold text-white transition enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {submitting || uploadingAttachments ? (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                ) : activeRoute.pane ? (
-                  <Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                ) : null}
-                <span>
-                  {submitting
-                    ? t('board.newTaskModal.creating')
-                    : uploadingAttachments
-                      ? t('board.attachments.uploading')
-                      : activeRoute.pane
-                        ? t('board.batchCreate.createAndSendCount', {
-                            count: pendingValidCount,
-                            name: activeRoute.pane.name,
-                          })
-                        : t('board.batchCreate.createCount', { count: pendingValidCount })}
-                </span>
-              </button>
-            </>
-          )}
-        </div>
-      </footer>
+            </Button>
+          </>
+        )}
+      </DialogFooter>
     </div>
   );
 }

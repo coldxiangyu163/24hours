@@ -27,6 +27,7 @@ import { translate } from '../i18n/translate';
 import type { Locale } from '../i18n/types';
 import type { NotificationTarget } from '../vite-env';
 import { hasDesktopMachinesBridge } from '../utils/machines';
+import { isWorkspaceSettingsTab } from './settingsTabs';
 import {
   STORAGE_KEYS,
   applyWorkspaceOrder,
@@ -52,6 +53,15 @@ import {
 
 export const MAX_TOASTS = 3;
 export const TOAST_DEDUP_WINDOW_MS = 4000;
+/** 成功、普通与警告提示的显示时长；错误提示不自动消失。 */
+export const TOAST_DURATION_MS = 4000;
+
+/** 一条会自动消失的提示的计时：暂停时 handle 为空，remainingMs 记下还剩多久。 */
+export interface ToastTimer {
+  handle: ReturnType<typeof setTimeout> | number | null;
+  remainingMs: number;
+  startedAt: number;
+}
 export const DESKTOP_NOTIF_DEDUP_WINDOW_MS = 10_000;
 
 export const DESKTOP_NOTIFY_ALERT_KINDS: ReadonlySet<Alert['kind']> = new Set([
@@ -65,7 +75,6 @@ export const DESKTOP_NOTIFY_ALERT_KINDS: ReadonlySet<Alert['kind']> = new Set([
 export const VALID_NAV_VIEWS: ReadonlySet<string> = new Set([
   'panes',
   'board',
-  'patrols',
   'settings',
 ]);
 
@@ -111,7 +120,8 @@ export const syncState = {
   alertMutationSeq: new Map<string, number>(),
   trackedWorkspaceTasks: new Map<string, Map<string, TrackedTaskFlags>>(),
   loadMoreHandoffsInFlight: new Set<string>(),
-  toastDismissTimers: new Map<string, ReturnType<typeof setTimeout> | number>(),
+  toastDismissTimers: new Map<string, ToastTimer>(),
+  toastsPaused: false,
   pendingLocalCreateCount: 0,
   selectionSeq: 0,
   snapshotRequestSeq: 0,
@@ -340,9 +350,10 @@ export function resetWorkspaceSync(): void {
   syncState.trackedWorkspaceTasks.clear();
   syncState.loadMoreHandoffsInFlight.clear();
   for (const timer of syncState.toastDismissTimers.values()) {
-    clearTimeout(timer as ReturnType<typeof setTimeout>);
+    if (timer.handle !== null) clearTimeout(timer.handle as ReturnType<typeof setTimeout>);
   }
   syncState.toastDismissTimers.clear();
+  syncState.toastsPaused = false;
   syncState.recentToastKeys.clear();
   syncState.recentDesktopNotifKeys.clear();
   syncState.sessionExpiryHandling = false;
@@ -1500,7 +1511,7 @@ export function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
     splitComparePaneId: null,
     changesDrawerOpen: false,
     companionDrawerTab: 'changes',
-    ...(state.settingsTab === 'squad' || state.settingsTab === 'policy'
+    ...(isWorkspaceSettingsTab(state.settingsTab)
       ? {
           settingsTab: 'general',
           settingsGuardrailsDirty: false,

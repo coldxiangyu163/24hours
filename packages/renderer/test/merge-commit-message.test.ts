@@ -266,11 +266,14 @@ describe('MergeGateCard recommended merge commit message UX', () => {
     await act(async () => {
       optionsBtn!.click();
     });
-    const strategySelect = document.getElementById('task-merge-strategy') as HTMLSelectElement;
-    expect(strategySelect).toBeTruthy();
+    const ffOnly = Array.from(
+      byTestId('merge-strategy').querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ).find((radio) => radio.textContent === translate('zh-CN', 'board.merge.options.strategyShortFfOnly'));
+    expect(ffOnly).toBeTruthy();
     await act(async () => {
-      setInputValue(strategySelect, 'ff-only');
+      ffOnly!.click();
     });
+    expect(ffOnly!.getAttribute('aria-checked')).toBe('true');
 
     // ff-only hides commit input and renders explicit notice
     expect(queryTestId('merge-commit-message-input')).toBeNull();

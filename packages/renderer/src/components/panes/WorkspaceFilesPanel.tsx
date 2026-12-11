@@ -1,5 +1,24 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowLeft, ChevronRight, FileText, Folder, FolderOpen, Link2, RefreshCw, Search, X } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react';
+import {
+  ArrowLeftIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  FileIcon,
+  FolderIcon,
+  FolderOpenIcon,
+  LinkIcon,
+  RefreshIcon,
+} from '../ui/icons';
 import type {
   WorkspaceFileContentResponse,
   WorkspaceFileEntry,
@@ -11,6 +30,17 @@ import { useI18n, type TranslationKey } from '../../i18n';
 import { formatAttachmentSize } from '../../utils/nativeAttachments';
 import { getWorkspaceFilePreviewKind } from '../../utils/workspaceFilePreview';
 import { CopyButton } from '../common/CopyButton';
+import { Button } from '../ui/button';
+import { EmptyState } from '../ui/empty-state';
+import { SearchInput } from '../ui/input';
+import { ListRow, TreeItem, treeIndent, useTreeNavigation, type TreeNavigationItem } from '../ui/list-row';
+import { Notice } from '../ui/notice';
+import { SectionLabel } from '../ui/page-header';
+import { SegmentedControl } from '../ui/segmented-control';
+import { Spinner } from '../ui/spinner';
+import { ToggleButton } from '../ui/toggle-button';
+import { mergeRefs } from '../ui/refs';
+import { Tooltip } from '../ui/tooltip';
 import { WorkspaceFileCode } from './WorkspaceFileCode';
 import { WorkspaceHtmlPreview, WorkspaceMarkdownPreview } from './WorkspaceFilePreview';
 
@@ -21,10 +51,6 @@ const MAX_TOTAL_VIEWER_BYTES = 4 * 1024 * 1024;
 const MIN_APPEND_CAPACITY_BYTES = 8;
 const MAX_SEARCH_RESULTS = 100;
 const SEARCH_DEBOUNCE_MS = 150;
-const FOCUS = 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)]';
-const ACTION = `inline-flex min-h-7 items-center justify-center rounded-md px-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${FOCUS}`;
-const ICON_ACTION = `${ACTION} min-w-7 shrink-0`;
-const HEADER_ACTION = `inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:min-h-[44px] max-lg:min-w-[44px] ${FOCUS}`;
 
 interface WorkspaceFilesPanelProps {
   workspaceId: string;
@@ -82,10 +108,6 @@ function parentPath(path: string) {
   return path.slice(0, Math.max(0, path.lastIndexOf('/')));
 }
 
-function indentation(depth: number) {
-  return `${0.5 + Math.min(depth, 4) * 0.625}rem`;
-}
-
 function RequestError({ message, onRetry, path, viewer = false }: {
   message: TranslationKey;
   onRetry: () => void;
@@ -93,19 +115,35 @@ function RequestError({ message, onRetry, path, viewer = false }: {
   viewer?: boolean;
 }) {
   const { t } = useI18n();
-  return (
-    <div data-testid={viewer ? 'workspace-file-error' : 'workspace-files-directory-error'} data-path={path}>
-      <p role="alert" className="text-[var(--text-primary)]">{t(message)}</p>
-      <button
-        type="button"
-        data-testid={viewer ? 'workspace-file-retry' : 'workspace-files-retry'}
+  if (viewer) {
+    return (
+      <EmptyState
+        kind="error"
+        role="alert"
+        data-testid="workspace-file-error"
         data-path={path}
-        onClick={onRetry}
-        className={`${ACTION} mt-1 border border-[var(--border-default)]`}
-      >
-        {t('panes.files.retry')}
-      </button>
-    </div>
+        title={t(message)}
+        action={
+          <Button variant="secondary" size="md" data-testid="workspace-file-retry" data-path={path} onClick={onRetry}>
+            {t('panes.files.retry')}
+          </Button>
+        }
+      />
+    );
+  }
+  return (
+    <Notice
+      tone="danger"
+      data-testid="workspace-files-directory-error"
+      data-path={path}
+      action={
+        <Button variant="secondary" size="sm" data-testid="workspace-files-retry" data-path={path} onClick={onRetry}>
+          {t('panes.files.retry')}
+        </Button>
+      }
+    >
+      {t(message)}
+    </Notice>
   );
 }
 
@@ -121,6 +159,7 @@ function DirectoryContents({ path, depth, directory, load, children }: {
     if (!directory) load(path);
   }, [directory, load, path]);
 
+  // 不是节点的提示行（截断、空目录、加载、出错）与这一层的节点左缘对齐：这一层节点的 level 是 depth + 1
   if (directory?.status === 'ready') {
     const { entries, truncated } = directory.data;
     return (
@@ -129,14 +168,16 @@ function DirectoryContents({ path, depth, directory, load, children }: {
           <p
             data-testid="workspace-files-truncated"
             data-path={path}
-            className="py-1 pr-2 text-[var(--text-secondary)]"
-            style={{ paddingInlineStart: indentation(depth) }}
+            className="py-1 pe-2 text-12 text-[var(--text-secondary)]"
+            style={treeIndent(depth + 1)}
           >
             {t('panes.files.folderTruncated', { count: entries.length.toLocaleString(locale) })}
           </p>
         )}
-        {entries.length > 0 ? children(entries) : (
-          <p className="py-1 pr-2 text-[var(--text-muted)]" style={{ paddingInlineStart: indentation(depth) }}>
+        {entries.length > 0 ? children(entries) : depth === 0 ? (
+          <EmptyState title={t('panes.files.emptyFolder')} />
+        ) : (
+          <p className="py-1 pe-2 text-12 text-[var(--text-muted)]" style={treeIndent(depth + 1)}>
             {t('panes.files.emptyFolder')}
           </p>
         )}
@@ -145,11 +186,14 @@ function DirectoryContents({ path, depth, directory, load, children }: {
   }
 
   return (
-    <div className="py-1 pr-2 text-[var(--text-muted)]" style={{ paddingInlineStart: indentation(depth) }}>
+    <div className="py-1 pe-2 text-12 text-[var(--text-muted)]" style={treeIndent(depth + 1)}>
       {directory?.status === 'error' ? (
         <RequestError message={directory.message} path={path} onRetry={() => load(path)} />
       ) : (
-        <p role="status">{t('panes.files.loadingFolder')}</p>
+        <p role="status" className="flex items-center gap-1.5">
+          <Spinner size={12} decorative />
+          <span>{t('panes.files.loadingFolder')}</span>
+        </p>
       )}
     </div>
   );
@@ -197,49 +241,55 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
   };
   const backLabel = openedFromSearch ? t('panes.files.backToSearch') : t('panes.files.back');
   const refreshLabel = t('panes.files.refreshFile');
+  const refreshButton = (
+    <Tooltip content={refreshLabel}>
+      <Button
+        variant="secondary"
+        size="md"
+        iconOnly
+        data-testid="workspace-file-refresh"
+        aria-label={refreshLabel}
+        onClick={retry}
+      >
+        <RefreshIcon aria-hidden="true" />
+      </Button>
+    </Tooltip>
+  );
 
   return (
     <section data-testid="workspace-file-viewer" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <div className="flex shrink-0 flex-col gap-1 border-b border-[var(--border-subtle)] px-2.5 py-1.5">
+      <div className="flex shrink-0 flex-col gap-1 border-b border-[var(--border-subtle)] px-3 py-1.5">
         {openedFromSearch && (
           <div className="flex items-center justify-between gap-2">
-            <button
+            <Button
               ref={backRef}
-              type="button"
+              variant="secondary"
+              size="md"
               data-testid="workspace-file-back"
               aria-label={backLabel}
-              title={backLabel}
               onClick={onBack}
-              className={`${ACTION} gap-1 border border-[var(--border-subtle)] bg-[var(--bg-app)] text-[0.6875rem]`}
             >
-              <ArrowLeft className="size-3.5 shrink-0" aria-hidden="true" />
+              <ArrowLeftIcon aria-hidden="true" />
               <span>{backLabel}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="workspace-file-refresh"
-              aria-label={refreshLabel}
-              title={refreshLabel}
-              onClick={retry}
-              className={ICON_ACTION}
-            >
-              <RefreshCw className="size-3.5" aria-hidden="true" />
-            </button>
+            </Button>
+            {refreshButton}
           </div>
         )}
         <div className="flex items-start gap-1">
           {!openedFromSearch && (
-            <button
-              ref={backRef}
-              type="button"
-              data-testid="workspace-file-back"
-              aria-label={backLabel}
-              title={backLabel}
-              onClick={onBack}
-              className={ICON_ACTION}
-            >
-              <ArrowLeft className="size-3.5" aria-hidden="true" />
-            </button>
+            <Tooltip content={backLabel}>
+              <Button
+                ref={backRef}
+                variant="secondary"
+                size="md"
+                iconOnly
+                data-testid="workspace-file-back"
+                aria-label={backLabel}
+                onClick={onBack}
+              >
+                <ArrowLeftIcon aria-hidden="true" />
+              </Button>
+            </Tooltip>
           )}
           <nav aria-label={t('panes.files.breadcrumbs')} className="min-w-0 flex-1">
             <ol className="flex max-h-16 flex-wrap items-center gap-y-0.5 overflow-y-auto overflow-x-hidden">
@@ -253,11 +303,11 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
                       data-path={path}
                       title={path || label}
                       onClick={() => onDirectory(path)}
-                      className={`${ACTION} min-w-0 max-w-full`}
+                      className="focus-ring inline-flex h-7 min-w-0 max-w-full cursor-pointer items-center rounded-md px-1.5 text-12 font-medium text-[var(--text-secondary)] transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] pointer-coarse:min-h-11"
                     >
                       <span className="truncate">{label}</span>
                     </button>
-                    {index < ancestors.length - 1 && <ChevronRight className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />}
+                    {index < ancestors.length - 1 && <ChevronRightIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />}
                   </li>
                 );
               })}
@@ -266,48 +316,27 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
               data-testid="workspace-file-current-name"
               aria-current="page"
               title={file.path}
-              className="truncate px-1.5 pb-0.5 font-medium text-[var(--text-primary)]"
+              className="truncate px-1.5 pb-0.5 text-13 font-medium text-[var(--text-primary)]"
             >
               {name}
             </p>
           </nav>
-          {!openedFromSearch && (
-            <button
-              type="button"
-              data-testid="workspace-file-refresh"
-              aria-label={refreshLabel}
-              title={refreshLabel}
-              onClick={retry}
-              className={ICON_ACTION}
-            >
-              <RefreshCw className="size-3.5" aria-hidden="true" />
-            </button>
-          )}
+          {!openedFromSearch && refreshButton}
         </div>
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] px-3 py-1.5">
         {previewKind && content !== null && (
-          <div role="group" aria-label={t('panes.files.viewMode')} className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
-            <button
-              type="button"
-              data-testid="workspace-file-show-preview"
-              aria-pressed={previewing}
-              onClick={() => setShowPreview(true)}
-              className={`${ACTION} min-h-6 ${previewing ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]' : ''}`}
-            >
-              {t('panes.files.previewMode')}
-            </button>
-            <button
-              type="button"
-              data-testid="workspace-file-show-source"
-              aria-pressed={!previewing}
-              onClick={() => setShowPreview(false)}
-              className={`${ACTION} min-h-6 ${!previewing ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]' : ''}`}
-            >
-              {t('panes.files.sourceMode')}
-            </button>
-          </div>
+          <SegmentedControl
+            data-testid="workspace-file-view-mode"
+            aria-label={t('panes.files.viewMode')}
+            value={previewing ? 'preview' : 'source'}
+            onChange={(mode) => setShowPreview(mode === 'preview')}
+            options={[
+              { value: 'preview', label: t('panes.files.previewMode') },
+              { value: 'source', label: t('panes.files.sourceMode') },
+            ]}
+          />
         )}
         <CopyButton
           key={file.path}
@@ -316,7 +345,7 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
           title={t('panes.files.copyPathTitle')}
           copiedLabel={t('panes.files.copiedPath')}
           data-testid="workspace-file-copy-path"
-          size="xs"
+          size="sm"
         />
         {content !== null && (
           <>
@@ -327,27 +356,25 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
               title={t('panes.files.copyContentTitle')}
               copiedLabel={t('panes.files.copiedContent')}
               data-testid="workspace-file-copy-content"
-              size="xs"
+              size="sm"
               disabled={content.length === 0}
             />
             {!previewing && content.length > 0 && (
-              <button
-                type="button"
+              <ToggleButton
+                size="sm"
+                pressed={wrapped}
                 data-testid="workspace-file-wrap"
-                aria-pressed={wrapped}
-                title={t('panes.files.wrap')}
                 onClick={() => setWrapped((current) => !current)}
-                className={`${ACTION} min-h-6 border ${wrapped ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]' : 'border-[var(--border-default)]'}`}
               >
                 {t('panes.files.wrap')}
-              </button>
+              </ToggleButton>
             )}
           </>
         )}
       </div>
 
       {data && (
-        <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5 text-[0.6875rem] text-[var(--text-secondary)]">
+        <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5 text-12 text-[var(--text-secondary)]">
           <p data-testid="workspace-file-metadata" className="flex flex-wrap gap-x-3 tabular-nums">
             <span>{t('panes.files.bytes', { count: data.sizeBytes.toLocaleString(locale) })}</span>
             {content !== null && (
@@ -386,13 +413,13 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
                 {content !== null && (
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                     {data.truncated && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="md"
                         data-testid="workspace-file-load-more"
                         data-window-mode={continuation.isWindowFull ? 'next-window' : 'append'}
                         disabled={loadingMore}
                         onClick={onLoadMore}
-                        className={`${ACTION} min-h-6 shrink-0 border border-[var(--border-default)] bg-[var(--bg-surface)] text-[0.6875rem] disabled:cursor-not-allowed disabled:opacity-55`}
                       >
                         {loadingMore
                           ? t('panes.files.loadingMore')
@@ -420,17 +447,17 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
                                   `${chunkLimit.toLocaleString(locale)} B`,
                               });
                             })()}
-                      </button>
+                      </Button>
                     )}
                     {windowStartBytes > 0 && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="md"
                         data-testid="workspace-file-back-to-start"
                         onClick={backToStart}
-                        className={`${ACTION} min-h-6 shrink-0 border border-[var(--border-default)] bg-[var(--bg-surface)] text-[0.6875rem]`}
                       >
                         {t('panes.files.backToStart')}
-                      </button>
+                      </Button>
                     )}
                   </div>
                 )}
@@ -439,7 +466,7 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
                 <p
                   role="alert"
                   data-testid="workspace-file-load-more-error"
-                  className="text-[0.6875rem] text-rose-700 dark:text-rose-300"
+                  className="text-12 text-[var(--danger-fg)]"
                 >
                   {t(loadMoreError)}
                 </p>
@@ -465,11 +492,16 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
           <WorkspaceFileCode key={windowStartBytes} content={content} lines={lines} wrapped={wrapped} />
         )
       ) : (
-        <div className="min-h-0 overflow-y-auto px-2.5 py-3 text-[var(--text-secondary)]">
-          {file.status === 'loading' && <p role="status">{t('panes.files.loadingFile')}</p>}
+        <div className="min-h-0 overflow-y-auto px-3 py-3 text-12 text-[var(--text-secondary)]">
+          {file.status === 'loading' && (
+            <p role="status" className="flex items-center gap-1.5">
+              <Spinner size={12} decorative />
+              <span>{t('panes.files.loadingFile')}</span>
+            </p>
+          )}
           {file.status === 'error' && <RequestError message={file.message} path={file.path} onRetry={retry} viewer />}
-          {data?.isBinary && <p data-testid="workspace-file-binary">{t('panes.files.binary')}</p>}
-          {data && !data.isBinary && <p data-testid="workspace-file-empty">{t('panes.files.emptyFile')}</p>}
+          {data?.isBinary && <EmptyState data-testid="workspace-file-binary" icon={<FileIcon />} title={t('panes.files.binary')} />}
+          {data && !data.isBinary && <EmptyState data-testid="workspace-file-empty" icon={<FileIcon />} title={t('panes.files.emptyFile')} />}
         </div>
       )}
     </section>
@@ -900,131 +932,138 @@ function WorkspaceFilesScope({
     return ancestors;
   }, [directories, locale, needle]);
 
+  // 节点的显隐与展开：renderDirectory 和树的键盘导航共用这一套规则
+  const isDirectoryEntry = (entry: WorkspaceFileEntry) =>
+    entry.kind === 'directory' || (entry.path !== undefined && directoryLinks.has(entry.path));
+  // 筛选时文件按名字过滤，目录都留着，好继续往里找
+  const isEntryShown = (entry: WorkspaceFileEntry, isDirectory: boolean) =>
+    !needle || isDirectory || entry.name.toLocaleLowerCase(locale).includes(needle);
+  // 筛选命中的祖先目录自动展开，除非用户手动收起过
+  const isDirectoryOpen = (path: string) =>
+    expanded.has(path) || (matchingAncestors.has(path) && !collapsedMatches.has(path));
+
+  function setDirectoryOpen(path: string, open: boolean) {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (open) next.add(path);
+      else next.delete(path);
+      return next;
+    });
+    if (!open && matchingAncestors.has(path)) setCollapsedMatches((current) => new Set(current).add(path));
+  }
+
+  // 看得见的节点，按显示顺序；名字不可用的条目不能聚焦，不放进来
+  const visibleTreeItems: TreeNavigationItem[] = [];
+  const collectTreeItems = (path: string, level: number) => {
+    const directory = directories.get(path);
+    if (directory?.status !== 'ready') return;
+    for (const entry of directory.data.entries) {
+      if (entry.path === undefined) continue;
+      const isDirectory = isDirectoryEntry(entry);
+      if (!isEntryShown(entry, isDirectory)) continue;
+      const isOpen = isDirectory && isDirectoryOpen(entry.path);
+      visibleTreeItems.push({ id: entry.path, level, expanded: isDirectory ? isOpen : undefined });
+      if (isOpen) collectTreeItems(entry.path, level + 1);
+    }
+  };
+  collectTreeItems('', 1);
+
+  // 方向键与 roving tabindex（整棵树一个 Tab 停靠点）交给 useTreeNavigation；→ ← 展开、收起目录
+  const treeNavigation = useTreeNavigation({
+    items: visibleTreeItems,
+    onExpandedChange: setDirectoryOpen,
+    selectedId: selectedPath ?? undefined,
+  });
+
   function renderDirectory(path: string, depth: number): ReactNode {
-    const showIndentGuide = depth > 0 && depth <= 4;
     return (
       <DirectoryContents path={path} depth={depth} directory={directories.get(path)} load={loadDirectory}>
         {(entries) => (
-          <div className={showIndentGuide ? 'relative' : undefined}>
-            {showIndentGuide && (
-              <span
-                aria-hidden="true"
-                data-testid="workspace-files-indent-guide"
-                className="pointer-events-none absolute inset-y-0.5 w-px bg-[var(--border-subtle)]/75"
-                style={{ insetInlineStart: `calc(${indentation(depth - 1)} + 0.375rem)` }}
-              />
-            )}
-            <ul className="space-y-px">
-              {entries.map((entry) => {
-                const entryPath = entry.path;
-                const isDirectory = entry.kind === 'directory' || (entryPath !== undefined && directoryLinks.has(entryPath));
-                if (needle && !isDirectory && !entry.name.toLocaleLowerCase(locale).includes(needle)) return null;
-                const isLink = entry.kind === 'symlink' || entry.isSymlink;
-                if (entryPath === undefined) {
-                  const Icon = isLink ? Link2 : isDirectory ? Folder : FileText;
-                  return (
-                    <li
-                      key={`bytes:${entry.nameBytes}`}
+          // 节点平铺在 role="tree" 下，层级由 aria-level 给出；ul、li 只负责排版
+          <ul role="none" className="space-y-px">
+            {entries.map((entry) => {
+              const entryPath = entry.path;
+              const isDirectory = isDirectoryEntry(entry);
+              if (!isEntryShown(entry, isDirectory)) return null;
+              const isLink = entry.kind === 'symlink' || entry.isSymlink;
+              if (entryPath === undefined) {
+                const Icon = isLink ? LinkIcon : isDirectory ? FolderIcon : FileIcon;
+                return (
+                  <li key={`bytes:${entry.nameBytes}`} role="none">
+                    <TreeItem
+                      as="div"
+                      level={depth + 1}
+                      density="compact"
+                      aria-disabled="true"
                       data-testid="workspace-files-unavailable-entry"
                       title={t('panes.files.unavailableNameTitle', { name: entry.name, bytes: entry.nameBytes })}
-                      className="flex min-h-7 min-w-0 items-center gap-1.5 py-0.5 pe-2 text-[var(--text-secondary)]"
-                      style={{ paddingInlineStart: indentation(depth) }}
                     >
-                      <span className="size-3 shrink-0" aria-hidden="true" />
                       <Icon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                       <span className="min-w-0 truncate">{entry.name}</span>
-                      <span className="ms-auto shrink-0 text-[0.6875rem]">{t('panes.files.unavailableName')}</span>
-                    </li>
-                  );
-                }
-                const matched = matchingAncestors.has(entryPath);
-                const isOpen = expanded.has(entryPath) || (matched && !collapsedMatches.has(entryPath));
-                const active = selectedPath === entryPath;
-                const attachTreeSelectedRef =
-                  active &&
-                  !(
-                    openedFromSearch &&
-                    trimmedFilter &&
-                    searchState?.status === 'ready' &&
-                    searchState.query === trimmedFilter &&
-                    searchState.data.matches.some((match) => match.path === entryPath)
-                  );
-                const Icon = isLink ? Link2 : isDirectory ? (isOpen ? FolderOpen : Folder) : FileText;
-                const size = formatAttachmentSize(entry.sizeBytes);
-                return (
-                  <li key={`path:${entryPath}`}>
-                    <button
-                      ref={attachTreeSelectedRef ? selectedRef : undefined}
-                      type="button"
-                      data-testid="workspace-files-entry"
-                      data-path={entryPath}
-                      title={isLink ? t('panes.files.symbolicLinkTitle', { path: entryPath }) : entryPath}
-                      aria-expanded={isDirectory ? isOpen : undefined}
-                      aria-current={active || undefined}
-                      className={`group flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md py-0.5 pe-2 text-start transition-colors duration-100 motion-reduce:transition-none pointer-coarse:min-h-[44px] ${FOCUS} ${
-                        active
-                          ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
-                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/65 hover:text-[var(--text-primary)]'
-                      }`}
-                      style={{ paddingInlineStart: indentation(depth) }}
-                      onClick={() => {
-                        setSelectedPath(entryPath);
-                        if (!isDirectory) {
-                          savedListScrollTopRef.current = treeRef.current?.scrollTop ?? 0;
-                          setOpenedFromSearch(false);
-                          void loadFile(entryPath);
-                          return;
-                        }
-                        setExpanded((current) => {
-                          const next = new Set(current);
-                          if (isOpen) next.delete(entryPath);
-                          else next.add(entryPath);
-                          return next;
-                        });
-                        if (isOpen && matched) setCollapsedMatches((current) => new Set(current).add(entryPath));
-                      }}
-                    >
-                      {isDirectory ? (
-                        <ChevronRight
-                          aria-hidden="true"
-                          strokeWidth={1.75}
-                          data-testid="workspace-files-chevron"
-                          className={`size-3 shrink-0 transition-[rotate,transform,color] duration-[150ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${
-                            isOpen
-                              ? 'rotate-90 text-[var(--text-muted)]'
-                              : 'rotate-0 text-[var(--text-faint)] group-hover:text-[var(--text-muted)]'
-                          }`}
-                        />
-                      ) : (
-                        <span className="size-3 shrink-0" aria-hidden="true" />
-                      )}
-                      <Icon
-                        className={`size-3.5 shrink-0 transition-colors duration-100 motion-reduce:transition-none ${
-                          active
-                            ? 'text-[var(--accent-fg)]'
-                            : isDirectory && isOpen
-                              ? 'text-[var(--text-secondary)]'
-                              : 'text-[var(--text-muted)] group-hover:text-[var(--text-secondary)]'
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span className="min-w-0 truncate">{entry.name}</span>
-                      {size && (
-                        <span
-                          data-testid="workspace-file-entry-size"
-                          className="font-mono-code ms-auto shrink-0 tabular-nums text-[0.65625rem] text-[var(--text-faint)]"
-                        >
-                          {size}
-                        </span>
-                      )}
-                      {isLink && <span className="sr-only">{t('panes.files.symbolicLink')}</span>}
-                    </button>
-                    {isDirectory && isOpen && renderDirectory(entryPath, depth + 1)}
+                      <span className="ms-auto shrink-0 text-12">{t('panes.files.unavailableName')}</span>
+                    </TreeItem>
                   </li>
                 );
-              })}
-            </ul>
-          </div>
+              }
+              const isOpen = isDirectoryOpen(entryPath);
+              const active = selectedPath === entryPath;
+              const attachTreeSelectedRef =
+                active &&
+                !(
+                  openedFromSearch &&
+                  trimmedFilter &&
+                  searchState?.status === 'ready' &&
+                  searchState.query === trimmedFilter &&
+                  searchState.data.matches.some((match) => match.path === entryPath)
+                );
+              const Icon = isLink ? LinkIcon : isDirectory ? (isOpen ? FolderOpenIcon : FolderIcon) : FileIcon;
+              const size = formatAttachmentSize(entry.sizeBytes);
+              const itemProps = treeNavigation.getItemProps(entryPath);
+              return (
+                <li key={`path:${entryPath}`} role="none">
+                  <TreeItem
+                    {...itemProps}
+                    ref={mergeRefs(itemProps.ref, attachTreeSelectedRef ? selectedRef : undefined)}
+                    level={depth + 1}
+                    expanded={isDirectory ? isOpen : undefined}
+                    density="compact"
+                    selected={active}
+                    data-testid="workspace-files-entry"
+                    data-path={entryPath}
+                    title={isLink ? t('panes.files.symbolicLinkTitle', { path: entryPath }) : entryPath}
+                    onClick={() => {
+                      setSelectedPath(entryPath);
+                      if (!isDirectory) {
+                        savedListScrollTopRef.current = treeRef.current?.scrollTop ?? 0;
+                        setOpenedFromSearch(false);
+                        void loadFile(entryPath);
+                        return;
+                      }
+                      setDirectoryOpen(entryPath, !isOpen);
+                    }}
+                  >
+                    <Icon
+                      className={`size-3.5 shrink-0 ${
+                        isDirectory && isOpen ? 'text-[var(--text-secondary)]' : 'text-[var(--text-muted)]'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 truncate">{entry.name}</span>
+                    {size && (
+                      <span
+                        data-testid="workspace-file-entry-size"
+                        className="font-mono-code ms-auto shrink-0 text-11 tabular-nums text-[var(--text-faint)]"
+                      >
+                        {size}
+                      </span>
+                    )}
+                    {isLink && <span className="sr-only">{t('panes.files.symbolicLink')}</span>}
+                  </TreeItem>
+                  {isDirectory && isOpen && renderDirectory(entryPath, depth + 1)}
+                </li>
+              );
+            })}
+          </ul>
         )}
       </DirectoryContents>
     );
@@ -1033,70 +1072,70 @@ function WorkspaceFilesScope({
   const root = directories.get('');
   const refreshLabel = t('panes.files.refreshTree');
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-xs">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-12">
       <header
         data-testid="workspace-files-context"
         style={headerHeightRem ? { minHeight: `${headerHeightRem}rem` } : undefined}
         className={`flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 ${headerHeightRem ? '' : 'min-h-8'}`}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <Folder className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-          <span title={contextPath || rootName} className="min-w-0 truncate text-xs font-medium text-[var(--text-primary)]">
+          <FolderIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+          <span title={contextPath || rootName} className="min-w-0 truncate text-13 font-medium text-[var(--text-primary)]">
             {rootName}
           </span>
           {paneName && (
-            <span title={t('panes.files.focusedPane', { name: paneName })} className="min-w-0 truncate border-s border-[var(--border-subtle)] ps-2 text-[0.6875rem] font-normal text-[var(--text-muted)]">
+            <span title={t('panes.files.focusedPane', { name: paneName })} className="min-w-0 truncate border-s border-[var(--border-subtle)] ps-2 text-12 font-normal text-[var(--text-muted)]">
               {paneName}
             </span>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           {!file && (
-            <button
-              type="button"
-              data-testid="workspace-files-refresh"
-              aria-label={refreshLabel}
-              title={refreshLabel}
-              onClick={refreshTree}
-              className={HEADER_ACTION}
-            >
-              <RefreshCw className="size-3" aria-hidden="true" />
-            </button>
+            <Tooltip content={refreshLabel}>
+              <Button
+                variant="secondary"
+                size="sm"
+                iconOnly
+                data-testid="workspace-files-refresh"
+                aria-label={refreshLabel}
+                onClick={refreshTree}
+              >
+                <RefreshIcon aria-hidden="true" />
+              </Button>
+            </Tooltip>
           )}
           {onCloseDrawer && (
-            <button
-              type="button"
-              data-testid="changes-close-btn"
-              onClick={onCloseDrawer}
-              title={t('panes.files.closeTitle')}
-              aria-label={t('panes.files.closeTitle')}
-              className={HEADER_ACTION}
-            >
-              <X className="size-3.5" aria-hidden="true" />
-            </button>
+            <Tooltip content={t('panes.files.closeTitle')}>
+              <Button
+                variant="secondary"
+                size="sm"
+                iconOnly
+                data-testid="changes-close-btn"
+                onClick={onCloseDrawer}
+                aria-label={t('panes.files.closeTitle')}
+              >
+                <CloseIcon aria-hidden="true" />
+              </Button>
+            </Tooltip>
           )}
         </div>
       </header>
 
       <div hidden={file !== null} className={`${file ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col`}>
-        <div className="shrink-0 border-b border-[var(--border-subtle)] px-2.5 py-1.5">
-          <label className="relative block">
-            <Search className="pointer-events-none absolute start-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-faint)]" aria-hidden="true" />
-            <input
-              ref={filterRef}
-              type="search"
-              data-testid="workspace-files-filter"
-              aria-label={t('panes.files.filterLabel')}
-              aria-describedby={filterHintId}
-              placeholder={t('panes.files.filterPlaceholder')}
-              value={filter}
-              onChange={(event) => {
-                setFilter(event.currentTarget.value);
-                setCollapsedMatches(new Set());
-              }}
-              className={`min-h-7 w-full min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/80 py-1 pe-2 ps-7 text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition-colors motion-reduce:transition-none hover:border-[var(--border-default)] focus:border-[var(--accent-fg)] focus:bg-[var(--bg-app)] ${FOCUS}`}
-            />
-          </label>
+        <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5">
+          <SearchInput
+            ref={filterRef}
+            data-testid="workspace-files-filter"
+            aria-label={t('panes.files.filterLabel')}
+            aria-describedby={filterHintId}
+            placeholder={t('panes.files.filterPlaceholder')}
+            value={filter}
+            onChange={(event) => {
+              setFilter(event.currentTarget.value);
+              setCollapsedMatches(new Set());
+            }}
+            className="w-full"
+          />
           <p id={filterHintId} className="sr-only">
             {t('panes.files.filterHint')}
           </p>
@@ -1114,32 +1153,39 @@ function WorkspaceFilesScope({
               aria-label={t('panes.files.searchResultsLabel')}
               className="mb-2 border-b border-[var(--border-subtle)] pb-2"
             >
-              <div className="flex items-center justify-between gap-2 px-2 pb-1 text-[0.6875rem] font-medium text-[var(--text-muted)]">
-                <span>{t('panes.files.searchHeading')}</span>
+              <div className="flex items-center justify-between gap-2 px-2 pb-1">
+                <SectionLabel as="h3">{t('panes.files.searchHeading')}</SectionLabel>
                 {searchState.status === 'ready' && (
-                  <span data-testid="workspace-files-search-count" className="font-mono-code tabular-nums">
+                  <span data-testid="workspace-files-search-count" className="font-mono-code text-11 tabular-nums text-[var(--text-muted)]">
                     {searchState.data.matches.length}
                     {searchState.data.truncated ? '+' : ''}
                   </span>
                 )}
               </div>
               {searchState.status === 'loading' && (
-                <p role="status" className="px-2 py-1 text-[var(--text-secondary)]">
-                  {t('panes.files.searching')}
+                <p role="status" className="flex items-center gap-1.5 px-2 py-1 text-[var(--text-secondary)]">
+                  <Spinner size={12} decorative />
+                  <span>{t('panes.files.searching')}</span>
                 </p>
               )}
               {searchState.status === 'error' && (
-                <div data-testid="workspace-files-search-error" className="px-2 py-1">
-                  <p role="alert" className="text-[var(--text-primary)]">{t(searchState.message)}</p>
-                  <button
-                    type="button"
-                    data-testid="workspace-files-search-retry"
-                    onClick={() => setSearchReloadNonce((count) => count + 1)}
-                    className={`${ACTION} mt-1 border border-[var(--border-default)]`}
-                  >
-                    {t('panes.files.retry')}
-                  </button>
-                </div>
+                <Notice
+                  tone="danger"
+                  data-testid="workspace-files-search-error"
+                  className="mx-2 my-1"
+                  action={
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      data-testid="workspace-files-search-retry"
+                      onClick={() => setSearchReloadNonce((count) => count + 1)}
+                    >
+                      {t('panes.files.retry')}
+                    </Button>
+                  }
+                >
+                  {t(searchState.message)}
+                </Notice>
               )}
               {searchState.status === 'ready' && searchState.data.matches.length === 0 && (
                 <p role="status" data-testid="workspace-files-search-empty" className="px-2 py-1 text-[var(--text-secondary)]">
@@ -1147,47 +1193,42 @@ function WorkspaceFilesScope({
                 </p>
               )}
               {searchState.status === 'ready' && searchState.data.matches.length > 0 && (
-                <ul>
+                <ul className="space-y-px">
                   {searchState.data.matches.map((match) => {
                     const active = selectedPath === match.path;
                     return (
                       <li key={`search:${match.path}`}>
-                        <button
+                        <ListRow
                           ref={active ? selectedRef : undefined}
-                          type="button"
+                          selected={active}
                           data-testid="workspace-files-search-result"
                           data-path={match.path}
                           title={match.path}
-                          aria-current={active || undefined}
                           onClick={() => {
                             savedListScrollTopRef.current = treeRef.current?.scrollTop ?? 0;
                             setOpenedFromSearch(true);
                             setSelectedPath(match.path);
                             void loadFile(match.path);
                           }}
-                          className={`flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-start hover:bg-[var(--bg-hover)] ${FOCUS} ${
-                            active
-                              ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
-                              : 'text-[var(--text-secondary)]'
-                          }`}
                         >
-                          <FileText className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                          <FileIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                          {/* 两行：文件名 13/20 加目录 12/16，正好是 ListRow 的 36 高 */}
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-[var(--text-primary)]">{match.name}</span>
+                            <span className="block truncate">{match.name}</span>
                             {match.dir && (
-                              <span className="font-mono-code block truncate text-[0.65625rem] text-[var(--text-muted)]">
+                              <span className="font-mono-code block truncate text-12 font-normal text-[var(--text-muted)]">
                                 {match.dir}
                               </span>
                             )}
                           </span>
-                        </button>
+                        </ListRow>
                       </li>
                     );
                   })}
                 </ul>
               )}
               {searchState.status === 'ready' && searchState.data.truncated && (
-                <p data-testid="workspace-files-search-truncated" className="px-2 pt-1 text-[0.6875rem] text-[var(--text-secondary)]">
+                <p data-testid="workspace-files-search-truncated" className="px-2 pt-1 text-[var(--text-secondary)]">
                   {t('panes.files.searchTruncated', { count: searchState.data.matches.length })}
                 </p>
               )}
@@ -1200,7 +1241,9 @@ function WorkspaceFilesScope({
             !matchingAncestors.has('') && (
             <p role="status" className="px-2 py-1 text-[var(--text-secondary)]">{t('panes.files.noMatches')}</p>
           )}
-          {renderDirectory('', 0)}
+          <div {...treeNavigation.treeProps} aria-label={t('panes.files.treeLabel')}>
+            {renderDirectory('', 0)}
+          </div>
         </div>
       </div>
 

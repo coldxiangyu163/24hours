@@ -460,7 +460,8 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
       // Terminal uses Windows font stack, optical dark fontWeight 500, drawBoldTextInBrightColors false,
       // tight lineHeight 1.0, minimumContrastRatio 1, customGlyphs true, and DOM mode at DPR 1.0
       expect(terminal.options.fontFamily).toBe(WINDOWS_TERMINAL_FONT_FAMILY);
-      expect(terminal.options.fontSize).toBe(14);
+      // 终端字号默认跟随界面字号（13 档）
+      expect(terminal.options.fontSize).toBe(13);
       expect(terminal.options.fontWeight).toBe(500);
       expect(terminal.options.fontWeightBold).toBe(700);
       expect(terminal.options.drawBoldTextInBrightColors).toBe(false);
@@ -655,16 +656,18 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     const advToggle = host.querySelector<HTMLButtonElement>('[data-testid="general-advanced-toggle"]')!;
     expect(advToggle).not.toBeNull();
     expect(advToggle.getAttribute('aria-expanded')).toBe('false');
-    expect(host.querySelector('[data-testid="terminal-renderer-auto"]')).toBeNull();
+    expect(host.querySelector('[data-testid="terminal-renderer"]')).toBeNull();
 
     act(() => {
       advToggle.click();
     });
     expect(advToggle.getAttribute('aria-expanded')).toBe('true');
 
-    const autoBtn = host.querySelector<HTMLButtonElement>('[data-testid="terminal-renderer-auto"]')!;
-    const webglBtn = host.querySelector<HTMLButtonElement>('[data-testid="terminal-renderer-webgl"]')!;
-    const domBtn = host.querySelector<HTMLButtonElement>('[data-testid="terminal-renderer-dom"]')!;
+    const rendererOption = (value: string) =>
+      host.querySelector<HTMLButtonElement>(`[data-testid="terminal-renderer"] [role="radio"][data-value="${value}"]`)!;
+    const autoBtn = rendererOption('auto');
+    const webglBtn = rendererOption('webgl');
+    const domBtn = rendererOption('dom');
     expect(autoBtn).not.toBeNull();
     expect(webglBtn).not.toBeNull();
     expect(domBtn).not.toBeNull();
@@ -672,20 +675,20 @@ describe('Windows font stacks, ClearType data-platform, terminalRenderer WebGL/D
     expect(autoBtn.textContent).toBe('自动');
     expect(webglBtn.textContent).toBe('硬件加速 (WebGL)');
     expect(domBtn.textContent).toBe('兼容模式 (DOM)');
-    expect(autoBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(webglBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(domBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(autoBtn.getAttribute('aria-checked')).toBe('true');
+    expect(webglBtn.getAttribute('aria-checked')).toBe('false');
+    expect(domBtn.getAttribute('aria-checked')).toBe('false');
 
     act(() => domBtn.click());
     expect(useAppStore.getState().terminalRenderer).toBe('dom');
     expect(localStorage.getItem('24hours:terminalRenderer')).toBe('dom');
-    expect(domBtn.getAttribute('aria-pressed')).toBe('true');
-    expect(autoBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(domBtn.getAttribute('aria-checked')).toBe('true');
+    expect(autoBtn.getAttribute('aria-checked')).toBe('false');
 
     act(() => webglBtn.click());
     expect(useAppStore.getState().terminalRenderer).toBe('webgl');
     expect(localStorage.getItem('24hours:terminalRenderer')).toBe('webgl');
-    expect(webglBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(webglBtn.getAttribute('aria-checked')).toBe('true');
 
     // Switch locale to English and confirm labels switch symmetrically
     act(() => useAppStore.setState({ locale: 'en' }));

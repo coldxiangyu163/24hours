@@ -90,15 +90,17 @@ afterEach(async () => {
 describe('terminal status bar', () => {
   it('opens the handoff history and dismisses it from the toggle, Escape, or an outside click', async () => {
     const toggle = byId('toggle-handoff-timeline');
-    const timeline = () => container.querySelector('[data-testid="handoff-timeline"]');
+    // 时间线是 Popover，挂在 body 上
+    const timeline = () => document.querySelector<HTMLElement>('[data-testid="handoff-timeline"]');
     expect(toggle.textContent).toMatch(/Activity\s*\(1\)/);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(timeline()).toBeNull();
 
     await act(() => toggle.click());
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(byId('handoff-timeline').textContent).toContain(handoff.message);
-    expect(byId('handoff-timeline').textContent).toContain(review.name);
+    expect(timeline()?.getAttribute('role')).toBe('dialog');
+    expect(timeline()?.textContent).toContain(handoff.message);
+    expect(timeline()?.textContent).toContain(review.name);
     await act(() => toggle.click());
     expect(timeline()).toBeNull();
     await act(() => toggle.click());
@@ -110,7 +112,7 @@ describe('terminal status bar', () => {
 
     await act(() => toggle.click());
     await act(() => {
-      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
     });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(timeline()).toBeNull();
@@ -532,7 +534,7 @@ describe('terminal status bar', () => {
 
     await act(async () => {
       useAppStore.setState({
-        activeView: 'patrols',
+        activeView: 'settings', settingsTab: 'patrols',
         focusedPaneId: dev.id,
         selectedTaskId: null,
         patrols: [patrol],
@@ -558,7 +560,7 @@ describe('terminal status bar', () => {
 
     // 2. Run row triggered task button opens board + task detail drawer
     await act(async () => {
-      useAppStore.setState({ activeView: 'patrols', selectedTaskId: null });
+      useAppStore.setState({ activeView: 'settings', settingsTab: 'patrols', selectedTaskId: null });
     });
     const runTaskBtn = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-run-task-run-live"]')!;
     expect(runTaskBtn).not.toBeNull();
@@ -574,7 +576,7 @@ describe('terminal status bar', () => {
     // 4. Historical run row woke-pane button jumps to the ORIGINAL handoff.toPaneId (Review A),
     //    even though patrol.targetPaneId was later changed to Advisor
     await act(async () => {
-      useAppStore.setState({ activeView: 'patrols', focusedPaneId: dev.id });
+      useAppStore.setState({ activeView: 'settings', settingsTab: 'patrols', focusedPaneId: dev.id });
     });
     const runPaneBtn = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-run-pane-run-live"]')!;
     expect(runPaneBtn).not.toBeNull();
@@ -584,7 +586,7 @@ describe('terminal status bar', () => {
 
     // 5. Output Inspector for run with triggeredHandoffId also resolves original handoff.toPaneId (Review A)
     await act(async () => {
-      useAppStore.setState({ activeView: 'patrols', selectedTaskId: null, focusedPaneId: dev.id });
+      useAppStore.setState({ activeView: 'settings', settingsTab: 'patrols', selectedTaskId: null, focusedPaneId: dev.id });
     });
     const liveRow = patrolsHost.querySelector<HTMLTableRowElement>('[data-testid="patrol-run-row-run-live"]')!;
     await act(() => liveRow.click());
@@ -599,7 +601,7 @@ describe('terminal status bar', () => {
 
     // Re-open live run inspector to verify open-task action
     await act(async () => {
-      useAppStore.setState({ activeView: 'patrols', selectedTaskId: null });
+      useAppStore.setState({ activeView: 'settings', settingsTab: 'patrols', selectedTaskId: null });
     });
     await act(() => liveRow.click());
     const inspectorOpenTask = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-inspector-open-task"]')!;
@@ -611,7 +613,7 @@ describe('terminal status bar', () => {
     // 6. Opening Output Inspector for run without triggeredHandoffId falls back to patrol.targetPaneId (Advisor)
     //    and renders deleted task badge safely
     await act(async () => {
-      useAppStore.setState({ activeView: 'patrols', focusedPaneId: dev.id });
+      useAppStore.setState({ activeView: 'settings', settingsTab: 'patrols', focusedPaneId: dev.id });
     });
     const deletedRow = patrolsHost.querySelector<HTMLTableRowElement>('[data-testid="patrol-run-row-run-deleted"]')!;
     await act(() => deletedRow.click());
@@ -648,6 +650,12 @@ describe('terminal status bar', () => {
     expect(byId('quick-handoff-bar').classList.contains('border-[var(--border-subtle)]/50')).toBe(true);
     expect(byId('panes-status-bar').classList.contains('min-h-7')).toBe(true);
     expect(byId('panes-status-bar').classList.contains('min-h-[1.375rem]')).toBe(false);
-    expect(byId('panes-status-bar').classList.contains('text-[0.625rem]')).toBe(true);
+    expect(byId('panes-status-bar').dataset.quiet).toBe('true');
+
+    // 时间线展开时状态栏换成非安静样式，关上后回到安静
+    await act(() => byId('toggle-handoff-timeline').click());
+    expect(byId('panes-status-bar').dataset.quiet).toBe('false');
+    await act(() => byId('toggle-handoff-timeline').click());
+    expect(byId('panes-status-bar').dataset.quiet).toBe('true');
   });
 });

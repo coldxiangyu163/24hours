@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, type KeyboardEvent, type MouseEvent } from 'react';
 import { useI18n } from '../../i18n';
 import { createHtmlPreviewDocument, createMarkdownPreview } from '../../utils/workspaceFilePreview';
+import { EmptyState } from '../ui/empty-state';
 
 function scrollToFragment(scroller: HTMLDivElement, fragment: string): void {
   const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
@@ -92,7 +93,7 @@ export function WorkspaceHtmlPreview({ content }: { content: string }) {
     }
   }, [content]);
   if (srcDoc === null) {
-    return <p role="alert" className="px-4 py-3 text-[var(--text-secondary)]">{t('panes.files.previewError')}</p>;
+    return <EmptyState kind="error" role="alert" title={t('panes.files.previewError')} className="flex-1" />;
   }
   return (
     <iframe

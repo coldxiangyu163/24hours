@@ -93,6 +93,32 @@ describe('patrol workflows', () => {
     return act(async () => { button(id).click(); });
   }
 
+  /** 弹窗右上角的关闭键由 DialogHeader 渲染，按名称找 */
+  function inspectorClose() {
+    return host.querySelector<HTMLButtonElement>('[data-testid="patrol-output-modal"] [data-dialog-header] button[aria-label="Close"]')!;
+  }
+
+  function closeInspector() {
+    return act(async () => { inspectorClose().click(); });
+  }
+
+  /** 下拉选择（Select）：点开触发键，再点弹层里 data-value 对应的选项 */
+  async function choose(id: string, value: string) {
+    const trigger = input(id);
+    await act(async () => { trigger.click(); });
+    const option = document.getElementById(trigger.getAttribute('aria-controls') ?? '')
+      ?.querySelector<HTMLElement>(`[role="option"][data-value="${value}"]`);
+    if (!option) throw new Error(`Missing option ${value}`);
+    await act(async () => { option.click(); });
+  }
+
+  /** 运行记录的结果筛选是分段切换，按选项的 data-value 点 */
+  function filterRuns(outcome: string) {
+    return act(async () => {
+      host.querySelector<HTMLButtonElement>(`[data-testid="patrol-runs-outcome-filter"] [data-value="${outcome}"]`)!.click();
+    });
+  }
+
   it('focuses invalid fields and preserves the new patrol draft through workspace updates and a failed save', async () => {
     const create = vi.spyOn(apiClient, 'createPatrol')
       .mockRejectedValueOnce(new Error('Connection interrupted'))
@@ -151,16 +177,13 @@ describe('patrol workflows', () => {
     const update = vi.spyOn(apiClient, 'updatePatrol').mockResolvedValue({ patrol: edited });
     renderPage([issues]);
     await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Edit Issues"]')!.click(); });
-    const mode = host.querySelector<HTMLSelectElement>('#patrol-diff-mode-select')!;
-    expect(mode.value).toBe('snapshot');
-    await act(async () => {
-      mode.value = 'new_lines';
-      mode.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    const mode = input('patrol-diff-mode-select');
+    expect(mode.getAttribute('data-value')).toBe('snapshot');
+    await choose('patrol-diff-mode-select', 'new_lines');
     await click('patrol-cancel-button');
     expect(button('confirm-dialog-cancel').textContent).toBe(translate('en', 'patrols.modal.discardDialog.keepEditing'));
     await click('confirm-dialog-cancel');
-    expect(mode.value).toBe('new_lines');
+    expect(mode.getAttribute('data-value')).toBe('new_lines');
     await click('patrol-submit-button');
     expect(update).toHaveBeenCalledWith(workspace.id, issues.id, expect.objectContaining({ diffMode: 'new_lines' }));
     expect(host.querySelector('[data-testid="patrol-item-issues"]')?.textContent)
@@ -177,9 +200,11 @@ describe('patrol workflows', () => {
     const opener = button('patrol-run-view-old');
     opener.focus();
     await click('patrol-run-view-old');
-    expect(document.activeElement).toBe(button('patrol-output-close'));
+    // 打开后焦点落在右上角的关闭键
+    expect(inspectorClose()).not.toBeNull();
+    expect(document.activeElement).toBe(inspectorClose());
     await act(async () => {
-      button('patrol-output-close').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
     });
     expect(document.activeElement).toBe(button('patrol-output-rerun'));
     await click('patrol-output-rerun');
@@ -223,16 +248,16 @@ describe('patrol workflows', () => {
     await click('patrol-run-view-success');
     expect(host.querySelector('[role="dialog"]')?.textContent).toContain('HTTP 200');
     expect(button('patrol-output-copy').disabled).toBe(true);
-    await click('patrol-output-close');
-    await click('patrol-runs-filter-error');
+    await closeInspector();
+    await filterRuns('error');
     expect(host.querySelectorAll('tbody tr')).toHaveLength(1);
     expect(host.querySelector('tbody')?.textContent).toContain('HTTP 503');
     expect(host.querySelector('tbody')?.textContent).toContain('Original wake target unavailable');
     expect(host.querySelector('[data-testid="patrol-run-pane-error"]')).toBeNull();
     await click('patrol-run-view-error');
     expect(host.querySelector('[data-testid="patrol-inspector-jump-pane"]')).toBeNull();
-    await click('patrol-output-close');
-    await click('patrol-runs-filter-skipped');
+    await closeInspector();
+    await filterRuns('skipped');
     expect(host.querySelectorAll('tbody tr')).toHaveLength(1);
     await click('patrol-run-view-busy');
     expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Reason for skipping');
@@ -253,15 +278,15 @@ describe('patrol workflows', () => {
     await click('patrol-toggle-health');
     expect(button('patrol-toggle-health').getAttribute('aria-checked')).toBe('false');
     await click('patrol-delete-health');
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('permanently deletes its run history');
+    expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain('permanently deletes its run history');
     await click('confirm-dialog-cancel');
     expect(remove).not.toHaveBeenCalled();
     await click('patrol-delete-health');
     await click('confirm-dialog-confirm');
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('Delete denied');
+    expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain('Delete denied');
     expect(host.querySelector('[data-testid="patrol-run-row-health-log"]')).not.toBeNull();
     await click('confirm-dialog-confirm');
-    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(host.querySelector('[role="dialog"], [role="alertdialog"]')).toBeNull();
     expect(host.querySelector('[data-testid="patrol-run-row-health-log"]')).toBeNull();
     expect(host.querySelector('[data-testid="patrol-run-row-issues-log"]')).not.toBeNull();
     expect(document.activeElement).toBe(button('new-patrol-button'));

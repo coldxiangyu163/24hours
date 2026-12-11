@@ -48,7 +48,8 @@ import {
 import { CommandPalette } from '../src/components/layout/CommandPalette';
 import { PatrolsView } from '../src/components/patrols/PatrolsView';
 import { apiClient } from '../src/api/client';
-import { DEFAULT_TERMINAL_FONT_SIZE, useAppStore } from '../src/store/appStore';
+import { useAppStore } from '../src/store/appStore';
+import { DEFAULT_UI_FONT_SIZE } from '../src/utils/uiFontSize';
 
 function makeWorkspace(overrides?: Partial<WorkspaceConfig>): WorkspaceConfig {
   return {
@@ -187,7 +188,8 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
       locale: 'en',
       theme: 'dark',
       settingsTab: 'general',
-      terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
+      terminalFontSize: DEFAULT_UI_FONT_SIZE,
+      terminalFontSizeFollowsUi: true,
       activeWorkspace: makeWorkspace(),
       adapters: [
         {
@@ -253,7 +255,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(generalHtml).not.toContain('data-testid="settings-tab-daemon"');
     expect(generalHtml).toContain('data-testid="settings-tab-squad"');
     expect(generalHtml).toContain('data-testid="settings-tab-policy"');
-    expect(generalHtml).toContain('data-testid="settings-workspace-patrols"');
+    expect(generalHtml).toContain('data-testid="settings-tab-patrols"');
     expect(generalHtml).toContain('data-testid="settings-tab-mobile-general"');
     expect(generalHtml).toContain('data-testid="settings-tab-mobile-workspaces"');
     expect(generalHtml).toContain('data-testid="settings-mobile-tools-toggle"');
@@ -343,16 +345,14 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
 
   it('renders localized SettingsView navigation and GeneralSection controls in en and zh-CN', () => {
     // English
-    useAppStore.setState({ locale: 'en', theme: 'light', terminalFontSize: 15 });
+    useAppStore.setState({ locale: 'en', theme: 'light', terminalFontSize: 15, terminalFontSizeFollowsUi: false });
     const enHtml = renderToStaticMarkup(createElement(GeneralSection));
     expect(enHtml).toContain('data-testid="general-section"');
     expect(enHtml).toContain('Appearance &amp; Language');
-    expect(enHtml).toContain('data-testid="locale-switch-zh"');
-    expect(enHtml).toContain('data-testid="locale-switch-en"');
+    expect(enHtml).toMatch(/data-testid="locale-switch"[^>]*>.*data-value="zh-CN".*data-value="en"/);
     expect(enHtml).toContain('data-testid="theme-switch-dark"');
     expect(enHtml).toContain('data-testid="theme-switch-light"');
-    expect(enHtml).toContain('data-testid="font-size-decrease"');
-    expect(enHtml).toContain('data-testid="font-size-increase"');
+    expect(enHtml).toMatch(/data-testid="font-size".*data-step="decrement".*data-step="increment"/);
     expect(enHtml).toContain('15px');
     expect(enHtml).toContain('data-testid="font-size-reset"');
     expect(enHtml).toContain(`24hours v${APP_VERSION}`);
@@ -363,7 +363,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
     expect(enHtml).toContain('aria-expanded="false"');
     expect(enHtml).toContain('data-testid="general-advanced-summary"');
     expect(enHtml).toContain('Drawing: Auto');
-    expect(enHtml).not.toContain('data-testid="terminal-renderer-auto"');
+    expect(enHtml).not.toContain('data-testid="terminal-renderer"');
     // Web mode omits tray toggles
     expect(enHtml).not.toContain('data-testid="tray-close-toggle"');
     expect(enHtml).not.toContain('data-testid="tray-suspend-toggle"');
@@ -385,7 +385,7 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
       configurable: true,
       writable: true,
     });
-    useAppStore.setState({ locale: 'zh-CN', theme: 'dark', terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE });
+    useAppStore.setState({ locale: 'zh-CN', theme: 'dark', terminalFontSize: DEFAULT_UI_FONT_SIZE, terminalFontSizeFollowsUi: true });
 
     const zhSettingsHtml = renderToStaticMarkup(
       createElement(SettingsView, { activeTabOverride: 'general' }),
@@ -534,7 +534,8 @@ describe('SettingsView discrete tab switching, GeneralSection, and GuardrailsSec
       createElement(AdaptersSection, { initialExpandedIds: ['claude'] }),
     );
     expect(html).toContain('>~/.local/bin/claude<');
-    expect(html).toContain('title="点击复制：/home/dev/.local/bin/claude"');
+    // 复制键只放图标：名称在 aria-label，说明在 Tooltip 里
+    expect(html).toContain('aria-label="点击复制：/home/dev/.local/bin/claude"');
   });
 
   it('localizes DaemonConnectionSection wsStatus and renders consistent 3-card headings', () => {

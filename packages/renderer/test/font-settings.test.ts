@@ -228,6 +228,15 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     const termTrigger = host.querySelector<HTMLButtonElement>('[data-testid="terminal-font-trigger"]')!;
     expect(uiTrigger).not.toBeNull();
     expect(termTrigger).not.toBeNull();
+    // 这一行的可见标签和说明接到字体选择器上；字号控件有自己的名称，不接这一行的说明
+    const uiRow = host.querySelector<HTMLElement>('[data-testid="ui-font-row"]')!;
+    expect(uiRow.querySelector('label')?.getAttribute('for')).toBe(uiTrigger.id);
+    const uiHintId = uiRow.querySelector('p[data-tone="neutral"]')?.id;
+    expect(uiHintId).toBeTruthy();
+    expect(uiTrigger.getAttribute('aria-describedby')).toContain(uiHintId);
+    for (const control of uiRow.querySelectorAll('[role="radiogroup"], [role="group"]')) {
+      expect(control.getAttribute('aria-describedby') ?? '').not.toContain(uiHintId);
+    }
     expect(host.querySelector('[data-testid="ui-font-value"]')?.textContent).toBe('Geist');
     expect(host.querySelector('[data-testid="terminal-font-value"]')?.textContent).toBe(
       'JetBrains Mono',
@@ -326,16 +335,17 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     const search = document.body.querySelector<HTMLInputElement>('[data-testid="ui-font-search"]')!;
     expect(document.activeElement).toBe(search);
 
-    const firstActive = popover.querySelector<HTMLElement>('[role="option"][data-active="true"]')!;
-    expect(firstActive.className).toContain('forced-colors:outline');
-    expect(firstActive.className).toContain('forced-colors:outline-[Highlight]');
+    // 高亮（含高对比度模式的外框）由 ListboxOption 统一，按 data-highlighted 断言
+    const firstActive = popover.querySelector<HTMLElement>('[role="option"][data-highlighted="true"]')!;
+    expect(firstActive).not.toBeNull();
+    expect(search.getAttribute('aria-activedescendant')).toBe(firstActive.id);
 
     act(() => {
       search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     });
-    const nextActive = popover.querySelector<HTMLElement>('[role="option"][data-active="true"]')!;
+    const nextActive = popover.querySelector<HTMLElement>('[role="option"][data-highlighted="true"]')!;
     expect(nextActive.dataset.fontValue).toBe('Inter');
-    expect(nextActive.className).toContain('forced-colors:outline-[Highlight]');
+    expect(search.getAttribute('aria-activedescendant')).toBe(nextActive.id);
 
     // Forward Tab synchronously focuses trigger without preventDefault so native Tab order continues cleanly
     const tabEvent = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
@@ -370,9 +380,10 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     useAppStore.setState({
       locale: 'zh-CN',
       uiFontFamily: 'Inter',
-      uiFontSize: 15,
+      uiFontSize: 16,
       terminalFontFamily: 'Geist Mono',
       terminalFontSize: 16,
+      terminalFontSizeFollowsUi: false,
     });
 
     act(() => root.render(createElement(GeneralSection)));
@@ -394,13 +405,13 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     expect(host.textContent).not.toContain('AaBb');
     expect(host.textContent).not.toContain('01=>');
 
-    // Paired rows contain both font picker + font-size stepper and accurate default hints
+    // Paired rows: interface font picker + size levels, terminal font picker + stepper (set apart here)
     const uiRow = host.querySelector<HTMLElement>('[data-testid="ui-font-row"]')!;
     const termRow = host.querySelector<HTMLElement>('[data-testid="terminal-font-row"]')!;
-    expect(uiRow.textContent).toContain('Geist · 12px');
-    expect(termRow.textContent).toContain('JetBrains Mono · 14px');
-    expect(uiRow.querySelector('[data-testid="ui-font-size-value"]')?.textContent).toBe('15px');
-    expect(termRow.querySelector('[data-testid="font-size-value"]')?.textContent).toBe('16px');
+    expect(uiRow.textContent).toContain('Geist · 13px');
+    expect(termRow.textContent).toContain('默认 JetBrains Mono；字号已单独设置');
+    expect(uiRow.querySelector('[data-testid="ui-font-size-levels"] [data-value="16"]')?.getAttribute('aria-checked')).toBe('true');
+    expect(termRow.querySelector('[data-testid="font-size"] output')?.textContent).toBe('16px');
 
     // WYSIWYG inline font-family on triggers
     const uiValueEl = host.querySelector<HTMLElement>('[data-testid="ui-font-value"]')!;
@@ -415,12 +426,12 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     const uiSizeReset = host.querySelector<HTMLButtonElement>('[data-testid="ui-font-size-reset"]')!;
     const termFontReset = host.querySelector<HTMLButtonElement>('[data-testid="terminal-font-reset"]')!;
     const termSizeReset = host.querySelector<HTMLButtonElement>('[data-testid="font-size-reset"]')!;
-    expect(uiTrigger.className).toContain('h-8');
-    expect(termTrigger.className).toContain('h-8');
+    expect(uiTrigger.dataset.size).toBe('lg');
+    expect(termTrigger.dataset.size).toBe('lg');
     expect(uiFontReset.textContent).toBe('重置字体');
     expect(uiSizeReset.textContent).toBe('重置字号');
     expect(termFontReset.textContent).toBe('重置字体');
-    expect(termSizeReset.textContent).toBe('重置字号');
+    expect(termSizeReset.textContent).toBe('跟随界面');
     expect(
       Boolean(uiFontReset.compareDocumentPosition(uiTrigger) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
@@ -445,7 +456,7 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     expect(popover.textContent).not.toContain('01=>');
     expect(popover.textContent).not.toContain('AaBb');
     const jbOpt = popover.querySelector<HTMLElement>('[data-font-value="JetBrains Mono"]')!;
-    const jbSpan = jbOpt.querySelector('span')!;
+    const jbSpan = jbOpt.querySelector<HTMLElement>('[data-font-preview]')!;
     expect(jbSpan.style.fontFamily).toContain('JetBrains Mono');
 
     const termSearch = document.body.querySelector<HTMLInputElement>('[data-testid="terminal-font-search"]')!;
@@ -455,14 +466,14 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
       termSearch.dispatchEvent(new Event('input', { bubbles: true }));
     });
     const customOpt = document.body.querySelector<HTMLElement>('[data-testid="terminal-font-use-custom"]')!;
-    expect(customOpt.querySelector('span')!.style.fontFamily).toBe('');
+    expect(customOpt.querySelector<HTMLElement>('[data-font-preview]')!.style.fontFamily).toBe('');
     act(() => termSearch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
 
     // Verify symmetric English labels & resets
     act(() => useAppStore.setState({ locale: 'en' }));
     expect(typographySection.textContent).toContain('Typography');
-    expect(uiRow.textContent).toContain('Default: Geist · 12px.');
-    expect(termRow.textContent).toContain('Default: JetBrains Mono · 14px.');
+    expect(uiRow.textContent).toContain('Default: Geist · 13px;');
+    expect(termRow.textContent).toContain('Default: JetBrains Mono; the size is set apart');
     expect(host.querySelector('[data-testid="ui-font-reset"]')?.textContent).toBe('Reset font');
     expect(host.querySelector('[data-testid="ui-font-size-reset"]')?.textContent).toBe('Reset size');
   });
@@ -609,29 +620,31 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     act(() => root.render(createElement(GeneralSection)));
 
     // Defaults show no reset buttons
-    expect(host.querySelector('[data-testid="terminal-line-height-value"]')?.textContent).toBe('1.00');
+    const lineHeightValue = () => host.querySelector('[data-testid="terminal-line-height"] output')?.textContent;
+    expect(lineHeightValue()).toBe('1.00');
     expect(host.querySelector('[data-testid="terminal-line-height-reset"]')).toBeNull();
     expect(host.querySelector('[data-testid="terminal-font-weight-reset"]')).toBeNull();
     expect(host.querySelector('[data-testid="terminal-min-contrast-reset"]')).toBeNull();
 
-    // Stepper & segmented buttons use forced-colors-safe .focus-ring-inset without focus-visible:outline-none
-    const lhDec = host.querySelector<HTMLButtonElement>('[data-testid="terminal-line-height-decrease"]')!;
-    const lhInc = host.querySelector<HTMLButtonElement>('[data-testid="terminal-line-height-increase"]')!;
-    const fwBtn = host.querySelector<HTMLButtonElement>('[data-testid="terminal-font-weight-600"]')!;
-    const mcBtn = host.querySelector<HTMLButtonElement>('[data-testid="terminal-min-contrast-7"]')!;
-    for (const btn of [lhDec, lhInc, fwBtn, mcBtn]) {
-      expect(btn.className).toContain('focus-ring-inset');
-      expect(btn.className).not.toContain('focus-visible:outline-none');
-    }
+    // 行高是 Stepper，字重和最低对比度是 SegmentedControl；焦点框由组件统一负责
+    const lineHeight = host.querySelector<HTMLElement>('[data-testid="terminal-line-height"]')!;
+    expect(lineHeight.getAttribute('role')).toBe('group');
+    const lhDec = lineHeight.querySelector<HTMLButtonElement>('[data-step="decrement"]')!;
+    const lhInc = lineHeight.querySelector<HTMLButtonElement>('[data-step="increment"]')!;
+    const fwBtn = host.querySelector<HTMLButtonElement>('[data-testid="terminal-font-weight"] [role="radio"][data-value="600"]')!;
+    const mcBtn = host.querySelector<HTMLButtonElement>('[data-testid="terminal-min-contrast"] [role="radio"][data-value="7"]')!;
+    for (const btn of [lhDec, lhInc, fwBtn, mcBtn]) expect(btn).not.toBeNull();
+    expect(fwBtn.getAttribute('aria-checked')).toBe('false');
+    expect(mcBtn.getAttribute('aria-checked')).toBe('false');
 
     // Adjust line height twice (+0.05 -> 1.05 -> 1.10); narrow-viewport reset wrapper wraps below (w-full)
     act(() => lhInc.click());
     expect(useAppStore.getState().terminalLineHeight).toBe(1.05);
     expect(localStorage.getItem(TERMINAL_LINE_HEIGHT_STORAGE_KEY)).toBe('1.05');
-    expect(host.querySelector('[data-testid="terminal-line-height-value"]')?.textContent).toBe('1.05');
+    expect(lineHeightValue()).toBe('1.05');
     act(() => lhInc.click());
     expect(useAppStore.getState().terminalLineHeight).toBe(1.1);
-    expect(host.querySelector('[data-testid="terminal-line-height-value"]')?.textContent).toBe('1.10');
+    expect(lineHeightValue()).toBe('1.10');
 
     const lhResets = host.querySelector<HTMLElement>('[data-testid="terminal-line-height-resets"]')!;
     const lhReset = host.querySelector<HTMLButtonElement>('[data-testid="terminal-line-height-reset"]')!;
@@ -640,15 +653,16 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     expect(lhResets.className).toContain('w-full');
     expect(lhResets.className).toContain('@[40rem]:order-1');
     expect(lhResets.className).toContain('@[40rem]:w-auto');
-    expect(lhReset.className).toContain('focus-ring');
-    expect(lhReset.className).not.toContain('focus-visible:outline-none');
+    expect(lhReset.dataset.variant).toBe('secondary');
     act(() => lhReset.click());
     expect(useAppStore.getState().terminalLineHeight).toBe(1.0);
     expect(host.querySelector('[data-testid="terminal-line-height-reset"]')).toBeNull();
+    expect(document.activeElement).toBe(lhDec);
 
     // Select explicit fontWeight 600 -> narrow-safe reset wrapper + .focus-ring, resets cleanly to 'auto'
     act(() => fwBtn.click());
     expect(useAppStore.getState().terminalFontWeight).toBe(600);
+    expect(fwBtn.getAttribute('aria-checked')).toBe('true');
     expect(localStorage.getItem(TERMINAL_FONT_WEIGHT_STORAGE_KEY)).toBe('600');
     const fwResets = host.querySelector<HTMLElement>('[data-testid="terminal-font-weight-resets"]')!;
     const fwReset = host.querySelector<HTMLButtonElement>('[data-testid="terminal-font-weight-reset"]')!;
@@ -656,11 +670,11 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     expect(fwResets.className).toContain('w-full');
     expect(fwResets.className).toContain('@[40rem]:order-1');
     expect(fwResets.className).toContain('@[40rem]:w-auto');
-    expect(fwReset.className).toContain('focus-ring');
-    expect(fwReset.className).not.toContain('focus-visible:outline-none');
+    expect(fwReset.dataset.variant).toBe('secondary');
     act(() => fwReset.click());
     expect(useAppStore.getState().terminalFontWeight).toBe('auto');
     expect(host.querySelector('[data-testid="terminal-font-weight-reset"]')).toBeNull();
+    expect(document.activeElement?.getAttribute('data-value')).toBe('auto');
 
     // Select minimumContrastRatio 7 -> narrow-safe reset wrapper + .focus-ring, resets cleanly to 1
     act(() => mcBtn.click());
@@ -672,10 +686,10 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     expect(mcResets.className).toContain('w-full');
     expect(mcResets.className).toContain('@[40rem]:order-1');
     expect(mcResets.className).toContain('@[40rem]:w-auto');
-    expect(mcReset.className).toContain('focus-ring');
-    expect(mcReset.className).not.toContain('focus-visible:outline-none');
+    expect(mcReset.dataset.variant).toBe('secondary');
     act(() => mcReset.click());
     expect(useAppStore.getState().terminalMinContrast).toBe(1);
+    expect(document.activeElement?.getAttribute('data-value')).toBe('1');
     expect(host.querySelector('[data-testid="terminal-min-contrast-reset"]')).toBeNull();
   });
 

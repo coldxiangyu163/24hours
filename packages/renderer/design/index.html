@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN" class="dark" data-theme="dark" data-page="design">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>组件规范 · 24hours</title>
+    <style>
+      /* 主应用自己管滚动，index.css 把 html、body、#root 都设成 overflow: hidden。
+         规范页是长文档，交给浏览器整页滚动；否则目录锚点会去滚这几层，整页上移后滚不回来。 */
+      html[data-page='design'],
+      html[data-page='design'] body,
+      html[data-page='design'] #root {
+        height: auto;
+        overflow: visible;
+      }
+      html[data-page='design'] {
+        overflow-y: auto;
+      }
+    </style>
+  </head>
+  <body class="antialiased">
+    <!-- 只在开发服务器里打开（/design/）；构建只打包根目录的 index.html，规范页不进产物 -->
+    <div id="root"></div>
+    <script type="module" src="/src/design/preview.tsx"></script>
+  </body>
+</html>

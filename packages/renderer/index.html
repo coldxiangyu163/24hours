@@ -35,18 +35,29 @@
           }
         } catch (e) {}
       })();
+      // 挂载前恢复界面字号，避免首帧闪动；档位、换算与 src/utils/uiFontSize.ts、storagePrefs.ts 保持一致。
+      // 旧键（按 字号 ÷ 12 缩放）只在这里换算显示，写新键、删旧键由 storagePrefs 负责。
       (function () {
-        var size = 12;
-        try {
-          var saved = (localStorage.getItem('24hours:uiFontSize') || '').trim();
-          if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(saved)) {
-            var value = Number(saved);
-            if (Number.isFinite(value)) size = Math.max(11, Math.min(18, Math.round(value)));
+        var sizes = [12, 13, 14, 16, 18];
+        var design = 13;
+        var numeric = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+        var nearest = function (value) {
+          var best = sizes[0];
+          for (var i = 0; i < sizes.length; i++) {
+            if (Math.abs(sizes[i] - value) < Math.abs(best - value)) best = sizes[i];
           }
+          return best;
+        };
+        var size = design;
+        try {
+          var saved = (localStorage.getItem('24hours:uiFontSize:v2') || '').trim();
+          var legacy = (localStorage.getItem('24hours:uiFontSize') || '').trim();
+          if (numeric.test(saved)) size = nearest(Number(saved));
+          else if (numeric.test(legacy)) size = nearest((Number(legacy) / 12) * design);
         } catch (e) {}
         var root = document.documentElement;
         root.dataset.uiFontSize = String(size);
-        root.style.setProperty('--ui-font-scale', String(size / 12));
+        root.style.setProperty('--ui-font-scale', String(size / design));
       })();
       (function () {
         var platform =

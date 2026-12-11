@@ -13,9 +13,6 @@ export const PANES_EN = {
   'panes.tabs.ariaLabel': 'Pane tab groups',
   'panes.tabs.default': 'Default',
   'panes.exitFocus': 'Exit Focus',
-  'panes.font.decreaseTitle': 'Decrease terminal font size (Cmd/Ctrl+-)',
-  'panes.font.resetTitle': 'Reset terminal font size to 14px (Cmd/Ctrl+0)',
-  'panes.font.increaseTitle': 'Increase terminal font size (Cmd/Ctrl+=)',
   'panes.startAll': 'Start All',
   'panes.stopAll': 'Stop All',
   'panes.squad': 'Squad',
@@ -69,7 +66,7 @@ export const PANES_EN = {
   'panes.card.pending.stop': 'Stopping…',
   'panes.card.pending.restart': 'Restarting…',
   'panes.card.pending.interrupt': 'Interrupting…',
-  'panes.card.searchTitle': 'Search terminal (Cmd/Ctrl+F)',
+  'panes.card.searchTitle': 'Search terminal ({shortcut})',
   'panes.card.restoreTitle': 'Restore layout',
   'panes.card.maximizeTitle': 'Maximize pane',
   'panes.card.paneStopped': 'Pane stopped',
@@ -92,7 +89,7 @@ export const PANES_EN = {
   'panes.tab.unseenDoneTitle': 'Has unseen completed pane',
 
   // TerminalView — Search bar & scroll overlay
-  'panes.terminal.searchPlaceholder': 'Search terminal...',
+  'panes.terminal.searchPlaceholder': 'Search terminal…',
   'panes.terminal.matchCountTitle': 'Matches: {label}',
   'panes.terminal.caseSensitiveTitle': 'Toggle case sensitivity',
   'panes.terminal.prevMatchTitle': 'Previous match (Shift+Enter)',
@@ -106,7 +103,6 @@ export const PANES_EN = {
   'panes.handoff.activity': 'Activity',
   'panes.handoff.activityTitle': 'Activity',
   'panes.handoff.activityToggleTitle': 'View live handoff activity',
-  'panes.handoff.closeActivityTitle': 'Close activity (Esc)',
   'panes.handoff.activityEmpty':
     'No pane handoffs yet. Messages sent via UI or `24h handoff` appear live here.',
   'panes.handoff.showingCount': 'Showing {shown} of {total}',
@@ -131,7 +127,6 @@ export const PANES_EN = {
   'panes.changes.tabTaskGate': 'Local Merge',
   'panes.changes.refreshTitle': 'Refresh Git changes',
   'panes.changes.closeTitle': 'Close companion drawer',
-  'panes.changes.resizeHandleTitle': 'Drag to resize companion drawer · Double-click to reset',
   'panes.changes.loading': 'Inspecting workspace changes…',
   'panes.changes.loadError': 'Unable to inspect Git changes.',
   'panes.changes.cleanTitle': 'Working tree is clean',

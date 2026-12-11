@@ -68,6 +68,17 @@ describe('WorkspaceFilesPanel', () => {
     await act(async () => get(id, path).click());
   }
 
+  /** 预览 / 源码是一组 SegmentedControl，选项按 data-value 取 */
+  function viewMode(value: 'preview' | 'source') {
+    const option = get('workspace-file-view-mode').querySelector<HTMLButtonElement>(`[role="radio"][data-value="${value}"]`);
+    if (!option) throw new Error(`Missing view mode ${value}`);
+    return option;
+  }
+
+  async function clickViewMode(value: 'preview' | 'source') {
+    await act(async () => viewMode(value).click());
+  }
+
   async function filter(value: string) {
     const input = get<HTMLInputElement>('workspace-files-filter');
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
@@ -105,9 +116,10 @@ describe('WorkspaceFilesPanel', () => {
     const filterInput = get<HTMLInputElement>('workspace-files-filter');
     const hintId = filterInput.getAttribute('aria-describedby')!;
     expect(document.getElementById(hintId)?.classList.contains('sr-only')).toBe(true);
-    const srcChevron = get(entryId, 'src').querySelector('[data-testid="workspace-files-chevron"]')!;
-    expect(srcChevron.getAttribute('class')).toContain('transition-[rotate,transform,color]');
-    expect(srcChevron.getAttribute('class')).toContain('rotate-0');
+    // 箭头与缩进由 TreeItem 统一，按角色、层级和展开状态断言
+    expect(get(entryId, 'src').getAttribute('role')).toBe('treeitem');
+    expect(get(entryId, 'src').getAttribute('aria-level')).toBe('1');
+    expect(get(entryId, 'src').closest('[role="tree"]')).not.toBeNull();
     expect(get(entryId, 'README.md').querySelector('[data-testid="workspace-file-entry-size"]')?.textContent).toBe('1.5 KB');
     expect(list).toHaveBeenCalledExactlyOnceWith('work', {
       path: '', paneId: 'dev', maxEntries: 250, signal: expect.any(AbortSignal),
@@ -121,8 +133,7 @@ describe('WorkspaceFilesPanel', () => {
 
     await click(entryId, 'src');
     expect(get(entryId, 'src').getAttribute('aria-expanded')).toBe('true');
-    expect(srcChevron.getAttribute('class')).toContain('rotate-90');
-    expect(host.querySelector('[data-testid="workspace-files-indent-guide"]')).not.toBeNull();
+    expect(get(entryId, 'src/nested').getAttribute('aria-level')).toBe('2');
     expect(get(entryId, 'src/hello.ts').textContent).toBe('hello.ts');
     expect(get(entryId, 'src/nested').getAttribute('aria-expanded')).toBe('false');
     expect(list.mock.calls.map(([, query]) => query?.path)).toEqual(['', 'src']);
@@ -140,6 +151,41 @@ describe('WorkspaceFilesPanel', () => {
     await click(entryId, 'src/nested');
     expect(get(entryId, 'src/nested/later.ts').textContent).toBe('later.ts');
     expect(list.mock.calls.map(([, query]) => query?.path)).toEqual(['', 'src', 'src/nested']);
+  });
+
+  it('moves through the tree with arrow keys and keeps a single Tab stop', async () => {
+    list.mockResolvedValueOnce(listing('', [entry('src', 'directory'), entry('README.md')]))
+      .mockResolvedValueOnce(listing('src', [entry('src/hello.ts')]));
+    await render();
+    const press = async (key: string) => {
+      await act(async () => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      });
+    };
+    const tabStops = () =>
+      [...host.querySelectorAll('[role="treeitem"][tabindex="0"]')].map((item) => item.getAttribute('data-path'));
+    expect(tabStops()).toEqual(['src']);
+
+    await act(async () => get(entryId, 'src').focus());
+    await press('ArrowRight');
+    expect(get(entryId, 'src').getAttribute('aria-expanded')).toBe('true');
+    await press('ArrowRight');
+    expect(document.activeElement).toBe(get(entryId, 'src/hello.ts'));
+    expect(tabStops()).toEqual(['src/hello.ts']);
+    await press('ArrowDown');
+    expect(document.activeElement).toBe(get(entryId, 'README.md'));
+    await press('Home');
+    expect(document.activeElement).toBe(get(entryId, 'src'));
+    await press('End');
+    expect(document.activeElement).toBe(get(entryId, 'README.md'));
+    await press('ArrowUp');
+    expect(document.activeElement).toBe(get(entryId, 'src/hello.ts'));
+    await press('ArrowLeft');
+    expect(document.activeElement).toBe(get(entryId, 'src'));
+    await press('ArrowLeft');
+    expect(get(entryId, 'src').getAttribute('aria-expanded')).toBe('false');
+    expect(query(entryId, 'src/hello.ts')).toBeNull();
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('lists colliding display names as unavailable while opening only the exact queryable name', async () => {
@@ -207,7 +253,7 @@ describe('WorkspaceFilesPanel', () => {
       expect(currentName.title).toBe(path);
       expect(get('workspace-file-viewer').querySelector('em')).toBeNull();
       expect(get('workspace-file-code-text').textContent).toBe(content);
-      expect(query('workspace-file-show-preview')).toBeNull();
+      expect(query('workspace-file-view-mode')).toBeNull();
       expect(get('workspace-file-line-numbers').textContent).toBe('1\n2');
       expect(get('workspace-file-metadata').textContent).toContain('2 lines shown');
       expect(get('workspace-file-metadata').textContent).toContain(`${Buffer.byteLength(content)} B`);
@@ -225,18 +271,18 @@ describe('WorkspaceFilesPanel', () => {
 
       await click('workspace-file-back');
       expect(query('workspace-file-viewer')).toBeNull();
-      expect(get(entryId, path).getAttribute('aria-current')).toBe('true');
+      expect(get(entryId, path).getAttribute('aria-selected')).toBe('true');
       expect(document.activeElement).toBe(get(entryId, path));
       expect(get(entryId, 'src/nested').getAttribute('aria-expanded')).toBe('true');
       expect(get(entryId, 'other').getAttribute('aria-expanded')).toBe('false');
       await click(entryId, path);
       await click(crumbId, 'src/nested');
-      expect(get(entryId, 'src/nested').getAttribute('aria-current')).toBe('true');
+      expect(get(entryId, 'src/nested').getAttribute('aria-selected')).toBe('true');
       expect(document.activeElement).toBe(get(entryId, 'src/nested'));
       await click(entryId, path);
       expect(get(crumbId, '').textContent).toBe('sample-repo');
       await click(crumbId, '');
-      expect(get(entryId, path).hasAttribute('aria-current')).toBe(false);
+      expect(get(entryId, path).getAttribute('aria-selected')).toBe('false');
       expect(document.activeElement).toBe(get('workspace-files-filter'));
       expect(list).toHaveBeenCalledTimes(3);
     } finally {
@@ -260,7 +306,7 @@ describe('WorkspaceFilesPanel', () => {
     try {
       await render();
       await click(entryId, path);
-      expect(get('workspace-file-show-preview').getAttribute('aria-pressed')).toBe('true');
+      expect(viewMode('preview').getAttribute('aria-checked')).toBe('true');
       expect(get('workspace-file-markdown-preview').querySelector('h1')?.textContent).toBe('Original');
       expect(query('workspace-file-wrap')).toBeNull();
       expect(get('workspace-file-metadata').textContent).toContain('3 lines shown');
@@ -268,22 +314,22 @@ describe('WorkspaceFilesPanel', () => {
       await click('workspace-file-copy-content');
       expect(writeText.mock.calls).toEqual([[path], [markup]]);
 
-      await click('workspace-file-show-source');
+      await clickViewMode('source');
       expect(get('workspace-file-code-text').textContent).toBe(markup);
-      expect(get('workspace-file-show-source').getAttribute('aria-pressed')).toBe('true');
+      expect(viewMode('source').getAttribute('aria-checked')).toBe('true');
       await click('workspace-file-wrap');
       await click('workspace-file-refresh');
       expect(get('workspace-file-code').querySelector('[data-line-number="1"] + code')?.textContent).toBe('# Refreshed');
       expect(get('workspace-file-code').querySelector('[data-line-number="3"] + code')?.textContent).toBe('**New text**');
-      expect(get('workspace-file-show-source').getAttribute('aria-pressed')).toBe('true');
+      expect(viewMode('source').getAttribute('aria-checked')).toBe('true');
       expect(get('workspace-file-code').getAttribute('data-wrap')).toBe('true');
-      await click('workspace-file-show-preview');
+      await clickViewMode('preview');
       expect(get('workspace-file-markdown-preview').querySelector('h1')?.textContent).toBe('Refreshed');
       expect(query('workspace-file-wrap')).toBeNull();
 
-      await click('workspace-file-show-source');
+      await clickViewMode('source');
       await render({ ...panel, initialFileOpen: { path: 'page.HtM', seq: 1 } });
-      expect(get('workspace-file-show-preview').getAttribute('aria-pressed')).toBe('true');
+      expect(viewMode('preview').getAttribute('aria-checked')).toBe('true');
       const frame = get<HTMLIFrameElement>('workspace-file-html-preview');
       expect(frame.getAttribute('sandbox')).toBe('');
       expect(frame.getAttribute('srcdoc')).toContain('Other page');
@@ -291,10 +337,10 @@ describe('WorkspaceFilesPanel', () => {
       expect(query('workspace-file-code')).toBeNull();
       expect(query('workspace-file-wrap')).toBeNull();
       await act(async () => useAppStore.setState({ locale: 'zh-CN' }));
-      expect(get('workspace-file-show-preview').textContent).toBe('预览');
-      expect(get('workspace-file-show-source').textContent).toBe('源码');
+      expect(viewMode('preview').textContent).toBe('预览');
+      expect(viewMode('source').textContent).toBe('源码');
       expect(frame.title).toBe('HTML 预览');
-      await click('workspace-file-show-source');
+      await clickViewMode('source');
       expect(get('workspace-file-code-text').textContent).toBe(html);
     } finally {
       if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
@@ -380,8 +426,8 @@ describe('WorkspaceFilesPanel', () => {
       await click('workspace-file-refresh');
       expect(get('workspace-file-markdown-preview').querySelector('h2')?.textContent).toBe('Remote hosted Web UI (opt-in)');
       expect(scrollTo).toHaveBeenCalledTimes(expectedScrolls);
-      await click('workspace-file-show-source');
-      await click('workspace-file-show-preview');
+      await clickViewMode('source');
+      await clickViewMode('preview');
       expect(scrollTo).toHaveBeenCalledTimes(expectedScrolls);
       await click('workspace-file-back');
       await click(entryId, target);
@@ -412,11 +458,11 @@ describe('WorkspaceFilesPanel', () => {
     expect(read.mock.calls[1]?.[1]?.offsetBytes).toBe(firstBytes);
     expect(query('workspace-file-truncated')).toBeNull();
     expect(renderedContent()).toContain('Last');
-    expect(get('workspace-file-show-preview').getAttribute('aria-pressed')).toBe('true');
+    expect(viewMode('preview').getAttribute('aria-checked')).toBe('true');
     await click('workspace-file-refresh');
     expect(renderedContent()).toContain('Last');
-    expect(get('workspace-file-show-preview').getAttribute('aria-pressed')).toBe('true');
-    await click('workspace-file-show-source');
+    expect(viewMode('preview').getAttribute('aria-checked')).toBe('true');
+    await clickViewMode('source');
     expect(get('workspace-file-code-text').textContent).toBe(first + rest);
   });
 
@@ -497,7 +543,7 @@ describe('WorkspaceFilesPanel', () => {
     await click('workspace-file-retry');
     expect(get('workspace-file-code-text').textContent).toBe('available after retry');
     await click('workspace-file-back');
-    expect(get(entryId, 'link').getAttribute('aria-current')).toBe('true');
+    expect(get(entryId, 'link').getAttribute('aria-selected')).toBe('true');
   });
 
   it('expands an internal directory symlink after the file API identifies it', async () => {
@@ -510,7 +556,7 @@ describe('WorkspaceFilesPanel', () => {
     expect(list.mock.calls.map(([, query]) => query?.path)).toEqual(['', 'alias']);
     expect(query('workspace-file-viewer')).toBeNull();
     expect(get(entryId, 'alias').getAttribute('aria-expanded')).toBe('true');
-    expect(get(entryId, 'alias').getAttribute('aria-current')).toBe('true');
+    expect(get(entryId, 'alias').getAttribute('aria-selected')).toBe('true');
     expect(get(entryId, 'alias').textContent).toContain('Symbolic link');
     expect(get(entryId, 'alias/file.txt').textContent).toBe('file.txt');
   });

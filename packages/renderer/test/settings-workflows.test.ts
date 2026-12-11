@@ -80,7 +80,7 @@ describe('workspace policy editing', () => {
     await act(async () => useAppStore.setState({ activeWorkspace: { ...workspace, name: 'Renamed elsewhere', mergeAuthority: 'either' } }));
     expect(branch.value).toBe('release');
     expect(element<HTMLInputElement>('#guardrails-workspace-name').value).toBe('Renamed elsewhere');
-    expect(byTestId<HTMLSelectElement>('guardrails-merge-authority').value).toBe('either');
+    expect(byTestId('guardrails-merge-authority').dataset.value).toBe('either');
     const command = element<HTMLInputElement>('[aria-label="Shell Command"]');
     await enter(command, '   ');
     expect(command.getAttribute('aria-invalid')).toBe('true');
@@ -205,7 +205,8 @@ it('distinguishes unavailable workspace data from first use and retains cached r
   await act(async () => useAppStore.setState({ workspaces: [other] }));
   expect(byTestId('workspace-row-bravo').textContent).toContain('Bravo');
   expect(element('[role="alert"]').textContent).toContain('last available results');
-  const retryButton = Array.from(element('[role="alert"]').querySelectorAll('button')).find((button) => button.textContent === 'Retry');
+  // 重试键是 Notice 的 action，在播报区外
+  const retryButton = Array.from(element('[role="alert"]').closest('[data-tone]')!.querySelectorAll('button')).find((button) => button.textContent === 'Retry');
   await act(async () => retryButton!.click());
   expect(retry).toHaveBeenCalledOnce();
   expect(host.querySelector('[role="alert"]')).toBeNull();

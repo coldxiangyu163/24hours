@@ -282,9 +282,27 @@ function createMockDesktopBridge(overrides: Partial<TwentyFourHoursBridge> = {})
 }
 
 function byTestId<T extends HTMLElement = HTMLElement>(id: string): T {
-  const el = host.querySelector<T>(`[data-testid="${id}"]`);
+  // 菜单挂在 body 上，不在 host 里
+  const el = document.querySelector<T>(`[data-testid="${id}"]`);
   if (!el) throw new Error(`Missing [data-testid="${id}"]`);
   return el;
+}
+
+/** 触发元素的提示文字：Tooltip 经 aria-describedby 关联，提示节点常驻（关上时 hidden）。 */
+function tooltipText(trigger: HTMLElement): string {
+  const ids = (trigger.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean);
+  return ids
+    .map((id) => document.getElementById(id))
+    .filter((node): node is HTMLElement => node?.getAttribute('role') === 'tooltip')
+    .map((node) => node.textContent ?? '')
+    .join(' ');
+}
+
+/** 添加机器弹窗的协议页签（SegmentedControl kind="tabs"），按角色和取值找。 */
+function machineTab(kind: 'ssh' | 'http'): HTMLElement {
+  const tab = document.querySelector<HTMLElement>(`[role="tab"][data-value="${kind}"]`);
+  if (!tab) throw new Error(`Missing ${kind} tab`);
+  return tab;
 }
 
 async function setInputValue(input: HTMLInputElement, value: string): Promise<void> {
@@ -548,7 +566,7 @@ describe('SidebarMachineSwitcher inside SidebarRail', () => {
         expect(byTestId('sidebar-machine-status-dot').dataset.status).toBe('connected');
 
         await act(async () => useAppStore.setState({ railCollapsed: true }));
-        expect(byTestId('sidebar-machine-switcher').getAttribute('title')).toContain('Local');
+        expect(tooltipText(byTestId('sidebar-machine-switcher'))).toContain('Local');
         await act(async () => useAppStore.setState({ railCollapsed: false }));
       } finally {
         platformSpy.mockRestore();
@@ -757,7 +775,7 @@ describe('AddMachineModal: SSH discovery, manual entry, validation, and graded e
       root.render(createElement(AddMachineModal));
     });
 
-    await act(async () => byTestId('machine-tab-http').click());
+    await act(async () => machineTab('http').click());
     await setInputValue(byTestId<HTMLInputElement>('http-url-input'), 'https://remote.example.com:24042');
     await setInputValue(byTestId<HTMLInputElement>('machine-name-input'), 'Office Server');
     await act(async () => byTestId('save-machine-submit').click());
@@ -776,7 +794,7 @@ describe('AddMachineModal: SSH discovery, manual entry, validation, and graded e
       useAppStore.setState({ addMachineModalOpen: true, editingMachine: null });
       root.render(createElement(AddMachineModal));
     });
-    expect(host.querySelector('[data-testid="machine-tab-ssh"]')).toBeNull();
+    expect(host.querySelector('[role="tab"][data-value="ssh"]')).toBeNull();
     expect(host.querySelector('[data-testid="ssh-target-input"]')).toBeNull();
     expect(byTestId('http-url-input')).toBeTruthy();
   });
@@ -1209,7 +1227,7 @@ describe('R1 audit regressions: cross-origin token isolation, SSH port/seq races
     expect(useAppStore.getState().addMachineModalOpen).toBe(true);
 
     // 3. Switch tab from SSH to HTTP -> resets persistedMachineId so new HTTP machine does NOT reuse SSH id
-    await act(async () => byTestId('machine-tab-http').click());
+    await act(async () => machineTab('http').click());
     await setInputValue(byTestId<HTMLInputElement>('http-url-input'), 'https://fresh.example.com:24042');
     selectMock.mockResolvedValueOnce({
       activeMachineId: 'mach-3',
@@ -1307,12 +1325,12 @@ describe('R1 audit regressions: cross-origin token isolation, SSH port/seq races
 
     const switcher = byTestId('sidebar-machine-switcher');
     expect(switcher.dataset.machineKind).toBe('http');
-    expect(switcher.getAttribute('title')).toContain('127.0.0.1:19999');
-    expect(switcher.getAttribute('title')).not.toContain('Local ·');
-    // Collapsed dot uses --bg-rail instead of non-existent --bg-sidebar
-    const dotClass = byTestId('sidebar-machine-status-dot').className;
-    expect(dotClass).toContain('ring-[var(--bg-rail)]');
-    expect(dotClass).not.toContain('--bg-sidebar');
+    expect(tooltipText(switcher)).toContain('127.0.0.1:19999');
+    expect(tooltipText(switcher)).not.toContain('Local ·');
+    // 状态点是 StatusDot，颜色按连接状态取 tone
+    const dot = byTestId('sidebar-machine-status-dot');
+    expect(dot.dataset.tone).toBe('ok');
+    expect(dot.getAttribute('aria-hidden')).toBe('true');
 
     // Settings page shows remote HTTP target and hides local-only loopback disclosure
     expect(byTestId('active-machine-card').textContent).toContain('127.0.0.1:19999');
@@ -1423,15 +1441,15 @@ describe('R1 audit regressions: cross-origin token isolation, SSH port/seq races
     });
 
     // 1. Create HTTP machine -> saves mach-2, connect fails (503)
-    await act(async () => byTestId('machine-tab-http').click());
+    await act(async () => machineTab('http').click());
     await setInputValue(byTestId<HTMLInputElement>('http-url-input'), 'https://retry-http.example.com:24042');
     await act(async () => byTestId('save-machine-submit').click());
     expect(savedList.filter((m) => m.kind === 'http')).toHaveLength(1);
     expect(useAppStore.getState().addMachineModalOpen).toBe(true);
 
     // 2. Switch to SSH tab, then switch BACK to HTTP tab and retry unchanged form
-    await act(async () => byTestId('machine-tab-ssh').click());
-    await act(async () => byTestId('machine-tab-http').click());
+    await act(async () => machineTab('ssh').click());
+    await act(async () => machineTab('http').click());
     await act(async () => byTestId('save-machine-submit').click());
 
     // Must reuse mach-2 in place instead of creating a duplicate HTTP record

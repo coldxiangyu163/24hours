@@ -14,7 +14,7 @@ import { LOCALE_STORAGE_KEY, normalizeLocale, useI18n, type TranslationKey } fro
 import { syncNativeWindowTheme, useAppStore, type SettingsTabId } from './store/appStore';
 import { ConfirmDialog } from './components/layout/ConfirmDialog';
 import { getThemePreset } from './theme/presets';
-import { hasOpenOverlay } from './components/common/overlayStack';
+import { BLOCKING_MODAL_SELECTOR, hasOpenOverlay } from './components/common/overlayStack';
 import { SidebarRail } from './components/layout/SidebarRail';
 import {
   clampSidebarWidth,
@@ -44,7 +44,8 @@ import {
 import { BoardView } from './components/board/BoardView';
 import { NewTaskModal } from './components/board/NewTaskModal';
 import { PatrolModal } from './components/patrols/PatrolModal';
-import { PatrolsView } from './components/patrols/PatrolsView';
+import { ModalShell } from './components/common/ModalShell';
+import { resolveOverlayInlineInsetPx } from './utils/windowChrome';
 import { applyRendererPlatformAttribute } from './utils/platform';
 
 const AddMachineModal = lazy(() =>
@@ -69,7 +70,7 @@ export { resolveGlobalAppShortcut, type GlobalAppShortcutAction };
 
 export const XTERM_PLUGINS_READY = true;
 
-const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', 'settings']);
+const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'settings']);
 
 const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTabId, TranslationKey> = {
   general: 'settings.tab.general',
@@ -80,6 +81,7 @@ const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTabId, TranslationKey> = {
   webhooks: 'settings.tab.webhooks',
   squad: 'settings.tab.squad',
   policy: 'settings.tab.policy',
+  patrols: 'nav.patrols',
 };
 
 function SettingsNavigationGuardDialog() {
@@ -128,35 +130,50 @@ function isElementVisible(el: HTMLElement): boolean {
   return el.checkVisibility?.({ visibilityProperty: true }) !== false;
 }
 
-function hasVisibleBlockingModal(excludedContainer?: HTMLElement | null): boolean {
-  for (const dialog of document.querySelectorAll<HTMLElement>(
-    '[role="dialog"][aria-modal="true"]',
-  )) {
-    if (!excludedContainer?.contains(dialog) && isElementVisible(dialog)) {
-      return true;
-    }
-  }
-  return false;
+// 抽屉都由 DrawerShell 渲染，根节点带 data-overlay-role="drawer"；伴随面板另带 data-companion，未保存修改带 data-dirty="true"
+const DIRTY_DRAWER_SELECTOR = '[data-overlay-role="drawer"][data-dirty="true"]';
+const INSPECTION_DRAWER_SELECTOR = `[data-overlay-role="drawer"]:not([data-companion]), ${DIRTY_DRAWER_SELECTOR}`;
+
+interface GlobalEntryGuard {
+  /** 发起方所在的浮层（命令面板）：它和它里面的弹窗都不算 */
+  within?: HTMLElement | null;
+  /**
+   * 只有它本身不算（设置浮层、手机侧栏抽屉）：在里面另开的弹窗仍然挡住，
+   * 比如设置里的新建巡检、侧栏里删除工作区的确认框
+   */
+  self?: HTMLElement | null;
+  /** 没有未保存修改的检视抽屉也放行：只给「跳到下一个待处理」，它本来就是在任务之间跳 */
+  passCleanDrawers?: boolean;
 }
 
-function hasVisibleDrawer(onlyDirty = false): boolean {
-  const selector = onlyDirty
-    ? '[data-testid="task-detail-drawer"][data-dirty="true"], [data-overlay-role="drawer"][data-dirty="true"]'
-    : '[data-testid="task-detail-drawer"], [data-overlay-role="drawer"]';
-  for (const drawer of document.querySelectorAll<HTMLElement>(selector)) {
-    if (isElementVisible(drawer)) {
-      return true;
-    }
+/**
+ * 全局入口（快捷键、托盘跳转、顶栏新建、命令面板）是否被挡住，所有入口共用这一条规则：
+ * - 可见的阻塞弹窗（BLOCKING_MODAL_SELECTOR，含模态抽屉）挡住；
+ * - 可见的检视抽屉（任务详情这类非模态抽屉）挡住，开着时不在上面再叠新建、面板，也不切走；
+ * - 伴随面板（变更、文件，DrawerShell 的 companion）不挡，窄屏盖上来时和宽屏停靠时一样；
+ * - 任何抽屉有未保存修改时都挡住。
+ */
+function isGlobalEntryBlocked({ within, self, passCleanDrawers = false }: GlobalEntryGuard = {}): boolean {
+  for (const dialog of document.querySelectorAll<HTMLElement>(BLOCKING_MODAL_SELECTOR)) {
+    if (dialog === self || within?.contains(dialog)) continue;
+    if (isElementVisible(dialog)) return true;
+  }
+  const drawers = passCleanDrawers ? DIRTY_DRAWER_SELECTOR : INSPECTION_DRAWER_SELECTOR;
+  for (const drawer of document.querySelectorAll<HTMLElement>(drawers)) {
+    if (isElementVisible(drawer)) return true;
   }
   return false;
-}
-
-function hasVisibleModal(excludedContainer?: HTMLElement | null): boolean {
-  return hasVisibleBlockingModal(excludedContainer) || hasVisibleDrawer(false);
 }
 
 export function App() {
+  const { t } = useI18n();
   const activeView = useAppStore((s) => s.activeView);
+  const settingsReturnView = useAppStore((s) => s.settingsReturnView);
+  const closeSettings = useAppStore((s) => s.closeSettings);
+  const settingsOpen = activeView === 'settings';
+  // 设置是盖在工作台上的浮层（照 T3 Code）：主区继续显示打开设置前的视图，关闭后回到原处
+  const stageView = settingsOpen ? settingsReturnView : activeView;
+  const settingsOverlayRef = useRef<HTMLElement | null>(null);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const themePreset = useAppStore((s) => s.themePreset);
   const railCollapsed = useAppStore((s) => s.railCollapsed);
@@ -189,7 +206,11 @@ export function App() {
   const mobileNavOpen = navigationDialog === 'drawer';
   const commandPaletteOpen = navigationDialog === 'palette';
   const closeNavigationDialog = useCallback(() => setNavigationDialog(null), []);
-  const canOpenCommandPalette = useCallback(() => !hasVisibleModal(sidebarRef.current), []);
+  // 手机侧栏抽屉开着时它本身是模态弹窗，从它按 Ctrl+K 换成命令面板；侧栏里另开的确认框照样挡住
+  const canOpenCommandPalette = useCallback(
+    () => !isGlobalEntryBlocked({ self: sidebarRef.current?.querySelector<HTMLElement>('aside[aria-modal="true"]') }),
+    [],
+  );
   const hasTaskWorkspace = activeWorkspace !== null && activeWorkspace.id === activeWorkspaceId;
   const taskDialogVisible = newTaskModalOpen && hasTaskWorkspace;
   const workspaceInert = taskDialogVisible || commandPaletteOpen;
@@ -304,8 +325,11 @@ export function App() {
     }
 
     const unsubNav = bridge.onNavigate?.((view) => {
-      if (hasVisibleModal()) return;
-      if (VALID_VIEWS.has(view)) {
+      if (isGlobalEntryBlocked()) return;
+      // 托盘菜单的“巡检”是跳转目标：打开设置里的巡检页签
+      if (view === 'patrols') {
+        useAppStore.getState().openPatrols();
+      } else if (VALID_VIEWS.has(view)) {
         setActiveView(view as NavViewId);
       }
     });
@@ -354,20 +378,35 @@ export function App() {
         setNavigationDialog((open) => open === 'palette' ? null : 'palette');
         return;
       }
+      // 设置是浮层：它开着时快捷键照常生效，先关设置（有未保存修改时先确认）再执行；
+      // 在设置里另开的弹窗（新建巡检、添加机器等）仍然挡住快捷键
+      const settingsOverlay = settingsOverlayRef.current;
+      const runAfterClosingSettings = (run: () => void) => {
+        const st = useAppStore.getState();
+        if (st.activeView !== 'settings') {
+          run();
+          return;
+        }
+        st.requestSettingsNavigation(() => {
+          useAppStore.getState().closeSettings();
+          run();
+        });
+      };
       if (action === 'jump-next-attention') {
         if (
-          hasVisibleBlockingModal() ||
-          hasVisibleDrawer(true) ||
+          isGlobalEntryBlocked({ self: settingsOverlay, passCleanDrawers: true }) ||
           isEditableInputTarget(e.target)
         ) {
           return;
         }
         e.preventDefault();
-        const st = useAppStore.getState();
-        if (st.activeWorkspace) st.jumpToNextAttentionItem();
+        runAfterClosingSettings(() => {
+          const st = useAppStore.getState();
+          if (st.activeWorkspace) st.jumpToNextAttentionItem();
+        });
         return;
       }
-      if (hasVisibleModal()) return;
+      if (isGlobalEntryBlocked({ self: settingsOverlay })) return;
       if (
         isEditableInputTarget(e.target) &&
         (action === 'toggle-zoom' ||
@@ -385,127 +424,138 @@ export function App() {
         return;
       }
       e.preventDefault();
-      if (action === 'toggle-board') {
-        setActiveView(useAppStore.getState().activeView === 'board' ? 'panes' : 'board');
+      // 再按一次设置快捷键时设置已经开着，不用先关
+      if (action === 'settings') {
+        setActiveView('settings');
         return;
       }
-      if (action === 'panes' || action === 'patrols') {
-        if (useAppStore.getState().activeWorkspace) {
-          setActiveView(action);
+      const runAction = () => {
+        if (action === 'toggle-board') {
+          setActiveView(useAppStore.getState().activeView === 'board' ? 'panes' : 'board');
+          return;
         }
-        return;
-      }
-      if (action === 'new-task') {
-        const st = useAppStore.getState();
-        if (st.activeWorkspace && st.activeWorkspace.id === st.activeWorkspaceId) {
-          setNewTaskModalOpen(true);
+        if (action === 'panes') {
+          if (useAppStore.getState().activeWorkspace) setActiveView('panes');
+          return;
         }
-        return;
-      }
-      if (action === 'new-patrol') {
-        if (useAppStore.getState().activeWorkspace) {
-          setNewPatrolModalOpen(true);
+        if (action === 'patrols') {
+          if (useAppStore.getState().activeWorkspace) useAppStore.getState().openPatrols();
+          return;
         }
-        return;
-      }
-      if (action === 'new-workspace') {
-        useAppStore.getState().setNewWorkspaceModalOpen(true);
-        return;
-      }
-      if (action === 'ui-font-increase') {
-        useAppStore.getState().adjustUiFontSize(1);
-        return;
-      }
-      if (action === 'ui-font-decrease') {
-        useAppStore.getState().adjustUiFontSize(-1);
-        return;
-      }
-      if (action === 'ui-font-reset') {
-        useAppStore.getState().resetUiFontSize();
-        return;
-      }
-      if (action === 'toggle-sidebar') {
-        useAppStore.getState().toggleRailCollapsed();
-        return;
-      }
-      if (action === 'open-commits') {
-        const st = useAppStore.getState();
-        if (st.activeWorkspace) st.openCompanionDrawer('commits');
-        return;
-      }
-      if (action === 'toggle-changes' || action === 'toggle-files') {
-        const st = useAppStore.getState();
-        if (st.activeWorkspace) st.toggleCompanionDrawer(action === 'toggle-files' ? 'files' : 'changes');
-        return;
-      }
-      if (action === 'toggle-zoom') {
-        const st = useAppStore.getState();
-        if (st.splitComparePaneId) {
-          st.setSplitComparePaneId(null);
-        } else if (st.maximizedPaneId) {
-          st.toggleMaximizePane(st.maximizedPaneId);
-        } else if (st.focusedPaneId) {
-          st.toggleMaximizePane(st.focusedPaneId);
-        }
-        return;
-      }
-      if (typeof action === 'object' && action.type === 'select-workspace') {
-        const st = useAppStore.getState();
-        const targetWs = st.workspaces[action.index];
-        if (targetWs && (targetWs.id !== st.activeWorkspaceId || st.activeView !== 'panes')) {
-          void st.navigateToWorkspace(targetWs.id, () => st.setActiveView('panes'));
-        }
-        return;
-      }
-      if (
-        action === 'prev-tab' ||
-        action === 'next-tab' ||
-        (typeof action === 'object' && action.type === 'select-tab')
-      ) {
-        const st = useAppStore.getState();
-        const ws = st.activeWorkspace;
-        if (!ws) {
-          if (typeof action === 'object') {
-            const fallbackViews: NavViewId[] = ['panes', 'board', 'patrols', 'settings'];
-            const v = fallbackViews[action.index];
-            if (v) setActiveView(v);
+        if (action === 'new-task') {
+          const st = useAppStore.getState();
+          if (st.activeWorkspace && st.activeWorkspace.id === st.activeWorkspaceId) {
+            setNewTaskModalOpen(true);
           }
           return;
         }
-        const tabOrder = st.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id);
-        const paneTabs = buildWorkspaceTabs(ws.panes, tabOrder);
-        // Unified top strip sequence: [...terminalTabs, 'board']
-        const totalTabs = paneTabs.length + 1;
-        if (typeof action === 'object') {
-          if (action.index < paneTabs.length) {
-            st.selectWorkspaceTab(paneTabs[action.index]!.id);
-          } else if (action.index === paneTabs.length) {
+        if (action === 'new-patrol') {
+          if (useAppStore.getState().activeWorkspace) {
+            setNewPatrolModalOpen(true);
+          }
+          return;
+        }
+        if (action === 'new-workspace') {
+          useAppStore.getState().setNewWorkspaceModalOpen(true);
+          return;
+        }
+        if (action === 'ui-font-increase') {
+          useAppStore.getState().adjustUiFontSize(1);
+          return;
+        }
+        if (action === 'ui-font-decrease') {
+          useAppStore.getState().adjustUiFontSize(-1);
+          return;
+        }
+        if (action === 'ui-font-reset') {
+          useAppStore.getState().resetUiFontSize();
+          return;
+        }
+        if (action === 'toggle-sidebar') {
+          useAppStore.getState().toggleRailCollapsed();
+          return;
+        }
+        if (action === 'open-commits') {
+          const st = useAppStore.getState();
+          if (st.activeWorkspace) st.openCompanionDrawer('commits');
+          return;
+        }
+        if (action === 'toggle-changes' || action === 'toggle-files') {
+          const st = useAppStore.getState();
+          if (st.activeWorkspace) st.toggleCompanionDrawer(action === 'toggle-files' ? 'files' : 'changes');
+          return;
+        }
+        if (action === 'toggle-zoom') {
+          const st = useAppStore.getState();
+          if (st.splitComparePaneId) {
+            st.setSplitComparePaneId(null);
+          } else if (st.maximizedPaneId) {
+            st.toggleMaximizePane(st.maximizedPaneId);
+          } else if (st.focusedPaneId) {
+            st.toggleMaximizePane(st.focusedPaneId);
+          }
+          return;
+        }
+        if (typeof action === 'object' && action.type === 'select-workspace') {
+          const st = useAppStore.getState();
+          const targetWs = st.workspaces[action.index];
+          if (targetWs && (targetWs.id !== st.activeWorkspaceId || st.activeView !== 'panes')) {
+            void st.navigateToWorkspace(targetWs.id, () => st.setActiveView('panes'));
+          }
+          return;
+        }
+        if (
+          action === 'prev-tab' ||
+          action === 'next-tab' ||
+          (typeof action === 'object' && action.type === 'select-tab')
+        ) {
+          const st = useAppStore.getState();
+          const ws = st.activeWorkspace;
+          if (!ws) {
+            if (typeof action === 'object') {
+              // 第 3 位原来是巡检视图；巡检需要工作区，没有工作区时这一位不响应
+              const fallbackViews: (NavViewId | undefined)[] = ['panes', 'board', undefined, 'settings'];
+              const v = fallbackViews[action.index];
+              if (v) setActiveView(v);
+            }
+            return;
+          }
+          const tabOrder = st.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id);
+          const paneTabs = buildWorkspaceTabs(ws.panes, tabOrder);
+          // Unified top strip sequence: [...terminalTabs, 'board']
+          const totalTabs = paneTabs.length + 1;
+          if (typeof action === 'object') {
+            if (action.index < paneTabs.length) {
+              st.selectWorkspaceTab(paneTabs[action.index]!.id);
+            } else if (action.index === paneTabs.length) {
+              setActiveView('board');
+            }
+            return;
+          }
+          const activePaneTab = resolveActiveWorkspaceTab(
+            paneTabs,
+            st.activeWorkspaceTabId,
+            st.focusedPaneId,
+          );
+          const currentIdx =
+            st.activeView === 'board'
+              ? paneTabs.length
+              : Math.max(
+                  0,
+                  paneTabs.findIndex((item) => item.id === activePaneTab?.id),
+                );
+          const delta = action === 'next-tab' ? 1 : -1;
+          const nextIdx = (currentIdx + delta + totalTabs) % totalTabs;
+          if (nextIdx < paneTabs.length) {
+            st.selectWorkspaceTab(paneTabs[nextIdx]!.id);
+          } else {
             setActiveView('board');
           }
           return;
         }
-        const activePaneTab = resolveActiveWorkspaceTab(
-          paneTabs,
-          st.activeWorkspaceTabId,
-          st.focusedPaneId,
-        );
-        const currentIdx =
-          st.activeView === 'board'
-            ? paneTabs.length
-            : Math.max(
-                0,
-                paneTabs.findIndex((item) => item.id === activePaneTab?.id),
-              );
-        const delta = action === 'next-tab' ? 1 : -1;
-        const nextIdx = (currentIdx + delta + totalTabs) % totalTabs;
-        if (nextIdx < paneTabs.length) {
-          st.selectWorkspaceTab(paneTabs[nextIdx]!.id);
-        } else {
-          setActiveView('board');
-        }
-        return;
-      }
-      setActiveView(action);
+        setActiveView(action);
+      };
+      runAfterClosingSettings(runAction);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -631,7 +681,7 @@ export function App() {
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden" inert={workspaceInert}>
         <TopBar
           onQuickNewTask={() => {
-            if (!hasVisibleModal()) setNewTaskModalOpen(true);
+            if (!isGlobalEntryBlocked()) setNewTaskModalOpen(true);
           }}
           onOpenCommandPalette={() => {
             if (canOpenCommandPalette()) setNavigationDialog('palette');
@@ -644,7 +694,7 @@ export function App() {
 
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {mountedWorkspaceIds.map((wsId) => {
-            const isStageVisible = activeView === 'panes' && displayedWorkspaceId === wsId;
+            const isStageVisible = stageView === 'panes' && displayedWorkspaceId === wsId;
             return (
               <div
                 key={wsId}
@@ -664,34 +714,49 @@ export function App() {
             );
           })}
 
-          {!activeWorkspace && activeView !== 'settings' ? (
+          {!activeWorkspace ? (
             <WorkspaceLanding />
           ) : (
             <Suspense fallback={null}>
-              {activeView === 'board' && (
+              {stageView === 'board' && (
                 <BoardView newTaskModalOpen={newTaskModalOpen} />
               )}
-
-              {activeView === 'patrols' && (
-                <PatrolsView
-                  newPatrolModalOpen={newPatrolModalOpen}
-                  setNewPatrolModalOpen={setNewPatrolModalOpen}
-                />
-              )}
-
-              {activeView === 'settings' && <SettingsView suppressNavigationGuardDialog />}
             </Suspense>
           )}
         </main>
       </div>
 
       {/* Global Modals & Overlays */}
+      {settingsOpen && (
+        <ModalShell
+          open
+          onClose={closeSettings}
+          testId="settings-overlay"
+          dialogRef={settingsOverlayRef}
+          ariaLabel={t('settings.title')}
+          bare
+          backdropClassName="z-[var(--z-overlay)] flex items-center justify-center bg-[var(--scrim)]"
+        >
+          {/* 高最多 1152（窗口矮时上下各留 24），宽最多 1280，左右留白按平台（macOS 避开红绿灯）；窄屏铺满 */}
+          <div
+            style={{
+              width: `min(80rem, calc(100% - ${2 * resolveOverlayInlineInsetPx()}px))`,
+              height: 'min(72rem, calc(100% - 3rem))',
+            }}
+            className="flex flex-col overflow-hidden rounded-2xl bg-[var(--bg-app)] shadow-[var(--shadow-pop)] forced-colors:border forced-colors:border-[CanvasText] max-sm:!h-full max-sm:!w-full max-sm:rounded-none"
+          >
+            <Suspense fallback={null}>
+              <SettingsView suppressNavigationGuardDialog />
+            </Suspense>
+          </div>
+        </ModalShell>
+      )}
       <div ref={commandPaletteRef} className="contents">
         <CommandPalette
           open={commandPaletteOpen}
           onClose={closeNavigationDialog}
           onNewTask={() => {
-            if (!hasVisibleModal(commandPaletteRef.current)) setNewTaskModalOpen(true);
+            if (!isGlobalEntryBlocked({ within: commandPaletteRef.current })) setNewTaskModalOpen(true);
           }}
           onNewPatrol={() => setNewPatrolModalOpen(true)}
         />
@@ -706,7 +771,7 @@ export function App() {
           onClose={() => setNewTaskModalOpen(false)}
         />
       )}
-      {activeView !== 'patrols' && activeWorkspace && (
+      {activeWorkspace && (
         <PatrolModal
           open={newPatrolModalOpen}
           onClose={() => setNewPatrolModalOpen(false)}

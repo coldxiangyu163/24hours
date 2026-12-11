@@ -1,24 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bell,
-  Columns2,
-  FileDiff,
-  FolderOpen,
-  Kanban,
-  Layers,
-  LogOut,
-  Menu,
-  MoreHorizontal,
-  Play,
-  Plus,
-  RefreshCw,
-  Search,
-  Settings2,
-  Shield,
-  Square,
-  Ungroup,
-  X,
-} from 'lucide-react';
+  AddIcon,
+  BellIcon,
+  BoardIcon,
+  CloseIcon,
+  ColumnsIcon,
+  DiffIcon,
+  FolderOpenIcon,
+  LayersIcon,
+  LogoutIcon,
+  MenuIcon,
+  MoreIcon,
+  OptionsIcon,
+  PlayIcon,
+  SearchIcon,
+  ShieldIcon,
+  StopIcon,
+  UngroupIcon,
+} from '../ui/icons';
 import {
   DEFAULT_DRAFT_WAIT_MS,
   getEffectiveShortcutLabel,
@@ -33,11 +32,20 @@ import {
   getGlobalUnackedAlertCount,
   useAppStore,
 } from '../../store/appStore';
-import { PANE_STATUS_META } from '../../utils/format';
+import { paneStatusGlyph } from '../../utils/format';
 import { detectRendererPlatform } from '../../utils/platform';
-import { CliBrandIcon } from '../common/CliBrandIcon';
 import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
 import { ConfirmDialog } from './ConfirmDialog';
+import { CountBadge, StatusDot } from '../ui/badge';
+import { StatusGlyph } from '../ui/status-glyph';
+import { Button } from '../ui/button';
+import { Input } from '../ui/input';
+import { Kbd } from '../ui/kbd';
+import { Menu, MenuItem, MenuLabel, MenuRadioItem, MenuSeparator } from '../ui/menu';
+import { SegmentedControl, type SegmentedOption } from '../ui/segmented-control';
+import { Spinner } from '../ui/spinner';
+import { ToggleButton } from '../ui/toggle-button';
+import { Tooltip } from '../ui/tooltip';
 import {
   buildWorkspaceTabs,
   loadWorkspaceTabOrder,
@@ -45,18 +53,15 @@ import {
   type WorkspaceTabSpec,
 } from '../panes/splitLayout';
 
-const MOBILE_ACTION_CLASS = 'max-md:min-h-[44px] max-md:min-w-[44px] max-md:justify-center';
-const MENU_PANEL_CLASS =
-  'absolute right-[calc(var(--win-titlebar-overlay-right,0px)+0.5rem)] top-full z-50 mt-1.5 max-w-[calc(100vw-var(--win-titlebar-overlay-right,0px)-1rem)] overflow-y-auto overscroll-y-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-1 shadow-xl';
 const COMPANION_TOGGLES: ReadonlyArray<{
   tab: 'changes' | 'files';
   label: TranslationKey;
   title: TranslationKey;
-  icon: typeof FileDiff;
+  icon: typeof DiffIcon;
   shortcutId: CustomizableShortcutId;
 }> = [
-  { tab: 'changes', label: 'topbar.changes', title: 'topbar.changesTitle', icon: FileDiff, shortcutId: 'toggle_changes_drawer' },
-  { tab: 'files', label: 'topbar.files', title: 'topbar.filesTitle', icon: FolderOpen, shortcutId: 'toggle_files_drawer' },
+  { tab: 'changes', label: 'topbar.changes', title: 'topbar.changesTitle', icon: DiffIcon, shortcutId: 'toggle_changes_drawer' },
+  { tab: 'files', label: 'topbar.files', title: 'topbar.filesTitle', icon: FolderOpenIcon, shortcutId: 'toggle_files_drawer' },
 ];
 
 interface TopBarProps {
@@ -64,6 +69,11 @@ interface TopBarProps {
   onOpenCommandPalette: () => void;
   onOpenMobileNav: () => void;
 }
+
+// 看板页签在视图页签里的值；面板页签的 id 都带 pane: 或 group: 前缀，不会撞上
+const BOARD_TAB_VALUE = 'view:board';
+/** 改名输入框最窄 112，短名字的页签也放得下 */
+const RENAME_INPUT_MIN_WIDTH = 112;
 
 const PANE_STATUS_KEYS: Record<PaneStatus, TranslationKey> = {
   working: 'shell.paneStatus.working',
@@ -144,7 +154,7 @@ function DraftShieldTimer({ tabId, deferred, draftShieldUntil }: DraftShieldTime
   return (
     <span
       data-testid={`tab-shield-${tabId}`}
-      className="inline-flex items-center gap-0.5 text-[0.625rem] font-medium text-amber-600 dark:text-amber-400"
+      className="inline-flex items-center gap-0.5 text-11 font-medium text-[var(--warn-fg)]"
       title={
         remainingSec > 0
           ? t('topbar.draftShieldTitle', { seconds: remainingSec })
@@ -152,37 +162,12 @@ function DraftShieldTimer({ tabId, deferred, draftShieldUntil }: DraftShieldTime
       }
       aria-label={t('topbar.draftShieldAria')}
     >
-      <Shield className="h-3 w-3 text-amber-500" />
+      <ShieldIcon aria-hidden="true" className="size-3" />
       <span className="font-mono-code tabular-nums hidden sm:inline">
         {remainingSec > 0 ? `${remainingSec}s` : t('topbar.draftShieldDeferredBadge')}
       </span>
     </span>
   );
-}
-
-function fitMenuToViewport(menu: HTMLDivElement | null) {
-  if (!menu) return;
-
-  const viewport = window.visualViewport;
-  const updateHeight = () => {
-    const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
-    // Measure from the menu's actual top to account for wrapped headers and trigger offsets.
-    menu.style.maxHeight = `${Math.max(0, bottom - menu.getBoundingClientRect().top - 8)}px`;
-  };
-  updateHeight();
-
-  const header = menu.closest('header');
-  const resize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateHeight) : undefined;
-  if (header) resize?.observe(header);
-  window.addEventListener('resize', updateHeight);
-  viewport?.addEventListener('resize', updateHeight);
-  viewport?.addEventListener('scroll', updateHeight);
-  return () => {
-    resize?.disconnect();
-    window.removeEventListener('resize', updateHeight);
-    viewport?.removeEventListener('resize', updateHeight);
-    viewport?.removeEventListener('scroll', updateHeight);
-  };
 }
 
 export function TopBar({
@@ -236,57 +221,18 @@ export function TopBar({
     webAuthSession?.webUiEnabled && webAuthSession.authRequired && webAuthSession.authenticated,
   );
 
-  const [squadMenuOpen, setSquadMenuOpen] = useState(false);
   const [stopRequest, setStopRequest] = useState<{ workspaceId: string; paneIds: string[] } | null>(null);
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [renamingGroupName, setRenamingGroupName] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  // 改名输入框盖在被改名的页签上：位置相对页签条的外层量出来，页签条横向滚动时跟着走
+  const [renameBox, setRenameBox] = useState<{ left: number; width: number } | null>(null);
+  // 小队菜单记下是在哪个视图、哪个工作区打开的
+  const [squadMenuScope, setSquadMenuScope] = useState<string | null>(null);
 
-  const squadMenuRef = useRef<HTMLDivElement>(null);
-  const tabStripRef = useRef<HTMLDivElement>(null);
-  const hasActiveWorkspace = Boolean(activeWorkspace);
-
-  useEffect(() => {
-    const el = tabStripRef.current;
-    if (!el) return;
-    const onWheel = (event: WheelEvent) => {
-      if (event.ctrlKey || event.metaKey) return;
-      if (el.scrollWidth <= el.clientWidth) return;
-      if (event.deltaY === 0 || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-      const deltaPx =
-        event.deltaMode === 1
-          ? event.deltaY * 16
-          : event.deltaMode === 2
-            ? event.deltaY * (el.clientWidth || 100)
-            : event.deltaY;
-      event.preventDefault();
-      el.scrollLeft += deltaPx;
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => {
-      el.removeEventListener('wheel', onWheel);
-    };
-  }, [hasActiveWorkspace]);
-
-  useEffect(() => {
-    if (!squadMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (squadMenuRef.current && !squadMenuRef.current.contains(e.target as Node)) {
-        setSquadMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setSquadMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [squadMenuOpen]);
+  const tabStripWrapRef = useRef<HTMLDivElement>(null);
+  const tabButtonsRef = useRef(new Map<string, HTMLButtonElement>());
+  const renameEndedRef = useRef(false);
 
   const draftWaitMs = activeWorkspace?.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS;
   const workspaceId = activeWorkspace?.id ?? '';
@@ -349,23 +295,16 @@ export function TopBar({
   const activeComparePane = splitComparePaneId ? configMap.get(splitComparePaneId) : undefined;
   const hasAnyGroupedTabs = workspaceTabs.some((tab) => tab.kind === 'group');
 
-  const runningPanes = squadMenuOpen ? panes.filter((pane) => pane.status !== 'exited') : [];
-  const changingPane = squadMenuOpen && orderedConfigs.some((pane) => pendingPaneActions[pane.id]);
+  const runningPanes = panes.filter((pane) => pane.status !== 'exited');
+  const changingPane = orderedConfigs.some((pane) => pendingPaneActions[pane.id]);
 
-  const isPrimaryNewTaskView = activeView === 'panes' || activeView === 'board';
   const showSquadMenu = activeView === 'panes' || activeView === 'board';
 
   useEffect(() => {
-    setSquadMenuOpen(false);
-  }, [activeView]);
-
-  useEffect(() => {
     setStopRequest(null);
-    setSquadMenuOpen(false);
   }, [workspaceId]);
 
   const handleStartAll = async () => {
-    setSquadMenuOpen(false);
     await Promise.all(
       orderedConfigs.map((c) => {
         const rt = runtimeMap.get(c.id);
@@ -377,9 +316,8 @@ export function TopBar({
     );
   };
 
+  // 菜单选中后焦点已回到「更多」键，确认弹窗关闭时回到那里
   const requestStopAll = () => {
-    squadMenuRef.current?.querySelector('button')?.focus();
-    setSquadMenuOpen(false);
     setStopRequest({ workspaceId, paneIds: runningPanes.map((pane) => pane.paneId) });
   };
 
@@ -393,7 +331,6 @@ export function TopBar({
   };
 
   const handleSplitAllToIndividualTabs = async () => {
-    setSquadMenuOpen(false);
     const updates = orderedConfigs
       .filter((c) => Boolean(c.tab && c.tab.trim().length > 0))
       .map((c) => ({ paneId: c.id, tab: null }));
@@ -403,7 +340,6 @@ export function TopBar({
   };
 
   const handleGroupByRole = async () => {
-    setSquadMenuOpen(false);
     const updates = orderedConfigs.map((c) => ({
       paneId: c.id,
       tab: c.role === 'review' ? 'Review' : 'Main',
@@ -411,9 +347,47 @@ export function TopBar({
     await batchUpdatePaneTabs(updates, t('topbar.tabsGroupedToast'));
   };
 
-  const handleCommitGroupRename = async (oldGroupName: string) => {
-    const nextName = renameDraft.trim();
+  const renamingTabId = renamingGroupName === null ? null : `group:${renamingGroupName}`;
+
+  useLayoutEffect(() => {
+    const wrap = tabStripWrapRef.current;
+    const tab = renamingTabId ? tabButtonsRef.current.get(renamingTabId) : undefined;
+    if (!wrap || !tab) {
+      setRenameBox(null);
+      return;
+    }
+    const measure = () => {
+      const wrapRect = wrap.getBoundingClientRect();
+      const tabRect = tab.getBoundingClientRect();
+      setRenameBox({ left: tabRect.left - wrapRect.left, width: tabRect.width });
+    };
+    measure();
+    const strip = tab.parentElement;
+    strip?.addEventListener('scroll', measure);
+    return () => strip?.removeEventListener('scroll', measure);
+  }, [renamingTabId]);
+
+  const startGroupRename = (groupName: string) => {
+    renameEndedRef.current = false;
+    setRenamingGroupName(groupName);
+    setRenameDraft(groupName);
+  };
+
+  /**
+   * 结束改名，只结束一次：按 Enter、Esc 时把焦点还给页签，焦点一离开输入框又会触发 blur 再来一次。
+   * 失焦（点到别处）结束时焦点留在用户点的地方。
+   */
+  const endGroupRename = (groupName: string, returnFocus: boolean): boolean => {
+    if (renameEndedRef.current) return false;
+    renameEndedRef.current = true;
     setRenamingGroupName(null);
+    if (returnFocus) tabButtonsRef.current.get(`group:${groupName}`)?.focus({ preventScroll: true });
+    return true;
+  };
+
+  const handleCommitGroupRename = async (oldGroupName: string, returnFocus: boolean) => {
+    const nextName = renameDraft.trim();
+    if (!endGroupRename(oldGroupName, returnFocus)) return;
     if (!nextName || nextName === oldGroupName) return;
     const members = orderedConfigs.filter((c) => (c.tab ?? '').trim() === oldGroupName);
     if (members.length === 0) return;
@@ -444,6 +418,96 @@ export function TopBar({
     return `${tab.label} (${memberNames}) — ${statusLabel}`;
   };
 
+  const menuScope = `${activeView}:${workspaceId}`;
+  // 切换视图或工作区时关上打开着的小队菜单，回来时也不会自己再打开
+  if (squadMenuScope !== null && squadMenuScope !== menuScope) setSquadMenuScope(null);
+  const viewTabValue =
+    activeView === 'board' ? BOARD_TAB_VALUE : activeView === 'panes' ? (resolvedTab?.id ?? '') : '';
+
+  const paneTabOptions = workspaceTabs.map((tab): SegmentedOption => {
+    const statuses = tab.paneIds.map((id) => runtimeMap.get(id)?.status ?? 'exited');
+    const aggStatus = resolveAggregateStatus(statuses);
+    const hasUnseenDone = tab.paneIds.some((id) => unseenCompletedSet.has(id));
+    const isPairedRight =
+      activeView === 'panes' &&
+      tab.kind === 'pane' &&
+      Boolean(splitComparePaneId && tab.paneIds[0] === splitComparePaneId);
+
+    // 只有发往这个页签里窗格的交接被草稿保护推迟时，才显示倒计时
+    const tabPaneIdSet = new Set(tab.paneIds);
+    const hasDeferredHandoff = handoffs.some(
+      (h) => h.deliveryStatus === 'waiting_draft_shield' && tabPaneIdSet.has(h.toPaneId),
+    );
+    let shieldUntil: number | null = null;
+    if (hasDeferredHandoff) {
+      for (const pid of tab.paneIds) {
+        const rt = runtimeMap.get(pid);
+        const ts = resolveDraftShieldUntilMs(rt?.draftProtectedUntil, rt?.lastHumanInputAt, draftWaitMs);
+        if (ts !== null && (shieldUntil === null || ts > shieldUntil)) {
+          shieldUntil = ts;
+        }
+      }
+    }
+
+    const singleConfig = tab.kind === 'pane' ? configMap.get(tab.paneIds[0]!) : undefined;
+    const groupName = tab.kind === 'group' ? tab.groupName : undefined;
+    return {
+      value: tab.id,
+      'data-testid': singleConfig ? `pane-pill-${singleConfig.id}` : `workspace-tab-${tab.id}`,
+      'data-tab-id': tab.id,
+      'data-pane-role': singleConfig?.role ?? 'group',
+      'data-pane-status': aggStatus,
+      'data-unseen-done': hasUnseenDone ? 'true' : undefined,
+      title: renderTabTooltip(tab, aggStatus),
+      ref: (node: HTMLButtonElement | null) => {
+        if (node) tabButtonsRef.current.set(tab.id, node);
+        else tabButtonsRef.current.delete(tab.id);
+      },
+      draggable: true,
+      onDragStart: () => setDraggingTabId(tab.id),
+      onDragOver: (e) => {
+        if (draggingTabId && draggingTabId !== tab.id) e.preventDefault();
+      },
+      onDrop: (e) => {
+        e.preventDefault();
+        if (draggingTabId && draggingTabId !== tab.id) reorderWorkspaceTabs(draggingTabId, tab.id);
+        setDraggingTabId(null);
+      },
+      onDragEnd: () => setDraggingTabId(null),
+      onDoubleClick: groupName ? () => startGroupRename(groupName) : undefined,
+      label: (
+        <>
+          <StatusGlyph {...paneStatusGlyph(aggStatus)} size="sm" />
+          <span className="max-w-24 truncate sm:max-w-32">{tab.label}</span>
+          {/* 并排对照时在右侧的那个窗格：页签只能有一个选中，这里用图标标出来 */}
+          {isPairedRight && <ColumnsIcon role="img" aria-label={t('topbar.compare')} />}
+          {hasUnseenDone && (
+            <StatusDot tone="ok" data-testid={`tab-unseen-done-${tab.id}`} label={t('panes.tab.unseenDoneTitle')} />
+          )}
+          {tab.paneIds.length > 1 && <CountBadge count={tab.paneIds.length} />}
+          <DraftShieldTimer tabId={tab.id} deferred={hasDeferredHandoff} draftShieldUntil={shieldUntil} />
+        </>
+      ),
+    };
+  });
+
+  const viewTabOptions: SegmentedOption[] = [
+    ...paneTabOptions,
+    {
+      value: BOARD_TAB_VALUE,
+      'data-testid': 'topbar-tab-board',
+      title: t('palette.viewBoardSubtitle'),
+      icon: <BoardIcon aria-hidden="true" />,
+      label: (
+        <>
+          <span>{t('nav.board')}</span>
+          {/* 有待合并的任务时计数取 ok 色 */}
+          {openTaskCount > 0 && <CountBadge tone={readyTaskCount > 0 ? 'ok' : 'neutral'} count={openTaskCount} />}
+        </>
+      ),
+    },
+  ];
+
   const titleBarLayout = resolveWindowTitleBarLayout({
     bridge: typeof window !== 'undefined' ? window.twentyFourHours : undefined,
     isFullScreen: windowFullScreen,
@@ -461,7 +525,7 @@ export function TopBar({
             : 'none'
       }
       data-win-titlebar-overlay-inset={titleBarLayout.topBarWindowsOverlayInset ? 'right' : 'none'}
-      className={`shell-titlebar-header @container relative flex min-h-10 w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-2 py-1 sm:px-2.5 md:h-10 md:flex-nowrap md:py-0 ${
+      className={`shell-titlebar-header @container relative flex min-h-10 w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-2 py-1 sm:px-3 md:pointer-fine:h-10 md:flex-nowrap md:py-0 ${
         titleBarLayout.enableWindowDrag ? 'mac-titlebar-drag ' : ''
       }${
         titleBarLayout.hasTrafficLightInset ? 'mac-titlebar-header ' : ''
@@ -475,9 +539,7 @@ export function TopBar({
           : titleBarLayout.hasTrafficLightInset
             ? 'mac-topbar-mobile-inset '
             : ''
-      }${
-        squadMenuOpen ? 'z-[var(--z-sheet-docked)]' : 'z-[var(--z-nav)]'
-      }`}
+      }z-[var(--z-nav)]`}
     >
       {/* Left: Mobile drawer trigger + Workspace breadcrumb (only when rail is collapsed or mobile) */}
       <div
@@ -485,407 +547,188 @@ export function TopBar({
           activeWorkspace && !railCollapsed ? 'md:hidden' : ''
         }`}
       >
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="md"
+          iconOnly
           data-testid="mobile-nav-toggle"
           onClick={onOpenMobileNav}
           aria-label={t('topbar.openNavMenu')}
-          className="mac-titlebar-no-drag focus-ring inline-flex size-11 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:hidden"
+          className="mac-titlebar-no-drag md:hidden"
         >
-          <Menu className="h-4 w-4" />
-        </button>
+          <MenuIcon />
+        </Button>
 
         {activeWorkspace ? (
           <h1
             title={activeWorkspace.name}
-            className={`max-w-[116px] truncate pl-1 text-[0.8125rem] font-medium text-[var(--text-primary)] sm:max-w-[160px] ${
+            className={`max-w-[116px] truncate pl-1 text-13 font-medium text-[var(--text-primary)] sm:max-w-[160px] ${
               railCollapsed ? '' : 'md:hidden'
             }`}
           >
             {activeWorkspace.name}
           </h1>
         ) : (
-          <span className="truncate pl-1 text-xs font-medium text-[var(--text-muted)]">
+          <span className="truncate pl-1 text-12 font-medium text-[var(--text-muted)]">
             {t('topbar.welcome')}
           </span>
         )}
       </div>
 
-      {/* Center / Main: Unified Role-Native Canvas Tab Strip (Terminal Tabs + Board Tab + Squad Menu) */}
+      {/* 视图页签：面板页签（拖动排序、双击分组页签改名）加看板页签；右边是小队菜单 */}
       {activeWorkspace && (
         <div className="order-last flex w-full min-w-0 items-center gap-1 md:order-none md:w-auto md:flex-[1_1_8rem]">
-          <div
-            ref={tabStripRef}
-            data-testid="top-pane-pills"
-            role="tablist"
-            aria-label={t('panes.tabs.ariaLabel')}
-            className="mac-titlebar-no-drag flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5 md:flex-initial md:py-0"
-          >
-            {workspaceTabs.map((tab) => {
-              const statuses = tab.paneIds.map((id) => runtimeMap.get(id)?.status ?? 'exited');
-              const aggStatus = resolveAggregateStatus(statuses);
-              const hasUnseenDone = tab.paneIds.some((id) => unseenCompletedSet.has(id));
-              const statusMeta = PANE_STATUS_META[aggStatus] ?? PANE_STATUS_META.exited;
-              const isTabActive = activeView === 'panes' && resolvedTab?.id === tab.id;
-              const isPairedRight =
-                activeView === 'panes' &&
-                tab.kind === 'pane' &&
-                Boolean(splitComparePaneId && tab.paneIds[0] === splitComparePaneId);
-
-              // Show Draft Shield countdown only when a handoff targeting a pane in this tab is deferred.
-              const tabPaneIdSet = new Set(tab.paneIds);
-              const hasDeferredHandoff = handoffs.some(
-                (h) => h.deliveryStatus === 'waiting_draft_shield' && tabPaneIdSet.has(h.toPaneId),
-              );
-              let shieldUntil: number | null = null;
-              if (hasDeferredHandoff) {
-                for (const pid of tab.paneIds) {
-                  const rt = runtimeMap.get(pid);
-                  const ts = resolveDraftShieldUntilMs(
-                    rt?.draftProtectedUntil,
-                    rt?.lastHumanInputAt,
-                    draftWaitMs,
-                  );
-                  if (ts !== null && (shieldUntil === null || ts > shieldUntil)) {
-                    shieldUntil = ts;
-                  }
-                }
-              }
-
-              const singleConfig = tab.kind === 'pane' ? configMap.get(tab.paneIds[0]!) : undefined;
-              const isRenamingThis =
-                tab.kind === 'group' &&
-                tab.groupName !== undefined &&
-                renamingGroupName === tab.groupName;
-
-              if (isRenamingThis && tab.groupName) {
-                const groupName = tab.groupName;
-                return (
-                  <input
-                    key={tab.id}
-                    type="text"
-                    autoFocus
-                    value={renameDraft}
-                    onChange={(e) => setRenameDraft(e.target.value)}
-                    onBlur={() => void handleCommitGroupRename(groupName)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleCommitGroupRename(groupName);
-                      } else if (e.key === 'Escape') {
-                        e.preventDefault();
-                        setRenamingGroupName(null);
-                      }
-                    }}
-                    className="mac-titlebar-no-drag h-7 w-28 shrink-0 rounded-md border border-[var(--accent-fg)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/45"
-                  />
-                );
-              }
-
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isTabActive}
-                  draggable
-                  onDragStart={() => setDraggingTabId(tab.id)}
-                  onDragOver={(e) => {
-                    if (draggingTabId && draggingTabId !== tab.id) {
-                      e.preventDefault();
-                    }
-                  }}
-                  onDrop={(e) => {
+          <div ref={tabStripWrapRef} className="relative flex min-w-0 flex-1 items-center md:flex-initial">
+            <SegmentedControl
+              kind="tabs"
+              data-testid="top-pane-pills"
+              aria-label={t('panes.tabs.ariaLabel')}
+              value={viewTabValue}
+              onChange={(value) => (value === BOARD_TAB_VALUE ? setActiveView('board') : selectWorkspaceTab(value))}
+              options={viewTabOptions}
+              className="mac-titlebar-no-drag"
+            />
+            {renamingGroupName !== null && renameBox && (
+              <Input
+                type="text"
+                aria-label={t('topbar.renameTabAria', { name: renamingGroupName })}
+                autoFocus
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onBlur={() => void handleCommitGroupRename(renamingGroupName, false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
                     e.preventDefault();
-                    if (draggingTabId && draggingTabId !== tab.id) {
-                      reorderWorkspaceTabs(draggingTabId, tab.id);
-                    }
-                    setDraggingTabId(null);
-                  }}
-                  onDragEnd={() => setDraggingTabId(null)}
-                  data-testid={
-                    singleConfig ? `pane-pill-${singleConfig.id}` : `workspace-tab-${tab.id}`
+                    void handleCommitGroupRename(renamingGroupName, true);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    endGroupRename(renamingGroupName, true);
                   }
-                  data-tab-id={tab.id}
-                  data-pane-role={singleConfig?.role ?? 'group'}
-                  data-pane-status={aggStatus}
-                  data-unseen-done={hasUnseenDone ? 'true' : undefined}
-                  onClick={() => selectWorkspaceTab(tab.id)}
-                  onDoubleClick={() => {
-                    if (tab.kind === 'group' && tab.groupName) {
-                      setRenamingGroupName(tab.groupName);
-                      setRenameDraft(tab.groupName);
-                    }
-                  }}
-                  title={renderTabTooltip(tab, aggStatus)}
-                  className={`mac-titlebar-no-drag focus-ring relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
-                    isTabActive
-                      ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-control)]'
-                      : isPairedRight
-                        ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)] ring-1 ring-inset ring-[var(--accent-border)]'
-                        : 'bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/75 hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusMeta.dotClass}`} />
-                  <span className="max-w-24 truncate sm:max-w-32">{tab.label}</span>
-                  {hasUnseenDone && (
-                    <span
-                      data-testid={`tab-unseen-done-${tab.id}`}
-                      title={t('panes.tab.unseenDoneTitle')}
-                      aria-label={t('panes.tab.unseenDoneTitle')}
-                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 ring-2 ring-emerald-500/30"
-                    />
-                  )}
-                  {tab.paneIds.length > 1 && (
-                    <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1 text-[0.625rem] leading-4 text-[var(--text-muted)]">
-                      {tab.paneIds.length}
-                    </span>
-                  )}
-                  <DraftShieldTimer
-                    tabId={tab.id}
-                    deferred={hasDeferredHandoff}
-                    draftShieldUntil={shieldUntil}
-                  />
-                </button>
-              );
-            })}
-
-            {/* Separator between Terminal Tabs and First-Class Kanban Board Tab */}
-            {workspaceTabs.length > 0 && (
-              <span
-                aria-hidden="true"
-                className="mx-0.5 h-3.5 w-px shrink-0 bg-[var(--border-default)]"
+                }}
+                style={{ left: renameBox.left, width: Math.max(renameBox.width, RENAME_INPUT_MIN_WIDTH) }}
+                className="mac-titlebar-no-drag absolute top-1/2 -translate-y-1/2"
               />
             )}
-
-            {/* First-Class Board Tab */}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeView === 'board'}
-              data-testid="topbar-tab-board"
-              onClick={() => setActiveView('board')}
-              title={t('palette.viewBoardSubtitle')}
-              className={`mac-titlebar-no-drag focus-ring relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
-                activeView === 'board'
-                  ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-control)]'
-                  : 'bg-transparent font-normal text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/75 hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Kanban
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  activeView === 'board' ? 'text-[var(--accent-fg)]' : 'text-[var(--text-muted)]'
-                }`}
-              />
-              <span>{t('nav.board')}</span>
-              {openTaskCount > 0 && (
-                <span
-                  className={`font-mono-code tabular-nums rounded px-1 text-[0.625rem] leading-4 ${
-                    readyTaskCount > 0
-                      ? 'bg-emerald-500/15 font-medium text-emerald-700 dark:text-emerald-300'
-                      : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
-                  }`}
-                >
-                  {openTaskCount}
-                </span>
-              )}
-            </button>
           </div>
 
-          {/* Compact Squad & Tab Organization Menu (in live terminal & board views) */}
+          {/* 小队菜单：在终端和看板视图里显示 */}
           {showSquadMenu && (
-          <div ref={squadMenuRef} className="mac-titlebar-no-drag shrink-0 md:@[32rem]:relative">
-            <button
-              type="button"
-              data-testid="topbar-squad-menu-trigger"
-              aria-expanded={squadMenuOpen}
+            <Menu
+              open={squadMenuScope === menuScope}
+              onOpenChange={(next) => setSquadMenuScope(next ? menuScope : null)}
+              align="end"
+              testId="topbar-squad-menu"
               aria-label={t('topbar.squadMenuTitle')}
-              onClick={() => setSquadMenuOpen((v) => !v)}
-              title={t('topbar.squadMenuTitle')}
-              className={`focus-ring inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors ${
-                squadMenuOpen
-                  ? 'bg-[var(--bg-surface)]/90 text-[var(--text-primary)]'
-                  : activeView === 'panes' && activeComparePane
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-              }`}
+              trigger={(props) => (
+                <Tooltip content={t('topbar.squadMenuTitle')}>
+                  <Button
+                    {...props}
+                    variant="secondary"
+                    size="md"
+                    iconOnly
+                    data-testid="topbar-squad-menu-trigger"
+                    aria-label={t('topbar.squadMenuTitle')}
+                    className="mac-titlebar-no-drag"
+                  >
+                    <MoreIcon aria-hidden="true" />
+                  </Button>
+                </Tooltip>
+              )}
             >
-              <MoreHorizontal className="h-3.5 w-3.5" />
-            </button>
-
-            {squadMenuOpen && (
-              <div
-                ref={fitMenuToViewport}
-                data-testid="topbar-squad-menu"
-                className={`${MENU_PANEL_CLASS} w-56 md:@[32rem]:left-0 md:@[32rem]:right-auto`}
+              <MenuItem
+                icon={<PlayIcon />}
+                disabled={changingPane || runningPanes.length === orderedConfigs.length}
+                onSelect={() => void handleStartAll()}
               >
-                <button
-                  type="button"
-                  data-testid="start-all-panes"
-                  disabled={changingPane || runningPanes.length === orderedConfigs.length}
-                  onClick={() => void handleStartAll()}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Play className="h-3.5 w-3.5 text-[var(--accent-fg)]" />
-                  <span>{t('panes.startAll')}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="stop-all-panes"
-                  onClick={requestStopAll}
-                  disabled={changingPane || runningPanes.length === 0}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-rose-500/10 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:text-rose-400"
-                >
-                  <Square className="h-3.5 w-3.5 text-rose-500" />
-                  <span>{t('panes.stopAll')}</span>
-                </button>
+                {t('panes.startAll')}
+              </MenuItem>
+              <MenuItem
+                icon={<StopIcon />}
+                tone="danger"
+                disabled={changingPane || runningPanes.length === 0}
+                onSelect={requestStopAll}
+              >
+                {t('panes.stopAll')}
+              </MenuItem>
 
-                {orderedConfigs.length >= 2 && (
-                  <>
-                    <div className="my-1 h-px bg-[var(--border-subtle)]" />
-                    {hasAnyGroupedTabs ? (
-                      <button
-                        type="button"
-                        data-testid="topbar-ungroup-tabs"
-                        onClick={() => void handleSplitAllToIndividualTabs()}
-                        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        <Ungroup className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                        <span>{t('topbar.splitAllTabs')}</span>
-                      </button>
-                    ) : (
-                      orderedConfigs.length >= 3 && (
-                        <button
-                          type="button"
-                          data-testid="topbar-group-by-role"
-                          onClick={() => void handleGroupByRole()}
-                          className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                        >
-                          <Layers className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                          <span>{t('topbar.groupByRole')}</span>
-                        </button>
-                      )
-                    )}
-                  </>
-                )}
+              {orderedConfigs.length >= 2 && (hasAnyGroupedTabs || orderedConfigs.length >= 3) && (
+                <>
+                  <MenuSeparator />
+                  {hasAnyGroupedTabs ? (
+                    <MenuItem icon={<UngroupIcon />} onSelect={() => void handleSplitAllToIndividualTabs()}>
+                      {t('topbar.splitAllTabs')}
+                    </MenuItem>
+                  ) : (
+                    <MenuItem icon={<LayersIcon />} onSelect={() => void handleGroupByRole()}>
+                      {t('topbar.groupByRole')}
+                    </MenuItem>
+                  )}
+                </>
+              )}
 
-                <div className="my-1 h-px bg-[var(--border-subtle)]" />
-                <button
-                  type="button"
-                  data-testid="topbar-add-pane"
-                  onClick={() => {
-                    setSquadMenuOpen(false);
-                    openAddPaneInSettings();
-                  }}
-                  className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  <Plus className="h-3.5 w-3.5 text-[var(--accent-fg)]" />
-                  <span>{t('settings.squad.addPane')}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="topbar-manage-squad"
-                  onClick={() => {
-                    setSquadMenuOpen(false);
-                    openSettingsTab('squad');
-                  }}
-                  className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                >
-                  <Settings2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                  <span>{t('panes.manageSquadTitle')}</span>
-                </button>
+              <MenuSeparator />
+              <MenuItem icon={<AddIcon />} onSelect={openAddPaneInSettings}>
+                {t('settings.squad.addPane')}
+              </MenuItem>
+              <MenuItem icon={<OptionsIcon />} onSelect={() => openSettingsTab('squad')}>
+                {t('panes.manageSquadTitle')}
+              </MenuItem>
 
-                {canSplitCompare && compareCandidates.length > 0 && (
-                  <>
-                    <div className="my-1 h-px bg-[var(--border-subtle)]" />
-                    <div className="px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-muted)]">
-                      {t('topbar.compareMenuHeading')}
-                    </div>
-                    {compareCandidates.map((candidate) => {
-                      const rt = runtimeMap.get(candidate.id);
-                      const st = rt?.status ?? 'exited';
-                      const meta = PANE_STATUS_META[st] ?? PANE_STATUS_META.exited;
-                      const selected = splitComparePaneId === candidate.id;
-                      return (
-                        <button
-                          key={candidate.id}
-                          type="button"
-                          data-testid={`compare-option-${candidate.id}`}
-                          onClick={() => {
-                            setSplitComparePaneId(selected ? null : candidate.id);
-                            setSquadMenuOpen(false);
-                          }}
-                          className={`focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
-                            selected
-                              ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)]'
-                              : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                          }`}
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <Columns2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`} />
-                            <span className="truncate">{candidate.name}</span>
+              {canSplitCompare && compareCandidates.length > 0 && (
+                <>
+                  <MenuSeparator />
+                  <MenuLabel>{t('topbar.compareMenuHeading')}</MenuLabel>
+                  {compareCandidates.map((candidate) => {
+                    const selected = splitComparePaneId === candidate.id;
+                    return (
+                      <MenuRadioItem
+                        key={candidate.id}
+                        checked={selected}
+                        // 状态图形放进 14 宽的图标位，名称和其他菜单项对齐
+                        icon={
+                          <span className="flex size-3.5 items-center justify-center">
+                            <StatusGlyph {...paneStatusGlyph(runtimeMap.get(candidate.id)?.status ?? 'exited')} size="sm" />
                           </span>
-                          <span className="font-mono-code inline-flex shrink-0 items-center gap-1 text-[0.625rem] text-[var(--text-muted)]">
-                            <CliBrandIcon id={candidate.adapterId} size="xs" />
-                            <span>{candidate.adapterId}</span>
-                          </span>
-                        </button>
-                      );
-                    })}
-                    {activeComparePane && (
-                      <button
-                        type="button"
-                        data-testid="topbar-split-compare-clear"
-                        onClick={() => {
-                          setSplitComparePaneId(null);
-                          setSquadMenuOpen(false);
-                        }}
-                        className="focus-ring flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }
+                        onSelect={() => setSplitComparePaneId(selected ? null : candidate.id)}
                       >
-                        <X className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                        <span>{t('topbar.compareExitTitle')}</span>
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
-          </div>
+                        {candidate.name}
+                        <span className="ml-2 font-mono-code text-12 text-[var(--text-muted)]">{candidate.adapterId}</span>
+                      </MenuRadioItem>
+                    );
+                  })}
+                  {activeComparePane && (
+                    <MenuItem icon={<CloseIcon />} onSelect={() => setSplitComparePaneId(null)}>
+                      {t('topbar.compareExitTitle')}
+                    </MenuItem>
+                  )}
+                </>
+              )}
+            </Menu>
           )}
         </div>
       )}
 
       {/* Right Utility Cluster: Companion Drawers + Command Palette + Quick New Task */}
       <div className="mac-titlebar-no-drag ml-auto flex shrink-0 items-center gap-1 md:gap-1.5">
-        {loadingSnapshot && (
-          <RefreshCw
-            className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--text-muted)]"
-            aria-label={t('topbar.refreshingWorkspace')}
-          />
-        )}
+        {loadingSnapshot && <Spinner label={t('topbar.refreshingWorkspace')} />}
 
         {activeWorkspace && activeView === 'panes' && COMPANION_TOGGLES.map(({ tab, label, title, icon: Icon, shortcutId }) => {
           const shortcutLabel = getEffectiveShortcutLabel(shortcutId, platform, shortcutOverrides);
           return (
-          <button
-            key={tab}
-            type="button"
-            data-testid={`topbar-${tab}-toggle`}
-            aria-label={t(label)}
-            aria-pressed={activeDrawerEntry === tab}
-            aria-controls={activeView === 'panes' && changesDrawerOpen ? 'changes-companion-drawer' : undefined}
-            onClick={() => toggleCompanionDrawer(tab)}
-            title={shortcutLabel ? t(title, { shortcut: shortcutLabel }) : t(label)}
-            className={`focus-ring inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${MOBILE_ACTION_CLASS} ${
-              activeDrawerEntry === tab
-                ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-fg)] ring-1 ring-inset ring-[var(--accent-border)]'
-                : 'bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden xl:inline">{t(label)}</span>
-          </button>
+            <Tooltip key={tab} content={shortcutLabel ? t(title, { shortcut: shortcutLabel }) : t(label)}>
+              <ToggleButton
+                size="md"
+                pressed={activeDrawerEntry === tab}
+                data-testid={`topbar-${tab}-toggle`}
+                aria-label={t(label)}
+                aria-controls={activeView === 'panes' && changesDrawerOpen ? 'changes-companion-drawer' : undefined}
+                onClick={() => toggleCompanionDrawer(tab)}
+              >
+                <Icon aria-hidden="true" />
+                <span className="hidden xl:inline">{t(label)}</span>
+              </ToggleButton>
+            </Tooltip>
           );
         })}
 
@@ -896,110 +739,103 @@ export function TopBar({
           />
         )}
 
-        <button
-          type="button"
-          data-testid="topbar-mobile-alerts"
-          aria-haspopup="dialog"
-          aria-expanded={alertsPopoverOpen}
-          aria-controls={alertsPopoverOpen ? 'alerts-popover-dialog' : undefined}
-          aria-label={t('topbar.alertsTitle')}
-          title={t('topbar.alertsTitle')}
-          onClick={() => setAlertsPopoverOpen(!alertsPopoverOpen)}
-          className={`focus-ring relative inline-flex h-7 cursor-pointer items-center justify-center rounded-md px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:hidden ${MOBILE_ACTION_CLASS}`}
-        >
-          <Bell
-            aria-hidden="true"
-            className={`h-3.5 w-3.5 shrink-0 ${
-              unackedAlertCount > 0 ? 'text-amber-500' : 'text-[var(--text-muted)]'
-            }`}
-          />
-          {unackedAlertCount > 0 && (
-            <span
-              data-testid="topbar-mobile-alerts-count"
-              className="font-mono-code tabular-nums absolute right-1 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500/20 px-1 text-[0.5625rem] font-semibold leading-none text-amber-700 dark:text-amber-300"
-            >
-              {unackedAlertCount}
-            </span>
-          )}
-        </button>
+        <Tooltip content={t('topbar.alertsTitle')}>
+          <Button
+            variant="secondary"
+            size="md"
+            iconOnly
+            data-testid="topbar-mobile-alerts"
+            aria-haspopup="dialog"
+            aria-expanded={alertsPopoverOpen}
+            aria-label={t('topbar.alertsTitle')}
+            onClick={() => setAlertsPopoverOpen(!alertsPopoverOpen)}
+            className="relative md:hidden"
+          >
+            <BellIcon aria-hidden="true" className={unackedAlertCount > 0 ? 'text-[var(--warn-fg)]' : undefined} />
+            {unackedAlertCount > 0 && (
+              <CountBadge
+                tone="warn"
+                count={unackedAlertCount}
+                data-testid="topbar-mobile-alerts-count"
+                className="absolute -right-1 -top-1"
+              />
+            )}
+          </Button>
+        </Tooltip>
 
         {showHostedLogout && (
-          <button
-            type="button"
-            data-testid="topbar-logout"
-            disabled={loggingOut}
-            onClick={() => {
-              setLoggingOut(true);
-              void logoutWebSession().finally(() => setLoggingOut(false));
-            }}
-            title={t('topbar.logoutTitle')}
-            aria-label={t('topbar.logout')}
-            className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 ${MOBILE_ACTION_CLASS}`}
-          >
-            <LogOut aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-            <span className="hidden xl:inline">{t('topbar.logout')}</span>
-          </button>
+          <Tooltip content={t('topbar.logoutTitle')}>
+            <Button
+              variant="secondary"
+              size="md"
+              data-testid="topbar-logout"
+              disabled={loggingOut}
+              onClick={() => {
+                setLoggingOut(true);
+                void logoutWebSession().finally(() => setLoggingOut(false));
+              }}
+              aria-label={t('topbar.logout')}
+            >
+              <LogoutIcon aria-hidden="true" />
+              <span className="hidden xl:inline">{t('topbar.logout')}</span>
+            </Button>
+          </Tooltip>
         )}
 
-        <button
-          type="button"
-          data-testid="command-palette-trigger"
-          onClick={onOpenCommandPalette}
-          title={
+        <Tooltip
+          content={
             paletteShortcut
               ? t('topbar.commandPaletteTitle', { shortcut: paletteShortcut })
               : t('topbar.openCommandPalette')
           }
-          aria-label={t('topbar.openCommandPalette')}
-          className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:bg-[var(--bg-app)]/70 md:ring-1 md:ring-inset md:ring-[var(--border-subtle)] md:hover:bg-[var(--bg-surface)] md:hover:ring-[var(--border-default)] ${MOBILE_ACTION_CLASS}`}
         >
-          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-          <span className="hidden lg:@[32rem]:inline">{t('topbar.commands')}</span>
-          {paletteShortcut && (
-            <kbd className="font-mono-code hidden rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)] md:@[26rem]:inline-block">
-              {paletteShortcut}
-            </kbd>
-          )}
-        </button>
+          <Button
+            variant="secondary"
+            size="md"
+            data-testid="command-palette-trigger"
+            onClick={onOpenCommandPalette}
+            aria-label={t('topbar.openCommandPalette')}
+          >
+            <SearchIcon aria-hidden="true" />
+            <span className="hidden lg:@[32rem]:inline">{t('topbar.commands')}</span>
+            {paletteShortcut && (
+              <Kbd aria-hidden="true" className="hidden md:@[26rem]:inline-flex">
+                {paletteShortcut}
+              </Kbd>
+            )}
+          </Button>
+        </Tooltip>
 
         {activeWorkspace ? (
-          <button
-            type="button"
-            data-testid="topbar-new-task"
-            data-emphasis={isPrimaryNewTaskView ? 'primary' : 'secondary'}
-            onClick={onQuickNewTask}
-            title={newTaskShortcut ? `${t('topbar.newTaskTitle')} (${newTaskShortcut})` : t('topbar.newTaskTitle')}
-            className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition max-md:min-h-[36px] max-md:min-w-[36px] sm:pl-2 sm:pr-2.5 ${
-              isPrimaryNewTaskView
-                ? 'bg-[var(--accent)] text-white shadow-[var(--shadow-accent-btn)] hover:brightness-110'
-                : 'bg-[var(--bg-app)]/70 text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] hover:ring-[var(--border-default)]'
-            }`}
-          >
-            <Plus
-              aria-hidden="true"
-              className={`h-3.5 w-3.5 ${
-                isPrimaryNewTaskView ? 'text-white/95' : 'text-[var(--text-muted)]'
-              }`}
-            />
-            <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.task')}</span>
-          </button>
+          <Tooltip content={newTaskShortcut ? `${t('topbar.newTaskTitle')} (${newTaskShortcut})` : t('topbar.newTaskTitle')}>
+            <Button
+              variant="tinted"
+              size="md"
+              data-testid="topbar-new-task"
+              onClick={onQuickNewTask}
+            >
+              <AddIcon aria-hidden="true" />
+              <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.task')}</span>
+            </Button>
+          </Tooltip>
         ) : (
           workspaces.length > 0 && (
-            <button
-              type="button"
+            <Button
+              variant="tinted"
+              size="md"
               data-testid="topbar-new-workspace"
               onClick={() => setNewWorkspaceModalOpen(true)}
-              className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 max-md:min-h-[36px] max-md:min-w-[36px]`}
             >
-              <Plus className="h-3.5 w-3.5 text-white/95" />
+              <AddIcon aria-hidden="true" />
               <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.newWorkspace')}</span>
-            </button>
+            </Button>
           )
         )}
       </div>
     </header>
     {stopRequest && activeWorkspace?.id === stopRequest.workspaceId && (
       <ConfirmDialog
+        destructive
         open
         title={t('topbar.stopAllTitle', { name: activeWorkspace.name })}
         description={t('topbar.stopAllDescription', { count: stopRequest.paneIds.length })}

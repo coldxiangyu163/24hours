@@ -233,7 +233,8 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-modal="true"');
     expect(html).toContain('data-brand-icon="night-watch"');
-    expect(html).toContain('./brand/night-watch.svg');
+    expect(html).toContain('mask:url(');
+    expect(html).not.toContain('./brand/');
     expect(html).not.toContain('src="./favicon.svg"');
     expect(html).not.toContain('src="/favicon.svg"');
     expect(html).toContain(`${APP_NAME}`);
@@ -256,7 +257,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
       createElement(ShortcutsAboutModal, { open: true }),
     );
     expect(zhElectronHtml).toContain('data-brand-icon="night-watch"');
-    expect(zhElectronHtml).toContain('./brand/night-watch.svg');
+    expect(zhElectronHtml).toContain('mask:url(');
     expect(zhElectronHtml).not.toContain('src="./favicon.svg"');
     expect(zhElectronHtml).not.toContain('src="/favicon.svg"');
     expect(zhElectronHtml).toContain(
@@ -268,7 +269,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(zhElectronHtml).toContain('命令面板');
     expect(zhElectronHtml).toContain('按顶栏顺序切换标签页（终端标签与看板）');
     expect(zhElectronHtml).toContain('切换工作区');
-    expect(zhElectronHtml).toContain('设置与环境');
+    expect(zhElectronHtml).toContain('设置');
     expect(zhElectronHtml).toContain('向当前终端发送 SIGINT');
     expect(zhElectronHtml).not.toContain('底部指令坞');
     expect(zhElectronHtml).toContain('系统托盘');
@@ -407,7 +408,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
       locale: 'zh-CN',
     });
     expect(zhMacSections[0].title).toBe('全局导航');
-    expect(zhMacSections[0].rows.find((r) => r.label === '设置与环境')?.keys).toEqual(['⌘,']);
+    expect(zhMacSections[0].rows.find((r) => r.label === '设置')?.keys).toEqual(['⌘,']);
 
     const linuxSections = buildShortcutSections({ isMac: false });
     expect(linuxSections.map((s) => s.id)).toEqual(['navigation', 'terminal', 'desktop']);
@@ -516,7 +517,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
 
     const sidebarHtml = renderToStaticMarkup(createElement(SidebarRail));
     expect(sidebarHtml).toContain('data-brand-icon="night-watch"');
-    expect(sidebarHtml).toContain('./brand/night-watch.svg');
+    expect(sidebarHtml).toContain('mask:url(');
     expect(sidebarHtml).not.toContain('src="./favicon.svg"');
     expect(sidebarHtml).not.toContain('src="/favicon.svg"');
     useAppStore.setState({ railCollapsed: true });
@@ -533,9 +534,9 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     expect(sidebarHtml).not.toContain('data-testid="sidebar-live-agents"');
     // Unconfigured patrols stay hidden in SidebarRail until configured or viewing Patrols
     expect(sidebarHtml).not.toContain('data-testid="nav-patrols"');
-    expect(sidebarHtml).toContain('设置与环境');
+    expect(sidebarHtml).toContain('设置');
 
-    useAppStore.setState({ activeView: 'patrols' });
+    useAppStore.setState({ activeView: 'settings', settingsTab: 'patrols' });
     const patrolsSidebarHtml = renderToStaticMarkup(createElement(SidebarRail));
     expect(patrolsSidebarHtml).toContain('24h 巡检');
     useAppStore.setState({ activeView: 'panes' });
@@ -554,7 +555,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
 
     const onboardingHtml = renderToStaticMarkup(createElement(OnboardingEmptyState));
     expect(onboardingHtml).toContain('data-brand-icon="night-watch"');
-    expect(onboardingHtml).toContain('./brand/night-watch.svg');
+    expect(onboardingHtml).toContain('mask:url(');
     expect(onboardingHtml).not.toContain('src="./favicon.svg"');
     expect(onboardingHtml).not.toContain('src="/favicon.svg"');
     expect(onboardingHtml).toContain('创建你的第一个工作区');
@@ -574,9 +575,9 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
     const untrustedHtml = renderToStaticMarkup(createElement(UntrustedRepoConfigBanner));
     expect(untrustedHtml).toContain('信任并应用仓库配置');
 
-    const alertsHtml = renderToStaticMarkup(createElement(AlertsPopover));
-    expect(alertsHtml).toContain('告警与升级');
-    expect(alertsHtml).toContain('0 条未读');
+    // 告警弹层是贴着触发键的气泡，挂在 body 上：静态渲染没有锚点，不输出内容。
+    // 挂载后的内容和焦点在 p2-accessibility-focus 里测
+    expect(renderToStaticMarkup(createElement(AlertsPopover))).toBe('');
 
     const confirmHtml = renderToStaticMarkup(
       createElement(ConfirmDialog, {
@@ -600,7 +601,7 @@ describe('In-app Keyboard Shortcuts & About modal, CommandPalette i18n & Ctrl+, 
   it('keeps renderer Night Watch SVG/favicon assets synchronized with build/icon.svg, forced-colors CSS, and index.html link', () => {
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
     const brandSvg = readFileSync(
-      join(repoRoot, 'packages/renderer/public/brand/night-watch.svg'),
+      join(repoRoot, 'packages/renderer/src/assets/brand/night-watch.svg'),
       'utf8',
     );
     const indexCss = readFileSync(join(repoRoot, 'packages/renderer/src/index.css'), 'utf8');

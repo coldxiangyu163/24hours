@@ -156,8 +156,18 @@ describe('P2 keyboard focus & accessibility flows', () => {
   let root: Root;
   const hadScrollIntoView = Boolean(Element.prototype.scrollIntoView);
 
+  // 变更抽屉的三个页签由 SegmentedControl 渲染，按 data-value 找；窄屏时抽屉挂在 body 上，按整个文档找
+  function reviewTab(value: string): HTMLElement {
+    const el = document.querySelector<HTMLElement>(
+      `[data-testid="changes-review-tabs"] [role="tab"][data-value="${value}"]`,
+    );
+    if (!el) throw new Error(`Missing review tab ${value}`);
+    return el;
+  }
+
+  // 挂在 body 上的浮层（窄屏的变更抽屉这类）也要找得到
   function byTestId<T extends HTMLElement = HTMLElement>(testId: string): T {
-    const el = host.querySelector<T>(`[data-testid="${testId}"]`);
+    const el = document.querySelector<T>(`[data-testid="${testId}"]`);
     if (!el) throw new Error(`Missing [data-testid="${testId}"]`);
     return el;
   }
@@ -271,9 +281,13 @@ describe('P2 keyboard focus & accessibility flows', () => {
 
     const popover = byTestId('alerts-popover');
     expect(popover.contains(document.activeElement)).toBe(true);
-    const popoverFocusables = getFocusableElements(popover);
+    // 焦点落在内容区的第一个控件上，不算标题栏的关闭键（Popover 契约）
+    const popoverFocusables = getFocusableElements(popover.querySelector<HTMLElement>('[data-popover-body]')!);
     expect(popoverFocusables[0]).toBe(document.activeElement);
-    expect(popoverFocusables).toContain(byTestId('alerts-filter-unread'));
+    // 筛选是单选分段：只有当前项（全部）能 Tab 进入
+    const filterAll = popover.querySelector<HTMLElement>('[role="radiogroup"] [role="radio"][data-value="all"]');
+    expect(filterAll?.getAttribute('aria-checked')).toBe('true');
+    expect(popoverFocusables).toContain(filterAll);
     expect(popoverFocusables).toContain(byTestId(`alert-open-task-${taskAlert.id}`));
 
     pressKey(document.activeElement!, 'Escape');
@@ -286,7 +300,8 @@ describe('P2 keyboard focus & accessibility flows', () => {
     });
     expect(byTestId('alerts-popover').contains(document.activeElement)).toBe(true);
     act(() => {
-      byTestId('alerts-close-button').click();
+      // 标题栏的关闭键
+      byTestId('alerts-popover').querySelector<HTMLButtonElement>('[data-popover-header] button')!.click();
     });
     expect(host.querySelector('[data-testid="alerts-popover"]')).toBeNull();
     expect(document.activeElement).toBe(alertsButton);
@@ -433,7 +448,7 @@ describe('P2 keyboard focus & accessibility flows', () => {
       expect(patrolsView.tabIndex).toBe(-1);
       expect(document.activeElement).toBe(patrolsView);
     });
-    expect(useAppStore.getState().activeView).toBe('patrols');
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'settings', settingsTab: 'patrols' });
     expect(getFocusableElements(byTestId('patrols-view')).length).toBeGreaterThan(0);
 
     // Cross-workspace patrol jump switches workspace asynchronously and still lands focus on [data-testid="patrols-view"]
@@ -452,7 +467,7 @@ describe('P2 keyboard focus & accessibility flows', () => {
     await vi.waitFor(() => {
       expect(useAppStore.getState()).toMatchObject({
         activeWorkspaceId: wsB.id,
-        activeView: 'patrols',
+        activeView: 'settings', settingsTab: 'patrols',
       });
       expect(document.activeElement).toBe(byTestId('patrols-view'));
     });
@@ -498,7 +513,7 @@ describe('P2 keyboard focus & accessibility flows', () => {
     await vi.waitFor(() => {
       expect(useAppStore.getState()).toMatchObject({
         activeWorkspaceId: wsA.id,
-        activeView: 'patrols',
+        activeView: 'settings', settingsTab: 'patrols',
         settingsGuardrailsDirty: false,
       });
       expect(useAppStore.getState().explicitPatrolsFocusSeq).toBeGreaterThan(seqBeforeSameDiscard);
@@ -532,7 +547,7 @@ describe('P2 keyboard focus & accessibility flows', () => {
     await vi.waitFor(() => {
       expect(useAppStore.getState()).toMatchObject({
         activeWorkspaceId: wsB.id,
-        activeView: 'patrols',
+        activeView: 'settings', settingsTab: 'patrols',
         settingsGuardrailsDirty: false,
       });
       expect(useAppStore.getState().explicitPatrolsFocusSeq).toBeGreaterThan(seqBeforeCrossDiscard);
@@ -738,32 +753,32 @@ describe('P2 keyboard focus & accessibility flows', () => {
 
     // Regular Escape closes Files overlay -> focus restores back to xterm textarea for continued typing
     pressKey(document.activeElement!, 'Escape');
-    expect(host.querySelector('[data-testid="changes-companion-drawer"]')).toBeNull();
+    expect(document.querySelector('[data-testid="changes-companion-drawer"]')).toBeNull();
     expect(document.activeElement).toBe(terminalTarget);
 
     // Open 3-tab Git Changes drawer via Ctrl+Shift+D -> focus lands on Diff tab and cycles across Diff / Commits / Merge Gate
     pressKey(document.activeElement!, 'D', { ctrlKey: true, shiftKey: true });
     expect(byTestId('changes-companion-drawer').dataset.drawerMode).toBe('changes');
-    expect(document.activeElement).toBe(byTestId('changes-tab-working-tree'));
+    expect(document.activeElement).toBe(reviewTab('changes'));
     pressKey(document.activeElement!, 'ArrowRight');
-    expect(document.activeElement).toBe(byTestId('changes-tab-commits'));
+    expect(document.activeElement).toBe(reviewTab('commits'));
     pressKey(document.activeElement!, 'End');
-    expect(document.activeElement).toBe(byTestId('changes-tab-task-gate'));
+    expect(document.activeElement).toBe(reviewTab('gate'));
     pressKey(document.activeElement!, 'Home');
-    expect(document.activeElement).toBe(byTestId('changes-tab-working-tree'));
+    expect(document.activeElement).toBe(reviewTab('changes'));
     pressKey(document.activeElement!, 'ArrowLeft');
-    expect(document.activeElement).toBe(byTestId('changes-tab-task-gate'));
+    expect(document.activeElement).toBe(reviewTab('gate'));
 
     // Escape closes Changes overlay -> focus restores back to terminal
     pressKey(document.activeElement!, 'Escape');
-    expect(host.querySelector('[data-testid="changes-companion-drawer"]')).toBeNull();
+    expect(document.querySelector('[data-testid="changes-companion-drawer"]')).toBeNull();
     expect(document.activeElement).toBe(terminalTarget);
 
     // Reopen via Ctrl+Shift+D and close via Ctrl+Shift+D toggle -> focus restores back to terminal
     pressKey(document.activeElement!, 'D', { ctrlKey: true, shiftKey: true });
-    expect(document.activeElement).toBe(byTestId('changes-tab-working-tree'));
+    expect(document.activeElement).toBe(reviewTab('changes'));
     pressKey(document.activeElement!, 'D', { ctrlKey: true, shiftKey: true });
-    expect(host.querySelector('[data-testid="changes-companion-drawer"]')).toBeNull();
+    expect(document.querySelector('[data-testid="changes-companion-drawer"]')).toBeNull();
     expect(document.activeElement).toBe(terminalTarget);
   });
 
@@ -898,9 +913,11 @@ describe('P2 keyboard focus & accessibility flows', () => {
     const tablist = drawer.querySelector<HTMLElement>('[role="tablist"]');
     expect(tablist).toBeTruthy();
 
-    const overviewTab = byTestId<HTMLButtonElement>('drawer-tab-overview');
-    const changesTab = byTestId<HTMLButtonElement>('drawer-tab-changes');
-    const activityTab = byTestId<HTMLButtonElement>('drawer-tab-activity');
+    const tabByValue = (value: string) =>
+      tablist!.querySelector<HTMLButtonElement>(`[role="tab"][data-value="${value}"]`)!;
+    const overviewTab = tabByValue('overview');
+    const changesTab = tabByValue('changes');
+    const activityTab = tabByValue('activity');
     const tabs = [overviewTab, changesTab, activityTab];
 
     const assertTabPanelLinkage = (selectedTab: HTMLButtonElement) => {

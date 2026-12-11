@@ -286,7 +286,9 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     expect(byId('commits-head-sha').textContent).toBe('abc1234');
 
     // Switch to default branch ('main')
-    await clickId('commits-scope-default');
+    await act(async () => {
+      q<HTMLButtonElement>('[data-testid="commits-scope"] [data-value="default"]')!.click();
+    });
     expect(byId('commits-branch-loading').textContent).toContain('正在读取分支');
     expect(q('[data-testid="commits-branch-name"]')).toBeNull();
     await act(async () => {
@@ -450,15 +452,22 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
 
     // Verify checklist preview shows exact count (3), target workspace selector, and dispatch mode selector
     expect(byId('batch-task-count').textContent).toContain('3');
-    expect(byId<HTMLSelectElement>('batch-task-workspace-select').value).toBe(wsA.id);
-    expect(byId<HTMLSelectElement>('batch-task-dispatch-select').value).toBe('advisor');
+    expect(byId('batch-task-workspace-select').dataset.value).toBe(wsA.id);
+    expect(byId('batch-task-dispatch-select').dataset.value).toBe('advisor');
     expect(byId<HTMLInputElement>('batch-task-row-input-0').value).toBe('First task');
     expect(byId<HTMLInputElement>('batch-task-row-input-1').value).toBe('Second task');
     expect(byId<HTMLInputElement>('batch-task-row-input-2').value).toBe('Third task');
 
-    // Switch dispatch mode to Queue only and submit
-    await setControlValue(byId<HTMLSelectElement>('batch-task-dispatch-select'), 'none');
-    await clickId('batch-task-submit');
+    // 派发下拉只选派给谁，没有「仅入队」；入队走底栏唯一的「仅入队」
+    await clickId('batch-task-dispatch-select');
+    expect(
+      [...document.querySelectorAll<HTMLElement>('[data-testid="batch-task-dispatch-select-listbox"] [role="option"]')].map(
+        (option) => option.dataset.value,
+      ),
+    ).toEqual(['advisor', 'dev']);
+    await clickId('batch-task-dispatch-select');
+    expect(byId('batch-task-queue-only').textContent).toBe('仅入队（3 条）');
+    await clickId('batch-task-queue-only');
 
     // Line 1 & 3 succeeded; line 2 failed -> modal stays open with per-row status & Retry failed (1)
     expect(byId('batch-task-row-0').getAttribute('data-status')).toBe('created');
@@ -506,7 +515,7 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     expect(createTaskSpy).toHaveBeenCalledTimes(7);
   });
 
-  it('5b) Batch queue-only failure retry strictly preserves none dispatch mode (inbox, zero handoff) and reuses stable per-row clientRequestId', async () => {
+  it('5b) Batch queue-only failure retry strictly stays queue-only (inbox, zero handoff) and reuses stable per-row clientRequestId', async () => {
     const devOnlyWs = makeWorkspace('ws-dev-only', 'DevOnly', [
       makePane('ws-dev-only', 'ws-dev-only-dev', 'Dev', 'dev', 0, 'Main'),
     ]);
@@ -542,14 +551,14 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     );
     await clickId('new-task-batch-preview-toggle');
 
-    // Default dispatch dropdown is 'dev', but user explicitly clicks "Queue 3 only" ('none')
-    expect(byId<HTMLSelectElement>('batch-task-dispatch-select').value).toBe('dev');
+    // 下拉默认派给 Dev，用户点底栏的「仅入队」
+    expect(byId('batch-task-dispatch-select').dataset.value).toBe('dev');
     await clickId('batch-task-queue-only');
 
-    // Line 2 failed; dispatch dropdown MUST now reflect & lock on 'none' (Queue only)
+    // 第 2 条失败：路线锁在仅入队，下拉收起，只留路线说明；重试沿用仅入队
     expect(byId('batch-task-row-1').getAttribute('data-status')).toBe('failed');
-    expect(byId<HTMLSelectElement>('batch-task-dispatch-select').value).toBe('none');
-    expect(byId<HTMLSelectElement>('batch-task-dispatch-select').disabled).toBe(true);
+    expect(document.querySelector('[data-testid="batch-task-dispatch-select"]')).toBeNull();
+    expect(byId('batch-task-summary').textContent).toContain('暂不派发，仅保存到「待分配」。');
     expect(handoffTask).not.toHaveBeenCalled();
 
     const firstAttemptLine2 = createTaskSpy.mock.calls[1]?.[1];
@@ -566,6 +575,140 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     expect(retryAttemptLine2?.clientRequestId).toBe(firstAttemptLine2?.clientRequestId);
     expect(handoffTask).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('5c) 批量重试锁住工作区、按 id 派给原定的窗格；那个窗格不在了只入队，不改派给别的窗格', async () => {
+    const advisor = makePane('ws-retry', 'ws-retry-advisor', 'Advisor', 'advisor', 0, 'Main');
+    const devA = makePane('ws-retry', 'ws-retry-dev-a', 'Dev A', 'dev', 1, 'Main');
+    const devB = makePane('ws-retry', 'ws-retry-dev-b', 'Dev B', 'dev', 2, 'Main');
+    const ws = makeWorkspace('ws-retry', 'Retry', [advisor, devA, devB]);
+    const other = makeWorkspace('ws-other', 'Other');
+    const handoffTask = vi.fn().mockResolvedValue(true);
+    const failing = new Set(['Retry one', 'Retry two']);
+    let seq = 0;
+    const createTaskSpy = vi.spyOn(apiClient, 'createTask').mockImplementation(async (workspaceId, payload) => {
+      if (failing.has(payload.title)) throw new Error('Network down');
+      seq += 1;
+      return { task: makeTask(workspaceId, payload, `retry-${seq}`, seq) };
+    });
+    useAppStore.setState({
+      locale: 'zh-CN',
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      workspaces: [ws, other],
+      tasks: [],
+      handoffTask,
+    });
+
+    await act(async () => root.render(createElement(NewTaskModal, { open: true, onClose: vi.fn() })));
+    await setControlValue(byId<HTMLTextAreaElement>('task-desc-input'), 'Retry one\nRetry two');
+    await clickId('new-task-batch-preview-toggle');
+    await clickId('batch-task-dispatch-select');
+    await act(async () => {
+      document.querySelector<HTMLElement>('[data-testid="batch-task-dispatch-select-listbox"] [data-value="dev"]')!.click();
+    });
+    await clickId('batch-task-submit');
+    expect(createTaskSpy).toHaveBeenCalledTimes(2);
+    expect(byId('batch-task-row-0').getAttribute('data-status')).toBe('failed');
+    // 首轮全部失败也锁住工作区和路线：重试不改投别的工作区，绕开按工作区的幂等校验
+    expect(byId<HTMLButtonElement>('batch-task-workspace-select').disabled).toBe(true);
+    expect(byId<HTMLButtonElement>('batch-task-dispatch-select').disabled).toBe(true);
+
+    // 另一个客户端把 Dev B 排到前面：重试仍按 id 派给原定的 Dev A
+    const reordered = { ...ws, panes: [advisor, { ...devB, order: 1 }, { ...devA, order: 2 }] };
+    await act(async () => useAppStore.setState({ activeWorkspace: reordered, workspaces: [reordered, other] }));
+    expect(byId('batch-task-dispatch-select').textContent).toContain('Dev A');
+    failing.delete('Retry one');
+    await clickId('batch-task-retry-failed');
+    expect(createTaskSpy.mock.calls[2]?.[1]).toEqual(expect.objectContaining({ title: 'Retry one', status: 'active' }));
+    expect(handoffTask).toHaveBeenCalledTimes(1);
+    expect(handoffTask.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ toPaneId: devA.id }));
+
+    // Dev A 被删：提示原定窗格不在了，重试只入队，不派给 Dev B 或 Advisor
+    const withoutDevA = { ...ws, panes: [advisor, { ...devB, order: 1 }] };
+    await act(async () => useAppStore.setState({ activeWorkspace: withoutDevA, workspaces: [withoutDevA, other] }));
+    expect(byId('batch-task-route-pane-gone').textContent).toContain('Dev A');
+    expect(document.querySelector('[data-testid="batch-task-dispatch-select"]')).toBeNull();
+    failing.clear();
+    // 先前那次其实已经建好、只是响应丢了：服务端按同一个 clientRequestId 返回原来那张「进行中」的卡
+    createTaskSpy.mockImplementationOnce(async (workspaceId, payload) => ({
+      task: { ...makeTask(workspaceId, payload, 'retry-existing', 99), status: 'active' },
+    }));
+    await clickId('batch-task-retry-failed');
+    expect(createTaskSpy.mock.calls.at(-1)?.[1]).toEqual(expect.objectContaining({ title: 'Retry two', status: 'inbox' }));
+    expect(handoffTask).toHaveBeenCalledTimes(1);
+    // 没有窗格可派的「进行中」卡不当成正常入队：清单不自动关，行上写明，另发一条汇总提示
+    expect(byId('batch-task-row-1').getAttribute('data-status')).toBe('created');
+    expect(byId('batch-task-row-warning-1').textContent).toBe(
+      '这条任务在先前的请求里已经建成「进行中」，原定的派发窗格已不在，请在看板上改派。',
+    );
+    expect(useAppStore.getState().pushToast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '1 条任务需要在看板上改派', description: 'Retry two', tone: 'warning' }),
+    );
+    expect(byId('batch-task-cancel').textContent).toBe('完成关闭');
+  });
+
+  it('5e) 「仅入队」的批次全部失败后关掉弹窗再打开，重试仍只入队、不派发', async () => {
+    const dev = makePane('ws-reopen', 'ws-reopen-dev', 'Dev', 'dev', 0, 'Main');
+    const ws = makeWorkspace('ws-reopen', 'Reopen', [dev]);
+    const handoffTask = vi.fn().mockResolvedValue(true);
+    let fail = true;
+    let seq = 0;
+    const createTaskSpy = vi.spyOn(apiClient, 'createTask').mockImplementation(async (workspaceId, payload) => {
+      if (fail) throw new Error('Network down');
+      seq += 1;
+      return { task: makeTask(workspaceId, payload, `reopen-${seq}`, seq) };
+    });
+    useAppStore.setState({ locale: 'zh-CN', activeWorkspaceId: ws.id, activeWorkspace: ws, workspaces: [ws], tasks: [], handoffTask });
+
+    const onClose = vi.fn();
+    await act(async () => root.render(createElement(NewTaskModal, { open: true, onClose })));
+    await setControlValue(byId<HTMLTextAreaElement>('task-desc-input'), 'Reopen one\nReopen two');
+    await clickId('new-task-batch-preview-toggle');
+    await clickId('batch-task-queue-only');
+    expect(byId('batch-task-row-0').getAttribute('data-status')).toBe('failed');
+
+    // 关掉弹窗再打开：失败行还在，路线也还是「仅入队」
+    await clickId('batch-task-cancel');
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async () => root.render(createElement(NewTaskModal, { open: false, onClose })));
+    await act(async () => root.render(createElement(NewTaskModal, { open: true, onClose })));
+    expect(byId('batch-task-row-0').getAttribute('data-status')).toBe('failed');
+    expect(document.querySelector('[data-testid="batch-task-dispatch-select"]')).toBeNull();
+
+    fail = false;
+    await clickId('batch-task-retry-failed');
+    expect(createTaskSpy.mock.calls.slice(2).map((call) => call[1].status)).toEqual(['inbox', 'inbox']);
+    expect(handoffTask).not.toHaveBeenCalled();
+  });
+
+  it('5d) 批次的路线在第一次提交时定下：之后补上的行只能按它提交，不再提供「仅入队」', async () => {
+    const dev = makePane('ws-lock', 'ws-lock-dev', 'Dev', 'dev', 0, 'Main');
+    const ws = makeWorkspace('ws-lock', 'Lock', [dev]);
+    const handoffTask = vi.fn().mockResolvedValue(true);
+    let seq = 0;
+    vi.spyOn(apiClient, 'createTask').mockImplementation(async (workspaceId, payload) => {
+      if (payload.title === 'Lock three') throw new Error('Network down');
+      seq += 1;
+      return { task: makeTask(workspaceId, payload, `lock-${seq}`, seq) };
+    });
+    useAppStore.setState({ locale: 'zh-CN', activeWorkspaceId: ws.id, activeWorkspace: ws, workspaces: [ws], tasks: [], handoffTask });
+
+    await act(async () => root.render(createElement(NewTaskModal, { open: true, onClose: vi.fn() })));
+    await setControlValue(byId<HTMLTextAreaElement>('task-desc-input'), 'Lock one\nLock two\nLock three');
+    await clickId('new-task-batch-preview-toggle');
+    // 第二行先清空不提交；第三行提交失败
+    await setControlValue(byId<HTMLInputElement>('batch-task-row-input-1'), '   ');
+    expect(byId('batch-task-queue-only')).toBeTruthy();
+    await clickId('batch-task-submit');
+    expect(byId('batch-task-row-0').getAttribute('data-status')).toBe('created');
+    expect(byId('batch-task-row-2').getAttribute('data-status')).toBe('failed');
+
+    // 补上第二行、移除失败的第三行：剩下的行按批次定下的派发提交，不再出现「仅入队」
+    await setControlValue(byId<HTMLInputElement>('batch-task-row-input-1'), 'Lock two');
+    await clickId('batch-task-row-remove-2');
+    expect(document.querySelector('[data-testid="batch-task-queue-only"]')).toBeNull();
+    expect(byId('batch-task-submit').textContent).toContain('Dev');
   });
 
   it('6) PatrolsView inspector displays exact seconds + timezone and run history rows have distinct accessible names within the same minute', async () => {
@@ -637,7 +780,10 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     await clickId('patrol-run-view-run-newer');
     expect(byId('patrol-output-exact-time').textContent).toContain(exactNewer);
     expect(byId('patrol-output-exact-time').getAttribute('dateTime')).toBe(runNewer.finishedAt);
-    await clickId('patrol-output-close');
+    // 关闭键由 DialogHeader 渲染，按名称找
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="patrol-output-modal"] [data-dialog-header] button[aria-label="关闭"]')!.click();
+    });
 
     // Open inspector for runOlder -> distinct exact seconds & timezone displayed
     await clickId('patrol-run-view-run-older');

@@ -6,19 +6,18 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  FileDiff,
-  GitBranch,
-  GitCommitHorizontal,
-  GitMerge,
-  Loader2,
-  RefreshCw,
-  WrapText,
-  X,
-} from 'lucide-react';
+  BranchIcon,
+  CloseIcon,
+  CommitIcon,
+  DiffIcon,
+  LoadingIcon,
+  MergeIcon,
+  RefreshIcon,
+  WrapTextIcon,
+} from '../ui/icons';
 import {
   isExternalPrTask,
   type WorkspaceGitChangeFile,
@@ -35,8 +34,18 @@ import {
   useAppStore,
 } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
-import { isImeComposingEvent } from '../../utils/shortcuts';
 import { MergeGateCard } from '../board/MergeGateCard';
+import { DRAWER_MAX_VIEWPORT_RATIO, DrawerShell } from '../common/DrawerShell';
+import { ResizeHandle, useResizableWidth } from '../ui/resize-handle';
+import { StatusDot } from '../ui/badge';
+import { Button } from '../ui/button';
+import { EmptyState } from '../ui/empty-state';
+import { Select } from '../ui/listbox';
+import { Notice } from '../ui/notice';
+import { SegmentedControl } from '../ui/segmented-control';
+import { Spinner } from '../ui/spinner';
+import { ToggleButton } from '../ui/toggle-button';
+import { Tooltip } from '../ui/tooltip';
 import {
   COMPANION_AUTO_REFRESH_COALESCE_MS,
   COMPANION_AUTO_REFRESH_THROTTLE_MS,
@@ -48,56 +57,9 @@ import { COMPANION_SUBHEADER_STRIP_CLASS, WorkspaceCommitsPanel } from './Worksp
 import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
 
 export const COMPANION_DRAWER_WIDTH_STORAGE_KEY = '24hours:companionDrawerWidth';
-export const MIN_COMPANION_DRAWER_WIDTH = 360;
 export const DEFAULT_COMPANION_DRAWER_WIDTH = 420;
+/** 停靠在工作台旁时最多占视口 65%，给终端留地方；窄屏改成抽屉后按抽屉的 92% */
 export const MAX_COMPANION_DRAWER_VIEWPORT_RATIO = 0.65;
-const RESIZE_KEYBOARD_STEP_PX = 24;
-
-function readViewportWidth(): number {
-  if (typeof window === 'undefined') return 1440;
-  return Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1440;
-}
-
-export function clampCompanionDrawerWidth(width: number, viewportWidth: number): number {
-  const safeViewport = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1440;
-  const maxWidth = Math.max(
-    MIN_COMPANION_DRAWER_WIDTH,
-    Math.floor(safeViewport * MAX_COMPANION_DRAWER_VIEWPORT_RATIO),
-  );
-  if (!Number.isFinite(width)) {
-    return Math.min(DEFAULT_COMPANION_DRAWER_WIDTH, maxWidth);
-  }
-  return Math.min(maxWidth, Math.max(MIN_COMPANION_DRAWER_WIDTH, Math.round(width)));
-}
-
-export function loadCompanionDrawerWidth(viewportWidth: number = readViewportWidth()): number {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(COMPANION_DRAWER_WIDTH_STORAGE_KEY);
-      if (raw !== null) {
-        const parsed = Number(raw);
-        if (Number.isFinite(parsed) && parsed > 0) {
-          return clampCompanionDrawerWidth(parsed, viewportWidth);
-        }
-      }
-    }
-  } catch {
-    // ignore storage access errors
-  }
-  return clampCompanionDrawerWidth(DEFAULT_COMPANION_DRAWER_WIDTH, viewportWidth);
-}
-
-export function saveCompanionDrawerWidth(width: number, viewportWidth: number = readViewportWidth()): number {
-  const clamped = clampCompanionDrawerWidth(width, viewportWidth);
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(COMPANION_DRAWER_WIDTH_STORAGE_KEY, String(clamped));
-    }
-  } catch {
-    // ignore storage access errors
-  }
-  return clamped;
-}
 
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException
@@ -119,12 +81,10 @@ function needsFilePreview(file: WorkspaceGitChangeFile, truncated: boolean): boo
 }
 
 const CHANGES_REVIEW_TABS = [
-  { id: 'changes', testId: 'changes-tab-working-tree', label: 'panes.changes.tabWorkingTree', icon: FileDiff },
-  { id: 'commits', testId: 'changes-tab-commits', label: 'panes.commits.tab', icon: GitCommitHorizontal },
-  { id: 'gate', testId: 'changes-tab-task-gate', label: 'panes.changes.tabTaskGate', icon: GitMerge },
+  { id: 'changes', testId: 'changes-tab-working-tree', label: 'panes.changes.tabWorkingTree', icon: DiffIcon },
+  { id: 'commits', testId: 'changes-tab-commits', label: 'panes.commits.tab', icon: CommitIcon },
+  { id: 'gate', testId: 'changes-tab-task-gate', label: 'panes.changes.tabTaskGate', icon: MergeIcon },
 ] as const;
-
-const HEADER_ACTION_CLASS = 'focus-ring inline-flex size-6 items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:min-h-[44px] max-lg:min-w-[44px]';
 
 export interface ChangesCompanionDrawerProps {
   workspaceId?: string;
@@ -159,8 +119,7 @@ export function ChangesCompanionDrawer({
   const changesScope = useMemo(() => JSON.stringify([workspaceId, paneId, contextPath]), [workspaceId, paneId, contextPath]);
 
   const tabId = useId();
-  const asideRef = useRef<HTMLElement>(null);
-  const tabListRef = useRef<HTMLDivElement>(null);
+  const asideRef = useRef<HTMLDivElement>(null);
   const wasOverlayVisibleRef = useRef(false);
   const [snapshot, setSnapshot] = useState<{
     scope: string;
@@ -179,12 +138,18 @@ export function ChangesCompanionDrawer({
   const [wrapLines, setWrapLines] = useState(false);
   const [pendingFileOpen, setPendingFileOpen] = useState<{ path: string; scope: string; seq: number } | null>(null);
   const [taskChoice, setTaskChoice] = useState<{ taskId: string; paneId?: string } | null>(null);
-  const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
   const [isOverlayViewport, setIsOverlayViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && (window.matchMedia?.(COMPANION_OVERLAY_QUERY).matches ?? false),
   );
-  const [drawerWidth, setDrawerWidth] = useState<number>(() => loadCompanionDrawerWidth());
-  const [isResizing, setIsResizing] = useState(false);
+  // 停靠与抽屉两种形态共用一个宽度：窗口变窄改成抽屉时宽度不跳
+  const drawerResize = useResizableWidth({
+    storageKey: COMPANION_DRAWER_WIDTH_STORAGE_KEY,
+    edge: 'left',
+    defaultWidth: DEFAULT_COMPANION_DRAWER_WIDTH,
+    maxViewportRatio: isOverlayViewport ? DRAWER_MAX_VIEWPORT_RATIO : MAX_COMPANION_DRAWER_VIEWPORT_RATIO,
+    // 停靠时拖动会挤压终端，PanesView 据此暂停布局动画
+    onResizingChange: setCompanionDrawerResizing,
+  });
 
   const mountedRef = useRef(true);
   const activeTabRef = useRef(activeTab);
@@ -201,7 +166,6 @@ export function ChangesCompanionDrawer({
   const pendingAutoRefreshRef = useRef(false);
   const autoRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastRefreshAtRef = useRef(0);
-  const dragCleanupRef = useRef<(() => void) | null>(null);
   const scheduleAutoRefreshRef = useRef<() => void>(() => {});
 
   const abortAllFileDetails = useCallback(() => {
@@ -228,8 +192,6 @@ export function ChangesCompanionDrawer({
       abortAllFileDetails();
       pendingAutoRefreshRef.current = false;
       clearAutoRefreshTimer();
-      dragCleanupRef.current?.();
-      dragCleanupRef.current = null;
     };
   }, [abortAllFileDetails, clearAutoRefreshTimer]);
 
@@ -239,12 +201,8 @@ export function ChangesCompanionDrawer({
     const onMediaChange = () => setIsOverlayViewport(media?.matches ?? false);
     onMediaChange();
     media?.addEventListener('change', onMediaChange);
-
-    const onWindowResize = () => setViewportWidth(readViewportWidth());
-    window.addEventListener('resize', onWindowResize);
     return () => {
       media?.removeEventListener('change', onMediaChange);
-      window.removeEventListener('resize', onWindowResize);
     };
   }, []);
 
@@ -490,40 +448,25 @@ export function ChangesCompanionDrawer({
       wasOverlayVisibleRef.current = false;
       return;
     }
+    const drawer = asideRef.current;
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-    const alreadyInsideDrawer = Boolean(activeEl && asideRef.current?.contains(activeEl));
+    const alreadyInsideDrawer = Boolean(activeEl && drawer?.contains(activeEl));
     const onInactiveTab =
       !isFilesMode &&
       activeEl instanceof HTMLElement &&
-      Boolean(tabListRef.current?.contains(activeEl)) &&
+      Boolean(drawer?.contains(activeEl)) &&
       activeEl.getAttribute('role') === 'tab' &&
       activeEl.getAttribute('aria-selected') !== 'true';
     if (!wasOverlayVisibleRef.current || !alreadyInsideDrawer || onInactiveTab) {
       wasOverlayVisibleRef.current = true;
       const target = isFilesMode
-        ? asideRef.current?.querySelector<HTMLElement>('[data-testid="workspace-file-back"]') ??
-          asideRef.current?.querySelector<HTMLElement>('[data-testid="workspace-files-filter"]') ??
-          asideRef.current?.querySelector<HTMLElement>('[data-testid="changes-close-btn"]')
-        : tabListRef.current?.querySelector<HTMLButtonElement>(
-            '[role="tab"][aria-selected="true"]',
-          );
+        ? drawer?.querySelector<HTMLElement>('[data-testid="workspace-file-back"]') ??
+          drawer?.querySelector<HTMLElement>('[data-testid="workspace-files-filter"]') ??
+          drawer?.querySelector<HTMLElement>('[data-testid="changes-close-btn"]')
+        : drawer?.querySelector<HTMLElement>('[role="tablist"] [role="tab"][aria-selected="true"]');
       target?.focus({ preventScroll: true });
     }
   }, [isOverlayViewport, isViewVisible, activeTab, isFilesMode]);
-
-  const handleAsideKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (
-      isOverlayViewport &&
-      isViewVisible &&
-      event.key === 'Escape' &&
-      !event.defaultPrevented &&
-      !isImeComposingEvent(event.nativeEvent)
-    ) {
-      event.preventDefault();
-      event.stopPropagation();
-      setChangesDrawerOpen(false);
-    }
-  };
 
   if (!activeWorkspace) return null;
 
@@ -538,21 +481,6 @@ export function ChangesCompanionDrawer({
     'aria-labelledby': `${tabId}-${activeTab}`,
     tabIndex: 0,
     className: 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
-  };
-
-  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    const last = CHANGES_REVIEW_TABS.length - 1;
-    let next: number;
-    switch (event.key) {
-      case 'ArrowLeft': next = index === 0 ? last : index - 1; break;
-      case 'ArrowRight': next = index === last ? 0 : index + 1; break;
-      case 'Home': next = 0; break;
-      case 'End': next = last; break;
-      default: return;
-    }
-    event.preventDefault();
-    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
-    openCompanionDrawer(CHANGES_REVIEW_TABS[next]!.id);
   };
 
   const toggleFileExpand = async (file: WorkspaceGitChangeFile) => {
@@ -592,417 +520,311 @@ export function ChangesCompanionDrawer({
     setExpandedFiles(next);
   };
 
-  const maxDrawerWidth = Math.max(
-    MIN_COMPANION_DRAWER_WIDTH,
-    Math.floor(viewportWidth * MAX_COMPANION_DRAWER_VIEWPORT_RATIO),
-  );
-  const effectiveDrawerWidth = clampCompanionDrawerWidth(drawerWidth, viewportWidth);
-
-  const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (isOverlayViewport || event.button !== 0) return;
-    event.preventDefault();
-    dragCleanupRef.current?.();
-    const startX = event.clientX;
-    const startWidth = effectiveDrawerWidth;
-    let latestWidth = startWidth;
-    setIsResizing(true);
-    setCompanionDrawerResizing(true);
-
-    const onPointerMove = (moveEvent: PointerEvent) => {
-      latestWidth = clampCompanionDrawerWidth(
-        startWidth + (startX - moveEvent.clientX),
-        readViewportWidth(),
-      );
-      setDrawerWidth(latestWidth);
-    };
-
-    const finish = () => {
-      cleanup();
-      const saved = saveCompanionDrawerWidth(latestWidth, readViewportWidth());
-      setDrawerWidth(saved);
-    };
-
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', finish);
-      window.removeEventListener('pointercancel', finish);
-      dragCleanupRef.current = null;
-      setIsResizing(false);
-      setCompanionDrawerResizing(false);
-    };
-
-    dragCleanupRef.current = cleanup;
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', finish);
-    window.addEventListener('pointercancel', finish);
-  };
-
-  const handleResizeDoubleClick = () => {
-    if (isOverlayViewport) return;
-    const saved = saveCompanionDrawerWidth(DEFAULT_COMPANION_DRAWER_WIDTH, readViewportWidth());
-    setDrawerWidth(saved);
-  };
-
-  const handleResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (isOverlayViewport) return;
-    let targetWidth: number | null = null;
-    switch (event.key) {
-      case 'ArrowLeft':
-        targetWidth = effectiveDrawerWidth + RESIZE_KEYBOARD_STEP_PX;
-        break;
-      case 'ArrowRight':
-        targetWidth = effectiveDrawerWidth - RESIZE_KEYBOARD_STEP_PX;
-        break;
-      case 'Home':
-        targetWidth = MIN_COMPANION_DRAWER_WIDTH;
-        break;
-      case 'End':
-        targetWidth = maxDrawerWidth;
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    const saved = saveCompanionDrawerWidth(targetWidth, readViewportWidth());
-    setDrawerWidth(saved);
-  };
-
-  return (
-    <aside
-      ref={asideRef}
-      id={isViewVisible ? 'changes-companion-drawer' : undefined}
-      data-testid="changes-companion-drawer"
-      data-drawer-mode={isFilesMode ? 'files' : 'changes'}
-      data-overlay={isOverlayViewport ? 'true' : 'false'}
-      aria-label={isFilesMode ? t('panes.files.drawerAriaLabel') : t('panes.changes.ariaLabel')}
-      onKeyDown={handleAsideKeyDown}
-      style={isOverlayViewport ? undefined : { width: `${effectiveDrawerWidth}px` }}
-      className="absolute inset-0 z-[var(--z-drawer-bottom)] flex min-w-0 flex-col overflow-hidden bg-[var(--bg-surface)] xl:relative xl:inset-auto xl:z-auto xl:h-full xl:shrink-0 xl:border-l xl:border-[var(--border-subtle)]"
-    >
-      {!isOverlayViewport && (
-        <div
-          role="separator"
-          tabIndex={0}
-          data-testid="companion-drawer-resize-handle"
-          aria-orientation="vertical"
-          aria-label={t('panes.changes.resizeHandleTitle')}
-          aria-valuemin={MIN_COMPANION_DRAWER_WIDTH}
-          aria-valuemax={maxDrawerWidth}
-          aria-valuenow={effectiveDrawerWidth}
-          title={t('panes.changes.resizeHandleTitle')}
-          onPointerDown={handleResizePointerDown}
-          onDoubleClick={handleResizeDoubleClick}
-          onKeyDown={handleResizeKeyDown}
-          className={`group absolute inset-y-0 left-0 z-20 hidden w-1.5 cursor-col-resize select-none xl:block focus-visible:outline-none ${
-            isResizing ? 'bg-[var(--accent-fg)]/70' : 'hover:bg-[var(--accent-fg)]/40'
-          }`}
-        />
-      )}
-
-      {isFilesMode ? (
-        <WorkspaceFilesPanel
-          workspaceId={workspaceId}
-          paneId={paneId}
-          paneName={focusedConfig?.name}
-          contextPath={contextPath}
-          initialFileOpen={
-            pendingFileOpen && pendingFileOpen.scope === changesScope
-              ? { path: pendingFileOpen.path, seq: pendingFileOpen.seq }
-              : null
-          }
-          onInitialFileOpenConsumed={(seq) => {
-            setPendingFileOpen((prev) => (prev?.seq === seq ? null : prev));
-          }}
-          onCloseDrawer={() => setChangesDrawerOpen(false)}
-          headerHeightRem={PANE_HEADER_HEIGHT_REM}
-        />
-      ) : (
+  const drawerLabel = isFilesMode ? t('panes.files.drawerAriaLabel') : t('panes.changes.ariaLabel');
+  const reviewTabs = CHANGES_REVIEW_TABS.map(({ id, label, icon: Icon }) => ({
+    value: id,
+    id: `${tabId}-${id}`,
+    controls: `${tabId}-${id}-panel`,
+    icon: <Icon aria-hidden="true" />,
+    label:
+      id === 'gate' && hasReadyTask ? (
         <>
-          <header
-            data-testid="changes-drawer-header"
-            style={{ minHeight: `${PANE_HEADER_HEIGHT_REM}rem` }}
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 max-lg:py-1 max-sm:px-2"
-          >
-            <div
-              ref={tabListRef}
-              role="tablist"
-              aria-label={t('panes.changes.ariaLabel')}
-              className="flex min-w-0 flex-wrap items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/80 p-0.5"
+          {t(label)}
+          <StatusDot tone="ok" />
+        </>
+      ) : (
+        t(label)
+      ),
+    count: id === 'changes' && changes && changes.files.length > 0 ? changes.files.length : undefined,
+  }));
+
+  const content = isFilesMode ? (
+    <WorkspaceFilesPanel
+      workspaceId={workspaceId}
+      paneId={paneId}
+      paneName={focusedConfig?.name}
+      contextPath={contextPath}
+      initialFileOpen={
+        pendingFileOpen && pendingFileOpen.scope === changesScope
+          ? { path: pendingFileOpen.path, seq: pendingFileOpen.seq }
+          : null
+      }
+      onInitialFileOpenConsumed={(seq) => {
+        setPendingFileOpen((prev) => (prev?.seq === seq ? null : prev));
+      }}
+      onCloseDrawer={() => setChangesDrawerOpen(false)}
+      headerHeightRem={PANE_HEADER_HEIGHT_REM}
+    />
+  ) : (
+    <>
+      <header
+        data-testid="changes-drawer-header"
+        style={{ minHeight: `${PANE_HEADER_HEIGHT_REM}rem` }}
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 max-lg:py-1 max-sm:px-2"
+      >
+        <SegmentedControl
+          kind="tabs"
+          aria-label={t('panes.changes.ariaLabel')}
+          data-testid="changes-review-tabs"
+          value={activeTab}
+          onChange={(next) => openCompanionDrawer(next)}
+          options={reviewTabs}
+          className="min-w-0"
+        />
+
+        {/* 预留两个图标按钮的宽度，切换页签时右侧不跳动；触屏时按钮放大到 44 */}
+        <div className="flex min-w-[3.125rem] shrink-0 items-center justify-end gap-0.5 pointer-coarse:min-w-[calc(88px+0.125rem)]">
+          {activeTab === 'changes' && (
+            <Tooltip content={t('panes.changes.refreshTitle')}>
+              <Button
+                variant="secondary"
+                size="sm"
+                iconOnly
+                data-testid="changes-refresh-btn"
+                disabled={loading}
+                onClick={() => void loadChanges()}
+                aria-label={t('panes.changes.refreshTitle')}
+              >
+                {loading ? <LoadingIcon className="animate-spin" /> : <RefreshIcon />}
+              </Button>
+            </Tooltip>
+          )}
+          <Tooltip content={t('panes.changes.closeTitle')}>
+            <Button
+              variant="secondary"
+              size="sm"
+              iconOnly
+              data-testid="changes-close-btn"
+              onClick={() => setChangesDrawerOpen(false)}
+              aria-label={t('panes.changes.closeTitle')}
             >
-              {CHANGES_REVIEW_TABS.map(({ id, testId, label, icon: Icon }, index) => (
-                <button
-                  key={id}
-                  id={`${tabId}-${id}`}
-                  type="button"
-                  role="tab"
-                  data-testid={testId}
-                  aria-controls={`${tabId}-${id}-panel`}
-                  aria-selected={activeTab === id}
-                  tabIndex={activeTab === id ? 0 : -1}
-                  onClick={() => openCompanionDrawer(id)}
-                  onKeyDown={(event) => handleTabKeyDown(event, index)}
-                  className={`focus-ring inline-flex h-[22px] max-w-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[4px] px-2 text-[0.6875rem] font-medium transition-colors duration-150 motion-reduce:transition-none max-lg:h-auto max-lg:min-h-[36px] max-sm:px-1.5 pointer-coarse:min-h-[44px] ${
-                    activeTab === id
-                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-inset ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
-                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)]/50 hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Icon
-                    aria-hidden="true"
-                    className={`size-3 shrink-0 ${activeTab === id ? 'text-[var(--accent-fg)]' : ''}`}
-                  />
-                  <span>{t(label)}</span>
-                  {id === 'changes' && changes && changes.files.length > 0 && (
-                    <span
-                      aria-hidden="true"
-                      className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-app)] px-1 text-[0.625rem] leading-4 text-[var(--text-secondary)] dark:bg-[var(--bg-surface)]/80"
-                    >
-                      {changes.files.length}
+              <CloseIcon />
+            </Button>
+          </Tooltip>
+        </div>
+      </header>
+
+      {CHANGES_REVIEW_TABS.map(({ id }) => id !== activeTab && (
+        <div key={id} id={`${tabId}-${id}-panel`} role="tabpanel" aria-labelledby={`${tabId}-${id}`} hidden />
+      ))}
+      {activeTab === 'changes' ? (
+        <div {...panelProps}>
+          {/* Context strip: branch + SHA + focused pane scope + totals */}
+          <div data-testid="changes-diff-context" className={COMPANION_SUBHEADER_STRIP_CLASS}>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[var(--text-secondary)] @container">
+              {changes && (
+                <>
+                  <BranchIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                  <span className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]">{changes.branch}</span>
+                  {changes.headSha && (
+                    <span className="font-mono-code tabular-nums hidden shrink-0 text-11 text-[var(--text-faint)] @[10rem]:inline">
+                      {shortSha(changes.headSha)}
                     </span>
                   )}
-                  {id === 'gate' && hasReadyTask && (
-                    <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-emerald-500" />
-                  )}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex min-w-[3.125rem] shrink-0 items-center justify-end gap-0.5 max-lg:min-w-[calc(88px+0.125rem)]">
-              {activeTab === 'changes' && (
-                <button
-                  type="button"
-                  data-testid="changes-refresh-btn"
-                  disabled={loading}
-                  onClick={() => void loadChanges()}
-                  title={t('panes.changes.refreshTitle')}
-                  aria-label={t('panes.changes.refreshTitle')}
-                  className={`${HEADER_ACTION_CLASS} disabled:opacity-50`}
-                >
-                  <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
-                </button>
+                </>
               )}
-              <button
-                type="button"
-                data-testid="changes-close-btn"
-                onClick={() => setChangesDrawerOpen(false)}
-                title={t('panes.changes.closeTitle')}
-                aria-label={t('panes.changes.closeTitle')}
-                className={HEADER_ACTION_CLASS}
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+              {focusedConfig && (
+                <span className="hidden min-w-0 truncate text-12 text-[var(--text-muted)] @[8rem]:inline">
+                  {changes && '· '}{focusedConfig.name}
+                </span>
+              )}
             </div>
-          </header>
 
-          {CHANGES_REVIEW_TABS.map(({ id }) => id !== activeTab && (
-            <div key={id} id={`${tabId}-${id}-panel`} role="tabpanel" aria-labelledby={`${tabId}-${id}`} hidden />
-          ))}
-          {activeTab === 'changes' ? (
-            <div {...panelProps}>
-              {/* Context strip: branch + SHA + focused pane scope + totals */}
-              <div data-testid="changes-diff-context" className={COMPANION_SUBHEADER_STRIP_CLASS}>
-                <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[var(--text-secondary)] @container">
-                  {changes && (
-                    <>
-                      <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                      <span className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]">{changes.branch}</span>
-                      {changes.headSha && (
-                        <span className="font-mono-code tabular-nums hidden shrink-0 text-[0.625rem] text-[var(--text-faint)] @[10rem]:inline">
-                          {shortSha(changes.headSha)}
-                        </span>
-                      )}
-                    </>
-                  )}
+            {changes && !changes.clean && changes.files.length > 0 && (
+              <div className="flex shrink-0 items-center gap-1.5 max-sm:gap-1">
+                <div className="font-mono-code tabular-nums flex shrink-0 items-center gap-1.5 text-11 max-sm:gap-1">
+                  <span className="text-[var(--ok-fg)]">+{changes.totalAdditions}</span>
+                  <span className="text-[var(--danger-fg)]">-{changes.totalDeletions}</span>
+                </div>
+                <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
+                <ToggleButton
+                  size="sm"
+                  pressed={wrapLines}
+                  data-testid="changes-wrap-toggle"
+                  title={t('panes.changes.wrapLinesTitle')}
+                  onClick={() => setWrapLines((v) => !v)}
+                >
+                  <WrapTextIcon aria-hidden="true" />
+                  <span>{t('panes.changes.wrapLines')}</span>
+                </ToggleButton>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="changes-expand-all-toggle"
+                  onClick={handleToggleAllChangesFiles}
+                >
+                  {allChangesExpanded
+                    ? t('panes.changes.collapseAll')
+                    : t('panes.changes.expandAll')}
+                </Button>
+              </div>
+            )}
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            {error ? (
+              <Notice tone="danger">{error}</Notice>
+            ) : !changes ? (
+              <div role="status" className="flex items-center justify-center gap-2 py-12 text-12 text-[var(--text-muted)]">
+                <Spinner decorative />
+                <span>{t('panes.changes.loading')}</span>
+              </div>
+            ) : changes.clean || changes.files.length === 0 ? (
+              <EmptyState
+                data-testid="changes-clean-state"
+                icon={<DiffIcon />}
+                title={t('panes.changes.cleanTitle')}
+                description={t('panes.changes.cleanDesc', {
+                  branch: changes?.branch ?? activeWorkspace.defaultBranch,
+                })}
+                className="py-12"
+              />
+            ) : (
+              <div className="space-y-1.5">
+                {changes.truncated && <Notice tone="warn">{t('panes.changes.truncatedNotice')}</Notice>}
+
+                <GitDiffFileList
+                  files={changes.files}
+                  fileDetails={fileDetails}
+                  expandedFiles={expandedFiles}
+                  loadingFiles={loadingFiles}
+                  fileErrors={fileErrors}
+                  fileTruncated={fileTruncated}
+                  onRetryFile={(file) => void fetchSingleFileDetail(file.path)}
+                  onToggleFile={(file) => void toggleFileExpand(file)}
+                  onOpenFile={(file) => {
+                    setPendingFileOpen((prev) => ({
+                      path: file.path,
+                      scope: changesScope,
+                      seq: (prev?.seq ?? 0) + 1,
+                    }));
+                    openCompanionDrawer('files');
+                  }}
+                  testIdPrefix="changes-file"
+                  showStagedTag
+                  wrapLines={wrapLines}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      ) : activeTab === 'commits' ? (
+        <div {...panelProps}>
+          <WorkspaceCommitsPanel
+            workspaceId={workspaceId}
+            defaultBranch={activeWorkspace.defaultBranch}
+            paneId={paneId}
+            paneName={focusedConfig?.name}
+            contextPath={contextPath}
+            isViewVisible={isViewVisible}
+          />
+        </div>
+      ) : (
+        <div {...panelProps}>
+          {openTasks.length > 0 && selectedTask ? (
+            <>
+              <div data-testid="changes-gate-context" className={COMPANION_SUBHEADER_STRIP_CLASS}>
+                <label
+                  htmlFor={isViewVisible ? 'companion-gate-task-select' : undefined}
+                  className="shrink-0 font-medium text-[var(--text-muted)]"
+                >
+                  {t('panes.changes.selectTaskLabel')}
+                </label>
+                <Select
+                  id={isViewVisible ? 'companion-gate-task-select' : undefined}
+                  data-testid="companion-gate-task-select"
+                  value={selectedTask.id}
+                  onChange={(taskId) => setTaskChoice({ paneId, taskId })}
+                  options={openTasks.map((item) => ({
+                    value: item.id,
+                    label: `${typeof item.seq === 'number' ? `#${item.seq} ` : ''}${item.title}`,
+                  }))}
+                  className="min-w-0 flex-1"
+                />
+              </div>
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <MergeGateCard
+                  key={selectedTask.id}
+                  workspaceId={activeWorkspace.id}
+                  task={selectedTask}
+                  onMerged={() => void refreshActiveWorkspace()}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <div data-testid="changes-gate-context" className={COMPANION_SUBHEADER_STRIP_CLASS}>
+                <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[var(--text-secondary)]">
+                  <BranchIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                  <span className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]">
+                    {activeWorkspace.defaultBranch}
+                  </span>
                   {focusedConfig && (
-                    <span className="hidden min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)] @[8rem]:inline">
-                      {changes && '· '}{focusedConfig.name}
+                    <span className="min-w-0 truncate text-12 text-[var(--text-muted)]">
+                      · {focusedConfig.name}
                     </span>
                   )}
                 </div>
-
-                {changes && !changes.clean && changes.files.length > 0 && (
-                  <div className="flex shrink-0 items-center gap-1.5 max-sm:gap-1">
-                    <div className="font-mono-code tabular-nums flex shrink-0 items-center gap-1.5 text-[0.65625rem] max-sm:gap-1">
-                      <span className="text-emerald-600 dark:text-emerald-400">
-                        +{changes.totalAdditions}
-                      </span>
-                      <span className="text-rose-600 dark:text-rose-400">
-                        -{changes.totalDeletions}
-                      </span>
-                    </div>
-                    <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
-                    <button
-                      type="button"
-                      data-testid="changes-wrap-toggle"
-                      aria-pressed={wrapLines}
-                      title={t('panes.changes.wrapLinesTitle')}
-                      onClick={() => setWrapLines((v) => !v)}
-                      className={`focus-ring inline-flex h-5 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[0.625rem] font-medium transition-colors motion-reduce:transition-none max-lg:h-auto max-lg:min-h-[44px] ${
-                        wrapLines
-                          ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                          : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      <WrapText className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>{t('panes.changes.wrapLines')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="changes-expand-all-toggle"
-                      onClick={handleToggleAllChangesFiles}
-                      className="focus-ring inline-flex h-5 cursor-pointer items-center whitespace-nowrap rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:h-auto max-lg:min-h-[44px]"
-                    >
-                      {allChangesExpanded
-                        ? t('panes.changes.collapseAll')
-                        : t('panes.changes.expandAll')}
-                    </button>
-                  </div>
-                )}
               </div>
-
-              <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
-                {error ? (
-                  <div role="alert" className="rounded-lg border border-rose-500/25 bg-rose-500/[0.06] px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300">
-                    {error}
-                  </div>
-                ) : !changes ? (
-                  <div role="status" className="flex items-center justify-center gap-2 py-12 text-xs text-[var(--text-muted)]">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
-                    <span>{t('panes.changes.loading')}</span>
-                  </div>
-                ) : changes.clean || changes.files.length === 0 ? (
-                  <div
-                    data-testid="changes-clean-state"
-                    className="flex flex-col items-center justify-center px-4 py-12 text-center"
-                  >
-                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                      <FileDiff className="h-4 w-4" />
-                    </div>
-                    <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">
-                      {t('panes.changes.cleanTitle')}
-                    </p>
-                    <p className="mt-1 max-w-[260px] text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
-                      {t('panes.changes.cleanDesc', {
-                        branch: changes?.branch ?? activeWorkspace.defaultBranch,
-                      })}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {changes.truncated && (
-                      <div className="rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-amber-700 dark:text-amber-300">
-                        {t('panes.changes.truncatedNotice')}
-                      </div>
-                    )}
-
-                    <GitDiffFileList
-                      files={changes.files}
-                      fileDetails={fileDetails}
-                      expandedFiles={expandedFiles}
-                      loadingFiles={loadingFiles}
-                      fileErrors={fileErrors}
-                      fileTruncated={fileTruncated}
-                      onRetryFile={(file) => void fetchSingleFileDetail(file.path)}
-                      onToggleFile={(file) => void toggleFileExpand(file)}
-                      onOpenFile={(file) => {
-                        setPendingFileOpen((prev) => ({
-                          path: file.path,
-                          scope: changesScope,
-                          seq: (prev?.seq ?? 0) + 1,
-                        }));
-                        openCompanionDrawer('files');
-                      }}
-                      testIdPrefix="changes-file"
-                      showStagedTag
-                      wrapLines={wrapLines}
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : activeTab === 'commits' ? (
-            <div {...panelProps}>
-              <WorkspaceCommitsPanel
-                workspaceId={workspaceId}
-                defaultBranch={activeWorkspace.defaultBranch}
-                paneId={paneId}
-                paneName={focusedConfig?.name}
-                contextPath={contextPath}
-                isViewVisible={isViewVisible}
+              <EmptyState
+                icon={<MergeIcon />}
+                title={t('panes.changes.noTasksTitle')}
+                description={t('panes.changes.noTasksDesc')}
+                action={
+                  <Button variant="secondary" size="md" onClick={() => setActiveView('board')}>
+                    {t('panes.changes.openBoard')}
+                  </Button>
+                }
+                className="flex-1 justify-center px-5 py-12"
               />
-            </div>
-          ) : (
-            <div {...panelProps}>
-              {openTasks.length > 0 && selectedTask ? (
-                <>
-                  <div data-testid="changes-gate-context" className={COMPANION_SUBHEADER_STRIP_CLASS}>
-                    <label
-                      htmlFor={isViewVisible ? 'companion-gate-task-select' : undefined}
-                      className="shrink-0 font-medium text-[var(--text-muted)]"
-                    >
-                      {t('panes.changes.selectTaskLabel')}
-                    </label>
-                    <select
-                      id={isViewVisible ? 'companion-gate-task-select' : undefined}
-                      data-testid="companion-gate-task-select"
-                      value={selectedTask.id}
-                      onChange={(event) => setTaskChoice({ paneId, taskId: event.target.value })}
-                      className="h-6 min-w-0 flex-1 cursor-pointer truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none max-lg:h-[44px]"
-                    >
-                      {openTasks.map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {typeof item.seq === 'number' ? `#${item.seq} ` : ''}
-                          {item.title}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                    <MergeGateCard
-                      key={selectedTask.id}
-                      workspaceId={activeWorkspace.id}
-                      task={selectedTask}
-                      onMerged={() => void refreshActiveWorkspace()}
-                    />
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div data-testid="changes-gate-context" className={COMPANION_SUBHEADER_STRIP_CLASS}>
-                    <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[var(--text-secondary)]">
-                      <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                      <span className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]">
-                        {activeWorkspace.defaultBranch}
-                      </span>
-                      {focusedConfig && (
-                        <span className="min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)]">
-                          · {focusedConfig.name}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex flex-1 flex-col items-center justify-center px-5 py-12 text-center">
-                    <GitMerge className="h-5 w-5 text-[var(--text-muted)]" />
-                    <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">
-                      {t('panes.changes.noTasksTitle')}
-                    </p>
-                    <p className="mt-1 max-w-[260px] text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
-                      {t('panes.changes.noTasksDesc')}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('board')}
-                      className="mt-3 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
-                    >
-                      {t('panes.changes.openBoard')}
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
+            </>
           )}
-        </>
+        </div>
       )}
+    </>
+  );
+
+  const drawerAttrs = {
+    ref: asideRef,
+    id: isViewVisible ? 'changes-companion-drawer' : undefined,
+    'data-testid': 'changes-companion-drawer',
+    'data-drawer-mode': isFilesMode ? 'files' : 'changes',
+    'data-overlay': isOverlayViewport ? 'true' : 'false',
+  } as const;
+
+  // 窄于 80rem 时是盖在工作台上的非模态抽屉，挂到 body：Esc、点遮罩关闭和焦点圈定由 DrawerShell 负责，
+  // 打开时的焦点落点由上面的 useLayoutEffect 决定，回焦由 PanesView 负责（它知道该回到哪个窗格的终端），所以不让 DrawerShell 回焦。
+  // 它是伴随面板（companion），不挡 App 的全局入口，和宽屏停靠时一样，Ctrl+Shift+D / E 照常切换、关闭它。
+  // 工作区藏到后台时（切到别的工作区或看板）抽屉跟着收起，回来时再打开。
+  if (isOverlayViewport) {
+    if (typeof document === 'undefined') return null;
+    return createPortal(
+      <DrawerShell
+        open={isViewVisible}
+        onClose={() => setChangesDrawerOpen(false)}
+        companion
+        resize={drawerResize}
+        restoreFocus={false}
+        ariaLabel={drawerLabel}
+      >
+        <div {...drawerAttrs} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {content}
+        </div>
+      </DrawerShell>,
+      document.body,
+    );
+  }
+
+  // 宽屏时停靠在工作区右侧，是版面的一部分，左边缘可拖动调宽
+  return (
+    <aside
+      {...drawerAttrs}
+      aria-label={drawerLabel}
+      style={{ width: `${drawerResize.width}px` }}
+      className="relative flex h-full min-w-0 shrink-0 flex-col overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+    >
+      <ResizeHandle state={drawerResize.handle} data-testid="companion-drawer-resize-handle" />
+      {content}
     </aside>
   );
 }

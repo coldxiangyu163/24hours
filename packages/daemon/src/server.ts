@@ -250,6 +250,40 @@ export async function startDaemonServer(
 
   const taskIdempotencyCache = createTaskIdempotencyCache(store);
 
+  // 退出后会不会自动重启：运行后退出和终端就绪前退出的告警共用这段说明
+  const describeAutoRestart = (info: {
+    autoRestart: boolean;
+    autoRestartSuspended: boolean;
+    quickExitCount: number;
+    restartCount: number;
+  }) =>
+    info.autoRestart
+      ? `Auto-restarting (attempt #${info.restartCount + 1}).`
+      : info.autoRestartSuspended
+        ? `Auto-restart stopped after ${info.quickExitCount} quick exits in a row; fix the cause, then start the pane manually.`
+        : '';
+
+  // A pane that fails to launch on its own stays exited with nothing retrying it, so always raise an alert.
+  // `next` replaces the closing advice when something else (an auto-restart) still retries the pane.
+  const alertPaneStartFailed = (
+    workspaceId: string,
+    paneId: string,
+    paneName: string,
+    failure: string,
+    error: string,
+    next = 'Fix the cause, then start the pane manually.',
+  ) => {
+    const alert = store.createAlert({
+      workspaceId,
+      kind: 'pane_exited',
+      severity: 'error',
+      title: `Pane failed to start: ${paneName}`,
+      message: `Pane "${paneName}" ${failure}: ${error.replace(/\.+$/, '')}. ${next}`,
+      paneId,
+    });
+    wsHub.broadcastAlert(workspaceId, alert);
+  };
+
   const shortTmpDirManager = new ShortTmpDirManager(
     options.shortTmpBaseDir ? { baseDir: options.shortTmpBaseDir } : {},
   );
@@ -275,17 +309,35 @@ export async function startDaemonServer(
       onData: wsHub.handlePtyData,
       onStatus: wsHub.handlePtyStatus,
       onUnexpectedExit: (info) => {
+        const restartNote = describeAutoRestart(info);
         const alert = store.createAlert({
           workspaceId: info.workspaceId,
           kind: 'pane_exited',
           severity: info.exitCode && info.exitCode !== 0 ? 'error' : 'warning',
           title: `Pane exited unexpectedly: ${info.paneName}`,
-          message: `Pane "${info.paneName}" exited with code ${info.exitCode ?? 'unknown'}.${
-            info.autoRestart ? ` Auto-restarting (attempt #${info.restartCount + 1}).` : ''
-          }`,
+          message: `Pane "${info.paneName}" exited with code ${info.exitCode ?? 'unknown'}.${restartNote ? ` ${restartNote}` : ''}`,
           paneId: info.paneId,
         });
         wsHub.broadcastAlert(info.workspaceId, alert);
+      },
+      onExitedBeforeReady: (info) => {
+        alertPaneStartFailed(
+          info.workspaceId,
+          info.paneId,
+          info.paneName,
+          'exited before its terminal was ready',
+          `exit code ${info.exitCode}`,
+          describeAutoRestart(info) || undefined,
+        );
+      },
+      onAutoRestartFailed: (info) => {
+        alertPaneStartFailed(
+          info.workspaceId,
+          info.paneId,
+          info.paneName,
+          'could not be restarted automatically',
+          info.error,
+        );
       },
       onStalled: (info) => {
         const alert = store.createAlert({
@@ -615,8 +667,15 @@ export async function startDaemonServer(
       for (const pane of ws.panes) {
         try {
           ptyManager.startPane(ws.id, pane.id);
-        } catch {
-          // non-fatal if CLI binary isn't available at boot
+        } catch (err) {
+          // Non-fatal for the daemon; the other panes still start.
+          alertPaneStartFailed(
+            ws.id,
+            pane.id,
+            pane.name,
+            'could not be started with the daemon',
+            err instanceof Error ? err.message : String(err),
+          );
         }
       }
     }

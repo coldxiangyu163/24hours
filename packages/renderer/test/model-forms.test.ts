@@ -106,7 +106,8 @@ function field<T extends HTMLElement = HTMLElement>(testId: string): T {
 function namedAction(label: string) {
   const buttons = host.querySelectorAll<HTMLButtonElement>(`button[aria-label="${label}"]`);
   expect(buttons).toHaveLength(1);
-  expect(buttons[0].title).toBe(label);
+  // 图标按钮的说明放在 Tooltip 里，经 aria-describedby 关联，不用原生 title
+  expect(document.getElementById(buttons[0].getAttribute('aria-describedby')!)?.textContent).toBe(label);
   return buttons[0];
 }
 
@@ -134,6 +135,20 @@ async function selectAdapter(testId: string, adapterId: string) {
   });
   const option = document.querySelector<HTMLElement>(`[data-testid="${testId}-option-${adapterId}"]`);
   if (!option) throw new Error(`Missing ${adapterId} option for ${testId}`);
+  await act(async () => option.click());
+}
+
+/** Select 的弹层挂在 body 上，选项带 data-value */
+function selectOptions(testId: string): HTMLElement[] {
+  const listbox = document.querySelector(`[data-testid="${testId}-listbox"]`);
+  if (!listbox) throw new Error(`${testId} is not open`);
+  return Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]'));
+}
+
+async function chooseSelectOption(testId: string, value: string) {
+  await act(async () => field(testId).click());
+  const option = selectOptions(testId).find((item) => item.dataset.value === value);
+  if (!option) throw new Error(`Missing ${value} option for ${testId}`);
   await act(async () => option.click());
 }
 
@@ -257,8 +272,8 @@ describe('workspace pane model overrides', () => {
 
     const toggle = field('workspace-customize-toggle');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    // Default summary omits empty name, un-inspected branch, and default worktree/review settings
-    expect(field('workspace-customize-summary').textContent).toBe('');
+    // 名称、分支都还没有、其余是默认值时没有摘要
+    expect(host.querySelector('[data-testid="workspace-customize-summary"]')).toBeNull();
 
     // Expanding Change team reveals template cards and selecting one closes & returns focus
     await click('workspace-change-team-toggle');
@@ -727,26 +742,25 @@ describe('workspace pane model overrides', () => {
 
     // Switching permissionScope to read-only immediately unchecks & disables autoApprove with explanation
     // Option values preserve exact stored enums while display labels are localized
-    const scopeSelect = field<HTMLSelectElement>('pane-form-permission-scope');
-    expect(Array.from(scopeSelect.options).map((o) => [o.value, o.textContent])).toEqual([
+    const scopeSelect = field<HTMLButtonElement>('pane-form-permission-scope');
+    expect(scopeSelect.getAttribute('role')).toBe('combobox');
+    expect(scopeSelect.dataset.value).toBe('workspace-write');
+    await act(async () => scopeSelect.click());
+    expect(selectOptions('pane-form-permission-scope').map((o) => [o.dataset.value, o.textContent])).toEqual([
       ['workspace-write', 'Workspace write'],
       ['read-only', 'Read-only'],
       ['full', 'Full access'],
     ]);
-    await act(async () => {
-      scopeSelect.value = 'read-only';
-      scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    await act(async () => scopeSelect.click());
+    await chooseSelectOption('pane-form-permission-scope', 'read-only');
+    expect(scopeSelect.dataset.value).toBe('read-only');
     expect(toggle().disabled).toBe(true);
     expect(toggle().getAttribute('aria-checked')).toBe('false');
     expect(hint().toLowerCase()).toContain('read-only');
     expect(hint().toLowerCase()).toContain('restart');
 
     // Switching back to workspace-write re-enables toggle (stays unchecked until explicitly toggled on)
-    await act(async () => {
-      scopeSelect.value = 'workspace-write';
-      scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    await chooseSelectOption('pane-form-permission-scope', 'workspace-write');
     expect(toggle().disabled).toBe(false);
     expect(toggle().getAttribute('aria-checked')).toBe('false');
 

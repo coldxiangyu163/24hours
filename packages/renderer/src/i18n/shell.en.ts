@@ -7,6 +7,14 @@ export const SHELL_EN = {
   'common.confirm': 'Confirm',
   'common.refresh': 'Refresh',
   'common.loading': 'Loading…',
+  'common.expandText': 'Show more',
+  'common.collapseText': 'Show less',
+  'common.resizePanel.aria': 'Resize panel',
+  'common.resizePanel.title': 'Drag or use arrow keys to resize · Double-click to reset',
+  'common.resizePanel.valueText': '{width}px',
+  'common.clearSearch': 'Clear search',
+  'common.decrease': 'Decrease',
+  'common.increase': 'Increase',
 
   // Locale names
   'locale.en': 'English',
@@ -32,9 +40,9 @@ export const SHELL_EN = {
   'shell.workspaces': 'Workspaces',
   'shell.paneCountShort': '{count}p',
   'shell.noWorkspacesYet': 'No workspaces configured yet.',
-  'shell.newWorkspace': 'New Workspace...',
+  'shell.newWorkspace': 'New Workspace…',
   'shell.newWorkspaceShort': 'New workspace',
-  'shell.manageWorkspaces': 'Manage Workspaces...',
+  'shell.manageWorkspaces': 'Manage Workspaces…',
   'shell.manageWorkspacesShort': 'Manage workspaces',
   'shell.workspaceActionsTitle': 'Workspace actions',
   'shell.workspaceActionsAria': 'Actions for {workspace}',
@@ -103,6 +111,7 @@ export const SHELL_EN = {
   'topbar.tabsUngroupedToast': 'Split panes into individual focus tabs',
   'topbar.tabsGroupedToast': 'Grouped panes into Main & Review tabs',
   'topbar.tabRenamedToast': 'Renamed tab to “{name}”',
+  'topbar.renameTabAria': 'Rename tab “{name}”',
   'topbar.compare': 'Compare',
   'topbar.compareTitle': 'Compare another pane side-by-side (50/50)',
   'topbar.compareChangeTitle': 'Change side-by-side compare pane',
@@ -124,8 +133,7 @@ export const SHELL_EN = {
   'palette.switchToEn': 'Switch to English',
   'palette.shortcutsAbout': 'Keyboard Shortcuts & About',
   'palette.shortcutsAboutSubtitle': 'Hotkeys, terminal bindings & version',
-  'palette.placeholder': 'Type a command, task (#seq), view, workspace, or pane...',
-  'palette.clearSearch': 'Clear search',
+  'palette.placeholder': 'Type a command, task (#seq), view, workspace, or pane…',
   'palette.noMatches': 'No matching commands for “{query}”.',
   'palette.category.views': 'Views',
   'palette.category.tasks': 'Tasks',
@@ -173,7 +181,7 @@ export const SHELL_EN = {
   'palette.exitSplitCompareSubtitle': 'Return to single focus tab',
   'palette.fontIncrease': 'Increase Terminal Font Size',
   'palette.fontDecrease': 'Decrease Terminal Font Size',
-  'palette.fontReset': 'Reset Terminal Font Size (14px)',
+  'palette.fontReset': 'Make Terminal Font Size Follow Interface',
   'palette.uiFontIncrease': 'Increase Interface Font Size',
   'palette.uiFontDecrease': 'Decrease Interface Font Size',
   'palette.uiFontReset': 'Reset Interface Font Size ({size}px)',
@@ -183,7 +191,6 @@ export const SHELL_EN = {
   'palette.taskArchivedTag': 'archived',
 
   // Shortcuts & About modal
-  'shortcuts.closeAria': 'Close Keyboard Shortcuts & About',
   'shortcuts.electronDesktop': 'Desktop App',
   'shortcuts.electronDesktopWithVersions': 'Desktop App · {versions}',
   'shortcuts.webBrowser': 'Web Browser',
@@ -233,7 +240,6 @@ export const SHELL_EN = {
   'newWorkspace.modalTitle': 'Create Workspace',
   'newWorkspace.modalSubtitle':
     'Pick a local Git repository and choose who writes code and who reviews changes.',
-  'newWorkspace.closeModal': 'Close modal',
   'newWorkspace.directoryPickerCancelled': 'Directory picker cancelled',
   'newWorkspace.errDirNotFound': 'Directory does not exist.',
   'newWorkspace.errNotGitRepo': 'Directory is not a valid Git repository.',
@@ -314,9 +320,9 @@ export const SHELL_EN = {
   'newWorkspace.summaryWorktreeOn': 'Isolated directories',
   'newWorkspace.summaryWorktreeOff': 'Direct repo',
   'newWorkspace.summaryRepoPanes': 'Repo custom panes',
-  'newWorkspace.launchingSquad': 'Launching Squad...',
+  'newWorkspace.launchingSquad': 'Launching Squad…',
   'newWorkspace.createAndLaunch': 'Create & Launch Squad',
-  'newWorkspace.creatingWorkspace': 'Creating Workspace...',
+  'newWorkspace.creatingWorkspace': 'Creating Workspace…',
   'newWorkspace.createWorkspace': 'Create Workspace',
 
   // Security banners
@@ -349,7 +355,7 @@ export const SHELL_EN = {
   'banners.untrustedFallbackEnd': ' are paused.',
   'banners.untrustedInspectHint':
     'All remain paused until trusted. Inspect the file before trusting third-party repository settings.',
-  'banners.applying': 'Applying...',
+  'banners.applying': 'Applying…',
   'banners.trustAndApply': 'Trust & Apply Repo Config',
 
   // Alerts popover
@@ -358,9 +364,9 @@ export const SHELL_EN = {
   'alerts.unreadCount': '{count} unread',
   'alerts.filterAll': 'All',
   'alerts.filterUnread': 'Unread',
+  'alerts.filterAria': 'Filter alerts',
   'alerts.filterEmptyUnread': 'All caught up — no unread alerts.',
   'alerts.ackAll': 'Ack all',
-  'alerts.closeAria': 'Close alerts',
   'alerts.empty': 'All quiet — no alerts or escalations.',
   'alerts.openPane': 'Open Pane',
   'alerts.openTask': 'Open Task',
@@ -372,8 +378,7 @@ export const SHELL_EN = {
   'alerts.severity.critical': 'critical',
 
   // Confirm dialog
-  'confirm.closeAria': 'Close confirmation dialog',
-  'confirm.working': 'Working...',
+  'confirm.working': 'Working…',
 
   // Morning briefing bar
   'briefing.patrolAllQuiet': '{quiet}/{total} quiet',
@@ -411,9 +416,9 @@ export const SHELL_EN = {
   'machines.kind.ssh': 'SSH',
   'machines.kind.http': 'HTTP',
   'machines.status.connected': 'Online',
-  'machines.status.connecting': 'Connecting...',
-  'machines.status.reconnecting': 'Reconnecting (#{attempt})...',
-  'machines.status.reconnectingPlain': 'Reconnecting...',
+  'machines.status.connecting': 'Connecting…',
+  'machines.status.reconnecting': 'Reconnecting (#{attempt})…',
+  'machines.status.reconnectingPlain': 'Reconnecting…',
   'machines.status.disconnected': 'Disconnected',
   'machines.status.error': 'Connection error',
   'machines.activeBadge': 'Active',
@@ -448,7 +453,6 @@ export const SHELL_EN = {
   // Add / Edit Machine Modal
   'machines.modal.addTitle': 'Add Remote Machine',
   'machines.modal.editTitle': 'Edit Machine · {name}',
-  'machines.modal.closeAria': 'Close add machine dialog',
   'machines.modal.tabSsh': 'SSH Host',
   'machines.modal.tabHttp': 'Custom HTTP Endpoint',
   'machines.modal.sshIntro':
@@ -456,13 +460,13 @@ export const SHELL_EN = {
   'machines.modal.sshConfigHeading': 'From your SSH config',
   'machines.modal.refreshSsh': 'Rescan',
   'machines.modal.refreshSshAria': 'Rescan ~/.ssh/config',
-  'machines.modal.sshScanning': 'Scanning ~/.ssh/config...',
+  'machines.modal.sshScanning': 'Scanning ~/.ssh/config…',
   'machines.modal.sshMissingTitle': 'OpenSSH client (ssh) not detected',
   'machines.modal.sshMissingDesc':
     'Install the OpenSSH client so 24hours can manage SSH tunnels automatically (Windows: Optional Features → OpenSSH Client; Linux: openssh-client; macOS: built-in /usr/bin/ssh).',
   'machines.modal.sshConfigEmpty': 'No named hosts found in ~/.ssh/config — enter a destination manually below.',
   'machines.modal.quickAdd': 'Add',
-  'machines.modal.quickAdding': 'Adding...',
+  'machines.modal.quickAdding': 'Adding…',
   'machines.modal.manualHeading': 'Manual Entry',
   'machines.modal.sshTargetLabel': 'SSH Target',
   'machines.modal.sshTargetPlaceholder': 'user@host or ssh-config-alias',
@@ -483,8 +487,8 @@ export const SHELL_EN = {
   'machines.modal.saveAndConnect': 'Save & Connect',
   'machines.modal.saveOnly': 'Save',
   'machines.modal.saveChanges': 'Save Changes',
-  'machines.modal.saving': 'Saving...',
-  'machines.modal.connecting': 'Connecting...',
+  'machines.modal.saving': 'Saving…',
+  'machines.modal.connecting': 'Connecting…',
 
   // Validation & graded connection errors
   'machines.validation.sshTargetEmpty': 'Enter an SSH target (e.g. user@host or an alias from ~/.ssh/config).',

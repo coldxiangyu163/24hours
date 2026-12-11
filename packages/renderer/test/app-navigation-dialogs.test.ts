@@ -120,6 +120,10 @@ describe('app navigation dialogs on mobile', () => {
     press(document.activeElement!, 'Tab');
     expect(document.activeElement).toBe(input);
 
+    // 搜索框有内容时第一下 Esc 只清空（SearchInput 契约），第二下才关闭命令面板
+    press(input, 'Escape');
+    expect((input as HTMLInputElement).value).toBe('');
+    expect(dialogs()).toEqual([palette]);
     press(input, 'Escape');
     expect(dialogs()).toEqual([]);
     expect(host.querySelector('[data-testid="mobile-nav-backdrop"]')).toBeNull();
@@ -159,6 +163,42 @@ describe('app navigation dialogs on mobile', () => {
     press(repoInput, 'k', { ctrlKey: true });
     expect(dialogs()).toEqual([workspaceDialog]);
     expect(document.activeElement).toBe(repoInput);
+  });
+
+  it('侧栏里删除工作区的确认框开着时，Ctrl+K 不打开命令面板，焦点留在确认框里', () => {
+    act(() => {
+      useAppStore.setState({
+        loadingWorkspaces: false,
+        workspaces: [{
+          id: 'ws-1',
+          name: 'Alpha',
+          repoPath: '/tmp/alpha',
+          defaultBranch: 'main',
+          worktreeEnabled: true,
+          maxReviewRounds: 2,
+          draftWaitMs: 15_000,
+          stallTimeoutMs: 600_000,
+          verifyCommands: [],
+          autoStartPanes: false,
+          panes: [],
+          patrols: [],
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        }],
+      });
+    });
+    act(() => item('sidebar-workspace-menu-trigger-ws-1').click());
+    const remove = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent?.includes('Remove'));
+    if (!remove) throw new Error('Missing remove workspace item');
+    act(() => remove.click());
+    const confirm = document.querySelector<HTMLElement>('[role="alertdialog"][aria-modal="true"]');
+    expect(confirm).not.toBeNull();
+    const focused = document.activeElement as HTMLElement;
+    expect(confirm!.contains(focused)).toBe(true);
+
+    press(focused, 'k', { ctrlKey: true });
+    expect(host.querySelector('[data-testid="command-palette-input"]')).toBeNull();
+    expect(document.activeElement).toBe(focused);
   });
 
   it('keeps PTY streaming active when document stays hidden for >5s and refreshes health on return', () => {

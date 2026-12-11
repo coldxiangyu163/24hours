@@ -6,7 +6,7 @@
   "type": "module",
   "main": "./out/main/index.js",
   "scripts": {
-    "dev": "electron-vite dev",
+    "dev": "node ../../scripts/electron-dev.mjs",
     "start": "electron .",
     "build": "electron-vite build",
     "preview": "electron-vite preview",

@@ -225,18 +225,20 @@ describe('splitLayout geometry & clamping', () => {
   });
 
   it('reserves zoomed pane chrome and two full xterm cells', () => {
-    expect(getMinimumPaneHeight(12, 13, false)).toBe(95);
-    expect(getMinimumPaneHeight(12, 13, true)).toBe(119);
-    expect(getMinimumPaneHeight(18, 13, false)).toBe(110);
-    expect(getMinimumPaneHeight(18, 13, true)).toBe(146);
-    expect(getMinimumPaneHeight(18, 22, false)).toBeGreaterThan(110);
+    // 界面按 13 档设计；终端每行 ≈ 字号 × 1.32（JetBrains Mono 行框）× 行高，再留 1px 取整
+    expect(getMinimumPaneHeight(13, 13, 1, false)).toBe(87);
+    expect(getMinimumPaneHeight(13, 13, 1, true)).toBe(111);
+    expect(getMinimumPaneHeight(18, 13, 1, false)).toBe(99);
+    expect(getMinimumPaneHeight(18, 13, 1, true)).toBe(132);
+    expect(getMinimumPaneHeight(18, 22, 1, false)).toBeGreaterThan(99);
+    expect(getMinimumPaneHeight(13, 14, 1.4, false)).toBe(103);
   });
 
   it.each([
     { layout: 'autopilot', dividerId: 'autopilot-right-row', top: 'b', bottom: 'c' },
     { layout: 'grid', dividerId: 'grid-row', top: 'a', bottom: 'c' },
   ] as const)('applies the same $layout row limits on render and drag', ({ layout, dividerId, top, bottom }) => {
-    const minimumPaneHeight = getMinimumPaneHeight(18, 13, true);
+    const minimumPaneHeight = getMinimumPaneHeight(18, 13, 1, true);
     const stageHeight = 440;
     const verticalMetrics = { stageHeight, minimumPaneHeight };
     const params = { paneIds: ['a', 'b', 'c'], layout, verticalMetrics };
@@ -260,7 +262,7 @@ describe('splitLayout geometry & clamping', () => {
     const params = { paneIds: ['dev', 'review', 'advisor'], layout: 'autopilot', ratios } as const;
     const atHeight = (stageHeight: number, hasStatusDetail: boolean) => computePaneLayout({
       ...params,
-      verticalMetrics: { stageHeight, minimumPaneHeight: getMinimumPaneHeight(18, 13, hasStatusDetail) },
+      verticalMetrics: { stageHeight, minimumPaneHeight: getMinimumPaneHeight(18, 13, 1, hasStatusDetail) },
     });
 
     expect(atHeight(525, false).rects.review.height).toBe(22);
@@ -270,7 +272,7 @@ describe('splitLayout geometry & clamping', () => {
   });
 
   it('grows the stage to fit all rows when the viewport is too short', () => {
-    const minimumPaneHeight = getMinimumPaneHeight(18, 22, true);
+    const minimumPaneHeight = getMinimumPaneHeight(18, 22, 1, true);
     const verticalMetrics = { stageHeight: 100, minimumPaneHeight };
     const ratios = { ...cloneDefaultSplitRatios(), gridRow: 0.8 };
     const grid = computePaneLayout({ paneIds: ['a', 'b', 'c'], layout: 'grid', ratios, verticalMetrics });

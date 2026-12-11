@@ -41,10 +41,25 @@ function makeWorkspace(overrides: Partial<WorkspaceConfig> = {}): WorkspaceConfi
   };
 }
 
-function setSelectValue(el: HTMLSelectElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
-  setter.call(el, value);
-  el.dispatchEvent(new Event('change', { bubbles: true }));
+/** Select 的弹层挂在 body 上：打开下拉，按 data-value 取选项 */
+function listOptions(trigger: HTMLElement): HTMLElement[] {
+  const listbox = document.querySelector(`[data-testid="${trigger.dataset.testid}-listbox"]`);
+  if (!listbox) throw new Error('listbox is not open');
+  return Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]'));
+}
+
+async function readOptions(trigger: HTMLElement): Promise<[string | undefined, string | null][]> {
+  await act(async () => trigger.click());
+  const options = listOptions(trigger).map((option): [string | undefined, string | null] => [option.dataset.value, option.textContent]);
+  await act(async () => trigger.click());
+  return options;
+}
+
+async function chooseOption(trigger: HTMLElement, value: string): Promise<void> {
+  await act(async () => trigger.click());
+  const option = listOptions(trigger).find((item) => item.dataset.value === value);
+  if (!option) throw new Error(`Missing option ${value}`);
+  await act(async () => option.click());
 }
 
 describe('Task #67 UI: Guardrails agentLanguage selector & Squad inherited prompt indicator', () => {
@@ -97,16 +112,16 @@ describe('Task #67 UI: Guardrails agentLanguage selector & Squad inherited promp
 
     await act(async () => root.render(createElement(GuardrailsSection)));
 
-    const select = get<HTMLSelectElement>('guardrails-agent-language');
-    expect(select.value).toBe('auto');
-    expect(Array.from(select.options).map((o) => o.value)).toEqual(['auto', 'zh-CN', 'en']);
-    expect(select.options[0].textContent).toContain('Follow task language');
+    const select = get<HTMLButtonElement>('guardrails-agent-language');
+    expect(select.getAttribute('role')).toBe('combobox');
+    expect(select.dataset.value).toBe('auto');
+    const options = await readOptions(select);
+    expect(options.map(([value]) => value)).toEqual(['auto', 'zh-CN', 'en']);
+    expect(options[0][1]).toContain('Follow task language');
     expect(query('guardrails-dirty-bar')).toBeNull();
 
-    await act(async () => {
-      setSelectValue(select, 'zh-CN');
-    });
-    expect(select.value).toBe('zh-CN');
+    await chooseOption(select, 'zh-CN');
+    expect(select.dataset.value).toBe('zh-CN');
     expect(get('guardrails-dirty-bar')).toBeTruthy();
 
     await act(async () => {
@@ -120,9 +135,7 @@ describe('Task #67 UI: Guardrails agentLanguage selector & Squad inherited promp
       useAppStore.setState({ locale: 'zh-CN' });
     });
     expect(host.textContent).toContain('Agent 输出语言');
-    expect(get<HTMLSelectElement>('guardrails-agent-language').options[0].textContent).toContain(
-      '跟随任务语言',
-    );
+    expect((await readOptions(get('guardrails-agent-language')))[0][1]).toContain('跟随任务语言');
   });
 
   it('shows muted inherited default role prompt indicator for empty non-shell panes and custom prompt when set', async () => {

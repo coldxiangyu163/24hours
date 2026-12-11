@@ -39,6 +39,12 @@ Match implementation, test, and review effort to change risk. For low-risk light
 - **Isolate intentional OS adaptations**: Limit platform-specific branches to genuine OS differences — window chrome & system button insets (macOS `hiddenInset` traffic lights/Dock squircle, Windows `titleBarOverlay` & overlay offsets, Linux native window decorations), modifier shortcuts (`Cmd` vs `Ctrl` without breaking PTY control keys), font/DPI rendering (e.g. Windows ClearType & symbol fallbacks), filesystem/path/PTY/shell runtime (`conpty`/`git.exe` shim, macOS `spawn-helper`/short tmpdir, Linux `/proc`), and tray/clipboard/file-picker behavior. Centralize adaptations in dedicated platform modules (`windowChrome.ts`, `windowAppearance.ts`, `shortcuts.ts`, `platform.ts`) rather than scattering ad-hoc `isMac`/`isWindows` checks across UI components.
 - **Verify all three platforms**: Whenever changing shell chrome, sidebar, topbar, shortcuts, terminal rendering, or path/PTY logic, cover `linux`, `darwin`, and `win32` states in tests/checks so fixing one OS never regresses another.
 
+## Design System（设计规范）
+
+- Before changing renderer UI, read [`docs/design-system.md`](docs/design-system.md): tokens, focus rules, component contracts, and acceptance.
+- Use the shared components in `packages/renderer/src/components/ui/` (e.g. `Button` with `variant` / `size`) instead of hand-writing control styles; `className` on them is for placement only. `packages/renderer/test/design-system.test.ts` enforces this.
+- Preview components across all themes and UI font sizes at `http://localhost:5173/design/` (dev server only, never bundled).
+
 ## Self-Hosting & Safety Guardrails
 
 1. **NEVER touch the host `24hours` process**:

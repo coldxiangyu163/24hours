@@ -2,6 +2,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -10,23 +11,14 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  CircleCheck,
-  CircleDashed,
-  CircleDot,
-  Clock,
-  Filter,
-  LoaderCircle,
-  Radar,
-  Search,
-  Send,
-  X,
-  type LucideIcon,
-} from 'lucide-react';
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  CloseIcon,
+  FilterIcon,
+  PatrolIcon,
+  SendIcon,
+} from '../ui/icons';
 import {
   isExternalPrTask,
   shouldEscalateReview,
@@ -44,10 +36,23 @@ import {
   getPaneStatusLabel,
   getTaskStatusLabel,
   shortSha,
+  taskStatusGlyph,
 } from '../../utils/format';
+import { BOARD_MOTION, MOTION_EASE, canAnimate, play } from '../../utils/motion';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { hasExternalBlockingModal } from '../common/overlayStack';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { Badge, CountBadge, StatusDot } from '../ui/badge';
+import { Button } from '../ui/button';
+import { Field } from '../ui/field';
+import { SearchInput } from '../ui/input';
+import { Select, type SelectOption } from '../ui/listbox';
+import { Banner } from '../ui/notice';
+import { Popover } from '../ui/popover';
+import { mergeRefs } from '../ui/refs';
+import { SegmentedControl, type SegmentedOption } from '../ui/segmented-control';
+import { SkeletonGroup } from '../ui/skeleton';
+import { StatusGlyph } from '../ui/status-glyph';
 import {
   BOARD_SOURCE_OPTIONS,
   BoardArchiveView,
@@ -56,9 +61,10 @@ import {
 } from './BoardArchiveView';
 import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import type { TaskActions } from './TaskActionsMenu';
-import { TaskCard } from './TaskCard';
+import { TaskCard, TaskCardSkeleton } from './TaskCard';
 import { TaskDetailDrawer } from './TaskDetailDrawer';
 import { TransferTaskModal } from './TransferTaskModal';
+import { laneOfTask, useBoardFlip, useHeldLanes, type LaneEntry } from './useBoardMotion';
 
 interface BoardViewProps {
   newTaskModalOpen: boolean;
@@ -70,46 +76,28 @@ interface TaskActionDialog {
   trigger: HTMLButtonElement;
 }
 
+// 列头用任务状态的形状、中性色（D19：列是分类，状态色只给卡片上的真实状态）
 const ACTIVE_COLUMNS: Array<{
   id: Exclude<TaskStatus, 'done'>;
   subtitleKey: TranslationKey;
-  icon: LucideIcon;
-  iconClass: string;
 }> = [
-  {
-    id: 'inbox',
-    subtitleKey: 'board.col.inbox.subtitle',
-    icon: CircleDashed,
-    iconClass: 'text-[var(--text-muted)]',
-  },
-  {
-    id: 'active',
-    subtitleKey: 'board.col.active.subtitle',
-    icon: LoaderCircle,
-    iconClass: 'text-sky-600/85 dark:text-sky-400/85',
-  },
-  {
-    id: 'review',
-    subtitleKey: 'board.col.review.subtitle',
-    icon: CircleDot,
-    iconClass: 'text-amber-600/85 dark:text-amber-400/85',
-  },
-  {
-    id: 'ready',
-    subtitleKey: 'board.col.ready.subtitle',
-    icon: CircleCheck,
-    iconClass: 'text-emerald-600/85 dark:text-emerald-400/85',
-  },
+  { id: 'inbox', subtitleKey: 'board.col.inbox.subtitle' },
+  { id: 'active', subtitleKey: 'board.col.active.subtitle' },
+  { id: 'review', subtitleKey: 'board.col.review.subtitle' },
+  { id: 'ready', subtitleKey: 'board.col.ready.subtitle' },
 ];
 
+// 加载时每列放几张骨架卡：待分配最多，往后依次减少
+const BOARD_SKELETON_CARDS = [3, 2, 2, 1];
+
+// 优先级不是状态，不配状态色（D19）
 const PRIORITY_FILTER_OPTIONS: Array<{
   id: 'all' | TaskPriority;
   labelKey: TranslationKey;
-  dotClass?: string;
 }> = [
   { id: 'all', labelKey: 'board.filter.all' },
-  { id: 'urgent', labelKey: 'board.filter.urgent', dotClass: 'bg-rose-500' },
-  { id: 'high', labelKey: 'board.filter.high', dotClass: 'bg-amber-500' },
+  { id: 'urgent', labelKey: 'board.filter.urgent' },
+  { id: 'high', labelKey: 'board.filter.high' },
   { id: 'medium', labelKey: 'board.filter.medium' },
   { id: 'low', labelKey: 'board.filter.low' },
 ];
@@ -204,6 +192,11 @@ function isEditableElement(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+/** 看板 / 归档切换里的归档页签（SegmentedControl 给每个选项输出 data-value）。 */
+function archiveTabOf(switcher: HTMLElement): HTMLElement | null {
+  return switcher.querySelector<HTMLElement>('[data-value="archive"]');
+}
+
 function readDisplayedTask(task: Task): Task | undefined {
   const state = useAppStore.getState();
   if (state.activeWorkspaceId !== task.workspaceId || state.activeWorkspace?.id !== task.workspaceId) {
@@ -236,8 +229,9 @@ function DeleteTaskDialog({
 
   return (
     <ConfirmDialog
+      destructive
       open
-      manageFocus
+      stopKeyPropagation
       title={t('board.drawer.deleteDialog.title')}
       description={t('board.drawer.deleteDialog.desc', { title: task.title })}
       error={deleteError}
@@ -282,6 +276,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const loadingSnapshot = useAppStore((s) => s.loadingSnapshot);
   const workspaces = useAppStore((s) => s.workspaces);
   const panes = useAppStore((s) => s.panes);
   const paneStatusSince = useAppStore((s) => s.paneStatusSince);
@@ -305,6 +300,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
   const [taskActionDialog, setTaskActionDialog] = useState<TaskActionDialog | null>(null);
   const boardWorkspaceId = activeWorkspace?.id === activeWorkspaceId ? activeWorkspaceId : null;
+  // 切换工作区、快照还没回来：列头照常，列里放骨架，不显示上一个工作区的卡片
+  const showBoardSkeleton = loadingSnapshot && boardWorkspaceId === null;
   const visibleTaskActionDialog = taskActionDialog?.task.workspaceId === boardWorkspaceId
     ? taskActionDialog
     : null;
@@ -322,7 +319,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     setViewMode('board');
     setTaskScope('development');
     setArchiveStatusFilter('all');
-    setFilterOpen(false);
     setSearch('');
     setPriorityFilter('all');
     setAssigneeFilter('all');
@@ -336,7 +332,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const [viewMode, setViewMode] = useState<BoardViewMode>('board');
   const [taskScope, setTaskScope] = useState<TaskScope>('development');
   const [archiveStatusFilter, setArchiveStatusFilter] = useState<ArchiveStatusFilter>('all');
-  const [filterOpen, setFilterOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -391,7 +386,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     if (presetStatus === 'done') {
       setViewMode('archive');
       setArchiveStatusFilter('done');
-      setFilterOpen(false);
     } else {
       setViewMode('board');
       setArchiveStatusFilter('all');
@@ -415,18 +409,20 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const archiveSearchInputRef = useRef<HTMLInputElement>(null);
-  const filterPopoverRef = useRef<HTMLDivElement>(null);
   const filterTriggerRef = useRef<HTMLButtonElement>(null);
-  const boardTabRef = useRef<HTMLButtonElement>(null);
-  const archiveTabRef = useRef<HTMLButtonElement>(null);
+  const [filterOpen, setFilterOpen] = useState(false);
   const pendingArchiveFocusRef = useRef(false);
+  const viewTabsId = useId();
+  const boardTabId = `${viewTabsId}-tab-board`;
+  const archiveTabId = `${viewTabsId}-tab-archive`;
+  const boardPanelId = `${viewTabsId}-panel-board`;
+  const archivePanelId = `${viewTabsId}-panel-archive`;
   const previousTaskActionDialog = useRef<TaskActionDialog | null>(null);
 
   useLayoutEffect(() => {
     if (viewMode === 'archive' && pendingArchiveFocusRef.current) {
       pendingArchiveFocusRef.current = false;
-      const focusTarget = archiveSearchInputRef.current ?? archiveTabRef.current;
-      focusTarget?.focus({ preventScroll: true });
+      archiveSearchInputRef.current?.focus({ preventScroll: true });
     }
   }, [viewMode]);
 
@@ -458,6 +454,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         archiveSearchInputRef.current?.select();
         return;
       }
+      // 打开筛选弹层（打开后焦点进入搜索框），下一帧选中已有的搜索词
       setFilterOpen(true);
       window.requestAnimationFrame(() => {
         searchInputRef.current?.focus();
@@ -467,25 +464,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [newTaskModalOpen, selectedTaskId, visibleTaskActionDialog, viewMode]);
-
-  // Leave the selected filters applied when focus moves back to the board.
-  useEffect(() => {
-    if (!filterOpen) return;
-    const onDocMouseDown = (e: MouseEvent) => {
-      if (filterPopoverRef.current && !filterPopoverRef.current.contains(e.target as Node)) {
-        setFilterOpen(false);
-      }
-    };
-    const onFocusIn = (e: FocusEvent) => {
-      if (!filterPopoverRef.current?.contains(e.target as Node)) setFilterOpen(false);
-    };
-    document.addEventListener('mousedown', onDocMouseDown);
-    document.addEventListener('focusin', onFocusIn);
-    return () => {
-      document.removeEventListener('mousedown', onDocMouseDown);
-      document.removeEventListener('focusin', onFocusIn);
-    };
-  }, [filterOpen]);
 
   const latestReviewRequestRoundByTaskId = useMemo(() => {
     const map = new Map<string, number>();
@@ -551,6 +529,24 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     [scopedTasks],
   );
 
+  // 停留：状态刚变的卡片先在原列原地显示新状态，停留结束再换列（useBoardMotion.ts）。
+  // 要离场（进入已完成或归档）的卡片在换列前克隆下来，飞到「归档」页签后才计入归档数。
+  const laneEntries = useMemo<LaneEntry[]>(
+    () => indexedTasks.map(({ task, updatedMs }) => ({ id: task.id, lane: laneOfTask(task), updatedMs })),
+    [indexedTasks],
+  );
+  const captureBeforeSyncRef = useRef<(movingIds: readonly string[], leavingIds: readonly string[]) => string[]>(() => []);
+  const [arrivingIds, setArrivingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const { held: heldLanes, settleImmediately } = useHeldLanes(laneEntries, (moving) => {
+    const leaving = moving.filter((entry) => entry.lane === 'history').map((entry) => entry.id);
+    // 只有真正克隆到、要飞过去的卡片等到达后才计数；看板上没显示的（在归档页、被筛选掉）立即计入
+    const flying = captureBeforeSyncRef.current(
+      moving.map((entry) => entry.id),
+      leaving,
+    );
+    if (flying.length > 0) setArrivingIds((current) => new Set([...current, ...flying]));
+  });
+
   const {
     totalActiveCount,
     totalArchiveCount,
@@ -573,9 +569,12 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
     for (const entry of indexedTasks) {
       const task = entry.task;
-      const isHistory = task.status === 'done' || Boolean(task.archived);
+      // 按正在显示的列分：停留中的卡片还在原列，飞往归档的卡片到达后才算进归档数
+      const held = heldLanes.get(task.id);
+      const lane = held?.lane ?? laneOfTask(task);
+      const isHistory = lane === 'history';
       if (isHistory) {
-        archiveCount += 1;
+        if (!arrivingIds.has(task.id)) archiveCount += 1;
       } else {
         activeCount += 1;
         if (task.workspaceId === boardWorkspaceId) {
@@ -600,9 +599,9 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         doneMatched.push(task);
       } else {
         activeMatched.push(task);
-        byCol[task.status as Exclude<TaskStatus, 'done'>].push({
+        byCol[lane as Exclude<TaskStatus, 'done'>].push({
           task,
-          updatedMs: entry.updatedMs,
+          updatedMs: held?.sortMs ?? entry.updatedMs,
         });
       }
     }
@@ -624,6 +623,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     };
   }, [
     indexedTasks,
+    heldLanes,
+    arrivingIds,
     boardWorkspaceId,
     priorityFilter,
     effectiveAssigneeFilter,
@@ -631,6 +632,44 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     statusFilter,
     query,
   ]);
+
+  // 滑行与离场（useBoardMotion.ts）：各列卡片顺序变了就从旧位置滑过去；搜索逐字输入时不滑
+  const boardRootRef = useRef<HTMLDivElement>(null);
+  const droppedRef = useRef<Set<string>>(new Set());
+  const layoutKey = ACTIVE_COLUMNS.map((col) => `${col.id}:${activeColumnTasksByStatus[col.id].map((task) => task.id).join(',')}`).join('|');
+  const lastQueryRef = useRef(query);
+  const captureBeforeSync = useBoardFlip({
+    rootRef: boardRootRef,
+    layoutKey,
+    quiet: lastQueryRef.current !== query,
+    droppedRef,
+    archiveTarget: () => document.getElementById(archiveTabId),
+    onArrive: (ids) =>
+      setArrivingIds((current) => {
+        const next = new Set(current);
+        for (const id of ids) next.delete(id);
+        return next;
+      }),
+  });
+  captureBeforeSyncRef.current = captureBeforeSync;
+  useLayoutEffect(() => {
+    lastQueryRef.current = query;
+  }, [query]);
+
+  // 归档数增加时（离场卡片到达、拖进归档）计数轻跳一下；切换工作区时不跳
+  const lastArchiveCountRef = useRef<{ workspaceId: string | null; count: number } | null>(null);
+  useLayoutEffect(() => {
+    const last = lastArchiveCountRef.current;
+    lastArchiveCountRef.current = { workspaceId: boardWorkspaceId, count: totalArchiveCount };
+    if (!last || last.workspaceId !== boardWorkspaceId || totalArchiveCount <= last.count) return;
+    const countEl = document.getElementById(archiveTabId)?.querySelector('[data-segmented-count]');
+    if (countEl && canAnimate(countEl)) {
+      play(countEl, [{ transform: 'scale(1)' }, { transform: 'scale(1.3)' }, { transform: 'scale(1)' }], {
+        duration: BOARD_MOTION.popMs,
+        easing: MOTION_EASE,
+      });
+    }
+  }, [totalArchiveCount, boardWorkspaceId, archiveTabId]);
 
   const unackedEscalations = useMemo(
     () =>
@@ -761,10 +800,11 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     nextArchiveStatus?: ArchiveStatusFilter,
     options?: { focusSearch?: boolean },
   ) => {
-    setFilterOpen(false);
     if (options?.focusSearch) {
       pendingArchiveFocusRef.current = true;
     }
+    // 筛选弹层只在看板视图渲染，切走时收起，回来时不会自己弹开
+    setFilterOpen(false);
     setViewMode('archive');
     if (nextArchiveStatus !== undefined) {
       setArchiveStatusFilter(nextArchiveStatus);
@@ -794,9 +834,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     if (!task) return;
     const restore = task.archived && targetStatus !== 'done';
     if (task.status === targetStatus && !restore) return;
+    settleImmediately(task.id);
+    droppedRef.current.add(task.id);
     void updateTask(task.id, {
       status: targetStatus,
       ...(restore ? { archived: false } : {}),
+    }).then((updated) => {
+      // 没改成功，卡片留在原列，不再算刚拖放
+      if (!updated) droppedRef.current.delete(task.id);
     });
   };
 
@@ -872,6 +917,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
   const handleAckPatrolTasks = async (patrolTasks: Task[]) => {
     if (patrolTasks.length === 0 || ackingPatrols) return;
+    // 巡检发现画在分区里，原地看不出完成态：确认后直接离开，不停留
+    for (const item of patrolTasks) settleImmediately(item.id);
     setAckingPatrols(true);
     try {
       const updated = await Promise.all(
@@ -902,436 +949,236 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   };
 
   const isDoneDropTarget = dragOverCol === 'done';
+  const scopeOptions: SegmentedOption<TaskScope>[] = TASK_SCOPES.map((scope) => ({
+    value: scope,
+    label: t(`board.scope.${scope}`),
+    'data-testid': `board-scope-${scope}`,
+    ...(scope === 'external' && openExternalPrCount > 0
+      ? { count: openExternalPrCount, title: t('board.scope.openPrCount', { count: openExternalPrCount }) }
+      : {}),
+  }));
+
+  const viewTabs: SegmentedOption<BoardViewMode>[] = [
+    {
+      value: 'board',
+      label: t('board.view.board'),
+      count: showBoardSkeleton ? undefined : totalActiveCount,
+      id: boardTabId,
+      controls: boardPanelId,
+    },
+    {
+      value: 'archive',
+      label: isDoneDropTarget ? t('board.view.archiveDropHint') : t('board.view.archive'),
+      count: isDoneDropTarget || showBoardSkeleton ? undefined : totalArchiveCount,
+      id: archiveTabId,
+      controls: archivePanelId,
+    },
+  ];
+  const priorityOptions: SegmentedOption<'all' | TaskPriority>[] = PRIORITY_FILTER_OPTIONS.map((opt) => ({
+    value: opt.id,
+    label: t(opt.labelKey),
+  }));
+  const assigneeOptions: SelectOption[] = [
+    { value: 'all', label: t('board.filter.all') },
+    { value: 'unassigned', label: t('board.filter.unassigned') },
+    ...workspacePanesSorted.map((pane) => ({ value: pane.id, label: pane.name })),
+  ];
+  const sourceOptions: SegmentedOption<BoardSourceFilter>[] = BOARD_SOURCE_OPTIONS.map((opt) => ({
+    value: opt.id,
+    label: t(opt.labelKey),
+  }));
+  const statusOptions: SegmentedOption<BoardStatusFilter>[] = STATUS_FILTER_OPTIONS.map((opt) => ({
+    value: opt.id,
+    label: opt.id === 'all' ? t('board.filter.all') : getTaskStatusLabel(opt.id, locale),
+  }));
 
   return (
     <div
+      ref={boardRootRef}
       data-testid="board-view"
       inert={Boolean(visibleTaskActionDialog)}
       className="@container flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-x-hidden bg-[var(--bg-app)]"
     >
       <div
         data-testid="board-toolbar"
-        className="relative flex w-full min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 overflow-x-clip border-b border-[var(--border-subtle)]/75 bg-[var(--bg-app)] px-3 py-1.5 sm:px-4"
+        className="relative flex w-full min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 overflow-x-clip border-b border-[var(--border-subtle)]/75 bg-[var(--bg-app)] px-3 py-1.5 sm:px-4"
       >
         {/* Dual-View Segmented Switcher: Board | Archive (Archive tab doubles as drop-to-Done target) */}
         <div
-          role="tablist"
-          data-testid="board-view-switcher"
-          aria-label={t('board.view.switcherAria')}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
-              e.preventDefault();
-              const goArchive =
-                e.key === 'End' ||
-                (e.key !== 'Home' && viewMode === 'board');
-              if (goArchive) {
-                switchToArchiveView();
-                archiveTabRef.current?.focus();
-              } else {
-                switchToBoardView();
-                boardTabRef.current?.focus();
-              }
+          // 归档页签兼作「拖入即完成」的落点：拖放事件在外层按事件是否落在归档页签上分派
+          className="contents"
+          data-drop-active={isDoneDropTarget ? 'true' : 'false'}
+          onDragOver={(e) => {
+            if (!archiveTabOf(e.currentTarget)?.contains(e.target as Node)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = 'move';
+            if (dragOverCol !== 'done') setDragOverCol('done');
+          }}
+          onDragLeave={(e) => {
+            const archiveTab = archiveTabOf(e.currentTarget);
+            if (!archiveTab?.contains(e.target as Node)) return;
+            e.stopPropagation();
+            if (!archiveTab.contains(e.relatedTarget as Node | null)) {
+              setDragOverCol((cur) => (cur === 'done' ? null : cur));
             }
           }}
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 p-0.5"
+          onDrop={(e) => {
+            if (!archiveTabOf(e.currentTarget)?.contains(e.target as Node)) return;
+            e.stopPropagation();
+            handleDropOnColumn(e, 'done');
+          }}
         >
-          <button
-            ref={boardTabRef}
-            type="button"
-            role="tab"
-            data-testid="board-view-tab-board"
-            aria-selected={viewMode === 'board'}
-            tabIndex={viewMode === 'board' ? 0 : -1}
-            onClick={switchToBoardView}
-            className={`focus-ring inline-flex h-6 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm border px-2 text-[0.71875rem] font-medium transition ${
-              viewMode === 'board'
-                ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs dark:border-[var(--border-default)] dark:bg-[var(--bg-elevated)] forced-colors:border-[Highlight]'
-                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <span>{t('board.view.board')}</span>
-            <span
-              data-testid="board-view-count-board"
-              className={`font-mono-code tabular-nums text-[0.65625rem] font-normal ${
-                viewMode === 'board' ? 'text-[var(--text-secondary)]' : 'text-[var(--text-faint)]'
-              }`}
-            >
-              {totalActiveCount}
-            </span>
-          </button>
-
-          <button
-            ref={archiveTabRef}
-            type="button"
-            role="tab"
-            data-testid="board-view-tab-archive"
-            aria-selected={viewMode === 'archive'}
-            data-drop-active={isDoneDropTarget ? 'true' : 'false'}
-            tabIndex={viewMode === 'archive' ? 0 : -1}
-            title={isDoneDropTarget ? t('board.view.archiveDropHint') : undefined}
-            onClick={() => switchToArchiveView()}
-            onDragOver={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              e.dataTransfer.dropEffect = 'move';
-              if (dragOverCol !== 'done') setDragOverCol('done');
-            }}
-            onDragLeave={(e) => {
-              e.stopPropagation();
-              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                setDragOverCol((cur) => (cur === 'done' ? null : cur));
-              }
-            }}
-            onDrop={(e) => {
-              e.stopPropagation();
-              handleDropOnColumn(e, 'done');
-            }}
-            className={`focus-ring inline-flex h-6 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm border px-2 text-[0.71875rem] font-medium transition ${
-              isDoneDropTarget
-                ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)] ring-1 ring-inset ring-[var(--accent-border)] forced-colors:border-[Highlight]'
-                : viewMode === 'archive'
-                  ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs dark:border-[var(--border-default)] dark:bg-[var(--bg-elevated)] forced-colors:border-[Highlight]'
-                  : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <span>{isDoneDropTarget ? t('board.view.archiveDropHint') : t('board.view.archive')}</span>
-            {!isDoneDropTarget && (
-              <span
-                data-testid="board-view-count-archive"
-                className={`font-mono-code tabular-nums text-[0.65625rem] font-normal ${
-                  viewMode === 'archive' ? 'text-[var(--text-secondary)]' : 'text-[var(--text-faint)]'
-                }`}
-              >
-                {totalArchiveCount}
-              </span>
-            )}
-          </button>
+          <SegmentedControl
+            kind="tabs"
+            data-testid="board-view-switcher"
+            aria-label={t('board.view.switcherAria')}
+            value={viewMode}
+            onChange={(next) => (next === 'archive' ? switchToArchiveView() : switchToBoardView())}
+            options={viewTabs}
+          />
         </div>
 
-        <div
-          role="group"
+        <SegmentedControl
+          data-testid="board-scope-switcher"
           aria-label={t('board.scope.label')}
-          className="inline-flex min-w-0 shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 p-0.5"
-        >
-          {TASK_SCOPES.map((scope) => (
-            <button
-              key={scope}
-              type="button"
-              aria-pressed={scope === taskScope}
-              data-testid={`board-scope-${scope}`}
-              onClick={() => setTaskScope(scope)}
-              className={`focus-ring inline-flex h-6 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm border px-2 text-[0.71875rem] font-medium transition ${
-                scope === taskScope
-                  ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs dark:border-[var(--border-default)] dark:bg-[var(--bg-elevated)] forced-colors:border-[Highlight]'
-                  : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {t(`board.scope.${scope}`)}
-              {scope === 'external' && openExternalPrCount > 0 && (
-                <span
-                  aria-label={t('board.scope.openPrCount', { count: openExternalPrCount })}
-                  data-testid="board-open-external-pr-count"
-                  className="rounded-full bg-[var(--accent-soft)] px-1 tabular-nums text-[0.625rem] leading-4 text-[var(--accent-fg)]"
-                >
-                  {openExternalPrCount}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
+          value={taskScope}
+          onChange={setTaskScope}
+          options={scopeOptions}
+        />
 
         {/* Compact Filter & Search Popover (Board mode only; Archive view renders its own inline toolbar) */}
         {viewMode === 'board' && (
-          <div
-            ref={filterPopoverRef}
-            onKeyDown={(event) => {
-              if (!filterOpen || event.key !== 'Escape' || isImeComposingEvent(event.nativeEvent)) return;
-              event.preventDefault();
-              event.stopPropagation();
-              setFilterOpen(false);
-              filterTriggerRef.current?.focus();
-            }}
-            className="shrink-0 @[22rem]:relative"
-          >
-            <button
-              type="button"
-              ref={filterTriggerRef}
-              data-testid="board-filter-trigger"
-              aria-expanded={filterOpen}
-              aria-haspopup="dialog"
-              onClick={() => {
-                setFilterOpen((open) => {
-                  const next = !open;
-                  if (next) {
-                    window.requestAnimationFrame(() => searchInputRef.current?.focus());
-                  }
-                  return next;
-                });
-              }}
-              title={t('board.toolbar.filterTitle')}
-              className={`focus-ring inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 text-[0.71875rem] font-medium transition ${
-                hasActiveFilter || filterOpen
-                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                  : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] forced-colors:border-[ButtonText]'
-              }`}
-            >
-              <Filter className="h-3 w-3 shrink-0" />
-              <span>{t('board.toolbar.filter')}</span>
-              {hasActiveFilter ? (
-                <span
-                  data-testid="board-filter-active-dot"
-                  className="h-1.5 w-1.5 rounded-full bg-rose-500"
-                />
-              ) : (
-                <kbd
-                  aria-hidden="true"
-                  className="font-mono-code hidden rounded border border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/75 px-1 text-[0.59375rem] leading-tight text-[var(--text-faint)] @[34rem]:inline"
-                >
-                  /
-                </kbd>
-              )}
-            </button>
-
-            {filterOpen && (
-              <div
-                data-testid="board-filter-popover"
-                role="dialog"
-                aria-label={t('board.toolbar.filter')}
-                className="absolute inset-x-3 top-full z-30 mt-1.5 max-h-[min(75dvh,32rem)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl @[22rem]:left-0 @[22rem]:right-auto @[22rem]:w-80"
+          <Popover
+            aria-label={t('board.toolbar.filter')}
+            open={filterOpen}
+            onOpenChange={setFilterOpen}
+            testId="board-filter-popover"
+            minWidth={320}
+            trigger={(props) => (
+              <Button
+                {...props}
+                ref={mergeRefs(props.ref, filterTriggerRef)}
+                variant="secondary"
+                size="md"
+                data-testid="board-filter-trigger"
+                title={t('board.toolbar.filterTitle')}
               >
-                  <div className="relative flex items-center">
-                    <Search
-                      aria-hidden="true"
-                      className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]"
-                    />
-                    <input
-                      ref={searchInputRef}
-                      type="text"
-                      data-testid="board-search"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      placeholder={t('board.search.placeholder')}
-                      aria-label={t('board.search.aria')}
-                      className="focus-ring h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-fg)]"
-                    />
-                    {search && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSearch('');
-                          searchInputRef.current?.focus();
-                        }}
-                        aria-label={t('board.search.clearAria')}
-                        className="focus-ring absolute right-1.5 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
-                  </div>
+                <FilterIcon aria-hidden="true" />
+                <span>{t('board.toolbar.filter')}</span>
+                {/* 有筛选时标一个 info 圆点；快捷键 / 写在悬停提示里，按钮上不放键帽 */}
+                {hasActiveFilter && <StatusDot tone="info" data-testid="board-filter-active-dot" />}
+              </Button>
+            )}
+          >
+            <div className="flex flex-col gap-4">
+              <SearchInput
+                ref={searchInputRef}
+                data-testid="board-search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                // 收起弹层时保留搜索词：Esc 直接交给弹层关闭，不先清空（筛选条件留在看板上）
+                escapeBehavior="propagate"
+                placeholder={t('board.search.placeholder')}
+                aria-label={t('board.search.aria')}
+                className="w-full"
+              />
 
-                  <div className="mt-2.5">
-                    <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
-                      {t('board.field.priority')}
-                    </div>
-                    <div
-                      role="group"
-                      aria-label={t('board.filter.priorityAria')}
-                      className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
-                    >
-                      {PRIORITY_FILTER_OPTIONS.map((opt) => {
-                        const active = priorityFilter === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            data-testid={`board-priority-${opt.id}`}
-                            aria-pressed={active}
-                            onClick={() => setPriorityFilter(opt.id)}
-                            className={`focus-ring inline-flex min-h-6 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
-                              active
-                                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
-                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            {opt.dotClass && (
-                              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${opt.dotClass}`} />
-                            )}
-                            <span>{t(opt.labelKey)}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+              <Field label={t('board.field.priority')}>
+                <SegmentedControl
+                  data-testid="board-filter-priority"
+                  value={priorityFilter}
+                  onChange={setPriorityFilter}
+                  options={priorityOptions}
+                />
+              </Field>
 
-                  <div className="mt-2.5">
-                    <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
-                      {t('board.field.assignedPane')}
-                    </div>
-                    <div
-                      role="group"
-                      aria-label={t('board.filter.assigneeAria')}
-                      className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
-                    >
-                      {[
-                        { id: 'all', label: t('board.filter.all') },
-                        { id: 'unassigned', label: t('board.filter.unassigned') },
-                        ...workspacePanesSorted.map((pane) => ({ id: pane.id, label: pane.name })),
-                      ].map((opt) => {
-                        const active = effectiveAssigneeFilter === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            data-testid={`board-assignee-${opt.id}`}
-                            aria-pressed={active}
-                            onClick={() => setAssigneeFilter(opt.id)}
-                            className={`focus-ring inline-flex min-h-6 items-center justify-center whitespace-nowrap rounded-sm px-1.5 text-[0.6875rem] font-medium transition ${
-                              active
-                                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
-                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            <span>{opt.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+              <Field label={t('board.field.assignedPane')}>
+                <Select
+                  data-testid="board-filter-assignee"
+                  value={effectiveAssigneeFilter}
+                  onChange={setAssigneeFilter}
+                  options={assigneeOptions}
+                  className="w-full"
+                />
+              </Field>
 
-                  <div className="mt-2.5">
-                    <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
-                      {t('board.filter.sourceLabel')}
-                    </div>
-                    <div
-                      role="group"
-                      aria-label={t('board.filter.sourceAria')}
-                      className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
-                    >
-                      {BOARD_SOURCE_OPTIONS.map((opt) => {
-                        const active = sourceFilter === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            data-testid={`board-source-${opt.id}`}
-                            aria-pressed={active}
-                            onClick={() => setSourceFilter(opt.id)}
-                            className={`focus-ring inline-flex min-h-6 flex-1 items-center justify-center whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
-                              active
-                                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
-                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            <span>{t(opt.labelKey)}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+              <Field label={t('board.filter.sourceLabel')}>
+                <SegmentedControl
+                  data-testid="board-filter-source"
+                  value={sourceFilter}
+                  onChange={setSourceFilter}
+                  options={sourceOptions}
+                />
+              </Field>
 
-                  <div className="mt-2.5">
-                    <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
-                      {t('board.filter.statusLabel')}
-                    </div>
-                    <div
-                      role="group"
-                      aria-label={t('board.filter.statusAria')}
-                      className="flex flex-wrap gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-0.5"
-                    >
-                      {STATUS_FILTER_OPTIONS.map((opt) => {
-                        const active = statusFilter === opt.id;
-                        const label =
-                          opt.id === 'all' ? t('board.filter.all') : getTaskStatusLabel(opt.id, locale);
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            data-testid={`board-status-${opt.id}`}
-                            aria-pressed={active}
-                            onClick={() => {
-                              setStatusFilter(opt.id);
-                              if (opt.id === 'done') {
-                                switchToArchiveView('done', { focusSearch: true });
-                              }
-                            }}
-                            className={`focus-ring inline-flex min-h-6 flex-1 items-center justify-center whitespace-nowrap rounded-sm px-1 text-[0.6875rem] font-medium transition ${
-                              active
-                                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
-                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            <span>{label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+              <Field label={t('board.filter.statusLabel')}>
+                <SegmentedControl
+                  data-testid="board-filter-status"
+                  value={statusFilter}
+                  onChange={(next) => {
+                    setStatusFilter(next);
+                    if (next === 'done') {
+                      switchToArchiveView('done', { focusSearch: true });
+                    }
+                  }}
+                  options={statusOptions}
+                />
+              </Field>
 
-                  {hasActiveFilter && (
-                    <button
-                      type="button"
-                      data-testid="board-filter-clear"
-                      onClick={() => {
-                        clearBoardFilters();
-                        searchInputRef.current?.focus();
-                      }}
-                      className="focus-ring mt-2 w-full rounded-md py-1 text-center text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      {t('board.toolbar.clearFilters')}
-                    </button>
-                  )}
-                </div>
+              {hasActiveFilter && (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  data-testid="board-filter-clear"
+                  onClick={() => {
+                    clearBoardFilters();
+                    searchInputRef.current?.focus();
+                  }}
+                  className="w-full"
+                >
+                  {t('board.toolbar.clearFilters')}
+                </Button>
               )}
-          </div>
+            </div>
+          </Popover>
         )}
 
         {viewMode === 'board' && hasActiveFilter && (
           <div
             data-testid="board-active-filter-bar"
-            className="flex min-w-0 max-w-full flex-[1_1_16rem] flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-secondary)]"
+            className="flex min-w-0 max-w-full flex-[1_1_16rem] flex-wrap items-center gap-x-2 gap-y-1 text-12 text-[var(--text-secondary)]"
           >
             <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               {sourceFilter !== 'all' && (
-                <span
-                  data-testid="board-active-filter-source"
-                  className="inline-flex items-center rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)]"
-                >
+                <Badge data-testid="board-active-filter-source">
                   {t('board.filter.activeSourceChip', {
                     value: t(
                       BOARD_SOURCE_OPTIONS.find((opt) => opt.id === sourceFilter)?.labelKey ??
                         'board.source.all',
                     ),
                   })}
-                </span>
+                </Badge>
               )}
               {statusFilter !== 'all' && (
-                <span
-                  data-testid="board-active-filter-status"
-                  className="inline-flex items-center rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)]"
-                >
+                <Badge data-testid="board-active-filter-status">
                   {t('board.filter.activeStatusChip', {
                     value: getTaskStatusLabel(statusFilter, locale),
                   })}
-                </span>
+                </Badge>
               )}
               {priorityFilter !== 'all' && (
-                <span
-                  data-testid="board-active-filter-priority"
-                  className="inline-flex items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)]"
-                >
+                <Badge data-testid="board-active-filter-priority">
                   {t('board.filter.activePriorityChip', {
                     value: t(
                       PRIORITY_FILTER_OPTIONS.find((opt) => opt.id === priorityFilter)?.labelKey ??
                         'board.filter.all',
                     ),
                   })}
-                </span>
+                </Badge>
               )}
               {effectiveAssigneeFilter !== 'all' && (
-                <span
-                  data-testid="board-active-filter-assignee"
-                  className="inline-flex items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)]"
-                >
+                <Badge data-testid="board-active-filter-assignee">
                   {t('board.filter.activeAssigneeChip', {
                     value:
                       effectiveAssigneeFilter === 'unassigned'
@@ -1339,17 +1186,16 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                         : workspacePanesSorted.find((p) => p.id === effectiveAssigneeFilter)?.name ??
                           effectiveAssigneeFilter,
                   })}
-                </span>
+                </Badge>
               )}
               {query && (
-                <span
-                  data-testid="board-active-filter-search"
-                  className="inline-flex max-w-48 items-center truncate rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)]"
-                >
-                  {t('board.filter.activeSearchChip', { value: search.trim() })}
-                </span>
+                <Badge data-testid="board-active-filter-search" className="max-w-48">
+                  <span className="min-w-0 truncate">
+                    {t('board.filter.activeSearchChip', { value: search.trim() })}
+                  </span>
+                </Badge>
               )}
-              <span role="status" data-testid="board-filter-results" className="tabular-nums text-[0.6875rem]">
+              <span role="status" data-testid="board-filter-results" className="tabular-nums">
                 {activeLaneTasks.length || allDoneAndArchivedTasks.length
                   ? t('board.filter.results', { active: activeLaneTasks.length, done: allDoneAndArchivedTasks.length })
                   : t('board.filter.noMatches')}
@@ -1359,7 +1205,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               <button
                 type="button"
                 data-testid="board-show-done-matches"
-                className="focus-ring cursor-pointer rounded-sm text-[0.6875rem] font-medium text-[var(--accent-fg)] hover:underline"
+                className="focus-ring cursor-pointer rounded-sm font-medium text-[var(--accent-fg)] hover:underline"
                 onClick={() => {
                   switchToArchiveView('all', { focusSearch: true });
                 }}
@@ -1367,18 +1213,18 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 {t('board.filter.showDone')}
               </button>
             )}
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               data-testid="board-toolbar-clear-filters"
-              className="focus-ring inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
               onClick={() => {
                 clearBoardFilters();
                 filterTriggerRef.current?.focus();
               }}
             >
-              <X className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <CloseIcon aria-hidden="true" />
               <span>{t('board.toolbar.clearFilters')}</span>
-            </button>
+            </Button>
           </div>
         )}
 
@@ -1389,68 +1235,68 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             className="ml-auto flex max-w-full flex-wrap items-center gap-1 @[40rem]:shrink-0 @[40rem]:flex-nowrap"
           >
             {boardReadyTasks.length > 0 && (
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
                 data-testid="board-attention-ready"
                 onClick={() => handleOpenMergeGate(boardReadyTasks[0]!)}
                 title={t('briefing.inspectReadyTitle', { title: boardReadyTasks[0]!.title })}
-                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md bg-emerald-500/12 px-2 text-[0.65625rem] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/25 transition hover:bg-emerald-500/20 dark:text-emerald-300"
               >
-                <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <StatusDot tone="ok" />
                 <span className="tabular-nums">
                   {t('briefing.readyToMerge', { count: boardReadyTasks.length })}
                 </span>
-              </button>
+              </Button>
             )}
             {boardBlockedPanes.length > 0 && (
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
                 data-testid="board-attention-blocked"
                 onClick={() => jumpToPane(boardBlockedPanes[0]!.paneId)}
                 title={t('briefing.jumpPaneTitle', {
                   name: boardBlockedPanes[0]!.name,
                   status: getPaneStatusLabel('blocked', locale),
                 })}
-                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-rose-500/12 px-1.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
               >
-                <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <StatusDot tone="danger" />
                 <span className="tabular-nums">
                   {t('briefing.blockedCount', { count: boardBlockedPanes.length })}
                 </span>
-              </button>
+              </Button>
             )}
             {boardWaitingPanes.length > 0 && (
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
                 data-testid="board-attention-waiting"
                 onClick={() => jumpToPane(boardWaitingPanes[0]!.paneId)}
                 title={t('briefing.jumpPaneTitle', {
                   name: boardWaitingPanes[0]!.name,
                   status: getPaneStatusLabel('waiting_input', locale),
                 })}
-                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-amber-500/12 px-1.5 text-[0.65625rem] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
               >
-                <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <StatusDot tone="warn" />
                 <span className="tabular-nums">
                   {t('briefing.waitingInputCount', { count: boardWaitingPanes.length })}
                 </span>
-              </button>
+              </Button>
             )}
             {showEscalatedAttentionChip && (
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
                 data-testid="board-attention-escalated"
                 onClick={() => setSelectedTaskId(boardEscalatedTasks[0]!.id)}
                 title={t('briefing.inspectEscalatedTitle', {
                   title: boardEscalatedTasks[0]!.title,
                 })}
-                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-rose-500/20 bg-rose-500/[0.08] px-1.5 text-[0.65625rem] font-medium text-rose-700/90 transition hover:bg-rose-500/[0.14] dark:border-rose-400/20 dark:bg-rose-400/[0.08] dark:text-rose-300/90 dark:hover:bg-rose-400/[0.15]"
               >
-                <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <StatusDot tone="danger" />
                 <span className="tabular-nums">
                   {t('briefing.escalatedCount', { count: boardEscalatedTasks.length })}
                 </span>
-              </button>
+              </Button>
             )}
           </div>
         )}
@@ -1458,57 +1304,53 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
       {/* Task escalation strip */}
       {unackedEscalations.length > 0 && primaryEscalationDisplay && (
-        <div
+        <Banner
+          tone="danger"
           data-testid="board-alerts-banner"
-          className="flex min-h-8.5 w-full min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 overflow-x-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-3 py-1 text-xs sm:px-4"
-        >
-          <div className="flex min-w-0 flex-[1_1_12rem] items-center gap-2 overflow-hidden">
-            <AlertTriangle
-              className="h-3.5 w-3.5 shrink-0 text-rose-500/85 dark:text-rose-400/85"
-              aria-hidden="true"
-            />
-            <span
-              data-testid="board-alerts-count"
-              className="tabular-nums shrink-0 rounded bg-rose-500/[0.09] px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-700/90 dark:bg-rose-400/[0.10] dark:text-rose-300/90"
-            >
+          title={
+            <span data-testid="board-alerts-count" className="tabular-nums">
               {t('board.alerts.escalatedCount', { count: unackedEscalations.length })}
             </span>
-            <span
-              data-testid="board-alerts-summary"
-              title={primaryEscalationDisplay.fullTooltip}
-              className="block min-w-0 flex-1 truncate text-[var(--text-secondary)]"
-            >
-              <strong className="font-medium text-[var(--text-primary)]">
-                {primaryEscalationDisplay.title}
-              </strong>
-              {primaryEscalationDisplay.message ? ` · ${primaryEscalationDisplay.message}` : ''}
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {unackedEscalations[0].taskId && (
-              <button
-                type="button"
-                data-testid="board-alerts-inspect"
-                onClick={() => {
-                  setScrollToMergeGate(false);
-                  setSelectedTaskId(unackedEscalations[0].taskId!);
-                }}
-                className="focus-ring cursor-pointer rounded px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }
+          action={
+            <>
+              {unackedEscalations[0].taskId && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="board-alerts-inspect"
+                  onClick={() => {
+                    setScrollToMergeGate(false);
+                    setSelectedTaskId(unackedEscalations[0].taskId!);
+                  }}
+                >
+                  {t('board.alerts.inspect')}
+                </Button>
+              )}
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="board-alerts-ack"
+                onClick={() => void ackAlert(unackedEscalations[0].id)}
               >
-                {t('board.alerts.inspect')}
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="board-alerts-ack"
-              onClick={() => void ackAlert(unackedEscalations[0].id)}
-              className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-elevated)]/65 px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
-            >
-              <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>{t('board.alerts.ack')}</span>
-            </button>
-          </div>
-        </div>
+                <CheckIcon aria-hidden="true" />
+                <span>{t('board.alerts.ack')}</span>
+              </Button>
+            </>
+          }
+          className="w-full min-w-0 shrink-0 overflow-x-hidden"
+        >
+          <span
+            data-testid="board-alerts-summary"
+            title={primaryEscalationDisplay.fullTooltip}
+            className="block min-w-0 flex-1 truncate"
+          >
+            <strong className="font-medium text-[var(--text-primary)]">
+              {primaryEscalationDisplay.title}
+            </strong>
+            {primaryEscalationDisplay.message ? ` · ${primaryEscalationDisplay.message}` : ''}
+          </span>
+        </Banner>
       )}
 
       {/* Primary Stage: Full-height 4-lane Kanban Board OR Full-height High-Density Archive Timeline */}
@@ -1551,14 +1393,18 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           }}
           onRestoreTask={handleRestoreArchiveTask}
           searchInputRef={archiveSearchInputRef}
+          tabId={archiveTabId}
+          tabPanelId={archivePanelId}
         />
       ) : (
         <div
+          id={boardPanelId}
+          role="tabpanel"
+          aria-labelledby={boardTabId}
           data-testid="kanban-board"
-          className="grid min-h-0 w-full min-w-0 flex-1 grid-cols-1 auto-rows-max content-start gap-3 overflow-x-hidden overflow-y-auto px-3 py-2.5 sm:px-4 sm:py-3 md:@[26rem]:grid-cols-2 md:@[26rem]:content-stretch md:@[26rem]:gap-x-3 md:@[26rem]:gap-y-4 lg:@[46rem]:grid-cols-4 lg:@[46rem]:auto-rows-auto lg:@[46rem]:gap-0 lg:@[46rem]:overflow-hidden lg:@[46rem]:px-[14px] lg:@[46rem]:py-3"
+          className="grid min-h-0 w-full min-w-0 flex-1 grid-cols-1 auto-rows-max content-start gap-3 overflow-x-hidden overflow-y-auto px-3 py-3 sm:px-4 sm:py-3 md:@[26rem]:grid-cols-2 md:@[26rem]:content-stretch md:@[26rem]:gap-x-3 md:@[26rem]:gap-y-4 lg:@[46rem]:grid-cols-4 lg:@[46rem]:auto-rows-auto lg:@[46rem]:gap-0 lg:@[46rem]:overflow-hidden lg:@[46rem]:px-[14px] lg:@[46rem]:py-3"
         >
         {ACTIVE_COLUMNS.map((col, colIndex) => {
-          const ColIcon = col.icon;
           const externalReady = taskScope === 'external' && col.id === 'ready';
           const colTitle = externalReady ? t('board.externalPr.ready') : getTaskStatusLabel(col.id, locale);
           const colSubtitle = externalReady ? undefined : t(col.subtitleKey);
@@ -1572,7 +1418,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             ? colTasks.filter((item) => item.source === 'patrol')
             : [];
 
-          const isEmptyColumn = primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0;
+          // 骨架期间列不算空：窄屏单列时不收起
+          const isEmptyColumn = !showBoardSkeleton && primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0;
           const isDropTarget = dragOverCol === col.id;
           const collapseEmptySingleCol = isEmptyColumn && !isDropTarget;
           const desktopEdgePadClass =
@@ -1618,24 +1465,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <ColIcon
-                    aria-hidden="true"
-                    strokeWidth={1.75}
-                    className={`h-3.5 w-3.5 shrink-0 ${col.iconClass}`}
-                  />
-                  <h3 className="truncate text-[0.78125rem] font-medium tracking-[-0.005em] text-[var(--text-primary)]">
+                  <StatusGlyph {...taskStatusGlyph(col.id)} tone="neutral" />
+                  <h3 className="truncate text-13 font-medium text-[var(--text-primary)]">
                     {colTitle}
                   </h3>
-                  <span
-                    className={`font-mono-code tabular-nums text-[0.71875rem] font-normal ${
-                      colTasks.length > 0 ? 'text-[var(--text-muted)]' : 'text-[var(--text-faint)]/65'
-                    }`}
-                  >
-                    {colTasks.length}
-                  </span>
+                  {!showBoardSkeleton && <CountBadge count={colTasks.length} />}
                 </div>
                 {collapseEmptySingleCol && draggingTaskId && (
-                  <span className="truncate text-[0.65625rem] text-[var(--text-faint)] md:@[26rem]:hidden">
+                  <span className="truncate text-12 text-[var(--text-faint)] md:@[26rem]:hidden">
                     {t('board.col.dropToMove', { title: colTitle })}
                   </span>
                 )}
@@ -1644,7 +1481,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               {/* Card Stack */}
               <div
                 data-testid={`kanban-col-body-${col.id}`}
-                className={`relative space-y-2.5 px-0.5 pb-2 pt-1.5 lg:@[46rem]:min-h-0 lg:@[46rem]:flex-1 lg:@[46rem]:overflow-y-auto ${
+                data-motion-lane={col.id}
+                className={`relative space-y-2 px-0.5 pb-2 pt-1.5 lg:@[46rem]:min-h-0 lg:@[46rem]:flex-1 lg:@[46rem]:overflow-y-auto ${
                   collapseEmptySingleCol ? 'hidden md:@[26rem]:block' : ''
                 }`.trim()}
               >
@@ -1655,11 +1493,17 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   />
                 )}
 
-                {primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0 ? (
+                {showBoardSkeleton ? (
+                  <SkeletonGroup className="space-y-2" data-testid={`kanban-col-skeleton-${col.id}`}>
+                    {Array.from({ length: BOARD_SKELETON_CARDS[colIndex] ?? 1 }, (_, index) => (
+                      <TaskCardSkeleton key={index} index={index} />
+                    ))}
+                  </SkeletonGroup>
+                ) : primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0 ? (
                   isDropTarget || hasActiveFilter ? (
                     <div
                       data-testid={`kanban-col-empty-${col.id}`}
-                      className={`flex items-center rounded-[10px] border border-dashed px-3.5 py-2.5 text-[0.71875rem] transition-colors ${
+                      className={`flex items-center rounded-lg border border-dashed px-3 py-3 text-12 transition-colors ${
                         isDropTarget
                           ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/30 text-[var(--accent-fg)]'
                           : 'border-[var(--border-subtle)]/55 text-[var(--text-faint)]/65'
@@ -1709,89 +1553,65 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     {isInboxCol && patrolInboxTasks.length > 0 && (
                       <div
                         data-testid="inbox-patrol-section"
-                        className="mt-2.5 border-t border-[var(--border-subtle)] pt-2"
+                        className="mt-2 border-t border-[var(--border-subtle)] pt-2"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-1.5 px-1 pb-1.5">
                           <button
                             type="button"
                             aria-expanded={patrolExpanded}
                             onClick={() => setPatrolExpanded((v) => !v)}
-                            className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[0.6875rem] font-medium text-amber-700 dark:text-amber-300"
+                            className="focus-ring flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm text-left text-12 font-medium text-[var(--text-secondary)]"
                           >
-                            <Radar className="h-3 w-3 shrink-0" />
+                            <PatrolIcon aria-hidden="true" className="size-3 shrink-0 text-[var(--warn-fg)]" />
                             <span className="truncate">{t('board.patrol.sectionTitle')}</span>
-                            <span className="font-mono-code tabular-nums shrink-0 rounded bg-amber-500/12 px-1 py-px text-[0.625rem]">
-                              {patrolInboxTasks.length}
-                            </span>
+                            <CountBadge count={patrolInboxTasks.length} />
                             {patrolExpanded ? (
-                              <ChevronUp className="h-3 w-3 shrink-0 opacity-65" />
+                              <ChevronUpIcon aria-hidden="true" className="size-3 shrink-0 opacity-65" />
                             ) : (
-                              <ChevronDown className="h-3 w-3 shrink-0 opacity-65" />
+                              <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-65" />
                             )}
                           </button>
 
-                          <button
-                            type="button"
+                          <Button
+                            variant="secondary"
+                            size="sm"
                             data-testid="board-ack-all-patrols"
                             disabled={ackingPatrols}
                             title={t('board.patrol.ackAllTitle', { count: patrolInboxTasks.length })}
                             onClick={() => void handleAckPatrolTasks(patrolInboxTasks)}
-                            className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.65625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
                           >
                             {t('board.patrol.ackAll')}
-                          </button>
+                          </Button>
                         </div>
 
                         {patrolExpanded && (
-                          <div className="space-y-1.5">
+                          // 巡检发现和普通任务同一张卡：眉行写「巡检」来源，主操作「交给 Dev」旁边是「已知悉」；
+                          // 在等你分拣，顶部画强调色条（D41）。不拖动，也不带菜单
+                          <div className="flex flex-col gap-2">
                             {patrolInboxTasks.map((pt) => (
-                              <div
-                                key={pt.id}
-                                data-testid={`patrol-finding-${pt.id}`}
-                                className="rounded-lg border border-amber-500/20 bg-[var(--bg-surface)] px-2.5 py-2 shadow-[var(--shadow-card)] transition-colors hover:border-amber-500/35"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setScrollToMergeGate(false);
-                                    setSelectedTaskId(pt.id);
-                                  }}
-                                  className="w-full text-left"
-                                >
-                                  <div className="flex items-start justify-between gap-2">
-                                    <span className="line-clamp-2 break-words [overflow-wrap:anywhere] text-xs font-medium leading-snug text-[var(--text-primary)]">
-                                      {pt.title}
-                                    </span>
-                                    <span className="tabular-nums shrink-0 text-[0.625rem] text-[var(--text-faint)]">
-                                      {formatRelativeTime(pt.updatedAt, locale)}
-                                    </span>
-                                  </div>
-                                </button>
-                                <div className="mt-1.5 flex flex-wrap items-center justify-end gap-1">
-                                  <button
-                                    type="button"
-                                    data-testid={`task-quick-dispatch-${pt.id}`}
-                                    disabled={!intakePane || pendingTaskHandoffs.has(pt.id)}
-                                    aria-busy={pendingTaskHandoffs.has(pt.id)}
-                                    onClick={() => handleQuickDispatch(pt)}
-                                    className="inline-flex min-h-5 max-w-full items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 py-0.5 text-left text-[0.625rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                                  >
-                                    <Send className="h-2.5 w-2.5 shrink-0 text-[var(--accent-fg)]" />
-                                    <span className="[overflow-wrap:anywhere]">
-                                      {pendingTaskHandoffs.has(pt.id)
-                                        ? t('board.card.handoffPending')
-                                        : intakePane ? t('board.card.dispatchTo', { name: intakePane.name }) : t('board.card.dispatch')}
-                                    </span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={ackingPatrols}
-                                    onClick={() => void handleAckPatrolTasks([pt])}
-                                    className="inline-flex h-5 items-center rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                  >
-                                    {t('board.patrol.ackOne')}
-                                  </button>
-                                </div>
+                              <div key={pt.id} data-testid={`patrol-finding-${pt.id}`}>
+                                <TaskCard
+                                  task={pt}
+                                  workspaceId={activeWorkspace.id}
+                                  defaultBranch={activeWorkspace.defaultBranch}
+                                  reviewMode={activeWorkspace.reviewMode}
+                                  panes={activeWorkspace.panes}
+                                  paneRuntimes={panes}
+                                  paneStatusSince={paneStatusSince}
+                                  nowMs={nowMs}
+                                  isSelected={selectedTaskId === pt.id}
+                                  handoffPending={pendingTaskHandoffs.has(pt.id)}
+                                  hasDevPane={Boolean(intakePane)}
+                                  dispatchTargetName={intakePane?.name}
+                                  hasReviewPane={Boolean(reviewPane)}
+                                  hasAdvisorPane={Boolean(advisorPane)}
+                                  draggable={false}
+                                  onClick={stableCardClick}
+                                  onQuickDispatch={stableQuickDispatch}
+                                  onQuickReview={stableQuickReview}
+                                  onAcknowledge={(task) => void handleAckPatrolTasks([task])}
+                                  acknowledging={ackingPatrols}
+                                />
                               </div>
                             ))}
                           </div>

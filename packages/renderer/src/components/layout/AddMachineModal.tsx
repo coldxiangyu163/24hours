@@ -1,15 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
-  AlertCircle,
-  AlertTriangle,
-  Check,
-  ChevronRight,
-  Globe,
-  Loader2,
-  RefreshCw,
-  Server,
-  X,
-} from 'lucide-react';
+  CheckIcon,
+  GlobeIcon,
+  LoadingIcon,
+  RefreshIcon,
+  ServerIcon,
+} from '../ui/icons';
 import { DEFAULT_DAEMON_PORT } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -25,13 +21,18 @@ import {
   validateSshTargetClient,
 } from '../../utils/machines';
 import type { MachineErrorCode, SaveMachineInput, SshConfigHostCandidate } from '../../vite-env';
-import { ModalShell } from '../common/ModalShell';
-
-const INPUT_CLASS =
-  'font-mono-code w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/20 disabled:opacity-50';
-
-const TEXT_INPUT_CLASS =
-  'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] transition focus:border-[var(--accent-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/20 disabled:opacity-50';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { Checkbox } from '../ui/checkbox';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
+import { Disclosure } from '../ui/disclosure';
+import { Field } from '../ui/field';
+import { Input } from '../ui/input';
+import { Notice } from '../ui/notice';
+import { SectionLabel } from '../ui/page-header';
+import { SegmentedControl } from '../ui/segmented-control';
+import { Spinner } from '../ui/spinner';
+import { NumberInput } from '../ui/stepper';
 
 interface ModalErrorState {
   code?: MachineErrorCode;
@@ -73,7 +74,7 @@ export function AddMachineModal() {
   const [quickAddingAlias, setQuickAddingAlias] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<ModalErrorState | null>(null);
 
-  const titleId = useId();
+  const baseId = useId();
   const sshTargetInputRef = useRef<HTMLInputElement>(null);
   const httpUrlInputRef = useRef<HTMLInputElement>(null);
 
@@ -406,144 +407,87 @@ export function AddMachineModal() {
         ? t('machines.modal.saveAndConnect')
         : t('machines.modal.saveOnly');
 
+  const tabId = (kind: 'ssh' | 'http') => `${baseId}-tab-${kind}`;
+  const panelId = `${baseId}-panel`;
+  const showTabs = isDesktop && !isEditingExisting;
+
   return (
-    <ModalShell
+    <Dialog
       open={open}
       onClose={handleClose}
       closeDisabled={isBusy}
       initialFocusRef={effectiveKind === 'ssh' ? sshTargetInputRef : httpUrlInputRef}
       testId="add-machine-modal"
-      ariaLabelledBy={titleId}
       ariaBusy={isBusy}
-      panelClassName="flex max-h-[min(90dvh,calc(100dvh-2rem))] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
     >
-      {/* Header */}
-      <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
-        <h2
-          id={titleId}
-          className="min-w-0 truncate text-sm font-semibold tracking-[-0.015em] text-[var(--text-primary)]"
-        >
-          {modalTitle}
-        </h2>
-        <button
-          type="button"
-          onClick={handleClose}
-          disabled={isBusy}
-          aria-label={t('machines.modal.closeAria')}
-          className="focus-ring inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          <X className="size-4" aria-hidden="true" />
-        </button>
-      </div>
+      <DialogHeader>{modalTitle}</DialogHeader>
 
-      {/* Body */}
       <form onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        <DialogBody>
           {/* Desktop create-mode protocol tabs */}
-          {isDesktop && !isEditingExisting && (
-            <div
-              role="tablist"
+          {showTabs && (
+            <SegmentedControl
+              kind="tabs"
+              size="lg"
               aria-label={modalTitle}
-              className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-1"
-            >
-              <button
-                type="button"
-                role="tab"
-                data-testid="machine-tab-ssh"
-                aria-selected={activeTab === 'ssh'}
-                disabled={isBusy}
-                onClick={() => {
-                  setActiveTab('ssh');
-                  setErrorState(null);
-                }}
-                className={`focus-ring-inset flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition sm:min-h-8 ${
-                  activeTab === 'ssh'
-                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Server className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>{t('machines.modal.tabSsh')}</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                data-testid="machine-tab-http"
-                aria-selected={activeTab === 'http'}
-                disabled={isBusy}
-                onClick={() => {
-                  setActiveTab('http');
-                  setErrorState(null);
-                }}
-                className={`focus-ring-inset flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition sm:min-h-8 ${
-                  activeTab === 'http'
-                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Globe className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>{t('machines.modal.tabHttp')}</span>
-              </button>
-            </div>
+              value={activeTab}
+              disabled={isBusy}
+              onChange={(next) => {
+                setActiveTab(next);
+                setErrorState(null);
+              }}
+              options={[
+                { value: 'ssh', label: t('machines.modal.tabSsh'), icon: <ServerIcon aria-hidden="true" />, id: tabId('ssh'), controls: panelId },
+                { value: 'http', label: t('machines.modal.tabHttp'), icon: <GlobeIcon aria-hidden="true" />, id: tabId('http'), controls: panelId },
+              ]}
+            />
           )}
 
+          <div
+            id={panelId}
+            role={showTabs ? 'tabpanel' : undefined}
+            aria-labelledby={showTabs ? tabId(effectiveKind) : undefined}
+            className="flex flex-col gap-4"
+          >
           {effectiveKind === 'ssh' ? (
             <>
-              <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                {t('machines.modal.sshIntro')}
-              </p>
+              <p className="text-12 text-[var(--text-muted)]">{t('machines.modal.sshIntro')}</p>
 
               {/* SSH Config Discovery Section (Create mode only) */}
               {!isEditingExisting && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-[var(--text-secondary)]">
-                      {t('machines.modal.sshConfigHeading')}
-                    </span>
-                    <button
-                      type="button"
+                    <SectionLabel as="h3">{t('machines.modal.sshConfigHeading')}</SectionLabel>
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       data-testid="ssh-rescan-button"
                       aria-label={t('machines.modal.refreshSshAria')}
                       disabled={sshDiscoveryLoading || isBusy}
                       onClick={() => void discoverSshHosts()}
-                      className="focus-ring inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-md px-2 text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      <RefreshCw
-                        className={`size-3 shrink-0 ${sshDiscoveryLoading ? 'animate-spin' : ''}`}
-                        aria-hidden="true"
-                      />
+                      {sshDiscoveryLoading ? <LoadingIcon className="animate-spin" aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
                       <span>{t('machines.modal.refreshSsh')}</span>
-                    </button>
+                    </Button>
                   </div>
 
                   {!sshAvailable ? (
-                    <div
-                      data-testid="ssh-missing-callout"
-                      className="rounded-lg border border-amber-500/30 bg-amber-500/8 p-3 text-xs text-amber-800 dark:text-amber-300"
-                    >
-                      <div className="flex items-start gap-2">
-                        <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                        <div className="min-w-0 space-y-1">
-                          <div className="font-medium">{t('machines.modal.sshMissingTitle')}</div>
-                          <p className="text-[0.6875rem] leading-relaxed opacity-90">
-                            {t('machines.modal.sshMissingDesc')}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
+                    <Notice data-testid="ssh-missing-callout" tone="warn" title={t('machines.modal.sshMissingTitle')}>
+                      <p>{t('machines.modal.sshMissingDesc')}</p>
+                    </Notice>
                   ) : sshDiscoveryLoading && sshCandidates.length === 0 ? (
-                    <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/60 px-3 py-2.5 text-xs text-[var(--text-muted)]">
-                      <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
-                      <span>{t('machines.modal.sshScanning')}</span>
+                    <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] px-3 py-3 text-12 text-[var(--text-muted)]">
+                      <Spinner label={t('machines.modal.sshScanning')} />
+                      <span aria-hidden="true">{t('machines.modal.sshScanning')}</span>
                     </div>
                   ) : sshCandidates.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-app)]/40 px-3 py-2.5 text-[0.6875rem] text-[var(--text-muted)]">
+                    <p className="rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-3 text-12 text-[var(--text-muted)]">
                       {t('machines.modal.sshConfigEmpty')}
-                    </div>
+                    </p>
                   ) : (
                     <div
                       data-testid="ssh-candidates-list"
-                      className="max-h-40 divide-y divide-[var(--border-subtle)] overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/50"
+                      className="max-h-40 divide-y divide-[var(--border-subtle)] overflow-y-auto rounded-lg border border-[var(--border-subtle)]"
                     >
                       {sshCandidates.map((candidate) => {
                         const alreadyAdded = savedSshTargetSet.has(
@@ -555,48 +499,45 @@ export function AddMachineModal() {
                           <div
                             key={candidate.alias}
                             data-testid={`ssh-candidate-${candidate.alias}`}
-                            className="flex items-center justify-between gap-2.5 px-3 py-2"
+                            className="flex items-center justify-between gap-2 px-3 py-2"
                           >
                             <div className="flex min-w-0 flex-1 items-center gap-2">
-                              <Server
+                              <ServerIcon
                                 className="size-3.5 shrink-0 text-[var(--text-muted)]"
                                 aria-hidden="true"
                               />
                               <div className="min-w-0 flex-1">
-                                <div className="truncate text-xs font-medium text-[var(--text-primary)]">
+                                <div className="truncate text-13 font-medium text-[var(--text-primary)]">
                                   {candidate.alias}
                                 </div>
-                                <div className="font-mono-code truncate text-[0.6875rem] text-[var(--text-faint)]">
+                                <div className="font-mono-code truncate text-12 text-[var(--text-faint)]">
                                   {subtitle}
                                 </div>
                               </div>
                             </div>
 
                             {alreadyAdded ? (
-                              <span
-                                data-testid={`ssh-candidate-added-${candidate.alias}`}
-                                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[0.6875rem] font-medium text-emerald-700 dark:text-emerald-300"
-                              >
-                                <Check className="size-3" aria-hidden="true" />
+                              <Badge tone="ok" data-testid={`ssh-candidate-added-${candidate.alias}`}>
+                                <CheckIcon aria-hidden="true" />
                                 <span>{t('machines.addedBadge')}</span>
-                              </span>
+                              </Badge>
                             ) : (
-                              <button
-                                type="button"
+                              <Button
+                                variant="secondary"
+                                size="sm"
                                 data-testid={`ssh-candidate-add-${candidate.alias}`}
                                 disabled={isBusy}
                                 onClick={() => void handleQuickAddCandidate(candidate)}
-                                className="focus-ring inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-7"
                               >
                                 {isQuickAdding && (
-                                  <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                                  <LoadingIcon className="animate-spin" aria-hidden="true" />
                                 )}
                                 <span>
                                   {isQuickAdding
                                     ? t('machines.modal.quickAdding')
                                     : t('machines.modal.quickAdd')}
                                 </span>
-                              </button>
+                              </Button>
                             )}
                           </div>
                         );
@@ -608,22 +549,12 @@ export function AddMachineModal() {
 
               {/* Manual SSH Entry */}
               <div className="space-y-3">
-                {!isEditingExisting && (
-                  <div className="text-xs font-medium text-[var(--text-secondary)]">
-                    {t('machines.modal.manualHeading')}
-                  </div>
-                )}
+                {!isEditingExisting && <SectionLabel as="h3">{t('machines.modal.manualHeading')}</SectionLabel>}
 
-                <div>
-                  <label
-                    htmlFor="machine-ssh-target"
-                    className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-                  >
-                    {t('machines.modal.sshTargetLabel')}
-                  </label>
-                  <input
-                    id="machine-ssh-target"
+                <Field id="machine-ssh-target" label={t('machines.modal.sshTargetLabel')} description={t('machines.modal.sshTargetHint')}>
+                  <Input
                     ref={sshTargetInputRef}
+                    size="lg"
                     type="text"
                     data-testid="ssh-target-input"
                     value={sshTarget}
@@ -635,150 +566,95 @@ export function AddMachineModal() {
                     placeholder={t('machines.modal.sshTargetPlaceholder')}
                     autoComplete="off"
                     spellCheck={false}
-                    className={INPUT_CLASS}
+                    className="font-mono-code"
                   />
-                  <p className="mt-1 text-[0.6875rem] text-[var(--text-faint)]">
-                    {t('machines.modal.sshTargetHint')}
-                  </p>
-                </div>
+                </Field>
 
-                {/* Collapsible Advanced Options */}
-                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]/40">
-                  <button
-                    type="button"
-                    data-testid="ssh-advanced-toggle"
-                    aria-expanded={advancedOpen}
-                    onClick={() => setAdvancedOpen((prev) => !prev)}
-                    className="focus-ring-inset flex min-h-10 w-full cursor-pointer items-center gap-1.5 px-3 py-2 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] sm:min-h-8"
-                  >
-                    <ChevronRight
-                      className={`size-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
-                        advancedOpen ? 'rotate-90' : ''
-                      }`}
-                      aria-hidden="true"
+                {/* 显示名称、端口和令牌默认收起 */}
+                <Disclosure
+                  divided
+                  open={advancedOpen}
+                  onOpenChange={setAdvancedOpen}
+                  label={t('machines.modal.advancedToggle')}
+                  data-testid="ssh-advanced"
+                >
+                  <Field id="machine-display-name" label={t('machines.modal.displayNameLabel')}>
+                    <Input
+                      size="lg"
+                      type="text"
+                      data-testid="machine-name-input"
+                      value={displayName}
+                      disabled={isBusy}
+                      onChange={(e) => {
+                        setDisplayName(e.target.value);
+                        setErrorState(null);
+                      }}
+                      placeholder={t('machines.modal.displayNamePlaceholder')}
                     />
-                    <span>{t('machines.modal.advancedToggle')}</span>
-                  </button>
+                  </Field>
 
-                  {advancedOpen && (
-                    <div
-                      data-testid="ssh-advanced-panel"
-                      className="space-y-3 border-t border-[var(--border-subtle)] px-3 py-3"
-                    >
-                      <div>
-                        <label
-                          htmlFor="machine-display-name"
-                          className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-                        >
-                          {t('machines.modal.displayNameLabel')}
-                        </label>
-                        <input
-                          id="machine-display-name"
-                          type="text"
-                          data-testid="machine-name-input"
-                          value={displayName}
-                          disabled={isBusy}
-                          onChange={(e) => {
-                            setDisplayName(e.target.value);
-                            setErrorState(null);
-                          }}
-                          placeholder={t('machines.modal.displayNamePlaceholder')}
-                          className={TEXT_INPUT_CLASS}
-                        />
-                      </div>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <Field id="machine-ssh-port" label={t('machines.modal.sshPortLabel')}>
+                      <NumberInput
+                        size="lg"
+                        min={1}
+                        max={65535}
+                        data-testid="ssh-port-input"
+                        value={sshPort}
+                        disabled={isBusy}
+                        onChange={(e) => {
+                          setSshPort(e.target.value);
+                          setErrorState(null);
+                        }}
+                        placeholder={t('machines.modal.sshPortPlaceholder')}
+                      />
+                    </Field>
 
-                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <div>
-                          <label
-                            htmlFor="machine-ssh-port"
-                            className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-                          >
-                            {t('machines.modal.sshPortLabel')}
-                          </label>
-                          <input
-                            id="machine-ssh-port"
-                            type="text"
-                            inputMode="numeric"
-                            data-testid="ssh-port-input"
-                            value={sshPort}
-                            disabled={isBusy}
-                            onChange={(e) => {
-                              setSshPort(e.target.value);
-                              setErrorState(null);
-                            }}
-                            placeholder={t('machines.modal.sshPortPlaceholder')}
-                            className={INPUT_CLASS}
-                          />
-                        </div>
+                    <Field id="machine-remote-port" label={t('machines.modal.remotePortLabel')}>
+                      <NumberInput
+                        size="lg"
+                        min={1}
+                        max={65535}
+                        data-testid="ssh-remote-port-input"
+                        value={remotePort}
+                        disabled={isBusy}
+                        onChange={(e) => {
+                          setRemotePort(e.target.value);
+                          setErrorState(null);
+                        }}
+                        placeholder={t('machines.modal.remotePortPlaceholder')}
+                      />
+                    </Field>
+                  </div>
 
-                        <div>
-                          <label
-                            htmlFor="machine-remote-port"
-                            className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-                          >
-                            {t('machines.modal.remotePortLabel')}
-                          </label>
-                          <input
-                            id="machine-remote-port"
-                            type="text"
-                            inputMode="numeric"
-                            data-testid="ssh-remote-port-input"
-                            value={remotePort}
-                            disabled={isBusy}
-                            onChange={(e) => {
-                              setRemotePort(e.target.value);
-                              setErrorState(null);
-                            }}
-                            placeholder={t('machines.modal.remotePortPlaceholder')}
-                            className={INPUT_CLASS}
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label
-                          htmlFor="machine-auth-token"
-                          className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-                        >
-                          {t('machines.modal.authTokenLabel')}
-                        </label>
-                        <input
-                          id="machine-auth-token"
-                          type="password"
-                          data-testid="machine-token-input"
-                          value={sshAuthToken}
-                          disabled={isBusy}
-                          onChange={(e) => {
-                            setSshAuthToken(e.target.value);
-                            setErrorState(null);
-                          }}
-                          placeholder={t('machines.modal.authTokenPlaceholder')}
-                          autoComplete="off"
-                          className={INPUT_CLASS}
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
+                  <Field id="machine-auth-token" label={t('machines.modal.authTokenLabel')}>
+                    <Input
+                      size="lg"
+                      type="password"
+                      data-testid="machine-token-input"
+                      value={sshAuthToken}
+                      disabled={isBusy}
+                      onChange={(e) => {
+                        setSshAuthToken(e.target.value);
+                        setErrorState(null);
+                      }}
+                      placeholder={t('machines.modal.authTokenPlaceholder')}
+                      autoComplete="off"
+                      className="font-mono-code"
+                    />
+                  </Field>
+                </Disclosure>
               </div>
             </>
           ) : (
             /* Custom HTTP Endpoint Form */
-            <div className="space-y-3">
-              <p className="text-xs leading-relaxed text-[var(--text-muted)]">
-                {t('machines.modal.httpIntro')}
-              </p>
+            <>
+              <p className="text-12 text-[var(--text-muted)]">{t('machines.modal.httpIntro')}</p>
 
-              <div>
-                <label
-                  htmlFor="machine-http-url"
-                  className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  {t('machines.modal.httpUrlLabel')}
-                </label>
-                <input
-                  id="machine-http-url"
+              <Field id="machine-http-url" label={t('machines.modal.httpUrlLabel')}>
+                <Input
                   ref={httpUrlInputRef}
+                  size="lg"
                   type="url"
                   data-testid="http-url-input"
                   value={httpUrl}
@@ -790,20 +666,14 @@ export function AddMachineModal() {
                   placeholder={t('machines.modal.httpUrlPlaceholder')}
                   autoComplete="off"
                   spellCheck={false}
-                  className={INPUT_CLASS}
+                  className="font-mono-code"
                 />
-              </div>
+              </Field>
 
               {isDesktop && (
-                <div>
-                  <label
-                    htmlFor="machine-http-name"
-                    className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-                  >
-                    {t('machines.modal.displayNameLabel')}
-                  </label>
-                  <input
-                    id="machine-http-name"
+                <Field id="machine-http-name" label={t('machines.modal.displayNameLabel')}>
+                  <Input
+                    size="lg"
                     type="text"
                     data-testid="machine-name-input"
                     value={displayName}
@@ -813,20 +683,21 @@ export function AddMachineModal() {
                       setErrorState(null);
                     }}
                     placeholder={t('machines.modal.displayNamePlaceholder')}
-                    className={TEXT_INPUT_CLASS}
                   />
-                </div>
+                </Field>
               )}
 
-              <div>
-                <label
-                  htmlFor="machine-http-token"
-                  className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
-                >
-                  {t('machines.modal.authTokenLabel')}
-                </label>
-                <input
-                  id="machine-http-token"
+              <Field
+                id="machine-http-token"
+                label={t('machines.modal.authTokenLabel')}
+                description={
+                  !isSameSavedHttpOrigin && savedHttpOrigin && currentHttpOrigin && savedHttpToken
+                    ? t('settings.daemon.newHostToken')
+                    : undefined
+                }
+              >
+                <Input
+                  size="lg"
                   type="password"
                   data-testid="machine-token-input"
                   value={effectiveHttpToken}
@@ -837,79 +708,57 @@ export function AddMachineModal() {
                   }}
                   placeholder={t('machines.modal.authTokenPlaceholder')}
                   autoComplete="off"
-                  className={INPUT_CLASS}
+                  className="font-mono-code"
                 />
-                {!isSameSavedHttpOrigin && savedHttpOrigin && currentHttpOrigin && savedHttpToken && (
-                  <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
-                    {t('settings.daemon.newHostToken')}
-                  </p>
-                )}
-              </div>
-            </div>
+              </Field>
+            </>
           )}
+          </div>
 
           {/* Graded Connection / Validation Error */}
           {errorState && (
-            <div
-              role="alert"
+            <Notice
+              tone="danger"
               data-testid="add-machine-error"
               data-error-code={errorState.code ?? ''}
-              className="rounded-lg border border-rose-500/30 bg-rose-500/8 p-3 text-xs text-rose-700 dark:text-rose-300"
+              title={<span className="[overflow-wrap:anywhere]">{errorState.title}</span>}
             >
-              <div className="flex items-start gap-2">
-                <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                <div className="min-w-0 space-y-1">
-                  <div className="font-medium [overflow-wrap:anywhere]">{errorState.title}</div>
-                  {errorState.detail && errorState.detail !== errorState.title && (
-                    <div className="font-mono-code text-[0.6875rem] opacity-85 [overflow-wrap:anywhere]">
-                      {errorState.detail}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
+              {errorState.detail && errorState.detail !== errorState.title && (
+                <p className="font-mono-code mt-0.5 [overflow-wrap:anywhere]">{errorState.detail}</p>
+              )}
+            </Notice>
           )}
-        </div>
+        </DialogBody>
 
-        {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3">
-          {isDesktop && !isEditingExisting ? (
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
-              <input
-                type="checkbox"
+        <DialogFooter
+          hint={
+            isDesktop && !isEditingExisting ? (
+              <Checkbox
                 data-testid="connect-now-checkbox"
                 checked={connectNow}
                 disabled={isBusy}
                 onChange={(e) => setConnectNow(e.target.checked)}
-                className="size-3.5 rounded border-[var(--border-default)] accent-[var(--accent)]"
-              />
-              <span>{t('machines.modal.connectNowCheckbox')}</span>
-            </label>
-          ) : (
-            <span />
-          )}
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleClose}
-              disabled={isBusy}
-              className="focus-ring inline-flex min-h-11 cursor-pointer items-center justify-center rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-8"
-            >
-              {t('common.cancel')}
-            </button>
-            <button
-              type="submit"
-              data-testid="save-machine-submit"
-              disabled={isBusy}
-              className="focus-ring inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-transparent bg-[var(--accent)] px-4 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50 forced-colors:border-[ButtonText] sm:min-h-8"
-            >
-              {submitting && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
-              <span>{submitLabel}</span>
-            </button>
-          </div>
-        </div>
+              >
+                {t('machines.modal.connectNowCheckbox')}
+              </Checkbox>
+            ) : undefined
+          }
+        >
+          <Button variant="secondary" size="lg" onClick={handleClose} disabled={isBusy}>
+            {t('common.cancel')}
+          </Button>
+          <Button
+            type="submit"
+            variant="tinted"
+            size="lg"
+            data-testid="save-machine-submit"
+            disabled={isBusy}
+          >
+            {submitting && <LoadingIcon className="animate-spin" aria-hidden="true" />}
+            <span>{submitLabel}</span>
+          </Button>
+        </DialogFooter>
       </form>
-    </ModalShell>
+    </Dialog>
   );
 }

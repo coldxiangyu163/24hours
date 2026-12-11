@@ -34,6 +34,47 @@ function contrast(foreground: string, background: string, transformBackground?: 
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 }
 
+// 提交图泳道色用 oklch 写，按 CSS Color 4 换成 sRGB，再按浏览器的做法混色、叠底
+type Rgb = [number, number, number];
+const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const fromLinear = (c: number) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
+const hexRgb = (hex: string): Rgb => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255) as Rgb;
+function oklabToRgb([L, a, b]: Rgb): Rgb {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ].map((c) => Math.min(1, Math.max(0, fromLinear(c)))) as Rgb;
+}
+function rgbToOklab(rgb: Rgb): Rgb {
+  const [r, g, b] = rgb.map(toLinear);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
+}
+function oklchToOklab(value: string): Rgb {
+  const match = /^oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)$/.exec(value);
+  if (!match) throw new Error(`Expected oklch(L C H), received ${value}`);
+  const [L, C, H] = match.slice(1).map(Number) as Rgb;
+  return [L, C * Math.cos((H * Math.PI) / 180), C * Math.sin((H * Math.PI) / 180)];
+}
+const rgbLuminance = (rgb: Rgb) => {
+  const [r, g, b] = rgb.map(toLinear);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const rgbContrast = (a: Rgb, b: Rgb) => {
+  const [x, y] = [rgbLuminance(a), rgbLuminance(b)].sort((p, q) => q - p);
+  return (x! + 0.05) / (y! + 0.05);
+};
+
 describe('shell and terminal presets', () => {
   const style = document.createElement('style');
   beforeAll(() => {
@@ -105,6 +146,23 @@ describe('shell and terminal presets', () => {
     expect(contrast(color('--text-secondary'), color('--bg-elevated')), 'unavailable action').toBeGreaterThanOrEqual(4.5);
     for (const surface of ['--bg-app', '--bg-surface', '--bg-terminal']) {
       expect(contrast(color('--text-primary'), color(surface)), surface).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  // 徽标的配比与 components/ui/badge.tsx 的 LANE 一致：淡底 10%，文字朝主文字色混一半
+  it.each(THEME_PRESETS)('$id keeps commit-graph lanes legible: lane strokes >= 3:1 and lane badge text >= 4.5:1 on app, surface, and elevated (D38)', (preset) => {
+    const color = shellColors(preset);
+    const textLab = rgbToOklab(hexRgb(color('--text-primary')));
+    for (let lane = 0; lane < 6; lane++) {
+      const laneLab = oklchToOklab(color(`--git-lane-${lane}`));
+      const stroke = oklabToRgb(laneLab);
+      const badgeText = oklabToRgb(laneLab.map((v, i) => v * 0.5 + textLab[i]! * 0.5) as Rgb);
+      for (const surface of ['--bg-app', '--bg-surface', '--bg-elevated']) {
+        const bg = hexRgb(color(surface));
+        const badgeBg = stroke.map((v, i) => v * 0.1 + bg[i]! * 0.9) as Rgb;
+        expect(rgbContrast(stroke, bg), `--git-lane-${lane} on ${surface}`).toBeGreaterThanOrEqual(3);
+        expect(rgbContrast(badgeText, badgeBg), `lane ${lane} badge text on ${surface}`).toBeGreaterThanOrEqual(4.5);
+      }
     }
   });
 
@@ -237,6 +295,29 @@ describe('shell and terminal presets', () => {
     }
   });
 
+  // 状态色先不随主题取值（D18），只分亮暗：暗色主题都要在 index.css 的暗色选择器组里，文字才会换成 300。
+  // jsdom 会展开 var()，这里把 Tailwind 的色板变量换成色名，读出来就是用到的色阶
+  it.each(THEME_PRESETS)('$id resolves the fixed status tokens for its appearance', (preset) => {
+    const tones = [['ok', 'emerald'], ['warn', 'amber'], ['danger', 'rose'], ['info', 'sky']] as const;
+    const palette = document.createElement('style');
+    palette.textContent = `:root { ${tones
+      .flatMap(([, hue]) => [300, 500, 700].map((step) => `--color-${hue}-${step}: ${hue}-${step};`))
+      .join(' ')} }`;
+    document.head.append(palette);
+    try {
+      const color = shellColors(preset);
+      const fg = preset.appearance === 'dark' ? 300 : 700;
+      for (const [tone, hue] of tones) {
+        expect(color(`--${tone}-fg`), tone).toBe(`${hue}-${fg}`);
+        expect(color(`--${tone}-bg`), tone).toBe(`color-mix(in oklab, ${hue}-500 10%, transparent)`);
+        expect(color(`--${tone}-border`), tone).toBe(`color-mix(in oklab, ${hue}-500 30%, transparent)`);
+        expect(color(`--${tone}-dot`), tone).toBe(`${hue}-500`);
+      }
+    } finally {
+      palette.remove();
+    }
+  });
+
   it.each(THEME_PRESETS)('$id keeps focus foreground (--accent-fg / --focus-ring-color) at >= 3:1 contrast against app, surface, and elevated inputs', (preset) => {
     const color = shellColors(preset);
     const focusFg = color('--accent-fg');
@@ -270,7 +351,7 @@ describe('shell and terminal presets', () => {
     expect(html).toContain("'dark': ['dark', '#121316']");
 
     const css = readFileSync(join(import.meta.dirname, '../src/index.css'), 'utf8');
-    expect(css).toContain('var(--status-working, #10b981)');
+    expect(css).not.toContain('--status-working');
     expect(css).not.toContain('rgba(16, 185, 129');
   });
 });

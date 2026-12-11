@@ -128,6 +128,7 @@ import {
   hasExplicitUuidSessionOnDisk,
   hasSavedSessionFiles,
   isCanonicalPathInsideOrEqual,
+  isCapturedSessionResumable,
   isEphemeralTaskWorktreePath,
   isPathInsideOrEqual,
   mergeEnvWithPrependedPath,
@@ -145,6 +146,7 @@ import {
   supportsLiveProcessTreeProbe,
   usesWorktreeProcessCwd,
   type ProcessTreeCwds,
+  type SessionStoreLookup,
 } from './pty/platformHelpers.js';
 
 export {
@@ -223,6 +225,7 @@ export { EraseSavedLinesFilter, ScrollbackBuffer } from './pty/scrollback.js';
 
 export {
   claudeSessionFileExists,
+  codexSessionFileExists,
   computePaneStartupConfigSignature,
   ensureClaudeScopedHookSettings,
   ensureCliShim,
@@ -235,6 +238,7 @@ export {
   hasExplicitUuidSessionOnDisk,
   hasSavedSessionFiles,
   injectGitHooksPathEnv,
+  isCapturedSessionResumable,
   mergeEnvWithPrependedPath,
   resolveDarwinLsofExecutable,
   resolveDefaultCliEntryPath,
@@ -253,6 +257,23 @@ const PANE_SIZE_SAVE_DELAY_MS = 1_000;
 const DEFAULT_SILENCE_IDLE_MS = 3_000;
 const DEFAULT_STALL_CHECK_INTERVAL_MS = 5_000;
 const DEFAULT_RESTART_BACKOFF_BASE_MS = 1_000;
+// An exit this soon after launch counts as a quick exit. A launch that fails the same way every time
+// (bad arguments, a session that can't be resumed) would otherwise auto-restart forever.
+const AUTO_RESTART_QUICK_EXIT_MS = 15_000;
+// Windows 的 ConPTY 连上数据管道才给出 PID；node-pty 没有公开的就绪事件，spawn 后按这个间隔读 proc.pid，最多读这么多次
+const LATE_PID_POLL_MS = 100;
+const LATE_PID_POLL_MAX_ATTEMPTS = 100;
+const AUTO_RESTART_MAX_QUICK_EXITS = 5;
+const AUTO_RESTART_MAX_DELAY_MS = 30_000;
+
+/**
+ * Delay before an automatic restart. It doubles with each quick exit in a row and drops back to `baseMs`
+ * once the pane has run longer than AUTO_RESTART_QUICK_EXIT_MS, so a pane that rarely crashes restarts promptly.
+ */
+export function autoRestartDelayMs(baseMs: number, quickExitStreak: number): number {
+  return Math.min(AUTO_RESTART_MAX_DELAY_MS, baseMs * 2 ** Math.max(0, quickExitStreak - 1));
+}
+
 const EXPLICIT_STATUS_GRACE_MS = 400;
 const DRAFT_STATUS_THROTTLE_MS = 1_000;
 const SESSION_LOG_CAPTURE_INTERVAL_MS = 1_500;
@@ -361,6 +382,8 @@ interface PaneSession {
   manualStop: boolean;
   removing?: boolean;
   hasLaunchedBefore: boolean;
+  /** Consecutive exits within AUTO_RESTART_QUICK_EXIT_MS of launch; reset by any longer run. */
+  quickExitStreak: number;
   lastLaunch?: { seq: number; cwd: string };
   launchedConfigSignature?: string;
   worktreePath: string | null;
@@ -421,8 +444,33 @@ export interface PtyManagerCallbacks {
     paneId: string;
     paneName: string;
     exitCode: number | null;
+    /** True when this exit schedules an automatic restart. */
     autoRestart: boolean;
+    /** True when the pane has auto-restart on but it was stopped after too many quick exits in a row. */
+    autoRestartSuspended: boolean;
+    quickExitCount: number;
     restartCount: number;
+  }) => void;
+  /**
+   * 进程在终端就绪前就退出了：Windows 的 ConPTY 连不上数据管道时，node-pty 一直没给出 PID 就上报退出。
+   * 报成启动失败，代替 onUnexpectedExit；一律计入连续快速退出，退避重试和熔断照常，字段同 onUnexpectedExit。
+   */
+  onExitedBeforeReady?: (info: {
+    workspaceId: string;
+    paneId: string;
+    paneName: string;
+    exitCode: number;
+    autoRestart: boolean;
+    autoRestartSuspended: boolean;
+    quickExitCount: number;
+    restartCount: number;
+  }) => void;
+  /** An automatic restart scheduled by `onUnexpectedExit` could not launch the pane. */
+  onAutoRestartFailed?: (info: {
+    workspaceId: string;
+    paneId: string;
+    paneName: string;
+    error: string;
   }) => void;
   onStalled?: (info: {
     workspaceId: string;
@@ -803,6 +851,7 @@ export class PtyManager {
         seq: 0,
         manualStop: false,
         hasLaunchedBefore: false,
+        quickExitStreak: 0,
         worktreePath: null,
         lastExplicitStatusAtMs: 0,
         explicitActivitySeq: 0,
@@ -1654,9 +1703,7 @@ export class PtyManager {
       case 'explicit_uuid': {
         if (pane.persistent && pane.sessionId) {
           sessionId = pane.sessionId;
-          const existsOnDisk =
-            options.persistedSessionExists ??
-            hasExplicitUuidSessionOnDisk(pane.adapterId, pane.sessionId);
+          const existsOnDisk = options.persistedSessionExists ?? this.paneSessionOnDisk(pane) === true;
           if (shouldResume && existsOnDisk && preset.resumeByIdFlag) {
             flagResumeArgs.push(preset.resumeByIdFlag, pane.sessionId);
           } else if (preset.sessionIdFlag) {
@@ -1670,11 +1717,16 @@ export class PtyManager {
       case 'captured_id': {
         if (shouldResume) {
           if (pane.sessionId) {
-            sessionId = pane.sessionId;
-            if (preset.resumePlacement === 'subcommand') {
-              subcommandResumeArgs.push('resume', pane.sessionId);
-            } else if (preset.resumeByIdFlag) {
-              flagResumeArgs.push(preset.resumeByIdFlag, pane.sessionId);
+            // A captured ID whose session was never saved can't be resumed. Launch fresh rather than falling
+            // back to the shared `resume --last` / `-c`, which would attach to an unrelated session in this cwd.
+            const resumable = options.persistedSessionExists ?? this.paneSessionOnDisk(pane) === true;
+            if (resumable) {
+              sessionId = pane.sessionId;
+              if (preset.resumePlacement === 'subcommand') {
+                subcommandResumeArgs.push('resume', pane.sessionId);
+              } else if (preset.resumeByIdFlag) {
+                flagResumeArgs.push(preset.resumeByIdFlag, pane.sessionId);
+              }
             }
           } else if (!hasSiblingInSameCwd && preset.resumeArgs?.length) {
             if (preset.resumePlacement === 'subcommand') {
@@ -1934,7 +1986,6 @@ export class PtyManager {
     session: PaneSession,
     cwd: string,
   ): { env: Record<string, string>; shortTmpDir?: string } {
-    const preset = getAdapterPreset(pane.adapterId);
     const workspace = this.store.getWorkspace(pane.workspaceId);
     const blockGitPush = workspace?.blockGitPush !== false;
     this.assertGitPushGuardReady(blockGitPush);
@@ -1970,21 +2021,7 @@ export class PtyManager {
         : {}),
     };
 
-    const sanitizedPaneEnv = pane.env
-      ? Object.fromEntries(
-          Object.entries(pane.env).filter(([k]) => {
-            const normalized = this.platform === 'win32' ? k.toUpperCase() : k;
-            return !PROTECTED_RUNTIME_ENV_KEYS.has(normalized);
-          }),
-        )
-      : undefined;
-
-    const merged = mergeEnvWithPrependedPath(
-      process.env,
-      [preset?.env, sanitizedPaneEnv, scopedEnv],
-      this.cliBinDir,
-      this.platform,
-    );
+    const merged = this.mergePaneEnvLayers(pane, scopedEnv);
     const cleaned = stripManaged24hoursGitConfigEnv(merged, this.gitHooksDir, this.platform);
     let withGitGuard = cleaned;
     if (blockGitPush) {
@@ -2010,6 +2047,53 @@ export class PtyManager {
       env: injectManagedShellEnv(withGitGuard, this.managedShellInit, this.cliBinDir, this.platform),
       shortTmpDir,
     };
+  }
+
+  /**
+   * 窗格进程环境的分层合并：daemon 自身环境、适配器预设、窗格「环境变量」（不能覆盖 24hours 注入的运行时变量），
+   * 最后是 scopedEnv。判断会话是否已保存也按这份环境找会话目录，窗格单独配置的 CODEX_HOME、
+   * CLAUDE_CONFIG_DIR 才和 CLI 实际读写的位置一致。
+   */
+  private mergePaneEnvLayers(
+    pane: PaneConfig,
+    scopedEnv?: Record<string, string | undefined>,
+  ): Record<string, string> {
+    const preset = getAdapterPreset(pane.adapterId);
+    const sanitizedPaneEnv = pane.env
+      ? Object.fromEntries(
+          Object.entries(pane.env).filter(([k]) => {
+            const normalized = this.platform === 'win32' ? k.toUpperCase() : k;
+            return !PROTECTED_RUNTIME_ENV_KEYS.has(normalized);
+          }),
+        )
+      : undefined;
+    return mergeEnvWithPrependedPath(
+      process.env,
+      [preset?.env, sanitizedPaneEnv, scopedEnv],
+      this.cliBinDir,
+      this.platform,
+    );
+  }
+
+  /**
+   * 窗格存的会话号在磁盘上有没有对应的会话（只对按会话号恢复的适配器有结果）。按窗格子进程实际拿到的环境、
+   * 平台和启动目录去找；cwd 不传时用代理 CLI 的启动目录，和 resolveEffectiveStartCwd 对这类窗格的结果一致。
+   */
+  private paneSessionOnDisk(pane: PaneConfig, cwd?: string): boolean | undefined {
+    if (!pane.sessionId) return undefined;
+    const lookup: SessionStoreLookup = {
+      env: this.mergePaneEnvLayers(pane),
+      platform: this.platform,
+      cwd: cwd ?? this.resolveStablePaneBaseCwd(pane, { requireExists: true }),
+    };
+    switch (getAdapterPreset(pane.adapterId)?.sessionIsolationMode) {
+      case 'explicit_uuid':
+        return hasExplicitUuidSessionOnDisk(pane.adapterId, pane.sessionId, lookup);
+      case 'captured_id':
+        return isCapturedSessionResumable(pane.adapterId, pane.sessionId, lookup);
+      default:
+        return undefined;
+    }
   }
 
   private releaseSessionShortTmpDir(session: PaneSession): void {
@@ -2056,7 +2140,8 @@ export class PtyManager {
     return false;
   }
 
-  private hasPersistedPaneSession(pane: PaneConfig): boolean {
+  /** sessionOnDisk：startPane 按启动目录探测的结果，见 paneSessionOnDisk */
+  private hasPersistedPaneSession(pane: PaneConfig, sessionOnDisk: boolean | undefined): boolean {
     if (!pane.persistent) return false;
     const preset = getAdapterPreset(pane.adapterId);
     if (!preset) return false;
@@ -2065,11 +2150,9 @@ export class PtyManager {
       case 'session_dir':
         return hasSavedSessionFiles(resolvePaneSessionDir(this.dataDir, pane.id));
       case 'explicit_uuid':
-        return Boolean(
-          pane.sessionId && hasExplicitUuidSessionOnDisk(pane.adapterId, pane.sessionId),
-        );
-      case 'log_capture':
       case 'captured_id':
+        return Boolean(pane.sessionId && sessionOnDisk);
+      case 'log_capture':
         return Boolean(pane.sessionId);
       default:
         return false;
@@ -2171,6 +2254,19 @@ export class PtyManager {
     }
 
     const cwd = this.resolveEffectiveStartCwd(pane, session, 'start');
+    // 按这次启动的环境和目录探测一次，丢弃失效会话号、判断能否恢复、拼恢复参数都用这个结果
+    let sessionOnDisk = this.paneSessionOnDisk(pane, cwd);
+
+    // A captured session ID that was never saved (codex prints its ID at startup, but may not save that session)
+    // can't be resumed.
+    // Drop it so this launch starts fresh and the new session's ID gets captured; skip resuming altogether,
+    // since the shared `resume --last` fallback would attach to an unrelated session.
+    let droppedUnsavedSession = false;
+    if (preset?.sessionIsolationMode === 'captured_id' && pane.sessionId && !sessionOnDisk) {
+      pane = this.store.setPaneSessionId(pane.id, null) ?? { ...pane, sessionId: undefined };
+      sessionOnDisk = undefined;
+      droppedUnsavedSession = true;
+    }
 
     if (session.restartTimer) {
       clearTimeout(session.restartTimer);
@@ -2179,12 +2275,15 @@ export class PtyManager {
     this.clearSessionCaptureTimer(session);
 
     const hasSiblingInSameCwd = this.hasSiblingPaneInSameCwd(pane, cwd);
-    const hasPersisted = this.hasPersistedPaneSession(pane);
-    const shouldResume = options.resume ?? (session.hasLaunchedBefore || hasPersisted);
-    const spawnSpec = this.resolveSpawnSpecForPane(
-      pane,
-      hasSiblingInSameCwd ? { resume: shouldResume, hasSiblingInSameCwd: true } : { resume: shouldResume },
-    );
+    const hasPersisted = this.hasPersistedPaneSession(pane, sessionOnDisk);
+    const shouldResume = droppedUnsavedSession
+      ? false
+      : (options.resume ?? (session.hasLaunchedBefore || hasPersisted));
+    const spawnSpec = this.resolveSpawnSpecForPane(pane, {
+      resume: shouldResume,
+      ...(hasSiblingInSameCwd ? { hasSiblingInSameCwd: true } : {}),
+      ...(sessionOnDisk !== undefined ? { persistedSessionExists: sessionOnDisk } : {}),
+    });
 
     if (spawnSpec.logFilePath) {
       try {
@@ -2268,7 +2367,8 @@ export class PtyManager {
       adapterId: pane.adapterId,
       status: 'idle',
       statusSource: 'manual',
-      pid: proc.pid,
+      // Windows 的 ConPTY 连上数据管道后才给出 PID，在那之前 proc.pid 是 0，先记作未知
+      pid: proc.pid > 0 ? proc.pid : undefined,
       cwd,
       worktreePath: session.worktreePath ?? null,
       sessionId: pane.sessionId,
@@ -2286,8 +2386,10 @@ export class PtyManager {
       this.startSessionLogCapture(session);
     }
 
+    if (proc.pid <= 0) this.pollLatePid(session, proc);
     proc.onData((chunk) => {
       if (session.ptyProcess !== proc) return;
+      this.recordLatePid(session, proc);
       this.handlePtyOutput(session, chunk);
     });
 
@@ -2300,7 +2402,8 @@ export class PtyManager {
         this.shortTmpDirManager.releaseDir(shortTmpDir, shortTmpLeaseId);
       }
       if (session.ptyProcess !== proc) return;
-      this.handlePtyExit(session, exitCode);
+      // Unix 上 spawn 返回时就有 PID；Windows 的 ConPTY 连上数据管道后才有，退出时还是 0 说明终端从没就绪
+      this.handlePtyExit(session, exitCode, { ready: proc.pid > 0 });
     });
 
     // If messages were queued while the pane was stopped, flush once ready (fallback 250ms)
@@ -2804,7 +2907,7 @@ export class PtyManager {
     session.silenceTimer.unref();
   }
 
-  private handlePtyExit(session: PaneSession, exitCode: number): void {
+  private handlePtyExit(session: PaneSession, exitCode: number, { ready = true }: { ready?: boolean } = {}): void {
     const trailingOutput = session.eraseSavedLinesFilter.flush();
     if (trailingOutput.length > 0) {
       this.processFilteredPtyOutput(session, trailingOutput);
@@ -2856,21 +2959,25 @@ export class PtyManager {
     const pane = this.store.getPane(session.paneId);
     if (!pane) return;
 
-    const autoRestart = pane.autoRestart;
-    this.callbacks.onUnexpectedExit?.({
+    // 终端从没就绪的退出一律算快速退出：退出回调可能因为调度延迟在 15 秒后才处理，按运行时长算会清零计数、绕过熔断
+    session.quickExitStreak = !ready || this.endedQuickly(session) ? session.quickExitStreak + 1 : 0;
+    const autoRestartSuspended = pane.autoRestart && session.quickExitStreak >= AUTO_RESTART_MAX_QUICK_EXITS;
+    const autoRestart = pane.autoRestart && !autoRestartSuspended;
+    const exitInfo = {
       workspaceId: session.workspaceId,
       paneId: session.paneId,
       paneName: pane.name,
       exitCode,
       autoRestart,
+      autoRestartSuspended,
+      quickExitCount: session.quickExitStreak,
       restartCount: session.state.restartCount,
-    });
+    };
+    if (ready) this.callbacks.onUnexpectedExit?.(exitInfo);
+    else this.callbacks.onExitedBeforeReady?.(exitInfo);
 
     if (autoRestart) {
-      const backoffMs = Math.min(
-        30_000,
-        this.restartBackoffBaseMs * 2 ** Math.min(session.state.restartCount, 5),
-      );
+      const backoffMs = autoRestartDelayMs(this.restartBackoffBaseMs, session.quickExitStreak);
       session.state.restartCount += 1;
       session.restartTimer = setTimeout(() => {
         session.restartTimer = undefined;
@@ -2879,12 +2986,45 @@ export class PtyManager {
         if (!freshPane) return;
         try {
           this.startPane(session.workspaceId, session.paneId, { resume: freshPane.persistent });
-        } catch {
-          // ignore restart errors; next exit/manual start can recover
+        } catch (err) {
+          // The pane stays exited with no further restart, so say why instead of stopping silently.
+          this.callbacks.onAutoRestartFailed?.({
+            workspaceId: session.workspaceId,
+            paneId: session.paneId,
+            paneName: freshPane.name,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }, backoffMs);
       session.restartTimer.unref();
     }
+  }
+
+  /** 终端给出 PID 后写进状态并广播；返回状态里是否已经有 PID */
+  private recordLatePid(session: PaneSession, proc: NodePty.IPty): boolean {
+    if (session.state.pid !== undefined) return true;
+    if (proc.pid <= 0) return false;
+    session.state.pid = proc.pid;
+    this.emitStatus(session);
+    return true;
+  }
+
+  /** spawn 时还没有 PID（ConPTY 管道未就绪）：有上限地轮询，拿到、进程换了或超出次数就停，不依赖终端输出 */
+  private pollLatePid(session: PaneSession, proc: NodePty.IPty): void {
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts += 1;
+      if (session.ptyProcess !== proc || this.recordLatePid(session, proc) || attempts >= LATE_PID_POLL_MAX_ATTEMPTS) {
+        clearInterval(timer);
+      }
+    }, LATE_PID_POLL_MS);
+    timer.unref();
+  }
+
+  /** 这一轮运行是否在启动后 AUTO_RESTART_QUICK_EXIT_MS 内就结束了 */
+  private endedQuickly(session: PaneSession): boolean {
+    const startedAtMs = session.state.startedAt ? Date.parse(session.state.startedAt) : Number.NaN;
+    return Number.isFinite(startedAtMs) && Date.now() - startedAtMs < AUTO_RESTART_QUICK_EXIT_MS;
   }
 
   stopPane(workspaceId: string, paneId: string): PaneRuntimeState {
@@ -2921,6 +3061,8 @@ export class PtyManager {
     }
 
     const proc = session.ptyProcess;
+    // 稳定运行过一段再手动停止，也结束这一轮快速退出计数；启动后很快就停掉的不算，手动启动本身也不清零
+    if (proc && !this.endedQuickly(session)) session.quickExitStreak = 0;
     session.ptyProcess = undefined;
     session.launchedConfigSignature = undefined;
     session.idleSinceMs = undefined;
@@ -2962,17 +3104,14 @@ export class PtyManager {
       const session = this.getOrCreateSession(pane);
       this.resolveEffectiveStartCwd(pane, session, 'restartCheck');
     }
-    const hadLaunched = Boolean(this.sessions.get(paneId)?.hasLaunchedBefore);
     this.stopPane(workspaceId, paneId);
     const refreshedPane = this.store.getPaneInWorkspace(workspaceId, paneId) ?? pane;
-    const hasPersisted = Boolean(refreshedPane && this.hasPersistedPaneSession(refreshedPane));
     const session = this.sessions.get(paneId);
     if (session) {
       session.state.restartCount += 1;
     }
-    return this.startPane(workspaceId, paneId, {
-      resume: Boolean((hadLaunched || hasPersisted) && (refreshedPane?.persistent ?? true)),
-    });
+    // 是否恢复会话由 startPane 按启动目录探测后决定（启动过或磁盘上有会话就恢复）；不持久化的窗格总是全新启动
+    return this.startPane(workspaceId, paneId, refreshedPane?.persistent === false ? { resume: false } : {});
   }
 
   removePaneSession(

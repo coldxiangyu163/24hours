@@ -3,14 +3,38 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* 字号阶梯：text-11 … text-20，字号与行高成对（docs/design-system.md「字号与行高」）。
+   用 rem 写，界面字号档位改的是根字号，阶梯跟着等比缩放。
+   13 号中文笔画占 12 行，放进 28、32 这类偶数高的框里能上下居中，所以控件用 13/20。 */
+@theme {
+  --text-11: 0.6875rem;
+  --text-11--line-height: 1rem;
+  --text-12: 0.75rem;
+  --text-12--line-height: 1rem;
+  --text-13: 0.8125rem;
+  --text-13--line-height: 1.25rem;
+  --text-14: 0.875rem;
+  --text-14--line-height: 1.25rem;
+  --text-16: 1rem;
+  --text-16--line-height: 1.5rem;
+  --text-20: 1.25rem;
+  --text-20--line-height: 1.75rem;
+}
+
 :root {
   --ui-font-scale: 1;
   --z-sticky: 20;
   --z-nav: 30;
   --z-drawer-bottom: 40;
-  --z-sheet-docked: 46;
   --z-overlay: 50;
-  --z-toast: 60;
+  --z-popover: 55;
+  --z-confirm: 60;
+  --z-toast: 70;
+  --z-tooltip: 80;
+  /* 弹窗与抽屉的遮罩，亮暗主题同值 */
+  --scrim: rgb(0 0 0 / 0.55);
+  /* 缓动曲线（D11）：起步快、收尾缓 */
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Resolve derived tokens at each theme boundary, including a settings preview. */
@@ -20,6 +44,22 @@
   --border-strong: color-mix(in srgb, var(--text-primary) 25%, transparent);
   --accent-soft: color-mix(in srgb, var(--accent-fg) 12%, transparent);
   --accent-border: color-mix(in srgb, var(--accent-fg) 34%, transparent);
+  /* 选中底：主文字色混 14%，比各主题的 --bg-hover 深一档，选中和悬停分得开（D7） */
+  --bg-selected: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  /* 分段托盘底：主文字色混 6%，叠在 --bg-app 和 --bg-surface 上都比底色深（暗色主题是浅）一档，看得出边界 */
+  --bg-tray: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  /* 骨架：底取主文字色混 7%，扫过一道白光；暗色主题的扫光在下面换成很淡的白 */
+  --skeleton-fill: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  --skeleton-sheen: rgb(255 255 255 / 0.7);
+  /* 提交图泳道色（D38）：分类色的唯一例外，标识「同一条历史线」，不表达状态；只经 ui/git-lane.ts 和 Badge 的 lane 取。
+     同亮度同彩度只换色相（255/305/155/65/205/15）。线、节点对底色至少 3:1；徽标文字朝主文字色混一半，至少 4.5:1。
+     暗色主题在下面换一套，两套 Everforest 主文字对比度偏低，在各自的主题块里单独取值 */
+  --git-lane-0: oklch(0.56 0.13 255);
+  --git-lane-1: oklch(0.56 0.13 305);
+  --git-lane-2: oklch(0.58 0.12 155);
+  --git-lane-3: oklch(0.62 0.13 65);
+  --git-lane-4: oklch(0.58 0.11 205);
+  --git-lane-5: oklch(0.58 0.14 15);
   --focus-ring-color: var(--accent-fg);
   --focus-ring-offset-color: var(--bg-surface);
   --focus-ring-width: 2px;
@@ -27,7 +67,38 @@
   --shadow-control: 0 1px 2px 0 rgb(0 0 0 / 0.06), inset 0 0 0 1px var(--border-default);
   --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.045), 0 1px 1px -1px rgb(0 0 0 / 0.03);
   --shadow-card-hover: 0 6px 16px -6px rgb(0 0 0 / 0.11), 0 2px 4px -1px rgb(0 0 0 / 0.045);
-  --shadow-accent-btn: inset 0 1px 0 0 rgb(255 255 255 / 0.18), 0 1px 2px 0 rgb(0 0 0 / 0.14);
+  /* 菜单、气泡、Toast：比可点卡片悬停再强一档，自带 1px 描边，弹层不再另写 border */
+  --shadow-pop: 0 0 0 1px var(--border-default), 0 12px 32px -8px rgb(0 0 0 / 0.16), 0 4px 8px -2px rgb(0 0 0 / 0.06);
+  /* 状态色先不随主题取值（D18）：底取 500 的 10%，描边 30%，圆点 500；文字亮色 700，暗色在下面换成 300。
+     与 Tailwind 的 bg-rose-500/10 一样在 oklab 里混色，旧写法换成令牌时外观不变。 */
+  --ok-bg: color-mix(in oklab, var(--color-emerald-500) 10%, transparent);
+  --ok-fg: var(--color-emerald-700);
+  --ok-border: color-mix(in oklab, var(--color-emerald-500) 30%, transparent);
+  --ok-dot: var(--color-emerald-500);
+  --warn-bg: color-mix(in oklab, var(--color-amber-500) 10%, transparent);
+  --warn-fg: var(--color-amber-700);
+  --warn-border: color-mix(in oklab, var(--color-amber-500) 30%, transparent);
+  --warn-dot: var(--color-amber-500);
+  --danger-bg: color-mix(in oklab, var(--color-rose-500) 10%, transparent);
+  --danger-fg: var(--color-rose-700);
+  --danger-border: color-mix(in oklab, var(--color-rose-500) 30%, transparent);
+  --danger-dot: var(--color-rose-500);
+  --info-bg: color-mix(in oklab, var(--color-sky-500) 10%, transparent);
+  --info-fg: var(--color-sky-700);
+  --info-border: color-mix(in oklab, var(--color-sky-500) 30%, transparent);
+  --info-dot: var(--color-sky-500);
+  /* 差异的增删行：代码区和 +/- 列用 -bg、-fg，行号区用 -gutter-*，行号区左侧 2px 色条用 -bar。
+     取值沿用 UnifiedDiffViewer 迁移前的写法（emerald-500/[0.09] 这类，色条是 rgb），换成令牌后外观不变；暗色只换文字色。 */
+  --diff-add-bg: color-mix(in oklab, var(--color-emerald-500) 9%, transparent);
+  --diff-add-fg: var(--color-emerald-700);
+  --diff-add-gutter-bg: color-mix(in oklab, var(--color-emerald-500) 11%, transparent);
+  --diff-add-gutter-fg: color-mix(in oklab, var(--color-emerald-700) 85%, transparent);
+  --diff-add-bar: rgb(16 185 129 / 0.55);
+  --diff-del-bg: color-mix(in oklab, var(--color-rose-500) 9%, transparent);
+  --diff-del-fg: var(--color-rose-700);
+  --diff-del-gutter-bg: color-mix(in oklab, var(--color-rose-500) 11%, transparent);
+  --diff-del-gutter-fg: color-mix(in oklab, var(--color-rose-700) 85%, transparent);
+  --diff-del-bar: rgb(244 63 94 / 0.55);
 }
 
 :where(.dark),
@@ -46,7 +117,23 @@
   --shadow-control: inset 0 1px 0 0 rgb(255 255 255 / 0.07), inset 0 0 0 1px var(--border-default), 0 1px 2px 0 rgb(0 0 0 / 0.28);
   --shadow-card: inset 0 1px 0 0 rgb(255 255 255 / 0.055), 0 1px 2px 0 rgb(0 0 0 / 0.22);
   --shadow-card-hover: inset 0 1px 0 0 rgb(255 255 255 / 0.085), 0 8px 20px -8px rgb(0 0 0 / 0.48), 0 2px 4px -1px rgb(0 0 0 / 0.24);
-  --shadow-accent-btn: inset 0 1px 0 0 rgb(255 255 255 / 0.16), 0 1px 2px 0 rgb(0 0 0 / 0.35);
+  --shadow-pop: inset 0 1px 0 0 rgb(255 255 255 / 0.1), 0 0 0 1px var(--border-default), 0 16px 36px -10px rgb(0 0 0 / 0.6), 0 4px 10px -2px rgb(0 0 0 / 0.32);
+  --skeleton-fill: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  --skeleton-sheen: rgb(255 255 255 / 0.06);
+  --git-lane-0: oklch(0.72 0.12 255);
+  --git-lane-1: oklch(0.72 0.12 305);
+  --git-lane-2: oklch(0.74 0.12 155);
+  --git-lane-3: oklch(0.78 0.12 70);
+  --git-lane-4: oklch(0.74 0.1 205);
+  --git-lane-5: oklch(0.72 0.13 15);
+  --ok-fg: var(--color-emerald-300);
+  --warn-fg: var(--color-amber-300);
+  --danger-fg: var(--color-rose-300);
+  --info-fg: var(--color-sky-300);
+  --diff-add-fg: var(--color-emerald-400);
+  --diff-add-gutter-fg: color-mix(in oklab, var(--color-emerald-300) 85%, transparent);
+  --diff-del-fg: var(--color-rose-400);
+  --diff-del-gutter-fg: color-mix(in oklab, var(--color-rose-300) 85%, transparent);
 }
 
 :where(:root), [data-theme='light'] {
@@ -112,6 +199,13 @@
   --accent: #52633d;
   --accent-fg: #a7c080;
   color-scheme: dark;
+  /* 主文字对比度偏低：泳道色比通用的一套更亮，徽标文字才够 4.5:1 */
+  --git-lane-0: oklch(0.79 0.11 255);
+  --git-lane-1: oklch(0.79 0.11 305);
+  --git-lane-2: oklch(0.8 0.11 155);
+  --git-lane-3: oklch(0.83 0.11 70);
+  --git-lane-4: oklch(0.8 0.09 205);
+  --git-lane-5: oklch(0.79 0.12 15);
 }
 
 [data-theme='tokyo-night'] {
@@ -224,6 +318,13 @@
   --accent: #506335;
   --accent-fg: #486127;
   color-scheme: light;
+  /* 主文字对比度偏低：泳道色比通用的一套更深，徽标文字才够 4.5:1 */
+  --git-lane-0: oklch(0.5 0.12 255);
+  --git-lane-1: oklch(0.5 0.12 305);
+  --git-lane-2: oklch(0.52 0.11 155);
+  --git-lane-3: oklch(0.55 0.12 65);
+  --git-lane-4: oklch(0.52 0.1 205);
+  --git-lane-5: oklch(0.52 0.13 15);
 }
 
 ::selection {
@@ -471,6 +572,15 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+/* 焦点兜底：没写焦点样式的可聚焦元素也有键盘焦点外框。:where() 把优先级压到零，再放进 base 层：
+   不分层的样式不论优先级都压过分层的，放在层外会盖掉组件层、工具层自带的焦点样式（含 focus-visible:outline-none）。 */
+@layer base {
+  :where(:focus-visible) {
+    outline: 2px solid var(--focus-ring-color);
+    outline-offset: 2px;
+  }
+}
+
 /* Unified keyboard focus-ring contract across modals, drawers, and interactive controls */
 .focus-ring:focus-visible {
   outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--accent-fg));
@@ -480,6 +590,136 @@ body,
 .focus-ring-inset:focus-visible {
   outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--accent-fg));
   outline-offset: -2px;
+}
+
+/* 共用组件根元素的显示方式、手形指针与过渡放在组件层：页面 className 里的 hidden、sm:inline-flex、
+   transition-[…]、cursor-grab 属于工具层，排在组件层之后，能覆盖它们。写在工具类里的话，同一属性的两个工具类
+   谁生效取决于 Tailwind 的排序（inline-flex 排在 hidden 之后，会盖掉它），不由页面决定。
+   规则见 docs/design-system.md「组件契约」。 */
+@layer components {
+  .ui-button {
+    display: inline-flex;
+    transition-property: color, background-color, border-color, box-shadow, filter;
+    transition-timing-function: var(--ease);
+    transition-duration: 150ms;
+  }
+
+  .ui-badge {
+    display: inline-flex;
+    transition-property: color, background-color, box-shadow;
+    transition-timing-function: var(--ease);
+    transition-duration: 150ms;
+  }
+
+  .ui-kbd {
+    display: inline-flex;
+  }
+
+  .ui-card-interactive {
+    cursor: pointer;
+    transition-property: box-shadow;
+    transition-timing-function: var(--ease);
+    transition-duration: 150ms;
+  }
+
+  .ui-list-row {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    cursor: pointer;
+    transition-property: color, background-color;
+    transition-timing-function: var(--ease);
+    transition-duration: 150ms;
+  }
+
+  .ui-select-trigger {
+    display: inline-flex;
+    min-width: 0;
+    cursor: pointer;
+    transition-property: background-color, box-shadow;
+    transition-timing-function: var(--ease);
+    transition-duration: 150ms;
+  }
+
+  .ui-stepper,
+  .ui-choice,
+  .ui-segmented,
+  .ui-input-group,
+  .ui-spinner {
+    display: inline-flex;
+  }
+
+  /* 步进器、带文字的复选框、分段托盘按内容宽：放进纵向弹性布局（Field）时不被拉宽；托盘最宽不超过父级，放不下时横向滚动 */
+  .ui-stepper,
+  .ui-choice,
+  .ui-segmented {
+    width: fit-content;
+  }
+
+  .ui-segmented {
+    max-width: 100%;
+  }
+
+  /* 带插槽的输入框外层和不带插槽时的输入框一样能被弹性布局压窄（输入框自身是 min-w-0），页面不用再补 */
+  .ui-input-group {
+    min-width: 0;
+  }
+
+  /* 下划线页签、弹层顶部的搜索框占满一行 */
+  .ui-segmented[data-variant='underline'],
+  .ui-input-group[data-variant='popover'] {
+    display: flex;
+  }
+
+  .ui-segmented[data-variant='underline'] {
+    width: auto;
+  }
+
+  .ui-switch {
+    display: inline-flex;
+    cursor: pointer;
+    transition-property: color, background-color;
+    transition-timing-function: var(--ease);
+    transition-duration: 150ms;
+  }
+
+  .ui-status-dot {
+    display: inline-block;
+  }
+
+  /* 状态图形：尺寸由组件写在行内样式上（md 13 / sm 11 / xs 9），随界面字号缩放 */
+  .ui-status-glyph {
+    display: inline-block;
+  }
+
+  /* 骨架：同步扫光，周期 1.6s，前 60% 扫过、后 40% 停顿 */
+  .ui-skeleton {
+    position: relative;
+    display: block;
+    flex: none;
+    overflow: hidden;
+    border-radius: 0.25rem;
+    background: var(--skeleton-fill);
+  }
+
+  .ui-skeleton::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    translate: -100% 0;
+    background: linear-gradient(90deg, transparent, var(--skeleton-sheen), transparent);
+    animation: ui-skeleton-sweep 1.6s var(--ease) infinite;
+  }
+
+  /* 骨架组 150ms 后才淡入：150ms 内加载完的就看不到骨架 */
+  .ui-skeleton-group {
+    animation: ui-skeleton-in 300ms ease 150ms both;
+  }
+
+  .ui-radio-group {
+    display: flex;
+    flex-wrap: wrap;
+  }
 }
 
 @media (forced-colors: active) {
@@ -541,53 +781,6 @@ body,
     border: 1px solid CanvasText;
   }
 
-  .workspace-status-indicator {
-    forced-color-adjust: none;
-    background-color: CanvasText;
-    border: 1px solid CanvasText;
-    outline-color: Canvas;
-  }
-
-  .workspace-status-indicator.status-pulse-working {
-    animation: none;
-  }
-
-  .workspace-status-indicator[data-workspace-status='blocked'],
-  .workspace-status-indicator[data-workspace-status='ready'] {
-    background-color: Highlight;
-  }
-
-  .workspace-status-indicator[data-workspace-status='waiting_input'] {
-    background-color: Canvas;
-    border-width: 2px;
-  }
-
-  .workspace-status-indicator::before {
-    display: none;
-  }
-}
-
-.model-picker-option[aria-selected='true'] {
-  background-color: var(--bg-elevated);
-  outline: 2px solid var(--accent-fg);
-  outline-offset: -2px;
-}
-
-@media (forced-colors: active) {
-  .model-picker-option[aria-selected='true'] {
-    outline-color: Highlight;
-  }
-}
-
-@media (pointer: coarse) {
-  .model-picker-action {
-    min-width: 44px;
-    min-height: 44px;
-  }
-
-  .cli-adapter-picker-option {
-    min-height: 44px;
-  }
 }
 
 /* Archive row quick-restore stays quiet at rest on desktop, reveals on hover/focus,
@@ -677,9 +870,24 @@ body,
   min-height: 100%;
 }
 
+/* 状态圆点的呼吸动画：向外扩一圈同色淡光。颜色取圆点上的 --status-dot（StatusDot 按 tone 设置，
+   侧栏工作区的形状指示器自己设）。 */
+@keyframes ui-skeleton-sweep {
+  60%,
+  100% {
+    translate: 100% 0;
+  }
+}
+
+@keyframes ui-skeleton-in {
+  from {
+    opacity: 0;
+  }
+}
+
 @keyframes pulse-ring {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-working, #10b981) 50%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-dot) 50%, transparent);
   }
   70% {
     box-shadow: 0 0 0 0.375rem transparent;
@@ -689,7 +897,7 @@ body,
   }
 }
 
-.status-pulse-working {
+.ui-status-dot-pulse {
   animation: pulse-ring 1.8s cubic-bezier(0.24, 0, 0.38, 1) infinite;
 }
 
@@ -771,7 +979,9 @@ body,
   min-height: 40px;
 }
 
-@media (min-width: 48rem) {
+/* 桌面窗口的标题栏锁成 40 高（对齐红绿灯、标题栏覆盖区）。触屏的选项放大到 44，锁高会把它们裁掉，所以只在精确指针下锁；
+   顶栏、侧栏头部 JSX 里的 md:pointer-fine:h-10 是同一条规则 */
+@media (min-width: 48rem) and (pointer: fine) {
   .shell-titlebar-header,
   .mac-titlebar-header,
   .win-titlebar-header {
@@ -785,33 +995,9 @@ body,
     padding-bottom: 0;
     max-height: 38px;
     overflow-y: hidden;
-    scrollbar-width: auto;
-    scrollbar-color: auto;
   }
 
-  @supports not selector(::-webkit-scrollbar) {
-    :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
-      [data-testid='top-pane-pills'] {
-      scrollbar-width: thin;
-      scrollbar-color: var(--border-default) transparent;
-    }
-  }
-
-  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
-    [data-testid='top-pane-pills']::-webkit-scrollbar {
-    height: 4px;
-  }
-
-  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
-    [data-testid='top-pane-pills']::-webkit-scrollbar-thumb {
-    background-color: var(--border-default);
-    border-radius: 9999px;
-  }
-
-  :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
-    [data-testid='top-pane-pills']::-webkit-scrollbar-thumb:hover {
-    background-color: var(--border-strong);
-  }
+  /* 页签条是 SegmentedControl 的托盘：溢出时滚动条由组件隐藏、滚轮转横向，这里不再另配滚动条 */
 
   :is(.shell-titlebar-header, .mac-titlebar-header, .win-titlebar-header)
     :is(button, input, .h-7):not([data-testid='topbar-squad-menu'] *) {
@@ -919,10 +1105,6 @@ body,
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  .pane-empty-cta {
-    padding: 0.25rem 0.625rem;
-  }
 }
 
 @container pane-empty (height < 9.5rem) {
@@ -966,12 +1148,6 @@ body,
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-
-  .pane-empty-cta {
-    flex-shrink: 0;
-    white-space: nowrap;
-    padding: 0.25rem 0.625rem;
-  }
 }
 
 @container pane-empty (height < 9.5rem) and (width < 18rem) {
@@ -983,8 +1159,222 @@ body,
   .pane-empty-meta {
     display: none;
   }
+}
 
-  .pane-empty-cta {
-    padding: 0.25rem 0.5rem;
+/* 焦点面板的猫头鹰（PaneFocusOwl）：躲在面板上沿正中的边框后面，扒着边框探出半个头。
+   挂在 body 上，用 fixed + anchor 定位跳出面板外层各级 overflow 裁切，层级压过顶栏。
+   鹰头 SVG 坐标里 y=43 对齐边框线；--pane-owl-w 是鹰头宽度。 */
+.pane-owl {
+  --pane-owl-w: 1.5rem;
+  position: fixed;
+  left: anchor(center);
+  top: anchor(top);
+  z-index: calc(var(--z-nav) + 1);
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.pane-owl-clip {
+  position: absolute;
+  bottom: 0;
+  left: calc(var(--pane-owl-w) * -0.8);
+  width: calc(var(--pane-owl-w) * 1.6);
+  height: calc(var(--pane-owl-w) * 0.78);
+  overflow: hidden;
+}
+
+/* 缩回时先停 0.22s，留给它瞟一眼新焦点；探头比旧的缩回晚一点，带回弹 */
+.pane-owl-head {
+  position: absolute;
+  left: calc(var(--pane-owl-w) * 0.3);
+  bottom: calc(var(--pane-owl-w) * -14 / 54);
+  width: var(--pane-owl-w);
+  overflow: visible;
+  transform: translateY(calc(var(--pane-owl-w) * 0.78));
+  transition: transform 0.2s cubic-bezier(0.5, 0, 0.9, 0.4) 0.22s;
+}
+
+.pane-owl.is-active .pane-owl-head {
+  transform: translateY(0);
+  transition: transform 0.46s cubic-bezier(0.3, 1.55, 0.5, 1) 0.3s;
+}
+
+/* 爪子先扒上边框、头再探出；缩回时头先下去、爪子后松开 */
+.pane-owl-claws {
+  position: absolute;
+  top: calc(var(--pane-owl-w) * -6 / 54);
+  left: calc(var(--pane-owl-w) / -2);
+  width: var(--pane-owl-w);
+  overflow: visible;
+  opacity: 0;
+  transform: translateY(-2px) scale(0.6);
+  transform-origin: 50% 40%;
+  transition:
+    opacity 0.1s 0.36s,
+    transform 0.14s 0.36s;
+}
+
+.pane-owl.is-active .pane-owl-claws {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 0.08s 0.22s,
+    transform 0.22s cubic-bezier(0.3, 1.7, 0.5, 1) 0.22s;
+}
+
+.pane-owl-body,
+.pane-owl-pupil,
+.pane-owl-claws-fill > * {
+  fill: var(--accent-fg);
+}
+
+.pane-owl-hole {
+  fill: var(--bg-app);
+}
+
+/* 爪子外圈描一道终端底色，和鹰头分开 */
+.pane-owl-claws-outline > * {
+  fill: var(--bg-terminal);
+  stroke: var(--bg-terminal);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.pane-owl-tilt {
+  transform-box: fill-box;
+  transform-origin: 50% 72%;
+}
+
+.pane-owl-eye {
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  animation: pane-owl-blink 5.4s infinite;
+}
+
+.pane-owl-pupil {
+  transform-box: fill-box;
+}
+
+.pane-owl-look-l,
+.pane-owl-look-r {
+  transition: transform 0.16s ease-out;
+}
+
+.pane-owl-look-l {
+  transform: translate(var(--owl-lx1, 0px), var(--owl-ly1, 0px));
+}
+
+.pane-owl-look-r {
+  transform: translate(var(--owl-lx2, 0px), var(--owl-ly2, 0px));
+}
+
+/* 空闲：时不时歪头打量 */
+.pane-owl-head[data-mood='idle'] .pane-owl-tilt {
+  animation: pane-owl-curious 9s ease-in-out infinite;
+}
+
+/* 工作中：瞳孔左右扫，像在读输出，头跟着轻轻摆 */
+.pane-owl-head[data-mood='working'] .pane-owl-tilt {
+  animation: pane-owl-sway 3.4s ease-in-out infinite;
+}
+
+.pane-owl-head[data-mood='working'] .pane-owl-pupil {
+  animation: pane-owl-scan 3.4s ease-in-out infinite;
+}
+
+/* 等你处理：低头看着你，隔一会儿往上探一下 */
+.pane-owl-head[data-mood='attention'] .pane-owl-tilt {
+  animation: pane-owl-hop 1.5s ease-in-out infinite;
+}
+
+.pane-owl-head[data-mood='attention'] .pane-owl-pupil {
+  transform: translateY(2px);
+}
+
+/* 视线被指针或换焦点接管时，停掉表情自带的瞳孔动作 */
+.pane-owl-head.is-following .pane-owl-pupil {
+  animation: none;
+  transform: none;
+}
+
+/* 缩在边框后时暂停动画 */
+.pane-owl:not(.is-active) * {
+  animation-play-state: paused;
+}
+
+@keyframes pane-owl-blink {
+  0%,
+  93%,
+  100% {
+    transform: scaleY(1);
+  }
+  95.5% {
+    transform: scaleY(0.1);
+  }
+}
+
+@keyframes pane-owl-curious {
+  0%,
+  60%,
+  100% {
+    transform: rotate(0);
+  }
+  64%,
+  72% {
+    transform: rotate(-16deg);
+  }
+  77%,
+  84% {
+    transform: rotate(11deg);
+  }
+  89% {
+    transform: rotate(0);
+  }
+}
+
+@keyframes pane-owl-sway {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  28% {
+    transform: rotate(-5deg);
+  }
+  64% {
+    transform: rotate(5deg);
+  }
+}
+
+@keyframes pane-owl-scan {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  28% {
+    transform: translateX(-2.4px);
+  }
+  64% {
+    transform: translateX(2.4px);
+  }
+}
+
+@keyframes pane-owl-hop {
+  0%,
+  50%,
+  100% {
+    transform: translateY(0);
+  }
+  66% {
+    transform: translateY(-7px);
+  }
+  80% {
+    transform: translateY(0) scaleY(0.94);
+  }
+}
+
+@media (forced-colors: active) {
+  .pane-owl {
+    display: none;
   }
 }

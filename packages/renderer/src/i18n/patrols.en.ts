@@ -69,7 +69,6 @@ export const PATROLS_EN = {
 
   // Test run preview
   'patrols.preview.title': 'Test run preview',
-  'patrols.preview.close': 'Close preview',
   'patrols.preview.running': 'Running the check…',
   'patrols.preview.wouldTrigger': 'Would trigger',
   'patrols.preview.noTrigger': 'No actions would run',
@@ -121,7 +120,6 @@ export const PATROLS_EN = {
   // Output Inspector Modal
   'patrols.inspector.dialogAria': 'Patrol Run Output',
   'patrols.inspector.finishedAt': 'Finished {time}',
-  'patrols.inspector.closeAria': 'Close patrol output modal',
   'patrols.inspector.exitCode': 'Exit {code}',
   'patrols.inspector.httpStatus': 'HTTP {code}',
   'patrols.inspector.resultCode': 'Code {code}',
@@ -149,7 +147,6 @@ export const PATROLS_EN = {
   // PatrolModal
   'patrols.modal.newTitle': 'New 24h Patrol',
   'patrols.modal.editTitle': 'Edit Patrol',
-  'patrols.modal.closeAria': 'Close patrol modal',
   'patrols.modal.starterPresets': 'Starter Presets',
   'patrols.modal.preset.gitWatch.label': 'Git Working Tree Watch',
   'patrols.modal.preset.gitWatch.prompt':
@@ -197,7 +194,6 @@ export const PATROLS_EN = {
   'patrols.modal.commandOptionalLabel': 'Shell Command (optional override)',
   'patrols.modal.commandPlaceholder': 'e.g. node -e "..."',
   'patrols.modal.cadenceLabel': 'Check Frequency',
-  'patrols.modal.cadencePresetsAria': 'Quick frequency presets',
   'patrols.modal.intervalLabel': 'Interval (sec)',
   'patrols.modal.dedupLabel': 'Dedup Window (sec)',
   'patrols.modal.dedupHint':
@@ -217,7 +213,7 @@ export const PATROLS_EN = {
     'Open a deduplicated Inbox task when new output is detected',
   'patrols.modal.promptLabel': 'Natural-Language Wake Prompt (optional)',
   'patrols.modal.promptPlaceholder':
-    'Concise 1-2 line prompt sent only when new changes are detected...',
+    'Concise 1-2 line prompt sent only when new changes are detected…',
   'patrols.modal.validation.nameRequired': 'Please enter a patrol name.',
   'patrols.modal.validation.commandRequired':
     'Please enter a shell command for this check.',
@@ -244,7 +240,6 @@ export const PATROLS_EN = {
   // Morning Digest Modal
   'patrols.digest.title': 'Morning Digest',
   'patrols.digest.subtitle': 'Autonomous delivery summary for {workspace} (last {hours}h)',
-  'patrols.digest.closeAria': 'Close Morning Digest',
   'patrols.digest.windowLabel': 'Time window',
   'patrols.digest.windowHours': '{hours}h',
   'patrols.digest.refresh': 'Refresh',

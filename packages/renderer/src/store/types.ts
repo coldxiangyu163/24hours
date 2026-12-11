@@ -69,7 +69,8 @@ export type SettingsTabId =
   | 'daemon'
   | 'webhooks'
   | 'squad'
-  | 'policy';
+  | 'policy'
+  | 'patrols';
 
 export interface RendererWorkspaceSummary extends WorkspaceRuntimeSummary {
   /** Unacknowledged alert count tracked across snapshots and live cross-workspace alert events. */
@@ -84,12 +85,20 @@ export interface ExplicitPaneFocusSignal {
   claimResize?: boolean;
 }
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastItem {
   id: string;
   title: string;
   description?: string;
+  /** error 常驻到手动关闭；其余 4 秒后消失，悬停或聚焦时暂停计时。 */
   tone: 'info' | 'success' | 'warning' | 'error';
   dedupKey?: string;
+  /** 一个操作，点了之后关掉这条提示。 */
+  action?: ToastAction;
 }
 
 export type TerminalMinimumContrastRatio = 1 | 4.5 | 7;
@@ -149,6 +158,8 @@ export interface AppState {
   themePreset: ThemePresetId;
   locale: Locale;
   activeView: NavViewId;
+  /** 打开设置前所在的视图；设置以浮层打开时在它上面显示，关闭后回到这里（照 Orca 的 previousViewBeforeSettings）。 */
+  settingsReturnView: Exclude<NavViewId, 'settings'>;
   settingsTab: SettingsTabId;
   settingsGuardrailsDirty: boolean;
   guardrailsDiscardSeq: number;
@@ -167,7 +178,10 @@ export interface AppState {
   companionDrawerTab: CompanionDrawerTab;
   uiFontSize: number;
   uiFontFamily: string;
+  /** 终端实际使用的字号：跟随界面时等于界面字号档位，单独设置后是设置的值。 */
   terminalFontSize: number;
+  /** 终端字号是否跟随界面字号；单独调过终端字号后为 false，恢复跟随后为 true。 */
+  terminalFontSizeFollowsUi: boolean;
   terminalFontFamily: string;
   terminalLineHeight: number;
   terminalFontWeight: TerminalFontWeightPreference;
@@ -243,12 +257,16 @@ export interface AppState {
   toggleTheme: () => void;
   setLocale: (locale: Locale) => void;
   setActiveView: (view: NavViewId) => void;
+  /** 关闭设置，回到打开设置前的视图。 */
+  closeSettings: () => void;
   setSettingsTab: (tab: SettingsTabId) => void;
   setSettingsGuardrailsDirty: (dirty: boolean) => void;
   requestSettingsNavigation: (action: () => void) => boolean;
   confirmPendingSettingsNavigation: () => void;
   cancelPendingSettingsNavigation: () => void;
   openSettingsTab: (tab: SettingsTabId) => void;
+  /** 打开设置里的巡检页签。快捷键、命令面板、侧栏、托盘菜单和通知都从这里进。 */
+  openPatrols: () => void;
   openAddPaneInSettings: () => void;
   consumePendingSquadNewPane: () => void;
   toggleRailCollapsed: () => void;
@@ -319,6 +337,9 @@ export interface AppState {
   resetAllShortcuts: () => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
+  /** 指针或焦点停在提示上时暂停所有提示的计时，离开后按剩余时间继续。 */
+  pauseToasts: () => void;
+  resumeToasts: () => void;
   handleNotificationTarget: (target: NotificationTarget) => Promise<void>;
 
   // Actions: Connection & Sync

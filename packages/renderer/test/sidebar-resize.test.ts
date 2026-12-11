@@ -292,13 +292,13 @@ describe('sidebar drag resize, keyboard accessibility, terminal debounce, and OS
     expect(item(`pane-slot-${devPaneConfig.id}`).className).not.toContain('pointer-events-none');
     expect(localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)).toBe('360');
 
-    // Theme menu keeps syncing with dynamic --rail-width
+    // 主题菜单贴着触发键定位（Menu 跟随触发键的尺寸与位置），侧栏变宽后照常打开
     await act(async () => {
       item('theme-toggle').click();
     });
-    const themeMenu = host.querySelector<HTMLElement>('[role="menu"]');
+    const themeMenu = document.querySelector<HTMLElement>('[data-testid="sidebar-theme-menu"]');
     expect(themeMenu).not.toBeNull();
-    expect(themeMenu!.className).toContain('md:left-[calc(var(--rail-width)+0.75rem)]');
+    expect(themeMenu!.style.left).not.toBe('');
 
     // pointercancel also cleans up body cursor & sidebarResizing reliably
     await act(async () => {

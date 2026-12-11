@@ -269,7 +269,8 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
         message: `#12 @${headSha} [draft] Improve startup (${prUrl})`, acknowledged: false, createdAt: observedAt,
       }],
     });
-    await act(async () => root.render(createElement(AlertsPopover)));
+    // 告警弹层贴着侧栏的铃铛摆放：和其他告警测试一样一起渲染铃铛
+    await act(async () => root.render(createElement('div', null, createElement('button', { type: 'button', 'data-testid': 'alerts-button' }), createElement(AlertsPopover))));
     const alert = document.querySelector('[data-testid="alert-item-alert-pr"]')!;
     const arrange = Array.from(alert.querySelectorAll('button')).find((button) => button.textContent === 'Review PR #12')!;
     await act(async () => arrange.click());
@@ -303,7 +304,9 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
         outputSnippet: message, startedAt: observedAt, finishedAt: observedAt, durationMs: 5,
       }],
     });
-    await act(async () => root.render(createElement(source === 'alert' ? AlertsPopover : PatrolsView)));
+    // 告警弹层贴着侧栏的铃铛摆放：和其他告警测试一样一起渲染铃铛
+    const alertsAnchor = createElement('button', { type: 'button', 'data-testid': 'alerts-button' });
+    await act(async () => root.render(source === 'alert' ? createElement('div', null, alertsAnchor, createElement(AlertsPopover)) : createElement(PatrolsView)));
     const entryId = source === 'alert' ? 'alert-item-old-pr-alert' : 'patrol-run-row-old-pr-run';
     const entry = document.querySelector(`[data-testid="${entryId}"]`)!;
     const open = Array.from(entry.querySelectorAll('button')).find((button) => button.textContent === 'View #42')!;
@@ -364,10 +367,10 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
       expect(host.querySelector<HTMLInputElement>('#patrol-name-input')?.value).toBe(
         translate(locale, 'patrols.modal.preset.githubIssuePoll.label'),
       );
-      expect(host.querySelector<HTMLSelectElement>('#patrol-kind-select')?.value).toBe('issue_poll');
-      const mode = host.querySelector<HTMLSelectElement>('#patrol-diff-mode-select')!;
-      expect(mode.value).toBe('new_lines');
-      expect(mode.selectedOptions[0]?.textContent).toBe(translate(locale, 'patrols.modal.diffNewLines'));
+      expect(host.querySelector('#patrol-kind-select')?.getAttribute('data-value')).toBe('issue_poll');
+      const mode = host.querySelector<HTMLElement>('#patrol-diff-mode-select')!;
+      expect(mode.getAttribute('data-value')).toBe('new_lines');
+      expect(mode.textContent).toBe(translate(locale, 'patrols.modal.diffNewLines'));
       expect(host.querySelector<HTMLInputElement>('#patrol-command-input')?.value).toContain(
         'gh issue list --label agent-ready --state open --limit 100 --json number,title,url --template ',
       );
@@ -380,9 +383,9 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
       expect(host.querySelector<HTMLInputElement>('#patrol-name-input')?.value).toBe(
         translate(locale, 'patrols.modal.preset.ciFailureWatch.label'),
       );
-      expect(host.querySelector<HTMLSelectElement>('#patrol-kind-select')?.value).toBe('command');
-      expect(mode.value).toBe('snapshot');
-      expect(mode.selectedOptions[0]?.textContent).toBe(translate(locale, 'patrols.modal.diffSnapshot'));
+      expect(host.querySelector('#patrol-kind-select')?.getAttribute('data-value')).toBe('command');
+      expect(mode.getAttribute('data-value')).toBe('snapshot');
+      expect(mode.textContent).toBe(translate(locale, 'patrols.modal.diffSnapshot'));
       expect(host.querySelector<HTMLInputElement>('#patrol-command-input')?.value).toContain(
         'gh run list --status failure --limit 5 --json databaseId,workflowName,headBranch,displayTitle,url,createdAt',
       );
@@ -400,8 +403,8 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
         expect(host.querySelector<HTMLInputElement>('#patrol-name-input')?.value).toBe(
           translate(locale, `patrols.modal.preset.${key}.label`),
         );
-        expect(host.querySelector<HTMLSelectElement>('#patrol-kind-select')?.value).toBe('issue_poll');
-        expect(mode.value).toBe('new_lines');
+        expect(host.querySelector('#patrol-kind-select')?.getAttribute('data-value')).toBe('issue_poll');
+        expect(mode.getAttribute('data-value')).toBe('new_lines');
         expect(host.querySelector<HTMLInputElement>('#patrol-command-input')?.value).toContain(
           `${command} --state open --limit 100`,
         );
@@ -465,6 +468,10 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
       await vi.waitFor(() =>
         expect(host.querySelector('[data-testid="morning-digest-modal"]')).not.toBeNull(),
       );
+      // 打开后焦点落在右上角的关闭键
+      expect(document.activeElement).toBe(
+        host.querySelector('[data-testid="morning-digest-modal"] [data-dialog-header] button[aria-label]'),
+      );
       await vi.waitFor(() =>
         expect(host.querySelector('[data-testid="digest-stat-merged"]')?.textContent).toBe('1'),
       );
@@ -479,7 +486,7 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
 
       // Switch time window to 24h
       await act(async () => {
-        host.querySelector<HTMLButtonElement>('[data-testid="digest-window-24h"]')!.click();
+        host.querySelector<HTMLButtonElement>('[data-testid="digest-window"] [data-value="24"]')!.click();
       });
       await vi.waitFor(() => expect(getDigestSpy).toHaveBeenCalledWith(workspace.id, 24));
       await vi.waitFor(() =>

@@ -1,5 +1,6 @@
 import {
   CUSTOMIZABLE_SHORTCUT_IDS,
+  formatShortcutBinding,
   getEffectiveShortcutBinding,
   isAllowedShortcutCode,
   normalizeShortcutOverrides,
@@ -8,7 +9,7 @@ import {
   type ShortcutOverrides,
 } from '@24hours/shared';
 import type { NavViewId } from '../vite-env';
-import { detectRendererPlatform } from './platform';
+import { detectRendererPlatform, type RendererPlatform } from './platform';
 
 export type GlobalAppShortcutAction =
   | 'toggle-palette'
@@ -29,7 +30,9 @@ export type GlobalAppShortcutAction =
   | 'next-tab'
   | { type: 'select-tab'; index: number }
   | { type: 'select-workspace'; index: number }
-  | NavViewId;
+  | NavViewId
+  // 巡检是设置里的页签，不是视图：这个动作打开设置里的巡检
+  | 'patrols';
 
 export interface ShortcutKeyEventLike {
   key: string;
@@ -172,6 +175,39 @@ export function saveShortcutOverrides(overrides: ShortcutOverrides): void {
   } catch {
     // ignore storage quota errors
   }
+}
+
+export type ArrowDirection = 'up' | 'down' | 'left' | 'right';
+
+const ARROW_KEYS: Readonly<Record<ArrowDirection, { glyph: string; key: string }>> = {
+  up: { glyph: '↑', key: 'ArrowUp' },
+  down: { glyph: '↓', key: 'ArrowDown' },
+  left: { glyph: '←', key: 'ArrowLeft' },
+  right: { glyph: '→', key: 'ArrowRight' },
+};
+
+/**
+ * Alt 加方向键（侧栏里上移、下移工作区这类固定快捷键）的显示文案和给读屏的写法。
+ * 修饰键的写法和可自定义的快捷键一致（formatShortcutBinding）：macOS 是 ⌥↑，Linux、Windows 是 Alt+↑；
+ * ariaKeyShortcuts 写到 aria-keyshortcuts 上，是 Alt+ArrowUp。
+ */
+export function formatAltArrowShortcut(
+  direction: ArrowDirection,
+  platform: RendererPlatform = detectRendererPlatform(),
+): { label: string; ariaKeyShortcuts: string } {
+  const { glyph, key } = ARROW_KEYS[direction];
+  return {
+    label: formatShortcutBinding({ code: glyph, mod: false, alt: true }, platform),
+    ariaKeyShortcuts: `Alt+${key}`,
+  };
+}
+
+/**
+ * 主修饰键加一个键的显示文案，和可自定义的快捷键写法一致（formatShortcutBinding）：
+ * macOS 是 ⌘V、⌘↵，Linux、Windows 是 Ctrl+V、Ctrl+↵。key 是按键码（KeyV）或直接给符号（↵）。
+ */
+export function formatModShortcut(key: string, platform: RendererPlatform = detectRendererPlatform()): string {
+  return formatShortcutBinding({ code: key, mod: true }, platform);
 }
 
 /**

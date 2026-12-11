@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { ArrowUpRight, GitPullRequest } from 'lucide-react';
 import { getTaskExternalPr, hasNewExternalPrHead, type ExternalPrRef, type Task } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { Button } from '../ui/button';
+import { ArrowUpRightIcon, PullRequestIcon } from '../ui/icons';
 
 interface ExternalPrReviewActionsProps {
   workspaceId: string;
@@ -45,14 +46,16 @@ export function ExternalPrReviewActions({ workspaceId, entries, observedAt, task
           : existing?.seq !== undefined
             ? t('board.externalPr.openReviewNumber', { seq: existing.seq })
             : t(existing ? 'board.externalPr.openReview' : 'board.externalPr.schedule', { number: entry.number });
-        const Icon = existing ? ArrowUpRight : GitPullRequest;
+        const Icon = existing ? ArrowUpRightIcon : PullRequestIcon;
         const repoName = entry.repo.slice(entry.repo.indexOf('/') + 1);
         const displayRepo = repoNameCounts.get(repoName.toLowerCase()) === 1 ? repoName : entry.repo;
 
         return (
-          <button
+          <Button
             key={key}
-            type="button"
+            variant="tinted"
+            size="sm"
+            className="max-w-full"
             title={`${label}${entry.title ? ` · ${entry.title}` : ''}`}
             disabled={pending !== null}
             onClick={async (event) => {
@@ -74,11 +77,10 @@ export function ExternalPrReviewActions({ workspaceId, entries, observedAt, task
                 setPending(null);
               }
             }}
-            className="focus-ring inline-flex min-w-0 items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-left text-[0.6875rem] font-medium leading-snug text-[var(--accent-fg)] transition hover:brightness-95 disabled:opacity-60"
           >
-            <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 wrap-anywhere">{action}{repos.size > 1 ? ` · ${displayRepo}#${entry.number}` : ''}</span>
-          </button>
+            <Icon />
+            <span className="min-w-0 truncate">{action}{repos.size > 1 ? ` · ${displayRepo}#${entry.number}` : ''}</span>
+          </Button>
         );
       })}
     </div>

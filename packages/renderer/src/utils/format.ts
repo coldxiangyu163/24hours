@@ -11,6 +11,9 @@ import type {
   TaskPriority,
   TaskStatus,
 } from '@24hours/shared';
+import type { StatusDotTone } from '../components/ui/badge';
+import type { StatusGlyphShape, StatusGlyphStyle } from '../components/ui/status-glyph';
+import type { StatusTone } from '../components/ui/tone';
 import type { TranslationKey } from '../i18n/en';
 import { translate } from '../i18n/translate';
 import type { Locale } from '../i18n/types';
@@ -30,11 +33,7 @@ export interface DetectedAdapter extends CliAdapterPreset {
 export interface AdapterBadge {
   id: 'hooks' | 'resume' | 'osc' | 'readOnly';
   label: string;
-  className: string;
 }
-
-const MONOCHROME_BADGE_CLASS =
-  'border bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
 
 /**
  * Returns capability badges that genuinely belong to an individual CLI adapter.
@@ -50,28 +49,24 @@ export function getAdapterBadges(
     badges.push({
       id: 'hooks',
       label: translate(locale, 'fmt.adapterBadge.hooks'),
-      className: MONOCHROME_BADGE_CLASS,
     });
   }
   if (adapter.capabilities.resume) {
     badges.push({
       id: 'resume',
       label: translate(locale, 'fmt.adapterBadge.resume'),
-      className: MONOCHROME_BADGE_CLASS,
     });
   }
   if (adapter.capabilities.osc) {
     badges.push({
       id: 'osc',
       label: translate(locale, 'fmt.adapterBadge.osc'),
-      className: MONOCHROME_BADGE_CLASS,
     });
   }
   if (adapter.capabilities.readOnly) {
     badges.push({
       id: 'readOnly',
       label: translate(locale, 'fmt.adapterBadge.readOnly'),
-      className: MONOCHROME_BADGE_CLASS,
     });
   }
   return badges;
@@ -147,128 +142,76 @@ export function normalizeAdapters(rawResponse: unknown): DetectedAdapter[] {
   });
 }
 
-const ROLE_BADGE_CLASS =
-  'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
-const ROLE_PILL_ACTIVE_CLASS =
-  'bg-[var(--bg-surface)] border-[var(--border-strong)] text-[var(--text-primary)] shadow-2xs';
-
+// 角色是类别，不配颜色（D19）：页面用默认 neutral 的 Badge 显示 shortLabel
 export const ROLE_META: Record<
   PaneRole,
   {
     label: string;
     shortLabel: string;
-    badgeClass: string;
-    dotClass: string;
-    borderAccent: string;
-    pillActiveClass: string;
   }
 > = {
-  dev: {
-    label: 'Dev',
-    shortLabel: 'DEV',
-    badgeClass: ROLE_BADGE_CLASS,
-    dotClass: 'bg-[var(--text-muted)]',
-    borderAccent: 'border-t-transparent',
-    pillActiveClass: ROLE_PILL_ACTIVE_CLASS,
-  },
-  review: {
-    label: 'Review',
-    shortLabel: 'REV',
-    badgeClass: ROLE_BADGE_CLASS,
-    dotClass: 'bg-[var(--text-muted)]',
-    borderAccent: 'border-t-transparent',
-    pillActiveClass: ROLE_PILL_ACTIVE_CLASS,
-  },
-  advisor: {
-    label: 'Advisor',
-    shortLabel: 'ADV',
-    badgeClass: ROLE_BADGE_CLASS,
-    dotClass: 'bg-[var(--text-muted)]',
-    borderAccent: 'border-t-transparent',
-    pillActiveClass: ROLE_PILL_ACTIVE_CLASS,
-  },
-  custom: {
-    label: 'Custom',
-    shortLabel: 'AUX',
-    badgeClass: ROLE_BADGE_CLASS,
-    dotClass: 'bg-[var(--text-muted)]',
-    borderAccent: 'border-t-transparent',
-    pillActiveClass: ROLE_PILL_ACTIVE_CLASS,
-  },
+  dev: { label: 'Dev', shortLabel: 'DEV' },
+  review: { label: 'Review', shortLabel: 'REV' },
+  advisor: { label: 'Advisor', shortLabel: 'ADV' },
+  custom: { label: 'Custom', shortLabel: 'AUX' },
 };
 
+// 窗格状态的形状、配色只在这里定，各处写 <StatusGlyph {...paneStatusGlyph(status)} />。
+// 只有工作中会转（spin）：等待输入、已阻塞靠形状和颜色区分，不再闪烁（动就表示在跑）。
 export const PANE_STATUS_META: Record<
   PaneStatus,
   {
     label: string;
-    dotClass: string;
-    textClass: string;
-    animated?: boolean;
-    pulse?: boolean;
+    tone: StatusDotTone;
+    glyph: StatusGlyphShape;
+    spin?: boolean;
   }
 > = {
   working: {
     label: 'Working',
-    dotClass: 'bg-emerald-500 status-pulse-working',
-    textClass: 'text-emerald-700 dark:text-emerald-400',
-    animated: true,
-    pulse: true,
+    tone: 'ok',
+    glyph: 'running',
+    spin: true,
   },
   idle: {
     label: 'Idle',
-    dotClass: 'bg-zinc-400 dark:bg-zinc-500',
-    textClass: 'text-[var(--text-muted)]',
+    tone: 'neutral',
+    glyph: 'idle',
   },
   waiting_input: {
     label: 'Waiting Input',
-    dotClass: 'bg-amber-500 animate-pulse',
-    textClass: 'text-amber-600 dark:text-amber-400',
-    animated: true,
-    pulse: true,
+    tone: 'warn',
+    glyph: 'waiting',
   },
   blocked: {
     label: 'Blocked',
-    dotClass: 'bg-rose-500 animate-pulse',
-    textClass: 'text-rose-600 dark:text-rose-400',
-    animated: true,
-    pulse: true,
+    tone: 'danger',
+    glyph: 'blocked',
   },
   done: {
     label: 'Done',
-    dotClass: 'bg-emerald-500/70',
-    textClass: 'text-[var(--text-secondary)]',
+    tone: 'ok',
+    glyph: 'done',
   },
   exited: {
     label: 'Exited',
-    dotClass: 'border border-zinc-400 dark:border-zinc-500 bg-transparent',
-    textClass: 'text-[var(--text-muted)]',
+    tone: 'neutral',
+    glyph: 'stopped',
   },
 };
 
-export const PRIORITY_META: Record<
-  TaskPriority,
-  { label: string; badgeClass: string; dotClass: string }
-> = {
-  urgent: {
-    label: 'Urgent',
-    badgeClass: 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/30',
-    dotClass: 'bg-rose-500',
-  },
-  high: {
-    label: 'High',
-    badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
-    dotClass: 'bg-amber-500',
-  },
-  medium: {
-    label: 'Medium',
-    badgeClass: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25',
-    dotClass: 'bg-sky-500',
-  },
-  low: {
-    label: 'Low',
-    badgeClass: 'bg-zinc-500/12 text-zinc-600 dark:text-zinc-400 border-zinc-500/25',
-    dotClass: 'bg-zinc-400',
-  },
+/** 窗格状态 → StatusGlyph 的形状、色调与转动；未知状态按已退出处理。 */
+export function paneStatusGlyph(status: PaneStatus): StatusGlyphStyle {
+  const meta = PANE_STATUS_META[status] ?? PANE_STATUS_META.exited;
+  return { shape: meta.glyph, tone: meta.tone, spin: meta.spin };
+}
+
+// 优先级不是状态，不配颜色（D19）：页面用默认 neutral 的 Badge
+export const PRIORITY_LABELS: Record<TaskPriority, string> = {
+  urgent: 'Urgent',
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
 };
 
 export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
@@ -278,6 +221,29 @@ export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   ready: 'Ready to Merge',
   done: 'Done',
 };
+
+/** 任务状态的 tone：收件箱没有状态色，进行中 info，评审中 warn，可合并与已完成 ok。 */
+export const TASK_STATUS_TONE: Record<TaskStatus, StatusDotTone> = {
+  inbox: 'neutral',
+  active: 'info',
+  review: 'warn',
+  ready: 'ok',
+  done: 'ok',
+};
+
+/** 任务状态的形状（给 StatusGlyph）：看板列头、卡片眉行、详情抽屉共用。任务状态都是静态图形，不转。 */
+export const TASK_STATUS_GLYPH: Record<TaskStatus, StatusGlyphShape> = {
+  inbox: 'queued',
+  active: 'running',
+  review: 'review',
+  ready: 'ready',
+  done: 'done',
+};
+
+/** 任务状态 → StatusGlyph 的形状与色调。 */
+export function taskStatusGlyph(status: TaskStatus): StatusGlyphStyle {
+  return { shape: TASK_STATUS_GLYPH[status] ?? 'queued', tone: TASK_STATUS_TONE[status] ?? 'neutral' };
+}
 
 export const HANDOFF_KIND_LABELS: Record<HandoffKind, string> = {
   assign: 'Assign',
@@ -291,32 +257,14 @@ export const HANDOFF_KIND_LABELS: Record<HandoffKind, string> = {
   patrol_wake: 'Patrol Wake',
 };
 
-export const HANDOFF_DELIVERY_META: Record<
-  HandoffDeliveryStatus,
-  { label: string; className: string }
-> = {
-  queued: { label: 'Queued', className: MONOCHROME_BADGE_CLASS },
-  waiting_draft_shield: {
-    label: 'Draft Shield',
-    className: 'border bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
-  },
-  waiting_idle: {
-    label: 'Waiting Idle',
-    className: MONOCHROME_BADGE_CLASS,
-  },
-  delivered: {
-    label: 'Delivered',
-    className: MONOCHROME_BADGE_CLASS,
-  },
-  failed: {
-    label: 'Failed',
-    className: 'border bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
-  },
-  cancelled: {
-    label: 'Cancelled',
-    className:
-      'border bg-[var(--bg-elevated)] text-[var(--text-muted)] border-[var(--border-subtle)]',
-  },
+// 交接的投递状态：tone 给 Badge（<Badge tone={meta.tone}>）。只有被草稿保护拦住和投递失败是要人留意的状态
+export const HANDOFF_DELIVERY_META: Record<HandoffDeliveryStatus, { label: string; tone: StatusDotTone }> = {
+  queued: { label: 'Queued', tone: 'neutral' },
+  waiting_draft_shield: { label: 'Draft Shield', tone: 'warn' },
+  waiting_idle: { label: 'Waiting Idle', tone: 'neutral' },
+  delivered: { label: 'Delivered', tone: 'neutral' },
+  failed: { label: 'Failed', tone: 'danger' },
+  cancelled: { label: 'Cancelled', tone: 'neutral' },
 };
 
 export const PATROL_KIND_LABELS: Record<PatrolKind, string> = {
@@ -427,7 +375,7 @@ export function getTaskStatusLabel(status: TaskStatus, locale: Locale = 'en'): s
 
 export function getPriorityLabel(priority: TaskPriority, locale: Locale = 'en'): string {
   const key = PRIORITY_KEYS[priority];
-  return key ? translate(locale, key) : (PRIORITY_META[priority]?.label ?? String(priority));
+  return key ? translate(locale, key) : (PRIORITY_LABELS[priority] ?? String(priority));
 }
 
 export function getHandoffKindLabel(kind: HandoffKind, locale: Locale = 'en'): string {
@@ -448,56 +396,55 @@ export function getPatrolKindLabel(kind: PatrolKind, locale: Locale = 'en'): str
   return key ? translate(locale, key) : (PATROL_KIND_LABELS[kind] ?? String(kind));
 }
 
+/** 巡检最近一次结果的文案与 tone（给 Badge 或 StatusDot）；还没运行过和跳过的没有状态色。 */
+/** 巡检结果的 tone：静默是正常，已触发要留意，异常是错误；跳过和未运行没有状态色。 */
+export function getPatrolOutcomeTone(outcome?: PatrolOutcome | string): StatusDotTone {
+  switch (outcome) {
+    case 'quiet':
+      return 'ok';
+    case 'triggered':
+      return 'warn';
+    case 'error':
+      return 'danger';
+    default:
+      return 'neutral';
+  }
+}
+
+const PATROL_OUTCOME_KEYS: Record<PatrolOutcome, TranslationKey> = {
+  quiet: 'fmt.patrolOutcome.quiet',
+  triggered: 'fmt.patrolOutcome.triggered',
+  error: 'fmt.patrolOutcome.error',
+  skipped: 'fmt.patrolOutcome.skipped',
+};
+
 export function getPatrolOutcomeMeta(
   outcome?: PatrolOutcome | string,
   locale: Locale = 'en',
 ): {
   label: string;
-  className: string;
+  tone: StatusDotTone;
 } {
-  switch (outcome) {
-    case 'quiet':
-      return {
-        label: translate(locale, 'fmt.patrolOutcome.quiet'),
-        className:
-          'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
-      };
-    case 'triggered':
-      return {
-        label: translate(locale, 'fmt.patrolOutcome.triggered'),
-        className:
-          'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35',
-      };
-    case 'error':
-      return {
-        label: translate(locale, 'fmt.patrolOutcome.error'),
-        className: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35',
-      };
-    case 'skipped':
-      return {
-        label: translate(locale, 'fmt.patrolOutcome.skipped'),
-        className: 'bg-zinc-500/12 text-zinc-600 dark:text-zinc-400 border-zinc-500/25',
-      };
-    default:
-      return {
-        label: translate(locale, 'fmt.patrolOutcome.never'),
-        className: 'bg-zinc-500/10 text-zinc-500 border-zinc-500/20',
-      };
-  }
+  const key = outcome ? PATROL_OUTCOME_KEYS[outcome as PatrolOutcome] : undefined;
+  return {
+    label: translate(locale, key ?? 'fmt.patrolOutcome.never'),
+    tone: getPatrolOutcomeTone(outcome),
+  };
 }
 
-export const ALERT_SEVERITY_CLASSES: Record<AlertSeverity, string> = {
-  info: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30',
-  warning: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30',
-  error: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/30',
-  critical: 'bg-rose-600/20 text-rose-700 dark:text-rose-200 border-rose-500/50',
+/** 告警级别对应的状态色；error 和 critical 同为 danger，级别靠文字区分。 */
+export const ALERT_SEVERITY_TONE: Record<AlertSeverity, StatusTone> = {
+  info: 'info',
+  warning: 'warn',
+  error: 'danger',
+  critical: 'danger',
 };
 
-export function formatRelativeTime(iso?: string, locale: Locale = 'en'): string {
+export function formatRelativeTime(iso?: string, locale: Locale = 'en', nowMs: number = Date.now()): string {
   if (!iso) return '—';
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return iso;
-  const diffSec = Math.floor((Date.now() - ms) / 1000);
+  const diffSec = Math.floor((nowMs - ms) / 1000);
   if (diffSec < 5) return translate(locale, 'fmt.time.justNow');
   if (diffSec < 60) return translate(locale, 'fmt.time.secondsAgo', { n: diffSec });
   const diffMin = Math.floor(diffSec / 60);
@@ -521,14 +468,21 @@ export function formatDurationMs(ms: number): string {
 }
 
 /** Formats elapsed time since `sinceMs` into compact minute/hour tokens (`1m`, `2h`) once >= 60s. */
-export function formatCompactDuration(sinceMs: number | undefined, nowMs: number): string | null {
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+/**
+ * 运行时长：从 0s 起显示，42s → 3m 07s → 1h 05m → 2d 3h（docs/design-system.md「状态表达」）。
+ * 没有起始时间时返回 null；页面上用 components/common/RuntimeDuration 每秒走字。
+ */
+export function formatRuntimeDuration(sinceMs: number | undefined, nowMs: number): string | null {
   if (!sinceMs) return null;
-  const elapsedSec = Math.floor((nowMs - sinceMs) / 1000);
-  if (elapsedSec < 60) return null;
-  const mins = Math.floor(elapsedSec / 60);
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  return `${hrs}h`;
+  const sec = Math.max(0, Math.floor((nowMs - sinceMs) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ${pad2(sec % 60)}s`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ${pad2(min % 60)}m`;
+  return `${Math.floor(hr / 24)}d ${hr % 24}h`;
 }
 
 export function shortSha(sha?: string): string {

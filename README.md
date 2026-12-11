@@ -99,7 +99,7 @@ irm https://raw.githubusercontent.com/coldxiangyu163/24hours/main/scripts/instal
 
 ### Option 2: Build & Run from Source
 
-Prerequisites: Git, Node.js `>= 24` ([`.nvmrc`](.nvmrc) pins `24.21.0`), and pnpm `>= 10.26.0` (CI uses `12.11.2`). Configure at least one coding CLI or start with the `shell` adapter.
+Prerequisites: Git, Node.js `>= 24` ([`.nvmrc`](.nvmrc) pins `24.21.0`), and pnpm `>= 10.26.0` (CI uses `12.11.2`). On macOS, `pnpm install` also compiles the patched `node-pty` from source, so it needs a C++ toolchain (Xcode Command Line Tools: `xcode-select --install`) and Python 3; see [Architecture Notes](docs/architecture-notes.md). Configure at least one coding CLI or start with the `shell` adapter.
 
 ```bash
 pnpm install
@@ -244,6 +244,7 @@ For manual SSH port forwarding without opening a host firewall port, forward a l
 
 - [Architecture Notes & Verified Toolchain](docs/architecture-notes.md)
 - [Workbench UX Walkthrough & Polish Log](docs/ux-walkthrough.md)
+- [Design System & UI Components](docs/design-system.md)
 - [Declarative Workspace Blueprints (`examples/`)](examples/README.md)
 - [24hours Agent Skill & `24h` CLI Reference](skills/24hours/SKILL.md)
 - [Engineering Handbook (`AGENTS.md`)](AGENTS.md)

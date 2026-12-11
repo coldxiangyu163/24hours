@@ -189,7 +189,7 @@ describe('Task #84 Part 1: First-run WorkspaceCreatorForm & empty SidebarRail', 
       expect(changeTeamBtn.textContent).toContain(translate(locale, 'newWorkspace.changeTeam'));
       expect(query('workspace-team-picker')).toBeNull();
       expect(byId('workspace-launch-preview').textContent).toContain('Claude Code');
-      expect(byId('workspace-customize-summary').textContent).toBe('');
+      expect(query('workspace-customize-summary')).toBeNull();
 
       // Enter repo path & inspect -> recommended verify + trust confirmation stay beside repo path
       await fill(byId<HTMLInputElement>('workspace-repo-input'), '/tmp/my-repo');
@@ -234,7 +234,13 @@ describe('Task #84 Part 1: First-run WorkspaceCreatorForm & empty SidebarRail', 
       // Disabling worktree & changing max review rounds appends summaryWorktreeOff & maxReviewRounds
       await click(byId('workspace-customize-toggle'));
       await click(byId('workspace-worktree-toggle'));
-      await fill(byId<HTMLInputElement>('workspace-max-rounds-input'), '4');
+      // 最大评审轮数是步进器（默认 2）：加两次到 4
+      const increaseRounds = byId('workspace-max-rounds-input').querySelector<HTMLButtonElement>('[data-step="increment"]')!;
+      await click(increaseRounds);
+      await click(increaseRounds);
+      // 摘要只在收起时显示
+      expect(query('workspace-customize-summary')).toBeNull();
+      await click(byId('workspace-customize-toggle'));
       const summary = byId('workspace-customize-summary').textContent ?? '';
       expect(summary).toContain('my-repo');
       expect(summary).toContain('develop');
@@ -337,11 +343,11 @@ describe('Task #84 Part 2: SettingsView Tools & connections disclosure & DaemonC
       expect(useAppStore.getState().settingsGuardrailsDirty).toBe(true);
 
       // Navigating via Workspace -> 24h Patrols entry is protected by the draft guard
-      await click(byId('settings-workspace-patrols'));
+      await click(byId('settings-tab-patrols'));
       expect(byId('confirm-dialog')).toBeTruthy();
       expect(useAppStore.getState().activeView).toBe('settings');
       await click(byId('confirm-dialog-confirm'));
-      expect(useAppStore.getState().activeView).toBe('patrols');
+      expect(useAppStore.getState()).toMatchObject({ activeView: 'settings', settingsTab: 'patrols' });
 
       // #settings-verify hash routes to policy and scrolls to #settings-verify
       await act(async () => root.unmount());
@@ -375,8 +381,9 @@ describe('Task #84 Part 2: SettingsView Tools & connections disclosure & DaemonC
       expect(toggle.tagName).toBe('BUTTON');
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       expect(toggle.classList.contains('focus-ring-inset')).toBe(true);
-      expect(toggle.classList.contains('rounded-xl')).toBe(true);
-      expect(toggle.parentElement?.classList.contains('overflow-hidden')).toBe(false);
+      // 开关是贴边的行：卡片不留内边距、按圆角裁切悬停底，焦点框画在按钮里面，不会被裁掉
+      const card = toggle.parentElement!;
+      expect(card.dataset.padding).toBe('none');
       expect(toggle.textContent).toContain(translate(locale, 'settings.daemon.diagnosticsCardTitle'));
       expect(query('daemon-diagnostics-panel')).toBeNull();
       expect(query('daemon-diagnostics-pty-status')).toBeNull();
@@ -392,7 +399,9 @@ describe('Task #84 Part 2: SettingsView Tools & connections disclosure & DaemonC
       // Expanding reveals platform, node, sqlite, PTY, PID, uptime, and client
       await click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
-      expect(toggle.classList.contains('rounded-t-xl')).toBe(true);
+      // 展开的面板是同一张卡的下一行，由卡片的行分隔线隔开
+      expect(card.hasAttribute('data-divided')).toBe(true);
+      expect(byId('daemon-diagnostics-panel').parentElement).toBe(card);
       const panelText = byId('daemon-diagnostics-panel').textContent ?? '';
       expect(panelText).toContain('linux');
       expect(panelText).toContain('v22.14.0');
@@ -454,7 +463,7 @@ describe('Task #84 Part 3: CommandPalette view scoping & PatrolsView history fil
 
     expect(byId('patrol-runs-list')).toBeTruthy();
     expect(query('patrol-runs-filters')).toBeNull();
-    expect(query('patrol-runs-filter-all')).toBeNull();
+    expect(query('patrol-runs-outcome-filter')).toBeNull();
     expect(query('patrol-runs-patrol-filter')).toBeNull();
 
     // Once runs exist, filter controls appear; filtering to an outcome with 0 matches shows Reset filters
@@ -462,7 +471,7 @@ describe('Task #84 Part 3: CommandPalette view scoping & PatrolsView history fil
       useAppStore.setState({ recentPatrolRuns: [makePatrolRun('run-1', 'quiet')] });
     });
     expect(byId('patrol-runs-filters')).toBeTruthy();
-    await click(byId('patrol-runs-filter-error'));
+    await click(byId('patrol-runs-outcome-filter').querySelector<HTMLElement>('[data-value="error"]')!);
     const resetBtn = Array.from(byId('patrol-runs-list').querySelectorAll<HTMLButtonElement>('button')).find(
       (btn) => btn.textContent?.includes(translate('en', 'patrols.runs.resetFilters')),
     );

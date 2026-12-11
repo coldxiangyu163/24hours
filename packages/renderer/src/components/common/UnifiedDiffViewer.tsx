@@ -1,7 +1,10 @@
 import { useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronRight, WrapText } from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, WrapTextIcon } from '../ui/icons';
 import type { DiffLine } from '@24hours/shared';
 import { useI18n } from '../../i18n';
+import { Button } from '../ui/button';
+import { Banner } from '../ui/notice';
+import { ToggleButton } from '../ui/toggle-button';
 
 export interface UnifiedDiffLine {
   kind: DiffLine['kind'];
@@ -47,12 +50,13 @@ function getLinePrefix(kind: DiffLine['kind']): string {
   }
 }
 
+// 增删行的配色只取 index.css 的 --diff-* 令牌（docs/design-system.md「代码、差异与终端」）
 function getGutterClass(kind: DiffLine['kind']): string {
   switch (kind) {
     case 'add':
-      return 'bg-emerald-500/[0.11] text-emerald-700/85 shadow-[inset_2px_0_0_rgb(16_185_129/0.55)] dark:text-emerald-300/85';
+      return 'bg-[var(--diff-add-gutter-bg)] text-[var(--diff-add-gutter-fg)] shadow-[inset_2px_0_0_var(--diff-add-bar)]';
     case 'del':
-      return 'bg-rose-500/[0.11] text-rose-700/85 shadow-[inset_2px_0_0_rgb(244_63_94/0.55)] dark:text-rose-300/85';
+      return 'bg-[var(--diff-del-gutter-bg)] text-[var(--diff-del-gutter-fg)] shadow-[inset_2px_0_0_var(--diff-del-bar)]';
     default:
       return 'bg-[var(--bg-rail)]/55 text-[var(--text-faint)]';
   }
@@ -61,9 +65,9 @@ function getGutterClass(kind: DiffLine['kind']): string {
 function getPrefixCellClass(kind: DiffLine['kind']): string {
   switch (kind) {
     case 'add':
-      return 'bg-emerald-500/[0.09] text-emerald-700 dark:text-emerald-400';
+      return 'bg-[var(--diff-add-bg)] text-[var(--diff-add-fg)]';
     case 'del':
-      return 'bg-rose-500/[0.09] text-rose-700 dark:text-rose-400';
+      return 'bg-[var(--diff-del-bg)] text-[var(--diff-del-fg)]';
     case 'meta':
       return 'bg-[var(--bg-elevated)]/50 text-[var(--text-muted)]';
     default:
@@ -74,9 +78,9 @@ function getPrefixCellClass(kind: DiffLine['kind']): string {
 function getCodeCellClass(kind: DiffLine['kind']): string {
   switch (kind) {
     case 'add':
-      return 'bg-emerald-500/[0.09] text-[var(--text-primary)]';
+      return 'bg-[var(--diff-add-bg)] text-[var(--text-primary)]';
     case 'del':
-      return 'bg-rose-500/[0.09] text-[var(--text-primary)]';
+      return 'bg-[var(--diff-del-bg)] text-[var(--text-primary)]';
     case 'meta':
       return 'bg-[var(--bg-elevated)]/50 italic text-[var(--text-muted)]';
     default:
@@ -133,55 +137,46 @@ export function UnifiedDiffViewer({
   return (
     <div data-testid={testId} className="@container min-w-0 bg-[var(--bg-surface)]">
       {(showToolbar || collapsible) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-1">
           {collapsible ? (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               data-testid={`${testId}-expand-toggle`}
               aria-expanded={effectiveExpanded}
               onClick={toggleExpanded}
-              className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               {effectiveExpanded ? (
-                <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <ChevronDownIcon aria-hidden="true" />
               ) : (
-                <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <ChevronRightIcon aria-hidden="true" />
               )}
               <span>
                 {effectiveExpanded ? t('panes.diff.collapse') : t('panes.diff.expand')}
               </span>
-            </button>
+            </Button>
           ) : (
             <span />
           )}
 
           {showToolbar && (
-            <button
-              type="button"
+            <ToggleButton
+              size="sm"
+              pressed={effectiveWrapLines}
               data-testid={`${testId}-wrap-toggle`}
-              aria-pressed={effectiveWrapLines}
               onClick={toggleWrapLines}
-              className={`focus-ring inline-flex cursor-pointer items-center gap-1 rounded border px-2 py-0.5 text-[0.6875rem] font-medium transition ${
-                effectiveWrapLines
-                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
-              }`}
             >
-              <WrapText className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <WrapTextIcon aria-hidden="true" />
               <span>{t('panes.diff.wrap')}</span>
-            </button>
+            </ToggleButton>
           )}
         </div>
       )}
 
       {truncated && truncatedMessage && (
-        <div
-          data-testid={truncatedBannerTestId}
-          className="flex items-center gap-1.5 border-b border-amber-500/20 bg-amber-500/[0.08] px-3 py-1.5 text-[0.6875rem] text-amber-800 dark:text-amber-200"
-        >
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" />
-          <span>{truncatedMessage}</span>
-        </div>
+        <Banner tone="warn" data-testid={truncatedBannerTestId}>
+          {truncatedMessage}
+        </Banner>
       )}
 
       {effectiveExpanded && (
@@ -191,14 +186,14 @@ export function UnifiedDiffViewer({
               <div key={`${fileKey}-hunk-${hunkIdx}`}>
                 <div
                   data-diff-hunk-header=""
-                  className={`min-w-0 select-none border-y border-[var(--border-subtle)] bg-[var(--accent-soft)]/45 px-3 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] ${
+                  className={`min-w-0 select-none border-y border-[var(--border-subtle)] bg-[var(--accent-soft)]/45 px-3 py-1 text-12 leading-5 font-medium text-[var(--text-secondary)] ${
                     effectiveWrapLines ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre'
                   }`}
                 >
                   {hunk.header}
                 </div>
                 <table
-                  className={`w-full border-collapse text-xs leading-5 ${
+                  className={`w-full border-collapse text-12 leading-5 ${
                     effectiveWrapLines ? 'table-fixed' : ''
                   }`}
                 >
@@ -254,7 +249,7 @@ function DiffHunkRows({
             <td
               data-diff-gutter="old"
               aria-label={oldNum !== null ? `${oldLineLabel} ${oldNum}` : undefined}
-              className={`tabular-nums hidden w-11 min-w-[2.75rem] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-[0.6875rem] @[22rem]:table-cell ${gutterClass}`}
+              className={`tabular-nums hidden w-11 min-w-[2.75rem] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-11 leading-5 @[22rem]:table-cell ${gutterClass}`}
             >
               {oldNum ?? ''}
             </td>
@@ -267,7 +262,7 @@ function DiffHunkRows({
                     ? `${oldLineLabel} ${oldNum}`
                     : undefined
               }
-              className={`tabular-nums w-11 min-w-[2.75rem] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-[0.6875rem] ${gutterClass}`}
+              className={`tabular-nums w-11 min-w-[2.75rem] select-none border-r border-[var(--border-subtle)]/60 px-2 text-right align-top text-11 leading-5 ${gutterClass}`}
             >
               <span className="hidden @[22rem]:inline">{newNum ?? ''}</span>
               <span className="@[22rem]:hidden">{newNum ?? oldNum ?? ''}</span>
@@ -278,7 +273,7 @@ function DiffHunkRows({
               {prefix}
             </td>
             <td
-              className={`min-w-0 pl-2 pr-4 align-top text-xs leading-5 ${
+              className={`min-w-0 pl-2 pr-4 align-top text-12 leading-5 ${
                 wrapLines ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre'
               } ${codeClass}`}
             >

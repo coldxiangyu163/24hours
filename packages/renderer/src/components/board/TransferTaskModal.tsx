@@ -1,9 +1,13 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { AlertCircle } from 'lucide-react';
 import type { Task, TransferTaskRequest, WorkspaceConfig } from '@24hours/shared';
 import { ApiClientError } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
-import { ModalShell } from '../common/ModalShell';
+import { Button } from '../ui/button';
+import { Checkbox } from '../ui/checkbox';
+import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
+import { Field } from '../ui/field';
+import { Select } from '../ui/listbox';
+import { Notice } from '../ui/notice';
 
 interface TransferTaskModalProps {
   task: Task;
@@ -34,13 +38,10 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
   const [error, setError] = useState<TranslationKey | null>(null);
   const pending = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
-  const selectRef = useRef<HTMLSelectElement>(null);
+  const selectRef = useRef<HTMLButtonElement>(null);
   const submitRef = useRef<HTMLButtonElement>(null);
   const id = useId();
-  const titleId = `${id}-title`;
   const taskTitleId = `${id}-task`;
-  const selectId = `${id}-workspace`;
-  const advisorHintId = `${id}-advisor-hint`;
   const target = targets.find((workspace) => workspace.id === targetWorkspaceId);
   const hasAdvisor = target?.panes.some((pane) => pane.role === 'advisor') ?? false;
 
@@ -74,9 +75,9 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
   };
 
   return (
-    <ModalShell
-      as="dialog"
+    <Dialog
       open
+      size="sm"
       onClose={dismiss}
       closeDisabled={submitting}
       initialFocusRef={selectRef}
@@ -84,86 +85,69 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
       restoreFocus
       stopKeyPropagation
       testId="transfer-task-modal"
-      ariaLabelledBy={titleId}
       ariaDescribedBy={taskTitleId}
       ariaBusy={submitting}
-      backdropClassName="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl backdrop:bg-black/55 forced-colors:border-[CanvasText]"
     >
-      <form ref={formRef} tabIndex={-1} onSubmit={(event) => void submit(event)} className="space-y-4 p-5 focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)]">
-        <div>
-          <h2 id={titleId} className="text-sm font-semibold">{t('board.transferTask.title')}</h2>
-          <p id={taskTitleId} className="mt-1 text-xs leading-relaxed [overflow-wrap:anywhere] text-[var(--text-secondary)]">{task.title}</p>
-        </div>
+      <form
+        ref={formRef}
+        tabIndex={-1}
+        onSubmit={(event) => void submit(event)}
+        className="focus-ring-inset flex min-h-0 flex-1 flex-col"
+      >
+        <DialogHeader>{t('board.transferTask.title')}</DialogHeader>
+        <DialogBody>
+          <p id={taskTitleId} className="[overflow-wrap:anywhere]">{task.title}</p>
 
-        <div className="space-y-1.5">
-          <label htmlFor={selectId} className="block text-xs font-medium">
-            {t('board.transferTask.targetWorkspace')}
-          </label>
-          <select
-            ref={selectRef}
-            id={selectId}
-            data-testid="transfer-task-workspace-select"
-            value={targetWorkspaceId}
-            disabled={submitting}
-            onChange={(event) => {
-              setTargetWorkspaceId(event.target.value);
-              setError(null);
-            }}
-            className="focus-ring h-9 w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 text-sm disabled:opacity-60 forced-colors:border-[ButtonText] [@media(pointer:coarse)]:h-11"
-          >
-            {!target && <option value={targetWorkspaceId} disabled>{t('board.newTaskModal.targetUnavailable')}</option>}
-            {targets.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
-          </select>
-        </div>
-
-        <div>
-          <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] [@media(pointer:coarse)]:min-h-11">
-            <input
-              type="checkbox"
-              data-testid="transfer-task-dispatch-advisor"
-              checked={hasAdvisor && dispatchToAdvisor}
-              disabled={!hasAdvisor || submitting}
-              aria-describedby={target && !hasAdvisor ? advisorHintId : undefined}
-              onChange={(event) => setDispatchToAdvisor(event.target.checked)}
-              className="focus-ring size-4 shrink-0 accent-[var(--accent-fg)]"
+          <Field label={t('board.transferTask.targetWorkspace')}>
+            <Select
+              ref={selectRef}
+              data-testid="transfer-task-workspace-select"
+              size="lg"
+              value={targetWorkspaceId}
+              disabled={submitting}
+              placeholder={t('board.newTaskModal.targetUnavailable')}
+              options={targets.map((workspace) => ({ value: workspace.id, label: workspace.name }))}
+              onChange={(value) => {
+                setTargetWorkspaceId(value);
+                setError(null);
+              }}
             />
+          </Field>
+
+          <Checkbox
+            data-testid="transfer-task-dispatch-advisor"
+            checked={hasAdvisor && dispatchToAdvisor}
+            disabled={!hasAdvisor || submitting}
+            onChange={(event) => setDispatchToAdvisor(event.target.checked)}
+            description={target && !hasAdvisor ? t('board.transferTask.noAdvisor') : undefined}
+          >
             {t('board.transferTask.dispatchAdvisor')}
-          </label>
-          {target && !hasAdvisor && (
-            <p id={advisorHintId} className="mt-1 pl-6 text-xs leading-relaxed text-[var(--text-muted)]">
-              {t('board.transferTask.noAdvisor')}
-            </p>
-          )}
-        </div>
+          </Checkbox>
 
-        {error && (
-          <p role="alert" className="flex items-start gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs leading-relaxed text-rose-700 dark:text-rose-300 forced-colors:border-[CanvasText]">
-            <AlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-            {t(error)}
-          </p>
-        )}
-
-        <div className="flex flex-wrap justify-end gap-2 pt-1">
-          <button
-            type="button"
+          {error && <Notice tone="danger">{t(error)}</Notice>}
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            variant="secondary"
+            size="lg"
             data-testid="transfer-task-cancel"
             disabled={submitting}
             onClick={dismiss}
-            className="focus-ring min-h-8 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 forced-colors:border-[ButtonText] [@media(pointer:coarse)]:min-h-11"
           >
             {t('common.cancel')}
-          </button>
-          <button
+          </Button>
+          <Button
             ref={submitRef}
+            variant="tinted"
+            size="lg"
             type="submit"
             data-testid="transfer-task-submit"
             disabled={submitting || !target}
-            className="focus-ring min-h-8 cursor-pointer rounded-md border border-transparent bg-[var(--accent)] px-3.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50 forced-colors:border-[ButtonText] [@media(pointer:coarse)]:min-h-11"
           >
             {t(submitting ? 'board.transferTask.submitting' : 'board.transferTask.title')}
-          </button>
-        </div>
+          </Button>
+        </DialogFooter>
       </form>
-    </ModalShell>
+    </Dialog>
   );
 }

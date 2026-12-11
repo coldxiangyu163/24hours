@@ -1,4 +1,4 @@
-import { AlertTriangle, ChevronDown, ChevronRight, FolderOpen, Loader2 } from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, FolderOpenIcon } from '../ui/icons';
 import type {
   GitChangeFileStatus,
   WorkspaceGitChangeFile,
@@ -7,6 +7,10 @@ import type {
 import { useI18n } from '../../i18n';
 import { formatAttachmentSize } from '../../utils/nativeAttachments';
 import { UnifiedDiffViewer } from '../common/UnifiedDiffViewer';
+import { Badge, type BadgeTone } from '../ui/badge';
+import { Button } from '../ui/button';
+import { Banner, Notice } from '../ui/notice';
+import { Spinner } from '../ui/spinner';
 
 function ownGet<T>(record: Record<string, T> | undefined, key: string): T | undefined {
   return record && Object.hasOwn(record, key) ? record[key] : undefined;
@@ -21,34 +25,14 @@ function splitFilePath(filePath: string): { dir: string; name: string } {
   };
 }
 
-export const FILE_STATUS_BADGE: Record<
-  GitChangeFileStatus,
-  { code: string; className: string }
-> = {
-  added: {
-    code: 'A',
-    className: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
-  },
-  untracked: {
-    code: 'U',
-    className: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
-  },
-  modified: {
-    code: 'M',
-    className: 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
-  },
-  deleted: {
-    code: 'D',
-    className: 'bg-rose-500/12 text-rose-700 dark:text-rose-300',
-  },
-  renamed: {
-    code: 'R',
-    className: 'bg-sky-500/12 text-sky-700 dark:text-sky-300',
-  },
-  conflicted: {
-    code: '!',
-    className: 'bg-rose-500/18 text-rose-700 dark:text-rose-300',
-  },
+// 文件状态字母的配色：新增 ok、修改 warn、删除与冲突 danger、重命名 info
+export const FILE_STATUS_BADGE: Record<GitChangeFileStatus, { code: string; tone: BadgeTone }> = {
+  added: { code: 'A', tone: 'ok' },
+  untracked: { code: 'U', tone: 'ok' },
+  modified: { code: 'M', tone: 'warn' },
+  deleted: { code: 'D', tone: 'danger' },
+  renamed: { code: 'R', tone: 'info' },
+  conflicted: { code: '!', tone: 'danger' },
 };
 
 export interface GitDiffFileListProps {
@@ -65,6 +49,28 @@ export interface GitDiffFileListProps {
   testIdPrefix: string;
   showStagedTag?: boolean;
   wrapLines?: boolean;
+}
+
+function OpenInFilesButton({
+  file,
+  onOpenFile,
+}: {
+  file: WorkspaceGitChangeFile;
+  onOpenFile: (file: WorkspaceGitChangeFile) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <Button
+      variant="secondary"
+      size="sm"
+      data-testid="untracked-open-file-viewer"
+      data-path={file.path}
+      onClick={() => onOpenFile(file)}
+    >
+      <FolderOpenIcon aria-hidden="true" />
+      <span>{t('panes.changes.openInFiles')}</span>
+    </Button>
+  );
 }
 
 export function GitDiffFileList({
@@ -111,22 +117,20 @@ export function GitDiffFileList({
               type="button"
               aria-expanded={isOpen}
               onClick={() => onToggleFile(file)}
-              className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left transition hover:bg-[var(--bg-hover)]/65 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent-fg)]"
+              className="focus-ring-inset flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)]/65"
             >
               <div className="flex min-w-0 items-center gap-1.5">
                 {isOpen ? (
-                  <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                  <ChevronDownIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                 ) : (
-                  <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                  <ChevronRightIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                 )}
-                <span
-                  className={`font-mono-code inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[0.625rem] font-semibold ${badge.className}`}
-                >
+                <Badge tone={badge.tone} data-file-status={file.status} className="font-mono-code">
                   {badge.code}
-                </span>
+                </Badge>
                 <span
                   title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-                  className="font-mono-code min-w-0 truncate text-[0.6875rem]"
+                  className="font-mono-code min-w-0 truncate text-12"
                 >
                   {(() => {
                     const { dir, name } = splitFilePath(file.path);
@@ -141,26 +145,20 @@ export function GitDiffFileList({
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
-                {showStagedTag && file.staged && (
-                  <span className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.59375rem] font-medium text-[var(--text-muted)]">
-                    {t('panes.changes.stagedTag')}
-                  </span>
-                )}
+                {showStagedTag && file.staged && <Badge>{t('panes.changes.stagedTag')}</Badge>}
                 {file.isBinary ? (
-                  <span className="font-mono-code rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.59375rem] font-medium text-[var(--text-secondary)]">
-                    {t('panes.commits.binaryTag')}
-                  </span>
+                  <Badge>{t('panes.commits.binaryTag')}</Badge>
                 ) : file.previewTruncated && file.previewTruncatedReason === 'size_limit' ? (
-                  <span className="font-mono-code tabular-nums rounded bg-amber-500/12 px-1.5 py-0.5 text-[0.59375rem] font-medium text-amber-700 dark:text-amber-300">
+                  <Badge tone="warn" className="tabular-nums">
                     {t('panes.changes.untrackedSizeLimitBadge', {
                       limit: formatAttachmentSize(file.previewByteLimit ?? 64 * 1024) ?? '64 KB',
                     })}
-                  </span>
+                  </Badge>
                 ) : (
                   (file.additions > 0 || file.deletions > 0) && (
-                    <span className="font-mono-code tabular-nums text-[0.625rem]">
+                    <span className="font-mono-code tabular-nums text-11">
                       {file.additions > 0 && (
-                        <span className="text-emerald-700 dark:text-emerald-300">
+                        <span className="text-[var(--ok-fg)]">
                           +{file.additions}
                           {file.previewTruncated &&
                             file.previewTruncatedReason === 'line_limit' &&
@@ -169,7 +167,7 @@ export function GitDiffFileList({
                         </span>
                       )}
                       {file.deletions > 0 && (
-                        <span className="ml-1 text-rose-700 dark:text-rose-300">
+                        <span className="ml-1 text-[var(--danger-fg)]">
                           -{file.deletions}
                         </span>
                       )}
@@ -182,113 +180,76 @@ export function GitDiffFileList({
             {isOpen && (
               <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
                 {file.oldPath && (
-                  <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1 font-mono-code text-[0.625rem] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                  <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-1 font-mono-code text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                     {t('panes.commits.renamedFrom', { oldPath: file.oldPath })}
                   </div>
                 )}
 
                 {isLoadingThis ? (
-                  <div className="flex items-center gap-1.5 px-3 py-2 text-[0.6875rem] text-[var(--text-muted)]">
-                    <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  <div role="status" className="flex items-center gap-1.5 px-3 py-2 text-12 text-[var(--text-muted)]">
+                    <Spinner size={12} decorative />
                     <span>{t('common.loading')}</span>
                   </div>
                 ) : fileError ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[0.6875rem] text-rose-700 dark:text-rose-300">
-                    <span role="alert">{fileError}</span>
-                    {onRetryFile && (
-                      <button
-                        type="button"
-                        onClick={() => onRetryFile(file)}
-                        className="cursor-pointer rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                      >
-                        {t('panes.commits.retry')}
-                      </button>
-                    )}
-                  </div>
-                ) : file.isBinary ? (
-                  <div className="px-3 py-2 text-[0.6875rem] text-[var(--text-muted)]">
-                    {t('panes.changes.binaryFile')}
-                  </div>
-                ) : unavailableReason ? (
-                  <div
-                    data-testid="commit-file-diff-unavailable"
-                    className="bg-amber-500/[0.06] px-3 py-2 text-[0.6875rem] text-amber-700 dark:text-amber-300"
+                  <Notice
+                    tone="danger"
+                    className="m-2"
+                    action={
+                      onRetryFile && (
+                        <Button variant="secondary" size="sm" onClick={() => onRetryFile(file)}>
+                          {t('panes.commits.retry')}
+                        </Button>
+                      )
+                    }
                   >
+                    {fileError}
+                  </Notice>
+                ) : file.isBinary ? (
+                  <p className="px-3 py-2 text-12 text-[var(--text-muted)]">{t('panes.changes.binaryFile')}</p>
+                ) : unavailableReason ? (
+                  <Banner tone="warn" data-testid="commit-file-diff-unavailable">
                     {unavailableReason === 'shallow_boundary'
                       ? t('panes.commits.diffUnavailableShallow')
                       : t('panes.commits.diffUnavailableMissingObjects')}
-                  </div>
+                  </Banner>
                 ) : file.previewTruncated && file.previewTruncatedReason === 'size_limit' ? (
-                  <div
+                  <Banner
+                    tone="warn"
                     data-testid="untracked-preview-truncated"
                     data-reason="size_limit"
-                    className="flex flex-wrap items-center justify-between gap-2 bg-amber-500/[0.08] px-3 py-2 text-[0.6875rem] text-amber-800 dark:text-amber-200"
+                    action={onOpenFile && <OpenInFilesButton file={file} onOpenFile={onOpenFile} />}
                   >
-                    <div className="flex min-w-0 flex-1 items-start gap-1.5">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" />
-                      <span className="[overflow-wrap:anywhere]">
-                        {t('panes.changes.untrackedSizeLimit', {
-                          size:
-                            formatAttachmentSize(file.fileSizeBytes) ??
-                            `${(file.fileSizeBytes ?? 0).toLocaleString(locale)} B`,
-                          limit: formatAttachmentSize(file.previewByteLimit ?? 64 * 1024) ?? '64 KB',
-                        })}
-                      </span>
-                    </div>
-                    {onOpenFile && (
-                      <button
-                        type="button"
-                        data-testid="untracked-open-file-viewer"
-                        data-path={file.path}
-                        onClick={() => onOpenFile(file)}
-                        className="focus-ring inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded border border-amber-500/35 bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
-                      >
-                        <FolderOpen className="h-3 w-3 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
-                        <span>{t('panes.changes.openInFiles')}</span>
-                      </button>
-                    )}
-                  </div>
+                    <span className="[overflow-wrap:anywhere]">
+                      {t('panes.changes.untrackedSizeLimit', {
+                        size:
+                          formatAttachmentSize(file.fileSizeBytes) ??
+                          `${(file.fileSizeBytes ?? 0).toLocaleString(locale)} B`,
+                        limit: formatAttachmentSize(file.previewByteLimit ?? 64 * 1024) ?? '64 KB',
+                      })}
+                    </span>
+                  </Banner>
                 ) : isSingleFileTruncated && (!file.hunks || file.hunks.length === 0) ? (
-                  <div
-                    data-testid="commit-file-truncated-only"
-                    className="bg-amber-500/[0.06] px-3 py-2 text-[0.6875rem] text-amber-700 dark:text-amber-300"
-                  >
+                  <Banner tone="warn" data-testid="commit-file-truncated-only">
                     {t('panes.commits.fileTruncatedNotice')}
-                  </div>
+                  </Banner>
                 ) : !file.hunks || file.hunks.length === 0 ? (
-                  <div className="px-3 py-2 text-[0.6875rem] text-[var(--text-muted)]">
-                    {t('panes.changes.noHunks')}
-                  </div>
+                  <p className="px-3 py-2 text-12 text-[var(--text-muted)]">{t('panes.changes.noHunks')}</p>
                 ) : (
                   <>
                     {file.previewTruncated && file.previewTruncatedReason === 'line_limit' && (
-                      <div
+                      <Banner
+                        tone="warn"
                         data-testid="untracked-preview-truncated"
                         data-reason="line_limit"
-                        className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/20 bg-amber-500/[0.08] px-3 py-1.5 text-[0.6875rem] text-amber-800 dark:text-amber-200"
+                        action={onOpenFile && <OpenInFilesButton file={file} onOpenFile={onOpenFile} />}
                       >
-                        <div className="flex min-w-0 flex-1 items-start gap-1.5">
-                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" />
-                          <span className="tabular-nums [overflow-wrap:anywhere]">
-                            {t('panes.changes.untrackedLineLimit', {
-                              shown: (file.previewLines ?? file.additions).toLocaleString(locale),
-                              total: (file.totalLines ?? file.previewLines ?? file.additions).toLocaleString(locale),
-                            })}
-                          </span>
-                        </div>
-                        {onOpenFile && (
-                          <button
-                            type="button"
-                            data-testid="untracked-open-file-viewer"
-                            data-path={file.path}
-                            onClick={() => onOpenFile(file)}
-                            className="focus-ring inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded border border-amber-500/35 bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
-                          >
-                            <FolderOpen className="h-3 w-3 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
-                            <span>{t('panes.changes.openInFiles')}</span>
-                          </button>
-                        )}
-                      </div>
+                        <span className="tabular-nums [overflow-wrap:anywhere]">
+                          {t('panes.changes.untrackedLineLimit', {
+                            shown: (file.previewLines ?? file.additions).toLocaleString(locale),
+                            total: (file.totalLines ?? file.previewLines ?? file.additions).toLocaleString(locale),
+                          })}
+                        </span>
+                      </Banner>
                     )}
                     <UnifiedDiffViewer
                       hunks={file.hunks}

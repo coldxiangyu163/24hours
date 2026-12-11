@@ -1,31 +1,29 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  Columns2,
-  FileDiff,
-  FolderGit2,
-  FolderOpen,
-  GitCommitHorizontal,
-  Kanban,
-  Keyboard,
-  Languages,
-  Maximize2,
-  Moon,
-  PanelLeft,
-  Play,
-  Plus,
-  Radar,
-  RefreshCw,
-  RotateCw,
-  Search,
-  Settings,
-  SlidersHorizontal,
-  Square,
-  Sun,
-  Terminal,
-  Type,
-  X,
-} from 'lucide-react';
+  AddIcon,
+  BoardIcon,
+  ColumnsIcon,
+  CommitIcon,
+  DiffIcon,
+  ExpandIcon,
+  FolderOpenIcon,
+  FontIcon,
+  KeyboardIcon,
+  LanguageIcon,
+  MoonIcon,
+  OptionsIcon,
+  PatrolIcon,
+  PlayIcon,
+  RefreshIcon,
+  RepositoryIcon,
+  RetryIcon,
+  SettingsIcon,
+  SidebarIcon,
+  StopIcon,
+  SunIcon,
+  TerminalIcon,
+  WarningIcon,
+} from '../ui/icons';
 import {
   getEffectiveShortcutLabel,
   type CustomizableShortcutId,
@@ -36,12 +34,24 @@ import {
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
-import { getTaskStatusLabel, PANE_STATUS_META } from '../../utils/format';
+import {
+  getTaskStatusLabel,
+  PANE_STATUS_META,
+  paneStatusGlyph,
+  taskStatusGlyph,
+} from '../../utils/format';
 import { detectRendererPlatform } from '../../utils/platform';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { ModalShell } from '../common/ModalShell';
+import { StatusGlyph, type StatusGlyphStyle } from '../ui/status-glyph';
+import { EmptyState } from '../ui/empty-state';
+import { SearchInput } from '../ui/input';
+import { Kbd } from '../ui/kbd';
+import { HighlightMatch } from '../ui/highlight-match';
+import { ListRow } from '../ui/list-row';
+import { SectionLabel } from '../ui/page-header';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -58,21 +68,14 @@ export interface PaletteItem {
   keywords?: string;
   aliases?: readonly string[];
   shortcut?: string;
-  icon: typeof Terminal;
+  icon: typeof TerminalIcon;
   cliBrandId?: string;
-  statusDotClass?: string;
+  /** 结果行的状态图形：窗格状态取 paneStatusGlyph，任务状态取 taskStatusGlyph */
+  statusGlyph?: StatusGlyphStyle;
   /** When true, hidden from the unfiltered default list and surfaced when searching. */
   searchOnly?: boolean;
   run: () => void;
 }
-
-const TASK_STATUS_DOT: Record<TaskStatus, string> = {
-  inbox: 'bg-[var(--text-muted)]',
-  active: 'bg-sky-500',
-  review: 'bg-amber-500',
-  ready: 'bg-emerald-500',
-  done: 'bg-emerald-500/50',
-};
 
 const TASK_STATUS_ORDER: Record<TaskStatus, number> = {
   ready: 0,
@@ -133,7 +136,7 @@ export function buildSystemPaletteItems(params: {
       title: t('palette.refreshWorkspace'),
       subtitle: t('palette.refreshWorkspaceSubtitle', { name: params.activeWorkspaceName }),
       keywords: 'reload sync refresh snapshot daemon 刷新 同步 工作区',
-      icon: RefreshCw,
+      icon: RefreshIcon,
       run: params.onRefreshWorkspace,
     });
   }
@@ -151,7 +154,7 @@ export function buildSystemPaletteItems(params: {
           params.theme === 'dark' ? t('palette.themeDark') : t('palette.themeLight'),
       }),
       keywords: 'toggle theme dark light mode appearance 主题 深色 浅色 外观',
-      icon: params.theme === 'dark' ? Sun : Moon,
+      icon: params.theme === 'dark' ? SunIcon : MoonIcon,
       run: params.onToggleTheme,
     },
     {
@@ -160,7 +163,7 @@ export function buildSystemPaletteItems(params: {
       title: t('palette.switchLanguage'),
       subtitle: locale === 'zh-CN' ? t('palette.switchToEn') : t('palette.switchToZhCN'),
       keywords: 'language lang chinese english 中文 英文 语言',
-      icon: Languages,
+      icon: LanguageIcon,
       run: params.onSwitchLanguage ?? (() => {}),
     },
     {
@@ -169,7 +172,7 @@ export function buildSystemPaletteItems(params: {
       title: t('palette.shortcutsAbout'),
       subtitle: t('palette.shortcutsAboutSubtitle'),
       keywords: 'help shortcuts keybindings hotkeys about version 快捷键 帮助 关于 版本',
-      icon: Keyboard,
+      icon: KeyboardIcon,
       run: params.onOpenShortcutsAbout,
     },
   );
@@ -186,7 +189,7 @@ export function buildSystemPaletteItems(params: {
         title: t(nameKey),
         aliases: [id, translate(otherLocale, nameKey), ...(PRESET_SEARCH_ALIASES[id] ?? [])],
         keywords: 'theme preset appearance 主题 预设 外观 配色',
-        icon: appearance === 'dark' ? Moon : Sun,
+        icon: appearance === 'dark' ? MoonIcon : SunIcon,
         run: () => onSetThemePreset(id),
       });
     }
@@ -288,23 +291,6 @@ export function scoreMatch(query: string, item: PaletteItem): number {
   return bestInitialScore;
 }
 
-function renderHighlightedTitle(title: string, rawQuery: string): ReactNode {
-  const q = rawQuery.trim();
-  if (!q) return title;
-  const idx = title.toLowerCase().indexOf(q.toLowerCase());
-  if (idx === -1) return title;
-
-  return (
-    <>
-      {title.slice(0, idx)}
-      <mark className="rounded-xs bg-[var(--accent-soft)] px-0.5 text-[var(--accent-fg)]">
-        {title.slice(idx, idx + q.length)}
-      </mark>
-      {title.slice(idx + q.length)}
-    </>
-  );
-}
-
 export function CommandPalette(props: CommandPaletteProps) {
   if (!props.open) return null;
   return <CommandPaletteBody {...props} />;
@@ -331,6 +317,7 @@ function CommandPaletteBody({
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
+  const openPatrols = useAppStore((s) => s.openPatrols);
   const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
   const navigateToWorkspace = useAppStore((s) => s.navigateToWorkspace);
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
@@ -388,7 +375,7 @@ function CommandPaletteBody({
               keywords:
                 'jump next attention urgent blocked waiting input ready merge escalated unseen done 跳转 介入 阻塞 待输入 待合并 升级 未读 完成',
               shortcut: shortcutFor('jump_next_attention'),
-              icon: AlertTriangle,
+              icon: WarningIcon,
               run: () => {
                 jumpToNextAttentionItem();
               },
@@ -401,7 +388,7 @@ function CommandPaletteBody({
               subtitle: t('palette.viewPanesSubtitle'),
               keywords: 'live panes terminal shell view 实时终端 终端 视图',
               shortcut: shortcutFor('live_panes'),
-              icon: Terminal,
+              icon: TerminalIcon,
               run: () => setActiveView('panes'),
             } satisfies PaletteItem,
             {
@@ -411,7 +398,7 @@ function CommandPaletteBody({
               subtitle: t('palette.viewBoardSubtitle'),
               keywords: 'tasks board columns kanban 任务 看板 合并',
               shortcut: shortcutFor('kanban_board'),
-              icon: Kanban,
+              icon: BoardIcon,
               run: () => setActiveView('board'),
             } satisfies PaletteItem,
             {
@@ -421,8 +408,8 @@ function CommandPaletteBody({
               subtitle: t('palette.viewPatrolsSubtitle'),
               keywords: 'patrols triggers cron monitors 巡检 触发器 监控',
               shortcut: shortcutFor('patrols_view'),
-              icon: Radar,
-              run: () => setActiveView('patrols'),
+              icon: PatrolIcon,
+              run: () => openPatrols(),
             } satisfies PaletteItem,
           ]
         : []),
@@ -433,7 +420,7 @@ function CommandPaletteBody({
         subtitle: t('palette.viewSettingsSubtitle'),
         keywords: 'settings preferences config runtimes 设置 环境 配置',
         shortcut: shortcutFor('settings'),
-        icon: Settings,
+        icon: SettingsIcon,
         run: () => setActiveView('settings'),
       },
     ];
@@ -448,7 +435,7 @@ function CommandPaletteBody({
           subtitle: activeWorkspace.name,
           keywords: 'new task add ticket issue card 新建 任务',
           shortcut: shortcutFor('new_task'),
-          icon: Plus,
+          icon: AddIcon,
           run: () => onNewTask(),
         },
         {
@@ -458,7 +445,7 @@ function CommandPaletteBody({
           subtitle: activeWorkspace.name,
           keywords: 'new patrol add watchdog monitor trigger 新建 巡检 监控',
           shortcut: shortcutFor('new_patrol'),
-          icon: Plus,
+          icon: AddIcon,
           run: () => onNewPatrol(),
         },
       );
@@ -471,7 +458,7 @@ function CommandPaletteBody({
       subtitle: t('palette.newWorkspaceSubtitle'),
       keywords: 'create repo project workspace 新建 工作区 仓库',
       shortcut: shortcutFor('new_workspace'),
-      icon: Plus,
+      icon: AddIcon,
       run: () => setNewWorkspaceModalOpen(true),
     });
 
@@ -484,7 +471,7 @@ function CommandPaletteBody({
         subtitle: t('palette.toggleChangesDrawerSubtitle'),
         keywords: 'diff changes git merge gate companion drawer 变更 差异 伴读 合并',
         shortcut: shortcutFor('toggle_changes_drawer'),
-        icon: FileDiff,
+        icon: DiffIcon,
         run: () => toggleCompanionDrawer('changes'),
       });
       result.push({
@@ -494,7 +481,7 @@ function CommandPaletteBody({
         subtitle: t('palette.toggleFilesDrawerSubtitle'),
         keywords: 'file files explorer folder tree browse preview 文件 浏览 目录 预览 文件树 文件管理器',
         shortcut: shortcutFor('toggle_files_drawer'),
-        icon: FolderOpen,
+        icon: FolderOpenIcon,
         run: () => toggleCompanionDrawer('files'),
       });
       result.push({
@@ -504,7 +491,7 @@ function CommandPaletteBody({
         subtitle: t('palette.openCommitsDrawerSubtitle'),
         keywords: 'git commit commits history log diff sha 提交 提交记录 历史 日志 变更记录',
         shortcut: shortcutFor('open_commits_drawer'),
-        icon: GitCommitHorizontal,
+        icon: CommitIcon,
         run: () => openCompanionDrawer('commits'),
       });
       result.push({
@@ -514,7 +501,7 @@ function CommandPaletteBody({
         subtitle: t('palette.togglePaneZoomSubtitle'),
         keywords: 'zoom maximize focus compare split 放大 独享 聚焦 对照',
         shortcut: shortcutFor('toggle_pane_zoom'),
-        icon: Maximize2,
+        icon: ExpandIcon,
         run: () => {
           if (splitComparePaneId) {
             setSplitComparePaneId(null);
@@ -532,7 +519,7 @@ function CommandPaletteBody({
           title: t('palette.exitSplitCompare'),
           subtitle: t('palette.exitSplitCompareSubtitle'),
           keywords: 'exit split compare side by side 退出 并排 对照',
-          icon: Columns2,
+          icon: ColumnsIcon,
           run: () => setSplitComparePaneId(null),
         });
       }
@@ -546,7 +533,7 @@ function CommandPaletteBody({
         subtitle: t('palette.toggleSidebarSubtitle'),
         keywords: 'sidebar rail collapse expand workspaces agents 侧边栏 收起 展开',
         shortcut: shortcutFor('toggle_sidebar'),
-        icon: PanelLeft,
+        icon: SidebarIcon,
         run: () => toggleRailCollapsed(),
       },
       {
@@ -555,7 +542,7 @@ function CommandPaletteBody({
         title: t('palette.fontIncrease'),
         keywords: 'font size zoom terminal larger 字号 放大 终端',
         shortcut: `${modKey}=`,
-        icon: Type,
+        icon: FontIcon,
         run: () => adjustTerminalFontSize(1),
       },
       {
@@ -564,7 +551,7 @@ function CommandPaletteBody({
         title: t('palette.fontDecrease'),
         keywords: 'font size zoom terminal smaller 字号 缩小 终端',
         shortcut: `${modKey}-`,
-        icon: Type,
+        icon: FontIcon,
         run: () => adjustTerminalFontSize(-1),
       },
       {
@@ -573,7 +560,7 @@ function CommandPaletteBody({
         title: t('palette.fontReset'),
         keywords: 'font size reset default terminal 字号 重置 默认',
         shortcut: `${modKey}0`,
-        icon: Type,
+        icon: FontIcon,
         run: () => resetTerminalFontSize(),
       },
       {
@@ -582,7 +569,7 @@ function CommandPaletteBody({
         title: t('palette.uiFontIncrease'),
         keywords: 'increase interface font size larger app text zoom ui 放大界面字号 增大 字体',
         shortcut: shortcutFor('ui_font_increase'),
-        icon: Type,
+        icon: FontIcon,
         run: () => adjustUiFontSize(1),
       },
       {
@@ -591,7 +578,7 @@ function CommandPaletteBody({
         title: t('palette.uiFontDecrease'),
         keywords: 'decrease interface font size smaller app text zoom ui 缩小界面字号 减小 字体',
         shortcut: shortcutFor('ui_font_decrease'),
-        icon: Type,
+        icon: FontIcon,
         run: () => adjustUiFontSize(-1),
       },
       {
@@ -600,7 +587,7 @@ function CommandPaletteBody({
         title: t('palette.uiFontReset', { size: DEFAULT_UI_FONT_SIZE }),
         keywords: 'reset interface font size default app text ui 重置界面字号 恢复 默认 字体',
         shortcut: shortcutFor('ui_font_reset'),
-        icon: Type,
+        icon: FontIcon,
         run: () => resetUiFontSize(),
       },
     );
@@ -627,9 +614,10 @@ function CommandPaletteBody({
           title: pane.name,
           subtitle: `${roleLabel} · ${pane.adapterId} · ${statusLabel}${unseenSuffix}${tabSuffix}`,
           keywords: `jump pane ${pane.role} ${pane.name} ${pane.adapterId} ${pane.tab ?? ''} ${hasUnseenDone ? 'unseen done completed 未读 完成' : ''} focus terminal 跳转 终端`,
-          icon: Terminal,
+          icon: TerminalIcon,
           cliBrandId: pane.adapterId,
-          statusDotClass: hasUnseenDone ? 'bg-emerald-500 ring-2 ring-emerald-500/35' : statusMeta.dotClass,
+          // 有没看过的完成结果时显示成 ok
+          statusGlyph: hasUnseenDone ? { shape: 'done', tone: 'ok' } : paneStatusGlyph(status),
           run: () => jumpToPane(pane.id),
         });
       }
@@ -672,8 +660,8 @@ function CommandPaletteBody({
           subtitle: subtitleParts.join(' · '),
           aliases,
           keywords: `task ${task.status} ${task.priority} ${task.labels.join(' ')} ${task.branchName ?? ''} 任务 看板`,
-          icon: Kanban,
-          statusDotClass: TASK_STATUS_DOT[task.status] ?? TASK_STATUS_DOT.inbox,
+          icon: BoardIcon,
+          statusGlyph: taskStatusGlyph(task.status),
           searchOnly: !showInDefault,
           run: () => {
             requestSettingsNavigation(() => {
@@ -699,8 +687,8 @@ function CommandPaletteBody({
             title: t('palette.startPane', { name: pane.name }),
             subtitle: `${pane.adapterId} (${roleLabel})`,
             keywords: `start pane ${pane.role} ${pane.name} launch boot 启动 终端`,
-            icon: Play,
-            statusDotClass: statusMeta.dotClass,
+            icon: PlayIcon,
+            statusGlyph: paneStatusGlyph(status),
             run: () => void paneAction(pane.id, 'start'),
           });
         } else {
@@ -710,8 +698,8 @@ function CommandPaletteBody({
             title: t('palette.stopPane', { name: pane.name }),
             subtitle: `${pane.adapterId} (${roleLabel})`,
             keywords: `stop pane ${pane.role} ${pane.name} halt kill 停止 终端`,
-            icon: Square,
-            statusDotClass: statusMeta.dotClass,
+            icon: StopIcon,
+            statusGlyph: paneStatusGlyph(status),
             run: () => void paneAction(pane.id, 'stop'),
           });
         }
@@ -722,8 +710,8 @@ function CommandPaletteBody({
           title: t('palette.restartPane', { name: pane.name }),
           subtitle: `${pane.adapterId} (${roleLabel})`,
           keywords: `restart pane ${pane.role} ${pane.name} reboot reload 重启 终端`,
-          icon: RotateCw,
-          statusDotClass: statusMeta.dotClass,
+          icon: RetryIcon,
+          statusGlyph: paneStatusGlyph(status),
           run: () => void paneAction(pane.id, 'restart'),
         });
       }
@@ -751,9 +739,9 @@ function CommandPaletteBody({
             status: statusLabel,
           }),
           keywords: `jump pane agent ${ws.name} ${pane.role} ${pane.name} ${pane.adapterId} 跳转 跨工作区 终端`,
-          icon: Terminal,
+          icon: TerminalIcon,
           cliBrandId: pane.adapterId,
-          statusDotClass: statusMeta.dotClass,
+          statusGlyph: paneStatusGlyph(status),
           run: () => void jumpToWorkspacePane(ws.id, pane.id),
         });
       }
@@ -769,8 +757,8 @@ function CommandPaletteBody({
         subtitle: isCurrent ? t('palette.currentWorkspace', { path: ws.repoPath }) : ws.repoPath,
         keywords: `switch workspace repo project ${ws.defaultBranch} 切换 工作区 仓库`,
         shortcut: idx < 9 ? `Alt+${idx + 1}` : undefined,
-        icon: FolderGit2,
-        statusDotClass: isCurrent ? 'bg-[var(--accent)]' : undefined,
+        // 当前工作区由副标题「当前 · 路径」标出；圆点位只给状态用
+        icon: RepositoryIcon,
         run: () => void navigateToWorkspace(ws.id, () => setActiveView('panes')),
       });
     });
@@ -781,7 +769,7 @@ function CommandPaletteBody({
       title: t('palette.manageWorkspaces'),
       subtitle: t('palette.manageWorkspacesSubtitle'),
       keywords: 'manage workspaces repos projects rename delete 管理 工作区 仓库 项目',
-      icon: SlidersHorizontal,
+      icon: OptionsIcon,
       run: () => {
         openSettingsTab('workspaces');
       },
@@ -822,6 +810,7 @@ function CommandPaletteBody({
     setActiveView,
     setSelectedTaskId,
     openSettingsTab,
+    openPatrols,
     requestSettingsNavigation,
     navigateToWorkspace,
     refreshActiveWorkspace,
@@ -889,81 +878,62 @@ function CommandPaletteBody({
   };
 
   return (
+    // 有意的例外：命令面板不用 Dialog，直接用 ModalShell 自己排面板。Dialog 在视口里垂直居中，
+    // 命令面板要贴在上方，结果随输入变多变少时输入框的位置不跳；它也没有标题栏和底栏，顶部就是搜索框
     <ModalShell
       open={open}
       onClose={onClose}
       initialFocusRef={inputRef}
       testId="command-palette"
       ariaLabel={t('palette.title')}
-      backdropClassName="z-50 flex items-start justify-center bg-black/50 px-3 pt-[10vh] backdrop-blur-xs sm:px-4"
-      panelClassName="flex max-h-[76vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
+      backdropClassName="z-[var(--z-overlay)] flex items-start justify-center bg-[var(--scrim)] px-3 pt-[10vh] backdrop-blur-xs sm:px-4"
+      panelClassName="flex max-h-[76vh] w-full max-w-xl flex-col overflow-hidden rounded-xl bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-pop)] forced-colors:border forced-colors:border-[CanvasText]"
     >
-      {/* Search Input */}
-      <div className="flex shrink-0 items-center gap-2.5 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-        <Search className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-        <input
-          ref={inputRef}
-          type="text"
-          role="combobox"
-          data-testid="command-palette-input"
-          aria-label={t('palette.title')}
-          aria-autocomplete="list"
-          aria-haspopup="listbox"
-          aria-expanded={open}
-          aria-controls={listboxId}
-          aria-activedescendant={activeOptionId}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onCompositionStart={() => {
-            imeComposingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            imeComposingRef.current = false;
-          }}
-          onKeyDown={(e) => {
-            if (imeComposingRef.current || isImeComposingEvent(e.nativeEvent)) return;
-            if (e.key === 'ArrowDown') {
-              e.preventDefault();
-              if (filtered.length > 0) {
-                setSelectedIndex((idx) => (Math.min(Math.max(idx, 0), filtered.length - 1) + 1) % filtered.length);
-              }
-            } else if (e.key === 'ArrowUp') {
-              e.preventDefault();
-              if (filtered.length > 0) {
-                setSelectedIndex(
-                  (idx) =>
-                    (Math.min(Math.max(idx, 0), filtered.length - 1) - 1 + filtered.length) %
-                    filtered.length,
-                );
-              }
-            } else if (e.key === 'Enter') {
-              e.preventDefault();
-              if (activeIndex >= 0) {
-                executeItem(filtered[activeIndex]);
-              }
+      <SearchInput
+        ref={inputRef}
+        variant="popover"
+        role="combobox"
+        data-testid="command-palette-input"
+        aria-label={t('palette.title')}
+        aria-autocomplete="list"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={listboxId}
+        aria-activedescendant={activeOptionId}
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        onCompositionStart={() => {
+          imeComposingRef.current = true;
+        }}
+        onCompositionEnd={() => {
+          imeComposingRef.current = false;
+        }}
+        onKeyDown={(e) => {
+          if (imeComposingRef.current || isImeComposingEvent(e.nativeEvent)) return;
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (filtered.length > 0) {
+              setSelectedIndex((idx) => (Math.min(Math.max(idx, 0), filtered.length - 1) + 1) % filtered.length);
             }
-          }}
-          placeholder={t('palette.placeholder')}
-          className="min-w-0 flex-1 bg-transparent text-[0.8125rem] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none"
-        />
-        {query && (
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              setQuery('');
-              inputRef.current?.focus();
-            }}
-            className="focus-ring rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-            aria-label={t('palette.clearSearch')}
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        )}
-        <kbd className="font-mono-code hidden rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)] sm:inline-block">
-          Esc
-        </kbd>
-      </div>
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (filtered.length > 0) {
+              setSelectedIndex(
+                (idx) =>
+                  (Math.min(Math.max(idx, 0), filtered.length - 1) - 1 + filtered.length) %
+                  filtered.length,
+              );
+            }
+          } else if (e.key === 'Enter') {
+            e.preventDefault();
+            if (activeIndex >= 0) {
+              executeItem(filtered[activeIndex]);
+            }
+          }
+        }}
+        placeholder={t('palette.placeholder')}
+        className="shrink-0"
+      />
 
         <div
           ref={listRef}
@@ -973,9 +943,7 @@ function CommandPaletteBody({
           className="min-h-0 flex-1 overflow-y-auto p-1.5"
         >
           {filtered.length === 0 ? (
-            <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
-              {t('palette.noMatches', { query })}
-            </div>
+            <EmptyState kind="no-results" title={t('palette.noMatches', { query })} className="px-4" />
           ) : (
             filtered.map((item, idx) => {
               const Icon = item.icon;
@@ -986,97 +954,67 @@ function CommandPaletteBody({
               return (
                 <div key={item.id} role="presentation">
                   {showCategory && (
-                    <div
-                      role="presentation"
-                      className={`px-2.5 pb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-muted)] ${
-                        idx === 0 ? 'pt-1' : 'pt-2.5'
-                      }`}
-                    >
+                    <SectionLabel as="div" role="presentation" className={`px-2 pb-1 ${idx === 0 ? 'pt-1' : 'pt-3'}`}>
                       {item.category}
-                    </div>
+                    </SectionLabel>
                   )}
-                  <button
-                    type="button"
+                  <ListRow
                     id={`${listboxId}-option-${idx}`}
                     role="option"
-                    aria-selected={isSelected}
+                    selected={isSelected}
                     tabIndex={-1}
                     data-palette-index={idx}
                     data-testid={`command-item-${item.id}`}
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => executeItem(item)}
-                    className={`focus-ring-inset relative flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1 text-left transition ${
-                      isSelected
-                        ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70'
-                    }`}
+                    className="justify-between"
                   >
-                    {isSelected && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r-full bg-[var(--accent-fg)]"
-                      />
-                    )}
                     <div className="flex min-w-0 flex-1 items-center gap-2">
                       {item.cliBrandId ? (
                         <CliBrandIcon id={item.cliBrandId} size="sm" />
                       ) : (
                         <Icon
-                          className={`h-3.5 w-3.5 shrink-0 ${
+                          aria-hidden="true"
+                          className={`size-3.5 shrink-0 ${
                             isSelected ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
                           }`}
                         />
                       )}
-                      {item.statusDotClass && (
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.statusDotClass}`}
-                        />
-                      )}
+                      {item.statusGlyph && <StatusGlyph {...item.statusGlyph} size="sm" />}
                       <div className="flex min-w-0 items-baseline overflow-hidden">
-                        <span className="max-w-full shrink-0 text-[0.78125rem] font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">
-                          {renderHighlightedTitle(item.title, query)}
+                        {/* 查找结果的文字固定常规字重，不随选中加粗：选中行里的命中也分得出来，上下移动时文字不跳 */}
+                        <span className="min-w-0 shrink truncate font-normal text-[var(--text-primary)]">
+                          <HighlightMatch text={item.title} query={query} />
                         </span>
                         {item.subtitle && (
-                          <span className="ml-2 min-w-0 truncate text-[0.6875rem] text-[var(--text-faint)]">
+                          <span className="ml-2 min-w-0 truncate text-12 font-normal text-[var(--text-faint)]">
                             {item.subtitle}
                           </span>
                         )}
                       </div>
                     </div>
-                    {item.shortcut && (
-                      <kbd className="font-mono-code shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)]">
-                        {item.shortcut}
-                      </kbd>
-                    )}
-                  </button>
+                    {item.shortcut && <Kbd>{item.shortcut}</Kbd>}
+                  </ListRow>
                 </div>
               );
             })
           )}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3.5 py-1.5 text-[0.625rem] text-[var(--text-muted)]">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3 py-1.5 text-12 text-[var(--text-muted)]">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="inline-flex items-center gap-1">
-              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
-                ↑
-              </kbd>
-              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
-                ↓
-              </kbd>
+              <Kbd>↑</Kbd>
+              <Kbd>↓</Kbd>
               <span>{t('palette.footerNavigate')}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
-                ↵
-              </kbd>
+              <Kbd>↵</Kbd>
               <span>{t('palette.footerSelect')}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className="font-mono-code inline-flex items-center justify-center rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[0.625rem] leading-none text-[var(--text-secondary)]">
-                Esc
-              </kbd>
+              <Kbd>Esc</Kbd>
               <span>{t('common.close')}</span>
             </span>
           </div>
@@ -1085,7 +1023,7 @@ function CommandPaletteBody({
             aria-live="polite"
             aria-atomic="true"
             data-testid="command-palette-status"
-            className="font-mono-code tabular-nums"
+            className="tabular-nums"
           >
             {t('palette.commandCount', { count: filtered.length })}
             {filtered.length === 0 && query.trim() && (
