@@ -792,6 +792,35 @@ describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
       expect(await run()).toMatchObject({ outcome: 'triggered' });
       expect((await patch({ diffMode: 'snapshot' })).status).toBe(200);
       expect(seenRows()).toEqual([]);
+
+      payload = '  #21 Existing  \r\n \t\r\n#22 Existing\n';
+      expect(await run()).toMatchObject({ outcome: 'triggered' });
+      expect(await run()).toMatchObject({ outcome: 'quiet', outputSnippet: payload.trim() });
+      expect((await patch({ diffMode: 'new_lines' })).status).toBe(200);
+      expect(seenRows()).toHaveLength(2);
+      expect(await run()).toMatchObject({ outcome: 'quiet' });
+      payload = '#22 Existing\n#23 New';
+      expect(await run()).toMatchObject({ outcome: 'triggered', outputSnippet: '#23 New' });
+
+      for (const [nextOutput, sourcePatch] of [
+        [`#24 Truncated snapshot\n${'x'.repeat(1000)}`, {}],
+        ['#25 Different source', { url: `${endpoint}?state=closed` }],
+      ] as const) {
+        expect((await patch({ diffMode: 'snapshot' })).status).toBe(200);
+        payload = nextOutput;
+        expect(await run()).toMatchObject({ outcome: 'triggered' });
+        expect((await patch({ diffMode: 'new_lines', ...sourcePatch })).status).toBe(200);
+        expect(seenRows()).toEqual([]);
+        expect(await run()).toMatchObject({ outcome: 'triggered', outputSnippet: expect.stringContaining(nextOutput.split('\n')[0]) });
+      }
+
+      expect((await patch({ diffMode: 'snapshot' })).status).toBe(200);
+      payload = '#26 Before a source edit';
+      expect(await run()).toMatchObject({ outcome: 'triggered' });
+      expect((await patch({ url: endpoint })).status).toBe(200);
+      expect((await patch({ diffMode: 'new_lines' })).status).toBe(200);
+      expect(seenRows()).toEqual([]);
+      expect(await run()).toMatchObject({ outcome: 'triggered', outputSnippet: payload });
     } finally {
       const closed = once(source, 'close');
       source.close();
