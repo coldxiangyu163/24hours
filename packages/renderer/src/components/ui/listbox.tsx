@@ -55,9 +55,9 @@ export interface SelectProps<T extends string = string> {
 }
 
 // 与 Input 同高同圆角；它是点击控件，焦点用外扩的 .focus-ring；aria-invalid 时叠一圈 danger 描边。
-// 显示方式、手形指针与过渡在 index.css 的 .ui-select-trigger（组件层），页面的 hidden 这类能覆盖
+// 显示方式、最小宽度、手形指针与过渡在 index.css 的 .ui-select-trigger（组件层），页面的 hidden、min-w-* 这类能覆盖
 const TRIGGER =
-  'ui-select-trigger focus-ring min-w-0 items-center gap-2 bg-[var(--bg-surface)] text-left text-13 text-[var(--text-primary)] shadow-[var(--shadow-control)] enabled:hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-inset aria-[invalid=true]:ring-[var(--danger-border)] pointer-coarse:min-h-11 forced-colors:border forced-colors:border-[ButtonText] [&_svg]:size-3.5 [&_svg]:shrink-0';
+  'ui-select-trigger focus-ring items-center gap-2 bg-[var(--bg-surface)] text-left text-13 text-[var(--text-primary)] shadow-[var(--shadow-control)] enabled:hover:bg-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-inset aria-[invalid=true]:ring-[var(--danger-border)] pointer-coarse:min-h-11 forced-colors:border forced-colors:border-[ButtonText] [&_svg]:size-3.5 [&_svg]:shrink-0';
 const TRIGGER_SIZE: Record<SelectSize, string> = {
   md: 'h-7 rounded-md px-2.5',
   lg: 'h-8 rounded-lg px-3',

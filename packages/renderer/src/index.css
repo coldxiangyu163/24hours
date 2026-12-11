@@ -590,6 +590,8 @@ body,
 
   .ui-list-row {
     display: flex;
+    width: 100%;
+    min-width: 0;
     cursor: pointer;
     transition-property: color, background-color;
     transition-timing-function: var(--ease);
@@ -598,6 +600,7 @@ body,
 
   .ui-select-trigger {
     display: inline-flex;
+    min-width: 0;
     cursor: pointer;
     transition-property: background-color, box-shadow;
     transition-timing-function: var(--ease);
@@ -612,10 +615,25 @@ body,
     display: inline-flex;
   }
 
+  /* 步进器、带文字的复选框、分段托盘按内容宽：放进纵向弹性布局（Field）时不被拉宽；托盘最宽不超过父级，放不下时横向滚动 */
+  .ui-stepper,
+  .ui-choice,
+  .ui-segmented {
+    width: fit-content;
+  }
+
+  .ui-segmented {
+    max-width: 100%;
+  }
+
   /* 下划线页签、弹层顶部的搜索框占满一行 */
   .ui-segmented[data-variant='underline'],
   .ui-input-group[data-variant='popover'] {
     display: flex;
+  }
+
+  .ui-segmented[data-variant='underline'] {
+    width: auto;
   }
 
   .ui-switch {

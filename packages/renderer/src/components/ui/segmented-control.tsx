@@ -58,11 +58,11 @@ export interface SegmentedControlProps<T extends string = string> {
   className?: string;
 }
 
-// 托盘：--bg-tray 底、无边框、内边距 2、圆角 8；w-fit 让它放进纵向弹性布局（Field）时不被拉宽。
+// 托盘：--bg-tray 底、无边框、内边距 2、圆角 8；按内容宽，放进纵向弹性布局（Field）时不被拉宽。
 // 最宽不超过父级，放不下时横向滚动，滚动条隐藏（托盘只有 28 高，滚动条会压住选项）。
-// 根元素的显示方式在 index.css 的 .ui-segmented（组件层），页面的 hidden 这类能覆盖
+// 根元素的显示方式与宽度在 index.css 的 .ui-segmented（组件层），页面的 hidden、w-* 这类能覆盖
 const TRAY =
-  'ui-segmented w-fit max-w-full shrink-0 items-center gap-0.5 overflow-x-auto overscroll-x-contain rounded-lg bg-[var(--bg-tray)] p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
+  'ui-segmented shrink-0 items-center gap-0.5 overflow-x-auto overscroll-x-contain rounded-lg bg-[var(--bg-tray)] p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
 const TRAY_SIZE: Record<SegmentedControlSize, { track: string; item: string }> = {
   md: { track: 'h-7', item: 'h-6 gap-1 px-2 text-12 [&_svg]:size-3' },
   lg: { track: 'h-8', item: 'h-7 gap-1.5 px-3 text-13 [&_svg]:size-3.5' },

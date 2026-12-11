@@ -2998,7 +2998,7 @@ export function TerminalView({
               }}
               placeholder={t('panes.terminal.searchPlaceholder')}
               aria-label={t('panes.terminal.searchPlaceholder')}
-              className="min-w-0 flex-1"
+              className="flex-1"
             />
           </div>
 

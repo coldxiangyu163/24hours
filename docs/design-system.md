@@ -40,7 +40,7 @@
 | 文案 | `src/i18n/` | 中英双语，键由类型保证对齐 |
 | 页面 | `src/components/` 下各目录 | 数据、行为与版面；只写摆放（间距、布局、宽度、显隐） |
 | 规范页 | `design/index.html`、`src/design/` | 只组合正式组件，不写组件样式 |
-| 守护 | `test/design-system.test.ts` | 扫描 `src/`，拦下页面手写的按钮配方、对 `Button` 外观的覆盖、去掉焦点外框、全局层的数字 z 值、Tailwind 调色板状态色、任意字号和原生 `select` |
+| 守护 | `test/design-system.test.ts` | 扫描 `src/`，拦下页面手写的按钮配方、对 `Button` 外观的覆盖、和组件根元素同属性的摆放类、去掉焦点外框、全局层的数字 z 值、Tailwind 调色板状态色、任意字号和原生 `select` |
 
 不为局部的视觉差异另写一个控件，先改共享组件。
 
@@ -165,7 +165,7 @@
 
 组件都在 `packages/renderer/src/components/ui/`（弹窗外壳、抽屉外壳与浮层栈在 `common/`）。页面只选属性，`className` 只用来摆放。各组件输出 `data-*` 属性，测试按它们和角色、名称断言，不绑定 Tailwind 类名；`data-state` 统一取值：选中类 `checked` / `unchecked`（复选框另有 `indeterminate`），弹层类 `open` / `closed`，搜索框 `filled` / `empty`。所有 `size` 默认 `md`。
 
-接受 `className` 的组件，根元素的显示方式、手形指针和过渡不写成工具类，写在 `index.css` 的组件层（`@layer components`）：`.ui-button`、`.ui-badge`、`.ui-kbd`、`.ui-card-interactive`、`.ui-list-row`、`.ui-select-trigger`、`.ui-segmented`、`.ui-stepper`、`.ui-choice`、`.ui-switch`、`.ui-input-group`、`.ui-spinner`、`.ui-status-dot`。页面传的 `hidden md:flex`、`cursor-grab`、`transition-[…]` 属于工具层，排在组件层之后，总能覆盖它们；如果两边都是工具类，同一属性谁生效取决于 Tailwind 的排序（`inline-flex` 排在 `hidden` 之后，会盖掉它），不由页面决定。
+接受 `className` 的组件，根元素上页面可能要改的属性（显示方式、宽度与最小最大宽度、手形指针、过渡）不写成工具类，写在 `index.css` 的组件层（`@layer components`）：`.ui-button`、`.ui-badge`、`.ui-kbd`、`.ui-card-interactive`、`.ui-list-row`、`.ui-select-trigger`、`.ui-segmented`、`.ui-stepper`、`.ui-choice`、`.ui-switch`、`.ui-input-group`、`.ui-spinner`、`.ui-status-dot`。页面传的 `hidden md:flex`、`w-auto`、`cursor-grab`、`transition-[…]` 属于工具层，排在组件层之后，总能覆盖它们；如果两边都是工具类，同一属性谁生效取决于 Tailwind 的排序（`inline-flex` 排在 `hidden` 之后、`w-full` 排在 `w-auto` 之后，会盖掉页面的写法），不由页面决定。守护测试逐个取组件根元素的工具类，页面传了同属性的无前缀类就失败；高度这类由 `size` 决定的属性，改用组件的属性。
 
 ### 按钮
 
@@ -507,5 +507,6 @@
 - **2026-12-11 全局入口的守卫合成一条**：原来快捷键和点击入口各有一套判断。变更抽屉迁进 `DrawerShell` 后，「有可见抽屉就挡」把 Ctrl+Shift+D / E 也挡住了，于是快捷键一度改成只看未保存修改，任务详情抽屉开着时快捷键能新建任务、命令面板却不能。根因是两类抽屉对全局入口的意义不同：任务详情是检视抽屉，原作者有意让它挡住新建和切换；变更、文件是工作台的伴随面板，宽屏停靠时本来就不挡。给 `DrawerShell` 加 `companion`，所有入口改走 `isGlobalEntryBlocked` 一个函数。
 - **2026-12-11 组合式选择器的键盘**：字体、模型、CLI 选择器改用 `useListboxNavigation` 后，可输入的框里 Home、End 被拿去跳列表首尾，列表为空时打不开，CLI 只能按 id 首字母跳。合并成 `editable`（替掉 `typeahead`、`selectOnSpace` 两个开关）、`openWhenEmpty` 和 `keywords` 三个选项。
 - **2026-12-11 组件根元素的显示方式放进组件层**：`hidden` 和 `inline-flex` 都是工具类时，谁生效取决于 Tailwind 的排序，页面写 `hidden` 盖不掉组件的 `inline-flex`。`Button`、`Badge`、`Kbd`、卡片之后，把列表行、下拉触发键、分段托盘、步进器、复选标签、开关、输入框外层、转圈、状态点的根元素也挪进 `@layer components`。
+- **2026-12-11 宽度也放进组件层**：侧栏的主题按钮用 `listRowClass` 加 `w-auto`，列表行自带的 `w-full` 在样式表里排在后面，按钮占满一行，把「设置」挤成竖排。宽度和显示方式一样是页面摆放的属性，列表行、下拉触发键、分段托盘、步进器、复选标签根元素上的宽度、最小宽度挪进组件层；守护测试改成逐个比对组件根元素的工具类，同类冲突直接失败。
 - **2026-12-11 顶栏页签的滚动条**：main 上顶栏页签条放不下时露出 4px 细滚动条，由 `index.css` 针对 `top-pane-pills` 单独配色。页签条改成分段托盘后，托盘统一隐藏滚动条、滚轮转横向，那组单独的规则在 Chromium 里不起作用、在 Firefox 里又会露出来，删掉，由组件统一处理（D30）。
 - **ULegal 做法里没有采用的部分**：不去掉 Tailwind、不用文件内 CSS 字符串写组件（24hours 的 11 套主题都建立在 Tailwind 加 CSS 变量上，重写代价大、收益小）；不引入 AffectUI 源码，也就不需要导入脚本、来源锁和颜色桥接；弹窗继续用自己的 `ModalShell`，不引入 Radix。

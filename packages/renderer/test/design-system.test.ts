@@ -3,7 +3,18 @@ import { join, relative, sep } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { Button, buttonClass } from '../src/components/ui/button';
+import { Badge, badgeClass, StatusDot } from '../src/components/ui/badge';
+import { Button, buttonClass, type ButtonSize, type ButtonVariant } from '../src/components/ui/button';
+import { Card, cardClass } from '../src/components/ui/card';
+import { Checkbox, Radio } from '../src/components/ui/checkbox';
+import { Input, SearchInput } from '../src/components/ui/input';
+import { Kbd } from '../src/components/ui/kbd';
+import { ListRow, listRowClass } from '../src/components/ui/list-row';
+import { Select, selectTriggerClass } from '../src/components/ui/listbox';
+import { SegmentedControl } from '../src/components/ui/segmented-control';
+import { Spinner } from '../src/components/ui/spinner';
+import { Stepper } from '../src/components/ui/stepper';
+import { ToggleButton } from '../src/components/ui/toggle-button';
 
 // 守护 docs/design-system.md 的契约：页面不手写按钮配方，Button 的 className 只用来摆放；
 // 颜色、层级、字号、焦点只用令牌和共用组件。
@@ -176,6 +187,120 @@ describe('设计规范守护（docs/design-system.md「令牌」「焦点」「�
       .filter(({ path }) => !startsWithAny(path, OWNERS))
       .flatMap(({ path, source }) => openingTags(source, 'select').map(({ line }) => `${path}:${line}`));
     expect(violations).toEqual([]);
+  });
+});
+
+// 页面的 className 和组件根元素的工具类同属一个属性时，谁生效取决于 Tailwind 的排序，不由页面决定
+// （w-full 排在 w-auto 之后，inline-flex 排在 hidden 之后）。这类属性要放进 index.css 的组件层，页面才能覆盖。
+const PLACEMENT_GROUPS: readonly [string, RegExp][] = [
+  ['display', /^(?:hidden|flex|inline-flex|block|inline-block|grid|inline-grid|contents|inline|table)$/],
+  ['width', /^(?:w|size)-/],
+  ['height', /^(?:h|size)-/],
+  ['min-width', /^min-w-/],
+  ['max-width', /^max-w-/],
+  ['cursor', /^cursor-/],
+  ['transition', /^(?:transition|duration-|ease-)/],
+  ['flex-shrink', /^shrink(?:-|$)/],
+  ['flex-grow', /^grow(?:-|$)/],
+];
+const placementGroups = (token: string) =>
+  PLACEMENT_GROUPS.filter(([, pattern]) => pattern.test(token)).map(([name]) => name);
+// 只比较不带变体前缀的类：带 sm:、hover: 这类前缀的排在后面，总能覆盖
+const unprefixed = (tokens: string[]) => tokens.filter((token) => !token.includes(':') && !token.startsWith('!'));
+
+const rootClass = (html: string) => (html.match(/class="([^"]*)"/)?.[1] ?? '').split(/\s+/).filter(Boolean);
+const BUTTON_VARIANTS: ButtonVariant[] = ['tinted', 'secondary', 'danger'];
+const BUTTON_SIZES: ButtonSize[] = ['sm', 'md', 'lg'];
+const noop = () => undefined;
+
+/**
+ * 各组件根元素自己写的工具类（各档尺寸、状态合在一起）。
+ * 只放图标的按钮用 size-* 定成方形，页面本来就不改它的宽高（见上面的按钮守护），所以不算进来。
+ */
+const COMPONENT_ROOTS: Record<string, string[]> = {
+  Button: BUTTON_VARIANTS.flatMap((variant) => BUTTON_SIZES.map((size) => buttonClass({ variant, size })))
+    .join(' ')
+    .split(' '),
+  ListRow: [listRowClass(), listRowClass({ density: 'compact', multiline: true, selected: true })].join(' ').split(' '),
+  Badge: [badgeClass(), badgeClass({ interactive: true })].join(' ').split(' '),
+  Card: [cardClass(), cardClass({ density: 'compact', padding: 'none', interactive: true, selected: true, divided: true, tone: 'ok' })]
+    .join(' ')
+    .split(' '),
+  Select: [selectTriggerClass(), selectTriggerClass({ size: 'lg' })].join(' ').split(' '),
+  ToggleButton: rootClass(renderToStaticMarkup(createElement(ToggleButton, { pressed: true }, 'Wrap'))),
+  Input: rootClass(renderToStaticMarkup(createElement(Input, { 'aria-label': 'Name' }))),
+  SearchInput: rootClass(renderToStaticMarkup(createElement(SearchInput, { 'aria-label': 'Search' }))),
+  Stepper: rootClass(renderToStaticMarkup(createElement(Stepper, { value: 1, onChange: noop, min: 0, max: 3, 'aria-label': 'Count' }))),
+  Checkbox: rootClass(renderToStaticMarkup(createElement(Checkbox, null, 'Agree'))),
+  Radio: rootClass(renderToStaticMarkup(createElement(Radio, null, 'One'))),
+  SegmentedControl: rootClass(
+    renderToStaticMarkup(createElement(SegmentedControl<'a'>, { value: 'a', onChange: noop, options: [{ value: 'a', label: 'A' }], 'aria-label': 'Mode' })),
+  ),
+  StatusDot: rootClass(renderToStaticMarkup(createElement(StatusDot, { tone: 'ok', pulse: true }))),
+  Spinner: rootClass(renderToStaticMarkup(createElement(Spinner))),
+  Kbd: rootClass(renderToStaticMarkup(createElement(Kbd, null, 'K'))),
+};
+// 同一套外观的另一个写法：类名函数和 CopyButton
+const ALIASES: Record<string, string> = {
+  listRowClass: 'ListRow',
+  buttonClass: 'Button',
+  CopyButton: 'Button',
+  badgeClass: 'Badge',
+  cardClass: 'Card',
+  selectTriggerClass: 'Select',
+};
+
+/** 类名函数第二个参数（摆放类）里的类名。 */
+function helperCalls(source: string, helper: string): { line: number; tokens: string[] }[] {
+  const calls: { line: number; tokens: string[] }[] = [];
+  const re = new RegExp(`\\b${helper}\\(`, 'g');
+  for (let match = re.exec(source); match; match = re.exec(source)) {
+    let depth = 0;
+    let comma = -1;
+    let end = match.index + match[0].length;
+    for (; end < source.length; end += 1) {
+      const char = source[end];
+      if ('([{'.includes(char!)) depth += 1;
+      if (')]}'.includes(char!)) {
+        if (depth === 0) break;
+        depth -= 1;
+      }
+      if (char === ',' && depth === 0 && comma === -1) comma = end;
+    }
+    if (comma === -1) continue;
+    const tokens = source
+      .slice(comma + 1, end)
+      .split(/[\s'"`{},]+|\$(?=\{)/)
+      .filter((token) => /^[!\w@-][\w:@!\-[\]()/.%#&>*=~+]*$/.test(token));
+    calls.push({ line: source.slice(0, match.index).split('\n').length, tokens });
+  }
+  return calls;
+}
+
+describe('设计规范守护（docs/design-system.md「组件契约」：页面的摆放类能覆盖组件）', () => {
+  it('组件根元素的显示方式、宽高、指针、过渡、伸缩不写成工具类，页面传的同属性类才能生效', () => {
+    const rootGroups = Object.fromEntries(
+      Object.entries(COMPONENT_ROOTS).map(([name, tokens]) => [name, new Set(unprefixed(tokens).flatMap(placementGroups))]),
+    );
+    for (const [name, tokens] of Object.entries(COMPONENT_ROOTS)) expect(tokens.length, `${name} 的根元素类名`).toBeGreaterThan(0);
+    const violations: string[] = [];
+    for (const { path, source } of files) {
+      if (startsWithAny(path, OWNERS)) continue;
+      const uses = [
+        ...Object.keys(COMPONENT_ROOTS).concat('CopyButton').flatMap((tag) =>
+          openingTags(source, tag).map(({ line, attrs }) => ({ name: ALIASES[tag] ?? tag, line, tokens: classTokens(attrs) })),
+        ),
+        ...Object.keys(ALIASES)
+          .filter((helper) => /^[a-z]/.test(helper))
+          .flatMap((helper) => helperCalls(source, helper).map((call) => ({ name: ALIASES[helper]!, ...call }))),
+      ];
+      for (const { name, line, tokens } of uses) {
+        const groups = rootGroups[name]!;
+        const hits = unprefixed(tokens).filter((token) => placementGroups(token).some((group) => groups.has(group)));
+        if (hits.length > 0) violations.push(`${path}:${line} <${name}> ${hits.join(' ')}`);
+      }
+    }
+    expect(violations, '把组件根元素上的这一属性挪进 index.css 的组件层，或改用组件的 size 这类属性').toEqual([]);
   });
 });
 
