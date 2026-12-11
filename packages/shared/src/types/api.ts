@@ -1,4 +1,4 @@
-import type { ExternalPrMergeStrategy } from '../externalPr.js';
+import type { ExternalPrMergeStrategy, ExternalPrRemoteCompletion } from '../externalPr.js';
 import type {
   AdapterId,
   AgentLanguage,
@@ -107,6 +107,8 @@ export const API_ROUTES = {
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}`,
   taskExternalPrAction: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/external-pr-action`,
+  taskExternalPrSync: (workspaceId: string, taskId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/external-pr-sync`,
   taskTransfer: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/transfer`,
   taskHandoff: (workspaceId: string, taskId: string) =>
@@ -755,6 +757,10 @@ export interface ScheduleExternalPrReviewResponse {
   task: Task;
   action: 'created' | 'existing' | 'reopened';
   handoff?: HandoffEvent;
+}
+
+export interface SyncExternalPrStatusResponse extends TaskResponse {
+  state: 'OPEN' | ExternalPrRemoteCompletion['state'];
 }
 
 export type ExternalPrActionRequest =

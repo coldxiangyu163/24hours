@@ -52,6 +52,7 @@ import {
   type SendWorkspaceDigestRequest,
   type SendWorkspaceDigestResponse,
   type SquadTemplate,
+  type SyncExternalPrStatusResponse,
   type TaskAttachment,
   type TaskAttachmentSource,
   type TaskDetailResponse,
@@ -558,6 +559,10 @@ export class DaemonApiClient {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  }
+
+  syncExternalPrStatus(workspaceId: string, taskId: string): Promise<SyncExternalPrStatusResponse> {
+    return this.request<SyncExternalPrStatusResponse>(API_ROUTES.taskExternalPrSync(workspaceId, taskId), { method: 'POST' });
   }
 
   getTaskDetail(workspaceId: string, taskId: string): Promise<TaskDetailResponse> {

@@ -314,6 +314,12 @@ export async function handleWorkspaceTasksRoutes(
       sendJson(res, 200, { preview }, corsHeaders);
       return true;
     }
+    if (action === 'external-pr-sync' && method === 'POST') {
+      const result = await ctx.orchestrator.syncExternalPrStatus(workspaceId, taskId);
+      sendJson(res, 200, result, corsHeaders);
+      return true;
+    }
+
     if ((action === 'export-pr' || action === 'external-pr-action') && method === 'POST') {
       // Managed panes, including Advisor, cannot write to a GitHub remote.
       const hasPaneHeader = req.headers['x-pane-id'] !== undefined || req.headers['x-hook-token'] !== undefined;

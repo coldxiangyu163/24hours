@@ -9,6 +9,7 @@ import {
   type MergePreview,
   type PrPreview,
   type ExternalPrRef,
+  type SyncExternalPrStatusResponse,
   type Task,
   type WorkspaceConfig,
 } from '@24hours/shared';
@@ -374,6 +375,50 @@ describe('GitHub PR export bilingual UI & safe badge rendering', () => {
     await act(async () => byId('confirm-dialog-confirm').click());
     expect(action).toHaveBeenLastCalledWith(task.workspaceId, task.id, { action: 'mark_done' });
     expect(update).toHaveBeenCalledWith(completed);
+  });
+
+  it.each(['en', 'zh-CN'] as const)('syncs PR status in the drawer and distinguishes all completed states (%s)', async (locale) => {
+    const pr = { ...externalPr, headSha: 'abc1234' };
+    const task = makeExternalTask(pr);
+    const mergedSha = 'e'.repeat(40);
+    const completed = makeExternalTask({ ...pr, remoteCompletion: { state: 'MERGED', checkedAt: timestamp, mergedSha } }, {
+      status: 'done', updatedAt: '2026-12-07T12:05:00.000Z',
+    });
+    useAppStore.setState({ locale, tasks: [task] });
+    const detail = vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    const pending = Promise.withResolvers<SyncExternalPrStatusResponse>();
+    const sync = vi.spyOn(apiClient, 'syncExternalPrStatus')
+      .mockRejectedValueOnce(new ApiClientError(502, 'EXTERNAL_PR_GITHUB_FAILED', 'Timed out'))
+      .mockResolvedValueOnce({ state: 'OPEN', task })
+      .mockReturnValueOnce(pending.promise);
+    const render = (item: Task) => act(async () => root.render(createElement(TaskDetailDrawer, { task: item, onClose: vi.fn() })));
+    const gate = () => byId('drawer-external-pr');
+    const syncButton = (label = translate(locale, 'board.externalPr.syncStatus')) =>
+      Array.from(gate().querySelectorAll('button')).find((button) => button.textContent === label);
+    await render(task);
+
+    await act(async () => syncButton()!.click());
+    expect(gate().querySelector('[role="alert"]')?.textContent).toContain(translate(locale, 'board.externalPr.syncFailed'));
+    await act(async () => syncButton()!.click());
+    expect(gate().textContent).toContain(translate(locale, 'board.externalPr.stillOpen'));
+    expect(gate().querySelector('[role="alert"]')).toBeNull();
+    await act(async () => syncButton()!.click());
+    expect(syncButton(translate(locale, 'board.externalPr.syncingStatus'))?.disabled).toBe(true);
+    expect(byId<HTMLButtonElement>('external-pr-mark-done').disabled).toBe(true);
+    expect(sync).toHaveBeenLastCalledWith(task.workspaceId, task.id);
+
+    detail.mockResolvedValue({ task: completed, events: [], handoffs: [] });
+    await act(async () => pending.resolve({ state: 'MERGED', task: completed }));
+    expect(useAppStore.getState().tasks).toEqual([completed]);
+    await render(completed);
+    expect(gate().querySelector('[role="status"]')?.textContent).toContain(translate(locale, 'board.externalPr.merged'));
+    expect(gate().querySelector('[role="status"] code')?.textContent).toBe(mergedSha);
+    expect(syncButton()).toBeUndefined();
+
+    await render(makeExternalTask({ ...pr, remoteCompletion: { state: 'CLOSED', checkedAt: timestamp } }, { status: 'done' }));
+    expect(gate().querySelector('[role="status"]')?.textContent).toBe(translate(locale, 'board.externalPr.closed'));
+    await render(makeExternalTask(pr, { status: 'done' }));
+    expect(gate().querySelector('[role="status"]')?.textContent).toBe(translate(locale, 'board.externalPr.manuallyCompleted'));
   });
 
   it('keeps PR export collapsed on mount, loads preview on demand, edits fields, and submits human-confirmed Draft PR export (en & zh-CN)', async () => {

@@ -37,6 +37,7 @@ export function ExternalPrReviewActions({ workspaceId, entries, observedAt, task
         const existing = tasks?.find((task) => {
           if (task.archived || task.workspaceId !== workspaceId) return false;
           const pr = getTaskExternalPr(task);
+          if (task.status === 'done' && pr?.remoteCompletion?.state === 'CLOSED') return false;
           return pr?.number === entry.number && pr.repo.toLowerCase() === repo &&
             (task.status === 'done' || !hasNewExternalPrHead(pr, observation));
         });

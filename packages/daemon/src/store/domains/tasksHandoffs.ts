@@ -54,6 +54,15 @@ export function listTasks(
   return rows.map((row) => mapTask(row));
 }
 
+export function listOpenExternalPrTasks(ctx: StoreContext, workspaceId: string): Task[] {
+  const rows = ctx.stmt(`
+    SELECT * FROM tasks
+    WHERE workspace_id = ? AND archived = 0 AND status <> 'done'
+      AND json_type(metadata_json, '$.externalPr') = 'object'
+  `).all(workspaceId) as Row[];
+  return rows.map((row) => mapTask(row));
+}
+
 export function* attachmentPaths(ctx: StoreContext): IterableIterator<string> {
   const rows = ctx.stmt(`
       SELECT attachments_json FROM tasks WHERE attachments_json <> '[]'

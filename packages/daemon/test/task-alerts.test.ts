@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { type RawData } from 'ws';
 import {
   API_ROUTES,
+  getPatrolStarterPreset,
   type Alert,
   type AlertKind,
   type MergePreviewResponse,
@@ -19,6 +20,7 @@ import {
   type ScheduleExternalPrReviewResponse,
   type RecordReviewResponse,
   type ReviewMode,
+  type SyncExternalPrStatusResponse,
   type Task,
   type TaskResponse,
   type TaskStatus,
@@ -183,14 +185,35 @@ async function fixture(reviewMode: ReviewMode = 'advisor_synthesizes', withAdvis
 afterEach(async () => {
   while (daemons.length > 0) await daemons.pop()!.stop();
   while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  vi.restoreAllMocks();
 });
 
-describe('external GitHub PR reviews', () => {
-  const prUrl = 'https://github.com/Owner/Repo/pull/12';
+const prUrl = 'https://github.com/Owner/Repo/pull/12';
+const defaultPrHead = 'abc1234'.padEnd(40, '0');
+const prStatusFields = 'state,headRefOid,mergeCommit,closedAt,mergedAt';
+const githubTimeout = { exitCode: 1, stdout: '{"state":"CLOSED"}', stderr: 'GitHub request timed out.' };
+const success = (stdout = '') => ({ stdout, stderr: '', exitCode: 0 });
+const realExecFileCapture = execUtil.execFileCapture;
 
+function prStatus(state: SyncExternalPrStatusResponse['state'], headSha = defaultPrHead, fields: object = {}) {
+  return success(JSON.stringify({ state, headRefOid: headSha.padEnd(40, '0'), ...fields }));
+}
+
+function mockOpenPr(headSha?: string) {
+  let open = prStatus('OPEN', headSha);
+  const gh = vi.spyOn(execUtil, 'execFileCapture').mockImplementation(async (file, args, options) => {
+    if (file !== 'gh') return realExecFileCapture(file, args, options);
+    expect(args).toEqual(['pr', 'view', '12', '--repo', expect.stringMatching(/^owner\/repo$/i), '--json', prStatusFields]);
+    return open;
+  });
+  return { gh, setHead: (sha: string) => { open = prStatus('OPEN', sha); } };
+}
+
+describe('external GitHub PR reviews', () => {
   it('deduplicates concurrent requests, routes only to the review squad, and never creates a checkout', async () => {
     const f = await fixture('single');
     const { daemon, workspace, advisor, reviewA, dev, send } = f;
+    mockOpenPr();
     initRepo(workspace.repoPath);
     daemon.store.updateWorkspace(workspace.id, { worktreeEnabled: true });
     const ensureWorktree = vi.spyOn(daemon.gitManager, 'ensureTaskWorktree');
@@ -235,6 +258,7 @@ describe('external GitHub PR reviews', () => {
     const localHead = initRepo(workspace.repoPath);
     const schedule = (payload: object) => send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl, ...payload });
     const head = '1234abc'.padEnd(40, '0');
+    const { setHead } = mockOpenPr(head);
     const { task } = await (await schedule({ observedAt: '2000-01-01T00:00:00Z' })).json() as ScheduleExternalPrReviewResponse;
     const review = (pane: PaneConfig, headSha: string | undefined, decision = 'approved', summary = 'Ready') =>
       send(API_ROUTES.taskReview(workspace.id, task.id), 'POST', { reviewerPaneId: pane.id, headSha, decision, summary });
@@ -269,6 +293,7 @@ describe('external GitHub PR reviews', () => {
 
     const oldHandoffCount = daemon.store.listHandoffs(workspace.id, { taskId: task.id }).length;
     const nextSha = 'fedcba9';
+    setHead(nextSha);
     const reopened = await (await schedule({ headSha: nextSha })).json() as ScheduleExternalPrReviewResponse;
     expect(reopened).toMatchObject({
       action: 'reopened', task: { id: task.id, status: 'review', metadata: { externalPr: { headSha: nextSha } } },
@@ -310,7 +335,9 @@ describe('external GitHub PR reviews', () => {
 
   it('preserves the completed draft when a never-scheduled PR observation is older or simultaneous', async () => {
     const { workspace, advisor, reviewA, reviewB, send, daemon } = await fixture('single');
+    const { setHead } = mockOpenPr();
     const schedule = async (headSha: string, observedAt: string) => {
+      setHead(headSha);
       const response = await send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl, headSha, observedAt });
       expect(response.ok).toBe(true);
       return await response.json() as ScheduleExternalPrReviewResponse;
@@ -347,7 +374,9 @@ describe('external GitHub PR reviews', () => {
 
   it('keeps the most recent 32 observed SHAs and recognizes a full SHA for a known short SHA', async () => {
     const { workspace, send } = await fixture('single');
+    const { setHead } = mockOpenPr();
     const schedule = async (headSha: string) => {
+      setHead(headSha);
       const response = await send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl, headSha });
       expect(response.ok).toBe(true);
       return await response.json() as ScheduleExternalPrReviewResponse;
@@ -361,6 +390,7 @@ describe('external GitHub PR reviews', () => {
 
   it.each(['waiting_input', 'blocked'] as const)('retries an Advisor dispatch after %s once per review round', async (status) => {
     const { workspace, advisor, send, daemon } = await fixture('single');
+    const { setHead } = mockOpenPr();
     const { store, ptyManager } = daemon;
     store.updatePane(workspace.id, advisor.id, { command: process.execPath, args: ['-e', 'process.stdin.resume()'] });
     ptyManager.startPane(workspace.id, advisor.id);
@@ -371,6 +401,7 @@ describe('external GitHub PR reviews', () => {
     };
 
     for (const [headSha, action] of [['abc1234', 'created'], ['fedcba9', 'reopened']] as const) {
+      setHead(headSha);
       ptyManager.reportStatus(workspace.id, advisor.id, status, 'hook');
       const failed = await schedule(headSha);
       expect(failed).toMatchObject({ action, handoff: { toPaneId: advisor.id, deliveryStatus: 'failed' } });
@@ -395,9 +426,99 @@ describe('external GitHub PR reviews', () => {
 
   it('reports a missing Advisor without creating a stranded review task', async () => {
     const { workspace, send, daemon } = await fixture('single', false);
+    mockOpenPr();
     const response = await send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl });
     expect(response.status).toBe(409);
     expect(daemon.store.listTasks(workspace.id)).toHaveLength(0);
+  });
+
+  it.each(['CLOSED', 'MERGED'] as const)('blocks a %s PR and completes a previous review with no further dispatch', async (state) => {
+    const { daemon, workspace, advisor, send, alert, task, ws, expectAcknowledged } = await fixture('single');
+    const { gh } = mockOpenPr();
+    const schedule = () => send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl, headSha: 'abc1234' });
+    const timestamp = '2026-12-11T08:00:00Z';
+    const mergedSha = 'a'.repeat(40);
+    const terminal = state === 'CLOSED' ? prStatus(state, defaultPrHead, { closedAt: timestamp })
+      : prStatus(state, defaultPrHead, { mergedAt: timestamp, mergeCommit: { oid: mergedSha } });
+    const code = `EXTERNAL_PR_REMOTE_${state}`;
+    gh.mockResolvedValueOnce(terminal);
+    const absent = await schedule();
+    expect(absent.status).toBe(409);
+    expect(await absent.json()).toMatchObject({ error: { code } });
+    expect(daemon.store.listTasks(workspace.id)).toEqual([]);
+    expect(daemon.store.listHandoffs(workspace.id)).toEqual([]);
+
+    const { task: review, handoff } = await (await schedule()).json() as ScheduleExternalPrReviewResponse;
+    expect(daemon.ptyManager.getPaneState(advisor).activeTaskId).toBe(review.id);
+    const related = [alert(review, 'review_escalated'), alert(review, 'patrol_triggered')];
+    const unrelated = alert(task('ready'), 'merge_ready');
+    gh.mockResolvedValueOnce(terminal);
+    const blocked = await schedule();
+    expect(blocked.status).toBe(409);
+    const completion = state === 'CLOSED' ? { state, closedAt: timestamp } : { state, mergedAt: timestamp, mergedSha };
+    expect(await blocked.json()).toMatchObject({ error: { code, details: { task: {
+      id: review.id, status: 'done', metadata: { externalPr: { remoteCompletion: completion } },
+    } } } });
+    expect(daemon.store.getTask(review.id)?.assignedPaneId).toBeUndefined();
+    expect(daemon.ptyManager.getPaneState(advisor).activeTaskId).toBeUndefined();
+    expect(daemon.store.listHandoffs(workspace.id, { taskId: review.id })).toEqual([
+      expect.objectContaining({ id: handoff?.id, deliveryStatus: 'cancelled' }),
+    ]);
+    expect(daemon.store.listTaskEvents(review.id)).toContainEqual(expect.objectContaining({
+      type: state === 'MERGED' ? 'merged' : 'comment', actor: 'github', payload: expect.objectContaining(completion),
+    }));
+    await expectAcknowledged(related, [unrelated]);
+    expect(ws.events).toContainEqual(expect.objectContaining({
+      type: 'board:updated', taskId: review.id, task: expect.objectContaining({ status: 'done' }),
+    }));
+
+    if (state === 'CLOSED') {
+      const reopened = await (await schedule()).json() as ScheduleExternalPrReviewResponse;
+      expect(reopened).toMatchObject({ action: 'reopened', task: { id: review.id, status: 'review', reviewRound: 2 },
+        handoff: { toPaneId: advisor.id, deliveryStatus: 'queued' } });
+      expect(reopened.task.metadata?.externalPr).not.toHaveProperty('remoteCompletion');
+    }
+  });
+
+  it('keeps the queue and card intact when GitHub cannot verify PR status', async () => {
+    const { daemon, workspace, send } = await fixture('single');
+    const { gh } = mockOpenPr();
+    const schedule = () => send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl });
+    gh.mockResolvedValueOnce(githubTimeout);
+    expect((await schedule()).status).toBe(502);
+    expect(daemon.store.listTasks(workspace.id)).toEqual([]);
+    const { task, handoff } = await (await schedule()).json() as ScheduleExternalPrReviewResponse;
+    gh.mockResolvedValueOnce(githubTimeout);
+    const failed = await schedule();
+    expect(failed.status).toBe(502);
+    expect(await failed.json()).toMatchObject({ error: { code: 'EXTERNAL_PR_GITHUB_FAILED' } });
+    expect(daemon.store.getTask(task.id)).toEqual(task);
+    expect(daemon.store.listHandoffs(workspace.id, { taskId: task.id })).toEqual([handoff]);
+  });
+
+  it('syncs PR state through the task endpoint and completes only once across concurrent calls', async () => {
+    const { daemon, workspace, send } = await fixture('single');
+    const { gh } = mockOpenPr();
+    const arranged = await send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl });
+    const { task } = await arranged.json() as ScheduleExternalPrReviewResponse;
+    const sync = () => send(API_ROUTES.taskExternalPrSync(workspace.id, task.id), 'POST', {});
+    expect(await (await sync()).json()).toEqual({ state: 'OPEN', task });
+    gh.mockResolvedValueOnce(githubTimeout);
+    expect((await sync()).status).toBe(502);
+    expect(daemon.store.getTask(task.id)).toEqual(task);
+
+    gh.mockClear();
+    const mergedSha = 'b'.repeat(40);
+    gh.mockResolvedValueOnce(prStatus('MERGED', defaultPrHead, { mergeCommit: { oid: mergedSha } }));
+    const responses = await Promise.all([sync(), sync()]);
+    for (const response of responses) {
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ state: 'MERGED', task: { id: task.id, status: 'done',
+        metadata: { externalPr: { remoteCompletion: { state: 'MERGED', mergedSha } } },
+      } });
+    }
+    expect(gh).toHaveBeenCalledExactlyOnceWith('gh', ['pr', 'view', '12', '--repo', 'Owner/Repo', '--json', prStatusFields], expect.any(Object));
+    expect(daemon.store.listTaskEvents(task.id).filter((event) => event.payload?.action === 'sync_status')).toHaveLength(1);
   });
 });
 
@@ -407,23 +528,21 @@ describe('human external PR actions', () => {
   const requestChanges = { action: 'request_changes', headSha, comment: 'Please restore the check.' };
   const merge = { action: 'merge', strategy: 'squash', headSha };
   const confirmed = { confirmHumanApproval: true };
-  const success = (stdout = '') => ({ stdout, stderr: '', exitCode: 0 });
-
-  afterEach(() => vi.restoreAllMocks());
 
   async function actionFixture(initialHead?: string) {
     const f = await fixture('single');
+    const { gh } = mockOpenPr(initialHead);
     const schedule = async (headSha?: string) => {
       const response = await f.send(API_ROUTES.externalPrReview(f.workspace.id), 'POST', { url, headSha });
       expect(response.ok).toBe(true);
       return await response.json() as ScheduleExternalPrReviewResponse;
     };
     const { task: prTask } = await schedule(initialHead);
+    gh.mockClear();
     const path = API_ROUTES.taskExternalPrAction(f.workspace.id, prTask.id);
     const action = (body: object, headers?: Record<string, string>) => fetch(f.daemon.url + path, {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
     });
-    const gh = vi.spyOn(execUtil, 'execFileCapture').mockRejectedValue(new Error('Unexpected subprocess in isolated PR test.'));
     return { ...f, prTask, schedule, action, gh };
   }
 
@@ -470,6 +589,7 @@ describe('human external PR actions', () => {
       reviewerPaneId: advisor.id, headSha: shortSha, decision: 'approved', summary: 'Late verdict',
     })).status).toBe(409);
     const newHead = 'def1234';
+    gh.mockResolvedValueOnce(prStatus('OPEN', newHead));
     const reopened = await schedule(newHead);
     expect(reopened).toMatchObject({ action: 'reopened', task: { id: prTask.id, status: 'review', metadata: { externalPr: { headSha: newHead } } } });
     expect(reopened.task.metadata?.externalPr).not.toHaveProperty('changesRequest');
@@ -506,14 +626,14 @@ describe('human external PR actions', () => {
     expect(ready.reviewVerdicts?.map(({ reviewerPaneId, headSha: sha }) => [reviewerPaneId, sha]))
       .toEqual([reviewA, reviewB, advisor].map((pane) => [pane.id, headSha]));
 
-    gh.mockResolvedValueOnce(success()).mockResolvedValueOnce(success('OPEN'));
+    gh.mockResolvedValueOnce(success()).mockResolvedValueOnce(prStatus('OPEN', headSha));
     const queued = await action({ ...merge, ...confirmed });
     expect(queued.status).toBe(409);
     expect(await queued.json()).toMatchObject({ error: { code: 'EXTERNAL_PR_MERGE_PENDING' } });
     expect(daemon.store.getTask(prTask.id)).toEqual(ready);
 
     const mergedSha = 'f'.repeat(40);
-    gh.mockResolvedValueOnce(success()).mockResolvedValueOnce(success(`MERGED\t${headSha.toUpperCase()}\t${mergedSha}`));
+    gh.mockResolvedValueOnce(success()).mockResolvedValueOnce(prStatus('MERGED', headSha.toUpperCase(), { mergeCommit: { oid: mergedSha } }));
     const merged = await action({ ...merge, ...confirmed });
     expect(merged.status).toBe(200);
     expect(gh).toHaveBeenNthCalledWith(3, 'gh', ['pr', 'merge', '12', '--repo', 'Owner/Repo', '--squash', '--match-head-commit', headSha], expect.any(Object));
@@ -533,6 +653,82 @@ describe('human external PR actions', () => {
     }
     expect(await schedule(headSha)).toMatchObject({ action: 'existing', task: { id: prTask.id, status: 'done' } });
     expect(daemon.store.listTaskEvents(prTask.id).filter((event) => event.payload?.action === 'mark_done')).toHaveLength(1);
+    expect(gh).not.toHaveBeenCalled();
+  });
+});
+
+describe('external PR patrol reconciliation', () => {
+  const radar = getPatrolStarterPreset('github-new-prs-radar')!;
+  const externalPr = (number: number, repo = 'Owner/Repo') => ({
+    externalPr: { repo, number, url: `https://github.com/${repo}/pull/${number}`, headSha: 'abc1234' },
+  });
+  const shellSuccess = { ...success(), combinedTail: '', timedOut: false, durationMs: 1 };
+
+  it('checks only absent reviews in the resolved repo and closes only verified terminal PRs', async () => {
+    const { daemon, workspace, task } = await fixture('single');
+    const closed = task('review', externalPr(12));
+    const merged = task('active', externalPr(13));
+    const stillOpen = task('ready', externalPr(14));
+    const unavailable = task('review', externalPr(15));
+    const listed = task('review', externalPr(16));
+    const otherRepo = task('review', externalPr(17, 'Other/Repo'));
+    const archived = task('ready', externalPr(18));
+    daemon.store.updateTask(workspace.id, archived.id, { archived: true });
+    const completed = task('done', externalPr(19));
+    const local = task('review');
+    const patrol = daemon.store.createPatrol(workspace.id, radar)!;
+    const output = Array.from({ length: 9 }, (_, index) => {
+      const number = index === 8 ? 16 : 100 + index;
+      return `#${number} @abc1234 ${'Title '.repeat(20)}(https://github.com/Owner/Repo/pull/${number})`;
+    }).join('\n');
+    vi.spyOn(execUtil, 'runShellCommand').mockResolvedValue({ ...shellSuccess, stdout: output });
+    const mergedSha = 'c'.repeat(40);
+    const gh = vi.spyOn(execUtil, 'execFileCapture').mockImplementation(async (file, args) => {
+      expect(file).toBe('gh');
+      if (args[0] === 'repo') {
+        expect(args).toEqual(['repo', 'view', '--json', 'url', '--jq', '.url']);
+        return success('https://github.com/owner/repo');
+      }
+      expect(args).toEqual(['pr', 'view', expect.any(String), '--repo', 'Owner/Repo', '--json', prStatusFields]);
+      switch (args[2]) {
+        case '12': return prStatus('CLOSED');
+        case '13': return prStatus('MERGED', defaultPrHead, { mergeCommit: { oid: mergedSha } });
+        case '14': return prStatus('OPEN');
+        case '15': return githubTimeout;
+        default: throw new Error(`Unexpected PR lookup: ${args[2]}`);
+      }
+    });
+    const run = await daemon.patrolEngine.runPatrol(workspace.id, patrol.id);
+    expect(run.outcome).toBe('triggered');
+    expect(gh.mock.calls.filter(([, args]) => args[0] === 'pr').map(([, args]) => args[2]).sort()).toEqual(['12', '13', '14', '15']);
+    expect(daemon.store.getTask(closed.id)).toMatchObject({ status: 'done', metadata: { externalPr: { remoteCompletion: { state: 'CLOSED' } } } });
+    expect(daemon.store.getTask(merged.id)).toMatchObject({ status: 'done', metadata: { externalPr: { remoteCompletion: { state: 'MERGED', mergedSha } } } });
+    for (const untouched of [stillOpen, unavailable, listed, otherRepo, completed, local]) {
+      expect(daemon.store.getTask(untouched.id)).toEqual(untouched);
+    }
+    expect(daemon.store.getTask(archived.id)).toMatchObject({ archived: true, status: 'ready' });
+  });
+
+  it('uses empty successful results, skips failed probes, and makes no lookups without open external tasks', async () => {
+    const { daemon, workspace, task } = await fixture('single');
+    const patrol = daemon.store.createPatrol(workspace.id, { ...radar, command: `${radar.command} --repo=Owner/Repo` })!;
+    vi.spyOn(execUtil, 'runShellCommand')
+      .mockResolvedValueOnce({ ...shellSuccess, exitCode: 1, stderr: 'GitHub is unavailable' })
+      .mockResolvedValue(shellSuccess);
+    const gh = mockOpenPr().gh;
+    const review = task('review', externalPr(12));
+    const run = () => daemon.patrolEngine.runPatrol(workspace.id, patrol.id);
+    expect((await run()).outcome).toBe('error');
+    expect(gh).not.toHaveBeenCalled();
+    expect(daemon.store.getTask(review.id)).toEqual(review);
+
+    gh.mockResolvedValueOnce(success('https://github.com/Owner/Repo')).mockResolvedValueOnce(prStatus('CLOSED'));
+    expect((await run()).outcome).toBe('quiet');
+    expect(gh).toHaveBeenNthCalledWith(1, 'gh', ['repo', 'view', '--json', 'url', '--jq', '.url', '--', 'Owner/Repo'], expect.any(Object));
+    expect(daemon.store.getTask(review.id)?.status).toBe('done');
+    task('review');
+    gh.mockClear();
+    expect((await run()).outcome).toBe('quiet');
     expect(gh).not.toHaveBeenCalled();
   });
 });

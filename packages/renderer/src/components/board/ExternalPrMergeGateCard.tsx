@@ -54,7 +54,8 @@ interface ReviewState {
   headSha?: string;
   editedDraft?: string;
   confirmation?: ExternalPrActionRequest;
-  error?: Error;
+  stillOpen?: boolean;
+  error?: { cause: unknown; during: 'action' | 'sync' };
 }
 
 export function ExternalPrMergeGateCard({ workspaceId, task, pr, onUpdated }: ExternalPrMergeGateCardProps) {
@@ -65,7 +66,8 @@ export function ExternalPrMergeGateCard({ workspaceId, task, pr, onUpdated }: Ex
   const headSha = normalizeExternalPrHeadSha(pr.headSha);
   const [review, setReview] = useState<ReviewState>(() => ({ round, headSha }));
   const [strategy, setStrategy] = useState<ExternalPrMergeStrategy>('merge');
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<'action' | 'sync' | null>(null);
+  const busy = busyAction !== null;
 
   const previousHead = review.headSha;
   const headMatches = previousHead === undefined || (headSha !== undefined && (
@@ -78,39 +80,61 @@ export function ExternalPrMergeGateCard({ workspaceId, task, pr, onUpdated }: Ex
     setReview({ ...review, headSha });
   }
 
-  const { editedDraft, confirmation, error } = review;
+  const { editedDraft, confirmation, error, stillOpen } = review;
   const draft = editedDraft ?? pr.draftReviewComment ?? '';
   const tooLong = draft.length > MAX_EXTERNAL_PR_COMMENT_LENGTH;
   const closed = task.archived || task.status === 'done';
+  const completion = pr.remoteCompletion;
+  const completionLabel = completion?.state === 'CLOSED' ? 'board.externalPr.closed'
+    : completion?.state === 'MERGED' || pr.merge ? 'board.externalPr.merged'
+      : 'board.externalPr.manuallyCompleted';
+  const mergedSha = completion?.state === 'MERGED' ? completion.mergedSha : pr.merge?.mergedSha;
   const canRequestChanges = Boolean(headSha && !pr.changesRequest && draft.trim() && !tooLong);
   const votes = task.reviewVerdicts ?? (task.lastReviewVerdict ? [task.lastReviewVerdict] : []);
   const pending = confirmation && (
-    busy || (!closed && (confirmation.action === 'mark_done' || confirmation.headSha === headSha))
+    busyAction === 'action' || (!closed && (confirmation.action === 'mark_done' || confirmation.headSha === headSha))
   ) ? confirmation : null;
 
   function prepare(request: ExternalPrActionRequest) {
-    setReview((current) => ({ ...current, error: undefined, confirmation: request }));
+    setReview((current) => ({ ...current, error: undefined, stillOpen: false, confirmation: request }));
   }
 
   async function confirmAction() {
     if (!pending || busy) return;
-    setBusy(true);
-    let actionError: Error | undefined;
+    setBusyAction('action');
+    let error: ReviewState['error'];
     try {
       const { task: updated } = await apiClient.runExternalPrAction(workspaceId, task.id, pending);
       onUpdated?.(updated);
     } catch (err) {
-      actionError = err instanceof Error ? err : new Error();
+      error = { cause: err, during: 'action' };
     } finally {
       setReview((current) => current.confirmation === pending ? {
         ...current,
         confirmation: undefined,
-        error: actionError,
-        editedDraft: !actionError && pending.action === 'request_changes' ? undefined : current.editedDraft,
+        error,
+        editedDraft: !error && pending.action === 'request_changes' ? undefined : current.editedDraft,
       } : current);
-      setBusy(false);
+      setBusyAction(null);
     }
   }
+
+  async function syncStatus() {
+    if (busy || closed) return;
+    setBusyAction('sync');
+    setReview((current) => ({ ...current, error: undefined, stillOpen: false }));
+    try {
+      const { task: updated, state } = await apiClient.syncExternalPrStatus(workspaceId, task.id);
+      onUpdated?.(updated);
+      if (state === 'OPEN') setReview((current) => ({ ...current, stillOpen: true }));
+    } catch (err) {
+      setReview((current) => ({ ...current, error: { cause: err, during: 'sync' } }));
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  const cliError = error?.cause instanceof ApiClientError ? error.cause : undefined;
 
   return (
     <section
@@ -184,12 +208,19 @@ export function ExternalPrMergeGateCard({ workspaceId, task, pr, onUpdated }: Ex
       )}
 
       {task.status === 'done' ? (
-        <p className="text-xs font-medium text-[var(--text-primary)]" role="status">
-          {t(pr.merge ? 'board.externalPr.merged' : 'board.archive.status.done')}
-        </p>
+        <div role="status" className="space-y-1 text-xs">
+          <p className="font-medium text-[var(--text-primary)]">{t(completionLabel)}</p>
+          {mergedSha && (
+            <p className="flex flex-wrap items-baseline gap-x-2 text-[var(--text-secondary)]">
+              <span>{t('board.externalPr.mergeCommit')}</span>
+              <code className="font-mono-code break-all">{mergedSha}</code>
+            </p>
+          )}
+        </div>
       ) : !closed && (
         <>
           {pr.changesRequest && <p role="status" className="text-xs text-[var(--text-secondary)]">{t('board.externalPr.awaitingUpdate')}</p>}
+          {stillOpen && <p role="status" className="text-xs text-[var(--text-secondary)]">{t('board.externalPr.stillOpen')}</p>}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -230,6 +261,14 @@ export function ExternalPrMergeGateCard({ workspaceId, task, pr, onUpdated }: Ex
             >
               {t(ACTION_COPY.mark_done.label)}
             </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={syncStatus}
+              className={`${BUTTON_CLASS} text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]`}
+            >
+              {t(busyAction === 'sync' ? 'board.externalPr.syncingStatus' : 'board.externalPr.syncStatus')}
+            </button>
           </div>
           {headSha?.length !== 40 && <p className="text-xs text-[var(--text-secondary)]">{t('board.externalPr.fullHeadRequired')}</p>}
         </>
@@ -237,9 +276,11 @@ export function ExternalPrMergeGateCard({ workspaceId, task, pr, onUpdated }: Ex
 
       {error && (
         <div role="alert" className="space-y-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)]">
-          <p className="font-medium">{t((error instanceof ApiClientError && ACTION_ERRORS[error.code]) || 'board.externalPr.actionFailed')}</p>
-          {error instanceof ApiClientError && error.code === 'EXTERNAL_PR_GITHUB_FAILED' && (
-            <p className="wrap-anywhere whitespace-pre-wrap text-[var(--text-secondary)]">{error.message}</p>
+          <p className="font-medium">{t((cliError && ACTION_ERRORS[cliError.code]) || (
+            error.during === 'sync' ? 'board.externalPr.syncFailed' : 'board.externalPr.actionFailed'
+          ))}</p>
+          {error.during === 'action' && cliError?.code === 'EXTERNAL_PR_GITHUB_FAILED' && (
+            <p className="wrap-anywhere whitespace-pre-wrap text-[var(--text-secondary)]">{cliError.message}</p>
           )}
         </div>
       )}

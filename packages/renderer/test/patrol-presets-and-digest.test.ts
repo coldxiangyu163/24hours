@@ -9,7 +9,7 @@ import type {
   WorkspaceConfig,
   WorkspaceDigest,
 } from '@24hours/shared';
-import { apiClient } from '../src/api/client';
+import { apiClient, ApiClientError } from '../src/api/client';
 import { ExternalPrReviewActions } from '../src/components/common/ExternalPrReviewActions';
 import { AlertsPopover } from '../src/components/layout/AlertsPopover';
 import { PatrolsView } from '../src/components/patrols/PatrolsView';
@@ -310,6 +310,37 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
     await act(async () => open.click());
     expect(schedule).not.toHaveBeenCalled();
     expect(useAppStore.getState()).toMatchObject({ selectedTaskId: reviewTask.id, activeView: 'board', tasks: [completed] });
+  });
+
+  it.each([
+    ['en', 'CLOSED', 'PR #12 was closed on GitHub'],
+    ['zh-CN', 'CLOSED', 'PR #12 已在 GitHub 关闭'],
+    ['en', 'MERGED', 'PR #12 was merged on GitHub'],
+    ['zh-CN', 'MERGED', 'PR #12 已在 GitHub 合并'],
+  ] as const)('refreshes a completed review and reports the GitHub state (%s, %s)', async (locale, state, title) => {
+    const completed: Task = { ...reviewTask, status: 'done', updatedAt: '2026-12-07T08:05:00.000Z',
+      metadata: { externalPr: { ...pr, remoteCompletion: { state, checkedAt: timestamp } } },
+    };
+    const reopened: Task = { ...reviewTask, reviewRound: 2, updatedAt: '2026-12-07T08:10:00.000Z' };
+    const schedule = vi.spyOn(apiClient, 'scheduleExternalPrReview')
+      .mockRejectedValueOnce(new ApiClientError(409, `EXTERNAL_PR_REMOTE_${state}`, 'Terminal PR', { task: completed }))
+      .mockResolvedValueOnce({ task: reopened, action: 'reopened' });
+    useAppStore.setState({ locale, activeView: 'patrols', tasks: [reviewTask], selectedTaskId: null, handoffs: [] });
+    function renderActions(tasks: Task[]) {
+      return act(async () => root.render(createElement(ExternalPrReviewActions, {
+        workspaceId: workspace.id, entries: [pr], observedAt: timestamp, tasks,
+      })));
+    }
+    await renderActions([reviewTask]);
+    const button = () => host.querySelector<HTMLButtonElement>('button')!;
+    await act(async () => button().click());
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'patrols', selectedTaskId: null, tasks: [completed] });
+    expect(useAppStore.getState().toasts).toContainEqual(expect.objectContaining({ title, tone: 'warning' }));
+
+    await renderActions([completed]);
+    await act(async () => button().click());
+    expect(schedule).toHaveBeenCalledTimes(state === 'CLOSED' ? 2 : 1);
+    expect(useAppStore.getState()).toMatchObject({ selectedTaskId: reviewTask.id, tasks: [state === 'CLOSED' ? reopened : completed] });
   });
 
   it.each(['en', 'zh-CN'] as const)('warns about a failed dispatch and retries from the same patrol entry (%s)', async (locale) => {

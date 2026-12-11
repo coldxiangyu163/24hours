@@ -4,6 +4,7 @@ import { StringDecoder } from 'node:string_decoder';
 import {
   DEFAULT_PATROL_TIMEOUT_MS,
   PATROL_SEEN_LINES_LIMIT,
+  getTaskExternalPr,
   type Alert,
   type PatrolConfig,
   type PatrolDryRunResult,
@@ -13,6 +14,7 @@ import {
 } from '@24hours/shared';
 import { DaemonHttpError } from './errors.js';
 import { execFileCapture, runShellCommand, sha256 } from './execUtil.js';
+import { resolveGitHubPatrolRepo } from './externalPrGitHub.js';
 import type { Orchestrator } from './orchestrator.js';
 import type { DaemonStore } from './store.js';
 
@@ -21,6 +23,8 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const RUN_SNIPPET_LENGTH = 1000;
 const ALERT_SNIPPET_LENGTH = 300;
 const REMOTE_PATROL_FAILURE_THRESHOLD = 3;
+const PR_STATUS_CHECK_CONCURRENCY = 4;
+const GH_PR_LIST_PREFIX = /^gh[ \t]+pr[ \t]+list(?=[ \t]|$)/;
 
 export interface PatrolEngineCallbacks {
   onPatrolRun?: (workspaceId: string, run: PatrolRun) => void;
@@ -79,6 +83,56 @@ interface RemotePatrolFailureStreak extends PatrolSource {
 
 function isRemotePatrol(patrol: PatrolConfig): boolean {
   return patrol.kind === 'issue_poll' || patrol.kind === 'http_poll';
+}
+
+function openPrListRepository(command: string): { repo?: string } | undefined {
+  // Scope reconciliation to direct gh invocations with literal shell arguments.
+  const literalArgs = /^(?:[ \t]+(?:[-\w,./:=@]|"[^"\\$`%!\r\n]*"|'[^'\\%!\r\n]*')+)*$/;
+  const prefix = GH_PR_LIST_PREFIX.exec(command);
+  if (!prefix) return undefined;
+  const rest = command.slice(prefix[0].length);
+  if (!literalArgs.test(rest)) return undefined;
+  const args = rest.match(/(?:[-\w,./:=@]|"[^"]*"|'[^']*')+/g) ?? [];
+  let repo: string | undefined;
+  let state = 'open';
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    const option = /^(--repo|--state)(?:=(.*))?$/.exec(arg) ?? /^(-R|-s)=?(.*)$/.exec(arg);
+    if (!option) continue;
+    const value = (option[2] || args[++index])?.replace(/^(['"])(.*)\1$/, '$2');
+    if (!value) return undefined;
+    if (option[1] === '--state' || option[1] === '-s') state = value;
+    else repo = value;
+  }
+  return state === 'open' ? { repo } : undefined;
+}
+
+function openPrNumbers(output: string): Set<number> | undefined {
+  const numbers = new Set<number>();
+  const text = output.trim();
+  if (!text) return numbers;
+  if (text.startsWith('[')) {
+    let rows: unknown;
+    try {
+      rows = JSON.parse(text);
+    } catch {
+      return undefined;
+    }
+    if (!Array.isArray(rows)) return undefined;
+    for (const row of rows) {
+      if (!Number.isSafeInteger(row?.number) || row.number <= 0) return undefined;
+      numbers.add(row.number);
+    }
+    return numbers;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const match = /^\s*(?:#([1-9]\d*)(?=\s|$)|([1-9]\d*)(?=\t))/.exec(line);
+    const number = Number(match?.[1] ?? match?.[2]);
+    if (!Number.isSafeInteger(number)) return undefined;
+    numbers.add(number);
+  }
+  return numbers;
 }
 
 function samePatrolSource(a: PatrolSource, b: PatrolSource): boolean {
@@ -307,7 +361,10 @@ export class PatrolEngine {
   ): Promise<PatrolProbeResult> {
     const timeoutMs = patrol.timeoutMs ?? DEFAULT_PATROL_TIMEOUT_MS;
     const cwd = existsSync(workspace.repoPath) ? workspace.repoPath : process.cwd();
-    const commandOptions = { cwd, timeoutMs, detectStdoutTruncation: patrol.diffMode === 'new_lines' };
+    const commandOptions = {
+      cwd, timeoutMs,
+      detectStdoutTruncation: patrol.diffMode === 'new_lines' || GH_PR_LIST_PREFIX.test(patrol.command?.trim() ?? ''),
+    };
 
     if (patrol.kind === 'command') {
       if (!patrol.command || !patrol.command.trim()) {
@@ -692,6 +749,35 @@ export class PatrolEngine {
     }
   }
 
+  private async syncMissingExternalPrs(
+    workspace: WorkspaceConfig, patrol: PatrolConfig, probe: PatrolProbeResult, list: { repo?: string }, signal: AbortSignal,
+  ): Promise<void> {
+    if (probe.outputTruncated) return;
+    const tasks = this.store.listOpenExternalPrTasks(workspace.id);
+    if (!tasks.length) return;
+    const numbers = openPrNumbers(probe.output);
+    if (!numbers) return;
+    const missing: { id: string; repo: string }[] = [];
+    for (const task of tasks) {
+      const pr = getTaskExternalPr(task);
+      if (pr && !numbers.has(pr.number)) missing.push({ id: task.id, repo: pr.repo.toLowerCase() });
+    }
+    if (!missing.length || !existsSync(workspace.repoPath)) return;
+
+    const repo = await resolveGitHubPatrolRepo(workspace.repoPath, list.repo, patrol.timeoutMs ?? DEFAULT_PATROL_TIMEOUT_MS);
+    signal.throwIfAborted();
+    this.requireUnchangedProbe(patrol);
+    if (!repo) return;
+    const candidates = missing.filter((task) => task.repo === repo);
+    for (let offset = 0; offset < candidates.length; offset += PR_STATUS_CHECK_CONCURRENCY) {
+      // Failed lookups leave their review open for the next patrol tick.
+      await Promise.allSettled(candidates.slice(offset, offset + PR_STATUS_CHECK_CONCURRENCY)
+        .map(({ id }) => this.orchestrator.syncExternalPrStatus(workspace.id, id, signal)));
+      signal.throwIfAborted();
+      this.requireUnchangedProbe(patrol);
+    }
+  }
+
   /**
    * Executes one patrol tick using the configured output comparison mode.
    * Quiet results do not create tasks or wake panes.
@@ -835,6 +921,11 @@ export class PatrolEngine {
       }
 
       this.remoteFailureStreaks.delete(patrolId);
+
+      if (patrol.kind === 'issue_poll' || patrol.kind === 'command') {
+        const list = openPrListRepository(patrol.command?.trim() ?? '');
+        if (list) await this.syncMissingExternalPrs(workspace, patrol, probe, list, controller.signal);
+      }
 
       if (decision.outcome === 'quiet') {
         const run = this.store.addPatrolRun({

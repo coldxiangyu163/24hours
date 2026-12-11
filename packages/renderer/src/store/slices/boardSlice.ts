@@ -1,5 +1,7 @@
+import { parseExternalPrUrl, type ScheduleExternalPrReviewResponse, type TaskResponse } from '@24hours/shared';
 import { apiClient, ApiClientError } from '../../api/client';
 import { translate } from '../../i18n/translate';
+import type { TranslationKey } from '../../i18n';
 import {
   buildHandoffDeliveryToast,
   displayedWorkspaceId,
@@ -9,6 +11,13 @@ import {
   upsertHandoffState,
 } from '../syncRuntime';
 import type { AppSliceCreator, AppState } from '../types';
+
+const PR_SCHEDULE_ERRORS: Readonly<Partial<Record<string, TranslationKey>>> = {
+  EXTERNAL_PR_REVIEW_TEAM_REQUIRED: 'board.externalPr.teamRequired',
+  EXTERNAL_PR_GITHUB_FAILED: 'board.externalPr.syncFailed',
+  GH_AUTH_REQUIRED: 'board.externalPr.ghAuthRequired',
+  GH_CLI_NOT_FOUND: 'board.externalPr.ghCliRequired',
+};
 
 export type BoardSlice = Pick<
   AppState,
@@ -142,8 +151,7 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
   },
 
   scheduleExternalPrReview: async (workspaceId, payload) => {
-    try {
-      const { task, handoff } = await apiClient.scheduleExternalPrReview(workspaceId, payload);
+    const updateBoard = ({ task, handoff }: Pick<ScheduleExternalPrReviewResponse, 'task' | 'handoff'>) => {
       if (isDisplayedWorkspace(get(), workspaceId)) {
         set((state) => {
           const current = state.tasks.find((item) => item.id === task.id);
@@ -155,6 +163,11 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       } else {
         void get().refreshWorkspaceSummaries();
       }
+    };
+    try {
+      const result = await apiClient.scheduleExternalPrReview(workspaceId, payload);
+      const { task, handoff } = result;
+      updateBoard(result);
       if (handoff?.deliveryStatus === 'failed') {
         const { locale, pushToast } = get();
         pushToast({
@@ -166,10 +179,19 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       }
       return task;
     } catch (err) {
-      get().pushToast({
-        title: translate(get().locale, 'board.externalPr.scheduleFailed'),
-        description: err instanceof ApiClientError && err.code === 'EXTERNAL_PR_REVIEW_TEAM_REQUIRED'
-          ? translate(get().locale, 'board.externalPr.teamRequired') : getErrorMessage(err),
+      const { locale, pushToast } = get();
+      const code = err instanceof ApiClientError ? err.code : undefined;
+      if (err instanceof ApiClientError && (code === 'EXTERNAL_PR_REMOTE_CLOSED' || code === 'EXTERNAL_PR_REMOTE_MERGED')) {
+        const task = (err.details as Partial<TaskResponse> | undefined)?.task;
+        if (task) updateBoard({ task });
+        const key = code === 'EXTERNAL_PR_REMOTE_CLOSED' ? 'board.externalPr.remoteClosedNotice' : 'board.externalPr.remoteMergedNotice';
+        pushToast({ title: translate(locale, key, { number: parseExternalPrUrl(payload.url)?.number ?? '' }), tone: 'warning' });
+        return null;
+      }
+      const key = code ? PR_SCHEDULE_ERRORS[code] : undefined;
+      pushToast({
+        title: translate(locale, 'board.externalPr.scheduleFailed'),
+        description: key ? translate(locale, key) : getErrorMessage(err),
         tone: 'error',
       });
       return null;

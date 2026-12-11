@@ -345,6 +345,10 @@ export class DaemonStore {
     return tasksHandoffs.findExternalPrTask(this.ctx, workspaceId, repo, number);
   }
 
+  listOpenExternalPrTasks(workspaceId: string): Task[] {
+    return tasksHandoffs.listOpenExternalPrTasks(this.ctx, workspaceId);
+  }
+
   createTask(workspaceId: string, req: CreateTaskRequest, actor = 'user'): Task | undefined {
     return tasksHandoffs.createTask(this.ctx, workspaceId, req, actor);
   }
