@@ -64,7 +64,7 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0
       node-pty:
-        specifier: ^1.2.0-beta.19
+        specifier: 1.2.0-beta.19
         version: 1.2.0-beta.19(patch_hash=109922088cbeba424571ce192c674ce7413d894e0799ac8be35d4d5ecc86ab58)
       smol-toml:
         specifier: ^1.9.1
