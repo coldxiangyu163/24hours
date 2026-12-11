@@ -1,5 +1,11 @@
 import type { Task } from './types/domain.js';
 
+export const EXTERNAL_PR_MERGE_STRATEGIES = ['merge', 'squash', 'rebase'] as const;
+export type ExternalPrMergeStrategy = (typeof EXTERNAL_PR_MERGE_STRATEGIES)[number];
+
+// The review body travels as one argument. Leave room for Windows command-line escaping.
+export const MAX_EXTERNAL_PR_COMMENT_LENGTH = 12_000;
+
 export interface ExternalPrRef {
   repo: string;
   number: number;
@@ -12,6 +18,8 @@ export interface ExternalPrRef {
   author?: string;
   draft?: boolean;
   draftReviewComment?: string;
+  changesRequest?: { headSha: string; submittedAt: string };
+  merge?: { headSha: string; strategy: ExternalPrMergeStrategy; mergedAt: string; mergedSha?: string };
 }
 
 export function parseExternalPrUrl(value: unknown): Pick<ExternalPrRef, 'repo' | 'number' | 'url'> | undefined {

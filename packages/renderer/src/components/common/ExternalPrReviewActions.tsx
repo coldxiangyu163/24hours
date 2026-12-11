@@ -28,7 +28,8 @@ export function ExternalPrReviewActions({ workspaceId, entries, observedAt, task
         const existing = tasks?.find((task) => {
           if (task.archived || task.workspaceId !== workspaceId) return false;
           const pr = getTaskExternalPr(task);
-          return pr?.number === entry.number && pr.repo.toLowerCase() === repo && !hasNewExternalPrHead(pr, observation);
+          return pr?.number === entry.number && pr.repo.toLowerCase() === repo &&
+            (task.status === 'done' || !hasNewExternalPrHead(pr, observation));
         });
         const action = pending === key
           ? t('board.externalPr.scheduling')

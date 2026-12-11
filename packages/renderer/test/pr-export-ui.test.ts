@@ -8,10 +8,11 @@ import {
   GH_CLI_NOT_FOUND_ERROR_CODE,
   type MergePreview,
   type PrPreview,
+  type ExternalPrRef,
   type Task,
   type WorkspaceConfig,
 } from '@24hours/shared';
-import { apiClient } from '../src/api/client';
+import { apiClient, ApiClientError } from '../src/api/client';
 import { BoardArchiveView, matchesArchiveSearch } from '../src/components/board/BoardArchiveView';
 import { MergeGateCard } from '../src/components/board/MergeGateCard';
 import { TaskCard } from '../src/components/board/TaskCard';
@@ -77,6 +78,18 @@ function makeTask(overrides: Partial<Task> = {}): Task {
     updatedAt: timestamp,
     ...overrides,
   };
+}
+
+const externalPr: ExternalPrRef = {
+  repo: 'acme/demo', number: 42, url: 'https://github.com/acme/demo/pull/42',
+  title: 'Restore timer coverage', author: 'octocat', draftReviewComment: 'Advisor’s suggested reply.',
+};
+
+function makeExternalTask(pr: ExternalPrRef, overrides: Partial<Task> = {}): Task {
+  return makeTask({
+    title: pr.title, branchName: undefined, worktreePath: undefined,
+    metadata: { externalPr: pr }, ...overrides,
+  });
 }
 
 function makeMergePreview(overrides: Partial<MergePreview> = {}): MergePreview {
@@ -209,6 +222,95 @@ describe('GitHub PR export bilingual UI & safe badge rendering', () => {
     host.remove();
     vi.restoreAllMocks();
     useAppStore.setState(initialState);
+  });
+
+  it.each(['en', 'zh-CN'] as const)('keeps edited external PR text through updates and confirms the exact request (%s)', async (locale) => {
+    const pr = { ...externalPr, headSha: 'abc1234' };
+    const workspace = makeWorkspace();
+    workspace.panes = [
+      { ...workspace.panes[0]!, id: 'review-a', name: 'Review A', role: 'review' },
+      { ...workspace.panes[0]!, id: 'review-b', name: 'Review B', role: 'review' },
+      { ...workspace.panes[0]!, id: 'advisor', name: 'Advisor', role: 'advisor' },
+    ];
+    const task = makeExternalTask(pr, { reviewVerdicts: workspace.panes.map((pane) => ({
+      reviewerPaneId: pane.id, decision: 'changes_requested', round: 1, createdAt: timestamp,
+      headSha: pr.headSha, summary: `Summary from ${pane.name}`,
+    })) });
+    useAppStore.setState({ locale, activeWorkspace: workspace, tasks: [task] });
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    const previews = [
+      vi.spyOn(apiClient, 'getMergePreview'), vi.spyOn(apiClient, 'getTaskDiff'), vi.spyOn(apiClient, 'getTaskPrPreview'),
+    ];
+    const response = Promise.withResolvers<{ task: Task }>();
+    const action = vi.spyOn(apiClient, 'runExternalPrAction').mockReturnValue(response.promise);
+    const render = (item: Task) => act(async () => root.render(createElement(TaskDetailDrawer, { task: item, onClose: vi.fn() })));
+    await render(task);
+    const gate = byId('drawer-external-pr');
+    expect(gate.textContent).toContain(pr.title);
+    expect(gate.textContent).toContain(pr.author);
+    for (const pane of workspace.panes) expect(gate.textContent).toContain(`Summary from ${pane.name}`);
+    expect(gate.querySelector('a')?.getAttribute('href')).toBe(pr.url);
+    expect(gate.querySelector('code')?.textContent).toBe(pr.headSha);
+    expect(byId<HTMLButtonElement>('external-pr-merge').disabled).toBe(true);
+    expect(byId<HTMLTextAreaElement>('external-pr-draft').value).toBe(pr.draftReviewComment);
+
+    const comment = 'Please keep this regression check.';
+    await act(async () => setInputValue(byId<HTMLTextAreaElement>('external-pr-draft'), comment));
+    const refreshed = { ...task, updatedAt: '2026-12-07T12:01:00.000Z', metadata: { externalPr: { ...pr, draftReviewComment: 'New server draft.' } } };
+    await act(async () => useAppStore.setState({ tasks: [refreshed] }));
+    await render(refreshed);
+    expect(byId<HTMLTextAreaElement>('external-pr-draft').value).toBe(comment);
+    expect(byId('external-pr-request-changes').textContent).toBe(translate(locale, 'board.externalPr.requestChanges'));
+    await act(async () => byId('external-pr-request-changes').click());
+    expect(action).not.toHaveBeenCalled();
+    await act(async () => byId('confirm-dialog-confirm').click());
+    expect(action).toHaveBeenCalledWith(workspace.id, task.id, {
+      action: 'request_changes', confirmHumanApproval: true, headSha: pr.headSha, comment,
+    });
+    expect(byId<HTMLButtonElement>('confirm-dialog-confirm').disabled).toBe(true);
+    expect(byId<HTMLButtonElement>('external-pr-mark-done').disabled).toBe(true);
+
+    const updated: Task = {
+      ...refreshed, status: 'active', updatedAt: '2026-12-07T12:02:00.000Z',
+      metadata: { externalPr: { ...pr, draftReviewComment: comment, changesRequest: { headSha: pr.headSha, submittedAt: timestamp } } },
+    };
+    await act(async () => response.resolve({ task: updated }));
+    await render(useAppStore.getState().tasks[0]!);
+    expect(byId('drawer-external-pr').textContent).toContain(translate(locale, 'board.externalPr.awaitingUpdate'));
+    expect(byId<HTMLTextAreaElement>('external-pr-draft').value).toBe(comment);
+    expect(byId<HTMLButtonElement>('external-pr-request-changes').disabled).toBe(true);
+    for (const preview of previews) expect(preview).not.toHaveBeenCalled();
+  });
+
+  it('confirms the chosen external merge strategy, reports a drift error, and offers local completion', async () => {
+    useAppStore.setState({ locale: 'zh-CN' });
+    const headSha = 'a'.repeat(40);
+    const task = makeExternalTask({ ...externalPr, headSha });
+    const completed = { ...task, status: 'done' } as const;
+    const update = vi.fn();
+    const action = vi.spyOn(apiClient, 'runExternalPrAction')
+      .mockRejectedValueOnce(new ApiClientError(409, 'EXTERNAL_PR_HEAD_CHANGED', 'HEAD mismatch'))
+      .mockResolvedValueOnce({ task: completed });
+    await act(async () => root.render(createElement(MergeGateCard, { workspaceId: task.workspaceId, task, onExternalPrUpdated: update })));
+    await act(async () => setInputValue(byId<HTMLSelectElement>('external-pr-merge-strategy'), 'rebase'));
+    await act(async () => byId('external-pr-merge').click());
+    expect(byId('confirm-dialog').textContent).toContain('变基并合并');
+    expect(byId('confirm-dialog').textContent).toContain(headSha);
+    expect(action).not.toHaveBeenCalled();
+    await act(async () => byId('confirm-dialog-confirm').click());
+    expect(action).toHaveBeenCalledWith(task.workspaceId, task.id, {
+      action: 'merge', strategy: 'rebase', headSha, confirmHumanApproval: true,
+    });
+    expect(byId('drawer-external-pr').querySelector('[role="alert"]')?.textContent).toContain(translate('zh-CN', 'board.externalPr.headChanged'));
+
+    await act(async () => byId('external-pr-mark-done').click());
+    expect(action).toHaveBeenCalledTimes(1);
+    await act(async () => byId('confirm-dialog-cancel').click());
+    expect(action).toHaveBeenCalledTimes(1);
+    await act(async () => byId('external-pr-mark-done').click());
+    await act(async () => byId('confirm-dialog-confirm').click());
+    expect(action).toHaveBeenLastCalledWith(task.workspaceId, task.id, { action: 'mark_done' });
+    expect(update).toHaveBeenCalledWith(completed);
   });
 
   it('keeps PR export collapsed on mount, loads preview on demand, edits fields, and submits human-confirmed Draft PR export (en & zh-CN)', async () => {

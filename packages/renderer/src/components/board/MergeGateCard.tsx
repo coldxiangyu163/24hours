@@ -26,6 +26,7 @@ import {
 import {
   DEFAULT_MERGE_AUTHORITY,
   buildRecommendedMergeCommitMessage,
+  getTaskExternalPr,
   isSafeHttpUrl,
   normalizeCustomMergeCommitMessage,
   type MergeAuthority,
@@ -50,6 +51,7 @@ import { shortSha } from '../../utils/format';
 import { useCopyFeedback } from '../common/CopyButton';
 import { Switch } from '../common/Switch';
 import { UnifiedDiffViewer, type UnifiedDiffLine } from '../common/UnifiedDiffViewer';
+import { ExternalPrMergeGateCard } from './ExternalPrMergeGateCard';
 import { TaskPrBadge } from './TaskPrBadge';
 
 export interface MergePreviewSummary {
@@ -117,8 +119,9 @@ const SHA_STATUS_STYLES: Record<
 interface MergeGateCardProps {
   workspaceId: string;
   task: Task;
-  onMerged: (updatedTask: Task) => void;
+  onMerged?: (updatedTask: Task) => void;
   onPrExported?: (updatedTask: Task) => void;
+  onExternalPrUpdated?: (updatedTask: Task) => void;
   onPreviewSummary?: (summary: MergePreviewSummary | null) => void;
 }
 
@@ -360,7 +363,15 @@ export function getMergeGateDisplayState(
   };
 }
 
-export function MergeGateCard({
+export function MergeGateCard(props: MergeGateCardProps) {
+  const { workspaceId, task, onExternalPrUpdated } = props;
+  const pr = getTaskExternalPr(task);
+  return pr ? (
+    <ExternalPrMergeGateCard key={`${workspaceId}:${task.id}`} workspaceId={workspaceId} task={task} pr={pr} onUpdated={onExternalPrUpdated} />
+  ) : <LocalMergeGateCard {...props} />;
+}
+
+function LocalMergeGateCard({
   workspaceId,
   task,
   onMerged,
@@ -752,7 +763,7 @@ export function MergeGateCard({
         });
         setConfirmOpen(false);
         setOptionsOpen(false);
-        onMerged(res.task);
+        onMerged?.(res.task);
       } else {
         pushToast({
           title: t('board.merge.toast.blockedTitle'),
