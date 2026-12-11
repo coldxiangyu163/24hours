@@ -228,6 +228,15 @@ describe('Font settings: Herdr defaults, sanitization, store, picker UI, and Ter
     const termTrigger = host.querySelector<HTMLButtonElement>('[data-testid="terminal-font-trigger"]')!;
     expect(uiTrigger).not.toBeNull();
     expect(termTrigger).not.toBeNull();
+    // 这一行的可见标签和说明接到字体选择器上；字号控件有自己的名称，不接这一行的说明
+    const uiRow = host.querySelector<HTMLElement>('[data-testid="ui-font-row"]')!;
+    expect(uiRow.querySelector('label')?.getAttribute('for')).toBe(uiTrigger.id);
+    const uiHintId = uiRow.querySelector('p[data-tone="neutral"]')?.id;
+    expect(uiHintId).toBeTruthy();
+    expect(uiTrigger.getAttribute('aria-describedby')).toContain(uiHintId);
+    for (const control of uiRow.querySelectorAll('[role="radiogroup"], [role="group"]')) {
+      expect(control.getAttribute('aria-describedby') ?? '').not.toContain(uiHintId);
+    }
     expect(host.querySelector('[data-testid="ui-font-value"]')?.textContent).toBe('Geist');
     expect(host.querySelector('[data-testid="terminal-font-value"]')?.textContent).toBe(
       'JetBrains Mono',

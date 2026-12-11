@@ -39,6 +39,7 @@ import {
   BatchTaskChecklistView,
   createBatchTaskRows,
   parseBatchTaskLines,
+  type BatchRoute,
   type BatchTaskRow,
 } from './BatchTaskChecklist';
 import { runTaskHandoff } from './pendingTaskHandoffs';
@@ -90,6 +91,12 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const [dispatchTarget, setDispatchTarget] = useState<DispatchTarget | null>(null);
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
   const [batchRows, setBatchRows] = useState<BatchTaskRow[] | null>(null);
+  // 批次定下的路线和批次的行同生命周期：关掉弹窗再打开、删掉已尝试的行都保留，只在换一批或丢弃批次时清掉
+  const [batchRoute, setBatchRoute] = useState<BatchRoute | null>(null);
+  const startBatch = (rows: BatchTaskRow[] | null) => {
+    setBatchRows(rows);
+    setBatchRoute(null);
+  };
   const [submitting, setSubmitting] = useState(false);
   const [localUploadCount, setLocalUploadCount] = useState(0);
   const [stripUploading, setStripUploading] = useState(false);
@@ -115,8 +122,15 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   useLayoutEffect(() => {
     setSelectedWorkspaceId(null);
     setDispatchTarget(null);
-    setBatchRows(null);
+    startBatch(null);
   }, [openingWorkspaceId]);
+
+  // 从批量清单切回单条时，清单里带焦点的输入框已经卸载：焦点回到描述框
+  const showedBatch = useRef(false);
+  useEffect(() => {
+    if (showedBatch.current && !batchRows) descriptionInput.current?.focus({ preventScroll: true });
+    showedBatch.current = Boolean(batchRows);
+  }, [batchRows]);
 
   const targetWorkspaceUnavailable = Boolean(
     open && !batchRows && selectedWorkspaceId && !selectedWorkspace,
@@ -176,7 +190,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     setAttachments([]);
     setSelectedWorkspaceId(null);
     setDispatchTarget(null);
-    setBatchRows(null);
+    startBatch(null);
   };
   const closeModal = () => {
     if (session.submitting || submitting) return;
@@ -343,7 +357,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     const pastedLines = !hasFiles ? parseBatchTaskLines(plainText) : [];
     if (pastedLines.length >= 2) {
       e.preventDefault();
-      setBatchRows(createBatchTaskRows(pastedLines));
+      startBatch(createBatchTaskRows(pastedLines));
       setError(null);
     }
   };
@@ -423,9 +437,11 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               if (!description.trim() && batchRows.length > 0) {
                 setDescription(batchRows.map((row) => row.title).join('\n'));
               }
-              setBatchRows(null);
+              startBatch(null);
             }}
             isSessionActive={ownsDraft}
+            committedRoute={batchRoute}
+            onCommitRoute={setBatchRoute}
           />
         ) : (
         <form
@@ -465,7 +481,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                         size="sm"
                         data-testid="new-task-batch-preview-toggle"
                         onClick={() => {
-                          setBatchRows(createBatchTaskRows(parsedMultiLines));
+                          startBatch(createBatchTaskRows(parsedMultiLines));
                           setError(null);
                         }}
                       >
@@ -556,7 +572,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                     onChange={(e) => setBranchName(e.target.value)}
                     placeholder={t('board.newTaskModal.branchPlaceholder')}
                     aria-label={t('board.newTaskModal.branchAria')}
-                    className="min-w-0 flex-[1_1_9.25rem] font-mono-code"
+                    className="flex-[1_1_9.25rem] font-mono-code"
                   />
 
                   {(workspaces.length >= 2 || !selectedWorkspace) && (

@@ -7,13 +7,14 @@ import { Badge, badgeClass, StatusDot } from '../src/components/ui/badge';
 import { Button, buttonClass, type ButtonSize, type ButtonVariant } from '../src/components/ui/button';
 import { Card, cardClass } from '../src/components/ui/card';
 import { Checkbox, Radio, RadioGroup } from '../src/components/ui/checkbox';
-import { Input, SearchInput } from '../src/components/ui/input';
+import { Input, SearchInput, Textarea } from '../src/components/ui/input';
 import { Kbd } from '../src/components/ui/kbd';
 import { ListRow, listRowClass } from '../src/components/ui/list-row';
 import { Select, selectTriggerClass } from '../src/components/ui/listbox';
 import { SegmentedControl } from '../src/components/ui/segmented-control';
 import { Spinner } from '../src/components/ui/spinner';
 import { Stepper } from '../src/components/ui/stepper';
+import { Switch } from '../src/components/ui/switch';
 import { ToggleButton } from '../src/components/ui/toggle-button';
 
 // 守护 docs/design-system.md 的契约：页面不手写按钮配方，Button 的 className 只用来摆放；
@@ -37,22 +38,113 @@ const startsWithAny = (path: string, prefixes: string[]) => prefixes.some((prefi
 
 interface OpeningTag {
   line: number;
+  /** 开标签在源码里的起止：start 是 `<`，end 是结束的 `>` 之后 */
+  start: number;
+  end: number;
+  /** 标签名之后、结束的 `>` 之前的全部属性原文，包括属性值里的 JSX（leading={<Icon />}） */
   attrs: string;
+  selfClosing: boolean;
 }
 
-/** 开标签截到下一个 JSX 标签开头为止，避免被 onClick={() => …} 里的 > 截断。 */
+/**
+ * 从 from 扫到开标签结束的 `>`：跳过 {…} 表达式（里面可以有 JSX、箭头函数的 =>）和字符串、模板字符串，
+ * 只认花括号外面的 `>`。返回 `>` 的位置，找不到返回 -1。
+ */
+function openingTagEnd(source: string, from: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = from; i < source.length; i += 1) {
+    const char = source[i]!;
+    if (quote) {
+      if (char === '\\') i += 1;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === '`') quote = char;
+    else if (char === '{') depth += 1;
+    else if (char === '}') depth -= 1;
+    else if (char === '>' && depth === 0) return i;
+  }
+  return -1;
+}
+
+/** 标签名之后的类型参数（<Select<Extract<Mode, string>> …>）按尖括号配对跳过，返回跳过之后的位置。 */
+function skipTypeArguments(source: string, from: number): number {
+  if (source[from] !== '<') return from;
+  let depth = 0;
+  for (let i = from; i < source.length; i += 1) {
+    if (source[i] === '<') depth += 1;
+    else if (source[i] === '>' && source[i - 1] !== '=') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return from;
+}
+
+/** 页面里某个标签的全部开标签。带类型参数的写法先跳过类型参数。 */
 function openingTags(source: string, tag: string): OpeningTag[] {
   const tags: OpeningTag[] = [];
-  const re = new RegExp(`<${tag}(?=[\\s>])`, 'g');
+  const re = new RegExp(`<${tag}(?=[\\s>/<])`, 'g');
   for (let match = re.exec(source); match; match = re.exec(source)) {
-    const rest = source.slice(match.index + tag.length + 1, match.index + 6000);
-    const end = rest.search(/<[A-Za-z/]/);
+    const nameEnd = skipTypeArguments(source, match.index + match[0].length);
+    if (!/[\s>/]/.test(source[nameEnd] ?? '')) continue;
+    const close = openingTagEnd(source, nameEnd);
+    if (close === -1) continue;
+    const attrs = source.slice(nameEnd, close);
     tags.push({
       line: source.slice(0, match.index).split('\n').length,
-      attrs: end === -1 ? rest : rest.slice(0, end),
+      start: match.index,
+      end: close + 1,
+      attrs,
+      selfClosing: attrs.trimEnd().endsWith('/'),
     });
   }
   return tags;
+}
+
+/** 开标签对应的闭合标签位置（`</tag>` 的起点），按同名标签的嵌套层数配对；自闭合的返回 -1。 */
+function closingTagIndex(source: string, tag: string, opening: OpeningTag): number {
+  if (opening.selfClosing) return -1;
+  const re = new RegExp(`<${tag}(?=[\\s>/<])|</${tag}>`, 'g');
+  re.lastIndex = opening.end;
+  let depth = 1;
+  for (let match = re.exec(source); match; match = re.exec(source)) {
+    if (match[0].startsWith('</')) {
+      depth -= 1;
+      if (depth === 0) return match.index;
+    } else {
+      const end = openingTagEnd(source, skipTypeArguments(source, match.index + match[0].length));
+      if (end !== -1 && !source.slice(match.index, end).trimEnd().endsWith('/')) depth += 1;
+      if (end !== -1) re.lastIndex = end + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * 属性原文里顶层（不在 {…} 表达式里）的 className 的值从哪里开始（= 之后，允许两边有空格）；
+ * 属性值里的 JSX 自己的 className 不算。没有时返回 -1。
+ */
+function topLevelClassName(attrs: string): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < attrs.length; i += 1) {
+    const char = attrs[i]!;
+    if (quote) {
+      if (char === '\\') i += 1;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === '`') quote = char;
+    else if (char === '{') depth += 1;
+    else if (char === '}') depth -= 1;
+    else if (depth === 0 && attrs.startsWith('className', i) && !/[\w-]/.test(attrs[i - 1] ?? '')) {
+      const assign = attrs.slice(i + 'className'.length).match(/^\s*=\s*/);
+      if (assign) return i + 'className'.length + assign[0].length;
+    }
+  }
+  return -1;
 }
 
 /**
@@ -60,11 +152,11 @@ function openingTags(source: string, tag: string): OpeningTag[] {
  * 这样三元表达式和嵌套模板字符串里的类名也能扫到。
  */
 function classTokens(attrs: string): string[] {
-  const start = attrs.search(/\bclassName=/);
+  const start = topLevelClassName(attrs);
   if (start === -1) return [];
-  let value = attrs.slice(start + 'className='.length);
-  if (value.startsWith('"')) {
-    value = value.slice(1, value.indexOf('"', 1));
+  let value = attrs.slice(start);
+  if (value.startsWith('"') || value.startsWith("'")) {
+    value = value.slice(1, value.indexOf(value[0]!, 1));
   } else if (value.startsWith('{')) {
     let depth = 0;
     let end = 0;
@@ -205,24 +297,37 @@ describe('设计规范守护（docs/design-system.md「间距」「折叠行」�
   });
 
   it('页面不手写折叠行：展开收起用 components/ui/disclosure.tsx 的 Disclosure，箭头在文字后面', () => {
-    // 手写的折叠行都靠给箭头加 rotate-90 / rotate-180 表达展开；下面这些不是表单里的折叠行（树、导航分组、
-    // 卡片标题行、按钮），箭头写法待定，见 docs/design-system.md「待定」D33。数目要和实际一致，改掉一处就从这里减掉。
-    const pending: Record<string, number> = {
-      'components/settings/GeneralSection.tsx': 1,
-      'components/settings/GuardrailsSection.tsx': 1,
-      'components/settings/DaemonConnectionSection.tsx': 2,
-      'components/settings/AdaptersSection.tsx': 2,
-      'components/settings/SettingsView.tsx': 2,
-      'components/layout/SidebarRail.tsx': 1,
-      'components/layout/NewWorkspaceModal.tsx': 1,
-      'components/board/TaskDetailDrawer.tsx': 1,
-    };
-    const counts: Record<string, number> = {};
-    for (const hit of lineHits(/(?<![\w-])(?:[\w-]+:)*rotate-(?:90|180)(?![\w-])/, (path) => startsWithAny(path, OWNERS))) {
-      const path = hit.slice(0, hit.indexOf(':'));
-      counts[path] = (counts[path] ?? 0) + 1;
+    // 手写的折叠行都是按钮里一个跟着状态旋转（rotate-90 / rotate-180）的箭头。按按钮逐个识别，按钮外的旋转不算。
+    // 下面这些不是表单里的折叠行（树、导航分组、设置页卡片标题行、按钮），写法待定，见 docs/design-system.md「待定」D33；
+    // 按「文件#按钮的 data-testid」列出，改掉一处就从这里删掉，新加的手写折叠行会直接失败。
+    const pending = new Set([
+      'components/settings/GeneralSection.tsx#general-advanced-toggle',
+      'components/settings/GuardrailsSection.tsx#guardrails-advanced-toggle',
+      'components/settings/DaemonConnectionSection.tsx#daemon-loopback-toggle',
+      'components/settings/DaemonConnectionSection.tsx#daemon-diagnostics-toggle',
+      'components/settings/SettingsView.tsx#settings-mobile-tools-toggle',
+      'components/settings/SettingsView.tsx#settings-tools-toggle',
+      'components/settings/AdaptersSection.tsx#adapter-expand-chevron-${adapter.id}',
+      'components/settings/AdaptersSection.tsx#adapters-hidden-toggle',
+      'components/layout/NewWorkspaceModal.tsx#workspace-change-team-toggle',
+      'components/board/TaskDetailDrawer.tsx#drawer-other-workflow-toggle',
+    ]);
+    const found: string[] = [];
+    for (const { path, source } of files) {
+      if (startsWithAny(path, OWNERS)) continue;
+      for (const tag of ['button', 'Button']) {
+        for (const opening of openingTags(source, tag)) {
+          const close = closingTagIndex(source, tag, opening);
+          if (close === -1) continue;
+          const body = source.slice(opening.start, close);
+          if (!/(?<![\w-])rotate-(?:90|180)(?![\w-])/.test(body)) continue;
+          const testId = opening.attrs.match(/data-testid=(?:"([^"]+)"|\{`([^`]+)`\})/);
+          found.push(`${path}#${testId ? (testId[1] ?? testId[2]) : `line ${opening.line}`}`);
+        }
+      }
     }
-    expect(counts, '改用 Disclosure；确实不是折叠行的，先在 docs/design-system.md「待定」里写明').toEqual(pending);
+    expect(found.filter((key) => !pending.has(key)), '改用 Disclosure；确实不是折叠行的，先在 docs/design-system.md「待定」里写明').toEqual([]);
+    expect([...pending].filter((key) => !found.includes(key)), '已经改掉的，从待定清单里删掉').toEqual([]);
   });
 
   it('弹窗和表单里不用描边框套分组：分组用 Field 或分隔线，fieldset 不带描边', () => {
@@ -244,6 +349,7 @@ const PLACEMENT_GROUPS: readonly [string, RegExp][] = [
   ['width', /^(?:w|size)-/],
   ['height', /^(?:h|size)-/],
   ['min-width', /^min-w-/],
+  ['min-height', /^min-h-/],
   ['max-width', /^max-w-/],
   ['cursor', /^cursor-/],
   ['transition', /^(?:transition|duration-|ease-)/],
@@ -276,6 +382,14 @@ const COMPONENT_ROOTS: Record<string, string[]> = {
   Select: [selectTriggerClass(), selectTriggerClass({ size: 'lg' })].join(' ').split(' '),
   ToggleButton: rootClass(renderToStaticMarkup(createElement(ToggleButton, { pressed: true }, 'Wrap'))),
   Input: rootClass(renderToStaticMarkup(createElement(Input, { 'aria-label': 'Name' }))),
+  // 带插槽（leading、trailing）时 className 加在外层，按外层比对
+  'Input:slot': rootClass(renderToStaticMarkup(createElement(Input, { 'aria-label': 'Name', leading: 'Tag' }))),
+  Textarea: [
+    ...rootClass(renderToStaticMarkup(createElement(Textarea, { 'aria-label': 'Notes' }))),
+    ...rootClass(renderToStaticMarkup(createElement(Textarea, { 'aria-label': 'Notes', size: 'lg' }))),
+  ],
+  'Textarea:inline': rootClass(renderToStaticMarkup(createElement(Textarea, { 'aria-label': 'Notes', variant: 'inline' }))),
+  Switch: rootClass(renderToStaticMarkup(createElement(Switch, { checked: true, onChange: noop, 'aria-label': 'Toggle' }))),
   SearchInput: rootClass(renderToStaticMarkup(createElement(SearchInput, { 'aria-label': 'Search' }))),
   Stepper: rootClass(renderToStaticMarkup(createElement(Stepper, { value: 1, onChange: noop, min: 0, max: 3, 'aria-label': 'Count' }))),
   Checkbox: rootClass(renderToStaticMarkup(createElement(Checkbox, null, 'Agree'))),
@@ -283,6 +397,11 @@ const COMPONENT_ROOTS: Record<string, string[]> = {
   RadioGroup: rootClass(renderToStaticMarkup(createElement(RadioGroup, { 'aria-label': 'Route' }, 'One'))),
   SegmentedControl: rootClass(
     renderToStaticMarkup(createElement(SegmentedControl<'a'>, { value: 'a', onChange: noop, options: [{ value: 'a', label: 'A' }], 'aria-label': 'Mode' })),
+  ),
+  'SegmentedControl:underline': rootClass(
+    renderToStaticMarkup(
+      createElement(SegmentedControl<'a'>, { value: 'a', onChange: noop, options: [{ value: 'a', label: 'A' }], variant: 'underline', 'aria-label': 'Mode' }),
+    ),
   ),
   StatusDot: rootClass(renderToStaticMarkup(createElement(StatusDot, { tone: 'ok', pulse: true }))),
   Spinner: rootClass(renderToStaticMarkup(createElement(Spinner))),
@@ -297,6 +416,39 @@ const ALIASES: Record<string, string> = {
   cardClass: 'Card',
   selectTriggerClass: 'Select',
 };
+
+/**
+ * 同一组件不同形态的根元素不同：带插槽的 Input 的 className 在外层，行内款 Textarea、下划线页签的根元素类名也不同。
+ * 有对应形态的样本时按形态比对，免得拿别的形态的类误报或漏报。
+ */
+function rootSampleKeys(name: string, attrs: string): string[] {
+  const variant = attrs.match(/(?<![\w-])variant=(?:\{\s*)?["'`]([\w-]+)["'`]/)?.[1];
+  if (variant && COMPONENT_ROOTS[`${name}:${variant}`]) return [`${name}:${variant}`];
+  if (!COMPONENT_ROOTS[`${name}:slot`]) return [name];
+  // 插槽的值：直接给 JSX 是带插槽的根；{undefined}、{null} 是不带；条件表达式两种都可能，两种根都比对
+  const kinds = slotValues(attrs).map((value) =>
+    value.startsWith('<') ? 'slot' : /^(?:undefined|null)$/.test(value) ? 'none' : 'maybe',
+  );
+  if (kinds.includes('slot')) return [`${name}:slot`];
+  if (kinds.includes('maybe')) return [name, `${name}:slot`];
+  return [name];
+}
+
+/** 顶层 leading=、trailing= 的值（花括号里的原文，去掉首尾空白）。 */
+function slotValues(attrs: string): string[] {
+  const values: string[] = [];
+  const re = /(?<![\w-])(?:leading|trailing)\s*=\s*\{/g;
+  for (let match = re.exec(attrs); match; match = re.exec(attrs)) {
+    let depth = 1;
+    let i = match.index + match[0].length;
+    for (; i < attrs.length && depth > 0; i += 1) {
+      if (attrs[i] === '{') depth += 1;
+      else if (attrs[i] === '}') depth -= 1;
+    }
+    values.push(attrs.slice(match.index + match[0].length, i - 1).trim());
+  }
+  return values;
+}
 
 /** 类名函数第二个参数（摆放类）里的类名。 */
 function helperCalls(source: string, helper: string): { line: number; tokens: string[] }[] {
@@ -335,20 +487,47 @@ describe('设计规范守护（docs/design-system.md「组件契约」：页面�
     for (const { path, source } of files) {
       if (startsWithAny(path, OWNERS)) continue;
       const uses = [
-        ...Object.keys(COMPONENT_ROOTS).concat('CopyButton').flatMap((tag) =>
-          openingTags(source, tag).map(({ line, attrs }) => ({ name: ALIASES[tag] ?? tag, line, tokens: classTokens(attrs) })),
-        ),
+        ...Object.keys(COMPONENT_ROOTS)
+          .filter((key) => !key.includes(':'))
+          .concat('CopyButton')
+          .flatMap((tag) =>
+            openingTags(source, tag).map(({ line, attrs }) => ({ names: rootSampleKeys(ALIASES[tag] ?? tag, attrs), line, tokens: classTokens(attrs) })),
+          ),
         ...Object.keys(ALIASES)
           .filter((helper) => /^[a-z]/.test(helper))
-          .flatMap((helper) => helperCalls(source, helper).map((call) => ({ name: ALIASES[helper]!, ...call }))),
+          .flatMap((helper) => helperCalls(source, helper).map((call) => ({ names: [ALIASES[helper]!], ...call }))),
       ];
-      for (const { name, line, tokens } of uses) {
-        const groups = rootGroups[name]!;
+      for (const { names, line, tokens } of uses) {
+        const groups = new Set(names.flatMap((name) => [...rootGroups[name]!]));
         const hits = unprefixed(tokens).filter((token) => placementGroups(token).some((group) => groups.has(group)));
-        if (hits.length > 0) violations.push(`${path}:${line} <${name}> ${hits.join(' ')}`);
+        if (hits.length > 0) violations.push(`${path}:${line} <${names.join('|')}> ${hits.join(' ')}`);
       }
     }
     expect(violations, '把组件根元素上的这一属性挪进 index.css 的组件层，或改用组件的 size 这类属性').toEqual([]);
+  });
+});
+
+describe('守护测试自己的解析', () => {
+  it('属性值里的 JSX 不截断开标签，只取顶层的 className，允许 = 两边有空格', () => {
+    const [input] = openingTags('<Input leading={<Tag className="size-3" />} className="w-32" />', 'Input');
+    expect(classTokens(input!.attrs)).toEqual(['w-32']);
+    const [button] = openingTags('<Button className = "h-9" />', 'Button');
+    expect(classTokens(button!.attrs)).toEqual(['h-9']);
+  });
+
+  it('认得多层嵌套的类型参数；自闭合标签不和后面的闭合标签配对', () => {
+    expect(openingTags('<Select<Extract<Mode, string>> className="w-full" value={mode} />', 'Select')).toHaveLength(1);
+    const source = '<Button iconOnly /><Button><ChevronDown className="rotate-180" /></Button>';
+    const [selfClosing, wrapping] = openingTags(source, 'Button');
+    expect(closingTagIndex(source, 'Button', selfClosing!)).toBe(-1);
+    expect(source.slice(wrapping!.start, closingTagIndex(source, 'Button', wrapping!))).toContain('rotate-180');
+  });
+
+  it('按形态取样本：单引号的 variant、空插槽、条件插槽', () => {
+    expect(rootSampleKeys('Textarea', " variant='inline' rows={1}")).toEqual(['Textarea:inline']);
+    expect(rootSampleKeys('Input', ' leading={<Tag />}')).toEqual(['Input:slot']);
+    expect(rootSampleKeys('Input', ' leading={undefined}')).toEqual(['Input']);
+    expect(rootSampleKeys('Input', ' trailing={shell ? undefined : <ChevronDown />}')).toEqual(['Input', 'Input:slot']);
   });
 });
 

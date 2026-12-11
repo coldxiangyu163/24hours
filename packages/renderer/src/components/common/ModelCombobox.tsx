@@ -191,7 +191,7 @@ export function ModelCombobox({
         onBlur={() => setSearch(null)}
         // 下箭头一直占着位置：插槽出现、消失会换掉输入框外层，正在输入的框会失焦
         trailing={shell ? undefined : <ChevronDown aria-hidden="true" />}
-        className="font-mono-code min-w-0 flex-1"
+        className="font-mono-code flex-1"
       />
       {/* 搜索草稿不会作为模型覆盖提交 */}
       {name && editingFormValue && <input type="hidden" name={name} value={value} />}

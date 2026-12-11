@@ -585,6 +585,80 @@ describe('popup layer', () => {
     expect(document.activeElement).toBe(menuTrigger);
   });
 
+  it('closes a popover when a blocking dialog opens above it and takes focus (settings opened by shortcut)', () => {
+    let openDialog: () => void = () => undefined;
+    function Screen() {
+      const [dialogOpen, setDialogOpen] = useState(false);
+      openDialog = () => setDialogOpen(true);
+      return createElement(
+        Fragment,
+        null,
+        createElement(
+          Popover,
+          {
+            'aria-label': 'Filters',
+            trigger: (props) => createElement(Button, { ...props, 'data-testid': 'popover-trigger' }, 'Filters'),
+          },
+          createElement('input', { 'aria-label': 'Search', 'data-testid': 'popover-search' }),
+        ),
+        createElement(
+          Dialog,
+          { open: dialogOpen, onClose: () => setDialogOpen(false), ariaLabel: 'Settings', testId: 'blocking-dialog' },
+          createElement(DialogBody, null, createElement(Button, { 'data-testid': 'dialog-button' }, 'OK')),
+        ),
+      );
+    }
+    render(createElement(Screen));
+    click($<HTMLButtonElement>('[data-testid="popover-trigger"]')!);
+    act(() => $<HTMLInputElement>('[data-testid="popover-search"]')!.focus());
+    expect($('[data-popover]')).not.toBeNull();
+
+    act(() => openDialog());
+    act(() => $<HTMLButtonElement>('[data-testid="dialog-button"]')!.focus());
+    // 阻塞弹窗盖住整个界面：焦点进了它，下面的气泡弹层关掉，不再压在它上面
+    expect($('[data-popover]')).toBeNull();
+    expect($('[data-testid="blocking-dialog"]')).not.toBeNull();
+
+    // 打开弹窗时焦点在气泡的搜索框里，气泡已经关了：关掉弹窗后焦点回到气泡的触发键
+    key(document.activeElement!, 'Escape');
+    expect($('[data-testid="blocking-dialog"]')).toBeNull();
+    expect(document.activeElement).toBe($('[data-testid="popover-trigger"]'));
+  });
+
+  it('closes a popover covered by a blocking dialog even when no focus moves out of it, without stealing focus back', () => {
+    let openDialog: () => void = () => undefined;
+    function Screen() {
+      const [dialogOpen, setDialogOpen] = useState(false);
+      openDialog = () => setDialogOpen(true);
+      return createElement(
+        Fragment,
+        null,
+        createElement(
+          Popover,
+          {
+            'aria-label': 'Filters',
+            trigger: (props) => createElement(Button, { ...props, 'data-testid': 'popover-trigger' }, 'Filters'),
+          },
+          createElement('input', { 'aria-label': 'Search', 'data-testid': 'popover-search' }),
+        ),
+        createElement(
+          Dialog,
+          { open: dialogOpen, onClose: () => setDialogOpen(false), ariaLabel: 'Settings', testId: 'blocking-dialog' },
+          createElement(DialogBody, null, createElement(Button, { 'data-testid': 'dialog-button' }, 'OK')),
+        ),
+      );
+    }
+    render(createElement(Screen));
+    click($<HTMLButtonElement>('[data-testid="popover-trigger"]')!);
+    // 焦点先离开到「无处」（比如带焦点的按钮已经卸载），弹层里没有 blur 可等
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect($('[data-popover]')).not.toBeNull();
+
+    act(() => openDialog());
+    expect($('[data-popover]')).toBeNull();
+    expect($('[data-testid="blocking-dialog"]')!.contains(document.activeElement)).toBe(true);
+  });
+
   it('sizes to the anchor or the content and offsets into a transformed containing block', () => {
     const container = document.body.appendChild(document.createElement('div'));
     container.style.transform = 'translateY(40px)';

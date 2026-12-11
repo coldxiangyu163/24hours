@@ -163,6 +163,9 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.batchCreate.status.failed': '失败',
   'board.batchCreate.rowFailedFallback': '该任务创建失败，请重试。',
   'board.batchCreate.handoffWarning': '任务卡已保存但派发失败，无需重复建卡。',
+  'board.batchCreate.routePaneGone': '原定派发的 {name} 窗格已经不在了，重试失败项时只入队，不派发。',
+  'board.batchCreate.existingActiveNoPane': '这条任务在先前的请求里已经建成「进行中」，原定的派发窗格已不在，请在看板上改派。',
+  'board.batchCreate.strandedSummary': '{count} 条任务需要在看板上改派',
   'board.batchCreate.partialSummary':
     '已创建 {created} / {total} 条任务，{failed} 条失败。可仅重试失败项，已成功创建的行不会重复建卡。',
   'board.batchCreate.createAndSendCount': '创建并交给 {name}（{count} 条）',
@@ -242,7 +245,6 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.drawer.switchCompact': '切换为紧凑宽度',
   'board.drawer.expandWide': '展开为宽屏视图',
   'board.drawer.moreActionsAria': '更多任务操作',
-  'board.drawer.moreActions': '更多操作',
   'board.drawer.archiveTask': '归档任务',
   'board.drawer.restoreTask': '取消归档',
   'board.drawer.deleteTask': '删除任务',

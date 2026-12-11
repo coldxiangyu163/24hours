@@ -626,6 +626,11 @@ body,
     max-width: 100%;
   }
 
+  /* 带插槽的输入框外层和不带插槽时的输入框一样能被弹性布局压窄（输入框自身是 min-w-0），页面不用再补 */
+  .ui-input-group {
+    min-width: 0;
+  }
+
   /* 下划线页签、弹层顶部的搜索框占满一行 */
   .ui-segmented[data-variant='underline'],
   .ui-input-group[data-variant='popover'] {
@@ -922,7 +927,9 @@ body,
   min-height: 40px;
 }
 
-@media (min-width: 48rem) {
+/* 桌面窗口的标题栏锁成 40 高（对齐红绿灯、标题栏覆盖区）。触屏的选项放大到 44，锁高会把它们裁掉，所以只在精确指针下锁；
+   顶栏、侧栏头部 JSX 里的 md:pointer-fine:h-10 是同一条规则 */
+@media (min-width: 48rem) and (pointer: fine) {
   .shell-titlebar-header,
   .mac-titlebar-header,
   .win-titlebar-header {

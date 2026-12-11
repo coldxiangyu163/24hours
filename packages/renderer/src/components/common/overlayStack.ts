@@ -30,6 +30,10 @@ export interface OverlayStackEntry {
   onEscape: () => void;
   isCloseDisabled: () => boolean;
   isTrapFocus: () => boolean;
+  /** 上面压上一个阻塞层时调用：非阻塞弹层（气泡、菜单、下拉）用它关掉自己，不靠焦点转移的 blur 事件 */
+  onCovered?: () => void;
+  /** 被盖住关掉后，原来在它里面的焦点该回到哪里：弹层的触发键 */
+  getReturnFocus?: () => HTMLElement | null;
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -190,8 +194,14 @@ export function pushOverlay(entry: OverlayStackEntry): void {
   if (existingIdx !== -1) {
     overlayStack.splice(existingIdx, 1);
   }
+  const below = overlayStack.slice();
   overlayStack.push(entry);
   syncWindowListener();
+  // 阻塞层盖住整个界面：下面开着的非阻塞弹层关掉。焦点可能根本不在弹层里（比如带焦点的按钮已经卸载），
+  // 不能只等 blur；否则挂在 body 上的弹层（--z-popover）会压在阻塞层（--z-overlay）上面
+  if (entry.blocking) {
+    for (const item of below) if (!item.blocking) item.onCovered?.();
+  }
 }
 
 export function popOverlay(id: symbol): void {
@@ -202,15 +212,32 @@ export function popOverlay(id: symbol): void {
   syncWindowListener();
 }
 
+/**
+ * 阻塞层打开时原来的焦点在一个非阻塞弹层里：那个弹层马上会被盖住关掉，焦点所在的节点随之卸载，
+ * 阻塞层关闭时就无处可回。返回那个弹层的触发键作为回焦目标；不在这类弹层里时返回 null。
+ */
+function returnTargetForCoveredOpener(opener: HTMLElement | null): HTMLElement | null {
+  if (!opener) return null;
+  for (let i = overlayStack.length - 1; i >= 0; i -= 1) {
+    const entry = overlayStack[i]!;
+    if (!entry.blocking && entry.getContainer()?.contains(opener)) return entry.getReturnFocus?.() ?? null;
+  }
+  return null;
+}
+
 export function isTopmostOverlay(id: symbol): boolean {
   return overlayStack.length > 0 && overlayStack[overlayStack.length - 1]!.id === id;
 }
 
-/** node 是否落在浮层栈里 id 之上的某一层里，比如气泡弹层里再打开的菜单或下拉。 */
+/**
+ * node 是否落在浮层栈里 id 之上的某个非阻塞层里，比如气泡弹层里再打开的菜单、下拉或提示。
+ * 阻塞层（设置浮层、弹窗、确认弹窗）不算：它们盖住整个界面，焦点移进去时下面的弹层应当关闭，
+ * 否则挂在 body 上的弹层（--z-popover）会压在它们（--z-overlay）上面、还能继续操作。
+ */
 export function isWithinOverlayAbove(id: symbol, node: Node): boolean {
   const index = overlayStack.findIndex((entry) => entry.id === id);
   if (index === -1) return false;
-  return overlayStack.slice(index + 1).some((entry) => entry.getContainer()?.contains(node));
+  return overlayStack.slice(index + 1).some((entry) => !entry.blocking && entry.getContainer()?.contains(node));
 }
 
 export function hasOpenOverlay(): boolean {
@@ -233,6 +260,10 @@ export interface UseOverlayLayerOptions {
   autoFocus: boolean;
   restoreFocus: boolean;
   focusSyncKey?: unknown;
+  /** 见 OverlayStackEntry.onCovered */
+  onCovered?: () => void;
+  /** 见 OverlayStackEntry.getReturnFocus */
+  getReturnFocus?: () => HTMLElement | null;
 }
 
 export interface UseOverlayLayerResult {
@@ -252,6 +283,8 @@ export function useOverlayLayer({
   autoFocus,
   restoreFocus,
   focusSyncKey,
+  onCovered,
+  getReturnFocus,
 }: UseOverlayLayerOptions): UseOverlayLayerResult {
   const overlayIdRef = useRef<symbol | null>(null);
   if (overlayIdRef.current === null) {
@@ -269,6 +302,8 @@ export function useOverlayLayer({
     restoreFocus,
     autoFocus,
     initialFocusRef,
+    onCovered,
+    getReturnFocus,
   });
   latestRef.current = {
     onClose,
@@ -279,6 +314,8 @@ export function useOverlayLayer({
     restoreFocus,
     autoFocus,
     initialFocusRef,
+    onCovered,
+    getReturnFocus,
   };
 
   const requestClose = useCallback(() => {
@@ -296,6 +333,9 @@ export function useOverlayLayer({
       typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
+    if (latestRef.current.blocking) {
+      openerRef.current = returnTargetForCoveredOpener(openerRef.current) ?? openerRef.current;
+    }
 
     const container = containerRef.current;
     if (
@@ -313,6 +353,8 @@ export function useOverlayLayer({
       onEscape: requestClose,
       isCloseDisabled: () => latestRef.current.closeDisabled,
       isTrapFocus: () => latestRef.current.trapFocus,
+      onCovered: () => latestRef.current.onCovered?.(),
+      getReturnFocus: () => latestRef.current.getReturnFocus?.() ?? null,
     });
 
     return () => {

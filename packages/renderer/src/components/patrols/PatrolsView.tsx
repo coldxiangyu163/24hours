@@ -907,7 +907,8 @@ function WorkspacePatrols({
                       <th className="hidden px-3 py-2 font-medium @[34rem]:table-cell">
                         {t('patrols.runs.colOutput')}
                       </th>
-                      <th className="relative w-10 py-2 pr-3 pl-1 @[34rem]:w-8 @[34rem]:pr-3">
+                      {/* 窄屏是固定表格布局，列宽由这里定：触屏时按钮放大到 44，列宽跟着放到 60（44 加左右内边距 16） */}
+                      <th className="relative w-10 py-2 pr-3 pl-1 pointer-coarse:w-15 @[34rem]:w-8">
                         <span className="sr-only">{t('patrols.runs.colInspect')}</span>
                       </th>
                     </tr>
@@ -1092,7 +1093,7 @@ function WorkspacePatrols({
                               ) : null}
                             </div>
                           </td>
-                          <td className="w-10 whitespace-nowrap py-2 pr-3 pl-1 text-right @[34rem]:w-8 @[34rem]:pr-3">
+                          <td className="w-10 whitespace-nowrap py-2 pr-3 pl-1 text-right pointer-coarse:w-15 @[34rem]:w-8">
                             <Tooltip
                               content={
                                 hasOutput

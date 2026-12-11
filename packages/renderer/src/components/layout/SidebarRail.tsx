@@ -1076,7 +1076,7 @@ export function SidebarRail({
                   ? 'left'
                   : 'none'
           }
-          className={`flex shrink-0 items-center border-b border-[var(--border-subtle)] max-md:min-h-[44px] md:h-10 ${
+          className={`flex shrink-0 items-center border-b border-[var(--border-subtle)] max-md:min-h-[44px] md:pointer-fine:h-10 ${
             !mobileOpen ? 'shell-titlebar-header ' : ''
           }${
             titleBarLayout.hasTrafficLightInset && !mobileOpen ? 'mac-titlebar-header ' : ''

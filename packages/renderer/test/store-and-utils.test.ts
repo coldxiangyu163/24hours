@@ -1509,6 +1509,22 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
     vi.restoreAllMocks();
   });
 
+  it('从看板经任何入口进入设置（切视图、打开某个设置页、添加窗格），关闭设置都回到看板', () => {
+    const enter = [
+      () => useAppStore.getState().setActiveView('settings'),
+      () => useAppStore.getState().openSettingsTab('policy'),
+      () => useAppStore.getState().openAddPaneInSettings(),
+    ];
+    for (const open of enter) {
+      useAppStore.getState().setActiveView('board');
+      open();
+      expect(useAppStore.getState().activeView).toBe('settings');
+      expect(useAppStore.getState().settingsReturnView).toBe('board');
+      useAppStore.getState().closeSettings();
+      expect(useAppStore.getState().activeView).toBe('board');
+    }
+  });
+
   it('auto-refreshes active workspace when WS transitions from reconnecting/disconnected to connected', async () => {
     const ws = makeWorkspace([makePane({ id: 'p-dev', name: 'Dev', role: 'dev' })]);
     const snapshot: WorkspaceSnapshotResponse = {

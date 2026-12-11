@@ -132,7 +132,8 @@ export function Menu({
     anchorRef: triggerRef,
     popupRef: menuRef,
     // 点外部关闭时焦点留在用户点的地方；其余情况回到触发键
-    onDismiss: (reason) => close(reason !== 'outside'),
+    // 点外部、被阻塞层盖住时只关不还焦点：焦点已经在别处
+    onDismiss: (reason) => close(reason !== 'outside' && reason !== 'covered'),
     align,
     minWidth,
     maxHeight,

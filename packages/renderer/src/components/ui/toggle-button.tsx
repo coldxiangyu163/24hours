@@ -13,8 +13,10 @@ export type ToggleButtonProps = ComponentPropsWithRef<'button'> & {
   iconOnly?: boolean;
 };
 
+// 高对比度模式会把底色和文字色都换成系统色，两态看起来一样：按下态改用系统的选中色（Highlight 底、HighlightText 字），
+// 并关掉这一处的强制配色，系统色才不被再换掉
 const STATE = {
-  on: 'bg-[var(--bg-selected)] text-[var(--text-primary)]',
+  on: 'bg-[var(--bg-selected)] text-[var(--text-primary)] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText] forced-colors:[forced-color-adjust:none]',
   off: 'bg-[var(--bg-surface)] text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-elevated)] enabled:hover:text-[var(--text-primary)]',
 };
 

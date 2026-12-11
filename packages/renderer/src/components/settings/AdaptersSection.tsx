@@ -281,7 +281,7 @@ function AdapterRow({
           </div>
 
           {/* 鼠标用的展开箭头：键盘和读屏走左侧的展开按钮，这里不进 Tab 顺序 */}
-          <Button iconOnly tabIndex={-1} aria-hidden="true" onClick={onToggleExpand}>
+          <Button iconOnly tabIndex={-1} aria-hidden="true" data-testid={`adapter-expand-chevron-${adapter.id}`} onClick={onToggleExpand}>
             <ChevronDown
               className={`transition-transform duration-150 ease-[var(--ease)] ${isExpanded ? 'rotate-180' : ''}`}
             />

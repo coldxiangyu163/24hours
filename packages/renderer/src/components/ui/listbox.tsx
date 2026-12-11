@@ -293,6 +293,8 @@ export function useListboxNavigation({
       }
       case ' ':
       case 'Enter':
+        // 带修饰键的 Enter、空格（⌘↵ / Ctrl+↵ 提交这类）交给外层，下拉不打开也不选中
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
         if (event.key === ' ' && editable) return;
         if (editable && open && !enabled(active)) return;
         event.preventDefault();

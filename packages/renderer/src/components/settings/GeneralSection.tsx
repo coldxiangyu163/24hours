@@ -30,7 +30,7 @@ import {
 import { FontPicker } from '../common/FontPicker';
 import { Button } from '../ui/button';
 import { Card, CardSelectedIndicator, cardClass, dividedClass } from '../ui/card';
-import { Field } from '../ui/field';
+import { Field, FieldBoundary } from '../ui/field';
 import { PageHeader } from '../ui/page-header';
 import { SegmentedControl, type SegmentedOption } from '../ui/segmented-control';
 import { Stepper } from '../ui/stepper';
@@ -199,28 +199,31 @@ function TypographyRow({
             onChange={onFontChange}
           />
 
-          {size.control === 'levels' ? (
-            <SegmentedControl
-              size="lg"
-              aria-label={size.label}
-              data-testid={`${size.testId}-levels`}
-              value={String(size.value)}
-              options={size.levels.map((level) => ({ value: String(level), label: level }))}
-              onChange={(level) => size.onSelect(Number(level))}
-            />
-          ) : (
-            <Stepper
-              aria-label={size.label}
-              data-testid={size.testId}
-              value={size.value}
-              min={size.min}
-              max={size.max}
-              format={(value) => `${value}px`}
-              decrementLabel={size.decreaseLabel}
-              incrementLabel={size.increaseLabel}
-              onChange={(next) => size.onAdjust(next - size.value)}
-            />
-          )}
+          {/* 字号控件有自己的名称，不接这一行字段的标签和说明（那是给字体选择器的） */}
+          <FieldBoundary>
+            {size.control === 'levels' ? (
+              <SegmentedControl
+                size="lg"
+                aria-label={size.label}
+                data-testid={`${size.testId}-levels`}
+                value={String(size.value)}
+                options={size.levels.map((level) => ({ value: String(level), label: level }))}
+                onChange={(level) => size.onSelect(Number(level))}
+              />
+            ) : (
+              <Stepper
+                aria-label={size.label}
+                data-testid={size.testId}
+                value={size.value}
+                min={size.min}
+                max={size.max}
+                format={(value) => `${value}px`}
+                decrementLabel={size.decreaseLabel}
+                incrementLabel={size.increaseLabel}
+                onChange={(next) => size.onAdjust(next - size.value)}
+              />
+            )}
+          </FieldBoundary>
         </div>
       </div>
     </Field>

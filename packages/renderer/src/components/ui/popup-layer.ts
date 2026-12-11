@@ -13,9 +13,10 @@ export type PopupFit = NonNullable<PlacePopupOptions['fit']>;
 /**
  * outside：按在弹层、触发键和叠在它上面的浮层以外；
  * escape：浮层栈转来的 Esc（焦点不在弹层里时）；
- * hidden：触发键滚出视口，或被滚动容器裁掉。
+ * hidden：触发键滚出视口，或被滚动容器裁掉；
+ * covered：上面压上了阻塞层（设置浮层、弹窗），焦点已经交给它，关闭时不把焦点还给触发键。
  */
-export type PopupDismissReason = 'outside' | 'escape' | 'hidden';
+export type PopupDismissReason = 'outside' | 'escape' | 'hidden' | 'covered';
 
 export interface PopupLayerOptions {
   open: boolean;
@@ -66,6 +67,8 @@ export function usePopupLayer({
     trapFocus: false,
     autoFocus: false,
     restoreFocus: false,
+    onCovered: () => dismissRef.current('covered'),
+    getReturnFocus: () => triggerRef?.current ?? anchorRef.current,
   });
 
   const contains = useCallback(

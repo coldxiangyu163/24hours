@@ -27,6 +27,7 @@ import {
   useAppStore,
 } from '../../store/appStore';
 import { getPaneStatusLabel, getRoleLabel, PANE_STATUS_META } from '../../utils/format';
+import { formatModShortcut } from '../../utils/shortcuts';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { Badge, StatusDot } from '../ui/badge';
 import { TONE_TEXT_CLASS } from '../ui/tone';
@@ -621,7 +622,7 @@ export function PaneCard({
 
                 <PaneActionButton
                   testId={`pane-search-${config.id}`}
-                  label={t('panes.card.searchTitle')}
+                  label={t('panes.card.searchTitle', { shortcut: formatModShortcut('KeyF') })}
                   onClick={() => {
                     if (!isFocused) onFocus();
                     setSearchRequestSeq((n) => n + 1);

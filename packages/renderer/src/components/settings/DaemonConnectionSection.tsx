@@ -116,6 +116,7 @@ function LoopbackDisclosure({ daemonUrl }: { daemonUrl: string }) {
     <div data-testid="localhost-remote-callout" className="px-4 py-3">
       <button
         type="button"
+        data-testid="daemon-loopback-toggle"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
         className="focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-sm text-12 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"

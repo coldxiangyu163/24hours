@@ -130,7 +130,8 @@ export function Popover({
     popupRef,
     // 触发键和锚点分开时，按触发键由它自己的点击来关，不算点外部
     triggerRef,
-    onDismiss: (reason) => close(reason !== 'outside'),
+    // 点外部、被阻塞层盖住时只关不还焦点：焦点已经在别处
+    onDismiss: (reason) => close(reason !== 'outside' && reason !== 'covered'),
     align,
     minWidth,
     maxWidth,

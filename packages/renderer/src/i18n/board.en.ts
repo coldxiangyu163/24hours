@@ -162,6 +162,9 @@ export const BOARD_EN = {
   'board.batchCreate.status.failed': 'Failed',
   'board.batchCreate.rowFailedFallback': 'Couldn’t create this task.',
   'board.batchCreate.handoffWarning': 'Card saved, but handoff failed — no need to recreate.',
+  'board.batchCreate.routePaneGone': 'The {name} pane this batch was sent to is gone. Failed rows will be queued without dispatching when retried.',
+  'board.batchCreate.existingActiveNoPane': 'An earlier request already created this task as In Progress, and the pane it was sent to is gone. Reassign it on the board.',
+  'board.batchCreate.strandedSummary': '{count} tasks need reassigning on the board',
   'board.batchCreate.partialSummary':
     'Created {created} of {total} tasks; {failed} failed. Retry only the failed rows — created tasks will not be duplicated.',
   'board.batchCreate.createAndSendCount': 'Create & Send {count} to {name}',
@@ -243,7 +246,6 @@ export const BOARD_EN = {
   'board.drawer.switchCompact': 'Switch to compact width',
   'board.drawer.expandWide': 'Expand to wide view',
   'board.drawer.moreActionsAria': 'More task actions',
-  'board.drawer.moreActions': 'More actions',
   'board.drawer.archiveTask': 'Archive task',
   'board.drawer.restoreTask': 'Restore task',
   'board.drawer.deleteTask': 'Delete task',

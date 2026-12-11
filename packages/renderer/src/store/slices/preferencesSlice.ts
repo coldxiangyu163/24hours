@@ -171,6 +171,16 @@ export type PreferencesSlice = Pick<
 >;
 
 // 提示的计时放在 syncState，切换工作区时 resetWorkspaceSync 一并清掉
+/**
+ * 进入设置：记下进入前的视图，关闭设置时回到那里。切视图、打开某个设置页、从别处「添加窗格」都经它，
+ * 免得哪个入口漏记，关掉设置落到别的视图。
+ */
+function enterSettings(curr: { activeView: NavViewId }): Pick<AppState, 'activeView'> & Partial<Pick<AppState, 'settingsReturnView'>> {
+  return curr.activeView === 'settings'
+    ? { activeView: 'settings' }
+    : { activeView: 'settings', settingsReturnView: curr.activeView };
+}
+
 function startToastTimer(id: string, dismiss: (id: string) => void): void {
   const timer = syncState.toastDismissTimers.get(id);
   if (!timer || timer.handle !== null) return;
@@ -271,11 +281,7 @@ export function createPreferencesSlice(
       }
       ++syncState.navigationSeq;
       set((curr) => ({
-        activeView,
-        // 进入设置时记下原来的视图，关闭设置时回到那里
-        ...(activeView === 'settings' && curr.activeView !== 'settings'
-          ? { settingsReturnView: curr.activeView }
-          : {}),
+        ...(activeView === 'settings' ? enterSettings(curr) : { activeView }),
         ...(activeView === 'panes'
           ? {
               unseenCompletedPaneIds: withoutPaneIds(curr.unseenCompletedPaneIds, [
@@ -353,11 +359,7 @@ export function createPreferencesSlice(
       if (state.activeView === 'settings' && state.settingsTab === tab) return;
       get().requestSettingsNavigation(() => {
         ++syncState.navigationSeq;
-        set((curr) => ({
-          settingsTab: tab,
-          activeView: 'settings',
-          ...(curr.activeView !== 'settings' ? { settingsReturnView: curr.activeView } : {}),
-        }));
+        set((curr) => ({ settingsTab: tab, ...enterSettings(curr) }));
       });
     },
 
@@ -369,11 +371,7 @@ export function createPreferencesSlice(
       }
       get().requestSettingsNavigation(() => {
         ++syncState.navigationSeq;
-        set({
-          settingsTab: 'squad',
-          activeView: 'settings',
-          pendingSquadNewPane: true,
-        });
+        set((curr) => ({ settingsTab: 'squad', pendingSquadNewPane: true, ...enterSettings(curr) }));
       });
     },
 

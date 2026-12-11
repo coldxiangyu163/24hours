@@ -63,14 +63,15 @@ export interface SegmentedControlProps<T extends string = string> {
 // 根元素的显示方式与宽度在 index.css 的 .ui-segmented（组件层），页面的 hidden、w-* 这类能覆盖
 const TRAY =
   'ui-segmented shrink-0 items-center gap-0.5 overflow-x-auto overscroll-x-contain rounded-lg bg-[var(--bg-tray)] p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
+// 触屏时选项放大到 44（ITEM 的 pointer-coarse:min-h-11），托盘跟着长高，不裁掉选项
 const TRAY_SIZE: Record<SegmentedControlSize, { track: string; item: string }> = {
-  md: { track: 'h-7', item: 'h-6 gap-1 px-2 text-12 [&_svg]:size-3' },
-  lg: { track: 'h-8', item: 'h-7 gap-1.5 px-3 text-13 [&_svg]:size-3.5' },
+  md: { track: 'h-7 pointer-coarse:h-auto', item: 'h-6 gap-1 px-2 text-12 [&_svg]:size-3' },
+  lg: { track: 'h-8 pointer-coarse:h-auto', item: 'h-7 gap-1.5 px-3 text-13 [&_svg]:size-3.5' },
 };
 
-// 选项共用：内嵌焦点框（托盘里只有 2 的间隙，外扩的框会压到相邻选项）；禁用 50%；触屏点击区 44
+// 选项共用：内嵌焦点框（托盘里只有 2 的间隙，外扩的框会压到相邻选项）；禁用 50%；触屏点击区至少 44 见方
 const ITEM =
-  'focus-ring-inset inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap font-medium transition-[color,background-color,box-shadow] duration-150 ease-[var(--ease)] disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:shrink-0';
+  'focus-ring-inset inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap font-medium transition-[color,background-color,box-shadow] duration-150 ease-[var(--ease)] disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:min-w-11 [&_svg]:shrink-0';
 
 // 托盘选中：浮起一块底色加 --shadow-card 与 0.5px 描边，主文字色。亮色主题用 --bg-surface；
 // 暗色主题的托盘比底色浅，--bg-elevated 会比托盘还暗，改叠一层 --bg-selected，比托盘再浅一档

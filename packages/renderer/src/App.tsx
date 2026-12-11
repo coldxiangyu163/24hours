@@ -135,9 +135,12 @@ const DIRTY_DRAWER_SELECTOR = '[data-overlay-role="drawer"][data-dirty="true"]';
 const INSPECTION_DRAWER_SELECTOR = `[data-overlay-role="drawer"]:not([data-companion]), ${DIRTY_DRAWER_SELECTOR}`;
 
 interface GlobalEntryGuard {
-  /** 发起方所在的浮层（命令面板、手机侧栏）：它和它里面的弹窗都不算 */
+  /** 发起方所在的浮层（命令面板）：它和它里面的弹窗都不算 */
   within?: HTMLElement | null;
-  /** 只有它本身不算（设置浮层）：在设置里另开的弹窗（新建巡检、添加机器等）仍然挡住 */
+  /**
+   * 只有它本身不算（设置浮层、手机侧栏抽屉）：在里面另开的弹窗仍然挡住，
+   * 比如设置里的新建巡检、侧栏里删除工作区的确认框
+   */
   self?: HTMLElement | null;
   /** 没有未保存修改的检视抽屉也放行：只给「跳到下一个待处理」，它本来就是在任务之间跳 */
   passCleanDrawers?: boolean;
@@ -203,7 +206,11 @@ export function App() {
   const mobileNavOpen = navigationDialog === 'drawer';
   const commandPaletteOpen = navigationDialog === 'palette';
   const closeNavigationDialog = useCallback(() => setNavigationDialog(null), []);
-  const canOpenCommandPalette = useCallback(() => !isGlobalEntryBlocked({ within: sidebarRef.current }), []);
+  // 手机侧栏抽屉开着时它本身是模态弹窗，从它按 Ctrl+K 换成命令面板；侧栏里另开的确认框照样挡住
+  const canOpenCommandPalette = useCallback(
+    () => !isGlobalEntryBlocked({ self: sidebarRef.current?.querySelector<HTMLElement>('aside[aria-modal="true"]') }),
+    [],
+  );
   const hasTaskWorkspace = activeWorkspace !== null && activeWorkspace.id === activeWorkspaceId;
   const taskDialogVisible = newTaskModalOpen && hasTaskWorkspace;
   const workspaceInert = taskDialogVisible || commandPaletteOpen;

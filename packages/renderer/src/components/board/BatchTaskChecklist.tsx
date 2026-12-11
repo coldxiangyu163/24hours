@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, type KeyboardEvent } from 'react';
 import { AlertTriangle, CheckCircle2, ListChecks, LoaderCircle, RotateCcw, Send, Trash2 } from 'lucide-react';
-import type { Task, TaskAttachment, TaskPriority, WorkspaceConfig } from '@24hours/shared';
+import type { PaneConfig, Task, TaskAttachment, TaskPriority, WorkspaceConfig } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { Badge } from '../ui/badge';
@@ -17,9 +17,16 @@ import { runTaskHandoff } from './pendingTaskHandoffs';
 /** 派发给谁；不派发（仅入队）只经底栏的「仅入队」，不是一个选项 */
 export type BatchDispatchTarget = 'advisor' | 'dev';
 
-/** 第一次创建时定下的路线，之后重试失败项沿用；target 为 null 是仅入队 */
-interface CommittedRoute {
+/**
+ * 批次第一次提交时定下的路线，之后补上的行、重试的失败项都沿用；target 为 null 是仅入队。
+ * 记下具体窗格的 id：重试按 id 在原工作区里找，派给同一个窗格，不跟着「第一个 Dev」走；
+ * 那个窗格不在了就只入队，不改派给别的窗格，也不把任务写成「进行中」却没有窗格接收。
+ * 它和批次的行同生命周期，由打开清单的一方保存：关掉弹窗再打开、删掉已尝试的行都不会丢。
+ */
+export interface BatchRoute {
   target: BatchDispatchTarget | null;
+  paneId?: string;
+  paneName?: string;
 }
 
 export interface BatchTaskRow {
@@ -30,6 +37,8 @@ export interface BatchTaskRow {
   createdTask?: Task;
   error?: string;
   handoffError?: string;
+  /** 建好了但需要人处理的情况（比如滞留在「进行中」却没有窗格接收），原文显示 */
+  warning?: string;
 }
 
 const CHECKLIST_PREFIX_PATTERN = /^(?:[-*•]\s+(?:\[[ xX]\]\s+)?|\[\s?[xX]?\]\s+|\d+[.)]\s+)/;
@@ -95,6 +104,9 @@ export interface BatchTaskChecklistViewProps {
   onAllCreated: () => void;
   onSwitchToSingle?: () => void;
   isSessionActive: () => boolean;
+  /** 批次定下的路线；还没提交过是 null */
+  committedRoute: BatchRoute | null;
+  onCommitRoute: (route: BatchRoute) => void;
 }
 
 export function BatchTaskChecklistView({
@@ -116,26 +128,27 @@ export function BatchTaskChecklistView({
   onAllCreated,
   onSwitchToSingle,
   isSessionActive,
+  committedRoute,
+  onCommitRoute,
 }: BatchTaskChecklistViewProps) {
   const { t } = useI18n();
   const createTask = useAppStore((s) => s.createTask);
   const handoffTask = useAppStore((s) => s.handoffTask);
+
+  // 从单条切过来时，原来带焦点的描述框或按钮已经卸载：焦点落到第一条任务上，接着按 ⌘↵ / Ctrl+↵ 才有效
+  const listRef = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
+  }, []);
 
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   const uploadingAttachmentsRef = useRef(uploadingAttachments);
   uploadingAttachmentsRef.current = uploadingAttachments;
   const runningRef = useRef(false);
-  const [committedRoute, setCommittedRoute] = useState<CommittedRoute | null>(null);
-  const committedRouteRef = useRef<CommittedRoute | null>(null);
-
-  const hasAnyAttemptedRow = rows.some((row) => row.status !== 'pending');
-  useEffect(() => {
-    if (!hasAnyAttemptedRow && committedRouteRef.current !== null) {
-      committedRouteRef.current = null;
-      setCommittedRoute(null);
-    }
-  }, [hasAnyAttemptedRow]);
+  // 运行开始时读一次；定下路线时先写进 ref 再交给上层，同一次运行里不用等上层重新渲染
+  const committedRouteRef = useRef<BatchRoute | null>(committedRoute);
+  committedRouteRef.current = committedRoute;
 
   const targetWorkspaceId = selectedWorkspaceId ?? activeWorkspace.id;
   const selectedWorkspace =
@@ -154,8 +167,6 @@ export function BatchTaskChecklistView({
       : preferredDispatchTarget === 'dev' && !devPane
         ? advisorPane ? 'advisor' : null
         : preferredDispatchTarget;
-  // 已经创建过时沿用当时的路线（包括仅入队），下拉锁住
-  const routeTarget = committedRoute ? committedRoute.target : effectiveDispatchTarget;
 
   const routes = useMemo(
     () =>
@@ -176,7 +187,14 @@ export function BatchTaskChecklistView({
     [advisorPane, devPane, t],
   );
 
-  const routePane = routeTarget ? routes[routeTarget].pane : undefined;
+  /** 定下的派发窗格：按 id 在原工作区的全部窗格里找，不在了返回 undefined */
+  const findCommittedPane = (commit: BatchRoute | null) =>
+    commit?.paneId ? selectedWorkspace?.panes.find((pane) => pane.id === commit.paneId) : undefined;
+  // 创建过（包括失败）就沿用当时的路线和窗格，下拉锁住；原定的窗格不在了，重试只入队
+  const committedPane = findCommittedPane(committedRoute);
+  const committedPaneGone = Boolean(committedRoute?.target && !committedPane);
+  const routeTarget = committedRoute ? (committedPane ? committedRoute.target : null) : effectiveDispatchTarget;
+  const routePane = committedRoute ? committedPane : routeTarget ? routes[routeTarget].pane : undefined;
   const routeHint = routeTarget ? routes[routeTarget].hint : t('board.newTaskModal.queueOnlyHint');
   const createdCount = rows.filter((row) => row.status === 'created').length;
   const failedCount = rows.filter((row) => row.status === 'failed').length;
@@ -190,6 +208,17 @@ export function BatchTaskChecklistView({
   const isRetryPhase = failedCount > 0;
   const totalCount = rows.length;
 
+  // 提交后出现失败项时，原来带焦点的提交按钮换成了「重试失败项」：焦点已不在清单里就落到重试按钮上，
+  // 接着按 ⌘↵ / Ctrl+↵ 才能被清单接到
+  const checklistRef = useRef<HTMLDivElement>(null);
+  const retryButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!isRetryPhase || submitting) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && checklistRef.current?.contains(active)) return;
+    retryButtonRef.current?.focus({ preventScroll: true });
+  }, [isRetryPhase, submitting]);
+
   /** queueOnly：底栏的「仅入队」，只存进「待分配」，不派发 */
   const runRows = async (
     targetStatuses: ReadonlySet<'pending' | 'failed'>,
@@ -199,19 +228,28 @@ export function BatchTaskChecklistView({
       return;
     }
     const submitWorkspaceId = selectedWorkspace.id;
-    const resolvedRoute = queueOnly
-      ? null
-      : committedRouteRef.current
-        ? committedRouteRef.current.target
-        : effectiveDispatchTarget;
-    if (committedRouteRef.current === null) {
-      committedRouteRef.current = { target: resolvedRoute };
-      setCommittedRoute(committedRouteRef.current);
+    const commit = committedRouteRef.current;
+    let resolvedRoute: BatchDispatchTarget | null;
+    let resolvedTargetPane: PaneConfig | undefined;
+    if (queueOnly) {
+      resolvedRoute = null;
+    } else if (commit) {
+      resolvedTargetPane = findCommittedPane(commit);
+      resolvedRoute = resolvedTargetPane ? commit.target : null;
+    } else {
+      resolvedRoute = effectiveDispatchTarget;
+      resolvedTargetPane = resolvedRoute ? routes[resolvedRoute].pane : undefined;
+    }
+    if (commit === null) {
+      committedRouteRef.current = {
+        target: resolvedRoute,
+        paneId: resolvedTargetPane?.id,
+        paneName: resolvedTargetPane?.name,
+      };
+      onCommitRoute(committedRouteRef.current);
       if (resolvedRoute) onSelectDispatchTarget(resolvedRoute);
     }
-    const routeSpec = resolvedRoute ? routes[resolvedRoute] : null;
-    const resolvedTargetPane = routeSpec?.pane;
-    const resolvedStatus = routeSpec?.status ?? 'inbox';
+    const resolvedStatus = resolvedRoute ? routes[resolvedRoute].status : 'inbox';
 
     const candidates = rowsRef.current.filter(
       (row) =>
@@ -225,6 +263,8 @@ export function BatchTaskChecklistView({
     runningRef.current = true;
     onSubmittingChange(true);
 
+    /** 这次运行里拿回来、滞留在「进行中」却没有窗格可派的卡（标题） */
+    const stranded: string[] = [];
     const statusTracker = new Map<string, BatchTaskRow['status']>(
       rowsRef.current.map((row) => [row.id, row.status]),
     );
@@ -287,15 +327,20 @@ export function BatchTaskChecklistView({
         }
 
         statusTracker.set(currentRow.id, 'created');
+        // 同一个 clientRequestId 重试时，服务端返回的是先前那次已经建好的卡（请求成功、响应丢了）：
+        // 它可能已是「进行中」，而这次没有窗格可派（原定窗格不在了），不能当成正常入队，提示去看板改派
+        const strandedActive = created.status === 'active' && !resolvedTargetPane;
+        const strandedWarning = strandedActive ? t('board.batchCreate.existingActiveNoPane') : undefined;
         if (isSessionActive()) {
           onChangeRows((prev) =>
             prev.map((row) =>
               row.id === currentRow.id
-                ? { ...row, status: 'created', createdTask: created, error: undefined }
+                ? { ...row, status: 'created', createdTask: created, error: undefined, warning: strandedWarning }
                 : row,
             ),
           );
         }
+        if (strandedActive) stranded.push(created.title);
 
         if (created.workspaceId === submitWorkspaceId && resolvedTargetPane) {
           const message =
@@ -337,13 +382,23 @@ export function BatchTaskChecklistView({
       }
     } finally {
       runningRef.current = false;
+      // 要人工改派的卡汇总成一条提示：逐条发的话标题相同会被去重，只剩一条
+      if (stranded.length > 0) {
+        useAppStore.getState().pushToast({
+          title: t('board.batchCreate.strandedSummary', { count: stranded.length }),
+          description: stranded.join('、'),
+          tone: 'warning',
+        });
+      }
       if (isSessionActive()) {
         onSubmittingChange(false);
         const remainingIncomplete = rowsRef.current.some((row) => {
           const tracked = statusTracker.get(row.id) ?? row.status;
           return tracked !== 'created' && row.title.trim().length > 0;
         });
-        if (!remainingIncomplete && rowsRef.current.length > 0) {
+        // 有要人工改派的卡时不自动关：清单留着逐行的提示，由你看过后点「完成关闭」
+        const needsAttention = stranded.length > 0 || rowsRef.current.some((row) => row.warning);
+        if (!remainingIncomplete && !needsAttention && rowsRef.current.length > 0) {
           onAllCreated();
         }
       }
@@ -371,13 +426,25 @@ export function BatchTaskChecklistView({
       : [{ value: activeWorkspace.id, label: activeWorkspace.name }]),
     ...workspaces.map((ws) => ({ value: ws.id, label: ws.name })),
   ];
-  const dispatchOptions: SelectOption<BatchDispatchTarget>[] = [
-    ...(advisorPane ? [{ value: 'advisor' as const, label: routes.advisor.label }] : []),
-    ...(devPane ? [{ value: 'dev' as const, label: routes.dev.label }] : []),
-  ];
+  // 锁定后显示定下的那个窗格（同一角色有几个窗格时，不一定是第一个）
+  const dispatchOptions: SelectOption<BatchDispatchTarget>[] =
+    committedRoute?.target && committedPane
+      ? [
+          {
+            value: committedRoute.target,
+            label: t(committedRoute.target === 'advisor' ? 'board.newTaskModal.dispatchAdvisor' : 'board.newTaskModal.dispatchDev', {
+              name: committedPane.name,
+            }),
+          },
+        ]
+      : [
+          ...(advisorPane ? [{ value: 'advisor' as const, label: routes.advisor.label }] : []),
+          ...(devPane ? [{ value: 'dev' as const, label: routes.dev.label }] : []),
+        ];
 
   return (
     <div
+      ref={checklistRef}
       data-testid="batch-task-checklist"
       onKeyDown={handleChecklistKeyDown}
       className="flex min-h-0 flex-1 flex-col"
@@ -401,7 +468,8 @@ export function BatchTaskChecklistView({
                 value={targetWorkspaceId}
                 options={workspaceOptions}
                 placeholder={t('board.newTaskModal.targetUnavailable')}
-                disabled={submitting || hasCreatedAny}
+                // 创建过（包括失败）就锁住：重试只在原工作区进行，不改投别的工作区、绕开按工作区的幂等校验
+                disabled={submitting || committedRoute !== null}
                 onChange={onSelectWorkspaceId}
                 className="w-full"
               />
@@ -422,6 +490,12 @@ export function BatchTaskChecklistView({
             </Field>
           </div>
 
+          {committedPaneGone && committedRoute?.paneName && (
+            <Notice tone="warn" data-testid="batch-task-route-pane-gone">
+              {t('board.batchCreate.routePaneGone', { name: committedRoute.paneName })}
+            </Notice>
+          )}
+
           {!submitting && failedCount > 0 && (
             <Notice tone="warn" data-testid="batch-task-partial-banner">
               {t('board.batchCreate.partialSummary', {
@@ -433,7 +507,7 @@ export function BatchTaskChecklistView({
           )}
 
           {/* 逐条预览与结果：序号一列，标题、状态、移除一行，错误和派发失败的说明排在标题下面、与标题对齐 */}
-          <ol data-testid="batch-task-list" className="space-y-2">
+          <ol ref={listRef} data-testid="batch-task-list" className="space-y-2">
             {rows.map((row, index) => {
               const locked = submitting || row.status === 'created' || row.status === 'creating';
               return (
@@ -534,6 +608,11 @@ export function BatchTaskChecklistView({
                         {t('board.batchCreate.handoffWarning')} ({row.handoffError})
                       </p>
                     )}
+                    {row.status === 'created' && row.warning && (
+                      <p data-testid={`batch-task-row-warning-${index}`} className="mt-1 text-12 [overflow-wrap:anywhere] text-[var(--warn-fg)]">
+                        {row.warning}
+                      </p>
+                    )}
                   </div>
                 </li>
               );
@@ -579,6 +658,7 @@ export function BatchTaskChecklistView({
           <Button
             variant="tinted"
             size="lg"
+            ref={retryButtonRef}
             data-testid="batch-task-retry-failed"
             disabled={submitting || uploadingAttachments || !selectedWorkspace || retryableFailedCount === 0}
             aria-busy={submitting || uploadingAttachments || undefined}
@@ -601,7 +681,8 @@ export function BatchTaskChecklistView({
         ) : hasCreatedAny && pendingValidCount === 0 ? null : (
           <>
             {/* 仅入队只有这一个入口；没有可派发的窗格时主按钮就是它 */}
-            {routePane && (
+            {/* 批次的路线在第一次提交时定下；之后剩下的行也按它提交，不再提供另一种动作 */}
+            {routePane && committedRoute === null && (
               <Button
                 variant="secondary"
                 size="lg"

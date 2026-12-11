@@ -18,6 +18,7 @@ import {
 } from '../../utils/fonts';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { Badge } from '../ui/badge';
+import { useFieldControl } from '../ui/field';
 import { SearchInput } from '../ui/input';
 import { ListboxOption, listboxPopupClass, selectTriggerClass, useListboxNavigation } from '../ui/listbox';
 import { SectionLabel } from '../ui/page-header';
@@ -275,6 +276,8 @@ export function FontPicker({
 
   const activeOptionId = activeIndex >= 0 ? optionId(activeIndex) : undefined;
   const portalTarget = open ? popupPortalTarget(triggerRef.current) : null;
+  // 放在 Field 里时接上字段：点可见标签聚焦触发键，字段说明经 aria-describedby 读出
+  const field = useFieldControl<{ id?: string; 'aria-describedby'?: string }>({});
 
   return (
     <>
@@ -284,7 +287,9 @@ export function FontPicker({
         data-size="lg"
         data-state={open ? 'open' : 'closed'}
         data-testid={`${testId}-trigger`}
+        id={field.id}
         aria-label={label}
+        aria-describedby={field['aria-describedby']}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}

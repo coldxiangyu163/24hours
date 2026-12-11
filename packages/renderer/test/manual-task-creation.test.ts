@@ -676,6 +676,34 @@ describe('NewTaskModal', () => {
     },
   );
 
+  it('切到批量预览后焦点落在第一条任务上，紧接着按 Ctrl+Enter 就能提交；切回单条时焦点回到描述框', async () => {
+    await openModal();
+    await fill(description(), 'First line\nSecond line');
+    await act(() => byId('new-task-batch-preview-toggle').focus());
+    await click(byId('new-task-batch-preview-toggle'));
+    expect(document.activeElement).toBe(byId('batch-task-row-input-0'));
+    await click(byId('batch-task-switch-single'));
+    expect(document.activeElement).toBe(description());
+    await click(byId('new-task-batch-preview-toggle'));
+    await enter(document.activeElement as HTMLElement, { ctrlKey: true });
+    expect(apiClient.createTask).toHaveBeenCalledTimes(2);
+  });
+
+  it('批量提交出现失败项后焦点落到「重试失败项」，紧接着按 Ctrl+Enter 就能重试', async () => {
+    vi.mocked(apiClient.createTask).mockRejectedValueOnce(new Error('Network down'));
+    await openModal();
+    await fill(description(), 'First line\nSecond line');
+    await click(byId('new-task-batch-preview-toggle'));
+    await act(() => byId('batch-task-submit').focus());
+    await click(byId('batch-task-submit'));
+    expect(byId('batch-task-row-0').getAttribute('data-status')).toBe('failed');
+    expect(document.activeElement).toBe(byId('batch-task-retry-failed'));
+    await enter(document.activeElement as HTMLElement, { ctrlKey: true });
+    expect(apiClient.createTask).toHaveBeenCalledTimes(3);
+    // 全部建好后清单自己关上
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it('ignores IME Enter including Ctrl/Cmd and legacy 229, then submits the committed text', async () => {
     await openModal();
     await fill(description(), '输入中文');

@@ -557,6 +557,21 @@ describe('Select', () => {
     window.removeEventListener('keydown', onWindowKey);
   });
 
+  it('带修饰键的 Enter 不处理：⌘↵ / Ctrl+↵ 留给外层的提交快捷键，下拉不打开、事件不被拦下', async () => {
+    const onChange = vi.fn();
+    await render(createElement(Select, { value: 'go', onChange, options, 'aria-label': 'Language' }));
+    const trigger = $('[role="combobox"]');
+    for (const init of [{ metaKey: true }, { ctrlKey: true }]) {
+      const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init });
+      await act(async () => {
+        trigger.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    }
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('点选项选中并关闭；点禁用项不选中；禁用时不打开', async () => {
     const onChange = vi.fn();
     const trigger = await mountSelect(onChange);
