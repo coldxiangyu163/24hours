@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  HandoffEvent,
   SendWorkspaceDigestResponse,
   Task,
   WorkspaceConfig,
@@ -134,7 +135,15 @@ const reviewTask: Task = {
   id: 'review-pr', seq: 42, workspaceId: workspace.id, title: pr.title,
   status: 'review', description: '', priority: 'medium', source: 'manual', labels: [],
   archived: false, reviewRound: 0, maxReviewRounds: 2, createdAt: timestamp, updatedAt: timestamp,
+  assignedPaneId: workspace.panes[0]!.id,
   metadata: { externalPr: pr },
+};
+
+const advisorDispatch: HandoffEvent = {
+  id: 'hof-pr-advisor', workspaceId: workspace.id, taskId: reviewTask.id,
+  toPaneId: workspace.panes[0]!.id, toRole: 'advisor', kind: 'assign', round: 1,
+  message: 'Review PR #12', escalatedToAdvisor: false, respectDraftShield: true,
+  deliveryStatus: 'queued', createdAt: timestamp,
 };
 
 describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
@@ -167,7 +176,9 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
   });
 
   it('arranges review from a run row and opens the same review from the inspector without a second request', async () => {
-    const schedule = vi.spyOn(apiClient, 'scheduleExternalPrReview').mockResolvedValue({ task: reviewTask, action: 'created' });
+    const schedule = vi.spyOn(apiClient, 'scheduleExternalPrReview').mockResolvedValue({
+      task: reviewTask, action: 'created', handoff: advisorDispatch,
+    });
     useAppStore.setState({
       locale: 'zh-CN', activeView: 'patrols', selectedTaskId: null,
       recentPatrolRuns: [{
@@ -211,6 +222,63 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
     expect(schedule).toHaveBeenCalledOnce();
     expect(schedule).toHaveBeenCalledWith(workspace.id, { ...pr, headSha });
     expect(useAppStore.getState()).toMatchObject({ selectedTaskId: reviewTask.id, activeView: 'board', alertsPopoverOpen: false, tasks: [updated] });
+  });
+
+  it('opens the existing review for an old SHA after the newer draft is ready', async () => {
+    const schedule = vi.spyOn(apiClient, 'scheduleExternalPrReview');
+    const completed: Task = {
+      ...reviewTask, status: 'ready',
+      metadata: { externalPr: {
+        ...pr, headSha: 'fedcba9', seenHeadShas: [pr.headSha.padEnd(40, 'a'), 'fedcba9'],
+        draftReviewComment: 'Thanks for the update.',
+      } },
+    };
+    useAppStore.setState({
+      activeView: 'patrols', alertsPopoverOpen: true, tasks: [completed], workspaces: [workspace],
+      alerts: [{
+        id: 'old-pr-alert', workspaceId: workspace.id, kind: 'patrol_triggered', severity: 'info', title: 'PR radar',
+        message: `#12 @abc1234 Improve startup (${prUrl})`, acknowledged: false, createdAt: timestamp,
+      }],
+    });
+    await act(async () => root.render(createElement(AlertsPopover)));
+    const alert = document.querySelector('[data-testid="alert-item-old-pr-alert"]')!;
+    const open = Array.from(alert.querySelectorAll('button')).find((button) => button.textContent === 'View review #42')!;
+    await act(async () => open.click());
+    expect(schedule).not.toHaveBeenCalled();
+    expect(useAppStore.getState()).toMatchObject({ selectedTaskId: reviewTask.id, activeView: 'board', tasks: [completed] });
+  });
+
+  it.each(['en', 'zh-CN'] as const)('warns about a failed dispatch and retries from the same patrol entry (%s)', async (locale) => {
+    const schedule = vi.spyOn(apiClient, 'scheduleExternalPrReview')
+      .mockResolvedValueOnce({ task: reviewTask, action: 'created', handoff: { ...advisorDispatch, deliveryStatus: 'failed' } })
+      .mockResolvedValueOnce({ task: reviewTask, action: 'existing', handoff: { ...advisorDispatch, id: 'hof-pr-retry' } });
+    useAppStore.setState({
+      locale, activeView: 'patrols', selectedTaskId: null,
+      recentPatrolRuns: [{
+        id: 'retry-run', workspaceId: workspace.id, patrolId: 'pr-radar', outcome: 'triggered',
+        outputSnippet: `#12 @abc1234 [draft] Improve startup (${prUrl})`,
+        startedAt: timestamp, finishedAt: timestamp, durationMs: 5,
+      }],
+    });
+    await act(async () => root.render(createElement(PatrolsView)));
+    const row = host.querySelector('[data-testid="patrol-run-row-retry-run"]')!;
+    const arrange = Array.from(row.querySelectorAll('button')).find((button) =>
+      button.textContent === translate(locale, 'board.externalPr.schedule'),
+    )!;
+    await act(async () => arrange.click());
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'patrols', selectedTaskId: null, tasks: [reviewTask] });
+    expect(useAppStore.getState().toasts).toContainEqual(expect.objectContaining({
+      title: translate(locale, 'board.externalPr.advisorDeliveryFailed'),
+      description: translate(locale, 'board.externalPr.advisorDeliveryRetry'),
+    }));
+
+    const retry = Array.from(row.querySelectorAll('button')).find((button) =>
+      button.textContent === translate(locale, 'board.externalPr.openReviewNumber', { seq: 42 }),
+    )!;
+    await act(async () => retry.click());
+    expect(schedule).toHaveBeenCalledTimes(2);
+    expect(schedule).toHaveBeenLastCalledWith(workspace.id, pr);
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: reviewTask.id, tasks: [reviewTask] });
   });
 
   it.each(['en', 'zh-CN'] as const)(

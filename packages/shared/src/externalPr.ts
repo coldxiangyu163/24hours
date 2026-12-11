@@ -5,6 +5,7 @@ export interface ExternalPrRef {
   number: number;
   url: string;
   headSha?: string;
+  seenHeadShas?: string[];
   title?: string;
   author?: string;
   draft?: boolean;
@@ -46,8 +47,12 @@ export function isLocalTaskReadyForMerge(task: Pick<Task, 'status' | 'archived' 
 
 /** Radar entries carry a short SHA, while a verdict may have bound the full commit ID. */
 export function hasNewExternalPrHead(current: ExternalPrRef, incoming: Pick<ExternalPrRef, 'headSha'>): boolean {
-  const { headSha } = incoming;
+  const headSha = incoming.headSha?.toLowerCase();
   if (!headSha) return false;
-  const previousSha = current.headSha;
-  return !previousSha || (!previousSha.startsWith(headSha) && !headSha.startsWith(previousSha));
+  const matchesHead = (knownSha?: string) => {
+    if (!knownSha) return false;
+    const normalized = knownSha.toLowerCase();
+    return normalized.startsWith(headSha) || headSha.startsWith(normalized);
+  };
+  return !matchesHead(current.headSha) && !current.seenHeadShas?.some(matchesHead);
 }

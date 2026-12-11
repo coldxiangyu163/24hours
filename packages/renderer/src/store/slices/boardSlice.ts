@@ -143,15 +143,26 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
 
   scheduleExternalPrReview: async (workspaceId, payload) => {
     try {
-      const { task } = await apiClient.scheduleExternalPrReview(workspaceId, payload);
+      const { task, handoff } = await apiClient.scheduleExternalPrReview(workspaceId, payload);
       if (isDisplayedWorkspace(get(), workspaceId)) {
         set((state) => {
           const current = state.tasks.find((item) => item.id === task.id);
-          if (current && current.updatedAt > task.updatedAt) return state;
-          return { tasks: [task, ...state.tasks.filter((item) => item.id !== task.id)] };
+          const handoffPatch = handoff && !state.handoffs.some((item) => item.id === handoff.id)
+            ? upsertHandoffState(state, handoff, { isKnownNew: true }) : {};
+          if (current && current.updatedAt > task.updatedAt) return handoffPatch;
+          return { ...handoffPatch, tasks: [task, ...state.tasks.filter((item) => item.id !== task.id)] };
         });
       } else {
         void get().refreshWorkspaceSummaries();
+      }
+      if (handoff?.deliveryStatus === 'failed') {
+        const { locale, pushToast } = get();
+        pushToast({
+          title: translate(locale, 'board.externalPr.advisorDeliveryFailed'),
+          description: translate(locale, 'board.externalPr.advisorDeliveryRetry'),
+          tone: 'warning',
+        });
+        return null;
       }
       return task;
     } catch (err) {

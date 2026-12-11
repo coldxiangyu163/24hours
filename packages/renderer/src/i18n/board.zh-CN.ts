@@ -58,6 +58,8 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.externalPr.openReview': '查看评审',
   'board.externalPr.openReviewNumber': '查看评审 #{seq}',
   'board.externalPr.scheduleFailed': '无法安排 PR 评审',
+  'board.externalPr.advisorDeliveryFailed': '未能通知 Advisor',
+  'board.externalPr.advisorDeliveryRetry': '评审卡已保存。Advisor 空闲后，再点一次此 PR 的评审按钮即可重试。',
   'board.externalPr.ready': '草稿已就绪',
   'board.externalPr.draft': '给贡献者的回复草稿',
   'board.externalPr.conclusionPlaceholder': '填写简短的评审结论…',

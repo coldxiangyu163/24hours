@@ -45,7 +45,13 @@ export function ExternalPrReviewActions({ workspaceId, entries, tasks, onOpen }:
               event.stopPropagation();
               setPending(key);
               try {
-                const task = existing ?? await scheduleReview(workspaceId, entry);
+                const canOpenDirectly = existing && (existing.status !== 'review' || useAppStore.getState().handoffs.some(
+                  (handoff) => handoff.taskId === existing.id && handoff.kind === 'assign' &&
+                    handoff.toRole === 'advisor' && handoff.toPaneId === existing.assignedPaneId &&
+                    handoff.round === Math.max(1, existing.reviewRound) &&
+                    handoff.deliveryStatus !== 'failed' && handoff.deliveryStatus !== 'cancelled',
+                ));
+                const task = canOpenDirectly ? existing : await scheduleReview(workspaceId, entry);
                 if (task) {
                   onOpen?.();
                   await openTask({ workspaceId, taskId: task.id, view: 'board' });

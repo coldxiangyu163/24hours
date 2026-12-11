@@ -56,6 +56,8 @@ export const BOARD_EN = {
   'board.externalPr.openReview': 'View review',
   'board.externalPr.openReviewNumber': 'View review #{seq}',
   'board.externalPr.scheduleFailed': 'Couldn’t arrange PR review',
+  'board.externalPr.advisorDeliveryFailed': 'Couldn’t notify Advisor',
+  'board.externalPr.advisorDeliveryRetry': 'The review card is saved. Click the review button again once Advisor is available.',
   'board.externalPr.ready': 'Draft ready',
   'board.externalPr.draft': 'Draft for the contributor',
   'board.externalPr.conclusionPlaceholder': 'Add a short review summary…',

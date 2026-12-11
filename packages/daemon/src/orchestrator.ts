@@ -98,6 +98,8 @@ interface SendToPaneContext {
   skipTaskContextPrefix?: boolean;
 }
 
+const EXTERNAL_PR_HEAD_HISTORY_LIMIT = 32;
+
 function matchesReviewHead(head: ReviewHead, sha: string | undefined): boolean {
   return !head.git || Boolean(head.sha && head.sha === sha);
 }
@@ -591,25 +593,37 @@ export class Orchestrator {
     const existing = this.store.findExternalPrTask(workspaceId, pr.repo, pr.number);
     if (!existing) {
       const advisor = this.requireExternalPrReviewTeam(workspace);
+      const externalPr = pr.headSha ? { ...pr, seenHeadShas: [pr.headSha] } : pr;
       const task = this.store.createTask(workspaceId, {
         title: pr.title ?? `${pr.repo}#${pr.number}`,
         status: 'review',
         assignedPaneId: advisor.id,
-        metadata: { externalPr: pr },
+        metadata: { externalPr },
       })!;
       this.callbacks.onBoardUpdated?.(workspaceId, 'task_created', task);
-      await this.notifyAdvisorOfExternalPr(workspace, advisor, task, pr);
-      return { task, action: 'created' };
+      const handoff = await this.notifyAdvisorOfExternalPr(workspace, advisor, task, externalPr);
+      return { task, action: 'created', handoff };
     }
 
     return this.withTaskReviewLock(existing.id, async () => {
       const task = this.store.getTask(existing.id);
       if (!task || task.archived) return this.scheduleExternalPrReview(workspaceId, pr);
       const prior = getTaskExternalPr(task)!;
-      if (!hasNewExternalPrHead(prior, pr)) return { task, action: 'existing' };
+      if (!hasNewExternalPrHead(prior, pr)) {
+        const advisor = task.status === 'review' ? workspace.panes.find((pane) => pane.role === 'advisor') : undefined;
+        const handoff = advisor ? await this.notifyAdvisorOfExternalPr(workspace, advisor, task, prior) : undefined;
+        return { task, action: 'existing', handoff };
+      }
 
       const advisor = this.requireExternalPrReviewTeam(workspace);
-      const externalPr = { ...prior, ...pr, draftReviewComment: undefined };
+      const seenHeads = new Set(prior.seenHeadShas);
+      if (prior.headSha) seenHeads.add(prior.headSha);
+      if (pr.headSha) seenHeads.add(pr.headSha);
+      const externalPr = {
+        ...prior, ...pr,
+        seenHeadShas: [...seenHeads].slice(-EXTERNAL_PR_HEAD_HISTORY_LIMIT),
+        draftReviewComment: undefined,
+      };
       const updated = this.store.updateTaskWith(workspaceId, task.id, {
         status: 'review',
         title: pr.title ?? task.title,
@@ -630,8 +644,8 @@ export class Orchestrator {
       })!;
       this.ptyManager.cancelDeliveriesForTask(workspaceId, task.id, 'The external PR HEAD changed.');
       this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', updated);
-      await this.notifyAdvisorOfExternalPr(workspace, advisor, updated, externalPr);
-      return { task: updated, action: 'reopened' };
+      const handoff = await this.notifyAdvisorOfExternalPr(workspace, advisor, updated, externalPr);
+      return { task: updated, action: 'reopened', handoff };
     });
   }
 
@@ -645,8 +659,11 @@ export class Orchestrator {
 
   private async notifyAdvisorOfExternalPr(
     workspace: WorkspaceConfig, advisor: PaneConfig, task: Task, pr: ExternalPrRef,
-  ): Promise<void> {
-    await this.sendToPane(workspace.id, advisor.id, {
+  ): Promise<HandoffEvent | undefined> {
+    const round = Math.max(1, task.reviewRound);
+    const synthesisKey = `external_pr_intake:${round}`;
+    if (this.store.getSynthesisDeliveryState(task.id, advisor.id, synthesisKey) === 'active_or_delivered') return;
+    return this.sendToPane(workspace.id, advisor.id, {
       taskId: task.id,
       kind: 'assign',
       waitForIdle: true,
@@ -656,7 +673,7 @@ export class Orchestrator {
         EXTERNAL_PR_ADVISOR_GUIDANCE,
         buildHandoffLanguageReminder(workspace.agentLanguage),
       ].join('\n'),
-    });
+    }, { round, synthesisKey });
   }
 
   private async applyApprovalHandoff(
@@ -1349,7 +1366,11 @@ export class Orchestrator {
       ...(finalize ? { reviewedSha: headSha } : {}),
       metadata: {
         ...task.metadata,
-        externalPr: { ...pr, headSha, ...(finalize ? { draftReviewComment: req.summary } : {}) },
+        externalPr: {
+          ...pr, headSha,
+          seenHeadShas: pr.seenHeadShas ?? [headSha],
+          ...(finalize ? { draftReviewComment: req.summary } : {}),
+        },
       },
     }, reviewer.name, (_previous, updated) => {
       this.store.addTaskEvent({

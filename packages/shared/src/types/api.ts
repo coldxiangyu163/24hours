@@ -750,6 +750,7 @@ export interface ScheduleExternalPrReviewRequest {
 export interface ScheduleExternalPrReviewResponse {
   task: Task;
   action: 'created' | 'existing' | 'reopened';
+  handoff?: HandoffEvent;
 }
 
 export interface UpdateTaskRequest {

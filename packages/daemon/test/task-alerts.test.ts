@@ -276,11 +276,78 @@ describe('external GitHub PR reviews', () => {
     expect(daemon.store.listTaskEvents(task.id)).toContainEqual(expect.objectContaining({
       payload: { previousHeadSha: head, headSha: nextSha },
     }));
+
+    expect((await review(reviewB, nextSha)).status).toBe(200);
+    const newDraft = 'Thanks for keeping the regression check.';
+    const ready = await review(advisor, nextSha, 'approved', newDraft);
+    expect(ready.status).toBe(200);
+    const { task: completed } = await ready.json() as RecordReviewResponse;
+    expect(completed).toMatchObject({
+      status: 'ready', reviewedSha: nextSha,
+      metadata: { externalPr: { headSha: nextSha, seenHeadShas: [head, nextSha], draftReviewComment: newDraft } },
+    });
+    expect(completed.reviewVerdicts).toHaveLength(3);
+    const completedHandoffs = daemon.store.listHandoffs(workspace.id, { taskId: task.id });
+    for (const oldSha of [head.toUpperCase(), head.slice(0, 7)]) {
+      const oldObservation = await schedule({ headSha: oldSha });
+      expect(oldObservation.status).toBe(200);
+      expect(await oldObservation.json()).toEqual({ action: 'existing', task: completed });
+    }
+    expect(daemon.store.listHandoffs(workspace.id, { taskId: task.id })).toEqual(completedHandoffs);
+
     await send(API_ROUTES.task(workspace.id, task.id), 'PATCH', { archived: true });
     const rescheduled = await (await schedule({ headSha: nextSha })).json() as ScheduleExternalPrReviewResponse;
     expect(rescheduled.action).toBe('created');
     expect(rescheduled.task.id).not.toBe(task.id);
     expect((await send(API_ROUTES.task(workspace.id, task.id), 'PATCH', { archived: false })).status).toBe(409);
+  });
+
+  it('keeps the most recent 32 observed SHAs and recognizes a full SHA for a known short SHA', async () => {
+    const { workspace, send } = await fixture('single');
+    const schedule = async (headSha: string) => {
+      const response = await send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl, headSha });
+      expect(response.ok).toBe(true);
+      return await response.json() as ScheduleExternalPrReviewResponse;
+    };
+    const history = Array.from({ length: 33 }, (_, index) => (index + 10).toString(16).padStart(7, '0'));
+    for (const sha of history.slice(0, -1)) await schedule(sha.toUpperCase());
+    const { task } = await schedule(history.at(-1)!);
+    expect(task.metadata?.externalPr).toMatchObject({ seenHeadShas: history.slice(-32) });
+    expect(await schedule(history[1]!.padEnd(40, 'a'))).toEqual({ action: 'existing', task });
+  });
+
+  it.each(['waiting_input', 'blocked'] as const)('retries an Advisor dispatch after %s once per review round', async (status) => {
+    const { workspace, advisor, send, daemon } = await fixture('single');
+    const { store, ptyManager } = daemon;
+    store.updatePane(workspace.id, advisor.id, { command: process.execPath, args: ['-e', 'process.stdin.resume()'] });
+    ptyManager.startPane(workspace.id, advisor.id);
+    const schedule = async (headSha: string) => {
+      const response = await send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl, headSha });
+      expect(response.ok).toBe(true);
+      return await response.json() as ScheduleExternalPrReviewResponse;
+    };
+
+    for (const [headSha, action] of [['abc1234', 'created'], ['fedcba9', 'reopened']] as const) {
+      ptyManager.reportStatus(workspace.id, advisor.id, status, 'hook');
+      const failed = await schedule(headSha);
+      expect(failed).toMatchObject({ action, handoff: { toPaneId: advisor.id, deliveryStatus: 'failed' } });
+      expect(failed.task).toMatchObject({ status: 'review', metadata: { externalPr: { headSha } } });
+
+      ptyManager.reportStatus(workspace.id, advisor.id, 'idle', 'hook');
+      const retries = await Promise.all([schedule(headSha), schedule(headSha)]);
+      for (const reply of retries) {
+        expect(reply.action).toBe('existing');
+        expect(reply.task).toEqual(failed.task);
+      }
+      const retriedHandoffs = retries.flatMap(({ handoff }) => handoff ? [handoff] : []);
+      expect(retriedHandoffs).toHaveLength(1);
+      const retried = retriedHandoffs[0]!;
+      expect(retried).toMatchObject({ toPaneId: advisor.id, round: failed.handoff?.round });
+      expect(retried.id).not.toBe(failed.handoff?.id);
+      await vi.waitFor(() => expect(store.getHandoff(retried.id)?.deliveryStatus).toBe('delivered'));
+      expect(await schedule(headSha)).toEqual({ action: 'existing', task: failed.task });
+    }
+    expect(store.listTasks(workspace.id)).toHaveLength(1);
   });
 
   it('reports a missing Advisor without creating a stranded review task', async () => {
