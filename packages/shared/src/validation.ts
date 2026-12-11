@@ -1125,7 +1125,14 @@ export function validateScheduleExternalPrReviewRequest(input: unknown): Validat
   if (input.headSha !== undefined && !headSha) {
     return { ok: false, errors: ['headSha must contain 7 to 40 hexadecimal characters.'] };
   }
-  const { title, author, draft } = input;
+  const { title, author, draft, observedAt } = input;
+  if (observedAt !== undefined && (
+    typeof observedAt !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(observedAt) ||
+    !Number.isFinite(Date.parse(observedAt))
+  )) {
+    return { ok: false, errors: ['observedAt must be a valid ISO timestamp with a time zone.'] };
+  }
   if (title !== undefined && (typeof title !== 'string' || title.length > MAX_PR_TITLE_LENGTH)) {
     return { ok: false, errors: [`title must be a string of at most ${MAX_PR_TITLE_LENGTH} characters.`] };
   }
@@ -1137,6 +1144,7 @@ export function validateScheduleExternalPrReviewRequest(input: unknown): Validat
   }
   const data: ExternalPrRef = { ...identity };
   if (headSha) data.headSha = headSha;
+  if (observedAt !== undefined) data.observedAt = observedAt;
   if (title?.trim()) data.title = title.trim();
   if (author?.trim()) data.author = author.trim();
   if (draft !== undefined) data.draft = draft;

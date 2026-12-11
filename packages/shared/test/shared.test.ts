@@ -2652,12 +2652,14 @@ describe('@24hours/shared contracts', () => {
 describe('external PR review input', () => {
   const url = 'https://github.com/Owner/Repo/pull/12';
   it('normalizes the SHA and retains validated optional PR metadata', () => {
-    expect(validateScheduleExternalPrReviewRequest({ url, headSha: 'ABC1234', author: 'octocat', draft: false })).toEqual({
+    const observedAt = '2026-12-07T08:00:00.000Z';
+    expect(validateScheduleExternalPrReviewRequest({ url, headSha: 'ABC1234', author: 'octocat', draft: false, observedAt })).toEqual({
       ok: true,
-      data: { repo: 'Owner/Repo', number: 12, url, headSha: 'abc1234', author: 'octocat', draft: false },
+      data: { repo: 'Owner/Repo', number: 12, url, headSha: 'abc1234', author: 'octocat', draft: false, observedAt },
     });
     expect(validateScheduleExternalPrReviewRequest({ url, headSha: 'not-a-sha' }).ok).toBe(false);
     expect(validateScheduleExternalPrReviewRequest({ url, draft: 'false' }).ok).toBe(false);
+    expect(validateScheduleExternalPrReviewRequest({ url, observedAt: '2026-12-07T08:00:00' }).ok).toBe(false);
   });
 
   it.each([

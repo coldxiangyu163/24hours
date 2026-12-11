@@ -593,7 +593,12 @@ export class Orchestrator {
     const existing = this.store.findExternalPrTask(workspaceId, pr.repo, pr.number);
     if (!existing) {
       const advisor = this.requireExternalPrReviewTeam(workspace);
-      const externalPr = pr.headSha ? { ...pr, seenHeadShas: [pr.headSha] } : pr;
+      const { observedAt, ...ref } = pr;
+      const externalPr = {
+        ...ref,
+        headObservedAt: observedAt ?? new Date().toISOString(),
+        ...(pr.headSha ? { seenHeadShas: [pr.headSha] } : {}),
+      };
       const task = this.store.createTask(workspaceId, {
         title: pr.title ?? `${pr.repo}#${pr.number}`,
         status: 'review',
@@ -619,8 +624,10 @@ export class Orchestrator {
       const seenHeads = new Set(prior.seenHeadShas);
       if (prior.headSha) seenHeads.add(prior.headSha);
       if (pr.headSha) seenHeads.add(pr.headSha);
+      const { observedAt, ...ref } = pr;
       const externalPr = {
-        ...prior, ...pr,
+        ...prior, ...ref,
+        headObservedAt: observedAt ?? new Date().toISOString(),
         seenHeadShas: [...seenHeads].slice(-EXTERNAL_PR_HEAD_HISTORY_LIMIT),
         draftReviewComment: undefined,
       };

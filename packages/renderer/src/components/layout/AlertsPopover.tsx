@@ -341,6 +341,7 @@ function AlertsPopoverContent({
                     <ExternalPrReviewActions
                       entries={prEntries}
                       workspaceId={alert.workspaceId}
+                      observedAt={alert.createdAt}
                       tasks={alert.workspaceId === currentWorkspaceId ? tasks : foreignTasks[alert.workspaceId]}
                       onOpen={() => closePopover('navigate')}
                     />

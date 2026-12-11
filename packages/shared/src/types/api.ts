@@ -742,6 +742,7 @@ export interface CreateTaskRequest {
 export interface ScheduleExternalPrReviewRequest {
   url: string;
   headSha?: string;
+  observedAt?: string;
   title?: string;
   author?: string;
   draft?: boolean;

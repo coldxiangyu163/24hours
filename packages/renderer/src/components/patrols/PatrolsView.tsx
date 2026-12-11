@@ -1049,7 +1049,12 @@ function WorkspacePatrols({
                             </div>
                             {prEntries.length > 0 && (
                               <div className="mt-1 whitespace-normal">
-                                <ExternalPrReviewActions workspaceId={activeWorkspace.id} entries={prEntries} tasks={tasks} />
+                                <ExternalPrReviewActions
+                                  workspaceId={activeWorkspace.id}
+                                  entries={prEntries}
+                                  observedAt={runTimestamp}
+                                  tasks={tasks}
+                                />
                               </div>
                             )}
                           </td>
@@ -1525,6 +1530,7 @@ function WorkspacePatrols({
                           <ExternalPrReviewActions
                             workspaceId={activeWorkspace.id}
                             entries={prEntries}
+                            observedAt={selectedRun.finishedAt || selectedRun.startedAt}
                             tasks={tasks}
                             onOpen={() => setSelectedRun(null)}
                           />

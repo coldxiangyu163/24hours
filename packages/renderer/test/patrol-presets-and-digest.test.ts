@@ -184,14 +184,14 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
       recentPatrolRuns: [{
         id: 'pr-run', workspaceId: workspace.id, patrolId: 'pr-radar', outcome: 'triggered',
         outputSnippet: `#12 @abc1234 [draft] Improve startup (${prUrl})`,
-        startedAt: timestamp, finishedAt: timestamp, durationMs: 5,
+        startedAt: '2026-12-07T07:59:59.000Z', finishedAt: timestamp, durationMs: 1000,
       }],
     });
     await act(async () => root.render(createElement(PatrolsView)));
     const row = host.querySelector('[data-testid="patrol-run-row-pr-run"]')!;
     const arrange = Array.from(row.querySelectorAll('button')).find((button) => button.textContent === '安排 PR 评审')!;
     await act(async () => arrange.click());
-    expect(schedule).toHaveBeenCalledWith(workspace.id, pr);
+    expect(schedule).toHaveBeenCalledWith(workspace.id, { ...pr, observedAt: timestamp });
     expect(useAppStore.getState().selectedTaskId).toBe(reviewTask.id);
 
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="patrol-run-view-pr-run"]')!.click());
@@ -206,13 +206,17 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
 
   it('arranges a new SHA from an alert even when the PR already has a review card', async () => {
     const headSha = 'fedcba9';
-    const updated = { ...reviewTask, metadata: { externalPr: { ...pr, headSha } } };
+    const observedAt = '2026-12-07T09:00:00.000Z';
+    const completed: Task = {
+      ...reviewTask, status: 'ready', metadata: { externalPr: { ...pr, headObservedAt: timestamp } },
+    };
+    const updated = { ...reviewTask, metadata: { externalPr: { ...pr, headSha, headObservedAt: observedAt } } };
     const schedule = vi.spyOn(apiClient, 'scheduleExternalPrReview').mockResolvedValue({ task: updated, action: 'reopened' });
     useAppStore.setState({
-      activeView: 'patrols', alertsPopoverOpen: true, tasks: [reviewTask], workspaces: [workspace],
+      activeView: 'patrols', alertsPopoverOpen: true, tasks: [completed], workspaces: [workspace],
       alerts: [{
         id: 'alert-pr', workspaceId: workspace.id, kind: 'patrol_triggered', severity: 'info', title: 'PR radar',
-        message: `#12 @${headSha} [draft] Improve startup (${prUrl})`, acknowledged: false, createdAt: timestamp,
+        message: `#12 @${headSha} [draft] Improve startup (${prUrl})`, acknowledged: false, createdAt: observedAt,
       }],
     });
     await act(async () => root.render(createElement(AlertsPopover)));
@@ -220,29 +224,36 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
     const arrange = Array.from(alert.querySelectorAll('button')).find((button) => button.textContent === 'Arrange PR review')!;
     await act(async () => arrange.click());
     expect(schedule).toHaveBeenCalledOnce();
-    expect(schedule).toHaveBeenCalledWith(workspace.id, { ...pr, headSha });
+    expect(schedule).toHaveBeenCalledWith(workspace.id, { ...pr, headSha, observedAt });
     expect(useAppStore.getState()).toMatchObject({ selectedTaskId: reviewTask.id, activeView: 'board', alertsPopoverOpen: false, tasks: [updated] });
   });
 
-  it('opens the existing review for an old SHA after the newer draft is ready', async () => {
+  it.each(['run', 'alert'] as const)('opens the newer draft from a never-scheduled older %s', async (source) => {
     const schedule = vi.spyOn(apiClient, 'scheduleExternalPrReview');
     const completed: Task = {
       ...reviewTask, status: 'ready',
       metadata: { externalPr: {
-        ...pr, headSha: 'fedcba9', seenHeadShas: [pr.headSha.padEnd(40, 'a'), 'fedcba9'],
+        ...pr, headSha: 'fedcba9', headObservedAt: timestamp, seenHeadShas: ['fedcba9'],
         draftReviewComment: 'Thanks for the update.',
       } },
     };
+    const observedAt = '2026-12-07T07:00:00.000Z';
+    const message = `#12 @abc1234 Improve startup (${prUrl})`;
     useAppStore.setState({
-      activeView: 'patrols', alertsPopoverOpen: true, tasks: [completed], workspaces: [workspace],
+      activeView: 'patrols', alertsPopoverOpen: source === 'alert', tasks: [completed], workspaces: [workspace],
       alerts: [{
         id: 'old-pr-alert', workspaceId: workspace.id, kind: 'patrol_triggered', severity: 'info', title: 'PR radar',
-        message: `#12 @abc1234 Improve startup (${prUrl})`, acknowledged: false, createdAt: timestamp,
+        message, acknowledged: false, createdAt: observedAt,
+      }],
+      recentPatrolRuns: [{
+        id: 'old-pr-run', workspaceId: workspace.id, patrolId: 'pr-radar', outcome: 'triggered',
+        outputSnippet: message, startedAt: observedAt, finishedAt: observedAt, durationMs: 5,
       }],
     });
-    await act(async () => root.render(createElement(AlertsPopover)));
-    const alert = document.querySelector('[data-testid="alert-item-old-pr-alert"]')!;
-    const open = Array.from(alert.querySelectorAll('button')).find((button) => button.textContent === 'View review #42')!;
+    await act(async () => root.render(createElement(source === 'alert' ? AlertsPopover : PatrolsView)));
+    const entryId = source === 'alert' ? 'alert-item-old-pr-alert' : 'patrol-run-row-old-pr-run';
+    const entry = document.querySelector(`[data-testid="${entryId}"]`)!;
+    const open = Array.from(entry.querySelectorAll('button')).find((button) => button.textContent === 'View review #42')!;
     await act(async () => open.click());
     expect(schedule).not.toHaveBeenCalled();
     expect(useAppStore.getState()).toMatchObject({ selectedTaskId: reviewTask.id, activeView: 'board', tasks: [completed] });
@@ -277,7 +288,7 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
     )!;
     await act(async () => retry.click());
     expect(schedule).toHaveBeenCalledTimes(2);
-    expect(schedule).toHaveBeenLastCalledWith(workspace.id, pr);
+    expect(schedule).toHaveBeenLastCalledWith(workspace.id, { ...pr, observedAt: timestamp });
     expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: reviewTask.id, tasks: [reviewTask] });
   });
 

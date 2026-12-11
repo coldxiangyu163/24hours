@@ -205,7 +205,8 @@ describe('external GitHub PR reviews', () => {
     expect(b.task.id).toBe(task.id);
     expect([a.action, b.action].sort()).toEqual(['created', 'existing']);
     expect(task).toMatchObject({
-      status: 'review', assignedPaneId: advisor.id, metadata: { externalPr: { number: 12, headSha: 'abc1234' } },
+      status: 'review', assignedPaneId: advisor.id,
+      metadata: { externalPr: { number: 12, headSha: 'abc1234', headObservedAt: expect.any(String) } },
     });
     expect(task.prUrl).toBeUndefined();
     expect(task.branchName).toBeUndefined();
@@ -300,6 +301,43 @@ describe('external GitHub PR reviews', () => {
     expect(rescheduled.action).toBe('created');
     expect(rescheduled.task.id).not.toBe(task.id);
     expect((await send(API_ROUTES.task(workspace.id, task.id), 'PATCH', { archived: false })).status).toBe(409);
+  });
+
+  it('preserves the completed draft when a never-scheduled PR observation is older or simultaneous', async () => {
+    const { workspace, advisor, reviewA, reviewB, send, daemon } = await fixture('single');
+    const schedule = async (headSha: string, observedAt: string) => {
+      const response = await send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl, headSha, observedAt });
+      expect(response.ok).toBe(true);
+      return await response.json() as ScheduleExternalPrReviewResponse;
+    };
+    const headObservedAt = '2026-12-07T08:00:00.000Z';
+    const current = await schedule('fedcba9', headObservedAt);
+    expect(current.action).toBe('created');
+    const { id: taskId } = current.task;
+    const summary = 'Thanks for the updated PR.';
+    for (const pane of [reviewA, reviewB, advisor]) {
+      const response = await send(API_ROUTES.taskReview(workspace.id, taskId), 'POST', {
+        reviewerPaneId: pane.id, headSha: 'fedcba9', decision: 'approved', summary,
+      });
+      expect(response.status).toBe(200);
+    }
+    const completed = daemon.store.getTask(taskId)!;
+    expect(completed).toMatchObject({
+      status: 'ready', reviewedSha: 'fedcba9',
+      metadata: { externalPr: { headSha: 'fedcba9', headObservedAt, seenHeadShas: ['fedcba9'], draftReviewComment: summary } },
+    });
+    expect(completed.reviewVerdicts).toHaveLength(3);
+    const handoffs = daemon.store.listHandoffs(workspace.id, { taskId });
+    for (const older of ['2026-12-07T07:00:00.000Z', '2026-12-07T16:00:00+08:00']) {
+      expect(await schedule('abc1234', older)).toEqual({ task: completed, action: 'existing' });
+    }
+    expect(daemon.store.listHandoffs(workspace.id, { taskId })).toEqual(handoffs);
+
+    const nextObservedAt = '2026-12-07T09:00:00.000Z';
+    expect(await schedule('dec5678', nextObservedAt)).toMatchObject({
+      action: 'reopened',
+      task: { id: taskId, status: 'review', metadata: { externalPr: { headSha: 'dec5678', headObservedAt: nextObservedAt } } },
+    });
   });
 
   it('keeps the most recent 32 observed SHAs and recognizes a full SHA for a known short SHA', async () => {

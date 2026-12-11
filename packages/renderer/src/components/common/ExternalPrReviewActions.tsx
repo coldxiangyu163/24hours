@@ -7,11 +7,12 @@ import { useAppStore } from '../../store/appStore';
 interface ExternalPrReviewActionsProps {
   workspaceId: string;
   entries: readonly ExternalPrRef[];
+  observedAt: string;
   tasks?: readonly Task[];
   onOpen?: () => void;
 }
 
-export function ExternalPrReviewActions({ workspaceId, entries, tasks, onOpen }: ExternalPrReviewActionsProps) {
+export function ExternalPrReviewActions({ workspaceId, entries, observedAt, tasks, onOpen }: ExternalPrReviewActionsProps) {
   const { t } = useI18n();
   const scheduleReview = useAppStore((s) => s.scheduleExternalPrReview);
   const openTask = useAppStore((s) => s.handleNotificationTarget);
@@ -23,10 +24,11 @@ export function ExternalPrReviewActions({ workspaceId, entries, tasks, onOpen }:
         const repo = entry.repo.toLowerCase();
         const label = `${entry.repo}#${entry.number}`;
         const key = `${repo}#${entry.number}`;
+        const observation = { ...entry, observedAt };
         const existing = tasks?.find((task) => {
           if (task.archived || task.workspaceId !== workspaceId) return false;
           const pr = getTaskExternalPr(task);
-          return pr?.number === entry.number && pr.repo.toLowerCase() === repo && !hasNewExternalPrHead(pr, entry);
+          return pr?.number === entry.number && pr.repo.toLowerCase() === repo && !hasNewExternalPrHead(pr, observation);
         });
         const action = pending === key
           ? t('board.externalPr.scheduling')
@@ -51,7 +53,7 @@ export function ExternalPrReviewActions({ workspaceId, entries, tasks, onOpen }:
                     handoff.round === Math.max(1, existing.reviewRound) &&
                     handoff.deliveryStatus !== 'failed' && handoff.deliveryStatus !== 'cancelled',
                 ));
-                const task = canOpenDirectly ? existing : await scheduleReview(workspaceId, entry);
+                const task = canOpenDirectly ? existing : await scheduleReview(workspaceId, observation);
                 if (task) {
                   onOpen?.();
                   await openTask({ workspaceId, taskId: task.id, view: 'board' });
