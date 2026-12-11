@@ -6,19 +6,18 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  FileDiff,
-  GitBranch,
-  GitCommitHorizontal,
-  GitMerge,
-  RefreshCw,
-  WrapText,
-  X,
-} from 'lucide-react';
+  BranchIcon,
+  CloseIcon,
+  CommitIcon,
+  DiffIcon,
+  LoadingIcon,
+  MergeIcon,
+  RefreshIcon,
+  WrapTextIcon,
+} from '../ui/icons';
 import type {
   WorkspaceGitChangeFile,
   WorkspaceGitChangesResponse,
@@ -35,7 +34,8 @@ import {
 } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
 import { MergeGateCard } from '../board/MergeGateCard';
-import { DrawerShell } from '../common/DrawerShell';
+import { DRAWER_MAX_VIEWPORT_RATIO, DrawerShell } from '../common/DrawerShell';
+import { ResizeHandle, useResizableWidth } from '../ui/resize-handle';
 import { StatusDot } from '../ui/badge';
 import { Button } from '../ui/button';
 import { EmptyState } from '../ui/empty-state';
@@ -56,56 +56,9 @@ import { COMPANION_SUBHEADER_STRIP_CLASS, WorkspaceCommitsPanel } from './Worksp
 import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
 
 export const COMPANION_DRAWER_WIDTH_STORAGE_KEY = '24hours:companionDrawerWidth';
-export const MIN_COMPANION_DRAWER_WIDTH = 360;
 export const DEFAULT_COMPANION_DRAWER_WIDTH = 420;
+/** 停靠在工作台旁时最多占视口 65%，给终端留地方；窄屏改成抽屉后按抽屉的 92% */
 export const MAX_COMPANION_DRAWER_VIEWPORT_RATIO = 0.65;
-const RESIZE_KEYBOARD_STEP_PX = 24;
-
-function readViewportWidth(): number {
-  if (typeof window === 'undefined') return 1440;
-  return Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : 1440;
-}
-
-export function clampCompanionDrawerWidth(width: number, viewportWidth: number): number {
-  const safeViewport = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1440;
-  const maxWidth = Math.max(
-    MIN_COMPANION_DRAWER_WIDTH,
-    Math.floor(safeViewport * MAX_COMPANION_DRAWER_VIEWPORT_RATIO),
-  );
-  if (!Number.isFinite(width)) {
-    return Math.min(DEFAULT_COMPANION_DRAWER_WIDTH, maxWidth);
-  }
-  return Math.min(maxWidth, Math.max(MIN_COMPANION_DRAWER_WIDTH, Math.round(width)));
-}
-
-export function loadCompanionDrawerWidth(viewportWidth: number = readViewportWidth()): number {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(COMPANION_DRAWER_WIDTH_STORAGE_KEY);
-      if (raw !== null) {
-        const parsed = Number(raw);
-        if (Number.isFinite(parsed) && parsed > 0) {
-          return clampCompanionDrawerWidth(parsed, viewportWidth);
-        }
-      }
-    }
-  } catch {
-    // ignore storage access errors
-  }
-  return clampCompanionDrawerWidth(DEFAULT_COMPANION_DRAWER_WIDTH, viewportWidth);
-}
-
-export function saveCompanionDrawerWidth(width: number, viewportWidth: number = readViewportWidth()): number {
-  const clamped = clampCompanionDrawerWidth(width, viewportWidth);
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(COMPANION_DRAWER_WIDTH_STORAGE_KEY, String(clamped));
-    }
-  } catch {
-    // ignore storage access errors
-  }
-  return clamped;
-}
 
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException
@@ -127,9 +80,9 @@ function needsFilePreview(file: WorkspaceGitChangeFile, truncated: boolean): boo
 }
 
 const CHANGES_REVIEW_TABS = [
-  { id: 'changes', testId: 'changes-tab-working-tree', label: 'panes.changes.tabWorkingTree', icon: FileDiff },
-  { id: 'commits', testId: 'changes-tab-commits', label: 'panes.commits.tab', icon: GitCommitHorizontal },
-  { id: 'gate', testId: 'changes-tab-task-gate', label: 'panes.changes.tabTaskGate', icon: GitMerge },
+  { id: 'changes', testId: 'changes-tab-working-tree', label: 'panes.changes.tabWorkingTree', icon: DiffIcon },
+  { id: 'commits', testId: 'changes-tab-commits', label: 'panes.commits.tab', icon: CommitIcon },
+  { id: 'gate', testId: 'changes-tab-task-gate', label: 'panes.changes.tabTaskGate', icon: MergeIcon },
 ] as const;
 
 export interface ChangesCompanionDrawerProps {
@@ -184,12 +137,18 @@ export function ChangesCompanionDrawer({
   const [wrapLines, setWrapLines] = useState(false);
   const [pendingFileOpen, setPendingFileOpen] = useState<{ path: string; scope: string; seq: number } | null>(null);
   const [taskChoice, setTaskChoice] = useState<{ taskId: string; paneId?: string } | null>(null);
-  const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
   const [isOverlayViewport, setIsOverlayViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && (window.matchMedia?.(COMPANION_OVERLAY_QUERY).matches ?? false),
   );
-  const [drawerWidth, setDrawerWidth] = useState<number>(() => loadCompanionDrawerWidth());
-  const [isResizing, setIsResizing] = useState(false);
+  // 停靠与抽屉两种形态共用一个宽度：窗口变窄改成抽屉时宽度不跳
+  const drawerResize = useResizableWidth({
+    storageKey: COMPANION_DRAWER_WIDTH_STORAGE_KEY,
+    edge: 'left',
+    defaultWidth: DEFAULT_COMPANION_DRAWER_WIDTH,
+    maxViewportRatio: isOverlayViewport ? DRAWER_MAX_VIEWPORT_RATIO : MAX_COMPANION_DRAWER_VIEWPORT_RATIO,
+    // 停靠时拖动会挤压终端，PanesView 据此暂停布局动画
+    onResizingChange: setCompanionDrawerResizing,
+  });
 
   const mountedRef = useRef(true);
   const activeTabRef = useRef(activeTab);
@@ -206,7 +165,6 @@ export function ChangesCompanionDrawer({
   const pendingAutoRefreshRef = useRef(false);
   const autoRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastRefreshAtRef = useRef(0);
-  const dragCleanupRef = useRef<(() => void) | null>(null);
   const scheduleAutoRefreshRef = useRef<() => void>(() => {});
 
   const abortAllFileDetails = useCallback(() => {
@@ -233,8 +191,6 @@ export function ChangesCompanionDrawer({
       abortAllFileDetails();
       pendingAutoRefreshRef.current = false;
       clearAutoRefreshTimer();
-      dragCleanupRef.current?.();
-      dragCleanupRef.current = null;
     };
   }, [abortAllFileDetails, clearAutoRefreshTimer]);
 
@@ -244,12 +200,8 @@ export function ChangesCompanionDrawer({
     const onMediaChange = () => setIsOverlayViewport(media?.matches ?? false);
     onMediaChange();
     media?.addEventListener('change', onMediaChange);
-
-    const onWindowResize = () => setViewportWidth(readViewportWidth());
-    window.addEventListener('resize', onWindowResize);
     return () => {
       media?.removeEventListener('change', onMediaChange);
-      window.removeEventListener('resize', onWindowResize);
     };
   }, []);
 
@@ -567,81 +519,6 @@ export function ChangesCompanionDrawer({
     setExpandedFiles(next);
   };
 
-  const maxDrawerWidth = Math.max(
-    MIN_COMPANION_DRAWER_WIDTH,
-    Math.floor(viewportWidth * MAX_COMPANION_DRAWER_VIEWPORT_RATIO),
-  );
-  const effectiveDrawerWidth = clampCompanionDrawerWidth(drawerWidth, viewportWidth);
-
-  const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (isOverlayViewport || event.button !== 0) return;
-    event.preventDefault();
-    dragCleanupRef.current?.();
-    const startX = event.clientX;
-    const startWidth = effectiveDrawerWidth;
-    let latestWidth = startWidth;
-    setIsResizing(true);
-    setCompanionDrawerResizing(true);
-
-    const onPointerMove = (moveEvent: PointerEvent) => {
-      latestWidth = clampCompanionDrawerWidth(
-        startWidth + (startX - moveEvent.clientX),
-        readViewportWidth(),
-      );
-      setDrawerWidth(latestWidth);
-    };
-
-    const finish = () => {
-      cleanup();
-      const saved = saveCompanionDrawerWidth(latestWidth, readViewportWidth());
-      setDrawerWidth(saved);
-    };
-
-    const cleanup = () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', finish);
-      window.removeEventListener('pointercancel', finish);
-      dragCleanupRef.current = null;
-      setIsResizing(false);
-      setCompanionDrawerResizing(false);
-    };
-
-    dragCleanupRef.current = cleanup;
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', finish);
-    window.addEventListener('pointercancel', finish);
-  };
-
-  const handleResizeDoubleClick = () => {
-    if (isOverlayViewport) return;
-    const saved = saveCompanionDrawerWidth(DEFAULT_COMPANION_DRAWER_WIDTH, readViewportWidth());
-    setDrawerWidth(saved);
-  };
-
-  const handleResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (isOverlayViewport) return;
-    let targetWidth: number | null = null;
-    switch (event.key) {
-      case 'ArrowLeft':
-        targetWidth = effectiveDrawerWidth + RESIZE_KEYBOARD_STEP_PX;
-        break;
-      case 'ArrowRight':
-        targetWidth = effectiveDrawerWidth - RESIZE_KEYBOARD_STEP_PX;
-        break;
-      case 'Home':
-        targetWidth = MIN_COMPANION_DRAWER_WIDTH;
-        break;
-      case 'End':
-        targetWidth = maxDrawerWidth;
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    const saved = saveCompanionDrawerWidth(targetWidth, readViewportWidth());
-    setDrawerWidth(saved);
-  };
-
   const drawerLabel = isFilesMode ? t('panes.files.drawerAriaLabel') : t('panes.changes.ariaLabel');
   const reviewTabs = CHANGES_REVIEW_TABS.map(({ id, label, icon: Icon }) => ({
     value: id,
@@ -707,7 +584,7 @@ export function ChangesCompanionDrawer({
                 onClick={() => void loadChanges()}
                 aria-label={t('panes.changes.refreshTitle')}
               >
-                <RefreshCw className={loading ? 'animate-spin' : undefined} />
+                {loading ? <LoadingIcon className="animate-spin" /> : <RefreshIcon />}
               </Button>
             </Tooltip>
           )}
@@ -720,7 +597,7 @@ export function ChangesCompanionDrawer({
               onClick={() => setChangesDrawerOpen(false)}
               aria-label={t('panes.changes.closeTitle')}
             >
-              <X />
+              <CloseIcon />
             </Button>
           </Tooltip>
         </div>
@@ -736,7 +613,7 @@ export function ChangesCompanionDrawer({
             <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[var(--text-secondary)] @container">
               {changes && (
                 <>
-                  <GitBranch className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                  <BranchIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                   <span className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]">{changes.branch}</span>
                   {changes.headSha && (
                     <span className="font-mono-code tabular-nums hidden shrink-0 text-11 text-[var(--text-faint)] @[10rem]:inline">
@@ -766,7 +643,7 @@ export function ChangesCompanionDrawer({
                   title={t('panes.changes.wrapLinesTitle')}
                   onClick={() => setWrapLines((v) => !v)}
                 >
-                  <WrapText aria-hidden="true" />
+                  <WrapTextIcon aria-hidden="true" />
                   <span>{t('panes.changes.wrapLines')}</span>
                 </ToggleButton>
                 <Button
@@ -794,7 +671,7 @@ export function ChangesCompanionDrawer({
             ) : changes.clean || changes.files.length === 0 ? (
               <EmptyState
                 data-testid="changes-clean-state"
-                icon={<FileDiff />}
+                icon={<DiffIcon />}
                 title={t('panes.changes.cleanTitle')}
                 description={t('panes.changes.cleanDesc', {
                   branch: changes?.branch ?? activeWorkspace.defaultBranch,
@@ -877,7 +754,7 @@ export function ChangesCompanionDrawer({
             <>
               <div data-testid="changes-gate-context" className={COMPANION_SUBHEADER_STRIP_CLASS}>
                 <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[var(--text-secondary)]">
-                  <GitBranch className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                  <BranchIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                   <span className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]">
                     {activeWorkspace.defaultBranch}
                   </span>
@@ -889,7 +766,7 @@ export function ChangesCompanionDrawer({
                 </div>
               </div>
               <EmptyState
-                icon={<GitMerge />}
+                icon={<MergeIcon />}
                 title={t('panes.changes.noTasksTitle')}
                 description={t('panes.changes.noTasksDesc')}
                 action={
@@ -925,7 +802,7 @@ export function ChangesCompanionDrawer({
         open={isViewVisible}
         onClose={() => setChangesDrawerOpen(false)}
         companion
-        size="lg"
+        resize={drawerResize}
         restoreFocus={false}
         ariaLabel={drawerLabel}
       >
@@ -942,26 +819,10 @@ export function ChangesCompanionDrawer({
     <aside
       {...drawerAttrs}
       aria-label={drawerLabel}
-      style={{ width: `${effectiveDrawerWidth}px` }}
+      style={{ width: `${drawerResize.width}px` }}
       className="relative flex h-full min-w-0 shrink-0 flex-col overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]"
     >
-      <div
-        role="separator"
-        tabIndex={0}
-        data-testid="companion-drawer-resize-handle"
-        aria-orientation="vertical"
-        aria-label={t('panes.changes.resizeHandleTitle')}
-        aria-valuemin={MIN_COMPANION_DRAWER_WIDTH}
-        aria-valuemax={maxDrawerWidth}
-        aria-valuenow={effectiveDrawerWidth}
-        title={t('panes.changes.resizeHandleTitle')}
-        onPointerDown={handleResizePointerDown}
-        onDoubleClick={handleResizeDoubleClick}
-        onKeyDown={handleResizeKeyDown}
-        className={`focus-ring-inset absolute inset-y-0 left-0 z-20 w-1.5 cursor-col-resize select-none transition-colors duration-150 ease-[var(--ease)] ${
-          isResizing ? 'bg-[var(--accent-fg)]/70' : 'hover:bg-[var(--accent-fg)]/40'
-        }`}
-      />
+      <ResizeHandle state={drawerResize.handle} data-testid="companion-drawer-resize-handle" />
       {content}
     </aside>
   );

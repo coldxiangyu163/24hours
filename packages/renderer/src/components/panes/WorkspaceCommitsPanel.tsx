@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeft,
-  GitBranch,
-  GitCommitHorizontal,
-  GitMerge,
-  RefreshCw,
-  WrapText,
-} from 'lucide-react';
+  ArrowLeftIcon,
+  BranchIcon,
+  CommitIcon,
+  LoadingIcon,
+  MergeIcon,
+  RefreshIcon,
+  WrapTextIcon,
+} from '../ui/icons';
 import {
   DEFAULT_GIT_COMMITS_LIMIT,
   type WorkspaceGitChangeFile,
@@ -644,7 +645,7 @@ function WorkspaceCommitsScope({
         className={COMPANION_SUBHEADER_STRIP_CLASS}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[var(--text-secondary)] @container">
-          <GitBranch className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+          <BranchIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
           {branchLoading ? (
             <span
               role="status"
@@ -722,7 +723,7 @@ function WorkspaceCommitsScope({
                 onClick={handleRefreshList}
                 aria-label={t('panes.commits.refreshTitle')}
               >
-                <RefreshCw className={listLoading ? 'animate-spin' : undefined} aria-hidden="true" />
+                {listLoading ? <LoadingIcon className="animate-spin" aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
               </Button>
             </Tooltip>
           )}
@@ -765,7 +766,7 @@ function WorkspaceCommitsScope({
           ) : commits.length === 0 ? (
             <EmptyState
               data-testid="workspace-commits-empty"
-              icon={<GitCommitHorizontal />}
+              icon={<CommitIcon />}
               title={t('panes.commits.emptyTitle')}
               description={t('panes.commits.emptyDesc', { branch: resolvedBranch ?? defaultBranch })}
             />
@@ -807,7 +808,7 @@ function WorkspaceCommitsScope({
                             </span>
                             {commit.isMerge && (
                               <Badge data-testid={`commit-merge-badge-${commit.sha}`}>
-                                <GitMerge aria-hidden="true" />
+                                <MergeIcon aria-hidden="true" />
                                 {t('panes.commits.mergeBadge')}
                               </Badge>
                             )}
@@ -908,7 +909,7 @@ function WorkspaceCommitsScope({
               title={t('panes.commits.back')}
               onClick={closeDetail}
             >
-              <ArrowLeft aria-hidden="true" />
+              <ArrowLeftIcon aria-hidden="true" />
               <span>{t('panes.commits.backShort')}</span>
             </Button>
 
@@ -933,7 +934,7 @@ function WorkspaceCommitsScope({
                   onClick={() => void loadCommitDetail(selectedCommit)}
                   aria-label={t('panes.commits.refreshDetail')}
                 >
-                  <RefreshCw className={detailLoading ? 'animate-spin' : undefined} aria-hidden="true" />
+                  {detailLoading ? <LoadingIcon className="animate-spin" aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
                 </Button>
               </Tooltip>
             </div>
@@ -946,7 +947,7 @@ function WorkspaceCommitsScope({
                 <div className="mb-1 flex flex-wrap items-center gap-1.5">
                   {selectedCommit.isMerge && (
                     <Badge>
-                      <GitMerge aria-hidden="true" />
+                      <MergeIcon aria-hidden="true" />
                       {t('panes.commits.mergeBadge')}
                     </Badge>
                   )}
@@ -1040,7 +1041,7 @@ function WorkspaceCommitsScope({
                           title={t('panes.changes.wrapLinesTitle')}
                           onClick={() => setWrapLines((v) => !v)}
                         >
-                          <WrapText aria-hidden="true" />
+                          <WrapTextIcon aria-hidden="true" />
                           <span>{t('panes.changes.wrapLines')}</span>
                         </ToggleButton>
                         <Button

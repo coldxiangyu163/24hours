@@ -2,22 +2,19 @@
 // 弹窗和抽屉打开后，里面的读数由浏览器按计算样式读出。
 import { useRef, useState } from 'react';
 import {
-  ArrowDownUp,
-  Copy,
-  Download,
-  Ellipsis,
-  GitMerge,
-  Maximize2,
-  Minimize2,
-  Pencil,
-  Play,
-  RotateCcw,
-  Settings2,
-  SlidersHorizontal,
-  Square,
-  Trash2,
-} from 'lucide-react';
-import { DrawerHeader, DrawerShell, type DrawerSize } from '../components/common/DrawerShell';
+  CopyIcon,
+  DeleteIcon,
+  DownloadIcon,
+  EditIcon,
+  MergeIcon,
+  MoreIcon,
+  OptionsIcon,
+  PlayIcon,
+  RetryIcon,
+  SortIcon,
+  StopIcon,
+} from '../components/ui/icons';
+import { DRAWER_MAX_VIEWPORT_RATIO, DrawerHeader, DrawerShell, type DrawerSize } from '../components/common/DrawerShell';
 import { ConfirmDialog } from '../components/layout/ConfirmDialog';
 import { ToastContainer } from '../components/layout/ToastContainer';
 import { Badge } from '../components/ui/badge';
@@ -27,6 +24,7 @@ import { Dialog, DialogBody, DialogFooter, DialogHeader, type DialogSize } from 
 import { SearchInput } from '../components/ui/input';
 import { Menu, MenuGroup, MenuItem, MenuLabel, MenuRadioItem, MenuSeparator } from '../components/ui/menu';
 import { Popover } from '../components/ui/popover';
+import { useResizableWidth } from '../components/ui/resize-handle';
 import { Tooltip } from '../components/ui/tooltip';
 import { useI18n } from '../i18n';
 import { useAppStore, type ToastItem } from '../store/appStore';
@@ -136,7 +134,7 @@ function ConfirmDemo() {
       <Row label="打开">
         <Button onClick={() => setOpen('normal')}>普通款</Button>
         <Button variant="danger" onClick={() => setOpen('danger')}>
-          <Trash2 aria-hidden="true" />
+          <DeleteIcon aria-hidden="true" />
           危险款
         </Button>
         <span role="status" className="text-12 text-[var(--text-secondary)]">
@@ -180,18 +178,23 @@ const DRAWER_SIZES: { size: DrawerSize; width: number }[] = [
   { size: 'sm', width: 360 },
   { size: 'md', width: 480 },
   { size: 'lg', width: 680 },
-  { size: 'xl', width: 920 },
 ];
 
 function DrawerDemo() {
   const [open, setOpen] = useState<{ side: 'right' | 'left'; size: DrawerSize; rich?: boolean } | null>(null);
   const close = () => setOpen(null);
-  const wide = open?.size === 'xl';
+  // 规范页自己的宽度键，不碰任务详情抽屉存下的宽度
+  const resize = useResizableWidth({
+    storageKey: '24hours:design:drawerWidth',
+    edge: 'left',
+    defaultWidth: 680,
+    maxViewportRatio: DRAWER_MAX_VIEWPORT_RATIO,
+  });
   return (
     <Section
       entry={DRAWER}
       source="src/components/common/DrawerShell.tsx"
-      note="DrawerShell 默认非模态（region），管 Esc、遮罩和焦点；DrawerHeader 最矮 48、左右 20，标题可以换行，meta 放编号、状态，关闭键同弹窗。lg、xl 是任务详情抽屉的常规与加宽两档，切换时宽度过渡 200ms；窄于 640 时占满宽度。"
+      note="DrawerShell 默认非模态（region），管 Esc、遮罩和焦点；DrawerHeader 最矮 48、左右 20，标题可以换行，meta 放编号、状态，关闭键同弹窗。右侧、左侧几档是固定宽度的 size 样本；业务抽屉都传 resize，见「详情头部」：左边缘拖动调宽（方向键每次 24，双击回默认），宽度记在 localStorage，最窄 360、最宽视口 92%。窄于 640 时都占满宽度。"
     >
       <Row label="右侧">
         {DRAWER_SIZES.map(({ size, width }) => (
@@ -205,10 +208,16 @@ function DrawerDemo() {
         <Faint>Esc 或点遮罩关闭，焦点回到触发按钮</Faint>
       </Row>
       <Row label="详情头部">
-        <Button onClick={() => setOpen({ side: 'right', size: 'lg', rich: true })}>长标题 + meta + 加宽</Button>
-        <Faint>标题换行、meta 一行；头部的加宽键在 lg 与 xl 之间切换，看宽度过渡</Faint>
+        <Button onClick={() => setOpen({ side: 'right', size: 'lg', rich: true })}>长标题 + meta + 拖拽调宽</Button>
+        <Faint>标题换行、meta 一行；拖左边缘调宽，关掉再开宽度还在</Faint>
       </Row>
-      <DrawerShell open={open !== null} side={open?.side} size={open?.size} onClose={close}>
+      <DrawerShell
+        open={open !== null}
+        side={open?.side}
+        size={open?.size}
+        resize={open?.rich ? resize : undefined}
+        onClose={close}
+      >
         {open?.rich ? (
           <DrawerHeader
             meta={
@@ -217,15 +226,6 @@ function DrawerDemo() {
                 <Badge tone="info">进行中</Badge>
                 <span>Claude Code · ui/design-system</span>
               </>
-            }
-            actions={
-              <Button
-                iconOnly
-                aria-label={wide ? '收窄' : '加宽'}
-                onClick={() => setOpen({ side: 'right', size: wide ? 'lg' : 'xl', rich: true })}
-              >
-                {wide ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
-              </Button>
             }
           >
             把合并卡片、护栏设置和巡检页里 11.5 号以下的中文字号统一换成 12 号，并补上暗色主题的对比度检查
@@ -260,13 +260,13 @@ function MenuDemo() {
     >
       <Row label="操作与单选">
         <Menu trigger={(props) => <Button {...props}>任务操作</Button>}>
-          <MenuItem icon={<Pencil />} onSelect={() => setResult('重命名')}>
+          <MenuItem icon={<EditIcon />} onSelect={() => setResult('重命名')}>
             重命名
           </MenuItem>
-          <MenuItem icon={<Copy />} onSelect={() => setResult('复制链接')}>
+          <MenuItem icon={<CopyIcon />} onSelect={() => setResult('复制链接')}>
             复制链接
           </MenuItem>
-          <MenuItem icon={<Download />} disabled>
+          <MenuItem icon={<DownloadIcon />} disabled>
             导出（不可用）
           </MenuItem>
           <MenuSeparator />
@@ -277,7 +277,7 @@ function MenuDemo() {
             </MenuRadioItem>
           ))}
           <MenuSeparator />
-          <MenuItem icon={<Trash2 />} tone="danger" onSelect={() => setResult('删除')}>
+          <MenuItem icon={<DeleteIcon />} tone="danger" onSelect={() => setResult('删除')}>
             删除任务
           </MenuItem>
         </Menu>
@@ -286,14 +286,14 @@ function MenuDemo() {
           aria-label="更多操作"
           trigger={(props) => (
             <Button {...props} iconOnly aria-label="更多操作">
-              <Ellipsis />
+              <MoreIcon />
             </Button>
           )}
         >
-          <MenuItem icon={<RotateCcw />} onSelect={() => setResult('重新开始')}>
+          <MenuItem icon={<RetryIcon />} onSelect={() => setResult('重新开始')}>
             重新开始
           </MenuItem>
-          <MenuItem icon={<Settings2 />} onSelect={() => setResult('窗格设置')}>
+          <MenuItem icon={<OptionsIcon />} onSelect={() => setResult('窗格设置')}>
             窗格设置
           </MenuItem>
         </Menu>
@@ -308,21 +308,21 @@ function MenuDemo() {
       </Row>
       <Row label="说明与快捷键">
         <Menu trigger={(props) => <Button {...props}>窗格</Button>} minWidth={240}>
-          <MenuItem icon={<Play />} shortcut="⌘↵" aria-keyshortcuts="Meta+Enter" onSelect={() => setResult('全部启动')}>
+          <MenuItem icon={<PlayIcon />} shortcut="⌘↵" aria-keyshortcuts="Meta+Enter" onSelect={() => setResult('全部启动')}>
             全部启动
           </MenuItem>
-          <MenuItem icon={<Square />} shortcut="⇧⌘." aria-keyshortcuts="Shift+Meta+Period" onSelect={() => setResult('全部停止')}>
+          <MenuItem icon={<StopIcon />} shortcut="⇧⌘." aria-keyshortcuts="Shift+Meta+Period" onSelect={() => setResult('全部停止')}>
             全部停止
           </MenuItem>
           <MenuSeparator />
           <MenuItem
-            icon={<GitMerge />}
+            icon={<MergeIcon />}
             description="把右侧窗格的输出和左侧并排对比，退出对比后恢复原来的布局"
             onSelect={() => setResult('并排对比')}
           >
             并排对比
           </MenuItem>
-          <MenuItem icon={<Trash2 />} tone="danger" description="窗格的终端历史一并清掉" onSelect={() => setResult('移除窗格')}>
+          <MenuItem icon={<DeleteIcon />} tone="danger" description="窗格的终端历史一并清掉" onSelect={() => setResult('移除窗格')}>
             移除窗格
           </MenuItem>
         </Menu>
@@ -363,7 +363,7 @@ function ControlledMenuSample() {
         onOpenChange={setOpen}
         trigger={(props) => (
           <Button {...props}>
-            <ArrowDownUp aria-hidden="true" />
+            <SortIcon aria-hidden="true" />
             排序
           </Button>
         )}
@@ -401,7 +401,7 @@ function PopoverDemo() {
           aria-label="显示设置"
           trigger={(props) => (
             <Button {...props}>
-              <SlidersHorizontal aria-hidden="true" />
+              <OptionsIcon aria-hidden="true" />
               显示设置
             </Button>
           )}
@@ -496,12 +496,12 @@ function TooltipDemo() {
       <Row label="图标按钮">
         <Tooltip content="复制分支名">
           <Button iconOnly aria-label="复制">
-            <Copy />
+            <CopyIcon />
           </Button>
         </Tooltip>
         <Tooltip content="下载这次运行的完整日志，包括被截断的输出">
           <Button iconOnly aria-label="下载日志">
-            <Download />
+            <DownloadIcon />
           </Button>
         </Tooltip>
         <Tooltip content="提示放不下时会翻到另一侧，左右不出视口" side="bottom">

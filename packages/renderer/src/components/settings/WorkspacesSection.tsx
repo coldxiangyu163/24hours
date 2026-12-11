@@ -1,16 +1,16 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  ArrowRight,
-  Check,
-  FolderGit2,
-  GitBranch,
-  Pencil,
-  Plus,
-  SlidersHorizontal,
-  Terminal,
-  Trash2,
-  X,
-} from 'lucide-react';
+  AddIcon,
+  ArrowRightIcon,
+  BranchIcon,
+  CheckIcon,
+  CloseIcon,
+  DeleteIcon,
+  EditIcon,
+  OptionsIcon,
+  RepositoryIcon,
+  TerminalIcon,
+} from '../ui/icons';
 import {
   DEFAULT_MERGE_AUTHORITY,
   type MergeAuthority,
@@ -279,7 +279,7 @@ export function WorkspacesSection() {
             data-testid="workspaces-new-button"
             onClick={() => setNewWorkspaceModalOpen(true)}
           >
-            <Plus aria-hidden="true" />
+            <AddIcon aria-hidden="true" />
             <span>{t('settings.workspaces.newButton')}</span>
           </Button>
         </div>
@@ -313,12 +313,12 @@ export function WorkspacesSection() {
       {workspaces.length === 0 && (loadingWorkspaces || workspaceListError) ? null : workspaces.length === 0 ? (
         <EmptyState
           data-testid="workspaces-empty"
-          icon={<FolderGit2 />}
+          icon={<RepositoryIcon />}
           title={t('settings.workspaces.emptyTitle')}
           description={t('settings.workspaces.emptyDesc')}
           action={
             <Button onClick={() => setNewWorkspaceModalOpen(true)}>
-              <Plus aria-hidden="true" />
+              <AddIcon aria-hidden="true" />
               <span>{t('settings.workspaces.newButton')}</span>
             </Button>
           }
@@ -413,7 +413,7 @@ export function WorkspacesSection() {
                           disabled={savingRename || !renameDraft.trim()}
                           aria-label={t('settings.workspaces.saveRename')}
                         >
-                          <Check aria-hidden="true" />
+                          <CheckIcon aria-hidden="true" />
                         </Button>
                       </Tooltip>
                       <Tooltip content={t('settings.workspaces.cancelRename')}>
@@ -423,7 +423,7 @@ export function WorkspacesSection() {
                           onClick={cancelRename}
                           aria-label={t('settings.workspaces.cancelRename')}
                         >
-                          <X aria-hidden="true" />
+                          <CloseIcon aria-hidden="true" />
                         </Button>
                       </Tooltip>
                     </form>
@@ -453,7 +453,7 @@ export function WorkspacesSection() {
                 {/* Col 2: Branch & Policy */}
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono-code text-12 text-[var(--text-secondary)]">
-                    <GitBranch
+                    <BranchIcon
                       className="size-3 shrink-0 text-[var(--text-faint)]"
                       aria-hidden="true"
                     />
@@ -505,7 +505,7 @@ export function WorkspacesSection() {
                       onClick={() => void openWorkspace(ws.id, 'panes')}
                       className="max-w-full"
                     >
-                      <Terminal aria-hidden="true" />
+                      <TerminalIcon aria-hidden="true" />
                       <span>{t('settings.workspaces.openPanes')}</span>
                     </Button>
                   ) : (
@@ -516,7 +516,7 @@ export function WorkspacesSection() {
                       className="max-w-full"
                     >
                       <span>{t('settings.workspaces.switch')}</span>
-                      <ArrowRight aria-hidden="true" />
+                      <ArrowRightIcon aria-hidden="true" />
                     </Button>
                   )}
 
@@ -528,7 +528,7 @@ export function WorkspacesSection() {
                       onClick={() => void openWorkspace(ws.id, 'squad')}
                       aria-label={t('settings.workspaces.configureAria', { name: ws.name })}
                     >
-                      <SlidersHorizontal aria-hidden="true" />
+                      <OptionsIcon aria-hidden="true" />
                     </Button>
                   </Tooltip>
 
@@ -544,7 +544,7 @@ export function WorkspacesSection() {
                       }}
                       aria-label={t('settings.workspaces.renameAria', { name: ws.name })}
                     >
-                      <Pencil aria-hidden="true" />
+                      <EditIcon aria-hidden="true" />
                     </ToggleButton>
                   </Tooltip>
 
@@ -557,7 +557,7 @@ export function WorkspacesSection() {
                       onClick={() => { setDeleteError(null); setPendingDelete(ws); }}
                       aria-label={t('settings.workspaces.removeAria', { name: ws.name })}
                     >
-                      <Trash2 aria-hidden="true" />
+                      <DeleteIcon aria-hidden="true" />
                     </Button>
                   </Tooltip>
                 </div>

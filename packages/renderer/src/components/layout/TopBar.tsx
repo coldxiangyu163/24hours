@@ -1,23 +1,23 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bell,
-  Columns2,
-  FileDiff,
-  FolderOpen,
-  Kanban,
-  Layers,
-  LogOut,
-  Menu as MenuIcon,
-  MoreHorizontal,
-  Play,
-  Plus,
-  Search,
-  Settings2,
-  Shield,
-  Square,
-  Ungroup,
-  X,
-} from 'lucide-react';
+  AddIcon,
+  BellIcon,
+  BoardIcon,
+  CloseIcon,
+  ColumnsIcon,
+  DiffIcon,
+  FolderOpenIcon,
+  LayersIcon,
+  LogoutIcon,
+  MenuIcon,
+  MoreIcon,
+  OptionsIcon,
+  PlayIcon,
+  SearchIcon,
+  ShieldIcon,
+  StopIcon,
+  UngroupIcon,
+} from '../ui/icons';
 import {
   DEFAULT_DRAFT_WAIT_MS,
   getEffectiveShortcutLabel,
@@ -30,11 +30,12 @@ import {
   getGlobalUnackedAlertCount,
   useAppStore,
 } from '../../store/appStore';
-import { PANE_STATUS_META } from '../../utils/format';
+import { paneStatusGlyph } from '../../utils/format';
 import { detectRendererPlatform } from '../../utils/platform';
 import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CountBadge, StatusDot } from '../ui/badge';
+import { StatusGlyph } from '../ui/status-glyph';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Kbd } from '../ui/kbd';
@@ -54,11 +55,11 @@ const COMPANION_TOGGLES: ReadonlyArray<{
   tab: 'changes' | 'files';
   label: TranslationKey;
   title: TranslationKey;
-  icon: typeof FileDiff;
+  icon: typeof DiffIcon;
   shortcutId: CustomizableShortcutId;
 }> = [
-  { tab: 'changes', label: 'topbar.changes', title: 'topbar.changesTitle', icon: FileDiff, shortcutId: 'toggle_changes_drawer' },
-  { tab: 'files', label: 'topbar.files', title: 'topbar.filesTitle', icon: FolderOpen, shortcutId: 'toggle_files_drawer' },
+  { tab: 'changes', label: 'topbar.changes', title: 'topbar.changesTitle', icon: DiffIcon, shortcutId: 'toggle_changes_drawer' },
+  { tab: 'files', label: 'topbar.files', title: 'topbar.filesTitle', icon: FolderOpenIcon, shortcutId: 'toggle_files_drawer' },
 ];
 
 interface TopBarProps {
@@ -159,7 +160,7 @@ function DraftShieldTimer({ tabId, deferred, draftShieldUntil }: DraftShieldTime
       }
       aria-label={t('topbar.draftShieldAria')}
     >
-      <Shield aria-hidden="true" className="size-3" />
+      <ShieldIcon aria-hidden="true" className="size-3" />
       <span className="font-mono-code tabular-nums hidden sm:inline">
         {remainingSec > 0 ? `${remainingSec}s` : t('topbar.draftShieldDeferredBadge')}
       </span>
@@ -425,7 +426,6 @@ export function TopBar({
     const statuses = tab.paneIds.map((id) => runtimeMap.get(id)?.status ?? 'exited');
     const aggStatus = resolveAggregateStatus(statuses);
     const hasUnseenDone = tab.paneIds.some((id) => unseenCompletedSet.has(id));
-    const statusMeta = PANE_STATUS_META[aggStatus] ?? PANE_STATUS_META.exited;
     const isPairedRight =
       activeView === 'panes' &&
       tab.kind === 'pane' &&
@@ -475,10 +475,10 @@ export function TopBar({
       onDoubleClick: groupName ? () => startGroupRename(groupName) : undefined,
       label: (
         <>
-          <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} />
+          <StatusGlyph {...paneStatusGlyph(aggStatus)} size="sm" />
           <span className="max-w-24 truncate sm:max-w-32">{tab.label}</span>
           {/* 并排对照时在右侧的那个窗格：页签只能有一个选中，这里用图标标出来 */}
-          {isPairedRight && <Columns2 role="img" aria-label={t('topbar.compare')} />}
+          {isPairedRight && <ColumnsIcon role="img" aria-label={t('topbar.compare')} />}
           {hasUnseenDone && (
             <StatusDot tone="ok" data-testid={`tab-unseen-done-${tab.id}`} label={t('panes.tab.unseenDoneTitle')} />
           )}
@@ -495,7 +495,7 @@ export function TopBar({
       value: BOARD_TAB_VALUE,
       'data-testid': 'topbar-tab-board',
       title: t('palette.viewBoardSubtitle'),
-      icon: <Kanban aria-hidden="true" />,
+      icon: <BoardIcon aria-hidden="true" />,
       label: (
         <>
           <span>{t('nav.board')}</span>
@@ -628,20 +628,20 @@ export function TopBar({
                     aria-label={t('topbar.squadMenuTitle')}
                     className="mac-titlebar-no-drag"
                   >
-                    <MoreHorizontal aria-hidden="true" />
+                    <MoreIcon aria-hidden="true" />
                   </Button>
                 </Tooltip>
               )}
             >
               <MenuItem
-                icon={<Play />}
+                icon={<PlayIcon />}
                 disabled={changingPane || runningPanes.length === orderedConfigs.length}
                 onSelect={() => void handleStartAll()}
               >
                 {t('panes.startAll')}
               </MenuItem>
               <MenuItem
-                icon={<Square />}
+                icon={<StopIcon />}
                 tone="danger"
                 disabled={changingPane || runningPanes.length === 0}
                 onSelect={requestStopAll}
@@ -653,11 +653,11 @@ export function TopBar({
                 <>
                   <MenuSeparator />
                   {hasAnyGroupedTabs ? (
-                    <MenuItem icon={<Ungroup />} onSelect={() => void handleSplitAllToIndividualTabs()}>
+                    <MenuItem icon={<UngroupIcon />} onSelect={() => void handleSplitAllToIndividualTabs()}>
                       {t('topbar.splitAllTabs')}
                     </MenuItem>
                   ) : (
-                    <MenuItem icon={<Layers />} onSelect={() => void handleGroupByRole()}>
+                    <MenuItem icon={<LayersIcon />} onSelect={() => void handleGroupByRole()}>
                       {t('topbar.groupByRole')}
                     </MenuItem>
                   )}
@@ -665,10 +665,10 @@ export function TopBar({
               )}
 
               <MenuSeparator />
-              <MenuItem icon={<Plus />} onSelect={openAddPaneInSettings}>
+              <MenuItem icon={<AddIcon />} onSelect={openAddPaneInSettings}>
                 {t('settings.squad.addPane')}
               </MenuItem>
-              <MenuItem icon={<Settings2 />} onSelect={() => openSettingsTab('squad')}>
+              <MenuItem icon={<OptionsIcon />} onSelect={() => openSettingsTab('squad')}>
                 {t('panes.manageSquadTitle')}
               </MenuItem>
 
@@ -677,16 +677,15 @@ export function TopBar({
                   <MenuSeparator />
                   <MenuLabel>{t('topbar.compareMenuHeading')}</MenuLabel>
                   {compareCandidates.map((candidate) => {
-                    const meta = PANE_STATUS_META[runtimeMap.get(candidate.id)?.status ?? 'exited'] ?? PANE_STATUS_META.exited;
                     const selected = splitComparePaneId === candidate.id;
                     return (
                       <MenuRadioItem
                         key={candidate.id}
                         checked={selected}
-                        // 圆点放进 14 宽的图标位，名称和其他菜单项对齐
+                        // 状态图形放进 14 宽的图标位，名称和其他菜单项对齐
                         icon={
                           <span className="flex size-3.5 items-center justify-center">
-                            <StatusDot tone={meta.tone} pulse={meta.pulse} />
+                            <StatusGlyph {...paneStatusGlyph(runtimeMap.get(candidate.id)?.status ?? 'exited')} size="sm" />
                           </span>
                         }
                         onSelect={() => setSplitComparePaneId(selected ? null : candidate.id)}
@@ -697,7 +696,7 @@ export function TopBar({
                     );
                   })}
                   {activeComparePane && (
-                    <MenuItem icon={<X />} onSelect={() => setSplitComparePaneId(null)}>
+                    <MenuItem icon={<CloseIcon />} onSelect={() => setSplitComparePaneId(null)}>
                       {t('topbar.compareExitTitle')}
                     </MenuItem>
                   )}
@@ -750,7 +749,7 @@ export function TopBar({
             onClick={() => setAlertsPopoverOpen(!alertsPopoverOpen)}
             className="relative md:hidden"
           >
-            <Bell aria-hidden="true" className={unackedAlertCount > 0 ? 'text-[var(--warn-fg)]' : undefined} />
+            <BellIcon aria-hidden="true" className={unackedAlertCount > 0 ? 'text-[var(--warn-fg)]' : undefined} />
             {unackedAlertCount > 0 && (
               <CountBadge
                 tone="warn"
@@ -775,7 +774,7 @@ export function TopBar({
               }}
               aria-label={t('topbar.logout')}
             >
-              <LogOut aria-hidden="true" />
+              <LogoutIcon aria-hidden="true" />
               <span className="hidden xl:inline">{t('topbar.logout')}</span>
             </Button>
           </Tooltip>
@@ -795,7 +794,7 @@ export function TopBar({
             onClick={onOpenCommandPalette}
             aria-label={t('topbar.openCommandPalette')}
           >
-            <Search aria-hidden="true" />
+            <SearchIcon aria-hidden="true" />
             <span className="hidden lg:@[32rem]:inline">{t('topbar.commands')}</span>
             {paletteShortcut && (
               <Kbd aria-hidden="true" className="hidden md:@[26rem]:inline-flex">
@@ -813,7 +812,7 @@ export function TopBar({
               data-testid="topbar-new-task"
               onClick={onQuickNewTask}
             >
-              <Plus aria-hidden="true" />
+              <AddIcon aria-hidden="true" />
               <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.task')}</span>
             </Button>
           </Tooltip>
@@ -825,7 +824,7 @@ export function TopBar({
               data-testid="topbar-new-workspace"
               onClick={() => setNewWorkspaceModalOpen(true)}
             >
-              <Plus aria-hidden="true" />
+              <AddIcon aria-hidden="true" />
               <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.newWorkspace')}</span>
             </Button>
           )

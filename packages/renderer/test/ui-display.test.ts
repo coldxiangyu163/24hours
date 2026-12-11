@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BrandIcon } from '../src/components/common/BrandIcon';
 import { CliBrandIcon } from '../src/components/common/CliBrandIcon';
 import { Badge, badgeClass, CountBadge, StatusDot } from '../src/components/ui/badge';
+import { GIT_LANE_COUNT, gitLaneColor, gitLaneIndex } from '../src/components/ui/git-lane';
 import { Button } from '../src/components/ui/button';
 import { Card, cardClass } from '../src/components/ui/card';
 import { EmptyState } from '../src/components/ui/empty-state';
@@ -253,6 +254,24 @@ describe('Badge、CountBadge、StatusDot', () => {
       'accent',
       'danger',
     ]);
+  });
+
+  it('Badge 传 lane 时跟随提交图的泳道色：写 data-lane、不写 data-tone，超过 6 条循环取色（D38）', () => {
+    const container = render(
+      createElement('div', null, [
+        createElement(Badge, { key: 'main', lane: 0 }, 'main'),
+        createElement(Badge, { key: 'tag', lane: 3 }, 'v0.1.1'),
+        createElement(Badge, { key: 'wrap', lane: 7 }, 'feat/x'),
+        createElement(Badge, { key: 'btn', lane: 2, as: 'button' }, 'ui/board-motion'),
+      ]),
+    );
+    const badges = [...container.querySelectorAll<HTMLElement>('span, button')];
+    expect(badges.map((el) => el.dataset.lane)).toEqual(['0', '3', '1', '2']);
+    expect(badges.every((el) => el.dataset.tone === undefined)).toBe(true);
+    expect(badges[3]!.tagName).toBe('BUTTON');
+    expect(GIT_LANE_COUNT).toBe(6);
+    expect([0, 5, 6, 13, -1, 1.5].map(gitLaneIndex)).toEqual([0, 5, 0, 1, 0, 0]);
+    expect(gitLaneColor(8)).toBe('var(--git-lane-2)');
   });
 
   it('Badge as="button" 是 type=button 的按钮，带 data-interactive；显示方式取组件层的 .ui-badge', () => {

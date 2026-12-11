@@ -8,6 +8,7 @@ import { Button, buttonClass, type ButtonSize, type ButtonVariant } from '../src
 import { Card, cardClass } from '../src/components/ui/card';
 import { Checkbox, Radio, RadioGroup } from '../src/components/ui/checkbox';
 import { Input, SearchInput, Textarea } from '../src/components/ui/input';
+import { HighlightMatch, matchRanges } from '../src/components/ui/highlight-match';
 import { Kbd } from '../src/components/ui/kbd';
 import { ListRow, listRowClass } from '../src/components/ui/list-row';
 import { Select, selectTriggerClass } from '../src/components/ui/listbox';
@@ -267,6 +268,12 @@ describe('设计规范守护（docs/design-system.md「令牌」「焦点」「�
     expect(lineHits(palette), '改用 tone 或 -bg/-fg/-border/-dot 令牌').toEqual([]);
   });
 
+  it('提交图泳道色只经 ui/git-lane.ts 的 gitLaneColor 和 Badge 的 lane 取，页面不直接写 --git-lane-*（D38）', () => {
+    // 泳道色是分类色的唯一例外，只给提交图用；收在一个入口里，别处想拿它当分类色时绕不过去
+    const direct = /--git-lane-/;
+    expect(lineHits(direct, (path) => startsWithAny(path, OWNERS)), '改用 gitLaneColor(lane) 或 <Badge lane={lane}>').toEqual([]);
+  });
+
   it('字号只用 text-11 … text-20 这一档字阶，不写任意值', () => {
     // 主题缩略图是按比例缩小的示意画，文字不属于界面字阶
     const illustrations = ['components/common/ThemePreview.tsx'];
@@ -274,11 +281,29 @@ describe('设计规范守护（docs/design-system.md「令牌」「焦点」「�
     expect(lineHits(arbitrary, (path) => illustrations.includes(path)), '改用 @theme 里的 text-11 … text-20').toEqual([]);
   });
 
+  it('页面不手写 <mark>：查找命中用 components/ui/highlight-match.tsx 的 HighlightMatch（D40）', () => {
+    const violations = files
+      .filter(({ path }) => !startsWithAny(path, OWNERS))
+      .flatMap(({ path, source }) => openingTags(source, 'mark').map(({ line }) => `${path}:${line}`));
+    expect(violations, '命中标记是中性的字重加主文字色，不用强调淡底').toEqual([]);
+  });
+
   it('页面不用原生 select：下拉用 components/ui/listbox.tsx 的 Select', () => {
     const violations = files
       .filter(({ path }) => !startsWithAny(path, OWNERS))
       .flatMap(({ path, source }) => openingTags(source, 'select').map(({ line }) => `${path}:${line}`));
     expect(violations).toEqual([]);
+  });
+
+  it('图标只从 components/ui/icons.tsx 取：不引用 lucide-react，@hugeicons 只在注册表里引用', () => {
+    const violations = files
+      .filter(
+        ({ path, source }) =>
+          /from ['"]lucide-react['"]/.test(source) ||
+          (path !== 'components/ui/icons.tsx' && /from ['"]@hugeicons\//.test(source)),
+      )
+      .map(({ path }) => path);
+    expect(violations, '改用 components/ui/icons.tsx 里按用途命名的图标组件').toEqual([]);
   });
 });
 
@@ -310,7 +335,6 @@ describe('设计规范守护（docs/design-system.md「间距」「折叠行」�
       'components/settings/AdaptersSection.tsx#adapter-expand-chevron-${adapter.id}',
       'components/settings/AdaptersSection.tsx#adapters-hidden-toggle',
       'components/layout/NewWorkspaceModal.tsx#workspace-change-team-toggle',
-      'components/board/TaskDetailDrawer.tsx#drawer-other-workflow-toggle',
     ]);
     const found: string[] = [];
     for (const { path, source } of files) {
@@ -554,5 +578,42 @@ describe('Button', () => {
     expect(buttonClass({ size: 'lg' })).toContain('h-8');
     expect(buttonClass({ size: 'lg', iconOnly: true })).toContain('size-8');
     expect(buttonClass({ size: 'lg', iconOnly: true })).not.toContain('px-');
+  });
+});
+
+describe('HighlightMatch', () => {
+  it('不分大小写，多个词分别标出，每一处都标', () => {
+    expect(matchRanges('Open Task Board', 'task  OPEN')).toEqual([
+      [0, 4],
+      [5, 9],
+    ]);
+    expect(matchRanges('合并 main，再合并', '合并')).toEqual([
+      [0, 2],
+      [9, 11],
+    ]);
+  });
+
+  it('长词优先，重叠和相邻的区间合并；正则字符按原文匹配', () => {
+    expect(matchRanges('abcd', 'bc abc')).toEqual([[0, 3]]);
+    expect(matchRanges('abcd', 'ab cd')).toEqual([[0, 4]]);
+    expect(matchRanges('a.b (c)', '.b (c)')).toEqual([
+      [1, 3],
+      [4, 7],
+    ]);
+  });
+
+  it('没有命中或查找词为空时原样返回文字', () => {
+    expect(matchRanges('Board', '')).toEqual([]);
+    expect(matchRanges('Board', '   ')).toEqual([]);
+    expect(renderToStaticMarkup(createElement(HighlightMatch, { text: 'Board', query: 'x' }))).toBe('Board');
+  });
+
+  it('命中处是中性的：加粗、主文字色、透明底，不用强调色', () => {
+    const html = renderToStaticMarkup(createElement(HighlightMatch, { text: '切换到看板', query: '看板' }));
+    expect(html).toMatch(/^切换到<mark class="[^"]*">看板<\/mark>$/);
+    expect(html).toContain('font-semibold');
+    expect(html).toContain('bg-transparent');
+    expect(html).toContain('text-[var(--text-primary)]');
+    expect(html).not.toContain('accent');
   });
 });

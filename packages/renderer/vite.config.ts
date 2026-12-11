@@ -45,7 +45,7 @@ export default defineConfig({
             },
             {
               name: 'vendor-icons',
-              test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+              test: /[\\/]node_modules[\\/]@hugeicons[\\/]/,
               priority: 15,
             },
             {

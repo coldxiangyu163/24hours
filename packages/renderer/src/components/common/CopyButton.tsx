@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Copy } from 'lucide-react';
+import { CheckIcon, CopyIcon, WarningIcon } from '../ui/icons';
 import { useI18n } from '../../i18n';
 import { Button, type ButtonSize } from '../ui/button';
 import { Tooltip } from '../ui/tooltip';
@@ -217,11 +217,11 @@ export function CopyButton({
       className={className}
     >
       {copied ? (
-        <Check className={COPIED_ICON_CLASS} aria-hidden="true" />
+        <CheckIcon className={COPIED_ICON_CLASS} aria-hidden="true" />
       ) : failed ? (
-        <AlertTriangle aria-hidden="true" />
+        <WarningIcon aria-hidden="true" />
       ) : (
-        <Copy aria-hidden="true" />
+        <CopyIcon aria-hidden="true" />
       )}
       {iconOnly ? (
         <span className="sr-only">{displayLabel}</span>
@@ -310,16 +310,16 @@ export function CopyablePath({
           >
             {copied ? (
               <>
-                <Check className={COPIED_ICON_CLASS} aria-hidden="true" />
+                <CheckIcon className={COPIED_ICON_CLASS} aria-hidden="true" />
                 <span>{copiedLabel}</span>
               </>
             ) : failed ? (
               <>
-                <AlertTriangle aria-hidden="true" />
+                <WarningIcon aria-hidden="true" />
                 <span>{resolvedFailedLabel}</span>
               </>
             ) : (
-              <Copy aria-hidden="true" />
+              <CopyIcon aria-hidden="true" />
             )}
           </Button>
         </Tooltip>

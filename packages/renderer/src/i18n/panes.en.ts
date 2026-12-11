@@ -127,7 +127,6 @@ export const PANES_EN = {
   'panes.changes.tabTaskGate': 'Local Merge',
   'panes.changes.refreshTitle': 'Refresh Git changes',
   'panes.changes.closeTitle': 'Close companion drawer',
-  'panes.changes.resizeHandleTitle': 'Drag to resize companion drawer · Double-click to reset',
   'panes.changes.loading': 'Inspecting workspace changes…',
   'panes.changes.loadError': 'Unable to inspect Git changes.',
   'panes.changes.cleanTitle': 'Working tree is clean',

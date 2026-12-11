@@ -9,23 +9,22 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
-  Bell,
-  Check,
-  ChevronRight,
-  MoreHorizontal,
-  PanelLeft,
-  PanelLeftOpen,
-  Pencil,
-  Plus,
-  Radar,
-  Settings,
-  ShieldCheck,
-  SlidersHorizontal,
-  Trash2,
-  X,
-} from 'lucide-react';
+  AddIcon,
+  ArrowDownIcon,
+  ArrowUpIcon,
+  BellIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  DeleteIcon,
+  EditIcon,
+  MoreIcon,
+  OptionsIcon,
+  PatrolIcon,
+  SettingsIcon,
+  SidebarIcon,
+  VerifiedIcon,
+} from '../ui/icons';
 import {
   APP_NAME,
   APP_VERSION,
@@ -39,7 +38,11 @@ import {
 } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore, getGlobalUnackedAlertCount } from '../../store/appStore';
-import { formatCompactDuration, getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
+import {
+  getPaneStatusLabel,
+  paneStatusGlyph,
+  taskStatusGlyph,
+} from '../../utils/format';
 import { detectRendererPlatform } from '../../utils/platform';
 import { formatAltArrowShortcut, isImeComposingEvent } from '../../utils/shortcuts';
 import {
@@ -49,8 +52,10 @@ import {
   resolveWindowTitleBarLayout,
 } from '../../utils/windowChrome';
 import { BrandIcon } from '../common/BrandIcon';
-import { CountBadge, StatusDot } from '../ui/badge';
-import { TONE_TEXT_CLASS, type StatusTone } from '../ui/tone';
+import { CountBadge } from '../ui/badge';
+import { StatusGlyph, type StatusGlyphStyle } from '../ui/status-glyph';
+import { RuntimeDuration } from '../common/RuntimeDuration';
+import type { StatusTone } from '../ui/tone';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { ListRow, listRowClass } from '../ui/list-row';
@@ -109,12 +114,12 @@ type WorkspaceAggregateStatus = 'blocked' | 'waiting_input' | 'working';
 
 type WorkspaceStatus = WorkspaceAggregateStatus | 'ready';
 
-// 形状区分状态（菱形、空心圈、实心点、方块），颜色取状态令牌的圆点色；运行中的呼吸动画和 StatusDot 同一个
-const WORKSPACE_STATUS_CLASSES: Record<WorkspaceStatus, string> = {
-  blocked: 'rotate-45 rounded-[1px] bg-[var(--danger-dot)]',
-  waiting_input: 'rounded-full border-2 border-[var(--warn-dot)] before:absolute before:inset-0 before:rounded-full before:bg-[var(--warn-bg)] before:animate-pulse',
-  working: 'rounded-full bg-[var(--ok-dot)] [--status-dot:var(--ok-dot)] ui-status-dot-pulse',
-  ready: 'rounded-[2px] bg-[var(--ok-dot)]',
+// 工作区汇总状态和窗格状态用同一套状态图形：阻塞、等待输入、工作中取窗格状态，就绪取任务的「待合并」
+const WORKSPACE_STATUS_GLYPH: Record<WorkspaceStatus, StatusGlyphStyle> = {
+  blocked: paneStatusGlyph('blocked'),
+  waiting_input: paneStatusGlyph('waiting_input'),
+  working: paneStatusGlyph('working'),
+  ready: taskStatusGlyph('ready'),
 };
 
 function WorkspaceStatusIndicator({ status, label, avatar = false }: {
@@ -127,12 +132,15 @@ function WorkspaceStatusIndicator({ status, label, avatar = false }: {
       aria-hidden="true"
       title={label}
       data-workspace-status={status}
-      className={`workspace-status-indicator shrink-0 ${WORKSPACE_STATUS_CLASSES[status]} ${
+      // 头像角标用小号图形，垫一圈侧栏底色和头像隔开
+      className={
         avatar
-          ? 'absolute -right-1 -top-1 size-[8px] outline-1 outline-[var(--bg-rail)]'
-          : 'relative size-[7px]'
-      }`}
-    />
+          ? 'absolute -right-1 -top-1 inline-flex rounded-full bg-[var(--bg-rail)] p-px'
+          : 'inline-flex shrink-0'
+      }
+    >
+      <StatusGlyph {...WORKSPACE_STATUS_GLYPH[status]} size={avatar ? 'xs' : 'sm'} />
+    </span>
   );
 }
 
@@ -492,7 +500,6 @@ export function SidebarRail({
   const wsStatus = useAppStore((s) => s.wsStatus);
   const daemonUrl = useAppStore((s) => s.daemonUrl);
 
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [expandedWorkspaces, setExpandedWorkspaces] = useState(loadWorkspaceExpansion);
   const [renamingWorkspaceId, setRenamingWorkspaceId] = useState<string | null>(null);
   const [renameWorkspaceDraft, setRenameWorkspaceDraft] = useState('');
@@ -532,14 +539,6 @@ export function SidebarRail({
       }
     };
   }, [mobileOpen]);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      setNowMs(Date.now());
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   const effectiveWorkspaces = useMemo(
     () => (workspaces.length > 0 ? workspaces : activeWorkspace ? [activeWorkspace] : []),
@@ -1133,7 +1132,7 @@ export function SidebarRail({
                 className="mac-titlebar-no-drag hidden md:inline-flex"
                 aria-label={t('shell.collapseSidebar')}
               >
-                <PanelLeft aria-hidden="true" />
+                <SidebarIcon aria-hidden="true" />
               </Button>
             </Tooltip>
           )}
@@ -1150,7 +1149,7 @@ export function SidebarRail({
               aria-label={t('shell.closeNavMenu')}
               className="mac-titlebar-no-drag sidebar-drawer-close md:hidden"
             >
-              <X aria-hidden="true" />
+              <CloseIcon aria-hidden="true" />
             </Button>
           )}
         </div>
@@ -1212,7 +1211,7 @@ export function SidebarRail({
                       }}
                       aria-label={t('shell.newWorkspaceShort')}
                     >
-                      <Plus aria-hidden="true" />
+                      <AddIcon aria-hidden="true" />
                     </Button>
                   </Tooltip>
                   <Tooltip content={t('shell.manageWorkspacesShort')}>
@@ -1227,7 +1226,7 @@ export function SidebarRail({
                       }}
                       aria-label={t('shell.manageWorkspacesShort')}
                     >
-                      <SlidersHorizontal aria-hidden="true" />
+                      <OptionsIcon aria-hidden="true" />
                     </Button>
                   </Tooltip>
                 </div>
@@ -1443,7 +1442,7 @@ export function SidebarRail({
                             disabled={savingWorkspaceRename || !renameWorkspaceDraft.trim()}
                             aria-label={t('settings.workspaces.saveRename')}
                           >
-                            <Check aria-hidden="true" />
+                            <CheckIcon aria-hidden="true" />
                           </Button>
                         </Tooltip>
                         <Tooltip content={t('settings.workspaces.cancelRename')}>
@@ -1455,7 +1454,7 @@ export function SidebarRail({
                             onClick={cancelWorkspaceRename}
                             aria-label={t('settings.workspaces.cancelRename')}
                           >
-                            <X aria-hidden="true" />
+                            <CloseIcon aria-hidden="true" />
                           </Button>
                         </Tooltip>
                       </form>
@@ -1539,9 +1538,8 @@ export function SidebarRail({
                             data-workspace-chevron=""
                             className="inline-flex size-4 shrink-0 items-center justify-center"
                           >
-                            <ChevronRight
+                            <ChevronRightIcon
                               aria-hidden="true"
-                              strokeWidth={1.75}
                               className={`size-3 transition-[rotate,transform,color] duration-[180ms] ease-[var(--ease)] ${
                                 isExpanded
                                   ? 'rotate-90 text-[var(--text-muted)]'
@@ -1576,22 +1574,22 @@ export function SidebarRail({
                                     : 'pointer-events-none opacity-0 group-hover/ws:pointer-events-auto group-hover/ws:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100'
                                 }`}
                               >
-                                <MoreHorizontal aria-hidden="true" className="size-3.5" strokeWidth={1.6} />
+                                <MoreIcon aria-hidden="true" className="size-3.5" />
                               </button>
                             </Tooltip>
                           )}
                         >
-                          <MenuItem icon={<Pencil />} onSelect={() => startWorkspaceRename(ws)}>
+                          <MenuItem icon={<EditIcon />} onSelect={() => startWorkspaceRename(ws)}>
                             {t('settings.workspaces.renameTitle')}
                           </MenuItem>
-                          <MenuItem icon={<ShieldCheck />} onSelect={() => void handleOpenWorkspacePolicy(ws.id)}>
+                          <MenuItem icon={<VerifiedIcon />} onSelect={() => void handleOpenWorkspacePolicy(ws.id)}>
                             {t('shell.workspaceOpenPolicy')}
                           </MenuItem>
                           {effectiveWorkspaces.length > 1 && (
                             <>
                               <MenuSeparator />
                               <MenuItem
-                                icon={<ArrowUp />}
+                                icon={<ArrowUpIcon />}
                                 disabled={idx === 0}
                                 shortcut={moveUpShortcut.label}
                                 aria-keyshortcuts={moveUpShortcut.ariaKeyShortcuts}
@@ -1600,7 +1598,7 @@ export function SidebarRail({
                                 {t('shell.workspaceMoveUp')}
                               </MenuItem>
                               <MenuItem
-                                icon={<ArrowDown />}
+                                icon={<ArrowDownIcon />}
                                 disabled={idx === workspaceGroups.length - 1}
                                 shortcut={moveDownShortcut.label}
                                 aria-keyshortcuts={moveDownShortcut.ariaKeyShortcuts}
@@ -1612,7 +1610,7 @@ export function SidebarRail({
                           )}
                           <MenuSeparator />
                           <MenuItem
-                            icon={<Trash2 />}
+                            icon={<DeleteIcon />}
                             tone="danger"
                             onSelect={() => {
                               closeDrawer();
@@ -1661,9 +1659,11 @@ export function SidebarRail({
                       }`}
                     >
                       <div className="min-h-0 overflow-hidden">
+                        {/* 竖线压在 18 头像的中心（行内边距 0.5rem + 8.5 + 1 线）；子行的内容起点对齐工作区名称起点
+                            （行内边距 0.5rem + 18 头像 + 间距 0.5rem），剩下的 8.5 由内边距补上，任何界面字号下都对齐 */}
                         <div
                           data-workspace-spine=""
-                          className={`ml-[calc(0.5rem+8.5px)] mt-1 mb-2 space-y-0.5 border-l pl-3 transition-[opacity,translate,transform,border-color] duration-[180ms] ease-[var(--ease)] ${
+                          className={`ml-[calc(0.5rem+8.5px)] mt-1 mb-2 space-y-0.5 border-l pl-[8.5px] transition-[opacity,translate,transform,border-color] duration-[180ms] ease-[var(--ease)] ${
                             isSelected ? 'border-[var(--border-default)]' : 'border-[var(--border-subtle)]'
                           } ${
                             isExpanded
@@ -1700,12 +1700,12 @@ export function SidebarRail({
                           )}
 
                           {agents.length > 0 ? agents.map((agent) => {
-                        const statusMeta = PANE_STATUS_META[agent.status];
                         const statusLabel = getPaneStatusLabel(agent.status, locale);
                         const isActivePane = isActiveTaskPaneStatus(agent.status);
-                        const duration = isActivePane
-                          ? formatCompactDuration(agent.statusSince, nowMs)
-                          : null;
+                        // 工作中、等待输入、已阻塞显示持续时长，从 0s 起每秒走字（悬停提示里取渲染时的值）
+                        const durationSince = isActivePane ? agent.statusSince : undefined;
+                        // 时长每秒在变：名称和悬停提示只写状态，读屏经 aria-describedby 读行里那个每秒更新的时长
+                        const durationId = durationSince !== undefined ? `live-agent-duration-${agent.paneId}` : undefined;
                         const boundTask = agent.activeTaskId
                           ? workspaceTaskById?.get(agent.activeTaskId)
                           : undefined;
@@ -1726,11 +1726,10 @@ export function SidebarRail({
                             ? trimmedStatusDetail
                             : '';
                         const isFocused = activeView === 'panes' && isSelected && focusedPaneId === agent.paneId;
-                        const statusSummary = duration ? `${statusLabel} · ${duration}` : statusLabel;
                         const label = t('shell.jumpToAgentTitle', {
                           name: agent.name,
                           workspace: ws.name,
-                          status: statusSummary,
+                          status: statusLabel,
                         });
                         const tooltipLines = [label];
                         if (tooltipTaskSeqLabel) {
@@ -1743,9 +1742,9 @@ export function SidebarRail({
                         }
                         const tooltip = tooltipLines.join('\n');
                         const statusTone = AGENT_STATUS_TONE[agent.status];
-                        // 状态文字只给要注意的状态着色；已完成、空闲、已退出用中性的弱化文字
+                        // 状态文字中性（颜色交给前面的状态图形）：要注意的状态加粗，已完成、空闲、已退出再弱一档
                         const statusClass = statusTone
-                          ? `${AGENT_STATUS_WEIGHT[statusTone]} ${TONE_TEXT_CLASS[statusTone]}`
+                          ? `${AGENT_STATUS_WEIGHT[statusTone]} text-[var(--text-secondary)]`
                           : agent.status === 'idle'
                             ? 'text-[var(--text-faint)]'
                             : agent.status === 'exited'
@@ -1760,6 +1759,7 @@ export function SidebarRail({
                             selected={isFocused}
                             data-testid={`live-agent-${agent.paneId}`}
                             aria-label={label}
+                            aria-describedby={durationId}
                             title={tooltip}
                             onClick={() => {
                               closeDrawer();
@@ -1769,7 +1769,7 @@ export function SidebarRail({
                             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                             <span className="flex w-full min-w-0 items-center justify-between gap-1.5">
                               <span className="flex min-w-0 items-center gap-1.5">
-                                <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} />
+                                <StatusGlyph {...paneStatusGlyph(agent.status)} size="sm" />
                                 <span className={`truncate text-13 ${
                                   agent.status === 'exited'
                                     ? isFocused
@@ -1796,14 +1796,12 @@ export function SidebarRail({
                                 >
                                   {statusLabel}
                                 </span>
-                                {duration && (
-                                  <span
-                                    data-testid={`live-agent-duration-${agent.paneId}`}
-                                    className="text-[var(--text-faint)]"
-                                  >
-                                    {duration}
-                                  </span>
-                                )}
+                                <RuntimeDuration
+                                  id={durationId}
+                                  since={durationSince}
+                                  data-testid={`live-agent-duration-${agent.paneId}`}
+                                  className="text-[var(--text-faint)]"
+                                />
                               </span>
                             </span>
                             {exclusiveStatusDetail && (
@@ -1843,7 +1841,7 @@ export function SidebarRail({
                   aria-label={t('shell.newWorkspaceShort')}
                   className="mt-0.5 justify-center"
                 >
-                  <Plus aria-hidden="true" className="size-[15px]" strokeWidth={1.6} />
+                  <AddIcon aria-hidden="true" className="size-[15px]" />
                 </ListRow>
               </Tooltip>
             )}
@@ -1866,7 +1864,7 @@ export function SidebarRail({
                   className="hidden justify-center md:flex"
                   aria-label={t('shell.expandSidebar')}
                 >
-                  <PanelLeftOpen aria-hidden="true" className="size-[15px]" strokeWidth={1.6} />
+                  <SidebarIcon aria-hidden="true" className="size-[15px]" />
                 </ListRow>
               </Tooltip>
             )}
@@ -1887,13 +1885,12 @@ export function SidebarRail({
               className={effectiveCollapsed ? NAV_ROW_COLLAPSED : NAV_ROW_EXPANDED}
             >
               <div className="flex min-w-0 items-center gap-2">
-                <Radar
+                <PatrolIcon
                   className={`size-[15px] shrink-0 ${
                     patrolsOpen
                       ? 'text-[var(--text-primary)]'
                       : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                   }`}
-                  strokeWidth={1.6}
                 />
                 {!effectiveCollapsed && <span className="truncate">{t('nav.patrols')}</span>}
               </div>
@@ -1932,7 +1929,7 @@ export function SidebarRail({
             >
               <div className="flex min-w-0 items-center gap-2">
                 {/* 有未读时铃铛取 warn 色；浮层打开是选中态，按 D7 用主文字色，和设置、巡检一致 */}
-                <Bell
+                <BellIcon
                   aria-hidden="true"
                   className={`size-[15px] shrink-0 ${
                     unackedAlertCount > 0
@@ -1941,7 +1938,6 @@ export function SidebarRail({
                         ? 'text-[var(--text-primary)]'
                         : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                   }`}
-                  strokeWidth={1.6}
                 />
                 {!effectiveCollapsed && <span className="truncate">{t('shell.alerts')}</span>}
               </div>
@@ -1973,13 +1969,12 @@ export function SidebarRail({
                   }}
                   className={NAV_ROW_COLLAPSED}
                 >
-                  <Settings
+                  <SettingsIcon
                     className={`size-[15px] shrink-0 ${
                       settingsNavActive
                         ? 'text-[var(--text-primary)]'
                         : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                     }`}
-                    strokeWidth={1.6}
                   />
                 </ListRow>
                 </Tooltip>
@@ -2018,13 +2013,12 @@ export function SidebarRail({
                     className={`${NAV_ROW_EXPANDED} flex-1`}
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <Settings
+                      <SettingsIcon
                         className={`size-[15px] shrink-0 ${
                           settingsNavActive
                             ? 'text-[var(--text-primary)]'
                             : 'text-[var(--text-muted)] group-hover:text-[var(--text-primary)]'
                         }`}
-                        strokeWidth={1.6}
                       />
                       <span className="text-left leading-4 wrap-anywhere">{t('nav.settings')}</span>
                     </div>
@@ -2057,11 +2051,7 @@ export function SidebarRail({
                       <DaemonStatusBeacon isOnline={isOnline} isWsLive={isWsLive} />
                       <span
                         className={`truncate text-12 font-medium ${
-                          isOnline && isWsLive
-                            ? 'text-[var(--text-muted)]'
-                            : isOnline
-                              ? 'text-[var(--warn-fg)]'
-                              : 'text-[var(--danger-fg)]'
+                          isOnline && isWsLive ? 'text-[var(--text-muted)]' : 'text-[var(--text-secondary)]'
                         }`}
                       >
                         {daemonStatusLabel}

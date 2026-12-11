@@ -91,7 +91,8 @@ describe('theme pickers', () => {
     expect(trigger.textContent).toBe('');
     expect(document.querySelector('[data-testid="theme-toggle-swatch"]')).toBeNull();
     expect(trigger.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
-    expect(trigger.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.6');
+    // 描边用图标自带的 1.5，不在 svg 上另设（docs/design-system.md「图标」）
+    expect(trigger.querySelector('svg')?.getAttribute('stroke-width')).toBeNull();
     click(trigger);
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(trigger.getAttribute('aria-controls')).toBe(menu()?.id);

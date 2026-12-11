@@ -42,6 +42,7 @@ import {
   HANDOFF_DELIVERY_META,
   normalizeAdapters,
   PANE_STATUS_META,
+  TASK_STATUS_GLYPH,
   TASK_STATUS_LABELS,
 } from '../src/utils/format';
 import { getMachineStatusDot } from '../src/utils/machines';
@@ -278,18 +279,20 @@ describe('format.ts English copy & adapter capability badges', () => {
     expect(getAdapterBadges(adapters[1], 'zh-CN').map((b) => b.label)).toEqual(['实时状态']);
   });
 
-  it('状态的配色只给 tone 与 pulse，交给 StatusDot、Badge（docs/design-system.md「徽标与胶囊」）', () => {
-    const paneTones = Object.fromEntries(
-      Object.entries(PANE_STATUS_META).map(([status, meta]) => [status, [meta.tone, Boolean(meta.pulse)]]),
+  it('状态只给形状、tone 与转动，交给 StatusGlyph、StatusDot、Badge（docs/design-system.md「状态表达」）', () => {
+    // 动就表示在跑：只有工作中会转，等待输入、已阻塞靠形状和颜色区分
+    const paneGlyphs = Object.fromEntries(
+      Object.entries(PANE_STATUS_META).map(([status, meta]) => [status, [meta.glyph, meta.tone, Boolean(meta.spin)]]),
     );
-    expect(paneTones).toEqual({
-      working: ['ok', true],
-      idle: ['neutral', false],
-      waiting_input: ['warn', true],
-      blocked: ['danger', true],
-      done: ['ok', false],
-      exited: ['neutral', false],
+    expect(paneGlyphs).toEqual({
+      working: ['running', 'ok', true],
+      idle: ['idle', 'neutral', false],
+      waiting_input: ['waiting', 'warn', false],
+      blocked: ['blocked', 'danger', false],
+      done: ['done', 'ok', false],
+      exited: ['stopped', 'neutral', false],
     });
+    expect(TASK_STATUS_GLYPH).toEqual({ inbox: 'queued', active: 'running', review: 'review', ready: 'ready', done: 'done' });
     expect(Object.fromEntries(Object.entries(HANDOFF_DELIVERY_META).map(([status, meta]) => [status, meta.tone]))).toEqual({
       queued: 'neutral',
       waiting_draft_shield: 'warn',

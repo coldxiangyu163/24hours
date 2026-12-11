@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronRight, WrapText } from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, WrapTextIcon } from '../ui/icons';
 import type { DiffLine } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
@@ -147,9 +147,9 @@ export function UnifiedDiffViewer({
               onClick={toggleExpanded}
             >
               {effectiveExpanded ? (
-                <ChevronDown aria-hidden="true" />
+                <ChevronDownIcon aria-hidden="true" />
               ) : (
-                <ChevronRight aria-hidden="true" />
+                <ChevronRightIcon aria-hidden="true" />
               )}
               <span>
                 {effectiveExpanded ? t('panes.diff.collapse') : t('panes.diff.expand')}
@@ -166,7 +166,7 @@ export function UnifiedDiffViewer({
               data-testid={`${testId}-wrap-toggle`}
               onClick={toggleWrapLines}
             >
-              <WrapText aria-hidden="true" />
+              <WrapTextIcon aria-hidden="true" />
               <span>{t('panes.diff.wrap')}</span>
             </ToggleButton>
           )}

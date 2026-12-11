@@ -259,7 +259,12 @@ export function SegmentedControl<T extends string>({
           >
             {icon}
             {label}
-            {count !== undefined && <span className="text-11 tabular-nums text-[var(--text-faint)]">{count}</span>}
+            {count !== undefined && (
+              // inline-block：计数变化时（看板归档数）能做缩放轻跳
+              <span data-segmented-count="" className="inline-block text-11 tabular-nums text-[var(--text-faint)]">
+                {count}
+              </span>
+            )}
           </button>
         );
       })}

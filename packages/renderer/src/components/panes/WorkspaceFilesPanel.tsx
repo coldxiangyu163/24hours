@@ -9,7 +9,16 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { ArrowLeft, ChevronRight, FileText, Folder, FolderOpen, Link2, RefreshCw, X } from 'lucide-react';
+import {
+  ArrowLeftIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  FileIcon,
+  FolderIcon,
+  FolderOpenIcon,
+  LinkIcon,
+  RefreshIcon,
+} from '../ui/icons';
 import type {
   WorkspaceFileContentResponse,
   WorkspaceFileEntry,
@@ -242,7 +251,7 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
         aria-label={refreshLabel}
         onClick={retry}
       >
-        <RefreshCw aria-hidden="true" />
+        <RefreshIcon aria-hidden="true" />
       </Button>
     </Tooltip>
   );
@@ -260,7 +269,7 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
               aria-label={backLabel}
               onClick={onBack}
             >
-              <ArrowLeft aria-hidden="true" />
+              <ArrowLeftIcon aria-hidden="true" />
               <span>{backLabel}</span>
             </Button>
             {refreshButton}
@@ -278,7 +287,7 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
                 aria-label={backLabel}
                 onClick={onBack}
               >
-                <ArrowLeft aria-hidden="true" />
+                <ArrowLeftIcon aria-hidden="true" />
               </Button>
             </Tooltip>
           )}
@@ -298,7 +307,7 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
                     >
                       <span className="truncate">{label}</span>
                     </button>
-                    {index < ancestors.length - 1 && <ChevronRight className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />}
+                    {index < ancestors.length - 1 && <ChevronRightIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />}
                   </li>
                 );
               })}
@@ -491,8 +500,8 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
             </p>
           )}
           {file.status === 'error' && <RequestError message={file.message} path={file.path} onRetry={retry} viewer />}
-          {data?.isBinary && <EmptyState data-testid="workspace-file-binary" icon={<FileText />} title={t('panes.files.binary')} />}
-          {data && !data.isBinary && <EmptyState data-testid="workspace-file-empty" icon={<FileText />} title={t('panes.files.emptyFile')} />}
+          {data?.isBinary && <EmptyState data-testid="workspace-file-binary" icon={<FileIcon />} title={t('panes.files.binary')} />}
+          {data && !data.isBinary && <EmptyState data-testid="workspace-file-empty" icon={<FileIcon />} title={t('panes.files.emptyFile')} />}
         </div>
       )}
     </section>
@@ -978,7 +987,7 @@ function WorkspaceFilesScope({
               if (!isEntryShown(entry, isDirectory)) return null;
               const isLink = entry.kind === 'symlink' || entry.isSymlink;
               if (entryPath === undefined) {
-                const Icon = isLink ? Link2 : isDirectory ? Folder : FileText;
+                const Icon = isLink ? LinkIcon : isDirectory ? FolderIcon : FileIcon;
                 return (
                   <li key={`bytes:${entry.nameBytes}`} role="none">
                     <TreeItem
@@ -1007,7 +1016,7 @@ function WorkspaceFilesScope({
                   searchState.query === trimmedFilter &&
                   searchState.data.matches.some((match) => match.path === entryPath)
                 );
-              const Icon = isLink ? Link2 : isDirectory ? (isOpen ? FolderOpen : Folder) : FileText;
+              const Icon = isLink ? LinkIcon : isDirectory ? (isOpen ? FolderOpenIcon : FolderIcon) : FileIcon;
               const size = formatAttachmentSize(entry.sizeBytes);
               const itemProps = treeNavigation.getItemProps(entryPath);
               return (
@@ -1070,7 +1079,7 @@ function WorkspaceFilesScope({
         className={`flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 ${headerHeightRem ? '' : 'min-h-8'}`}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <Folder className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+          <FolderIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
           <span title={contextPath || rootName} className="min-w-0 truncate text-13 font-medium text-[var(--text-primary)]">
             {rootName}
           </span>
@@ -1091,7 +1100,7 @@ function WorkspaceFilesScope({
                 aria-label={refreshLabel}
                 onClick={refreshTree}
               >
-                <RefreshCw aria-hidden="true" />
+                <RefreshIcon aria-hidden="true" />
               </Button>
             </Tooltip>
           )}
@@ -1105,7 +1114,7 @@ function WorkspaceFilesScope({
                 onClick={onCloseDrawer}
                 aria-label={t('panes.files.closeTitle')}
               >
-                <X aria-hidden="true" />
+                <CloseIcon aria-hidden="true" />
               </Button>
             </Tooltip>
           )}
@@ -1202,7 +1211,7 @@ function WorkspaceFilesScope({
                             void loadFile(match.path);
                           }}
                         >
-                          <FileText className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                          <FileIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                           {/* 两行：文件名 13/20 加目录 12/16，正好是 ListRow 的 36 高 */}
                           <span className="min-w-0 flex-1">
                             <span className="block truncate">{match.name}</span>

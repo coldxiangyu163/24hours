@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, FileText, Loader2, RotateCw, Send } from 'lucide-react';
+import {
+  ArrowUpRightIcon,
+  FileIcon,
+  LoadingIcon,
+  RetryIcon,
+  SendIcon,
+} from '../ui/icons';
 import {
   DEFAULT_DIGEST_SINCE_HOURS,
   type SendWorkspaceDigestResponse,
@@ -131,7 +137,7 @@ export function MorningDigestModal({
     >
       <DialogHeader
         closeRef={closeRef}
-        icon={<FileText aria-hidden="true" className="size-4 shrink-0 text-[var(--text-muted)]" />}
+        icon={<FileIcon aria-hidden="true" className="size-4 shrink-0 text-[var(--text-muted)]" />}
       >
         {t('patrols.digest.title')}
       </DialogHeader>
@@ -160,7 +166,7 @@ export function MorningDigestModal({
               onClick={() => void fetchDigest(sinceHours)}
               aria-label={t('patrols.digest.refresh')}
             >
-              <RotateCw className={loading ? 'animate-spin' : undefined} />
+              {loading ? <LoadingIcon className="animate-spin" /> : <RetryIcon />}
             </Button>
           </Tooltip>
         </div>
@@ -186,7 +192,7 @@ export function MorningDigestModal({
               disabled={sending || loading}
               onClick={() => void handleSendWebhook()}
             >
-              {sending ? <Loader2 className="animate-spin" /> : <Send />}
+              {sending ? <LoadingIcon className="animate-spin" /> : <SendIcon />}
               <span>
                 {sending
                   ? t('patrols.digest.sendingWebhook')
@@ -341,7 +347,7 @@ export function MorningDigestModal({
                             }}
                           >
                             <span>{t('patrols.digest.openTask')}</span>
-                            <ArrowUpRight />
+                            <ArrowUpRightIcon />
                           </Button>
                         )}
                       </li>

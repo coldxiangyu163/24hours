@@ -9,12 +9,10 @@ import { wsClient } from '../src/api/ws';
 import {
   COMPANION_DRAWER_WIDTH_STORAGE_KEY,
   DEFAULT_COMPANION_DRAWER_WIDTH,
-  MIN_COMPANION_DRAWER_WIDTH,
-  clampCompanionDrawerWidth,
-  loadCompanionDrawerWidth,
-  saveCompanionDrawerWidth,
+  MAX_COMPANION_DRAWER_VIEWPORT_RATIO,
 } from '../src/components/panes/ChangesCompanionDrawer';
 import { GitDiffFileList } from '../src/components/panes/GitDiffFileList';
+import { MIN_PANEL_WIDTH, clampPanelWidth, loadPanelWidth, savePanelWidth } from '../src/components/ui/resize-handle';
 import { COMPANION_AUTO_REFRESH_THROTTLE_MS } from '../src/components/panes/companionRefresh';
 import { COMPANION_SUBHEADER_STRIP_CLASS } from '../src/components/panes/WorkspaceCommitsPanel';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
@@ -579,11 +577,12 @@ describe('terminal companion drawer', () => {
   });
 
   it('persists clamped drawer width via left-edge drag resize, switches to overlay below 1280px, and removes max-h-72 from diff hunks', async () => {
-    expect(clampCompanionDrawerWidth(200, 1440)).toBe(MIN_COMPANION_DRAWER_WIDTH);
-    expect(clampCompanionDrawerWidth(1200, 1440)).toBe(Math.floor(1440 * 0.65));
-    saveCompanionDrawerWidth(540, 1440);
+    const limits = { defaultWidth: DEFAULT_COMPANION_DRAWER_WIDTH, maxViewportRatio: MAX_COMPANION_DRAWER_VIEWPORT_RATIO };
+    expect(clampPanelWidth(200, 1440, limits)).toBe(MIN_PANEL_WIDTH);
+    expect(clampPanelWidth(1200, 1440, limits)).toBe(Math.floor(1440 * 0.65));
+    savePanelWidth(COMPANION_DRAWER_WIDTH_STORAGE_KEY, 540, 1440, limits);
     expect(localStorage.getItem(COMPANION_DRAWER_WIDTH_STORAGE_KEY)).toBe('540');
-    expect(loadCompanionDrawerWidth(1440)).toBe(540);
+    expect(loadPanelWidth(COMPANION_DRAWER_WIDTH_STORAGE_KEY, 1440, limits)).toBe(540);
 
     Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
     await renderApp(false);
@@ -610,12 +609,16 @@ describe('terminal companion drawer', () => {
     expect(panel.style.width).toBe(`${DEFAULT_COMPANION_DRAWER_WIDTH}px`);
     expect(localStorage.getItem(COMPANION_DRAWER_WIDTH_STORAGE_KEY)).toBe(String(DEFAULT_COMPANION_DRAWER_WIDTH));
 
-    // Narrow viewport (< 1280px / 80rem) renders overlay without resize handle and marks panes stage inert
+    // Narrow viewport (< 1280px / 80rem) renders an overlay drawer that keeps the same stored width and its own
+    // left-edge handle (DrawerShell resize), and marks panes stage inert
     await act(async () => { root.render(null); });
     await renderApp(true);
     expect(item(drawer).getAttribute('data-overlay')).toBe('true');
     expect(item('panes-stage').parentElement?.hasAttribute('inert')).toBe(true);
     expect(document.querySelector('[data-testid="companion-drawer-resize-handle"]')).toBeNull();
+    const overlayPanel = item(drawer).closest('aside')!;
+    expect(overlayPanel.style.getPropertyValue('--drawer-width')).toBe(`${DEFAULT_COMPANION_DRAWER_WIDTH}px`);
+    expect(overlayPanel.querySelector('[data-testid="drawer-resize-handle"]')).not.toBeNull();
 
     // GitDiffFileList renders diff hunks with overflow-x-auto and NO max-h-72 nested vertical cap
     const diffHost = document.body.appendChild(document.createElement('div'));

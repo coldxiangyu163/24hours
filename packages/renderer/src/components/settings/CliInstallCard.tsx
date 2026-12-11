@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, Check, Download, RefreshCw } from 'lucide-react';
+import {
+  CheckIcon,
+  DocsIcon,
+  DownloadIcon,
+  LoadingIcon,
+  RefreshIcon,
+  WarningIcon,
+} from '../ui/icons';
 import {
   INSTALL_CONFLICT_ERROR_CODE,
   type AgentSkillInstallState,
@@ -248,7 +255,7 @@ export function CliInstallCard() {
             disabled={loading || isBusy}
             onClick={() => void fetchStatus()}
           >
-            <RefreshCw aria-hidden="true" className={loading ? 'animate-spin' : undefined} />
+            {loading ? <LoadingIcon className="animate-spin" aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
             <span>
               {loading ? t('settings.cliInstall.refreshing') : t('settings.cliInstall.refresh')}
             </span>
@@ -266,7 +273,7 @@ export function CliInstallCard() {
               }
             }}
           >
-            {allSynced ? <Check aria-hidden="true" /> : <Download aria-hidden="true" />}
+            {allSynced ? <CheckIcon aria-hidden="true" /> : <DownloadIcon aria-hidden="true" />}
             <span>
               {busyKey === 'all'
                 ? t('settings.cliInstall.installing')
@@ -452,16 +459,19 @@ export function CliInstallCard() {
                     {!status.cli.onPath && (
                       <p
                         data-testid="cli-install-not-on-path-hint"
-                        className="text-12 text-[var(--warn-fg)]"
+                        className="flex items-start gap-1 text-12 text-[var(--text-secondary)]"
                       >
-                        {t(
-                          status.platform === 'win32'
-                            ? 'settings.cliInstall.notOnPathPowerShell'
-                            : 'settings.cliInstall.notOnPath',
-                          {
-                            dir: formatCompactPath(status.cli.dir),
-                          },
-                        )}
+                        <WarningIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0 text-[var(--warn-fg)]" />
+                        <span>
+                          {t(
+                            status.platform === 'win32'
+                              ? 'settings.cliInstall.notOnPathPowerShell'
+                              : 'settings.cliInstall.notOnPath',
+                            {
+                              dir: formatCompactPath(status.cli.dir),
+                            },
+                          )}
+                        </span>
                       </p>
                     )}
 
@@ -494,7 +504,7 @@ export function CliInstallCard() {
             <div data-testid="cli-install-skills-section" className="px-4 py-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <BookOpen aria-hidden="true" className="size-4 shrink-0 text-[var(--text-muted)]" />
+                  <DocsIcon aria-hidden="true" className="size-4 shrink-0 text-[var(--text-muted)]" />
                   <span className="text-13 font-medium text-[var(--text-primary)]">
                     {t('settings.cliInstall.skillsTitle')}
                   </span>
@@ -686,12 +696,12 @@ export function CliInstallCard() {
                 </div>
 
                 {status.commands.addToPath && (
-                  <div className="space-y-1 rounded-lg border border-[var(--warn-border)] bg-[var(--bg-surface)] px-3 py-1.5">
+                  <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
                         <span
                           data-testid="cli-install-cmd-path-label"
-                          className="shrink-0 text-11 font-medium text-[var(--warn-fg)]"
+                          className="shrink-0 text-11 font-medium text-[var(--text-muted)]"
                         >
                           {status.platform === 'win32'
                             ? t('settings.cliInstall.cmdPathPowerShellLabel')

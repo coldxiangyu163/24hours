@@ -491,6 +491,9 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
     expect(document.activeElement).toBe(drawer);
     expect(drawer.tabIndex).toBe(-1);
     expect(drawer.getAttribute('data-dirty')).toBe('false');
+    // 宽度靠左边缘拖拽调整，头部不再有加宽 / 收窄键
+    expect(drawer.querySelector('[data-testid="task-detail-drawer-resize-handle"]')?.getAttribute('role')).toBe('separator');
+    expect(drawer.querySelector('[data-testid="drawer-width-toggle"]')).toBeNull();
 
     // Shift+Tab from drawer container wraps to last focusable control INSIDE drawer (never to bgCard)
     fireKey(drawer, 'Tab', { shiftKey: true });

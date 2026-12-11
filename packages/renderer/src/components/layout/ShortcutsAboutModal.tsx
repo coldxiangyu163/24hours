@@ -1,4 +1,4 @@
-import { SlidersHorizontal } from 'lucide-react';
+import { OptionsIcon } from '../ui/icons';
 import {
   APP_NAME,
   APP_VERSION,
@@ -293,7 +293,7 @@ export function ShortcutsAboutModal({
             openSettingsTab('shortcuts');
           }}
         >
-          <SlidersHorizontal aria-hidden="true" />
+          <OptionsIcon aria-hidden="true" />
           <span>{t('shortcuts.customize')}</span>
         </Button>
       </DialogFooter>

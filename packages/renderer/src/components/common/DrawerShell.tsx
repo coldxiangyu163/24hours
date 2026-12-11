@@ -1,5 +1,7 @@
 import {
+  type CSSProperties,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -9,12 +11,14 @@ import {
   type Ref,
   type RefObject,
 } from 'react';
-import { X } from 'lucide-react';
+import { CloseIcon } from '../ui/icons';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { DRAWER_MOTION, MOTION_EASE, canAnimate, copyScroll, makeGhost, play } from '../../utils/motion';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { resolveWindowTitleBarLayout } from '../../utils/windowChrome';
 import { Button } from '../ui/button';
+import { type ResizableWidth, ResizeHandle } from '../ui/resize-handle';
 import {
   hasExternalBlockingModal,
   isTopmostOverlay,
@@ -24,15 +28,19 @@ import {
   useOverlayShell,
 } from './overlayStack';
 
-export type DrawerSize = 'sm' | 'md' | 'lg' | 'xl';
+export type DrawerSize = 'sm' | 'md' | 'lg';
 
-// 宽 360 / 480 / 680 / 920；lg、xl 照任务详情抽屉的常规与加宽两档。窄屏占满，宽屏最多占视口 92%，加宽档 94%
+/** 抽屉最宽占视口 92%；可调宽的抽屉也按这个比例夹住 */
+export const DRAWER_MAX_VIEWPORT_RATIO = 0.92;
+
+// 宽 360 / 480 / 680；lg 是任务详情抽屉的默认宽度。窄屏占满，宽屏最多占视口 92%
 const DRAWER_WIDTH: Record<DrawerSize, string> = {
   sm: 'sm:w-[22.5rem] sm:max-w-[92vw]',
   md: 'sm:w-[30rem] sm:max-w-[92vw]',
   lg: 'sm:w-[42.5rem] sm:max-w-[92vw]',
-  xl: 'sm:w-[57.5rem] sm:max-w-[94vw]',
 };
+// 可调宽的抽屉：宽度来自 useResizableWidth，写在 --drawer-width 上，窄屏照样占满
+const RESIZABLE_DRAWER_WIDTH = 'sm:w-[var(--drawer-width)] sm:max-w-[92vw]';
 
 export interface DrawerShellProps {
   open: boolean;
@@ -55,8 +63,13 @@ export interface DrawerShellProps {
    */
   companion?: boolean;
   side?: 'right' | 'left';
-  /** Width of the default panel; ignored when `panelClassName` is given. Default: `md`. */
+  /** Width of the default panel; ignored when `panelClassName` or `resize` is given. Default: `md`. */
   size?: DrawerSize;
+  /**
+   * 可拖拽调宽：传 useResizableWidth 的结果（edge 与 side 相对，右侧抽屉传 'left'），
+   * 把手贴在面板内侧那条边上，宽度由面板的使用方持有、存在 localStorage。右侧抽屉都要传（见规范「抽屉」）。
+   */
+  resize?: ResizableWidth;
   initialFocusRef?: RefObject<HTMLElement | null>;
   autoFocus?: boolean;
   trapFocus?: boolean;
@@ -92,6 +105,7 @@ export function DrawerShell({
   companion = false,
   side = 'right',
   size = 'md',
+  resize,
   initialFocusRef,
   autoFocus = true,
   trapFocus = true,
@@ -133,6 +147,41 @@ export function DrawerShell({
     () => ({ titleId, requestClose, closeDisabled }),
     [titleId, requestClose, closeDisabled],
   );
+
+  // 进出场（docs/design-system.md「抽屉」）：打开时遮罩淡入、面板从侧边 16px 处滑入；
+  // 关闭时真抽屉立即卸载（焦点回送、全局快捷键、读屏都按已关闭处理），由挂回原处的克隆淡出滑走。
+  // 抽屉放在看板这类 @container 里时，fixed 定位相对那个容器，所以克隆挂回原来的父元素。
+  useLayoutEffect(() => {
+    if (!open) return;
+    const node = containerRef.current;
+    const parent = node?.parentElement;
+    if (!node || !parent) return;
+    const offset = side === 'left' ? -DRAWER_MOTION.offsetPx : DRAWER_MOTION.offsetPx;
+    if (canAnimate(node)) {
+      play(node, [{ opacity: 0 }, { opacity: 1 }], { duration: DRAWER_MOTION.scrimInMs, easing: MOTION_EASE });
+      const panel = node.querySelector(':scope > aside');
+      if (panel) {
+        play(panel, [{ opacity: 0, transform: `translateX(${offset}px)` }, { opacity: 1, transform: 'none' }], {
+          duration: DRAWER_MOTION.panelInMs,
+          easing: MOTION_EASE,
+        });
+      }
+    }
+    return () => {
+      if (!parent.isConnected || !canAnimate(parent)) return;
+      const ghost = makeGhost(node);
+      parent.appendChild(ghost);
+      copyScroll(node, ghost);
+      const options = { duration: DRAWER_MOTION.outMs, easing: MOTION_EASE, fill: 'forwards' as const };
+      const fade = play(ghost, [{ opacity: 1 }, { opacity: 0 }], options);
+      const panel = ghost.querySelector(':scope > aside');
+      if (panel) play(panel, [{ transform: 'none' }, { transform: `translateX(${offset}px)` }], options);
+      const remove = () => ghost.remove();
+      fade.onfinish = remove;
+      fade.oncancel = remove;
+    };
+    // containerRef 是稳定的 ref；只在开关时播放
+  }, [open, side]);
 
   if (!open) return null;
 
@@ -198,18 +247,29 @@ export function DrawerShell({
         }`}
       >
         <aside
-          data-size={panelClassName ? undefined : size}
+          data-size={panelClassName || resize ? undefined : size}
+          data-resizable={!panelClassName && resize ? 'true' : undefined}
+          style={!panelClassName && resize ? ({ '--drawer-width': `${resize.width}px` } as CSSProperties) : undefined}
           className={
             panelClassName ??
-            // --shadow-pop 自带 1px 描边；高对比度模式去掉阴影后补系统色边线。
-            // 切换宽窄档（lg ↔ xl）时宽度过渡 200ms
-            `@container flex h-full w-full min-w-0 flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-pop)] transition-[width,max-width] duration-200 ease-[var(--ease)] ${DRAWER_WIDTH[size]} ${
+            // --shadow-pop 自带 1px 描边；高对比度模式去掉阴影后补系统色边线
+            `@container relative flex h-full w-full min-w-0 flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-pop)] ${
+              resize ? RESIZABLE_DRAWER_WIDTH : DRAWER_WIDTH[size]
+            } ${
               side === 'left'
                 ? 'forced-colors:border-r forced-colors:border-[CanvasText]'
                 : 'forced-colors:border-l forced-colors:border-[CanvasText]'
             }`
           }
         >
+          {!panelClassName && resize && (
+            // 窄于 640 时抽屉占满宽度，没有可调的
+            <ResizeHandle
+              state={resize.handle}
+              className="max-sm:hidden"
+              data-testid={testId ? `${testId}-resize-handle` : 'drawer-resize-handle'}
+            />
+          )}
           <OverlayShellContext.Provider value={shellContext}>{children}</OverlayShellContext.Provider>
         </aside>
       </div>
@@ -221,6 +281,8 @@ export function DrawerShell({
 export interface DrawerHeaderProps {
   /** 标题，可以换行。 */
   children: ReactNode;
+  /** 标题只给读屏（正文里另有可见的标题时用）；这时 meta 行与右侧操作区垂直居中。 */
+  hideTitle?: boolean;
   /** 标题下的一行元信息：编号、状态徽标这类，12/16 --text-muted，放不下时换行。 */
   meta?: ReactNode;
   /** 关闭键左边的操作。 */
@@ -237,7 +299,7 @@ export interface DrawerHeaderProps {
  * 右侧可放操作，最后是关闭键（与弹窗相同），操作和关闭键对齐第一行。
  * 标题 id 由 DrawerShell 提供，抽屉的 aria-labelledby 默认指向它。
  */
-export function DrawerHeader({ children, meta, actions, closeRef, closeTestId, onClosePointerDown }: DrawerHeaderProps) {
+export function DrawerHeader({ children, hideTitle = false, meta, actions, closeRef, closeTestId, onClosePointerDown }: DrawerHeaderProps) {
   const { t } = useI18n();
   const { titleId, requestClose, closeDisabled } = useOverlayShell();
   const hasMeta = meta !== undefined && meta !== null && meta !== false && meta !== '';
@@ -248,8 +310,11 @@ export function DrawerHeader({ children, meta, actions, closeRef, closeTestId, o
       data-drawer-header=""
       className="flex min-h-12 shrink-0 items-start gap-2 border-b border-[var(--border-subtle)] px-5 py-2.5"
     >
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-1">
-        <h2 id={titleId} className="text-14 font-semibold [overflow-wrap:anywhere] text-[var(--text-primary)]">
+      <div className={`flex min-w-0 flex-1 flex-col gap-0.5 ${hideTitle ? 'min-h-7 justify-center' : 'py-1'}`}>
+        <h2
+          id={titleId}
+          className={`text-14 font-semibold [overflow-wrap:anywhere] text-[var(--text-primary)]${hideTitle ? ' sr-only' : ''}`}
+        >
           {children}
         </h2>
         {hasMeta && (
@@ -270,7 +335,7 @@ export function DrawerHeader({ children, meta, actions, closeRef, closeTestId, o
         onPointerDown={onClosePointerDown}
         onClick={requestClose}
       >
-        <X aria-hidden="true" />
+        <CloseIcon aria-hidden="true" />
       </Button>
     </header>
   );

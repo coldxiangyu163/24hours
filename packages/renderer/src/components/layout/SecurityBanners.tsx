@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { ShieldAlert, ShieldCheck } from 'lucide-react';
+import { ShieldWarningIcon, VerifiedIcon } from '../ui/icons';
 import type { RepoConfigTrustSummary } from '@24hours/shared';
 import { translate, useI18n, type Locale } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -76,7 +76,7 @@ export function InsecureNetworkBanner() {
     <Banner
       data-testid="insecure-network-banner"
       tone="danger"
-      icon={<ShieldAlert />}
+      icon={<ShieldWarningIcon />}
       className="shrink-0"
       title={
         <>
@@ -147,7 +147,7 @@ export function UntrustedRepoConfigBanner() {
           disabled={trusting}
           onClick={() => void handleTrust()}
         >
-          <ShieldCheck aria-hidden="true" />
+          <VerifiedIcon aria-hidden="true" />
           <span>{trusting ? t('banners.applying') : t('banners.trustAndApply')}</span>
         </Button>
       }

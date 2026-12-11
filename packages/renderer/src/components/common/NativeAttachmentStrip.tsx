@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import {
-  AlertTriangle,
-  Copy,
-  FileText,
-  FolderOpen,
-  Image as ImageIcon,
-  Loader2,
-  Paperclip,
-  X,
-} from 'lucide-react';
+  AttachmentIcon,
+  CloseIcon,
+  CopyIcon,
+  FileIcon,
+  FolderOpenIcon,
+  ImageIcon,
+  LoadingIcon,
+  WarningIcon,
+} from '../ui/icons';
 import type { TaskAttachment } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -116,11 +116,11 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
             }`}
           >
             {missing ? (
-              <AlertTriangle className="size-3.5 text-[var(--warn-fg)]" />
+              <WarningIcon className="size-3.5 text-[var(--warn-fg)]" />
             ) : attachment.kind === 'image' ? (
               <ImageIcon className="size-3.5" />
             ) : (
-              <FileText className="size-3.5" />
+              <FileIcon className="size-3.5" />
             )}
           </span>
         )}
@@ -163,7 +163,7 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
               aria-label={revealLabel}
               className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
             >
-              {isRemote ? <Copy /> : <FolderOpen />}
+              {isRemote ? <CopyIcon /> : <FolderOpenIcon />}
             </Button>
           </Tooltip>
         )}
@@ -181,7 +181,7 @@ function AttachmentChip({ attachment, compact, onRemove, onOpen }: AttachmentChi
               }}
               aria-label={t('board.attachments.removeAria', { name: attachment.name })}
             >
-              <X />
+              <CloseIcon />
             </Button>
           </Tooltip>
         )}
@@ -386,9 +386,9 @@ export function NativeAttachmentStrip({
           title={t('board.attachments.addTooltip', { paste: formatModShortcut('KeyV') })}
         >
           {isUploading ? (
-            <Loader2 className="animate-spin" />
+            <LoadingIcon className="animate-spin" />
           ) : (
-            <Paperclip />
+            <AttachmentIcon />
           )}
           <span>
             {isUploading

@@ -1,7 +1,19 @@
 // 规范页的展示分区：提示与横幅、卡片、列表行与树、徽标、空状态、加载、页头、代码与差异，都是真实组件。
 // 悬停、焦点是真实交互；高度、字号、圆角由浏览器按计算样式读出。
 import { useState } from 'react';
-import { FileText, Folder, GitBranch, Plus, RotateCcw, ShieldCheck, X } from 'lucide-react';
+import {
+  AddIcon,
+  BranchIcon,
+  CloseIcon,
+  CopyIcon,
+  FileIcon,
+  FolderIcon,
+  RetryIcon,
+  SuccessIcon,
+  TagIcon,
+  VerifiedIcon,
+  WarningIcon,
+} from '../components/ui/icons';
 import { UnifiedDiffViewer, type UnifiedDiffHunk } from '../components/common/UnifiedDiffViewer';
 import { Badge, CountBadge, StatusDot, type BadgeTone, type StatusDotTone } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
@@ -15,9 +27,13 @@ import {
   type TreeNavigationItem,
 } from '../components/ui/list-row';
 import { Banner, Notice, type NoticeTone } from '../components/ui/notice';
+import { DetailRow, DetailRows, DetailSection, ExpandableText, Property, PropertyList, Step, StepList, detailRevealClass } from '../components/ui/detail';
 import { PageHeader, SectionLabel } from '../components/ui/page-header';
+import { Skeleton, SkeletonGroup } from '../components/ui/skeleton';
 import { Spinner, type SpinnerSize } from '../components/ui/spinner';
+import { StatusGlyph } from '../components/ui/status-glyph';
 import { STATUS_TONES } from '../components/ui/tone';
+import { paneStatusGlyph, taskStatusGlyph } from '../utils/format';
 import { Faint, GroupTitle, Note, Readout, Row, Section, px, useComputed, type SectionEntry } from './kit';
 
 const NOTICE: SectionEntry = { id: 'notice', title: '行内提示与横幅', doc: '行内提示与横幅', Demo: NoticeDemo };
@@ -33,8 +49,9 @@ const PAGE_HEADER: SectionEntry = {
   Demo: PageHeaderDemo,
 };
 const DIFF: SectionEntry = { id: 'diff', title: '代码与差异', doc: '代码差异与终端', Demo: DiffDemo };
+const DETAIL: SectionEntry = { id: 'detail', title: '详情面板', doc: '详情面板', Demo: DetailDemo };
 
-export const displaySections: readonly SectionEntry[] = [NOTICE, CARD, LIST_ROW, BADGE, EMPTY, SPINNER, PAGE_HEADER, DIFF];
+export const displaySections: readonly SectionEntry[] = [NOTICE, CARD, LIST_ROW, BADGE, EMPTY, SPINNER, PAGE_HEADER, DETAIL, DIFF];
 
 // ── 读数 ──
 const readRadius = (style: CSSStyleDeclaration) => {
@@ -91,7 +108,7 @@ function NoticeDemo() {
     <Section
       entry={NOTICE}
       source="src/components/ui/notice.tsx"
-      note="淡底框（D23）；读屏播报按 live：默认 danger 用 role=alert 立即播报，其余用 status，常驻的提示用 off。播报区只有图标和文字，action 在它外面。横幅照 SecurityBanners 的外观，左侧 3px 色条取 -dot 令牌。"
+      note="中性卡片、只给图标着色（D23）；读屏播报按 live：默认 danger 用 role=alert 立即播报，其余用 status，常驻的提示用 off。播报区只有图标和文字，action 在它外面。横幅照 SecurityBanners 的外观，左侧 3px 色条取 -dot 令牌。"
     >
       <GroupTitle>Notice</GroupTitle>
       {NOTICE_TONES.map((item) => (
@@ -124,7 +141,7 @@ function NoticeDemo() {
           title="仓库配置未信任"
           action={
             <Button variant="tinted" size="sm">
-              <ShieldCheck aria-hidden="true" />
+              <VerifiedIcon aria-hidden="true" />
               信任并应用
             </Button>
           }
@@ -200,7 +217,7 @@ function CardListSample() {
       <Card ref={ref} padding="none" divided className="w-72">
         {WORKTREES.map(({ name, state }) => (
           <div key={name} className="flex items-center gap-2 px-4 py-2.5 text-13 text-[var(--text-primary)]">
-            <GitBranch className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+            <BranchIcon className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate">{name}</span>
             <Badge>{state}</Badge>
           </div>
@@ -236,6 +253,13 @@ function CardDemo() {
           </Card>
         ))}
       </Row>
+      <Row label="在等你">
+        <Card attention density="compact" className="w-56">
+          <p className="text-13 font-medium text-[var(--text-primary)]">巡检规则支持按月执行</p>
+          <p className="mt-1 text-12 text-[var(--text-secondary)]">顶部 1.5px 强调色光带，两端淡出：这张卡在等你（D41）</p>
+        </Card>
+        <Faint>只给看板任务卡：巡检发现待分拣、窗格在等输入或被阻塞；轻重看卡上的状态图形</Faint>
+      </Row>
       <CardSelectSample />
     </Section>
   );
@@ -256,13 +280,13 @@ function ListRowSample({ density, label }: { density: ListRowDensity; label: str
             selected={selected === index}
             onClick={() => setSelected(index)}
           >
-            <Folder className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+            <FolderIcon className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate">{name}</span>
             {index === 0 && <CountBadge count={3} />}
           </ListRow>
         ))}
         <ListRow density={density} disabled>
-          <Folder className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+          <FolderIcon className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate">已归档（禁用）</span>
         </ListRow>
       </div>
@@ -324,9 +348,9 @@ function TreeDemo() {
           onClick={() => (expanded === undefined ? setSelected(id) : setExpanded(id, !expanded))}
         >
           {node.children ? (
-            <Folder className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+            <FolderIcon className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
           ) : (
-            <FileText className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+            <FileIcon className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
           )}
           <span className="min-w-0 truncate">{node.name}</span>
         </TreeItem>
@@ -354,7 +378,7 @@ function MultilineSample() {
             selected={selected === index}
             onClick={() => setSelected(index)}
           >
-            <Folder className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+            <FolderIcon className="size-3.5 text-[var(--text-muted)]" aria-hidden="true" />
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate">{name}</span>
               <span className="truncate text-12 font-normal text-[var(--text-muted)]">{path}</span>
@@ -406,11 +430,22 @@ const DOT_TONES: { tone: StatusDotTone; text: string }[] = [
   { tone: 'info', text: '评审中' },
 ];
 
-const PULSE_TONES: { tone: StatusDotTone; text: string }[] = [
-  { tone: 'ok', text: '工作中' },
-  { tone: 'warn', text: '等待输入' },
-  { tone: 'danger', text: '已阻塞' },
-];
+// 任务状态、窗格状态的状态图形：形状和色调取 utils/format.ts 的映射
+const TASK_GLYPHS = [
+  { status: 'inbox', text: '待分配' },
+  { status: 'active', text: '进行中' },
+  { status: 'review', text: '评审中' },
+  { status: 'ready', text: '待合并' },
+  { status: 'done', text: '已完成' },
+] as const;
+const PANE_GLYPHS = [
+  { status: 'working', text: '工作中' },
+  { status: 'waiting_input', text: '等待输入' },
+  { status: 'blocked', text: '已阻塞' },
+  { status: 'idle', text: '空闲' },
+  { status: 'done', text: '已完成' },
+  { status: 'exited', text: '已退出' },
+] as const;
 const FILTERS = ['优先级：紧急', '状态：进行中', 'Dev'];
 
 /** 可点的徽标：筛选条件点一下移除。 */
@@ -426,7 +461,7 @@ function BadgeButtonSample() {
           onClick={() => setFilters((current) => current.filter((item) => item !== filter))}
         >
           {filter}
-          <X aria-hidden="true" />
+          <CloseIcon aria-hidden="true" />
         </Badge>
       ))}
       <Badge as="button" tone="danger">
@@ -442,6 +477,9 @@ function BadgeButtonSample() {
   );
 }
 
+// 提交图引用徽标的样本：依次落在 0 … 5 号泳道
+const GIT_LANE_REFS = ['main', 'feat/git-workbench', 'ui/board-motion', 'v0.1.1', 'fix/pty-leak', 'origin/main'];
+
 function BadgeDemo() {
   const [badgeRef, badgeValue] = useComputed(readBox);
   const [countRef, countValue] = useComputed(readBox);
@@ -450,7 +488,7 @@ function BadgeDemo() {
     <Section
       entry={BADGE}
       source="src/components/ui/badge.tsx"
-      note="状态色只表达真实状态；优先级、角色这类类别用 neutral（D19）。业务状态的 tone 从 utils/format.ts 的 PANE_STATUS_META 这类常量取。StatusDot 旁边要有文字，单独出现时给 label。"
+      note="状态色只表达真实状态；优先级、角色这类类别用 neutral（D19）。任务、窗格状态用 StatusGlyph，形状和色调从 utils/format.ts 的 taskStatusGlyph、paneStatusGlyph 取，只有工作中会转。StatusDot 留给连接中这类别的状态。旁边要有文字，单独出现时给 label。"
     >
       <Row label="Badge">
         {BADGE_TONES.map(({ tone, text }, index) => (
@@ -461,6 +499,14 @@ function BadgeDemo() {
         <Readout>{badgeValue}</Readout>
       </Row>
       <BadgeButtonSample />
+      <Row label="Badge lane">
+        {GIT_LANE_REFS.map((ref, lane) => (
+          <Badge key={ref} lane={lane} className="font-mono-code">
+            {ref}
+          </Badge>
+        ))}
+        <Faint>只给提交图的引用徽标（分支、标签）：跟随所在泳道的颜色，不表达状态（D38）；泳道多于 6 条时循环取色</Faint>
+      </Row>
       <Row label="CountBadge">
         <CountBadge ref={countRef} count={3} />
         <CountBadge count={42} tone="accent" />
@@ -478,13 +524,38 @@ function BadgeDemo() {
         <Readout>{dotValue}</Readout>
       </Row>
       <Row label="pulse">
-        {PULSE_TONES.map(({ tone, text }) => (
-          <span key={tone} className="flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
-            <StatusDot tone={tone} pulse />
+        <span className="flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+          <StatusDot tone="warn" pulse />
+          连接中
+        </span>
+        <Faint>只给连接中这类还在进行、又不是任务或窗格的状态；减弱动态效果时由全局规则停下</Faint>
+      </Row>
+      <Row label="StatusGlyph 任务">
+        {TASK_GLYPHS.map(({ status, text }) => (
+          <span key={status} className="flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+            <StatusGlyph {...taskStatusGlyph(status)} size="sm" />
             {text}
           </span>
         ))}
-        <Faint>还在进行的状态向外扩一圈同色淡光；减弱动态效果时由全局规则停下</Faint>
+        <Faint>看板列头用同一形状、中性色</Faint>
+      </Row>
+      <Row label="StatusGlyph 窗格">
+        {PANE_GLYPHS.map(({ status, text }) => (
+          <span key={status} className="flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
+            <StatusGlyph {...paneStatusGlyph(status)} size="sm" />
+            {text}
+          </span>
+        ))}
+        <Faint>动就表示在跑：只有工作中会转</Faint>
+      </Row>
+      <Row label="StatusGlyph 尺寸">
+        {(['md', 'sm', 'xs'] as const).map((size) => (
+          <span key={size} className="flex items-center gap-1.5 text-13 text-[var(--text-secondary)]">
+            <StatusGlyph {...paneStatusGlyph('working')} size={size} />
+            {size}
+          </span>
+        ))}
+        <Faint>md 13 看板列头、卡片眉行；sm 11 列表行、页签、菜单、徽标，圆环与 13 号字的大写字母等高；xs 9 头像角标</Faint>
       </Row>
     </Section>
   );
@@ -513,7 +584,7 @@ function EmptyStateDemo() {
               description={description}
               action={
                 <Button>
-                  {kind === 'empty' ? <Plus aria-hidden="true" /> : kind === 'error' ? <RotateCcw aria-hidden="true" /> : null}
+                  {kind === 'empty' ? <AddIcon aria-hidden="true" /> : kind === 'error' ? <RetryIcon aria-hidden="true" /> : null}
                   {action}
                 </Button>
               }
@@ -559,6 +630,20 @@ function SpinnerDemo() {
         </span>
         <Faint>图标对读屏隐藏，读屏读旁边的文字，不读两遍</Faint>
       </Row>
+      <Row label="Skeleton">
+        <SkeletonGroup className="flex w-64 flex-col gap-2">
+          <span className="flex h-5 items-center gap-1.5">
+            <Skeleton width="0.8125rem" height="0.8125rem" radius={9999} />
+            <Skeleton width={24} height={8} />
+            <Skeleton width={40} height={8} className="ml-auto" />
+          </span>
+          <span className="flex h-5 items-center">
+            <Skeleton width="80%" height={10} />
+          </span>
+          <Skeleton width={96} height={24} radius={6} />
+        </SkeletonGroup>
+        <Faint>演示延迟和扫光：整组 150ms 后才淡入，同步扫光 1.6s。页面里的骨架照真实内容的版式画（看板的 TaskCardSkeleton）</Faint>
+      </Row>
     </Section>
   );
 }
@@ -582,7 +667,7 @@ function PageHeaderDemo() {
               <>
                 <Button size="lg">归档</Button>
                 <Button variant="tinted" size="lg">
-                  <Plus aria-hidden="true" />
+                  <AddIcon aria-hidden="true" />
                   新建任务
                 </Button>
               </>
@@ -628,7 +713,7 @@ function DiffDemo() {
     <Section
       entry={DIFF}
       source="src/components/common/UnifiedDiffViewer.tsx"
-      note="增删行取 --diff-* 令牌（色块见「颜色」）；代码区背景现在是 --bg-surface，D26 定为 --bg-app，待改。自动换行和展开折叠是真实交互，文案来自 i18n。"
+      note="增删行取 --diff-* 令牌（色块见「颜色」）；代码区背景是 --bg-surface（D26 想改成 --bg-app，未实现）。自动换行和展开折叠是真实交互，文案来自 i18n。"
     >
       <Row label="工具栏">
         <div className="min-w-0 flex-1">
@@ -648,6 +733,69 @@ function DiffDemo() {
           <UnifiedDiffViewer hunks={HUNKS} fileKey="design-narrow" testId="design-diff-narrow" />
         </div>
         <Faint>不到 22rem 时只留一列行号</Faint>
+      </Row>
+    </Section>
+  );
+}
+
+// ── 详情面板 ──
+const LONG_MESSAGE =
+  '--json 下错误也要输出 JSON，不能混进人读的文字；另外 SKILL.md 里缺字段说明。list 和 show 的字段名要一致，时间统一用 ISO 8601，空值输出 null 而不是省略字段，退出码也要在文档里写清楚。';
+
+function DetailDemo() {
+  return (
+    <Section
+      entry={DETAIL}
+      source="src/components/ui/detail.tsx"
+      note="任务详情抽屉三个页签共用：节（小标题加内容，节间 24，不画分隔线、不套框）、属性表（76 / 1fr）、列表行（图标、文字、右侧附加信息）、步骤列表（动态记录）。复制这类附属操作悬停或键盘聚焦这一行时出现，触屏常显。"
+    >
+      <Row label="属性表">
+        <div className="w-96 max-w-full">
+          <PropertyList>
+            <Property label="分支" icon={<BranchIcon />}>
+              <code className="font-mono-code min-w-0 truncate text-12">24h/cli-json-a1b2</code>
+              <Button size="sm" iconOnly aria-label="复制分支名" className={detailRevealClass}>
+                <CopyIcon />
+              </Button>
+            </Property>
+            <Property label="标签" icon={<TagIcon />}>
+              <Badge>#cli</Badge>
+              <Badge>#skill</Badge>
+            </Property>
+          </PropertyList>
+        </div>
+      </Row>
+      <Row label="节与列表行">
+        <div className="w-96 max-w-full">
+          <DetailSection title="评审记录" count={2} actions={<span>2 分钟前</span>}>
+            <DetailRows>
+              <DetailRow
+                icon={<SuccessIcon aria-hidden="true" className="text-[var(--ok-fg)]" />}
+                title="R1 · Review 通过"
+                meta={<code className="font-mono-code text-11">@7ca81a7</code>}
+              >
+                接口与文档一致，测试覆盖了两种输出。
+              </DetailRow>
+              <DetailRow
+                icon={<WarningIcon aria-hidden="true" className="text-[var(--warn-fg)]" />}
+                title="当前提交尚未获得对应的评审通过记录。"
+                description="只提醒，不挡合并"
+              />
+            </DetailRows>
+          </DetailSection>
+        </div>
+      </Row>
+      <Row label="步骤列表">
+        <div className="w-96 max-w-full">
+          <StepList>
+            <Step latest title="评审需修改 R0" time="2 分钟前" meta={<span>Review → Dev</span>}>
+              <ExpandableText text={LONG_MESSAGE} />
+            </Step>
+            <Step title="交给 Dev" time="42 分钟前" meta={<span>Advisor → Dev</span>} />
+            <Step title="创建任务" time="1 小时前" meta={<span>你</span>} />
+          </StepList>
+        </div>
+        <Faint>最新一条的圆点用主文字色；消息默认 3 行，放不下时给「展开全文」</Faint>
       </Row>
     </Section>
   );

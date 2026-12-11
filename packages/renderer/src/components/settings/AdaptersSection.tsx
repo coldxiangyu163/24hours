@@ -1,16 +1,17 @@
 import { useMemo, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
-  ChevronDown,
-  ChevronRight,
-  Eye,
-  EyeOff,
-  Pin,
-  PinOff,
-  RefreshCw,
-  RotateCcw,
-} from 'lucide-react';
+  ArrowDownIcon,
+  ArrowUpIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  HideIcon,
+  LoadingIcon,
+  PinIcon,
+  RefreshIcon,
+  ResetIcon,
+  ShowIcon,
+  UnpinIcon,
+} from '../ui/icons';
 import { DEFAULT_CLI_ADAPTERS } from '@24hours/shared';
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -196,7 +197,7 @@ function AdapterRow({
                 </span>
                 {isPinned && (
                   <Badge data-testid={`adapter-pinned-badge-${adapter.id}`}>
-                    <Pin aria-hidden="true" />
+                    <PinIcon aria-hidden="true" />
                     <span>{t('settings.adapters.pinnedBadge')}</span>
                   </Badge>
                 )}
@@ -234,7 +235,7 @@ function AdapterRow({
                 onClick={onTogglePin}
                 className={isPinned ? undefined : ROW_ACTION_REVEAL}
               >
-                {isPinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+                {isPinned ? <UnpinIcon aria-hidden="true" /> : <PinIcon aria-hidden="true" />}
               </ToggleButton>
             </Tooltip>
 
@@ -249,7 +250,7 @@ function AdapterRow({
                     onClick={onMoveUp}
                     className={ROW_ACTION_REVEAL}
                   >
-                    <ArrowUp aria-hidden="true" />
+                    <ArrowUpIcon aria-hidden="true" />
                   </Button>
                 </Tooltip>
                 <Tooltip content={t('settings.adapters.moveDown')}>
@@ -261,7 +262,7 @@ function AdapterRow({
                     onClick={onMoveDown}
                     className={ROW_ACTION_REVEAL}
                   >
-                    <ArrowDown aria-hidden="true" />
+                    <ArrowDownIcon aria-hidden="true" />
                   </Button>
                 </Tooltip>
               </>
@@ -275,14 +276,14 @@ function AdapterRow({
                 onClick={onHide}
                 className={ROW_ACTION_REVEAL}
               >
-                <EyeOff aria-hidden="true" />
+                <HideIcon aria-hidden="true" />
               </Button>
             </Tooltip>
           </div>
 
           {/* 鼠标用的展开箭头：键盘和读屏走左侧的展开按钮，这里不进 Tab 顺序 */}
           <Button iconOnly tabIndex={-1} aria-hidden="true" data-testid={`adapter-expand-chevron-${adapter.id}`} onClick={onToggleExpand}>
-            <ChevronDown
+            <ChevronDownIcon
               className={`transition-transform duration-150 ease-[var(--ease)] ${isExpanded ? 'rotate-180' : ''}`}
             />
           </Button>
@@ -367,7 +368,7 @@ function AdapterRow({
               data-testid={`adapter-mobile-pin-${adapter.id}`}
               onClick={onTogglePin}
             >
-              {isPinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+              {isPinned ? <UnpinIcon aria-hidden="true" /> : <PinIcon aria-hidden="true" />}
               <span>{pinLabel}</span>
             </ToggleButton>
 
@@ -379,7 +380,7 @@ function AdapterRow({
                   disabled={!canMoveUp}
                   onClick={onMoveUp}
                 >
-                  <ArrowUp aria-hidden="true" />
+                  <ArrowUpIcon aria-hidden="true" />
                   <span>{t('settings.adapters.moveUp')}</span>
                 </Button>
                 <Button
@@ -388,14 +389,14 @@ function AdapterRow({
                   disabled={!canMoveDown}
                   onClick={onMoveDown}
                 >
-                  <ArrowDown aria-hidden="true" />
+                  <ArrowDownIcon aria-hidden="true" />
                   <span>{t('settings.adapters.moveDown')}</span>
                 </Button>
               </>
             )}
 
             <Button size="lg" data-testid={`adapter-mobile-hide-${adapter.id}`} onClick={onHide}>
-              <EyeOff aria-hidden="true" />
+              <HideIcon aria-hidden="true" />
               <span>{t('settings.adapters.hide')}</span>
             </Button>
           </div>
@@ -448,7 +449,7 @@ function HiddenAdapterRow({ adapter, onRestore }: HiddenAdapterRowProps) {
       </div>
 
       <Button data-testid={`adapter-restore-${adapter.id}`} onClick={onRestore}>
-        <Eye aria-hidden="true" />
+        <ShowIcon aria-hidden="true" />
         <span>{t('settings.adapters.restore')}</span>
       </Button>
     </div>
@@ -631,7 +632,7 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
                 setSearchHiddenOverride(null);
               }}
             >
-              <RotateCcw aria-hidden="true" />
+              <ResetIcon aria-hidden="true" />
               <span>{t('settings.adapters.resetOrder')}</span>
             </Button>
           )}
@@ -642,7 +643,7 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
             disabled={adaptersLoading}
             onClick={() => void fetchAdapters(true)}
           >
-            <RefreshCw aria-hidden="true" className={adaptersLoading ? 'animate-spin' : undefined} />
+            {adaptersLoading ? <LoadingIcon className="animate-spin" aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
             <span>
               {adaptersLoading ? t('settings.adapters.scanning') : t('settings.adapters.rescan')}
             </span>
@@ -686,12 +687,12 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
               className="focus-ring-inset flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 bg-[var(--bg-elevated)]/45 px-4 py-2 text-left text-12 font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-elevated)]/70 hover:text-[var(--text-secondary)] sm:min-h-8"
             >
               <span className="inline-flex items-center gap-1.5">
-                <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+                <HideIcon className="size-3.5 shrink-0" aria-hidden="true" />
                 <span>
                   {t('settings.adapters.groupHidden', { count: visibleHidden.length })}
                 </span>
               </span>
-              <ChevronRight
+              <ChevronRightIcon
                 aria-hidden="true"
                 className={`size-3.5 shrink-0 transition-transform duration-150 ease-[var(--ease)] ${
                   effectiveHiddenOpen ? 'rotate-90' : ''

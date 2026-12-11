@@ -9,7 +9,7 @@ import {
   type ReactNode,
   type Ref,
 } from 'react';
-import { Check, ChevronDown } from 'lucide-react';
+import { CheckIcon, ChevronDownIcon } from './icons';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { useFieldControl } from './field';
 import { popupPortal, popupPortalTarget, usePopupLayer } from './popup-layer';
@@ -140,7 +140,7 @@ export function ListboxOption({
       ) : (
         <span className="min-w-0 flex-1 truncate">{children}</span>
       )}
-      {selected && <Check aria-hidden="true" data-check="" />}
+      {selected && <CheckIcon aria-hidden="true" data-check="" />}
     </div>
   );
 }
@@ -423,7 +423,7 @@ export function Select<T extends string>({
         <span className={`min-w-0 flex-1 truncate ${selected ? '' : 'text-[var(--text-faint)]'}`}>
           {selected?.label ?? placeholder}
         </span>
-        <ChevronDown aria-hidden="true" className="text-[var(--text-faint)]" />
+        <ChevronDownIcon aria-hidden="true" className="text-[var(--text-faint)]" />
       </button>
       {portal &&
         popupPortal(

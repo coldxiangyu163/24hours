@@ -1,5 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Check, Globe, Loader2, RefreshCw, Server } from 'lucide-react';
+import {
+  CheckIcon,
+  GlobeIcon,
+  LoadingIcon,
+  RefreshIcon,
+  ServerIcon,
+} from '../ui/icons';
 import { DEFAULT_DAEMON_PORT } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -431,8 +437,8 @@ export function AddMachineModal() {
                 setErrorState(null);
               }}
               options={[
-                { value: 'ssh', label: t('machines.modal.tabSsh'), icon: <Server aria-hidden="true" />, id: tabId('ssh'), controls: panelId },
-                { value: 'http', label: t('machines.modal.tabHttp'), icon: <Globe aria-hidden="true" />, id: tabId('http'), controls: panelId },
+                { value: 'ssh', label: t('machines.modal.tabSsh'), icon: <ServerIcon aria-hidden="true" />, id: tabId('ssh'), controls: panelId },
+                { value: 'http', label: t('machines.modal.tabHttp'), icon: <GlobeIcon aria-hidden="true" />, id: tabId('http'), controls: panelId },
               ]}
             />
           )}
@@ -460,10 +466,7 @@ export function AddMachineModal() {
                       disabled={sshDiscoveryLoading || isBusy}
                       onClick={() => void discoverSshHosts()}
                     >
-                      <RefreshCw
-                        className={sshDiscoveryLoading ? 'animate-spin' : undefined}
-                        aria-hidden="true"
-                      />
+                      {sshDiscoveryLoading ? <LoadingIcon className="animate-spin" aria-hidden="true" /> : <RefreshIcon aria-hidden="true" />}
                       <span>{t('machines.modal.refreshSsh')}</span>
                     </Button>
                   </div>
@@ -499,7 +502,7 @@ export function AddMachineModal() {
                             className="flex items-center justify-between gap-2 px-3 py-2"
                           >
                             <div className="flex min-w-0 flex-1 items-center gap-2">
-                              <Server
+                              <ServerIcon
                                 className="size-3.5 shrink-0 text-[var(--text-muted)]"
                                 aria-hidden="true"
                               />
@@ -515,7 +518,7 @@ export function AddMachineModal() {
 
                             {alreadyAdded ? (
                               <Badge tone="ok" data-testid={`ssh-candidate-added-${candidate.alias}`}>
-                                <Check aria-hidden="true" />
+                                <CheckIcon aria-hidden="true" />
                                 <span>{t('machines.addedBadge')}</span>
                               </Badge>
                             ) : (
@@ -527,7 +530,7 @@ export function AddMachineModal() {
                                 onClick={() => void handleQuickAddCandidate(candidate)}
                               >
                                 {isQuickAdding && (
-                                  <Loader2 className="animate-spin" aria-hidden="true" />
+                                  <LoadingIcon className="animate-spin" aria-hidden="true" />
                                 )}
                                 <span>
                                   {isQuickAdding
@@ -751,7 +754,7 @@ export function AddMachineModal() {
             data-testid="save-machine-submit"
             disabled={isBusy}
           >
-            {submitting && <Loader2 className="animate-spin" aria-hidden="true" />}
+            {submitting && <LoadingIcon className="animate-spin" aria-hidden="true" />}
             <span>{submitLabel}</span>
           </Button>
         </DialogFooter>

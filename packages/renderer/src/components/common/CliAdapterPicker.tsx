@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDownIcon } from '../ui/icons';
 import { getAdapterPreset } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { DetectedAdapter } from '../../utils/format';
@@ -249,7 +249,7 @@ export function CliAdapterPicker({
             {selectedState}
           </span>
         )}
-        <ChevronDown aria-hidden="true" className="text-[var(--text-faint)]" />
+        <ChevronDownIcon aria-hidden="true" className="text-[var(--text-faint)]" />
       </button>
       {name && <input type="hidden" name={name} value={value} />}
       {portal && popupPortal(

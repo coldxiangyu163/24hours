@@ -1,5 +1,10 @@
 import type { ComponentPropsWithRef, ReactNode } from 'react';
-import { CircleAlert, CircleCheck, Info, TriangleAlert } from 'lucide-react';
+import {
+  AlertIcon,
+  InfoIcon,
+  SuccessIcon,
+  WarningIcon,
+} from './icons';
 import type { StatusTone } from './tone';
 
 // 行内提示与通栏横幅的唯一来源，规则见 docs/design-system.md「行内提示与横幅」。
@@ -8,11 +13,11 @@ import type { StatusTone } from './tone';
 export type NoticeTone = 'neutral' | StatusTone;
 
 const ICON: Record<NoticeTone, ReactNode> = {
-  neutral: <Info />,
-  info: <Info />,
-  ok: <CircleCheck />,
-  warn: <TriangleAlert />,
-  danger: <CircleAlert />,
+  neutral: <InfoIcon />,
+  info: <InfoIcon />,
+  ok: <SuccessIcon />,
+  warn: <WarningIcon />,
+  danger: <AlertIcon />,
 };
 
 export type NoticeLive = 'polite' | 'assertive' | 'off';
@@ -41,18 +46,18 @@ interface MessageProps {
   action?: ReactNode;
 }
 
-// 淡底框（D23）：底色、描边、文字都取状态令牌；neutral 用卡内静态底
-const NOTICE_TONE: Record<NoticeTone, string> = {
-  neutral: 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]',
-  info: 'border-[var(--info-border)] bg-[var(--info-bg)] text-[var(--info-fg)]',
-  ok: 'border-[var(--ok-border)] bg-[var(--ok-bg)] text-[var(--ok-fg)]',
-  warn: 'border-[var(--warn-border)] bg-[var(--warn-bg)] text-[var(--warn-fg)]',
-  danger: 'border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-fg)]',
+// 图标颜色：只有图标带状态色，提示框和横幅共用（D23）
+const ICON_TONE: Record<NoticeTone, string> = {
+  neutral: 'text-[var(--text-muted)]',
+  info: 'text-[var(--info-fg)]',
+  ok: 'text-[var(--ok-fg)]',
+  warn: 'text-[var(--warn-fg)]',
+  danger: 'text-[var(--danger-fg)]',
 };
 
 export type NoticeProps = Omit<ComponentPropsWithRef<'div'>, 'title'> & MessageProps;
 
-/** 行内提示：圆角 8、左右 12、上下 8，图标 14，文字 12/16。 */
+/** 行内提示：中性卡片（D23），圆角 8、左右 12、上下 8；只有 14 的图标带状态色，标题主文字色、说明次要文字色，12/16。 */
 export function Notice({
   tone = 'neutral',
   live = defaultLive(tone),
@@ -68,7 +73,10 @@ export function Notice({
     <div
       data-tone={tone}
       data-live={live}
-      className={['flex items-start gap-2 rounded-lg border px-3 py-2 text-12', NOTICE_TONE[tone], className]
+      className={[
+        'flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-12 text-[var(--text-secondary)]',
+        className,
+      ]
         .filter(Boolean)
         .join(' ')}
       {...rest}
@@ -76,12 +84,12 @@ export function Notice({
       <div role={LIVE_ROLE[live]} className="flex min-w-0 flex-1 items-start gap-2">
         {glyph && (
           // 14 的图标对齐 16 行高的第一行
-          <span aria-hidden="true" className="mt-px flex shrink-0 [&_svg]:size-3.5">
+          <span aria-hidden="true" className={`mt-px flex shrink-0 [&_svg]:size-3.5 ${ICON_TONE[tone]}`}>
             {glyph}
           </span>
         )}
         <div className="min-w-0 flex-1">
-          {title && <p className="font-medium">{title}</p>}
+          {title && <p className="font-medium text-[var(--text-primary)]">{title}</p>}
           {children}
         </div>
       </div>
@@ -98,14 +106,6 @@ const BANNER_BAR: Record<NoticeTone, string> = {
   ok: 'border-l-[var(--ok-dot)]',
   warn: 'border-l-[var(--warn-dot)]',
   danger: 'border-l-[var(--danger-dot)]',
-};
-
-const BANNER_ICON: Record<NoticeTone, string> = {
-  neutral: 'text-[var(--text-muted)]',
-  info: 'text-[var(--info-fg)]',
-  ok: 'text-[var(--ok-fg)]',
-  warn: 'text-[var(--warn-fg)]',
-  danger: 'text-[var(--danger-fg)]',
 };
 
 export type BannerProps = Omit<ComponentPropsWithRef<'div'>, 'title'> & MessageProps;
@@ -137,7 +137,7 @@ export function Banner({
     >
       <div role={LIVE_ROLE[live]} className="flex min-w-0 flex-1 items-start gap-2.5">
         {glyph && (
-          <span aria-hidden="true" className={`flex shrink-0 [&_svg]:size-4 ${BANNER_ICON[tone]}`}>
+          <span aria-hidden="true" className={`flex shrink-0 [&_svg]:size-4 ${ICON_TONE[tone]}`}>
             {glyph}
           </span>
         )}

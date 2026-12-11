@@ -451,7 +451,8 @@ describe('P2 narrow-viewport IA and error resilience', () => {
     const dialog = byTestId('confirm-dialog');
     expect(dialog.textContent).toContain(task.title);
     const errBanner = byTestId('confirm-dialog-error');
-    expect(errBanner.getAttribute('role')).toBe('alert');
+    // 错误用 Notice danger：播报区（role=alert）在提示框里面
+    expect(errBanner.querySelector('[role="alert"]')).not.toBeNull();
     expect(errBanner.textContent).toContain('Database locked');
     expect(byTestId<HTMLButtonElement>('confirm-dialog-cancel').disabled).toBe(false);
     const retryBtn = byTestId<HTMLButtonElement>('confirm-dialog-confirm');

@@ -9,7 +9,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { Search, X } from 'lucide-react';
+import { CloseIcon, SearchIcon } from './icons';
 import { useI18n } from '../../i18n';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { Button } from './button';
@@ -319,7 +319,7 @@ export function SearchInput({
       data-state={hasValue ? 'filled' : 'empty'}
       className={className ? `${wrapper} ${className}` : wrapper}
     >
-      <Search aria-hidden="true" className={`pointer-events-none absolute ${look.icon} size-3.5 text-[var(--text-faint)]`} />
+      <SearchIcon aria-hidden="true" className={`pointer-events-none absolute ${look.icon} size-3.5 text-[var(--text-faint)]`} />
       <input
         ref={mergeRefs(inputRef, ref)}
         type="search"
@@ -345,7 +345,7 @@ export function SearchInput({
           className={`absolute ${look.clear}`}
           onClick={clear}
         >
-          <X aria-hidden="true" />
+          <CloseIcon aria-hidden="true" />
         </Button>
       )}
     </span>

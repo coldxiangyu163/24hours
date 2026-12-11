@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react';
 import {
-  Activity,
-  AlertTriangle,
-  ArrowRight,
-  ArrowUpRight,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  Clock,
-  GitBranch,
-  Terminal,
-} from 'lucide-react';
+  ActivityIcon,
+  ArrowRightIcon,
+  ArrowUpRightIcon,
+  BranchIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  ClockIcon,
+  SuccessIcon,
+  TerminalIcon,
+  WarningIcon,
+} from '../ui/icons';
 import { useI18n } from '../../i18n';
 import {
   selectWorkspaceConfig,
@@ -195,7 +195,7 @@ export function QuickHandoffBar({
   const renderTimeline = (close: () => void) => (
     <div className="space-y-1.5">
       {handoffs.length === 0 ? (
-        <EmptyState icon={<Activity />} title={t('panes.handoff.activityEmpty')} />
+        <EmptyState icon={<ActivityIcon />} title={t('panes.handoff.activityEmpty')} />
       ) : (
         <>
           {visibleHandoffs.map((h) => {
@@ -219,7 +219,7 @@ export function QuickHandoffBar({
                       <span className="font-mono-code font-medium uppercase text-[var(--text-secondary)]">
                         {formatFromRole(h.fromRole)}
                       </span>
-                      <ArrowRight className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+                      <ArrowRightIcon className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                       <span className="font-medium text-[var(--text-primary)]">{targetName}</span>
                       <Badge>{getHandoffKindLabel(h.kind, locale)}</Badge>
                       {h.round !== undefined && h.maxRounds !== undefined && (
@@ -229,7 +229,7 @@ export function QuickHandoffBar({
                       )}
                       {h.escalatedToAdvisor && (
                         <Badge tone="danger">
-                          <AlertTriangle aria-hidden="true" />
+                          <WarningIcon aria-hidden="true" />
                           {t('panes.handoff.escalated')}
                         </Badge>
                       )}
@@ -264,9 +264,9 @@ export function QuickHandoffBar({
                               : t('panes.handoff.expandMessage')}
                           </span>
                           {isItemExpanded ? (
-                            <ChevronUp className="size-3" aria-hidden="true" />
+                            <ChevronUpIcon className="size-3" aria-hidden="true" />
                           ) : (
-                            <ChevronDown className="size-3" aria-hidden="true" />
+                            <ChevronDownIcon className="size-3" aria-hidden="true" />
                           )}
                         </span>
                       </button>
@@ -290,7 +290,7 @@ export function QuickHandoffBar({
                                 ? `#${linkedTask.seq}`
                                 : t('panes.handoff.openTask')}
                             </span>
-                            <ArrowUpRight aria-hidden="true" />
+                            <ArrowUpRightIcon aria-hidden="true" />
                           </Button>
                         )}
                         {targetPane && (
@@ -303,7 +303,7 @@ export function QuickHandoffBar({
                               jumpToPane(targetPane.id);
                             }}
                           >
-                            <Terminal aria-hidden="true" />
+                            <TerminalIcon aria-hidden="true" />
                             <span>{t('panes.handoff.openPane', { name: targetPane.name })}</span>
                           </Button>
                         )}
@@ -335,12 +335,12 @@ export function QuickHandoffBar({
                         >
                           {isErrorExpanded ? (
                             <>
-                              <ChevronUp aria-hidden="true" />
+                              <ChevronUpIcon aria-hidden="true" />
                               <span>{t('panes.handoff.collapseError')}</span>
                             </>
                           ) : (
                             <>
-                              <ChevronDown aria-hidden="true" />
+                              <ChevronDownIcon aria-hidden="true" />
                               <span>{t('panes.handoff.expandError')}</span>
                             </>
                           )}
@@ -430,7 +430,7 @@ export function QuickHandoffBar({
                 data-testid="status-blocked-panes"
                 onClick={() => jumpToPane(nextBlockedPane.paneId)}
               >
-                <AlertTriangle aria-hidden="true" />
+                <WarningIcon aria-hidden="true" />
                 <span className="tabular-nums">
                   {t('briefing.blockedCount', { count: blockedPanes.length })}
                 </span>
@@ -451,7 +451,7 @@ export function QuickHandoffBar({
                 data-testid="status-waiting-panes"
                 onClick={() => jumpToPane(nextWaitingPane.paneId)}
               >
-                <Clock aria-hidden="true" />
+                <ClockIcon aria-hidden="true" />
                 <span className="tabular-nums">
                   {t('briefing.waitingInputCount', { count: waitingPanes.length })}
                 </span>
@@ -469,7 +469,7 @@ export function QuickHandoffBar({
                 setActiveView('board');
               }}
             >
-              <CheckCircle2 aria-hidden="true" />
+              <SuccessIcon aria-hidden="true" />
               <span className="tabular-nums">
                 {t('briefing.readyToMerge', { count: readyTasks.length })}
               </span>
@@ -486,7 +486,7 @@ export function QuickHandoffBar({
                 setActiveView('board');
               }}
             >
-              <AlertTriangle aria-hidden="true" />
+              <WarningIcon aria-hidden="true" />
               <span className="tabular-nums">
                 {t('briefing.escalatedCount', { count: escalatedTasks.length })}
               </span>
@@ -501,7 +501,7 @@ export function QuickHandoffBar({
                 data-testid="status-unseen-done"
                 onClick={() => jumpToPane(nextUnseenPane.paneId)}
               >
-                <CheckCircle2 aria-hidden="true" />
+                <SuccessIcon aria-hidden="true" />
                 <span className="tabular-nums">
                   {t('briefing.unseenDoneCount', { count: unseenDonePanes.length })}
                 </span>
@@ -522,7 +522,7 @@ export function QuickHandoffBar({
                 : t('topbar.branchTooltip', { branch: activeWorkspace.defaultBranch })
             }
           >
-            <GitBranch className="size-3 shrink-0 text-[var(--text-faint)]" aria-hidden="true" />
+            <BranchIcon className="size-3 shrink-0 text-[var(--text-faint)]" aria-hidden="true" />
             <span className="font-mono-code max-w-[7.5rem] truncate text-[var(--text-secondary)]">
               {activeWorkspace.defaultBranch}
             </span>
@@ -580,7 +580,7 @@ export function QuickHandoffBar({
                 data-testid="toggle-handoff-timeline"
                 title={t('panes.handoff.activityToggleTitle')}
               >
-                <Activity aria-hidden="true" />
+                <ActivityIcon aria-hidden="true" />
                 <span className="hidden sm:inline">{t('panes.handoff.activity')}</span>
                 <span className="font-mono-code tabular-nums text-[var(--text-muted)]">
                   ({totalHandoffCount})

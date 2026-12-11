@@ -1,5 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Bell, Check, CheckCheck, ExternalLink, Radar } from 'lucide-react';
+import {
+  BellIcon,
+  CheckAllIcon,
+  CheckIcon,
+  ExternalLinkIcon,
+  PatrolIcon,
+} from '../ui/icons';
 import type { AlertSeverity } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import {
@@ -131,7 +137,7 @@ export function AlertsPopover() {
       aria-label={t('alerts.ariaLabel')}
       header={
         <span className="flex min-w-0 items-center gap-2">
-          <Bell aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+          <BellIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
           <span className="truncate">{t('alerts.title')}</span>
           <Badge className="tabular-nums">{t('alerts.unreadCount', { count: unackedCount })}</Badge>
         </span>
@@ -165,7 +171,7 @@ export function AlertsPopover() {
                 void ackAllAlerts();
               }}
             >
-              <CheckCheck />
+              <CheckAllIcon />
               <span>{t('alerts.ackAll')}</span>
             </Button>
           )}
@@ -176,7 +182,7 @@ export function AlertsPopover() {
         {visibleAlerts.length === 0 ? (
           <EmptyState
             kind={filterMode === 'unread' && globalAlerts.length > 0 ? 'no-results' : 'empty'}
-            icon={<Bell />}
+            icon={<BellIcon />}
             className="px-4"
             title={
               filterMode === 'unread' && globalAlerts.length > 0
@@ -234,7 +240,7 @@ export function AlertsPopover() {
                       }
                       className={ALERT_LINK_CLASS}
                     >
-                      <ExternalLink aria-hidden="true" className="size-3" />
+                      <ExternalLinkIcon aria-hidden="true" className="size-3" />
                       <span>{t('alerts.openPane')}</span>
                     </button>
                   )}
@@ -251,7 +257,7 @@ export function AlertsPopover() {
                       }
                       className={ALERT_LINK_CLASS}
                     >
-                      <ExternalLink aria-hidden="true" className="size-3" />
+                      <ExternalLinkIcon aria-hidden="true" className="size-3" />
                       <span>{t('alerts.openTask')}</span>
                     </button>
                   )}
@@ -267,7 +273,7 @@ export function AlertsPopover() {
                       }
                       className={ALERT_LINK_CLASS}
                     >
-                      <Radar aria-hidden="true" className="size-3" />
+                      <PatrolIcon aria-hidden="true" className="size-3" />
                       <span>{t('alerts.openPatrols')}</span>
                     </button>
                   )}
@@ -278,7 +284,7 @@ export function AlertsPopover() {
                       onClick={() => void ackAlert(alert.id, alert.workspaceId)}
                       className="ml-auto"
                     >
-                      <Check />
+                      <CheckIcon />
                       <span>{t('alerts.ack')}</span>
                     </Button>
                   )}

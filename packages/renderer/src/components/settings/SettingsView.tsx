@@ -1,18 +1,18 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  BellRing,
-  ChevronRight,
-  Cpu,
-  FolderGit2,
-  Globe,
-  Keyboard,
-  Radar,
-  Shield,
-  SlidersHorizontal,
-  Users,
-  Wrench,
-  X,
-} from 'lucide-react';
+  BellRingIcon,
+  ChevronRightIcon,
+  ChipIcon,
+  CloseIcon,
+  GlobeIcon,
+  KeyboardIcon,
+  OptionsIcon,
+  PatrolIcon,
+  RepositoryIcon,
+  ShieldIcon,
+  TeamIcon,
+  ToolsIcon,
+} from '../ui/icons';
 import { countCustomizedShortcuts } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore, type SettingsTabId } from '../../store/appStore';
@@ -42,7 +42,7 @@ interface NavItem {
   id: SettingsTabId;
   label: string;
   group: 'app' | 'workspace';
-  icon: typeof SlidersHorizontal;
+  icon: typeof OptionsIcon;
 }
 
 const HASH_TO_TAB: Record<string, SettingsTabId> = {
@@ -121,19 +121,19 @@ export function SettingsView({
         id: 'general',
         label: t('settings.tab.general'),
         group: 'app',
-        icon: SlidersHorizontal,
+        icon: OptionsIcon,
       },
       {
         id: 'shortcuts',
         label: t('settings.tab.shortcuts'),
         group: 'app',
-        icon: Keyboard,
+        icon: KeyboardIcon,
       },
       {
         id: 'workspaces',
         label: t('settings.tab.workspaces'),
         group: 'app',
-        icon: FolderGit2,
+        icon: RepositoryIcon,
       },
     ],
     [t],
@@ -145,19 +145,19 @@ export function SettingsView({
         id: 'adapters',
         label: t('settings.tab.adapters'),
         group: 'app',
-        icon: Cpu,
+        icon: ChipIcon,
       },
       {
         id: 'daemon',
         label: t('settings.tab.daemon'),
         group: 'app',
-        icon: Globe,
+        icon: GlobeIcon,
       },
       {
         id: 'webhooks',
         label: t('settings.tab.webhooks'),
         group: 'app',
-        icon: BellRing,
+        icon: BellRingIcon,
       },
     ],
     [t],
@@ -170,19 +170,19 @@ export function SettingsView({
         id: 'squad',
         label: t('settings.tab.squad'),
         group: 'workspace',
-        icon: Users,
+        icon: TeamIcon,
       },
       {
         id: 'policy',
         label: t('settings.tab.policy'),
         group: 'workspace',
-        icon: Shield,
+        icon: ShieldIcon,
       },
       {
         id: 'patrols',
         label: t('nav.patrols'),
         group: 'workspace',
-        icon: Radar,
+        icon: PatrolIcon,
       },
     ];
   }, [activeWorkspace, t]);
@@ -315,7 +315,7 @@ export function SettingsView({
       <div className="absolute right-3 top-3 z-[1]">
         <Tooltip content={`${t('common.close')} (Esc)`}>
           <Button size="lg" iconOnly data-testid="settings-close" aria-label={t('common.close')} onClick={closeSettings}>
-            <X aria-hidden="true" />
+            <CloseIcon aria-hidden="true" />
           </Button>
         </Tooltip>
       </div>
@@ -345,7 +345,7 @@ export function SettingsView({
               onClick={() => setToolsExpanded((prev) => !prev)}
               className={`${mobilePillClass(!toolsExpanded && Boolean(activeToolsItem))} max-w-full flex-wrap gap-y-0.5 text-left`}
             >
-              <Wrench className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+              <ToolsIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
               <span>{t('settings.group.toolsAndConnections')}</span>
               {!toolsExpanded && activeToolsItem && (
                 <span
@@ -355,7 +355,7 @@ export function SettingsView({
                   · {activeToolsItem.label}
                 </span>
               )}
-              <ChevronRight
+              <ChevronRightIcon
                 aria-hidden="true"
                 className={`size-3 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
                   toolsExpanded ? 'rotate-90' : ''
@@ -434,7 +434,7 @@ export function SettingsView({
             >
               <span className="flex min-w-0 flex-col">
                 <span className="flex min-w-0 items-center gap-2">
-                  <Wrench className="size-3.5 shrink-0" aria-hidden="true" />
+                  <ToolsIcon className="size-3.5 shrink-0" aria-hidden="true" />
                   <span className="truncate">{t('settings.group.toolsAndConnections')}</span>
                 </span>
                 {!toolsExpanded && activeToolsItem && (
@@ -446,7 +446,7 @@ export function SettingsView({
                   </span>
                 )}
               </span>
-              <ChevronRight
+              <ChevronRightIcon
                 aria-hidden="true"
                 className={`size-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
                   toolsExpanded ? 'rotate-90' : ''

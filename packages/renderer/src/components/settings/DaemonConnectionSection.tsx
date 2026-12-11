@@ -1,18 +1,18 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
 import {
-  Check,
-  ChevronRight,
-  Copy,
-  Globe,
-  Info,
-  Loader2,
-  Monitor,
-  Pencil,
-  Plus,
-  RefreshCw,
-  Server,
-  Trash2,
-} from 'lucide-react';
+  AddIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  DeleteIcon,
+  EditIcon,
+  GlobeIcon,
+  InfoIcon,
+  LoadingIcon,
+  MonitorIcon,
+  RefreshIcon,
+  ServerIcon,
+} from '../ui/icons';
 import { DEFAULT_DAEMON_URL, type DaemonHealth } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -61,7 +61,7 @@ function CopyEndpointButton({ copied, onCopy }: { copied: boolean; onCopy: () =>
   const { t } = useI18n();
   return (
     <Button data-testid="copy-base-url" data-copied={copied ? 'true' : 'false'} onClick={onCopy}>
-      {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+      {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
       <span>{copied ? t('settings.daemon.copied') : t('settings.daemon.copyBaseUrl')}</span>
     </Button>
   );
@@ -100,11 +100,11 @@ function formatUptime(seconds: number): string {
 function MachineKindIcon({ kind, className }: { kind: MachineKind; className?: string }) {
   switch (kind) {
     case 'ssh':
-      return <Server className={className} strokeWidth={1.6} aria-hidden="true" />;
+      return <ServerIcon className={className} aria-hidden="true" />;
     case 'http':
-      return <Globe className={className} strokeWidth={1.6} aria-hidden="true" />;
+      return <GlobeIcon className={className} aria-hidden="true" />;
     default:
-      return <Monitor className={className} strokeWidth={1.6} aria-hidden="true" />;
+      return <MonitorIcon className={className} aria-hidden="true" />;
   }
 }
 
@@ -121,9 +121,9 @@ function LoopbackDisclosure({ daemonUrl }: { daemonUrl: string }) {
         onClick={() => setOpen((prev) => !prev)}
         className="focus-ring inline-flex cursor-pointer items-center gap-1.5 rounded-sm text-12 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
       >
-        <Info aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+        <InfoIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
         <span>{t('settings.daemon.loopbackToggle')}</span>
-        <ChevronRight
+        <ChevronRightIcon
           aria-hidden="true"
           className={`size-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
             open ? 'rotate-90' : ''
@@ -172,7 +172,7 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
         className="focus-ring-inset flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)]"
       >
         <span className="flex min-w-0 items-center gap-1.5">
-          <ChevronRight
+          <ChevronRightIcon
             aria-hidden="true"
             className={`size-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
               diagnosticsOpen ? 'rotate-90' : ''
@@ -346,7 +346,7 @@ function DesktopMachinesSection() {
             data-testid="add-machine-button"
             onClick={() => openAddMachineModal(null)}
           >
-            <Plus aria-hidden="true" />
+            <AddIcon aria-hidden="true" />
             <span>{t('machines.addRemote')}</span>
           </Button>
         </div>
@@ -384,9 +384,9 @@ function DesktopMachinesSection() {
                   onClick={() => void reconnectMachine()}
                 >
                   {machineSwitching ? (
-                    <Loader2 className="animate-spin" aria-hidden="true" />
+                    <LoadingIcon className="animate-spin" aria-hidden="true" />
                   ) : (
-                    <RefreshCw aria-hidden="true" />
+                    <RefreshIcon aria-hidden="true" />
                   )}
                   <span>{t('machines.reconnectNow')}</span>
                 </Button>
@@ -396,7 +396,7 @@ function DesktopMachinesSection() {
                     disabled={machineSwitching}
                     onClick={() => void selectMachine(LOCAL_MACHINE_ID)}
                   >
-                    <Monitor aria-hidden="true" />
+                    <MonitorIcon aria-hidden="true" />
                     <span>{t('machines.switchToLocal')}</span>
                   </Button>
                 )}
@@ -502,7 +502,7 @@ function DesktopMachinesSection() {
                           disabled={machineSwitching}
                           onClick={() => openAddMachineModal(machine)}
                         >
-                          <Pencil aria-hidden="true" />
+                          <EditIcon aria-hidden="true" />
                         </Button>
                       </Tooltip>
                       <Tooltip content={t('machines.removeAction')}>
@@ -514,7 +514,7 @@ function DesktopMachinesSection() {
                           disabled={machineSwitching}
                           onClick={() => setPendingRemove(machine)}
                         >
-                          <Trash2 aria-hidden="true" />
+                          <DeleteIcon aria-hidden="true" />
                         </Button>
                       </Tooltip>
                     </>

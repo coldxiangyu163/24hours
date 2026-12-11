@@ -1,31 +1,33 @@
 // 规范页的表单分区：样本都是 src/components/ui/ 的正式组件，状态是真实交互；读数由浏览器按计算样式读出，切主题、字号后重读。
 import { useState, type ReactNode } from 'react';
 import {
-  Bold,
-  Columns2,
-  Flag,
-  Folder,
-  GitBranch,
-  GitCompare,
-  Italic,
-  Link2,
-  List,
-  Plus,
-  Rows3,
-  Search,
-  Tag,
-  Trash2,
-  WrapText,
-  X,
-  type LucideIcon,
-} from 'lucide-react';
+  AddIcon,
+  BoldIcon,
+  BranchIcon,
+  CloseIcon,
+  ColumnsIcon,
+  CompareIcon,
+  DeleteIcon,
+  FolderIcon,
+  type IconComponent,
+  ItalicIcon,
+  LinkIcon,
+  ListIcon,
+  PriorityIcon,
+  RowsIcon,
+  SearchIcon,
+  TagIcon,
+  WrapTextIcon,
+} from '../components/ui/icons';
 import { CopyButton } from '../components/common/CopyButton';
 import { Button, type ButtonSize, type ButtonVariant } from '../components/ui/button';
 import { Checkbox, Radio, RadioGroup } from '../components/ui/checkbox';
 import { Disclosure } from '../components/ui/disclosure';
 import { Field } from '../components/ui/field';
 import { Input, SearchInput, Textarea, type InputSize } from '../components/ui/input';
+import { HighlightMatch } from '../components/ui/highlight-match';
 import { Kbd } from '../components/ui/kbd';
+import { ListRow } from '../components/ui/list-row';
 import { Select, type SelectOption } from '../components/ui/listbox';
 import { SegmentedControl, type SegmentedControlSize, type SegmentedOption } from '../components/ui/segmented-control';
 import { NumberInput, Stepper } from '../components/ui/stepper';
@@ -49,6 +51,7 @@ const INPUT: SectionEntry = {
   doc: ['文本输入', '搜索框'],
   Demo: InputDemo,
 };
+const MATCH: SectionEntry = { id: 'match', title: '查找命中', doc: '查找命中', Demo: MatchDemo };
 const LISTBOX: SectionEntry = { id: 'listbox', title: '下拉选择', doc: '下拉选择', Demo: ListboxDemo };
 const FIELD: SectionEntry = { id: 'field', title: '字段', doc: '字段', Demo: FieldDemo };
 const DISCLOSURE: SectionEntry = { id: 'disclosure', title: '折叠行', doc: '折叠行', Demo: DisclosureDemo };
@@ -63,6 +66,7 @@ export const formSections: readonly SectionEntry[] = [
   SEGMENTED,
   TOGGLE_BUTTON,
   INPUT,
+  MATCH,
   LISTBOX,
   FIELD,
   DISCLOSURE,
@@ -144,10 +148,10 @@ function Measured({ read, children }: { read: (root: HTMLElement) => string; chi
 }
 
 // ── 按钮 ──
-const VARIANTS: { id: ButtonVariant; use: string; label: string; Icon: LucideIcon; iconLabel: string; IconOnly: LucideIcon }[] = [
-  { id: 'secondary', use: '中性操作：取消、工具栏和图标按钮、关闭键', label: '新建任务', Icon: Plus, iconLabel: '关闭', IconOnly: X },
-  { id: 'tinted', use: '强调操作：页面或弹窗唯一的主操作', label: '新建任务', Icon: Plus, iconLabel: '搜索', IconOnly: Search },
-  { id: 'danger', use: '删除、停止', label: '删除', Icon: Trash2, iconLabel: '删除', IconOnly: Trash2 },
+const VARIANTS: { id: ButtonVariant; use: string; label: string; Icon: IconComponent; iconLabel: string; IconOnly: IconComponent }[] = [
+  { id: 'secondary', use: '中性操作：取消、工具栏和图标按钮、关闭键', label: '新建任务', Icon: AddIcon, iconLabel: '关闭', IconOnly: CloseIcon },
+  { id: 'tinted', use: '强调操作：页面或弹窗唯一的主操作', label: '新建任务', Icon: AddIcon, iconLabel: '搜索', IconOnly: SearchIcon },
+  { id: 'danger', use: '删除、停止', label: '删除', Icon: DeleteIcon, iconLabel: '删除', IconOnly: DeleteIcon },
 ];
 const SIZES: ButtonSize[] = ['sm', 'md', 'lg'];
 
@@ -229,7 +233,7 @@ function KbdDemo() {
       </Row>
       <Row label="在按钮旁">
         <Button>
-          <Search aria-hidden="true" />
+          <SearchIcon aria-hidden="true" />
           搜索
         </Button>
         <Kbd aria-hidden="true">⌘K</Kbd>
@@ -248,9 +252,9 @@ const FILTERS: SegmentedOption<Filter>[] = [
 ];
 type DiffView = 'split' | 'unified' | 'list';
 const DIFF_VIEWS: SegmentedOption<DiffView>[] = [
-  { value: 'split', label: '并排', icon: <Columns2 aria-hidden="true" /> },
-  { value: 'unified', label: '合并', icon: <Rows3 aria-hidden="true" /> },
-  { value: 'list', label: '列表', icon: <List aria-hidden="true" />, disabled: true },
+  { value: 'split', label: '并排', icon: <ColumnsIcon aria-hidden="true" /> },
+  { value: 'unified', label: '合并', icon: <RowsIcon aria-hidden="true" /> },
+  { value: 'list', label: '列表', icon: <ListIcon aria-hidden="true" />, disabled: true },
 ];
 type DrawerTab = 'changes' | 'files' | 'commits';
 const DRAWER_TABS: { value: DrawerTab; label: string; body: string }[] = [
@@ -306,7 +310,7 @@ function TabsSample({ variant }: { variant: 'tray' | 'underline' }) {
 
 type Branch = 'main' | 'develop' | 'release' | 'hotfix' | 'feature' | 'design' | 'docs';
 const BRANCHES: SegmentedOption<Branch>[] = (['main', 'develop', 'release', 'hotfix', 'feature', 'design', 'docs'] as const).map(
-  (value) => ({ value, label: value, icon: <GitBranch aria-hidden="true" />, title: `切到 ${value}`, 'data-branch': value }),
+  (value) => ({ value, label: value, icon: <BranchIcon aria-hidden="true" />, title: `切到 ${value}`, 'data-branch': value }),
 );
 
 function OverflowSample() {
@@ -359,7 +363,7 @@ function SegmentedDemo() {
 function ToggleSample({ size, label, Icon, initial, iconOnly, disabled }: {
   size: ButtonSize;
   label: string;
-  Icon: LucideIcon;
+  Icon: IconComponent;
   initial: boolean;
   iconOnly?: boolean;
   disabled?: boolean;
@@ -385,19 +389,58 @@ function ToggleButtonDemo() {
     <Section
       entry={TOGGLE_BUTTON}
       source="src/components/ui/toggle-button.tsx"
-      note="外形同 Button secondary；按下（aria-pressed）用 --bg-elevated 底和主文字色，未按下文字用 --text-secondary。每行依次是未按下、按下、仅图标和禁用。"
+      note="外形同 Button secondary；按下（aria-pressed）用中性的 --bg-selected 底和主文字色，未按下文字用 --text-secondary。每行依次是未按下、按下、仅图标和禁用。"
     >
       {SIZES.map((size) => (
         <Row key={size} label={size}>
           <Measured read={readButtonBox}>
-            <ToggleSample size={size} label="自动换行" Icon={WrapText} initial={false} />
+            <ToggleSample size={size} label="自动换行" Icon={WrapTextIcon} initial={false} />
           </Measured>
-          <ToggleSample size={size} label="对比差异" Icon={GitCompare} initial />
-          <ToggleSample size={size} label="粗体" Icon={Bold} initial iconOnly />
-          <ToggleSample size={size} label="斜体" Icon={Italic} initial={false} iconOnly />
-          <ToggleSample size={size} label="自动换行" Icon={WrapText} initial disabled />
+          <ToggleSample size={size} label="对比差异" Icon={CompareIcon} initial />
+          <ToggleSample size={size} label="粗体" Icon={BoldIcon} initial iconOnly />
+          <ToggleSample size={size} label="斜体" Icon={ItalicIcon} initial={false} iconOnly />
+          <ToggleSample size={size} label="自动换行" Icon={WrapTextIcon} initial disabled />
         </Row>
       ))}
+    </Section>
+  );
+}
+
+// ── 查找命中 ──
+const MATCH_ROWS = [
+  { title: '合并到 main', meta: '24h/cli-json' },
+  { title: '查看合并检查', meta: '变更与合并' },
+  { title: '切换到看板', meta: '视图' },
+  { title: 'Merge main into 24h/fix-cursor', meta: 'a3f9c21' },
+];
+
+function MatchDemo() {
+  const [query, setQuery] = useState('合并 main');
+  const [selected, setSelected] = useState(1);
+  return (
+    <Section
+      entry={MATCH}
+      source="src/components/ui/highlight-match.tsx"
+      note="命中处加粗、主文字色，不加底色：选中和悬停是整行底色，焦点是强调色外框，命中只改字形。查找词按空白拆成词，不分大小写，每一处都标。"
+    >
+      <Row label="列表">
+        <div className="flex w-80 flex-col gap-2">
+          <SearchInput value={query} onChange={(event) => setQuery(event.target.value)} placeholder="查找" aria-label="查找命中示例" />
+          <div role="listbox" aria-label="查找结果" className="flex flex-col gap-px">
+            {MATCH_ROWS.map((row, index) => (
+              <ListRow key={row.title} role="option" selected={selected === index} onClick={() => setSelected(index)}>
+                <span className="min-w-0 flex-1 truncate font-normal">
+                  <HighlightMatch text={row.title} query={query} />
+                </span>
+                <span className="shrink-0 font-mono-code text-12 text-[var(--text-faint)]">
+                  <HighlightMatch text={row.meta} query={query} />
+                </span>
+              </ListRow>
+            ))}
+          </div>
+        </div>
+        <Faint>第二行是选中态，文字不随选中加粗，命中照样分得出来；把鼠标移到其他行看悬停；右侧淡色文字里的命中同样提到主文字色</Faint>
+      </Row>
     </Section>
   );
 }
@@ -461,7 +504,7 @@ function InputDemo() {
       ))}
       <Row label="前后插槽">
         <Measured read={readTextControl}>
-          <Input size="lg" leading={<Link2 aria-hidden="true" />} placeholder="仓库地址" aria-label="仓库地址" className="w-56" />
+          <Input size="lg" leading={<LinkIcon aria-hidden="true" />} placeholder="仓库地址" aria-label="仓库地址" className="w-56" />
         </Measured>
         <Input size="lg" leading="https://" defaultValue="github.com/acme/app" aria-label="网址" className="w-64" />
         <Input leading="@" trailing=".local" defaultValue="mac-mini" aria-label="主机名" className="w-48" />
@@ -575,10 +618,10 @@ function LeadingSelectSample() {
   const [workspace, setWorkspace] = useState('24hours');
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Select size="lg" leading={<Flag />} value={priority} onChange={setPriority} options={PRIORITIES} aria-label="优先级" />
-      <Input size="lg" leading={<Tag aria-hidden="true" />} placeholder="标签 (a, b)" aria-label="标签" className="w-32" />
-      <Input size="lg" leading={<GitBranch aria-hidden="true" />} placeholder="分支名（自动）" aria-label="分支名称" className="w-40 font-mono-code" />
-      <Select size="lg" leading={<Folder />} value={workspace} onChange={setWorkspace} options={WORKSPACES} aria-label="目标工作区" />
+      <Select size="lg" leading={<PriorityIcon />} value={priority} onChange={setPriority} options={PRIORITIES} aria-label="优先级" />
+      <Input size="lg" leading={<TagIcon aria-hidden="true" />} placeholder="标签 (a, b)" aria-label="标签" className="w-32" />
+      <Input size="lg" leading={<BranchIcon aria-hidden="true" />} placeholder="分支名（自动）" aria-label="分支名称" className="w-40 font-mono-code" />
+      <Select size="lg" leading={<FolderIcon />} value={workspace} onChange={setWorkspace} options={WORKSPACES} aria-label="目标工作区" />
     </div>
   );
 }
@@ -723,8 +766,8 @@ function DisclosureDemo() {
                   <Input size="lg" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="留空时取描述首行" />
                 </Field>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Select size="lg" leading={<Flag />} value={priority} onChange={setPriority} options={PRIORITIES} aria-label="优先级" />
-                  <Input size="lg" leading={<Tag aria-hidden="true" />} placeholder="标签 (a, b)" aria-label="标签" className="w-32" />
+                  <Select size="lg" leading={<PriorityIcon />} value={priority} onChange={setPriority} options={PRIORITIES} aria-label="优先级" />
+                  <Input size="lg" leading={<TagIcon aria-hidden="true" />} placeholder="标签 (a, b)" aria-label="标签" className="w-32" />
                 </div>
                 <Field label="派发路由" description="交给 Advisor 后进入「待分配」等待分拣。">
                   <RadioGroup>
@@ -796,7 +839,7 @@ function SwitchDemo() {
     <Section
       entry={SWITCH}
       source="src/components/ui/switch.tsx"
-      note="md 用于设置页，sm 用于工具栏；打开时 --accent 实底；点击或空格切换；触屏时点击区放大到 44。"
+      note="md 用于设置页，sm 用于工具栏；打开时轨道用主文字色，不用强调色；点击或空格切换；触屏时点击区放大到 44。"
     >
       {(['md', 'sm'] as const).map((size) => (
         <Row key={size} label={size}>

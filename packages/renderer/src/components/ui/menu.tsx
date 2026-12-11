@@ -12,7 +12,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
-import { Check } from 'lucide-react';
+import { CheckIcon } from './icons';
 import { Kbd } from './kbd';
 import { type PopupAlign, popupPortal, popupPortalTarget, usePopupLayer } from './popup-layer';
 import type { DataAttributes } from './refs';
@@ -279,7 +279,7 @@ interface ItemBaseProps extends DataAttributes {
   /** 选中这一项时执行；菜单会先关上并把焦点还给触发键。 */
   onSelect?: () => void;
   disabled?: boolean;
-  /** 14 的 lucide 图标，放在文字前。 */
+  /** 14 的图标（components/ui/icons.tsx），放在文字前。 */
   icon?: ReactNode;
   title?: string;
   children: ReactNode;
@@ -407,7 +407,7 @@ export function MenuRadioItem({
       <ItemText description={description}>{children}</ItemText>
       {checked && (
         <span className={LEAD}>
-          <Check aria-hidden="true" />
+          <CheckIcon aria-hidden="true" />
         </span>
       )}
     </button>

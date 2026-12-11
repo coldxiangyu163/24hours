@@ -247,13 +247,14 @@ describe('sidebar workspace tree', () => {
     const blocked = item('workspace-row-beta').querySelector('[title="Agent status: Blocked"]')!;
     const waiting = item('workspace-row-gamma').querySelector('[title="Agent status: Waiting Input"]')!;
     const working = item('workspace-row-alpha').querySelector('[title="Agent status: Working"]')!;
-    expect(blocked.classList.contains('rotate-45')).toBe(true);
-    expect(blocked.className).toContain(railCollapsed ? 'size-[8px]' : 'size-[7px]');
-    expect(waiting.classList.contains('rounded-full')).toBe(true);
-    expect(waiting.classList.contains('border-2')).toBe(true);
-    expect(working.classList.contains('rounded-full')).toBe(true);
-    expect(working.classList.contains('border-2')).toBe(false);
-    expect(working.classList.contains('ui-status-dot-pulse')).toBe(true);
+    // 汇总状态用状态图形：形状区分状态，只有工作中会转；头像角标用小号
+    const glyph = (el: Element) => el.querySelector('svg')!;
+    expect(glyph(blocked).getAttribute('data-shape')).toBe('blocked');
+    expect(glyph(blocked).getAttribute('data-size')).toBe(railCollapsed ? 'xs' : 'sm');
+    expect(glyph(waiting).getAttribute('data-shape')).toBe('waiting');
+    expect(glyph(waiting).hasAttribute('data-spin')).toBe(false);
+    expect(glyph(working).getAttribute('data-shape')).toBe('running');
+    expect(glyph(working).hasAttribute('data-spin')).toBe(true);
   });
 
   it('puts aggregate or ready status on workspace avatars in the narrow rail', () => {
@@ -426,15 +427,18 @@ describe('sidebar workspace tree', () => {
     // Right column consistently keeps BOTH status label and duration with unified emerald working hue
     expect(item('live-agent-status-alpha-dev').textContent).toBe('Working');
     expect(item('live-agent-status-alpha-dev').dataset.tone).toBe('ok');
-    expect(item('live-agent-duration-alpha-dev').textContent).toBe('3m');
+    expect(item('live-agent-duration-alpha-dev').textContent).toBe('3m 00s');
     expect(host.querySelector('[data-testid="live-agent-task-alpha-dev"]')).toBeNull();
     expect(host.querySelector('[data-testid="live-agent-detail-alpha-dev"]')).toBeNull();
-    expect(item('live-agent-alpha-dev').title).toContain('Working · 3m');
+    // 时长每秒在变：名称和悬停提示只写状态，读屏经 aria-describedby 读行里每秒更新的时长
+    expect(item('live-agent-alpha-dev').title).toContain('(Working)');
+    expect(item('live-agent-alpha-dev').title).not.toContain('3m 00s');
+    expect(item('live-agent-alpha-dev').getAttribute('aria-describedby')).toBe(item('live-agent-duration-alpha-dev').id);
     expect(item('live-agent-alpha-dev').title).toContain('#52 Pane controls and live state');
 
     // Background Review A omits duplicate #52 while keeping waiting_input + 2m, exclusive statusDetail, and full tooltip
     expect(item('live-agent-status-alpha-rev').textContent).toBe('Waiting Input');
-    expect(item('live-agent-duration-alpha-rev').textContent).toBe('2m');
+    expect(item('live-agent-duration-alpha-rev').textContent).toBe('2m 00s');
     expect(host.querySelector('[data-testid="live-agent-task-alpha-rev"]')).toBeNull();
     expect(item('live-agent-detail-alpha-rev').textContent).toBe('Confirm R1 findings before approving');
     expect(item('live-agent-alpha-rev').title).toContain('#52 Pane controls and live state');
@@ -1194,7 +1198,7 @@ describe('sidebar workspace tree', () => {
       expect(btn.firstElementChild?.classList.contains('gap-2')).toBe(true);
       const icon = btn.querySelector('svg');
       expect(icon?.getAttribute('class')).toContain('size-[15px]');
-      expect(icon?.getAttribute('stroke-width')).toBe('1.6');
+      expect(icon?.getAttribute('stroke-width')).toBeNull();
     }
 
     // Frameless quiet patrol count & soft frameless amber alerts pill
@@ -1234,7 +1238,7 @@ describe('sidebar workspace tree', () => {
     // 只放图标、按内容宽，触屏时点击区放到 44 见方
     expect(themeToggle.classList.contains('pointer-coarse:min-w-11')).toBe(true);
     expect(themeToggle.querySelector('svg')?.getAttribute('class')).toContain('size-[15px]');
-    expect(themeToggle.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.6');
+    expect(themeToggle.querySelector('svg')?.getAttribute('stroke-width')).toBeNull();
 
     // Unhealthy/reconnecting daemon reveals optional concentric beacon below Settings row
     act(() => useAppStore.setState({ wsStatus: 'reconnecting', activeView: 'settings', settingsTab: 'general' }));
@@ -1329,9 +1333,9 @@ describe('sidebar workspace tree', () => {
       navigate();
     });
 
-    // 1. Working is the ok tone in PANE_STATUS_META (emerald via --ok-*, never the accent hue) and its dot breathes
+    // 1. Working is the ok tone in PANE_STATUS_META (emerald via --ok-*, never the accent hue) and its glyph spins
     expect(PANE_STATUS_META.working.tone).toBe('ok');
-    expect(PANE_STATUS_META.working.pulse).toBe(true);
+    expect(PANE_STATUS_META.working.spin).toBe(true);
 
     // 2. Attachment repro: 4 panes bound to #75 (Dev idle + Advisor/Review A/Review B working)
     useAppStore.setState({
@@ -1378,10 +1382,11 @@ describe('sidebar workspace tree', () => {
       expect(statusEl.textContent).toBe('工作中');
       expect(statusEl.dataset.tone).toBe('ok');
       expect(statusEl.className).not.toContain('accent-fg');
-      // 状态点是 StatusDot：tone 取 PANE_STATUS_META，运行中带呼吸动画
-      const dot = item(`live-agent-${workingId}`).querySelector<HTMLElement>('[data-tone][aria-hidden="true"]');
-      expect(dot?.dataset.tone).toBe('ok');
-      expect(dot?.dataset.pulse).toBe('true');
+      // 状态是 StatusGlyph：形状与 tone 取 PANE_STATUS_META，工作中在转
+      const glyph = item(`live-agent-${workingId}`).querySelector('svg[data-shape]');
+      expect(glyph?.getAttribute('data-tone')).toBe('ok');
+      expect(glyph?.getAttribute('data-shape')).toBe('running');
+      expect(glyph?.hasAttribute('data-spin')).toBe(true);
     }
     expect(item('live-agent-status-p-dev').textContent).toBe('空闲');
     expect(item('live-agent-status-p-dev').className).toContain('text-[var(--text-faint)]');

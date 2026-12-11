@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, type KeyboardEvent } from 'react';
-import { AlertTriangle, CheckCircle2, ListChecks, LoaderCircle, RotateCcw, Send, Trash2 } from 'lucide-react';
+import {
+  ChecklistIcon,
+  DeleteIcon,
+  LoadingIcon,
+  RetryIcon,
+  SendIcon,
+  SuccessIcon,
+  WarningIcon,
+} from '../ui/icons';
 import type { PaneConfig, Task, TaskAttachment, TaskPriority, WorkspaceConfig } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -455,7 +463,7 @@ export function BatchTaskChecklistView({
             data-testid="batch-task-count"
             className="flex items-center gap-1.5 text-13 font-medium tabular-nums text-[var(--text-primary)]"
           >
-            <ListChecks className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+            <ChecklistIcon className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
             <span>{t('board.batchCreate.countLabel', { count: totalCount })}</span>
           </p>
 
@@ -562,7 +570,7 @@ export function BatchTaskChecklistView({
                       )}
                       {row.status === 'created' && (
                         <Badge tone="ok" data-testid={`batch-task-row-status-${index}`}>
-                          <CheckCircle2 aria-hidden="true" />
+                          <SuccessIcon aria-hidden="true" />
                           <span>
                             {typeof row.createdTask?.seq === 'number'
                               ? t('board.batchCreate.status.createdSeq', { seq: row.createdTask.seq })
@@ -572,7 +580,7 @@ export function BatchTaskChecklistView({
                       )}
                       {row.status === 'failed' && (
                         <Badge tone="danger" data-testid={`batch-task-row-status-${index}`}>
-                          <AlertTriangle aria-hidden="true" />
+                          <WarningIcon aria-hidden="true" />
                           <span>{t('board.batchCreate.status.failed')}</span>
                         </Badge>
                       )}
@@ -589,7 +597,7 @@ export function BatchTaskChecklistView({
                             onChangeRows((prev) => prev.filter((item) => item.id !== row.id));
                           }}
                         >
-                          <Trash2 aria-hidden="true" />
+                          <DeleteIcon aria-hidden="true" />
                         </Button>
                       )}
                     </div>
@@ -604,13 +612,17 @@ export function BatchTaskChecklistView({
                       </p>
                     )}
                     {row.status === 'created' && row.handoffError && (
-                      <p className="mt-1 text-12 [overflow-wrap:anywhere] text-[var(--warn-fg)]">
-                        {t('board.batchCreate.handoffWarning')} ({row.handoffError})
+                      <p className="mt-1 flex items-start gap-1 text-12 [overflow-wrap:anywhere] text-[var(--text-secondary)]">
+                        <WarningIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0 text-[var(--warn-fg)]" />
+                        <span>
+                          {t('board.batchCreate.handoffWarning')} ({row.handoffError})
+                        </span>
                       </p>
                     )}
                     {row.status === 'created' && row.warning && (
-                      <p data-testid={`batch-task-row-warning-${index}`} className="mt-1 text-12 [overflow-wrap:anywhere] text-[var(--warn-fg)]">
-                        {row.warning}
+                      <p data-testid={`batch-task-row-warning-${index}`} className="mt-1 flex items-start gap-1 text-12 [overflow-wrap:anywhere] text-[var(--text-secondary)]">
+                        <WarningIcon aria-hidden="true" className="mt-0.5 size-3 shrink-0 text-[var(--warn-fg)]" />
+                        <span>{row.warning}</span>
                       </p>
                     )}
                   </div>
@@ -666,9 +678,9 @@ export function BatchTaskChecklistView({
             onClick={() => void runRows(new Set(['failed']))}
           >
             {submitting || uploadingAttachments ? (
-              <LoaderCircle className="animate-spin" aria-hidden="true" />
+              <LoadingIcon className="animate-spin" aria-hidden="true" />
             ) : (
-              <RotateCcw aria-hidden="true" />
+              <RetryIcon aria-hidden="true" />
             )}
             <span>
               {submitting
@@ -712,9 +724,9 @@ export function BatchTaskChecklistView({
               onClick={() => void runRows(new Set(['pending']))}
             >
               {submitting || uploadingAttachments ? (
-                <LoaderCircle className="animate-spin" aria-hidden="true" />
+                <LoadingIcon className="animate-spin" aria-hidden="true" />
               ) : routePane ? (
-                <Send aria-hidden="true" />
+                <SendIcon aria-hidden="true" />
               ) : null}
               <span>
                 {submitting

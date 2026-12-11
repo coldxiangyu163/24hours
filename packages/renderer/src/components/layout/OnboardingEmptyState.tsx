@@ -1,4 +1,4 @@
-import { FolderSync } from 'lucide-react';
+import { FolderSyncIcon } from '../ui/icons';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { BrandIcon } from '../common/BrandIcon';
@@ -29,7 +29,7 @@ export function WorkspaceLanding() {
     return (
       <EmptyState
         kind={error ? 'error' : 'empty'}
-        icon={<FolderSync />}
+        icon={<FolderSyncIcon />}
         role="alert"
         className="m-auto w-full max-w-sm px-6"
         title={t('workspaceLoad.title')}

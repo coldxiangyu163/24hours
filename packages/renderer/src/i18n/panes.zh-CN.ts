@@ -125,7 +125,6 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.changes.tabTaskGate': '本地合并',
   'panes.changes.refreshTitle': '刷新 Git 变更',
   'panes.changes.closeTitle': '关闭伴读栏',
-  'panes.changes.resizeHandleTitle': '拖动调整伴读栏宽度 · 双击重置',
   'panes.changes.loading': '正在检查工作区变更…',
   'panes.changes.loadError': '无法加载 Git 变更。',
   'panes.changes.cleanTitle': '工作区干净',

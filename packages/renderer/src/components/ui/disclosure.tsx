@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDownIcon } from './icons';
 import { CountBadge } from './badge';
 
 // 折叠行：表单、弹窗里收起次要选项的那一行，规则见 docs/design-system.md「折叠行」。
@@ -55,7 +55,7 @@ export function Disclosure({
         <span className="flex shrink-0 items-center gap-1 text-12 font-medium text-[var(--text-secondary)]">
           <span>{label}</span>
           {count > 0 && <CountBadge data-testid={suffix(testId, 'badge')} count={count} />}
-          <ChevronDown
+          <ChevronDownIcon
             aria-hidden="true"
             className={`size-3.5 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
               open ? 'rotate-180' : ''

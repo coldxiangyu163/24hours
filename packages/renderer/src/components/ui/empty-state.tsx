@@ -1,5 +1,5 @@
 import type { ComponentPropsWithRef, ReactNode } from 'react';
-import { CircleAlert, Inbox, SearchX } from 'lucide-react';
+import { AlertIcon, InboxIcon, SearchEmptyIcon } from './icons';
 
 // 空状态的唯一来源，规则见 docs/design-system.md「空状态」。
 // 按原因分三类：空集合给创建入口，无结果给清除筛选，失败给重试和原因；操作放 action，用 Button secondary md。
@@ -7,9 +7,9 @@ import { CircleAlert, Inbox, SearchX } from 'lucide-react';
 export type EmptyStateKind = 'empty' | 'no-results' | 'error';
 
 const ICON: Record<EmptyStateKind, ReactNode> = {
-  empty: <Inbox />,
-  'no-results': <SearchX />,
-  error: <CircleAlert />,
+  empty: <InboxIcon />,
+  'no-results': <SearchEmptyIcon />,
+  error: <AlertIcon />,
 };
 
 // 失败是真实状态，图标用 danger 文字色；其余用说明色
