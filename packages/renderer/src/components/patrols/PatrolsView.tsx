@@ -24,6 +24,7 @@ import { apiClient } from '../../api/client';
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import type { AppState } from '../../store/types';
+import { parseExternalPrEntries } from '../../utils/externalPr';
 import {
   formatDurationMs,
   formatInterval,
@@ -32,6 +33,7 @@ import {
   getPatrolOutcomeMeta,
 } from '../../utils/format';
 import { CopyButton } from '../common/CopyButton';
+import { ExternalPrReviewActions } from '../common/ExternalPrReviewActions';
 import { ModalShell } from '../common/ModalShell';
 import { hasExternalBlockingModal } from '../common/overlayStack';
 import { Switch } from '../common/Switch';
@@ -1016,6 +1018,7 @@ function WorkspacePatrols({
                       const triggeredTask = run.triggeredTaskId
                         ? taskById.get(run.triggeredTaskId)
                         : undefined;
+                      const prEntries = parseExternalPrEntries(run.outputSnippet);
 
                       return (
                         <tr
@@ -1044,6 +1047,16 @@ function WorkspacePatrols({
                                 </span>
                               )}
                             </div>
+                            {prEntries.length > 0 && (
+                              <div className="mt-1 whitespace-normal">
+                                <ExternalPrReviewActions
+                                  workspaceId={activeWorkspace.id}
+                                  entries={prEntries}
+                                  observedAt={runTimestamp}
+                                  tasks={tasks}
+                                />
+                              </div>
+                            )}
                           </td>
                           <td className="px-2 py-2.5 @[34rem]:whitespace-nowrap @[34rem]:px-3.5 @[34rem]:py-2">
                             {/* Unified outcome pill + readable dedup indicator (SHA-256 hash lives in Inspector) */}
@@ -1307,6 +1320,7 @@ function WorkspacePatrols({
             ? taskById.get(selectedRun.triggeredTaskId)
             : undefined;
           const isRerunning = pendingActions.has(`run:${selectedRun.patrolId}`);
+          const prEntries = parseExternalPrEntries(selectedRun.outputSnippet);
           const isDedupMatch = dedupMatchedRunIds.has(selectedRun.id);
           const skipped = outcome === 'skipped';
           const reasonLabel = t(skipped ? 'patrols.inspector.skipReason' : 'patrols.inspector.errorLabel');
@@ -1511,6 +1525,15 @@ function WorkspacePatrols({
                         )}
                         {selectedRun.triggeredHandoffId && !inspectorTargetPane && (
                           <span className="text-[0.6875rem] text-[var(--text-muted)]">{t('patrols.runs.wakeTargetUnavailable')}</span>
+                        )}
+                        {prEntries.length > 0 && (
+                          <ExternalPrReviewActions
+                            workspaceId={activeWorkspace.id}
+                            entries={prEntries}
+                            observedAt={selectedRun.finishedAt || selectedRun.startedAt}
+                            tasks={tasks}
+                            onOpen={() => setSelectedRun(null)}
+                          />
                         )}
                         <CopyButton
                           text={combinedCopyText}

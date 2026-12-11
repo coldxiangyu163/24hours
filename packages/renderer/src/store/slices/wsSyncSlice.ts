@@ -1,3 +1,4 @@
+import { isLocalTaskReadyForMerge } from '@24hours/shared';
 import { translate } from '../../i18n/translate';
 import {
   DESKTOP_NOTIFY_ALERT_KINDS,
@@ -486,9 +487,7 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
                         ...existing,
                         openTaskCount: nextTasks.filter((t) => !t.archived && t.status !== 'done')
                           .length,
-                        readyTaskCount: nextTasks.filter(
-                          (t) => !t.archived && t.status === 'ready',
-                        ).length,
+                        readyTaskCount: nextTasks.filter(isLocalTaskReadyForMerge).length,
                         tasks: toWorkspaceTaskSummaries(nextTasks, state.panes),
                       },
                     },
@@ -524,9 +523,7 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
                         ...existing,
                         openTaskCount: nextTasks.filter((t) => !t.archived && t.status !== 'done')
                           .length,
-                        readyTaskCount: nextTasks.filter(
-                          (t) => !t.archived && t.status === 'ready',
-                        ).length,
+                        readyTaskCount: nextTasks.filter(isLocalTaskReadyForMerge).length,
                         tasks: toWorkspaceTaskSummaries(nextTasks, state.panes),
                       },
                     },
@@ -535,9 +532,8 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
             };
           });
           if (
-            updated.status === 'ready' &&
-            !updated.archived &&
-            !(prevTask?.status === 'ready' && !prevTask.archived)
+            isLocalTaskReadyForMerge(updated) &&
+            !(prevTask && isLocalTaskReadyForMerge(prevTask))
           ) {
             const locale = get().locale;
             const prefix = typeof updated.seq === 'number' ? `#${updated.seq} ` : '';

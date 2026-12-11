@@ -1,4 +1,6 @@
 import {
+  isExternalPrTask,
+  isLocalTaskReadyForMerge,
   shouldEscalateReview,
   type PaneRuntimeState,
   type PatrolRun,
@@ -25,7 +27,7 @@ export interface MorningBriefingStats {
  * Approved Ready-to-Merge or Done tasks are never flagged as escalated.
  */
 export function isTaskEscalated(task: TaskWithOptionalEscalation): boolean {
-  if (task.status === 'ready' || task.status === 'done') return false;
+  if (task.status === 'ready' || task.status === 'done' || isExternalPrTask(task)) return false;
   if (task.escalatedToAdvisor === true) return true;
   if (task.metadata?.escalatedToAdvisor === true) return true;
   if (task.lastReviewVerdict?.decision === 'escalated') return true;
@@ -53,7 +55,7 @@ export function computeMorningBriefingStats(
 
   for (const task of tasks) {
     if (task.archived) continue;
-    if (task.status === 'ready') {
+    if (isLocalTaskReadyForMerge(task)) {
       readyTasks.push(task);
     }
     if (task.status !== 'done' && isTaskEscalated(task)) {

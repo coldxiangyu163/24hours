@@ -341,6 +341,10 @@ export class DaemonStore {
     return tasksHandoffs.findTaskByFingerprint(this.ctx, workspaceId, fingerprint);
   }
 
+  findExternalPrTask(workspaceId: string, repo: string, number: number): Task | undefined {
+    return tasksHandoffs.findExternalPrTask(this.ctx, workspaceId, repo, number);
+  }
+
   createTask(workspaceId: string, req: CreateTaskRequest, actor = 'user'): Task | undefined {
     return tasksHandoffs.createTask(this.ctx, workspaceId, req, actor);
   }

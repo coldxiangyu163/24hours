@@ -19,6 +19,7 @@ import type {
   PatrolRun,
   PatrolStats24h,
   RecordReviewRequest,
+  ScheduleExternalPrReviewRequest,
   SendPaneMessageRequest,
   ShortcutBinding,
   ShortcutOverrides,
@@ -301,6 +302,7 @@ export interface AppState {
   setSelectedTaskId: (taskId: string | null) => void;
   openBoardWithFilters: (filters: { source?: BoardSourceFilter; status?: BoardStatusFilter }) => void;
   consumeBoardFilterPreset: (seq: number) => void;
+  scheduleExternalPrReview: (workspaceId: string, payload: ScheduleExternalPrReviewRequest) => Promise<Task | null>;
   loadMoreHandoffs: (pageSize?: number) => Promise<{ loaded: number; hasMore: boolean }>;
   setNewWorkspaceModalOpen: (open: boolean) => void;
   openAddMachineModal: (machine?: MachineProfile | null) => void;

@@ -11,6 +11,7 @@ import {
   ClipboardCheck,
   Compass,
   GitMerge,
+  GitPullRequest,
   Loader2,
   Paperclip,
   Radar,
@@ -21,6 +22,8 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_REVIEW_MODE,
+  getTaskExternalPr,
+  isExternalPrTask,
   type MergePreview,
   type PaneConfig,
   type PaneRole,
@@ -88,16 +91,18 @@ type InlineMergePhase =
  * explicit `assignedPaneId` first, then a role-appropriate fallback by task stage.
  */
 export function resolveTaskTargetPane(
-  task: Pick<Task, 'assignedPaneId' | 'status'>,
+  task: Pick<Task, 'assignedPaneId' | 'status' | 'metadata'>,
   panes: readonly PaneConfig[],
 ): PaneConfig | null {
   if (panes.length === 0) return null;
+  const externalPr = isExternalPrTask(task);
   if (task.assignedPaneId) {
     const direct = panes.find((p) => p.id === task.assignedPaneId);
-    if (direct) return direct;
+    if (direct && (!externalPr || direct.role === 'review' || direct.role === 'advisor')) return direct;
   }
 
   const findRole = (role: PaneRole) => panes.find((p) => p.role === role) ?? null;
+  if (externalPr) return findRole('advisor') ?? findRole('review');
 
   switch (task.status) {
     case 'inbox':
@@ -506,6 +511,7 @@ export const TaskCard = memo(function TaskCard({
 }: TaskCardProps) {
   const { locale, t } = useI18n();
   const [mergePhase, setMergePhase] = useState<InlineMergePhase>({ kind: 'idle' });
+  const externalPr = getTaskExternalPr(task);
   const actionsMenu = taskActions && <TaskActionsMenu task={task} {...taskActions} />;
 
   const assignedPane = task.assignedPaneId
@@ -658,11 +664,11 @@ export const TaskCard = memo(function TaskCard({
     }
   };
 
-  const showQuickDispatch = task.status === 'inbox' && Boolean(onQuickDispatch);
-  const showQuickReview = task.status === 'active' && Boolean(onQuickReview);
-  const showQuickAdvisor = isReview && escalated && hasAdvisorPane && Boolean(onQuickAdvisor);
-  const showQuickVerdict = isReview && !showQuickAdvisor && Boolean(onQuickVerdict);
-  const showQuickMerge = isReady && Boolean(onOpenMergeGate);
+  const showQuickDispatch = !externalPr && task.status === 'inbox' && Boolean(onQuickDispatch);
+  const showQuickReview = !externalPr && task.status === 'active' && Boolean(onQuickReview);
+  const showQuickAdvisor = !externalPr && isReview && escalated && hasAdvisorPane && Boolean(onQuickAdvisor);
+  const showQuickVerdict = !externalPr && isReview && !showQuickAdvisor && Boolean(onQuickVerdict);
+  const showQuickMerge = !externalPr && isReady && Boolean(onOpenMergeGate);
 
   const showVerdictChip =
     !escalated && Boolean(verdictSummary) && (isReview || isReady || task.reviewRound > 0);
@@ -772,7 +778,12 @@ export const TaskCard = memo(function TaskCard({
             </span>
           )}
           <PriorityIndicator priority={task.priority} locale={locale} t={t} />
-          <TaskPrBadge task={task} testId={`task-pr-badge-${task.id}`} compact />
+          {externalPr ? (
+            <span className="inline-flex min-w-0 items-center gap-1 text-[0.625rem] text-[var(--text-muted)]">
+              <GitPullRequest className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">{externalPr.repo}#{externalPr.number}</span>
+            </span>
+          ) : <TaskPrBadge task={task} testId={`task-pr-badge-${task.id}`} compact />}
         </div>
 
         <div className="relative ml-auto flex shrink-0 items-center justify-end gap-1">

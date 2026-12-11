@@ -20,6 +20,7 @@ export type BoardSlice = Pick<
   | 'setSelectedTaskId'
   | 'openBoardWithFilters'
   | 'consumeBoardFilterPreset'
+  | 'scheduleExternalPrReview'
   | 'loadMoreHandoffs'
   | 'createTask'
   | 'updateTask'
@@ -134,6 +135,41 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       get().pushToast({
         title: translate(get().locale, 'toast.task.createFailed'),
         description: getErrorMessage(err),
+        tone: 'error',
+      });
+      return null;
+    }
+  },
+
+  scheduleExternalPrReview: async (workspaceId, payload) => {
+    try {
+      const { task, handoff } = await apiClient.scheduleExternalPrReview(workspaceId, payload);
+      if (isDisplayedWorkspace(get(), workspaceId)) {
+        set((state) => {
+          const current = state.tasks.find((item) => item.id === task.id);
+          const handoffPatch = handoff && !state.handoffs.some((item) => item.id === handoff.id)
+            ? upsertHandoffState(state, handoff, { isKnownNew: true }) : {};
+          if (current && current.updatedAt > task.updatedAt) return handoffPatch;
+          return { ...handoffPatch, tasks: [task, ...state.tasks.filter((item) => item.id !== task.id)] };
+        });
+      } else {
+        void get().refreshWorkspaceSummaries();
+      }
+      if (handoff?.deliveryStatus === 'failed') {
+        const { locale, pushToast } = get();
+        pushToast({
+          title: translate(locale, 'board.externalPr.advisorDeliveryFailed'),
+          description: translate(locale, 'board.externalPr.advisorDeliveryRetry'),
+          tone: 'warning',
+        });
+        return null;
+      }
+      return task;
+    } catch (err) {
+      get().pushToast({
+        title: translate(get().locale, 'board.externalPr.scheduleFailed'),
+        description: err instanceof ApiClientError && err.code === 'EXTERNAL_PR_REVIEW_TEAM_REQUIRED'
+          ? translate(get().locale, 'board.externalPr.teamRequired') : getErrorMessage(err),
         tone: 'error',
       });
       return null;

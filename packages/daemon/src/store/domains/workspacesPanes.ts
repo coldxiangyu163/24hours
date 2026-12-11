@@ -12,6 +12,7 @@ import {
   DEFAULT_STALL_TIMEOUT_MS,
   getSquadTemplate,
   isAgentLanguage,
+  isLocalTaskReadyForMerge,
   isMergeAuthority,
   isReviewMode,
   isTaskStatus,
@@ -57,6 +58,7 @@ import {
   mapPatrol,
   mapWorkspace,
   nextWorkspaceUpdatedAt,
+  parseJson,
   resolveNullableString,
   sanitizeWorktreeSetupCommand,
   toBool,
@@ -92,7 +94,8 @@ export function listAllWorkspaceTaskSummaries(
   ctx: StoreContext,
 ): Map<string, LightweightTaskSummaryRow[]> {
   const rows = ctx.stmt(
-    `SELECT id, workspace_id, seq, title, status, priority, assigned_pane_id, archived
+    `SELECT id, workspace_id, seq, title, status, priority, assigned_pane_id, archived,
+       CASE WHEN status = 'ready' THEN metadata_json END AS ready_metadata_json
      FROM tasks
      WHERE archived = 0
      ORDER BY updated_at DESC`,
@@ -101,15 +104,18 @@ export function listAllWorkspaceTaskSummaries(
   for (const row of rows) {
     const wsId = String(row.workspace_id);
     const statusRaw = String(row.status);
+    const status = isTaskStatus(statusRaw) ? statusRaw : 'inbox';
+    const archived = toBool(row.archived);
     const item: LightweightTaskSummaryRow = {
       id: String(row.id),
       workspaceId: wsId,
       ...(asOptionalNumber(row.seq) !== undefined ? { seq: asOptionalNumber(row.seq) } : {}),
       title: String(row.title),
-      status: isTaskStatus(statusRaw) ? statusRaw : 'inbox',
+      status,
       priority: String(row.priority) as TaskPriority,
       assignedPaneId: asOptionalString(row.assigned_pane_id),
-      archived: toBool(row.archived),
+      archived,
+      readyForMerge: isLocalTaskReadyForMerge({ status, archived, metadata: parseJson(row.ready_metadata_json, undefined) }),
     };
     let list = byWs.get(wsId);
     if (!list) {

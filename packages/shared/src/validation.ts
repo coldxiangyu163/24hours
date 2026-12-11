@@ -45,6 +45,7 @@ import {
   WEBHOOK_TEMPLATES,
   type DeliveryBlockedErrorCode,
 } from './constants.js';
+import { normalizeExternalPrHeadSha, parseExternalPrUrl, type ExternalPrRef } from './externalPr.js';
 import { normalizeCustomMergeCommitMessage } from './mergeCommitMessage.js';
 import {
   INSTALL_TARGETS,
@@ -1110,6 +1111,44 @@ export function validateUpdateTaskRequest(input: unknown): ValidationResult<Upda
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as UpdateTaskRequest };
+}
+
+export function validateScheduleExternalPrReviewRequest(input: unknown): ValidationResult<ExternalPrRef> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const identity = parseExternalPrUrl(input.url);
+  if (!identity) {
+    return { ok: false, errors: ['url must be a standard https://github.com/<owner>/<repo>/pull/<number> link.'] };
+  }
+  const headSha = normalizeExternalPrHeadSha(input.headSha);
+  if (input.headSha !== undefined && !headSha) {
+    return { ok: false, errors: ['headSha must contain 7 to 40 hexadecimal characters.'] };
+  }
+  const { title, author, draft, observedAt } = input;
+  if (observedAt !== undefined && (
+    typeof observedAt !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(observedAt) ||
+    !Number.isFinite(Date.parse(observedAt))
+  )) {
+    return { ok: false, errors: ['observedAt must be a valid ISO timestamp with a time zone.'] };
+  }
+  if (title !== undefined && (typeof title !== 'string' || title.length > MAX_PR_TITLE_LENGTH)) {
+    return { ok: false, errors: [`title must be a string of at most ${MAX_PR_TITLE_LENGTH} characters.`] };
+  }
+  if (author !== undefined && (typeof author !== 'string' || author.length > MAX_PR_TITLE_LENGTH)) {
+    return { ok: false, errors: [`author must be a string of at most ${MAX_PR_TITLE_LENGTH} characters.`] };
+  }
+  if (draft !== undefined && typeof draft !== 'boolean') {
+    return { ok: false, errors: ['draft must be a boolean.'] };
+  }
+  const data: ExternalPrRef = { ...identity };
+  if (headSha) data.headSha = headSha;
+  if (observedAt !== undefined) data.observedAt = observedAt;
+  if (title?.trim()) data.title = title.trim();
+  if (author?.trim()) data.author = author.trim();
+  if (draft !== undefined) data.draft = draft;
+  return { ok: true, data };
 }
 
 export function validateTransferTaskRequest(input: unknown): ValidationResult<TransferTaskRequest> {

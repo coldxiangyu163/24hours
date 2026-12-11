@@ -1,5 +1,6 @@
 import {
   DEFAULT_DIGEST_SINCE_HOURS,
+  isLocalTaskReadyForMerge,
   type DigestAlertItem,
   type DigestMergedTaskItem,
   type DigestReadyTaskItem,
@@ -168,7 +169,7 @@ export function buildWorkspaceDigest(
 
   // 2. Current non-archived tasks awaiting human Merge Gate (`ready`)
   const readyTasks: DigestReadyTaskItem[] = allTasks
-    .filter((task) => !task.archived && task.status === 'ready')
+    .filter(isLocalTaskReadyForMerge)
     .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))
     .map((task) => ({
       id: task.id,

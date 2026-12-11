@@ -28,6 +28,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import {
+  isExternalPrTask,
   shouldEscalateReview,
   type Alert,
   type Task,
@@ -114,6 +115,9 @@ const PRIORITY_FILTER_OPTIONS: Array<{
 ];
 
 type BoardViewMode = 'board' | 'archive';
+
+const TASK_SCOPES = ['development', 'external', 'all'] as const;
+type TaskScope = (typeof TASK_SCOPES)[number];
 
 const STATUS_FILTER_OPTIONS: Array<{ id: BoardStatusFilter }> = [
   { id: 'all' },
@@ -316,6 +320,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     setTaskActionDialog(null);
     setAckingPatrols(false);
     setViewMode('board');
+    setTaskScope('development');
     setArchiveStatusFilter('all');
     setFilterOpen(false);
     setSearch('');
@@ -329,6 +334,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   }, [boardSession]);
 
   const [viewMode, setViewMode] = useState<BoardViewMode>('board');
+  const [taskScope, setTaskScope] = useState<TaskScope>('development');
   const [archiveStatusFilter, setArchiveStatusFilter] = useState<ArchiveStatusFilter>('all');
   const [filterOpen, setFilterOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -345,6 +351,33 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const [assigneeFilter, setAssigneeFilter] = useState<'all' | 'unassigned' | string>('all');
   const [sourceFilter, setSourceFilter] = useState<BoardSourceFilter>('all');
   const [statusFilter, setStatusFilter] = useState<BoardStatusFilter>('all');
+
+  const selectedTask = tasks.find((item) => item.id === selectedTaskId && item.workspaceId === boardWorkspaceId);
+  const selectedScope = selectedTask ? (isExternalPrTask(selectedTask) ? 'external' : 'development') : undefined;
+  const selectedInArchive = selectedTask?.archived || selectedTask?.status === 'done';
+  useLayoutEffect(() => {
+    if (!selectedScope) return;
+    setTaskScope((current) => current === 'all' ? current : selectedScope);
+    if (selectedScope !== 'external') return;
+    setViewMode(selectedInArchive ? 'archive' : 'board');
+    setSearch('');
+    setPriorityFilter('all');
+    setAssigneeFilter('all');
+    setSourceFilter('all');
+    setStatusFilter('all');
+    setArchiveStatusFilter('all');
+  }, [selectedTask?.id, selectedScope, selectedInArchive]);
+
+  const { scopedTasks, openExternalPrCount } = useMemo(() => {
+    const visible: Task[] = taskScope === 'all' ? tasks : [];
+    let count = 0;
+    for (const task of tasks) {
+      const external = isExternalPrTask(task);
+      if (external && !task.archived && task.status !== 'done') count += 1;
+      if (taskScope !== 'all' && (taskScope === 'external') === external) visible.push(task);
+    }
+    return { scopedTasks: visible, openExternalPrCount: count };
+  }, [tasks, taskScope]);
 
   useLayoutEffect(() => {
     if (!boardFilterPreset || !boardWorkspaceId) return;
@@ -364,6 +397,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       setArchiveStatusFilter('all');
     }
     if (boardFilterPreset.source === 'patrol') {
+      setTaskScope('development');
       setPatrolExpanded(true);
     }
     consumeBoardFilterPreset(boardFilterPreset.seq);
@@ -481,8 +515,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     [panes, activeWorkspace],
   );
   const boardAttention = useMemo(
-    () => computeMorningBriefingStats(tasks, orderedPanes, recentPatrolRuns),
-    [tasks, orderedPanes, recentPatrolRuns],
+    () => computeMorningBriefingStats(scopedTasks, orderedPanes, recentPatrolRuns),
+    [scopedTasks, orderedPanes, recentPatrolRuns],
   );
   const workspacePanesSorted = useMemo(
     () => (activeWorkspace ? [...activeWorkspace.panes].sort((a, b) => a.order - b.order) : []),
@@ -505,7 +539,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
   const indexedTasks = useMemo(
     () =>
-      tasks.map((task) => {
+      scopedTasks.map((task) => {
         const seqToken = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
         return {
           task,
@@ -514,7 +548,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             `${task.id} ${seqToken} ${task.title} ${task.conclusion ?? ''} ${task.mergedSha ?? ''} ${task.reviewedSha ?? ''} ${task.description} ${task.labels.join(' ')} ${task.branchName ?? ''}`.toLowerCase(),
         };
       }),
-    [tasks],
+    [scopedTasks],
   );
 
   const {
@@ -736,10 +770,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       setArchiveStatusFilter(nextArchiveStatus);
     }
   };
-
-  const selectedTask = tasks.find((item) =>
-    item.id === selectedTaskId && item.workspaceId === boardWorkspaceId,
-  );
 
   // Avoid double red banners & conflicting counts: hide toolbar escalated chip while unread
   // escalation banner is visible; keep it quietly as fallback once all escalation alerts are acked.
@@ -976,6 +1006,38 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               </span>
             )}
           </button>
+        </div>
+
+        <div
+          role="group"
+          aria-label={t('board.scope.label')}
+          className="inline-flex min-w-0 shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 p-0.5"
+        >
+          {TASK_SCOPES.map((scope) => (
+            <button
+              key={scope}
+              type="button"
+              aria-pressed={scope === taskScope}
+              data-testid={`board-scope-${scope}`}
+              onClick={() => setTaskScope(scope)}
+              className={`focus-ring inline-flex h-6 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm border px-2 text-[0.71875rem] font-medium transition ${
+                scope === taskScope
+                  ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs dark:border-[var(--border-default)] dark:bg-[var(--bg-elevated)] forced-colors:border-[Highlight]'
+                  : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {t(`board.scope.${scope}`)}
+              {scope === 'external' && openExternalPrCount > 0 && (
+                <span
+                  aria-label={t('board.scope.openPrCount', { count: openExternalPrCount })}
+                  data-testid="board-open-external-pr-count"
+                  className="rounded-full bg-[var(--accent-soft)] px-1 tabular-nums text-[0.625rem] leading-4 text-[var(--accent-fg)]"
+                >
+                  {openExternalPrCount}
+                </span>
+              )}
+            </button>
+          ))}
         </div>
 
         {/* Compact Filter & Search Popover (Board mode only; Archive view renders its own inline toolbar) */}
@@ -1453,7 +1515,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       {viewMode === 'archive' ? (
         <BoardArchiveView
           workspaceId={activeWorkspace.id}
-          tasks={tasks}
+          tasks={scopedTasks}
           nowMs={nowMs}
           selectedTaskId={selectedTaskId}
           search={search}
@@ -1497,8 +1559,9 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         >
         {ACTIVE_COLUMNS.map((col, colIndex) => {
           const ColIcon = col.icon;
-          const colTitle = getTaskStatusLabel(col.id, locale);
-          const colSubtitle = t(col.subtitleKey);
+          const externalReady = taskScope === 'external' && col.id === 'ready';
+          const colTitle = externalReady ? t('board.externalPr.ready') : getTaskStatusLabel(col.id, locale);
+          const colSubtitle = externalReady ? undefined : t(col.subtitleKey);
           const colTasks = activeColumnTasksByStatus[col.id];
 
           const isInboxCol = col.id === 'inbox';

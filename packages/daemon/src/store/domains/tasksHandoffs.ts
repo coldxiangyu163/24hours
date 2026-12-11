@@ -126,6 +126,22 @@ export function findTaskByFingerprint(
   return row ? mapTask(row) : undefined;
 }
 
+export function findExternalPrTask(
+  ctx: StoreContext,
+  workspaceId: string,
+  repo: string,
+  number: number,
+): Task | undefined {
+  const row = ctx.stmt(`
+    SELECT * FROM tasks
+    WHERE workspace_id = ? AND archived = 0
+      AND lower(json_extract(metadata_json, '$.externalPr.repo')) = ?
+      AND json_extract(metadata_json, '$.externalPr.number') = ?
+    ORDER BY updated_at DESC LIMIT 1
+  `).get(workspaceId, repo.toLowerCase(), number) as Row | undefined;
+  return row ? mapTask(row) : undefined;
+}
+
 export function createTask(
   ctx: StoreContext,
   workspaceId: string,
