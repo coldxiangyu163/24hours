@@ -260,6 +260,16 @@ const DEFAULT_RESTART_BACKOFF_BASE_MS = 1_000;
 // (bad arguments, a session that can't be resumed) would otherwise auto-restart forever.
 const AUTO_RESTART_QUICK_EXIT_MS = 15_000;
 const AUTO_RESTART_MAX_QUICK_EXITS = 5;
+const AUTO_RESTART_MAX_DELAY_MS = 30_000;
+
+/**
+ * Delay before an automatic restart. It doubles with each quick exit in a row and drops back to `baseMs`
+ * once the pane has run longer than AUTO_RESTART_QUICK_EXIT_MS, so a pane that rarely crashes restarts promptly.
+ */
+export function autoRestartDelayMs(baseMs: number, quickExitStreak: number): number {
+  return Math.min(AUTO_RESTART_MAX_DELAY_MS, baseMs * 2 ** Math.max(0, quickExitStreak - 1));
+}
+
 const EXPLICIT_STATUS_GRACE_MS = 400;
 const DRAFT_STATUS_THROTTLE_MS = 1_000;
 const SESSION_LOG_CAPTURE_INTERVAL_MS = 1_500;
@@ -2910,10 +2920,7 @@ export class PtyManager {
     });
 
     if (autoRestart) {
-      const backoffMs = Math.min(
-        30_000,
-        this.restartBackoffBaseMs * 2 ** Math.min(session.state.restartCount, 5),
-      );
+      const backoffMs = autoRestartDelayMs(this.restartBackoffBaseMs, session.quickExitStreak);
       session.state.restartCount += 1;
       session.restartTimer = setTimeout(() => {
         session.restartTimer = undefined;

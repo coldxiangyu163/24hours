@@ -33,6 +33,7 @@ import {
   startDaemonServer,
   type DaemonServerHandle,
 } from '../src/index.js';
+import { autoRestartDelayMs } from '../src/ptyManager.js';
 
 const handles: DaemonServerHandle[] = [];
 const tempDirs: string[] = [];
@@ -800,5 +801,12 @@ process.exit(1);
 
     // Each exited launch closes its PTY. Earlier tests' PTYs may still be closing, so the count can only drop.
     expect(await waitFor(countTtyFds, (count) => count <= ttyFdsBefore)).toBeLessThanOrEqual(ttyFdsBefore);
+  });
+
+  it('backs off by quick exits in a row and starts over after a longer run', () => {
+    expect([0, 1, 2, 3, 4].map((streak) => autoRestartDelayMs(1_000, streak))).toEqual([
+      1_000, 1_000, 2_000, 4_000, 8_000,
+    ]);
+    expect(autoRestartDelayMs(10_000, 4)).toBe(30_000);
   });
 });
