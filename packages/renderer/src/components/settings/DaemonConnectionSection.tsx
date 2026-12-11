@@ -131,11 +131,11 @@ function LoopbackDisclosure({ daemonUrl }: { daemonUrl: string }) {
       </button>
 
       {open && (
-        <div className="mt-2.5 space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-3">
+        <div className="mt-2 space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-3">
           <p className="text-12 text-[var(--text-muted)]">
             {t('settings.daemon.loopbackDesc', { url: daemonUrl })}
           </p>
-          <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+          <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
             <code className="font-mono-code min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-12 text-[var(--text-primary)]">
               {LAN_DAEMON_COMMAND}
             </code>
@@ -190,7 +190,7 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
         <div
           id={diagnosticsPanelId}
           data-testid="daemon-diagnostics-panel"
-          className="grid grid-cols-2 gap-x-4 gap-y-3 px-4 py-3.5 text-12 @[31rem]:grid-cols-4"
+          className="grid grid-cols-2 gap-x-4 gap-y-3 px-4 py-3 text-12 @[31rem]:grid-cols-4"
         >
           <div className="min-w-0">
             <div className="text-12 text-[var(--text-muted)]">
@@ -332,7 +332,7 @@ function DesktopMachinesSection() {
     <section
       id="settings-daemon"
       data-testid="daemon-connection-section"
-      className="@container space-y-5"
+      className="@container space-y-4"
     >
       <PageHeader title={t('settings.tab.daemon')} subtitle={t('machines.sectionSubtitle')} />
 
@@ -355,8 +355,8 @@ function DesktopMachinesSection() {
       <div className="space-y-3">
         <h2 className={settingsHeadingClass}>{t('machines.activeCardTitle')}</h2>
         <Card data-testid="active-machine-card" padding="none" divided>
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-            <div className="flex min-w-0 flex-[1_1_13rem] items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="flex min-w-0 flex-[1_1_13rem] items-center gap-2">
               <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
                 <MachineKindIcon kind={activeMachine.kind} className="size-4" />
               </div>
@@ -419,7 +419,7 @@ function DesktopMachinesSection() {
           )}
 
           {apiEndpointUrl && (
-            <div className="px-4 py-3.5">
+            <div className="px-4 py-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0 flex-[1_1_13rem]">
                   <div className="text-12 font-medium text-[var(--text-muted)]">
@@ -453,7 +453,7 @@ function DesktopMachinesSection() {
                 data-testid={`saved-machine-row-${machine.id}`}
                 className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
               >
-                <div className="flex min-w-0 flex-[1_1_13rem] items-center gap-2.5">
+                <div className="flex min-w-0 flex-[1_1_13rem] items-center gap-2">
                   <MachineKindIcon
                     kind={machine.kind}
                     className={`size-4 shrink-0 ${
@@ -641,7 +641,7 @@ function BrowserEndpointSection() {
     <section
       id="settings-daemon"
       data-testid="daemon-connection-section"
-      className="@container space-y-5"
+      className="@container space-y-4"
     >
       <PageHeader title={t('settings.tab.daemon')} subtitle={t('settings.daemon.subtitle')} />
 
@@ -662,7 +662,7 @@ function BrowserEndpointSection() {
       <div className="space-y-3">
         <h2 className={settingsHeadingClass}>{t('settings.daemon.remoteAccessCardTitle')}</h2>
         <Card padding="none" divided>
-          <div className="px-4 py-3.5">
+          <div className="px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-[1_1_13rem]">
                 <div className="text-12 font-medium text-[var(--text-muted)]">

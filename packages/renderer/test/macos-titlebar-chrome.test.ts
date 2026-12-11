@@ -232,7 +232,7 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     expect(sidebarHeader.classList.contains('border-b')).toBe(true);
     expect(sidebarHeader.classList.contains('border-b-0')).toBe(false);
     expect(sidebarHeader.classList.contains('pl-[78px]')).toBe(true);
-    expect(sidebarHeader.classList.contains('pr-2.5')).toBe(true);
+    expect(sidebarHeader.classList.contains('pr-3')).toBe(true);
     expect(sidebarHeader.classList.contains('justify-between')).toBe(true);
     expect(sidebarHeader.classList.contains('mac-titlebar-drag')).toBe(true);
     const expandedHeaderButtons = sidebarHeader.querySelectorAll('button');
@@ -326,7 +326,7 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
     expect(sidebarHeader.dataset.macTrafficLightInset).toBe('none');
     expect(sidebarHeader.classList.contains('pl-[78px]')).toBe(false);
     expect(sidebarHeader.classList.contains('pl-4')).toBe(true);
-    expect(sidebarHeader.classList.contains('pr-2.5')).toBe(true);
+    expect(sidebarHeader.classList.contains('pr-3')).toBe(true);
     expect(sidebarHeader.classList.contains('mac-titlebar-drag')).toBe(false);
     expect(sidebarHeader.classList.contains('shell-titlebar-header')).toBe(true);
     expect(sidebarHeader.classList.contains('mac-titlebar-header')).toBe(false);
@@ -361,7 +361,7 @@ describe('macOS integrated titlebar safe area, drag regions, fullscreen sync, an
       expect(sidebarHeader.dataset.macTrafficLightInset).toBe('none');
       expect(sidebarHeader.classList.contains('pl-[78px]')).toBe(false);
       expect(sidebarHeader.classList.contains('pl-4')).toBe(true);
-      expect(sidebarHeader.classList.contains('pr-2.5')).toBe(true);
+      expect(sidebarHeader.classList.contains('pr-3')).toBe(true);
       expect(sidebarHeader.classList.contains('mac-titlebar-drag')).toBe(false);
       expect(sidebarHeader.classList.contains('shell-titlebar-header')).toBe(true);
       expect(sidebarHeader.classList.contains('mac-titlebar-header')).toBe(false);

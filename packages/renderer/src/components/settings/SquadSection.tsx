@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { shallow } from 'zustand/shallow';
-import { ChevronRight, FolderGit2, Pencil, Plus, RotateCw, Save, Trash2, X, Zap } from 'lucide-react';
+import { FolderGit2, Pencil, Plus, RotateCw, Save, Trash2, X, Zap } from 'lucide-react';
 import {
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
@@ -39,6 +39,7 @@ import { Badge, StatusDot } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
 import { EmptyState } from '../ui/empty-state';
+import { Disclosure } from '../ui/disclosure';
 import { Field } from '../ui/field';
 import { Input, Textarea } from '../ui/input';
 import { Select, type SelectOption } from '../ui/listbox';
@@ -313,7 +314,7 @@ function PaneInlineEditor({
         </div>
 
         {/* Unified Switch toggles */}
-        <div className="grid grid-cols-1 gap-2.5 pt-1 @[26rem]:grid-cols-2">
+        <div className="grid grid-cols-1 gap-2 pt-1 @[26rem]:grid-cols-2">
           <Card density="compact">
             <Field
               layout="row"
@@ -379,106 +380,89 @@ function PaneInlineEditor({
         </div>
       </div>
 
-      {/* Collapsible Advanced Section */}
-      <div className="border-t border-[var(--border-subtle)] pt-3">
-        <button
-          type="button"
-          data-testid="pane-form-advanced-toggle"
-          aria-expanded={advancedOpen}
-          aria-controls="pane-editor-advanced"
-          onClick={() => setAdvancedOpen(!advancedOpen)}
-          className="focus-ring inline-flex cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-1 rounded-md text-left text-12 font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
-        >
-          <ChevronRight
-            aria-hidden="true"
-            className={`size-3.5 text-[var(--text-muted)] transition-transform duration-150 ${
-              advancedOpen ? 'rotate-90' : ''
-            }`}
+      {/* 命令、参数、目录、环境变量、提示词默认收起 */}
+      <Disclosure
+        divided
+        open={advancedOpen}
+        onOpenChange={setAdvancedOpen}
+        label={t('settings.squad.advanced')}
+        count={advancedConfiguredCount}
+        summary={t('settings.squad.advancedHint')}
+        data-testid="pane-form-advanced"
+      >
+        <div className="grid grid-cols-1 gap-3 @[26rem]:grid-cols-2">
+          <Field label={t('settings.squad.fieldCommand')}>
+            <Input
+              size="lg"
+              type="text"
+              value={form.command}
+              onChange={(e) => setForm({ ...form, command: e.target.value })}
+              placeholder={t('settings.squad.adapterDefault')}
+              className="font-mono-code"
+            />
+          </Field>
+
+          <Field label={t('settings.squad.fieldArgs')}>
+            <Input
+              size="lg"
+              type="text"
+              data-testid="pane-form-args"
+              value={form.argsText}
+              onChange={(e) => setForm({ ...form, argsText: e.target.value })}
+              placeholder={t('settings.squad.fieldArgsPlaceholder')}
+              className="font-mono-code"
+            />
+          </Field>
+        </div>
+
+        <Field label={t('settings.squad.fieldCwd')}>
+          <Input
+            size="lg"
+            type="text"
+            data-testid="pane-form-cwd"
+            value={form.cwd}
+            onChange={(e) => setForm({ ...form, cwd: e.target.value })}
+            placeholder={t('settings.squad.fieldCwdPlaceholder')}
+            className="font-mono-code"
           />
-          <span>{t('settings.squad.advanced')}</span>
-          <span className="font-normal text-[var(--text-muted)]">{t('settings.squad.advancedHint')}</span>
-          {advancedConfiguredCount > 0 && (
-            <Badge>{t('settings.squad.advancedSetCount', { count: advancedConfiguredCount })}</Badge>
-          )}
-        </button>
+        </Field>
 
-        {advancedOpen && (
-          <div id="pane-editor-advanced" className="mt-3 space-y-3">
-            <div className="grid grid-cols-1 gap-3 @[26rem]:grid-cols-2">
-              <Field label={t('settings.squad.fieldCommand')}>
-                <Input
-                  size="lg"
-                  type="text"
-                  value={form.command}
-                  onChange={(e) => setForm({ ...form, command: e.target.value })}
-                  placeholder={t('settings.squad.adapterDefault')}
-                  className="font-mono-code"
-                />
-              </Field>
+        <Field
+          label={t('settings.squad.fieldEnv')}
+          error={
+            envError ? (
+              <span data-testid="pane-form-env-error" className="[overflow-wrap:anywhere]">
+                {envError}
+              </span>
+            ) : undefined
+          }
+        >
+          <Textarea
+            ref={envInputRef}
+            size="lg"
+            rows={3}
+            data-testid="pane-form-env"
+            value={form.envText}
+            onChange={(e) => onEnvTextChange(e.target.value)}
+            placeholder={'NODE_ENV=development\nDEBUG=app:*'}
+            className="font-mono-code"
+          />
+        </Field>
 
-              <Field label={t('settings.squad.fieldArgs')}>
-                <Input
-                  size="lg"
-                  type="text"
-                  data-testid="pane-form-args"
-                  value={form.argsText}
-                  onChange={(e) => setForm({ ...form, argsText: e.target.value })}
-                  placeholder={t('settings.squad.fieldArgsPlaceholder')}
-                  className="font-mono-code"
-                />
-              </Field>
-            </div>
-
-            <Field label={t('settings.squad.fieldCwd')}>
-              <Input
-                size="lg"
-                type="text"
-                data-testid="pane-form-cwd"
-                value={form.cwd}
-                onChange={(e) => setForm({ ...form, cwd: e.target.value })}
-                placeholder={t('settings.squad.fieldCwdPlaceholder')}
-                className="font-mono-code"
-              />
-            </Field>
-
-            <Field
-              label={t('settings.squad.fieldEnv')}
-              error={
-                envError ? (
-                  <span data-testid="pane-form-env-error" className="[overflow-wrap:anywhere]">
-                    {envError}
-                  </span>
-                ) : undefined
-              }
-            >
-              <Textarea
-                ref={envInputRef}
-                size="lg"
-                rows={3}
-                data-testid="pane-form-env"
-                value={form.envText}
-                onChange={(e) => onEnvTextChange(e.target.value)}
-                placeholder={'NODE_ENV=development\nDEBUG=app:*'}
-                className="font-mono-code"
-              />
-            </Field>
-
-            <Field
-              label={t('settings.squad.fieldPrompt')}
-              description={<span data-testid="pane-form-prompt-hint">{t('settings.squad.fieldPromptHint')}</span>}
-            >
-              <Textarea
-                size="lg"
-                rows={3}
-                data-testid="pane-form-prompt"
-                value={form.systemPrompt}
-                onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })}
-                placeholder={t('settings.squad.fieldPromptPlaceholder')}
-              />
-            </Field>
-          </div>
-        )}
-      </div>
+        <Field
+          label={t('settings.squad.fieldPrompt')}
+          description={<span data-testid="pane-form-prompt-hint">{t('settings.squad.fieldPromptHint')}</span>}
+        >
+          <Textarea
+            size="lg"
+            rows={3}
+            data-testid="pane-form-prompt"
+            value={form.systemPrompt}
+            onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })}
+            placeholder={t('settings.squad.fieldPromptPlaceholder')}
+          />
+        </Field>
+      </Disclosure>
 
       {/* Actions */}
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
@@ -754,7 +738,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
 
 
   return (
-    <section id="settings-squad" data-testid="squad-section" className="space-y-5">
+    <section id="settings-squad" data-testid="squad-section" className="space-y-4">
       <PageHeader
         title={
           <span className="flex min-w-0 flex-wrap items-center gap-2">
@@ -869,14 +853,14 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
           return (
             <div key={pane.id} data-testid={`squad-pane-${pane.id}`}>
               <div
-                className={`group grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 px-4 py-2.5 transition-colors @[45rem]:grid-cols-[minmax(0,1.85fr)_minmax(11.5625rem,1.45fr)_minmax(9.0625rem,1.2fr)_4.75rem_4rem] @[45rem]:items-center @[45rem]:gap-3 ${
+                className={`group grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-2 px-4 py-3 transition-colors @[45rem]:grid-cols-[minmax(0,1.85fr)_minmax(11.5625rem,1.45fr)_minmax(9.0625rem,1.2fr)_4.75rem_4rem] @[45rem]:items-center @[45rem]:gap-3 ${
                   isEditing
                     ? 'bg-[var(--bg-elevated)]/60'
                     : 'hover:bg-[var(--bg-elevated)]/40'
                 }`}
               >
                 {/* Col 1: Fixed-width monochrome role chip + Pane Name + 1-line truncated prompt */}
-                <div className="col-span-2 flex min-w-0 items-start gap-2.5 @[45rem]:col-span-1 @[45rem]:items-center">
+                <div className="col-span-2 flex min-w-0 items-start gap-2 @[45rem]:col-span-1 @[45rem]:items-center">
                   <Badge title={getRoleLabel(pane.role, locale)} className="w-10 justify-center font-mono-code">
                     {roleMeta.shortLabel}
                   </Badge>
@@ -1012,7 +996,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
                 <Notice
                   tone="warn"
                   data-testid={`squad-pane-restart-bar-${pane.id}`}
-                  className="mx-4 mb-2.5 [overflow-wrap:anywhere]"
+                  className="mx-4 mb-2 [overflow-wrap:anywhere]"
                   action={
                     <Button
                       variant={justSavedIdle ? 'tinted' : 'secondary'}

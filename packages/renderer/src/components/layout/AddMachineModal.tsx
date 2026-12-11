@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Check, ChevronRight, Globe, Loader2, RefreshCw, Server } from 'lucide-react';
+import { Check, Globe, Loader2, RefreshCw, Server } from 'lucide-react';
 import { DEFAULT_DAEMON_PORT } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
@@ -19,6 +19,7 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
+import { Disclosure } from '../ui/disclosure';
 import { Field } from '../ui/field';
 import { Input } from '../ui/input';
 import { Notice } from '../ui/notice';
@@ -472,12 +473,12 @@ export function AddMachineModal() {
                       <p>{t('machines.modal.sshMissingDesc')}</p>
                     </Notice>
                   ) : sshDiscoveryLoading && sshCandidates.length === 0 ? (
-                    <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] px-3 py-2.5 text-12 text-[var(--text-muted)]">
+                    <div className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] px-3 py-3 text-12 text-[var(--text-muted)]">
                       <Spinner label={t('machines.modal.sshScanning')} />
                       <span aria-hidden="true">{t('machines.modal.sshScanning')}</span>
                     </div>
                   ) : sshCandidates.length === 0 ? (
-                    <p className="rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-2.5 text-12 text-[var(--text-muted)]">
+                    <p className="rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-3 text-12 text-[var(--text-muted)]">
                       {t('machines.modal.sshConfigEmpty')}
                     </p>
                   ) : (
@@ -495,7 +496,7 @@ export function AddMachineModal() {
                           <div
                             key={candidate.alias}
                             data-testid={`ssh-candidate-${candidate.alias}`}
-                            className="flex items-center justify-between gap-2.5 px-3 py-2"
+                            className="flex items-center justify-between gap-2 px-3 py-2"
                           >
                             <div className="flex min-w-0 flex-1 items-center gap-2">
                               <Server
@@ -566,97 +567,80 @@ export function AddMachineModal() {
                   />
                 </Field>
 
-                {/* Collapsible Advanced Options */}
-                <div className="rounded-lg border border-[var(--border-subtle)]">
-                  <button
-                    type="button"
-                    data-testid="ssh-advanced-toggle"
-                    aria-expanded={advancedOpen}
-                    onClick={() => setAdvancedOpen((prev) => !prev)}
-                    className="focus-ring-inset flex min-h-8 w-full cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-13 font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] pointer-coarse:min-h-11"
-                  >
-                    <ChevronRight
-                      className={`size-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
-                        advancedOpen ? 'rotate-90' : ''
-                      }`}
-                      aria-hidden="true"
+                {/* 显示名称、端口和令牌默认收起 */}
+                <Disclosure
+                  divided
+                  open={advancedOpen}
+                  onOpenChange={setAdvancedOpen}
+                  label={t('machines.modal.advancedToggle')}
+                  data-testid="ssh-advanced"
+                >
+                  <Field id="machine-display-name" label={t('machines.modal.displayNameLabel')}>
+                    <Input
+                      size="lg"
+                      type="text"
+                      data-testid="machine-name-input"
+                      value={displayName}
+                      disabled={isBusy}
+                      onChange={(e) => {
+                        setDisplayName(e.target.value);
+                        setErrorState(null);
+                      }}
+                      placeholder={t('machines.modal.displayNamePlaceholder')}
                     />
-                    <span>{t('machines.modal.advancedToggle')}</span>
-                  </button>
+                  </Field>
 
-                  {advancedOpen && (
-                    <div
-                      data-testid="ssh-advanced-panel"
-                      className="space-y-4 border-t border-[var(--border-subtle)] px-3 py-3"
-                    >
-                      <Field id="machine-display-name" label={t('machines.modal.displayNameLabel')}>
-                        <Input
-                          size="lg"
-                          type="text"
-                          data-testid="machine-name-input"
-                          value={displayName}
-                          disabled={isBusy}
-                          onChange={(e) => {
-                            setDisplayName(e.target.value);
-                            setErrorState(null);
-                          }}
-                          placeholder={t('machines.modal.displayNamePlaceholder')}
-                        />
-                      </Field>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <Field id="machine-ssh-port" label={t('machines.modal.sshPortLabel')}>
+                      <NumberInput
+                        size="lg"
+                        min={1}
+                        max={65535}
+                        data-testid="ssh-port-input"
+                        value={sshPort}
+                        disabled={isBusy}
+                        onChange={(e) => {
+                          setSshPort(e.target.value);
+                          setErrorState(null);
+                        }}
+                        placeholder={t('machines.modal.sshPortPlaceholder')}
+                      />
+                    </Field>
 
-                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                        <Field id="machine-ssh-port" label={t('machines.modal.sshPortLabel')}>
-                          <NumberInput
-                            size="lg"
-                            min={1}
-                            max={65535}
-                            data-testid="ssh-port-input"
-                            value={sshPort}
-                            disabled={isBusy}
-                            onChange={(e) => {
-                              setSshPort(e.target.value);
-                              setErrorState(null);
-                            }}
-                            placeholder={t('machines.modal.sshPortPlaceholder')}
-                          />
-                        </Field>
+                    <Field id="machine-remote-port" label={t('machines.modal.remotePortLabel')}>
+                      <NumberInput
+                        size="lg"
+                        min={1}
+                        max={65535}
+                        data-testid="ssh-remote-port-input"
+                        value={remotePort}
+                        disabled={isBusy}
+                        onChange={(e) => {
+                          setRemotePort(e.target.value);
+                          setErrorState(null);
+                        }}
+                        placeholder={t('machines.modal.remotePortPlaceholder')}
+                      />
+                    </Field>
+                  </div>
 
-                        <Field id="machine-remote-port" label={t('machines.modal.remotePortLabel')}>
-                          <NumberInput
-                            size="lg"
-                            min={1}
-                            max={65535}
-                            data-testid="ssh-remote-port-input"
-                            value={remotePort}
-                            disabled={isBusy}
-                            onChange={(e) => {
-                              setRemotePort(e.target.value);
-                              setErrorState(null);
-                            }}
-                            placeholder={t('machines.modal.remotePortPlaceholder')}
-                          />
-                        </Field>
-                      </div>
-
-                      <Field id="machine-auth-token" label={t('machines.modal.authTokenLabel')}>
-                        <Input
-                          size="lg"
-                          type="password"
-                          data-testid="machine-token-input"
-                          value={sshAuthToken}
-                          disabled={isBusy}
-                          onChange={(e) => {
-                            setSshAuthToken(e.target.value);
-                            setErrorState(null);
-                          }}
-                          placeholder={t('machines.modal.authTokenPlaceholder')}
-                          autoComplete="off"
-                          className="font-mono-code"
-                        />
-                      </Field>
-                    </div>
-                  )}
-                </div>
+                  <Field id="machine-auth-token" label={t('machines.modal.authTokenLabel')}>
+                    <Input
+                      size="lg"
+                      type="password"
+                      data-testid="machine-token-input"
+                      value={sshAuthToken}
+                      disabled={isBusy}
+                      onChange={(e) => {
+                        setSshAuthToken(e.target.value);
+                        setErrorState(null);
+                      }}
+                      placeholder={t('machines.modal.authTokenPlaceholder')}
+                      autoComplete="off"
+                      className="font-mono-code"
+                    />
+                  </Field>
+                </Disclosure>
               </div>
             </>
           ) : (

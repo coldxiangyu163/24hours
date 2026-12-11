@@ -42,6 +42,11 @@ export interface SelectProps<T extends string = string> {
   disabled?: boolean;
   /** 当前值不在选项里时显示 */
   placeholder?: string;
+  /**
+   * 触发键里值前面的图标，--text-faint，同 Input 的 leading；弹层里的选项不带。
+   * 一排没有可见标签的控件靠它说明是什么（优先级的旗子、工作区的文件夹）。
+   */
+  leading?: ReactNode;
   id?: string;
   'aria-label'?: string;
   'aria-labelledby'?: string;
@@ -326,6 +331,7 @@ export function Select<T extends string>({
   size = 'md',
   disabled = false,
   placeholder,
+  leading,
   className,
   'data-testid': testId,
   ref,
@@ -406,6 +412,11 @@ export function Select<T extends string>({
         onBlur={() => close()}
         className={selectTriggerClass({ size }, className)}
       >
+        {leading && (
+          <span aria-hidden="true" data-slot="leading" className="flex text-[var(--text-faint)]">
+            {leading}
+          </span>
+        )}
         {selected?.icon}
         <span className={`min-w-0 flex-1 truncate ${selected ? '' : 'text-[var(--text-faint)]'}`}>
           {selected?.label ?? placeholder}

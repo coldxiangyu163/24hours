@@ -247,7 +247,7 @@ function InlineFileDiff({
       )}
 
       {!loading && error && (
-        <div className="px-3 py-2.5 text-12 text-[var(--danger-fg)] @[34rem]:px-5">
+        <div className="px-3 py-3 text-12 text-[var(--danger-fg)] @[34rem]:px-5">
           {t('board.merge.diff.loadFailed', { error })}
         </div>
       )}
@@ -1023,7 +1023,7 @@ export function MergeGateCard({
       {/* Fixed Gate Summary Header outside the diff scroll container so sticky file headers never overlap */}
       <div
         data-testid="merge-gate-header"
-        className="shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 @[34rem]:px-5 @[34rem]:py-3"
+        className="shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-3 @[34rem]:px-5 @[34rem]:py-3"
       >
         {/* Row 1: Branch Arrow + Ahead/Behind + Copyable SHA + Refresh | Policy Tags */}
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1107,7 +1107,7 @@ export function MergeGateCard({
         <div
           data-testid="merge-sha-trust-strip"
           aria-label={t('board.merge.trustStrip.ariaLabel')}
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-2.5 py-1.5 text-12"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-3 py-1.5 text-12"
         >
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
             <div
@@ -1248,7 +1248,7 @@ export function MergeGateCard({
             data-testid="merge-gate-inbox-guidance"
             icon={<GitBranch />}
             title={t('board.merge.inbox.title')}
-            className="mx-3 my-3.5 @[34rem]:mx-5 @[34rem]:my-4"
+            className="mx-3 my-3 @[34rem]:mx-5 @[34rem]:my-4"
           >
             <p className="mt-0.5">{t('board.merge.inbox.desc')}</p>
           </Notice>
@@ -1258,7 +1258,7 @@ export function MergeGateCard({
           <Notice
             data-testid="merge-gate-merged-banner"
             tone="ok"
-            className="mx-3 my-3.5 @[34rem]:mx-5 @[34rem]:my-4"
+            className="mx-3 my-3 @[34rem]:mx-5 @[34rem]:my-4"
           >
             {t('board.merge.alreadyMergedPrefix')}
             <code className="font-mono-code font-semibold">{shortSha(task.mergedSha)}</code>
@@ -1274,7 +1274,7 @@ export function MergeGateCard({
         )}
 
         {shouldLoadPreview && previewError && (
-          <Notice tone="danger" className="mx-3 my-3.5 [overflow-wrap:anywhere] @[34rem]:mx-5 @[34rem]:my-4">
+          <Notice tone="danger" className="mx-3 my-3 [overflow-wrap:anywhere] @[34rem]:mx-5 @[34rem]:my-4">
             {previewError}
           </Notice>
         )}
@@ -1286,7 +1286,7 @@ export function MergeGateCard({
               preview.warnings.length > 0 ||
               preview.conflictFiles.length > 0 ||
               (!task.mergedSha && advisorOnlyAuthority)) && (
-              <div className="space-y-2 border-b border-[var(--border-subtle)] px-3 py-2.5 @[34rem]:px-5 @[34rem]:py-3">
+              <div className="space-y-2 border-b border-[var(--border-subtle)] px-3 py-3 @[34rem]:px-5 @[34rem]:py-3">
                 {preview.conflictCheckIndeterminate && (
                   <Notice
                     data-testid="merge-conflict-indeterminate"
@@ -1484,7 +1484,7 @@ export function MergeGateCard({
       {shouldLoadPreview && preview && !effectiveTask.mergedSha && (
         <div
           data-testid="merge-gate-footer"
-          className={`shrink-0 border-t border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-2.5 backdrop-blur-sm @[34rem]:px-5 @[34rem]:py-3 ${
+          className={`shrink-0 border-t border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-3 backdrop-blur-sm @[34rem]:px-5 @[34rem]:py-3 ${
             prPanelOpen ? 'max-h-[65vh] overflow-y-auto' : ''
           }`}
         >
@@ -1663,7 +1663,7 @@ export function MergeGateCard({
           ) : (
             <div
               data-testid="merge-confirm-box"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3.5 py-2.5 text-12"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3 py-3 text-12"
             >
               <div className="min-w-0 [overflow-wrap:anywhere] text-[var(--text-primary)]">
                 <span className="font-semibold">{t('board.merge.confirm.mergePrefix')}</span>
@@ -1709,7 +1709,7 @@ export function MergeGateCard({
           {/* Separated Human-Explicit GitHub PR Export Bypass (clearly distinct from Local Merge Gate) */}
           <div
             data-testid="pr-export-section"
-            className="mt-2.5 border-t border-dashed border-[var(--border-subtle)] pt-2.5"
+            className="mt-2 border-t border-dashed border-[var(--border-subtle)] pt-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1747,7 +1747,7 @@ export function MergeGateCard({
             {prPanelOpen && (
               <div
                 data-testid="pr-export-panel"
-                className="mt-2.5 max-h-[52vh] space-y-3 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 text-12"
+                className="mt-2 max-h-[52vh] space-y-3 overflow-y-auto rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 text-12"
               >
                 {prLoading && !prPreview ? (
                   <div role="status" className="flex items-center gap-2 py-2 text-[var(--text-muted)]">
@@ -1828,7 +1828,7 @@ export function MergeGateCard({
                     )}
 
                     {/* Remote & Base branch */}
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       {prPreview.remotes.length > 0 ? (
                         <Field label={t('board.pr.fieldRemote')}>
                           <Select
@@ -1917,7 +1917,7 @@ export function MergeGateCard({
                     </Field>
 
                     {/* Draft PR switch */}
-                    <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-2.5 py-2">
+                    <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-3 py-2">
                       <Field
                         layout="row"
                         label={t('board.pr.fieldDraft')}
@@ -1962,7 +1962,7 @@ export function MergeGateCard({
                     {/* Explicit remote-push confirmation footer */}
                     <div
                       data-testid="pr-export-confirm-box"
-                      className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
                     >
                       <span className="min-w-0 flex-1 text-12 text-[var(--text-primary)]">
                         {t('board.pr.pushWarning', {

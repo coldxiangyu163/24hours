@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { Badge, badgeClass, StatusDot } from '../src/components/ui/badge';
 import { Button, buttonClass, type ButtonSize, type ButtonVariant } from '../src/components/ui/button';
 import { Card, cardClass } from '../src/components/ui/card';
-import { Checkbox, Radio } from '../src/components/ui/checkbox';
+import { Checkbox, Radio, RadioGroup } from '../src/components/ui/checkbox';
 import { Input, SearchInput } from '../src/components/ui/input';
 import { Kbd } from '../src/components/ui/kbd';
 import { ListRow, listRowClass } from '../src/components/ui/list-row';
@@ -190,6 +190,53 @@ describe('设计规范守护（docs/design-system.md「令牌」「焦点」「�
   });
 });
 
+// 弹窗外壳、抽屉外壳是共用组件，内部尺寸（头部上下 14 这类）由组件定
+const SHELLS = ['components/common/ModalShell.tsx', 'components/common/DrawerShell.tsx'];
+
+describe('设计规范守护（docs/design-system.md「间距」「折叠行」「字段」）', () => {
+  it('页面的间距只取阶梯上的值：4、8、12、16、24，以及 32、48 这类大留白；20 只做内边距和与它对齐的外边距', () => {
+    // 2（0.5）、6（1.5）只给控件内部，静态分不出来，不在这里拦；任意值（对齐图标、窗口按钮的偏移）另列
+    const offLadder =
+      /(?<![\w-])(?:[\w-]+:)*-?(?:(?:m|mx|my|mt|mb|ml|mr|ms|me|p|px|py|pt|pb|pl|pr|ps|pe|gap|gap-x|gap-y|space-x|space-y)-(?:0\.75|2\.5|3\.5|5\.5|7|9|10|11)|(?:gap|gap-x|gap-y|space-x|space-y)-5)(?![\w.-])/;
+    expect(
+      lineHits(offLadder, (path) => startsWithAny(path, OWNERS) || SHELLS.includes(path)),
+      '取阶梯上相邻的一档：内边距 10、14 用 12，间距 10 用 8、14 用 12、20 用 16',
+    ).toEqual([]);
+  });
+
+  it('页面不手写折叠行：展开收起用 components/ui/disclosure.tsx 的 Disclosure，箭头在文字后面', () => {
+    // 手写的折叠行都靠给箭头加 rotate-90 / rotate-180 表达展开；下面这些不是表单里的折叠行（树、导航分组、
+    // 卡片标题行、按钮），箭头写法待定，见 docs/design-system.md「待定」D33。数目要和实际一致，改掉一处就从这里减掉。
+    const pending: Record<string, number> = {
+      'components/settings/GeneralSection.tsx': 1,
+      'components/settings/GuardrailsSection.tsx': 1,
+      'components/settings/DaemonConnectionSection.tsx': 2,
+      'components/settings/AdaptersSection.tsx': 2,
+      'components/settings/SettingsView.tsx': 2,
+      'components/layout/SidebarRail.tsx': 1,
+      'components/layout/NewWorkspaceModal.tsx': 1,
+      'components/board/TaskDetailDrawer.tsx': 1,
+    };
+    const counts: Record<string, number> = {};
+    for (const hit of lineHits(/(?<![\w-])(?:[\w-]+:)*rotate-(?:90|180)(?![\w-])/, (path) => startsWithAny(path, OWNERS))) {
+      const path = hit.slice(0, hit.indexOf(':'));
+      counts[path] = (counts[path] ?? 0) + 1;
+    }
+    expect(counts, '改用 Disclosure；确实不是折叠行的，先在 docs/design-system.md「待定」里写明').toEqual(pending);
+  });
+
+  it('弹窗和表单里不用描边框套分组：分组用 Field 或分隔线，fieldset 不带描边', () => {
+    const violations = files
+      .filter(({ path }) => !startsWithAny(path, OWNERS))
+      .flatMap(({ path, source }) =>
+        openingTags(source, 'fieldset')
+          .filter(({ attrs }) => classTokens(attrs).some((token) => /^(?:border|ring|rounded)(?:-|$)/.test(baseUtility(token))))
+          .map(({ line }) => `${path}:${line}`),
+      );
+    expect(violations).toEqual([]);
+  });
+});
+
 // 页面的 className 和组件根元素的工具类同属一个属性时，谁生效取决于 Tailwind 的排序，不由页面决定
 // （w-full 排在 w-auto 之后，inline-flex 排在 hidden 之后）。这类属性要放进 index.css 的组件层，页面才能覆盖。
 const PLACEMENT_GROUPS: readonly [string, RegExp][] = [
@@ -233,6 +280,7 @@ const COMPONENT_ROOTS: Record<string, string[]> = {
   Stepper: rootClass(renderToStaticMarkup(createElement(Stepper, { value: 1, onChange: noop, min: 0, max: 3, 'aria-label': 'Count' }))),
   Checkbox: rootClass(renderToStaticMarkup(createElement(Checkbox, null, 'Agree'))),
   Radio: rootClass(renderToStaticMarkup(createElement(Radio, null, 'One'))),
+  RadioGroup: rootClass(renderToStaticMarkup(createElement(RadioGroup, { 'aria-label': 'Route' }, 'One'))),
   SegmentedControl: rootClass(
     renderToStaticMarkup(createElement(SegmentedControl<'a'>, { value: 'a', onChange: noop, options: [{ value: 'a', label: 'A' }], 'aria-label': 'Mode' })),
   ),

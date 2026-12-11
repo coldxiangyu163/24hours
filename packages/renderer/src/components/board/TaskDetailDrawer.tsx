@@ -1493,7 +1493,7 @@ export function TaskDetailDrawer({
 
               {/* Inline Ask Advisor Composer (kept outside collapsible button list so drafts persist) */}
               {advisorPromptOpen && advisorPane && (
-                <Card density="compact" className="space-y-2.5">
+                <Card density="compact" className="space-y-2">
                   <Textarea
                     ref={advisorInput}
                     aria-label={t('board.drawer.action.askAdvisor')}
@@ -1528,7 +1528,7 @@ export function TaskDetailDrawer({
 
               {/* Inline Record Review Verdict Form (kept outside collapsible button list so drafts persist) */}
               {reviewFormOpen && (
-                <Card density="compact" data-testid="record-review-form" className="space-y-2.5">
+                <Card density="compact" data-testid="record-review-form" className="space-y-2">
                   <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
                     <Select
                       aria-label={t('board.drawer.verdict.reviewer')}
@@ -1833,7 +1833,7 @@ export function TaskDetailDrawer({
                       return (
                         <div
                           key={`${verdict.round}-${verdict.reviewerPaneId}-${verdict.createdAt}-${idx}`}
-                          className="py-2.5 first:pt-1 last:pb-0"
+                          className="py-3 first:pt-1 last:pb-0"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2 text-12">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -1949,7 +1949,7 @@ export function TaskDetailDrawer({
                           </button>
 
                           {hasOutput && isOpen && (
-                            <pre className="font-mono-code mt-1.5 max-h-48 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-2.5 text-12 text-[var(--text-secondary)]">
+                            <pre className="font-mono-code mt-1.5 max-h-48 overflow-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3 text-12 text-[var(--text-secondary)]">
                               {step.outputTail}
                             </pre>
                           )}
@@ -2025,7 +2025,7 @@ export function TaskDetailDrawer({
               <EmptyState title={t('board.drawer.activityEmpty')} />
             )}
             {timeline.length > 0 && (
-              <ol className="relative ml-2 border-l border-[var(--border-subtle)] pl-5 space-y-5">
+              <ol className="relative ml-2 border-l border-[var(--border-subtle)] pl-5 space-y-4">
                 {timeline.map((item, idx) => {
                   const prevItem = timeline[idx + 1];
                   const stageDelta = prevItem

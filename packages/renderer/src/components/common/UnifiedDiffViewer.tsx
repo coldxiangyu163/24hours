@@ -137,7 +137,7 @@ export function UnifiedDiffViewer({
   return (
     <div data-testid={testId} className="@container min-w-0 bg-[var(--bg-surface)]">
       {(showToolbar || collapsible) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-1">
           {collapsible ? (
             <Button
               variant="secondary"

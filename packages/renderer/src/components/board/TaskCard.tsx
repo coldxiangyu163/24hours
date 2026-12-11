@@ -758,7 +758,7 @@ export const TaskCard = memo(function TaskCard({
       // 待合并的卡片在顶部画 ok 状态条
       className={cardClass(
         { density: 'compact', interactive: true, selected: isSelected, tone: isReady ? 'ok' : undefined },
-        `group relative flex w-full min-w-0 flex-col gap-2.5 overflow-hidden select-none ${DRAG_CURSOR} ${isDragging ? 'opacity-50' : ''}`,
+        `group relative flex w-full min-w-0 flex-col gap-2 overflow-hidden select-none ${DRAG_CURSOR} ${isDragging ? 'opacity-50' : ''}`,
       )}
     >
       {/* Zone 1: Quiet Eyebrow */}

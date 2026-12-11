@@ -459,7 +459,7 @@ function WorkspacePatrols({
           {/* 格子之间的分隔线：网格底色取描边色，格子各自铺卡片底，1px 间隙露出来就是线；两行两列和一行四列都适用 */}
           <div className="grid grid-cols-2 gap-px bg-[var(--border-subtle)] md:@[32rem]:grid-cols-4">
             {/* 1. 0-Token Quiet Rate */}
-            <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
+            <div className="bg-[var(--bg-surface)] px-3 py-3">
               <div className="text-12 font-medium text-[var(--text-muted)]">
                 {t('patrols.stats.quietRate')}
               </div>
@@ -481,7 +481,7 @@ function WorkspacePatrols({
             </div>
 
             {/* 2. Agent Wakes */}
-            <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
+            <div className="bg-[var(--bg-surface)] px-3 py-3">
               <div className="text-12 font-medium text-[var(--text-muted)]">
                 {t('patrols.stats.agentWakes')}
               </div>
@@ -497,7 +497,7 @@ function WorkspacePatrols({
             </div>
 
             {/* 3. Active Patrols */}
-            <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
+            <div className="bg-[var(--bg-surface)] px-3 py-3">
               <div className="text-12 font-medium text-[var(--text-muted)]">
                 {t('patrols.stats.activePatrols')}
               </div>
@@ -512,7 +512,7 @@ function WorkspacePatrols({
             </div>
 
             {/* 4. Health / Errors */}
-            <div className="bg-[var(--bg-surface)] px-3.5 py-2.5">
+            <div className="bg-[var(--bg-surface)] px-3 py-3">
               <div className="text-12 font-medium text-[var(--text-muted)]">
                 {t('patrols.stats.health')}
               </div>
@@ -595,7 +595,7 @@ function WorkspacePatrols({
           ) : (
             <div
               data-testid="patrols-grid"
-              className={`grid gap-2.5 ${
+              className={`grid gap-2 ${
                 patrols.length <= 1
                   ? 'grid-cols-1'
                   : patrols.length === 2
@@ -628,7 +628,7 @@ function WorkspacePatrols({
                     density="compact"
                     tone={cardTone}
                     data-testid={`patrol-item-${patrol.id}`}
-                    className={`group flex flex-col justify-between gap-2.5 ${patrol.enabled ? '' : 'opacity-65'}`}
+                    className={`group flex flex-col justify-between gap-2 ${patrol.enabled ? '' : 'opacity-65'}`}
                   >
                     {/* Header: Name + muted human-readable kind + Switch */}
                     <div className="flex items-center justify-between gap-3">
@@ -669,7 +669,7 @@ function WorkspacePatrols({
 
                     {/* Command / URL monochrome line with hover-revealed inline CopyButton */}
                     {targetProbeText && (
-                      <div className="flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1">
+                      <div className="flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1">
                         <code
                           title={targetProbeText}
                           className="font-mono-code min-w-0 flex-1 truncate text-12 text-[var(--text-secondary)]"
@@ -892,22 +892,22 @@ function WorkspacePatrols({
                 <table className="w-full table-fixed text-left text-12 @[34rem]:table-auto">
                   <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 text-12 text-[var(--text-muted)]">
                     <tr>
-                      <th className="hidden px-3.5 py-2 font-medium @[34rem]:table-cell">
+                      <th className="hidden px-3 py-2 font-medium @[34rem]:table-cell">
                         {t('patrols.runs.colTime')}
                       </th>
-                      <th className="px-3 py-2 font-medium @[34rem]:px-3.5">
+                      <th className="px-3 py-2 font-medium @[34rem]:px-3">
                         {t('patrols.runs.colPatrol')}
                       </th>
-                      <th className="w-[7.25rem] px-2 py-2 font-medium @[34rem]:w-auto @[34rem]:px-3.5">
+                      <th className="w-[7.25rem] px-2 py-2 font-medium @[34rem]:w-auto @[34rem]:px-3">
                         {t('patrols.runs.colOutcome')}
                       </th>
-                      <th className="hidden px-3.5 py-2 font-medium @[34rem]:table-cell">
+                      <th className="hidden px-3 py-2 font-medium @[34rem]:table-cell">
                         {t('patrols.runs.colDuration')}
                       </th>
-                      <th className="hidden px-3.5 py-2 font-medium @[34rem]:table-cell">
+                      <th className="hidden px-3 py-2 font-medium @[34rem]:table-cell">
                         {t('patrols.runs.colOutput')}
                       </th>
-                      <th className="relative w-10 py-2 pr-2.5 pl-1 @[34rem]:w-8 @[34rem]:pr-3">
+                      <th className="relative w-10 py-2 pr-3 pl-1 @[34rem]:w-8 @[34rem]:pr-3">
                         <span className="sr-only">{t('patrols.runs.colInspect')}</span>
                       </th>
                     </tr>
@@ -945,12 +945,12 @@ function WorkspacePatrols({
                           }}
                           className="group cursor-pointer transition-colors hover:bg-[var(--bg-hover)]/50"
                         >
-                          <td className="hidden tabular-nums whitespace-nowrap px-3.5 py-2 text-12 text-[var(--text-muted)] @[34rem]:table-cell">
+                          <td className="hidden tabular-nums whitespace-nowrap px-3 py-2 text-12 text-[var(--text-muted)] @[34rem]:table-cell">
                             <time dateTime={runTimestamp} title={exactRunTime}>
                               {relativeRunTime}
                             </time>
                           </td>
-                          <td className="min-w-0 px-3 py-2.5 font-medium text-[var(--text-primary)] @[34rem]:whitespace-nowrap @[34rem]:px-3.5 @[34rem]:py-2">
+                          <td className="min-w-0 px-3 py-3 font-medium text-[var(--text-primary)] @[34rem]:whitespace-nowrap @[34rem]:px-3 @[34rem]:py-2">
                             <div className="truncate">{patrolName}</div>
                             <div className="mt-0.5 flex items-center gap-1.5 text-12 font-normal text-[var(--text-muted)] @[34rem]:hidden">
                               <time dateTime={runTimestamp} title={exactRunTime} className="tabular-nums truncate">
@@ -963,7 +963,7 @@ function WorkspacePatrols({
                               )}
                             </div>
                           </td>
-                          <td className="px-2 py-2.5 @[34rem]:whitespace-nowrap @[34rem]:px-3.5 @[34rem]:py-2">
+                          <td className="px-2 py-3 @[34rem]:whitespace-nowrap @[34rem]:px-3 @[34rem]:py-2">
                             {/* Unified outcome pill + readable dedup indicator (SHA-256 hash lives in Inspector) */}
                             <div className="inline-flex max-w-full flex-wrap items-center gap-1.5">
                               <Badge
@@ -1003,10 +1003,10 @@ function WorkspacePatrols({
                               )}
                             </div>
                           </td>
-                          <td className="font-mono-code hidden tabular-nums whitespace-nowrap px-3.5 py-2 text-12 text-[var(--text-muted)] @[34rem]:table-cell">
+                          <td className="font-mono-code hidden tabular-nums whitespace-nowrap px-3 py-2 text-12 text-[var(--text-muted)] @[34rem]:table-cell">
                             {formatDurationMs(run.durationMs)}
                           </td>
-                          <td className="hidden max-w-md px-3.5 py-2 text-12 text-[var(--text-secondary)] @[34rem]:table-cell">
+                          <td className="hidden max-w-md px-3 py-2 text-12 text-[var(--text-secondary)] @[34rem]:table-cell">
                             <div className="space-y-1">
                               {(run.triggeredTaskId || run.triggeredHandoffId) && (
                                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1092,7 +1092,7 @@ function WorkspacePatrols({
                               ) : null}
                             </div>
                           </td>
-                          <td className="w-10 whitespace-nowrap py-2 pr-2.5 pl-1 text-right @[34rem]:w-8 @[34rem]:pr-3">
+                          <td className="w-10 whitespace-nowrap py-2 pr-3 pl-1 text-right @[34rem]:w-8 @[34rem]:pr-3">
                             <Tooltip
                               content={
                                 hasOutput
@@ -1366,7 +1366,7 @@ function WorkspacePatrols({
 
                   <div className="max-h-[55vh] overflow-auto">
                     {selectedRun.error && (
-                      <div className={`px-3.5 py-2.5 ${skipped ? 'text-[var(--text-secondary)]' : 'bg-[var(--danger-bg)] text-[var(--danger-fg)]'}`}>
+                      <div className={`px-3 py-3 ${skipped ? 'text-[var(--text-secondary)]' : 'bg-[var(--danger-bg)] text-[var(--danger-fg)]'}`}>
                         <div className="text-12 font-semibold">
                           {reasonLabel}
                         </div>
@@ -1381,7 +1381,7 @@ function WorkspacePatrols({
                     {!isDuplicateErrorSnippet && (!skipped || selectedRun.outputSnippet) && (
                       <pre
                         data-testid="patrol-output-content"
-                        className={`font-mono-code whitespace-pre-wrap break-words px-3.5 py-3 text-12 ${
+                        className={`font-mono-code whitespace-pre-wrap break-words px-3 py-3 text-12 ${
                           selectedRun.outputSnippet ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
                         }`}
                       >

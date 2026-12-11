@@ -9,7 +9,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import { ChevronRight, GitBranch, ListChecks, Send, Tag } from 'lucide-react';
+import { Flag, Folder, GitBranch, ListChecks, Tag } from 'lucide-react';
 import {
   type Task,
   type TaskAttachment,
@@ -18,6 +18,7 @@ import {
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { getPriorityLabel } from '../../utils/format';
+import { formatModShortcut } from '../../utils/shortcuts';
 import {
   hasClipboardFileOrImage,
   inspectDroppedNativeAttachments,
@@ -26,10 +27,10 @@ import {
   readNativeAttachmentsOnPaste,
 } from '../../utils/nativeAttachments';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
-import { CountBadge } from '../ui/badge';
 import { Button } from '../ui/button';
-import { Radio } from '../ui/checkbox';
+import { Radio, RadioGroup } from '../ui/checkbox';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
+import { Disclosure } from '../ui/disclosure';
 import { Field } from '../ui/field';
 import { Input, Textarea } from '../ui/input';
 import { Select } from '../ui/listbox';
@@ -42,7 +43,8 @@ import {
 } from './BatchTaskChecklist';
 import { runTaskHandoff } from './pendingTaskHandoffs';
 
-const dispatchTargets = ['advisor', 'dev', 'none'] as const;
+// 派发路由只选派给谁；不派发（仅入队）只经底栏的「仅入队」，没有可派发的窗格时主按钮就是它
+const dispatchTargets = ['advisor', 'dev'] as const;
 const TASK_PRIORITIES: readonly TaskPriority[] = ['urgent', 'high', 'medium', 'low'];
 type DispatchTarget = (typeof dispatchTargets)[number];
 
@@ -76,11 +78,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     : workspaces.find((workspace) => workspace.id === targetWorkspaceId);
   const advisorPane = selectedWorkspace?.panes.find((pane) => pane.role === 'advisor');
   const devPane = selectedWorkspace?.panes.find((pane) => pane.role === 'dev');
-  const defaultDispatchTarget: DispatchTarget = advisorPane
-    ? 'advisor'
-    : devPane
-      ? 'dev'
-      : 'none';
+  const defaultDispatchTarget: DispatchTarget | null = advisorPane ? 'advisor' : devPane ? 'dev' : null;
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -139,15 +137,14 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   if (!open || !activeWorkspace) return null;
 
   const preferredDispatchTarget = dispatchTarget ?? defaultDispatchTarget;
-  const effectiveDispatchTarget: DispatchTarget =
+  // 选中的窗格不在了（换了工作区、窗格被删）时改派另一个；两个都没有时不派发
+  const effectiveDispatchTarget: DispatchTarget | null =
     preferredDispatchTarget === 'advisor' && !advisorPane
-      ? devPane ? 'dev' : 'none'
+      ? devPane ? 'dev' : null
       : preferredDispatchTarget === 'dev' && !devPane
-        ? advisorPane ? 'advisor' : 'none'
+        ? advisorPane ? 'advisor' : null
         : preferredDispatchTarget;
-  const isMac =
-    typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
-  const submitShortcut = isMac ? '⌘↵' : 'Ctrl↵';
+  const submitShortcut = formatModShortcut('↵');
   const routes = {
     advisor: {
       pane: advisorPane,
@@ -161,14 +158,12 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       status: 'active' as const,
       hint: t('board.newTaskModal.dispatchedStartsActive'),
     },
-    none: {
-      pane: undefined,
-      label: t('board.newTaskModal.dispatchNone'),
-      status: 'inbox' as const,
-      hint: t('board.newTaskModal.queueOnlyHint'),
-    },
   } as const;
-  const { pane: target, hint: routeHint } = routes[effectiveDispatchTarget];
+  const routeOptions = dispatchTargets.filter((routeTarget) => routes[routeTarget].pane);
+  const target = effectiveDispatchTarget ? routes[effectiveDispatchTarget].pane : undefined;
+  const routeHint = effectiveDispatchTarget
+    ? routes[effectiveDispatchTarget].hint
+    : t('board.newTaskModal.queueOnlyHint');
   const parsedMultiLines = !title.trim() ? parseBatchTaskLines(description) : [];
   const hasContent = Boolean(title.trim() || description.trim() || (batchRows && batchRows.length > 0));
   const ownsDraft = () => session.active && useAppStore.getState().activeWorkspaceId === openingWorkspaceId;
@@ -202,7 +197,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       ? t('board.attachments.uploading')
       : target
         ? t('board.newTaskModal.createAndDispatch', { name: target.name })
-        : t('board.newTaskModal.saveToInbox');
+        : t('board.newTaskModal.queueOnly');
 
   const overrideParts = [
     title.trim() || undefined,
@@ -212,13 +207,14 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     selectedWorkspaceId && selectedWorkspaceId !== openingWorkspaceId
       ? (selectedWorkspace?.name ?? t('board.newTaskModal.targetUnavailable'))
       : undefined,
-    dispatchTarget !== null && effectiveDispatchTarget !== defaultDispatchTarget
+    dispatchTarget !== null && effectiveDispatchTarget && effectiveDispatchTarget !== defaultDispatchTarget
       ? (routes[effectiveDispatchTarget].label || undefined)
       : undefined,
   ].filter((part): part is string => Boolean(part));
   const overrideCount = overrideParts.length;
 
-  const submitTask = async (overrideRoute?: DispatchTarget) => {
+  /** queueOnly：底栏的「仅入队」，只存进「待分配」，不派发 */
+  const submitTask = async ({ queueOnly = false }: { queueOnly?: boolean } = {}) => {
     if (!selectedWorkspace || session.submitting || isUploadingSync() || !ownsDraft()) return;
     const submitWorkspaceId = selectedWorkspace.id;
     if (!hasContent) {
@@ -226,10 +222,10 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       descriptionInput.current?.focus();
       return;
     }
-    const resolvedRoute = overrideRoute ?? effectiveDispatchTarget;
-    const routeSpec = routes[resolvedRoute];
-    const resolvedTargetPane = routeSpec.pane;
-    const resolvedStatus = routeSpec.status;
+    const resolvedRoute = queueOnly ? null : effectiveDispatchTarget;
+    const routeSpec = resolvedRoute ? routes[resolvedRoute] : null;
+    const resolvedTargetPane = routeSpec?.pane;
+    const resolvedStatus = routeSpec?.status ?? 'inbox';
     session.submitting = true;
     setError(null);
     setSubmitting(true);
@@ -367,7 +363,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       testId="new-task-modal"
       ariaLabelledBy="new-task-modal-title"
     >
-      {/* 拖入文件时整块弹窗都是放置区；@container 给页脚的窄屏隐藏用 */}
+      {/* 拖入文件时整块弹窗都是放置区；@container 给页脚的窄屏隐藏快捷键用 */}
       <div
         data-drag-over={dragOver || undefined}
         onDragOver={(e) => {
@@ -448,7 +444,6 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 <Field
                   id="new-task-description"
                   label={t('board.newTaskModal.descAria')}
-                  description={t('board.newTaskModal.descHint')}
                   error={missingContent ? t('board.newTaskModal.emptyContent') : undefined}
                 >
                   <Textarea
@@ -486,7 +481,6 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 )}
               </div>
 
-              {/* Native Local File / Clipboard Image Attachments */}
               <NativeAttachmentStrip
                 attachments={attachments}
                 onChange={(next) => {
@@ -508,158 +502,116 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 testIdPrefix="new-task-attachments"
               />
 
-              {/* Secondary overrides & routing (default-collapsed L1 disclosure) */}
-              <div className="border-t border-[var(--border-subtle)] pt-3">
-                <button
-                  type="button"
-                  data-testid="new-task-more-options-toggle"
-                  aria-expanded={moreOptionsOpen}
-                  aria-controls="new-task-more-options-panel"
-                  onClick={() => setMoreOptionsOpen((prev) => !prev)}
-                  className="focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  <span className="flex shrink-0 items-center gap-1.5 text-12 font-medium text-[var(--text-secondary)]">
-                    <ChevronRight
-                      aria-hidden="true"
-                      className={`size-3.5 text-[var(--text-muted)] transition-transform ${
-                        moreOptionsOpen ? 'rotate-90' : ''
-                      }`}
+              {/* 标题、优先级、标签、分支、工作区与派发路由默认收起 */}
+              <Disclosure
+                divided
+                open={moreOptionsOpen}
+                onOpenChange={setMoreOptionsOpen}
+                label={t('board.newTaskModal.moreOptions')}
+                count={overrideCount}
+                summary={overrideCount > 0 ? overrideParts.join(' · ') : t('board.newTaskModal.moreOptionsHint')}
+                data-testid="new-task-more-options"
+              >
+                <Field id="new-task-title" label={t('board.newTaskModal.titleAria')}>
+                  <Input
+                    ref={titleInput}
+                    size="lg"
+                    type="text"
+                    data-testid="task-title-input"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    onPaste={handleTitlePaste}
+                    placeholder={t('board.newTaskModal.titlePlaceholder')}
+                  />
+                </Field>
+
+                {/* 这一排没有可见标签，每个控件都带前置图标 */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    size="lg"
+                    leading={<Flag />}
+                    data-testid="task-priority-select"
+                    aria-label={t('board.field.priority')}
+                    value={priority}
+                    onChange={setPriority}
+                    options={TASK_PRIORITIES.map((value) => ({ value, label: getPriorityLabel(value, locale) }))}
+                  />
+
+                  <Input
+                    size="lg"
+                    type="text"
+                    leading={<Tag aria-hidden="true" />}
+                    value={labelsInput}
+                    onChange={(e) => setLabelsInput(e.target.value)}
+                    placeholder={t('board.newTaskModal.labelsPlaceholder')}
+                    aria-label={t('board.field.labels')}
+                    className="w-32"
+                  />
+
+                  <Input
+                    size="lg"
+                    type="text"
+                    leading={<GitBranch aria-hidden="true" />}
+                    value={branchName}
+                    onChange={(e) => setBranchName(e.target.value)}
+                    placeholder={t('board.newTaskModal.branchPlaceholder')}
+                    aria-label={t('board.newTaskModal.branchAria')}
+                    className="min-w-0 flex-[1_1_9.25rem] font-mono-code"
+                  />
+
+                  {(workspaces.length >= 2 || !selectedWorkspace) && (
+                    <Select
+                      size="lg"
+                      leading={<Folder />}
+                      data-testid="new-task-workspace-select"
+                      aria-label={t('board.newTaskModal.targetWorkspace')}
+                      value={targetWorkspaceId ?? ''}
+                      disabled={submitting}
+                      onChange={setSelectedWorkspaceId}
+                      // 选中的工作区不在了：当前值不在选项里，触发键显示占位文字
+                      placeholder={t('board.newTaskModal.targetUnavailable')}
+                      options={[
+                        ...(!workspaces.some((workspace) => workspace.id === openingWorkspaceId)
+                          ? [{ value: activeWorkspace.id, label: activeWorkspace.name }]
+                          : []),
+                        ...workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name })),
+                      ]}
+                      className="max-w-64"
                     />
-                    <span>{t('board.newTaskModal.moreOptions')}</span>
-                    {overrideCount > 0 && (
-                      <CountBadge data-testid="new-task-more-options-badge" count={overrideCount} />
-                    )}
-                  </span>
-                  <span
-                    data-testid="new-task-more-options-summary"
-                    className="min-w-0 truncate text-12 text-[var(--text-muted)]"
-                  >
-                    {overrideCount > 0
-                      ? overrideParts.join(' · ')
-                      : t('board.newTaskModal.moreOptionsHint')}
-                  </span>
-                </button>
+                  )}
+                </div>
 
-                {moreOptionsOpen && (
-                  <div id="new-task-more-options-panel" className="mt-3 flex flex-col gap-3">
-                    <Field
-                      id="new-task-title"
-                      label={
-                        <>
-                          {t('board.newTaskModal.titleAria')}{' '}
-                          <span className="font-normal text-[var(--text-muted)]">({t('board.newTaskModal.titleOptionalTag')})</span>
-                        </>
-                      }
-                      description={t('board.newTaskModal.titleHint')}
-                    >
-                      <Input
-                        ref={titleInput}
-                        size="lg"
-                        type="text"
-                        data-testid="task-title-input"
-                        value={title}
-                        onChange={(e) => setTitle(e.target.value)}
-                        onPaste={handleTitlePaste}
-                        placeholder={t('board.newTaskModal.titlePlaceholder')}
-                      />
-                    </Field>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Select
-                        data-testid="task-priority-select"
-                        aria-label={t('board.field.priority')}
-                        value={priority}
-                        onChange={setPriority}
-                        options={TASK_PRIORITIES.map((value) => ({ value, label: getPriorityLabel(value, locale) }))}
-                      />
-
-                      <Input
-                        type="text"
-                        leading={<Tag aria-hidden="true" />}
-                        value={labelsInput}
-                        onChange={(e) => setLabelsInput(e.target.value)}
-                        placeholder={t('board.newTaskModal.labelsPlaceholder')}
-                        aria-label={t('board.field.labels')}
-                        className="w-32"
-                      />
-
-                      <Input
-                        type="text"
-                        leading={<GitBranch aria-hidden="true" />}
-                        value={branchName}
-                        onChange={(e) => setBranchName(e.target.value)}
-                        placeholder={t('board.newTaskModal.branchPlaceholder')}
-                        aria-label={t('board.newTaskModal.branchAria')}
-                        className="min-w-0 flex-[1_1_9.25rem] font-mono-code"
-                      />
-
-                      {(workspaces.length >= 2 || !selectedWorkspace) && (
-                        <Select
-                          data-testid="new-task-workspace-select"
-                          aria-label={t('board.newTaskModal.targetWorkspace')}
-                          value={targetWorkspaceId ?? ''}
+                {/* 只选派给谁；没有 Advisor、Dev 窗格时不显示单选，只留说明 */}
+                <Field label={t('board.newTaskModal.dispatchLabel')} description={routeHint} data-testid="new-task-route">
+                  {routeOptions.length > 0 && (
+                    <RadioGroup>
+                      {routeOptions.map((routeTarget) => (
+                        <Radio
+                          key={routeTarget}
+                          name="new-task-route"
+                          data-testid={`new-task-route-${routeTarget}`}
+                          value={routeTarget}
+                          checked={effectiveDispatchTarget === routeTarget}
                           disabled={submitting}
-                          onChange={setSelectedWorkspaceId}
-                          // 选中的工作区不在了：当前值不在选项里，触发键显示占位文字
-                          placeholder={t('board.newTaskModal.targetUnavailable')}
-                          options={[
-                            ...(!workspaces.some((workspace) => workspace.id === openingWorkspaceId)
-                              ? [{ value: activeWorkspace.id, label: activeWorkspace.name }]
-                              : []),
-                            ...workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name })),
-                          ]}
-                          className="max-w-64"
-                        />
-                      )}
-                    </div>
-
-                    {/* Dispatch routing override */}
-                    <fieldset className="min-w-0 rounded-lg border border-[var(--border-subtle)] p-3" aria-labelledby="new-task-route-label">
-                      <div id="new-task-route-label" className="flex items-center gap-1.5 text-13 font-medium text-[var(--text-primary)]">
-                        <Send aria-hidden="true" className="size-3.5" />
-                        {t('board.newTaskModal.dispatchLabel')}
-                      </div>
-                      {(advisorPane || devPane) && (
-                        <div role="radiogroup" aria-labelledby="new-task-route-label" aria-describedby="new-task-route-hint" className="mt-2.5 flex flex-wrap gap-x-4 gap-y-2">
-                          {dispatchTargets.map((routeTarget) => {
-                            const { label } = routes[routeTarget];
-                            if (!label) return null;
-                            return (
-                              <Radio
-                                key={routeTarget}
-                                name="new-task-route"
-                                data-testid={`new-task-route-${routeTarget}`}
-                                value={routeTarget}
-                                checked={effectiveDispatchTarget === routeTarget}
-                                disabled={submitting}
-                                onChange={() => setDispatchTarget(routeTarget)}
-                                className="max-w-full"
-                              >
-                                {label}
-                              </Radio>
-                            );
-                          })}
-                        </div>
-                      )}
-                      <p id="new-task-route-hint" className="mt-2 text-12 [overflow-wrap:anywhere] text-[var(--text-secondary)]">{routeHint}</p>
-                    </fieldset>
-                  </div>
-                )}
-              </div>
+                          onChange={() => setDispatchTarget(routeTarget)}
+                          className="max-w-full"
+                        >
+                          {routes[routeTarget].label}
+                        </Radio>
+                      ))}
+                    </RadioGroup>
+                  )}
+                </Field>
+              </Disclosure>
             </div>
           </DialogBody>
 
           {error === 'create' && <Banner tone="danger" title={t('board.newTaskModal.createFailed')} />}
           <DialogFooter
             hint={
-              uploadingAttachments ? (
+              uploadingAttachments && (
                 <span role="status" data-testid="new-task-uploading-hint" className="block truncate">
                   {t('board.attachments.uploadingWaitHint')}
-                </span>
-              ) : (
-                <span className="flex items-center gap-1.5">
-                  <kbd className="font-mono-code rounded-sm border border-[var(--border-default)] px-1.5 text-11">Esc</kbd>
-                  <span className="hidden @[26rem]:inline">{t('board.newTaskModal.closeHint')}</span>
                 </span>
               )
             }
@@ -685,7 +637,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                     : t('board.newTaskModal.queueOnlyTitle')
                 }
                 onClick={() => {
-                  void submitTask('none');
+                  void submitTask({ queueOnly: true });
                 }}
               >
                 {t('board.newTaskModal.queueOnly')}
@@ -698,7 +650,11 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               data-testid="create-task-submit"
               disabled={submitting || uploadingAttachments || !selectedWorkspace}
               aria-busy={submitting || uploadingAttachments || undefined}
-              title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
+              title={
+                uploadingAttachments
+                  ? t('board.attachments.uploadingWaitHint')
+                  : target ? undefined : t('board.newTaskModal.queueOnlyTitle')
+              }
             >
               <span>
                 {submitLabel}

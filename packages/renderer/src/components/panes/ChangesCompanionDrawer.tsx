@@ -682,7 +682,7 @@ export function ChangesCompanionDrawer({
       <header
         data-testid="changes-drawer-header"
         style={{ minHeight: `${PANE_HEADER_HEIGHT_REM}rem` }}
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 max-lg:py-1 max-sm:px-2"
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 max-lg:py-1 max-sm:px-2"
       >
         <SegmentedControl
           kind="tabs"
@@ -783,7 +783,7 @@ export function ChangesCompanionDrawer({
             )}
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">
             {error ? (
               <Notice tone="danger">{error}</Notice>
             ) : !changes ? (

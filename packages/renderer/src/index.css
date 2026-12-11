@@ -647,6 +647,11 @@ body,
   .ui-status-dot {
     display: inline-block;
   }
+
+  .ui-radio-group {
+    display: flex;
+    flex-wrap: wrap;
+  }
 }
 
 @media (forced-colors: active) {

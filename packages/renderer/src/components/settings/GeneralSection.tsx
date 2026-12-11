@@ -475,7 +475,7 @@ export function GeneralSection() {
 
   // 内容最宽 760，在设置内容区里居中；分组之间空 36（照 AffectUI 设置页）
   return (
-    <section id="settings-general" data-testid="general-section" className={`${settingsPageClass} space-y-9 pb-8`}>
+    <section id="settings-general" data-testid="general-section" className={`${settingsPageClass} space-y-8 pb-8`}>
       <PageHeader title={t('settings.tab.general')} subtitle={t('settings.general.subtitle')} />
 
       {hasDesktopUpdateBridge && <SoftwareUpdateSection />}
@@ -502,7 +502,7 @@ export function GeneralSection() {
           </Field>
 
           {/* Theme：深色、浅色上下两组，各自三列；选中的缩略图卡片用中性描边、选中底加右上角对勾，蓝色只留给键盘焦点 */}
-          <div className="@container py-3.5 pl-4 pr-3">
+          <div className="@container py-3 pl-4 pr-3">
             <div className={settingsLabelClass}>
               {t('settings.general.theme')}
             </div>
@@ -829,7 +829,7 @@ export function GeneralSection() {
           aria-expanded={advancedOpen}
           aria-controls="general-advanced-panel"
           onClick={() => setAdvancedOpen((prev) => !prev)}
-          className="focus-ring-inset flex min-h-[3.25rem] w-full cursor-pointer items-center justify-between gap-3 py-2.5 pl-4 pr-3 text-left transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)]"
+          className="focus-ring-inset flex min-h-[3.25rem] w-full cursor-pointer items-center justify-between gap-3 py-3 pl-4 pr-3 text-left transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)]"
         >
           <div className="flex min-w-0 items-center gap-2">
             <ChevronRight

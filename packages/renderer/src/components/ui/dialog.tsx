@@ -133,7 +133,8 @@ export function DialogBody({ children }: { children: ReactNode }) {
 
 /**
  * 底部：上分隔线，左右 20、上下 12；按钮用 lg，取消在前、强调操作在后。
- * hint 放在左侧，比如「Esc 关闭」。
+ * hint 放在左侧，放和这次提交有关的选项或状态（「连接后立即使用」、上传中）；
+ * 不放「Esc 关闭」，右上角关闭键和「取消」已经能关。
  */
 export function DialogFooter({ children, hint }: { children: ReactNode; hint?: ReactNode }) {
   return (

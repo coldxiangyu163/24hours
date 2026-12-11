@@ -189,7 +189,7 @@ describe('Task #84 Part 1: First-run WorkspaceCreatorForm & empty SidebarRail', 
       expect(changeTeamBtn.textContent).toContain(translate(locale, 'newWorkspace.changeTeam'));
       expect(query('workspace-team-picker')).toBeNull();
       expect(byId('workspace-launch-preview').textContent).toContain('Claude Code');
-      expect(byId('workspace-customize-summary').textContent).toBe('');
+      expect(query('workspace-customize-summary')).toBeNull();
 
       // Enter repo path & inspect -> recommended verify + trust confirmation stay beside repo path
       await fill(byId<HTMLInputElement>('workspace-repo-input'), '/tmp/my-repo');
@@ -238,6 +238,9 @@ describe('Task #84 Part 1: First-run WorkspaceCreatorForm & empty SidebarRail', 
       const increaseRounds = byId('workspace-max-rounds-input').querySelector<HTMLButtonElement>('[data-step="increment"]')!;
       await click(increaseRounds);
       await click(increaseRounds);
+      // 摘要只在收起时显示
+      expect(query('workspace-customize-summary')).toBeNull();
+      await click(byId('workspace-customize-toggle'));
       const summary = byId('workspace-customize-summary').textContent ?? '';
       expect(summary).toContain('my-repo');
       expect(summary).toContain('develop');

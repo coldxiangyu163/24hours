@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef, type ComponentType, type FormEvent } from 'react';
 import {
-  ChevronRight,
   GitBranch,
   Globe,
   ListChecks,
@@ -25,6 +24,7 @@ import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { Button } from '../ui/button';
 import { CardSelectedIndicator, cardClass } from '../ui/card';
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from '../ui/dialog';
+import { Disclosure } from '../ui/disclosure';
 import { Field } from '../ui/field';
 import { Input, Textarea } from '../ui/input';
 import { Select } from '../ui/listbox';
@@ -449,7 +449,7 @@ function PatrolForm({
                           onClick={() => handleSelectPreset(preset.id)}
                           className={cardClass(
                             { interactive: true, density: 'compact', selected: isSelected },
-                            'group flex items-start gap-2.5',
+                            'group flex items-start gap-2',
                           )}
                         >
                           <span
@@ -643,7 +643,7 @@ function PatrolForm({
                   id="patrol-enabled-switch"
                   label={t('patrols.modal.enabledLabel')}
                   description={t('patrols.modal.enabledDesc')}
-                  className="py-2.5"
+                  className="py-3"
                 >
                   <Switch checked={enabled} onChange={setEnabled} />
                 </Field>
@@ -652,7 +652,7 @@ function PatrolForm({
                   id="patrol-wake-switch"
                   label={t('patrols.modal.wakeLabel')}
                   description={t('patrols.modal.wakeDesc')}
-                  className="py-2.5"
+                  className="py-3"
                 >
                   <Switch checked={wakePaneOnTrigger} onChange={setWakePaneOnTrigger} />
                 </Field>
@@ -661,7 +661,7 @@ function PatrolForm({
                   id="patrol-create-task-switch"
                   label={t('patrols.modal.createTaskLabel')}
                   description={t('patrols.modal.createTaskDesc')}
-                  className="py-2.5"
+                  className="py-3"
                 >
                   <Switch checked={createTaskOnTrigger} onChange={setCreateTaskOnTrigger} />
                 </Field>
@@ -679,70 +679,40 @@ function PatrolForm({
                 />
               </Field>
 
-              {/* L3: Advanced Options (default collapsed) */}
-              <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)]">
-                <button
-                  type="button"
-                  data-testid="patrol-modal-advanced-toggle"
-                  aria-expanded={advancedOpen}
-                  aria-controls="patrol-modal-advanced-panel"
-                  onClick={() => setAdvancedOpen((prev) => !prev)}
-                  className="focus-ring-inset flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)]"
+              {/* 去重窗口默认收起 */}
+              <Disclosure
+                divided
+                open={advancedOpen}
+                onOpenChange={setAdvancedOpen}
+                label={t('patrols.modal.advancedToggle')}
+                summary={t('patrols.modal.advancedSummaryDedup', { window: dedupDisplay })}
+                data-testid="patrol-modal-advanced"
+              >
+                <Field
+                  id="patrol-dedup-input"
+                  label={t('patrols.modal.dedupLabel')}
+                  description={
+                    <>
+                      <span className="font-mono-code tabular-nums">{dedupDisplay}</span>
+                      {' · '}
+                      {t('patrols.modal.dedupHint')}
+                    </>
+                  }
+                  error={errorFor('patrol-dedup-input')}
                 >
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <ChevronRight
-                      className={`size-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
-                        advancedOpen ? 'rotate-90' : ''
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate text-13 font-medium text-[var(--text-secondary)]">
-                      {t('patrols.modal.advancedToggle')}
-                    </span>
-                  </div>
-                  {!advancedOpen && (
-                    <span
-                      data-testid="patrol-modal-advanced-summary"
-                      className="font-mono-code tabular-nums truncate text-12 text-[var(--text-muted)]"
-                    >
-                      {t('patrols.modal.advancedSummaryDedup', { window: dedupDisplay })}
-                    </span>
-                  )}
-                </button>
-
-                {advancedOpen && (
-                  <div
-                    id="patrol-modal-advanced-panel"
-                    data-testid="patrol-modal-advanced-panel"
-                    className="border-t border-[var(--border-subtle)] px-3 py-2.5"
-                  >
-                    <Field
-                      id="patrol-dedup-input"
-                      label={t('patrols.modal.dedupLabel')}
-                      description={
-                        <>
-                          <span className="font-mono-code tabular-nums">{dedupDisplay}</span>
-                          {' · '}
-                          {t('patrols.modal.dedupHint')}
-                        </>
-                      }
-                      error={errorFor('patrol-dedup-input')}
-                    >
-                      <NumberInput
-                        size="lg"
-                        min={0}
-                        required
-                        value={dedupInput}
-                        onChange={(e) => {
-                          setDedupInput(e.target.value);
-                          setValidationError(null);
-                        }}
-                        className="font-mono-code"
-                      />
-                    </Field>
-                  </div>
-                )}
-              </div>
+                  <NumberInput
+                    size="lg"
+                    min={0}
+                    required
+                    value={dedupInput}
+                    onChange={(e) => {
+                      setDedupInput(e.target.value);
+                      setValidationError(null);
+                    }}
+                    className="font-mono-code"
+                  />
+                </Field>
+              </Disclosure>
             </fieldset>
           </DialogBody>
 

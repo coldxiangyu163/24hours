@@ -60,7 +60,7 @@ export function ToastContainer() {
         if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
         setFocusedId((current) => (current === toast.id ? null : current));
       }}
-      className="pointer-events-auto flex items-start gap-2.5 rounded-lg bg-[var(--bg-surface)] px-3 py-2.5 shadow-[var(--shadow-pop)] forced-colors:border forced-colors:border-[CanvasText]"
+      className="pointer-events-auto flex items-start gap-2 rounded-lg bg-[var(--bg-surface)] px-3 py-3 shadow-[var(--shadow-pop)] forced-colors:border forced-colors:border-[CanvasText]"
     >
       {/* 16 的图标对齐 20 行高的标题 */}
       <span aria-hidden="true" className={`mt-0.5 flex shrink-0 [&_svg]:size-4 ${ICON_TONE[toast.tone]}`}>

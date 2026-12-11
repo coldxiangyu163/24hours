@@ -42,7 +42,6 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
   const submitRef = useRef<HTMLButtonElement>(null);
   const id = useId();
   const taskTitleId = `${id}-task`;
-  const advisorHintId = `${id}-advisor-hint`;
   const target = targets.find((workspace) => workspace.id === targetWorkspaceId);
   const hasAdvisor = target?.panes.some((pane) => pane.role === 'advisor') ?? false;
 
@@ -115,23 +114,15 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
             />
           </Field>
 
-          <div>
-            <Checkbox
-              data-testid="transfer-task-dispatch-advisor"
-              checked={hasAdvisor && dispatchToAdvisor}
-              disabled={!hasAdvisor || submitting}
-              aria-describedby={target && !hasAdvisor ? advisorHintId : undefined}
-              onChange={(event) => setDispatchToAdvisor(event.target.checked)}
-            >
-              {t('board.transferTask.dispatchAdvisor')}
-            </Checkbox>
-            {target && !hasAdvisor && (
-              // 与复选框文字对齐：14 的控件加 8 的间距
-              <p id={advisorHintId} className="mt-1 pl-5.5 text-12 text-[var(--text-muted)]">
-                {t('board.transferTask.noAdvisor')}
-              </p>
-            )}
-          </div>
+          <Checkbox
+            data-testid="transfer-task-dispatch-advisor"
+            checked={hasAdvisor && dispatchToAdvisor}
+            disabled={!hasAdvisor || submitting}
+            onChange={(event) => setDispatchToAdvisor(event.target.checked)}
+            description={target && !hasAdvisor ? t('board.transferTask.noAdvisor') : undefined}
+          >
+            {t('board.transferTask.dispatchAdvisor')}
+          </Checkbox>
 
           {error && <Notice tone="danger">{t(error)}</Notice>}
         </DialogBody>

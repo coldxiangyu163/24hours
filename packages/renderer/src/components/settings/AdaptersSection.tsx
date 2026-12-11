@@ -294,7 +294,7 @@ function AdapterRow({
         <div
           id={detailsId}
           data-testid={`adapter-details-${adapter.id}`}
-          className="space-y-3 border-t border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)]/25 px-3.5 py-3.5 sm:px-4 @[34rem]:pl-[3.75rem]"
+          className="space-y-3 border-t border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)]/25 px-3 py-3 sm:px-4 @[34rem]:pl-[3.75rem]"
         >
           <p className="text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
             {description}
@@ -304,7 +304,7 @@ function AdapterRow({
           {adapter.detected && adapter.binaryPath && displayPath ? (
             <div className="space-y-1">
               <SectionLabel as="p">{t('settings.adapters.binaryPathLabel')}</SectionLabel>
-              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
                 <CopyablePath
                   fullPath={adapter.binaryPath}
                   displayPath={displayPath}
@@ -324,7 +324,7 @@ function AdapterRow({
                 </p>
               )}
               {installCommand && (
-                <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2.5 py-1">
+                <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-3 py-1">
                   <code className="font-mono-code min-w-0 truncate select-text text-12 text-[var(--text-primary)]">
                     {installCommand}
                   </code>
@@ -419,7 +419,7 @@ function HiddenAdapterRow({ adapter, onRestore }: HiddenAdapterRowProps) {
       data-testid={`adapter-card-${adapter.id}`}
       data-detected={adapter.detected ? 'true' : 'false'}
       data-hidden="true"
-      className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 opacity-80 transition-colors hover:bg-[var(--bg-elevated)]/40 forced-colors:opacity-100 sm:px-4"
+      className="flex flex-wrap items-center justify-between gap-2 px-3 py-3 opacity-80 transition-colors hover:bg-[var(--bg-elevated)]/40 forced-colors:opacity-100 sm:px-4"
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <CliBrandIcon
@@ -580,7 +580,7 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
   };
 
   return (
-    <section id="settings-adapters" data-testid="adapters-section" className="space-y-5">
+    <section id="settings-adapters" data-testid="adapters-section" className="space-y-4">
       <PageHeader
         title={
           <span className="flex flex-wrap items-center gap-2">

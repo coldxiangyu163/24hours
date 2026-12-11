@@ -137,7 +137,7 @@ export function MorningDigestModal({
       </DialogHeader>
 
       {/* Controls: Time Window + Refresh + Copy + Optional Webhook Push */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-y border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-5 py-2.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-y border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-5 py-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <SegmentedControl
             data-testid="digest-window"
@@ -241,7 +241,7 @@ export function MorningDigestModal({
                 data-testid="digest-stats-strip"
                 className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--border-subtle)] @[28rem]:grid-cols-4"
               >
-                <div className="bg-[var(--bg-app)] px-3 py-2.5">
+                <div className="bg-[var(--bg-app)] px-3 py-3">
                   <div className="text-12 font-medium text-[var(--text-muted)]">
                     {t('patrols.digest.statMerged')}
                   </div>
@@ -253,7 +253,7 @@ export function MorningDigestModal({
                   </div>
                 </div>
 
-                <div className="bg-[var(--bg-app)] px-3 py-2.5">
+                <div className="bg-[var(--bg-app)] px-3 py-3">
                   <div className="text-12 font-medium text-[var(--text-muted)]">
                     {t('patrols.digest.statRework')}
                   </div>
@@ -271,7 +271,7 @@ export function MorningDigestModal({
                   </div>
                 </div>
 
-                <div className="bg-[var(--bg-app)] px-3 py-2.5">
+                <div className="bg-[var(--bg-app)] px-3 py-3">
                   <div className="text-12 font-medium text-[var(--text-muted)]">
                     {t('patrols.digest.statReady')}
                   </div>
@@ -285,7 +285,7 @@ export function MorningDigestModal({
                   </div>
                 </div>
 
-                <div className="bg-[var(--bg-app)] px-3 py-2.5">
+                <div className="bg-[var(--bg-app)] px-3 py-3">
                   <div className="text-12 font-medium text-[var(--text-muted)]">
                     {t('patrols.digest.statPatrols')}
                   </div>

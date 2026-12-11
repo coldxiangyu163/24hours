@@ -3,6 +3,8 @@ import { useState, type ReactNode } from 'react';
 import {
   Bold,
   Columns2,
+  Flag,
+  Folder,
   GitBranch,
   GitCompare,
   Italic,
@@ -11,6 +13,7 @@ import {
   Plus,
   Rows3,
   Search,
+  Tag,
   Trash2,
   WrapText,
   X,
@@ -18,7 +21,8 @@ import {
 } from 'lucide-react';
 import { CopyButton } from '../components/common/CopyButton';
 import { Button, type ButtonSize, type ButtonVariant } from '../components/ui/button';
-import { Checkbox, Radio } from '../components/ui/checkbox';
+import { Checkbox, Radio, RadioGroup } from '../components/ui/checkbox';
+import { Disclosure } from '../components/ui/disclosure';
 import { Field } from '../components/ui/field';
 import { Input, SearchInput, Textarea, type InputSize } from '../components/ui/input';
 import { Kbd } from '../components/ui/kbd';
@@ -47,6 +51,7 @@ const INPUT: SectionEntry = {
 };
 const LISTBOX: SectionEntry = { id: 'listbox', title: '下拉选择', doc: '下拉选择', Demo: ListboxDemo };
 const FIELD: SectionEntry = { id: 'field', title: '字段', doc: '字段', Demo: FieldDemo };
+const DISCLOSURE: SectionEntry = { id: 'disclosure', title: '折叠行', doc: '折叠行', Demo: DisclosureDemo };
 const STEPPER: SectionEntry = { id: 'stepper', title: '步进器与数值', doc: '步进器与数值', Demo: StepperDemo };
 const SWITCH: SectionEntry = { id: 'switch', title: '开关', doc: '开关复选与单选', Demo: SwitchDemo };
 const CHOICE: SectionEntry = { id: 'choice', title: '复选框与单选', doc: '开关复选与单选', Demo: ChoiceDemo };
@@ -60,6 +65,7 @@ export const formSections: readonly SectionEntry[] = [
   INPUT,
   LISTBOX,
   FIELD,
+  DISCLOSURE,
   STEPPER,
   SWITCH,
   CHOICE,
@@ -108,6 +114,15 @@ const readStepper = (root: HTMLElement) => {
 const readSwitch = (root: HTMLElement) => {
   const s = style(root, '[role="switch"]');
   return s ? `${px(s.height)}×${px(s.width)} · 底色 ${s.backgroundColor}` : '';
+};
+const readDisclosure = (root: HTMLElement) => {
+  const toggle = root.querySelector<HTMLElement>('[aria-expanded]');
+  const body = root.querySelector<HTMLElement>('[data-sample-body]');
+  if (!toggle || !body) return '';
+  const label = toggle.querySelector('span > span');
+  const content = body.getBoundingClientRect().left + parseFloat(getComputedStyle(body).paddingLeft);
+  const text = label ? label.getBoundingClientRect().left - content : 0;
+  return `文字距内容边线 ${px(String(text))} · 悬停底色外扩 ${px(String(content - toggle.getBoundingClientRect().left))} · ${font(getComputedStyle(toggle.firstElementChild ?? toggle))}`;
 };
 const readChoice = (root: HTMLElement) => {
   const s = style(root, 'input');
@@ -162,7 +177,7 @@ function ButtonDemo() {
       ))}
       <Row label="弹窗底部">
         <Button size="lg">取消</Button>
-        <Button size="lg">仅入队待分配</Button>
+        <Button size="lg">仅入队</Button>
         <Button variant="tinted" size="lg">
           创建并交给 Advisor
         </Button>
@@ -536,7 +551,35 @@ function ListboxDemo() {
         <DescribedSelectSample />
         <Faint>选项的第二行说明 12/16 muted，项高随内容，最矮 28</Faint>
       </Row>
+      <Row label="前置图标">
+        <LeadingSelectSample />
+        <Faint>一排没有可见标签的控件，要么都带前置图标，要么都不带；Select 的 leading 只在触发键里，--text-faint，同 Input</Faint>
+      </Row>
     </Section>
+  );
+}
+
+const PRIORITIES: SelectOption[] = [
+  { value: 'urgent', label: '紧急' },
+  { value: 'high', label: '高' },
+  { value: 'medium', label: '中' },
+  { value: 'low', label: '低' },
+];
+const WORKSPACES: SelectOption[] = [
+  { value: '24hours', label: '24hours' },
+  { value: 'ulegal', label: 'ulegal' },
+];
+
+function LeadingSelectSample() {
+  const [priority, setPriority] = useState('medium');
+  const [workspace, setWorkspace] = useState('24hours');
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Select size="lg" leading={<Flag />} value={priority} onChange={setPriority} options={PRIORITIES} aria-label="优先级" />
+      <Input size="lg" leading={<Tag aria-hidden="true" />} placeholder="标签 (a, b)" aria-label="标签" className="w-32" />
+      <Input size="lg" leading={<GitBranch aria-hidden="true" />} placeholder="分支名（自动）" aria-label="分支名称" className="w-40 font-mono-code" />
+      <Select size="lg" leading={<Folder />} value={workspace} onChange={setWorkspace} options={WORKSPACES} aria-label="目标工作区" />
+    </div>
   );
 }
 
@@ -641,6 +684,65 @@ const CLI_OPTIONS: SelectOption[] = [
   { value: 'codex', label: 'Codex' },
   { value: 'gemini', label: 'Gemini CLI' },
 ];
+
+// ── 折叠行 ──
+function DisclosureDemo() {
+  const [open, setOpen] = useState(true);
+  const [title, setTitle] = useState('');
+  const [priority, setPriority] = useState('medium');
+  const changed = [
+    title.trim() || undefined,
+    priority !== 'medium' ? PRIORITIES.find((option) => option.value === priority)?.label : undefined,
+  ].filter((part): part is string => Boolean(part));
+  return (
+    <Section
+      entry={DISCLOSURE}
+      source="src/components/ui/disclosure.tsx"
+      note="表单、弹窗里收起次要选项的一行。文字和右侧摘要贴内容边线，悬停底色向两侧外扩 6；箭头在文字后面，展开时转 180°；摘要只在收起时显示；divided 时上方一条分隔线，上下各 16，面板里字段之间 16。页面不手写，守护测试拦下。"
+    >
+      <Row label="弹窗主体">
+        <Measured read={readDisclosure}>
+          {/* 照弹窗主体：左右 20，虚线是内容边线 */}
+          <div
+            data-sample-body=""
+            className="w-[36rem] max-w-full rounded-xl bg-[var(--bg-surface)] px-5 py-4 shadow-[var(--shadow-card)] [background-image:linear-gradient(var(--border-default),var(--border-default)),linear-gradient(var(--border-default),var(--border-default))] [background-position:1.25rem_0,calc(100%-1.25rem)_0] [background-repeat:no-repeat] [background-size:1px_100%]"
+          >
+            <div className="flex flex-col gap-4">
+              <Field label="任务描述 / Prompt">
+                <Textarea size="lg" rows={2} placeholder={'填写任务 Prompt、说明、复现步骤或验收标准…\n可直接粘贴截图或拖入文件'} />
+              </Field>
+              <Disclosure
+                divided
+                open={open}
+                onOpenChange={setOpen}
+                label="更多选项"
+                count={changed.length}
+                summary={changed.length > 0 ? changed.join(' · ') : '标题、优先级与标签'}
+              >
+                <Field label="任务标题">
+                  <Input size="lg" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="留空时取描述首行" />
+                </Field>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select size="lg" leading={<Flag />} value={priority} onChange={setPriority} options={PRIORITIES} aria-label="优先级" />
+                  <Input size="lg" leading={<Tag aria-hidden="true" />} placeholder="标签 (a, b)" aria-label="标签" className="w-32" />
+                </div>
+                <Field label="派发路由" description="交给 Advisor 后进入「待分配」等待分拣。">
+                  <RadioGroup>
+                    <Radio name="design-route" defaultChecked>
+                      Advisor（统一入口）
+                    </Radio>
+                    <Radio name="design-route">Dev（直派开发）</Radio>
+                  </RadioGroup>
+                </Field>
+              </Disclosure>
+            </div>
+          </div>
+        </Measured>
+        <Faint>改了标题或优先级后收起，计数跟在文字后面，右侧摘要换成改动；展开后摘要不显示</Faint>
+      </Row>
+    </Section>
+  );
+}
 
 // ── 步进器与数值 ──
 function StepperDemo() {
@@ -752,21 +854,23 @@ function ChoiceDemo() {
           禁用已选
         </Checkbox>
       </Row>
-      <div role="radiogroup" aria-label="巡检频率" className="flex flex-wrap items-center gap-3">
-        <span className="w-28 flex-none text-12 text-[var(--text-muted)] max-sm:w-full">单选</span>
-        {FREQUENCY_CHOICES.map((choice) => (
-          <Radio
-            key={choice.value}
-            name="design-frequency"
-            value={choice.value}
-            checked={frequency === choice.value}
-            onChange={() => setFrequency(choice.value)}
-            disabled={choice.disabled}
-          >
-            {choice.label}
-          </Radio>
-        ))}
-      </div>
+      <Row label="单选组">
+        <RadioGroup aria-label="巡检频率">
+          {FREQUENCY_CHOICES.map((choice) => (
+            <Radio
+              key={choice.value}
+              name="design-frequency"
+              value={choice.value}
+              checked={frequency === choice.value}
+              onChange={() => setFrequency(choice.value)}
+              disabled={choice.disabled}
+            >
+              {choice.label}
+            </Radio>
+          ))}
+        </RadioGroup>
+        <Faint>RadioGroup：横排、放不下换行，间距 16 / 8；放进 Field 时由字段标签命名、说明经 aria-describedby 读出（见「折叠行」里的派发路由）</Faint>
+      </Row>
     </Section>
   );
 }

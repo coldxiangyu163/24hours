@@ -22,6 +22,7 @@ import {
   pickNativeAttachments,
   type ResolvedAttachmentThumbnail,
 } from '../../utils/nativeAttachments';
+import { formatModShortcut } from '../../utils/shortcuts';
 import { Button } from '../ui/button';
 import { Tooltip } from '../ui/tooltip';
 
@@ -382,7 +383,7 @@ export function NativeAttachmentStrip({
           data-testid={`${testIdPrefix}-add-button`}
           aria-busy={isUploading || undefined}
           onClick={() => void handlePick()}
-          title={t('board.attachments.addTooltip')}
+          title={t('board.attachments.addTooltip', { paste: formatModShortcut('KeyV') })}
         >
           {isUploading ? (
             <Loader2 className="animate-spin" />

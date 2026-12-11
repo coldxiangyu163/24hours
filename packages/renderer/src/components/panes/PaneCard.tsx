@@ -680,13 +680,13 @@ export function PaneCard({
             className={
               detailExpanded
                 ? 'absolute inset-x-0 top-0 z-10 max-h-full cursor-pointer overflow-y-auto overscroll-contain border-b border-b-[var(--border-subtle)] bg-[var(--bg-surface)] text-12 shadow-[var(--shadow-pop)]'
-                : `flex h-[var(--pane-status-detail-h)] shrink-0 cursor-pointer flex-row items-center justify-between gap-2 border-b border-b-[var(--border-subtle)] border-l-2 px-1.5 text-12 @[22rem]:px-2.5 ${stripTintClass}`
+                : `flex h-[var(--pane-status-detail-h)] shrink-0 cursor-pointer flex-row items-center justify-between gap-2 border-b border-b-[var(--border-subtle)] border-l-2 px-1.5 text-12 @[22rem]:px-3 ${stripTintClass}`
             }
           >
             <div
               className={
                 detailExpanded
-                  ? `flex flex-col items-stretch gap-1.5 border-l-2 px-1.5 py-1.5 @[22rem]:px-2.5 ${stripTintClass}`
+                  ? `flex flex-col items-stretch gap-1.5 border-l-2 px-1.5 py-1.5 @[22rem]:px-3 ${stripTintClass}`
                   : 'flex min-w-0 flex-1 items-center justify-between gap-2'
               }
             >
@@ -875,7 +875,7 @@ export function PaneCard({
         {!isRunning && hasTerminalOutput && (
           <div
             data-testid={`pane-stopped-banner-${config.id}`}
-            className="pointer-events-auto absolute bottom-3 left-3 z-10 flex items-center gap-2 rounded-lg bg-[var(--bg-surface)]/95 px-2.5 py-1.5 text-12 shadow-[var(--shadow-pop)] backdrop-blur-xs forced-colors:border forced-colors:border-[CanvasText]"
+            className="pointer-events-auto absolute bottom-3 left-3 z-10 flex items-center gap-2 rounded-lg bg-[var(--bg-surface)]/95 px-3 py-1.5 text-12 shadow-[var(--shadow-pop)] backdrop-blur-xs forced-colors:border forced-colors:border-[CanvasText]"
           >
             <span className="whitespace-nowrap text-[var(--text-secondary)]">
               {t('panes.card.paneStopped')}

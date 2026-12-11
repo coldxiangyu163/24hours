@@ -22,6 +22,7 @@ import { ConfirmDialog } from '../components/layout/ConfirmDialog';
 import { ToastContainer } from '../components/layout/ToastContainer';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
+import { Checkbox } from '../components/ui/checkbox';
 import { Dialog, DialogBody, DialogFooter, DialogHeader, type DialogSize } from '../components/ui/dialog';
 import { SearchInput } from '../components/ui/input';
 import { Menu, MenuGroup, MenuItem, MenuLabel, MenuRadioItem, MenuSeparator } from '../components/ui/menu';
@@ -101,7 +102,8 @@ function DialogDemo() {
               <p key={index}>第 {index + 1} 段：内容超出最高高度时在框内滚动，头部和底部不动。</p>
             ))}
         </DialogBody>
-        <DialogFooter hint="Esc 关闭">
+        {/* hint 放和这次提交有关的选项或状态；不放「Esc 关闭」，右上角关闭键和取消已经能关 */}
+        <DialogFooter hint={<Checkbox defaultChecked>创建后立即运行一次</Checkbox>}>
           <Button variant="secondary" size="lg" onClick={close}>
             {t('common.cancel')}
           </Button>

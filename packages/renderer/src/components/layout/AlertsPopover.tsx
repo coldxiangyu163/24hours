@@ -198,30 +198,29 @@ export function AlertsPopover() {
                 key={alert.id}
                 data-testid={`alert-item-${alert.id}`}
                 data-acknowledged={alert.acknowledged ? 'true' : 'false'}
-                className={`space-y-1.5 px-3 py-3 ${alert.acknowledged ? 'opacity-55' : ''}`}
+                // 状态点一列，标题、正文、操作一列：正文和操作与标题左对齐，不靠缩进凑
+                className={`grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1.5 px-3 py-3 ${alert.acknowledged ? 'opacity-55' : ''}`}
               >
+                <StatusDot
+                  tone={ALERT_SEVERITY_TONE[alert.severity] ?? 'info'}
+                  label={severityLabel}
+                  className="mt-[0.4375rem]"
+                />
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex min-w-0 items-start gap-2">
-                    <StatusDot
-                      tone={ALERT_SEVERITY_TONE[alert.severity] ?? 'info'}
-                      label={severityLabel}
-                      className="mt-[0.4375rem]"
-                    />
-                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      {workspaceName && <Badge>{workspaceName}</Badge>}
-                      <span className="min-w-0 wrap-anywhere text-13 font-medium text-[var(--text-primary)]">
-                        {alert.title}
-                      </span>
-                    </div>
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    {workspaceName && <Badge>{workspaceName}</Badge>}
+                    <span className="min-w-0 wrap-anywhere text-13 font-medium text-[var(--text-primary)]">
+                      {alert.title}
+                    </span>
                   </div>
                   <span className="tabular-nums mt-0.5 shrink-0 text-12 text-[var(--text-muted)]">
                     {formatRelativeTime(alert.createdAt, locale)}
                   </span>
                 </div>
-                <p className="pl-3.5 text-12 wrap-anywhere text-[var(--text-secondary)]">
+                <p className="col-start-2 text-12 wrap-anywhere text-[var(--text-secondary)]">
                   {alert.message}
                 </p>
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-3.5 pt-0.5">
+                <div className="col-start-2 flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5">
                   {alert.paneId && (
                     <button
                       type="button"

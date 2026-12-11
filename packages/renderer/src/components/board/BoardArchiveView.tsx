@@ -637,7 +637,7 @@ export function BoardArchiveView({
                               </span>
                             )}
 
-                            <span className="ml-auto flex shrink-0 items-center gap-2.5 pl-1">
+                            <span className="ml-auto flex shrink-0 items-center gap-2 pl-1">
                               {displaySha && (
                                 <span
                                   data-testid={`archive-row-sha-${task.id}`}

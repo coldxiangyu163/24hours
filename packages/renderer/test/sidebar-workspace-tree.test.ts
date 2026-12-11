@@ -1102,7 +1102,7 @@ describe('sidebar workspace tree', () => {
     const sidebarHeader = item('sidebar-header');
     expect(sidebarHeader.classList.contains('border-b')).toBe(true);
     expect(sidebarHeader.classList.contains('pl-4')).toBe(true);
-    expect(sidebarHeader.classList.contains('pr-2.5')).toBe(true);
+    expect(sidebarHeader.classList.contains('pr-3')).toBe(true);
     expect(item('sidebar-brand-button').querySelector('[data-brand-icon="night-watch"]')?.getAttribute('data-size')).toBe('18');
     // 头部的收起键与工作区标题行的新建、管理键是同一档 Button（secondary sm 图标键），右边对齐
     const collapseBtn = item('sidebar-collapse-button');
@@ -1120,7 +1120,7 @@ describe('sidebar workspace tree', () => {
       expect(btn.getAttribute('aria-label')).toBeTruthy();
     }
     const sectionHeaderRow = manageWsBtn.parentElement?.parentElement;
-    expect(sectionHeaderRow?.className).toContain('pl-2 pr-0.5');
+    expect(sectionHeaderRow?.className).toContain('pl-2 pr-1');
   });
 
   it('renders sidebar-footer as a minimalist 3-row dock with full-bleed hairline, frameless badges, icon-only theme button, and collapsed parity', () => {

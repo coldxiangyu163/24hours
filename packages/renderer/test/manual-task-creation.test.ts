@@ -146,7 +146,7 @@ const queueOnly = () => byId<HTMLButtonElement>('create-task-queue-only');
 const cancel = () => byId<HTMLButtonElement>('create-task-cancel');
 const moreOptionsToggle = () => byId<HTMLButtonElement>('new-task-more-options-toggle');
 const destination = () => byId<HTMLButtonElement>('new-task-workspace-select');
-const route = (name: 'none' | 'advisor' | 'dev') => byId<HTMLInputElement>(`new-task-route-${name}`);
+const route = (name: 'advisor' | 'dev') => byId<HTMLInputElement>(`new-task-route-${name}`);
 const namedInput = (key: TranslationKey) => get<HTMLInputElement>(`input[aria-label="${translate('en', key)}"]`);
 
 function openMoreOptions() {
@@ -248,6 +248,9 @@ describe('NewTaskModal', () => {
     expect(footer.contains(queueOnly())).toBe(true);
     expect(footer.contains(submit())).toBe(true);
     expect(queueOnly().disabled).toBe(false);
+    // 底栏不放「Esc 关闭」：右上角关闭键和「取消」已经能关
+    expect(footer.textContent).not.toContain('Esc');
+    expect([...footer.querySelectorAll('kbd')].every((kbd) => submit().contains(kbd))).toBe(true);
 
     const frame = Promise.withResolvers<void>();
     requestAnimationFrame(() => frame.resolve());
@@ -263,13 +266,23 @@ describe('NewTaskModal', () => {
     expect(title().compareDocumentPosition(priority()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const labelsField = namedInput('board.field.labels');
     expect(priority().compareDocumentPosition(labelsField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const group = route('advisor').closest<HTMLElement>('fieldset, [role="radiogroup"]');
+    // 展开后摘要不再显示，选项本身都看得见
+    expect(container.querySelector('[data-testid="new-task-more-options-summary"]')).toBeNull();
+    // 派发路由只选派给谁：单选组由字段标签命名，路线说明经 aria-describedby 读出；仅入队只在底栏
+    const group = route('advisor').closest<HTMLElement>('[role="radiogroup"]');
     expect(body?.contains(group)).toBe(true);
+    expect(document.getElementById(group!.getAttribute('aria-labelledby') ?? '')?.textContent).toBe(
+      translate('en', 'board.newTaskModal.dispatchLabel'),
+    );
+    expect(document.getElementById(group!.getAttribute('aria-describedby') ?? '')?.textContent).toBe(
+      translate('en', 'board.newTaskModal.advisorStartsInbox'),
+    );
     const radios = [...group!.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
-    expect(radios).toHaveLength(3);
+    expect(radios.map((radio) => radio.value)).toEqual(['advisor', 'dev']);
     expect(new Set(radios.map((radio) => radio.name))).toEqual(new Set([route('advisor').name]));
     expect(route('advisor').name).toBeTruthy();
     expect(radios.filter((radio) => radio.checked)).toEqual([route('advisor')]);
+    expect(radios.every((radio) => !radio.id)).toBe(true);
   });
 
   it('creates from a body-only click, using its first nonblank line and saving the full description', async () => {
@@ -280,7 +293,8 @@ describe('NewTaskModal', () => {
     expect(submit().disabled).toBe(false);
     expectAccentAction(submit());
     expect(get('kbd', submit()).getAttribute('aria-hidden')).toBe('true');
-    expect(get('kbd', submit()).textContent).toMatch(/^(?:⌘|Ctrl)↵$/);
+    // 快捷键文字经 shortcuts.ts 按平台格式化：macOS ⌘↵，其他平台 Ctrl+↵
+    expect(get('kbd', submit()).textContent).toMatch(/^(?:⌘↵|Ctrl\+↵)$/);
     await click(submit());
     expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
       title: '修复登录 retry', description: body.trim(), priority: 'medium', source: 'manual',
@@ -299,16 +313,15 @@ describe('NewTaskModal', () => {
     await fill(title(), 'Explicit custom title');
     await choose(priority(), 'urgent');
     expect(byId('new-task-more-options-badge').textContent).toBe('2');
-    const summaryText = byId('new-task-more-options-summary').textContent ?? '';
-    expect(summaryText).toContain('Explicit custom title');
-    expect(summaryText).toContain(locale === 'zh-CN' ? '紧急' : 'Urgent');
 
-    // Collapsing preserves override badge & summary while removing inputs from DOM/Tab order
+    // 收起后计数和改动摘要都在，选项移出 DOM 和 Tab 顺序
     await click(moreOptionsToggle());
     expect(moreOptionsToggle().getAttribute('aria-expanded')).toBe('false');
     expect(container.querySelector('[data-testid="task-title-input"]')).toBeNull();
     expect(byId('new-task-more-options-badge').textContent).toBe('2');
-    expect(byId('new-task-more-options-summary').textContent).toContain('Explicit custom title');
+    const summaryText = byId('new-task-more-options-summary').textContent ?? '';
+    expect(summaryText).toContain('Explicit custom title');
+    expect(summaryText).toContain(locale === 'zh-CN' ? '紧急' : 'Urgent');
 
     // Title-only submission (empty description) succeeds
     expect(description().value).toBe('');
@@ -322,32 +335,28 @@ describe('NewTaskModal', () => {
   });
 
   it.each([
-    { target: 'advisor', status: 'inbox', shortcut: { ctrlKey: true } },
-    { target: 'dev', status: 'active', shortcut: { metaKey: true } },
-    { target: 'none', status: 'inbox', shortcut: null },
-  ] as const)('creates a manual task in $status when $target is selected', async ({ target, status, shortcut }) => {
+    { target: 'advisor', via: 'Ctrl+Enter', status: 'inbox', dispatched: true },
+    { target: 'dev', via: 'Cmd+Enter', status: 'active', dispatched: true },
+    { target: 'dev', via: 'Queue only', status: 'inbox', dispatched: false },
+  ] as const)('creates a manual task in $status via $via with $target selected', async ({ target, via, status, dispatched }) => {
     await openModal();
     await openMoreOptions();
     await click(route(target));
     expect(route(target).checked).toBe(true);
-    if (target === 'none') {
-      expect(container.querySelector('[data-testid="create-task-queue-only"]')).toBeNull();
-    } else {
-      expect(queueOnly()).toBeTruthy();
-    }
     await fill(title(), '  Chosen title  ');
     await fill(description(), '  A different first line  ');
-    if (shortcut) await enter(description(), shortcut);
-    else await click(submit());
+    // ⌘↵ / Ctrl↵ 永远是派发；不派发只经底栏的「仅入队」
+    if (via === 'Queue only') await click(queueOnly());
+    else await enter(description(), via === 'Ctrl+Enter' ? { ctrlKey: true } : { metaKey: true });
     expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
       title: 'Chosen title', description: 'A different first line', status, source: 'manual',
     }));
-    if (target === 'none') {
-      expect(handoffTask).not.toHaveBeenCalled();
-    } else {
+    if (dispatched) {
       expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
         toPaneId: `${workspace.id}-${target}`, kind: 'assign', respectDraftShield: true,
       }), workspace.id);
+    } else {
+      expect(handoffTask).not.toHaveBeenCalled();
     }
     expect(container.querySelector('[role="dialog"]')).toBeNull();
   });
@@ -388,8 +397,11 @@ describe('NewTaskModal', () => {
     expect(container.querySelector('[data-testid="new-task-route-advisor"]')).toBeNull();
     expect(byId('new-task-more-options-badge').textContent).toBe('1');
     await choose(destination(), empty.id);
+    // 没有可派发的窗格：不显示单选，只留路线说明；主按钮就是仅入队，底栏不再另放一个
+    expect(container.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(byId('new-task-route').textContent).toContain(translate('en', 'board.newTaskModal.queueOnlyHint'));
     expect(container.querySelector('[data-testid="create-task-queue-only"]')).toBeNull();
-    expect(submit().textContent).toContain('Save to Inbox');
+    expect(submit().textContent).toContain('Queue only');
     await choose(destination(), west.id);
     expect(route('advisor').checked).toBe(true);
     expect(route('advisor').closest('label')?.textContent).toContain('West Intake');
@@ -410,14 +422,14 @@ describe('NewTaskModal', () => {
     expect(useAppStore.getState().workspaceSummaries[west.id]?.openTaskCount).toBe(1);
   });
 
-  it('requires a new selection if the chosen workspace disappears and preserves queue-only intent', async () => {
+  it('requires a new selection if the chosen workspace disappears and preserves the chosen route', async () => {
     const other = makeWorkspace('workspace-other');
     await act(() => useAppStore.setState({ workspaces: [workspace, other] }));
     await openModal();
     await openMoreOptions();
-    await click(route('none'));
+    await click(route('dev'));
     await choose(destination(), other.id);
-    expect(route('none').checked).toBe(true);
+    expect(route('dev').checked).toBe(true);
     await fill(title(), 'Keep my draft');
     expectAccentAction(submit());
     const shortcut = get('kbd', submit()).textContent;
@@ -436,12 +448,14 @@ describe('NewTaskModal', () => {
     expect(submit().disabled).toBe(false);
     expectAccentAction(submit());
     expect(get('kbd', submit()).textContent).toBe(shortcut);
-    expect(route('none').checked).toBe(true);
+    expect(route('dev').checked).toBe(true);
     await enter(title(), { ctrlKey: true });
     expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(workspace.id, expect.objectContaining({
-      title: 'Keep my draft', status: 'inbox',
+      title: 'Keep my draft', status: 'active',
     }));
-    expect(handoffTask).not.toHaveBeenCalled();
+    expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
+      toPaneId: `${workspace.id}-dev`,
+    }), workspace.id);
   });
 
   it('auto-expands More options when an explicitly selected workspace disappears while collapsed, preserving typed text and focus', async () => {
@@ -471,16 +485,18 @@ describe('NewTaskModal', () => {
   });
 
   it.each([
-    ['click', 'en', 'Optional — leave blank to automatically use the first line of the description.', 'The first line becomes the title unless you enter one.'],
-    ['Ctrl+Enter', 'zh-CN', '可选 — 留空时自动截取描述首行作为标题。', '只填描述即可，首行会成为任务标题。'],
-  ] as const)('reports a whitespace-only draft inline and focuses its prompt on %s in %s', async (method, locale, titleHint, descHint) => {
+    ['click', 'en'],
+    ['Ctrl+Enter', 'zh-CN'],
+  ] as const)('reports a whitespace-only draft inline and focuses its prompt on %s in %s', async (method, locale) => {
     await act(() => useAppStore.setState({ locale }));
     await openModal();
-    const descHintId = description().getAttribute('aria-describedby');
-    expect(descHintId && document.getElementById(descHintId)?.textContent).toBe(descHint);
+    // 标题取描述首行、可以粘贴或拖入附件，都只在占位里说一次，不另加说明
+    expect(description().placeholder).toBe(translate(locale, 'board.newTaskModal.descPlaceholder'));
+    expect(description().getAttribute('aria-describedby')).toBeNull();
     await openMoreOptions();
-    const titleHintId = title().getAttribute('aria-describedby');
-    expect(titleHintId && document.getElementById(titleHintId)?.textContent).toBe(titleHint);
+    expect(title().placeholder).toBe(translate(locale, 'board.newTaskModal.titlePlaceholder'));
+    expect(title().getAttribute('aria-describedby')).toBeNull();
+    expect(get('label[for="new-task-title"]').textContent).toBe(translate(locale, 'board.newTaskModal.titleAria'));
     expect(container.querySelector('[role="alert"]')).toBeNull();
     await fill(title(), '   ');
     await fill(description(), '\n \t\n');
@@ -547,25 +563,27 @@ describe('NewTaskModal', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it('reopens a populated draft with its destination and queue-only choice intact', async () => {
-    const target = makeWorkspace('second-workspace', ['advisor']);
+  it('reopens a populated draft with its destination and route intact', async () => {
+    const target = makeWorkspace('second-workspace', ['advisor', 'dev']);
     await act(() => useAppStore.setState({ workspaces: [workspace, target] }));
     await openModal();
     await fill(description(), 'Prepare the other workspace');
     await openMoreOptions();
     await choose(destination(), target.id);
-    await click(route('none'));
+    await click(route('dev'));
     await click(cancel());
     await openModal();
     expect(description().value).toBe('Prepare the other workspace');
     await openMoreOptions();
     expect(destination().dataset.value).toBe(target.id);
-    expect(route('none').checked).toBe(true);
+    expect(route('dev').checked).toBe(true);
     await click(submit());
     expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(target.id, expect.objectContaining({
-      title: 'Prepare the other workspace', status: 'inbox',
+      title: 'Prepare the other workspace', status: 'active',
     }));
-    expect(handoffTask).not.toHaveBeenCalled();
+    expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
+      toPaneId: `${target.id}-dev`,
+    }), target.id);
   });
 
   it('does not attach a file picked for a closed composer to the next submission', async () => {
@@ -601,8 +619,8 @@ describe('NewTaskModal', () => {
     expect(route('advisor').checked).toBe(true);
     expect(container.querySelector('[role="alert"]')).toBeNull();
 
-    await click(route('none'));
-    await click(submit());
+    await click(route('dev'));
+    await click(queueOnly());
     expect(container.querySelector('[role="alert"]')).not.toBeNull();
     await act(() => activate(makeWorkspace('workspace-b')));
     await openMoreOptions();
@@ -639,8 +657,7 @@ describe('NewTaskModal', () => {
       expect(submit().disabled).toBe(false);
       await openMoreOptions();
       await fill(title(), 'New draft');
-      await click(route('none'));
-      await click(submit());
+      await click(queueOnly());
 
       await act(() => original.resolve({ task: makeTask(submitWorkspace.id, { title: 'Original submission' }, 'first') }));
       expect(handoffTask).toHaveBeenCalledExactlyOnceWith('first', expect.objectContaining({

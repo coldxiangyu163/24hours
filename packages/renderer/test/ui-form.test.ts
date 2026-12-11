@@ -4,7 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hasOverlayAbove } from '../src/components/common/overlayStack';
 import { ToggleButton } from '../src/components/ui/toggle-button';
-import { Checkbox, Radio } from '../src/components/ui/checkbox';
+import { Checkbox, Radio, RadioGroup } from '../src/components/ui/checkbox';
+import { Disclosure } from '../src/components/ui/disclosure';
 import { Field } from '../src/components/ui/field';
 import { Input, SearchInput, Textarea } from '../src/components/ui/input';
 import { Kbd } from '../src/components/ui/kbd';
@@ -730,5 +731,113 @@ describe('Switch、Checkbox、Radio', () => {
     await click(checkbox.parentElement!);
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(checkbox.checked).toBe(true);
+  });
+});
+
+describe('RadioGroup、Checkbox 的说明与 Select 的前置图标', () => {
+  it('RadioGroup 在 Field 里由标签命名、说明经 aria-describedby 读出；里面的 Radio 不拿字段的 id', async () => {
+    await render(
+      createElement(
+        Field,
+        { label: 'Dispatch routing', description: 'Routing to Advisor queues triage in Inbox.' },
+        createElement(
+          RadioGroup,
+          null,
+          createElement(Radio, { name: 'route', value: 'advisor', defaultChecked: true }, 'Advisor'),
+          createElement(Radio, { name: 'route', value: 'dev' }, 'Dev'),
+        ),
+      ),
+    );
+    const group = $('[role="radiogroup"]');
+    expect(document.getElementById(group.getAttribute('aria-labelledby')!)?.textContent).toBe('Dispatch routing');
+    expect(document.getElementById(group.getAttribute('aria-describedby')!)?.textContent).toBe(
+      'Routing to Advisor queues triage in Inbox.',
+    );
+    const radios = $$('input[type="radio"]');
+    expect(radios).toHaveLength(2);
+    expect(radios.every((radio) => !radio.id && !radio.hasAttribute('aria-describedby'))).toBe(true);
+  });
+
+  it('Field 不给控件时只有标签和说明', async () => {
+    await render(createElement(Field, { label: 'Dispatch routing', description: 'Queue in Inbox without dispatching.' }));
+    expect($('label').textContent).toBe('Dispatch routing');
+    expect($('p').textContent).toBe('Queue in Inbox without dispatching.');
+    expect($$('[data-layout="column"] > div')).toHaveLength(0);
+  });
+
+  it('Checkbox 的 description 排在文字下面，经 aria-describedby 读出，和自己写的说明拼在一起', async () => {
+    await render(
+      createElement(
+        Checkbox,
+        { 'aria-describedby': 'outer-hint', description: 'No Advisor pane in this workspace.' },
+        'Dispatch to Advisor',
+      ),
+    );
+    const checkbox = $<HTMLInputElement>('input[type="checkbox"]');
+    const [outer, own] = checkbox.getAttribute('aria-describedby')!.split(' ');
+    expect(outer).toBe('outer-hint');
+    expect(document.getElementById(own!)?.textContent).toBe('No Advisor pane in this workspace.');
+    expect(checkbox.closest('label')?.textContent).toBe('Dispatch to Advisor');
+  });
+
+  it('Select 的 leading 只在触发键里，对读屏隐藏，弹层里的选项不带', async () => {
+    const options: SelectOption[] = [
+      { value: 'medium', label: 'Medium' },
+      { value: 'high', label: 'High' },
+    ];
+    await render(
+      createElement(Select, {
+        value: 'medium',
+        onChange: vi.fn(),
+        options,
+        'aria-label': 'Priority',
+        leading: createElement('svg', { 'data-icon': 'flag' }),
+      }),
+    );
+    const trigger = $('[role="combobox"]');
+    const leading = trigger.querySelector('[data-slot="leading"]')!;
+    expect(leading.getAttribute('aria-hidden')).toBe('true');
+    expect(leading.querySelector('[data-icon="flag"]')).not.toBeNull();
+    await click(trigger);
+    expect($$('[role="option"] [data-icon="flag"]')).toHaveLength(0);
+  });
+});
+
+describe('Disclosure', () => {
+  function Sample({ summary = 'Title, priority', count = 0 }: { summary?: string; count?: number }) {
+    const [open, setOpen] = useState(false);
+    return createElement(
+      Disclosure,
+      { open, onOpenChange: setOpen, label: 'More options', summary, count, divided: true, 'data-testid': 'more' },
+      createElement(Input, { 'aria-label': 'Title' }),
+    );
+  }
+
+  it('收起时面板不在 DOM 里、摘要在；展开后 aria-controls 指向面板、摘要不再显示', async () => {
+    await render(createElement(Sample));
+    const toggle = $('[data-testid="more-toggle"]');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.hasAttribute('aria-controls')).toBe(false);
+    expect($('[data-testid="more-summary"]').textContent).toBe('Title, priority');
+    expect(document.querySelector('[data-testid="more-panel"]')).toBeNull();
+    expect($('[data-testid="more"]').getAttribute('data-state')).toBe('closed');
+
+    await click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(document.getElementById(toggle.getAttribute('aria-controls')!)).toBe($('[data-testid="more-panel"]'));
+    expect($('[data-testid="more-panel"]').querySelector('input[aria-label="Title"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="more-summary"]')).toBeNull();
+    expect($('[data-testid="more"]').getAttribute('data-state')).toBe('open');
+  });
+
+  it('文字在前、箭头在后；计数大于 0 时跟在文字后面，0 时不显示', async () => {
+    await render(createElement(Sample, { count: 2 }));
+    const toggle = $('[data-testid="more-toggle"]');
+    const label = toggle.firstElementChild!;
+    expect(label.firstElementChild?.textContent).toBe('More options');
+    expect(label.lastElementChild?.tagName.toLowerCase()).toBe('svg');
+    expect($('[data-testid="more-badge"]').textContent).toBe('2');
+    await render(createElement(Sample, { count: 0 }));
+    expect(document.querySelector('[data-testid="more-badge"]')).toBeNull();
   });
 });

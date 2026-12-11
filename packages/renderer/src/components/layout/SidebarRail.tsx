@@ -1092,14 +1092,14 @@ export function SidebarRail({
             titleBarLayout.sidebarWindowsExpandedInset ? 'win-sidebar-overlay-inset ' : ''
           }${
             titleBarLayout.sidebarExpandedInset
-              ? 'justify-between gap-1.5 pl-[78px] pr-2.5'
+              ? 'justify-between gap-1.5 pl-[78px] pr-3'
               : relocatedExpandedBrand
-                ? 'justify-end pr-2.5'
+                ? 'justify-end pr-3'
                 : collapsedHeaderSpacer
                   ? 'relative z-[1] justify-center px-1 md:-mr-px md:bg-[var(--bg-rail)]'
                   : effectiveCollapsed
                     ? 'justify-center px-1'
-                    : 'justify-between gap-1.5 pl-4 pr-2.5'
+                    : 'justify-between gap-1.5 pl-4 pr-3'
           }`}
         >
           {!collapsedHeaderSpacer && !relocatedExpandedBrand && (
@@ -1163,7 +1163,7 @@ export function SidebarRail({
           }`}
         >
           {relocatedExpandedBrand && (
-            <div className="mb-2.5 px-2">
+            <div className="mb-2 px-2">
               <Tooltip content={brandTooltip}>
                 <button
                   type="button"
@@ -1193,7 +1193,8 @@ export function SidebarRail({
             </Tooltip>
           )}
           {!effectiveCollapsed && (
-            <div className="mb-1 flex shrink-0 items-center justify-between pl-2 pr-0.5">
+            // 新建、管理键的右边和头部的收起键对齐：容器 8 加这里 4，等于头部的右内边距 12
+            <div className="mb-1 flex shrink-0 items-center justify-between pl-2 pr-1">
               <SectionLabel as="span" className="text-[var(--text-faint)]">
                 {t('shell.workspaces')}
               </SectionLabel>
@@ -1662,7 +1663,7 @@ export function SidebarRail({
                       <div className="min-h-0 overflow-hidden">
                         <div
                           data-workspace-spine=""
-                          className={`ml-[calc(0.5rem+8.5px)] mt-1 mb-2 space-y-0.5 border-l pl-2.5 transition-[opacity,translate,transform,border-color] duration-[180ms] ease-[var(--ease)] ${
+                          className={`ml-[calc(0.5rem+8.5px)] mt-1 mb-2 space-y-0.5 border-l pl-3 transition-[opacity,translate,transform,border-color] duration-[180ms] ease-[var(--ease)] ${
                             isSelected ? 'border-[var(--border-default)]' : 'border-[var(--border-subtle)]'
                           } ${
                             isExpanded

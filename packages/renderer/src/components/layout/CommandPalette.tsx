@@ -965,7 +965,7 @@ function CommandPaletteBody({
               return (
                 <div key={item.id} role="presentation">
                   {showCategory && (
-                    <SectionLabel as="div" role="presentation" className={`px-2 pb-1 ${idx === 0 ? 'pt-1' : 'pt-2.5'}`}>
+                    <SectionLabel as="div" role="presentation" className={`px-2 pb-1 ${idx === 0 ? 'pt-1' : 'pt-3'}`}>
                       {item.category}
                     </SectionLabel>
                   )}
@@ -1012,7 +1012,7 @@ function CommandPaletteBody({
           )}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3.5 py-1.5 text-12 text-[var(--text-muted)]">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--border-subtle)] bg-[var(--bg-rail)] px-3 py-1.5 text-12 text-[var(--text-muted)]">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="inline-flex items-center gap-1">
               <Kbd>↑</Kbd>

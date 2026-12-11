@@ -76,7 +76,8 @@ export interface FieldProps {
   /** 只用来摆放；设置页的行卡片里也用它给整行留内边距 */
   className?: string;
   'data-testid'?: string;
-  children: ReactNode;
+  /** 控件；没有可选的控件时可以不给，只显示标签和说明 */
+  children?: ReactNode;
 }
 
 const LABEL = 'text-13 font-medium text-[var(--text-primary)]';
@@ -181,7 +182,8 @@ export function Field({
       ) : (
         <div data-testid={testId} data-layout="column" data-invalid={invalid || undefined} className={['flex flex-col', className].filter(Boolean).join(' ')}>
           {labelRow}
-          <div className="mt-1.5 flex flex-col">{children}</div>
+          {/* 没有可选的控件时（如派发路由没有可派发的窗格）只剩标签和说明，说明紧跟标签 */}
+          {present(children) && <div className="mt-1.5 flex flex-col">{children}</div>}
           {descriptionNode}
           {errorNode}
         </div>

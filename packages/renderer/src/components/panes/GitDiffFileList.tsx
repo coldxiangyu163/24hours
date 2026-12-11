@@ -117,7 +117,7 @@ export function GitDiffFileList({
               type="button"
               aria-expanded={isOpen}
               onClick={() => onToggleFile(file)}
-              className="focus-ring-inset flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)]/65"
+              className="focus-ring-inset flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)]/65"
             >
               <div className="flex min-w-0 items-center gap-1.5">
                 {isOpen ? (
@@ -180,7 +180,7 @@ export function GitDiffFileList({
             {isOpen && (
               <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]">
                 {file.oldPath && (
-                  <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-2.5 py-1 font-mono-code text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                  <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-1 font-mono-code text-12 text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                     {t('panes.commits.renamedFrom', { oldPath: file.oldPath })}
                   </div>
                 )}

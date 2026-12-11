@@ -906,7 +906,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     >
       <div
         data-testid="board-toolbar"
-        className="relative flex w-full min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 overflow-x-clip border-b border-[var(--border-subtle)]/75 bg-[var(--bg-app)] px-3 py-1.5 sm:px-4"
+        className="relative flex w-full min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 overflow-x-clip border-b border-[var(--border-subtle)]/75 bg-[var(--bg-app)] px-3 py-1.5 sm:px-4"
       >
         {/* Dual-View Segmented Switcher: Board | Archive (Archive tab doubles as drop-to-Done target) */}
         <div
@@ -1304,7 +1304,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           role="tabpanel"
           aria-labelledby={boardTabId}
           data-testid="kanban-board"
-          className="grid min-h-0 w-full min-w-0 flex-1 grid-cols-1 auto-rows-max content-start gap-3 overflow-x-hidden overflow-y-auto px-3 py-2.5 sm:px-4 sm:py-3 md:@[26rem]:grid-cols-2 md:@[26rem]:content-stretch md:@[26rem]:gap-x-3 md:@[26rem]:gap-y-4 lg:@[46rem]:grid-cols-4 lg:@[46rem]:auto-rows-auto lg:@[46rem]:gap-0 lg:@[46rem]:overflow-hidden lg:@[46rem]:px-[14px] lg:@[46rem]:py-3"
+          className="grid min-h-0 w-full min-w-0 flex-1 grid-cols-1 auto-rows-max content-start gap-3 overflow-x-hidden overflow-y-auto px-3 py-3 sm:px-4 sm:py-3 md:@[26rem]:grid-cols-2 md:@[26rem]:content-stretch md:@[26rem]:gap-x-3 md:@[26rem]:gap-y-4 lg:@[46rem]:grid-cols-4 lg:@[46rem]:auto-rows-auto lg:@[46rem]:gap-0 lg:@[46rem]:overflow-hidden lg:@[46rem]:px-[14px] lg:@[46rem]:py-3"
         >
         {ACTIVE_COLUMNS.map((col, colIndex) => {
           const ColIcon = col.icon;
@@ -1382,7 +1382,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               {/* Card Stack */}
               <div
                 data-testid={`kanban-col-body-${col.id}`}
-                className={`relative space-y-2.5 px-0.5 pb-2 pt-1.5 lg:@[46rem]:min-h-0 lg:@[46rem]:flex-1 lg:@[46rem]:overflow-y-auto ${
+                className={`relative space-y-2 px-0.5 pb-2 pt-1.5 lg:@[46rem]:min-h-0 lg:@[46rem]:flex-1 lg:@[46rem]:overflow-y-auto ${
                   collapseEmptySingleCol ? 'hidden md:@[26rem]:block' : ''
                 }`.trim()}
               >
@@ -1397,7 +1397,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   isDropTarget || hasActiveFilter ? (
                     <div
                       data-testid={`kanban-col-empty-${col.id}`}
-                      className={`flex items-center rounded-lg border border-dashed px-3.5 py-2.5 text-12 transition-colors ${
+                      className={`flex items-center rounded-lg border border-dashed px-3 py-3 text-12 transition-colors ${
                         isDropTarget
                           ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/30 text-[var(--accent-fg)]'
                           : 'border-[var(--border-subtle)]/55 text-[var(--text-faint)]/65'
@@ -1447,7 +1447,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     {isInboxCol && patrolInboxTasks.length > 0 && (
                       <div
                         data-testid="inbox-patrol-section"
-                        className="mt-2.5 border-t border-[var(--border-subtle)] pt-2"
+                        className="mt-2 border-t border-[var(--border-subtle)] pt-2"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-1.5 px-1 pb-1.5">
                           <button

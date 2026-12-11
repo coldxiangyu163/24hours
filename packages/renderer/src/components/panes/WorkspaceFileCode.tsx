@@ -96,7 +96,7 @@ export function WorkspaceFileCode({ content, lines, wrapped }: {
       aria-label={t('panes.files.codeLabel')}
       tabIndex={0}
       dir="ltr"
-      className={`min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-[var(--bg-app)] px-2.5 py-2 font-mono-code tabular-nums text-12 leading-5 [tab-size:4] focus-ring-inset ${wrapped ? 'overflow-x-hidden' : 'overflow-x-auto'}`}
+      className={`min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-[var(--bg-app)] px-3 py-2 font-mono-code tabular-nums text-12 leading-5 [tab-size:4] focus-ring-inset ${wrapped ? 'overflow-x-hidden' : 'overflow-x-auto'}`}
     >
       {wrapped ? (
         <WrappedCode lines={lines} scrollRef={scrollRef} />

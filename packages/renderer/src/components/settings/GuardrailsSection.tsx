@@ -446,7 +446,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
   const roundsUnit = t('settings.policy.maxReviewRoundsUnit');
 
   return (
-    <section id="settings-guardrails" data-testid="guardrails-section" className="@container space-y-5">
+    <section id="settings-guardrails" data-testid="guardrails-section" className="@container space-y-4">
       <PageHeader
         title={
           <span className="flex min-w-0 flex-wrap items-center gap-2">
@@ -630,9 +630,10 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
               <div className="@container">
                 {verifyCommands.length > 0 ? (
                   <>
-                    <div className="hidden pb-1.5 text-12 font-medium text-[var(--text-muted)] @[30rem]:grid @[30rem]:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_4.5rem_2rem] @[30rem]:gap-2.5">
-                      <span className="px-2.5">{t('settings.policy.verifyStepName')}</span>
-                      <span className="px-2.5">{t('settings.policy.verifyShellCommand')}</span>
+                    <div className="hidden pb-1.5 text-12 font-medium text-[var(--text-muted)] @[30rem]:grid @[30rem]:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_4.5rem_2rem] @[30rem]:gap-2">
+                      {/* 列名和输入框左边对齐，同字段标签 */}
+                      <span>{t('settings.policy.verifyStepName')}</span>
+                      <span>{t('settings.policy.verifyShellCommand')}</span>
                       <span className="text-center">{t('settings.policy.verifyOptional')}</span>
                       <span className="sr-only">{t('settings.policy.verifyRemove')}</span>
                     </div>
@@ -645,7 +646,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
                         return (
                           <div
                             key={cmd.id}
-                            className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-2 @[30rem]:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_4.5rem_2rem] @[30rem]:gap-2.5"
+                            className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-2 @[30rem]:grid-cols-[minmax(0,3fr)_minmax(0,6fr)_4.5rem_2rem] @[30rem]:gap-2"
                           >
                             <Input
                               type="text"
@@ -747,7 +748,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
             aria-expanded={advancedOpen}
             aria-controls="guardrails-advanced-panel"
             onClick={() => setAdvancedOpen((prev) => !prev)}
-            className="focus-ring-inset flex min-h-[3.25rem] w-full cursor-pointer flex-wrap items-center justify-between gap-2 py-2.5 pl-4 pr-3 text-left transition-colors hover:bg-[var(--bg-elevated)]/50"
+            className="focus-ring-inset flex min-h-[3.25rem] w-full cursor-pointer flex-wrap items-center justify-between gap-2 py-3 pl-4 pr-3 text-left transition-colors hover:bg-[var(--bg-elevated)]/50"
           >
             <span className="flex items-center gap-2">
               <ChevronRight
@@ -1046,7 +1047,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
         {isDirty && (
           <div
             data-testid="guardrails-dirty-bar"
-            className="sticky bottom-3 z-[var(--z-sticky)] flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--bg-surface)]/95 px-4 py-2.5 shadow-[var(--shadow-pop)] backdrop-blur-xs"
+            className="sticky bottom-3 z-[var(--z-sticky)] flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--bg-surface)]/95 px-4 py-3 shadow-[var(--shadow-pop)] backdrop-blur-xs"
           >
             <div className="flex min-w-0 items-center gap-2 text-12 font-medium text-[var(--text-primary)]">
               <StatusDot tone="warn" />

@@ -104,15 +104,6 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
       byId(id).click();
     });
   };
-  /** 下拉选择（Select）：点开触发键，再点弹层里 data-value 对应的选项。 */
-  const chooseOption = async (id: string, value: string) => {
-    await clickId(id);
-    await act(async () => {
-      document
-        .querySelector<HTMLElement>(`[data-testid="${id}-listbox"] [data-value="${value}"]`)!
-        .click();
-    });
-  };
   const setControlValue = async (
     el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
     value: string,
@@ -467,9 +458,16 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     expect(byId<HTMLInputElement>('batch-task-row-input-1').value).toBe('Second task');
     expect(byId<HTMLInputElement>('batch-task-row-input-2').value).toBe('Third task');
 
-    // Switch dispatch mode to Queue only and submit
-    await chooseOption('batch-task-dispatch-select', 'none');
-    await clickId('batch-task-submit');
+    // 派发下拉只选派给谁，没有「仅入队」；入队走底栏唯一的「仅入队」
+    await clickId('batch-task-dispatch-select');
+    expect(
+      [...document.querySelectorAll<HTMLElement>('[data-testid="batch-task-dispatch-select-listbox"] [role="option"]')].map(
+        (option) => option.dataset.value,
+      ),
+    ).toEqual(['advisor', 'dev']);
+    await clickId('batch-task-dispatch-select');
+    expect(byId('batch-task-queue-only').textContent).toBe('仅入队（3 条）');
+    await clickId('batch-task-queue-only');
 
     // Line 1 & 3 succeeded; line 2 failed -> modal stays open with per-row status & Retry failed (1)
     expect(byId('batch-task-row-0').getAttribute('data-status')).toBe('created');
@@ -517,7 +515,7 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     expect(createTaskSpy).toHaveBeenCalledTimes(7);
   });
 
-  it('5b) Batch queue-only failure retry strictly preserves none dispatch mode (inbox, zero handoff) and reuses stable per-row clientRequestId', async () => {
+  it('5b) Batch queue-only failure retry strictly stays queue-only (inbox, zero handoff) and reuses stable per-row clientRequestId', async () => {
     const devOnlyWs = makeWorkspace('ws-dev-only', 'DevOnly', [
       makePane('ws-dev-only', 'ws-dev-only-dev', 'Dev', 'dev', 0, 'Main'),
     ]);
@@ -553,14 +551,14 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     );
     await clickId('new-task-batch-preview-toggle');
 
-    // Default dispatch dropdown is 'dev', but user explicitly clicks "Queue 3 only" ('none')
+    // 下拉默认派给 Dev，用户点底栏的「仅入队」
     expect(byId('batch-task-dispatch-select').dataset.value).toBe('dev');
     await clickId('batch-task-queue-only');
 
-    // Line 2 failed; dispatch dropdown MUST now reflect & lock on 'none' (Queue only)
+    // 第 2 条失败：路线锁在仅入队，下拉收起，只留路线说明；重试沿用仅入队
     expect(byId('batch-task-row-1').getAttribute('data-status')).toBe('failed');
-    expect(byId('batch-task-dispatch-select').dataset.value).toBe('none');
-    expect(byId<HTMLButtonElement>('batch-task-dispatch-select').disabled).toBe(true);
+    expect(document.querySelector('[data-testid="batch-task-dispatch-select"]')).toBeNull();
+    expect(byId('batch-task-summary').textContent).toContain('暂不派发，仅保存到「待分配」。');
     expect(handoffTask).not.toHaveBeenCalled();
 
     const firstAttemptLine2 = createTaskSpy.mock.calls[1]?.[1];

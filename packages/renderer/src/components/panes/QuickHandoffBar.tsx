@@ -211,7 +211,7 @@ export function QuickHandoffBar({
               <div
                 key={h.id}
                 data-testid={`handoff-item-${h.id}`}
-                className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1.5 text-12"
+                className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5 text-12"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1 space-y-1">
@@ -411,7 +411,7 @@ export function QuickHandoffBar({
       <div
         data-testid="panes-status-bar"
         data-quiet={isSlimQuietBar ? 'true' : 'false'}
-        className={`flex min-h-7 items-center justify-between gap-2 px-2.5 text-12 ${
+        className={`flex min-h-7 items-center justify-between gap-2 px-3 text-12 ${
           isSlimQuietBar ? 'text-[var(--text-faint)]' : 'text-[var(--text-muted)]'
         }`}
       >

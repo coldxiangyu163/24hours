@@ -30,7 +30,7 @@ function UpdateCommand({ label, text, copyLabel, testId }: {
     <div className={`space-y-2 ${settingsRowBoxClass}`}>
       <div className={settingsLabelClass}>{label}</div>
       <div className="flex items-start gap-2">
-        <code className="font-mono-code min-w-0 flex-1 whitespace-pre-wrap rounded-lg bg-[var(--bg-app)] px-2.5 py-1.5 text-12 [overflow-wrap:anywhere] text-[var(--text-secondary)]">
+        <code className="font-mono-code min-w-0 flex-1 whitespace-pre-wrap rounded-lg bg-[var(--bg-app)] px-3 py-1.5 text-12 [overflow-wrap:anywhere] text-[var(--text-secondary)]">
           {text}
         </code>
         <CopyButton text={text} aria-label={copyLabel} data-testid={testId} />

@@ -281,7 +281,7 @@ export function SettingsView({
 
   // 窄屏的导航胶囊：可换行的一排，不是分段托盘，也不是列表行；当前项同分段选项的浮起款，中性
   const mobilePillClass = (active: boolean) =>
-    `focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-12 transition-colors duration-150 ease-[var(--ease)] ${
+    `focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1 text-12 transition-colors duration-150 ease-[var(--ease)] ${
       active
         ? 'border-[var(--border-default)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-card)]'
         : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -404,9 +404,9 @@ export function SettingsView({
       {/* Secondary rail when there is room for the content beside it */}
       <aside
         aria-label={t('settings.navAriaLabel')}
-        className="col-start-1 row-span-full hidden w-48 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-2.5 py-4 sm:py-5 lg:@[46rem]/settings:block"
+        className="col-start-1 row-span-full hidden w-48 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)]/35 px-3 py-4 sm:py-5 lg:@[46rem]/settings:block"
       >
-        <div className="mb-3.5 px-2">
+        <div className="mb-3 px-2">
           <h2 className="text-14 font-semibold text-[var(--text-primary)]">
             {t('settings.title')}
           </h2>
@@ -457,7 +457,7 @@ export function SettingsView({
               <div
                 id={desktopToolsPanelId}
                 data-testid="settings-tools-panel"
-                className="space-y-0.5 pl-2.5 pt-0.5"
+                className="space-y-0.5 pl-3 pt-0.5"
               >
                 {toolsNavItems.map(renderRailButton)}
               </div>

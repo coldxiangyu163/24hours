@@ -982,22 +982,21 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
       });
       expect(byId('create-task-submit').textContent).toContain('Create & Send to Dev');
 
-      await act(async () => {
-        byId<HTMLInputElement>('new-task-route-none').click();
-      });
-      expect(byId('create-task-submit').textContent).toContain('Save to Inbox');
-      expect(host.querySelector('[data-testid="create-task-queue-only"]')).toBeNull();
+      // 派发路由只选派给谁；仅入队只在底栏，中英文都只有这一个叫法
+      expect(host.querySelector('[data-testid="new-task-route-none"]')).toBeNull();
+      expect(byId('create-task-queue-only').textContent).toBe('Queue only');
 
       await act(async () => {
         useAppStore.setState({ locale: 'zh-CN' });
       });
-      expect(byId('create-task-submit').textContent).toContain('仅保存到待分配');
+      expect(byId('create-task-submit').textContent).toContain('创建并交给 Dev');
+      expect(byId('create-task-queue-only').textContent).toBe('仅入队');
 
       await act(async () => {
         byId<HTMLInputElement>('new-task-route-advisor').click();
       });
       expect(byId('create-task-submit').textContent).toContain('创建并交给 Advisor');
-      expect(byId('create-task-queue-only').textContent).toContain('仅入队待分配');
+      expect(byId('create-task-queue-only').textContent).toBe('仅入队');
     });
 
     it('hides DraftShield indicators during idle human typing and shows them only on waiting_draft_shield handoffs', async () => {

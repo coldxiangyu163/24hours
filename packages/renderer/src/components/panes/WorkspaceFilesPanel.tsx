@@ -249,7 +249,7 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
 
   return (
     <section data-testid="workspace-file-viewer" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <div className="flex shrink-0 flex-col gap-1 border-b border-[var(--border-subtle)] px-2.5 py-1.5">
+      <div className="flex shrink-0 flex-col gap-1 border-b border-[var(--border-subtle)] px-3 py-1.5">
         {openedFromSearch && (
           <div className="flex items-center justify-between gap-2">
             <Button
@@ -483,7 +483,7 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
           <WorkspaceFileCode key={windowStartBytes} content={content} lines={lines} wrapped={wrapped} />
         )
       ) : (
-        <div className="min-h-0 overflow-y-auto px-2.5 py-3 text-12 text-[var(--text-secondary)]">
+        <div className="min-h-0 overflow-y-auto px-3 py-3 text-12 text-[var(--text-secondary)]">
           {file.status === 'loading' && (
             <p role="status" className="flex items-center gap-1.5">
               <Spinner size={12} decorative />
@@ -1113,7 +1113,7 @@ function WorkspaceFilesScope({
       </header>
 
       <div hidden={file !== null} className={`${file ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col`}>
-        <div className="shrink-0 border-b border-[var(--border-subtle)] px-2.5 py-1.5">
+        <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5">
           <SearchInput
             ref={filterRef}
             data-testid="workspace-files-filter"

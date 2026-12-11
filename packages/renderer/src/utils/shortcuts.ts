@@ -203,6 +203,14 @@ export function formatAltArrowShortcut(
 }
 
 /**
+ * 主修饰键加一个键的显示文案，和可自定义的快捷键写法一致（formatShortcutBinding）：
+ * macOS 是 ⌘V、⌘↵，Linux、Windows 是 Ctrl+V、Ctrl+↵。key 是按键码（KeyV）或直接给符号（↵）。
+ */
+export function formatModShortcut(key: string, platform: RendererPlatform = detectRendererPlatform()): string {
+  return formatShortcutBinding({ code: key, mod: true }, platform);
+}
+
+/**
  * Returns true on macOS where app shortcuts strictly use Cmd (`metaKey && !ctrlKey`)
  * so `Ctrl+*` chords stay completely available to terminal PTYs.
  */

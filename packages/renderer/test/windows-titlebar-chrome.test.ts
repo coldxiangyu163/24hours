@@ -343,7 +343,7 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     expect(sidebarHeader.classList.contains('win-titlebar-header')).toBe(true);
     expect(sidebarHeader.classList.contains('win-sidebar-overlay-inset')).toBe(true);
     expect(sidebarHeader.classList.contains('pl-4')).toBe(true);
-    expect(sidebarHeader.classList.contains('pr-2.5')).toBe(true);
+    expect(sidebarHeader.classList.contains('pr-3')).toBe(true);
     expect(sidebarHeader.classList.contains('mac-titlebar-drag')).toBe(false);
     expect(sidebarHeader.classList.contains('pl-[78px]')).toBe(false);
     expect(sidebarHeader.querySelector('[data-testid="sidebar-brand-button"]')).not.toBeNull();

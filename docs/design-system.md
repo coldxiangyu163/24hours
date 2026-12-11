@@ -138,7 +138,12 @@
 
 ### 间距
 
-以 4 为基准：4、8、12、16、24（D14）。2 和 6 只用在控件内部，例如图标与文字之间的 6。控件的高度由 `h-6/7/8` 定，不靠上下内边距撑出来。页面内边距窄屏 16、640px 以上 20，块与块之间 16。
+以 4 为基准：4、8、12、16、24（D14）。2 和 6 只用在控件内部，例如图标与文字之间的 6。控件的高度由 `h-6/7/8` 定，不靠上下内边距撑出来。页面内边距窄屏 16、640px 以上 20，块与块之间 16，表单里字段之间 16。
+
+- 页面不写阶梯外的值（`mt-2.5` 这类 10、`py-3.5` 这类 14）。要改时取相邻的一档：内边距 10、14 用 12，间距与外边距 10 用 8、14 用 12、20 用 16。
+- 20 只做页面、面板的内边距和与它对齐的外边距；32、48 只做空状态这类大留白。
+- 与图标、控件对齐的缩进不拿数值凑：复选框下面的说明用 `Checkbox` 的 `description`，图标后面的正文用两列网格，列名和输入框左边对齐（同字段标签）。
+- 守护测试拦下页面里阶梯外的值；组件内部（`ui/`、弹窗与抽屉外壳）的尺寸由组件定。对齐窗口按钮、代码列宽的任意值（`pl-[78px]`、`1ch`）不在此列，现存几处见[落地状态](#落地状态)。
 
 ## 焦点
 
@@ -165,7 +170,7 @@
 
 组件都在 `packages/renderer/src/components/ui/`（弹窗外壳、抽屉外壳与浮层栈在 `common/`）。页面只选属性，`className` 只用来摆放。各组件输出 `data-*` 属性，测试按它们和角色、名称断言，不绑定 Tailwind 类名；`data-state` 统一取值：选中类 `checked` / `unchecked`（复选框另有 `indeterminate`），弹层类 `open` / `closed`，搜索框 `filled` / `empty`。所有 `size` 默认 `md`。
 
-接受 `className` 的组件，根元素上页面可能要改的属性（显示方式、宽度与最小最大宽度、手形指针、过渡）不写成工具类，写在 `index.css` 的组件层（`@layer components`）：`.ui-button`、`.ui-badge`、`.ui-kbd`、`.ui-card-interactive`、`.ui-list-row`、`.ui-select-trigger`、`.ui-segmented`、`.ui-stepper`、`.ui-choice`、`.ui-switch`、`.ui-input-group`、`.ui-spinner`、`.ui-status-dot`。页面传的 `hidden md:flex`、`w-auto`、`cursor-grab`、`transition-[…]` 属于工具层，排在组件层之后，总能覆盖它们；如果两边都是工具类，同一属性谁生效取决于 Tailwind 的排序（`inline-flex` 排在 `hidden` 之后、`w-full` 排在 `w-auto` 之后，会盖掉页面的写法），不由页面决定。守护测试逐个取组件根元素的工具类，页面传了同属性的无前缀类就失败；高度这类由 `size` 决定的属性，改用组件的属性。
+接受 `className` 的组件，根元素上页面可能要改的属性（显示方式、宽度与最小最大宽度、手形指针、过渡）不写成工具类，写在 `index.css` 的组件层（`@layer components`）：`.ui-button`、`.ui-badge`、`.ui-kbd`、`.ui-card-interactive`、`.ui-list-row`、`.ui-select-trigger`、`.ui-segmented`、`.ui-stepper`、`.ui-choice`、`.ui-radio-group`、`.ui-switch`、`.ui-input-group`、`.ui-spinner`、`.ui-status-dot`。页面传的 `hidden md:flex`、`w-auto`、`cursor-grab`、`transition-[…]` 属于工具层，排在组件层之后，总能覆盖它们；如果两边都是工具类，同一属性谁生效取决于 Tailwind 的排序（`inline-flex` 排在 `hidden` 之后、`w-full` 排在 `w-auto` 之后，会盖掉页面的写法），不由页面决定。守护测试逐个取组件根元素的工具类，页面传了同属性的无前缀类就失败；高度这类由 `size` 决定的属性，改用组件的属性。
 
 ### 按钮
 
@@ -237,6 +242,7 @@
 位置：`listbox.tsx` 的 `Select<T>`，另导出 `ListboxOption`、`listboxPopupClass`、`selectTriggerClass()` 和 `useListboxNavigation`，供字体、CLI、模型选择器组合。
 
 - 触发键与 Input 同高、同圆角，行尾 14 的下箭头；它是只读的 `role="combobox"`，焦点一直留在触发键上，用 `aria-activedescendant` 指向高亮项；焦点 `.focus-ring`，悬停 `--bg-elevated`。自己组合弹层的选择器用 `selectTriggerClass({ size })` 取同样的外观。
+- `leading`：触发键里值前面的图标，`--text-faint`，同 Input 的 `leading`；弹层里的选项不带。一排没有可见标签的控件靠它说明是什么（优先级的旗子、工作区的文件夹），见[字段](#字段)。
 - 选项：`value`、`label`、`description`（第二行说明）、`disabled`。弹层与触发键同宽，最高 320，圆角 8、`--shadow-pop`；选项高 28（触屏 44）、圆角 6、左右 8、13/20；带说明时高度随内容；高亮 `--bg-hover`，当前值在行尾打 14 的对勾。
 - 键盘：↑↓、Home、End、Enter、Esc、首字母跳转，关闭后回焦；`aria-selected` 只表示当前值。
 - 组合式选择器用 `useListboxNavigation({ items, selectedIndex, open, onOpenChange, onSelect, loop, editable, openWhenEmpty, optionId })`：
@@ -249,6 +255,8 @@
 
 - `Switch`（`switch.tsx`）：`md` 20×36 用于设置页，`sm` 16×28 用于工具栏（D10）。打开时轨道用主文字色，关闭时 `--border-strong`；不用强调色，因为强调色只给强调操作、链接和焦点（原则 3）。滑块随状态取色：打开时 `--bg-surface`；关闭时亮色主题 `--bg-surface`、暗色主题 `--text-primary`。焦点 `.focus-ring`，触屏点击区 44。
 - `Checkbox`、`Radio`（`checkbox.tsx`）：原生元素，14 见方，`accent-color: var(--accent)`，焦点 `.focus-ring`；`children` 作为文字包在 label 里，间距 8；`Checkbox` 支持 `indeterminate`。
+- `description`：文字下面的说明或附带内容（推荐的校验命令这类），和文字左对齐、相隔 4，纯文字说明 12/16 `--text-muted`，经 `aria-describedby` 读出。页面不再用缩进凑对齐。
+- `RadioGroup`：一组 `Radio`，`role="radiogroup"`，横排、放不下时换行，横向间距 16、换行后行距 8。放在 `Field` 里时由字段标签命名，说明经 `aria-describedby` 读出；里面的 `Radio` 不拿字段的 id。不在 `Field` 里时给 `aria-label`。
 
 ### 字段
 
@@ -257,8 +265,24 @@
 - 属性：`label`、`labelAction`（标签行右端的小操作，如「恢复推荐」）、`description`、`error`、`layout`（`column` 默认 / `row`，设置页的左右布局用 `row`）、`stackBelow`。
 - `layout="row"` 按容器宽度切换：宽于 `stackBelow`（`26rem` 默认，可选 `34rem`、`40rem`、`46rem`）时标签在左、控件在右，窄了上下排，控件列可以换行。设置页排版卡片这类控件较宽的行用 `40rem`。
 - 标签 13/20、字重 500、主文字色（D15），与控件间距 6；说明 12/16、`--text-muted`，在控件下方 4；错误 12/16、`--danger-fg`，出现时顶替说明，会被读屏播报。字段之间间距 16。
+- 没有可选的控件时（如派发路由没有可派发的窗格）可以不给控件，只显示标签和说明，说明紧跟标签。
+- 尺寸：同一个表单里的 Input、Select、Button 用同一档，弹窗、设置页用 `lg`；同一行的控件同高。
+- 一排没有可见标签的控件（新建任务的优先级、标签、分支、工作区），要么每个都带前置图标（Input、Select 的 `leading`），要么都不带。
+- 说明文字的写法见[文案](#文案)。
 - 经 context 把 `id`、`aria-describedby`、`aria-invalid` 交给里面的控件，控件内调用 `useFieldControl` 接收，控件自己写的同名属性优先。分段、步进器这类不能被 `<label for>` 关联的控件改写 `aria-labelledby`。关联只到弹层边界为止：弹层经 `popupPortal` 挂出去时包一层 `FieldBoundary`，弹层里的搜索框不会拿到外面字段的 id 和说明。
 - `className` 只用来摆放，设置页的行卡片里也用它给整行留内边距；`data-testid` 落在根元素上。
+
+### 折叠行
+
+位置：`disclosure.tsx` 的 `Disclosure`。表单、弹窗里收起次要选项的那一行，如新建任务的「更多选项」、新建工作区的「自定义」、窗格表单与添加机器、巡检弹窗的「高级」。
+
+- 属性：`open`、`onOpenChange`、`label`、`count`（改过几项，大于 0 时跟在文字后面，展开收起都显示）、`summary`（收起时右侧的一行摘要）、`divided`、`data-testid`（按钮、计数、摘要、面板依次加 `-toggle`、`-badge`、`-summary`、`-panel`）。
+- 对齐：文字和右侧摘要贴内容边线；按钮左右各外扩 6（`-mx-1.5`，宽度补回 12），悬停底色 `--bg-hover` 铺到边线外，圆角 6。
+- 文字 12/16、字重 500、`--text-secondary`；箭头 14、`--text-muted`，在文字和计数后面，展开时转 180°。
+- 摘要 12/16、`--text-muted`，放不下时截断；只在收起时显示：没有改动时写有哪些选项，有改动时写改了什么。展开后选项都看得见，不再显示。
+- `divided`：上方一条 `--border-subtle` 分隔线，分隔线上下各 16。面板在按钮下方 16，面板里字段之间 16；面板只在展开时渲染，收起的选项不占 Tab 顺序。
+- 按钮输出 `aria-expanded`，展开时 `aria-controls` 指向面板；触屏时高 44。
+- 页面不手写折叠行（给箭头加 `rotate-90` / `rotate-180` 的写法），守护测试拦下。树、导航分组、设置页卡片标题行、按钮里的展开箭头不是折叠行，写法待定（D33）。
 
 ### 步进器与数值
 
@@ -284,7 +308,9 @@
 
 - `size`：`sm` 448、`md` 576（默认）、`lg` 672（D17）；最高 `min(90dvh, 100dvh - 2rem)`；圆角 12；遮罩 `--scrim`；阴影 `--shadow-pop`；层级 `--z-overlay`，`role="alertdialog"` 时 `--z-confirm`。
 - `DialogHeader`：标题 h2、14/20、字重 600，左右 20、上下 14，标题 id 自动关联 `aria-labelledby`；`icon` 放在标题前，`description` 放在标题下；右上角关闭键 `Button secondary md iconOnly`，读屏名称 `common.close`，和 Esc 走同一条路，`showClose={false}` 时不显示。`closeRef` 拿到关闭键（弹窗内容没有可聚焦控件时把它当 `initialFocusRef`），`closeTestId` 给测试。
-- `DialogBody`：左右 20、上下 16，内容在框内滚动。`DialogFooter`：上分隔线，左右 20、上下 12；按钮 `lg`，取消在前、强调操作在后；`hint` 放在左侧，如 Esc 提示。
+- `DialogBody`：左右 20、上下 16，内容在框内滚动。`DialogFooter`：上分隔线，左右 20、上下 12；按钮 `lg`，取消在前、强调操作在后；`hint` 放在左侧，放和这次提交有关的选项或状态（「连接后立即使用」、上传中）。
+- 底部不放「Esc 关闭」提示：右上角关闭键和「取消」已经能关闭。命令面板这类没有关闭键的不在此列。
+- 分组：弹窗和表单里不用描边框套分组，分组用 `Field` 或分隔线（`Disclosure divided`）；`fieldset` 只用来整组禁用，不带描边，守护测试拦下。
 - 行为由 ModalShell 负责：打开时焦点进入（优先 `initialFocusRef`），Esc 和点遮罩关闭（可被 `closeDisabled`、`onBeforeClose` 拦下），关闭后焦点回到触发处。ModalShell 另导出 `modalBackdropClass`、`modalPanelClass`。页面不再自己传遮罩类和面板类。
 
 ### 抽屉
@@ -408,6 +434,11 @@
 
 ## 页面规则
 
+### 操作入口
+
+- 一个操作在一个界面里只有一个入口、一个名字。新建任务和批量创建里「只存进待分配、不派发」只有底栏的「仅入队」/ "Queue only"；没有可派发的窗格时主按钮就是它。
+- 单选和下拉只回答一个问题：派发路由只选派给谁（Advisor、Dev），不把「做不做」混进「给谁」。代价是 ⌘↵ / Ctrl+↵ 永远是派发，入队要点按钮。
+
 ### 窄屏与触屏
 
 - 窄于 768（48rem）时侧栏变成抽屉。手机判定要收成一个钩子，现在 `App.tsx`、`SidebarRail.tsx`、`AlertsPopover.tsx` 各写一遍 `matchMedia('(min-width: 48rem)')`。
@@ -418,7 +449,7 @@
 ### 三端差异
 
 - 窗口装饰的留位（macOS 红绿灯 78px、Windows 标题栏覆盖区）只在 `windowChrome.ts` 定义，由 TS 注入 CSS 变量，CSS 不再另写一份数值。
-- 快捷键文案只经 `shortcuts.ts` 的格式化函数输出：macOS 写 `⌘K`，其他平台写 `Ctrl+K`。侧栏的「上移、下移」已改用 `formatAltArrowShortcut()`；设置页快捷键页、新建任务弹窗的提交提示、命令面板还各自拼写修饰键，待收。
+- 快捷键文案只经 `shortcuts.ts` 的格式化函数输出：macOS 写 `⌘K`，其他平台写 `Ctrl+K`。侧栏的「上移、下移」用 `formatAltArrowShortcut()`，新建任务的提交提示（⌘↵ / Ctrl+↵）、附件按钮的粘贴提示（⌘V / Ctrl+V）用 `formatModShortcut()`；设置页快捷键页、命令面板还各自拼写修饰键，`panes.font.*Title`、`panes.card.searchTitle` 的文案里写死了「Cmd/Ctrl+」，待收。
 - 拖拽区类名不带平台名（现在 `mac-titlebar-no-drag` 被当通用类用了 11 处）。
 - 改窗口装饰、侧栏、顶栏、快捷键、终端渲染时，测试覆盖 `linux`、`darwin`、`win32` 三种平台；现在缺 Linux 的标题栏测试。
 
@@ -427,6 +458,12 @@
 - 中英双语都改，键由类型保证对齐，见 [AGENTS.md](../AGENTS.md)。
 - 中文：中文与西文、数字之间加空格；全角标点；称「你」；不用感叹号；直接说能力、范围和后果，不夸张、不拟人。
 - 省略号一律用「…」，进行中一律写「正在…」（「正在保存…」，不写「保存中…」）。
+- 说明文字：
+  - 同一件事只说一次，标签、占位、说明不重复。
+  - 占位写示例和默认行为（「留空时取描述首行」）。
+  - 说明只写会影响结果、又不明显的信息（派发后进哪一列）。
+  - 整组都是可选项时（收在「更多选项」里）不逐项标「(可选)」。
+  - 关键信息不只放在悬停提示里。
 - 英文按钮的大小写见 D29。
 
 ## 验收
@@ -438,7 +475,7 @@
 
 ## 落地状态
 
-本文的令牌和组件都已建好，页面已迁到组件上；旧的色板字段（`dotClass`、`textClass`、`badgeClass`、`className`、`getMachineStatusDotClass`）和 `--shadow-accent-btn` 已删除。守护测试覆盖按钮配方、焦点外框、层级、调色板状态色、字号和原生 `select`，回退会直接失败。
+本文的令牌和组件都已建好，页面已迁到组件上；旧的色板字段（`dotClass`、`textClass`、`badgeClass`、`className`、`getMachineStatusDotClass`）和 `--shadow-accent-btn` 已删除。守护测试覆盖按钮配方、焦点外框、层级、调色板状态色、字号、原生 `select`、间距阶梯、手写折叠行和带描边的 `fieldset`，回退会直接失败。
 
 仍按旧方式实现、留待以后收口的：
 
@@ -452,6 +489,10 @@
 | 设置页窄屏导航胶囊 | `settings/SettingsView.tsx` 的 `mobilePillClass`：一排可换行的导航链接，当前项用分段选项的浮起款；不是分段托盘也不是列表行，还没有对应组件 |
 | 守护进程页的 Loopback 说明 | 卡里一个 `--bg-elevated` 小框，可以换成 `Notice` |
 | 弹窗里的凹陷列表 | 巡检弹窗、晨报里 `--bg-app` 底、1px 框加 `divide-y` 的列表，见 D32 |
+| 不是折叠行的展开箭头 | 树、导航分组、设置页卡片标题行、按钮里还手写 `rotate-90` 的箭头，守护测试按文件记着现有数目，见 D33 |
+| 列表行里的就地编辑 | 批量清单的行已统一成 `md`；校验命令行、工作区改名还没核对，见 D34 |
+| 任意值的间距 | `settings/SettingsView.tsx` 的 `pl-[1.375rem]`、`settings/AdaptersSection.tsx` 的 `pl-[3.75rem]`、`board/BoardView.tsx` 的 `px-[14px]`、`layout/AlertsPopover.tsx` 的 `mt-[0.4375rem]`、`layout/SidebarRail.tsx` 的 `ml-[calc(0.5rem+8.5px)]`、`panes/WorkspaceCommitsPanel.tsx` 的 `py-[2px]`，多是对齐图标的偏移，待按[间距](#间距)改成结构对齐 |
+| 弹窗主体的块间距 | `DialogBody` 自带 12；新建任务、批量清单在里面再包一层 16，见 D35 |
 
 ## 待定
 
@@ -489,6 +530,9 @@
 | D30 | 顶栏页签放不下时的滚动条 | 隐藏、滚轮横滚 / 露出 4px 细滚动条 | 隐藏：页签条是分段托盘，只有 28 高，滚动条会压住页签；滚轮已转成横向滚动（按建议实现，可改。main 上露出 4px 细条） |
 | D31 | 设置页分组标题 | 14/20 主文字色 / 12/16 次要色的 `SectionLabel` | 14/20 主文字色：比行名称大一档，设置页改版的做法（按建议实现，可改） |
 | D32 | 弹窗里的凹陷列表 | 保留凹陷款 / 改成 `Card padding="none" divided` | 改：和设置页的行列表一致，弹窗里不再有第三种列表外框（未实现） |
+| D33 | 不是折叠行的展开箭头：设置页「高级」「诊断」卡片标题行、守护进程页的 Loopback 说明、设置导航的工具分组、适配器的隐藏分组、侧栏工作区树、新建工作区的「更换团队」和任务详情的「其他流程」按钮 | 箭头放文字后面、展开转 180°（同折叠行）/ 树和导航保留箭头在前、转 90° | 卡片标题行和按钮跟折叠行一致；树和导航分组保留箭头在前（树的惯例）（未实现） |
+| D34 | 列表行里就地编辑的控件尺寸 | `md` / `lg` | `md`，行内按钮也用 `md`，同一行同高：36 高的列表行放不下 32 的控件加上下留白（批量清单已按此实现） |
+| D35 | 弹窗主体的块间距 | 维持 `DialogBody` 的 12 / 改成 16 | 16：和「字段之间 16」「块与块之间 16」一致，各弹窗不用再自己包一层（未实现，会改到所有弹窗） |
 
 ## 来由
 
@@ -509,4 +553,6 @@
 - **2026-12-11 组件根元素的显示方式放进组件层**：`hidden` 和 `inline-flex` 都是工具类时，谁生效取决于 Tailwind 的排序，页面写 `hidden` 盖不掉组件的 `inline-flex`。`Button`、`Badge`、`Kbd`、卡片之后，把列表行、下拉触发键、分段托盘、步进器、复选标签、开关、输入框外层、转圈、状态点的根元素也挪进 `@layer components`。
 - **2026-12-11 宽度也放进组件层**：侧栏的主题按钮用 `listRowClass` 加 `w-auto`，列表行自带的 `w-full` 在样式表里排在后面，按钮占满一行，把「设置」挤成竖排。宽度和显示方式一样是页面摆放的属性，列表行、下拉触发键、分段托盘、步进器、复选标签根元素上的宽度、最小宽度挪进组件层；守护测试改成逐个比对组件根元素的工具类，同类冲突直接失败。
 - **2026-12-11 顶栏页签的滚动条**：main 上顶栏页签条放不下时露出 4px 细滚动条，由 `index.css` 针对 `top-pane-pills` 单独配色。页签条改成分段托盘后，托盘统一隐藏滚动条、滚轮转横向，那组单独的规则在 Chromium 里不起作用、在 Firefox 里又会露出来，删掉，由组件统一处理（D30）。
+- **2026-12-11 新建任务弹窗：对齐、间距、说明文字与入队入口**：用户对照样稿定下改法。原来「更多选项」那一行的文字比内容边线缩进 6、箭头在前；派发路由套了一层描边框，标签到单选 10；第二排四个控件是 `md`，文字起点和标题框不齐，优先级、工作区没有图标，单看「中」不知道是什么；面板里字段间距 12，分隔线上 16 下 12；说明文字有 7 处重复或多余（「首行作标题」说了三遍，「可粘贴、拖入」说了两遍，「(可选)」「Esc 关闭」）；「只存进待分配、不派发」有单选的「仅入队」、底栏的「仅入队待分配」、主按钮的「仅保存到待分配」、提示里的「仅保存到「待分配」」四种叫法、两个入口。改法：建 `Disclosure`、`RadioGroup`，`Select` 加 `leading`，`Field` 允许只有标签和说明；入队只留底栏一个入口，统一叫「仅入队」，代价是 ⌘↵ 永远是派发，用户接受。批量创建同样处理，汇总栏的描边框去掉。
+- **2026-12-11 这些写成通用规则，同类写法全仓改齐**：折叠行、分组不用描边框、表单控件同档、无标签控件的图标、说明文字、弹窗底部不放 Esc 提示、操作入口写进上面各节。新建工作区、窗格表单、添加机器、巡检弹窗的折叠行换成 `Disclosure`，后两个原来还套着描边框；页面上 150 多处阶梯外的间距按「内边距 10、14 用 12，间距与外边距 10 用 8、14 用 12、20 用 16」换算；复选框下按缩进对齐的说明改用 `Checkbox` 的 `description`，告警列表的正文改成两列网格。不是表单折叠行的展开箭头、列表行就地编辑的尺寸、弹窗主体的块间距列入待定（D33–D35）。
 - **ULegal 做法里没有采用的部分**：不去掉 Tailwind、不用文件内 CSS 字符串写组件（24hours 的 11 套主题都建立在 Tailwind 加 CSS 变量上，重写代价大、收益小）；不引入 AffectUI 源码，也就不需要导入脚本、来源锁和颜色桥接；弹窗继续用自己的 `ModalShell`，不引入 Radix。

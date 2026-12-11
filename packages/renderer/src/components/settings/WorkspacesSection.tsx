@@ -235,7 +235,7 @@ export function WorkspacesSection() {
     : '';
 
   return (
-    <section id="settings-workspaces" data-testid="workspaces-section" className="@container space-y-5">
+    <section id="settings-workspaces" data-testid="workspaces-section" className="@container space-y-4">
       <PageHeader
         title={
           <span className="inline-flex items-center gap-2">
@@ -373,7 +373,7 @@ export function WorkspacesSection() {
                 data-testid={`workspace-row-${ws.id}`}
                 data-active={isActive ? 'true' : 'false'}
                 // 当前工作区用中性的卡内静态底标出，不用强调淡底（强调色只给强调操作）
-                className={`grid grid-cols-1 gap-2.5 px-4 py-3 transition-colors duration-150 ease-[var(--ease)] @[50rem]:grid-cols-[minmax(0,2.5fr)_minmax(11.25rem,1.2fr)_minmax(11.25rem,1.25fr)_13.75rem] @[50rem]:items-center @[50rem]:gap-3 ${
+                className={`grid grid-cols-1 gap-2 px-4 py-3 transition-colors duration-150 ease-[var(--ease)] @[50rem]:grid-cols-[minmax(0,2.5fr)_minmax(11.25rem,1.2fr)_minmax(11.25rem,1.25fr)_13.75rem] @[50rem]:items-center @[50rem]:gap-3 ${
                   isActive ? 'bg-[var(--bg-elevated)]' : 'hover:bg-[var(--bg-elevated)]/40'
                 }`}
               >

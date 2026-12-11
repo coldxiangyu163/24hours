@@ -365,7 +365,7 @@ export function ShortcutsSection() {
       ref={sectionRef}
       id="settings-shortcuts"
       data-testid="shortcuts-section"
-      className="@container space-y-5"
+      className="@container space-y-4"
     >
       <PageHeader title={t('settings.tab.shortcuts')} subtitle={t('settings.shortcuts.subtitle')} />
 

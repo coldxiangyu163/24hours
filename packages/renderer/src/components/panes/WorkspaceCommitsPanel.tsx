@@ -739,7 +739,7 @@ function WorkspaceCommitsScope({
           role="region"
           aria-label={t('panes.commits.listLabel')}
           aria-busy={listLoading}
-          className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-2.5"
+          className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-3"
         >
           {listLoading && commits.length === 0 ? (
             <div role="status" className="flex items-center justify-center gap-2 py-12 text-[var(--text-muted)]">
@@ -939,7 +939,7 @@ function WorkspaceCommitsScope({
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-2.5">
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-3">
             {/* Commit Metadata Card */}
             <Card density="compact">
               {(selectedCommit.isMerge || selectedCommit.parents.length === 0) && (
@@ -1061,7 +1061,7 @@ function WorkspaceCommitsScope({
             </Card>
 
             {/* Diff Files Section */}
-            <div className="mt-2.5">
+            <div className="mt-2">
               {detailLoading ? (
                 <div role="status" className="flex items-center justify-center gap-2 py-8 text-[var(--text-muted)]">
                   <Spinner decorative />

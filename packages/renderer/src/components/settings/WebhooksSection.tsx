@@ -566,7 +566,7 @@ export function WebhooksSection() {
           description={t('settings.webhooks.emptyDesc')}
         />
       ) : (
-        <div data-testid="webhooks-list" className="space-y-2.5">
+        <div data-testid="webhooks-list" className="space-y-2">
           {webhooks.map((target) => {
             const testResult = testResults[target.id];
             const scopeLabel = target.workspaceId

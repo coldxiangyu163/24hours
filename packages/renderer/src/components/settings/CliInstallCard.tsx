@@ -354,7 +354,7 @@ export function CliInstallCard() {
                   {pendingConflict.conflicts.map((conflict, idx) => (
                     <li
                       key={`${conflict.kind}-${conflict.target}-${idx}`}
-                      className="rounded-md border border-[var(--warn-border)] bg-[var(--bg-surface)]/80 px-2.5 py-1.5"
+                      className="rounded-md border border-[var(--warn-border)] bg-[var(--bg-surface)]/80 px-3 py-1.5"
                     >
                       {conflict.target && (
                         <div className="font-mono-code break-all font-medium text-[var(--text-primary)]">
@@ -394,7 +394,7 @@ export function CliInstallCard() {
         {status && (
           <>
             {/* Row 1: Global 24h CLI */}
-            <div data-testid="cli-install-bin-row" className="px-4 py-3.5">
+            <div data-testid="cli-install-bin-row" className="px-4 py-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex min-w-0 flex-1 items-start gap-3">
                   <CliBrandIcon
@@ -491,7 +491,7 @@ export function CliInstallCard() {
             </div>
 
             {/* Row 2: Detected Agent Skills */}
-            <div data-testid="cli-install-skills-section" className="px-4 py-3.5 space-y-2.5">
+            <div data-testid="cli-install-skills-section" className="px-4 py-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <BookOpen aria-hidden="true" className="size-4 shrink-0 text-[var(--text-muted)]" />
@@ -541,9 +541,9 @@ export function CliInstallCard() {
                       key={skill.target}
                       data-testid={`cli-install-skill-row-${idx}`}
                       data-status={skill.status}
-                      className="flex flex-wrap items-center justify-between gap-2.5 py-2"
+                      className="flex flex-wrap items-center justify-between gap-2 py-2"
                     >
-                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
                         <CliBrandIcon
                           id={skillBrandId}
                           size="sm"
@@ -605,7 +605,7 @@ export function CliInstallCard() {
               <SectionLabel as="p">{t('settings.cliInstall.commandsTitle')}</SectionLabel>
 
               <div className="space-y-1.5">
-                <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+                <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
                       <span className="w-9 shrink-0 text-11 font-medium text-[var(--text-muted)]">
@@ -645,7 +645,7 @@ export function CliInstallCard() {
                   )}
                 </div>
 
-                <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+                <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
                       <span className="w-9 shrink-0 text-11 font-medium text-[var(--text-muted)]">
@@ -686,7 +686,7 @@ export function CliInstallCard() {
                 </div>
 
                 {status.commands.addToPath && (
-                  <div className="space-y-1 rounded-lg border border-[var(--warn-border)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+                  <div className="space-y-1 rounded-lg border border-[var(--warn-border)] bg-[var(--bg-surface)] px-3 py-1.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 flex-1 items-start gap-2 pt-0.5">
                         <span

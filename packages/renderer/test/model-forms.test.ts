@@ -272,8 +272,8 @@ describe('workspace pane model overrides', () => {
 
     const toggle = field('workspace-customize-toggle');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    // Default summary omits empty name, un-inspected branch, and default worktree/review settings
-    expect(field('workspace-customize-summary').textContent).toBe('');
+    // 名称、分支都还没有、其余是默认值时没有摘要
+    expect(host.querySelector('[data-testid="workspace-customize-summary"]')).toBeNull();
 
     // Expanding Change team reveals template cards and selecting one closes & returns focus
     await click('workspace-change-team-toggle');

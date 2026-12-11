@@ -27,6 +27,7 @@ import { Button } from '../ui/button';
 import { cardClass, CardSelectedIndicator } from '../ui/card';
 import { Checkbox } from '../ui/checkbox';
 import { Dialog, DialogBody, DialogHeader } from '../ui/dialog';
+import { Disclosure } from '../ui/disclosure';
 import { Field } from '../ui/field';
 import { Input } from '../ui/input';
 import { Notice } from '../ui/notice';
@@ -604,7 +605,7 @@ export function WorkspaceCreatorForm({
   const customizeSummary = customizeSummaryParts.join(' · ');
 
   return (
-    <form onSubmit={handleSubmit} className={`@container [overflow-wrap:anywhere] ${compact ? 'space-y-3.5' : 'space-y-4'}`}>
+    <form onSubmit={handleSubmit} className={`@container [overflow-wrap:anywhere] ${compact ? 'space-y-3' : 'space-y-4'}`}>
       {error && (
         <Notice tone="danger" data-testid="workspace-form-error" id={`${formId}-error`}>
           {error}
@@ -683,7 +684,7 @@ export function WorkspaceCreatorForm({
           <div
             data-testid="repo-recommended-verify-panel"
             title={t('newWorkspace.recommendedVerifyTitle')}
-            className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-2 text-12"
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-2 text-12"
           >
             <Checkbox
               id={`${formId}-adopt-recommended-verify`}
@@ -691,16 +692,18 @@ export function WorkspaceCreatorForm({
               data-testid="adopt-recommended-verify-checkbox"
               checked={adoptRecommendedVerify}
               onChange={(e) => setAdoptRecommendedVerify(e.target.checked)}
+              description={
+                <span className="flex flex-wrap items-center gap-1.5">
+                  {recommendedVerifyCommands.map((cmd) => (
+                    <CodeChip key={cmd}>{cmd}</CodeChip>
+                  ))}
+                </span>
+              }
             >
               {t('newWorkspace.adoptRecommendedVerify', {
                 count: recommendedVerifyCommands.length,
               })}
             </Checkbox>
-            <div className="flex flex-wrap items-center gap-1.5 pl-5.5">
-              {recommendedVerifyCommands.map((cmd) => (
-                <CodeChip key={cmd}>{cmd}</CodeChip>
-              ))}
-            </div>
           </div>
         )}
 
@@ -738,7 +741,7 @@ export function WorkspaceCreatorForm({
               {t('newWorkspace.trustCheckboxSuffix')}
             </Checkbox>
             {hasCustomRepoPanes && trustRepoConfig && (
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[var(--text-secondary)]">
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text-secondary)]">
                 <span>
                   {useTrustedRepoPanes
                     ? t('newWorkspace.usingRepoPanesNote')
@@ -798,7 +801,7 @@ export function WorkspaceCreatorForm({
           <div
             id={`${formId}-team-picker`}
             data-testid="workspace-team-picker"
-            className="mb-2.5 grid grid-cols-1 gap-2 @[28rem]:grid-cols-2"
+            className="mb-2 grid grid-cols-1 gap-2 @[28rem]:grid-cols-2"
           >
             {availableTemplates.map((tmpl) => {
               const selected = tmpl === selectedTemplate;
@@ -907,214 +910,192 @@ export function WorkspaceCreatorForm({
         </div>
       </div>
 
-      {/* Secondary Roles & Policy (default-collapsed L1 disclosure) */}
-      <div className="border-t border-[var(--border-subtle)] pt-3">
-        <button
-          type="button"
-          data-testid="workspace-customize-toggle"
-          aria-expanded={customizeOpen}
-          aria-controls={`${formId}-customize-panel`}
-          onClick={() => setCustomizeOpen((prev) => !prev)}
-          className="focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left transition-colors duration-150 ease-[var(--ease)] hover:bg-[var(--bg-hover)]"
-        >
-          <span className="flex shrink-0 items-center gap-1.5 text-13 font-medium text-[var(--text-secondary)]">
-            <ChevronRight
-              aria-hidden="true"
-              className={`size-3.5 text-[var(--text-muted)] transition-transform duration-150 ease-[var(--ease)] ${
-                customizeOpen ? 'rotate-90' : ''
-              }`}
-            />
-            <span>{t('newWorkspace.customizeToggle')}</span>
-          </span>
-          <span
-            data-testid="workspace-customize-summary"
-            className="min-w-0 truncate text-12 text-[var(--text-muted)]"
+      {/* 名称、分支、团队与评审轮数默认收起 */}
+      <Disclosure
+        divided
+        open={customizeOpen}
+        onOpenChange={setCustomizeOpen}
+        label={t('newWorkspace.customizeToggle')}
+        summary={customizeSummary}
+        data-testid="workspace-customize"
+      >
+        {/* Workspace Name + Branch */}
+        <div className="grid grid-cols-1 items-end gap-3 @[27rem]:grid-cols-3">
+          <Field
+            id={`${formId}-name`}
+            label={t('newWorkspace.workspaceName')}
+            className="@[27rem]:col-span-2"
           >
-            {customizeSummary}
-          </span>
-        </button>
-
-        {customizeOpen && (
-          <div id={`${formId}-customize-panel`} className="mt-3 space-y-4">
-            {/* Workspace Name + Branch */}
-            <div className="grid grid-cols-1 items-end gap-3 @[27rem]:grid-cols-3">
-              <Field
-                id={`${formId}-name`}
-                label={t('newWorkspace.workspaceName')}
-                className="@[27rem]:col-span-2"
-              >
-                <Input
-                  size="lg"
-                  name="workspaceName"
-                  type="text"
-                  data-testid="workspace-name-input"
-                  value={name}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    nameManuallyEditedRef.current = nextVal.trim().length > 0;
-                    setName(nextVal);
-                  }}
-                  placeholder={t('newWorkspace.workspaceNamePlaceholder')}
-                />
-              </Field>
-              <Field
-                id={`${formId}-branch`}
-                label={
-                  <span className="flex flex-wrap items-center justify-between gap-x-1.5">
-                    <span>{t('newWorkspace.defaultBranch')}</span>
-                    {currentInspection?.valid &&
-                      currentInspection.defaultBranch &&
-                      !branchManuallyEdited && (
-                        <span className="text-12 font-normal text-[var(--text-muted)]">
-                          {t('newWorkspace.autoDetected')}
-                        </span>
-                      )}
-                  </span>
-                }
-              >
-                <Input
-                  size="lg"
-                  name="defaultBranch"
-                  type="text"
-                  data-testid="workspace-branch-input"
-                  value={defaultBranch}
-                  onChange={(e) => {
-                    branchManuallyEditedRef.current = true;
-                    setBranchManuallyEdited(true);
-                    setDefaultBranch(e.target.value);
-                  }}
-                  placeholder="main"
-                  className="font-mono-code"
-                />
-              </Field>
-            </div>
-
-            {/* Per-role CLI Adapter mapping (unboxed section separated by hairline) */}
-            <div className="border-t border-[var(--border-subtle)] pt-3">
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                <SectionLabel as="h3">{t('newWorkspace.roleCliMapping')}</SectionLabel>
-                <div className="flex items-center gap-2">
-                  {hasActiveTemplateOverrides && (
-                    <button
-                      type="button"
-                      data-testid="workspace-reset-cli-recommendation"
-                      onClick={handleResetCliRecommendation}
-                      className="focus-ring cursor-pointer rounded-sm text-12 font-medium text-[var(--accent-fg)] hover:underline"
-                    >
-                      {t('newWorkspace.recommendationReset')}
-                    </button>
+            <Input
+              size="lg"
+              name="workspaceName"
+              type="text"
+              data-testid="workspace-name-input"
+              value={name}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                nameManuallyEditedRef.current = nextVal.trim().length > 0;
+                setName(nextVal);
+              }}
+              placeholder={t('newWorkspace.workspaceNamePlaceholder')}
+            />
+          </Field>
+          <Field
+            id={`${formId}-branch`}
+            label={
+              <span className="flex flex-wrap items-center justify-between gap-x-1.5">
+                <span>{t('newWorkspace.defaultBranch')}</span>
+                {currentInspection?.valid &&
+                  currentInspection.defaultBranch &&
+                  !branchManuallyEdited && (
+                    <span className="text-12 font-normal text-[var(--text-muted)]">
+                      {t('newWorkspace.autoDetected')}
+                    </span>
                   )}
-                  <span className="tabular-nums text-12 text-[var(--text-muted)]">
-                    {t('newWorkspace.detectedLocally', {
-                      count: adapters.filter((a) => a.detected).length,
-                    })}
-                  </span>
-                </div>
-              </div>
-              <div className="space-y-2">
-                {paneDrafts.map((pane, idx) => {
-                  // 角色是类别，不配颜色（D19）：中性徽标
-                  const roleShortLabel = (ROLE_META[pane.role] ?? ROLE_META.custom).shortLabel;
-                  const firstIdxForRole = paneDrafts.findIndex((p) => p.role === pane.role);
-                  const roleSuffix = idx === firstIdxForRole ? pane.role : `${pane.role}-${idx}`;
-                  const adapterFieldId = `${formId}-role-adapter-${idx}`;
-                  const modelFieldId = `${formId}-role-model-${idx}`;
-                  const modelLabel = t('newWorkspace.modelOverrideSrOnly', { name: pane.name });
-                  return (
-                    <div
-                      key={`${pane.role}-${pane.name}-${idx}`}
-                      className="grid grid-cols-1 items-center gap-2 @[22rem]:grid-cols-2 @[33rem]:grid-cols-12"
-                    >
-                      <div className="flex min-w-0 flex-wrap items-center gap-1.5 @[22rem]:col-span-2 @[33rem]:col-span-3">
-                        <Badge>{roleShortLabel}</Badge>
-                        <span className="min-w-0 text-13 font-medium text-[var(--text-primary)]">
-                          {pane.name}
-                        </span>
-                        {pane.tab && <Badge className="max-w-full">{pane.tab}</Badge>}
-                      </div>
+              </span>
+            }
+          >
+            <Input
+              size="lg"
+              name="defaultBranch"
+              type="text"
+              data-testid="workspace-branch-input"
+              value={defaultBranch}
+              onChange={(e) => {
+                branchManuallyEditedRef.current = true;
+                setBranchManuallyEdited(true);
+                setDefaultBranch(e.target.value);
+              }}
+              placeholder="main"
+              className="font-mono-code"
+            />
+          </Field>
+        </div>
 
-                      <div className="min-w-0 @[33rem]:col-span-5">
-                        <label htmlFor={adapterFieldId} className="sr-only">
-                          {t('newWorkspace.cliRuntimeSrOnly', { name: pane.name })}
-                        </label>
-                        <CliAdapterPicker
-                          id={adapterFieldId}
-                          name={`paneAdapter-${idx}`}
-                          testId={`role-adapter-${roleSuffix}`}
-                          label={t('newWorkspace.cliRuntimeSrOnly', { name: pane.name })}
-                          value={pane.adapterId}
-                          adapters={pickerAdapters}
-                          pinnedIds={adapterPreferences.pinnedIds}
-                          onChange={(adapterId) => {
-                            if (adapterId !== pane.adapterId) handlePaneOverride(idx, { adapterId });
-                          }}
-                        />
-                      </div>
-
-                      <div className="min-w-0 @[33rem]:col-span-4">
-                        <label htmlFor={modelFieldId} className="sr-only">
-                          {modelLabel}
-                        </label>
-                        <ModelCombobox
-                          id={modelFieldId}
-                          name={`paneModel-${idx}`}
-                          testId={`role-model-${roleSuffix}`}
-                          label={modelLabel}
-                          contextLabel={pane.name}
-                          adapterId={pane.adapterId}
-                          value={pane.adapterId === 'shell' ? '' : pane.model ?? ''}
-                          onChange={(model) =>
-                            handlePaneOverride(idx, { adapterId: pane.adapterId, model })
-                          }
-                          placeholder={t('newWorkspace.modelPlaceholder')}
-                        />
-                      </div>
-                    </div>
-                  );
+        {/* Per-role CLI Adapter mapping (unboxed section separated by hairline) */}
+        <div className="border-t border-[var(--border-subtle)] pt-3">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <SectionLabel as="h3">{t('newWorkspace.roleCliMapping')}</SectionLabel>
+            <div className="flex items-center gap-2">
+              {hasActiveTemplateOverrides && (
+                <button
+                  type="button"
+                  data-testid="workspace-reset-cli-recommendation"
+                  onClick={handleResetCliRecommendation}
+                  className="focus-ring cursor-pointer rounded-sm text-12 font-medium text-[var(--accent-fg)] hover:underline"
+                >
+                  {t('newWorkspace.recommendationReset')}
+                </button>
+              )}
+              <span className="tabular-nums text-12 text-[var(--text-muted)]">
+                {t('newWorkspace.detectedLocally', {
+                  count: adapters.filter((a) => a.detected).length,
                 })}
-              </div>
-            </div>
-
-            {/* Guardrails row (unboxed section separated by hairline, monochrome icons) */}
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] items-center gap-3 border-t border-[var(--border-subtle)] pt-3">
-              <Checkbox
-                id={`${formId}-worktree-enabled`}
-                name="worktreeEnabled"
-                data-testid="workspace-worktree-toggle"
-                checked={worktreeEnabled}
-                onChange={(e) => setWorktreeEnabled(e.target.checked)}
-              >
-                <span className="flex items-center gap-1.5">
-                  <Layers aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
-                  <span>{t('newWorkspace.worktreeIsolation')}</span>
-                </span>
-              </Checkbox>
-
-              <Checkbox
-                id={`${formId}-auto-start`}
-                name="autoStartPanes"
-                checked={autoStartPanes}
-                onChange={(e) => setAutoStartPanes(e.target.checked)}
-              >
-                <span className="flex items-center gap-1.5">
-                  <Sparkles aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
-                  <span>{t('newWorkspace.launchPanesImmediately')}</span>
-                </span>
-              </Checkbox>
-
-              <Field layout="row" label={t('newWorkspace.maxReviewRounds')}>
-                <Stepper
-                  data-testid="workspace-max-rounds-input"
-                  min={1}
-                  max={10}
-                  value={maxReviewRounds}
-                  onChange={setMaxReviewRounds}
-                />
-              </Field>
+              </span>
             </div>
           </div>
-        )}
-      </div>
+          <div className="space-y-2">
+            {paneDrafts.map((pane, idx) => {
+              // 角色是类别，不配颜色（D19）：中性徽标
+              const roleShortLabel = (ROLE_META[pane.role] ?? ROLE_META.custom).shortLabel;
+              const firstIdxForRole = paneDrafts.findIndex((p) => p.role === pane.role);
+              const roleSuffix = idx === firstIdxForRole ? pane.role : `${pane.role}-${idx}`;
+              const adapterFieldId = `${formId}-role-adapter-${idx}`;
+              const modelFieldId = `${formId}-role-model-${idx}`;
+              const modelLabel = t('newWorkspace.modelOverrideSrOnly', { name: pane.name });
+              return (
+                <div
+                  key={`${pane.role}-${pane.name}-${idx}`}
+                  className="grid grid-cols-1 items-center gap-2 @[22rem]:grid-cols-2 @[33rem]:grid-cols-12"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5 @[22rem]:col-span-2 @[33rem]:col-span-3">
+                    <Badge>{roleShortLabel}</Badge>
+                    <span className="min-w-0 text-13 font-medium text-[var(--text-primary)]">
+                      {pane.name}
+                    </span>
+                    {pane.tab && <Badge className="max-w-full">{pane.tab}</Badge>}
+                  </div>
+
+                  <div className="min-w-0 @[33rem]:col-span-5">
+                    <label htmlFor={adapterFieldId} className="sr-only">
+                      {t('newWorkspace.cliRuntimeSrOnly', { name: pane.name })}
+                    </label>
+                    <CliAdapterPicker
+                      id={adapterFieldId}
+                      name={`paneAdapter-${idx}`}
+                      testId={`role-adapter-${roleSuffix}`}
+                      label={t('newWorkspace.cliRuntimeSrOnly', { name: pane.name })}
+                      value={pane.adapterId}
+                      adapters={pickerAdapters}
+                      pinnedIds={adapterPreferences.pinnedIds}
+                      onChange={(adapterId) => {
+                        if (adapterId !== pane.adapterId) handlePaneOverride(idx, { adapterId });
+                      }}
+                    />
+                  </div>
+
+                  <div className="min-w-0 @[33rem]:col-span-4">
+                    <label htmlFor={modelFieldId} className="sr-only">
+                      {modelLabel}
+                    </label>
+                    <ModelCombobox
+                      id={modelFieldId}
+                      name={`paneModel-${idx}`}
+                      testId={`role-model-${roleSuffix}`}
+                      label={modelLabel}
+                      contextLabel={pane.name}
+                      adapterId={pane.adapterId}
+                      value={pane.adapterId === 'shell' ? '' : pane.model ?? ''}
+                      onChange={(model) =>
+                        handlePaneOverride(idx, { adapterId: pane.adapterId, model })
+                      }
+                      placeholder={t('newWorkspace.modelPlaceholder')}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Guardrails row (unboxed section separated by hairline, monochrome icons) */}
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] items-center gap-3 border-t border-[var(--border-subtle)] pt-3">
+          <Checkbox
+            id={`${formId}-worktree-enabled`}
+            name="worktreeEnabled"
+            data-testid="workspace-worktree-toggle"
+            checked={worktreeEnabled}
+            onChange={(e) => setWorktreeEnabled(e.target.checked)}
+          >
+            <span className="flex items-center gap-1.5">
+              <Layers aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+              <span>{t('newWorkspace.worktreeIsolation')}</span>
+            </span>
+          </Checkbox>
+
+          <Checkbox
+            id={`${formId}-auto-start`}
+            name="autoStartPanes"
+            checked={autoStartPanes}
+            onChange={(e) => setAutoStartPanes(e.target.checked)}
+          >
+            <span className="flex items-center gap-1.5">
+              <Sparkles aria-hidden="true" className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+              <span>{t('newWorkspace.launchPanesImmediately')}</span>
+            </span>
+          </Checkbox>
+
+          <Field layout="row" label={t('newWorkspace.maxReviewRounds')}>
+            <Stepper
+              data-testid="workspace-max-rounds-input"
+              min={1}
+              max={10}
+              value={maxReviewRounds}
+              onChange={setMaxReviewRounds}
+            />
+          </Field>
+        </div>
+      </Disclosure>
 
       {/* Submit */}
       <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
