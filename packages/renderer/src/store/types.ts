@@ -25,6 +25,7 @@ import type {
   ShortcutOverrides,
   SquadTemplate,
   Task,
+  WorkspaceSnapshotResponse,
   TestWebhookResponse,
   TransferTaskRequest,
   TransferTaskResponse,
@@ -72,6 +73,7 @@ export type SettingsTabId =
   | 'policy';
 
 export interface RendererWorkspaceSummary extends WorkspaceRuntimeSummary {
+  taskHistory?: WorkspaceSnapshotResponse['taskHistory'];
   /** Unacknowledged alert count tracked across snapshots and live cross-workspace alert events. */
   unackedAlertCount?: number;
   /** Cached alerts for cross-workspace global bell/popover display. */

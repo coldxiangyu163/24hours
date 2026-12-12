@@ -13,6 +13,7 @@ import {
   type WorkspaceUpdateAction,
 } from '@24hours/shared';
 import { apiClient, ApiClientError, DaemonApiClient } from '../src/api/client';
+import { syncState, upsertHandoffState } from '../src/store/syncRuntime';
 import { wsClient } from '../src/api/ws';
 import { saveWorkspaceTabOrder } from '../src/components/panes/splitLayout';
 import { resolveGlobalAppShortcut } from '../src/App';
@@ -397,6 +398,96 @@ describe('workspace snapshot request ordering', () => {
     store.setActiveView('board');
     store.setSelectedTaskId(store.tasks.find((task) => task.workspaceId === id)!.id);
   }
+
+  it('preserves archived task navigation across terminal status updates', async () => {
+    const a = snapshot('A');
+    a.taskHistory = [{ id: 'older', external: false, archived: true }];
+    await select('A').deliver(a);
+    const pane = { ...a.panes[0]!, status: 'working' as const };
+    useAppStore.getState().handleWsEvent({ type: 'pty:status', workspaceId: 'A', paneId: pane.paneId,
+      state: pane, ts: a.workspace.updatedAt });
+    expect(useAppStore.getState().workspaceSummaries.A?.taskHistory).toEqual(a.taskHistory);
+  });
+
+  it('retains live deletes, acknowledgements and deliveries across a single stale refresh', async () => {
+    const a = snapshot('A');
+    const queued = { ...a.handoffs[0]!, deliveryStatus: 'queued' as const, deliveryVersion: 0 };
+    a.handoffs = [queued];
+    await select('A').deliver(a);
+    const slow = refresh('A');
+    const event = { workspaceId: 'A', ts: a.workspace.updatedAt };
+    const { handleWsEvent } = useAppStore.getState();
+    handleWsEvent({ ...event, type: 'board:updated', reason: 'task_deleted', taskId: a.tasks[0]!.id });
+    handleWsEvent({ ...event, type: 'alert:updated', alert: { ...a.alerts[0]!, acknowledged: true } });
+    const delivered = { ...queued, deliveryStatus: 'delivered' as const, deliveryVersion: 1 };
+    handleWsEvent({ ...event, type: 'handoff:created', handoff: delivered, total: 1 });
+    await slow.deliver(a);
+    expect(useAppStore.getState()).toMatchObject({ tasks: [], alerts: [{ acknowledged: true }], handoffs: [delivered] });
+    expect(syncState.alertMutationSeq.size).toBe(0);
+  });
+
+  it('does not acknowledge arrivals after a bulk read started', async () => {
+    const a = snapshot('A');
+    await select('A').deliver(a);
+    const response = nextResponse();
+    const pending = useAppStore.getState().ackAllAlerts();
+    const fresh = makeAlert({ workspaceId: 'A', id: 'newer' });
+    useAppStore.getState().handleWsEvent({ type: 'alert:created', workspaceId: 'A', ts: fresh.createdAt, alert: fresh });
+    response.resolve(Response.json({ alerts: [{ ...a.alerts[0]!, acknowledged: true }] }));
+    await pending;
+    const state = useAppStore.getState();
+    expect(state.alerts.filter(alert => !alert.acknowledged)).toEqual([fresh]);
+    expect(state.workspaceSummaries.A?.unackedAlertCount).toBe(1);
+  });
+
+  it.each([true, false])('keeps newest writes arriving in reverse order, same millisecond %s', async sameTime => {
+    const a = snapshot('A');
+    await select('A').deliver(a);
+    const store = useAppStore.getState();
+    const first = { ...a.tasks[0]!, status: 'active' as const, updatedAt: '2026-01-03T00:00:00.001Z' };
+    const second = { ...first, priority: 'urgent' as const, updatedAt: sameTime ? first.updatedAt : '2026-01-03T00:00:00.002Z' };
+    const early = nextResponse();
+    const editStatus = store.updateTask(first.id, { status: first.status });
+    const later = nextResponse();
+    const editPriority = store.updateTask(first.id, { priority: second.priority });
+    later.resolve(Response.json({ task: second }));
+    await editPriority;
+    early.resolve(Response.json({ task: first }));
+    await editStatus;
+    expect(useAppStore.getState().tasks).toEqual([second]);
+    const latest = { ...a.handoffs[0]!, deliveryVersion: 2 };
+    const merged = upsertHandoffState({ handoffs: [latest], handoffsTotal: 1 },
+      { ...latest, deliveryStatus: 'queued', deliveryVersion: 1 });
+    expect(merged.handoffs).toEqual([latest]);
+  });
+
+  it('cancels a hung workspace selection without reporting the superseded request', async () => {
+    await select('A').deliver(snapshot('A'));
+    vi.mocked(fetch).mockImplementationOnce((_url, options) => new Promise((_resolve, reject) => {
+      options!.signal!.addEventListener('abort', () => reject(options!.signal!.reason), { once: true });
+    }));
+    const waiting = useAppStore.getState().selectWorkspace('B');
+    await select('C').deliver(snapshot('C'));
+    await waiting;
+    expect(useAppStore.getState()).toMatchObject({ activeWorkspaceId: 'C', loadingSnapshot: false, toasts: [] });
+  });
+
+  it('retains explicitly opened history and its live updates independently of the recent stream', () => {
+    const h = snapshot('A').handoffs[0]!;
+    const history = Array.from({ length: 150 }, (_, i) => ({ ...h, id: String(i) }));
+    let state: Pick<ReturnType<typeof useAppStore.getState>, 'handoffs' | 'handoffsTotal'> = { handoffs: history, handoffsTotal: 150 };
+    syncState.readingHistory.set('A', history[0]!.id);
+    try {
+      for (let i = 1; i <= 500; i++) state = upsertHandoffState(state, { ...h, id: 'new-' + i }, { serverTotal: 150 + i });
+      state = upsertHandoffState(state, { ...history[140]!, deliveryStatus: 'failed', deliveryVersion: 3 }, { serverTotal: 650 });
+      expect(state.handoffsTotal).toBe(650);
+      expect(state.handoffs[0]?.id).toBe('new-500');
+      expect(state.handoffs.slice(120).map(entry => entry.id)).toEqual(history.map(entry => entry.id));
+      expect(state.handoffs.at(-10)?.deliveryStatus).toBe('failed');
+    } finally {
+      syncState.readingHistory.delete('A');
+    }
+  });
 
   it('preserves the working session when a proposed target rejects its access token', async () => {
     const a = snapshot('A');
@@ -1495,7 +1586,7 @@ describe('appStore WS sync, reconnect auto-refresh, jumpToPane & terminal font s
     useAppStore.getState().setWsStatus('reconnecting');
     useAppStore.getState().setWsStatus('connected');
     await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1), { interval: 5 });
-    expect(spy).toHaveBeenCalledWith(ws.id);
+    expect(spy).toHaveBeenCalledWith(ws.id, expect.any(AbortSignal));
 
     // 3. Connected -> disconnected -> connecting -> connected triggers refreshActiveWorkspace
     useAppStore.getState().setWsStatus('disconnected');

@@ -406,6 +406,31 @@ describe('UX audit high-priority fixes', () => {
     expect(host.querySelector('[data-testid="record-review-form"]')).toBeTruthy();
     // Assigned pane button must NOT duplicate "Review (Review)"
     expect(host.textContent).not.toContain('Review (Review)');
+    const summary = host.querySelector<HTMLTextAreaElement>('[data-testid="review-summary-input"]')!;
+    const select = host.querySelector<HTMLSelectElement>('[data-testid="review-decision-select"]')!;
+    const read = vi.spyOn(apiClient, 'getPaneBuffer');
+    const click = async (id: string) => act(async () => { host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click(); });
+    for (const change of ['edit', 'reviewer', 'reopen']) {
+      const pending = Promise.withResolvers<Awaited<ReturnType<typeof apiClient.getPaneBuffer>>>();
+      read.mockReturnValueOnce(pending.promise);
+      await click('pull-review-from-pane');
+      if (change === 'reopen') {
+        await click('task-record-review-toggle');
+        await click('task-record-review-toggle');
+      } else await act(async () => {
+        if (change === 'edit') {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(summary, 'draft');
+          summary.dispatchEvent(new Event('input', { bubbles: true }));
+        } else {
+          const reviewer = host.querySelector<HTMLSelectElement>('[data-testid="record-review-form"] select')!;
+          reviewer.value = 'p-adv';
+          reviewer.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      });
+      await act(async () => pending.resolve({ lines: ['APPROVED'] } as Awaited<ReturnType<typeof apiClient.getPaneBuffer>>));
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="review-summary-input"]')!.value).toBe('draft');
+      expect(select.value).toBe('');
+    }
   });
 
   it('provides Wrap Lines and Expand/Collapse All controls in ChangesCompanionDrawer', async () => {

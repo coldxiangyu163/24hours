@@ -406,7 +406,6 @@ function DesktopMachinesSection() {
                   <button
                     type="button"
                     data-testid="machine-switch-local-button"
-                    disabled={machineSwitching}
                     onClick={() => void selectMachine(LOCAL_MACHINE_ID)}
                     className="focus-ring inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-7"
                   >
@@ -533,7 +532,6 @@ function DesktopMachinesSection() {
                     <button
                       type="button"
                       data-testid={`machine-connect-${machine.id}`}
-                      disabled={machineSwitching}
                       onClick={() => void selectMachine(machine.id)}
                       className="focus-ring inline-flex min-h-9 cursor-pointer items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-7"
                     >

@@ -41,10 +41,8 @@ import {
   loadWorkspaceTabOrder,
   resolveActiveWorkspaceTab,
 } from './components/panes/splitLayout';
-import { BoardView } from './components/board/BoardView';
 import { NewTaskModal } from './components/board/NewTaskModal';
 import { PatrolModal } from './components/patrols/PatrolModal';
-import { PatrolsView } from './components/patrols/PatrolsView';
 import { applyRendererPlatformAttribute } from './utils/platform';
 
 const AddMachineModal = lazy(() =>
@@ -53,6 +51,8 @@ const AddMachineModal = lazy(() =>
 const SettingsView = lazy(() =>
   import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView })),
 );
+const BoardView = lazy(() => import('./components/board/BoardView').then(m => ({ default: m.BoardView })));
+const PatrolsView = lazy(() => import('./components/patrols/PatrolsView').then(m => ({ default: m.PatrolsView })));
 import { applyFontFamiliesToDocument } from './utils/fonts';
 import { hasDesktopMachinesBridge } from './utils/machines';
 import {
@@ -156,6 +156,7 @@ function hasVisibleModal(excludedContainer?: HTMLElement | null): boolean {
 }
 
 export function App() {
+  const { t } = useI18n();
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);
   const themePreset = useAppStore((s) => s.themePreset);
@@ -165,6 +166,20 @@ export function App() {
   const workspaces = useAppStore((s) => s.workspaces);
   const warmWorkspaceIds = useAppStore((s) => s.warmWorkspaceIds);
   const warmWorkspaceSnapshots = useAppStore((s) => s.warmWorkspaceSnapshots);
+
+  // Electron loads chunks from disk. Warm hosted views after the terminal paints, while still online.
+  const hasWorkspace = Boolean(activeWorkspace);
+  useEffect(() => {
+    if (!hasWorkspace || window.twentyFourHours) return;
+    const timer = window.setTimeout(() => {
+      void Promise.allSettled([
+        import('./components/board/BoardView'),
+        import('./components/patrols/PatrolsView'),
+        import('./components/panes/WorkspaceFilesPanel'),
+      ]);
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [hasWorkspace]);
 
   const fetchHealth = useAppStore((s) => s.fetchHealth);
   const fetchAuthSession = useAppStore((s) => s.fetchAuthSession);
@@ -667,7 +682,7 @@ export function App() {
           {!activeWorkspace && activeView !== 'settings' ? (
             <WorkspaceLanding />
           ) : (
-            <Suspense fallback={null}>
+            <Suspense fallback={<p role="status" className="p-3 text-xs">{t('common.loading')}</p>}>
               {activeView === 'board' && (
                 <BoardView newTaskModalOpen={newTaskModalOpen} />
               )}

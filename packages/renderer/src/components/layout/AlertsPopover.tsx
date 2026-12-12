@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { Bell, Check, CheckCheck, ExternalLink, Radar, X } from 'lucide-react';
-import type { AlertSeverity, Task } from '@24hours/shared';
+import type { Alert, AlertSeverity, Task } from '@24hours/shared';
 import { apiClient } from '../../api/client';
+import { hydrateBackgroundWorkspaceAlerts } from '../../store/syncRuntime';
 import { useI18n, type TranslationKey } from '../../i18n';
+import { WorkspaceRecovery } from '../common/WorkspaceRecovery';
 import {
   getGlobalAlerts,
   getGlobalUnackedAlertCount,
@@ -165,13 +167,39 @@ function AlertsPopoverContent({
   }, []);
 
   const currentWorkspaceId = activeWorkspace?.id ?? activeWorkspaceId;
+  const [history, setHistory] = useState<Record<string, Alert[]>>({});
+  const [exhausted, setExhausted] = useState<Set<string>>(new Set());
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  useEffect(() => { void hydrateBackgroundWorkspaceAlerts(true); }, [currentWorkspaceId]);
+  const earlier = workspaces.find(w => !exhausted.has(w.id) &&
+    (w.id === currentWorkspaceId ? alerts : workspaceSummaries[w.id]?.alerts ?? []).length >= 100);
+  const loadEarlier = async () => {
+    if (!earlier || loadingEarlier) return;
+    const wid = earlier.id;
+    const list = wid === currentWorkspaceId ? alerts : workspaceSummaries[wid]?.alerts;
+    setLoadingEarlier(true);
+    try {
+      const response = await apiClient.listAlerts(wid, history[wid]?.at(-1)?.id ?? list?.at(-1)?.id);
+      setHistory(prev => ({ ...prev, [wid]: [...(prev[wid] ?? []), ...response.alerts] }));
+      if (!response.nextBeforeId) setExhausted(prev => new Set(prev).add(wid));
+    } catch {
+      useAppStore.getState().pushToast({ title: t('alerts.loadFailed'), tone: 'error' });
+    } finally { setLoadingEarlier(false); }
+  };
   const globalAlerts = useMemo(() => {
     const raw = getGlobalAlerts(alerts, currentWorkspaceId, workspaceSummaries);
+    const seen = new Set(raw.map(a => a.id));
+    for (const w of workspaces) for (const alert of history[w.id] ?? []) {
+      if (!seen.has(alert.id)) {
+        seen.add(alert.id);
+        raw.push(!alert.acknowledged && workspaceSummaries[w.id]?.unackedAlertCount === 0 ? { ...alert, acknowledged: true } : alert);
+      }
+    }
     // Surface unread alerts ahead of acknowledged ones while preserving newest-first order within each group.
     const unread = raw.filter((a) => !a.acknowledged);
     const acked = raw.filter((a) => a.acknowledged);
     return [...unread, ...acked];
-  }, [alerts, currentWorkspaceId, workspaceSummaries]);
+  }, [alerts, currentWorkspaceId, workspaceSummaries, history, workspaces]);
 
   const unackedCount = getGlobalUnackedAlertCount(alerts, currentWorkspaceId, workspaceSummaries);
   const visibleAlerts =
@@ -288,6 +316,8 @@ function AlertsPopoverContent({
       )}
 
       <div className="min-h-0 flex-1 divide-y divide-[var(--border-subtle)] overflow-y-auto overscroll-contain">
+          {currentWorkspaceId && <WorkspaceRecovery key={currentWorkspaceId} workspaceId={currentWorkspaceId}
+            onNavigate={() => closePopover('dismiss')} />}
         {visibleAlerts.length === 0 ? (
           <div className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
             {filterMode === 'unread' && globalAlerts.length > 0
@@ -417,6 +447,8 @@ function AlertsPopoverContent({
             );
           })
         )}
+        {earlier && <button type="button" className="focus-ring w-full py-2 text-xs text-[var(--accent-fg)]" disabled={loadingEarlier}
+          onClick={() => void loadEarlier()}>{t('alerts.loadEarlier', { name: earlier.name })}</button>}
       </div>
     </div>
   );

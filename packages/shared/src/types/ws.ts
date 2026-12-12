@@ -21,6 +21,7 @@ export interface WsPtyInputMessage {
   type: 'pty:input';
   paneId: string;
   data: string;
+  binary?: boolean;
   /** Defaults to true for interactive UI keystrokes; activates the human-typing shield. */
   fromHuman?: boolean;
 }

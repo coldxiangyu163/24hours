@@ -1,5 +1,5 @@
 import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   HandoffDeliveryStatus,
@@ -612,7 +612,7 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     });
   });
 
-  it('renders localized terminal status and activity with the changes drawer available', () => {
+  it('renders localized terminal status and activity with the changes drawer available', async () => {
     const html = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
 
     expect(html).toContain('data-testid="panes-view"');
@@ -671,7 +671,9 @@ describe('Wave 2 zh-CN SSR rendering checks (PanesView, BoardView, PatrolsView, 
     expect(changesHtml).not.toContain('data-testid="changes-tab-files"');
 
     useAppStore.setState({ focusedPaneId: 'p-rev', changesDrawerOpen: true, companionDrawerTab: 'files' });
-    const filesHtml = renderToStaticMarkup(createElement(PanesView, { isVisible: true }));
+    const filesStream = await renderToReadableStream(createElement(PanesView, { isVisible: true }));
+    await filesStream.allReady;
+    const filesHtml = await new Response(filesStream).text();
     expect(filesHtml).toContain('data-drawer-mode="files"');
     expect(filesHtml).toContain('aria-label="工作区文件栏"');
     expect(filesHtml).toContain('data-testid="workspace-files-context"');

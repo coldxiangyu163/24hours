@@ -383,7 +383,7 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
     vi.unstubAllGlobals();
   });
 
-  it('preserves geometry on hidden tab slots (including fallback rects for unvisited tabs) and emits 0 pty:resize, 0 WebglAddon rebuild, 0 term.refresh, and 0 scroll jiggle across tab/board/window switches', () => {
+  it('preserves geometry on hidden tab slots (including fallback rects for unvisited tabs) and emits 0 pty:resize, 0 WebglAddon rebuild, 0 term.refresh, and 0 scroll jiggle across tab/board/window switches', async () => {
     const dev = makePane('ws-1', 'p-dev', 'Dev', 'dev', 0, 'Main');
     const adv = makePane('ws-1', 'p-adv', 'Advisor', 'advisor', 1, 'Main');
     const revA = makePane('ws-1', 'p-rev-a', 'Review A', 'review', 2, 'Review');
@@ -525,6 +525,7 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
     expect(stageWrapper.style.zIndex).toBe('-1');
     expect(stageWrapper.hasAttribute('inert')).toBe(true);
     expect(stageWrapper.getAttribute('aria-hidden')).toBe('true');
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(host.querySelector('[data-testid="board-view"]')).not.toBeNull();
 
     act(() => useAppStore.getState().setActiveView('settings'));

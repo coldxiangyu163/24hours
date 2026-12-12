@@ -166,11 +166,11 @@ export class MachineController {
     runtime: MachineRuntimeState,
     daemonInfo: DaemonInfo,
   ): void {
-    this.runtime = { ...runtime };
+    this.runtime = { ...runtime, selectionEpoch: this.selectionEpoch };
     if (this.disposed) return;
     this.onStateChange?.({
       activeMachineId,
-      runtime: { ...runtime },
+      runtime: { ...this.runtime },
       daemonInfo: { ...daemonInfo },
     });
   }
@@ -249,6 +249,7 @@ export class MachineController {
       const started = await this.daemonBridge.startOrConnect(localTarget, {
         respectEnvOverrides: true,
       });
+      if (epoch !== this.selectionEpoch || this.disposed) return this.safeGetDaemonInfo();
       const info = started ?? this.safeGetDaemonInfo();
       this.runtime = {
         machineId: LOCAL_MACHINE_ID,
@@ -312,7 +313,7 @@ export class MachineController {
     this.saveConfig(nextConfig);
     this.setConfig(nextConfig);
 
-    if (nextConfig.activeMachineId === machine.id && connectionChanged) {
+    if (!this.envRemoteOverride && nextConfig.activeMachineId === machine.id && connectionChanged) {
       const selected = await this.selectMachine(machine.id);
       return {
         machine: structuredClone(machine),
@@ -340,7 +341,7 @@ export class MachineController {
     this.saveConfig(nextConfig);
     this.setConfig(nextConfig);
 
-    if (wasActive) {
+    if (wasActive && !this.envRemoteOverride) {
       const switched = await this.selectMachine(LOCAL_MACHINE_ID);
       return {
         removedId: removed.id,
@@ -652,7 +653,7 @@ export class MachineController {
     this.emitStateChange(machine.id, runtime, info);
     return {
       activeMachineId: machine.id,
-      runtime,
+      runtime: { ...runtime, selectionEpoch: epoch },
       daemonInfo: info,
     };
   }
@@ -703,15 +704,6 @@ export class MachineController {
         daemonInfo: this.safeGetDaemonInfo(),
       };
     }
-    await this.daemonBridge.stop?.();
-
-    if (epoch !== this.selectionEpoch || this.disposed) {
-      return {
-        activeMachineId: this.getConfig().activeMachineId,
-        runtime: { ...this.runtime },
-        daemonInfo: this.safeGetDaemonInfo(),
-      };
-    }
 
     const connectingRuntime: MachineRuntimeState = {
       machineId: machine.id,
@@ -746,7 +738,7 @@ export class MachineController {
     this.emitStateChange(machine.id, runtime, daemonInfo);
     return {
       activeMachineId: machine.id,
-      runtime,
+      runtime: { ...runtime, selectionEpoch: epoch },
       daemonInfo,
     };
   }
@@ -755,16 +747,6 @@ export class MachineController {
     machine: SshMachineProfile,
     epoch: number,
   ): Promise<SelectMachineResult> {
-    await this.daemonBridge.stop?.();
-
-    if (epoch !== this.selectionEpoch || this.disposed) {
-      return {
-        activeMachineId: this.getConfig().activeMachineId,
-        runtime: { ...this.runtime },
-        daemonInfo: this.safeGetDaemonInfo(),
-      };
-    }
-
     this.activeSshMachine = { ...machine };
     this.activeSshEpoch = epoch;
     this.syncRemoteDaemonBridge({
@@ -785,7 +767,7 @@ export class MachineController {
     const daemonInfo = this.safeGetDaemonInfo();
     return {
       activeMachineId: machine.id,
-      runtime: finalState,
+      runtime: { ...finalState, selectionEpoch: epoch },
       daemonInfo,
     };
   }

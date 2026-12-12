@@ -19,7 +19,6 @@ import {
   selectWorkspaceHandoffs,
   selectWorkspaceHandoffsTotal,
   selectWorkspacePanes,
-  selectWorkspaceRecentPatrolRuns,
   selectWorkspaceTasks,
   selectWorkspaceUnseenCompletedPaneIds,
   selectWorkspaceViewField,
@@ -27,6 +26,7 @@ import {
 } from '../../store/appStore';
 import { orderPanesByWorkspace, pickNextCyclingPaneId } from '../../utils/attention';
 import { computeMorningBriefingStats } from '../../utils/briefing';
+import { syncState } from '../../store/syncRuntime';
 import {
   formatRelativeTime,
   getHandoffDeliveryLabel,
@@ -62,7 +62,6 @@ export function QuickHandoffBar({
   const handoffsTotal = useAppStore((s) => selectWorkspaceHandoffsTotal(s, propWorkspaceId));
   const loadMoreHandoffs = useAppStore((s) => s.loadMoreHandoffs);
   const tasks = useAppStore((s) => selectWorkspaceTasks(s, propWorkspaceId));
-  const recentPatrolRuns = useAppStore((s) => selectWorkspaceRecentPatrolRuns(s, propWorkspaceId));
   const jumpToPane = useAppStore((s) => s.jumpToPane);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
   const setActiveView = useAppStore((s) => s.setActiveView);
@@ -75,6 +74,7 @@ export function QuickHandoffBar({
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  const historyTotal = useRef<number | null>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const workspaceId = activeWorkspace?.id ?? null;
 
@@ -86,6 +86,20 @@ export function QuickHandoffBar({
     setLoadingMore(false);
     setLoadMoreError(null);
   }, [workspaceId]);
+
+  useEffect(() => {
+    if (!workspaceId || !timelineExpanded || visibleCount <= HANDOFF_PAGE_SIZE) return;
+    if (handoffs[0]) syncState.readingHistory.set(workspaceId, handoffs[0].id);
+    historyTotal.current = handoffsTotal;
+    return () => {
+      syncState.readingHistory.delete(workspaceId);
+      historyTotal.current = null;
+      const state = useAppStore.getState();
+      if (state.activeWorkspace?.id === workspaceId && state.handoffs.length > 120) {
+        useAppStore.setState({ handoffs: state.handoffs.slice(0, 120) });
+      }
+    };
+  }, [workspaceId, timelineExpanded, visibleCount > HANDOFF_PAGE_SIZE]);
 
   useEffect(() => {
     if (!isViewVisible) {
@@ -128,7 +142,7 @@ export function QuickHandoffBar({
   // Single pure-function rollup shared with BoardView (zero state divergence)
   const orderedRuntimes = orderPanesByWorkspace(paneRuntimes, panes);
   const runningCount = orderedRuntimes.filter((p) => p.status !== 'exited').length;
-  const briefingStats = computeMorningBriefingStats(tasks, orderedRuntimes, recentPatrolRuns);
+  const briefingStats = computeMorningBriefingStats(tasks, orderedRuntimes);
   const readyTasks = briefingStats.readyTasks;
   const blockedPanes = briefingStats.needsAttentionPanes.filter((p) => p.status === 'blocked');
   const waitingPanes = briefingStats.needsAttentionPanes.filter(
@@ -166,12 +180,15 @@ export function QuickHandoffBar({
   const isSlimQuietBar = !timelineExpanded && !hasAttentionAlerts;
 
   const totalHandoffCount = Math.max(handoffs.length, handoffsTotal ?? 0);
-  const visibleHandoffs = handoffs.slice(0, visibleCount);
+  const anchor = workspaceId ? syncState.readingHistory.get(workspaceId) : undefined;
+  const firstVisible = anchor && timelineExpanded ? Math.max(0, handoffs.findIndex(h => h.id === anchor)) : 0;
+  const visibleHandoffs = handoffs.slice(firstVisible, firstVisible + visibleCount);
   const shownHandoffCount = visibleHandoffs.length;
-  const hasMoreLoaded = handoffs.length > visibleCount;
-  const hasMoreRemote = handoffsTotal !== null && handoffs.length < handoffsTotal;
+  const hasMoreLoaded = handoffs.length > firstVisible + visibleCount;
+  const available = anchor ? historyTotal.current : handoffsTotal;
+  const hasMoreRemote = available !== null && handoffs.length - firstVisible < available;
   const hasMoreHandoffs = hasMoreLoaded || hasMoreRemote;
-  const remainingHandoffCount = Math.max(0, totalHandoffCount - shownHandoffCount);
+  const remainingHandoffCount = Math.max(0, (available ?? totalHandoffCount) - shownHandoffCount);
 
   const toggleErrorExpanded = (handoffId: string) => {
     setExpandedErrorIds((prev) => {
@@ -195,13 +212,13 @@ export function QuickHandoffBar({
     if (loadingMore) return;
     setLoadMoreError(null);
     const nextVisible = visibleCount + HANDOFF_PAGE_SIZE;
-    if (handoffs.length >= nextVisible || !hasMoreRemote) {
+    if (handoffs.length >= firstVisible + nextVisible || !hasMoreRemote) {
       setVisibleCount(nextVisible);
       return;
     }
     setLoadingMore(true);
     try {
-      await loadMoreHandoffs(Math.max(HANDOFF_PAGE_SIZE, nextVisible - handoffs.length));
+      await loadMoreHandoffs(Math.max(HANDOFF_PAGE_SIZE, firstVisible + nextVisible - handoffs.length));
       setVisibleCount(nextVisible);
     } catch {
       setLoadMoreError(t('panes.handoff.loadMoreError'));

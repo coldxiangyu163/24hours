@@ -28,6 +28,7 @@ import {
   type InstallCliAndSkillsRequest,
   type InstallCliAndSkillsResponse,
   type ListAlertsResponse,
+  type WorkspaceRecoveryResponse,
   type ListHandoffsResponse,
   type ListPanesResponse,
   type ListPatrolsResponse,
@@ -299,9 +300,10 @@ export class DaemonApiClient {
     return 'workspace' in res ? res.workspace : res;
   }
 
-  async getWorkspaceSnapshot(workspaceId: string): Promise<WorkspaceSnapshotResponse> {
+  async getWorkspaceSnapshot(workspaceId: string, signal?: AbortSignal): Promise<WorkspaceSnapshotResponse> {
     const raw = await this.request<Partial<WorkspaceSnapshotResponse>>(
-      `${API_ROUTES.workspace(workspaceId)}?includeArchived=true`,
+      `${API_ROUTES.workspace(workspaceId)}?view=active&includeArchived=true`,
+      { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000) },
     );
     const workspace = raw.workspace as WorkspaceConfig;
 
@@ -318,9 +320,9 @@ export class DaemonApiClient {
         : this.listHandoffs(workspaceId).catch(
             (): ListHandoffsResponse => ({ handoffs: [] }),
           ),
-      raw.patrols && raw.recentPatrolRuns
+      (raw.patrols ?? workspace.patrols) && raw.recentPatrolRuns
         ? Promise.resolve<ListPatrolsResponse>({
-            patrols: raw.patrols,
+            patrols: raw.patrols ?? workspace.patrols,
             recentRuns: raw.recentPatrolRuns,
             patrolStats24h: raw.patrolStats24h,
           })
@@ -335,12 +337,14 @@ export class DaemonApiClient {
       workspace,
       panes: panesRes.panes,
       tasks: tasksRes.tasks,
+      taskHistory: raw.taskHistory,
       handoffs: handoffsRes.handoffs,
       ...(typeof handoffsRes.total === 'number' ? { handoffTotal: handoffsRes.total } : {}),
       patrols: patrolsRes.patrols,
       recentPatrolRuns: patrolsRes.recentRuns,
       ...(patrolStats24h ? { patrolStats24h } : {}),
       alerts: alertsRes.alerts,
+      unackedAlertCount: raw.unackedAlertCount,
     };
   }
 
@@ -407,11 +411,13 @@ export class DaemonApiClient {
 
   getWorkspaceGitChanges(
     workspaceId: string,
-    opts?: { paneId?: string; file?: string; maxBytes?: number; maxLines?: number; signal?: AbortSignal },
+    opts?: { paneId?: string; file?: string; files?: string[]; previewId?: string; maxBytes?: number; maxLines?: number; signal?: AbortSignal },
   ): Promise<WorkspaceGitChangesResponse> {
     const params = new URLSearchParams();
     if (opts?.paneId?.trim()) params.set('paneId', opts.paneId.trim());
-    if (opts?.file?.trim()) params.set('file', opts.file.trim());
+    if (opts?.file) params.set('file', opts.file);
+    for (const path of opts?.files ?? []) params.append('file', path);
+    if (opts?.previewId) params.set('previewId', opts.previewId);
     if (typeof opts?.maxBytes === 'number') params.set('maxBytes', String(opts.maxBytes));
     if (typeof opts?.maxLines === 'number') params.set('maxLines', String(opts.maxLines));
     const qs = params.toString();
@@ -529,6 +535,12 @@ export class DaemonApiClient {
   }
 
   // --- Tasks & Handoffs ---
+
+  getHistoryTasks(workspaceId: string, ids: string[], signal: AbortSignal): Promise<ListTasksResponse> {
+    const query = new URLSearchParams({ includeArchived: 'true' });
+    for (const id of ids) query.append('id', id);
+    return this.request(`${API_ROUTES.tasks(workspaceId)}?${query}`, { signal });
+  }
 
   listTasks(workspaceId: string, includeArchived = true): Promise<ListTasksResponse> {
     const qs = includeArchived ? '?includeArchived=true' : '';
@@ -743,8 +755,16 @@ export class DaemonApiClient {
 
   // --- Alerts ---
 
-  listAlerts(workspaceId: string): Promise<ListAlertsResponse> {
-    return this.request<ListAlertsResponse>(API_ROUTES.alerts(workspaceId));
+  workspaceRecovery(workspaceId: string, quality: boolean, signal: AbortSignal): Promise<WorkspaceRecoveryResponse> {
+    return this.request(API_ROUTES.recovery(workspaceId) + (quality ? '?quality=true' : ''), { signal });
+  }
+
+  listAlerts(workspaceId: string, beforeId?: string): Promise<ListAlertsResponse> {
+    return this.request<ListAlertsResponse>(API_ROUTES.alerts(workspaceId) + (beforeId ? '?beforeId=' + encodeURIComponent(beforeId) : ''));
+  }
+
+  ackAllAlerts(workspaceId: string): Promise<ListAlertsResponse> {
+    return this.request<ListAlertsResponse>(API_ROUTES.alertsAckAll(workspaceId), { method: 'POST', body: '{}' });
   }
 
   ackAlert(workspaceId: string, alertId: string): Promise<AlertResponse> {

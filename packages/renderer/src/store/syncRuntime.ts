@@ -78,8 +78,6 @@ const EMPTY_STRING_LIST: string[] = [];
 export interface TrackedTaskFlags {
   open: boolean;
   ready: boolean;
-  status: Task['status'];
-  archived: boolean;
   seq: number;
   synced: boolean;
 }
@@ -109,8 +107,14 @@ export const syncState = {
   workspaceTaskSummaryMutationSeq: new Map<string, number>(),
   syntheticTaskSummaryWorkspaces: new Set<string>(),
   alertMutationSeq: new Map<string, number>(),
+  alertReads: new Set<number>(),
+  alertWorkspaceSeq: new Map<string, number>(),
+  snapshots: new Set<WorkspaceSnapshotVersion>(),
+  taskWriteSeq: new Map<string, number>(),
+  drawerLeave: undefined as undefined | ((proceed: () => void) => boolean),
   trackedWorkspaceTasks: new Map<string, Map<string, TrackedTaskFlags>>(),
   loadMoreHandoffsInFlight: new Set<string>(),
+  readingHistory: new Map<string, string>(),
   toastDismissTimers: new Map<string, ReturnType<typeof setTimeout> | number>(),
   pendingLocalCreateCount: 0,
   selectionSeq: 0,
@@ -207,6 +211,8 @@ export function buildHandoffDeliveryToast(
         tone: 'warning',
       };
 
+    case 'unconfirmed':
+      return { title: translate(locale, 'fmt.handoffDelivery.unconfirmed'), description: errDetail, tone: 'warning' };
     case 'failed':
       return {
         title: isTaskHandoff
@@ -317,6 +323,7 @@ export function settleSelectionWaiters(sel: number): void {
 }
 
 export function beginWorkspaceSelection(): number {
+  for (const snapshot of syncState.snapshots) snapshot.controller.abort();
   settleSelectionWaiters(syncState.selectionSeq);
   syncState.committedSeqForSelection = 0;
   return ++syncState.selectionSeq;
@@ -337,8 +344,14 @@ export function resetWorkspaceSync(): void {
   syncState.workspaceTaskSummaryMutationSeq.clear();
   syncState.syntheticTaskSummaryWorkspaces.clear();
   syncState.alertMutationSeq.clear();
+  syncState.alertReads.clear();
+  syncState.alertWorkspaceSeq.clear();
+  syncState.taskWriteSeq.clear();
+  for (const snapshot of syncState.snapshots) snapshot.controller.abort();
+  syncState.snapshots.clear();
   syncState.trackedWorkspaceTasks.clear();
   syncState.loadMoreHandoffsInFlight.clear();
+  syncState.readingHistory.clear();
   for (const timer of syncState.toastDismissTimers.values()) {
     clearTimeout(timer as ReturnType<typeof setTimeout>);
   }
@@ -432,8 +445,6 @@ export function toTrackedTaskFlags(task: Task, seq: number, synced = true): Trac
   return {
     open: !task.archived && task.status !== 'done',
     ready: isLocalTaskReadyForMerge(task),
-    status: task.status,
-    archived: Boolean(task.archived),
     seq,
     synced,
   };
@@ -491,6 +502,18 @@ export function trimAlertWindow(alerts: readonly Alert[], limit = 100): Alert[] 
   return kept;
 }
 
+export function recordAlertMutation(alert: Alert): void {
+  const seq = ++syncState.workspaceEventSeq;
+  syncState.alertWorkspaceSeq.set(alert.workspaceId, seq);
+  if (syncState.alertReads.size) syncState.alertMutationSeq.set(alert.id, seq);
+}
+
+function finishAlertRead(seq: number): void {
+  syncState.alertReads.delete(seq);
+  const oldest = Math.min(...syncState.alertReads);
+  for (const [id, last] of syncState.alertMutationSeq) if (last <= oldest) syncState.alertMutationSeq.delete(id);
+}
+
 function mergeHydratedWorkspaceAlerts(
   existingAlerts: readonly Alert[],
   fetchedAlerts: readonly Alert[],
@@ -544,10 +567,7 @@ export function applyAlertToSummary(
     runningPaneCount: existing?.runningPaneCount ?? 0,
     openTaskCount: existing?.openTaskCount ?? 0,
     enabledPatrolCount: existing?.enabledPatrolCount ?? 0,
-    ...(existing?.readyTaskCount !== undefined
-      ? { readyTaskCount: existing.readyTaskCount }
-      : {}),
-    ...(existing?.panes ? { panes: existing.panes } : {}),
+    ...existing,
     unackedAlertCount: nextUnacked,
     alerts: nextAlerts,
   };
@@ -1122,7 +1142,9 @@ function applyWorkspaceList(
       runningPaneCount: panes
         ? panes.filter((pane) => pane.status !== 'exited').length
         : (summary?.runningPaneCount ?? existing?.runningPaneCount ?? 0),
-      ...(existing?.unackedAlertCount === undefined ? {} : { unackedAlertCount: existing.unackedAlertCount }),
+      unackedAlertCount: (syncState.alertWorkspaceSeq.get(id) ?? 0) > seqBefore
+        ? existing?.unackedAlertCount : summary?.unackedAlertCount ?? existing?.unackedAlertCount,
+      taskHistory: existing?.taskHistory,
       ...(existing?.alerts === undefined ? {} : { alerts: existing.alerts }),
     };
   }
@@ -1198,7 +1220,7 @@ function applyWorkspaceList(
   };
 }
 
-async function hydrateBackgroundWorkspaceAlerts(): Promise<void> {
+export async function hydrateBackgroundWorkspaceAlerts(onDemand = false, summaries?: ListWorkspacesResponse['summaries']): Promise<void> {
   const store = getBoundStore();
   const hydrationSeq = ++syncState.alertHydrationSeq;
   const targetSeq = syncState.workspaceTargetSeq;
@@ -1206,15 +1228,13 @@ async function hydrateBackgroundWorkspaceAlerts(): Promise<void> {
   const currentId = displayedWorkspaceId(initialState);
   const targetIds = initialState.workspaces
     .map((workspace) => workspace.id)
-    .filter((id) => id !== currentId && !syncState.workspaceDeletedSeq.has(id));
+    .filter((id) => id !== currentId && (onDemand || summaries?.[id]?.unackedAlertCount === undefined) && !syncState.workspaceDeletedSeq.has(id));
   if (targetIds.length === 0) return;
 
-  type HydratedAlertBatchItem = { wid: string; seqBefore: number; alerts: Alert[] };
+  type HydratedAlertBatchItem = { wid: string; seqBefore: number; alerts: Alert[]; count?: number };
   let pendingBatch: HydratedAlertBatchItem[] = [];
-  let flushScheduled = false;
 
   const flushBatch = () => {
-    flushScheduled = false;
     if (pendingBatch.length === 0) return;
     const batch = pendingBatch;
     pendingBatch = [];
@@ -1246,37 +1266,34 @@ async function hydrateBackgroundWorkspaceAlerts(): Promise<void> {
           nextSummaries = { ...state.workspaceSummaries };
         }
         nextSummaries[wid] = {
-          runningPaneCount: existing?.runningPaneCount ?? 0,
-          openTaskCount: existing?.openTaskCount ?? 0,
-          enabledPatrolCount: existing?.enabledPatrolCount ?? 0,
-          ...(existing?.readyTaskCount !== undefined
-            ? { readyTaskCount: existing.readyTaskCount }
-            : {}),
-          ...(existing?.panes ? { panes: existing.panes } : {}),
-          ...(existing?.tasks !== undefined ? { tasks: existing.tasks } : {}),
+          ...(existing ?? { runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0 }),
           alerts: mergedAlerts,
-          unackedAlertCount: mergedAlerts.filter((a) => !a.acknowledged).length,
+          unackedAlertCount: item.count !== undefined && (syncState.alertWorkspaceSeq.get(wid) ?? 0) <= seqBefore
+            ? item.count : Math.max(existing?.unackedAlertCount ?? 0, mergedAlerts.filter((a) => !a.acknowledged).length),
         };
       }
       return nextSummaries ? { workspaceSummaries: nextSummaries } : state;
     });
   };
 
-  await Promise.all(
-    targetIds.map(async (wid) => {
+  let next = 0;
+  const load = async () => {
+    while (next < targetIds.length && hydrationSeq === syncState.alertHydrationSeq) {
+      const wid = targetIds[next++]!;
       const seqBefore = ++syncState.workspaceEventSeq;
-      const response = await apiClient.listAlerts(wid).catch(() => undefined);
-      if (!response) return;
-      pendingBatch.push({ wid, seqBefore, alerts: response.alerts ?? [] });
-      if (!flushScheduled) {
-        flushScheduled = true;
-        queueMicrotask(flushBatch);
+      syncState.alertReads.add(seqBefore);
+      try {
+        const response = await apiClient.listAlerts(wid);
+        pendingBatch.push({ wid, seqBefore, alerts: response.alerts, count: response.unackedAlertCount });
+        flushBatch();
+      } catch {
+        // A missing background page must not prevent remaining workspaces from loading.
+      } finally {
+        finishAlertRead(seqBefore);
       }
-    }),
-  );
-  if (pendingBatch.length > 0) {
-    flushBatch();
-  }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, targetIds.length) }, load));
 }
 
 export function isDesktopMachineDisconnected(state: AppState): boolean {
@@ -1338,7 +1355,7 @@ export async function loadWorkspaceList(
       seqBefore >= syncState.workspaceTargetSeq &&
       (pendingSync === 'startup' || store.getState().wsStatus === 'connected')
     ) {
-      void hydrateBackgroundWorkspaceAlerts();
+      void hydrateBackgroundWorkspaceAlerts(false, response.summaries);
     }
   }
 }
@@ -1375,6 +1392,27 @@ export function withoutPaneIds(
   return next.length === current.length ? (current as string[]) : next;
 }
 
+export function newerHandoff(current: HandoffEvent, received: HandoffEvent): HandoffEvent {
+  if (current.deliveryVersion !== undefined && received.deliveryVersion !== undefined) {
+    return current.deliveryVersion > received.deliveryVersion ? current : received;
+  }
+  const pending = (h: HandoffEvent) => ['queued', 'waiting_idle', 'waiting_draft_shield'].includes(h.deliveryStatus);
+  return !pending(current) && pending(received) ? current : received;
+}
+
+export function mergeTaskUpdate(tasks: Task[], task: Task): Task[] {
+  const idx = tasks.findIndex(existing => existing.id === task.id);
+  if (idx < 0 || tasks[idx]!.updatedAt > task.updatedAt) return tasks;
+  recordTaskChange(task.workspaceId, task.id, task);
+  const result = tasks.slice();
+  result[idx] = task;
+  return result;
+}
+
+export function recordTaskChange(wid: string, id: string, task: Task | null): void {
+  for (const read of syncState.snapshots) if (read.workspaceId === wid) read.tasks.set(id, task);
+}
+
 export function upsertHandoffState(
   state: Pick<AppState, 'handoffs' | 'handoffsTotal'>,
   handoff: HandoffEvent,
@@ -1384,9 +1422,12 @@ export function upsertHandoffState(
     typeof opts.serverTotal === 'number' && Number.isFinite(opts.serverTotal) && opts.serverTotal >= 0
       ? opts.serverTotal
       : null;
+  for (const read of syncState.snapshots) {
+    if (read.workspaceId === handoff.workspaceId) read.handoffs.set(handoff.id, handoff);
+  }
   const exists = state.handoffs.some((item) => item.id === handoff.id);
   if (exists) {
-    const handoffs = state.handoffs.map((item) => (item.id === handoff.id ? handoff : item));
+    const handoffs = state.handoffs.map((item) => (item.id === handoff.id ? newerHandoff(item, handoff) : item));
     const handoffsTotal =
       serverTotal !== null
         ? Math.max(serverTotal, handoffs.length)
@@ -1420,8 +1461,13 @@ export function upsertHandoffState(
     }
   }
 
-  const maxLen = Math.max(120, state.handoffs.length + 1);
-  const handoffs = [handoff, ...state.handoffs].slice(0, maxLen);
+  const handoffs = [handoff, ...state.handoffs];
+  if (handoffs.length > 120) {
+    const anchor = syncState.readingHistory.get(handoff.workspaceId);
+    const start = anchor ? handoffs.findIndex(h => h.id === anchor) : -1;
+    if (start < 0) handoffs.length = 120;
+    else if (start > 120) handoffs.splice(120, start - 120);
+  }
   const handoffsTotal =
     serverTotal !== null
       ? Math.max(serverTotal, handoffs.length)
@@ -1612,16 +1658,29 @@ export function selectWorkspaceIfEmpty(workspaceId?: string): Promise<void> | un
 export interface WorkspaceSnapshotVersion {
   startSeq: number;
   listed: boolean;
+  workspaceId: string;
+  controller: AbortController;
+  tasks: Map<string, Task | null>;
+  handoffs: Map<string, HandoffEvent>;
 }
 
 export function workspaceSnapshotVersion(
   state: AppState,
   workspaceId: string,
 ): WorkspaceSnapshotVersion {
-  return {
+  const version: WorkspaceSnapshotVersion = {
+    workspaceId, controller: new AbortController(), tasks: new Map(), handoffs: new Map(),
     startSeq: ++syncState.workspaceEventSeq,
     listed: state.workspaces.some((workspace) => workspace.id === workspaceId),
   };
+  syncState.snapshots.add(version);
+  syncState.alertReads.add(version.startSeq);
+  return version;
+}
+
+export function finishWorkspaceSnapshot(version: WorkspaceSnapshotVersion): void {
+  syncState.snapshots.delete(version);
+  finishAlertRead(version.startSeq);
 }
 
 export function applyWorkspaceSnapshot(
@@ -1630,7 +1689,7 @@ export function applyWorkspaceSnapshot(
   sel: number,
   reqSeq: number,
   snap: WorkspaceSnapshotResponse,
-  { startSeq, listed }: WorkspaceSnapshotVersion,
+  { startSeq, listed, tasks: changes, handoffs: deliveries }: WorkspaceSnapshotVersion,
 ): Partial<AppState> {
   if (
     sel !== syncState.selectionSeq ||
@@ -1650,6 +1709,25 @@ export function applyWorkspaceSnapshot(
     ? mergeWorkspacePanes(workspace, new Map(runtimePanes.map((pane) => [pane.paneId, pane])))
     : runtimePanes;
   const livePatrolState = isWorkspaceSwitch ? state.warmWorkspaceSnapshots[workspaceId] : state;
+  if (changes.size) {
+    const tasks = new Map(snap.tasks.map(t => [t.id, t]));
+    for (const [id, task] of changes) {
+      if (!task) tasks.delete(id);
+      else if ((tasks.get(id)?.updatedAt ?? '') <= task.updatedAt) tasks.set(id, task);
+    }
+    snap = { ...snap, tasks: [...tasks.values()] };
+  }
+  if (deliveries.size) {
+    const entries = new Map(snap.handoffs.map(h => [h.id, h]));
+    const added: HandoffEvent[] = [];
+    for (const h of deliveries.values()) {
+      const previous = entries.get(h.id);
+      if (previous) entries.set(h.id, newerHandoff(previous, h));
+      else added.push(h);
+    }
+    const handoffs = [...added.reverse(), ...entries.values()];
+    snap = { ...snap, handoffs, handoffTotal: Math.max(snap.handoffTotal ?? 0, livePatrolState?.handoffsTotal ?? 0, handoffs.length) };
+  }
   const patrolStats24h = snap.patrolStats24h && latestPatrolStats(livePatrolState?.patrolStats24h, snap.patrolStats24h);
   const livePatrolsAreNewer = patrolStats24h !== snap.patrolStats24h;
   const patrols = livePatrolsAreNewer && livePatrolState ? livePatrolState.patrols
@@ -1688,7 +1766,8 @@ export function applyWorkspaceSnapshot(
     }
   }
   const existingWarm = prevWarmSnapshots[workspaceId];
-  const snapshotAlerts = trimAlertWindow(snap.alerts);
+  const summary = state.workspaceSummaries[workspaceId];
+  const snapshotAlerts = mergeHydratedWorkspaceAlerts(summary?.alerts ?? livePatrolState?.alerts ?? [], snap.alerts, startSeq);
   const paneSelection = workspacePaneSelection(
     state,
     workspace,
@@ -1761,7 +1840,9 @@ export function applyWorkspaceSnapshot(
         enabledPatrolCount: patrols.filter((p) => p.enabled).length,
         panes,
         tasks: toWorkspaceTaskSummaries(snap.tasks, panes),
-        unackedAlertCount: snapshotAlerts.filter((a) => !a.acknowledged).length,
+        taskHistory: changes.size ? snap.taskHistory?.filter(t => changes.get(t.id) !== null) : snap.taskHistory,
+        unackedAlertCount: ((syncState.alertWorkspaceSeq.get(workspaceId) ?? 0) > startSeq
+          ? summary?.unackedAlertCount : snap.unackedAlertCount) ?? snapshotAlerts.filter((a) => !a.acknowledged).length,
         alerts: snapshotAlerts,
       },
     },

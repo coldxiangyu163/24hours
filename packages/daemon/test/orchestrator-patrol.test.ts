@@ -254,6 +254,37 @@ describe('Handoff & review-round auto-escalation to Advisor', () => {
 });
 
 describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
+  it('isolates successive sources, applies current actions and rejects a missing working directory', async () => {
+    const dataDir = makeTempDir('24h-probe-');
+    const repoPath = makeTempDir('24h-source-');
+    const service = await startDaemonServer({ dataDir, dbPath: ':memory:', port: 0, enablePatrolScheduler: false });
+    handles.push(service);
+    const { store, patrolEngine } = service;
+    const ws = store.createWorkspace({ name: 'Probe', repoPath });
+    const remote = store.createPatrol(ws.id, { name: 'A', kind: 'http_poll', intervalSeconds: 300,
+      url: 'https://example.test/one', createTaskOnTrigger: true, wakePaneOnTrigger: true })!;
+    const hold = Promise.withResolvers<Response>();
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(hold.promise);
+    try {
+      const first = patrolEngine.runPatrol(ws.id, remote.id);
+      store.updatePatrol(ws.id, remote.id, { wakePaneOnTrigger: false, createTaskOnTrigger: false });
+      hold.resolve(new Response('degraded'));
+      const run = await first;
+      expect(run.triggeredHandoffId).toBeUndefined();
+      expect(run.triggeredTaskId).toBeUndefined();
+      store.updatePatrol(ws.id, remote.id, { url: 'https://example.test/two', createTaskOnTrigger: true });
+      rmSync(repoPath, { recursive: true, force: true });
+      fetcher.mockResolvedValueOnce(new Response('degraded'));
+      const second = await patrolEngine.runPatrol(ws.id, remote.id);
+      expect(second.outcome).toBe('triggered');
+      expect(second.triggeredTaskId).toBeTruthy();
+      for (const kind of ['command', 'git_status'] as const) {
+        const local = store.createPatrol(ws.id, { name: kind, kind, command: 'echo wrong', intervalSeconds: 300 })!;
+        expect(await patrolEngine.runPatrol(ws.id, local.id)).toMatchObject({ outcome: 'error', error: expect.stringContaining(repoPath) });
+      }
+    } finally { fetcher.mockRestore(); }
+  });
+
   it('honors saved monthly and ordinary intervals and cancels pending checks on disable or removal', async () => {
     const dataDir = makeTempDir('24h-patrol-cadence-');
     const daemon = await startDaemonServer({ port: 0, dataDir, dbPath: ':memory:', enablePatrolScheduler: true });
@@ -269,11 +300,17 @@ describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
 
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     try {
+      vi.setSystemTime(new Date(patrol.createdAt!));
       const startedMs = Date.now();
       daemon.patrolEngine.start();
       await vi.advanceTimersByTimeAsync(10);
       expect(history()).toHaveLength(0);
-      await vi.advanceTimersByTimeAsync(monthMs - 11);
+      const day = monthMs / 30;
+      await vi.advanceTimersByTimeAsync(29 * day - 10);
+      daemon.patrolEngine.stop();
+      daemon.patrolEngine.start();
+      daemon.patrolEngine.syncPatrol(daemon.store.updatePatrol(workspace.id, patrol.id, { name: 'Renamed' })!);
+      await vi.advanceTimersByTimeAsync(day - 1);
       expect(history()).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(1);
       const firstMonthlyRun = history()[0];
@@ -289,7 +326,7 @@ describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
       await vi.advanceTimersByTimeAsync(monthMs);
       expect(history()[0]).toEqual(secondMonthlyRun);
 
-      daemon.patrolEngine.syncPatrol({ ...patrol, intervalSeconds: 5 });
+      daemon.patrolEngine.syncPatrol({ ...patrol, intervalSeconds: 5, lastRunAt: new Date().toISOString() });
       const shortIntervalStartedMs = Date.now();
       await vi.advanceTimersByTimeAsync(4999);
       expect(history()[0]).toEqual(secondMonthlyRun);
@@ -425,6 +462,19 @@ describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
     expect(run4.run.outputHash).not.toBe(run2.run.outputHash);
     expect(daemon.store.listTasks(ws.id)).toHaveLength(2);
     expect(daemon.store.listHandoffs(ws.id)).toHaveLength(2);
+
+    daemon.store.updateTask(ws.id, run4.run.triggeredTaskId!, { status: 'done' });
+    writeFileSync(signalFile, '');
+    expect((await daemon.patrolEngine.runPatrol(ws.id, patrol.id)).outcome).toBe('quiet');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 601_000);
+      writeFileSync(signalFile, 'ERROR: disk usage 97%\n');
+      const relapse = await daemon.patrolEngine.runPatrol(ws.id, patrol.id);
+      expect(relapse.triggeredTaskId).toBeTruthy();
+      expect(relapse.triggeredTaskId).not.toBe(run4.run.triggeredTaskId);
+      expect(daemon.store.getTask(run4.run.triggeredTaskId!)?.status).toBe('done');
+    } finally { vi.useRealTimers(); }
   });
 
   it('supports http_poll patrols with hash deduplication', async () => {

@@ -38,19 +38,20 @@ export function formatWorkspaceDigestMarkdown(
   digest: Omit<WorkspaceDigest, 'markdown'>,
 ): string {
   const hoursLabel = formatHoursLabel(digest.sinceHours);
+  const external = digest.externalMergedCount ?? 0;
   const quietRateText =
     digest.patrols.quietRatePct !== null ? `${digest.patrols.quietRatePct}%` : 'n/a';
   const lines: string[] = [
     `# 24hours Morning Digest — ${digest.workspaceName} (last ${hoursLabel})`,
     `Window: ${digest.windowStart} -> ${digest.windowEnd}`,
     '',
-    `- **Merged locally:** ${digest.mergedCount}`,
+    `- **Merged locally:** ${digest.mergedCount - external} · **External PRs merged:** ${external}`,
     `- **Review rework:** ${digest.reviews.changesRequestedCount} changes_requested (${digest.reviews.reworkRounds} round(s), ${digest.reviews.affectedTaskCount} task(s)) · ${digest.reviews.approvedCount} approved · ${digest.reviews.escalatedCount} escalated`,
     `- **Ready for Merge Gate:** ${digest.readyCount}`,
-    `- **0-Token Patrols:** ${digest.patrols.totalRuns} run(s) · ${digest.patrols.zeroTokenSkippedRuns} quiet/skipped (${digest.patrols.dedupedRuns} deduped, quiet rate ${quietRateText}) · ${digest.patrols.wakeCount} agent wake(s)`,
+    `- **0-Token Patrols:** ${digest.patrols.totalRuns} run(s) · ${digest.patrols.zeroTokenSkippedRuns} quiet/skipped (${digest.patrols.dedupedRuns} deduped, quiet rate ${quietRateText}) · ${digest.patrols.wakeCount} agent wake(s) / ${digest.patrols.wakeAttempts ?? digest.patrols.wakeCount} attempt(s)`,
     `- **Unacknowledged alerts:** ${digest.unacknowledgedAlertCount}`,
     '',
-    `## Merged Locally (${digest.mergedCount})`,
+    `## Merges (${digest.mergedCount})`,
   ];
 
   if (digest.mergedTasks.length === 0) {
@@ -59,7 +60,7 @@ export function formatWorkspaceDigestMarkdown(
     for (const item of digest.mergedTasks) {
       const shaPart = item.mergedSha ? ` (\`${formatShortSha(item.mergedSha)}\`)` : '';
       const conclusionPart = item.conclusion?.trim() ? ` — ${item.conclusion.trim()}` : '';
-      lines.push(`- ${formatTaskLabel(item)}${shaPart}${conclusionPart}`);
+      lines.push(`- ${formatTaskLabel(item)}${item.source === 'external_pr' ? ' [PR]' : ''}${shaPart}${conclusionPart}`);
     }
   }
 
@@ -132,6 +133,11 @@ export function buildWorkspaceDigest(
   for (const ev of mergeEvents) {
     if (mergedByTaskId.has(ev.taskId)) continue; // newest-first order keeps latest merge
     const task = taskById.get(ev.taskId);
+    const remote = typeof ev.payload?.url === 'string';
+    const mergedAt = remote ? ev.payload?.mergedAt : ev.createdAt;
+    if (typeof mergedAt !== 'string') continue;
+    const mergedMs = Date.parse(mergedAt);
+    if (!(mergedMs >= windowStartMs && mergedMs <= nowMs)) continue;
     const payloadSha =
       ev.payload && typeof ev.payload.mergedSha === 'string'
         ? ev.payload.mergedSha
@@ -141,7 +147,7 @@ export function buildWorkspaceDigest(
       ...(task?.seq !== undefined ? { seq: task.seq } : {}),
       title: task?.title ?? ev.summary,
       ...(task?.mergedSha || payloadSha ? { mergedSha: task?.mergedSha ?? payloadSha } : {}),
-      mergedAt: ev.createdAt,
+      mergedAt, source: remote ? 'external_pr' : 'local',
       ...(task?.conclusion !== undefined ? { conclusion: task.conclusion } : {}),
     });
   }
@@ -159,6 +165,7 @@ export function buildWorkspaceDigest(
       title: task.title,
       mergedSha: task.mergedSha,
       mergedAt: task.updatedAt,
+      source: 'local',
       ...(task.conclusion !== undefined ? { conclusion: task.conclusion } : {}),
     });
   }
@@ -190,21 +197,26 @@ export function buildWorkspaceDigest(
   const reworkRoundKeys = new Set<string>();
   const affectedTaskIds = new Set<string>();
 
+  const reviewed = new Set<string>();
+  const record = (id: string, decision: string, round: number) => {
+    if (decision === 'changes_requested') {
+      changesRequestedCount++;
+      reworkRoundKeys.add(`${id}#${round}`);
+      affectedTaskIds.add(id);
+    } else if (decision === 'approved') approvedCount++;
+    else if (decision === 'escalated') escalatedCount++;
+  };
+  for (const event of store.listTaskEventsSince(workspaceId, 'review_recorded', windowStart, windowEnd)) {
+    const vote = event.payload;
+    if (typeof vote?.decision !== 'string' || typeof vote.round !== 'number') continue;
+    reviewed.add(event.taskId);
+    record(event.taskId, vote.decision, vote.round);
+  }
   for (const task of allTasks) {
-    for (const verdict of getTaskReviewVerdicts(task)) {
-      const verdictMs = Date.parse(verdict.createdAt);
-      if (Number.isNaN(verdictMs) || verdictMs < windowStartMs || verdictMs > nowMs) {
-        continue;
-      }
-      if (verdict.decision === 'changes_requested') {
-        changesRequestedCount += 1;
-        reworkRoundKeys.add(`${task.id}#${verdict.round}`);
-        affectedTaskIds.add(task.id);
-      } else if (verdict.decision === 'approved') {
-        approvedCount += 1;
-      } else if (verdict.decision === 'escalated') {
-        escalatedCount += 1;
-      }
+    if (reviewed.has(task.id)) continue;
+    for (const vote of getTaskReviewVerdicts(task)) {
+      const when = Date.parse(vote.createdAt);
+      if (when >= windowStartMs && when <= nowMs) record(task.id, vote.decision, vote.round);
     }
   }
 
@@ -254,6 +266,7 @@ export function buildWorkspaceDigest(
     generatedAt,
     mergedTasks,
     mergedCount: mergedTasks.length,
+    externalMergedCount: mergedTasks.reduce((n, task) => task.source === 'external_pr' ? n + 1 : n, 0),
     readyTasks,
     readyCount: readyTasks.length,
     reviews,

@@ -233,6 +233,7 @@ describe('terminal companion drawer', () => {
 
     // Pure Files mode: zero cross-domain tablist, unified single-row context header, sr-only hint, focus on search filter
     await click(filesToggle);
+    await act(async () => { await vi.dynamicImportSettled(); });
     const panel = item(drawer);
     expect(useAppStore.getState().activeView).toBe('panes');
     expect(stage.parentElement?.hasAttribute('inert')).toBe(true);

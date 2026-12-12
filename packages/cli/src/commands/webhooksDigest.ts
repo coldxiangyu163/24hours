@@ -225,7 +225,7 @@ export async function handleWebhooksCommand(ctx: CliCommandContext): Promise<num
 
   if (sub === 'rm' || sub === 'delete' || sub === 'remove') {
     const selector = rest[1];
-    if (!selector) {
+    if (!selector || rest.length !== 2) {
       throw new CliUsageError('Usage: 24h webhooks rm <id-or-name> --yes');
     }
     if (!getBoolOption(options, 'yes') && !getBoolOption(options, 'force')) {

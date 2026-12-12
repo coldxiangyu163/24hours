@@ -184,6 +184,9 @@ export interface AutomatedSendOptions {
   paneId: string;
   handoffId: string;
   taskId?: string;
+  taskContext?: { worktreePath?: string; branchName?: string; align: boolean; shellText: string };
+  onWriteStart?: (deferred: boolean) => void;
+  onWriteFinished?: () => void;
   text: string;
   submit?: boolean;
   respectDraftShield?: boolean;
@@ -821,4 +824,29 @@ export function computePromptSubmitDelayMs({
     delayMs += (lineBreaks - 1) * 4;
   }
   return Math.min(maxDelayMs, delayMs);
+}
+
+/** Tracks unfinished interactive shell input independently of the time-based draft shield. */
+export class ShellDraft {
+  private escape = '';
+  private paste = false;
+  private dirty = false;
+
+  get active(): boolean { return this.dirty || this.paste || Boolean(this.escape); }
+
+  feed(data: string): void {
+    for (const ch of data) {
+      if (this.escape || ch === '\x1b') {
+        this.escape += ch;
+        if (this.escape.length === 1 || this.escape === '\x1b[' || this.escape === '\x1bO' ||
+            (this.escape.startsWith('\x1b[') && this.escape.length < 48 && !/[@-~]/.test(ch))) continue;
+        if (this.escape === BRACKETED_PASTE.START) this.paste = true;
+        else if (this.escape === BRACKETED_PASTE.END) this.paste = false;
+        else if (/^[\x1b](?:\[[\d;]*|O)[AB]$/.test(this.escape)) this.dirty = true;
+        this.escape = '';
+      } else if (this.paste) this.dirty = true;
+      else if (ch === '\r' || ch === '\n' || ch === '\x03') this.dirty = false;
+      else if (ch >= ' ' || ch === '\t' || ch === '\x10' || ch === '\x0e') this.dirty = true;
+    }
+  }
 }

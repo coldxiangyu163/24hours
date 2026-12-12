@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -36,6 +37,26 @@ const POWERSHELL_BIN = (() => {
 })();
 
 describe('Release install scripts alignment & offline dry-run', () => {
+  it.skipIf(!HAS_BASH || process.platform !== 'linux')('preserves an existing file and installs executable relative launchers offline', () => {
+    const cwd = mkdtempSync(resolve(tmpdir(), '24h-install-'));
+    try {
+      writeFileSync(resolve(cwd, 'curl'), '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\nprintf "#!/bin/sh\\necho installed\\n" > "$2"\n', { mode: 0o755 });
+      for (const dir of ['./apps', './with spaces', resolve(cwd, 'absolute')]) {
+        const run = () => spawnSync('bash', [INSTALL_SH, '--os', 'linux', '--version', '0.1.0', '--install-dir', dir, '--no-verify'], {
+          cwd, encoding: 'utf8', env: { HOME: cwd, PATH: cwd + ':' + process.env.PATH },
+        });
+        const path = resolve(cwd, dir, '24hours');
+        expect(run().status).toBe(0);
+        expect(run().status).toBe(0);
+        expect(spawnSync(path, [], { encoding: 'utf8' }).stdout).toBe('installed\n');
+        rmSync(path);
+        writeFileSync(path, 'original');
+        expect(run().status).not.toBe(0);
+        expect(readFileSync(path, 'utf8')).toBe('original');
+      }
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+
   it('aligns scripts/install.sh and scripts/install.ps1 with electron-builder.yml artifact names', () => {
     expect(existsSync(INSTALL_SH)).toBe(true);
     expect(existsSync(INSTALL_PS1)).toBe(true);

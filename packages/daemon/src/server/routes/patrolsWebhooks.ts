@@ -157,7 +157,8 @@ export async function handleWorkspacePatrolsAlertsRoutes(
           );
           return true;
         }
-        const patrol = ctx.store.createPatrol(workspaceId, validated.data);
+        const report: { repoConfigSynced?: boolean } = {};
+        const patrol = ctx.store.createPatrol(workspaceId, validated.data, report);
         if (!patrol) {
           sendError(
             res,
@@ -171,7 +172,7 @@ export async function handleWorkspacePatrolsAlertsRoutes(
         }
         ctx.patrolEngine.syncPatrol(patrol);
         ctx.wsHub.broadcastPatrolUpdated(workspaceId, patrol.id, 'created', patrol);
-        sendJson(res, 201, { patrol }, corsHeaders);
+        sendJson(res, 201, { patrol, ...report }, corsHeaders);
         return true;
       }
     }
@@ -232,7 +233,8 @@ export async function handleWorkspacePatrolsAlertsRoutes(
           );
           return true;
         }
-        const updated = ctx.store.updatePatrol(workspaceId, patrolId, patch);
+        const report: { repoConfigSynced?: boolean } = {};
+        const updated = ctx.store.updatePatrol(workspaceId, patrolId, patch, report);
         if (!updated) {
           sendError(
             res,
@@ -246,17 +248,18 @@ export async function handleWorkspacePatrolsAlertsRoutes(
         }
         ctx.patrolEngine.syncPatrol(updated);
         ctx.wsHub.broadcastPatrolUpdated(workspaceId, updated.id, 'updated', updated);
-        sendJson(res, 200, { patrol: updated }, corsHeaders);
+        sendJson(res, 200, { patrol: updated, ...report }, corsHeaders);
         return true;
       }
       if (method === 'DELETE') {
-        const deleted = ctx.store.deletePatrol(workspaceId, patrolId);
+        const report: { repoConfigSynced?: boolean } = {};
+        const deleted = ctx.store.deletePatrol(workspaceId, patrolId, report);
         const patrolStats24h = deleted ? ctx.store.getPatrolStats24h(workspaceId) : undefined;
         if (deleted) {
           ctx.patrolEngine.removePatrol(patrolId);
           ctx.wsHub.broadcastPatrolUpdated(workspaceId, patrolId, 'deleted', undefined, patrolStats24h);
         }
-        sendJson(res, 200, { deleted, patrolStats24h }, corsHeaders);
+        sendJson(res, 200, { deleted, patrolStats24h, ...report }, corsHeaders);
         return true;
       }
     }
@@ -280,6 +283,17 @@ export async function handleWorkspacePatrolsAlertsRoutes(
 
   // --- ALERTS ---
   if (section === 'alerts') {
+    if (parts.length === 5 && parts[4] === 'recovery' && method === 'GET') {
+      sendJson(res, 200, {
+        merges: ctx.store.pendingMerges(workspaceId),
+        deliveries: ctx.store.recoveryDeliveries(workspaceId),
+        ...(url.searchParams.get('quality') === 'true' ? { quality: {
+          ...ctx.store.historyCounts(workspaceId),
+          scrollbackBytes: ctx.ptyManager.workspaceScrollbackBytes(workspaceId),
+        } } : {}),
+      }, corsHeaders);
+      return true;
+    }
     if (parts.length === 4 && method === 'GET') {
       const unacknowledgedOnly = url.searchParams.get('unacknowledged') === 'true';
       const limitParam = url.searchParams.get('limit');
@@ -310,14 +324,26 @@ export async function handleWorkspacePatrolsAlertsRoutes(
         }
         limit = Math.min(parsedLimit, 500);
       }
+      const alerts = ctx.store.listAlerts(workspaceId, {
+        unacknowledgedOnly, limit: limit + 1, beforeId: url.searchParams.get('beforeId') ?? undefined,
+      });
+      const more = alerts.length > limit;
+      if (more) alerts.pop();
       sendJson(
         res,
         200,
         {
-          alerts: ctx.store.listAlerts(workspaceId, { unacknowledgedOnly, limit }),
+          alerts, unackedAlertCount: ctx.store.countUnacknowledgedAlerts(workspaceId),
+          ...(more ? { nextBeforeId: alerts.at(-1)!.id } : {}),
         },
         corsHeaders,
       );
+      return true;
+    }
+    if (parts.length === 5 && parts[4] === 'ack-all' && method === 'POST') {
+      const alerts = ctx.store.acknowledgeAllAlerts(workspaceId);
+      for (const alert of alerts) ctx.wsHub.broadcastAlertUpdated(workspaceId, alert);
+      sendJson(res, 200, { alerts, acknowledgedCount: alerts.length }, corsHeaders);
       return true;
     }
     if (parts.length === 6 && parts[5] === 'ack' && method === 'POST') {

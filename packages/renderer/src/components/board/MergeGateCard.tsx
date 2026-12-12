@@ -55,6 +55,7 @@ import { ExternalPrMergeGateCard } from './ExternalPrMergeGateCard';
 import { TaskPrBadge } from './TaskPrBadge';
 
 export interface MergePreviewSummary {
+  headSha?: string;
   filesCount: number;
   canMerge: boolean;
   isMerged: boolean;
@@ -545,6 +546,7 @@ function LocalMergeGateCard({
         setCommitMessage(nextRecommended);
       }
       onPreviewSummary?.({
+        headSha: data.headSha,
         filesCount: data.filesChanged.length,
         canMerge: data.canMerge,
         isMerged: false,
@@ -749,6 +751,8 @@ function LocalMergeGateCard({
     try {
       const res = await apiClient.mergeTask(workspaceId, task.id, {
         expectedHeadSha: preview.headSha,
+        expectedTargetBranch: preview.targetBranch,
+        expectedTargetSha: preview.targetSha,
         strategy,
         commitMessage: resolvedCommitMessage,
         cleanupWorktree,

@@ -3,7 +3,6 @@ import type {
   Alert,
   PaneConfig,
   PaneRuntimeState,
-  PatrolRun,
   Task,
   WorkspaceConfig,
 } from '@24hours/shared';
@@ -65,19 +64,6 @@ function makePaneRuntime(
   };
 }
 
-function makePatrolRun(
-  overrides: Partial<PatrolRun> & { id: string; outcome: PatrolRun['outcome'] },
-): PatrolRun {
-  return {
-    patrolId: 'pat-1',
-    workspaceId: 'ws-1',
-    durationMs: 120,
-    startedAt: '2026-01-01T00:00:00.000Z',
-    finishedAt: '2026-01-01T00:00:00.120Z',
-    ...overrides,
-  };
-}
-
 function makeWorkspace(panes: PaneConfig[]): WorkspaceConfig {
   return {
     id: 'ws-1',
@@ -98,7 +84,7 @@ function makeWorkspace(panes: PaneConfig[]): WorkspaceConfig {
 }
 
 describe('computeMorningBriefingStats', () => {
-  it('returns an empty quiet summary when nothing needs attention and no patrols have run', () => {
+  it('returns an empty quiet summary when nothing needs attention', () => {
     const stats = computeMorningBriefingStats(
       [
         makeTask({ id: 't-active', status: 'active' }),
@@ -110,19 +96,14 @@ describe('computeMorningBriefingStats', () => {
         makePaneRuntime({ paneId: 'p-2', status: 'idle' }),
         makePaneRuntime({ paneId: 'p-3', status: 'done' }),
       ],
-      [],
     );
 
     expect(stats.readyTasks).toEqual([]);
     expect(stats.needsAttentionPanes).toEqual([]);
     expect(stats.escalatedTasks).toEqual([]);
-    expect(stats.patrolTotalRuns).toBe(0);
-    expect(stats.patrolQuietRuns).toBe(0);
-    expect(stats.patrolQuietRatePct).toBe(0);
-    expect(stats.hasHighlights).toBe(false);
   });
 
-  it('counts ready tasks, waiting_input/blocked panes, escalated non-done tasks, and 1-decimal 0-token patrol ROI', () => {
+  it('counts ready tasks, waiting_input/blocked panes and escalated non-done tasks', () => {
     const tasks: TaskWithOptionalEscalation[] = [
       makeTask({ id: 't-ready-1', status: 'ready', seq: 1 }),
       makeTask({ id: 't-ready-2', status: 'ready', seq: 2 }),
@@ -155,16 +136,7 @@ describe('computeMorningBriefingStats', () => {
       makePaneRuntime({ paneId: 'p-exit', name: 'Aux', status: 'exited' }),
     ];
 
-    // 12 quiet out of 14 total runs -> 85.7%
-    const patrolRuns: PatrolRun[] = [
-      ...Array.from({ length: 12 }, (_, idx) =>
-        makePatrolRun({ id: `r-quiet-${idx}`, outcome: 'quiet' }),
-      ),
-      makePatrolRun({ id: 'r-trig-1', outcome: 'triggered' }),
-      makePatrolRun({ id: 'r-err-1', outcome: 'error' }),
-    ];
-
-    const stats = computeMorningBriefingStats(tasks, panes, patrolRuns);
+    const stats = computeMorningBriefingStats(tasks, panes);
 
     expect(stats.readyTasks.map((t) => t.id)).toEqual(['t-ready-1', 't-ready-2']);
     expect(stats.needsAttentionPanes.map((p) => p.paneId)).toEqual(['p-wait', 'p-block']);
@@ -173,26 +145,6 @@ describe('computeMorningBriefingStats', () => {
       't-esc-meta',
       't-esc-verdict',
     ]);
-    expect(stats.patrolTotalRuns).toBe(14);
-    expect(stats.patrolQuietRuns).toBe(12);
-    expect(stats.patrolQuietRatePct).toBe(85.7);
-    expect(stats.hasHighlights).toBe(true);
-  });
-
-  it('marks hasHighlights true when patrol stats exist even with zero attention items', () => {
-    const stats = computeMorningBriefingStats(
-      [],
-      [],
-      [
-        makePatrolRun({ id: 'r-1', outcome: 'quiet' }),
-        makePatrolRun({ id: 'r-2', outcome: 'skipped' }),
-      ],
-    );
-
-    expect(stats.patrolTotalRuns).toBe(2);
-    expect(stats.patrolQuietRuns).toBe(2);
-    expect(stats.patrolQuietRatePct).toBe(100);
-    expect(stats.hasHighlights).toBe(true);
   });
 
   it('never flags approved R2/2 ready or done tasks as escalated while preserving true review escalations', () => {
@@ -256,7 +208,7 @@ describe('computeMorningBriefingStats', () => {
     expect(isTaskEscalated(reviewExplicitEscalated)).toBe(true);
     expect(isTaskEscalated(reviewMetadataEscalated)).toBe(true);
 
-    const readyStats = computeMorningBriefingStats([approvedReadyR2, doneAtCap], [], []);
+    const readyStats = computeMorningBriefingStats([approvedReadyR2, doneAtCap], []);
     expect(readyStats.readyTasks.map((t) => t.id)).toEqual(['t-r2-approved-ready']);
     expect(readyStats.escalatedTasks).toEqual([]);
   });
@@ -384,6 +336,10 @@ describe('Record Verdict routing & Pull-from-pane extraction', () => {
     ]);
     expect(changes.detectedDecision).toBe('changes_requested');
     expect(changes.summary).toContain('Missing null guard');
+    for (const text of ['暂不能通过', 'Not approved', 'build complete', 'APPROVED / CHANGES_REQUESTED', '通过\n要求修改']) {
+      expect(extractReviewVerdictFromLines(text.split('\n'))).toEqual({ summary: text });
+    }
+    expect(extractReviewVerdictFromLines(['结论：通过']).detectedDecision).toBe('approved');
 
     const empty = extractReviewVerdictFromLines(['', '   ', '───────', '❯']);
     expect(empty.summary).toBe('');
@@ -1128,18 +1084,9 @@ describe('appStore desktop notifications & deep-link click routing', () => {
     const listAlertsSpy = vi.spyOn(apiClient, 'listAlerts').mockImplementationOnce(
       () => new Promise((resolve) => { resolveBgHydration = resolve; }),
     );
-    const ackAlertSpy = vi.spyOn(apiClient, 'ackAlert').mockImplementation(async (wid, alertId) => ({
-      alert: {
-        id: alertId,
-        workspaceId: wid,
-        kind: 'pane_stalled',
-        severity: 'warning',
-        title: 'Acked',
-        message: 'Acked',
-        acknowledged: true,
-        acknowledgedAt: '2026-01-01T00:10:00.000Z',
-        createdAt: '2026-01-01T00:05:00.000Z',
-      },
+    const ackAlertSpy = vi.spyOn(apiClient, 'ackAllAlerts').mockImplementation(async wid => ({
+      alerts: (wid === 'ws-active' ? [activeAlert] : useAppStore.getState().workspaceSummaries[wid]?.alerts ?? [])
+        .map(alert => ({ ...alert, acknowledged: true })),
     }));
 
     // 1. Cold start hydrates ws-bg alerts in parallel while merging live WS alerts
@@ -1173,7 +1120,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
 
     // ackAllAlerts acknowledges both active and hydrated background alerts
     await useAppStore.getState().ackAllAlerts();
-    expect(ackAlertSpy).toHaveBeenCalledTimes(3);
+    expect(ackAlertSpy).toHaveBeenCalledTimes(2);
     expect(
       getGlobalUnackedAlertCount(
         useAppStore.getState().alerts,
@@ -1415,13 +1362,13 @@ describe('appStore desktop notifications & deep-link click routing', () => {
     expect(lateOldSha.tooltip).toContain('R1 Review A: Approved');
     expect(lateOldSha.tooltip).toContain('R1 Review B: Pending');
 
-    // 7. Re-entered review round (R2 handoff > R1 verdicts) or newer verifiedSha shows 0/2 pending, NOT stale R1 green
+    // 7. Re-entered review round (R2 handoff > R1 verdicts) or newer HEAD shows 0/2 pending, NOT stale R1 green
     const awaitingR2 = summarizeLatestRoundVerdicts(
       [revAApproved, revBApprovedSameSha],
       dualPanes,
       tEn,
       'dual_consensus',
-      { taskStatus: 'review', activeReviewRequestRound: 2, verifiedSha: 'sha111' },
+      { taskStatus: 'review', activeReviewRequestRound: 2, currentHeadSha: 'sha111' },
     );
     expect(awaitingR2.label).toBe('0/2 pending');
     expect(awaitingR2.toneClass).not.toContain('emerald');
@@ -1433,10 +1380,14 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       dualPanes,
       tEn,
       'dual_consensus',
-      { taskStatus: 'review', verifiedSha: 'sha222' },
+      { taskStatus: 'review', currentHeadSha: 'sha222' },
     );
     expect(awaitingNewVerifiedSha.label).toBe('0/2 pending');
     expect(awaitingNewVerifiedSha.toneClass).not.toContain('emerald');
+    const oldVerification = summarizeLatestRoundVerdicts([revAApprovedSha2, revBLateOldSha1], dualPanes, tEn, 'dual_consensus', {
+      taskStatus: 'review', currentHeadSha: 'sha222',
+    });
+    expect(oldVerification.label).toBe('1/2 pending');
 
     // Ready task with matching R1 approvals keeps green ✓ 2/2 even if an older or newer field is passed
     const stillReady = summarizeLatestRoundVerdicts(
@@ -1444,7 +1395,7 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       dualPanes,
       tEn,
       'dual_consensus',
-      { taskStatus: 'ready', activeReviewRequestRound: 2, verifiedSha: 'sha222' },
+      { taskStatus: 'ready', activeReviewRequestRound: 2 },
     );
     expect(stillReady.label).toBe('✓ 2/2');
     expect(stillReady.toneClass).toContain('emerald');
@@ -1609,21 +1560,11 @@ describe('appStore desktop notifications & deep-link click routing', () => {
       ),
     ).toBe(105);
 
-    const ackSpy = vi.spyOn(apiClient, 'ackAlert').mockImplementation(async (wid, alertId) => ({
-      alert: {
-        id: alertId,
-        workspaceId: wid,
-        kind: 'pane_stalled',
-        severity: 'warning',
-        title: 'Acked',
-        message: 'Acked',
-        acknowledged: true,
-        acknowledgedAt: '2026-01-01T03:00:00.000Z',
-        createdAt: '2026-01-01T00:01:00.000Z',
-      },
+    const ackSpy = vi.spyOn(apiClient, 'ackAllAlerts').mockImplementation(async wid => ({
+      alerts: (useAppStore.getState().workspaceSummaries[wid]?.alerts ?? []).map(alert => ({ ...alert, acknowledged: true })),
     }));
     await useAppStore.getState().ackAllAlerts();
-    expect(ackSpy).toHaveBeenCalledTimes(105);
+    expect(ackSpy).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().workspaceSummaries['ws-bg']?.unackedAlertCount).toBe(0);
     expect(
       getGlobalUnackedAlertCount(

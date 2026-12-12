@@ -362,8 +362,8 @@ export class DaemonWsClient {
     return sent;
   }
 
-  sendInput(paneId: string, data: string, fromHuman = true): void {
-    this.send({ type: 'pty:input', paneId, data, fromHuman });
+  sendInput(paneId: string, data: string, fromHuman = true, binary = false): void {
+    this.send({ type: 'pty:input', paneId, data, fromHuman, ...(binary ? { binary } : {}) });
   }
 
   /**

@@ -11,6 +11,8 @@ import {
   loadWorkspaceList,
   patchWarmWorkspaceSnapshot,
   recordWorkspaceDeletion,
+  recordTaskChange,
+  recordAlertMutation,
   removeWorkspace,
   removeWorkspaceSummaryTask,
   selectWorkspaceIfEmpty,
@@ -139,17 +141,10 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
           const nextSummaries: Record<string, RendererWorkspaceSummary> = {
             ...state.workspaceSummaries,
             [event.workspaceId]: {
+              ...existingSummary,
               runningPaneCount: nextSummaryPanes.filter((p) => p.status !== 'exited').length,
               openTaskCount: existingSummary?.openTaskCount ?? 0,
               enabledPatrolCount: existingSummary?.enabledPatrolCount ?? 0,
-              ...(existingSummary?.readyTaskCount !== undefined
-                ? { readyTaskCount: existingSummary.readyTaskCount }
-                : {}),
-              ...(existingSummary?.unackedAlertCount !== undefined
-                ? { unackedAlertCount: existingSummary.unackedAlertCount }
-                : {}),
-              ...(existingSummary?.alerts !== undefined ? { alerts: existingSummary.alerts } : {}),
-              ...(existingSummary?.tasks !== undefined ? { tasks: existingSummary.tasks } : {}),
               panes: nextSummaryPanes,
             },
           };
@@ -268,6 +263,13 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
 
       case 'board:updated': {
         if (syncState.workspaceDeletedSeq.has(event.workspaceId)) return;
+          if (event.reason === 'task_deleted' && event.taskId) recordTaskChange(event.workspaceId, event.taskId, null);
+          else if (event.task) {
+            const tasks = isForDisplay ? get().tasks : get().warmWorkspaceSnapshots[event.workspaceId]?.tasks;
+            const previous = tasks?.find(t => t.id === event.task!.id);
+            if (previous && previous.updatedAt > event.task.updatedAt) return;
+            recordTaskChange(event.workspaceId, event.task.id, event.task);
+          }
         if (!isForDisplay) {
           const refreshingSwitchingTarget = switching && event.workspaceId === activeWorkspaceId;
           if (refreshingSwitchingTarget) {
@@ -485,6 +487,7 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
                       ...state.workspaceSummaries,
                       [event.workspaceId]: {
                         ...existing,
+                        taskHistory: existing.taskHistory?.filter(t => t.id !== event.taskId),
                         openTaskCount: nextTasks.filter((t) => !t.archived && t.status !== 'done')
                           .length,
                         readyTaskCount: nextTasks.filter(isLocalTaskReadyForMerge).length,
@@ -673,7 +676,7 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
       case 'alert:created': {
         if (syncState.workspaceDeletedSeq.has(event.workspaceId)) return;
         const alert = event.alert;
-        syncState.alertMutationSeq.set(alert.id, ++syncState.workspaceEventSeq);
+          recordAlertMutation(alert);
         if (!isForDisplay && switching && event.workspaceId === activeWorkspaceId) {
           void get().refreshActiveWorkspace();
         }
@@ -748,7 +751,7 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
       case 'alert:updated': {
         if (syncState.workspaceDeletedSeq.has(event.workspaceId)) return;
         const updatedAlert = event.alert;
-        syncState.alertMutationSeq.set(updatedAlert.id, ++syncState.workspaceEventSeq);
+          recordAlertMutation(updatedAlert);
         if (!isForDisplay && switching && event.workspaceId === activeWorkspaceId) {
           void get().refreshActiveWorkspace();
         }

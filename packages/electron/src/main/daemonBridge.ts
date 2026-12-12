@@ -107,6 +107,13 @@ function clearDaemonEnv(): void {
 export class DaemonBridge {
   private readonly paths: ResolvedDaemonPaths;
   private handle: EmbeddedDaemonHandle | null = null;
+  private localInfo?: DaemonInfo;
+  private starting?: Promise<void>;
+  private shutdownEpoch = 0;
+
+  get ownsLocalDaemon(): boolean {
+    return this.handle !== null;
+  }
   private stoppingPromise: Promise<void> | null = null;
   private operationEpoch = 0;
   private infoVersion = 0;
@@ -133,6 +140,7 @@ export class DaemonBridge {
   private commitInfo(next: DaemonInfo): void {
     this.infoVersion += 1;
     this.info = next;
+    if (next.mode !== 'remote' && next.connected) this.localInfo = next;
   }
 
   private applyRemoteState(options: {
@@ -214,14 +222,15 @@ export class DaemonBridge {
     return this.getInfo();
   }
 
-  async getActivePaneCount(timeoutMs: number = 1200): Promise<number> {
-    const cleanUrl = this.info.url.trim().replace(/\/+$/, '');
+  async getActivePaneCount(timeoutMs: number = 1200): Promise<number | null> {
+    const target = this.handle && this.localInfo ? this.localInfo : this.info;
+    const cleanUrl = target.url.trim().replace(/\/+$/, '');
     if (!cleanUrl) {
       return 0;
     }
     const headers: Record<string, string> = { Accept: 'application/json' };
-    if (this.info.authToken) {
-      headers.Authorization = `Bearer ${this.info.authToken}`;
+    if (target.authToken) {
+      headers.Authorization = `Bearer ${target.authToken}`;
     }
 
     try {
@@ -230,14 +239,14 @@ export class DaemonBridge {
         headers,
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (!res.ok) return 0;
+      if (!res.ok) return null;
       const data = (await res.json()) as Partial<DaemonHealth> & { activePanes?: number };
-      const rawCount = data.activePaneCount ?? data.activePanes ?? 0;
-      return typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount > 0
+      const rawCount = data.activePaneCount ?? data.activePanes;
+      return typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0
         ? Math.floor(rawCount)
-        : 0;
+        : null;
     } catch {
-      return 0;
+      return null;
     }
   }
 
@@ -277,6 +286,17 @@ export class DaemonBridge {
       });
     }
 
+    // Returning to the local profile must reuse the original endpoint, even for port 0.
+    if (this.starting) await this.starting;
+    if (epoch !== this.operationEpoch) return this.getInfo();
+    if (this.localInfo && (this.handle || !respectEnv)) {
+      const local = this.localInfo;
+      const probe = await probeDaemonHealthDetailed(local.url, local.authToken, 1200);
+      if (epoch !== this.operationEpoch) return this.getInfo();
+      this.commitInfo({ ...local, connected: probe.status === 'ok', error: probe.errorMessage });
+      syncDaemonEnv(local.url, local.authToken);
+      return this.getInfo();
+    }
     const effectiveAuthToken = envAuthToken || config.authToken?.trim() || undefined;
 
     // 2. Local daemon target: env vars (TWENTYFOUR_API_URL/DAEMON_URL/HOST/PORT) override default config
@@ -341,11 +361,15 @@ export class DaemonBridge {
         dbPath: this.paths.dbPath,
         dataDir: this.paths.dataDir,
         cliEntryPath: this.paths.cliEntryPath,
-        authToken: effectiveAuthToken,
+        authToken: effectiveAuthToken ?? '',
       };
 
-      const handle = await startDaemon(startOptions);
-      if (epoch !== this.operationEpoch) {
+      const shutdown = this.shutdownEpoch;
+      const launch = startDaemon(startOptions);
+      this.starting = launch.then(() => {}, () => { this.starting = undefined; });
+      const handle = await launch;
+      this.starting = undefined;
+      if (shutdown !== this.shutdownEpoch) {
         // A newer switch/stop superseded this start while the embedded daemon was booting:
         // stop the newly created handle immediately so it never leaks in the background.
         let stopTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -363,7 +387,7 @@ export class DaemonBridge {
         return this.getInfo();
       }
       this.handle = handle;
-      this.commitInfo({
+      this.localInfo = {
         url: handle.url,
         mode: 'embedded',
         embedded: true,
@@ -372,7 +396,9 @@ export class DaemonBridge {
         dataDir: this.paths.dataDir,
         dbPath: this.paths.dbPath,
         cliEntryPath: this.paths.cliEntryPath,
-      });
+      };
+      if (epoch !== this.operationEpoch) return this.getInfo();
+      this.commitInfo(this.localInfo);
       syncDaemonEnv(handle.url, effectiveAuthToken);
       return this.getInfo();
     } catch (err) {
@@ -420,11 +446,12 @@ export class DaemonBridge {
   }
 
   async switchTarget(config: DaemonTargetConfig): Promise<DaemonInfo> {
-    await this.stop();
     return this.startOrConnect(config, { respectEnvOverrides: false });
   }
 
   async stop(): Promise<void> {
+    this.shutdownEpoch += 1;
+    this.localInfo = undefined;
     const epoch = ++this.operationEpoch;
     if (this.stoppingPromise) {
       return this.stoppingPromise;

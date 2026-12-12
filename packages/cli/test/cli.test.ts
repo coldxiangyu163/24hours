@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { formatPaneStatus, formatReviewResult } from '../src/format.js';
 import {
   APP_VERSION,
   CLI_ADAPTER_LIST,
@@ -121,6 +122,18 @@ function makeTask(overrides: Partial<Task> = {}): Task {
 }
 
 describe('parseCliArgs', () => {
+  it('preserves explicit and positional dash-prefixed literals', () => {
+    expect(parseCliArgs(['--message=--dry-run', '--title', '-text', '--', '--dry-run'])).toMatchObject({
+      options: { message: '--dry-run', title: '-text' }, positionals: ['--dry-run'],
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves task references in the Bash skill examples', () => {
+    const command = readFileSync(join(resolveSkillDir(), 'SKILL.md'), 'utf8').match(/^ +24h tasks merge-preview .*--json$/m)![0];
+    expect(execFileSync('bash', ['-c', 'function 24h { printf "%s " "$@"; }\n' + command], { encoding: 'utf8' }).trim())
+      .toBe('tasks merge-preview #N --json');
+  });
+
   it('parses global flags anywhere alongside command flags and trailing messages', () => {
     const parsed = parseCliArgs([
       '--url',
@@ -223,6 +236,20 @@ describe('24h CLI end-to-end against local mock daemon', () => {
   let server: Server;
   let baseUrl: string;
   let requests: RecordedRequest[] = [];
+  let supportsPatrolDryRun = false;
+
+  it('rejects unsupported previews, missing values and ambiguous deletions without writes', async () => {
+    const invalid = ['tasks delete #1 --yes --dry-run', 'tasks merge #1 --sha abcdef1 --dry-run',
+      'tasks merge #1 --sha abcdef1 --message --dry-run', 'tasks create --title --dry-run',
+      'tasks delete #1 --yes --workspace --dry-run', 'workspaces rename ws-1 name --dry-run'];
+    for (const action of ['workspaces delete', 'patrols delete', 'webhooks rm', 'tasks delete']) {
+      for (const suffix of ['--yes false', '--yes=false', 'other --yes']) invalid.push(action + ' ws-1 ' + suffix);
+    }
+    for (const command of invalid) {
+      expect((await execCli(command.split(' '), { TWENTYFOUR_WORKSPACE_ID: 'ws-1' })).code, command).toBe(2);
+    }
+    expect(requests.filter(r => r.method !== 'GET')).toEqual([]);
+  });
   let mockPanes: PaneRuntimeState[] = [];
   let mockWorkspaces: WorkspaceConfig[] = [];
   let mockSummaries: Record<string, WorkspaceRuntimeSummary> | undefined = undefined;
@@ -317,6 +344,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
       if (method === 'GET' && pathname === '/api/health') {
         const health: DaemonHealth = {
           ok: true,
+          ...(supportsPatrolDryRun ? { capabilities: { patrolDryRun: true } } : {}),
           version: APP_VERSION,
           pid: 4242,
           uptimeSeconds: 125,
@@ -833,7 +861,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
             targetBranch: 'main',
             worktreePath: '/repo/.24hours/worktrees/task-1',
             headSha: 'abc1234def5678',
-            targetSha: '11122233344455',
+            targetSha: '1'.repeat(40),
             verifiedSha: 'abc1234def5678',
             reviewedSha: 'abc1234def5678',
             shaMatchesVerification: true,
@@ -1079,6 +1107,13 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         sendJson(200, {
           alerts: onlyUnacked ? mockAlerts.filter((a) => !a.acknowledged) : mockAlerts,
         });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/workspaces/ws-1/alerts/ack-all') {
+        const alerts = mockAlerts.filter(item => !item.acknowledged);
+        for (const item of alerts) item.acknowledged = true;
+        sendJson(200, { alerts, acknowledgedCount: alerts.length });
         return;
       }
 
@@ -1577,7 +1612,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     });
 
     expect(result).toEqual({ code: 0, stdout: 'Deleted task #1.', stderr: '' });
-    expect(requests).toMatchObject([
+    expect(requests.filter(r => r.method !== 'GET')).toMatchObject([
       { method: 'DELETE', url: '/api/workspaces/ws-1/tasks/%231', body: undefined },
     ]);
   });
@@ -2073,6 +2108,8 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(advReq?.headers['x-hook-token']).toBe('advisor-secret-token');
     expect(advReq?.body).toEqual({
       expectedHeadSha: 'abc1234',
+      expectedTargetBranch: 'main',
+      expectedTargetSha: '1'.repeat(40),
       strategy: 'squash',
       cleanupWorktree: true,
       commitMessage: 'Squash login redirect fix',
@@ -2098,6 +2135,8 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(humanReq?.headers['x-hook-token']).toBeUndefined();
     expect(humanReq?.body).toEqual({
       expectedHeadSha: 'abc1234',
+      expectedTargetBranch: 'main',
+      expectedTargetSha: '1'.repeat(40),
       strategy: 'ff-only',
       cleanupWorktree: false,
       commitMessage: 'Fast-forward',
@@ -2320,7 +2359,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     requests = [];
     const mergeRes = await execCli(['tasks', 'merge', '#1', '--sha', 'abc1234'], env);
     expect(mergeRes.code).toBe(0);
-    expect(requests[0]?.url).toBe('/api/workspaces/ws-1/tasks/%231/merge');
+    expect(requests.map(r => r.url)).toEqual(['/api/workspaces/ws-1/tasks/%231/merge-preview', '/api/workspaces/ws-1/tasks/%231/merge']);
 
     // handoff --task #1
     requests = [];
@@ -2703,6 +2742,17 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         isElectron: true,
         pathEnv: `${globalBinDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
       };
+      const module = join(dataDir, 'cli', 'dist', 'commands', 'tasks.js');
+      const contents = readFileSync(module);
+      for (const corrupt of [() => rmSync(module), () => writeFileSync(module, 'broken')]) {
+        corrupt();
+        expect(inspectCliBinStatus(installOptions).status).toBe('outdated');
+        installCliBin(installOptions);
+        expect(readFileSync(module)).toEqual(contents);
+      }
+      const original = lstatSync(module);
+      installCliBin({ ...installOptions, force: true });
+      expect(lstatSync(module).ino).toBe(original.ino);
       for (const dependency of ['@24hours/shared', 'semver']) {
         const durableDependency = join(dataDir, 'cli', 'node_modules', dependency);
         expect(existsSync(join(durableDependency, 'package.json'))).toBe(true);
@@ -3143,6 +3193,16 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     const patrolListRes = await execCli(['patrols', 'list'], env);
     expect(patrolListRes.code).toBe(0);
     expect(patrolListRes.stdout).toContain('Health Probe');
+
+    const preview = ['patrols', 'run', 'Health Probe', '--dry-run'];
+    expect((await execCli(preview, env)).code).toBe(2);
+    expect(requests.some(r => r.pathname.endsWith('/run'))).toBe(false);
+    supportsPatrolDryRun = true;
+    const dry = await execCli(preview, env);
+    supportsPatrolDryRun = false;
+    expect(dry.code).toBe(0);
+    expect(dry.stderr).toContain('still executes');
+    expect(requests.at(-1)?.body).toEqual({ dryRun: true });
 
     const patrolRunRes = await execCli(['patrols', 'run', 'Health Probe'], env);
     expect(patrolRunRes.code).toBe(0);
@@ -3873,6 +3933,26 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(skillRes.stdout).toContain('24h tasks pr');
   });
 
+  it('resolves ID-shaped workspace names, prefers real IDs and rejects ambiguous names', async () => {
+    mockWorkspaces = [{ ...mockWorkspaces[0]!, name: 'ws-demo' }];
+    const env = { TWENTYFOUR_API_URL: baseUrl };
+    for (const args of [['workspaces', 'show', 'ws-demo'], ['workspaces', 'show', '-w', 'ws-demo']]) {
+      const res = await execCli([...args, '--json'], env);
+      expect(JSON.parse(res.stdout).workspace.id).toBe('ws-1');
+    }
+    mockWorkspaces.push({ ...mockWorkspaces[0]!, id: 'ws-2' });
+    expect((await execCli(['workspaces', 'show', 'ws-demo'], env)).stderr).toContain('Multiple workspaces');
+    mockWorkspaces[1]!.name = 'ws-1';
+    expect(JSON.parse((await execCli(['workspaces', 'show', 'ws-1', '--json'], env)).stdout).workspace.id).toBe('ws-1');
+  });
+
+  it('uses the latest valid human input or start time even with old output', () => {
+    const now = new Date().toISOString();
+    const old = '2001-01-01T00:00:00Z';
+    expect(formatPaneStatus([makePane({ lastOutputAt: old, lastHumanInputAt: now })])).toContain('just now');
+    expect(formatPaneStatus([makePane({ startedAt: now, lastOutputAt: undefined, lastHumanInputAt: old })])).toContain('just now');
+  });
+
   it('supports --limit, --compact, combined flags, and validates invalid --limit on `24h tasks list`', async () => {
     const baseEnv = {
       TWENTYFOUR_API_URL: baseUrl,
@@ -4236,6 +4316,7 @@ describe('24h digest command', () => {
       generatedAt: '2026-12-07T08:00:00.000Z',
       mergedTasks: [],
       mergedCount: 2,
+      externalMergedCount: 1,
       readyTasks: [],
       readyCount: 1,
       reviews: {
@@ -4260,7 +4341,7 @@ describe('24h digest command', () => {
       unacknowledgedAlerts: [],
       unacknowledgedAlertCount: 0,
       enabledWebhookCount: 1,
-      markdown: `# 24hours Morning Digest — Alpha (last ${sinceHours}h)\n- Merged locally: 2`,
+      markdown: `# 24hours Morning Digest — Alpha (last ${sinceHours}h)\n- **Merged locally:** 1 · **External PRs merged:** 1`,
     });
 
     const fetchImpl: FetchLike = async (input, init) => {
@@ -4342,9 +4423,10 @@ describe('24h digest command', () => {
     // 3. Explicit --since 24 --json
     const jsonRes = await run(['digest', '--since', '24', '--json']);
     expect(jsonRes.code).toBe(0);
-    const parsed = JSON.parse(jsonRes.stdout) as { digest: { sinceHours: number; mergedCount: number } };
+    const parsed = JSON.parse(jsonRes.stdout) as { digest: { sinceHours: number; mergedCount: number; externalMergedCount: number } };
     expect(parsed.digest.sinceHours).toBe(24);
     expect(parsed.digest.mergedCount).toBe(2);
+    expect(parsed.digest.externalMergedCount).toBe(1);
 
     // 4. --send pushes to webhook endpoint
     const sendRes = await run(['digest', '--since', '6', '--send']);
@@ -4361,4 +4443,13 @@ describe('24h digest command', () => {
     }
     expect(calls.length).toBe(callsBeforeInvalid);
   });
+});
+
+it('distinguishes human intervention and Advisor delivery outcomes', () => {
+  const verdict = { decision: 'escalated' as const, round: 2, summary: 'Blocked', reviewerPaneId: 'review', createdAt: '' };
+  const task = { id: 'task', status: 'review', maxReviewRounds: 2 } as Task;
+  expect(formatReviewResult(verdict, { ...task, metadata: { needsHumanReview: true } }, true)).toContain('HUMAN REVIEW REQUIRED');
+  for (const [deliveryStatus, result] of [['failed', 'NOTIFICATION FAILED'], ['queued', 'NOTIFICATION PENDING'], ['delivered', 'NOTIFIED']] as const) {
+    expect(formatReviewResult(verdict, task, true, { deliveryStatus } as import('@24hours/shared').HandoffEvent)).toContain('ADVISOR ' + result);
+  }
 });

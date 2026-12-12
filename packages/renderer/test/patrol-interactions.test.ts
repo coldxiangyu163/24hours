@@ -211,7 +211,7 @@ describe('patrol workflows', () => {
       run('error', health, { outcome: 'error', exitCode: 503, error: 'Service unavailable', triggeredHandoffId: 'wake' }),
       run('no-wake', health, { outcome: 'triggered', exitCode: 200 }),
     ].map((entry) => ({ ...entry, startedAt: checkedAt, finishedAt: checkedAt })));
-    expect(button('patrol-stat-wakes').textContent).toBe('1');
+    expect(button('patrol-stat-wakes').textContent).toBe('0 of 1 attempts');
     expect(button('patrol-stat-triggered').textContent).toBe('2');
     expect(button('patrol-quiet-rate-value').textContent).toBe('25%');
     expect(host.querySelectorAll('tbody tr')).toHaveLength(3);

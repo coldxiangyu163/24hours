@@ -1,4 +1,5 @@
-import type { Task } from '@24hours/shared';
+import { shouldEscalateReview, type Task, type PaneConfig, type WorkspaceConfig } from '@24hours/shared';
+import type { AppState } from '../../store/types';
 import { create } from 'zustand';
 
 // A handoff can outlive its card, drawer, or the board view that started it.
@@ -15,4 +16,16 @@ export async function runTaskHandoff(task: Task, send: (task: Task) => Promise<u
     remaining.delete(task.id);
     usePendingTaskHandoffs.setState(remaining, true);
   }
+}
+
+export function dispatchTaskReview(
+  task: Task, workspace: WorkspaceConfig, dev: PaneConfig | undefined,
+  reviewers: PaneConfig[], send: AppState['handoffTask'],
+): Promise<void> {
+  const limit = task.maxReviewRounds || workspace.maxReviewRounds || 2;
+  const targets = shouldEscalateReview(task.reviewRound, limit) ? reviewers.slice(0, 1) : reviewers;
+  const message = `Please review task "${task.title}" (round ${task.reviewRound + 1}/${limit}). Focus on real bugs, regressions, and test coverage.`;
+  return runTaskHandoff(task, () => Promise.allSettled(targets.map((pane) => send(task.id, {
+    fromPaneId: dev?.id, toPaneId: pane.id, kind: 'review_request', message, respectDraftShield: true,
+  }))));
 }

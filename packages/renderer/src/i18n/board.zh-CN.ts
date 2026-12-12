@@ -354,6 +354,11 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.drawer.verdict.placeholder': '填写简洁的评审结论摘要…',
   'board.drawer.verdict.reviewer': '评审窗格',
   'board.drawer.verdict.decision': '评审决定',
+  'board.drawer.verdict.select': '请选择评审决定',
+  'board.drawer.verdict.reload': '重新读取提交以供核对',
+  'board.drawer.verdict.headError': '无法确认当前提交',
+  'board.drawer.verdict.changed': '提交已变化，请重新核对改动后再提交。已保留草稿。',
+  'board.card.pastVerify': '历史验证通过于 {sha}',
   'board.drawer.verdict.summary': '评审摘要',
   'board.drawer.verdict.noPanes': '请先在团队设置中添加窗格，再登记评审结论。',
   'board.drawer.verdict.pullTitle': '从所选评审窗格的终端缓冲中提取最新结论摘要',
@@ -374,6 +379,11 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.drawer.discardDialog.title': '放弃未保存的修改？',
   'board.drawer.discardDialog.desc': '继续操作将丢弃此任务中尚未保存的编辑。',
   'board.drawer.discardDialog.confirm': '放弃修改并继续',
+  'board.drawer.conflict': '其他编辑者已保存新内容',
+  'board.drawer.keepLocal': '保留我的编辑',
+  'board.drawer.useRemote': '采用已保存的内容',
+  'board.drawer.emptyValue': '空值',
+  'board.archive.retry': '无法加载任务历史，点击重试',
   'board.drawer.discardDialog.cancel': '继续编辑',
 
   // MergeGateCard

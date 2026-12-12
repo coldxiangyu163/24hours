@@ -5,6 +5,7 @@ import {
   isPatrolDiffMode,
   type AlertResponse,
   type CreatePatrolRequest,
+  type DaemonHealth,
   type DeleteResponse,
   type ListAlertsResponse,
   type ListPatrolsResponse,
@@ -56,6 +57,9 @@ function resolvePatrolTarget(patrols: readonly PatrolConfig[], selector: string)
 
 // --- 24h patrols [...] ---
 export async function handlePatrolsCommand(ctx: CliCommandContext): Promise<number> {
+  if (ctx.rest[0] === 'delete' && ctx.rest.length !== 2) {
+    throw new CliUsageError('Usage: 24h patrols delete <id-or-name> --yes');
+  }
   const { client, globals, options, rest, env, cwd, printOutput } = ctx;
   const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
   const sub = rest[0] ?? 'list';
@@ -149,10 +153,18 @@ export async function handlePatrolsCommand(ctx: CliCommandContext): Promise<numb
     const patrol = resolvePatrolTarget(patrols, selector);
 
     if (sub === 'run') {
+      const dryRun = getBoolOption(options, 'dry-run');
+      if (dryRun) {
+        const health = await client.request<DaemonHealth>('GET', API_ROUTES.HEALTH);
+        if (!health.capabilities?.patrolDryRun) {
+          throw new CliUsageError('This daemon does not support patrol dry runs.');
+        }
+        ctx.writeErr('Dry run still executes the probe, including any command side effects.');
+      }
       const data = await client.request<PatrolRunResponse>(
         'POST',
         API_ROUTES.patrolRun(workspaceId, patrol.id),
-        {},
+        dryRun ? { dryRun } : {},
       );
       printOutput(globals.json, data, formatPatrolRun(data.run, patrol.name));
       return data.run.outcome === 'error' ? 1 : 0;
@@ -201,12 +213,15 @@ export async function handleAlertsCommand(ctx: CliCommandContext): Promise<numbe
 
   if (sub === 'list') {
     const includeAll = getBoolOption(options, 'all');
-    const qs = includeAll ? '' : '?unacknowledged=true';
-    const data = await client.request<ListAlertsResponse>(
-      'GET',
-      `${API_ROUTES.alerts(workspaceId)}${qs}`,
-    );
-    const filtered = includeAll ? data.alerts : data.alerts.filter((a) => !a.acknowledged);
+    const filtered: ListAlertsResponse['alerts'] = [];
+    const query = new URLSearchParams();
+    if (!includeAll) query.set('unacknowledged', 'true');
+    for (;;) {
+      const page = await client.request<ListAlertsResponse>('GET', API_ROUTES.alerts(workspaceId) + '?' + query);
+      for (const alert of page.alerts) if (includeAll || !alert.acknowledged) filtered.push(alert);
+      if (!page.nextBeforeId) break;
+      query.set('beforeId', page.nextBeforeId);
+    }
     printOutput(globals.json, { alerts: filtered }, formatAlertsList(filtered, includeAll));
     return 0;
   }
@@ -217,20 +232,7 @@ export async function handleAlertsCommand(ctx: CliCommandContext): Promise<numbe
       throw new CliUsageError('Usage: 24h alerts ack <alertId|all>');
     }
     if (target.trim().toLowerCase() === 'all') {
-      const { alerts } = await client.request<ListAlertsResponse>(
-        'GET',
-        `${API_ROUTES.alerts(workspaceId)}?unacknowledged=true`,
-      );
-      const unacked = alerts.filter((a) => !a.acknowledged);
-      const acked = [];
-      for (const alert of unacked) {
-        const res = await client.request<AlertResponse>(
-          'POST',
-          API_ROUTES.alertAck(workspaceId, alert.id),
-          {},
-        );
-        acked.push(res.alert);
-      }
+      const { alerts: acked } = await client.request<ListAlertsResponse>('POST', API_ROUTES.alertsAckAll(workspaceId), {});
       printOutput(
         globals.json,
         { acknowledgedCount: acked.length, alerts: acked },

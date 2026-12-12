@@ -351,6 +351,13 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
+if [[ "$TARGET_OS" == "linux" && "$TARGET_FORMAT" == "AppImage" ]]; then
+  if [[ -e "$INSTALL_DIR/24hours" && ! -L "$INSTALL_DIR/24hours" ]]; then
+    echo "Refusing to replace non-symlink launcher: $INSTALL_DIR/24hours" >&2
+    exit 1
+  fi
+fi
+
 if [[ "$VERSION" == "latest" ]]; then
   TAG="$(resolve_latest_tag "$REPO")"
   validate_version "$TAG"
@@ -389,7 +396,14 @@ mv -f "$ASSET_TMP" "$DEST_PATH"
 
 if [[ "$TARGET_OS" == "linux" && "$TARGET_FORMAT" == "AppImage" ]]; then
   chmod 0755 "$DEST_PATH"
-  ln -sfn "$DEST_PATH" "${INSTALL_DIR}/24hours"
+  LINK_TMP="$(mktemp -d "$INSTALL_DIR/.24hours-install.XXXXXX")"
+  trap 'rm -rf "$LINK_TMP"; cleanup' EXIT
+  ln -s "$ASSET_NAME" "$LINK_TMP/24hours"
+  if [[ -e "$INSTALL_DIR/24hours" && ! -L "$INSTALL_DIR/24hours" ]]; then
+    echo "Launcher changed during installation" >&2
+    exit 1
+  fi
+  mv -fT "$LINK_TMP/24hours" "$INSTALL_DIR/24hours"
   echo "Installed AppImage to ${DEST_PATH}"
   echo "Linked launcher at ${INSTALL_DIR}/24hours"
   echo "Run: ${INSTALL_DIR}/24hours"

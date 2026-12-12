@@ -374,6 +374,86 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
     }
   });
 
+  it.each(['paste', 'submit', 'verification'])('cancels pending writes when interrupted during %s', phase => {
+    vi.useFakeTimers();
+    const fx = createMockPtyFixture({ adapterId: 'omp', deliveryVerifyMs: 500, automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 10, inlineAutomatedMaxBytes: 0 });
+    try {
+      fx.ptyManager.sendAutomatedMessage({ onUpdate: vi.fn(), workspaceId: fx.workspace.id, paneId: fx.pane.id,
+        handoffId: 'interrupt', text: phase === 'paste' ? 'first\n' + 'x'.repeat(1500) : 'read file', respectDraftShield: false });
+      if (phase === 'verification') vi.advanceTimersByTime(150);
+      expect(phase === 'paste' ? fx.session.activeWrite : phase === 'submit' ? fx.session.submitTimer : fx.session.deliveryVerification).toBeDefined();
+      fx.ptyManager.interruptPane(fx.workspace.id, fx.pane.id);
+      if (phase === 'paste') expect(fx.writes.at(-2)).toBe(BRACKETED_PASTE.END);
+      const sent = [...fx.writes];
+      expect(sent.at(-1)).toBe('\x03');
+      vi.advanceTimersByTime(4000);
+      expect(fx.writes).toEqual(sent);
+      expect(fx.session.deliveryVerification).toBeUndefined();
+    } finally { fx.close(); }
+  });
+
+  it('drains the stopped queue in order even while the TUI emits output every 20ms', () => {
+    vi.useFakeTimers();
+    const fx = createMockPtyFixture({ deliveryVerifyMs: 0 });
+    try {
+      const proc = fx.session.ptyProcess;
+      fx.session.ptyProcess = undefined;
+      for (const text of ['A', 'B', 'C']) fx.ptyManager.sendAutomatedMessage({ workspaceId: fx.workspace.id,
+        paneId: fx.pane.id, handoffId: text, text, submit: false, queueIfStopped: true, onUpdate: vi.fn() });
+      fx.session.ptyProcess = proc;
+      for (let i = 0; i < 20; i++) {
+        fx.emitOutput('refresh\r');
+        vi.advanceTimersByTime(20);
+      }
+      expect(fx.writes.join('')).toBe('ABC');
+    } finally { fx.close(); }
+  });
+
+  it('detects a confirmation across a standalone newline and clears it after Enter', () => {
+    const fx = createMockPtyFixture();
+    try {
+      for (const chunks of [['Output\nRun this command? [y/N]'], ['Output', '\n', 'Run this command? [y/N]'],
+        ['Output\nRun this ', 'command? [y/N]']]) {
+        for (const chunk of chunks) fx.emitOutput(chunk);
+        expect(fx.session.state.status).toBe('waiting_input');
+        fx.ptyManager.writeInput(fx.pane.id, 'n\r');
+        expect(fx.session.state.status).toBe('working');
+      }
+    } finally { fx.close(); }
+  });
+
+  it.each([['codex', '9f1c2d3e-4a5b-4c6d-8e7f-0123456789ab'], ['opencode', 'ses_12345678abcdef']] as const)(
+    'captures a complete %s ID when the label and ID cross output chunks', (adapterId, id) => {
+      const fx = createMockPtyFixture({ adapterId });
+      try {
+        fx.emitOutput('sess');
+        fx.emitOutput('ion id: ' + id.slice(0, 12));
+        expect(fx.store.getPane(fx.pane.id)?.sessionId).toBeUndefined();
+        fx.emitOutput(id.slice(12) + '\r\n');
+        expect(fx.store.getPane(fx.pane.id)?.sessionId).toBe(id);
+      } finally { fx.close(); }
+    },
+  );
+
+  it('starts a fresh stall interval when an idle pane returns to work', () => {
+    vi.useFakeTimers();
+    const fx = createMockPtyFixture();
+    try {
+      fx.store.updateWorkspace(fx.workspace.id, { stallTimeoutMs: 60_000 });
+      fx.emitOutput('previous turn\n');
+      fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'idle');
+      vi.advanceTimersByTime(120_000);
+      fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'working');
+      vi.advanceTimersByTime(59_999);
+      fx.ptyManager['checkStalledPanes']();
+      expect(fx.session.state.stalled).toBe(false);
+      vi.advanceTimersByTime(1);
+      fx.ptyManager['checkStalledPanes']();
+      expect(fx.session.state.stalled).toBe(true);
+    } finally { fx.close(); }
+  });
+
   it('aborts remaining unwritten chunks and Enter immediately on waiting_input, Draft Shield human typing, or pane stop', () => {
     vi.useFakeTimers();
 

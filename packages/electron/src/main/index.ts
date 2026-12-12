@@ -649,6 +649,14 @@ function createMainWindow(options?: { showMode?: WindowShowMode }): BrowserWindo
       windowPresenter.hide();
       return;
     }
+    if (!quitController.isQuitting && shouldQuitOnAllWindowsClosed({
+      platform: process.platform, hasTray, isQuitting: false, isWindowSuspendedInTray,
+      isRecoveringWindow: isRecoveringMainWindow,
+    })) {
+      event.preventDefault();
+      void quitController.requestQuit();
+      return;
+    }
     if (!flushSaveWindowState()) {
       syncWindowMaximizedToConfig(windowPresenter);
     }
@@ -1132,10 +1140,10 @@ async function performShutdown(): Promise<void> {
   }
 }
 
-async function confirmQuit(activePaneCount: number): Promise<boolean> {
+async function confirmQuit(activePaneCount: number | null): Promise<boolean> {
   const quitStrings = getQuitDialogStrings(getActiveLocale(), {
     activePaneCount,
-    embedded: daemonBridge?.getInfo().embedded ?? false,
+    embedded: daemonBridge?.ownsLocalDaemon ?? daemonBridge?.getInfo().embedded ?? false,
   });
   const parent =
     mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()

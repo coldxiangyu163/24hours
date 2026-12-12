@@ -8,6 +8,7 @@ import {
   isDisplayedWorkspace,
   latestPatrolStats,
   patchWarmWorkspaceSnapshot,
+  recordAlertMutation,
   syncState,
   upsertPatrolRunState,
 } from '../syncRuntime';
@@ -18,7 +19,8 @@ export function getGlobalUnackedAlertCount(
   currentWorkspaceId: string | null,
   workspaceSummaries: Readonly<Record<string, RendererWorkspaceSummary>>,
 ): number {
-  let total = activeAlerts.filter((a) => !a.acknowledged).length;
+  let total = Math.max(activeAlerts.filter((a) => !a.acknowledged).length,
+    currentWorkspaceId ? workspaceSummaries[currentWorkspaceId]?.unackedAlertCount ?? 0 : 0);
   for (const [wid, summary] of Object.entries(workspaceSummaries)) {
     if (currentWorkspaceId && wid === currentWorkspaceId) continue;
     total +=
@@ -72,6 +74,10 @@ export type PatrolsAlertsSlice = Pick<
   | 'testWebhook'
 >;
 
+function showSyncResult(state: AppState, synced: boolean) {
+  state.pushToast({ title: translate(state.locale, synced ? 'patrols.fileSynced' : 'patrols.fileNotSynced'), tone: synced ? 'success' : 'warning' });
+}
+
 export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (set, get) => ({
   patrols: [],
   recentPatrolRuns: [],
@@ -84,8 +90,9 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
     const wid = displayedWorkspaceId(get());
     if (!wid) return;
     try {
-      const { patrol } = await apiClient.createPatrol(wid, payload);
+      const { patrol, repoConfigSynced } = await apiClient.createPatrol(wid, payload);
       if (!isDisplayedWorkspace(get(), wid)) return;
+      if (repoConfigSynced !== undefined) showSyncResult(get(), repoConfigSynced);
       set((state) => ({
         patrols: [...state.patrols.filter((p) => p.id !== patrol.id), patrol],
       }));
@@ -107,8 +114,9 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
     const wid = displayedWorkspaceId(get());
     if (!wid) return;
     try {
-      const { patrol } = await apiClient.updatePatrol(wid, patrolId, payload);
+      const { patrol, repoConfigSynced } = await apiClient.updatePatrol(wid, patrolId, payload);
       if (!isDisplayedWorkspace(get(), wid)) return;
+      if (repoConfigSynced !== undefined) showSyncResult(get(), repoConfigSynced);
       set((state) => ({
         patrols: state.patrols.map((p) => (p.id === patrol.id ? patrol : p)),
       }));
@@ -126,8 +134,9 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
     const wid = displayedWorkspaceId(get());
     if (!wid) return;
     try {
-      const { patrolStats24h } = await apiClient.deletePatrol(wid, patrolId);
+      const { patrolStats24h, repoConfigSynced } = await apiClient.deletePatrol(wid, patrolId);
       if (!isDisplayedWorkspace(get(), wid)) return;
+      if (repoConfigSynced !== undefined) showSyncResult(get(), repoConfigSynced);
       set((state) => ({
         patrols: state.patrols.filter((p) => p.id !== patrolId),
         recentPatrolRuns: state.recentPatrolRuns.filter((run) => run.patrolId !== patrolId),
@@ -198,7 +207,7 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
     try {
       const { alert } = await apiClient.ackAlert(wid, alertId);
       if (syncState.workspaceDeletedSeq.has(wid)) return;
-      syncState.alertMutationSeq.set(alert.id, ++syncState.workspaceEventSeq);
+      recordAlertMutation(alert);
       set((state) => {
         const nextSummaries = state.workspaceSummaries[wid]
           ? {
@@ -236,10 +245,34 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
   ackAllAlerts: async () => {
     const state = get();
     const currentWid = displayedWorkspaceId(state);
-    const unacked = getGlobalAlerts(state.alerts, currentWid, state.workspaceSummaries).filter(
-      (a) => !a.acknowledged,
-    );
-    await Promise.all(unacked.map((a) => get().ackAlert(a.id, a.workspaceId)));
+    const targets = new Set(getGlobalAlerts(state.alerts, currentWid, state.workspaceSummaries)
+      .filter(a => !a.acknowledged).map(a => a.workspaceId));
+    for (const [id, summary] of Object.entries(state.workspaceSummaries)) if (summary.unackedAlertCount) targets.add(id);
+    await Promise.all([...targets].map(async wid => {
+      try {
+        const result = await apiClient.ackAllAlerts(wid);
+        if (syncState.workspaceDeletedSeq.has(wid)) return;
+        const changed = new Map(result.alerts.map(a => [a.id, a]));
+        for (const alert of result.alerts) recordAlertMutation(alert);
+        const merge = (alerts: Alert[]) => alerts.map(a => changed.get(a.id) ?? a);
+        set(s => {
+          const summary = s.workspaceSummaries[wid];
+          const current = isDisplayedWorkspace(s, wid);
+          const alerts = merge(current ? s.alerts : summary?.alerts ?? []);
+          const remaining = alerts.filter(a => !a.acknowledged).length;
+          return {
+            ...(current ? { alerts } : {}),
+            ...(summary ? { workspaceSummaries: { ...s.workspaceSummaries, [wid]: { ...summary, alerts,
+              unackedAlertCount: Math.max(remaining, (summary.unackedAlertCount ?? 0) - changed.size),
+            } } } : {}),
+            warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(s.warmWorkspaceSnapshots, wid,
+              entry => ({ ...entry, alerts: merge(entry.alerts) })),
+          };
+        });
+      } catch (err) {
+        get().pushToast({ title: translate(get().locale, 'toast.alert.ackFailed'), description: getErrorMessage(err), tone: 'error' });
+      }
+    }));
   },
 
   fetchWebhooks: async () => {

@@ -225,6 +225,7 @@ export async function startDaemonServer(
   const startedAt = new Date().toISOString();
   const database = openDaemonDatabase(dbPath);
   const store = new DaemonStore(database);
+  store.recoverInterruptedHandoffs();
   const scanner = new CliScanner();
 
   const webhookNotifier = new WebhookNotifier({
@@ -374,10 +375,12 @@ export async function startDaemonServer(
       wsHub.broadcastBoardUpdated(workspaceId, reason, task),
     onAlertCreated: (workspaceId, alert) => wsHub.broadcastAlert(workspaceId, alert),
     onAlertUpdated: wsHub.broadcastAlertUpdated,
+    removalLock: ptyManager,
     onBeforeWorktreeCleanup: async ({ workspaceId, worktreePath, repoPath }) =>
       ptyManager.releaseWorktreeSessions(workspaceId, worktreePath, repoPath),
     onTaskMerged: (workspaceId, task) => {
       ptyManager.clearActiveTaskForTaskId(workspaceId, task.id);
+      ptyManager.cancelDeliveriesForTask(workspaceId, task.id, 'Task merged.', true);
     },
     shortTmpDirManager,
     worktreeSetupTimeoutMs: options.worktreeSetupTimeoutMs,
@@ -644,12 +647,39 @@ export async function startDaemonServer(
 
   wsHub.attach(server, ptyManager);
 
+  let stopping: Promise<void> | undefined;
+  function stop(): Promise<void> {
+    return stopping ??= (async () => {
+      webAuth.clear();
+      wsHub.stopTimersAndBatches();
+      webhookNotifier.stop();
+      advisorWatchdog.stop();
+      patrolEngine.stop();
+      ptyManager.stopAll();
+      shortTmpDirManager.cleanupAll();
+      wsHub.terminateAllClients();
+      taskIdempotencyCache.clear();
+
+      await new Promise<void>((resolveClose) => {
+        wsHub.wss.close(() => {
+          server.close(() => {
+            database.close();
+            resolveClose();
+          });
+        });
+      });
+    })();
+  }
+
   await new Promise<void>((resolveListen, rejectListen) => {
     server.once('error', rejectListen);
     server.listen(requestedPort, host, () => {
       server.off('error', rejectListen);
       resolveListen();
     });
+  }).catch(async error => {
+    await stop();
+    throw error;
   });
 
   const address = server.address();
@@ -701,25 +731,6 @@ export async function startDaemonServer(
     url: actualUrl,
     webUiEnabled: enableWebUi,
     ...(resolvedWebUiDir ? { webUiDir: resolvedWebUiDir } : {}),
-    async stop() {
-      webAuth.clear();
-      wsHub.stopTimersAndBatches();
-      webhookNotifier.stop();
-      advisorWatchdog.stop();
-      patrolEngine.stop();
-      ptyManager.stopAll();
-      shortTmpDirManager.cleanupAll();
-      wsHub.terminateAllClients();
-      taskIdempotencyCache.clear();
-
-      await new Promise<void>((resolveClose) => {
-        wsHub.wss.close(() => {
-          server.close(() => {
-            database.close();
-            resolveClose();
-          });
-        });
-      });
-    },
+    stop,
   };
 }

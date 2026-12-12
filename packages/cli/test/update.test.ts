@@ -261,6 +261,9 @@ describe('24h update', () => {
     writeFileSync(oldPath, 'old version');
     writeFileSync(assetPath, 'previous download');
     symlinkSync(basename(oldPath), launcher);
+    const login = join(homeDir, '.config', 'autostart', '24hours.desktop');
+    mkdirSync(join(homeDir, '.config', 'autostart'), { recursive: true });
+    writeFileSync(login, 'Exec=' + oldPath + ' --hidden\n');
     const mismatch = mockRequests({
       [`${downloadRoot}/SHA256SUMS.txt`]: () => new Response(`${'0'.repeat(64)}  ${asset}`),
       [`${downloadRoot}/${asset}`]: () => new Response(artifactBody),
@@ -279,6 +282,7 @@ describe('24h update', () => {
     expect(lstatSync(launcher).isSymbolicLink()).toBe(true);
     expect(readlinkSync(launcher)).toBe(assetPath);
     expect(readFileSync(launcher, 'utf8')).toBe(artifactBody);
+    expect(readFileSync(login, 'utf8')).toBe('Exec=' + assetPath + ' --hidden\n');
     expect(readFileSync(oldPath, 'utf8')).toBe('old version');
     expect(readdirSync(installDir).sort()).toEqual([basename(oldPath), asset, '24hours'].sort());
   });

@@ -101,6 +101,8 @@ interface SendToPaneContext {
   maxRounds?: number;
   escalatedToAdvisor?: boolean;
   skipTaskContextPrefix?: boolean;
+  worktreeReady?: boolean;
+  shellText?: string;
 }
 
 const EXTERNAL_PR_HEAD_HISTORY_LIMIT = 32;
@@ -112,7 +114,7 @@ function bindExternalPrObservation(
   const matches = ref.headSha && remote.headSha.startsWith(ref.headSha);
   return {
     ...ref,
-    headSha: matches ? ref.headSha : (ref.headSha || reopeningClosed ? remote.headSha.slice(0, 7) : undefined),
+    headSha: ref.headSha || reopeningClosed ? remote.headSha : undefined,
     headObservedAt: (matches ? observedAt : undefined) ?? remote.checkedAt,
   };
 }
@@ -133,6 +135,13 @@ function hasBoundReviewHead(task: Task): boolean {
 
 function isCompletedApprovalNotice(task: Task, kind: HandoffKind | undefined): boolean {
   return task.status === 'done' && kind === 'review_approved';
+}
+
+function assertDispatchOpen(task: Task, kind: HandoffKind | undefined): void {
+  if ((task.archived || task.status === 'done' || task.mergedSha) &&
+      kind !== 'review_approved' && kind !== 'advisor_escalation' && kind !== 'human_note') {
+    throw new DaemonHttpError(409, 'TASK_CLOSED', 'This task is complete or archived. Reopen it before dispatching work.');
+  }
 }
 
 function formatTaskContextHeader(
@@ -267,39 +276,19 @@ export class Orchestrator {
     if (externalPr && toPane.role !== 'review' && toPane.role !== 'advisor') {
       throw new DaemonHttpError(409, 'EXTERNAL_PR_READ_ONLY', 'An external PR can only be sent to a Review or Advisor pane.');
     }
+    let preparationError: string | undefined;
     if (task) {
-      if (!isCompletedApprovalNotice(task, req.kind) && !willFailBlocked) {
-        // Ensure task worktree exists when dispatching to Dev in a worktree-enabled workspace.
-        // Never eagerly create a worktree when handing off to Advisor (unified intake) or Review.
-        if (
-          !externalPr &&
-          workspace.worktreeEnabled &&
-          !task.worktreePath &&
-          (toPane.role === 'dev' ||
-            (req.kind === 'assign' && toPane.role !== 'advisor' && toPane.role !== 'review')) &&
-          (await this.gitManager.isGitRepo(workspace.repoPath))
-        ) {
-          try {
-            const ensured = await this.gitManager.ensureTaskWorktree(workspace, task);
-            task = ensured.task;
-          } catch {
-            // non-fatal: proceed with delivery even if worktree creation couldn't run
-          }
+      assertDispatchOpen(task, req.kind);
+      if (!extra.worktreeReady && !externalPr && !willFailBlocked && !isCompletedApprovalNotice(task, req.kind) &&
+        workspace.worktreeEnabled && (toPane.role === 'dev' || (req.kind === 'assign' && toPane.role !== 'advisor' && toPane.role !== 'review')) &&
+        (task.worktreePath || await this.gitManager.isGitRepo(workspace.repoPath))) {
+        try {
+          await this.gitManager.ensureTaskWorktree(workspace, task);
+        } catch (err) {
+          preparationError = err instanceof Error ? err.message : String(err);
         }
-
-        // Recheck after async worktree provisioning so we never bind activeTaskId/worktree if the pane became blocked.
-        if (!this.isPaneBlockedForDelivery(toPane, req.allowWhenBlocked)) {
-          // Maintain activeTaskId + worktree binding on target pane and broadcast pty:status
-          this.ptyManager.setActiveTask(toPane.id, task.id, {
-            worktreePath: task.worktreePath,
-            branchName: task.branchName,
-          });
-
-          // Align Dev's working directory with the task worktree
-          if (toPane.role === 'dev' && task.worktreePath) {
-            this.ptyManager.alignPaneWorktree(toPane.id, task.worktreePath, task.branchName);
-          }
-        }
+        task = this.requireTask(workspaceId, task.id);
+        assertDispatchOpen(task, req.kind);
       }
       if (!extra.skipTaskContextPrefix && req.kind !== 'patrol_wake') {
         effectiveText = attachTaskContext(req.text, task, {
@@ -346,18 +335,29 @@ export class Orchestrator {
       synthesisKey: extra.synthesisKey,
       maxRounds: extra.maxRounds,
       escalatedToAdvisor: extra.escalatedToAdvisor ?? false,
-      deliveryStatus: 'queued',
+      deliveryStatus: preparationError ? 'failed' : 'queued',
+      deliveryError: preparationError,
       respectDraftShield: req.respectDraftShield ?? true,
       waitForIdle: req.waitForIdle ?? false,
     });
 
-    let emittedViaCallback = false;
+    if (preparationError) {
+      this.callbacks.onHandoffCreated?.(workspaceId, handoff);
+      return handoff;
+    }
+    let latest: HandoffEvent | undefined;
     const deliveryEventActor = extra.taskEventActor ?? 'daemon';
     const initialResult = this.ptyManager.sendAutomatedMessage({
       workspaceId,
       paneId: toPane.id,
       handoffId: handoff.id,
       taskId: handoff.taskId,
+      taskContext: task && !task.archived && task.status !== 'done' && !task.mergedSha ? {
+        worktreePath: task.worktreePath, branchName: task.branchName, align: toPane.role === 'dev' && req.kind !== 'review_approved',
+        shellText: extra.shellText ?? req.text,
+      } : undefined,
+      onWriteStart: (deferred) => this.store.markHandoffWriting(handoff.id, deferred),
+      onWriteFinished: () => this.store.finishHandoffWrite(handoff.id),
       text: effectiveText,
       submit: req.submit ?? true,
       respectDraftShield: req.respectDraftShield ?? true,
@@ -366,10 +366,10 @@ export class Orchestrator {
       queueIfStopped: req.queueIfStopped,
       deliveryMode: req.deliveryMode,
       onUpdate: (update) => {
-        emittedViaCallback = true;
         try {
           const updated = this.store.updateHandoff(handoff.id, update);
           if (updated) {
+            latest = updated;
             this.callbacks.onHandoffCreated?.(workspaceId, updated);
           }
         } catch {
@@ -433,16 +433,10 @@ export class Orchestrator {
       },
     });
 
-    const latest =
-      this.store.updateHandoff(handoff.id, initialResult) ??
-      this.store.getHandoff(handoff.id) ??
-      handoff;
-
-    if (!emittedViaCallback) {
-      this.callbacks.onHandoffCreated?.(workspaceId, latest);
-    }
-
-    return latest;
+    if (latest) return latest;
+    const saved = this.store.updateHandoff(handoff.id, initialResult) ?? handoff;
+    this.callbacks.onHandoffCreated?.(workspaceId, saved);
+    return saved;
   }
 
   private isPaneBlockedForDelivery(pane: PaneConfig, allowWhenBlocked?: boolean): boolean {
@@ -598,11 +592,8 @@ export class Orchestrator {
       ? task.worktreePath : undefined;
     if (!worktree && !(await this.gitManager.isGitRepo(repoPath))) return { git: false };
     const dir = worktree ?? repoPath;
-    const ref = task.branchName?.trim() || 'HEAD';
-    let sha = await this.gitManager.getHeadSha(dir, ref).catch(() => undefined);
-    if (!sha && worktree && ref !== 'HEAD') {
-      sha = await this.gitManager.getHeadSha(dir, 'HEAD').catch(() => undefined);
-    }
+    const ref = task.branchName ? 'refs/heads/' + task.branchName : 'HEAD';
+    const sha = await this.gitManager.getHeadSha(dir, ref).catch(() => undefined);
     return { git: true, sha };
   }
 
@@ -752,7 +743,7 @@ export class Orchestrator {
     }
 
     const headSha = normalizeExternalPrHeadSha(req.headSha);
-    if (!headSha || normalizeExternalPrHeadSha(pr.headSha) !== headSha) {
+    if (!headSha || (normalizeExternalPrHeadSha(pr.headSha) !== headSha && !(req.action === 'request_changes' && pr.headSha?.startsWith(headSha)))) {
       throw new DaemonHttpError(409, 'EXTERNAL_PR_HEAD_CHANGED', 'The submitted SHA does not match the current PR review.');
     }
     if (req.action === 'request_changes') {
@@ -767,10 +758,28 @@ export class Orchestrator {
       if (current.archived || current.status === 'done') {
         throw new DaemonHttpError(409, 'EXTERNAL_PR_ACTION_UNAVAILABLE', 'This task is unavailable for external PR actions.');
       }
-      const headObservedAt = new Date().toISOString();
-      await runExternalPrGh(pr, 'review', ['--request-changes', '--body', req.comment]);
-      const changesRequest = { headSha: remoteHead, submittedAt: new Date().toISOString() };
-      return this.saveExternalPrAction(task, { ...pr, headObservedAt, draftReviewComment: req.comment, changesRequest }, 'active', {
+      const key = 'request-changes:' + task.id;
+      const pending = this.store.loadOperation<{ head: string; comment: string; startedAt: string; submittedAt?: string }>(key);
+      const operation = pending?.head === remoteHead ? pending : {
+        head: remoteHead, comment: req.comment, startedAt: new Date().toISOString(),
+      };
+      if (operation === pending) {
+        if (operation.comment !== req.comment) throw new DaemonHttpError(409, 'EXTERNAL_PR_REVIEW_PENDING', 'Check the previous change request on GitHub before editing it.');
+        if (!operation.submittedAt) {
+          const raw = await runExternalPrGh(pr, 'view', ['--json', 'reviews']);
+          const { reviews } = JSON.parse(raw) as { reviews: { state: string; commit?: { oid: string }; body: string; submittedAt: string }[] };
+          operation.submittedAt = reviews.find((review) => review.state === 'CHANGES_REQUESTED' && review.commit?.oid === remoteHead &&
+            review.body === operation.comment && Date.parse(review.submittedAt) >= Date.parse(operation.startedAt) - 1000)?.submittedAt;
+          if (!operation.submittedAt) throw new DaemonHttpError(409, 'EXTERNAL_PR_REVIEW_PENDING', 'Delivery is unconfirmed. Check GitHub before taking further action.');
+        }
+      } else {
+        this.store.saveOperation(key, operation);
+        await runExternalPrGh(pr, 'review', ['--request-changes', '--body', req.comment]);
+        operation.submittedAt = new Date().toISOString();
+      }
+      this.store.saveOperation(key, operation);
+      const changesRequest = { headSha: remoteHead, submittedAt: operation.submittedAt };
+      return this.saveExternalPrAction(task, { ...pr, headSha: remoteHead, headObservedAt: operation.startedAt, draftReviewComment: req.comment, changesRequest }, 'active', {
         type: 'comment', summary: 'Requested changes on GitHub. Waiting for a new commit.',
         payload: { action: req.action, url: pr.url, ...changesRequest, comment: req.comment },
       });
@@ -812,10 +821,11 @@ export class Orchestrator {
       metadata: { ...current.metadata, externalPr },
     }, actor, (previous, updated) => {
       this.store.addTaskEvent({ ...event, workspaceId, taskId: id, actor });
+      if (externalPr.changesRequest || status === 'done') this.store.saveOperation('request-changes:' + id, null);
       const kinds = syncedFromGitHub ? undefined : resolveStaleAlertKindsForTaskTransition(previous, updated, false, false);
       return { task: updated, acknowledgedAlerts: this.store.acknowledgeAlertsByTask(workspaceId, id, kinds) };
     })!;
-    if (saved.task.status === 'done') {
+    if (saved.task.status === 'done' || externalPr.changesRequest) {
       this.ptyManager.clearActiveTaskForTaskId(workspaceId, id);
       this.ptyManager.cancelDeliveriesForTask(workspaceId, id, 'The external PR review is complete.');
     }
@@ -868,7 +878,7 @@ export class Orchestrator {
       const requestRound = this.store.getLatestReviewRequestRound(taskId);
       const verdicts = this.reviewVerdicts(task);
       const round = verdicts.reduce(
-        (latest, vote) => Math.max(latest, vote.round),
+        (latest, vote) => matchesReviewHead(head, vote.headSha) ? Math.max(latest, vote.round) : latest,
         Math.max(1, task.reviewRound, requestRound),
       );
       const votes = new Map<string, ReviewVerdict>();
@@ -1055,6 +1065,7 @@ export class Orchestrator {
     req: CreateHandoffRequest,
   ): Promise<CreateHandoffResponse> {
     const workspaceId = workspace.id;
+    assertDispatchOpen(task, req.kind);
 
     const requestedTarget = this.store.getPaneInWorkspace(workspaceId, req.toPaneId);
     if (!requestedTarget) {
@@ -1242,20 +1253,16 @@ export class Orchestrator {
       !escalated &&
       !isCompletedApprovalNotice(task, req.kind) &&
       workspace.worktreeEnabled &&
-      !task.worktreePath &&
       (requestedTarget.role === 'dev' ||
         (req.kind === 'assign' &&
           requestedTarget.role !== 'advisor' &&
           requestedTarget.role !== 'review'))
     ) {
-      if (await this.gitManager.isGitRepo(workspace.repoPath)) {
-        try {
-          await this.gitManager.ensureTaskWorktree(workspace, task);
-        } catch {
-          // non-fatal: proceed with handoff even if worktree creation couldn't run
-        }
+      if (task.worktreePath || await this.gitManager.isGitRepo(workspace.repoPath)) {
+        await this.gitManager.ensureTaskWorktree(workspace, task);
       }
       task = this.requireTask(workspaceId, task.id);
+      assertDispatchOpen(task, req.kind);
     }
 
     // Recheck after async worktree provisioning before mutating task status, rounds, or alerts.
@@ -1302,6 +1309,7 @@ export class Orchestrator {
         status: nextStatus,
         assignedPaneId,
         reviewRound: completedRounds,
+        ...(isReviewBounce || isReviewSubmit ? { reviewedSha: null } : {}),
         ...(escalated
           ? {
               metadata: {
@@ -1345,6 +1353,8 @@ export class Orchestrator {
         maxRounds: isReviewBounce || isReviewSubmit || capExceeded ? maxRounds : undefined,
         escalatedToAdvisor: escalated,
         skipTaskContextPrefix: true,
+        worktreeReady: true,
+        shellText: req.message,
       },
     );
 
@@ -1500,7 +1510,8 @@ export class Orchestrator {
   ): Promise<RecordReviewResponse> {
     const { id: workspaceId } = workspace;
     const boundSha = pr.headSha;
-    const headSha = normalizeExternalPrHeadSha(req.headSha);
+    const supplied = normalizeExternalPrHeadSha(req.headSha);
+    const headSha = supplied && boundSha?.length === 40 && boundSha.startsWith(supplied) ? boundSha : supplied;
     if (!headSha || (!boundSha && headSha.length !== 40)) {
       throw new DaemonHttpError(400, 'EXTERNAL_PR_SHA_REQUIRED', 'Provide the verified external PR HEAD with --sha.');
     }
@@ -1533,7 +1544,7 @@ export class Orchestrator {
     }
 
     const roundVerdicts = [...votes.values()];
-    task = this.store.updateTaskWith(workspaceId, task.id, {
+    const saved = this.store.updateTaskWith(workspaceId, task.id, {
       status: finalize ? 'ready' : 'review',
       reviewRound: round,
       lastReviewVerdict: verdict,
@@ -1541,6 +1552,7 @@ export class Orchestrator {
       ...(finalize || (expandsHead && task.reviewedSha === boundSha) ? { reviewedSha: headSha } : {}),
       metadata: {
         ...task.metadata,
+        ...(finalize ? { escalatedToAdvisor: false, needsHumanReview: false, reviewCapExceeded: false } : {}),
         externalPr: {
           ...pr, headSha,
           headObservedAt: pr.headSha ? pr.headObservedAt : verdict.createdAt,
@@ -1548,14 +1560,17 @@ export class Orchestrator {
           ...(finalize ? { draftReviewComment: req.summary } : {}),
         },
       },
-    }, reviewer.name, (_previous, updated) => {
+    }, reviewer.name, (previous, updated) => {
       this.store.addTaskEvent({
         workspaceId, taskId: updated.id, type: 'review_recorded', actor: reviewer.name,
         summary: `External PR review round ${round}: ${req.decision} — ${req.summary}`,
         payload: { round, headSha, decision: req.decision, consensusReached: finalize },
       });
-      return updated;
+      const kinds = resolveStaleAlertKindsForTaskTransition(previous, updated, finalize, false);
+      return { task: updated, alerts: this.store.acknowledgeAlertsByTask(workspaceId, updated.id, kinds) };
     })!;
+    task = saved.task;
+    for (const alert of saved.alerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
     this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', task);
 
     const advisor = workspace.panes.find((pane) => pane.role === 'advisor');
@@ -1592,14 +1607,25 @@ export class Orchestrator {
     if (externalPr) return this.applyExternalPrReview(workspace, task, externalPr, req);
     const workspaceId = workspace.id;
     const isApproval = req.decision === 'approved';
-    let resolvedHeadSha = req.headSha?.trim() || undefined;
+    let resolvedHeadSha = req.headSha?.trim().toLowerCase() || undefined;
     let staleApproval = false;
-    if (!resolvedHeadSha || (isApproval && hasBoundReviewHead(task))) {
+    let currentHeadSha: string | undefined;
+    if (!resolvedHeadSha || hasBoundReviewHead(task)) {
+      const bound = hasBoundReviewHead(task);
+      if (bound && resolvedHeadSha && resolvedHeadSha.length < 40) {
+        resolvedHeadSha = await this.gitManager.expandReviewSha(workspace.repoPath, resolvedHeadSha);
+      }
       const head = await this.resolveReviewHead(task, workspace.repoPath);
-      // Read all concurrent verdicts and the latest task status before deciding readiness.
+      currentHeadSha = head.sha;
       task = this.requireTask(workspaceId, task.id);
       resolvedHeadSha ??= head.sha;
-      staleApproval = isApproval && hasBoundReviewHead(task) && !matchesReviewHead(head, resolvedHeadSha);
+      if (bound && (!head.sha || head.sha !== resolvedHeadSha)) {
+        if (!isApproval || req.requireCurrentHead || !head.sha || !resolvedHeadSha ||
+          !(await this.gitManager.isCommit(workspace.repoPath, resolvedHeadSha))) {
+          throw new DaemonHttpError(409, 'REVIEW_HEAD_CHANGED', 'The reviewed commit is unavailable or no longer current. Refresh the diff and review the new HEAD.');
+        }
+        staleApproval = true;
+      }
     }
     const canApprove = isApproval && !staleApproval && task.status !== 'done';
 
@@ -1623,7 +1649,7 @@ export class Orchestrator {
     const advisorRework = reviewerPane.role === 'advisor' && req.decision === 'changes_requested';
     const advisorRulingAtCap = advisorRework && shouldEscalateReview(task.reviewRound, maxRounds);
 
-    const requestRound = isMultiReview ? this.store.getLatestReviewRequestRound(task.id) : 0;
+    const requestRound = this.store.getLatestReviewRequestRound(task.id);
     const isNonAdvisorSynthesis =
       isMultiReview && reviewMode === 'advisor_synthesizes' && reviewerPane.role !== 'advisor';
     const synthesisAdvisor = isNonAdvisorSynthesis ? advisorPane : undefined;
@@ -1657,6 +1683,22 @@ export class Orchestrator {
     };
 
     const existingVerdicts = this.reviewVerdicts(task);
+    const last = task.lastReviewVerdict;
+    const retry = !isMultiReview && req.decision === 'changes_requested' && last?.decision === req.decision &&
+      last.round >= requestRound && last.reviewerPaneId === reviewerPane.id &&
+      sameSha(last.headSha, resolvedHeadSha) && last.summary === req.summary ? last : undefined;
+    const receiptKey = (vote: ReviewVerdict) => 'feedback:' + createHash('sha256').update(JSON.stringify(vote)).digest('hex');
+    if (retry) {
+      const response: RecordReviewResponse = {
+        task, verdict: retry, roundVerdicts: [retry], escalated: false, consensusReached: false,
+        pendingReviewerPaneIds: reviewPanes.map((pane) => pane.id),
+      };
+      if (req.notifyPaneId && task.status === 'active' &&
+        this.store.getSynthesisDeliveryState(task.id, req.notifyPaneId, receiptKey(retry)) !== 'active_or_delivered') {
+        response.handoff = await this.notifyReviewFeedback(workspace, task, reviewerPane, req.notifyPaneId, retry, maxRounds, receiptKey(retry));
+      }
+      return response;
+    }
 
     const now = new Date().toISOString();
     let escalated = false;
@@ -1816,6 +1858,7 @@ export class Orchestrator {
       }
     }
 
+    if (!isApproval && task.status !== 'done' && verdictRound >= requestRound) nextReviewedSha = undefined;
     if (appliesApproval) {
       nextStatus = consensusReached ? 'ready' : 'review';
       if (consensusReached) {
@@ -1840,7 +1883,7 @@ export class Orchestrator {
       {
         status: task.status === 'done' ? task.status : nextStatus,
         reviewRound: nextRound,
-        reviewedSha: nextReviewedSha,
+        reviewedSha: nextReviewedSha ?? null,
         lastReviewVerdict: isApproval && !appliesApproval ? task.lastReviewVerdict : verdict,
         reviewVerdicts: updatedVerdicts,
         ...(escalated
@@ -1902,6 +1945,7 @@ export class Orchestrator {
 
     if (!saved) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${task.id} not found.`);
     task = saved.task;
+    task.currentHeadSha = currentHeadSha;
     for (const alert of saved.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
     if (saved.mergeReadyAlert) this.callbacks.onAlertCreated?.(workspaceId, saved.mergeReadyAlert);
 
@@ -2016,35 +2060,11 @@ export class Orchestrator {
         );
       }
     } else if (req.notifyPaneId && !isLateApproval && (!isApproval || (canApprove && !synthesisAdvisor))) {
-      const notifyPane = this.store.getPaneInWorkspace(workspaceId, req.notifyPaneId);
-      handoff = await this.sendToPane(
-        workspaceId,
-        req.notifyPaneId,
-        {
-          text: attachTaskContext(
-            req.decision === 'approved'
-              ? `[Review R${verdictRound} Approved (awaiting remaining reviewers)] Task "${task.title}" (${task.id}): ${req.summary}`
-              : `[Review R${verdictRound}/${maxRounds} Changes Requested] Task "${task.title}": ${req.summary}`,
-            task,
-            { toRole: notifyPane?.role, repoPath: workspace.repoPath },
-          ),
-          submit: true,
-          respectDraftShield: true,
-          fromPaneId: reviewerPane.id,
-          kind: req.decision === 'approved' ? 'review_approved' : 'review_feedback',
-          taskId: task.id,
-        },
-        {
-          fromRole: reviewerPane.role,
-          round: verdictRound,
-          maxRounds,
-          escalatedToAdvisor: false,
-          skipTaskContextPrefix: true,
-        },
-      );
+      handoff = await this.notifyReviewFeedback(workspace, task, reviewerPane, req.notifyPaneId, verdict, maxRounds, receiptKey(verdict));
     }
 
     const currentTask = this.store.getTask(task.id);
+    if (currentTask) currentTask.currentHeadSha = currentHeadSha;
     if (currentTask) this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', currentTask);
 
     return {
@@ -2056,6 +2076,22 @@ export class Orchestrator {
       consensusReached,
       pendingReviewerPaneIds,
     };
+  }
+
+  private notifyReviewFeedback(
+    workspace: WorkspaceConfig, task: Task, reviewer: PaneConfig, toPaneId: string,
+    vote: ReviewVerdict, maxRounds: number, synthesisKey: string,
+  ): Promise<HandoffEvent> {
+    const toRole = this.store.getPaneInWorkspace(workspace.id, toPaneId)?.role;
+    const approved = vote.decision === 'approved';
+    const text = approved
+      ? `[Review R${vote.round} Approved (awaiting remaining reviewers)] Task "${task.title}" (${task.id}): ${vote.summary}`
+      : `[Review R${vote.round}/${maxRounds} Changes Requested] Task "${task.title}": ${vote.summary}`;
+    return this.sendToPane(workspace.id, toPaneId, {
+      text: attachTaskContext(text, task, { toRole, repoPath: workspace.repoPath }),
+      submit: true, respectDraftShield: true, fromPaneId: reviewer.id,
+      kind: approved ? 'review_approved' : 'review_feedback', taskId: task.id,
+    }, { fromRole: reviewer.role, round: vote.round, maxRounds, synthesisKey, escalatedToAdvisor: false, skipTaskContextPrefix: true });
   }
 
   private isAdvisorReadyForGentleNotify(
@@ -2222,8 +2258,7 @@ export class Orchestrator {
             ) {
               const capUnblocked =
                 effectiveMaxRounds > change.previousMaxReviewRounds &&
-                (task.metadata?.reviewCapExceeded === true ||
-                  task.metadata?.escalatedToAdvisor === true) &&
+                task.metadata?.reviewCapExceeded === true &&
                 !shouldEscalateReview(task.reviewRound, effectiveMaxRounds);
 
               if (inheritedWorkspaceCap || capUnblocked) {
@@ -2477,9 +2512,10 @@ export class Orchestrator {
           }),
         );
       } catch (err) {
+        const details = err instanceof DaemonHttpError ? err.details : undefined;
         if (
           err instanceof DaemonHttpError &&
-          (err.code === 'TASK_NOT_FOUND' || err.code === 'TASK_TRANSFER_CONFLICT')
+          (err.code === 'TASK_NOT_FOUND' || (err.code === 'TASK_TRANSFER_HAS_CODE_CHANGES' && details && typeof details === 'object' && 'reason' in details && details.reason === 'in_use'))
         ) {
           continue;
         }
@@ -2550,7 +2586,7 @@ export class Orchestrator {
           `[Squad Updated] ${changeSummary}`,
           `Ready task(s) can now be merged locally by Advisor (mergeAuthority=${latestMergeAuthority}):`,
           ...taskLines,
-          'Run `24h tasks merge-preview #N --json` and `24h tasks merge #N --sha <headSha> --cleanup` (local-only; never `git push`).',
+          'Run `24h tasks merge-preview \'#N\' --json` and `24h tasks merge \'#N\' --sha <headSha> --cleanup` (local-only; never `git push`).',
           languageReminder,
         ].join('\n');
 

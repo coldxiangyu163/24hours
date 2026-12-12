@@ -230,7 +230,7 @@ describe('external GitHub PR reviews', () => {
     expect([a.action, b.action].sort()).toEqual(['created', 'existing']);
     expect(task).toMatchObject({
       status: 'review', assignedPaneId: advisor.id,
-      metadata: { externalPr: { number: 12, headSha: 'abc1234', headObservedAt: expect.any(String) } },
+      metadata: { externalPr: { number: 12, headSha: defaultPrHead, headObservedAt: expect.any(String) } },
     });
     expect(task.prUrl).toBeUndefined();
     expect(task.branchName).toBeUndefined();
@@ -247,14 +247,30 @@ describe('external GitHub PR reviews', () => {
     expect(toReview.status).toBe(200);
     const { handoff } = await toReview.json() as { handoff: { message: string } };
     expect(handoff.message).toContain(`gh pr diff`);
-    expect(handoff.message).toContain('matches abc1234. Pass the full PR HEAD from gh pr view to --sha.');
+    expect(handoff.message).toContain(`matches ${defaultPrHead}. Pass the full PR HEAD from gh pr view to --sha.`);
     expect((await send(API_ROUTES.taskVerify(workspace.id, task.id), 'POST', {})).status).toBe(409);
     expect(ensureWorktree).not.toHaveBeenCalled();
     expect(git(workspace.repoPath, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).toBe('main');
   });
 
+  it('preserves manual escalation at round zero and clears only unblocked cap alerts', async () => {
+    const f = await fixture();
+    const manual = f.task('review');
+    await f.handoff(manual, f.reviewA, f.advisor, 'advisor_escalation');
+    const store = f.daemon.store;
+    const original = store.listAlerts(f.workspace.id).find(a => a.kind === 'review_escalated')!;
+    const capped = f.task('review', { escalatedToAdvisor: true, reviewCapExceeded: true });
+    store.updateTask(f.workspace.id, capped.id, { reviewRound: 3 });
+    const auto = f.alert(capped, 'review_escalated');
+    const response = await f.send(API_ROUTES.workspace(f.workspace.id), 'PATCH', { maxReviewRounds: 5 });
+    expect(response.status).toBe(200);
+    expect(store.getTask(manual.id)).toMatchObject({ reviewRound: 0, maxReviewRounds: 5, metadata: { escalatedToAdvisor: true } });
+    expect(store.getTask(capped.id)).toMatchObject({ maxReviewRounds: 5, metadata: { escalatedToAdvisor: false, reviewCapExceeded: false } });
+    await f.expectAcknowledged([auto], [original]);
+  });
+
   it('binds both reviewers and the contribution draft to the PR HEAD across new commits', async () => {
-    const { daemon, workspace, advisor, reviewA, reviewB, send } = await fixture('single');
+    const { daemon, workspace, advisor, reviewA, reviewB, send, handoff, alert, expectAcknowledged } = await fixture('single');
     const localHead = initRepo(workspace.repoPath);
     const schedule = (payload: object) => send(API_ROUTES.externalPrReview(workspace.id), 'POST', { url: prUrl, ...payload });
     const head = '1234abc'.padEnd(40, '0');
@@ -277,11 +293,16 @@ describe('external GitHub PR reviews', () => {
       pendingReviewerPaneIds: [], task: { status: 'review' }, handoff: { toPaneId: advisor.id },
     });
 
+    await handoff(bound.task, reviewA, advisor, 'advisor_escalation');
+    const escalation = daemon.store.listAlerts(workspace.id).find(a => a.kind === 'review_escalated')!;
+    expect(escalation).toMatchObject({ acknowledged: false, taskId: task.id });
+    const unrelated = alert(bound.task, 'human_input_needed');
     const draft = 'Thanks for the PR. Please restore the regression check.';
     const finalVote = await review(advisor, head, 'changes_requested', draft);
     expect(await finalVote.json()).toMatchObject({
       consensusReached: true, task: { status: 'ready', reviewedSha: head, metadata: { externalPr: { draftReviewComment: draft } } },
     });
+    await expectAcknowledged([escalation], [unrelated]);
     const olderObservation = await schedule({ headSha: 'abc1234', observedAt: '2000-01-02T00:00:00Z' });
     expect(await olderObservation.json()).toMatchObject({ action: 'existing', task: { status: 'ready', reviewedSha: head } });
     expect(daemon.store.listAlerts(workspace.id).filter((alert) => alert.kind === 'merge_ready')).toEqual([]);
@@ -292,7 +313,7 @@ describe('external GitHub PR reviews', () => {
     expect(await duplicate.json()).toMatchObject({ action: 'existing', task: { id: task.id, status: 'ready' } });
 
     const oldHandoffCount = daemon.store.listHandoffs(workspace.id, { taskId: task.id }).length;
-    const nextSha = 'fedcba9';
+    const nextSha = 'fedcba9'.padEnd(40, '0');
     setHead(nextSha);
     const reopened = await (await schedule({ headSha: nextSha })).json() as ScheduleExternalPrReviewResponse;
     expect(reopened).toMatchObject({
@@ -355,8 +376,8 @@ describe('external GitHub PR reviews', () => {
     }
     const completed = daemon.store.getTask(taskId)!;
     expect(completed).toMatchObject({
-      status: 'ready', reviewedSha: 'fedcba9',
-      metadata: { externalPr: { headSha: 'fedcba9', headObservedAt, seenHeadShas: ['fedcba9'], draftReviewComment: summary } },
+      status: 'ready', reviewedSha: 'fedcba9'.padEnd(40, '0'),
+      metadata: { externalPr: { headSha: 'fedcba9'.padEnd(40, '0'), headObservedAt, seenHeadShas: ['fedcba9'.padEnd(40, '0')], draftReviewComment: summary } },
     });
     expect(completed.reviewVerdicts).toHaveLength(3);
     const handoffs = daemon.store.listHandoffs(workspace.id, { taskId });
@@ -366,9 +387,9 @@ describe('external GitHub PR reviews', () => {
     expect(daemon.store.listHandoffs(workspace.id, { taskId })).toEqual(handoffs);
 
     const nextObservedAt = '2026-12-07T09:00:00.000Z';
-    expect(await schedule('dec5678', nextObservedAt)).toMatchObject({
+    expect(await schedule('dec5678'.padEnd(40, '0'), nextObservedAt)).toMatchObject({
       action: 'reopened',
-      task: { id: taskId, status: 'review', metadata: { externalPr: { headSha: 'dec5678', headObservedAt: nextObservedAt } } },
+      task: { id: taskId, status: 'review', metadata: { externalPr: { headSha: 'dec5678'.padEnd(40, '0'), headObservedAt: nextObservedAt } } },
     });
   });
 
@@ -384,8 +405,8 @@ describe('external GitHub PR reviews', () => {
     const history = Array.from({ length: 33 }, (_, index) => (index + 10).toString(16).padStart(7, '0'));
     for (const sha of history.slice(0, -1)) await schedule(sha.toUpperCase());
     const { task } = await schedule(history.at(-1)!);
-    expect(task.metadata?.externalPr).toMatchObject({ seenHeadShas: history.slice(-32) });
-    expect(await schedule(history[1]!.padEnd(40, 'a'))).toEqual({ action: 'existing', task });
+    expect(task.metadata?.externalPr).toMatchObject({ seenHeadShas: history.slice(-32).map((sha) => sha.padEnd(40, '0')) });
+    expect(await schedule(history[1]!.padEnd(40, '0'))).toEqual({ action: 'existing', task });
   });
 
   it.each(['waiting_input', 'blocked'] as const)('retries an Advisor dispatch after %s once per review round', async (status) => {
@@ -405,7 +426,7 @@ describe('external GitHub PR reviews', () => {
       ptyManager.reportStatus(workspace.id, advisor.id, status, 'hook');
       const failed = await schedule(headSha);
       expect(failed).toMatchObject({ action, handoff: { toPaneId: advisor.id, deliveryStatus: 'failed' } });
-      expect(failed.task).toMatchObject({ status: 'review', metadata: { externalPr: { headSha } } });
+      expect(failed.task).toMatchObject({ status: 'review', metadata: { externalPr: { headSha: headSha.padEnd(40, '0') } } });
 
       ptyManager.reportStatus(workspace.id, advisor.id, 'idle', 'hook');
       const retries = await Promise.all([schedule(headSha), schedule(headSha)]);
@@ -449,7 +470,7 @@ describe('external GitHub PR reviews', () => {
     expect(daemon.store.listHandoffs(workspace.id)).toEqual([]);
 
     const { task: review, handoff } = await (await schedule()).json() as ScheduleExternalPrReviewResponse;
-    expect(daemon.ptyManager.getPaneState(advisor).activeTaskId).toBe(review.id);
+    expect(daemon.ptyManager.getPaneState(advisor).activeTaskId).toBeUndefined();
     const related = [alert(review, 'review_escalated'), alert(review, 'patrol_triggered')];
     const unrelated = alert(task('ready'), 'merge_ready');
     gh.mockResolvedValueOnce(terminal);
@@ -578,8 +599,9 @@ describe('human external PR actions', () => {
       ['gh', ['pr', 'view', '12', '--repo', 'Owner/Repo', '--json', 'headRefOid', '--jq', '.headRefOid']],
       ['gh', ['pr', 'review', '12', '--repo', 'Owner/Repo', '--request-changes', '--body', comment]],
     ]);
+    expect(daemon.store.listHandoffs(workspace.id, { taskId: prTask.id }).map((item) => item.deliveryStatus)).toEqual(['cancelled']);
     expect(daemon.store.getTask(prTask.id)).toMatchObject({
-      status: 'active', metadata: { externalPr: { headSha: shortSha, draftReviewComment: comment,
+      status: 'active', metadata: { externalPr: { headSha, draftReviewComment: comment,
         changesRequest: { headSha, submittedAt: expect.any(String) } } },
     });
     expect(daemon.store.listTaskEvents(prTask.id)).toContainEqual(expect.objectContaining({
@@ -588,7 +610,7 @@ describe('human external PR actions', () => {
     expect((await send(API_ROUTES.taskReview(workspace.id, prTask.id), 'POST', {
       reviewerPaneId: advisor.id, headSha: shortSha, decision: 'approved', summary: 'Late verdict',
     })).status).toBe(409);
-    const newHead = 'def1234';
+    const newHead = 'def1234'.padEnd(40, '0');
     gh.mockResolvedValueOnce(prStatus('OPEN', newHead));
     const reopened = await schedule(newHead);
     expect(reopened).toMatchObject({ action: 'reopened', task: { id: prTask.id, status: 'review', metadata: { externalPr: { headSha: newHead } } } });
@@ -610,6 +632,17 @@ describe('human external PR actions', () => {
     expect(daemon.store.getTask(prTask.id)).toEqual(prTask);
   });
 
+  it('recovers the confirmed change request after local rollback without resubmitting it', async () => {
+    const { daemon, action, gh, prTask } = await actionFixture(headSha);
+    gh.mockResolvedValueOnce(success(headSha)).mockResolvedValueOnce(success()).mockResolvedValueOnce(success(headSha));
+    vi.spyOn(daemon.store, 'addTaskEvent').mockImplementationOnce(() => { throw new Error('local rollback'); });
+    const request = { ...requestChanges, ...confirmed };
+    expect((await action(request)).ok).toBe(false);
+    expect(daemon.store.getTask(prTask.id)).toEqual(prTask);
+    expect((await action(request)).status).toBe(200);
+    expect(gh.mock.calls.filter(([, args]) => args[1] === 'review')).toHaveLength(1);
+  });
+
   it('promotes a reviewed short SHA, keeps the Review verdicts, and finishes only after a SHA-bound merge', async () => {
     const shortSha = headSha.slice(0, 7);
     const { workspace, advisor, reviewA, reviewB, prTask, send, daemon, action, gh } = await actionFixture(shortSha);
@@ -618,8 +651,8 @@ describe('human external PR actions', () => {
     });
     expect((await action({ ...merge, ...confirmed, headSha: shortSha })).status).toBe(409);
     expect((await vote(reviewA, shortSha)).status).toBe(200);
-    expect((await vote(reviewB, headSha)).status).toBe(200);
-    const finalVote = await vote(advisor, headSha);
+    expect((await vote(reviewB, shortSha)).status).toBe(200);
+    const finalVote = await vote(advisor, shortSha);
     expect(finalVote.status).toBe(200);
     const { task: ready } = await finalVote.json() as RecordReviewResponse;
     expect(ready).toMatchObject({ status: 'ready', reviewedSha: headSha, metadata: { externalPr: { headSha } } });

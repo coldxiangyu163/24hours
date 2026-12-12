@@ -163,7 +163,7 @@ describe('Task #26: Worktree pre-warm (hard-link / setup command) and short TMPD
       // 5. Direct unit test of EXDEV fallback in recursiveHardLinkOrCopy
       const fallbackDst = join(root, 'exdev-fallback');
       let exdevCalls = 0;
-      recursiveHardLinkOrCopy(join(repoDir, 'node_modules'), fallbackDst, {
+      await recursiveHardLinkOrCopy(join(repoDir, 'node_modules'), fallbackDst, {
         linkFn: () => {
           exdevCalls += 1;
           const err = new Error('EXDEV: cross-device link not permitted') as NodeJS.ErrnoException;

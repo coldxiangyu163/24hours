@@ -860,6 +860,7 @@ export function createDaemonWsHub(options: DaemonWsHubOptions): DaemonWsHub {
 
               const state = activePtyManager.getPaneState(pane);
               if (msg.includeBuffer === false) {
+                flushPaneDataBatch(pane.id);
                 addPaneSubscriber(clientState, pane.id, null);
               } else {
                 startPtyReplay(activePtyManager, clientState, pane.id, pane.workspaceId);
@@ -922,7 +923,7 @@ export function createDaemonWsHub(options: DaemonWsHubOptions): DaemonWsHub {
                   activePtyManager.resize(msg.paneId, nextSize.cols, nextSize.rows);
                 }
               }
-              activePtyManager.writeInput(msg.paneId, msg.data, fromHuman);
+              activePtyManager.writeInput(msg.paneId, msg.data, fromHuman, msg.binary);
               break;
             }
 

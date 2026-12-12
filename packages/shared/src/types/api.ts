@@ -134,6 +134,8 @@ export const API_ROUTES = {
   patrolRun: (workspaceId: string, patrolId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/patrols/${encodeURIComponent(patrolId)}/run`,
   alerts: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/alerts`,
+  recovery: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/alerts/recovery`,
+  alertsAckAll: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/alerts/ack-all`,
   alertAck: (workspaceId: string, alertId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/alerts/${encodeURIComponent(alertId)}/ack`,
   workspaceDigest: (workspaceId: string) =>
@@ -337,6 +339,16 @@ export interface InspectRepoResponse {
   repoRoot?: string;
   defaultBranch?: string;
   hasRepoConfig: boolean;
+  repoConfigPath?: string;
+  repoConfigRevision?: string;
+  repoDefaults?: {
+    panes?: Pick<PaneConfig, 'name' | 'role' | 'adapterId'>[];
+    reviewMode?: ReviewMode;
+    autoStartPanes?: boolean;
+    maxReviewRounds?: number;
+    draftWaitMs?: number;
+    worktreeEnabled?: boolean;
+  };
   repoConfigHasExecFields: boolean;
   repoConfigSummary?: RepoConfigTrustSummary | null;
   recommendedVerifyCommands?: string[];
@@ -372,6 +384,7 @@ export interface CreateWorkspaceRequest {
   autoStartPanes?: boolean;
   /** Explicitly trust executable fields from `.24hours/workspace.json` during creation. */
   trustRepoConfig?: boolean;
+  repoConfigRevision?: string;
 }
 
 export interface UpdateWorkspaceRequest {
@@ -404,6 +417,7 @@ export interface WorkspaceTaskSummary {
 
 export interface WorkspaceRuntimeSummary {
   runningPaneCount: number;
+  unackedAlertCount?: number;
   openTaskCount: number;
   enabledPatrolCount: number;
   readyTaskCount?: number;
@@ -457,6 +471,8 @@ export interface WorkspaceGitChangesResponse {
   branch: string;
   headSha: string;
   clean: boolean;
+  previewId?: string;
+  patchFailed?: boolean;
   files: WorkspaceGitChangeFile[];
   totalAdditions: number;
   totalDeletions: number;
@@ -608,12 +624,14 @@ export interface WorkspaceSnapshotResponse {
   workspace: WorkspaceConfig;
   panes: PaneRuntimeState[];
   tasks: Task[];
+  taskHistory?: { id: string; external: boolean; archived: boolean }[];
   handoffs: HandoffEvent[];
   handoffTotal?: number;
   patrols: PatrolConfig[];
   recentPatrolRuns: PatrolRun[];
   patrolStats24h?: PatrolStats24h;
   alerts: Alert[];
+  unackedAlertCount?: number;
 }
 
 export interface DeleteResponse {
@@ -786,6 +804,8 @@ export interface UpdateTaskRequest {
 
 export interface ListTasksResponse {
   tasks: Task[];
+  total?: number;
+  truncated?: boolean;
 }
 
 export interface TaskResponse {
@@ -800,6 +820,7 @@ export interface TaskDetailResponse {
   task: Task;
   events: TaskEvent[];
   handoffs: HandoffEvent[];
+  pendingMerge?: PendingMerge;
 }
 
 export interface TransferTaskRequest {
@@ -851,6 +872,7 @@ export interface RecordReviewRequest {
   decision: 'approved' | 'changes_requested' | 'escalated';
   summary: string;
   headSha?: string;
+  requireCurrentHead?: boolean;
   /** Optional follow-up message routed automatically back to dev or advisor. */
   notifyPaneId?: string;
 }
@@ -931,6 +953,7 @@ export interface ListPatrolsResponse {
 
 export interface PatrolResponse {
   patrol: PatrolConfig;
+  repoConfigSynced?: boolean;
 }
 
 export interface RunPatrolRequest {
@@ -943,6 +966,7 @@ export interface PatrolDryRunResponse {
 
 export interface DeletePatrolResponse extends DeleteResponse {
   patrolStats24h?: PatrolStats24h;
+  repoConfigSynced?: boolean;
 }
 
 export interface PatrolRunResponse {
@@ -952,8 +976,30 @@ export interface PatrolRunResponse {
 
 // --- Alerts ---
 
+export interface PendingMerge {
+  taskId: string;
+  target: string;
+  updatedAt: string;
+  applied: boolean;
+}
+
+export interface WorkspaceRecoveryResponse {
+  merges: PendingMerge[];
+  deliveries: Pick<HandoffEvent, 'id' | 'taskId' | 'toPaneId' | 'kind' | 'deliveryStatus' | 'deliveryVersion' | 'createdAt' | 'deliveryError'>[];
+  quality?: {
+    failed: number;
+    unconfirmed: number;
+    handoffs: number;
+    events: number;
+    scrollbackBytes: number;
+    repeatedWakes: number;
+  };
+}
+
 export interface ListAlertsResponse {
   alerts: Alert[];
+  unackedAlertCount?: number;
+  nextBeforeId?: string;
 }
 
 export interface AlertResponse {
@@ -1010,6 +1056,7 @@ export interface DigestMergedTaskItem {
   title: string;
   mergedSha?: string;
   mergedAt: string;
+  source?: 'local' | 'external_pr';
   conclusion?: string | null;
 }
 
@@ -1063,6 +1110,7 @@ export interface DigestPatrolSummary {
   errorRuns: number;
   /** Actual agent wake handoffs emitted by patrol runs inside the window. */
   wakeCount: number;
+  wakeAttempts?: number;
   quietRatePct: number | null;
 }
 
@@ -1075,6 +1123,7 @@ export interface WorkspaceDigest {
   generatedAt: string;
   mergedTasks: DigestMergedTaskItem[];
   mergedCount: number;
+  externalMergedCount?: number;
   readyTasks: DigestReadyTaskItem[];
   readyCount: number;
   reviews: DigestReviewSummary;

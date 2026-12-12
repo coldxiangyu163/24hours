@@ -132,6 +132,7 @@ export class TerminalSnapshotState {
   private readonly buffers: Record<IBuffer['type'], BufferState> = { normal: {}, alternate: {} };
   private readonly rendition = new TerminalRendition();
   private readonly charsets: TerminalCharsets;
+  private mouseEncoding = 0;
 
   constructor(private readonly terminal: Terminal) {
     this.charsets = new TerminalCharsets(terminal.parser);
@@ -154,11 +155,13 @@ export class TerminalSnapshotState {
     terminal.parser.registerCsiHandler({ final: 'u' }, restore);
     terminal.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
       this.recordPrivateSaves(params);
+      for (const param of params) if (param === 1006 || param === 1016) this.mouseEncoding = param;
       return false;
     });
     terminal.parser.registerCsiHandler({ prefix: '?', final: 'l' }, (params) => {
       let type = terminal.buffer.active.type;
       for (const param of params) {
+        if (param === 1006 || param === 1016) this.mouseEncoding = 0;
         if (param === 47 || param === 1047 || param === 1049) type = 'normal';
         if (param === 1048 || param === 1049) this.restoreSavedState(type);
       }
@@ -185,6 +188,7 @@ export class TerminalSnapshotState {
       return false;
     });
     terminal.parser.registerEscHandler({ final: 'c' }, () => {
+      this.mouseEncoding = 0;
       this.buffers.normal = {};
       this.buffers.alternate = {};
       this.rendition.reset();
@@ -268,7 +272,7 @@ export class TerminalSnapshotState {
       prepareAlternate +
       prepareNormal +
       normalTabs;
-    const data = serializer.serialize();
+    const data = serializer.serialize() + (this.mouseEncoding ? `\x1b[?${this.mouseEncoding}h` : '');
     if (!inAlternate) return preamble + data + normalState + textState;
 
     const alternateState = this.restoreMargins(active, buffers.alternate.margins, origin);

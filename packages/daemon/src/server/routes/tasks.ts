@@ -49,12 +49,16 @@ export async function handleWorkspaceTasksRoutes(
       const includeArchived = url.searchParams.get('includeArchived') === 'true';
       const statusParam = url.searchParams.get('status');
       const status = statusParam && isTaskStatus(statusParam) ? statusParam : undefined;
-      sendJson(
-        res,
-        200,
-        { tasks: ctx.store.listTasks(workspaceId, { includeArchived, status }) },
-        corsHeaders,
-      );
+      const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined;
+      const ids = url.searchParams.getAll('id');
+      if ((limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) || ids.length > 100) {
+        sendError(res, 400, 'VALIDATION_ERROR', 'Expected a positive limit and at most 100 task IDs.', undefined, corsHeaders);
+        return true;
+      }
+      sendJson(res, 200, ctx.store.queryTasks(workspaceId, {
+        includeArchived, status, limit, compact: url.searchParams.get('compact') === 'true',
+        ids: ids.length ? ids : undefined,
+      }), corsHeaders);
       return true;
     }
     if (method === 'POST') {
@@ -157,6 +161,7 @@ export async function handleWorkspaceTasksRoutes(
           task,
           events: ctx.store.listTaskEvents(taskId),
           handoffs: ctx.store.listHandoffs(workspaceId, { taskId }),
+          pendingMerge: ctx.store.pendingMerges(workspaceId, taskId)[0],
         },
         corsHeaders,
       );
@@ -202,6 +207,7 @@ export async function handleWorkspaceTasksRoutes(
       for (const alert of acknowledgedAlerts) ctx.wsHub.broadcastAlertUpdated(workspaceId, alert);
       if (updated.status === 'done' || updated.archived) {
         ctx.ptyManager.clearActiveTaskForTaskId(workspaceId, taskId);
+        ctx.ptyManager.cancelDeliveriesForTask(workspaceId, taskId, 'Task completed or archived.', true);
       }
       ctx.wsHub.broadcastBoardUpdated(workspaceId, 'task_updated', updated);
       sendJson(res, 200, { task: updated }, corsHeaders);

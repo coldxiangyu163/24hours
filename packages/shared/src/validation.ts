@@ -1261,6 +1261,9 @@ export function validateRecordReviewRequest(
   if (input.headSha !== undefined && !isGitSha(input.headSha)) {
     errors.push('headSha must be a 7-40 character hex Git SHA.');
   }
+  if (input.requireCurrentHead !== undefined && (typeof input.requireCurrentHead !== 'boolean' || (input.requireCurrentHead && !isGitSha(input.headSha)))) {
+    errors.push('requireCurrentHead requires an explicit headSha.');
+  }
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as RecordReviewRequest };
@@ -1273,6 +1276,11 @@ export function validateMergeRequest(input: unknown): ValidationResult<MergeTask
   const errors: string[] = [];
   if (!isGitSha(input.expectedHeadSha)) {
     errors.push('expectedHeadSha must be a valid 7-40 character hex Git SHA.');
+  }
+  if (input.expectedTargetBranch !== undefined || input.expectedTargetSha !== undefined) {
+    if (!isNonEmptyString(input.expectedTargetBranch) || typeof input.expectedTargetSha !== 'string' || !/^[a-fA-F0-9]{40}$/.test(input.expectedTargetSha)) {
+      errors.push('Supply the preview target branch and full target SHA together.');
+    }
   }
   if (
     input.confirmHumanApproval !== undefined &&
@@ -1970,7 +1978,7 @@ export function isWsClientMessage(value: unknown): value is WsClientMessage {
 
   switch (value.type) {
     case 'pty:input':
-      return isNonEmptyString(value.paneId) && typeof value.data === 'string';
+      return isNonEmptyString(value.paneId) && typeof value.data === 'string' && (value.binary === undefined || typeof value.binary === 'boolean');
     case 'pty:resize':
       return (
         isNonEmptyString(value.paneId) &&

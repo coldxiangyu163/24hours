@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   closeSync,
   existsSync,
@@ -78,6 +79,8 @@ export interface TaskDiffOptions {
 export interface WorkingTreeChangesOptions extends TaskDiffOptions {
   cwd?: string;
   paneId?: string;
+  files?: string[];
+  previewId?: string;
 }
 
 export interface WorkspaceGitCommitsOptions {
@@ -98,9 +101,6 @@ export interface GitQueryContext {
   isUsingCustomGitRunner: () => boolean;
   git: (cwd: string, args: string[], timeoutMs?: number) => Promise<ExecFileCaptureResult>;
   gitRead: (cwd: string, args: string[], timeoutMs?: number) => Promise<ExecFileCaptureResult>;
-  isGitRepo: (dir: string) => Promise<boolean>;
-  getHeadSha: (dir: string, ref?: string) => Promise<string>;
-  getCurrentBranch: (dir: string) => Promise<string>;
   hasWorkingTreeChanges: (dir: string) => Promise<boolean>;
   resolveMergeBranches: (workspace: WorkspaceConfig, task: Task) => Promise<MergeBranches>;
   readMergeHeads: (branches: MergeBranches) => Promise<[headSha: string, targetSha: string]>;
@@ -457,7 +457,7 @@ function execGitDiffBounded(
           appendLine(tail);
         }
       }
-      finish(code ?? 0);
+      finish(code ?? 1);
     });
   });
 }
@@ -520,7 +520,15 @@ export async function getTaskDiff(
     );
   }
 
+  const gitRoot = await resolveGitWorktreeRoot(ctx, repoPath);
+  let pathspecs: string[] = [];
+  if (validatedFile) {
+    const names = await ctx.gitRead(gitRoot, ['diff', '--name-status', '-z', baseSha, headSha]);
+    const rename = parseGitNameStatusZ(names.stdout).find(f => f.oldPath && (f.path === validatedFile || f.oldPath === validatedFile));
+    pathspecs = rename?.oldPath ? [rename.oldPath, rename.path] : [validatedFile];
+  }
   const diffArgs = [
+    '--no-optional-locks', '--literal-pathspecs', '-c', 'core.quotepath=false',
     'diff',
     '--no-color',
     '--no-ext-diff',
@@ -530,12 +538,13 @@ export async function getTaskDiff(
     baseSha,
     headSha,
     '--',
-    ...(validatedFile ? [validatedFile] : []),
+    ...pathspecs,
   ];
 
-  const captured = await execGitDiffBounded(ctx, repoPath, diffArgs, {
+  const captured = await execGitDiffBounded(ctx, gitRoot, diffArgs, {
     maxBytes,
     maxLines,
+    env: READ_ONLY_GIT_ENV,
   });
 
   if (captured.exitCode !== 0 && !captured.truncated) {
@@ -571,6 +580,38 @@ export async function getTaskDiff(
   };
 }
 
+// Keep just the last listing per manager. Detail requests may reuse its metadata, never its file contents.
+interface ChangeListing {
+  id: string;
+  workspaceId: string;
+  cwd: string;
+  root: string;
+  headSha: string;
+  branch: string;
+  entries: ReturnType<typeof parseGitPorcelainZ>;
+}
+const lastListing = new WeakMap<GitQueryContext, ChangeListing>();
+
+async function listWorkingTree(ctx: GitQueryContext, workspaceId: string, cwd: string): Promise<ChangeListing> {
+  const top = await ctx.gitRead(cwd, ['rev-parse', '--show-toplevel']);
+  if (top.exitCode !== 0 || !top.stdout.trim()) {
+    throw new DaemonHttpError(400, 'NOT_A_GIT_REPO', `Directory is not a Git repository: ${cwd}`);
+  }
+  const root = resolve(top.stdout.trimEnd());
+  const [status, head, symbolic] = await Promise.all([
+    ctx.gitRead(root, ['status', '--porcelain=v1', '-z', '-uall']),
+    ctx.gitRead(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']),
+    getSymbolicBranchReadOnly(ctx, root),
+  ]);
+  const headSha = head.stdout.trim();
+  const unborn = head.exitCode === 1 && symbolic && !headSha &&
+    (await ctx.gitRead(root, ['show-ref', '--verify', '--quiet', 'refs/heads/' + symbolic])).exitCode === 1;
+  if (status.exitCode !== 0 || (!unborn && (head.exitCode !== 0 || !FULL_GIT_OID.test(headSha)))) {
+    throw new DaemonHttpError(409, 'GIT_STATUS_FAILED', status.stderr.trim() || head.stderr.trim() || 'Cannot resolve HEAD');
+  }
+  return { id: randomUUID(), workspaceId, cwd, root, headSha, branch: symbolic || 'HEAD', entries: parseGitPorcelainZ(status.stdout) };
+}
+
 /**
  * Computes live uncommitted working-tree changes (`git status --porcelain=v1 -z` +
  * bounded `git diff HEAD`) for a workspace repo or a specific pane worktree.
@@ -583,42 +624,17 @@ export async function getWorkingTreeChanges(
   const targetDir =
     opts.cwd && existsSync(opts.cwd) ? resolve(opts.cwd) : resolve(workspace.repoPath);
 
-  if (!(await ctx.isGitRepo(targetDir))) {
-    throw new DaemonHttpError(
-      400,
-      'NOT_A_GIT_REPO',
-      `Directory is not a Git repository: ${targetDir}`,
-    );
-  }
-
-  const validatedFile =
-    opts.file !== undefined && opts.file.trim().length > 0
-      ? validateDiffFilePath(opts.file)
-      : undefined;
-  const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? DEFAULT_DIFF_MAX_BYTES));
-  const maxLines = Math.max(1, Math.floor(opts.maxLines ?? DEFAULT_DIFF_MAX_LINES));
-
-  const [statusRes, branch, headSha] = await Promise.all([
-    ctx.git(targetDir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uall']),
-    ctx.getCurrentBranch(targetDir),
-    ctx.getHeadSha(targetDir).catch(() => ''),
-  ]);
-
-  if (statusRes.exitCode !== 0) {
-    throw new DaemonHttpError(
-      409,
-      'GIT_STATUS_FAILED',
-      `Failed to inspect Git status for ${targetDir}: ${statusRes.stderr.trim() || `exit code ${statusRes.exitCode}`}`,
-    );
-  }
-
+  const paths = opts.files ?? (opts.file ? [opts.file] : []);
+  if (paths.length > 12) throw new DaemonHttpError(400, 'INVALID_FILE_PATH', 'Too many file paths');
+  const selected = new Set(paths.map(validateDiffFilePath));
+  const cached = lastListing.get(ctx);
+  const listing = selected.size && cached && cached.id === opts.previewId && cached.cwd === targetDir && cached.workspaceId === workspace.id
+    ? cached : await listWorkingTree(ctx, workspace.id, targetDir);
+  if (!selected.size) lastListing.set(ctx, listing);
+  const { entries: allEntries, headSha, branch, root } = listing;
   const generatedAt = new Date().toISOString();
-  const allEntries = parseGitPorcelainZ(statusRes.stdout);
-  const filteredEntries = validatedFile
-    ? allEntries.filter(
-        (entry) => entry.path === validatedFile || entry.oldPath === validatedFile,
-      )
-    : allEntries;
+  const filteredEntries = selected.size
+    ? allEntries.filter(e => selected.has(e.path) || (e.oldPath && selected.has(e.oldPath))) : allEntries;
 
   if (allEntries.length === 0) {
     return {
@@ -636,27 +652,25 @@ export async function getWorkingTreeChanges(
     };
   }
 
-  const diffArgs = [
-    '--no-optional-locks',
-    'diff',
-    '--no-color',
-    '--no-ext-diff',
-    '--src-prefix=a/',
-    '--dst-prefix=b/',
-    '--unified=3',
-    ...(headSha ? ['HEAD'] : []),
-    ...(validatedFile ? ['--', validatedFile] : []),
-  ];
-
-  const captured = await execGitDiffBounded(ctx, targetDir, diffArgs, {
-    maxBytes,
-    maxLines,
-  });
-
-  const parsedDiffFiles =
-    captured.exitCode === 0 || captured.truncated
-      ? parseUnifiedDiff(captured.diffText)
-      : [];
+  const tracked = filteredEntries.filter(e => e.status !== 'untracked');
+  let base = headSha;
+  if (tracked.length && !base) {
+    // Git recognizes the empty tree for both SHA-1 and SHA-256 without writing an object.
+    const empty = await execGitBufferWithInput(ctx, root, ['hash-object', '-t', 'tree', '--stdin'], '');
+    base = empty.stdout.toString().trim();
+    if (empty.exitCode || !FULL_GIT_OID.test(base)) throw new DaemonHttpError(409, 'GIT_DIFF_FAILED', 'Cannot resolve empty tree');
+  }
+  const captured = tracked.length ? await execGitDiffBounded(ctx, root, [
+    '--no-optional-locks', '--literal-pathspecs', '-c', 'core.quotepath=false', 'diff', '--no-color', '--no-ext-diff',
+    '--src-prefix=a/', '--dst-prefix=b/', '--unified=3', base, '--',
+    ...(selected.size ? tracked.flatMap(e => e.oldPath ? [e.oldPath, e.path] : [e.path]) : []),
+  ], {
+    maxBytes: Math.max(1, Math.floor(opts.maxBytes ?? DEFAULT_DIFF_MAX_BYTES)),
+    maxLines: Math.max(1, Math.floor(opts.maxLines ?? DEFAULT_DIFF_MAX_LINES)),
+    env: READ_ONLY_GIT_ENV,
+  }) : { exitCode: 0, diffText: '', truncated: false, truncatedReason: undefined };
+  const patchFailed = captured.exitCode !== 0 && !captured.truncated;
+  const parsedDiffFiles = patchFailed ? [] : parseUnifiedDiff(captured.diffText);
   const diffByPath = new Map(parsedDiffFiles.map((df) => [df.path, df]));
 
   const files: WorkspaceGitChangeFile[] = [];
@@ -675,13 +689,13 @@ export async function getWorkingTreeChanges(
 
     // Synthesize bounded preview hunk for untracked files when specifically requested
     // or when total changed files count is small.
-    if (entry.status === 'untracked' && (validatedFile || filteredEntries.length <= 12)) {
+    if (entry.status === 'untracked' && (selected.size || filteredEntries.length <= 12)) {
       const UNTRACKED_PREVIEW_MAX_BYTES = 64 * 1024;
       const UNTRACKED_PREVIEW_MAX_LINES = 400;
       const BINARY_SNIFF_BYTES = 8 * 1024;
-      const absFile = resolve(targetDir, entry.path);
-      const relCheck = relative(targetDir, absFile);
-      const realTargetDir = realpathOrResolve(targetDir);
+      const absFile = resolve(root, entry.path);
+      const relCheck = relative(root, absFile);
+      const realTargetDir = realpathOrResolve(root);
       const realAbsFile = realpathOrResolve(absFile);
       if (
         relCheck &&
@@ -798,13 +812,15 @@ export async function getWorkingTreeChanges(
     });
   }
 
-  const totalAdditions = files.reduce((sum, f) => sum + f.additions, 0);
+  const totalAdditions = files.reduce((sum, f) => sum + (f.totalLines ?? f.additions), 0);
   const totalDeletions = files.reduce((sum, f) => sum + f.deletions, 0);
 
   return {
     workspaceId: workspace.id,
     ...(opts.paneId ? { paneId: opts.paneId } : {}),
     cwd: targetDir,
+    previewId: listing.id,
+    ...(patchFailed ? { patchFailed: true } : {}),
     branch,
     headSha,
     clean: false,
@@ -1496,37 +1512,15 @@ export async function collectDiffFiles(
 ): Promise<{ diffStat: string; filesChanged: MergeDiffFile[] }> {
   const range = `${targetSha}...${headSha}`;
   const [statRes, numstatRes, statusRes] = await Promise.all([
-    ctx.git(repoPath, ['diff', '--stat', range]),
-    ctx.git(repoPath, ['diff', '--numstat', range]),
-    ctx.git(repoPath, ['diff', '--name-status', range]),
+    ctx.gitRead(repoPath, ['diff', '--stat', range]),
+    ctx.gitRead(repoPath, ['diff', '--numstat', '-z', range]),
+    ctx.gitRead(repoPath, ['diff', '--name-status', '-z', range]),
   ]);
 
-  const statusByPath = new Map<string, string>();
-  for (const line of statusRes.stdout.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const parts = line.split('\t');
-    if (parts.length >= 2) {
-      const status = parts[0].trim();
-      const filePath = parts[parts.length - 1].trim();
-      statusByPath.set(filePath, status);
-    }
-  }
-
-  const filesChanged: MergeDiffFile[] = [];
-  for (const line of numstatRes.stdout.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const parts = line.split('\t');
-    if (parts.length < 3) continue;
-    const insertions = parts[0] === '-' ? 0 : Number.parseInt(parts[0], 10) || 0;
-    const deletions = parts[1] === '-' ? 0 : Number.parseInt(parts[1], 10) || 0;
-    const filePath = parts.slice(2).join('\t').trim();
-    filesChanged.push({
-      path: filePath,
-      insertions,
-      deletions,
-      status: statusByPath.get(filePath) ?? 'M',
-    });
-  }
+  const statusByPath = new Map(parseGitNameStatusZ(statusRes.stdout).map(f => [f.path, f.rawStatus]));
+  const filesChanged = parseGitNumstatZ(numstatRes.stdout).map(({ path, additions, deletions }) => ({
+    path, insertions: additions, deletions, status: statusByPath.get(path) ?? 'M',
+  }));
 
   return {
     diffStat: statRes.stdout.trim(),

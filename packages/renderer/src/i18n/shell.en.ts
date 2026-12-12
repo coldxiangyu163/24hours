@@ -253,6 +253,9 @@ export const SHELL_EN = {
   'newWorkspace.validRepoWithBranch': 'Valid Git repository · detected branch: {branch}',
   'newWorkspace.recommendedVerifyTitle': 'Detected repository checks',
   'newWorkspace.adoptRecommendedVerify': 'Enable recommended pre-merge verify checks ({count})',
+  'newWorkspace.effectiveConfig': 'Team from {team} · {review} review, up to {rounds} rounds · Draft wait {wait} ms · Auto-start from {start}',
+  'newWorkspace.fromRepo': 'repository',
+  'newWorkspace.fromForm': 'form',
   'newWorkspace.repoConfigHeaderPrefix':
     'Repository defines executable or custom terminal settings in ',
   'newWorkspace.repoConfigContains':
@@ -360,6 +363,8 @@ export const SHELL_EN = {
   'alerts.filterUnread': 'Unread',
   'alerts.filterEmptyUnread': 'All caught up — no unread alerts.',
   'alerts.ackAll': 'Ack all',
+  'alerts.loadEarlier': 'Earlier alerts in {name}',
+  'alerts.loadFailed': 'Could not load earlier alerts',
   'alerts.closeAria': 'Close alerts',
   'alerts.empty': 'All quiet — no alerts or escalations.',
   'alerts.openPane': 'Open Pane',

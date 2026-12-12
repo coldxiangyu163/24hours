@@ -253,6 +253,7 @@ async function main(): Promise<void> {
   const dbPath = process.env.TWENTYFOUR_DB_PATH ?? join(dataDir, '24hours.db');
   const handle = await startDaemonServer({ dataDir, dbPath, enableAutoStartPanes: true });
   console.log(`[24hours-daemon] listening on ${handle.url} (db: ${dbPath})`);
+  process.send?.({ url: handle.url });
 
   const shutdown = async () => {
     await handle.stop();

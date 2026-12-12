@@ -156,7 +156,7 @@ export async function handleWorkspacesCommand(ctx: CliCommandContext): Promise<n
 
   if (sub === 'delete') {
     const targetRef = rest[1];
-    if (!targetRef) {
+    if (!targetRef || rest.length !== 2) {
       throw new CliUsageError('Usage: 24h workspaces delete <id-or-name> --yes');
     }
     const confirmed = getBoolOption(options, 'yes') || getBoolOption(options, 'force');

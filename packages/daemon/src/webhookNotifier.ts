@@ -69,6 +69,7 @@ interface DeliveryOutcome {
 
 interface QueuedDeliveryJob {
   targetId: string;
+  targetVersion: string;
   workspaceId: string;
   alert: Alert;
   workspaceName?: string;
@@ -472,6 +473,7 @@ export class WebhookNotifier {
       }
       const job: QueuedDeliveryJob = {
         targetId: target.id,
+        targetVersion: target.updatedAt,
         workspaceId,
         alert,
         workspaceName,
@@ -514,7 +516,7 @@ export class WebhookNotifier {
       workspaceName,
       isTest: true,
     });
-    const updatedWebhook = this.safeRecordResult(entry.target.id, outcome);
+    const updatedWebhook = this.safeRecordResult(entry.target, outcome);
 
     return {
       ok: outcome.ok,
@@ -576,7 +578,7 @@ export class WebhookNotifier {
           digest,
         });
         if (!outcome.skipped) {
-          this.safeRecordResult(entry.target.id, outcome);
+          this.safeRecordResult(entry.target, outcome);
         }
         return {
           webhookId: entry.target.id,
@@ -696,7 +698,7 @@ export class WebhookNotifier {
 
   private async executeQueuedDelivery(job: QueuedDeliveryJob): Promise<void> {
     const live = this.loadActiveTargetForAlert(job.targetId, job.workspaceId, job.alert);
-    if (!live) return;
+    if (!live || live.target.updatedAt !== job.targetVersion) return;
 
     const outcome = await this.deliverOnce(live, job.alert, {
       workspaceName: job.workspaceName,
@@ -704,7 +706,7 @@ export class WebhookNotifier {
       workspaceId: job.workspaceId,
     });
     if (!outcome.skipped) {
-      this.safeRecordResult(live.target.id, outcome);
+      this.safeRecordResult(live.target, outcome);
     }
   }
 
@@ -752,12 +754,13 @@ export class WebhookNotifier {
   }
 
   private safeRecordResult(
-    targetId: string,
+    target: WebhookTarget,
     outcome: DeliveryOutcome,
   ): WebhookTarget | undefined {
     if (this.stopped) return undefined;
     try {
-      return this.store.recordWebhookDeliveryResult(targetId, {
+      if (this.store.getWebhookTarget(target.id)?.updatedAt !== target.updatedAt) return undefined;
+      return this.store.recordWebhookDeliveryResult(target.id, {
         ok: outcome.ok,
         statusCode: outcome.statusCode,
         error: outcome.error,
@@ -880,7 +883,7 @@ export class WebhookNotifier {
           const wsMatch =
             !live?.target.workspaceId ||
             live.target.workspaceId === (opts.workspaceId ?? alert.workspaceId);
-          if (!live || !live.target.enabled || !wsMatch || live.rawUrl !== rawUrl) {
+          if (!live || !live.target.enabled || !wsMatch || live.target.updatedAt !== target.updatedAt) {
             return { ok: false, latencyMs: elapsedMs(), skipped: true };
           }
         } else {
@@ -889,7 +892,7 @@ export class WebhookNotifier {
             opts.workspaceId ?? alert.workspaceId,
             alert,
           );
-          if (!live || live.rawUrl !== rawUrl) {
+          if (!live || live.target.updatedAt !== target.updatedAt) {
             return { ok: false, latencyMs: elapsedMs(), skipped: true };
           }
         }

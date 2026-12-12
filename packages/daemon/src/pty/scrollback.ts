@@ -13,7 +13,10 @@ export class ScrollbackBuffer {
   private readonly maxBytes: number;
   private lines: string[] = [];
   private headIndex = 0;
-  private partial = '';
+  // Only the partially evicted front fragment needs byte slicing. Decode it on join, not on each append.
+  private fragments: (string | Buffer)[] = [];
+  private fragmentHead = 0;
+  private partialBytes = 0;
   private totalBytes = 0;
 
   constructor(
@@ -24,6 +27,8 @@ export class ScrollbackBuffer {
     this.maxBytes = Math.max(1, Math.floor(maxBytes));
   }
 
+  get byteLength(): number { return this.totalBytes; }
+
   private activeLineCount(): number {
     return this.lines.length - this.headIndex;
   }
@@ -33,6 +38,15 @@ export class ScrollbackBuffer {
       this.lines = this.lines.slice(this.headIndex);
       this.headIndex = 0;
     }
+  }
+
+  private partialText(): string {
+    return this.fragmentHead === 0 ? this.fragments.join('') : this.fragments.slice(this.fragmentHead).join('');
+  }
+
+  private resetPartial(): void {
+    this.fragments.length = 0;
+    this.fragmentHead = this.partialBytes = 0;
   }
 
   append(chunk: string): void {
@@ -46,30 +60,35 @@ export class ScrollbackBuffer {
     while (idx !== -1) {
       const rawPiece = chunk.slice(start, idx);
       const piece = shouldDetach ? detachSlicedString(rawPiece) : rawPiece;
-      const completed = this.partial.length > 0 ? this.partial + piece : piece;
-      this.partial = '';
+      const completed = this.partialBytes ? this.partialText() + piece : piece;
+      this.resetPartial();
       this.lines.push(completed);
-      this.totalBytes += piece.length + 1; // partial bytes were already counted
+      this.totalBytes += Buffer.byteLength(piece) + 1;
       start = idx + 1;
       idx = chunk.indexOf('\n', start);
     }
 
     if (start < chunk.length) {
       const rawTail = chunk.slice(start);
-      const tail = shouldDetach ? detachSlicedString(rawTail) : rawTail;
-      this.partial = this.partial.length > 0 ? this.partial + tail : tail;
-      this.totalBytes += tail.length;
+      const tail = shouldDetach && start > 0 ? detachSlicedString(rawTail) : rawTail;
+      const bytes = Buffer.byteLength(tail);
+      const last = this.fragments.length - 1;
+      const previous = this.fragments[last];
+      if (typeof previous === 'string' && last >= this.fragmentHead && previous.length + tail.length < 1024) this.fragments[last] = previous + tail;
+      else this.fragments.push(tail);
+      this.partialBytes += bytes;
+      this.totalBytes += bytes;
     }
 
     // Enforce maxLines in amortized O(1)
     const totalLinesIncludingPartial =
-      this.activeLineCount() + (this.partial.length > 0 ? 1 : 0);
+      this.activeLineCount() + (this.partialBytes > 0 ? 1 : 0);
     if (totalLinesIncludingPartial > this.maxLines) {
       const excessLines = totalLinesIncludingPartial - this.maxLines;
       const toDrop = Math.min(this.activeLineCount(), excessLines);
       for (let i = 0; i < toDrop; i += 1) {
         const dropped = this.lines[this.headIndex]!;
-        this.totalBytes -= dropped.length + 1;
+        this.totalBytes -= Buffer.byteLength(dropped) + 1;
         this.lines[this.headIndex] = '';
         this.headIndex += 1;
       }
@@ -78,18 +97,30 @@ export class ScrollbackBuffer {
     // Enforce maxBytes in amortized O(1)
     while (this.totalBytes > this.maxBytes && this.headIndex < this.lines.length) {
       const dropped = this.lines[this.headIndex]!;
-      this.totalBytes -= dropped.length + 1;
+      this.totalBytes -= Buffer.byteLength(dropped) + 1;
       this.lines[this.headIndex] = '';
       this.headIndex += 1;
     }
 
-    if (this.totalBytes > this.maxBytes && this.partial.length > this.maxBytes) {
-      this.partial = detachSlicedString(this.partial.slice(this.partial.length - this.maxBytes));
-      this.totalBytes = this.partial.length;
+    while (this.partialBytes > this.maxBytes) {
+      const head = this.fragments[this.fragmentHead];
+      const bytes = Buffer.byteLength(head);
+      let cut = this.partialBytes - this.maxBytes;
+      if (cut < bytes) {
+        const buf = typeof head === 'string' ? Buffer.from(head) : head;
+        while ((buf[cut] & 0xc0) === 0x80) cut++;
+        // A subarray keeps its backing allocation alive. Shrink oversized bursts once.
+        this.fragments[this.fragmentHead] = bytes > this.maxBytes ? buf.toString('utf8', cut) : buf.subarray(cut);
+      } else {
+        cut = bytes;
+        this.fragments[this.fragmentHead++] = '';
+      }
+      this.partialBytes -= cut;
+      this.totalBytes -= cut;
     }
-
-    if (this.totalBytes < 0) {
-      this.totalBytes = this.partial.length;
+    if (this.fragmentHead >= 256) {
+      this.fragments = this.fragments.slice(this.fragmentHead);
+      this.fragmentHead = 0;
     }
 
     this.compactIfNeeded();
@@ -97,9 +128,9 @@ export class ScrollbackBuffer {
 
   getRaw(): string {
     const active = this.activeLineCount();
-    if (active === 0) return this.partial;
+    if (active === 0) return this.partialText();
     const completed = (this.headIndex === 0 ? this.lines : this.lines.slice(this.headIndex)).join('\n');
-    return `${completed}\n${this.partial}`;
+    return `${completed}\n${this.partialText()}`;
   }
 
   getTail(
@@ -107,7 +138,7 @@ export class ScrollbackBuffer {
     options: { omitEmptyTrailingPartial?: boolean; includeRaw?: boolean } = {},
   ): { lines: string[]; cleanLines: string[]; raw: string } {
     const active = this.activeLineCount();
-    if (active === 0 && this.partial.length === 0) {
+    if (active === 0 && this.partialBytes === 0) {
       return { lines: [], cleanLines: [], raw: '' };
     }
 
@@ -121,14 +152,14 @@ export class ScrollbackBuffer {
     const includePartial = !(
       options.omitEmptyTrailingPartial === true &&
       active > 0 &&
-      this.partial.length === 0
+      this.partialBytes === 0
     );
     const allLinesCount = includePartial ? active + 1 : active;
     const sliceStartOffset = Math.max(0, allLinesCount - limit);
 
     const rawLines: string[] = new Array(allLinesCount - sliceStartOffset);
     for (let i = sliceStartOffset; i < allLinesCount; i += 1) {
-      const rawLine = i < active ? this.lines[this.headIndex + i]! : this.partial;
+      const rawLine = i < active ? this.lines[this.headIndex + i]! : this.partialText();
       rawLines[i - sliceStartOffset] = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
     }
 
@@ -143,7 +174,7 @@ export class ScrollbackBuffer {
   clear(): void {
     this.lines = [];
     this.headIndex = 0;
-    this.partial = '';
+    this.resetPartial();
     this.totalBytes = 0;
   }
 }

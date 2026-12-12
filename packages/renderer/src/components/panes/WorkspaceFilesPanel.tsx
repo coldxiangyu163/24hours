@@ -35,6 +35,7 @@ interface WorkspaceFilesPanelProps {
   onInitialFileOpenConsumed?: (seq: number) => void;
   onCloseDrawer?: () => void;
   headerHeightRem?: number;
+  focusFilterOnOpen?: boolean;
 }
 
 type LoadState<T> =
@@ -485,6 +486,7 @@ function WorkspaceFilesScope({
   onInitialFileOpenConsumed,
   onCloseDrawer,
   headerHeightRem,
+  focusFilterOnOpen,
 }: WorkspaceFilesPanelProps) {
   const { locale, t } = useI18n();
   const [directories, setDirectories] = useState(() => new Map<string, DirectoryState>());
@@ -1084,6 +1086,7 @@ function WorkspaceFilesScope({
             <Search className="pointer-events-none absolute start-2 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-faint)]" aria-hidden="true" />
             <input
               ref={filterRef}
+              autoFocus={focusFilterOnOpen}
               type="search"
               data-testid="workspace-files-filter"
               aria-label={t('panes.files.filterLabel')}

@@ -166,6 +166,7 @@ export async function execFileCapture(
 export interface ShellCommandResult {
   /** True when truncation was detected and stdout contained non-whitespace text. */
   stdoutTruncated?: boolean;
+  stdoutHash?: string;
   stdout: string;
   stderr: string;
   combinedTail: string;
@@ -250,9 +251,11 @@ export function runShellCommand(
     timeoutMs: number;
     maxCaptureBytes?: number;
     detectStdoutTruncation?: boolean;
+    signal?: AbortSignal;
   },
 ): Promise<ShellCommandResult> {
   const startedMs = Date.now();
+  options.signal?.throwIfAborted();
   const maxCapture = options.maxCaptureBytes ?? 64 * 1024;
 
   return new Promise((resolve) => {
@@ -274,7 +277,6 @@ export function runShellCommand(
 
     let stdout = '';
     let stdoutTruncated = false;
-    let stdoutHasContent = false;
     let stderr = '';
     let combined = '';
     let timedOut = false;
@@ -285,19 +287,33 @@ export function runShellCommand(
       return next.length > maxCapture ? next.slice(next.length - maxCapture) : next;
     };
 
-    if (options.detectStdoutTruncation) child.stdout?.setEncoding('utf8');
-    child.stdout?.on('data', (buf: Buffer | string) => {
-      const text = buf.toString();
+    // Delay hashing until truncation. Keep a digest at the last non-space so
+    // trailing whitespace outside the display tail cannot hide the full body.
+    let hash: ReturnType<typeof createHash> | undefined;
+    let trimmedHash: ReturnType<typeof createHash> | undefined;
+    const appendHash = (chunk: string) => {
+      const part = trimmedHash ? chunk : chunk.trimStart();
+      const body = part.trimEnd();
+      if (body) {
+        hash!.update(body);
+        trimmedHash = hash!.copy();
+      }
+      if (part.length > body.length) hash!.update(part.slice(body.length));
+    };
+    child.stdout?.setEncoding('utf8').on('data', (text: string) => {
       if (options.detectStdoutTruncation) {
-        stdoutTruncated ||= stdout.length + text.length > maxCapture;
-        stdoutHasContent ||= /\S/.test(text);
+        if (!stdoutTruncated && stdout.length + text.length > maxCapture) {
+          stdoutTruncated = true;
+          hash = createHash('sha256');
+          appendHash(stdout);
+        }
+        if (stdoutTruncated) appendHash(text);
       }
       stdout = appendBounded(stdout, text);
       combined = appendBounded(combined, text);
     });
 
-    child.stderr?.on('data', (buf: Buffer | string) => {
-      const text = buf.toString();
+    child.stderr?.setEncoding('utf8').on('data', (text: string) => {
       stderr = appendBounded(stderr, text);
       combined = appendBounded(combined, text);
     });
@@ -306,9 +322,10 @@ export function runShellCommand(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', abort);
       resolve({
         stdout,
-        ...(stdoutTruncated && stdoutHasContent ? { stdoutTruncated: true } : {}),
+        ...(trimmedHash ? { stdoutTruncated: true, stdoutHash: trimmedHash.digest('hex') } : {}),
         stderr,
         combinedTail: combined.slice(-8192),
         exitCode,
@@ -317,12 +334,16 @@ export function runShellCommand(
       });
     };
 
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const abort = () => {
       killProcessTree(child);
       // Fallback in case close event is delayed after SIGKILL
       setTimeout(() => finish(null), 500).unref();
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      abort();
     }, Math.max(100, options.timeoutMs));
+    options.signal?.addEventListener('abort', abort, { once: true });
 
     child.on('error', (err) => {
       stderr = appendBounded(stderr, err.message);

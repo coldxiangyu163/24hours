@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { API_ROUTES, type Alert, type WsServerEvent } from '@24hours/shared';
 import { startDaemonServer, type DaemonServerHandle } from '../src/index.js';
@@ -369,11 +369,23 @@ describe('Live Reconciliation & Topology Sync', () => {
     // Move task2 back to review to confirm live reconciliation respects surviving rejection
     daemon.store.updateTask(ws.id, task2.id, { status: 'review' });
 
+    const target = daemon.store.createWorkspace({ name: 'Target', repoPath: root, panes: [] });
+    const busy = daemon.store.createTask(ws.id, { title: 'Moving', status: 'review' })!;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000);
+    daemon.store.updateTask(ws.id, busy.id, { priority: 'urgent' });
+    clock.mockRestore();
+    const check = Promise.withResolvers<never>();
+    vi.spyOn(daemon.gitManager, 'checkTaskTransfer').mockReturnValueOnce(check.promise);
+    const transfer = daemon.orchestrator.transferTask(ws.id, busy.id, { targetWorkspaceId: target.id });
+    expect(daemon.store.listTasks(ws.id)[0]?.id).toBe(busy.id);
+
     const patchRes = await fetch(`${daemon.url}${API_ROUTES.workspace(ws.id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reviewMode: 'single' }),
     });
+    check.reject(new Error('Destination unavailable'));
+    await expect(transfer).rejects.toThrow('Destination unavailable');
     expect(patchRes.status).toBe(200);
 
     expect(daemon.store.getTask(task1.id)!.status).toBe('ready');

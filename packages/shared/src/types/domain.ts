@@ -273,6 +273,7 @@ export interface VerifyRunResult {
   id: string;
   taskId: string;
   headSha: string;
+  policyHash?: string;
   passed: boolean;
   steps: VerifyStepResult[];
   startedAt: string;
@@ -311,6 +312,8 @@ export interface Task {
   assignedPaneId?: string;
   branchName?: string;
   worktreePath?: string;
+  /** Last observed task HEAD, refreshed in bulk on workspace load. */
+  currentHeadSha?: string;
   /** Number of review rounds completed for this task. */
   reviewRound: number;
   /** Maximum review rounds allowed before automatic Advisor escalation (default 2). */
@@ -394,6 +397,7 @@ export interface HandoffEvent {
   /** True when exceeding `maxRounds` automatically routed/copied escalation to Advisor. */
   escalatedToAdvisor: boolean;
   deliveryStatus: HandoffDeliveryStatus;
+  deliveryVersion?: number;
   /** When true, delivery defers while human typing shield (`draftWaitMs`) is active. */
   respectDraftShield: boolean;
   waitForIdle?: boolean;
@@ -425,6 +429,8 @@ export interface PatrolConfig {
   promptTemplate?: string;
   dedupWindowSeconds: number;
   timeoutMs?: number;
+  createdAt?: string;
+  probeVersion?: number;
   lastRunAt?: string;
   lastTriggeredAt?: string;
   lastOutputHash?: string;
@@ -455,6 +461,7 @@ export interface PatrolStats24h {
   totalRuns: number;
   triggeredRuns: number;
   wakeCount: number;
+  wakeAttempts?: number;
   errorRuns: number;
   quietRuns: number;
   skippedRuns: number;
@@ -694,6 +701,8 @@ export interface ExportPrResult {
  */
 export interface MergeRequest {
   expectedHeadSha: string;
+  expectedTargetBranch?: string;
+  expectedTargetSha?: string;
   strategy?: MergeStrategy;
   commitMessage?: string;
   cleanupWorktree?: boolean;

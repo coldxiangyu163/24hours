@@ -2011,6 +2011,13 @@ export function TerminalView({
       pendingRaf = null;
       resizeTimer = null;
       waitForLayout = false;
+      if (replay && !replayParsing) {
+        const { tail } = replay;
+        replay = null;
+        pendingReplayScrollRestore = awaitingInitialReplayRestore = false;
+        endReplayMask();
+        for (const chunk of tail) enqueueWrite(chunk);
+      }
       if (!unsubscribePty) {
         firstFitDeadline = null;
         firstFitSample = null;
@@ -2280,6 +2287,9 @@ export function TerminalView({
       if (!sanitized) return;
       wsClient.sendInput(paneId, sanitized, true);
     });
+    const binaryDisposable = term.onBinary((data) => {
+      if (effectivelyVisibleRef.current) wsClient.sendInput(paneId, data, true, true);
+    });
 
     return () => {
       cancelled = true;
@@ -2325,6 +2335,7 @@ export function TerminalView({
       scrollDisposable.dispose();
       writeParsedDisposable.dispose();
       dataDisposable.dispose();
+      binaryDisposable.dispose();
       try {
         searchAddon.clearDecorations();
         searchAddon.dispose();

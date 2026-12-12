@@ -135,6 +135,8 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.changes.cleanTitle': '工作区干净',
   'panes.changes.cleanDesc': '分支 {branch} 当前没有未提交改动。可切换到「本地合并」查看任务分支改动。',
   'panes.changes.truncatedNotice': '变更内容超过预览上限。展开文件可单独加载其差异。',
+  'panes.changes.partial': '部分统计',
+  'panes.changes.patchFailed': 'Git 补丁读取失败，已保留变更文件列表。',
   'panes.changes.fileGone': '该文件已不在变更列表中，请刷新列表。',
   'panes.changes.binaryFile': '二进制文件 — 无法在线预览',
   'panes.changes.noHunks': '该文件暂无可预览的行变更。',

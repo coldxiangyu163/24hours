@@ -25,6 +25,7 @@ import {
   mapHandoff,
   mapTask,
   mapTaskEvent,
+  nextWorkspaceUpdatedAt,
   normalizeAttachments,
   parseJson,
   resolveNullableString,
@@ -33,11 +34,26 @@ import {
 
 // --- Tasks & Task Events ---
 
+export interface TaskQuery {
+  includeArchived?: boolean;
+  status?: TaskStatus;
+  limit?: number;
+  compact?: boolean;
+  ids?: string[];
+  activeAndBound?: string[];
+}
+
+const compactColumns = `id, workspace_id, seq, title, conclusion, status, priority, source,
+  labels_json, archived, assigned_pane_id, branch_name, review_round, max_review_rounds,
+  verified_sha, reviewed_sha, merged_sha, pr_url, pr_number, pr_draft, created_at, updated_at,
+  json_object('decision', coalesce(json_extract(last_review_verdict_json, '$.decision'),
+    json_extract(review_verdicts_json, '$[#-1].decision'))) AS last_review_verdict_json`;
+
 export function listTasks(
   ctx: StoreContext,
   workspaceId: string,
-  opts: { includeArchived?: boolean; status?: TaskStatus } = {},
-): Task[] {
+  opts: TaskQuery = {},
+): { tasks: Task[]; total?: number; truncated?: boolean } {
   const clauses = ['workspace_id = ?'];
   const params: Array<string | number> = [workspaceId];
 
@@ -49,9 +65,31 @@ export function listTasks(
     params.push(opts.status);
   }
 
-  const rows = ctx.stmt(`SELECT * FROM tasks WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC`)
-    .all(...params) as Row[];
-  return rows.map((row) => mapTask(row));
+  if (opts.activeAndBound) {
+    const bound = opts.activeAndBound;
+    clauses.push(bound.length ? `((archived = 0 AND status <> 'done') OR id IN (${bound.map(() => '?').join(',')}))`
+      : "archived = 0 AND status <> 'done'");
+    params.push(...bound);
+  }
+  if (opts.ids) {
+    clauses.push(`id IN (${opts.ids.map(() => '?').join(',')})`);
+    params.push(...opts.ids);
+  }
+  const where = clauses.join(' AND ');
+  const query = `SELECT ${opts.compact ? compactColumns : '*'} FROM tasks WHERE ${where} ORDER BY updated_at DESC`;
+  const rows = (opts.limit === undefined ? ctx.stmt(query).all(...params)
+    : ctx.stmt(query + ' LIMIT ?').all(...params, opts.limit)) as Row[];
+  const tasks = rows.map(mapTask);
+  if (opts.limit === undefined) return { tasks };
+  const total = tasks.length < opts.limit ? tasks.length
+    : Number(ctx.stmt(`SELECT count(*) AS n FROM tasks WHERE ${where}`).get(...params)!.n);
+  return { tasks, total, truncated: tasks.length < total };
+}
+
+export function taskHistory(ctx: StoreContext, workspaceId: string) {
+  const rows = ctx.stmt(`SELECT id, archived, json_type(metadata_json, '$.externalPr') = 'object' AS external
+    FROM tasks WHERE workspace_id = ? AND (archived = 1 OR status = 'done') ORDER BY updated_at DESC, seq DESC`).all(workspaceId);
+  return rows.map(row => ({ id: String(row.id), archived: Boolean(row.archived), external: Boolean(row.external) }));
 }
 
 export function listOpenExternalPrTasks(ctx: StoreContext, workspaceId: string): Task[] {
@@ -129,7 +167,7 @@ export function findTaskByFingerprint(
   fingerprint: string,
 ): Task | undefined {
   const row = ctx.stmt(
-      'SELECT * FROM tasks WHERE workspace_id = ? AND fingerprint = ? AND archived = 0 ORDER BY created_at DESC LIMIT 1',
+      "SELECT * FROM tasks WHERE workspace_id = ? AND fingerprint = ? AND archived = 0 AND status <> 'done' ORDER BY created_at DESC LIMIT 1",
     )
     .get(workspaceId, fingerprint) as Row | undefined;
   return row ? mapTask(row) : undefined;
@@ -329,7 +367,7 @@ function writeTask(
 ): Task {
   const { id: resolvedTaskId, workspaceId } = existing;
 
-  const now = new Date().toISOString();
+  const now = nextWorkspaceUpdatedAt(existing.updatedAt);
   const title = patch.title !== undefined ? patch.title.trim() : existing.title;
   const description = patch.description !== undefined ? patch.description : existing.description;
   let conclusion: string | null;
@@ -483,7 +521,7 @@ export function recordTaskPrExport(
     typeof pr.prNumber === 'number' && Number.isInteger(pr.prNumber) && pr.prNumber > 0
       ? pr.prNumber
       : null;
-  const now = new Date().toISOString();
+  const now = nextWorkspaceUpdatedAt(existing.updatedAt);
   const prCreatedAt = pr.prCreatedAt ?? existing.prCreatedAt ?? now;
 
   ctx.writeWorkspaceChild(workspaceId, () =>
@@ -600,9 +638,9 @@ export function addTaskEvent(
 }
 
 export function listTaskEvents(ctx: StoreContext, taskId: string, limit = 100): TaskEvent[] {
-  const rows = ctx.stmt('SELECT * FROM task_events WHERE task_id = ? ORDER BY created_at ASC LIMIT ?')
+  const rows = ctx.stmt('SELECT * FROM task_events WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
     .all(taskId, limit) as Row[];
-  return rows.map((row) => mapTaskEvent(row));
+  return rows.reverse().map((row) => mapTaskEvent(row));
 }
 
 export function getLatestTaskEvent(
@@ -652,14 +690,14 @@ export function createHandoff(ctx: StoreContext, input: CreateHandoffRecordInput
   const effectiveError = input.deliveryError ?? input.error ?? null;
 
   const attachments = normalizeAttachments(input.attachments);
-  ctx.stmt(
+  const row = ctx.stmt(
       `INSERT INTO handoffs (
         id, workspace_id, task_id, from_pane_id, from_role, to_pane_id, to_role,
         kind, message, attachments_json, round, synthesis_key, max_rounds, escalated_to_advisor, delivery_status,
         respect_draft_shield, wait_for_idle, delivered_at, error, delivery_error, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
     )
-    .run(
+    .get(
       id,
       input.workspaceId,
       input.taskId ?? null,
@@ -681,9 +719,8 @@ export function createHandoff(ctx: StoreContext, input: CreateHandoffRecordInput
       effectiveError,
       effectiveError,
       createdAt,
-    );
-
-  return getHandoff(ctx, id)!;
+    ) as Row;
+  return mapHandoff(row);
 }
 
 export function getHandoff(ctx: StoreContext, id: string): HandoffEvent | undefined {
@@ -701,30 +738,13 @@ export function updateHandoff(
     deliveryError?: string | null;
   },
 ): HandoffEvent | undefined {
-  const existing = getHandoff(ctx, id);
-  if (!existing) return undefined;
-
-  const nextStatus = patch.deliveryStatus ?? existing.deliveryStatus;
-  const nextDeliveredAt =
-    patch.deliveredAt !== undefined ? patch.deliveredAt : (existing.deliveredAt ?? null);
-
-  let nextError: string | null;
-  if (patch.deliveryError !== undefined) {
-    nextError = patch.deliveryError;
-  } else if (patch.error !== undefined) {
-    nextError = patch.error;
-  } else if (nextStatus === 'delivered') {
-    nextError = null;
-  } else {
-    nextError = existing.deliveryError ?? existing.error ?? null;
-  }
-
-  ctx.stmt(
-      `UPDATE handoffs SET delivery_status = ?, delivered_at = ?, error = ?, delivery_error = ? WHERE id = ?`,
-    )
-    .run(nextStatus, nextDeliveredAt, nextError, nextError, id);
-
-  return getHandoff(ctx, id);
+  const error = patch.deliveryError !== undefined ? patch.deliveryError : patch.error;
+  const keepError = error === undefined && patch.deliveryStatus !== 'delivered';
+  const row = ctx.stmt(`UPDATE handoffs SET delivery_version = delivery_version + 1, delivery_status = COALESCE(?, delivery_status),
+    delivered_at = COALESCE(?, delivered_at), error = CASE WHEN ? THEN error ELSE ? END,
+    delivery_error = CASE WHEN ? THEN delivery_error ELSE ? END WHERE id = ? RETURNING *`)
+    .get(patch.deliveryStatus ?? null, patch.deliveredAt ?? null, +keepError, error ?? null, +keepError, error ?? null, id) as Row | undefined;
+  return row ? mapHandoff(row) : undefined;
 }
 
 export function getLatestReviewRequestRound(
@@ -887,9 +907,10 @@ export function getLatestNonWatchdogHandoff(
   watchdogMessagePrefix: string,
 ): { id: string; createdAt: string } | undefined {
   const row = ctx.stmt(
-      `SELECT id, created_at
+      `SELECT id, COALESCE(delivered_at, created_at) AS created_at
        FROM handoffs
        WHERE workspace_id = ?
+         AND delivery_status = 'delivered' AND write_pending = 0
          AND NOT (
            from_role = 'daemon'
            AND kind = 'patrol_wake'
@@ -903,14 +924,6 @@ export function getLatestNonWatchdogHandoff(
     | { id: string; created_at: string }
     | undefined;
   return row ? { id: row.id, createdAt: row.created_at } : undefined;
-}
-
-export function getLatestNonWatchdogHandoffId(
-  ctx: StoreContext,
-  workspaceId: string,
-  watchdogMessagePrefix: string,
-): string | undefined {
-  return getLatestNonWatchdogHandoff(ctx, workspaceId, watchdogMessagePrefix)?.id;
 }
 
 export function getLatestNonWatchdogTaskEvent(
@@ -933,10 +946,9 @@ export function getLatestNonWatchdogTaskEvent(
                  SELECT 1 FROM handoffs h
                  WHERE h.workspace_id = te.workspace_id
                    AND h.id = json_extract(te.payload_json, '$.handoffId')
-                   AND h.from_role = 'daemon'
-                   AND h.kind = 'patrol_wake'
-                   AND h.to_role = 'advisor'
-                   AND substr(h.message, 1, ?) = ?
+                   AND (h.delivery_status <> 'delivered' OR h.write_pending = 1 OR (
+                     h.from_role = 'daemon' AND h.kind = 'patrol_wake'
+                     AND h.to_role = 'advisor' AND substr(h.message, 1, ?) = ?))
                )
              )
            ORDER BY te.created_at DESC, te.rowid DESC
@@ -952,14 +964,6 @@ export function getLatestNonWatchdogTaskEvent(
         ).get(workspaceId)
   ) as { id: string; created_at: string } | undefined;
   return row ? { id: row.id, createdAt: row.created_at } : undefined;
-}
-
-export function getLatestNonWatchdogTaskEventId(
-  ctx: StoreContext,
-  workspaceId: string,
-  watchdogMessagePrefix?: string,
-): string | undefined {
-  return getLatestNonWatchdogTaskEvent(ctx, workspaceId, watchdogMessagePrefix)?.id;
 }
 
 export function countHandoffsSince(

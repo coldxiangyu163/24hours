@@ -950,6 +950,61 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     }));
   });
 
+  it('asks before navigating away from a changed task by notification', async () => {
+    await click(card(inboxTask));
+    const title = byId<HTMLTextAreaElement>('drawer-title-input');
+    await act(() => {
+      Reflect.set(HTMLTextAreaElement.prototype, 'value', 'Unsent', title);
+      title.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    for (const target of [
+      { workspaceId: source.id, taskId: doneTask.id },
+      { workspaceId: advisorTarget.id, taskId: 'other' },
+      { workspaceId: source.id, paneId: 'dev' },
+    ]) {
+      await act(() => useAppStore.getState().handleNotificationTarget(target));
+      await click('confirm-dialog-cancel');
+      expect(useAppStore.getState()).toMatchObject({ activeWorkspaceId: source.id, selectedTaskId: inboxTask.id, activeView: 'board' });
+      expect(byId<HTMLTextAreaElement>('drawer-title-input').value).toBe('Unsent');
+    }
+  });
+
+  it('coalesces Enter and blur without overwriting edits made in flight', async () => {
+    const save = Promise.withResolvers<{ task: Task }>();
+    vi.mocked(apiClient.updateTask).mockReturnValueOnce(save.promise);
+    await click(card(inboxTask));
+    const input = byId<HTMLTextAreaElement>('task-conclusion-input');
+    const edit = (value: string) => act(() => {
+      input.focus();
+      Reflect.set(HTMLTextAreaElement.prototype, 'value', value, input);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await edit('A');
+    await press(input, 'Enter');
+    await act(() => input.blur());
+    expect(apiClient.updateTask).toHaveBeenCalledTimes(1);
+    await edit('B');
+    await act(async () => { save.resolve({ task: { ...inboxTask, conclusion: 'A' } }); });
+    expect(input.value).toBe('B');
+    expect(getTask(source.id, inboxTask.id).conclusion).toBe('A');
+  });
+
+  it.each(['delivered', 'failed', 'cancelled'] as const)('replaces a queued activity entry when it is %s', async deliveryStatus => {
+    const queued = { id: 'note', workspaceId: source.id, taskId: inboxTask.id, toPaneId: 'dev', toRole: 'dev',
+      kind: 'human_note', createdAt: timestamp, deliveryStatus: 'queued', deliveryVersion: 1, escalatedToAdvisor: false,
+      respectDraftShield: true, message: 'Inspect branch' } as const;
+    vi.mocked(apiClient.getTaskDetail).mockResolvedValueOnce({ task: inboxTask, events: [], handoffs: [queued] });
+    await click(card(inboxTask));
+    await click('drawer-tab-activity');
+    const activity = byId('drawer-panel-activity');
+    expect(activity.textContent).toContain('Queued');
+    await act(() => useAppStore.getState().handleWsEvent({ type: 'handoff:created', workspaceId: source.id,
+      handoff: { ...queued, deliveryStatus, deliveryVersion: 2 }, ts: timestamp }));
+    expect(activity.textContent).not.toContain('Queued');
+    expect(activity.textContent).toContain(translate('en', `fmt.handoffDelivery.${deliveryStatus}`));
+    expect(activity.textContent?.match(/Inspect branch/g)).toHaveLength(1);
+  });
+
   it('guards TaskDetailDrawer Escape against IME composition and unsaved title/description/conclusion edits', async () => {
     const task = makeTask('esc-guard', source.id, 'active');
     await act(() => useAppStore.setState({ tasks: [task] }));
@@ -1103,6 +1158,8 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
         tasks: [{ ...task, conclusion: 'Updated From Server' }],
       });
     });
+    expect(byId<HTMLTextAreaElement>('task-conclusion-input').value).toBe('Draft Conclusion Kept');
+    await click('use-remote');
     expect(byId<HTMLTextAreaElement>('task-conclusion-input').value).toBe('Updated From Server');
     expect(byId<HTMLTextAreaElement>('drawer-title-input').value).toBe('Draft Title Kept');
     expect(byId<HTMLTextAreaElement>('drawer-desc-input').value).toBe('Draft Desc Kept');

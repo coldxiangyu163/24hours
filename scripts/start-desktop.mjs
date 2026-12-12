@@ -17,32 +17,28 @@ import { closeSync, existsSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const daemonEntry = join(rootDir, 'packages', 'daemon', 'dist', 'index.js');
 const electronMainEntry = join(rootDir, 'packages', 'electron', 'out', 'main', 'index.js');
-const electronBin = join(
-  rootDir,
-  'packages',
-  'electron',
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'electron.cmd' : 'electron',
-);
+const require = createRequire(import.meta.url);
 const electronDir = join(rootDir, 'packages', 'electron');
 
 const args = new Set(process.argv.slice(2));
 const daemonOnly = args.has('--daemon-only');
 const electronOnly = args.has('--electron-only');
 const detach = args.has('--detach');
+const electronBin = daemonOnly ? undefined : require('electron');
 
 const host = process.env.TWENTYFOUR_HOST?.trim() || '127.0.0.1';
 const rawPort = process.env.TWENTYFOUR_PORT?.trim();
 const port = rawPort !== undefined && rawPort !== '' ? Number(rawPort) : 24042;
 const authToken = process.env.TWENTYFOUR_AUTH_TOKEN?.trim();
 const probeHost = host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '[::1]' : host;
-const healthUrl = port > 0 ? `http://${probeHost}:${port}/api/health` : null;
+let healthUrl = port > 0 ? `http://${probeHost}:${port}/api/health` : null;
 
 async function isDaemonHealthy(timeoutMs = 1000) {
   if (!healthUrl) return false;
@@ -125,9 +121,23 @@ async function main() {
         cwd: rootDir,
         env: cleanEnv,
         detached: detach,
-        stdio: detach ? ['ignore', daemonLogFd, daemonLogFd] : 'inherit',
+        stdio: [detach ? 'ignore' : 'inherit', detach ? daemonLogFd : 'inherit', detach ? daemonLogFd : 'inherit', 'ipc'],
       });
       if (daemonLogFd !== null) closeSync(daemonLogFd);
+      try {
+        const [message] = await Promise.race([
+          once(daemonChild, 'message', { signal: AbortSignal.timeout(8000) }),
+          once(daemonChild, 'exit').then(([code]) => { throw new Error('Daemon exited during startup (' + code + ')'); }),
+        ]);
+        const endpoint = new URL(message.url);
+        cleanEnv.TWENTYFOUR_PORT = endpoint.port;
+        healthUrl = 'http://' + probeHost + ':' + endpoint.port + '/api/health';
+      } catch (error) {
+        daemonChild.kill();
+        throw error;
+      } finally {
+        if (daemonChild.connected) daemonChild.disconnect();
+      }
       if (detach) {
         daemonChild.unref();
       }
@@ -136,7 +146,7 @@ async function main() {
         const ready = await waitForDaemonHealthy(8000);
         if (!ready) {
           console.error(`[24hours] Daemon did not become healthy at ${healthUrl} within 8s.`);
-          if (daemonChild && !detach) daemonChild.kill('SIGTERM');
+          if (daemonChild) daemonChild.kill('SIGTERM');
           process.exit(1);
         }
         console.log(`[24hours] Daemon ready at ${healthUrl}`);
@@ -164,6 +174,12 @@ async function main() {
     stdio: detach ? ['ignore', electronLogFd, electronLogFd] : 'inherit',
   });
   if (electronLogFd !== null) closeSync(electronLogFd);
+  try {
+    await once(electronChild, 'spawn');
+  } catch (error) {
+    shutdownOwnedChildren('SIGTERM');
+    throw error;
+  }
 
   if (detach) {
     electronChild.unref();
@@ -173,11 +189,11 @@ async function main() {
     return;
   }
 
+  // A UI restart only replaces Electron. The foreground daemon stays under the
+  // launcher's signal handlers until an explicit stop or Ctrl+C.
   electronChild.on('exit', (code) => {
-    if (daemonChild && !daemonChild.killed) {
-      daemonChild.kill('SIGTERM');
-    }
-    process.exit(code ?? 0);
+    process.exitCode = code ?? 0;
+    electronChild = null;
   });
 }
 

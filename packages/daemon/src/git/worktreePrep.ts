@@ -1,7 +1,5 @@
 import {
-  copyFileSync,
   existsSync,
-  linkSync,
   lstatSync,
   mkdirSync,
   opendirSync,
@@ -10,8 +8,8 @@ import {
   realpathSync,
   rmSync,
   statSync,
-  symlinkSync,
 } from 'node:fs';
+import { copyFile, link, lstat, mkdir, opendir, readlink, symlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import {
   DEFAULT_WORKTREE_SETUP_TIMEOUT_MS,
@@ -231,7 +229,7 @@ export async function cloneWorktreePathZeroCopy(
     });
     if (hardlinkRes.exitCode === 0) return;
     cleanupPartial();
-    runFallback(srcPath, destPath);
+    await runFallback(srcPath, destPath);
     return;
   }
 
@@ -241,64 +239,56 @@ export async function cloneWorktreePathZeroCopy(
     });
     if (cpRes.exitCode === 0) return;
     cleanupPartial();
-    runFallback(srcPath, destPath);
+    await runFallback(srcPath, destPath);
     return;
   }
 
-  runFallback(srcPath, destPath);
+  await runFallback(srcPath, destPath);
 }
 
-/**
- * Recursively hard-links a file or directory tree from `src` to `dst` using `lstatSync`
- * (never dereferencing symlinks). Relative symlinks (such as pnpm `node_modules/.pnpm`
- * links) are recreated verbatim; regular files prefer `linkSync` and fall back to
- * `copyFileSync` when crossing filesystems (`EXDEV`) or hitting hard-link limits (`EMLINK`).
- */
-export function recursiveHardLinkOrCopy(
-  src: string,
-  dst: string,
+/** Never dereference package-manager links. Bound outstanding file operations across the tree. */
+export async function recursiveHardLinkOrCopy(
+  src: string, dst: string,
   options: {
-    linkFn?: (existingPath: string, newPath: string) => void;
-    copyFn?: (srcPath: string, destPath: string) => void;
+    linkFn?: (existingPath: string, newPath: string) => void | Promise<void>;
+    copyFn?: (srcPath: string, destPath: string) => void | Promise<void>;
   } = {},
-): void {
-  const linkFile = options.linkFn ?? linkSync;
-  const copyFile = options.copyFn ?? copyFileSync;
-  const st = lstatSync(src);
-
-  if (st.isSymbolicLink()) {
-    const target = readlinkSync(src);
-    symlinkSync(target, dst);
-    return;
-  }
-
-  if (st.isDirectory()) {
-    mkdirSync(dst, { recursive: true });
-    const dir = opendirSync(src);
+): Promise<void> {
+  const file = async (source: string, target: string) => {
     try {
-      for (;;) {
-        const entry = dir.readSync();
-        if (!entry) break;
-        recursiveHardLinkOrCopy(join(src, entry.name), join(dst, entry.name), options);
-      }
-    } finally {
-      dir.closeSync();
+      await (options.linkFn ?? link)(source, target);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (!code || !HARDLINK_FALLBACK_ERRNO.has(code)) throw err;
+      await (options.copyFn ?? copyFile)(source, target);
     }
-    return;
-  }
-
-  if (st.isFile()) {
-    try {
-      linkFile(src, dst);
-    } catch (err: unknown) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code && HARDLINK_FALLBACK_ERRNO.has(code)) {
-        copyFile(src, dst);
-      } else {
-        throw err;
+  };
+  const batch: Promise<void>[] = [];
+  const flush = async () => {
+    const results = await Promise.allSettled(batch);
+    batch.length = 0;
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+  };
+  const visit = async (source: string, target: string): Promise<void> => {
+    const st = await lstat(source);
+    if (st.isSymbolicLink()) await symlink(await readlink(source), target);
+    else if (st.isFile()) await file(source, target);
+    else if (st.isDirectory()) {
+      await mkdir(target, { recursive: true });
+      for await (const entry of await opendir(source)) {
+        const from = join(source, entry.name);
+        const to = join(target, entry.name);
+        if (entry.isFile()) {
+          const job = file(from, to);
+          // Directory reads can yield before the batch fills. Observe early failures immediately.
+          void job.catch(() => undefined);
+          batch.push(job);
+          if (batch.length >= 16) await flush();
+        } else await visit(from, to);
       }
     }
-  }
+  };
+  try { await visit(src, dst); } finally { await flush(); }
 }
 
 const MAX_PASSIVE_MANIFEST_BYTES = 512 * 1024;

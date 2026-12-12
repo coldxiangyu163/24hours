@@ -196,9 +196,9 @@ export function WorkspaceCreatorForm({
   const [templateId, setTemplateId] = useState<string>(availableTemplates[0]?.id ?? 'squad-3pane');
   const [paneOverrides, setPaneOverrides] = useState<ReadonlyMap<string, PaneOverride>>(() => new Map());
   const [panesManuallyEdited, setPanesManuallyEdited] = useState(false);
-  const [worktreeEnabled, setWorktreeEnabled] = useState(true);
-  const [maxReviewRounds, setMaxReviewRounds] = useState<number>(DEFAULT_MAX_REVIEW_ROUNDS);
-  const [autoStartPanes, setAutoStartPanes] = useState(true);
+  const [worktreeChoice, setWorktreeEnabled] = useState<boolean>();
+  const [roundsChoice, setMaxReviewRounds] = useState<number>();
+  const [startChoice, setAutoStartPanes] = useState<boolean>();
   const [teamPickerOpen, setTeamPickerOpen] = useState(false);
   const changeTeamButtonRef = useRef<HTMLButtonElement>(null);
   const [customizeOpen, setCustomizeOpen] = useState(false);
@@ -397,6 +397,11 @@ export function WorkspaceCreatorForm({
   const trimmedRepoPath = repoPath.trim();
   const currentInspection =
     inspectedRepo && inspectedRepo.path === trimmedRepoPath ? inspectedRepo.result : null;
+  const defaults = currentInspection?.repoDefaults;
+  const worktreeEnabled = worktreeChoice ?? defaults?.worktreeEnabled ?? true;
+  const maxReviewRounds = roundsChoice ?? defaults?.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
+  const autoStartPanes = startChoice ?? (currentInspection?.repoConfigHasExecFields && !trustRepoConfig
+    ? false : defaults?.autoStartPanes ?? true);
   const repoInvalidMessage =
     currentInspection && !currentInspection.valid
       ? currentInspection.error ||
@@ -412,9 +417,9 @@ export function WorkspaceCreatorForm({
       currentInspection.repoConfigHasExecFields,
   );
   const hasCustomRepoPanes = Boolean(
-    hasUntrustedExecConfig && currentInspection?.repoConfigSummary?.hasCustomPaneCommands,
+    defaults?.panes?.length || (hasUntrustedExecConfig && currentInspection?.repoConfigSummary?.hasCustomPaneCommands),
   );
-  const useTrustedRepoPanes = hasCustomRepoPanes && trustRepoConfig && !panesManuallyEdited;
+  const useTrustedRepoPanes = hasCustomRepoPanes && (trustRepoConfig || !hasUntrustedExecConfig) && !panesManuallyEdited;
   const pausedRepoFields = currentInspection?.repoConfigSummary
     ? formatPausedRepoConfigFields(currentInspection.repoConfigSummary, locale)
     : [];
@@ -474,9 +479,10 @@ export function WorkspaceCreatorForm({
         inspection?.valid && inspection.hasRepoConfig && inspection.repoConfigHasExecFields,
       );
       const customRepoPanes = Boolean(
-        untrustedExec && inspection?.repoConfigSummary?.hasCustomPaneCommands,
+        inspection?.repoDefaults?.panes?.length || (untrustedExec && inspection?.repoConfigSummary?.hasCustomPaneCommands),
       );
-      const trustedRepoPanes = customRepoPanes && trustRepoConfig && !panesManuallyEdited;
+      const trustedRepoPanes = customRepoPanes && (trustRepoConfig || !untrustedExec) && !panesManuallyEdited;
+      const config = inspection?.repoDefaults;
 
       const resolvedVerifyCommands =
         adoptRecommendedVerify &&
@@ -489,6 +495,7 @@ export function WorkspaceCreatorForm({
       await createWorkspace({
         name: resolvedName,
         repoPath: submittedPath,
+        repoConfigRevision: inspection?.repoConfigRevision,
         defaultBranch: resolvedDefaultBranch,
         squadTemplateId: trustedRepoPanes ? undefined : selectedTemplate?.id,
         reviewMode: trustedRepoPanes ? undefined : selectedTemplate?.defaultReviewMode,
@@ -499,10 +506,10 @@ export function WorkspaceCreatorForm({
               const modelId = pane.adapterId === 'shell' ? '' : model?.trim();
               return modelId ? { ...pane, model: modelId } : pane;
             }),
-        worktreeEnabled,
-        maxReviewRounds: Math.max(1, Math.min(10, Number(maxReviewRounds) || 2)),
-        draftWaitMs: DEFAULT_DRAFT_WAIT_MS,
-        autoStartPanes,
+        worktreeEnabled: worktreeChoice ?? config?.worktreeEnabled ?? true,
+        maxReviewRounds: Math.max(1, Math.min(10, roundsChoice ?? config?.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS)),
+        draftWaitMs: config?.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS,
+        autoStartPanes: startChoice ?? (untrustedExec && !trustRepoConfig ? false : config?.autoStartPanes ?? true),
         ...(resolvedVerifyCommands ? { verifyCommands: resolvedVerifyCommands } : {}),
         trustRepoConfig: untrustedExec ? trustRepoConfig : undefined,
       });
@@ -739,6 +746,19 @@ export function WorkspaceCreatorForm({
           </div>
         )}
 
+          {currentInspection?.repoConfigPath && currentInspection.hasRepoConfig && (
+            <div className="break-words text-xs text-[var(--text-secondary)]">
+              <code>{currentInspection.repoConfigPath}</code>
+              {useTrustedRepoPanes && defaults?.panes && <p>{defaults.panes.map(p => p.name + ' (' + p.role + ')').join(' · ')}</p>}
+              {defaults && <p>{t('newWorkspace.effectiveConfig', {
+                team: t(useTrustedRepoPanes ? 'newWorkspace.fromRepo' : 'newWorkspace.fromForm'),
+                review: (useTrustedRepoPanes ? defaults.reviewMode : selectedTemplate?.defaultReviewMode) ?? 'single',
+                rounds: maxReviewRounds, wait: defaults.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS,
+                start: t(startChoice === undefined && defaults.autoStartPanes !== undefined && (!hasUntrustedExecConfig || trustRepoConfig)
+                  ? 'newWorkspace.fromRepo' : 'newWorkspace.fromForm'),
+              })}</p>}
+            </div>
+          )}
         {/* Untrusted .24hours/workspace.json confirmation */}
         {hasUntrustedExecConfig && (
           <div

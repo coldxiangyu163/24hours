@@ -21,6 +21,7 @@ import type {
   WorkspaceConfig,
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
+import { WorkspaceRecovery } from '../common/WorkspaceRecovery';
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import type { AppState } from '../../store/types';
@@ -324,10 +325,15 @@ function WorkspacePatrols({
     let triggeredRuns = 0;
     let errorRuns = 0;
     let wakeCount = 0;
+    let wakeAttempts = 0;
+    const delivered = new Set(handoffs.filter(h => h.deliveryStatus === 'delivered').map(h => h.id));
     for (const run of recentPatrolRuns) {
       const finished = Date.parse(run.finishedAt || run.startedAt);
       if (!(finished >= start && finished <= now)) continue;
-      if (run.triggeredHandoffId) wakeCount += 1;
+      if (run.triggeredHandoffId) {
+        wakeAttempts++;
+        if (delivered.has(run.triggeredHandoffId)) wakeCount++;
+      }
       const outcome = resolveRunOutcome(run);
       if (outcome === 'skipped') continue;
       evaluatedRuns += 1;
@@ -339,9 +345,10 @@ function WorkspacePatrols({
       triggeredRuns,
       errorRuns,
       wakeCount,
+      wakeAttempts,
       quietRatePct: evaluatedRuns > 0 ? Math.round((quietRuns / evaluatedRuns) * 1000) / 10 : null,
     };
-  }, [patrolStats24h, recentPatrolRuns]);
+  }, [patrolStats24h, recentPatrolRuns, handoffs]);
 
   const patrolById = useMemo(
     () => new Map(patrols.map((p) => [p.id, p])),
@@ -578,12 +585,17 @@ function WorkspacePatrols({
                       ? 'text-rose-600 dark:text-rose-400' : 'text-[var(--text-primary)]'}`}
                   >
                     {value}
+                  {key === 'wakes' && stats.wakeAttempts !== undefined && (
+                    <span className="ml-1 text-xs font-normal text-[var(--text-muted)]">{' '}{t('patrols.attempts', { count: stats.wakeAttempts })}</span>
+                  )}
                   </dd>
                 </div>
               ))}
             </dl>
           </section>
         )}
+
+        <WorkspaceRecovery key={activeWorkspace.id} workspaceId={activeWorkspace.id} quality />
 
         {/* Configured Patrols */}
         <section className="space-y-2.5">
@@ -638,9 +650,8 @@ function WorkspacePatrols({
               {patrols.map((patrol) => {
                 const outcomeDisplay = getCardOutcomeDisplay(patrol.lastOutcome, t);
                 const fullOutcomeMeta = getPatrolOutcomeMeta(patrol.lastOutcome, locale);
-                const targetPane = patrol.wakePaneOnTrigger
-                  ? panes.find((p) => p.id === patrol.targetPaneId) ?? panes.find((p) => p.role === 'advisor')
-                  : undefined;
+                const configuredTarget = patrol.targetPaneId ? panes.find((p) => p.id === patrol.targetPaneId) : panes.find((p) => p.role === 'advisor');
+                const targetPane = patrol.wakePaneOnTrigger ? configuredTarget : undefined;
                 const targetProbeText =
                   patrol.kind === 'git_status'
                     ? 'git status --porcelain'
@@ -731,6 +742,7 @@ function WorkspacePatrols({
                           {t('patrols.card.createsTask')}
                         </span>
                       )}
+                      {patrol.targetPaneId && !configuredTarget && <span className="text-amber-600 dark:text-amber-400">{t('patrols.targetMissing')}</span>}
                       {targetPane && (
                         <button
                           type="button"
