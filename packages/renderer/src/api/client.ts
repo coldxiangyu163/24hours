@@ -763,8 +763,8 @@ export class DaemonApiClient {
     return this.request<ListAlertsResponse>(API_ROUTES.alerts(workspaceId) + (beforeId ? '?beforeId=' + encodeURIComponent(beforeId) : ''));
   }
 
-  ackAllAlerts(workspaceId: string): Promise<ListAlertsResponse> {
-    return this.request<ListAlertsResponse>(API_ROUTES.alertsAckAll(workspaceId), { method: 'POST', body: '{}' });
+  ackAllAlerts(workspaceId: string, beforeId: string): Promise<ListAlertsResponse> {
+    return this.request<ListAlertsResponse>(API_ROUTES.alertsAckAll(workspaceId) + '?beforeId=' + encodeURIComponent(beforeId), { method: 'POST', body: '{}' });
   }
 
   ackAlert(workspaceId: string, alertId: string): Promise<AlertResponse> {

@@ -674,7 +674,8 @@ export const TaskCard = memo(function TaskCard({
   const showVerdictChip =
     !escalated && Boolean(verdictSummary) && (isReview || isReady || task.reviewRound > 0);
   const showReviewRoundFallback = !escalated && !showVerdictChip && task.reviewRound > 0;
-  const verifyFailed = Boolean(task.lastVerifyResult && !task.lastVerifyResult.passed);
+  const verifyFailed = Boolean(task.lastVerifyResult && !task.lastVerifyResult.passed &&
+    (!currentHeadSha || task.lastVerifyResult.headSha === currentHeadSha));
   const showVerifiedIcon = !verifyFailed && Boolean(task.verifiedSha && (!currentHeadSha || task.verifiedSha === currentHeadSha));
 
   const hasReviewOrVerdictChips = escalated || showVerdictChip || showReviewRoundFallback;
@@ -728,7 +729,7 @@ export const TaskCard = memo(function TaskCard({
     liveRuntimes.length > 0 ||
     hasReviewOrVerdictChips ||
     verifyFailed ||
-    showVerifiedIcon ||
+    Boolean(task.verifiedSha) ||
     visibleLabels.length > 0;
   const inlineAttachmentsInFooter = hasAttachments && !hasPrimarySignals && showActionFooter;
   const showSignalRow = hasPrimarySignals || (hasAttachments && !inlineAttachmentsInFooter);

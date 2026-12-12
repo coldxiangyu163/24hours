@@ -1992,7 +1992,10 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
       }),
     });
     await expect(checkPty(fixture('hello\r\n', 0))).resolves.toEqual('hello');
-    for (const [text, code] of [['echo hello', 0], ['hello', 1], ['', 1]] as const) {
+    for (const output of ['$ hello\r\n', '# hello\n', '\x1b]0;C:\\Windows\x07\x1b[?25lhello\x1b[0m', '\x1b]0;title\x1b\\\x1b[2Khello']) {
+      await expect(checkPty(fixture(output, 0))).resolves.toBe('hello');
+    }
+    for (const [text, code] of [['echo hello', 0], ['$ echo hello', 0], ['\x1b]0;hello\x07', 0], ['hello', 1], ['', 1]] as const) {
       await expect(checkPty(fixture(text, code))).rejects.toThrow('PTY exit');
     }
     await expect(checkPty(fixture('hello'), 1)).rejects.toThrow('timed out');

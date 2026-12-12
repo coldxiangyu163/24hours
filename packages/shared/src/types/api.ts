@@ -418,6 +418,8 @@ export interface WorkspaceTaskSummary {
 export interface WorkspaceRuntimeSummary {
   runningPaneCount: number;
   unackedAlertCount?: number;
+  /** Inclusive upper bound for a bulk acknowledgement before the alert page loads. */
+  latestUnackedAlertId?: string;
   openTaskCount: number;
   enabledPatrolCount: number;
   readyTaskCount?: number;

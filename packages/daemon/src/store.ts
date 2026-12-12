@@ -769,13 +769,14 @@ export class DaemonStore {
     return patrolsAlertsWebhooks.listAlerts(this.ctx, workspaceId, opts);
   }
 
-  listAlertCounts(): Map<string, number> {
-    const rows = this.stmt('SELECT workspace_id, COUNT(*) AS n FROM alerts WHERE acknowledged = 0 GROUP BY workspace_id').all();
-    return new Map(rows.map(row => [String(row.workspace_id), Number(row.n)]));
+  listAlertCounts(): Map<string, { count: number; latestId: string }> {
+    // SQLite takes the bare id from the row producing the unique MAX(rowid).
+    const rows = this.stmt('SELECT workspace_id, COUNT(*) AS n, id, MAX(rowid) FROM alerts WHERE acknowledged = 0 GROUP BY workspace_id').all();
+    return new Map(rows.map(row => [String(row.workspace_id), { count: Number(row.n), latestId: String(row.id) }]));
   }
 
-  acknowledgeAllAlerts(workspaceId: string): Alert[] {
-    return patrolsAlertsWebhooks.acknowledgeAllAlerts(this.ctx, workspaceId);
+  acknowledgeAllAlerts(workspaceId: string, beforeId: string): Alert[] {
+    return patrolsAlertsWebhooks.acknowledgeAllAlerts(this.ctx, workspaceId, beforeId);
   }
 
   countUnacknowledgedAlerts(workspaceId: string): number {

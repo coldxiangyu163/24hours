@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'rea
 import { Bell, Check, CheckCheck, ExternalLink, Radar, X } from 'lucide-react';
 import type { Alert, AlertSeverity, Task } from '@24hours/shared';
 import { apiClient } from '../../api/client';
-import { hydrateBackgroundWorkspaceAlerts } from '../../store/syncRuntime';
+import { hydrateBackgroundWorkspaceAlerts, syncState } from '../../store/syncRuntime';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { WorkspaceRecovery } from '../common/WorkspaceRecovery';
 import {
@@ -192,7 +192,8 @@ function AlertsPopoverContent({
     for (const w of workspaces) for (const alert of history[w.id] ?? []) {
       if (!seen.has(alert.id)) {
         seen.add(alert.id);
-        raw.push(!alert.acknowledged && workspaceSummaries[w.id]?.unackedAlertCount === 0 ? { ...alert, acknowledged: true } : alert);
+          const acknowledged = syncState.recentAlertAcks.has(alert.id) || workspaceSummaries[w.id]?.unackedAlertCount === 0;
+          raw.push(!alert.acknowledged && acknowledged ? { ...alert, acknowledged: true } : alert);
       }
     }
     // Surface unread alerts ahead of acknowledged ones while preserving newest-first order within each group.

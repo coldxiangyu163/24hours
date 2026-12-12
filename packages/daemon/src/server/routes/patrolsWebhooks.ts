@@ -341,7 +341,9 @@ export async function handleWorkspacePatrolsAlertsRoutes(
       return true;
     }
     if (parts.length === 5 && parts[4] === 'ack-all' && method === 'POST') {
-      const alerts = ctx.store.acknowledgeAllAlerts(workspaceId);
+      // Callers without a cached page (CLI) use the boundary at request entry, before awaiting the body.
+      const beforeId = url.searchParams.get('beforeId') ?? ctx.store.listAlerts(workspaceId, { limit: 1 })[0]?.id;
+      const alerts = beforeId ? ctx.store.acknowledgeAllAlerts(workspaceId, beforeId) : [];
       for (const alert of alerts) ctx.wsHub.broadcastAlertUpdated(workspaceId, alert);
       sendJson(res, 200, { alerts, acknowledgedCount: alerts.length }, corsHeaders);
       return true;

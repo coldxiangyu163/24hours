@@ -182,6 +182,8 @@ export async function handleWorkspaceTasksRoutes(
         return true;
       }
       const patch = validated.data;
+      // Read Git before the write so a slow lookup cannot publish an older row after a newer PATCH.
+      if (!externalPr) await ctx.gitManager.populateTaskHeads(workspace.repoPath, [task]);
       const latestTask = ctx.store.getTask(taskId);
       const currentExternalPr = latestTask && getTaskExternalPr(latestTask);
       if (patch.metadata && 'externalPr' in patch.metadata) {
@@ -204,6 +206,9 @@ export async function handleWorkspaceTasksRoutes(
         return true;
       }
       const { task: updated, acknowledgedAlerts } = result;
+      if (task.currentHeadSha && updated.branchName === task.branchName && updated.worktreePath === task.worktreePath) {
+        updated.currentHeadSha = task.currentHeadSha;
+      }
       for (const alert of acknowledgedAlerts) ctx.wsHub.broadcastAlertUpdated(workspaceId, alert);
       if (updated.status === 'done' || updated.archived) {
         ctx.ptyManager.clearActiveTaskForTaskId(workspaceId, taskId);

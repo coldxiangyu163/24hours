@@ -204,8 +204,11 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
     expect(excludeContent).toContain('.custom-worktrees/');
     expect(git(repoDir, ['status', '--porcelain'])).toBe('');
 
-    // The stopped pane has no active task. Only the queue head may seed startup.
+    // The queued worktree determines startup cwd without claiming the pending task.
     expect(daemon.ptyManager.getPaneState(devPane).activeTaskId).toBeUndefined();
+    const env = daemon.ptyManager.buildPaneEnvForTest(devPane);
+    expect(env[HOOK_ENV_VARS.TASK_ID]).toBeUndefined();
+    expect(env[HOOK_ENV_VARS.BRANCH_NAME]).toBeUndefined();
     const startedState = daemon.ptyManager.startPane(ws.id, devPane.id);
     expect(resolve(startedState.cwd)).toBe(resolve(wtPath));
     await waitFor(() => events, (evs) => evs.some((e) => e.type === 'pty:status' &&
@@ -374,6 +377,8 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
     try {
       await new Promise(resolve => setImmediate(resolve));
       expect(store.listHandoffs(ws.id)).toEqual([]);
+      expect(store.getTask(task.id)?.worktreePath).toBeUndefined();
+      expect(store.getTask(task.id)?.branchName).toBeUndefined();
     } finally { release.resolve(); }
     const [one, two] = await Promise.all([first, second]);
     expect(calls).toBe(1);
@@ -404,6 +409,10 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
     const [a, b] = tasks;
     for (const task of tasks) await send(task.id, 'pwd -P > ' + join(dataDir, task.id) + '; echo "$TWENTYFOUR_TASK_ID" >> ' + join(dataDir, task.id));
     expect(manager.getPaneState(pane).activeTaskId).toBeUndefined();
+    manager.setActiveTask(pane.id, b.id, { branchName: store.getTask(b.id)!.branchName! });
+    const env = manager.buildPaneEnvForTest(pane);
+    expect(env[HOOK_ENV_VARS.TASK_ID]).toBe(b.id);
+    expect(env[HOOK_ENV_VARS.BRANCH_NAME]).toBe(store.getTask(b.id)!.branchName);
     const started = manager.startPane(ws.id, pane.id);
     expect(started.cwd).toBe(store.getTask(a.id)!.worktreePath);
     for (const task of tasks) {
@@ -877,6 +886,7 @@ describe('Wave 1 Review & Escalation honesty + no-Advisor self-loop elimination'
     const devPane = ws.panes.find((p) => p.role === 'dev')!;
     const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
     const task = daemon.store.createTask(ws.id, { title: 'Ask advisor early' })!;
+    daemon.store.updateTask(ws.id, task.id, { reviewedSha: git(repoDir, ['rev-parse', 'HEAD']) });
 
     const res = await fetch(`${daemon.url}${API_ROUTES.taskHandoff(ws.id, task.id)}`, {
       method: 'POST',
@@ -891,6 +901,7 @@ describe('Wave 1 Review & Escalation honesty + no-Advisor self-loop elimination'
     expect(res.status).toBe(200);
     const data = (await res.json()) as CreateHandoffResponse;
     expect(data.escalated).toBe(true);
+    expect(daemon.store.getTask(task.id)?.reviewedSha).toBeUndefined();
     expect(data.handoff.toPaneId).toBe(advisorPane.id);
     expect(data.handoff.message.toLowerCase()).not.toContain('exceeded max review rounds');
 
@@ -967,6 +978,7 @@ describe('Wave 1 Review & Escalation honesty + no-Advisor self-loop elimination'
       kind: 'review_feedback',
       message: 'Round 1 feedback',
     });
+    daemon.store.updateTask(ws.id, task2.id, { reviewedSha: git(repoDir, ['rev-parse', 'HEAD']) });
     const r2 = await daemon.orchestrator.handoffTask(ws.id, task2.id, {
       fromPaneId: reviewPane.id,
       toPaneId: devPane.id,
@@ -974,6 +986,7 @@ describe('Wave 1 Review & Escalation honesty + no-Advisor self-loop elimination'
       message: 'Round 2 feedback hitting cap',
     });
     expect(r2.escalated).toBe(true);
+    expect(r2.task.reviewedSha).toBeUndefined();
     expect(r2.handoff.escalatedToAdvisor).toBe(true);
     expect(r2.handoff.deliveryStatus).toBe('failed');
     expect(r2.handoff.deliveryError?.toLowerCase()).toContain('no advisor');

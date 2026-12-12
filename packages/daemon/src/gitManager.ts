@@ -577,6 +577,8 @@ export class GitManager {
       );
     }
 
+    await this.prepareNewWorktree(workspace, { ...task, branchName, worktreePath }, worktreePath);
+
     const updated =
       this.store.updateTask(
         workspace.id,
@@ -584,8 +586,6 @@ export class GitManager {
         { branchName, worktreePath },
         'daemon',
       ) ?? task;
-
-    await this.prepareNewWorktree(workspace, updated, worktreePath);
 
     this.callbacks.onBoardUpdated?.(workspace.id, 'task_updated', updated);
     return { task: updated, worktreePath, branchName };
@@ -619,7 +619,7 @@ export class GitManager {
 
   async populateTaskHeads(repoPath: string, tasks: Task[]): Promise<void> {
     const relevant = tasks.filter((task) => !task.archived && task.status !== 'done' &&
-      (task.branchName || task.worktreePath) && (task.verifiedSha || task.reviewVerdicts?.length));
+      (task.branchName || task.worktreePath) && (task.verifiedSha || task.lastVerifyResult || task.reviewedSha || task.lastReviewVerdict || task.reviewVerdicts?.length));
     if (!relevant.length) return;
     const refs = new Map<string, string>();
     const paths = new Map<string, string>();
@@ -1742,7 +1742,6 @@ export class GitManager {
       throw new DaemonHttpError(409, 'TARGET_CHANGED', 'Target checkout changed. Local changes were preserved. Refresh the preview.');
     }
     checkPolicy();
-    this.store.saveOperation('merge:' + task.id, completed);
     // read-tree can silently overwrite ignored files. Check additions against the disk, not status.
     // Publish only to the pinned ref, using Git's expected-old-value lock.
     try {
@@ -1757,6 +1756,9 @@ export class GitManager {
       const [liveBranch, liveTarget] = await Promise.all([this.getCurrentBranch(repoPath), this.getHeadSha(repoPath, targetRef)]);
       if (liveBranch !== targetBranch || liveTarget !== targetBefore) throw new Error('Target checkout changed. Refresh the preview.');
       checkPolicy();
+      // Journal the checked-out path while symlink parents are still available for recovery.
+      if (completed.cleanupRequested) completed.worktreePath = realpathOrResolve(worktreePath);
+      this.store.saveOperation('merge:' + task.id, completed);
       const update = await this.git(repoPath, ['read-tree', '-m', '-u', targetBefore, mergedSha]);
       if (update.exitCode !== 0) throw new Error(update.stderr.trim() || update.stdout.trim());
       if (await this.getCurrentBranch(repoPath) !== targetBranch) throw new Error('Checked-out branch changed.');
@@ -1836,7 +1838,8 @@ export class GitManager {
     }
     if (saved.cleanupRequested && !result.worktreeCleaned && !existsSync(worktreePath)) {
       const registered = await this.listRegisteredWorktrees(repoPath);
-      if (registered.some(w => w.path === worktreePath)) {
+      const expected = realpathOrResolve(worktreePath);
+      if (registered.some(w => w.path === expected)) {
         throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'Registered worktree unavailable. Restore ' + worktreePath);
       }
       result.worktreeCleaned = true;

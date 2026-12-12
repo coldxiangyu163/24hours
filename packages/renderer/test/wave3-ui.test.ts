@@ -336,7 +336,11 @@ describe('Record Verdict routing & Pull-from-pane extraction', () => {
     ]);
     expect(changes.detectedDecision).toBe('changes_requested');
     expect(changes.summary).toContain('Missing null guard');
-    for (const text of ['暂不能通过', 'Not approved', 'build complete', 'APPROVED / CHANGES_REQUESTED', '通过\n要求修改']) {
+    for (const text of [
+      '暂不能通过', 'Not approved', 'build complete', 'APPROVED / CHANGES_REQUESTED', '通过\n要求修改',
+      'Approve this PR?', 'Approve this command?', 'Approved for merge?', '批准 这个改动吗？', '通过 12 个测试',
+      'Approved if CI passes', 'APPROVED\nActually I can’t approve this', 'APPROVED\nI don’t approve',
+    ]) {
       expect(extractReviewVerdictFromLines(text.split('\n'))).toEqual({ summary: text });
     }
     expect(extractReviewVerdictFromLines(['结论：通过']).detectedDecision).toBe('approved');

@@ -12,6 +12,7 @@ import {
   patchWarmWorkspaceSnapshot,
   recordWorkspaceDeletion,
   recordTaskChange,
+  retainTaskHead,
   recordAlertMutation,
   removeWorkspace,
   removeWorkspaceSummaryTask,
@@ -263,12 +264,14 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
 
       case 'board:updated': {
         if (syncState.workspaceDeletedSeq.has(event.workspaceId)) return;
+        let receivedTask = event.task;
           if (event.reason === 'task_deleted' && event.taskId) recordTaskChange(event.workspaceId, event.taskId, null);
           else if (event.task) {
             const tasks = isForDisplay ? get().tasks : get().warmWorkspaceSnapshots[event.workspaceId]?.tasks;
             const previous = tasks?.find(t => t.id === event.task!.id);
             if (previous && previous.updatedAt > event.task.updatedAt) return;
-            recordTaskChange(event.workspaceId, event.task.id, event.task);
+          receivedTask = retainTaskHead(previous, event.task);
+          recordTaskChange(event.workspaceId, receivedTask.id, receivedTask);
           }
         if (!isForDisplay) {
           const refreshingSwitchingTarget = switching && event.workspaceId === activeWorkspaceId;
@@ -349,8 +352,8 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
                 void get().refreshWorkspaceSummaries();
               }
             }
-          } else if (event.task) {
-            const updated = event.task;
+          } else if (receivedTask) {
+            const updated = receivedTask;
             let taskMap = syncState.trackedWorkspaceTasks.get(event.workspaceId);
             if (!taskMap) {
               taskMap = new Map();
@@ -498,8 +501,8 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
                 : {}),
             };
           });
-        } else if (event.task) {
-          const updated = event.task;
+        } else if (receivedTask) {
+          const updated = receivedTask;
           const prevTask = get().tasks.find((t) => t.id === updated.id);
           let taskMap = syncState.trackedWorkspaceTasks.get(event.workspaceId);
           if (!taskMap) {
@@ -573,6 +576,7 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
                 (entry) => ({
                   ...entry,
                   ...upsertHandoffState(entry, event.handoff, { serverTotal: event.total }),
+                  patrolStats24h: latestPatrolStats(entry.patrolStats24h, event.patrolStats24h),
                 }),
               ),
             }));
@@ -580,7 +584,10 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
           return;
         }
         const h = event.handoff;
-        set((state) => upsertHandoffState(state, h, { serverTotal: event.total }));
+        set((state) => ({
+          ...upsertHandoffState(state, h, { serverTotal: event.total }),
+          patrolStats24h: latestPatrolStats(state.patrolStats24h, event.patrolStats24h),
+        }));
         break;
       }
 
@@ -751,7 +758,7 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
       case 'alert:updated': {
         if (syncState.workspaceDeletedSeq.has(event.workspaceId)) return;
         const updatedAlert = event.alert;
-          recordAlertMutation(updatedAlert);
+          if (!recordAlertMutation(updatedAlert)) break;
         if (!isForDisplay && switching && event.workspaceId === activeWorkspaceId) {
           void get().refreshActiveWorkspace();
         }

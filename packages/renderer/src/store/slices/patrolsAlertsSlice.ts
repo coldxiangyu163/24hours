@@ -207,7 +207,7 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
     try {
       const { alert } = await apiClient.ackAlert(wid, alertId);
       if (syncState.workspaceDeletedSeq.has(wid)) return;
-      recordAlertMutation(alert);
+      if (!recordAlertMutation(alert)) return;
       set((state) => {
         const nextSummaries = state.workspaceSummaries[wid]
           ? {
@@ -250,10 +250,14 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
     for (const [id, summary] of Object.entries(state.workspaceSummaries)) if (summary.unackedAlertCount) targets.add(id);
     await Promise.all([...targets].map(async wid => {
       try {
-        const result = await apiClient.ackAllAlerts(wid);
+        const summary = state.workspaceSummaries[wid];
+        const beforeId = (wid === currentWid ? state.alerts : summary?.alerts)?.[0]?.id ?? summary?.latestUnackedAlertId;
+        if (!beforeId) return;
+        const result = await apiClient.ackAllAlerts(wid, beforeId);
         if (syncState.workspaceDeletedSeq.has(wid)) return;
         const changed = new Map(result.alerts.map(a => [a.id, a]));
-        for (const alert of result.alerts) recordAlertMutation(alert);
+        let newlyAcknowledged = 0;
+        for (const alert of result.alerts) if (recordAlertMutation(alert)) newlyAcknowledged++;
         const merge = (alerts: Alert[]) => alerts.map(a => changed.get(a.id) ?? a);
         set(s => {
           const summary = s.workspaceSummaries[wid];
@@ -263,7 +267,7 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
           return {
             ...(current ? { alerts } : {}),
             ...(summary ? { workspaceSummaries: { ...s.workspaceSummaries, [wid]: { ...summary, alerts,
-              unackedAlertCount: Math.max(remaining, (summary.unackedAlertCount ?? 0) - changed.size),
+              unackedAlertCount: Math.max(remaining, (summary.unackedAlertCount ?? 0) - newlyAcknowledged),
             } } } : {}),
             warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(s.warmWorkspaceSnapshots, wid,
               entry => ({ ...entry, alerts: merge(entry.alerts) })),

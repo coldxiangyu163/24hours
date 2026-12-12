@@ -39,6 +39,8 @@ import {
   type DeliveryFallbackRetryInfo,
   type DeliveryUnacknowledgedInfo,
 } from '../src/ptyManager.js';
+import { interactiveShell, shellAlignmentCommand } from '../src/pty/platformHelpers.js';
+import { ShellDraft } from '../src/pty/automatedDelivery.js';
 
 const handles: DaemonServerHandle[] = [];
 const sockets: WebSocket[] = [];
@@ -186,6 +188,58 @@ function createMockPtyFixture(options?: {
     },
   };
 }
+
+describe('Interactive shell dispatch', () => {
+  it('distinguishes interactive shells from command runners and uses their directory syntax', () => {
+    for (const [command, kind, syntax] of [
+      ['C:\\Windows\\powershell.exe', 'powershell', 'Set-Location -LiteralPath'], ['pwsh', 'powershell', '$env:TASK'],
+      ['/usr/bin/fish', 'fish', 'set -gx TASK'], ['/bin/zsh', 'posix', 'export TASK='], ['cmd.exe', 'cmd', 'cd /d'],
+    ] as const) {
+      expect(interactiveShell(command, [])).toBe(kind);
+      const cmd = shellAlignmentCommand(kind, 'path with space', [['TASK', 't']], '12345678-1234');
+      expect(cmd).toContain(syntax);
+      expect(cmd).not.toContain('12345678-1234');
+    }
+    for (const flag of ['-c', '-lc', 'script.sh']) expect(interactiveShell('bash', [flag, 'pwd'])).toBeUndefined();
+    expect(interactiveShell('pwsh.exe', ['-Command', 'pwd'])).toBeUndefined();
+    expect(interactiveShell('cmd.exe', ['/d', '/c', 'dir'])).toBeUndefined();
+  });
+
+  it('distinguishes an erased line from a remaining manual draft', () => {
+    for (const input of ['\x7f', 'ab\b\x7f', 'ab\x15', 'a\x01\x04', '\x04']) {
+      const draft = new ShellDraft();
+      draft.feed(input);
+      expect(draft.active).toBe(false);
+    }
+    const draft = new ShellDraft();
+    draft.feed('ab\x7f\x04');
+    expect(draft.active).toBe(true);
+  });
+
+  it.each([false, true])('cancels an in-flight alignment or verifies cwd again after input (confirmed %s)', async (confirmed) => {
+    vi.useFakeTimers();
+    const f = createMockPtyFixture({ adapterId: 'shell' });
+    try {
+      const worktreePath = initTempGitRepo();
+      const task = f.store.createTask(f.workspace.id, { title: 'Delivery' })!;
+      f.store.updateTask(f.workspace.id, task.id, { worktreePath });
+      f.session.interactiveShell = 'posix';
+      const statuses: string[] = [];
+      f.ptyManager.sendAutomatedMessage({ workspaceId: f.workspace.id, paneId: f.pane.id,
+        handoffId: 'align', taskId: task.id, text: 'payload', respectDraftShield: true,
+        taskContext: { worktreePath, align: true, shellText: 'payload' }, onUpdate: u => statuses.push(u.deliveryStatus),
+      });
+      const marker = f.session.alignment!.marker;
+      if (confirmed) f.emitOutput(marker);
+      f.ptyManager.writeInput(f.pane.id, 'cd /tmp\r');
+      f.emitOutput(marker);
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(f.writes.join('')).not.toContain('payload');
+      if (confirmed) expect(f.session.alignment?.marker).toBeTruthy();
+      else expect(statuses.at(-1)).toBe('cancelled');
+    } finally { f.close(); vi.useRealTimers(); }
+  });
+});
 
 describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent-drop self-healing', () => {
   it('splits large/multiline payloads into byte-bounded chunks without tearing bracketed paste markers, CRLF, or UTF-8/emoji', () => {

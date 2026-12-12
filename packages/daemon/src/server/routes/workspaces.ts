@@ -98,7 +98,8 @@ export async function handleWorkspaceCollectionRoutes(
           if (p.enabled) enabledPatrolCount += 1;
         }
         summaries[ws.id] = {
-          unackedAlertCount: alertCounts.get(ws.id) ?? 0,
+          unackedAlertCount: alertCounts.get(ws.id)?.count ?? 0,
+          latestUnackedAlertId: alertCounts.get(ws.id)?.latestId,
           runningPaneCount,
           openTaskCount,
           enabledPatrolCount,

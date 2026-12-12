@@ -622,9 +622,11 @@ export function listAlerts(
   return rows.map((row) => mapAlert(row));
 }
 
-export function acknowledgeAllAlerts(ctx: StoreContext, workspaceId: string): Alert[] {
+export function acknowledgeAllAlerts(ctx: StoreContext, workspaceId: string, beforeId: string): Alert[] {
   const rows = ctx.stmt(`UPDATE alerts SET acknowledged = 1, acknowledged_at = ?
-    WHERE workspace_id = ? AND acknowledged = 0 RETURNING *`).all(new Date().toISOString(), workspaceId) as Row[];
+    WHERE workspace_id = ? AND acknowledged = 0
+      AND rowid <= (SELECT rowid FROM alerts WHERE workspace_id = ? AND id = ?)
+    RETURNING *`).all(new Date().toISOString(), workspaceId, workspaceId, beforeId) as Row[];
   const paneIds = new Set<string>();
   const alerts = rows.map(row => {
     const alert = mapAlert(row);

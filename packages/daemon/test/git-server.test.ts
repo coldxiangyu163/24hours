@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -770,12 +771,33 @@ describe('Pinned merges and recovery', () => {
     } finally { db.close(); }
   });
 
+  it('keeps a missing registered checkout pending through a symlinked workspace', async () => {
+    const real = initTempGitRepo();
+    const repoPath = join(makeTempDir('24h-alias-'), 'repo');
+    symlinkSync(real, repoPath, 'junction');
+    const db = openDaemonDatabase(':memory:');
+    try {
+      const store = new DaemonStore(db);
+      const ws = store.createWorkspace({ name: 'Alias', repoPath });
+      const manager = new GitManager(store, { onBeforeWorktreeCleanup: () => ({ safeToRemove: false }) });
+      const { task, worktreePath } = await manager.ensureTaskWorktree(ws, store.createTask(ws.id, { title: 'Alias' })!);
+      git(worktreePath, ['commit', '--allow-empty', '-m', 'source']);
+      db.db.exec("CREATE TEMP TRIGGER fail_merge BEFORE UPDATE ON tasks WHEN NEW.status='done' BEGIN SELECT RAISE(ABORT,'write failed'); END");
+      await expect(manager.mergeTask(ws, task, { strategy: 'ff-only', cleanupWorktree: true,
+        expectedHeadSha: git(worktreePath, ['rev-parse', 'HEAD']), confirmHumanApproval: true })).rejects.toThrow('write failed');
+      renameSync(worktreePath, worktreePath + '-offline');
+      await expect(new GitManager(store).getMergePreview(ws, task)).rejects.toThrow('Registered worktree unavailable');
+      expect(store.getTask(task.id)?.status).not.toBe('done');
+    } finally { db.close(); }
+  });
+
   it('preserves ignored files during publication and protects newly referenced checkout paths', async () => {
     const { repo, path, db, store, manager, ws, task, req } = await setup();
     try {
       writeFileSync(join(repo, '.git', 'info', 'exclude'), '.24hours/\na\n');
       writeFileSync(join(repo, 'a'), 'ignored');
       await expect(manager.mergeTask(ws, task, req)).rejects.toThrow(/preserved/);
+      expect(store.loadOperation('merge:' + task.id)).toBeUndefined();
       expect(readFileSync(join(repo, 'a'), 'utf8')).toBe('ignored');
       rmSync(join(repo, 'a'));
       store.createWorkspace({ name: 'Uses path', repoPath: path });

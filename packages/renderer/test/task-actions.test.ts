@@ -726,6 +726,25 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(query('alerts-count')).toBeNull();
   });
 
+  it('marks a paged alert read immediately while another older item remains unread', async () => {
+    const old: Alert = { id: 'old', workspaceId: source.id, kind: 'review_escalated', severity: 'warning',
+      title: 'Paged', message: '', acknowledged: false, createdAt: '2025-01-01T00:00:00Z' };
+    const alerts = Array.from({ length: 100 }, (_, i) => ({ ...old, id: 'read-' + i, acknowledged: true, createdAt: timestamp }));
+    await act(() => useAppStore.setState({ alerts, workspaceSummaries: { [source.id]: {
+      runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0, alerts, unackedAlertCount: 2,
+    } } }));
+    vi.spyOn(apiClient, 'listAlerts').mockImplementation(async wid => ({
+      alerts: wid === source.id ? [old, { ...old, id: 'other' }] : [],
+    }));
+    vi.spyOn(apiClient, 'ackAlert').mockResolvedValue({ alert: { ...old, acknowledged: true } });
+    await click('alerts-button');
+    await act(() => Array.from(byId('alerts-popover').querySelectorAll('button')).find(b => b.textContent?.includes(source.name))!.click());
+    await act(() => byId('alert-item-old').querySelector('button')!.click());
+    expect(byId('alert-item-old').dataset.acknowledged).toBe('true');
+    expect(byId('alert-item-other').dataset.acknowledged).toBe('false');
+    expect(byId('alerts-count').textContent).toBe('1');
+  });
+
   it.each(['inbox', 'patrol', 'review'] as const)('holds the %s handoff across repeated card clicks, board remounts and drawer entry until every recipient settles', async (entry) => {
     const workspace = makeWorkspace(source.id, true);
     const advisor = workspace.panes[0]!;
@@ -897,6 +916,20 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     const r2PendingChip = byId('task-card-verdicts');
     expect(r2PendingChip.textContent).toBe('0/2 pending');
     expect(r2PendingChip.className).not.toContain('emerald');
+    const changed = { ...r1ApprovedInR2Task, branchName: 'task/1', currentHeadSha: 'sha222',
+      lastReviewVerdict: r1ApprovedInR2Task.reviewVerdicts![0] };
+    await act(() => useAppStore.setState({ tasks: [changed], handoffs: [] }));
+    const patch = { ...changed, priority: 'urgent' as const, currentHeadSha: undefined };
+    vi.spyOn(apiClient, 'updateTask').mockResolvedValue({ task: patch });
+    await act(async () => { await useAppStore.getState().updateTask(changed.id, { priority: 'urgent' }); });
+    await act(() => useAppStore.getState().handleWsEvent({ type: 'board:updated', workspaceId: source.id,
+      reason: 'task_updated', task: patch, ts: timestamp }));
+    expect(byId('task-card-verdicts').textContent).toBe('0/2 pending');
+    expect(container.textContent).toContain('Previously verified at sha111');
+
+    const historyOnly = { ...makeTask('history-only', source.id, 'review'), verifiedSha: 'sha111', currentHeadSha: 'sha222' };
+    await act(() => useAppStore.setState({ tasks: [historyOnly] }));
+    expect(byId('task-card-history-only').textContent).toContain('Previously verified at sha111');
   });
 
   it('defaults MergeGateCard cleanupWorktree switch to true and respects manual toggle off', async () => {

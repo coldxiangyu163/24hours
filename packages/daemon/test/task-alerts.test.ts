@@ -690,12 +690,83 @@ describe('human external PR actions', () => {
   });
 });
 
+it('returns and broadcasts the live Git head on a priority-only patch', async () => {
+  const f = await fixture('single');
+  const repo = f.workspace.repoPath;
+  const verifiedSha = initRepo(repo);
+  const task = f.task('review');
+  f.daemon.store.updateTask(f.workspace.id, task.id, { branchName: 'main', verifiedSha });
+  git(repo, ['commit', '--allow-empty', '-m', 'advance']);
+  const currentHeadSha = git(repo, ['rev-parse', 'HEAD']);
+  expect(await f.patch(task, { priority: 'urgent' })).toMatchObject({ verifiedSha, currentHeadSha });
+  await f.ws.flush();
+  expect(f.ws.events).toContainEqual(expect.objectContaining({ type: 'board:updated',
+    task: expect.objectContaining({ id: task.id, verifiedSha, currentHeadSha, priority: 'urgent' }),
+  }));
+});
+
+it('omits a missing compact verdict and keeps an actual decision', async () => {
+  const f = await fixture('single');
+  const task = f.task('review');
+  const compact = async () => {
+    const response = await fetch(f.daemon.url + API_ROUTES.tasks(f.workspace.id) + '?compact=true');
+    return (await response.json() as { tasks: Task[] }).tasks[0];
+  };
+  expect(await compact()).not.toHaveProperty('lastReviewVerdict');
+  await f.review(task, f.reviewA, 'approved');
+  expect((await compact())?.lastReviewVerdict).toEqual({ decision: 'approved' });
+});
+
 describe('external PR patrol reconciliation', () => {
   const radar = getPatrolStarterPreset('github-new-prs-radar')!;
   const externalPr = (number: number, repo = 'Owner/Repo') => ({
     externalPr: { repo, number, url: `https://github.com/${repo}/pull/${number}`, headSha: 'abc1234' },
   });
   const shellSuccess = { ...success(), combinedTail: '', timedOut: false, durationMs: 1 };
+
+  it('broadcasts a confirmed patrol wake after the human draft expires', async () => {
+    const { daemon, workspace, advisor, ws } = await fixture('single');
+    const { store, ptyManager } = daemon;
+    store.updateWorkspace(workspace.id, { draftWaitMs: 300 });
+    store.updatePane(workspace.id, advisor.id, { command: process.execPath, args: ['-e', 'process.stdin.resume()'] });
+    const rule = store.createPatrol(workspace.id, { ...radar, kind: 'command', command: 'echo change',
+      targetPaneId: advisor.id, createTaskOnTrigger: false, wakePaneOnTrigger: true })!;
+    vi.spyOn(execUtil, 'runShellCommand').mockResolvedValue({ ...shellSuccess, stdout: 'change' });
+    ptyManager.startPane(workspace.id, advisor.id);
+    ptyManager.writeInput(advisor.id, 'typing');
+    const run = await daemon.patrolEngine.runPatrol(workspace.id, rule.id);
+    expect(store.getPatrolStats24h(workspace.id)).toMatchObject({ wakeAttempts: 1, wakeCount: 0 });
+    await vi.waitFor(() => expect(ws.events).toContainEqual(expect.objectContaining({
+      type: 'handoff:created', handoff: expect.objectContaining({ id: run.triggeredHandoffId, deliveryStatus: 'delivered' }),
+      patrolStats24h: expect.objectContaining({ wakeAttempts: 1, wakeCount: 1 }),
+    })), { timeout: 3000 });
+  });
+
+  it('stops after disabling during PR reconciliation but permits an explicit disabled run', async () => {
+    const { daemon, workspace, task, send } = await fixture('single');
+    task('review', externalPr(12));
+    const patrol = daemon.store.createPatrol(workspace.id, { ...radar, enabled: true, createTaskOnTrigger: true, wakePaneOnTrigger: true })!;
+    vi.spyOn(execUtil, 'runShellCommand').mockResolvedValue({ ...shellSuccess, stdout: '#14 @abc1234 New PR' });
+    vi.spyOn(execUtil, 'execFileCapture').mockResolvedValue(success('https://github.com/owner/repo'));
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    vi.spyOn(daemon.orchestrator, 'syncExternalPrStatus').mockImplementation(async () => {
+      entered.resolve();
+      await resume.promise;
+      throw new Error('lookup unavailable');
+    });
+    const run = () => daemon.patrolEngine.runPatrol(workspace.id, patrol.id);
+    const pending = run();
+    await entered.promise;
+    const patch = await send(API_ROUTES.patrol(workspace.id, patrol.id), 'PATCH', { enabled: false });
+    resume.resolve();
+    expect(patch.status).toBe(200);
+    await expect(pending).rejects.toMatchObject({ code: 'PATROL_DISABLED' });
+    expect(daemon.store.listTasks(workspace.id)).toHaveLength(1);
+    expect(daemon.store.listAlerts(workspace.id)).toEqual([]);
+    expect(daemon.store.listHandoffs(workspace.id)).toEqual([]);
+    expect((await run()).outcome).toBe('triggered');
+  });
 
   it('checks only absent reviews in the resolved repo and closes only verified terminal PRs', async () => {
     const { daemon, workspace, task } = await fixture('single');
@@ -767,6 +838,18 @@ describe('external PR patrol reconciliation', () => {
 });
 
 describe('task alert lifecycle', () => {
+  it('acknowledges only through the observed alert, including older pages and excluding later blockers', async () => {
+    const f = await fixture();
+    const task = f.task('review');
+    for (let i = 0; i < 101; i++) f.alert(task, 'merge_ready');
+    const boundary = f.alert(task, 'review_escalated');
+    const fresh = f.alert(task, 'human_input_needed');
+    const url = f.daemon.url + API_ROUTES.alertsAckAll(f.workspace.id) + '?beforeId=' + boundary.id;
+    const response = await fetch(url, { method: 'POST' });
+    expect(await response.json()).toMatchObject({ acknowledgedCount: 102 });
+    expect(f.daemon.store.listAlerts(f.workspace.id, { unacknowledgedOnly: true })).toEqual([fresh]);
+  });
+
   it.each(['advisor_synthesizes', 'dual_consensus'] as const)(
     'acknowledges escalation before %s publishes merge readiness', async (mode) => {
       const f = await fixture(mode);

@@ -830,9 +830,10 @@ export function computePromptSubmitDelayMs({
 export class ShellDraft {
   private escape = '';
   private paste = false;
-  private dirty = false;
+  private left = 0;
+  private right = 0;
 
-  get active(): boolean { return this.dirty || this.paste || Boolean(this.escape); }
+  get active(): boolean { return this.left > 0 || this.right > 0 || this.paste || Boolean(this.escape); }
 
   feed(data: string): void {
     for (const ch of data) {
@@ -842,11 +843,19 @@ export class ShellDraft {
             (this.escape.startsWith('\x1b[') && this.escape.length < 48 && !/[@-~]/.test(ch))) continue;
         if (this.escape === BRACKETED_PASTE.START) this.paste = true;
         else if (this.escape === BRACKETED_PASTE.END) this.paste = false;
-        else if (/^[\x1b](?:\[[\d;]*|O)[AB]$/.test(this.escape)) this.dirty = true;
+        else if (/^\x1b(?:\[[\d;]*|O)[AB]$/.test(this.escape)) this.left = Infinity;
+        else if (this.escape === '\x1b[D' && this.left) { this.left--; this.right++; }
+        else if (this.escape === '\x1b[C' && this.right) { this.right--; this.left++; }
         this.escape = '';
-      } else if (this.paste) this.dirty = true;
-      else if (ch === '\r' || ch === '\n' || ch === '\x03') this.dirty = false;
-      else if (ch >= ' ' || ch === '\t' || ch === '\x10' || ch === '\x0e') this.dirty = true;
+      } else if (this.paste) this.left++;
+      else if (ch === '\r' || ch === '\n' || ch === '\x03') this.left = this.right = 0;
+      else if (ch === '\x15') this.left = 0;
+      else if (ch === '\x04') this.right = Math.max(0, this.right - 1);
+      else if (ch === '\x7f' || ch === '\b') this.left = Math.max(0, this.left - 1);
+      else if (ch === '\x01') { this.right += this.left; this.left = 0; }
+      else if (ch === '\x05') { this.left += this.right; this.right = 0; }
+      else if (ch === '\t' || ch === '\x10' || ch === '\x0e') this.left = Infinity;
+      else if (ch >= ' ') this.left++;
     }
   }
 }

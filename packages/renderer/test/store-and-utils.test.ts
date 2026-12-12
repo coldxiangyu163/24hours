@@ -409,10 +409,35 @@ describe('workspace snapshot request ordering', () => {
     expect(useAppStore.getState().workspaceSummaries.A?.taskHistory).toEqual(a.taskHistory);
   });
 
+  it.each([true, false])('retains the selected history task during an active-only refresh (archived %s)', async archived => {
+    const a = snapshot('A');
+    const task = { ...a.tasks[0]!, status: 'done' as const, archived };
+    await select('A').deliver({ ...a, tasks: [task] });
+    useAppStore.getState().setSelectedTaskId(task.id);
+    await refresh('A').deliver({ ...a, tasks: [], taskHistory: [{ id: task.id, archived, external: false }] });
+    expect(useAppStore.getState()).toMatchObject({ selectedTaskId: task.id, tasks: [task] });
+    await refresh('A').deliver({ ...a, tasks: [], taskHistory: [] });
+    expect(useAppStore.getState().tasks).toEqual([]);
+  });
+
+  it('keeps the live total when paging an older handoff snapshot', async () => {
+    const a = snapshot('A');
+    await select('A').deliver({ ...a, handoffTotal: 200 });
+    const response = nextResponse();
+    const more = useAppStore.getState().loadMoreHandoffs();
+    const handoff = { ...a.handoffs[0]!, id: 'fresh' };
+    useAppStore.getState().handleWsEvent({ type: 'handoff:created', workspaceId: 'A', handoff, total: 201, ts: handoff.createdAt });
+    response.resolve(Response.json({ handoffs: [{ ...handoff, id: 'older' }], total: 200 }));
+    await more;
+    expect(useAppStore.getState().handoffsTotal).toBe(201);
+    expect(useAppStore.getState().handoffs.map(h => h.id)).toEqual(['fresh', a.handoffs[0]!.id, 'older']);
+  });
+
   it('retains live deletes, acknowledgements and deliveries across a single stale refresh', async () => {
     const a = snapshot('A');
     const queued = { ...a.handoffs[0]!, deliveryStatus: 'queued' as const, deliveryVersion: 0 };
     a.handoffs = [queued];
+    a.handoffTotal = 150;
     await select('A').deliver(a);
     const slow = refresh('A');
     const event = { workspaceId: 'A', ts: a.workspace.updatedAt };
@@ -420,7 +445,10 @@ describe('workspace snapshot request ordering', () => {
     handleWsEvent({ ...event, type: 'board:updated', reason: 'task_deleted', taskId: a.tasks[0]!.id });
     handleWsEvent({ ...event, type: 'alert:updated', alert: { ...a.alerts[0]!, acknowledged: true } });
     const delivered = { ...queued, deliveryStatus: 'delivered' as const, deliveryVersion: 1 };
-    handleWsEvent({ ...event, type: 'handoff:created', handoff: delivered, total: 1 });
+    handleWsEvent({ ...event, type: 'handoff:created', handoff: delivered, total: 150 });
+    handleWsEvent({ ...event, type: 'handoff:created', handoff: queued, total: 150 });
+    handleWsEvent({ ...event, type: 'handoff:created', total: 150,
+      handoff: { ...delivered, id: 'outside', createdAt: '2000-01-01T00:00:00Z' } });
     await slow.deliver(a);
     expect(useAppStore.getState()).toMatchObject({ tasks: [], alerts: [{ acknowledged: true }], handoffs: [delivered] });
     expect(syncState.alertMutationSeq.size).toBe(0);
@@ -431,6 +459,7 @@ describe('workspace snapshot request ordering', () => {
     await select('A').deliver(a);
     const response = nextResponse();
     const pending = useAppStore.getState().ackAllAlerts();
+    expect(new URL(String(vi.mocked(fetch).mock.lastCall![0])).searchParams.get('beforeId')).toBe(a.alerts[0]!.id);
     const fresh = makeAlert({ workspaceId: 'A', id: 'newer' });
     useAppStore.getState().handleWsEvent({ type: 'alert:created', workspaceId: 'A', ts: fresh.createdAt, alert: fresh });
     response.resolve(Response.json({ alerts: [{ ...a.alerts[0]!, acknowledged: true }] }));
@@ -438,6 +467,22 @@ describe('workspace snapshot request ordering', () => {
     const state = useAppStore.getState();
     expect(state.alerts.filter(alert => !alert.acknowledged)).toEqual([fresh]);
     expect(state.workspaceSummaries.A?.unackedAlertCount).toBe(1);
+  });
+
+  it.each([true, false])('counts a paged acknowledgement once across HTTP and WS (WS first %s)', async wsFirst => {
+    const a = snapshot('A');
+    a.alerts = Array.from({ length: 100 }, (_, i) => makeAlert({ workspaceId: 'A', id: 'read-' + i, acknowledged: true }));
+    a.unackedAlertCount = 3;
+    await select('A').deliver(a);
+    const alert = makeAlert({ workspaceId: 'A', id: 'older', acknowledged: true, createdAt: '2020-01-01T00:00:00Z' });
+    const ws = () => useAppStore.getState().handleWsEvent({ type: 'alert:updated', workspaceId: 'A', alert, ts: alert.createdAt });
+    const response = nextResponse();
+    const pending = useAppStore.getState().ackAlert(alert.id, 'A');
+    if (wsFirst) ws();
+    response.resolve(Response.json({ alert }));
+    await pending;
+    if (!wsFirst) ws();
+    expect(useAppStore.getState().workspaceSummaries.A?.unackedAlertCount).toBe(2);
   });
 
   it.each([true, false])('keeps newest writes arriving in reverse order, same millisecond %s', async sameTime => {

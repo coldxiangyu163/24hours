@@ -109,6 +109,8 @@ export const syncState = {
   alertMutationSeq: new Map<string, number>(),
   alertReads: new Set<number>(),
   alertWorkspaceSeq: new Map<string, number>(),
+  // HTTP and WS can both confirm an acknowledgement after its row leaves the display window.
+  recentAlertAcks: new Set<string>(),
   snapshots: new Set<WorkspaceSnapshotVersion>(),
   taskWriteSeq: new Map<string, number>(),
   drawerLeave: undefined as undefined | ((proceed: () => void) => boolean),
@@ -346,6 +348,7 @@ export function resetWorkspaceSync(): void {
   syncState.alertMutationSeq.clear();
   syncState.alertReads.clear();
   syncState.alertWorkspaceSeq.clear();
+  syncState.recentAlertAcks.clear();
   syncState.taskWriteSeq.clear();
   for (const snapshot of syncState.snapshots) snapshot.controller.abort();
   syncState.snapshots.clear();
@@ -502,10 +505,18 @@ export function trimAlertWindow(alerts: readonly Alert[], limit = 100): Alert[] 
   return kept;
 }
 
-export function recordAlertMutation(alert: Alert): void {
+export function recordAlertMutation(alert: Alert): boolean {
+  const acks = syncState.recentAlertAcks;
+  if (!alert.acknowledged) acks.delete(alert.id);
+  else {
+    if (acks.has(alert.id)) return false;
+    acks.add(alert.id);
+    if (acks.size > 500) acks.delete(acks.values().next().value!);
+  }
   const seq = ++syncState.workspaceEventSeq;
   syncState.alertWorkspaceSeq.set(alert.workspaceId, seq);
   if (syncState.alertReads.size) syncState.alertMutationSeq.set(alert.id, seq);
+  return true;
 }
 
 function finishAlertRead(seq: number): void {
@@ -569,6 +580,7 @@ export function applyAlertToSummary(
     enabledPatrolCount: existing?.enabledPatrolCount ?? 0,
     ...existing,
     unackedAlertCount: nextUnacked,
+    ...(kind === 'created' && !alert.acknowledged ? { latestUnackedAlertId: alert.id } : {}),
     alerts: nextAlerts,
   };
 }
@@ -1144,6 +1156,8 @@ function applyWorkspaceList(
         : (summary?.runningPaneCount ?? existing?.runningPaneCount ?? 0),
       unackedAlertCount: (syncState.alertWorkspaceSeq.get(id) ?? 0) > seqBefore
         ? existing?.unackedAlertCount : summary?.unackedAlertCount ?? existing?.unackedAlertCount,
+      latestUnackedAlertId: (syncState.alertWorkspaceSeq.get(id) ?? 0) > seqBefore
+        ? existing?.latestUnackedAlertId : summary?.latestUnackedAlertId,
       taskHistory: existing?.taskHistory,
       ...(existing?.alerts === undefined ? {} : { alerts: existing.alerts }),
     };
@@ -1400,9 +1414,17 @@ export function newerHandoff(current: HandoffEvent, received: HandoffEvent): Han
   return !pending(current) && pending(received) ? current : received;
 }
 
+export function retainTaskHead(previous: Task | undefined, task: Task): Task {
+  if (task.currentHeadSha || !previous?.currentHeadSha || previous.branchName !== task.branchName ||
+      previous.worktreePath !== task.worktreePath || previous.verifiedSha !== task.verifiedSha ||
+      previous.lastReviewVerdict?.createdAt !== task.lastReviewVerdict?.createdAt) return task;
+  return { ...task, currentHeadSha: previous.currentHeadSha };
+}
+
 export function mergeTaskUpdate(tasks: Task[], task: Task): Task[] {
   const idx = tasks.findIndex(existing => existing.id === task.id);
   if (idx < 0 || tasks[idx]!.updatedAt > task.updatedAt) return tasks;
+  task = retainTaskHead(tasks[idx], task);
   recordTaskChange(task.workspaceId, task.id, task);
   const result = tasks.slice();
   result[idx] = task;
@@ -1422,12 +1444,18 @@ export function upsertHandoffState(
     typeof opts.serverTotal === 'number' && Number.isFinite(opts.serverTotal) && opts.serverTotal >= 0
       ? opts.serverTotal
       : null;
-  for (const read of syncState.snapshots) {
-    if (read.workspaceId === handoff.workspaceId) read.handoffs.set(handoff.id, handoff);
-  }
-  const exists = state.handoffs.some((item) => item.id === handoff.id);
-  if (exists) {
-    const handoffs = state.handoffs.map((item) => (item.id === handoff.id ? newerHandoff(item, handoff) : item));
+  const current = state.handoffs.find(item => item.id === handoff.id);
+  const latest = current ? newerHandoff(current, handoff) : handoff;
+  const track = () => {
+    for (const read of syncState.snapshots) {
+      if (read.workspaceId !== handoff.workspaceId) continue;
+      const prior = read.handoffs.get(handoff.id);
+      read.handoffs.set(handoff.id, prior ? newerHandoff(prior, latest) : latest);
+    }
+  };
+  if (current) {
+    track();
+    const handoffs = state.handoffs.map((item) => (item === current ? latest : item));
     const handoffsTotal =
       serverTotal !== null
         ? Math.max(serverTotal, handoffs.length)
@@ -1461,6 +1489,7 @@ export function upsertHandoffState(
     }
   }
 
+  track();
   const handoffs = [handoff, ...state.handoffs];
   if (handoffs.length > 120) {
     const anchor = syncState.readingHistory.get(handoff.workspaceId);
@@ -1717,13 +1746,20 @@ export function applyWorkspaceSnapshot(
     }
     snap = { ...snap, tasks: [...tasks.values()] };
   }
+    // Active-only snapshots omit unbound history. Keep the editor mounted while the task still exists.
+    const selectedId = !isWorkspaceSwitch && state.selectedTaskId;
+    if (selectedId && !changes.has(selectedId) && snap.taskHistory?.some(t => t.id === selectedId) &&
+        !snap.tasks.some(t => t.id === selectedId)) {
+      const selected = state.tasks.find(t => t.id === selectedId && t.workspaceId === workspaceId);
+      if (selected) snap = { ...snap, tasks: [...snap.tasks, selected] };
+    }
   if (deliveries.size) {
     const entries = new Map(snap.handoffs.map(h => [h.id, h]));
     const added: HandoffEvent[] = [];
     for (const h of deliveries.values()) {
       const previous = entries.get(h.id);
       if (previous) entries.set(h.id, newerHandoff(previous, h));
-      else added.push(h);
+        else if (!snap.handoffs.length || h.createdAt >= snap.handoffs[snap.handoffs.length - 1]!.createdAt) added.push(h);
     }
     const handoffs = [...added.reverse(), ...entries.values()];
     snap = { ...snap, handoffs, handoffTotal: Math.max(snap.handoffTotal ?? 0, livePatrolState?.handoffsTotal ?? 0, handoffs.length) };

@@ -360,6 +360,13 @@ export class PatrolEngine {
     return current;
   }
 
+  private requireRunningProbe(initial: PatrolConfig): PatrolConfig {
+    const current = this.requireUnchangedProbe(initial);
+    // An explicit run of an already disabled patrol is allowed.
+    if (initial.enabled && !current.enabled) throw new DaemonHttpError(409, 'PATROL_DISABLED', 'Patrol disabled during execution.');
+    return current;
+  }
+
   private async executeProbe(
     workspace: WorkspaceConfig,
     patrol: PatrolConfig,
@@ -773,7 +780,7 @@ export class PatrolEngine {
 
     const repo = await resolveGitHubPatrolRepo(workspace.repoPath, list.repo, patrol.timeoutMs ?? DEFAULT_PATROL_TIMEOUT_MS);
     signal.throwIfAborted();
-    this.requireUnchangedProbe(patrol);
+    this.requireRunningProbe(patrol);
     if (!repo) return;
     const candidates = missing.filter((task) => task.repo === repo);
     for (let offset = 0; offset < candidates.length; offset += PR_STATUS_CHECK_CONCURRENCY) {
@@ -781,7 +788,7 @@ export class PatrolEngine {
       await Promise.allSettled(candidates.slice(offset, offset + PR_STATUS_CHECK_CONCURRENCY)
         .map(({ id }) => this.orchestrator.syncExternalPrStatus(workspace.id, id, signal)));
       signal.throwIfAborted();
-      this.requireUnchangedProbe(patrol);
+      this.requireRunningProbe(patrol);
     }
   }
 
@@ -792,7 +799,7 @@ export class PatrolEngine {
    */
   async runPatrol(workspaceId: string, patrolId: string): Promise<PatrolRun> {
     const workspace = this.requireWorkspace(workspaceId);
-    let patrol = this.requirePatrol(workspaceId, patrolId);
+    const initial = this.requirePatrol(workspaceId, patrolId);
 
     const startedAt = new Date().toISOString();
     const startedMs = Date.now();
@@ -814,15 +821,12 @@ export class PatrolEngine {
     const controller = new AbortController();
     this.inFlight.set(patrolId, controller);
     try {
-      const probe = await this.executeProbe(workspace, patrol, controller.signal);
+      const probe = await this.executeProbe(workspace, initial, controller.signal);
       controller.signal.throwIfAborted();
       const finishedMs = Date.now();
       const finishedAt = new Date(finishedMs).toISOString();
       const durationMs = finishedMs - startedMs;
-      // Explicit runs of disabled rules are allowed. Disabling a live rule cancels its pending actions.
-      const latest = this.requireUnchangedProbe(patrol);
-      if (patrol.enabled && !latest.enabled) throw new DaemonHttpError(409, 'PATROL_DISABLED', 'Patrol disabled during execution.');
-      patrol = latest;
+      let patrol = this.requireRunningProbe(initial);
       const decision = this.evaluateProbe(patrol, probe, finishedMs);
 
       if (decision.outcome === 'error') {
@@ -884,7 +888,7 @@ export class PatrolEngine {
                 { fromRole: 'patrol', skipTaskContextPrefix: true },
               );
               controller.signal.throwIfAborted();
-              this.requireUnchangedProbe(patrol);
+              this.requireRunningProbe(initial);
               triggeredHandoffId = handoff.id;
             }
           }
@@ -934,9 +938,9 @@ export class PatrolEngine {
 
       if (patrol.kind === 'issue_poll' || patrol.kind === 'command') {
         const list = openPrListRepository(patrol.command?.trim() ?? '');
-        if (list) await this.syncMissingExternalPrs(workspace, patrol, probe, list, controller.signal);
+        if (list) await this.syncMissingExternalPrs(workspace, initial, probe, list, controller.signal);
         controller.signal.throwIfAborted();
-        patrol = this.requireUnchangedProbe(patrol);
+        patrol = this.requireRunningProbe(initial);
       }
 
       if (decision.outcome === 'quiet') {
@@ -1014,7 +1018,7 @@ export class PatrolEngine {
             { fromRole: 'patrol', skipTaskContextPrefix: true },
           );
           controller.signal.throwIfAborted();
-          this.requireUnchangedProbe(patrol);
+          this.requireRunningProbe(initial);
           triggeredHandoffId = handoff.id;
         }
       }

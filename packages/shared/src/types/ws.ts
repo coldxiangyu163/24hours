@@ -156,6 +156,7 @@ export interface WsHandoffCreatedEvent {
   workspaceId: string;
   handoff: HandoffEvent;
   total?: number;
+  patrolStats24h?: PatrolStats24h;
   ts: string;
 }
 

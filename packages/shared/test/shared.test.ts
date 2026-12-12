@@ -2043,6 +2043,12 @@ describe('@24hours/shared contracts', () => {
     for (const legacyPrompt of LEGACY_BUILTIN_ROLE_DEFAULT_PROMPTS) {
       expect(BUILTIN_TEMPLATE_SYSTEM_PROMPTS.has(legacyPrompt.trim())).toBe(true);
     }
+    for (const role of ['review', 'review_a', 'review_b', 'advisor', 'advisor_dual'] as const) {
+      const legacy = BUILTIN_ROLE_DEFAULT_PROMPTS[role].replaceAll("'#N'", '#N');
+      expect(legacy).toMatch(/24h tasks (review|merge) #N/);
+      expect(BUILTIN_TEMPLATE_SYSTEM_PROMPTS.has(legacy)).toBe(true);
+      expect(BUILTIN_TEMPLATE_SYSTEM_PROMPTS.has(legacy + ' Local policy.')).toBe(false);
+    }
     for (const advisorPrompt of [
       BUILTIN_ROLE_DEFAULT_PROMPTS.advisor,
       BUILTIN_ROLE_DEFAULT_PROMPTS.advisor_dual,

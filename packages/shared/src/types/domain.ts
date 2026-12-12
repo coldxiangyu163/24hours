@@ -283,6 +283,8 @@ export interface VerifyRunResult {
 export interface ReviewVerdict {
   round: number;
   decision: 'approved' | 'changes_requested' | 'escalated';
+  /** Retain the submitted decision when the round limit escalates it. */
+  submittedDecision?: 'changes_requested';
   reviewerPaneId: string;
   headSha?: string;
   summary: string;

@@ -19,8 +19,9 @@ function checkPty(pty, timeoutMs = 10_000) {
     proc.onData(chunk => { output += chunk; });
     proc.onExit(({ exitCode, signal }) => {
       clearTimeout(timer);
-      const lines = output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').split(/[\r\n]+/);
-      if (exitCode !== 0 || signal || !lines.some(line => line.trim() === 'hello')) {
+      const lines = output.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+        .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/[\r\n]+/);
+      if (exitCode !== 0 || signal || !lines.some(line => /^(?:[$#]\s*)?hello$/.test(line.trim()))) {
         reject(new Error('PTY exit ' + exitCode + ', signal ' + signal + ': ' + JSON.stringify(output)));
       } else {
         accept('hello');

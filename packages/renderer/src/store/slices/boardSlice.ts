@@ -98,7 +98,7 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
         const merged = appended.length > 0 ? [...state.handoffs, ...appended] : state.handoffs;
         const nextTotal =
           typeof res.total === 'number'
-            ? Math.max(res.total, merged.length)
+            ? Math.max(res.total, state.handoffsTotal ?? 0, merged.length)
             : state.handoffsTotal !== null
               ? Math.max(state.handoffsTotal, merged.length)
               : null;

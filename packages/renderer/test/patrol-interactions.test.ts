@@ -347,6 +347,13 @@ describe('patrol workflows', () => {
     expect(execute).not.toHaveBeenCalled();
     expect(useAppStore.getState().recentPatrolRuns).toEqual([]);
     expect(useAppStore.getState().patrolStats24h).toBe(patrolStats24h);
+    await act(() => useAppStore.getState().handleWsEvent({ type: 'handoff:created', workspaceId: workspace.id,
+      ts: timestamp, patrolStats24h: { ...patrolStats24h, wakeCount: 4 },
+      handoff: { id: 'deferred', workspaceId: workspace.id, toPaneId: advisor.id, toRole: 'advisor',
+        message: 'wake', kind: 'patrol_wake', createdAt: timestamp, deliveryStatus: 'delivered',
+        escalatedToAdvisor: false, respectDraftShield: true },
+    }));
+    expect(button('patrol-stat-wakes').textContent).toBe('4');
 
     await click('patrol-preview-close');
     expect(document.activeElement).toBe(opener);

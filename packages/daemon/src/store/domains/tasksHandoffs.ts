@@ -46,8 +46,11 @@ export interface TaskQuery {
 const compactColumns = `id, workspace_id, seq, title, conclusion, status, priority, source,
   labels_json, archived, assigned_pane_id, branch_name, review_round, max_review_rounds,
   verified_sha, reviewed_sha, merged_sha, pr_url, pr_number, pr_draft, created_at, updated_at,
-  json_object('decision', coalesce(json_extract(last_review_verdict_json, '$.decision'),
-    json_extract(review_verdicts_json, '$[#-1].decision'))) AS last_review_verdict_json`;
+  CASE WHEN json_extract(last_review_verdict_json, '$.decision') IS NOT NULL
+    THEN json_object('decision', json_extract(last_review_verdict_json, '$.decision'))
+    WHEN json_extract(review_verdicts_json, '$[#-1].decision') IS NOT NULL
+    THEN json_object('decision', json_extract(review_verdicts_json, '$[#-1].decision'))
+  END AS last_review_verdict_json`;
 
 export function listTasks(
   ctx: StoreContext,

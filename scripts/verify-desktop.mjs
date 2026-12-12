@@ -26,7 +26,7 @@ const env = { ...process.env };
 // Do not probe user-installed CLI launchers, which can bootstrap tools or outlive the test desktop.
 for (const key of Object.keys(env)) if (/^(TWENTYFOUR_|ELECTRON_|MISE_|APPIMAGE$|PATH$|SHELL$)/i.test(key)) delete env[key];
 Object.assign(env, {
-  PATH: process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\Windows', 'System32') : '/usr/bin:/bin',
+  PATH: process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'System32') : '/usr/bin:/bin',
   TWENTYFOUR_PORT: '0', TWENTYFOUR_DB_PATH: ':memory:', TWENTYFOUR_DATA_DIR: temp,
   HOME: temp, USERPROFILE: temp, APPDATA: temp, LOCALAPPDATA: temp,
   XDG_CONFIG_HOME: temp, XDG_DATA_HOME: temp, XDG_CACHE_HOME: temp,

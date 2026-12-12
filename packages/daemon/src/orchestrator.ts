@@ -133,12 +133,12 @@ function hasBoundReviewHead(task: Task): boolean {
   return Boolean(task.branchName?.trim() || task.worktreePath);
 }
 
-function isCompletedApprovalNotice(task: Task, kind: HandoffKind | undefined): boolean {
-  return task.status === 'done' && kind === 'review_approved';
+function isClosedTask(task: Task): boolean {
+  return task.archived || task.status === 'done' || Boolean(task.mergedSha);
 }
 
 function assertDispatchOpen(task: Task, kind: HandoffKind | undefined): void {
-  if ((task.archived || task.status === 'done' || task.mergedSha) &&
+  if (isClosedTask(task) &&
       kind !== 'review_approved' && kind !== 'advisor_escalation' && kind !== 'human_note') {
     throw new DaemonHttpError(409, 'TASK_CLOSED', 'This task is complete or archived. Reopen it before dispatching work.');
   }
@@ -279,11 +279,12 @@ export class Orchestrator {
     let preparationError: string | undefined;
     if (task) {
       assertDispatchOpen(task, req.kind);
-      if (!extra.worktreeReady && !externalPr && !willFailBlocked && !isCompletedApprovalNotice(task, req.kind) &&
+      if (!extra.worktreeReady && !externalPr && !willFailBlocked && !isClosedTask(task) &&
         workspace.worktreeEnabled && (toPane.role === 'dev' || (req.kind === 'assign' && toPane.role !== 'advisor' && toPane.role !== 'review')) &&
         (task.worktreePath || await this.gitManager.isGitRepo(workspace.repoPath))) {
         try {
-          await this.gitManager.ensureTaskWorktree(workspace, task);
+          task = this.requireTask(workspaceId, task.id);
+          if (!isClosedTask(task)) await this.gitManager.ensureTaskWorktree(workspace, task);
         } catch (err) {
           preparationError = err instanceof Error ? err.message : String(err);
         }
@@ -292,7 +293,7 @@ export class Orchestrator {
       }
       if (!extra.skipTaskContextPrefix && req.kind !== 'patrol_wake') {
         effectiveText = attachTaskContext(req.text, task, {
-          toRole: isCompletedApprovalNotice(task, req.kind) ? undefined : toPane.role,
+          toRole: isClosedTask(task) ? undefined : toPane.role,
           repoPath: workspace.repoPath,
           extraAttachments: req.attachments,
         });
@@ -352,12 +353,18 @@ export class Orchestrator {
       paneId: toPane.id,
       handoffId: handoff.id,
       taskId: handoff.taskId,
-      taskContext: task && !task.archived && task.status !== 'done' && !task.mergedSha ? {
+      taskContext: task && !isClosedTask(task) ? {
         worktreePath: task.worktreePath, branchName: task.branchName, align: toPane.role === 'dev' && req.kind !== 'review_approved',
         shellText: extra.shellText ?? req.text,
       } : undefined,
       onWriteStart: (deferred) => this.store.markHandoffWriting(handoff.id, deferred),
-      onWriteFinished: () => this.store.finishHandoffWrite(handoff.id),
+      onWriteFinished: () => {
+        this.store.finishHandoffWrite(handoff.id);
+        // A deferred Enter or last chunk makes a previously pending wake count as delivered.
+        if (latest?.kind === 'patrol_wake' && latest.deliveryStatus === 'delivered') {
+          this.callbacks.onHandoffCreated?.(workspaceId, latest);
+        }
+      },
       text: effectiveText,
       submit: req.submit ?? true,
       respectDraftShield: req.respectDraftShield ?? true,
@@ -865,7 +872,7 @@ export class Orchestrator {
     workspace: WorkspaceConfig, taskId: string, fromPane?: PaneConfig,
   ): Promise<Task> {
     let task = this.requireTask(workspace.id, taskId);
-    if (task.status === 'done') return task;
+    if (isClosedTask(task)) return task;
     const mode = workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
     const reviewers = workspace.panes.filter((p) => p.role === 'review');
     let approved = mode === 'single' || reviewers.length < 2;
@@ -874,7 +881,7 @@ export class Orchestrator {
       const head = await this.resolveReviewHead(task, workspace.repoPath);
       // Votes, round or merge status may have changed during the Git lookup.
       task = this.requireTask(workspace.id, taskId);
-      if (task.status === 'done') return task;
+      if (isClosedTask(task)) return task;
       const requestRound = this.store.getLatestReviewRequestRound(taskId);
       const verdicts = this.reviewVerdicts(task);
       const round = verdicts.reduce(
@@ -1089,9 +1096,10 @@ export class Orchestrator {
       task.maxReviewRounds || workspace.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
 
     const isApproval = req.kind === 'review_approved';
-    const isReviewBounce = !externalPr && !isApproval && (req.kind === 'review_feedback' ||
+    const noticeOnly = isClosedTask(task);
+    const isReviewBounce = !noticeOnly && !externalPr && !isApproval && (req.kind === 'review_feedback' ||
       (fromPane?.role === 'review' && requestedTarget.role === 'dev'));
-    const isReviewSubmit = !isApproval && (req.kind === 'review_request' ||
+    const isReviewSubmit = !noticeOnly && !isApproval && (req.kind === 'review_request' ||
       (fromPane?.role === 'dev' && requestedTarget.role === 'review'));
     const advisorRework = fromPane?.role === 'advisor' && requestedTarget.role === 'dev' &&
       (req.kind === 'review_feedback' || req.kind === 'assign');
@@ -1118,16 +1126,19 @@ export class Orchestrator {
 
     // Handle escalation when NO Advisor pane exists: NEVER bounce/self-loop to reviewerPane!
     if (escalated && !advisorPane) {
-      task = this.updateTaskAndAlerts(task, {
-        status: 'review',
-        reviewRound: completedRounds,
-        metadata: {
-          ...task.metadata,
-          escalatedToAdvisor: true,
-          needsHumanReview: true,
-          ...(capExceeded ? { reviewCapExceeded: true } : {}),
-        },
-      }, fromPane?.name ?? 'daemon');
+      if (!noticeOnly) {
+        task = this.updateTaskAndAlerts(task, {
+          status: 'review',
+          reviewedSha: null,
+          reviewRound: completedRounds,
+          metadata: {
+            ...task.metadata,
+            escalatedToAdvisor: true,
+            needsHumanReview: true,
+            ...(capExceeded ? { reviewCapExceeded: true } : {}),
+          },
+        }, fromPane?.name ?? 'daemon');
+      }
 
       const noAdvisorError =
         'No Advisor pane is configured in this workspace; human review is required.';
@@ -1205,7 +1216,7 @@ export class Orchestrator {
 
     const failBlockedHandoff = async (currentTask: Task): Promise<CreateHandoffResponse> => {
       const blockedMessage = attachTaskContext(effectiveMessage, currentTask, {
-        toRole: isCompletedApprovalNotice(currentTask, req.kind) ? undefined : effectiveTarget.role,
+        toRole: isClosedTask(currentTask) ? undefined : effectiveTarget.role,
         repoPath: workspace.repoPath,
         extraAttachments: req.attachments,
       });
@@ -1251,7 +1262,7 @@ export class Orchestrator {
     if (
       !externalPr &&
       !escalated &&
-      !isCompletedApprovalNotice(task, req.kind) &&
+      !noticeOnly &&
       workspace.worktreeEnabled &&
       (requestedTarget.role === 'dev' ||
         (req.kind === 'assign' &&
@@ -1259,7 +1270,9 @@ export class Orchestrator {
           requestedTarget.role !== 'review'))
     ) {
       if (task.worktreePath || await this.gitManager.isGitRepo(workspace.repoPath)) {
-        await this.gitManager.ensureTaskWorktree(workspace, task);
+        // A parallel dispatch may have finished preparing the checkout during the Git probe.
+        task = this.requireTask(workspaceId, task.id);
+        if (!isClosedTask(task)) await this.gitManager.ensureTaskWorktree(workspace, task);
       }
       task = this.requireTask(workspaceId, task.id);
       assertDispatchOpen(task, req.kind);
@@ -1271,14 +1284,14 @@ export class Orchestrator {
     }
 
     effectiveMessage = attachTaskContext(effectiveMessage, task, {
-      toRole: isCompletedApprovalNotice(task, req.kind) ? undefined : effectiveTarget.role,
+      toRole: isClosedTask(task) ? undefined : effectiveTarget.role,
       repoPath: workspace.repoPath,
       extraAttachments: req.attachments,
     });
 
     if (!externalPr && isApproval) {
       task = await this.applyApprovalHandoff(workspace, task.id, fromPane);
-    } else if (!externalPr) {
+    } else if (!externalPr && !isClosedTask(task)) {
       let nextStatus = task.status;
       let assignedPaneId = task.assignedPaneId;
       if (escalated) {
@@ -1309,7 +1322,7 @@ export class Orchestrator {
         status: nextStatus,
         assignedPaneId,
         reviewRound: completedRounds,
-        ...(isReviewBounce || isReviewSubmit ? { reviewedSha: null } : {}),
+        ...(escalated || isReviewBounce || isReviewSubmit ? { reviewedSha: null } : {}),
         ...(escalated
           ? {
               metadata: {
@@ -1618,6 +1631,7 @@ export class Orchestrator {
       const head = await this.resolveReviewHead(task, workspace.repoPath);
       currentHeadSha = head.sha;
       task = this.requireTask(workspaceId, task.id);
+      task.currentHeadSha = currentHeadSha;
       resolvedHeadSha ??= head.sha;
       if (bound && (!head.sha || head.sha !== resolvedHeadSha)) {
         if (!isApproval || req.requireCurrentHead || !head.sha || !resolvedHeadSha ||
@@ -1684,16 +1698,31 @@ export class Orchestrator {
 
     const existingVerdicts = this.reviewVerdicts(task);
     const last = task.lastReviewVerdict;
-    const retry = !isMultiReview && req.decision === 'changes_requested' && last?.decision === req.decision &&
-      last.round >= requestRound && last.reviewerPaneId === reviewerPane.id &&
-      sameSha(last.headSha, resolvedHeadSha) && last.summary === req.summary ? last : undefined;
+    // A new dispatch to this reviewer starts a fresh vote, even for the same text and SHA.
+    const mayRetry = isMultiReview
+      ? isApproval && task.status === 'active' && reviewerPane.role === 'review'
+      : req.decision === 'changes_requested';
+    const previous = mayRetry ? existingVerdicts.reduce<ReviewVerdict | undefined>((latest, vote) =>
+      vote.reviewerPaneId === reviewerPane.id && sameSha(vote.headSha, resolvedHeadSha) &&
+      (!latest || vote.round >= latest.round) ? vote : latest, undefined) : undefined;
+    const retry = previous && previous.summary === req.summary &&
+      (previous.submittedDecision ?? previous.decision) === req.decision &&
+      previous.round >= (reviewerPane.role === 'review'
+        ? this.store.getLatestReviewRequestRound(task.id, reviewerPane.id) : requestRound)
+      ? previous : undefined;
+    const stillCurrent = retry && last?.reviewerPaneId === reviewerPane.id && last.round === retry.round &&
+      sameSha(last.headSha, resolvedHeadSha) && retry.round >= requestRound;
+    const newlyCapped = stillCurrent && !advisorRework && retry.decision === 'changes_requested' &&
+      shouldEscalateReview(retry.round, maxRounds);
     const receiptKey = (vote: ReviewVerdict) => 'feedback:' + createHash('sha256').update(JSON.stringify(vote)).digest('hex');
-    if (retry) {
+    if (retry && !newlyCapped) {
+      const votes = existingVerdicts.filter((v) => v.round === retry.round && sameSha(v.headSha, resolvedHeadSha));
       const response: RecordReviewResponse = {
-        task, verdict: retry, roundVerdicts: [retry], escalated: false, consensusReached: false,
-        pendingReviewerPaneIds: reviewPanes.map((pane) => pane.id),
+        task, verdict: retry, roundVerdicts: votes, escalated: retry.decision === 'escalated', consensusReached: false,
+        pendingReviewerPaneIds: reviewPanes.filter((p) => !votes.some((v) => v.reviewerPaneId === p.id &&
+          (isNonAdvisorSynthesis || v.decision === 'approved'))).map((p) => p.id),
       };
-      if (req.notifyPaneId && task.status === 'active' &&
+      if (stillCurrent && retry.decision === 'changes_requested' && req.notifyPaneId && task.status === 'active' &&
         this.store.getSynthesisDeliveryState(task.id, req.notifyPaneId, receiptKey(retry)) !== 'active_or_delivered') {
         response.handoff = await this.notifyReviewFeedback(workspace, task, reviewerPane, req.notifyPaneId, retry, maxRounds, receiptKey(retry));
       }
@@ -1721,7 +1750,7 @@ export class Orchestrator {
         verdictRound = Math.max(1, task.reviewRound + 1);
         consensusReached = canApprove;
       } else if (req.decision === 'changes_requested') {
-        nextRound = advisorRework && (advisorRulingAtCap || this.countedFeedbackRound(task, reviewerPane) !== undefined)
+        nextRound = newlyCapped ? retry.round : advisorRework && (advisorRulingAtCap || this.countedFeedbackRound(task, reviewerPane) !== undefined)
           ? task.reviewRound : task.reviewRound + 1;
         verdictRound = nextRound;
         escalated = !advisorRework && shouldEscalateReview(nextRound, maxRounds);
@@ -1739,6 +1768,7 @@ export class Orchestrator {
       verdict = {
         round: verdictRound,
         decision: escalated && req.decision === 'changes_requested' ? 'escalated' : req.decision,
+        ...(escalated && req.decision === 'changes_requested' ? { submittedDecision: req.decision } : {}),
         reviewerPaneId: reviewerPane.id,
         headSha: resolvedHeadSha,
         summary: req.summary,
@@ -1828,6 +1858,7 @@ export class Orchestrator {
       verdict = {
         round: verdictRound,
         decision: escalated && req.decision === 'changes_requested' ? 'escalated' : req.decision,
+        ...(escalated && req.decision === 'changes_requested' ? { submittedDecision: req.decision } : {}),
         reviewerPaneId: reviewerPane.id,
         headSha: resolvedHeadSha,
         summary: req.summary,

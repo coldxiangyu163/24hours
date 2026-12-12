@@ -247,7 +247,8 @@ export interface PulledReviewVerdict {
 
 const TUI_CHROME_LINE_RE = /^[\s─━═│┃┌┐└┘├┤┬┴┼╭╮╰╯•·\-*=_~`❯›>$%#]+$/;
 const DECISION_LINE = /^(?:[*#>\x60_ ]*|(?:decision|verdict|结论|评审决定)\s*[:：]\s*)(approved?|changes[_ -]+requested|escalated?|批准|通过|要求修改|升级)(?=$|[\s*\x60_.!。:：—-])/i;
-const NEGATIVE_OR_MIXED = /(?:\b(?:not|cannot|can't|don't|never)\b.*\bapprove|(?:不|未|暂缓|拒绝).*?(?:通过|批准)|(?:approved?|通过|批准).*?(?:changes[_ -]+requested|escalated?|要求修改|升级)|(?:changes[_ -]+requested|escalated?|要求修改|升级).*?(?:approved?|通过|批准))/i;
+const APPROVAL_LINE = /^(?:(?:decision|verdict|结论|评审决定)\s*[:：]\s*)?[*#>\x60_ ]*(?:approved?|批准|通过)[*\x60_ ]*[.!。！]?$/i;
+const NEGATIVE_OR_MIXED = /(?:\b(?:not|cannot|can't|don't|never|if|unless|conditional(?:ly)?)\b.*\bapprove|(?:不|未|暂缓|拒绝).*?(?:通过|批准)|(?:approved?|通过|批准).*?(?:changes[_ -]+requested|escalated?|要求修改|升级)|(?:changes[_ -]+requested|escalated?|要求修改|升级).*?(?:approved?|通过|批准))/i;
 
 export function extractReviewVerdictFromLines(lines: readonly string[]): PulledReviewVerdict {
   const cleaned = lines
@@ -261,8 +262,10 @@ export function extractReviewVerdictFromLines(lines: readonly string[]): PulledR
   let matchIndex = -1;
   let detectedDecision: 'approved' | 'changes_requested' | 'escalated' | undefined;
   for (let i = 0; i < cleaned.length; i++) {
-    const token = DECISION_LINE.exec(cleaned[i])?.[1];
-    if (NEGATIVE_OR_MIXED.test(cleaned[i]) || (token && detectedDecision)) {
+    const text = cleaned[i].replaceAll('’', "'");
+    const token = DECISION_LINE.exec(text)?.[1];
+    const ambiguousApproval = token && /^(?:approve|批准|通过)/i.test(token) && !APPROVAL_LINE.test(text);
+    if (ambiguousApproval || NEGATIVE_OR_MIXED.test(text) || (token && detectedDecision)) {
       detectedDecision = undefined;
       matchIndex = -1;
       break;
@@ -446,28 +449,31 @@ export function TaskDetailDrawer({
   const invalidatePull = () => { reviewRevision.current++; setPullingFromPane(false); };
   const boundReview = Boolean(task.branchName || task.worktreePath);
   const [reviewHead, setReviewHead] = useState<string>();
+  const [checkedHead, setCheckedHead] = useState<string>();
   const [headRefresh, setHeadRefresh] = useState(0);
   const [headError, setHeadError] = useState(false);
   useEffect(() => {
+    setCheckedHead(undefined);
     if (!reviewFormOpen || !boundReview) return;
     let alive = true;
     setHeadError(false);
-    if (mergeSummary?.headSha && !headRefresh) setReviewHead(mergeSummary.headSha);
-    else {
-      setReviewHead(undefined);
-      void apiClient.getTaskDiff(task.workspaceId, task.id, { maxLines: 1 }).then((diff) => {
-        if (!alive) return;
-        setReviewHead(diff.headSha);
-        setHeadError(!diff.headSha);
-      }, () => { if (alive) setHeadError(true); });
-    }
+    // A collapsed draft keeps its original commit until the user reloads and chooses a decision again.
+    const pinned = reviewSummary.trim() || reviewDecision ? reviewHead : undefined;
+    void apiClient.getTaskDiff(task.workspaceId, task.id, { maxLines: 1 }).then((diff) => {
+      if (!alive) return;
+      setReviewHead(pinned ?? diff.headSha);
+      setCheckedHead(diff.headSha);
+      setHeadError(!diff.headSha);
+    }, () => { if (alive) setHeadError(true); });
     return () => { alive = false; };
   }, [task.id, task.workspaceId, boundReview, reviewFormOpen, headRefresh]);
   useEffect(() => {
     invalidatePull();
     return () => { reviewRevision.current++; };
   }, [task.id, reviewerPaneId, reviewFormOpen]);
-  const reviewReady = Boolean(reviewerPaneId && reviewSummary.trim() && reviewDecision && (!boundReview || reviewHead));
+  const headChanged = Boolean(checkedHead && checkedHead !== reviewHead);
+  const headReady = !boundReview || Boolean(checkedHead && !headChanged);
+  const reviewReady = Boolean(reviewerPaneId && reviewSummary.trim() && reviewDecision && headReady);
 
   // Ask advisor prompt
   const [advisorPromptOpen, setAdvisorPromptOpen] = useState(false);
@@ -503,6 +509,7 @@ export function TaskDetailDrawer({
     setExpandedVerifySteps({});
     setReviewFormOpen(false);
     setReviewDecision(undefined);
+    setReviewHead(undefined);
     setAdvisorPromptOpen(false);
     setReviewSummary('');
     setAdvisorPrompt('');
@@ -1733,6 +1740,7 @@ export function TaskDetailDrawer({
                   {boundReview && (
                     <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
                       <code className="break-all">{headError ? t('board.drawer.verdict.headError') : reviewHead || '…'}</code>
+                      {headChanged && <span role="alert">{t('board.drawer.verdict.changed')}</span>}
                       <button type="button" className="underline" onClick={() => {
                         invalidatePull(); setReviewDecision(undefined); setReviewHead(undefined); setHeadRefresh((v) => v + 1);
                       }}>{t('board.drawer.verdict.reload')}</button>
@@ -1754,6 +1762,7 @@ export function TaskDetailDrawer({
                     <select
                       data-testid="review-decision-select"
                       aria-label={t('board.drawer.verdict.decision')}
+                      disabled={!headReady}
                       value={reviewDecision ?? ''}
                       onChange={(e) => {
                         invalidatePull();
@@ -1798,7 +1807,7 @@ export function TaskDetailDrawer({
                     <button
                       type="button"
                       data-testid="pull-review-from-pane"
-                      disabled={!reviewerPaneId || pullingFromPane || (boundReview && !reviewHead)}
+                      disabled={!reviewerPaneId || pullingFromPane || !headReady}
                       onClick={() => void handlePullReviewFromPane()}
                       title={t('board.drawer.verdict.pullTitle')}
                       className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"

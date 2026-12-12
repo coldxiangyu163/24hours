@@ -372,6 +372,26 @@ describe('TaskDetailDrawer stage-focused progressive disclosure (#83)', () => {
     expect(queryAll('task-run-verify')).toHaveLength(1);
   });
 
+  it('pins the original verdict draft across a collapse and requires reconfirmation after HEAD advances', async () => {
+    await renderDrawer(makeTask({ status: 'review', branchName: 'task/1' }));
+    await click(byId('task-record-review-toggle'));
+    await fill(byId<HTMLTextAreaElement>('review-summary-input'), 'Reviewed abc1234');
+    const select = byId<HTMLSelectElement>('review-decision-select');
+    await act(() => { select.value = 'approved'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    await click(byId('task-record-review-toggle'));
+    const next = { ...await apiClient.getTaskDiff('ws-a', 'task-1'), headSha: 'def5678' };
+    vi.mocked(apiClient.getTaskDiff).mockResolvedValue(next);
+    await click(byId('task-record-review-toggle'));
+    const form = byId('record-review-form');
+    expect(form.textContent).toContain('abc1234');
+    expect(form.querySelector('[role="alert"]')?.textContent).toContain('HEAD changed');
+    expect(byId<HTMLButtonElement>('submit-review-verdict').disabled).toBe(true);
+    await click(form.querySelector('button')!);
+    expect(form.textContent).toContain('def5678');
+    expect(byId<HTMLTextAreaElement>('review-summary-input').value).toBe('Reviewed abc1234');
+    expect(byId<HTMLSelectElement>('review-decision-select').value).toBe('');
+  });
+
   it('keeps inline verdict/advisor drafts intact when collapsing secondary actions, focuses initialAction, and resets disclosure on task switch', async () => {
     const first = makeTask({ id: 'task-a', status: 'inbox' });
     await renderDrawer(first);

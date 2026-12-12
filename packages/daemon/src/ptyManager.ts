@@ -125,6 +125,9 @@ import {
   ensureGitPrePushHook,
   ensurePanePromptRuleDir,
   escapePosixSingleQuotes,
+  interactiveShell,
+  shellAlignmentCommand,
+  type InteractiveShell,
   extractAgyConversationIdFromLog,
   extractCapturedSessionIdFromOutput,
   hasExplicitUuidSessionOnDisk,
@@ -289,7 +292,6 @@ interface PendingDelivery {
   taskContext?: AutomatedSendOptions['taskContext'];
   onWriteStart?: (deferred: boolean) => void;
   onWriteFinished?: () => void;
-  aligned?: boolean;
   text: string;
   submit: boolean;
   respectDraftShield: boolean;
@@ -388,7 +390,8 @@ interface PaneSession {
   manualStop: boolean;
   removing?: boolean;
   lastAdapter?: string;
-  shellCommand?: string;
+  interactiveShell?: InteractiveShell;
+  aligned?: PendingDelivery;
   shellDraft: ShellDraft;
   alignment?: { pending: PendingDelivery; marker: string; tail: string; timer: NodeJS.Timeout };
   captureTail: string;
@@ -2035,10 +2038,8 @@ export class PtyManager {
   ): { env: Record<string, string>; shortTmpDir?: string } {
     const workspace = this.store.getWorkspace(pane.workspaceId);
     const blockGitPush = workspace?.blockGitPush !== false;
-    const first = session.stoppedQueue[0];
-    const queued = first?.taskContext && !this.checkPendingTarget(session, first) ? first : undefined;
-    const activeId = queued?.taskId ?? session.state.activeTaskId;
-    const branch = queued?.taskContext?.branchName ?? session.activeBranchName;
+    const activeId = session.state.activeTaskId;
+    const branch = session.activeBranchName;
     this.assertGitPushGuardReady(blockGitPush);
     const shortTmpDirEnabled = workspace?.shortTmpDirEnabled !== false;
     const shortTmpDir = shortTmpDirEnabled
@@ -2055,7 +2056,7 @@ export class PtyManager {
       [HOOK_ENV_VARS.PANE_ID]: pane.id,
       [HOOK_ENV_VARS.PANE_ROLE]: pane.role,
       [HOOK_ENV_VARS.HOOK_TOKEN]: session.hookToken,
-      [HOOK_ENV_VARS.WORKTREE_PATH]: queued?.taskContext?.worktreePath ?? session.worktreePath ?? cwd,
+      [HOOK_ENV_VARS.WORKTREE_PATH]: session.worktreePath ?? cwd,
       [HOOK_ENV_VARS.BLOCK_GIT_PUSH]: blockGitPush ? '1' : '0',
       [HOOK_ENV_VARS.BLOCK_PUSH]: blockGitPush ? '1' : '0',
       ...(this.realGitPath ? { [HOOK_ENV_VARS.REAL_GIT]: this.realGitPath } : {}),
@@ -2416,7 +2417,8 @@ export class PtyManager {
     }
 
     session.lastAdapter = pane.adapterId;
-    session.shellCommand = pane.adapterId === 'shell' ? spawnSpec.command : undefined;
+    session.interactiveShell = pane.adapterId === 'shell' ? interactiveShell(spawnSpec.command, spawnSpec.args) : undefined;
+    session.aligned = undefined;
     session.shellDraft = new ShellDraft();
     session.captureTail = '';
     session.workingSinceMs = Date.now();
@@ -3455,7 +3457,10 @@ export class PtyManager {
       }
 
       if (fromHuman) {
-        if (session.state.adapterId === 'shell') session.shellDraft.feed(data);
+        if (session.interactiveShell) {
+          session.shellDraft.feed(data);
+          session.aligned = undefined;
+        }
         if (data.includes('\x03')) {
           needsPostWriteFlushAndDrain = this.abortInFlightDeliveryForDraftShield(session, true);
         }
@@ -3957,18 +3962,13 @@ export class PtyManager {
     }
   }
 
-  private beginShellAlignment(session: PaneSession, pending: PendingDelivery, proc: NodePty.IPty, path: string): void {
+  private beginShellAlignment(session: PaneSession, pending: PendingDelivery, proc: NodePty.IPty, shell: InteractiveShell, path: string): void {
     const marker = randomUUID();
-    const fields = [
+    const fields: [string, string][] = [
       [HOOK_ENV_VARS.TASK_ID, pending.taskId!], [HOOK_ENV_VARS.BRANCH_NAME, pending.taskContext!.branchName ?? ''],
       [HOOK_ENV_VARS.WORKTREE_PATH, path],
     ];
-    const quote = (text: string) => "'" + escapePosixSingleQuotes(text) + "'";
-    const command = process.platform === 'win32'
-      ? 'cd /d "' + path + '" && ' + fields.map(([key, value]) => 'set "' + key + '=' + value + '"').join(' && ') +
-        ' && echo ' + marker.slice(0, 8) + '^' + marker.slice(8)
-      : 'cd ' + quote(path) + ' && export ' + fields.map(([key, value]) => key + '=' + quote(value)).join(' ') +
-        " && printf '%s%s\\n' " + marker.slice(0, 8) + ' ' + marker.slice(8);
+    const command = shellAlignmentCommand(shell, path, fields, marker);
     const timer = setTimeout(() => {
       if (session.alignment?.pending !== pending) return;
       session.alignment = undefined;
@@ -3998,7 +3998,7 @@ export class PtyManager {
       return;
     }
     this.clearAlignment(session);
-    alignment.pending.aligned = true;
+    session.aligned = alignment.pending;
     session.state.cwd = alignment.pending.taskContext!.worktreePath!;
     queueMicrotask(() => this.drainPendingDeliveries(session));
   }
@@ -4081,19 +4081,20 @@ export class PtyManager {
     const context = pending.taskContext;
     const target = context?.align ? context.worktreePath : undefined;
     const isShell = session.state.adapterId === 'shell';
-    const interactive = isShell && /(?:^|[\\/])(?:ba|z|da|k)?sh$|(?:^|[\\/])cmd(?:\.exe)?$/i.test(session.shellCommand ?? '');
+    const interactive = session.interactiveShell;
     let failure = this.checkPendingTarget(session, pending);
     if (!failure && context && interactive && session.shellDraft.active) failure = 'Submit or cancel the unfinished shell input before dispatching work.';
-    if (!failure && target && isShell && !pending.aligned) {
-      if (interactive && !/[\r\n]/.test(target) && (process.platform !== 'win32' || !/["%!]\s*/.test(target))) {
+    if (!failure && target && isShell && session.aligned !== pending) {
+      if (interactive && !/[\r\n]/.test(target)) {
         try {
-          this.beginShellAlignment(session, pending, proc, target);
+          this.beginShellAlignment(session, pending, proc, interactive, target);
           return { deliveryStatus: 'queued' };
         } catch (err) { failure = String(err); }
       } else if (realpathOrResolve(session.state.cwd) !== realpathOrResolve(target)) {
         failure = 'Start the shell in the selected worktree before sending this task.';
       }
     }
+    if (session.aligned === pending) session.aligned = undefined;
     deliveries.delete(pending);
     this.clearPendingDeliveryTimers(pending);
     if (failure) return { deliveryStatus: 'failed', error: failure, deliveryError: failure };
@@ -4498,6 +4499,14 @@ export class PtyManager {
   private abortInFlightDeliveryForDraftShield(session: PaneSession, force = false): boolean {
     const clearedCleanup = this.clearActiveInputCleanup(session);
     const aborted: PendingDelivery[] = [];
+    if (session.alignment && (force || session.alignment.pending.respectDraftShield)) {
+      const { pending } = session.alignment;
+      this.clearAlignment(session);
+      session.pendingDeliveries.delete(pending);
+      session.submitQueue.delete(pending);
+      this.clearPendingDeliveryTimers(pending);
+      aborted.push(pending);
+    }
     if (session.activeWrite && (force || session.activeWrite.pending.respectDraftShield)) {
       const active = session.activeWrite;
       if (active.chunkTimer) {
