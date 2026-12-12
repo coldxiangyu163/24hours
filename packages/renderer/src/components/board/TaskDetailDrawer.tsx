@@ -448,25 +448,26 @@ export function TaskDetailDrawer({
   const reviewRevision = useRef(0);
   const invalidatePull = () => { reviewRevision.current++; setPullingFromPane(false); };
   const boundReview = Boolean(task.branchName || task.worktreePath);
+  const [viewedDiffHead, setViewedDiffHead] = useState<string>();
   const [reviewHead, setReviewHead] = useState<string>();
   const [checkedHead, setCheckedHead] = useState<string>();
   const [headRefresh, setHeadRefresh] = useState(0);
   const [headError, setHeadError] = useState(false);
   useEffect(() => {
     setCheckedHead(undefined);
-    if (!reviewFormOpen || !boundReview) return;
+    if (activeTab !== 'overview' || !reviewFormOpen || !boundReview) return;
     let alive = true;
     setHeadError(false);
-    // A collapsed draft keeps its original commit until the user reloads and chooses a decision again.
+    // A draft pins its original commit. Otherwise start at the last diff the reviewer actually opened.
     const pinned = reviewSummary.trim() || reviewDecision ? reviewHead : undefined;
     void apiClient.getTaskDiff(task.workspaceId, task.id, { maxLines: 1 }).then((diff) => {
       if (!alive) return;
-      setReviewHead(pinned ?? diff.headSha);
+      setReviewHead(pinned ?? viewedDiffHead ?? diff.headSha);
       setCheckedHead(diff.headSha);
       setHeadError(!diff.headSha);
     }, () => { if (alive) setHeadError(true); });
     return () => { alive = false; };
-  }, [task.id, task.workspaceId, boundReview, reviewFormOpen, headRefresh]);
+  }, [task.id, task.workspaceId, boundReview, reviewFormOpen, activeTab, viewedDiffHead, headRefresh]);
   useEffect(() => {
     invalidatePull();
     return () => { reviewRevision.current++; };
@@ -510,6 +511,7 @@ export function TaskDetailDrawer({
     setReviewFormOpen(false);
     setReviewDecision(undefined);
     setReviewHead(undefined);
+    setViewedDiffHead(undefined);
     setAdvisorPromptOpen(false);
     setReviewSummary('');
     setAdvisorPrompt('');
@@ -1742,7 +1744,11 @@ export function TaskDetailDrawer({
                       <code className="break-all">{headError ? t('board.drawer.verdict.headError') : reviewHead || '…'}</code>
                       {headChanged && <span role="alert">{t('board.drawer.verdict.changed')}</span>}
                       <button type="button" className="underline" onClick={() => {
-                        invalidatePull(); setReviewDecision(undefined); setReviewHead(undefined); setHeadRefresh((v) => v + 1);
+                        invalidatePull();
+                        setReviewDecision(undefined);
+                        setReviewHead(undefined);
+                        setViewedDiffHead(undefined);
+                        setHeadRefresh((v) => v + 1);
                       }}>{t('board.drawer.verdict.reload')}</button>
                     </div>
                   )}
@@ -2219,6 +2225,7 @@ export function TaskDetailDrawer({
               workspaceId={activeWorkspace.id}
               task={task}
               onPreviewSummary={setMergeSummary}
+              onDiffViewed={setViewedDiffHead}
               onMerged={(mergedTask) => {
                 useAppStore.setState((s) => ({
                   tasks: mergeTaskUpdate(s.tasks, mergedTask),

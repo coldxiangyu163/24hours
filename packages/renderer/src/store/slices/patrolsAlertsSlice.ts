@@ -242,7 +242,7 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
     }
   },
 
-  ackAllAlerts: async () => {
+  ackAllAlerts: async (onAcknowledged) => {
     const state = get();
     const currentWid = displayedWorkspaceId(state);
     const targets = new Set(getGlobalAlerts(state.alerts, currentWid, state.workspaceSummaries)
@@ -251,7 +251,10 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
     await Promise.all([...targets].map(async wid => {
       try {
         const summary = state.workspaceSummaries[wid];
-        const beforeId = (wid === currentWid ? state.alerts : summary?.alerts)?.[0]?.id ?? summary?.latestUnackedAlertId;
+        const page = wid === currentWid ? state.alerts : summary?.alerts;
+        const latest = summary?.latestUnackedAlertId;
+        // Reconnection can refresh the count and cursor before the cached page catches up.
+        const beforeId = latest && !page?.some(a => a.id === latest) ? latest : page?.[0]?.id;
         if (!beforeId) return;
         const result = await apiClient.ackAllAlerts(wid, beforeId);
         if (syncState.workspaceDeletedSeq.has(wid)) return;
@@ -273,6 +276,7 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
               entry => ({ ...entry, alerts: merge(entry.alerts) })),
           };
         });
+        if (changed.size) onAcknowledged?.(wid, changed);
       } catch (err) {
         get().pushToast({ title: translate(get().locale, 'toast.alert.ackFailed'), description: getErrorMessage(err), tone: 'error' });
       }

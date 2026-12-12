@@ -430,7 +430,8 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
     expect(manager.getPaneState(pane).activeTaskId).toBe(b.id);
     git(store.getTask(a.id)!.worktreePath!, ['switch', store.getTask(a.id)!.branchName!]);
     const marker = join(dataDir, 'forbidden');
-    for (const input of ['cd -', '\x1b[A', '\x1bOB', '\x1b[200~cd -\x1b[201~', '\x1b[200~cd -\n\x1b[201~', '\x1b[200~cd -\r\n\x1b[201~']) {
+    const restored = 'echo restored >> ' + marker + ' \x15\x19';
+    for (const input of [restored, 'cd -', '\x1b[A', '\x1bOB', '\x1b[200~cd -\x1b[201~', '\x1b[200~cd -\n\x1b[201~', '\x1b[200~cd -\r\n\x1b[201~']) {
       for (const ch of input) manager.writeInput(pane.id, ch);
       await new Promise((resolve) => setTimeout(resolve, 45));
       for (const task of [a, b]) expect((await send(task.id, 'touch ' + marker)).deliveryStatus).toBe('failed');

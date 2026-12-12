@@ -395,7 +395,7 @@ export interface AppState {
   runPatrolNow: (patrolId: string) => Promise<PatrolRun | null>;
 
   ackAlert: (alertId: string, workspaceId?: string) => Promise<void>;
-  ackAllAlerts: () => Promise<void>;
+  ackAllAlerts: (onAcknowledged?: (workspaceId: string, changed: ReadonlyMap<string, Alert>) => void) => Promise<void>;
 
   fetchWebhooks: () => Promise<WebhookTarget[]>;
   createWebhook: (payload: CreateWebhookRequest) => Promise<WebhookTarget>;

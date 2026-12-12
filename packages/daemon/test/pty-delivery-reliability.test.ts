@@ -216,6 +216,17 @@ describe('Interactive shell dispatch', () => {
     expect(draft.active).toBe(true);
   });
 
+  it('protects restored readline input until it is submitted or cancelled', () => {
+    for (const key of ['\x19', '\x12', '\x13', '\x1f', '\x1b.', '\x1b_']) {
+      const draft = new ShellDraft();
+      draft.feed('echo draft\x15');
+      for (const ch of key) draft.feed(ch);
+      expect(draft.active).toBe(true);
+      draft.feed('\x03');
+      expect(draft.active).toBe(false);
+    }
+  });
+
   it.each([false, true])('cancels an in-flight alignment or verifies cwd again after input (confirmed %s)', async (confirmed) => {
     vi.useFakeTimers();
     const f = createMockPtyFixture({ adapterId: 'shell' });

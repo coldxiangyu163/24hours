@@ -8,6 +8,7 @@ import {
   BRACKETED_PASTE,
   BUILTIN_ROLE_DEFAULT_PROMPTS,
   BUILTIN_TEMPLATE_SYSTEM_PROMPTS,
+  EXTERNAL_PR_ADVISOR_GUIDANCE,
   LEGACY_BUILTIN_ROLE_DEFAULT_PROMPTS,
   CLI_ADAPTER_LIST,
   DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS,
@@ -2053,6 +2054,8 @@ describe('@24hours/shared contracts', () => {
       BUILTIN_ROLE_DEFAULT_PROMPTS.advisor,
       BUILTIN_ROLE_DEFAULT_PROMPTS.advisor_dual,
     ]) {
+      const base = advisorPrompt.slice(0, -EXTERNAL_PR_ADVISOR_GUIDANCE.length).trimEnd();
+      expect(BUILTIN_TEMPLATE_SYSTEM_PROMPTS.has(base.replaceAll("'#N'", '#N'))).toBe(true);
       expect(advisorPrompt).toContain('autonomous triage');
       expect(advisorPrompt).toContain('archive');
       expect(advisorPrompt).toContain('inbox');

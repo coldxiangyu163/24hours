@@ -124,6 +124,7 @@ interface MergeGateCardProps {
   onPrExported?: (updatedTask: Task) => void;
   onExternalPrUpdated?: (updatedTask: Task) => void;
   onPreviewSummary?: (summary: MergePreviewSummary | null) => void;
+  onDiffViewed?: (headSha: string | undefined) => void;
 }
 
 type DiffFileWithOptionalTruncated = Omit<TaskDiffFile, 'hunks'> & {
@@ -223,6 +224,7 @@ interface InlineFileDiffProps {
   error: string | null;
   wrapLines: boolean;
   onLoadFile?: () => void;
+  onDiffViewed?: (headSha: string) => void;
   t: TranslateFn;
 }
 
@@ -234,9 +236,13 @@ function InlineFileDiff({
   error,
   wrapLines,
   onLoadFile,
+  onDiffViewed,
   t,
 }: InlineFileDiffProps) {
   const isTruncated = Boolean(diffFile?.truncated || diffResponse?.truncated);
+  useEffect(() => {
+    if (diffFile && diffResponse?.headSha) onDiffViewed?.(diffResponse.headSha);
+  }, [diffFile, diffResponse?.headSha, onDiffViewed]);
 
   return (
     <div
@@ -378,6 +384,7 @@ function LocalMergeGateCard({
   onMerged,
   onPrExported,
   onPreviewSummary,
+  onDiffViewed,
 }: MergeGateCardProps) {
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
@@ -1101,7 +1108,10 @@ function LocalMergeGateCard({
               <button
                 type="button"
                 data-testid="refresh-merge-preview"
-                onClick={() => void loadPreview()}
+                onClick={() => {
+                  onDiffViewed?.(undefined);
+                  void loadPreview();
+                }}
                 disabled={loading || verifying || merging}
                 title={t('board.merge.refreshTitle')}
                 aria-label={t('board.merge.refreshTitle')}
@@ -1528,6 +1538,7 @@ function LocalMergeGateCard({
                             filePath={f.path}
                             diffResponse={resolvedDiffResponse}
                             diffFile={resolvedDiffFile}
+                            onDiffViewed={onDiffViewed}
                             loading={resolvedLoading}
                             error={resolvedError}
                             wrapLines={wrapLines}

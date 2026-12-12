@@ -180,7 +180,8 @@ function AlertsPopoverContent({
     setLoadingEarlier(true);
     try {
       const response = await apiClient.listAlerts(wid, history[wid]?.at(-1)?.id ?? list?.at(-1)?.id);
-      setHistory(prev => ({ ...prev, [wid]: [...(prev[wid] ?? []), ...response.alerts] }));
+      // Keep the first page too. Live arrivals can push rows past the window after paging begins.
+      setHistory(prev => ({ ...prev, [wid]: [...(prev[wid] ?? list ?? []), ...response.alerts] }));
       if (!response.nextBeforeId) setExhausted(prev => new Set(prev).add(wid));
     } catch {
       useAppStore.getState().pushToast({ title: t('alerts.loadFailed'), tone: 'error' });
@@ -253,7 +254,11 @@ function AlertsPopoverContent({
                 popoverRef.current
                   ?.querySelector<HTMLElement>('[data-testid="alerts-close-button"]')
                   ?.focus({ preventScroll: true });
-                void ackAllAlerts();
+                void ackAllAlerts((wid, changed) => {
+                  setHistory(prev => prev[wid] ? {
+                    ...prev, [wid]: prev[wid].map(alert => changed.get(alert.id) ?? alert),
+                  } : prev);
+                });
               }}
               className="focus-ring inline-flex items-center gap-1 rounded px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >

@@ -726,6 +726,68 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(query('alerts-count')).toBeNull();
   });
 
+  it.each([true, false])('refreshes an open alerts popover on reconnect and uses the latest boundary (page first %s)', async pageFirst => {
+    const wid = advisorTarget.id;
+    const old: Alert = { id: 'cached', workspaceId: wid, kind: 'review_escalated', severity: 'warning',
+      title: 'Cached', message: '', acknowledged: false, createdAt: timestamp };
+    const offline = { ...old, id: 'offline', createdAt: '2026-11-27T01:00:00.000Z' };
+    const page = Promise.withResolvers<{ alerts: Alert[]; unackedAlertCount: number }>();
+    const list = vi.spyOn(apiClient, 'listAlerts').mockResolvedValue({ alerts: [old], unackedAlertCount: 1 });
+    await act(() => useAppStore.setState({ workspaces: [source, advisorTarget] }));
+    await click('alerts-button');
+    expect(byId('alert-item-cached').dataset.acknowledged).toBe('false');
+    list.mockReturnValueOnce(page.promise);
+    vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({ workspaces: [source, advisorTarget], summaries: {
+      [wid]: { runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0, unackedAlertCount: 2, latestUnackedAlertId: offline.id },
+    } });
+    vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockResolvedValue({ workspace: source, tasks: [], panes: [],
+      handoffs: [], patrols: [], recentPatrolRuns: [], alerts: [] });
+    await act(async () => {
+      useAppStore.getState().setWsStatus('reconnecting');
+      useAppStore.getState().setWsStatus('connected');
+    });
+    expect(byId('alerts-count').textContent).toBe('2');
+    const loadPage = () => act(async () => page.resolve({ alerts: [offline, old], unackedAlertCount: 2 }));
+    if (pageFirst) {
+      await loadPage();
+      expect(byId('alert-item-offline').dataset.acknowledged).toBe('false');
+    }
+    const ack = vi.spyOn(apiClient, 'ackAllAlerts').mockResolvedValue({ alerts: [old, offline].map(a => ({ ...a, acknowledged: true })) });
+    await click('alerts-ack-all');
+    expect(ack).toHaveBeenCalledExactlyOnceWith(wid, offline.id);
+    if (!pageFirst) await loadPage();
+    expect(byId('alert-item-offline').dataset.acknowledged).toBe('true');
+    expect(query('alerts-count')).toBeNull();
+  });
+
+  it('keeps an older page read after the acknowledgement cache rolls over with a new arrival', async () => {
+    const old: Alert = { id: 'oldest', workspaceId: source.id, kind: 'review_escalated', severity: 'warning',
+      title: 'Oldest', message: '', acknowledged: false, createdAt: '2025-01-01T00:00:00Z' };
+    const batch = [old, ...Array.from({ length: 500 }, (_, i) => ({ ...old, id: 'newer-' + i, createdAt: timestamp }))];
+    const alerts = batch.slice(-100).reverse();
+    await act(() => useAppStore.setState({ workspaces: [source], alerts, workspaceSummaries: { [source.id]: {
+      runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0, alerts, unackedAlertCount: batch.length,
+    } } }));
+    vi.spyOn(apiClient, 'listAlerts').mockResolvedValue({ alerts: batch.slice(0, -100).reverse() });
+    vi.spyOn(apiClient, 'ackAllAlerts').mockImplementation(async () => {
+      useAppStore.getState().handleWsEvent({ type: 'alert:created', workspaceId: source.id, ts: timestamp,
+        alert: { ...old, id: 'after', createdAt: '2026-12-01T00:00:00Z' } });
+      const changed = batch.map(a => ({ ...a, acknowledged: true }));
+      for (const alert of [changed[0]!, changed[batch.length - alerts.length]!]) {
+        useAppStore.getState().handleWsEvent({ type: 'alert:updated', workspaceId: source.id, ts: timestamp, alert });
+      }
+      return { alerts: changed };
+    });
+    await click('alerts-button');
+    await act(() => Array.from(byId('alerts-popover').querySelectorAll('button')).find(b => b.textContent?.includes(source.name))!.click());
+    await click('alerts-ack-all');
+    expect(byId('alert-item-oldest').dataset.acknowledged).toBe('true');
+    expect(byId('alerts-popover').querySelectorAll('[data-acknowledged="true"]')).toHaveLength(501);
+    await click('alerts-filter-unread');
+    expect(byId('alerts-popover').querySelectorAll('[data-acknowledged="false"]')).toHaveLength(1);
+    expect(byId('alert-item-after').dataset.acknowledged).toBe('false');
+  });
+
   it('marks a paged alert read immediately while another older item remains unread', async () => {
     const old: Alert = { id: 'old', workspaceId: source.id, kind: 'review_escalated', severity: 'warning',
       title: 'Paged', message: '', acknowledged: false, createdAt: '2025-01-01T00:00:00Z' };
@@ -1708,6 +1770,33 @@ describe('reviewing a changing task branch', () => {
     await act(() => useAppStore.setState({ tasks: [task] }));
     await click(card(task));
   }
+
+  it.each(['viewed', 'preview only', 'refreshed'])('binds the first review to the displayed file diff (%s)', async mode => {
+    vi.spyOn(apiClient, 'getMergePreview').mockResolvedValueOnce({ preview: preview(firstHead) })
+      .mockResolvedValue({ preview: preview(nextHead) });
+    const load = vi.spyOn(apiClient, 'getTaskDiff').mockResolvedValue(diff(firstHead));
+    await openGate();
+    if (mode !== 'preview only') {
+      await click('diff-file-toggle-0');
+      expect(byId('diff-viewer').textContent).toContain('code for ' + firstHead);
+    }
+    load.mockResolvedValue(diff(nextHead));
+    if (mode === 'refreshed') await click('refresh-merge-preview');
+    await click('drawer-tab-overview');
+    await click('drawer-other-workflow-toggle');
+    await click('task-record-review-toggle');
+    const form = byId('record-review-form');
+    expect(form.querySelector('code')?.textContent).toBe(mode === 'viewed' ? firstHead : nextHead);
+    const decision = byId<HTMLSelectElement>('review-decision-select');
+    if (mode === 'viewed') {
+      expect(form.querySelector('[role="alert"]')?.textContent).toContain('HEAD changed');
+      expect(decision.disabled).toBe(true);
+      expect(byId<HTMLButtonElement>('submit-review-verdict').disabled).toBe(true);
+      await act(() => form.querySelector('button')!.click());
+      expect(form.querySelector('code')?.textContent).toBe(nextHead);
+    }
+    expect(decision.disabled).toBe(false);
+  });
 
   it('requires a fresh unverified override for a new SHA and explains a divergent fast-forward-only merge', async () => {
     vi.spyOn(apiClient, 'getMergePreview').mockResolvedValueOnce({ preview: preview(firstHead) })

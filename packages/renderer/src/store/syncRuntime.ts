@@ -532,7 +532,9 @@ function mergeHydratedWorkspaceAlerts(
 ): Alert[] {
   const byId = new Map<string, Alert>();
   for (const alert of fetchedAlerts) {
-    byId.set(alert.id, alert);
+    // A bulk acknowledgement can finish before a previously uncached row arrives.
+    const acknowledged = (syncState.alertMutationSeq.get(alert.id) ?? 0) > seqBefore && syncState.recentAlertAcks.has(alert.id);
+    byId.set(alert.id, acknowledged && !alert.acknowledged ? { ...alert, acknowledged: true } : alert);
   }
   for (const existing of existingAlerts) {
     if ((syncState.alertMutationSeq.get(existing.id) ?? 0) > seqBefore) {
@@ -1242,7 +1244,16 @@ export async function hydrateBackgroundWorkspaceAlerts(onDemand = false, summari
   const currentId = displayedWorkspaceId(initialState);
   const targetIds = initialState.workspaces
     .map((workspace) => workspace.id)
-    .filter((id) => id !== currentId && (onDemand || summaries?.[id]?.unackedAlertCount === undefined) && !syncState.workspaceDeletedSeq.has(id));
+    .filter((id) => {
+      if (id === currentId || syncState.workspaceDeletedSeq.has(id)) return false;
+      const summary = summaries?.[id];
+      if (onDemand || summary?.unackedAlertCount === undefined) return true;
+      const cached = initialState.workspaceSummaries[id]?.alerts;
+      if (!cached && !initialState.alertsPopoverOpen) return false;
+      return summary.latestUnackedAlertId
+        ? !cached?.some(a => a.id === summary.latestUnackedAlertId)
+        : Boolean(cached?.some(a => !a.acknowledged));
+    });
   if (targetIds.length === 0) return;
 
   type HydratedAlertBatchItem = { wid: string; seqBefore: number; alerts: Alert[]; count?: number };
