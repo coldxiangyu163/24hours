@@ -431,16 +431,20 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
     git(store.getTask(a.id)!.worktreePath!, ['switch', store.getTask(a.id)!.branchName!]);
     const marker = join(dataDir, 'forbidden');
     const restored = 'echo restored >> ' + marker + ' \x15\x19';
-    for (const input of [restored, 'cd -', '\x1b[A', '\x1bOB', '\x1b[200~cd -\x1b[201~', '\x1b[200~cd -\n\x1b[201~', '\x1b[200~cd -\r\n\x1b[201~']) {
+    for (const input of [restored, 'echo DRAFT\x15\x18\x15', 'cd -', '\x1b[A', '\x1bOB', '\x1b[200~cd -\x1b[201~', '\x1b[200~cd -\n\x1b[201~', '\x1b[200~cd -\r\n\x1b[201~']) {
       for (const ch of input) manager.writeInput(pane.id, ch);
       await new Promise((resolve) => setTimeout(resolve, 45));
       for (const task of [a, b]) expect((await send(task.id, 'touch ' + marker)).deliveryStatus).toBe('failed');
       manager.interruptPane(ws.id, pane.id);
     }
     manager.writeInput(pane.id, 'cd /\r');
-    await send(b.id, 'pwd -P > ' + join(dataDir, 'real'));
-    await waitFor(() => existsSync(join(dataDir, 'real')), Boolean);
-    expect(readFileSync(join(dataDir, 'real'), 'utf8').trim()).toBe(realpathSync(store.getTask(b.id)!.worktreePath!));
+    for (const task of tasks) {
+      const output = join(dataDir, 'real-' + task.id);
+      await send(task.id, '{ pwd -P; git branch --show-current; } > ' + output);
+      const actual = await waitFor(() => existsSync(output) ? readFileSync(output, 'utf8').trim() : '', s => s.includes('\n'));
+      const { worktreePath, branchName } = store.getTask(task.id)!;
+      expect(actual).toBe(realpathSync(worktreePath!) + '\n' + branchName);
+    }
     expect(existsSync(marker)).toBe(false);
     manager.reportStatus(ws.id, pane.id, 'exited', 'manual');
     expect(manager.startPane(ws.id, pane.id).pid).toBe(started.pid);

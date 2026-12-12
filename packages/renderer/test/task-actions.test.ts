@@ -726,19 +726,23 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(query('alerts-count')).toBeNull();
   });
 
-  it.each([true, false])('refreshes an open alerts popover on reconnect and uses the latest boundary (page first %s)', async pageFirst => {
+  it.each([[true, false], [false, false], [true, true], [false, true]])(
+    'refreshes an open alerts popover on reconnect (page first %s, older acknowledged offline %s)', async (pageFirst, ackedOffline) => {
     const wid = advisorTarget.id;
     const old: Alert = { id: 'cached', workspaceId: wid, kind: 'review_escalated', severity: 'warning',
       title: 'Cached', message: '', acknowledged: false, createdAt: timestamp };
     const offline = { ...old, id: 'offline', createdAt: '2026-11-27T01:00:00.000Z' };
     const page = Promise.withResolvers<{ alerts: Alert[]; unackedAlertCount: number }>();
-    const list = vi.spyOn(apiClient, 'listAlerts').mockResolvedValue({ alerts: [old], unackedAlertCount: 1 });
+    const cached = ackedOffline ? [offline, old] : [old];
+    const unackedAlertCount = ackedOffline ? 1 : 2;
+    const list = vi.spyOn(apiClient, 'listAlerts').mockResolvedValue({ alerts: cached, unackedAlertCount: cached.length });
     await act(() => useAppStore.setState({ workspaces: [source, advisorTarget] }));
     await click('alerts-button');
+    expect(byId('alerts-count').textContent).toBe(String(cached.length));
     expect(byId('alert-item-cached').dataset.acknowledged).toBe('false');
     list.mockReturnValueOnce(page.promise);
     vi.spyOn(apiClient, 'listWorkspaces').mockResolvedValue({ workspaces: [source, advisorTarget], summaries: {
-      [wid]: { runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0, unackedAlertCount: 2, latestUnackedAlertId: offline.id },
+      [wid]: { runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0, unackedAlertCount, latestUnackedAlertId: offline.id },
     } });
     vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockResolvedValue({ workspace: source, tasks: [], panes: [],
       handoffs: [], patrols: [], recentPatrolRuns: [], alerts: [] });
@@ -746,17 +750,20 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
       useAppStore.getState().setWsStatus('reconnecting');
       useAppStore.getState().setWsStatus('connected');
     });
-    expect(byId('alerts-count').textContent).toBe('2');
-    const loadPage = () => act(async () => page.resolve({ alerts: [offline, old], unackedAlertCount: 2 }));
+    expect(byId('alerts-count').textContent).toBe(String(unackedAlertCount));
+    const loadPage = () => act(async () => page.resolve({ alerts: [offline, { ...old, acknowledged: ackedOffline }], unackedAlertCount }));
     if (pageFirst) {
       await loadPage();
       expect(byId('alert-item-offline').dataset.acknowledged).toBe('false');
+      expect(byId('alert-item-cached').dataset.acknowledged).toBe(String(ackedOffline));
     }
-    const ack = vi.spyOn(apiClient, 'ackAllAlerts').mockResolvedValue({ alerts: [old, offline].map(a => ({ ...a, acknowledged: true })) });
+    const changed = ackedOffline ? [offline] : [old, offline];
+    const ack = vi.spyOn(apiClient, 'ackAllAlerts').mockResolvedValue({ alerts: changed.map(a => ({ ...a, acknowledged: true })) });
     await click('alerts-ack-all');
     expect(ack).toHaveBeenCalledExactlyOnceWith(wid, offline.id);
     if (!pageFirst) await loadPage();
     expect(byId('alert-item-offline').dataset.acknowledged).toBe('true');
+    expect(byId('alert-item-cached').dataset.acknowledged).toBe('true');
     expect(query('alerts-count')).toBeNull();
   });
 

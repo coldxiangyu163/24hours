@@ -837,13 +837,14 @@ export class ShellDraft {
 
   feed(data: string): void {
     for (const ch of data) {
-      if (this.escape || ch === '\x1b') {
+      // Readline can split Ctrl+X Ctrl+U (undo) across writes. The second key is not a standalone clear.
+      if (this.escape || ch === '\x1b' || (ch === '\x18' && !this.paste)) {
         this.escape += ch;
         if (this.escape.length === 1 || this.escape === '\x1b[' || this.escape === '\x1bO' ||
             (this.escape.startsWith('\x1b[') && this.escape.length < 48 && !/[@-~]/.test(ch))) continue;
         if (this.escape === BRACKETED_PASTE.START) this.paste = true;
         else if (this.escape === BRACKETED_PASTE.END) this.paste = false;
-        else if (/^\x1b(?:(?:\[[\d;]*|O)[AB]|[._])$/.test(this.escape)) this.left = Infinity;
+        else if (this.escape[0] === '\x18' || /^\x1b(?:(?:\[[\d;]*|O)[AB]|[._])$/.test(this.escape)) this.left = Infinity;
         else if (this.escape === '\x1b[D' && this.left) { this.left--; this.right++; }
         else if (this.escape === '\x1b[C' && this.right) { this.right--; this.left++; }
         this.escape = '';

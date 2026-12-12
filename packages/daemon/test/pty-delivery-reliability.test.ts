@@ -191,18 +191,32 @@ function createMockPtyFixture(options?: {
 
 describe('Interactive shell dispatch', () => {
   it('distinguishes interactive shells from command runners and uses their directory syntax', () => {
-    for (const [command, kind, syntax] of [
-      ['C:\\Windows\\powershell.exe', 'powershell', 'Set-Location -LiteralPath'], ['pwsh', 'powershell', '$env:TASK'],
-      ['/usr/bin/fish', 'fish', 'set -gx TASK'], ['/bin/zsh', 'posix', 'export TASK='], ['cmd.exe', 'cmd', 'cd /d'],
+    for (const [command, kind, syntax, check] of [
+      ['C:\\Windows\\powershell.exe', 'powershell', 'Set-Location -LiteralPath', '$PWD.ProviderPath -ceq'], ['pwsh', 'powershell', '$env:TASK', '$PWD.ProviderPath -ceq'],
+      ['/usr/bin/fish', 'fish', 'set -gx TASK', 'test . -ef'], ['/bin/zsh', 'posix', 'export TASK=', 'test . -ef'], ['cmd.exe', 'cmd', 'cd /d', '%~fI'],
     ] as const) {
       expect(interactiveShell(command, [])).toBe(kind);
       const cmd = shellAlignmentCommand(kind, 'path with space', [['TASK', 't']], '12345678-1234');
       expect(cmd).toContain(syntax);
+      expect(cmd).toContain(check);
       expect(cmd).not.toContain('12345678-1234');
     }
     for (const flag of ['-c', '-lc', 'script.sh']) expect(interactiveShell('bash', [flag, 'pwd'])).toBeUndefined();
     expect(interactiveShell('pwsh.exe', ['-Command', 'pwd'])).toBeUndefined();
     expect(interactiveShell('cmd.exe', ['/d', '/c', 'dir'])).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === 'win32')('confirms a real directory change even through a symlink but rejects an echoed cd', () => {
+    const cwd = makeTempDir('24h-alignment-');
+    const target = join(cwd, "task 'dir");
+    mkdirSync(target);
+    const link = join(cwd, 'task link');
+    symlinkSync(target, link);
+    const marker = '12345678-1234';
+    const command = shellAlignmentCommand('posix', link, [['TASK', 't']], marker);
+    const run = (prefix: string) => execFileSync('/bin/sh', ['-c', prefix + command + '; :'], { cwd, encoding: 'utf8' });
+    expect(run('echo DRAFT')).not.toContain(marker);
+    expect(run('').trim()).toBe(marker);
   });
 
   it('distinguishes an erased line from a remaining manual draft', () => {
@@ -216,12 +230,14 @@ describe('Interactive shell dispatch', () => {
     expect(draft.active).toBe(true);
   });
 
-  it('protects restored readline input until it is submitted or cancelled', () => {
-    for (const key of ['\x19', '\x12', '\x13', '\x1f', '\x1b.', '\x1b_']) {
+  it.each([true, false])('protects restored readline input until submitted or cancelled (split %s)', split => {
+    for (const key of ['\x19', '\x12', '\x13', '\x1f', '\x1b.', '\x1b_', '\x18\x15', '\x18\x01']) {
       const draft = new ShellDraft();
       draft.feed('echo draft\x15');
-      for (const ch of key) draft.feed(ch);
-      expect(draft.active).toBe(true);
+      for (const chunk of split ? key : [key]) {
+        draft.feed(chunk);
+        expect(draft.active).toBe(true);
+      }
       draft.feed('\x03');
       expect(draft.active).toBe(false);
     }

@@ -482,7 +482,13 @@ function pruneStaleTrackedWorkspaceTasks(
   }
 }
 
-export function trimAlertWindow(alerts: readonly Alert[], limit = 100): Alert[] {
+const ALERT_PAGE_SIZE = 100;
+
+function countUnread(alerts: readonly Alert[]): number {
+  return alerts.reduce((n, alert) => alert.acknowledged ? n : n + 1, 0);
+}
+
+export function trimAlertWindow(alerts: readonly Alert[], limit = ALERT_PAGE_SIZE): Alert[] {
   const byId = new Map<string, Alert>();
   for (const alert of alerts) {
     byId.set(alert.id, alert);
@@ -1249,10 +1255,13 @@ export async function hydrateBackgroundWorkspaceAlerts(onDemand = false, summari
       const summary = summaries?.[id];
       if (onDemand || summary?.unackedAlertCount === undefined) return true;
       const cached = initialState.workspaceSummaries[id]?.alerts;
-      if (!cached && !initialState.alertsPopoverOpen) return false;
+      if (!cached) return initialState.alertsPopoverOpen && summary.unackedAlertCount > 0;
+      // A different client may have acknowledged an older row without changing the latest ID.
+      const unread = countUnread(cached);
+      if (unread > summary.unackedAlertCount || (cached.length < ALERT_PAGE_SIZE && unread !== summary.unackedAlertCount)) return true;
       return summary.latestUnackedAlertId
-        ? !cached?.some(a => a.id === summary.latestUnackedAlertId)
-        : Boolean(cached?.some(a => !a.acknowledged));
+        ? !cached.some(a => a.id === summary.latestUnackedAlertId && !a.acknowledged)
+        : unread > 0;
     });
   if (targetIds.length === 0) return;
 
@@ -1290,11 +1299,13 @@ export async function hydrateBackgroundWorkspaceAlerts(onDemand = false, summari
         if (!nextSummaries) {
           nextSummaries = { ...state.workspaceSummaries };
         }
+        // If an acknowledgement raced a complete page, its merged rows supersede the stale cached count.
+        const complete = item.count !== undefined && fetchedAlerts.length < ALERT_PAGE_SIZE;
         nextSummaries[wid] = {
           ...(existing ?? { runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0 }),
           alerts: mergedAlerts,
           unackedAlertCount: item.count !== undefined && (syncState.alertWorkspaceSeq.get(wid) ?? 0) <= seqBefore
-            ? item.count : Math.max(existing?.unackedAlertCount ?? 0, mergedAlerts.filter((a) => !a.acknowledged).length),
+            ? item.count : Math.max(complete ? 0 : existing?.unackedAlertCount ?? 0, countUnread(mergedAlerts)),
         };
       }
       return nextSummaries ? { workspaceSummaries: nextSummaries } : state;
