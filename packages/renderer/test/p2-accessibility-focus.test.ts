@@ -303,6 +303,7 @@ describe('P2 keyboard focus & accessibility flows', () => {
       activeView: 'board',
       selectedTaskId: task.id,
     });
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(document.activeElement).not.toBe(alertsButton);
     expect(byTestId('task-detail-drawer').contains(document.activeElement)).toBe(true);
 
@@ -727,6 +728,7 @@ describe('P2 keyboard focus & accessibility flows', () => {
     expect(byTestId('changes-companion-drawer').dataset.overlay).toBe('true');
     expect(byTestId('changes-companion-drawer').dataset.drawerMode).toBe('files');
     expect(byTestId('changes-companion-drawer').querySelector('[role="tablist"]')).toBeNull();
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(document.activeElement).toBe(byTestId('workspace-files-filter'));
 
     // IME-composing Escape inside Files search does NOT dismiss overlay

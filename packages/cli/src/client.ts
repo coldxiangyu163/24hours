@@ -18,8 +18,6 @@ import {
 } from '@24hours/shared';
 import { CliUsageError, type GlobalFlags } from './args.js';
 
-const EXPLICIT_WORKSPACE_ID_PATTERN = /^ws[_-][a-z0-9_-]+$/i;
-
 function safeRealPath(input: string): string {
   try {
     return realpathSync(input);
@@ -240,14 +238,7 @@ export class DaemonClient {
   ): Promise<string> {
     const flagWorkspace = globals.workspace?.trim();
     if (flagWorkspace) {
-      if (EXPLICIT_WORKSPACE_ID_PATTERN.test(flagWorkspace)) {
-        return flagWorkspace;
-      }
-      const { workspaces } = await this.request<ListWorkspacesResponse>(
-        'GET',
-        API_ROUTES.WORKSPACES,
-      );
-      return resolveWorkspaceRef(workspaces, flagWorkspace).id;
+      return this.resolveWorkspaceByRef(flagWorkspace);
     }
 
     const envWorkspace = env[HOOK_ENV_VARS.WORKSPACE_ID]?.trim();
@@ -284,9 +275,6 @@ export class DaemonClient {
     const trimmed = ref.trim();
     if (!trimmed) {
       throw new CliUsageError('Workspace ID or name is required.');
-    }
-    if (EXPLICIT_WORKSPACE_ID_PATTERN.test(trimmed)) {
-      return trimmed;
     }
     const { workspaces } = await this.request<ListWorkspacesResponse>(
       'GET',

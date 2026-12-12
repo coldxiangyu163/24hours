@@ -205,7 +205,13 @@ export function formatPaneStatus(panes: readonly PaneRuntimeState[]): string {
   const hasSession = panes.some((p) => Boolean(p.sessionId?.trim()));
   const hasWorktree = panes.some((p) => Boolean(p.worktreePath?.trim()));
   const rows = panes.map((p) => {
-    const lastTs = p.lastOutputAt ?? p.lastHumanInputAt ?? p.startedAt;
+    let lastTs: string | undefined;
+    let latest = -Infinity;
+    for (const value of [p.lastOutputAt, p.lastHumanInputAt, p.startedAt]) {
+      if (!value) continue;
+      const time = Date.parse(value);
+      if (time > latest) { latest = time; lastTs = value; }
+    }
     const statusLabel = p.stalled ? `${p.status} (stalled)` : p.status;
     const baseRow = [
       p.paneId,
@@ -436,7 +442,7 @@ export function formatTaskDetail(
   }
   if (handoffs.length > 0) {
     lines.push('', `Handoffs (${handoffs.length}):`);
-    for (const h of handoffs.slice(-5)) {
+    for (const h of handoffs.slice(0, 5)) {
       const err = getHandoffDeliveryError(h);
       lines.push(
         `  - [${h.createdAt}] ${h.fromPaneId ?? h.fromRole ?? 'unknown'} -> ${h.toPaneId} (${h.kind}, ${h.deliveryStatus}${err ? `: ${err}` : ''}): ${h.message}`,
@@ -543,9 +549,13 @@ export function formatReviewResult(
   escalated: boolean,
   handoff?: HandoffEvent,
 ): string {
+  const escalation = task.metadata?.needsHumanReview ? 'HUMAN REVIEW REQUIRED'
+    : handoff?.deliveryStatus === 'delivered' ? 'ADVISOR NOTIFIED'
+    : handoff?.deliveryStatus === 'failed' || handoff?.deliveryStatus === 'cancelled' ? 'ADVISOR NOTIFICATION FAILED'
+    : 'ADVISOR NOTIFICATION PENDING';
   const lines = [
     `Review recorded for ${task.id}: ${verdict.decision} (round ${verdict.round}/${task.maxReviewRounds})`,
-    `  Task status: ${task.status}${escalated ? '  |  ESCALATED TO ADVISOR' : ''}`,
+    `  Task status: ${task.status}${escalated ? '  |  ' + escalation : ''}`,
     `  Summary:     ${verdict.summary}`,
   ];
   if (handoff) {

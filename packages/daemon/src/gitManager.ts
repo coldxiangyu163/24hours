@@ -1,7 +1,13 @@
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import {
   appendFileSync,
   existsSync,
   mkdirSync,
+  lstatSync,
+  mkdtempSync,
+  rmdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -106,6 +112,9 @@ export interface MergeActorContext {
 }
 
 interface CompletedGitMerge {
+  targetBefore: string;
+  applied: boolean;
+  cleanupRequested: boolean;
   repoPath: string;
   worktreePath: string;
   sourceBranch: string;
@@ -132,6 +141,7 @@ interface TaskTransferGitCheck {
 }
 
 export interface GitManagerCallbacks {
+  removalLock?: Pick<PtyManager, 'withWorktreeRemovalLock'>;
   onBoardUpdated?: (workspaceId: string, reason: 'task_updated' | 'task_merged', task: Task) => void;
   onAlertCreated?: (workspaceId: string, alert: Alert) => void;
   onAlertUpdated?: (workspaceId: string, alert: Alert) => void;
@@ -172,10 +182,21 @@ function assertExpectedMergeHead(expectedHeadSha: string, actualHeadSha: string)
   );
 }
 
+function verificationPolicy(workspace: WorkspaceConfig): string {
+  const checks = workspace.verifyCommands.map(c => [c.id, c.command, c.cwdScope, c.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS, !!c.optional]);
+  return createHash('sha256').update(JSON.stringify(checks)).digest('hex');
+}
+
+function verifiedAt(workspace: WorkspaceConfig, task: Task, sha: string): boolean {
+  const result = task.lastVerifyResult;
+  return task.verifiedSha === sha && result?.headSha === sha && result.passed &&
+    result.policyHash === verificationPolicy(workspace);
+}
+
 export class GitManager {
   private readonly store: DaemonStore;
   private readonly callbacks: GitManagerCallbacks;
-  private readonly pendingMergeFinalizations = new Map<string, CompletedGitMerge>();
+  private readonly preparing = new Map<string, Promise<{ task: Task; worktreePath: string; branchName: string }>>();
   private readonly repoMergeLocks = new Map<string, Promise<unknown>>();
   private readonly gitExecutable: string;
   private readonly queryContext: GitQueryContext;
@@ -200,9 +221,6 @@ export class GitManager {
       isUsingCustomGitRunner: () => this.usingCustomGitRunner,
       git: (cwd, args, timeoutMs) => this.git(cwd, args, timeoutMs),
       gitRead: (cwd, args, timeoutMs) => this.gitRead(cwd, args, timeoutMs),
-      isGitRepo: (dir) => this.isGitRepo(dir),
-      getHeadSha: (dir, ref) => this.getHeadSha(dir, ref),
-      getCurrentBranch: (dir) => this.getCurrentBranch(dir),
       hasWorkingTreeChanges: (dir) => this.hasWorkingTreeChanges(dir),
       resolveMergeBranches: (workspace, task) => this.resolveMergeBranches(workspace, task),
       readMergeHeads: (branches) => this.readMergeHeads(branches),
@@ -316,15 +334,24 @@ export class GitManager {
 
     const repoRoot = resolve(topRes.stdout.trim());
     const defaultBranch = await this.detectDefaultBranch(repoRoot);
-    const cfgInspection = inspectRepoWorkspaceConfig(repoRoot);
+    const cfgInspection = inspectRepoWorkspaceConfig(resolved);
+    const cfg = cfgInspection.raw;
     const recommendedVerifyCommands = detectRecommendedVerifyCommands(resolved);
 
     return {
-      valid: true,
+      valid: !cfgInspection.error,
+      error: cfgInspection.error,
+      repoConfigPath: cfgInspection.path,
+      repoConfigRevision: cfgInspection.revision,
+      ...(cfg ? { repoDefaults: {
+        panes: Array.isArray(cfg.panes) ? cfg.panes.map(({ name, role, adapterId }) => ({ name, role, adapterId })) : undefined,
+        reviewMode: cfg.reviewMode, autoStartPanes: cfg.autoStartPanes, maxReviewRounds: cfg.maxReviewRounds,
+        draftWaitMs: cfg.draftWaitMs, worktreeEnabled: cfg.worktreeEnabled,
+      } } : {}),
       exists: true,
       isGitRepo: true,
       repoRoot,
-      defaultBranch,
+      defaultBranch: cfg?.defaultBranch || defaultBranch,
       hasRepoConfig: cfgInspection.hasRepoConfig,
       repoConfigHasExecFields: cfgInspection.hasExecFields,
       repoConfigSummary: cfgInspection.summary,
@@ -372,6 +399,20 @@ export class GitManager {
     return 'main';
   }
 
+  async expandReviewSha(dir: string, short: string): Promise<string> {
+    const result = await this.git(dir, ['rev-parse', '--disambiguate=' + short]);
+    const sha = result.stdout.trim();
+    if (result.exitCode !== 0 || !/^[a-f0-9]{40}$/.test(sha)) {
+      throw new DaemonHttpError(409, 'REVIEW_SHA_AMBIGUOUS', 'Unknown or ambiguous commit. Copy the full HEAD SHA from the task diff.');
+    }
+    return sha;
+  }
+
+  async isCommit(dir: string, sha: string): Promise<boolean> {
+    const result = await this.git(dir, ['cat-file', '-t', sha]);
+    return result.exitCode === 0 && result.stdout.trim() === 'commit';
+  }
+
   async getHeadSha(dir: string, ref = 'HEAD'): Promise<string> {
     const res = await this.git(dir, ['rev-parse', ref]);
     if (res.exitCode !== 0) {
@@ -385,15 +426,10 @@ export class GitManager {
   }
 
   async getCurrentBranch(dir: string): Promise<string> {
-    const res = await this.git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']);
-    if (res.exitCode !== 0) {
-      throw new DaemonHttpError(
-        409,
-        'GIT_BRANCH_ERROR',
-        `Failed to determine current branch: ${res.stderr.trim()}`,
-      );
-    }
-    return res.stdout.trim();
+    const res = await this.git(dir, ['symbolic-ref', '--quiet', 'HEAD']);
+    if (res.exitCode === 1) return 'HEAD';
+    if (res.exitCode !== 0) throw new DaemonHttpError(409, 'GIT_BRANCH_ERROR', res.stderr.trim());
+    return res.stdout.trim().replace(/^refs\/heads\//, '');
   }
 
   async hasWorkingTreeChanges(dir: string): Promise<boolean> {
@@ -467,6 +503,14 @@ export class GitManager {
     workspace: WorkspaceConfig,
     task: Task,
   ): Promise<{ task: Task; worktreePath: string; branchName: string }> {
+    const preparing = this.preparing.get(task.id);
+    if (preparing) return preparing;
+    const ready = this.prepareTask(workspace, task).finally(() => this.preparing.delete(task.id));
+    this.preparing.set(task.id, ready);
+    return ready;
+  }
+
+  private async prepareTask(workspace: WorkspaceConfig, task: Task) {
     const repoPath = resolve(workspace.repoPath);
     if (!workspace.worktreeEnabled) {
       const branchName = task.branchName || (await this.getCurrentBranch(repoPath));
@@ -481,12 +525,9 @@ export class GitManager {
       );
     }
 
-    if (
-      task.worktreePath &&
-      existsSync(task.worktreePath) &&
-      (await this.isGitRepo(task.worktreePath))
-    ) {
+    if (task.worktreePath) {
       const branchName = task.branchName || (await this.getCurrentBranch(task.worktreePath));
+      await this.assertCheckout(repoPath, task.worktreePath, branchName);
       return { task, worktreePath: task.worktreePath, branchName };
     }
 
@@ -525,7 +566,7 @@ export class GitManager {
     const addArgs =
       branchExists.exitCode === 0
         ? ['worktree', 'add', worktreePath, branchName]
-        : ['worktree', 'add', '-b', branchName, worktreePath, baseBranch];
+        : ['worktree', 'add', '-b', branchName, worktreePath, baseBranch === 'HEAD' ? 'HEAD' : 'refs/heads/' + baseBranch];
 
     const addRes = await this.git(repoPath, addArgs);
     if (addRes.exitCode !== 0) {
@@ -536,6 +577,8 @@ export class GitManager {
       );
     }
 
+    await this.prepareNewWorktree(workspace, { ...task, branchName, worktreePath }, worktreePath);
+
     const updated =
       this.store.updateTask(
         workspace.id,
@@ -543,8 +586,6 @@ export class GitManager {
         { branchName, worktreePath },
         'daemon',
       ) ?? task;
-
-    await this.prepareNewWorktree(workspace, updated, worktreePath);
 
     this.callbacks.onBoardUpdated?.(workspace.id, 'task_updated', updated);
     return { task: updated, worktreePath, branchName };
@@ -574,6 +615,25 @@ export class GitManager {
       task,
       worktreePath,
     );
+  }
+
+  async populateTaskHeads(repoPath: string, tasks: Task[]): Promise<void> {
+    const relevant = tasks.filter((task) => !task.archived && task.status !== 'done' &&
+      (task.branchName || task.worktreePath) && (task.verifiedSha || task.lastVerifyResult || task.reviewedSha || task.lastReviewVerdict || task.reviewVerdicts?.length));
+    if (!relevant.length) return;
+    const refs = new Map<string, string>();
+    const paths = new Map<string, string>();
+    if (relevant.some((task) => task.branchName)) {
+      const result = await this.git(repoPath, ['for-each-ref', '--format=%(objectname) %(refname:strip=2)', 'refs/heads']);
+      if (!result.exitCode) for (const row of result.stdout.trim().split('\n')) {
+        const [sha, branch] = row.split(' ');
+        if (branch) refs.set(branch, sha);
+      }
+    }
+    if (relevant.some((task) => !task.branchName)) {
+      for (const wt of await this.listRegisteredWorktrees(repoPath)) if (wt.headSha) paths.set(wt.path, wt.headSha);
+    }
+    for (const task of relevant) task.currentHeadSha = task.branchName ? refs.get(task.branchName) : paths.get(realpathOrResolve(task.worktreePath!));
   }
 
   private async listRegisteredWorktrees(repoPath: string): Promise<RegisteredWorktree[]> {
@@ -618,14 +678,8 @@ export class GitManager {
   }
 
   private async inspectTaskTransferIndex(path: string): Promise<string[]> {
-    const index = await this.git(path, ['ls-files', '-v', '--stage', '-z']);
     const gitlinkPaths: string[] = [];
-    if (index.exitCode !== 0 || (index.stdout.length > 0 && !index.stdout.endsWith('\0'))) {
-      throw new Error(`Git could not inspect index entries at ${path}.`);
-    }
-    if (index.stdout.length === 0) return gitlinkPaths;
-
-    for (const record of index.stdout.slice(0, -1).split('\0')) {
+    const consume = (record: string) => {
       const entry = /^([A-Za-z]) ([0-7]{6}) [a-f0-9]+ [0-3]\t/.exec(record);
       if (!entry || entry[0].length === record.length) {
         throw new Error(`Git reported an invalid index entry at ${path}.`);
@@ -634,8 +688,31 @@ export class GitManager {
         throw new Error(`The task worktree at ${path} has assume-unchanged or skip-worktree index entries.`);
       }
       if (entry[2] === '160000') gitlinkPaths.push(record.slice(entry[0].length));
+    };
+    const child = spawn(this.gitExecutable, ['ls-files', '-v', '--stage', '-z'], {
+      cwd: path, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000,
+    });
+    const closed = new Promise<number | null>(resolve => {
+      child.once('error', () => resolve(null));
+      child.once('close', resolve);
+    });
+    let partial = '';
+    try {
+      for await (const chunk of child.stdout.setEncoding('utf8')) {
+        const data = partial + chunk;
+        let start = 0;
+        for (let end = data.indexOf('\0'); end !== -1; end = data.indexOf('\0', start)) {
+          consume(data.slice(start, end));
+          start = end + 1;
+        }
+        partial = data.slice(start);
+      }
+      if (partial || (await closed) !== 0) throw new Error('Git could not inspect index entries at ' + path);
+      return gitlinkPaths;
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await closed;
     }
-    return gitlinkPaths;
   }
 
   async checkTaskTransfer(workspace: WorkspaceConfig, task: Task): Promise<TaskTransferGitCheck> {
@@ -890,14 +967,22 @@ export class GitManager {
    * monorepo subdirectory when `cmd.cwdScope === 'workspace'`) with
    * cross-platform process-tree timeout termination and binds the result to `headSha`.
    */
+  async assertCheckout(repo: string, path: string, branch: string): Promise<void> {
+    const expected = realpathOrResolve(path);
+    const registered = (await this.listRegisteredWorktrees(repo)).find(w => w.path === expected);
+    if (!existsSync(path) || !registered || registered.branchRef !== 'refs/heads/' + branch ||
+        (await this.absoluteGitPath(path, '--show-toplevel')) !== expected ||
+        (await this.getCurrentBranch(path)) !== branch) {
+      throw new DaemonHttpError(409, 'WORKTREE_CHANGED', 'Restore the registered checkout of ' + branch + ' at ' + path);
+    }
+  }
+
   async verifyTask(
     workspace: WorkspaceConfig,
     task: Task,
   ): Promise<{ result: VerifyRunResult; task: Task }> {
-    const defaultCwd =
-      task.worktreePath && existsSync(task.worktreePath)
-        ? task.worktreePath
-        : resolve(workspace.repoPath);
+    const defaultCwd = task.worktreePath || resolve(workspace.repoPath);
+    if (task.worktreePath && task.branchName) await this.assertCheckout(workspace.repoPath, defaultCwd, task.branchName);
 
     if (!(await this.isGitRepo(defaultCwd))) {
       throw new DaemonHttpError(
@@ -908,6 +993,18 @@ export class GitManager {
     }
 
     const headSha = await this.getHeadSha(defaultCwd);
+    const branch = await this.getCurrentBranch(defaultCwd);
+    const policyHash = verificationPolicy(workspace);
+    const checkCheckout = async () => {
+      if ((task.branchName && branch !== task.branchName) || (await this.getCurrentBranch(defaultCwd)) !== branch ||
+          (await this.getHeadSha(defaultCwd)) !== headSha) {
+        throw new DaemonHttpError(409, 'WORKTREE_CHANGED', 'Restore the task checkout of ' + (task.branchName ?? branch) + ' and verify again.');
+      }
+      if (await this.hasWorkingTreeChanges(defaultCwd)) {
+        throw new DaemonHttpError(409, 'WORKTREE_DIRTY', 'Commit or stash changes before verifying the task.');
+      }
+    };
+    await checkCheckout();
     const startedAt = new Date().toISOString();
     const steps: VerifyStepResult[] = [];
     let workspaceCwdResult: { ok: true; cwd: string } | { ok: false; error: string } | undefined;
@@ -954,6 +1051,13 @@ export class GitManager {
       });
     }
 
+    await checkCheckout();
+    const latest = this.store.getWorkspace(workspace.id);
+    const current = this.store.getTask(task.id);
+    if (!latest || !current || current.branchName !== task.branchName || current.worktreePath !== task.worktreePath ||
+        verificationPolicy(latest) !== policyHash) {
+      throw new DaemonHttpError(409, 'VERIFICATION_CHANGED', 'Task checkout or checks changed. Verify again.');
+    }
     const finishedAt = new Date().toISOString();
     const overallPassed = steps.every(
       (step, index) => step.passed || workspace.verifyCommands[index]?.optional === true,
@@ -963,6 +1067,7 @@ export class GitManager {
       id: newId('ver'),
       taskId: task.id,
       headSha,
+      policyHash,
       passed: overallPassed,
       steps,
       startedAt,
@@ -974,11 +1079,12 @@ export class GitManager {
         workspace.id,
         task.id,
         {
-          verifiedSha: overallPassed ? headSha : null,
+        verifiedSha: overallPassed && steps.length > 0 ? headSha : null,
           lastVerifyResult: result,
         },
         'daemon',
       ) ?? task;
+    updatedTask.currentHeadSha = headSha;
 
     this.store.addTaskEvent({
       taskId: task.id,
@@ -1024,7 +1130,7 @@ export class GitManager {
 
     const worktreePath =
       task.worktreePath && existsSync(task.worktreePath) ? resolve(task.worktreePath) : repoPath;
-    const targetBranch = await this.resolveBaseBranch(workspace);
+    const targetBranch = workspace.defaultBranch;
     const sourceBranch = task.branchName || (await this.getCurrentBranch(worktreePath));
 
     return { repoPath, worktreePath, sourceBranch, targetBranch };
@@ -1033,8 +1139,8 @@ export class GitManager {
   private readMergeHeads(
     { repoPath, worktreePath, sourceBranch, targetBranch }: MergeBranches,
   ): Promise<[headSha: string, targetSha: string]> {
-    const sourceHead = this.getHeadSha(worktreePath, sourceBranch);
-    const targetHead = sourceBranch === targetBranch ? sourceHead : this.getHeadSha(repoPath, targetBranch);
+    const sourceHead = sourceBranch === 'HEAD' ? this.getHeadSha(worktreePath) : this.getHeadSha(repoPath, 'refs/heads/' + sourceBranch);
+    const targetHead = sourceBranch === targetBranch ? sourceHead : this.getHeadSha(repoPath, 'refs/heads/' + targetBranch);
     return Promise.all([sourceHead, targetHead]);
   }
 
@@ -1142,7 +1248,7 @@ export class GitManager {
   }
 
   async getMergePreview(workspace: WorkspaceConfig, task: Task): Promise<MergePreview> {
-    const pending = this.pendingMergeFinalizations.get(task.id);
+    const pending = await this.pendingMerge(task.id);
     if (pending) {
       const { repoPath, worktreePath, sourceBranch, result } = pending;
       const mainChanges = this.hasWorkingTreeChanges(repoPath);
@@ -1151,7 +1257,7 @@ export class GitManager {
         mainChanges,
         worktreePath === repoPath ? mainChanges : !result.worktreeCleaned && this.hasWorkingTreeChanges(worktreePath),
       ]);
-      if (!verified || this.pendingMergeFinalizations.get(task.id) !== pending) {
+      if (!verified) {
         throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'The completed merge is no longer available to finalize.');
       }
       const { headSha, targetBranch, strategy } = result;
@@ -1173,7 +1279,7 @@ export class GitManager {
         targetSha: verified.targetSha,
         verifiedSha,
         reviewedSha,
-        shaMatchesVerification: verifiedSha === headSha,
+        shaMatchesVerification: verifiedAt(workspace, verified.task, headSha),
         shaMatchesReview: reviewedSha === headSha,
         verificationOptional: workspace.verifyCommands.length === 0,
         canMerge: true,
@@ -1246,7 +1352,7 @@ export class GitManager {
 
     const canFastForward = ffRes.exitCode === 0;
     const verificationOptional = workspace.verifyCommands.length === 0;
-    const shaMatchesVerification = Boolean(task.verifiedSha && task.verifiedSha === headSha);
+    const shaMatchesVerification = verifiedAt(this.store.getWorkspace(workspace.id) ?? workspace, task, headSha);
     const shaMatchesReview = Boolean(task.reviewedSha && task.reviewedSha === headSha);
     const verificationSatisfied = verificationOptional || shaMatchesVerification;
 
@@ -1393,7 +1499,7 @@ export class GitManager {
     actorCtx: MergeActorContext = { actor: 'human' },
   ): Promise<{ result: MergeResult; task: Task }> {
     return this.withRepoMergeLock(workspace.repoPath, () =>
-      this.executeMergeTask(workspace, task, req, actorCtx),
+      this.executeMergeTask(this.store.getWorkspace(workspace.id) ?? workspace, task, req, actorCtx),
     );
   }
 
@@ -1445,7 +1551,7 @@ export class GitManager {
       throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${task.id} not found.`);
     }
 
-    const pending = this.pendingMergeFinalizations.get(currentTask.id);
+    const pending = await this.pendingMerge(currentTask.id);
     if (pending) {
       assertExpectedMergeHead(req.expectedHeadSha, pending.result.headSha);
       return this.resumeMergeFinalization(workspace, currentTask, pending, strategy);
@@ -1515,8 +1621,16 @@ export class GitManager {
       );
     }
 
-    const actualHeadSha = await this.getHeadSha(worktreePath, sourceBranch);
+    const [[actualHeadSha, targetBefore], originalBranch] = await Promise.all([
+      this.readMergeHeads({ repoPath, worktreePath, sourceBranch, targetBranch }),
+      this.getCurrentBranch(repoPath),
+    ]);
+    if ((req.expectedTargetBranch !== undefined && req.expectedTargetBranch !== targetBranch) ||
+        (req.expectedTargetSha !== undefined && req.expectedTargetSha.toLowerCase() !== targetBefore)) {
+      throw new DaemonHttpError(409, 'TARGET_CHANGED', 'Merge target changed. Refresh the preview.');
+    }
     if (worktreePath !== repoPath) {
+      await this.assertCheckout(repoPath, worktreePath, sourceBranch);
       const worktreeHead = await this.getHeadSha(worktreePath, 'HEAD');
       if (worktreeHead !== actualHeadSha) {
         throw new DaemonHttpError(
@@ -1533,7 +1647,7 @@ export class GitManager {
     if (
       workspace.verifyCommands.length > 0 &&
       !allowUnverified &&
-      task.verifiedSha !== actualHeadSha
+      !verifiedAt(workspace, task, actualHeadSha)
     ) {
       throw new DaemonHttpError(
         409,
@@ -1568,18 +1682,8 @@ export class GitManager {
       customCommitMessage = checked.message;
     }
 
-    // Ensure main repo is on targetBranch
-    const currentMainBranch = await this.getCurrentBranch(repoPath);
-    if (currentMainBranch !== targetBranch) {
-      const checkoutRes = await this.git(repoPath, ['checkout', targetBranch]);
-      if (checkoutRes.exitCode !== 0) {
-        throw new DaemonHttpError(
-          409,
-          'CHECKOUT_FAILED',
-          `Failed to checkout target branch ${targetBranch}: ${checkoutRes.stderr.trim()}`,
-        );
-      }
-    }
+    const gitDir = await this.absoluteGitPath(repoPath, '--git-dir');
+    this.assertNoMergeInProgress(gitDir);
 
     const commitMessage =
       strategy === 'ff-only'
@@ -1593,123 +1697,198 @@ export class GitManager {
             branchCommitSubjects: await readBranchCommitSubjects(
               this.queryContext,
               repoPath,
-              targetBranch,
+              targetBefore,
               actualHeadSha,
             ),
           });
 
-    if (strategy === 'ff-only') {
-      const mergeRes = await this.git(repoPath, ['merge', '--ff-only', sourceBranch]);
-      if (mergeRes.exitCode !== 0) {
-        throw new DaemonHttpError(
-          409,
-          'MERGE_FAILED',
-          `Fast-forward merge failed: ${mergeRes.stderr.trim() || mergeRes.stdout.trim()}`,
-        );
-      }
-    } else if (strategy === 'squash') {
-      const mergeRes = await this.git(repoPath, ['merge', '--squash', sourceBranch]);
-      if (mergeRes.exitCode !== 0) {
-        await this.git(repoPath, ['reset', '--hard', 'HEAD']);
-        throw new DaemonHttpError(
-          409,
-          'MERGE_CONFLICT',
-          `Squash merge failed: ${mergeRes.stderr.trim() || mergeRes.stdout.trim()}`,
-        );
-      }
-      const commitRes = await this.git(repoPath, ['commit', '-m', commitMessage]);
-      if (commitRes.exitCode !== 0) {
-        await this.git(repoPath, ['reset', '--hard', 'HEAD']);
-        throw new DaemonHttpError(
-          409,
-          'COMMIT_FAILED',
-          `Squash commit failed: ${commitRes.stderr.trim() || commitRes.stdout.trim()}`,
-        );
-      }
-    } else {
-      const mergeRes = await this.git(repoPath, [
-        'merge',
-        '--no-ff',
-        '-m',
-        commitMessage,
-        sourceBranch,
-      ]);
-      if (mergeRes.exitCode !== 0) {
-        await this.git(repoPath, ['merge', '--abort']);
-        throw new DaemonHttpError(
-          409,
-          'MERGE_CONFLICT',
-          `Merge failed and was aborted cleanly: ${mergeRes.stderr.trim() || mergeRes.stdout.trim()}`,
-        );
-      }
-    }
-
-    const mergedSha = await this.getHeadSha(repoPath, 'HEAD');
-    let worktreeCleaned = false;
-    let cleanupAlert: CompletedGitMerge['cleanupAlert'];
-
-    if (req.cleanupWorktree && worktreePath !== repoPath) {
-      let safeToRemove = true;
-      let cleanupWarning: string | undefined;
-
-      if (this.callbacks.onBeforeWorktreeCleanup) {
-        const check = await this.callbacks.onBeforeWorktreeCleanup({
-          workspaceId: workspace.id,
-          taskId: task.id,
-          worktreePath,
-          repoPath,
-        });
-        safeToRemove = check.safeToRemove;
-        cleanupWarning = check.warning;
-      }
-
-      if (!safeToRemove) {
-        cleanupAlert = {
-          title: `Worktree cleanup deferred: ${task.title}`,
-          message:
-            cleanupWarning ??
-            `Worktree "${worktreePath}" is still occupied by an active session and was not removed.`,
-        };
-      } else {
-        const rmRes = await this.git(repoPath, ['worktree', 'remove', worktreePath]);
-        if (rmRes.exitCode === 0) {
-          worktreeCleaned = true;
-          this.callbacks.shortTmpDirManager?.cleanupTaskTmpDir(workspace.id, task.id);
-          await this.git(repoPath, ['worktree', 'prune']);
-          // Squash merges are not tracked as merged ancestors by Git, so use `-D` for squash
-          const deleteFlag = strategy === 'squash' ? '-D' : '-d';
-          await this.git(repoPath, ['branch', deleteFlag, sourceBranch]);
-        } else {
-          cleanupAlert = {
-            title: `Worktree cleanup skipped: ${task.title}`,
-            message: `Merged successfully, but failed to remove worktree "${worktreePath}": ${
-              rmRes.stderr.trim() || rmRes.stdout.trim() || 'unknown error'
-            }`,
-          };
-        }
-      }
-    }
-
-    const result: CompletedGitMerge['result'] = {
-      ok: true,
-      taskId: task.id,
-      mergedSha,
-      headSha: actualHeadSha,
-      targetBranch,
-      strategy,
-      pushed: false,
-      worktreeCleaned,
-      mergedBy: actor,
-      ...(actorPaneId ? { mergedByPaneId: actorPaneId } : {}),
-      mergedAt: new Date().toISOString(),
-    };
-
+    const mergedSha = await this.buildMerge(repoPath, strategy, targetBefore, actualHeadSha, commitMessage);
     const completed: CompletedGitMerge = {
-      repoPath, worktreePath, sourceBranch, result, cleanupAlert,
+      repoPath, worktreePath, sourceBranch, targetBefore, applied: false,
+      cleanupRequested: Boolean(req.cleanupWorktree && worktreePath !== repoPath),
       taskBranchName: task.branchName, taskWorktreePath: task.worktreePath,
+      result: {
+        ok: true, taskId: task.id, mergedSha, headSha: actualHeadSha, targetBranch, strategy,
+        pushed: false, worktreeCleaned: false, mergedBy: actor,
+        ...(actorPaneId ? { mergedByPaneId: actorPaneId } : {}), mergedAt: new Date().toISOString(),
+      },
     };
-    // Git and worktree cleanup may already have succeeded when SQLite needs a retry.
-    this.pendingMergeFinalizations.set(task.id, completed);
+    const targetRef = 'refs/heads/' + targetBranch;
+    const checkPolicy = () => {
+      const latest = this.store.getWorkspace(workspace.id);
+      const current = this.store.getTask(task.id);
+      if (!latest || !current || latest.defaultBranch !== targetBranch || latest.repoPath !== workspace.repoPath ||
+          latest.mergeAuthority !== workspace.mergeAuthority || current.workspaceId !== workspace.id ||
+          current.branchName !== task.branchName || current.worktreePath !== task.worktreePath ||
+          (!allowUnverified && latest.verifyCommands.length && !verifiedAt(latest, current, actualHeadSha))) {
+        throw new DaemonHttpError(409, 'MERGE_POLICY_CHANGED', 'Task, merge authority or required checks changed. Refresh the preview.');
+      }
+      this.assertNoMergeInProgress(gitDir);
+    };
+    const currentBranch = await this.getCurrentBranch(repoPath);
+    if (currentBranch !== originalBranch) {
+      throw new DaemonHttpError(409, 'TARGET_CHANGED', 'The repository switched branches during merge. Refresh the preview.');
+    }
+    checkPolicy();
+    if (currentBranch !== targetBranch) {
+      const checkout = await this.git(repoPath, ['checkout', '--no-overwrite-ignore', targetBranch, '--']);
+      if (checkout.exitCode !== 0) throw new DaemonHttpError(409, 'CHECKOUT_FAILED', checkout.stderr.trim());
+    }
+    if (worktreePath !== repoPath) await this.assertCheckout(repoPath, worktreePath, sourceBranch);
+    const [branch, target, dirty] = await Promise.all([
+      this.getCurrentBranch(repoPath), this.getHeadSha(repoPath, targetRef), this.hasWorkingTreeChanges(repoPath),
+    ]);
+    if (branch !== targetBranch || target !== targetBefore || dirty) {
+      throw new DaemonHttpError(409, 'TARGET_CHANGED', 'Target checkout changed. Local changes were preserved. Refresh the preview.');
+    }
+    checkPolicy();
+    // read-tree can silently overwrite ignored files. Check additions against the disk, not status.
+    // Publish only to the pinned ref, using Git's expected-old-value lock.
+    try {
+      const [root, additions] = await Promise.all([
+        this.absoluteGitPath(repoPath, '--show-toplevel'),
+        this.git(repoPath, ['diff', '--no-renames', '--name-only', '--diff-filter=A', '-z', targetBefore, mergedSha, '--']),
+      ]);
+      if (additions.exitCode !== 0) throw new Error('Cannot check for ignored file collisions.');
+      for (const added of additions.stdout.split('\0')) {
+        if (added && lstatSync(join(root, added), { throwIfNoEntry: false })) throw new Error('Local file exists: ' + added);
+      }
+      const [liveBranch, liveTarget] = await Promise.all([this.getCurrentBranch(repoPath), this.getHeadSha(repoPath, targetRef)]);
+      if (liveBranch !== targetBranch || liveTarget !== targetBefore) throw new Error('Target checkout changed. Refresh the preview.');
+      checkPolicy();
+      // Journal the checked-out path while symlink parents are still available for recovery.
+      if (completed.cleanupRequested) completed.worktreePath = realpathOrResolve(worktreePath);
+      this.store.saveOperation('merge:' + task.id, completed);
+      const update = await this.git(repoPath, ['read-tree', '-m', '-u', targetBefore, mergedSha]);
+      if (update.exitCode !== 0) throw new Error(update.stderr.trim() || update.stdout.trim());
+      if (await this.getCurrentBranch(repoPath) !== targetBranch) throw new Error('Checked-out branch changed.');
+      checkPolicy();
+      const publish = await this.git(repoPath, ['update-ref', '-m', '24hours ' + strategy, targetRef, mergedSha, targetBefore]);
+      if (publish.exitCode !== 0) throw new Error(publish.stderr.trim());
+      const [head, ref, index] = await Promise.all([
+        this.getHeadSha(repoPath), this.getHeadSha(repoPath, targetRef), this.git(repoPath, ['diff', '--cached', '--quiet', mergedSha, '--']),
+      ]);
+      if (ref !== mergedSha || head !== mergedSha || index.exitCode !== 0) throw new Error('Target or index changed during publication.');
+      this.assertNoMergeInProgress(gitDir);
+    } catch (error) {
+      const [head, status] = await Promise.all([this.git(repoPath, ['rev-parse', 'HEAD']), this.git(repoPath, ['status', '--porcelain'])]);
+      throw new DaemonHttpError(409, 'MERGE_FAILED', String(error) + ' HEAD ' + head.stdout.trim() +
+        '. Index and checkout preserved. ' + (status.stdout || status.stderr || 'Clean.'));
+    }
+    completed.applied = true;
+    this.store.saveOperation('merge:' + task.id, completed);
+    return this.finishMerge(workspace, task, completed);
+  }
+
+  private assertNoMergeInProgress(gitDir: string): void {
+    for (const marker of ['MERGE_HEAD', 'SQUASH_MSG', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply']) {
+      if (existsSync(join(gitDir, marker))) {
+        throw new DaemonHttpError(409, 'MERGE_IN_PROGRESS', 'Resolve the existing Git operation first. Preserved ' + marker);
+      }
+    }
+  }
+
+  private async buildMerge(repo: string, strategy: MergeStrategy, base: string, head: string, message: string): Promise<string> {
+    if (base === head || (await this.git(repo, ['merge-base', '--is-ancestor', head, base])).exitCode === 0) {
+      throw new DaemonHttpError(409, 'MERGE_FAILED', 'No new commits to merge.');
+    }
+    if (strategy === 'ff-only') {
+      const ancestor = await this.git(repo, ['merge-base', '--is-ancestor', base, head]);
+      if (ancestor.exitCode !== 0) throw new DaemonHttpError(409, 'MERGE_FAILED', 'Fast-forward unavailable. Target HEAD, index and working tree unchanged.');
+      return head;
+    }
+    const path = mkdtempSync(join(tmpdir(), '24h-merge-'));
+    const add = await this.git(repo, ['worktree', 'add', '--detach', path, base]);
+    if (add.exitCode !== 0) {
+      if (existsSync(path)) rmdirSync(path);
+      throw new DaemonHttpError(409, 'CHECKOUT_FAILED', add.stderr.trim());
+    }
+    try {
+      const mode = strategy === 'squash' ? '--squash' : '--no-ff';
+      const merge = await this.git(path, ['merge', mode, '--no-commit', head]);
+      if (merge.exitCode !== 0) throw new DaemonHttpError(409, 'MERGE_CONFLICT', merge.stderr.trim() || merge.stdout.trim());
+      const tree = await this.git(path, ['write-tree']);
+      if (tree.exitCode !== 0) throw new DaemonHttpError(409, 'MERGE_FAILED', tree.stderr.trim());
+      const commit = await this.git(path, ['commit', '-m', message]);
+      if (commit.exitCode !== 0) throw new DaemonHttpError(409, 'COMMIT_FAILED', commit.stderr.trim() || commit.stdout.trim());
+      const result = await this.git(path, ['show', '-s', '--format=%H %T %P', 'HEAD']);
+      const [sha, actualTree, ...parents] = result.stdout.trim().split(' ');
+      if (!FULL_GIT_OID.test(sha) || actualTree !== tree.stdout.trim() ||
+          parents.join(' ') !== (strategy === 'merge' ? base + ' ' + head : base)) {
+        throw new DaemonHttpError(409, 'MERGE_FAILED', 'Unexpected merge tree or parents. Target left unchanged.');
+      }
+      return sha;
+    } finally {
+      const removed = await this.git(repo, ['worktree', 'remove', '--force', '--', path]);
+      if (removed.exitCode !== 0) throw new DaemonHttpError(409, 'MERGE_FAILED', 'Target unchanged. Temporary worktree retained at ' + path + '. ' + removed.stderr);
+    }
+  }
+
+  private async pendingMerge(taskId: string): Promise<CompletedGitMerge | undefined> {
+    const saved = this.store.loadOperation<CompletedGitMerge>('merge:' + taskId);
+    if (!saved) return;
+    const { repoPath, targetBefore, worktreePath, result } = saved;
+    this.assertNoMergeInProgress(await this.absoluteGitPath(repoPath, '--git-dir'));
+    if (!saved.applied && await this.getHeadSha(repoPath, 'refs/heads/' + result.targetBranch) === targetBefore) {
+      if (await this.hasWorkingTreeChanges(repoPath)) {
+        throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'Target did not advance. Inspect the preserved index and checkout before retrying.');
+      }
+      this.store.saveOperation('merge:' + taskId, null);
+      return;
+    }
+    if (saved.cleanupRequested && !result.worktreeCleaned && !existsSync(worktreePath)) {
+      const registered = await this.listRegisteredWorktrees(repoPath);
+      const expected = realpathOrResolve(worktreePath);
+      if (registered.some(w => w.path === expected)) {
+        throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'Registered worktree unavailable. Restore ' + worktreePath);
+      }
+      result.worktreeCleaned = true;
+    }
+    return saved;
+  }
+
+  private async finishMerge(workspace: WorkspaceConfig, task: Task, completed: CompletedGitMerge) {
+    const { worktreePath, repoPath, sourceBranch, result } = completed;
+    if (completed.cleanupRequested && !result.worktreeCleaned) {
+      try {
+        const path = realpathSync.native(worktreePath);
+        if (!task.worktreePath || path !== join(realpathOrResolve(taskWorktreeRoot(workspace)), taskWorktreeDirectoryName(task.id, sourceBranch))) {
+          throw new Error('Not a task-owned checkout.');
+        }
+        const gitDir = await this.absoluteGitPath(path, '--git-dir');
+        const check = await this.callbacks.onBeforeWorktreeCleanup?.({ workspaceId: workspace.id, taskId: task.id, worktreePath, repoPath });
+        if (check && !check.safeToRemove) throw new Error(check.warning ?? 'Active session.');
+        const verify = async () => {
+          await this.assertCheckout(repoPath, path, sourceBranch);
+          return await this.getHeadSha(path) === result.headSha && !(await this.hasWorkingTreeChanges(path)) &&
+            await this.absoluteGitPath(path, '--git-dir') === gitDir;
+        };
+        const remove = async (begin: () => boolean) => {
+          if (!(await verify())) throw new Error('Source checkout changed.');
+          const dirs = [path, gitDir, worktreePath];
+          const referenced = (candidate: string) => pathDependsOnDirectory(candidate, dirs);
+          if (this.store.listWorkspaces().some(w => referenced(w.repoPath)) ||
+              Array.from(this.store.attachmentPaths()).some(referenced) || !begin()) throw new Error('Directory still in use.');
+          const removed = await this.git(repoPath, ['worktree', 'remove', '--', path]);
+          if (removed.exitCode !== 0) throw new Error(removed.stderr.trim() || removed.stdout.trim());
+          result.worktreeCleaned = true;
+          this.callbacks.shortTmpDirManager?.cleanupTaskTmpDir(workspace.id, task.id);
+          const branchRef = 'refs/heads/' + sourceBranch;
+          if ((await this.listRegisteredWorktrees(repoPath)).some(w => w.branchRef === branchRef)) throw new Error('Branch checked out elsewhere.');
+          const deleted = await this.git(repoPath, ['update-ref', '-d', branchRef, result.headSha]);
+          if (deleted.exitCode !== 0) throw new Error(deleted.stderr.trim());
+        };
+        if (this.callbacks.removalLock) await this.callbacks.removalLock.withWorktreeRemovalLock([path, gitDir], verify, remove);
+        else await remove(() => true);
+        if (!result.worktreeCleaned) throw new Error('Checkout changed or is still in use.');
+      } catch (err) {
+        completed.cleanupAlert = {
+          title: 'Worktree cleanup deferred: ' + task.title,
+          message: (result.worktreeCleaned ? 'Removed worktree. Retained branch ' + sourceBranch : 'Retained ' + worktreePath) + '. ' + String(err),
+        };
+      }
+      this.store.saveOperation('merge:' + task.id, completed);
+    }
     return this.persistCompletedMerge(workspace.id, completed);
   }
 
@@ -1724,13 +1903,13 @@ export class GitManager {
       throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'Retry the completed Git merge with its original strategy.');
     }
     const verified = await this.verifyPendingMergeFinalization(workspace, task, completed);
-    if (!verified || this.pendingMergeFinalizations.get(task.id) !== completed) {
+    if (!verified) {
       // Another retry may have committed while the Git checks were in flight.
       const saved = this.store.getTask(task.id);
       if (saved?.status === 'done' && saved.mergedSha === result.mergedSha) return { result, task: saved };
       throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'The completed merge is no longer available to finalize.');
     }
-    return this.persistCompletedMerge(workspace.id, completed);
+    return this.finishMerge(workspace, verified.task, completed);
   }
 
   private async verifyPendingMergeFinalization(
@@ -1743,9 +1922,9 @@ export class GitManager {
       throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'Retry the completed Git merge in its original repository.');
     }
     const [targetBranch, target, source] = await Promise.all([
-      this.resolveBaseBranch(workspace),
+      workspace.defaultBranch,
       this.git(repoPath, ['rev-parse', '--verify', '--quiet', `refs/heads/${result.targetBranch}`]),
-      this.git(repoPath, ['rev-parse', '--verify', '--quiet', '--end-of-options', sourceBranch]),
+      this.git(repoPath, ['rev-parse', '--verify', '--quiet', '--end-of-options', sourceBranch === 'HEAD' ? result.headSha : 'refs/heads/' + sourceBranch]),
     ]);
     const targetSha = target.stdout.trim();
     const sourceMatches = source.exitCode === 0
@@ -1761,7 +1940,7 @@ export class GitManager {
     if (ancestor.exitCode !== 0 || worktreeHead !== result.headSha || (result.worktreeCleaned && existsSync(worktreePath))) {
       throw new DaemonHttpError(409, 'MERGE_FINALIZATION_PENDING', 'Git state changed before the completed merge could be saved.');
     }
-    if (this.pendingMergeFinalizations.get(task.id) !== completed) return undefined;
+    if (this.store.loadOperation<CompletedGitMerge>('merge:' + task.id)?.result.mergedSha !== result.mergedSha) return undefined;
     const current = this.store.resolveTask(workspace.id, task.id);
     if (!current) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${task.id} not found.`);
     this.assertPendingMergeCheckout(current, completed);
@@ -1786,6 +1965,7 @@ export class GitManager {
       mergedBy,
       (previous, task) => {
         this.assertPendingMergeCheckout(previous, completed);
+        this.store.saveOperation('merge:' + taskId, null);
         this.store.addTaskEvent({
           workspaceId,
           taskId,
@@ -1804,7 +1984,6 @@ export class GitManager {
         return { task, acknowledgedAlerts, warning };
       },
     );
-    this.pendingMergeFinalizations.delete(taskId);
     if (!saved) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`);
     if (saved.warning) this.callbacks.onAlertCreated?.(workspaceId, saved.warning);
     for (const alert of saved.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);

@@ -147,6 +147,7 @@ export const HANDOFF_DELIVERY_STATUSES = [
   'queued',
   'waiting_draft_shield',
   'waiting_idle',
+  'unconfirmed',
   'delivered',
   'failed',
   'cancelled',

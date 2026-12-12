@@ -137,6 +137,8 @@ export const PANES_EN = {
   'panes.changes.cleanTitle': 'Working tree is clean',
   'panes.changes.cleanDesc': 'No uncommitted edits in {branch}. Switch to Local Merge to review branch commits.',
   'panes.changes.truncatedNotice': 'The changes exceed the preview limit. Expand a file to load its individual diff.',
+  'panes.changes.partial': 'Partial count',
+  'panes.changes.patchFailed': 'Git could not load the patch. The changed files are listed below.',
   'panes.changes.fileGone': 'This file is no longer listed as changed. Refresh the changes list.',
   'panes.changes.binaryFile': 'Binary file — inline preview unavailable',
   'panes.changes.noHunks': 'No line changes to preview.',

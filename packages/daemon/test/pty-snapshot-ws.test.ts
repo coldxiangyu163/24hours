@@ -543,6 +543,20 @@ describe('PTY snapshot subscriptions', () => {
     },
   );
 
+  it('excludes the current batch from a late live-only subscription', async () => {
+    const { daemon, paneId, observer } = await setupRunningPane();
+    const client = await connectWs(daemon);
+    const session = daemon.ptyManager['sessions'].get(paneId)!;
+    daemon.ptyManager['handlePtyOutput'](session, 'before-subscribe');
+    client.send({ type: 'pty:subscribe', paneId, includeBuffer: false });
+    await client.flush();
+    daemon.ptyManager['handlePtyOutput'](session, 'after-subscribe');
+    const read = (peer: typeof client) => dataEvents(peer.events).map(e => e.data).join('');
+    await vi.waitFor(() => expect(read(client)).toContain('after-subscribe'));
+    expect(read(observer)).toContain('before-subscribeafter-subscribe');
+    expect(read(client)).not.toContain('before-subscribe');
+  });
+
   it('delivers pane status to workspace subscribers without sending PTY output', async () => {
     const { daemon, workspaceId, paneId, emit } = await setupRunningPane();
     const client = await connectWs(daemon);

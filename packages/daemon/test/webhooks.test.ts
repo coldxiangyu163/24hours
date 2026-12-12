@@ -689,6 +689,47 @@ describe('Outbound Webhook Alert Notifications (Task #108)', () => {
     expect(connectionHeaders).toEqual(['close', 'close']);
   });
 
+  it.each([{ chatId: 'new' }, { template: 'slack' as const }])('drops queued jobs after changing the destination %j', async (patch) => {
+    const receiver = await startMockReceiver();
+    cleanups.push(() => receiver.close());
+    const { daemon, repoPath } = await createIsolatedEnv({ webhookMaxConcurrentDeliveries: 1, webhookDedupWindowMs: 0 });
+    const ws = daemon.store.createWorkspace({ name: 'Queue', repoPath });
+    const hook = daemon.store.createWebhookTarget({ name: 'Channel', url: receiver.baseUrl + '/hook',
+      template: 'telegram', chatId: 'old', allowPrivateHost: true });
+    const first = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const received = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    receiver.setHandler(async (_req, res, captured) => {
+      if (captured.rawBody.includes('in-flight')) {
+        first.resolve();
+        await release.promise;
+      } else if (captured.rawBody.includes('current')) {
+        received.resolve();
+        await finish.promise;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+    const notify = (title: string) => daemon.webhookNotifier.notifyAlert(ws.id, {
+      id: title, title, workspaceId: ws.id, kind: 'verify_failed', severity: 'error',
+      message: title, acknowledged: false, createdAt: new Date().toISOString(),
+    });
+    notify('in-flight');
+    await first.promise;
+    notify('outdated');
+    daemon.store.updateWebhookTarget(hook.id, patch);
+    notify('current');
+    release.resolve();
+    await received.promise;
+    const lastDelivered = daemon.store.getWebhookTarget(hook.id)?.lastDeliveredAt;
+    finish.resolve();
+    expect(receiver.requests).toHaveLength(2);
+    expect(receiver.requests[0].json.chat_id).toBe('old');
+    expect(receiver.requests[1].json.chat_id).toBe('chatId' in patch ? 'new' : undefined);
+    expect(lastDelivered).toBeUndefined();
+  });
+
   it('enforces bounded concurrency, bounded queue, stop() queue drain, and pre-HTTP re-check after DNS', async () => {
     const receiver = await startMockReceiver();
     cleanups.push(() => receiver.close());

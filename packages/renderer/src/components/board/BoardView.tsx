@@ -29,7 +29,6 @@ import {
 } from 'lucide-react';
 import {
   isExternalPrTask,
-  shouldEscalateReview,
   type Alert,
   type Task,
   type TaskPriority,
@@ -37,6 +36,7 @@ import {
 } from '@24hours/shared';
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { useAppStore, type BoardSourceFilter, type BoardStatusFilter } from '../../store/appStore';
+import { apiClient } from '../../api/client';
 import { orderPanesByWorkspace } from '../../utils/attention';
 import { computeMorningBriefingStats } from '../../utils/briefing';
 import {
@@ -50,11 +50,12 @@ import { hasExternalBlockingModal } from '../common/overlayStack';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import {
   BOARD_SOURCE_OPTIONS,
+  ARCHIVE_PAGE_SIZE,
   BoardArchiveView,
   matchesBoardSourceFilter,
   type ArchiveStatusFilter,
 } from './BoardArchiveView';
-import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
+import { dispatchTaskReview, runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import type { TaskActions } from './TaskActionsMenu';
 import { TaskCard } from './TaskCard';
 import { TaskDetailDrawer } from './TaskDetailDrawer';
@@ -287,7 +288,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const paneStatusSince = useAppStore((s) => s.paneStatusSince);
   const tasks = useAppStore((s) => s.tasks);
   const handoffs = useAppStore((s) => s.handoffs);
-  const recentPatrolRuns = useAppStore((s) => s.recentPatrolRuns);
   const alerts = useAppStore((s) => s.alerts);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
@@ -320,6 +320,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     setTaskActionDialog(null);
     setAckingPatrols(false);
     setViewMode('board');
+    setHistoryFailed(false);
+    setHistoryWindow(ARCHIVE_PAGE_SIZE);
     setTaskScope('development');
     setArchiveStatusFilter('all');
     setFilterOpen(false);
@@ -353,6 +355,15 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const [statusFilter, setStatusFilter] = useState<BoardStatusFilter>('all');
 
   const selectedTask = tasks.find((item) => item.id === selectedTaskId && item.workspaceId === boardWorkspaceId);
+  const history = useAppStore(s => boardWorkspaceId ? s.workspaceSummaries[boardWorkspaceId]?.taskHistory : undefined);
+  const [historyWindow, setHistoryWindow] = useState(ARCHIVE_PAGE_SIZE);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const pendingHistory = useMemo(() => {
+    if (!history?.length) return [];
+    const loaded = new Set(tasks.map(t => t.id));
+    return history.filter(t => !loaded.has(t.id) && (taskScope === 'all' || t.external === (taskScope === 'external')));
+  }, [tasks, history, taskScope]);
+  const target = !selectedTask && selectedTaskId && history?.some(h => h.id === selectedTaskId) ? selectedTaskId : null;
   const selectedScope = selectedTask ? (isExternalPrTask(selectedTask) ? 'external' : 'development') : undefined;
   const selectedInArchive = selectedTask?.archived || selectedTask?.status === 'done';
   useLayoutEffect(() => {
@@ -378,6 +389,34 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     }
     return { scopedTasks: visible, openExternalPrCount: count };
   }, [tasks, taskScope]);
+
+  const filteringHistory = Boolean(search.trim()) || [priorityFilter, assigneeFilter, sourceFilter, statusFilter, archiveStatusFilter].some(f => f !== 'all');
+  const loadedHistory = useMemo(() => scopedTasks.filter(t => t.archived || t.status === 'done').length, [scopedTasks]);
+  const fetchHistory = viewMode === 'archive' && pendingHistory.length > 0 && (filteringHistory || loadedHistory < historyWindow);
+  useEffect(() => {
+    if (!boardWorkspaceId || historyFailed || (!target && !fetchHistory)) return;
+    const controller = new AbortController();
+    const ids = target ? [target] : pendingHistory.slice(0, ARCHIVE_PAGE_SIZE).map(t => t.id);
+    void apiClient.getHistoryTasks(boardWorkspaceId, ids, controller.signal).then(page => {
+      if (!boardSession.active || controller.signal.aborted) return;
+      useAppStore.setState(state => {
+        if (state.activeWorkspace?.id !== boardWorkspaceId) return state;
+        const summary = state.workspaceSummaries[boardWorkspaceId];
+        if (summary?.taskHistory !== history) return state;
+        const known = new Set(state.tasks.map(t => t.id));
+        const added = page.tasks.filter(t => !known.has(t.id));
+        const missing = new Set(ids);
+        for (const t of page.tasks) missing.delete(t.id);
+        return {
+          tasks: [...state.tasks, ...added],
+          ...(missing.size && summary ? { workspaceSummaries: { ...state.workspaceSummaries, [boardWorkspaceId]: {
+            ...summary, taskHistory: history?.filter(t => !missing.has(t.id)),
+          } } } : {}),
+        };
+      });
+    }).catch(() => { if (!controller.signal.aborted) setHistoryFailed(true); });
+    return () => controller.abort();
+  }, [boardSession, boardWorkspaceId, target, history, historyFailed, fetchHistory, pendingHistory]);
 
   useLayoutEffect(() => {
     if (!boardFilterPreset || !boardWorkspaceId) return;
@@ -515,8 +554,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     [panes, activeWorkspace],
   );
   const boardAttention = useMemo(
-    () => computeMorningBriefingStats(scopedTasks, orderedPanes, recentPatrolRuns),
-    [scopedTasks, orderedPanes, recentPatrolRuns],
+    () => computeMorningBriefingStats(scopedTasks, orderedPanes),
+    [scopedTasks, orderedPanes],
   );
   const workspacePanesSorted = useMemo(
     () => (activeWorkspace ? [...activeWorkspace.panes].sort((a, b) => a.order - b.order) : []),
@@ -815,22 +854,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
   const handleQuickReview = (task: Task) => {
     if (reviewPanes.length === 0 || !readDisplayedTask(task)) return;
-    const maxRounds = task.maxReviewRounds || activeWorkspace.maxReviewRounds || 2;
-    const targets = shouldEscalateReview(task.reviewRound, maxRounds)
-      ? [reviewPanes[0]]
-      : reviewPanes;
-    const message = `Please review task "${task.title}" (round ${task.reviewRound + 1}/${maxRounds}). Focus on real bugs, regressions, and test coverage.`;
-    void runTaskHandoff(task, () => Promise.allSettled(
-      targets.map((pane) =>
-        handoffTask(task.id, {
-          fromPaneId: devPane?.id,
-          toPaneId: pane.id,
-          kind: 'review_request',
-          message,
-          respectDraftShield: true,
-        }),
-      ),
-    ));
+    void dispatchTaskReview(task, activeWorkspace, devPane, reviewPanes, handoffTask);
   };
 
   const handleOpenMergeGate = (task: Task) => {
@@ -1002,7 +1026,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   viewMode === 'archive' ? 'text-[var(--text-secondary)]' : 'text-[var(--text-faint)]'
                 }`}
               >
-                {totalArchiveCount}
+                  {totalArchiveCount + pendingHistory.length}
               </span>
             )}
           </button>
@@ -1512,10 +1536,18 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       )}
 
       {/* Primary Stage: Full-height 4-lane Kanban Board OR Full-height High-Density Archive Timeline */}
+      {historyFailed && (target || fetchHistory) && (
+        <button type="button" className="focus-ring py-2 text-sm text-[var(--accent-fg)]" onClick={() => setHistoryFailed(false)}>
+          {t('board.archive.retry')}
+        </button>
+      )}
       {viewMode === 'archive' ? (
         <BoardArchiveView
           workspaceId={activeWorkspace.id}
           tasks={scopedTasks}
+          unloaded={pendingHistory}
+          onWindowChange={setHistoryWindow}
+          loading={fetchHistory && !historyFailed}
           nowMs={nowMs}
           selectedTaskId={selectedTaskId}
           search={search}

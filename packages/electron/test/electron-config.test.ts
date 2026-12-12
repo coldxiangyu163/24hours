@@ -1979,6 +1979,29 @@ describe('Electron desktop-native attachments (clipboard, local files, thumbnail
     expect(finalLoaded.machines.find((m) => m.id === 'local')?.authToken).toBe('token-local');
   });
 
+  it('requires successful PTY output and exit together and terminates stalled checks', async () => {
+    const { checkPty } = createRequire(import.meta.url)('../../../scripts/runtime-smoke.cjs');
+    const kill = vi.fn();
+    const fixture = (text: string, exitCode?: number) => ({
+      spawn: () => ({
+        kill, write: () => {},
+        onData: (receive: (s: string) => void) => receive(text),
+        onExit: (exit: (status: { exitCode: number }) => void) => {
+          if (exitCode !== undefined) exit({ exitCode });
+        },
+      }),
+    });
+    await expect(checkPty(fixture('hello\r\n', 0))).resolves.toEqual('hello');
+    for (const output of ['$ hello\r\n', '# hello\n', '\x1b]0;C:\\Windows\x07\x1b[?25lhello\x1b[0m', '\x1b]0;title\x1b\\\x1b[2Khello']) {
+      await expect(checkPty(fixture(output, 0))).resolves.toBe('hello');
+    }
+    for (const [text, code] of [['echo hello', 0], ['$ echo hello', 0], ['\x1b]0;hello\x07', 0], ['hello', 1], ['', 1]] as const) {
+      await expect(checkPty(fixture(text, code))).rejects.toThrow('PTY exit');
+    }
+    await expect(checkPty(fixture('hello'), 1)).rejects.toThrow('timed out');
+    expect(kill).toHaveBeenCalledOnce();
+  });
+
   it('enables BrowserWindow sandbox: true and keeps preload free of Node built-in requires', () => {
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
     const mainSrc = readFileSync(join(repoRoot, 'packages/electron/src/main/index.ts'), 'utf8');

@@ -1,3 +1,5 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -908,6 +910,62 @@ describe('Per-machine authToken isolation, MachineController lifecycle, legacy s
     expect(emitted.length).toBeGreaterThan(0);
   });
 
+  it.skipIf(process.platform === 'win32')('keeps one real local PTY through remote selection, failure and cancellation', async () => {
+    const { startDaemonServer } = await vi.importActual<typeof import('@24hours/daemon')>('@24hours/daemon');
+    const dir = mkdtempSync(join(tmpdir(), '24h-local-switch-'));
+    vi.stubEnv('TWENTYFOUR_DATA_DIR', dir);
+    vi.stubEnv('TWENTYFOUR_DB_PATH', ':memory:');
+    vi.stubEnv('TWENTYFOUR_API_URL', undefined);
+    vi.stubEnv(HOOK_ENV_VARS.DAEMON_URL, undefined);
+    const bridge = new DaemonBridge(dir);
+    startDaemonServerMock.mockReset().mockImplementation(startDaemonServer);
+    try {
+      bridge.setRemoteState({ url: 'http://127.0.0.1:1', authToken: 'temporary', connected: false });
+      const local = await bridge.switchTarget({ mode: 'local', port: 0 });
+      const server = await startDaemonServerMock.mock.results[0].value as Awaited<ReturnType<typeof startDaemonServer>>;
+      expect((await fetch(local.url + '/api/workspaces')).status).toBe(200);
+      const ws = server.store.createWorkspace({ name: 'Local', repoPath: dir, worktreeEnabled: false,
+        panes: [{ name: 'Shell', adapterId: 'shell', command: '/bin/bash', args: ['--norc'], role: 'dev',
+          permissionScope: 'workspace-write', autoRestart: false, persistent: false, order: 0 }] });
+      const pane = ws.panes[0];
+      const pty = server.ptyManager;
+      pty.startPane(ws.id, pane.id);
+      const pid = pty.getPaneState(pane).pid;
+      expect(pid).toBeGreaterThan(0);
+      for (const [index, connected] of [true, false, false].entries()) {
+        bridge.setRemoteState({ url: connected ? local.url : '', connected });
+        expect(await bridge.getActivePaneCount()).toBe(1);
+        expect((await bridge.switchTarget({ mode: 'local', port: 0 })).url).toBe(local.url);
+        pty.writeInput(pane.id, 'echo seq-' + index + '-$$\r');
+        await vi.waitFor(() => expect(pty.getPaneRawScrollback(pane.id)).toContain('seq-' + index + '-' + pid));
+      }
+      expect(startDaemonServerMock).toHaveBeenCalledOnce();
+    } finally {
+      await bridge.stop();
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retains the original local daemon and credentials through switches and transient probe failures', async () => {
+    const bridge = new DaemonBridge(tmpdir());
+    const stop = vi.fn(async () => {});
+    const url = 'http://127.0.0.1:48172';
+    const probe = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('timeout'));
+    startDaemonServerMock.mockReset().mockResolvedValueOnce({ url, stop });
+    try {
+      await bridge.switchTarget({ mode: 'local', port: 0, authToken: 'local-only' });
+      bridge.setRemoteState({ url: 'http://127.0.0.1:48173', connected: false, authToken: 'remote-only' });
+      expect(await bridge.getActivePaneCount()).toBeNull();
+      expect((await bridge.switchTarget({ mode: 'local' })).connected).toBe(false);
+      probe.mockResolvedValueOnce(Response.json({ ok: true }));
+      expect(await bridge.switchTarget({ mode: 'local' })).toMatchObject({ url, embedded: true, authToken: 'local-only' });
+      expect(startDaemonServerMock).toHaveBeenCalledTimes(1);
+      expect(stop).not.toHaveBeenCalled();
+    } finally { await bridge.stop(); probe.mockRestore(); }
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
   it('guards DaemonBridge against async race overwrites, stops stale newly-started embedded handles, clears all daemon env vars on empty URL, and isolates TWENTYFOUR_REMOTE_URL token', async () => {
     const prevRemoteUrl = process.env.TWENTYFOUR_REMOTE_URL;
     const prevApiUrl = process.env.TWENTYFOUR_API_URL;
@@ -1185,8 +1243,7 @@ describe('Per-machine authToken isolation, MachineController lifecycle, legacy s
         children[0]!.emit('close', 0, 'SIGTERM');
         await httpSwitchPromise;
 
-        // Only Local's switchTarget called daemonBridge.stop() (once); stale HTTP never called it
-        expect(stopSpy).toHaveBeenCalledTimes(1);
+        expect(stopSpy).not.toHaveBeenCalled();
 
         // Resolve local probe -> Local finishes connected cleanly without being invalidated
         localHealthDeferred.resolve(

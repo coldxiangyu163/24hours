@@ -335,6 +335,7 @@ describe('app navigation dialogs on mobile', () => {
     // 1. First Ctrl+Shift+A jumps to merge_ready task and opens a clean TaskDetailDrawer
     press(window, 'A', { ctrlKey: true, shiftKey: true });
     expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: readyTask.id });
+    await act(async () => { await vi.dynamicImportSettled(); });
     const cleanDrawer = item('task-detail-drawer');
     expect(cleanDrawer.getAttribute('data-dirty')).toBe('false');
 

@@ -28,7 +28,6 @@ import {
   type PaneRole,
   type PatrolConfig,
   type ReviewMode,
-  type TaskPriority,
   type UpdatePaneRequest,
   type UpdateWorkspaceRequest,
   type WorkspaceConfig,
@@ -47,6 +46,7 @@ import {
   isPaneAutoApproveSource,
   isReplaceableSystemPrompt,
   mergeTrustedRepoPaneFields,
+  resolveRepoPatrol,
   type InitialPaneWithSource,
   type PaneAutoApproveSource,
 } from '../repoConfig.js';
@@ -94,7 +94,7 @@ export function listAllWorkspaceTaskSummaries(
   ctx: StoreContext,
 ): Map<string, LightweightTaskSummaryRow[]> {
   const rows = ctx.stmt(
-    `SELECT id, workspace_id, seq, title, status, priority, assigned_pane_id, archived,
+    `SELECT id, workspace_id, seq, title, status, archived,
        CASE WHEN status = 'ready' THEN metadata_json END AS ready_metadata_json
      FROM tasks
      WHERE archived = 0
@@ -112,8 +112,6 @@ export function listAllWorkspaceTaskSummaries(
       ...(asOptionalNumber(row.seq) !== undefined ? { seq: asOptionalNumber(row.seq) } : {}),
       title: String(row.title),
       status,
-      priority: String(row.priority) as TaskPriority,
-      assignedPaneId: asOptionalString(row.assigned_pane_id),
       archived,
       readyForMerge: isLocalTaskReadyForMerge({ status, archived, metadata: parseJson(row.ready_metadata_json, undefined) }),
     };
@@ -170,6 +168,9 @@ export function getWorkspace(ctx: StoreContext, id: string): WorkspaceConfig | u
 export function createWorkspace(ctx: StoreContext, req: CreateWorkspaceRequest): WorkspaceConfig {
   const repoPath = resolve(req.repoPath.trim());
   const inspection = inspectRepoWorkspaceConfig(repoPath);
+  if (req.repoConfigRevision !== undefined && req.repoConfigRevision !== inspection.revision) {
+    throw new Error(inspection.path + ' changed since preview. Inspect the repository again.');
+  }
   const repoCfg = inspection.raw;
 
   const repoConfigTrusted = !inspection.hasExecFields || req.trustRepoConfig === true;
@@ -389,11 +390,16 @@ export function createWorkspace(ctx: StoreContext, req: CreateWorkspaceRequest):
 
     // Never silently install patrols from an untrusted .24hours/workspace.json
     if (repoConfigTrusted && repoCfg?.patrols && repoCfg.patrols.length > 0) {
+      const panes = listPanes(ctx, id);
       for (const p of repoCfg.patrols) {
-        ctx.insertPatrolRow(id, p);
+        ctx.insertPatrolRow(id, resolveRepoPatrol(p, panes));
       }
     }
 
+    if (repoCfg) {
+      ctx.stmt('INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?)')
+        .run('repo-config:' + id, inspection.revision, now);
+    }
     return getWorkspace(ctx, id)!;
   });
 
@@ -617,7 +623,7 @@ export function setWorkspaceRepoConfigTrust(
         const existingNames = new Set(existing.patrols.map((p) => p.name));
         for (const rp of repoCfg.patrols) {
           if (!existingNames.has(rp.name.trim())) {
-            const inserted = ctx.insertPatrolRow(workspaceId, rp);
+            const inserted = ctx.insertPatrolRow(workspaceId, resolveRepoPatrol(rp, existing.panes));
             appliedPatrols.push(inserted);
             existingNames.add(inserted.name);
           }
@@ -819,6 +825,7 @@ export function deleteWorkspace(ctx: StoreContext, id: string): boolean {
   const res = ctx.stmt('DELETE FROM workspaces WHERE id = ?').run(id);
   const deleted = Number(res.changes ?? 0) > 0;
   if (deleted) {
+    ctx.stmt('DELETE FROM meta WHERE key = ?').run('repo-config:' + id);
     for (const row of paneRows) {
       if (typeof row.id === 'string' && row.id.length > 0) {
         ctx.panesWithPermissionAlerts.delete(row.id);
@@ -925,8 +932,6 @@ export function createPane(
   const ws = getWorkspace(ctx, workspaceId);
   if (!ws) return undefined;
   const pane = ctx.writeWorkspaceChild(workspaceId, () => insertPaneRow(ctx, workspaceId, req));
-  const updatedWs = getWorkspace(ctx, workspaceId);
-  if (updatedWs) ctx.syncRepoWorkspaceConfig(updatedWs, false);
   return pane;
 }
 
@@ -1017,8 +1022,6 @@ export function updatePane(
   ).changes) > 0);
 
   const updated = getPane(ctx, paneId)!;
-  const updatedWs = getWorkspace(ctx, workspaceId);
-  if (updatedWs) ctx.syncRepoWorkspaceConfig(updatedWs, false);
   return updated;
 }
 
@@ -1068,8 +1071,6 @@ export function deletePane(ctx: StoreContext, workspaceId: string, paneId: strin
   const deleted = ctx.writeWorkspaceChild(workspaceId, () => Number(remove.run(workspaceId, paneId).changes) > 0);
   if (deleted) {
     ctx.prunePanePermissionTrackingIfClear(workspaceId, paneId);
-    const updatedWs = getWorkspace(ctx, workspaceId);
-    if (updatedWs) ctx.syncRepoWorkspaceConfig(updatedWs, false);
   }
   return deleted;
 }

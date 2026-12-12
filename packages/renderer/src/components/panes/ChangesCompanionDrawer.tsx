@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -45,7 +47,7 @@ import {
 import { GitDiffFileList } from './GitDiffFileList';
 import { COMPANION_OVERLAY_QUERY, PANE_HEADER_HEIGHT_REM } from './splitLayout';
 import { COMPANION_SUBHEADER_STRIP_CLASS, WorkspaceCommitsPanel } from './WorkspaceCommitsPanel';
-import { WorkspaceFilesPanel } from './WorkspaceFilesPanel';
+const WorkspaceFilesPanel = lazy(() => import('./WorkspaceFilesPanel').then(m => ({ default: m.WorkspaceFilesPanel })));
 
 export const COMPANION_DRAWER_WIDTH_STORAGE_KEY = '24hours:companionDrawerWidth';
 export const MIN_COMPANION_DRAWER_WIDTH = 360;
@@ -103,13 +105,6 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException
     ? err.name === 'AbortError'
     : err instanceof Error && err.name === 'AbortError';
-}
-
-function removeFileEntry<T>(entries: Record<string, T>, path: string): Record<string, T> {
-  if (!Object.hasOwn(entries, path)) return entries;
-  const next = { ...entries };
-  delete next[path];
-  return next;
 }
 
 function needsFilePreview(file: WorkspaceGitChangeFile, truncated: boolean): boolean {
@@ -175,6 +170,19 @@ export function ChangesCompanionDrawer({
   const [fileDetails, setFileDetails] = useState<Record<string, WorkspaceGitChangeFile>>({});
   const [fileErrors, setFileErrors] = useState<Record<string, string>>({});
   const [fileTruncated, setFileTruncated] = useState<Record<string, boolean>>({});
+  const totals = useMemo(() => {
+    let additions = 0, deletions = 0, partial = false;
+    for (const item of changes?.files ?? []) {
+      const loaded = Object.hasOwn(fileDetails, item.path);
+      const file = loaded ? fileDetails[item.path]! : item;
+      additions += file.totalLines ?? file.additions;
+      deletions += file.deletions;
+      if (!file.isBinary && (file.previewTruncatedReason === 'size_limit' ||
+        (file.status === 'untracked' && !file.hunks) ||
+        (loaded ? Object.hasOwn(fileTruncated, item.path) : changes?.truncated || changes?.patchFailed))) partial = true;
+    }
+    return { additions, deletions, partial };
+  }, [changes, fileDetails, fileTruncated]);
   const [loadingFiles, setLoadingFiles] = useState<Set<string>>(() => new Set());
   const [wrapLines, setWrapLines] = useState(false);
   const [pendingFileOpen, setPendingFileOpen] = useState<{ path: string; scope: string; seq: number } | null>(null);
@@ -197,7 +205,6 @@ export function ChangesCompanionDrawer({
   const changesSeqRef = useRef(0);
   const changesInFlightRef = useRef(false);
   const fileDetailAbortsRef = useRef(new Map<string, AbortController>());
-  const fileDetailSeqRef = useRef(new Map<string, number>());
   const pendingAutoRefreshRef = useRef(false);
   const autoRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastRefreshAtRef = useRef(0);
@@ -261,63 +268,75 @@ export function ChangesCompanionDrawer({
       });
   }, [tasks]);
 
-  const fetchSingleFileDetail = useCallback(
-    async (filePath: string, opts: { silent?: boolean } = {}) => {
-      if (!workspaceId) return;
-      fileDetailAbortsRef.current.get(filePath)?.abort();
-      const controller = new AbortController();
-      fileDetailAbortsRef.current.set(filePath, controller);
-      const nextSeq = (fileDetailSeqRef.current.get(filePath) ?? 0) + 1;
-      fileDetailSeqRef.current.set(filePath, nextSeq);
-
-      const isCurrent = () =>
-        mountedRef.current &&
-        fileDetailSeqRef.current.get(filePath) === nextSeq &&
-        fileDetailAbortsRef.current.get(filePath) === controller &&
-        !controller.signal.aborted;
-
-      if (!opts.silent) {
-        setLoadingFiles((prev) => {
+  const fetchDetails = useCallback(async (files: WorkspaceGitChangeFile[], listing: WorkspaceGitChangesResponse, silent = false) => {
+    if (!workspaceId || !files.length) return;
+    const owners = fileDetailAbortsRef.current;
+    const batches: { paths: string[]; controller: AbortController }[] = [];
+    let group: string[] = [];
+    for (const file of files) {
+      const path = file.path;
+      owners.get(path)?.abort();
+      const batchable = listing.previewId && file.status === 'untracked' && path.length < 200;
+      if (!batchable || !group.length || group.length === 12) {
+        group = [];
+        batches.push({ paths: group, controller: new AbortController() });
+      }
+      group.push(path);
+      owners.set(path, batches[batches.length - 1]!.controller);
+      if (!batchable) group = [];
+    }
+    if (!silent) setLoadingFiles(prev => new Set([...prev, ...files.map(f => f.path)]));
+    let index = 0;
+    const worker = async () => {
+      while (index < batches.length) {
+        const { paths, controller } = batches[index++]!;
+        const current = (path: string) => mountedRef.current && owners.get(path) === controller && !controller.signal.aborted;
+        const selected = paths.filter(current);
+        if (!selected.length) continue;
+        let detail: WorkspaceGitChangesResponse | undefined;
+        try {
+          detail = await apiClient.getWorkspaceGitChanges(workspaceId, {
+            paneId, previewId: listing.previewId, signal: controller.signal,
+            ...(selected.length === 1 ? { file: selected[0] } : { files: selected }),
+          });
+        } catch (err) {
+          if (isAbortError(err) && controller.signal.aborted) continue;
+        }
+        const active = selected.filter(current);
+        if (!active.length) continue;
+        const matches = new Map(detail?.files.map(f => [f.path, f]));
+        const fresh: Record<string, WorkspaceGitChangeFile> = Object.create(null);
+        const errors: Record<string, string> = Object.create(null);
+        for (const path of active) {
+          owners.delete(path);
+          const match = matches.get(path);
+          if (!detail || detail.patchFailed) errors[path] = t('panes.commits.fileLoadError');
+          else if (!match) errors[path] = t('panes.changes.fileGone');
+          else fresh[path] = match;
+        }
+        setFileDetails(prev => ({ ...prev, ...fresh }));
+        setFileErrors(prev => {
+          const next = { ...prev };
+          for (const path of active) delete next[path];
+          return { ...next, ...errors };
+        });
+        setFileTruncated(prev => {
+          const next = { ...prev };
+          for (const path of active) {
+            if (detail?.truncated) next[path] = true;
+            else delete next[path];
+          }
+          return next;
+        });
+        setLoadingFiles(prev => {
           const next = new Set(prev);
-          next.add(filePath);
+          for (const path of active) next.delete(path);
           return next;
         });
       }
-
-      try {
-        const single = await apiClient.getWorkspaceGitChanges(workspaceId, {
-          paneId,
-          file: filePath,
-          signal: controller.signal,
-        });
-        if (!isCurrent()) return;
-        const matched = single.files.find((f) => f.path === filePath);
-        if (!matched) {
-          setFileErrors((prev) => ({ ...prev, [filePath]: t('panes.changes.fileGone') }));
-          return;
-        }
-        setFileDetails((prev) => ({ ...prev, [filePath]: matched }));
-        setFileErrors((prev) => removeFileEntry(prev, filePath));
-        setFileTruncated((prev) => single.truncated
-          ? { ...prev, [filePath]: true }
-          : removeFileEntry(prev, filePath));
-      } catch (err) {
-        if (!isCurrent() || isAbortError(err)) return;
-        setFileErrors((prev) => ({ ...prev, [filePath]: t('panes.commits.fileLoadError') }));
-      } finally {
-        if (isCurrent()) {
-          fileDetailAbortsRef.current.delete(filePath);
-          setLoadingFiles((prev) => {
-            if (!prev.has(filePath)) return prev;
-            const next = new Set(prev);
-            next.delete(filePath);
-            return next;
-          });
-        }
-      }
-    },
-    [paneId, t, workspaceId],
-  );
+    };
+    await Promise.all([worker(), worker()]);
+  }, [paneId, t, workspaceId]);
 
   const loadChanges = useCallback(async (opts: { silent?: boolean } = {}) => {
     if (!workspaceId) return;
@@ -373,20 +392,8 @@ export function ChangesCompanionDrawer({
             pathsToRefetch.add(filePath);
           }
         }
-        for (const [path, pending] of fileDetailAbortsRef.current) {
-          if (pathsToRefetch.has(path)) continue;
-          pending.abort();
-          fileDetailAbortsRef.current.delete(path);
-        }
-        setLoadingFiles((prev) => {
-          let next = prev;
-          for (const path of prev) {
-            if (pathsToRefetch.has(path)) continue;
-            if (next === prev) next = new Set(prev);
-            next.delete(path);
-          }
-          return next;
-        });
+        abortAllFileDetails();
+        setLoadingFiles(prev => new Set([...prev].filter(path => pathsToRefetch.has(path))));
 
         // Keep expanded previews in place until their individual requests finish.
         const keepPending = <T,>(prev: Record<string, T>) => {
@@ -401,9 +408,7 @@ export function ChangesCompanionDrawer({
         setFileDetails(keepPending);
         setFileErrors(keepPending);
         setFileTruncated(keepPending);
-        for (const filePath of pathsToRefetch) {
-          void fetchSingleFileDetail(filePath, { silent: true });
-        }
+        void fetchDetails([...pathsToRefetch].map(path => filesByPath.get(path)!), res, true);
       } else {
         setFileDetails({});
         setFileErrors({});
@@ -433,7 +438,7 @@ export function ChangesCompanionDrawer({
         }
       }
     }
-  }, [abortAllFileDetails, changesScope, clearAutoRefreshTimer, fetchSingleFileDetail, paneId, t, workspaceId]);
+  }, [abortAllFileDetails, changesScope, clearAutoRefreshTimer, fetchDetails, paneId, t, workspaceId]);
 
   const scheduleAutoRefresh = useCallback(() => {
     if (!mountedRef.current || activeTabRef.current !== 'changes' || !workspaceId) return;
@@ -463,10 +468,11 @@ export function ChangesCompanionDrawer({
     if (isViewVisible && activeTab === 'changes') {
       void loadChanges();
     } else {
+      abortAllFileDetails();
       clearAutoRefreshTimer();
       pendingAutoRefreshRef.current = false;
     }
-  }, [activeTab, clearAutoRefreshTimer, isViewVisible, loadChanges]);
+  }, [abortAllFileDetails, activeTab, clearAutoRefreshTimer, isViewVisible, loadChanges]);
 
   useEffect(() => {
     if (!isViewVisible || activeTab !== 'changes' || !workspaceId) return;
@@ -558,12 +564,22 @@ export function ChangesCompanionDrawer({
   const toggleFileExpand = async (file: WorkspaceGitChangeFile) => {
     const nextOpen = !(Object.hasOwn(expandedFiles, file.path) && expandedFiles[file.path]);
     setExpandedFiles((prev) => ({ ...prev, [file.path]: nextOpen }));
+    if (!nextOpen) {
+      const pending = fileDetailAbortsRef.current;
+      const owner = pending.get(file.path);
+      if (owner) {
+        pending.delete(file.path);
+        if (![...pending.values()].includes(owner)) owner.abort();
+        setLoadingFiles(prev => { const next = new Set(prev); next.delete(file.path); return next; });
+      }
+      return;
+    }
     if (
-      nextOpen &&
+      changes &&
       needsFilePreview(file, Boolean(changes?.truncated)) &&
       !Object.hasOwn(fileDetails, file.path)
     ) {
-      await fetchSingleFileDetail(file.path);
+      await fetchDetails([file], changes);
     }
   };
 
@@ -576,19 +592,18 @@ export function ChangesCompanionDrawer({
   const handleToggleAllChangesFiles = () => {
     if (!changes || changes.files.length === 0) return;
     if (allChangesExpanded) {
+      abortAllFileDetails();
+      setLoadingFiles(new Set());
       setExpandedFiles({});
       return;
     }
     const next: Record<string, boolean> = Object.create(null);
-    for (const file of changes.files) {
+    const missing = changes.files.filter(file => {
       next[file.path] = true;
-      if (
-        needsFilePreview(file, changes.truncated) &&
-        !Object.hasOwn(fileDetails, file.path)
-      ) {
-        void fetchSingleFileDetail(file.path);
-      }
-    }
+      return needsFilePreview(file, changes.truncated) && !Object.hasOwn(fileDetails, file.path);
+    });
+    abortAllFileDetails();
+    void fetchDetails(missing, changes);
     setExpandedFiles(next);
   };
 
@@ -599,9 +614,9 @@ export function ChangesCompanionDrawer({
   const effectiveDrawerWidth = clampCompanionDrawerWidth(drawerWidth, viewportWidth);
 
   const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (isOverlayViewport || event.button !== 0) return;
+    if (isOverlayViewport || event.button !== 0 || event.isPrimary === false || dragCleanupRef.current) return;
     event.preventDefault();
-    dragCleanupRef.current?.();
+    const pointerId = event.pointerId;
     const startX = event.clientX;
     const startWidth = effectiveDrawerWidth;
     let latestWidth = startWidth;
@@ -609,6 +624,7 @@ export function ChangesCompanionDrawer({
     setCompanionDrawerResizing(true);
 
     const onPointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
       latestWidth = clampCompanionDrawerWidth(
         startWidth + (startX - moveEvent.clientX),
         readViewportWidth(),
@@ -616,7 +632,8 @@ export function ChangesCompanionDrawer({
       setDrawerWidth(latestWidth);
     };
 
-    const finish = () => {
+    const finish = (end: Event) => {
+      if ('pointerId' in end && end.pointerId !== pointerId) return;
       cleanup();
       const saved = saveCompanionDrawerWidth(latestWidth, readViewportWidth());
       setDrawerWidth(saved);
@@ -626,6 +643,7 @@ export function ChangesCompanionDrawer({
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
+      window.removeEventListener('blur', finish);
       dragCleanupRef.current = null;
       setIsResizing(false);
       setCompanionDrawerResizing(false);
@@ -635,6 +653,7 @@ export function ChangesCompanionDrawer({
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);
+    window.addEventListener('blur', finish);
   };
 
   const handleResizeDoubleClick = () => {
@@ -693,13 +712,14 @@ export function ChangesCompanionDrawer({
           onPointerDown={handleResizePointerDown}
           onDoubleClick={handleResizeDoubleClick}
           onKeyDown={handleResizeKeyDown}
-          className={`group absolute inset-y-0 left-0 z-20 hidden w-1.5 cursor-col-resize select-none xl:block focus-visible:outline-none ${
+          className={`group absolute inset-y-0 left-0 z-20 hidden w-1.5 cursor-col-resize select-none xl:block touch-none focus-ring-inset focus-visible:bg-[var(--accent-fg)] ${
             isResizing ? 'bg-[var(--accent-fg)]/70' : 'hover:bg-[var(--accent-fg)]/40'
           }`}
         />
       )}
 
       {isFilesMode ? (
+        <Suspense fallback={<p role="status" className="p-3 text-xs">{t('common.loading')}</p>}>
         <WorkspaceFilesPanel
           workspaceId={workspaceId}
           paneId={paneId}
@@ -715,7 +735,9 @@ export function ChangesCompanionDrawer({
           }}
           onCloseDrawer={() => setChangesDrawerOpen(false)}
           headerHeightRem={PANE_HEADER_HEIGHT_REM}
+          focusFilterOnOpen={isOverlayViewport && isViewVisible && !pendingFileOpen}
         />
+        </Suspense>
       ) : (
         <>
           <header
@@ -823,11 +845,12 @@ export function ChangesCompanionDrawer({
                 {changes && !changes.clean && changes.files.length > 0 && (
                   <div className="flex shrink-0 items-center gap-1.5 max-sm:gap-1">
                     <div className="font-mono-code tabular-nums flex shrink-0 items-center gap-1.5 text-[0.65625rem] max-sm:gap-1">
+                      {totals.partial && <span className="text-[var(--text-muted)]">{t('panes.changes.partial')}</span>}
                       <span className="text-emerald-600 dark:text-emerald-400">
-                        +{changes.totalAdditions}
+                        +{totals.additions}
                       </span>
                       <span className="text-rose-600 dark:text-rose-400">
-                        -{changes.totalDeletions}
+                        -{totals.deletions}
                       </span>
                     </div>
                     <span aria-hidden="true" className="h-3 w-px bg-[var(--border-subtle)]" />
@@ -889,6 +912,12 @@ export function ChangesCompanionDrawer({
                   </div>
                 ) : (
                   <div className="space-y-1.5">
+                  {changes.patchFailed && (
+                    <p role="alert" className="mb-2 text-xs text-amber-700 dark:text-amber-300">
+                      {t('panes.changes.patchFailed')}{' '}
+                      <button type="button" className="focus-ring underline" onClick={() => void loadChanges()}>{t('panes.commits.retry')}</button>
+                    </p>
+                  )}
                     {changes.truncated && (
                       <div className="rounded-md border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-amber-700 dark:text-amber-300">
                         {t('panes.changes.truncatedNotice')}
@@ -902,7 +931,7 @@ export function ChangesCompanionDrawer({
                       loadingFiles={loadingFiles}
                       fileErrors={fileErrors}
                       fileTruncated={fileTruncated}
-                      onRetryFile={(file) => void fetchSingleFileDetail(file.path)}
+                      onRetryFile={(file) => void fetchDetails([file], changes)}
                       onToggleFile={(file) => void toggleFileExpand(file)}
                       onOpenFile={(file) => {
                         setPendingFileOpen((prev) => ({

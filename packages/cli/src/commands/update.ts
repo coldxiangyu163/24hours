@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   chmodSync, createWriteStream, lstatSync, mkdirSync, mkdtempSync,
-  renameSync, rmSync, symlinkSync,
+  readlinkSync, renameSync, rmSync, symlinkSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -9,6 +9,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import semver from 'semver';
 import { APP_VERSION } from '@24hours/shared';
+import { migrateLinuxAppImageLaunchers } from '@24hours/shared/linuxAutostart';
 import { CliUsageError, getBoolOption, getStringOption } from '../args.js';
 import type { FetchLike } from '../client.js';
 import { isSourceCliCheckout } from '../install.js';
@@ -238,7 +239,7 @@ function installationInstructions(plan: UpdatePlan, assetPath: string, launcherP
     : [`Extract the portable archive: Expand-Archive -LiteralPath ${powershellQuote(assetPath)} -DestinationPath ${powershellQuote(join(plan.installDir, '24hours'))} -Force`];
 }
 
-async function downloadUpdate(plan: UpdatePlan, request: FetchLike): Promise<UpdateResult> {
+async function downloadUpdate(plan: UpdatePlan, request: FetchLike, env: NodeJS.ProcessEnv): Promise<UpdateResult> {
   if (plan.assetAvailable === false) throw new Error(`Release ${plan.tag} has no asset '${plan.assetName}'.`);
   if (plan.verifyChecksum && plan.checksumsAvailable === false) {
     throw new Error(`Release ${plan.tag} has no ${CHECKSUM_FILENAME}.`);
@@ -246,6 +247,8 @@ async function downloadUpdate(plan: UpdatePlan, request: FetchLike): Promise<Upd
   const assetPath = join(plan.installDir, plan.assetName);
   const launcherPath = plan.format === 'AppImage' ? join(plan.installDir, '24hours') : undefined;
   if (launcherPath) assertLauncherReplaceable(launcherPath);
+  const previous = launcherPath && lstatSync(launcherPath, { throwIfNoEntry: false })?.isSymbolicLink()
+    ? resolve(plan.installDir, readlinkSync(launcherPath)) : undefined;
   const expectedHash = plan.verifyChecksum ? await fetchExpectedChecksum(plan, request) : undefined;
   mkdirSync(plan.installDir, { recursive: true });
   // Stage in the destination filesystem so the verified artifact and launcher can be renamed atomically.
@@ -280,6 +283,7 @@ async function downloadUpdate(plan: UpdatePlan, request: FetchLike): Promise<Upd
     }
     renameSync(tempAsset, assetPath);
     if (launcherPath) renameSync(tempLauncher, launcherPath);
+    if (previous?.endsWith('.AppImage')) migrateLinuxAppImageLaunchers(previous, assetPath, { env, homeDir: env.HOME || homedir() });
     return {
       ...plan,
       status: launcherPath ? 'installed' : 'downloaded',
@@ -339,7 +343,7 @@ export async function handleUpdateCommand(
   } else if (options.requestedVersion === 'latest' && !plan.updateAvailable) {
     result = { ...plan, status: 'up-to-date' };
   } else {
-    result = await downloadUpdate(plan, request);
+    result = await downloadUpdate(plan, request, ctx.env);
   }
   ctx.printOutput(ctx.globals.json, result, formatUpdateResult(result));
   return 0;

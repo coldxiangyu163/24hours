@@ -233,7 +233,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
     const globalKey = GLOBAL_VALUE_FLAGS[raw];
     if (globalKey) {
       const next = argv[i + 1];
-      if (next === undefined) {
+      if (next === undefined || next === '--dry-run') {
         throw new CliUsageError(`Option ${raw} requires a value.`);
       }
       globals[globalKey] = next;
@@ -250,7 +250,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedArgs {
     const isUpdateValue = isUpdateCommand && UPDATE_VALUE_FLAGS[normalized] === true;
     if (COMMAND_VALUE_FLAGS.has(normalized) || isUpdateValue) {
       const next = argv[i + 1];
-      if (next === undefined || (isUpdateValue && next.startsWith('-'))) {
+      if (next === undefined || next === '--dry-run' || (isUpdateValue && next.startsWith('-'))) {
         throw new CliUsageError(`Option ${raw} requires a value.`);
       }
       setOption(options, normalized, next);

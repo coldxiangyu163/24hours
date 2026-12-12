@@ -486,30 +486,8 @@ export class AdvisorWatchdog {
     paneStates: readonly PaneRuntimeState[],
     advisorPaneId: string,
   ): WatchdogProgressSnapshot {
-    const latestHandoff =
-      typeof this.store.getLatestNonWatchdogHandoff === 'function'
-        ? this.store.getLatestNonWatchdogHandoff(workspaceId, ADVISOR_WATCHDOG_MESSAGE_PREFIX)
-        : typeof this.store.getLatestNonWatchdogHandoffId === 'function'
-          ? {
-              id: this.store.getLatestNonWatchdogHandoffId(
-                workspaceId,
-                ADVISOR_WATCHDOG_MESSAGE_PREFIX,
-              ),
-              createdAt: undefined,
-            }
-          : undefined;
-    const latestTaskEvent =
-      typeof this.store.getLatestNonWatchdogTaskEvent === 'function'
-        ? this.store.getLatestNonWatchdogTaskEvent(workspaceId, ADVISOR_WATCHDOG_MESSAGE_PREFIX)
-        : typeof this.store.getLatestNonWatchdogTaskEventId === 'function'
-          ? {
-              id: this.store.getLatestNonWatchdogTaskEventId(
-                workspaceId,
-                ADVISOR_WATCHDOG_MESSAGE_PREFIX,
-              ),
-              createdAt: undefined,
-            }
-          : undefined;
+    const latestHandoff = this.store.getLatestNonWatchdogHandoff(workspaceId, ADVISOR_WATCHDOG_MESSAGE_PREFIX);
+    const latestTaskEvent = this.store.getLatestNonWatchdogTaskEvent(workspaceId, ADVISOR_WATCHDOG_MESSAGE_PREFIX);
     return {
       latestNonWatchdogHandoffId: latestHandoff?.id,
       latestNonWatchdogHandoffCreatedAtMs: parseTimestampMs(latestHandoff?.createdAt),

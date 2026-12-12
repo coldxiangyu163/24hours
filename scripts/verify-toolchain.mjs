@@ -17,76 +17,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
 
-async function runSingleRuntimeCheck(label) {
-  const daemonPkgJson = resolve(rootDir, 'packages/daemon/package.json');
-  const daemonRequire = createRequire(daemonPkgJson);
-
-  // 1. SQLite check via built-in node:sqlite
-  const { DatabaseSync } = await import('node:sqlite');
-  const db = new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE smoke (id INTEGER PRIMARY KEY, msg TEXT NOT NULL)');
-  const insert = db.prepare('INSERT INTO smoke (msg) VALUES (?)');
-  insert.run('hello-sqlite');
-  const row = db.prepare('SELECT msg FROM smoke WHERE id = 1').get();
-  db.close();
-  if (!row || row.msg !== 'hello-sqlite') {
-    throw new Error(`[${label}] SQLite roundtrip failed: ${JSON.stringify(row)}`);
-  }
-
-  // 2. node-pty real PTY check (`echo hello`)
-  const pty = daemonRequire('node-pty');
-  const isWin = process.platform === 'win32';
-  const shell = isWin ? 'cmd.exe' : '/bin/sh';
-  const args = isWin ? ['/c', 'echo hello'] : ['-c', 'echo hello'];
-
-  const output = await new Promise((resolveOut, rejectOut) => {
-    let buf = '';
-    const timer = setTimeout(() => {
-      try {
-        proc.kill();
-      } catch {
-        // ignore
-      }
-      rejectOut(new Error(`[${label}] node-pty timed out. Captured: ${JSON.stringify(buf)}`));
-    }, 10_000);
-
-    const proc = pty.spawn(shell, args, {
-      name: 'xterm-256color',
-      cols: 80,
-      rows: 24,
-      cwd: rootDir,
-      env: process.env,
-    });
-
-    proc.onData((chunk) => {
-      buf += chunk;
-    });
-
-    proc.onExit(({ exitCode }) => {
-      clearTimeout(timer);
-      if (exitCode !== 0 && !buf.includes('hello')) {
-        rejectOut(new Error(`[${label}] PTY exited with ${exitCode}: ${JSON.stringify(buf)}`));
-      } else {
-        resolveOut(buf);
-      }
-    });
-  });
-
-  if (!output.includes('hello')) {
-    throw new Error(
-      `[${label}] Expected PTY output to contain "hello", got: ${JSON.stringify(output)}`,
-    );
-  }
-
-  return {
-    label,
-    node: process.versions.node,
-    modulesAbi: process.versions.modules,
-    electron: process.versions.electron ?? null,
-    sqlite: 'node:sqlite (DatabaseSync) OK',
-    ptyOutput: output.trim(),
-  };
-}
+import runtimeSmoke from './runtime-smoke.cjs';
 
 function parseMarkedResult(stdout, label) {
   const line = stdout
@@ -99,21 +30,9 @@ function parseMarkedResult(stdout, label) {
   return JSON.parse(line.slice('SMOKE_RESULT:'.length));
 }
 
-if (process.argv.includes('--electron-app')) {
-  const electronRequire = createRequire(import.meta.url);
-  const { app } = electronRequire('electron');
-  await app.whenReady();
-  try {
-    const result = await runSingleRuntimeCheck('electron-main');
-    console.log('SMOKE_RESULT:' + JSON.stringify(result));
-    app.exit(0);
-  } catch (err) {
-    console.error(err);
-    app.exit(1);
-  }
-} else if (process.argv.includes('--single')) {
+if (process.argv.includes('--single')) {
   const label = process.argv[process.argv.indexOf('--single') + 1] || 'runtime';
-  runSingleRuntimeCheck(label)
+  runtimeSmoke.runSingleRuntimeCheck(label, process.argv[process.argv.indexOf('--single') + 2])
     .then((result) => {
       console.log('SMOKE_RESULT:' + JSON.stringify(result));
       process.exit(0);
@@ -162,7 +81,7 @@ if (process.argv.includes('--electron-app')) {
   const electronMainScript = resolve(__dirname, 'verify-electron-main.cjs');
   const electronMainRun = spawnSync(
     electronBin,
-    ['--no-sandbox', '--disable-gpu', electronMainScript],
+    ['--no-sandbox', '--disable-gpu', '--ozone-platform=headless', electronMainScript],
     {
       cwd: rootDir,
       encoding: 'utf8',

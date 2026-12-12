@@ -296,6 +296,7 @@ export const HANDOFF_DELIVERY_META: Record<
   { label: string; className: string }
 > = {
   queued: { label: 'Queued', className: MONOCHROME_BADGE_CLASS },
+  unconfirmed: { label: 'Unconfirmed', className: 'border bg-amber-500/12 text-amber-700 dark:text-amber-300' },
   waiting_draft_shield: {
     label: 'Draft Shield',
     className: 'border bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
@@ -379,6 +380,7 @@ const HANDOFF_DELIVERY_KEYS: Record<HandoffDeliveryStatus, TranslationKey> = {
   queued: 'fmt.handoffDelivery.queued',
   waiting_draft_shield: 'fmt.handoffDelivery.waiting_draft_shield',
   waiting_idle: 'fmt.handoffDelivery.waiting_idle',
+  unconfirmed: 'fmt.handoffDelivery.unconfirmed',
   delivered: 'fmt.handoffDelivery.delivered',
   failed: 'fmt.handoffDelivery.failed',
   cancelled: 'fmt.handoffDelivery.cancelled',

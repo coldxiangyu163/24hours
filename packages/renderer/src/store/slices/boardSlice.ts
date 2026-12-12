@@ -7,6 +7,8 @@ import {
   displayedWorkspaceId,
   getErrorMessage,
   isDisplayedWorkspace,
+  mergeTaskUpdate,
+  recordTaskChange,
   syncState,
   upsertHandoffState,
 } from '../syncRuntime';
@@ -96,7 +98,7 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
         const merged = appended.length > 0 ? [...state.handoffs, ...appended] : state.handoffs;
         const nextTotal =
           typeof res.total === 'number'
-            ? Math.max(res.total, merged.length)
+            ? Math.max(res.total, state.handoffsTotal ?? 0, merged.length)
             : state.handoffsTotal !== null
               ? Math.max(state.handoffsTotal, merged.length)
               : null;
@@ -125,6 +127,7 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
     if (!wid) return null;
     try {
       const { task } = await apiClient.createTask(wid, payload);
+      recordTaskChange(wid, task.id, task);
       const displayed = isDisplayedWorkspace(get(), wid);
       if (displayed) {
         set((state) => ({
@@ -201,12 +204,14 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
   updateTask: async (taskId, payload) => {
     const wid = displayedWorkspaceId(get());
     if (!wid) return null;
+    const write = ++syncState.workspaceEventSeq;
+    syncState.taskWriteSeq.set(taskId, write);
     try {
       const { task } = await apiClient.updateTask(wid, taskId, payload);
       if (!isDisplayedWorkspace(get(), wid)) return null;
-      set((state) => ({
-        tasks: state.tasks.map((t) => (t.id === task.id ? task : t)),
-      }));
+      const current = get().tasks.find(t => t.id === taskId);
+      if (current && (current.updatedAt > task.updatedAt || (current.updatedAt === task.updatedAt && syncState.taskWriteSeq.get(taskId) !== write))) return current;
+      set((state) => ({ tasks: mergeTaskUpdate(state.tasks, task) }));
       return task;
     } catch (err) {
       get().pushToast({
@@ -215,6 +220,8 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
         tone: 'error',
       });
       return null;
+    } finally {
+      if (syncState.taskWriteSeq.get(taskId) === write) syncState.taskWriteSeq.delete(taskId);
     }
   },
 
@@ -223,6 +230,7 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
     if (!wid) return;
     try {
       await apiClient.deleteTask(wid, taskId);
+      recordTaskChange(wid, taskId, null);
       if (!isDisplayedWorkspace(get(), wid)) return;
       set((state) => ({
         tasks: state.tasks.filter((t) => t.id !== taskId),
@@ -250,6 +258,8 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
 
     const result = await apiClient.transferTask(sourceWorkspaceId, taskId, payload);
     const { task, deletedSourceTaskId, handoff } = result;
+      recordTaskChange(sourceWorkspaceId, deletedSourceTaskId, null);
+      recordTaskChange(task.workspaceId, task.id, task);
     set((state) => {
       if (isDisplayedWorkspace(state, sourceWorkspaceId)) {
         return {
@@ -298,7 +308,7 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       const displayed = isDisplayedWorkspace(get(), wid);
       if (displayed) {
         set((state) => ({
-          tasks: state.tasks.map((t) => (t.id === res.task.id ? res.task : t)),
+        tasks: mergeTaskUpdate(state.tasks, res.task),
           ...upsertHandoffState(state, res.handoff, { isKnownNew: true }),
         }));
       } else if (!workspaceId) {
@@ -341,7 +351,7 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       const res = await apiClient.recordReview(wid, taskId, payload);
       if (!isDisplayedWorkspace(get(), wid)) return false;
       set((state) => ({
-        tasks: state.tasks.map((t) => (t.id === res.task.id ? res.task : t)),
+        tasks: mergeTaskUpdate(state.tasks, res.task),
         ...(res.handoff ? upsertHandoffState(state, res.handoff, { isKnownNew: true }) : {}),
       }));
       const locale = get().locale;
@@ -390,7 +400,8 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
     } catch (err) {
       get().pushToast({
         title: translate(get().locale, 'toast.review.recordFailed'),
-        description: getErrorMessage(err),
+        description: err instanceof ApiClientError && err.code === 'REVIEW_HEAD_CHANGED'
+          ? translate(get().locale, 'board.drawer.verdict.changed') : getErrorMessage(err),
         tone: 'error',
       });
       return false;

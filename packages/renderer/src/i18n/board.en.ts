@@ -358,6 +358,11 @@ export const BOARD_EN = {
   'board.drawer.verdict.placeholder': 'Concise review verdict summary...',
   'board.drawer.verdict.reviewer': 'Reviewer pane',
   'board.drawer.verdict.decision': 'Review decision',
+  'board.drawer.verdict.select': 'Choose a decision',
+  'board.drawer.verdict.reload': 'Reload HEAD for review',
+  'board.drawer.verdict.headError': 'Unable to confirm HEAD',
+  'board.drawer.verdict.changed': 'HEAD changed. Review the latest diff before resubmitting. Your draft is saved here.',
+  'board.card.pastVerify': 'Previously verified at {sha}',
   'board.drawer.verdict.summary': 'Review summary',
   'board.drawer.verdict.noPanes': 'Add a pane in Squad settings to record a review.',
   'board.drawer.verdict.pullTitle':
@@ -380,6 +385,11 @@ export const BOARD_EN = {
   'board.drawer.discardDialog.title': 'Discard unsaved changes?',
   'board.drawer.discardDialog.desc': 'Continuing will discard your unsaved edits to this task.',
   'board.drawer.discardDialog.confirm': 'Discard and continue',
+  'board.drawer.conflict': 'A newer value was saved elsewhere',
+  'board.drawer.keepLocal': 'Keep my edit',
+  'board.drawer.useRemote': 'Use saved value',
+  'board.drawer.emptyValue': 'Empty',
+  'board.archive.retry': 'Could not load task history. Retry',
   'board.drawer.discardDialog.cancel': 'Keep Editing',
 
   // MergeGateCard

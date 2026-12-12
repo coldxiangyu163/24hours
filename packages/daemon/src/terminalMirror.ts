@@ -28,6 +28,7 @@ const MAX_DEFERRED_OUTPUT_CHARS = 50_000_000;
 const MAX_HOT_MIRRORS = 2;
 /** Compact dormant UTF-8 journal into a deflated checkpoint once it exceeds 2 MiB. */
 const MAX_DORMANT_JOURNAL_BYTES = 2 * 1024 * 1024;
+const MAX_DORMANT_ENTRIES = 4096;
 const CHARSET_SHIFTS = /[\x0e\x0f]+/g;
 
 export type MirrorBufferReadMode = Exclude<PaneBufferReadMode, 'raw'>;
@@ -58,7 +59,7 @@ type MirrorOperation =
     };
 
 type DormantJournalEntry =
-  | { type: 'write'; data: Buffer; seq: number }
+  | { type: 'write'; data: Buffer; used: number; seq: number }
   | { type: 'resize'; cols: number; rows: number };
 
 interface HibernatedCheckpoint {
@@ -211,13 +212,18 @@ export class TerminalMirror {
       }
       this.lastSnapshot = null;
       this.writtenSeq = seq;
-      const buf = Buffer.from(data, 'utf8');
-      this.journal.push({ type: 'write', data: buf, seq });
-      this.journalBytes += buf.length;
-      if (this.journalBytes > MAX_DORMANT_JOURNAL_BYTES) {
-        this.compactAfterDrain = true;
-        this.materialize();
+      const bytes = Buffer.byteLength(data);
+      const previous = this.journal.at(-1);
+      if (previous?.type === 'write' && previous.used + bytes <= previous.data.length) {
+        previous.used += previous.data.write(data, previous.used, 'utf8');
+        previous.seq = seq;
+      } else {
+        const buf = Buffer.allocUnsafe(Math.max(bytes, 4096));
+        const used = buf.write(data, 'utf8');
+        this.journal.push({ type: 'write', data: buf, used, seq });
+        this.journalBytes += buf.length;
       }
+      this.limitJournal();
       return;
     }
 
@@ -236,6 +242,13 @@ export class TerminalMirror {
     this.queue.push({ type: 'write', data, seq });
   }
 
+  private limitJournal(): void {
+    if (this.journalBytes >= MAX_DORMANT_JOURNAL_BYTES || this.journal.length >= MAX_DORMANT_ENTRIES) {
+      this.compactAfterDrain = true;
+      this.materialize();
+    }
+  }
+
   resize(cols: number, rows: number): void {
     if (this.disposed) return;
     this.cols = cols;
@@ -247,6 +260,8 @@ export class TerminalMirror {
         this.initialRows = rows;
       } else {
         this.journal.push({ type: 'resize', cols, rows });
+        this.journalBytes += 32;
+        this.limitJournal();
       }
       return;
     }
@@ -533,7 +548,7 @@ export class TerminalMirror {
       };
       for (const entry of pendingEntries) {
         if (entry.type === 'write') {
-          writeBuffers.push(entry.data);
+          writeBuffers.push(entry.data.subarray(0, entry.used));
           writeSeq = entry.seq;
         } else {
           flushWriteRun();

@@ -3,7 +3,6 @@ import {
   isLocalTaskReadyForMerge,
   shouldEscalateReview,
   type PaneRuntimeState,
-  type PatrolRun,
   type Task,
 } from '@24hours/shared';
 
@@ -15,10 +14,6 @@ export interface MorningBriefingStats {
   readyTasks: Task[];
   needsAttentionPanes: PaneRuntimeState[];
   escalatedTasks: Task[];
-  patrolTotalRuns: number;
-  patrolQuietRuns: number;
-  patrolQuietRatePct: number;
-  hasHighlights: boolean;
 }
 
 /**
@@ -41,14 +36,9 @@ export function isTaskEscalated(task: TaskWithOptionalEscalation): boolean {
   return false;
 }
 
-/**
- * Computes actionable morning-briefing / 24h overview statistics from live
- * workspace tasks, pane runtime states, and recent patrol runs.
- */
 export function computeMorningBriefingStats(
   tasks: readonly TaskWithOptionalEscalation[],
   panes: readonly PaneRuntimeState[],
-  patrolRuns: readonly PatrolRun[],
 ): MorningBriefingStats {
   const readyTasks: Task[] = [];
   const escalatedTasks: Task[] = [];
@@ -67,28 +57,9 @@ export function computeMorningBriefingStats(
     (p) => p.status === 'waiting_input' || p.status === 'blocked',
   );
 
-  const patrolTotalRuns = patrolRuns.length;
-  const patrolQuietRuns = patrolRuns.filter(
-    (r) => r.outcome === 'quiet' || r.outcome === 'skipped',
-  ).length;
-  const patrolQuietRatePct =
-    patrolTotalRuns > 0
-      ? Math.round((patrolQuietRuns / patrolTotalRuns) * 1000) / 10
-      : 0;
-
-  const hasHighlights =
-    readyTasks.length > 0 ||
-    needsAttentionPanes.length > 0 ||
-    escalatedTasks.length > 0 ||
-    patrolTotalRuns > 0;
-
   return {
     readyTasks,
     needsAttentionPanes,
     escalatedTasks,
-    patrolTotalRuns,
-    patrolQuietRuns,
-    patrolQuietRatePct,
-    hasHighlights,
   };
 }

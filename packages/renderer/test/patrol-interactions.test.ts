@@ -211,7 +211,7 @@ describe('patrol workflows', () => {
       run('error', health, { outcome: 'error', exitCode: 503, error: 'Service unavailable', triggeredHandoffId: 'wake' }),
       run('no-wake', health, { outcome: 'triggered', exitCode: 200 }),
     ].map((entry) => ({ ...entry, startedAt: checkedAt, finishedAt: checkedAt })));
-    expect(button('patrol-stat-wakes').textContent).toBe('1');
+    expect(button('patrol-stat-wakes').textContent).toBe('0 of 1 attempts');
     expect(button('patrol-stat-triggered').textContent).toBe('2');
     expect(button('patrol-quiet-rate-value').textContent).toBe('25%');
     expect(host.querySelectorAll('tbody tr')).toHaveLength(3);
@@ -347,6 +347,13 @@ describe('patrol workflows', () => {
     expect(execute).not.toHaveBeenCalled();
     expect(useAppStore.getState().recentPatrolRuns).toEqual([]);
     expect(useAppStore.getState().patrolStats24h).toBe(patrolStats24h);
+    await act(() => useAppStore.getState().handleWsEvent({ type: 'handoff:created', workspaceId: workspace.id,
+      ts: timestamp, patrolStats24h: { ...patrolStats24h, wakeCount: 4 },
+      handoff: { id: 'deferred', workspaceId: workspace.id, toPaneId: advisor.id, toRole: 'advisor',
+        message: 'wake', kind: 'patrol_wake', createdAt: timestamp, deliveryStatus: 'delivered',
+        escalatedToAdvisor: false, respectDraftShield: true },
+    }));
+    expect(button('patrol-stat-wakes').textContent).toBe('4');
 
     await click('patrol-preview-close');
     expect(document.activeElement).toBe(opener);

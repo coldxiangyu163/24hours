@@ -12,6 +12,8 @@ import type {
   HandoffDeliveryStatus,
   HandoffEvent,
   HandoffKind,
+  PendingMerge,
+  WorkspaceRecoveryResponse,
   PaneConfig,
   PaneRole,
   PatrolConfig,
@@ -21,7 +23,6 @@ import type {
   Task,
   TaskEvent,
   TaskEventType,
-  TaskStatus,
   UpdatePaneRequest,
   UpdatePatrolRequest,
   UpdateWebhookRequest,
@@ -94,7 +95,7 @@ export class DaemonStore {
     this.ctx = {
       stmt: (sql) => this.stmt(sql),
       runInTransaction: (fn, shouldCommit) => this.runInTransaction(fn, shouldCommit),
-      writeWorkspaceChild: (workspaceId, write) => this.writeWorkspaceChild(workspaceId, write),
+      writeWorkspaceChild: (workspaceId, write, report) => this.writeWorkspaceChild(workspaceId, write, report),
       panesWithPermissionAlerts: this.panesWithPermissionAlerts,
       prunePanePermissionTrackingIfClear: (workspaceId, paneId) =>
         this.prunePanePermissionTrackingIfClear(workspaceId, paneId),
@@ -164,8 +165,9 @@ export class DaemonStore {
   private writeWorkspaceChild<T extends PaneConfig | PatrolConfig | boolean>(
     workspaceId: string,
     write: () => T,
+    report?: { repoConfigSynced?: boolean },
   ): T {
-    return this.runInTransaction(() => {
+    const written = this.runInTransaction(() => {
       const result = write();
       if (result !== false) {
         const workspace = this.stmt('SELECT updated_at FROM workspaces WHERE id = ?').get(workspaceId);
@@ -176,6 +178,14 @@ export class DaemonStore {
       }
       return result;
     });
+    if (written !== false) {
+      const workspace = this.getWorkspace(workspaceId);
+      if (workspace && this.stmt('SELECT 1 FROM meta WHERE key = ?').get('repo-config:' + workspaceId)) {
+        const synced = this.syncRepoWorkspaceConfig(workspace);
+        if (report) report.repoConfigSynced = synced;
+      }
+    }
+    return written;
   }
 
   private prunePanePermissionTrackingIfClear(workspaceId: string, paneId: string): void {
@@ -205,6 +215,9 @@ export class DaemonStore {
    * would self-lock the Merge Gate on main repo modifications).
    */
   syncRepoWorkspaceConfig(workspace: WorkspaceConfig, force = false): boolean {
+    const key = 'repo-config:' + workspace.id;
+    const baseline = this.stmt('SELECT value FROM meta WHERE key = ?').get(key)?.value;
+    if (!force && !baseline) return false;
     return syncRepoWorkspaceConfigToDisk(
       workspace,
       (workspaceId) => {
@@ -212,11 +225,73 @@ export class DaemonStore {
           .get(workspaceId) as { advisor_watchdog_enabled_source?: unknown } | undefined;
         return sourceRow?.advisor_watchdog_enabled_source;
       },
+      typeof baseline === 'string' ? baseline : undefined,
+      digest => this.stmt('INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES (?, ?, ?)')
+        .run(key, digest, new Date().toISOString()),
       force,
     );
   }
 
   // --- Workspaces ---
+
+  markHandoffWriting(id: string, deferred: boolean): void {
+    this.stmt("UPDATE handoffs SET delivery_status = 'writing', write_pending = ? WHERE id = ?").run(+deferred, id);
+  }
+
+  finishHandoffWrite(id: string): void {
+    this.stmt('UPDATE handoffs SET write_pending = 0 WHERE id = ?').run(id);
+  }
+
+  recoverInterruptedHandoffs(): void {
+    this.stmt(`UPDATE handoffs SET delivery_version = delivery_version + 1, delivery_status = 'cancelled', delivery_error = 'Stopped before delivery on daemon restart.'
+      WHERE delivery_status IN ('queued','waiting_idle','waiting_draft_shield')`).run();
+    this.stmt(`UPDATE handoffs SET delivery_version = delivery_version + 1, delivery_status = 'unconfirmed', delivered_at = NULL, write_pending = 0,
+      delivery_error = 'Delivery interrupted. Check pane history before resending.'
+      WHERE delivery_status = 'writing' OR (delivery_status = 'delivered' AND write_pending = 1)`).run();
+  }
+
+  loadOperation<T>(key: string): T | undefined {
+    const value = this.stmt('SELECT value FROM meta WHERE key = ?').get(key)?.value;
+    return typeof value === 'string' ? JSON.parse(value) as T : undefined;
+  }
+
+  saveOperation(key: string, value: object | null): void {
+    if (value === null) this.stmt('DELETE FROM meta WHERE key = ?').run(key);
+    else this.stmt('INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES (?, ?, ?)')
+      .run(key, JSON.stringify(value), new Date().toISOString());
+  }
+
+  pendingMerges(workspaceId: string, taskId?: string): PendingMerge[] {
+    const rows = this.stmt(`SELECT t.id, m.updated_at, json_extract(m.value, '$.result.targetBranch') AS target,
+        json_extract(m.value, '$.applied') AS applied FROM meta m JOIN tasks t ON m.key = 'merge:' || t.id
+      WHERE t.workspace_id = ? ${taskId ? 'AND t.id = ?' : ''} ORDER BY m.updated_at DESC`)
+      .all(workspaceId, ...(taskId ? [taskId] : []));
+    return rows.map(row => ({ taskId: String(row.id), target: String(row.target), updatedAt: String(row.updated_at), applied: Boolean(row.applied) }));
+  }
+
+  recoveryDeliveries(workspaceId: string): WorkspaceRecoveryResponse['deliveries'] {
+    return this.stmt(`SELECT h.id, h.task_id AS taskId, h.to_pane_id AS toPaneId, h.kind,
+        h.delivery_status AS deliveryStatus, h.delivery_version AS deliveryVersion, h.created_at AS createdAt, h.delivery_error AS deliveryError
+      FROM handoffs h JOIN tasks t ON t.id = h.task_id AND t.workspace_id = h.workspace_id
+      WHERE h.workspace_id = ? AND t.archived = 0 AND t.status <> 'done'
+        AND h.delivery_status IN ('failed', 'unconfirmed', 'cancelled')
+        AND NOT EXISTS (SELECT 1 FROM handoffs n WHERE n.task_id = h.task_id AND n.to_pane_id = h.to_pane_id
+          AND n.kind = h.kind AND (n.created_at, n.rowid) > (h.created_at, h.rowid))
+      ORDER BY h.created_at DESC, h.rowid DESC`).all(workspaceId) as WorkspaceRecoveryResponse['deliveries'];
+  }
+
+  historyCounts(workspaceId: string) {
+    const row = this.stmt(`SELECT count(*) AS handoffs, count(*) FILTER (WHERE delivery_status = 'failed') AS failed,
+      count(*) FILTER (WHERE delivery_status = 'unconfirmed') AS unconfirmed,
+      (SELECT count(*) FROM task_events WHERE workspace_id = ?) AS events FROM handoffs WHERE workspace_id = ?`)
+      .get(workspaceId, workspaceId)!;
+    const repeats = this.stmt(`SELECT coalesce(sum(n - 1), 0) AS n FROM (
+      SELECT count(*) AS n FROM patrol_runs p JOIN handoffs h ON h.id = p.triggered_handoff_id
+      WHERE p.workspace_id = ? AND h.delivery_status = 'delivered' AND coalesce(p.output_hash, '') <> ''
+      GROUP BY p.patrol_id, p.output_hash, h.to_pane_id)`).get(workspaceId)!;
+    return { handoffs: Number(row.handoffs), events: Number(row.events), failed: Number(row.failed),
+      unconfirmed: Number(row.unconfirmed), repeatedWakes: Number(repeats.n) };
+  }
 
   countWorkspaces(): number {
     return workspacesPanes.countWorkspaces(this.ctx);
@@ -312,9 +387,17 @@ export class DaemonStore {
 
   listTasks(
     workspaceId: string,
-    opts: { includeArchived?: boolean; status?: TaskStatus } = {},
+    opts: tasksHandoffs.TaskQuery = {},
   ): Task[] {
+    return tasksHandoffs.listTasks(this.ctx, workspaceId, opts).tasks;
+  }
+
+  queryTasks(workspaceId: string, opts: tasksHandoffs.TaskQuery) {
     return tasksHandoffs.listTasks(this.ctx, workspaceId, opts);
+  }
+
+  taskHistory(workspaceId: string) {
+    return tasksHandoffs.taskHistory(this.ctx, workspaceId);
   }
 
   attachmentPaths(): IterableIterator<string> {
@@ -526,33 +609,11 @@ export class DaemonStore {
     );
   }
 
-  getLatestNonWatchdogHandoffId(
-    workspaceId: string,
-    watchdogMessagePrefix: string,
-  ): string | undefined {
-    return tasksHandoffs.getLatestNonWatchdogHandoffId(
-      this.ctx,
-      workspaceId,
-      watchdogMessagePrefix,
-    );
-  }
-
   getLatestNonWatchdogTaskEvent(
     workspaceId: string,
     watchdogMessagePrefix?: string,
   ): { id: string; createdAt: string } | undefined {
     return tasksHandoffs.getLatestNonWatchdogTaskEvent(
-      this.ctx,
-      workspaceId,
-      watchdogMessagePrefix,
-    );
-  }
-
-  getLatestNonWatchdogTaskEventId(
-    workspaceId: string,
-    watchdogMessagePrefix?: string,
-  ): string | undefined {
-    return tasksHandoffs.getLatestNonWatchdogTaskEventId(
       this.ctx,
       workspaceId,
       watchdogMessagePrefix,
@@ -586,16 +647,17 @@ export class DaemonStore {
     return patrolsAlertsWebhooks.getPatrolInWorkspace(this.ctx, workspaceId, patrolId);
   }
 
-  createPatrol(workspaceId: string, req: CreatePatrolRequest): PatrolConfig | undefined {
-    return patrolsAlertsWebhooks.createPatrol(this.ctx, workspaceId, req);
+  createPatrol(workspaceId: string, req: CreatePatrolRequest, report?: { repoConfigSynced?: boolean }): PatrolConfig | undefined {
+    return patrolsAlertsWebhooks.createPatrol(this.ctx, workspaceId, req, report);
   }
 
   updatePatrol(
     workspaceId: string,
     patrolId: string,
     req: UpdatePatrolRequest,
+    report?: { repoConfigSynced?: boolean },
   ): PatrolConfig | undefined {
-    return patrolsAlertsWebhooks.updatePatrol(this.ctx, workspaceId, patrolId, req);
+    return patrolsAlertsWebhooks.updatePatrol(this.ctx, workspaceId, patrolId, req, report);
   }
 
   updatePatrolLastRun(
@@ -609,8 +671,8 @@ export class DaemonStore {
     return patrolsAlertsWebhooks.updatePatrolLastRun(this.ctx, patrolId, patch);
   }
 
-  deletePatrol(workspaceId: string, patrolId: string): boolean {
-    return patrolsAlertsWebhooks.deletePatrol(this.ctx, workspaceId, patrolId);
+  deletePatrol(workspaceId: string, patrolId: string, report?: { repoConfigSynced?: boolean }): boolean {
+    return patrolsAlertsWebhooks.deletePatrol(this.ctx, workspaceId, patrolId, report);
   }
 
   addPatrolRun(
@@ -702,9 +764,19 @@ export class DaemonStore {
 
   listAlerts(
     workspaceId: string,
-    opts: { unacknowledgedOnly?: boolean; limit?: number } = {},
+    opts: { unacknowledgedOnly?: boolean; limit?: number; beforeId?: string } = {},
   ): Alert[] {
     return patrolsAlertsWebhooks.listAlerts(this.ctx, workspaceId, opts);
+  }
+
+  listAlertCounts(): Map<string, { count: number; latestId: string }> {
+    // SQLite takes the bare id from the row producing the unique MAX(rowid).
+    const rows = this.stmt('SELECT workspace_id, COUNT(*) AS n, id, MAX(rowid) FROM alerts WHERE acknowledged = 0 GROUP BY workspace_id').all();
+    return new Map(rows.map(row => [String(row.workspace_id), { count: Number(row.n), latestId: String(row.id) }]));
+  }
+
+  acknowledgeAllAlerts(workspaceId: string, beforeId: string): Alert[] {
+    return patrolsAlertsWebhooks.acknowledgeAllAlerts(this.ctx, workspaceId, beforeId);
   }
 
   countUnacknowledgedAlerts(workspaceId: string): number {

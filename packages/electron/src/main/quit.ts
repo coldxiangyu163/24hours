@@ -1,7 +1,7 @@
 interface QuitCallbacks {
   shouldSkipConfirmation(): boolean;
-  getActivePaneCount(): Promise<number>;
-  confirmQuit(activePaneCount: number): Promise<boolean>;
+  getActivePaneCount(): Promise<number | null>;
+  confirmQuit(activePaneCount: number | null): Promise<boolean>;
   shutdown(): Promise<void>;
   quit(): void;
   exit(): void;
@@ -20,7 +20,7 @@ export function createQuitController(callbacks: QuitCallbacks) {
       isConfirming = true;
       try {
         const count = await callbacks.getActivePaneCount();
-        if (isQuitting || (count > 0 && !(await callbacks.confirmQuit(count)))) return;
+        if (isQuitting || (count !== 0 && !(await callbacks.confirmQuit(count)))) return;
       } finally {
         isConfirming = false;
       }

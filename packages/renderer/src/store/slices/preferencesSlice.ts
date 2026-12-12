@@ -638,12 +638,19 @@ export function createPreferencesSlice(
       set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) }));
     },
 
-    handleNotificationTarget: (target) =>
-      get().navigateToWorkspace(target.workspaceId, () => {
+    handleNotificationTarget: async (target) => {
+      const current = get();
+      if (current.selectedTaskId && (target.taskId !== current.selectedTaskId || target.workspaceId !== current.activeWorkspace?.id)) {
+        if (syncState.drawerLeave && !syncState.drawerLeave(() => void navigate())) return;
+      }
+      return navigate();
+      function navigate() {
+        return current.navigateToWorkspace(target.workspaceId, () => {
         if (target.taskId) {
           set({ activeView: 'board', selectedTaskId: target.taskId });
           return;
         }
+        set({ selectedTaskId: null });
         if (target.paneId) {
           get().jumpToPane(target.paneId);
           return;
@@ -657,6 +664,8 @@ export function createPreferencesSlice(
               : {}),
           }));
         }
-      }),
+        });
+      }
+    },
   });
 }

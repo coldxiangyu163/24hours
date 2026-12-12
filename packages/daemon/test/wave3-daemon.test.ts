@@ -145,7 +145,7 @@ describe('Wave 3: Bounded Unified Diff API & parser', () => {
       git(worktreePath, ['commit', '-am', 'First version']);
       const reviewedSha = git(worktreePath, ['rev-parse', 'HEAD']);
       const targetSha = git(repoPath, ['rev-parse', 'main']);
-      const unread = new Set([branchName, 'main']);
+      const unread = new Set(['refs/heads/' + branchName, 'refs/heads/main']);
 
       const readHead = manager.getHeadSha.bind(manager);
       vi.spyOn(manager, 'getHeadSha').mockImplementation(async (cwd, ref) => {
@@ -188,7 +188,7 @@ describe('Wave 3: Bounded Unified Diff API & parser', () => {
       const headSha = git(worktreePath, ['rev-parse', 'HEAD']);
       const targetSha = git(repoPath, ['rev-parse', 'main']);
 
-      const unread = new Set(['main', branchName]);
+      const unread = new Set(['refs/heads/main', 'refs/heads/' + branchName]);
       const readHead = manager.getHeadSha.bind(manager);
       vi.spyOn(manager, 'getHeadSha').mockImplementation(async (cwd, ref) => {
         const sha = await readHead(cwd, ref);
@@ -1065,6 +1065,22 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     },
   );
 
+  it.each(['done', 'archived'] as const)('keeps %s notifications free of worktree and workflow changes', async (state) => {
+    const repoPath = initTempGitRepo();
+    const { daemon, ws, task, dev, reviewA, handoff } = await createReviewFixture({ repoPath, worktreeEnabled: true, reviewMode: 'single' });
+    const status = state === 'done' ? 'done' : 'active';
+    daemon.store.updateTask(ws.id, task.id, { status, archived: state === 'archived' });
+    const refs = git(repoPath, ['branch', '--list']);
+    for (const kind of ['human_note', 'review_approved'] as const) {
+      const req = { fromPaneId: reviewA.id, toPaneId: dev.id, kind, message: 'FYI', queueIfStopped: true };
+      await handoff(req);
+      await daemon.orchestrator.sendToPane(ws.id, dev.id, { ...req, taskId: task.id, text: req.message });
+      expect(daemon.store.getTask(task.id)).toMatchObject({ status, archived: state === 'archived', reviewRound: 0 });
+      expect(daemon.store.getTask(task.id)?.worktreePath).toBeUndefined();
+      expect(git(repoPath, ['branch', '--list'])).toBe(refs);
+    }
+  });
+
   it('delivers approval notices for a done task without rebinding working Dev or creating a worktree', async () => {
     const repoPath = initTempGitRepo();
     const { daemon, ws, task: taskDone, dev, reviewA, advisorPane, handoff, startLocalPane } =
@@ -1283,6 +1299,60 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     expect(readyAlerts()).toEqual(before);
   });
 
+  it('revokes approval on a reversal and retries only the failed feedback notification', async () => {
+    const repoPath = initTempGitRepo();
+    const { daemon, ws, task, record, dev, reviewA, startLocalPane, dispatch } = await createReviewFixture({ repoPath, reviewMode: 'single', maxReviewRounds: 4 });
+    daemon.store.updateTask(ws.id, task.id, { branchName: 'main' });
+    const sha = git(repoPath, ['rev-parse', 'HEAD']);
+    const vote = () => record(reviewA.id, 'approved', 'Checked', { headSha: sha.toUpperCase() });
+    const reject = () => record(reviewA.id, 'changes_requested', 'Fix typo', { headSha: sha.slice(0, 8), notifyPaneId: dev.id });
+    expect((await vote()).task.reviewedSha).toBe(sha);
+    const rejected = await reject();
+    expect(rejected.task.reviewedSha).toBeUndefined();
+    expect(rejected.handoff?.deliveryStatus).toBe('failed');
+    await startLocalPane(dev.id);
+    const retry = await reject();
+    expect(retry.verdict).toEqual(rejected.verdict);
+    expect(retry.handoff?.deliveryStatus).toBe('delivered');
+    expect((await reject()).handoff).toBeUndefined();
+    await startLocalPane(reviewA.id);
+    await dispatch(rejected.verdict.round + 1, reviewA.id);
+    expect((await reject()).verdict.round).toBe(rejected.verdict.round + 1);
+    expect((await vote()).task.reviewedSha).toBe(sha);
+    await expect(daemon.orchestrator.recordReview(ws.id, task.id, { reviewerPaneId: reviewA.id, decision: 'approved', summary: 'Bad', headSha: '0000000' })).rejects.toMatchObject({ code: 'REVIEW_SHA_AMBIGUOUS' });
+  });
+
+  it.each([1, 3])('escalates the original feedback only once across retries (initial cap %i)', async (maxReviewRounds) => {
+    const { daemon, ws, task, record, dev, reviewA, advisorPane } = await createReviewFixture({
+      repoPath: initTempGitRepo(), reviewMode: 'single', maxReviewRounds,
+    });
+    const reject = () => record(reviewA.id, 'changes_requested', 'Fix rollback', { notifyPaneId: dev.id });
+    const first = await reject();
+    if (maxReviewRounds > 1) daemon.store.updateTask(ws.id, task.id, { maxReviewRounds: 1 });
+    const capped = await reject();
+    expect(capped).toMatchObject({ escalated: true, verdict: { round: 1, decision: 'escalated' },
+      task: { status: 'review', reviewRound: 1, metadata: { reviewCapExceeded: true } } });
+    if (maxReviewRounds === 1) expect(capped.verdict).toEqual(first.verdict);
+    expect((await reject()).handoff).toBeUndefined();
+    expect(daemon.store.listAlerts(ws.id).filter((a) => a.kind === 'review_escalated')).toHaveLength(1);
+    const approved = await record(advisorPane.id, 'approved', 'Checked rollback');
+    const retried = await reject();
+    expect(retried.handoff).toBeUndefined();
+    expect(retried.task).toEqual(approved.task);
+  });
+
+  it.each(['advisor_synthesizes', 'dual_consensus'] as const)('keeps rework active on an old %s approval retry', async (reviewMode) => {
+    const { record, reviewA, reviewB, advisorPane } = await createReviewFixture({ repoPath: initTempGitRepo(), reviewMode });
+    const vote = () => record(reviewA.id, 'approved', 'Checked A');
+    const initial = await vote();
+    const rework = await record(reviewMode === 'dual_consensus' ? reviewB.id : advisorPane.id, 'changes_requested', 'Fix rollback');
+    expect(rework.task.status).toBe('active');
+    const repeated = await vote();
+    expect(repeated.verdict).toEqual(initial.verdict);
+    expect(repeated.task).toEqual(rework.task);
+    expect(repeated.handoff).toBeUndefined();
+  });
+
   it.each(['advisor_synthesizes', 'dual_consensus', 'single'] as const)(
     'preserves the current %s review state while archiving late approvals', async (reviewMode) => {
       const repoPath = initTempGitRepo();
@@ -1294,7 +1364,7 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
 
       const finalReviewer = reviewMode === 'advisor_synthesizes' ? advisorPane : reviewA;
       if (reviewMode === 'dual_consensus') {
-        await record(reviewB.id, 'approved', 'Updated tests verified', { headSha: sha2 });
+        await record(reviewB.id, 'approved', 'Updated tests verified', { headSha: sha2.slice(0, 9).toUpperCase() });
       }
       const approved = await record(finalReviewer.id, 'approved', 'Updated candidate verified', { headSha: sha2 });
       const finalReview = { reviewRound: 1, reviewedSha: sha2, lastReviewVerdict: approved.verdict };
@@ -1316,6 +1386,12 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
           status, ...finalReview, reviewVerdicts: expect.arrayContaining([late.verdict]),
         });
         expect(daemon.store.listAlerts(ws.id).filter((alert) => alert.kind === 'merge_ready')).toEqual(alertsBefore);
+          if (status === 'ready') {
+            const forwarded = await daemon.orchestrator.handoffTask(ws.id, task.id, {
+              fromPaneId: finalReviewer.id, toPaneId: reviewB.id, kind: 'review_approved', message: 'Approved', queueIfStopped: true,
+            });
+            expect(forwarded.task).toMatchObject({ status: 'ready', reviewedSha: sha2 });
+          }
       }
     },
   );

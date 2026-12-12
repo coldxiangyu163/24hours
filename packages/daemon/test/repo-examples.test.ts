@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, statSync, symlinkSync, unlinkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -60,6 +60,74 @@ afterEach(() => {
 });
 
 describe('examples/ declarative .24hours/workspace.json blueprints', () => {
+  it.each(['[1]', '{broken'])('preserves invalid configuration %s across edits', raw => {
+    const repoPath = createTempRepoWithConfig(raw);
+    const { path, error } = inspectRepoWorkspaceConfig(repoPath);
+    expect(error).toContain(path);
+    const db = openDaemonDatabase(':memory:');
+    try {
+      const store = new DaemonStore(db);
+      const ws = store.createWorkspace({ repoPath, name: 'A' });
+      store.updateWorkspace(ws.id, { name: 'B' });
+      expect(readFileSync(path, 'utf8')).toBe(raw);
+    } finally { db.close(); }
+  });
+
+  it('keeps concurrent changes through preview, partial trust and rename', () => {
+    const repoPath = createTempRepoWithConfig('{"verifyCommands":[{"id":"v","name":"V","command":"true"}]}');
+    const { path, revision } = inspectRepoWorkspaceConfig(repoPath);
+    const db = openDaemonDatabase(':memory:');
+    try {
+      const store = new DaemonStore(db);
+      const ws = store.createWorkspace({ repoPath, name: 'A' });
+      const edited = '{"defaultBranch":"changed","worktreeSetupCommand":"true"}';
+      writeFileSync(path, edited);
+      expect(() => store.createWorkspace({ repoPath, name: 'B', repoConfigRevision: revision })).toThrow(/preview/);
+      store.setWorkspaceRepoConfigTrust(ws.id, true);
+      store.updateWorkspace(ws.id, { name: 'C' });
+      expect(readFileSync(path, 'utf8')).toBe(edited);
+    } finally { db.close(); }
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves file permissions and refuses read-only files and symlinks', () => {
+    const repoPath = createTempRepoWithConfig('{}');
+    const { path } = inspectRepoWorkspaceConfig(repoPath);
+    chmodSync(path, 0o600);
+    const db = openDaemonDatabase(':memory:');
+    try {
+      const store = new DaemonStore(db);
+      const ws = store.createWorkspace({ repoPath, name: 'A' });
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      const raw = readFileSync(path, 'utf8');
+      chmodSync(path, 0o400);
+      store.updateWorkspace(ws.id, { name: 'B' });
+      expect(readFileSync(path, 'utf8')).toBe(raw);
+      unlinkSync(path);
+      writeFileSync(path + '.original', raw);
+      symlinkSync(path + '.original', path);
+      store.updateWorkspace(ws.id, { name: 'C' });
+      expect(readFileSync(path, 'utf8')).toBe(raw);
+    } finally { db.close(); }
+  });
+
+  it('syncs patrol-only edits and resolves Review B after fresh IDs are assigned', () => {
+    const repoPath = createTempRepoWithConfig(readFileSync(join(EXAMPLES_DIR, BLUEPRINTS[0].slug, 'workspace.json'), 'utf8'));
+    const db = openDaemonDatabase(':memory:');
+    try {
+      const store = new DaemonStore(db);
+      const ws = store.createWorkspace({ repoPath, name: 'A', trustRepoConfig: true });
+      const b = ws.panes.filter(p => p.role === 'review')[1];
+      const rule = store.createPatrol(ws.id, { name: 'Review', kind: 'git_status', intervalSeconds: 3600, targetPaneId: b.id })!;
+      const { path } = inspectRepoWorkspaceConfig(repoPath);
+      const clone = store.createWorkspace({ repoPath: createTempRepoWithConfig(readFileSync(path, 'utf8')), name: 'B', trustRepoConfig: true });
+      const target = clone.patrols.find(p => p.name === 'Review')!.targetPaneId;
+      expect(target).toBe(clone.panes.find(p => p.name === b.name)!.id);
+      expect(target).not.toBe(b.id);
+      store.deletePatrol(ws.id, rule.id);
+      expect(inspectRepoWorkspaceConfig(repoPath).raw?.patrols?.some(p => p.name === 'Review')).toBe(false);
+    } finally { db.close(); }
+  });
+
   it('documents all 3 blueprints and the repoConfigTrusted gate in examples/README.md', () => {
     const readmePath = join(EXAMPLES_DIR, 'README.md');
     expect(existsSync(readmePath)).toBe(true);

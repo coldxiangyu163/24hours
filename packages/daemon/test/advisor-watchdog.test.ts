@@ -2006,6 +2006,16 @@ describe('Task #27: Guarded Advisor idle auto-wake watchdog', () => {
         ),
       ).toBe(true);
 
+      for (const deliveryStatus of ['failed', 'cancelled', 'queued', 'waiting_idle', 'waiting_draft_shield'] as const) {
+        const attempt = daemon.store.createHandoff({ workspaceId: ws.id, taskId: task.id, fromRole: 'patrol',
+          toPaneId: devPane.id, toRole: 'dev', kind: 'assign', message: 'Pending work', deliveryStatus });
+        daemon.store.addTaskEvent({ workspaceId: ws.id, taskId: task.id, type: 'handoff', actor: 'daemon',
+          summary: 'Dispatch attempt', payload: { handoffId: attempt.id } });
+        fakeNowMs += 120_000;
+        expect(await daemon.advisorWatchdog.tickWorkspace(ws.id)).toMatchObject({ reason: 'ineffective_wake_cap_reached' });
+        expect(daemon.store.getAlert(firstEscalationAlertId)?.acknowledged).toBe(false);
+      }
+
       // 3. Subsequent ticks while still stalled MUST NOT send more patrol_wakes or create duplicate alerts
       fakeNowMs += 120_000;
       const capped2 = await daemon.advisorWatchdog.tickWorkspace(ws.id);

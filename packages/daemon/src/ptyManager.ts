@@ -2,6 +2,7 @@ import {
   chmodSync,
   existsSync,
   lstatSync,
+  readFileSync,
   mkdirSync,
   readdirSync,
   rmSync,
@@ -103,6 +104,7 @@ import {
   computePromptSubmitDelayMs,
   extractVisibleTextForVerification,
   formatAutomatedPtyPayload,
+  ShellDraft,
   isOmpOrPiAdapter,
   isPotentialTuiStatusFragment,
   persistHandoffFallbackFile,
@@ -123,6 +125,9 @@ import {
   ensureGitPrePushHook,
   ensurePanePromptRuleDir,
   escapePosixSingleQuotes,
+  interactiveShell,
+  shellAlignmentCommand,
+  type InteractiveShell,
   extractAgyConversationIdFromLog,
   extractCapturedSessionIdFromOutput,
   hasExplicitUuidSessionOnDisk,
@@ -284,6 +289,9 @@ interface PendingDelivery {
   paneId: string;
   workspaceId: string;
   taskId?: string;
+  taskContext?: AutomatedSendOptions['taskContext'];
+  onWriteStart?: (deferred: boolean) => void;
+  onWriteFinished?: () => void;
   text: string;
   submit: boolean;
   respectDraftShield: boolean;
@@ -381,7 +389,14 @@ interface PaneSession {
   seq: number;
   manualStop: boolean;
   removing?: boolean;
-  hasLaunchedBefore: boolean;
+  lastAdapter?: string;
+  interactiveShell?: InteractiveShell;
+  aligned?: PendingDelivery;
+  shellDraft: ShellDraft;
+  alignment?: { pending: PendingDelivery; marker: string; tail: string; timer: NodeJS.Timeout };
+  captureTail: string;
+  workingSinceMs: number;
+  stoppedQueueDue?: number;
   /** Consecutive exits within AUTO_RESTART_QUICK_EXIT_MS of launch; reset by any longer run. */
   quickExitStreak: number;
   /**
@@ -704,6 +719,8 @@ export class PtyManager {
       this.cliBinDir,
       this.platform,
     );
+    if (!opts.taskId) delete merged[HOOK_ENV_VARS.TASK_ID];
+    delete merged[HOOK_ENV_VARS.BRANCH_NAME];
     const cleaned = stripManaged24hoursGitConfigEnv(merged, this.gitHooksDir, this.platform);
     let withGitGuard = cleaned;
     if (blockGitPush) {
@@ -856,7 +873,9 @@ export class PtyManager {
         hookToken: randomToken(24),
         seq: 0,
         manualStop: false,
-        hasLaunchedBefore: false,
+        shellDraft: new ShellDraft(),
+        captureTail: '',
+        workingSinceMs: 0,
         quickExitStreak: 0,
         startFreshUntilCaptured: false,
         worktreePath: null,
@@ -878,8 +897,10 @@ export class PtyManager {
     } else {
       session.state.name = pane.name;
       session.state.role = pane.role;
-      session.state.adapterId = pane.adapterId;
-      session.state.sessionId = pane.sessionId;
+      if (!session.ptyProcess) {
+        session.state.adapterId = pane.adapterId;
+        session.state.sessionId = pane.sessionId;
+      }
       session.state.needsRestart = this.computeSessionNeedsRestart(session, pane);
     }
     if (!session.ptyProcess && (!session.worktreePath || !usesWorktreeProcessCwd(pane))) {
@@ -889,7 +910,7 @@ export class PtyManager {
   }
 
   private computeSessionNeedsRestart(session: PaneSession, pane: PaneConfig): boolean {
-    if (!session.ptyProcess || session.state.status === 'exited' || !session.launchedConfigSignature) {
+    if (!session.ptyProcess || !session.launchedConfigSignature) {
       return false;
     }
     return computePaneStartupConfigSignature(pane) !== session.launchedConfigSignature;
@@ -912,8 +933,10 @@ export class PtyManager {
 
     session.state.name = pane.name;
     session.state.role = pane.role;
-    session.state.adapterId = pane.adapterId;
-    session.state.sessionId = pane.sessionId;
+    if (!session.ptyProcess) {
+      session.state.adapterId = pane.adapterId;
+      session.state.sessionId = pane.sessionId;
+    }
     if (!session.ptyProcess && (!session.worktreePath || !usesWorktreeProcessCwd(pane))) {
       session.state.cwd = this.resolveStablePaneBaseCwd(pane);
     }
@@ -929,6 +952,14 @@ export class PtyManager {
       this.emitStatus(session);
     }
     return { ...session.state };
+  }
+
+  workspaceScrollbackBytes(workspaceId: string): number {
+    let bytes = 0;
+    for (const session of this.sessions.values()) {
+      if (session.workspaceId === workspaceId) bytes += session.scrollback.byteLength;
+    }
+    return bytes;
   }
 
   getPaneState(pane: PaneConfig): PaneRuntimeState {
@@ -961,8 +992,10 @@ export class PtyManager {
       if (existing) {
         existing.state.name = pane.name;
         existing.state.role = pane.role;
-        existing.state.adapterId = pane.adapterId;
-        existing.state.sessionId = pane.sessionId;
+        if (!existing.ptyProcess) {
+          existing.state.adapterId = pane.adapterId;
+          existing.state.sessionId = pane.sessionId;
+        }
         existing.state.needsRestart = this.computeSessionNeedsRestart(existing, pane);
         if (!existing.ptyProcess && (!existing.worktreePath || !usesWorktreeProcessCwd(pane))) {
           existing.state.cwd = stableBaseCwd;
@@ -993,7 +1026,7 @@ export class PtyManager {
   /** Returns true only when this pane currently has an attached, live PTY process. */
   isPaneRunning(paneId: string): boolean {
     const session = this.sessions.get(paneId);
-    return Boolean(session && session.ptyProcess && session.state.status !== 'exited');
+    return Boolean(session && session.ptyProcess);
   }
 
   /** Returns true when this pane has any queued/deferred automated deliveries or an in-flight chunked write, submit timer, or aborted-input cleanup. */
@@ -1565,6 +1598,7 @@ export class PtyManager {
       session.state.stalled;
 
     session.state.status = status;
+    if (status === 'working' && prevStatus !== status) session.workingSinceMs = Date.now();
     session.state.statusSource = source;
     session.state.statusDetail = nextDetail;
     if (status !== 'waiting_input' || nextDetail !== AUTH_LOGIN_PROMPT_DETAIL) {
@@ -1853,6 +1887,15 @@ export class PtyManager {
     session: PaneSession,
     purpose: 'start' | 'restartCheck' | 'environment' = 'environment',
   ): string {
+    const first = session.stoppedQueue[0];
+    if (first?.taskContext && !this.checkPendingTarget(session, first)) {
+      const context = first.taskContext;
+      if (context.align && context.worktreePath && usesWorktreeProcessCwd(pane)) {
+        this.assertStartCwdAvailable(context.worktreePath);
+        return context.worktreePath;
+      }
+      return this.resolveStablePaneBaseCwd(pane);
+    }
     const ws = this.store.getWorkspace(pane.workspaceId);
 
     // Persistent Coding Agent CLI panes (`adapterId !== 'shell'`) ALWAYS launch in the stable
@@ -1888,7 +1931,7 @@ export class PtyManager {
         task =
           tasks.find(
             (t) =>
-              t.assignedPaneId === pane.id &&
+              t.status !== 'done' && !t.archived && t.assignedPaneId === pane.id &&
               t.worktreePath &&
               existsSync(t.worktreePath) &&
               this.findReservedWorktree(t.worktreePath) === undefined,
@@ -1942,7 +1985,7 @@ export class PtyManager {
 
     if (!cwd && pane.role === 'dev' && ws?.worktreeEnabled) {
       const tasks = this.store.listTasks(pane.workspaceId);
-      task = tasks.find((t) => t.assignedPaneId === pane.id && t.worktreePath && existsSync(t.worktreePath)) ??
+      task = tasks.find((t) => t.status !== 'done' && !t.archived && t.assignedPaneId === pane.id && t.worktreePath && existsSync(t.worktreePath)) ??
         tasks.find((t) => t.status === 'active' && t.worktreePath && existsSync(t.worktreePath));
       cwd = task?.worktreePath;
     }
@@ -1995,11 +2038,13 @@ export class PtyManager {
   ): { env: Record<string, string>; shortTmpDir?: string } {
     const workspace = this.store.getWorkspace(pane.workspaceId);
     const blockGitPush = workspace?.blockGitPush !== false;
+    const activeId = session.state.activeTaskId;
+    const branch = session.activeBranchName;
     this.assertGitPushGuardReady(blockGitPush);
     const shortTmpDirEnabled = workspace?.shortTmpDirEnabled !== false;
     const shortTmpDir = shortTmpDirEnabled
-      ? session.state.activeTaskId
-        ? this.shortTmpDirManager.ensureTaskTmpDir(pane.workspaceId, session.state.activeTaskId)
+      ? activeId
+        ? this.shortTmpDirManager.ensureTaskTmpDir(pane.workspaceId, activeId)
         : this.shortTmpDirManager.ensurePaneTmpDir(pane.workspaceId, pane.id)
       : undefined;
     const scopedEnv: Record<string, string | undefined> = {
@@ -2017,8 +2062,8 @@ export class PtyManager {
       ...(this.realGitPath ? { [HOOK_ENV_VARS.REAL_GIT]: this.realGitPath } : {}),
       [HOOK_ENV_VARS.PERMISSION_SCOPE]: pane.permissionScope,
       [HOOK_ENV_VARS.ADAPTER_ID]: pane.adapterId,
-      ...(session.state.activeTaskId ? { [HOOK_ENV_VARS.TASK_ID]: session.state.activeTaskId } : {}),
-      ...(session.activeBranchName ? { [HOOK_ENV_VARS.BRANCH_NAME]: session.activeBranchName } : {}),
+      ...(activeId ? { [HOOK_ENV_VARS.TASK_ID]: activeId } : {}),
+      ...(branch ? { [HOOK_ENV_VARS.BRANCH_NAME]: branch } : {}),
       ...(this.authToken ? { [HOOK_ENV_VARS.AUTH_TOKEN]: this.authToken } : {}),
       ...(shortTmpDir
         ? {
@@ -2029,6 +2074,9 @@ export class PtyManager {
     };
 
     const merged = this.mergePaneEnvLayers(pane, scopedEnv);
+    if (!activeId) delete merged[HOOK_ENV_VARS.TASK_ID];
+    if (!branch) delete merged[HOOK_ENV_VARS.BRANCH_NAME];
+    if (!this.authToken) delete merged[HOOK_ENV_VARS.AUTH_TOKEN];
     const cleaned = stripManaged24hoursGitConfigEnv(merged, this.gitHooksDir, this.platform);
     let withGitGuard = cleaned;
     if (blockGitPush) {
@@ -2175,6 +2223,7 @@ export class PtyManager {
 
   private persistCapturedSessionId(session: PaneSession, capturedId: string | undefined): void {
     if (!capturedId || capturedId === session.state.sessionId) return;
+    if (this.store.getPane(session.paneId)?.adapterId !== session.state.adapterId) return;
     const updated = this.store.setPaneSessionId(session.paneId, capturedId);
     if (updated) {
       session.state.sessionId = updated.sessionId;
@@ -2250,6 +2299,8 @@ export class PtyManager {
       throw new Error(`Pane ${paneId} not found in workspace ${workspaceId}`);
     }
 
+    const session = this.getOrCreateSession(pane);
+    if (session.ptyProcess) return { ...session.state };
     const preset = getAdapterPreset(pane.adapterId);
     if (preset?.sessionIsolationMode === 'explicit_uuid' && pane.persistent && !pane.sessionId) {
       const generatedId = randomUUID();
@@ -2259,10 +2310,6 @@ export class PtyManager {
       };
     }
 
-    const session = this.getOrCreateSession(pane);
-    if (session.ptyProcess && session.state.status !== 'exited') {
-      return { ...session.state };
-    }
     // 熔断后由人启动、重启：原因已经处理，重新给满一轮自动重试。
     // 没熔断时手动启动不清零，免得反复手动重启绕过熔断；投递消息时自动拉起也不清零，免得自动化一直把崩溃循环重新点着
     if (options.manual && session.quickExitStreak >= AUTO_RESTART_MAX_QUICK_EXITS) {
@@ -2295,7 +2342,7 @@ export class PtyManager {
     const hasPersisted = this.hasPersistedPaneSession(pane, sessionOnDisk);
     const shouldResume = session.startFreshUntilCaptured
       ? false
-      : (options.resume ?? (session.hasLaunchedBefore || hasPersisted));
+      : (options.resume ?? ((session.lastAdapter === pane.adapterId && session.lastLaunch?.cwd === cwd) || hasPersisted));
     const spawnSpec = this.resolveSpawnSpecForPane(pane, {
       resume: shouldResume,
       ...(hasSiblingInSameCwd ? { hasSiblingInSameCwd: true } : {}),
@@ -2369,7 +2416,12 @@ export class PtyManager {
       session.activeShortTmpLeaseId = shortTmpLeaseId;
     }
 
-    session.hasLaunchedBefore = true;
+    session.lastAdapter = pane.adapterId;
+    session.interactiveShell = pane.adapterId === 'shell' ? interactiveShell(spawnSpec.command, spawnSpec.args) : undefined;
+    session.aligned = undefined;
+    session.shellDraft = new ShellDraft();
+    session.captureTail = '';
+    session.workingSinceMs = Date.now();
     session.lastLaunch = { seq: launchSeq, cwd };
     session.launchedConfigSignature = computePaneStartupConfigSignature(pane);
 
@@ -2390,6 +2442,7 @@ export class PtyManager {
       worktreePath: session.worktreePath ?? null,
       sessionId: pane.sessionId,
       startedAt: now,
+      lastOutputAt: undefined,
       exitedAt: undefined,
       exitCode: undefined,
       stalled: false,
@@ -2433,6 +2486,9 @@ export class PtyManager {
 
   private scheduleStoppedQueueFlush(session: PaneSession, delayMs: number): void {
     if (session.stoppedQueue.length === 0) return;
+    const due = Date.now() + delayMs;
+    if (session.stoppedQueueFlushTimer && session.stoppedQueueDue !== undefined && session.stoppedQueueDue <= due) return;
+    session.stoppedQueueDue = due;
     if (session.stoppedQueueFlushTimer) {
       clearTimeout(session.stoppedQueueFlushTimer);
     }
@@ -2476,6 +2532,15 @@ export class PtyManager {
     session.mirror?.write(chunk, seq);
     session.bracketedPaste.feed(chunk);
     this.respondToTerminalQueries(session, chunk);
+    this.observeAlignment(session, chunk);
+    const adapter = session.state.adapterId;
+    if (!session.state.sessionId && (adapter === 'codex' || adapter === 'opencode')) {
+      const text = session.captureTail + stripAnsi(chunk);
+      const complete = adapter === 'opencode' ? text.replace(/[a-zA-Z0-9_-]+$/, '') : text;
+      const id = extractCapturedSessionIdFromOutput(adapter, complete);
+      session.captureTail = text.slice(-512);
+      if (id) this.persistCapturedSessionId(session, id);
+    }
     session.state.lastOutputAt = nowIso;
     if (session.state.stalled) {
       session.state.stalled = false;
@@ -2612,6 +2677,8 @@ export class PtyManager {
     // 1. Strip full ANSI/OSC/DCS sequences and ignore blank/control-only redraws.
     const visible = stripAnsi(chunk).replace(CONTROL_CHARS_RE, '').trim();
     if (visible.length === 0) {
+      const layout = extractCleanPromptChunk(chunk);
+      if (layout) session.recentCleanText = appendRecentPromptText(session.recentCleanText, layout);
       if (
         session.deliveryVerification &&
         !withinResizeGrace &&
@@ -2662,17 +2729,6 @@ export class PtyManager {
         );
         if (!confirmed) {
           suppressedPasteEcho = true;
-        }
-      }
-    }
-
-    // Opportunistically capture printed session IDs for `captured_id` adapters (codex, opencode)
-    if (!session.state.sessionId) {
-      const adapterPreset = getAdapterPreset(session.state.adapterId);
-      if (adapterPreset?.sessionIsolationMode === 'captured_id') {
-        const captured = extractCapturedSessionIdFromOutput(session.state.adapterId, visible);
-        if (captured) {
-          this.persistCapturedSessionId(session, captured);
         }
       }
     }
@@ -3241,13 +3297,7 @@ export class PtyManager {
       throw new Error(`Pane ${paneId} not found in workspace ${workspaceId}`);
     }
     const session = this.getOrCreateSession(pane);
-    if (session.ptyProcess) {
-      try {
-        session.ptyProcess.write('\x03');
-      } catch {
-        // ignore closed PTY write races
-      }
-    }
+    this.writeInput(paneId, '\x03');
     return { ...session.state };
   }
 
@@ -3365,7 +3415,7 @@ export class PtyManager {
     }
   }
 
-  writeInput(paneId: string, data: string, fromHuman = true): boolean {
+  writeInput(paneId: string, data: string, fromHuman = true, binary = false): boolean {
     const session = this.sessions.get(paneId);
     if (!session || !session.ptyProcess) return false;
 
@@ -3407,6 +3457,13 @@ export class PtyManager {
       }
 
       if (fromHuman) {
+        if (session.interactiveShell) {
+          session.shellDraft.feed(data);
+          session.aligned = undefined;
+        }
+        if (data.includes('\x03')) {
+          needsPostWriteFlushAndDrain = this.abortInFlightDeliveryForDraftShield(session, true);
+        }
         this.clearDeliveryVerification(session);
         const ws = this.store.getWorkspaceScalars(session.workspaceId);
         const draftWaitMs = ws?.draftWaitMs ?? 15_000;
@@ -3420,7 +3477,7 @@ export class PtyManager {
         session.state.lastHumanInputAt = new Date(nowMs).toISOString();
 
         if (draftWaitMs > 0) {
-          needsPostWriteFlushAndDrain = this.abortInFlightDeliveryForDraftShield(session);
+          needsPostWriteFlushAndDrain = this.abortInFlightDeliveryForDraftShield(session) || needsPostWriteFlushAndDrain;
           session.state.draftProtectedUntil = new Date(nowMs + draftWaitMs).toISOString();
 
           const scheduleExpiry = (delayMs: number) => {
@@ -3462,7 +3519,7 @@ export class PtyManager {
           }
         } else {
           // Never send a delayed Ctrl+C over newly typed human input even if Draft Shield is disabled.
-          needsPostWriteFlushAndDrain = this.clearActiveInputCleanup(session);
+          needsPostWriteFlushAndDrain = this.clearActiveInputCleanup(session) || needsPostWriteFlushAndDrain;
           if (session.draftShieldTimer) {
             clearTimeout(session.draftShieldTimer);
             session.draftShieldTimer = undefined;
@@ -3478,7 +3535,7 @@ export class PtyManager {
 
     if (!session.ptyProcess) return false;
     try {
-      session.ptyProcess.write(data);
+      session.ptyProcess.write(binary ? Buffer.from(data, 'latin1') : data);
     } catch {
       return false;
     }
@@ -3582,6 +3639,9 @@ export class PtyManager {
       paneId: opts.paneId,
       workspaceId: opts.workspaceId,
       taskId: opts.taskId,
+      taskContext: opts.taskContext,
+      onWriteStart: opts.onWriteStart,
+      onWriteFinished: opts.onWriteFinished,
       text: opts.text,
       submit: opts.submit ?? true,
       respectDraftShield: opts.respectDraftShield ?? true,
@@ -3658,24 +3718,26 @@ export class PtyManager {
     });
   }
 
-  cancelDeliveriesForTask(workspaceId: string, taskId: string, reason: string): void {
+  cancelDeliveriesForTask(workspaceId: string, taskId: string, reason: string, workOnly = false): void {
     const cancelled: PendingDelivery[] = [];
+    const matches = (pending?: PendingDelivery) => pending?.taskId === taskId && (!workOnly || !!pending.taskContext);
     const affectedSessions: PaneSession[] = [];
     for (const session of this.sessions.values()) {
       if (session.workspaceId !== workspaceId) continue;
       const previousCount = cancelled.length;
       let retained = 0;
       for (const pending of session.stoppedQueue) {
-        if (pending.taskId === taskId) cancelled.push(pending);
+        if (matches(pending)) cancelled.push(pending);
         else session.stoppedQueue[retained++] = pending;
       }
       session.stoppedQueue.length = retained;
+      if (matches(session.alignment?.pending)) this.clearAlignment(session);
 
-      if (session.deliveryVerification?.pending.taskId === taskId) {
+      if (matches(session.deliveryVerification?.pending)) {
         this.clearDeliveryVerification(session);
       }
       let abortedInFlightProc: NodePty.IPty | undefined;
-      if (session.activeWrite?.pending.taskId === taskId) {
+      if (session.activeWrite && matches(session.activeWrite.pending)) {
         const active = session.activeWrite;
         if (active.chunkTimer) {
           clearTimeout(active.chunkTimer);
@@ -3691,7 +3753,7 @@ export class PtyManager {
         }
         session.activeWrite = undefined;
       }
-      if (session.submitTimer && session.activeSubmitPending?.taskId === taskId) {
+      if (session.submitTimer && session.activeSubmitPending && matches(session.activeSubmitPending)) {
         clearTimeout(session.submitTimer);
         session.submitTimer = undefined;
         abortedInFlightProc = session.ptyProcess;
@@ -3706,7 +3768,7 @@ export class PtyManager {
 
       for (const deliveries of [session.pendingDeliveries, session.submitQueue]) {
         for (const pending of deliveries) {
-          if (pending.taskId !== taskId) continue;
+          if (!matches(pending)) continue;
           deliveries.delete(pending);
           cancelled.push(pending);
         }
@@ -3757,6 +3819,7 @@ export class PtyManager {
     if (!failure) return;
 
     this.clearActiveInputCleanup(session);
+    if (session.alignment && !session.alignment.pending.allowWhenBlocked) this.clearAlignment(session);
     const blocked: PendingDelivery[] = [];
     if (session.activeWrite && !session.activeWrite.pending.allowWhenBlocked) {
       const active = session.activeWrite;
@@ -3879,6 +3942,67 @@ export class PtyManager {
     }
   }
 
+  private checkPendingTarget(session: PaneSession, pending: PendingDelivery): string | undefined {
+    const context = pending.taskContext;
+    if (!context || !pending.taskId) return;
+    const task = this.store.getTaskInWorkspace(session.workspaceId, pending.taskId);
+    if (!task || task.archived || task.status === 'done' || task.mergedSha || task.worktreePath !== context.worktreePath ||
+        task.branchName !== context.branchName) return 'The task or its checkout changed before delivery.';
+    const path = context.worktreePath;
+    if (!path || !context.align) return;
+    if (this.findReservedWorktree(path) !== undefined) return 'Worktree is being removed.';
+    try {
+      const file = join(path, '.git');
+      const dir = lstatSync(file).isDirectory() ? file : resolve(path, readFileSync(file, 'utf8').trim().replace(/^gitdir: /, ''));
+      if (context.branchName && readFileSync(join(dir, 'HEAD'), 'utf8').trim() !== 'ref: refs/heads/' + context.branchName) {
+        return 'Worktree branch changed before delivery.';
+      }
+    } catch {
+      return 'Worktree missing or inaccessible: ' + path;
+    }
+  }
+
+  private beginShellAlignment(session: PaneSession, pending: PendingDelivery, proc: NodePty.IPty, shell: InteractiveShell, path: string): void {
+    const marker = randomUUID();
+    const fields: [string, string][] = [
+      [HOOK_ENV_VARS.TASK_ID, pending.taskId!], [HOOK_ENV_VARS.BRANCH_NAME, pending.taskContext!.branchName ?? ''],
+      [HOOK_ENV_VARS.WORKTREE_PATH, path],
+    ];
+    const command = shellAlignmentCommand(shell, path, fields, marker);
+    const timer = setTimeout(() => {
+      if (session.alignment?.pending !== pending) return;
+      session.alignment = undefined;
+      session.pendingDeliveries.delete(pending);
+      session.submitQueue.delete(pending);
+      this.publishDeliveryUpdate(pending, { deliveryStatus: 'failed', deliveryError: 'Shell did not confirm its worktree. Check the terminal before retrying.' });
+      this.drainPendingDeliveries(session);
+    }, 3000);
+    timer.unref();
+    session.alignment = { pending, marker, tail: '', timer };
+    try { proc.write(command + '\r'); }
+    catch (err) { this.clearAlignment(session); throw err; }
+  }
+
+  private clearAlignment(session: PaneSession): void {
+    if (!session.alignment) return;
+    clearTimeout(session.alignment.timer);
+    session.alignment = undefined;
+  }
+
+  private observeAlignment(session: PaneSession, chunk: string): void {
+    const alignment = session.alignment;
+    if (!alignment) return;
+    const text = alignment.tail + chunk;
+    if (!text.includes(alignment.marker)) {
+      alignment.tail = text.slice(-alignment.marker.length);
+      return;
+    }
+    this.clearAlignment(session);
+    session.aligned = alignment.pending;
+    session.state.cwd = alignment.pending.taskContext!.worktreePath!;
+    queueMicrotask(() => this.drainPendingDeliveries(session));
+  }
+
   private attemptDelivery(
     session: PaneSession,
     pending: PendingDelivery,
@@ -3954,20 +4078,38 @@ export class PtyManager {
 
     // 3. Deliver text directly into the interactive PTY (or proactively offload large/multiline
     // prompts for Agent CLIs to a persisted file + short single-line pointer prompt)
+    const context = pending.taskContext;
+    const target = context?.align ? context.worktreePath : undefined;
+    const isShell = session.state.adapterId === 'shell';
+    const interactive = session.interactiveShell;
+    let failure = this.checkPendingTarget(session, pending);
+    if (!failure && context && interactive && session.shellDraft.active) failure = 'Submit or cancel the unfinished shell input before dispatching work.';
+    if (!failure && target && isShell && session.aligned !== pending) {
+      if (interactive && !/[\r\n]/.test(target)) {
+        try {
+          this.beginShellAlignment(session, pending, proc, interactive, target);
+          return { deliveryStatus: 'queued' };
+        } catch (err) { failure = String(err); }
+      } else if (realpathOrResolve(session.state.cwd) !== realpathOrResolve(target)) {
+        failure = 'Start the shell in the selected worktree before sending this task.';
+      }
+    }
+    if (session.aligned === pending) session.aligned = undefined;
     deliveries.delete(pending);
     this.clearPendingDeliveryTimers(pending);
+    if (failure) return { deliveryStatus: 'failed', error: failure, deliveryError: failure };
 
     const preDeliveryStatus = session.state.status;
     const startExplicitActivitySeq = session.explicitActivitySeq;
-    const adapterId = this.store.getPane(session.paneId)?.adapterId ?? session.state.adapterId ?? '';
+    const adapterId = session.state.adapterId ?? '';
     const bracketedPasteEnabled = session.bracketedPaste.isEnabled();
 
-    let deliveryText = pending.text;
+    let deliveryText = interactive && target && context ? context.shellText : pending.text;
     if (
       shouldOffloadAutomatedDeliveryToFile({
         adapterId,
         submit: pending.submit,
-        text: pending.text,
+        text: deliveryText,
         isDegradedFallback: pending.isDegradedFallback,
         maxBytes: this.inlineAutomatedMaxBytes,
         maxLines: this.inlineAutomatedMaxLines,
@@ -4023,7 +4165,9 @@ export class PtyManager {
 
     try {
       const firstChunk = chunks[0]!;
+      pending.onWriteStart?.(chunks.length > 1 || (submitDelayMs ?? 0) > 0);
       proc.write(firstChunk);
+      if (pending.taskId && context) this.setActiveTask(session.paneId, pending.taskId, context);
       if (chunks.length > 1) {
         const active: ActiveAutomatedWrite = {
           pending,
@@ -4065,7 +4209,7 @@ export class PtyManager {
   }
 
   private isAutomatedDeliveryInFlight(session: PaneSession): boolean {
-    return Boolean(session.activeWrite || session.submitTimer || session.activeInputCleanup);
+    return Boolean(session.alignment || session.activeWrite || session.submitTimer || session.activeInputCleanup);
   }
 
   private resolveAutomatedWriteChunkBytes(adapterId: string): number {
@@ -4244,6 +4388,7 @@ export class PtyManager {
           active.startExplicitActivitySeq,
           active.echoText,
         );
+        if ((active.submitDelayMs ?? 0) <= 0) active.pending.onWriteFinished?.();
       } catch (err) {
         const msg = `Failed to submit prompt to pane ${session.paneId}: ${String(err)}`;
         this.publishDeliveryUpdate(active.pending, {
@@ -4322,6 +4467,7 @@ export class PtyManager {
       }
       try {
         proc.write('\r');
+        pending.onWriteFinished?.();
       } catch (err) {
         const msg = `Failed to submit prompt to pane ${session.paneId}: ${String(err)}`;
         this.publishDeliveryUpdate(pending, {
@@ -4350,10 +4496,18 @@ export class PtyManager {
     submitTimer.unref();
   }
 
-  private abortInFlightDeliveryForDraftShield(session: PaneSession): boolean {
+  private abortInFlightDeliveryForDraftShield(session: PaneSession, force = false): boolean {
     const clearedCleanup = this.clearActiveInputCleanup(session);
     const aborted: PendingDelivery[] = [];
-    if (session.activeWrite && session.activeWrite.pending.respectDraftShield) {
+    if (session.alignment && (force || session.alignment.pending.respectDraftShield)) {
+      const { pending } = session.alignment;
+      this.clearAlignment(session);
+      session.pendingDeliveries.delete(pending);
+      session.submitQueue.delete(pending);
+      this.clearPendingDeliveryTimers(pending);
+      aborted.push(pending);
+    }
+    if (session.activeWrite && (force || session.activeWrite.pending.respectDraftShield)) {
       const active = session.activeWrite;
       if (active.chunkTimer) {
         clearTimeout(active.chunkTimer);
@@ -4366,7 +4520,7 @@ export class PtyManager {
     if (
       session.submitTimer &&
       session.activeSubmitPending &&
-      session.activeSubmitPending.respectDraftShield
+      (force || session.activeSubmitPending.respectDraftShield)
     ) {
       clearTimeout(session.submitTimer);
       session.submitTimer = undefined;
@@ -4680,7 +4834,7 @@ export class PtyManager {
       return;
     }
 
-    const adapterId = this.store.getPane(session.paneId)?.adapterId ?? session.state.adapterId ?? '';
+    const adapterId = session.state.adapterId ?? '';
     if (!adapterId || adapterId === 'shell') return;
 
     this.clearDeliveryVerification(session);
@@ -5061,6 +5215,7 @@ export class PtyManager {
   }
 
   private cancelPendingDeliveries(session: PaneSession, reason: string): void {
+    this.clearAlignment(session);
     this.clearDeliveryVerification(session);
     this.clearActiveInputCleanup(session);
     session.pendingProtocolReplies.length = 0;
@@ -5129,7 +5284,7 @@ export class PtyManager {
 
       const refIso = session.state.lastOutputAt ?? session.state.startedAt;
       if (!refIso) continue;
-      const refMs = Date.parse(refIso);
+      const refMs = Math.max(session.workingSinceMs, Date.parse(refIso));
       if (Number.isNaN(refMs)) continue;
 
       const elapsedMs = nowMs - refMs;

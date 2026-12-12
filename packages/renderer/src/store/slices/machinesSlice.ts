@@ -511,7 +511,7 @@ export function createMachinesSlice(
       if (!bridge?.saveMachine) return null;
 
       const isUpdate = Boolean(input.id);
-      const editingActive = Boolean(input.id && input.id === get().activeMachineId);
+      const editingActive = Boolean(!get().machineRuntime.envOverride && input.id && input.id === get().activeMachineId);
       const startSeq = editingActive ? ++syncState.machineSwitchSeq : syncState.machineSwitchSeq;
       if (editingActive && input.id) {
         ++syncState.daemonConnectionAttempt;
@@ -649,7 +649,7 @@ export function createMachinesSlice(
 
         if (
           options?.connect &&
-          (res.machine.id !== res.activeMachineId || res.runtime.status !== 'connected')
+          (res.runtime.envOverride || res.machine.id !== res.activeMachineId || res.runtime.status !== 'connected')
         ) {
           const selected = await get().selectMachine(res.machine.id, {
             silent: options?.silent ?? true,
@@ -701,7 +701,7 @@ export function createMachinesSlice(
 
       const prev = get();
       const removedProfile = prev.machines.find((m) => m.id === machineId);
-      const removingActive = prev.activeMachineId === machineId;
+      const removingActive = !prev.machineRuntime.envOverride && prev.activeMachineId === machineId;
       const seq = removingActive ? ++syncState.machineSwitchSeq : syncState.machineSwitchSeq;
       if (removingActive) {
         ++syncState.daemonConnectionAttempt;
@@ -958,6 +958,9 @@ export function createMachinesSlice(
 
     handleMachineStateChange: (event) => {
       if (!event || !event.activeMachineId || !event.runtime) return;
+      const currentEpoch = get().machineRuntime.selectionEpoch;
+      if (currentEpoch !== undefined && event.runtime.selectionEpoch !== undefined &&
+          event.runtime.selectionEpoch < currentEpoch) return;
 
       // Ignore stale pushes from an old machine while switching to another machine.
       if (

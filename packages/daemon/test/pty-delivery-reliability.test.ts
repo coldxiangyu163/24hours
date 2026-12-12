@@ -39,6 +39,8 @@ import {
   type DeliveryFallbackRetryInfo,
   type DeliveryUnacknowledgedInfo,
 } from '../src/ptyManager.js';
+import { interactiveShell, shellAlignmentCommand } from '../src/pty/platformHelpers.js';
+import { ShellDraft } from '../src/pty/automatedDelivery.js';
 
 const handles: DaemonServerHandle[] = [];
 const sockets: WebSocket[] = [];
@@ -186,6 +188,85 @@ function createMockPtyFixture(options?: {
     },
   };
 }
+
+describe('Interactive shell dispatch', () => {
+  it('distinguishes interactive shells from command runners and uses their directory syntax', () => {
+    for (const [command, kind, syntax, check] of [
+      ['C:\\Windows\\powershell.exe', 'powershell', 'Set-Location -LiteralPath', '$PWD.ProviderPath -ceq'], ['pwsh', 'powershell', '$env:TASK', '$PWD.ProviderPath -ceq'],
+      ['/usr/bin/fish', 'fish', 'set -gx TASK', 'test . -ef'], ['/bin/zsh', 'posix', 'export TASK=', 'test . -ef'], ['cmd.exe', 'cmd', 'cd /d', '%~fI'],
+    ] as const) {
+      expect(interactiveShell(command, [])).toBe(kind);
+      const cmd = shellAlignmentCommand(kind, 'path with space', [['TASK', 't']], '12345678-1234');
+      expect(cmd).toContain(syntax);
+      expect(cmd).toContain(check);
+      expect(cmd).not.toContain('12345678-1234');
+    }
+    for (const flag of ['-c', '-lc', 'script.sh']) expect(interactiveShell('bash', [flag, 'pwd'])).toBeUndefined();
+    expect(interactiveShell('pwsh.exe', ['-Command', 'pwd'])).toBeUndefined();
+    expect(interactiveShell('cmd.exe', ['/d', '/c', 'dir'])).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === 'win32')('confirms a real directory change even through a symlink but rejects an echoed cd', () => {
+    const cwd = makeTempDir('24h-alignment-');
+    const target = join(cwd, "task 'dir");
+    mkdirSync(target);
+    const link = join(cwd, 'task link');
+    symlinkSync(target, link);
+    const marker = '12345678-1234';
+    const command = shellAlignmentCommand('posix', link, [['TASK', 't']], marker);
+    const run = (prefix: string) => execFileSync('/bin/sh', ['-c', prefix + command + '; :'], { cwd, encoding: 'utf8' });
+    expect(run('echo DRAFT')).not.toContain(marker);
+    expect(run('').trim()).toBe(marker);
+  });
+
+  it('distinguishes an erased line from a remaining manual draft', () => {
+    for (const input of ['\x7f', 'ab\b\x7f', 'ab\x15', 'a\x01\x04', '\x04']) {
+      const draft = new ShellDraft();
+      draft.feed(input);
+      expect(draft.active).toBe(false);
+    }
+    const draft = new ShellDraft();
+    draft.feed('ab\x7f\x04');
+    expect(draft.active).toBe(true);
+  });
+
+  it.each([true, false])('protects restored readline input until submitted or cancelled (split %s)', split => {
+    for (const key of ['\x19', '\x12', '\x13', '\x1f', '\x1b.', '\x1b_', '\x18\x15', '\x18\x01']) {
+      const draft = new ShellDraft();
+      draft.feed('echo draft\x15');
+      for (const chunk of split ? key : [key]) {
+        draft.feed(chunk);
+        expect(draft.active).toBe(true);
+      }
+      draft.feed('\x03');
+      expect(draft.active).toBe(false);
+    }
+  });
+
+  it.each([false, true])('cancels an in-flight alignment or verifies cwd again after input (confirmed %s)', async (confirmed) => {
+    vi.useFakeTimers();
+    const f = createMockPtyFixture({ adapterId: 'shell' });
+    try {
+      const worktreePath = initTempGitRepo();
+      const task = f.store.createTask(f.workspace.id, { title: 'Delivery' })!;
+      f.store.updateTask(f.workspace.id, task.id, { worktreePath });
+      f.session.interactiveShell = 'posix';
+      const statuses: string[] = [];
+      f.ptyManager.sendAutomatedMessage({ workspaceId: f.workspace.id, paneId: f.pane.id,
+        handoffId: 'align', taskId: task.id, text: 'payload', respectDraftShield: true,
+        taskContext: { worktreePath, align: true, shellText: 'payload' }, onUpdate: u => statuses.push(u.deliveryStatus),
+      });
+      const marker = f.session.alignment!.marker;
+      if (confirmed) f.emitOutput(marker);
+      f.ptyManager.writeInput(f.pane.id, 'cd /tmp\r');
+      f.emitOutput(marker);
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(f.writes.join('')).not.toContain('payload');
+      if (confirmed) expect(f.session.alignment?.marker).toBeTruthy();
+      else expect(statuses.at(-1)).toBe('cancelled');
+    } finally { f.close(); vi.useRealTimers(); }
+  });
+});
 
 describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent-drop self-healing', () => {
   it('splits large/multiline payloads into byte-bounded chunks without tearing bracketed paste markers, CRLF, or UTF-8/emoji', () => {
@@ -372,6 +453,86 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
     } finally {
       fx.close();
     }
+  });
+
+  it.each(['paste', 'submit', 'verification'])('cancels pending writes when interrupted during %s', phase => {
+    vi.useFakeTimers();
+    const fx = createMockPtyFixture({ adapterId: 'omp', deliveryVerifyMs: 500, automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 10, inlineAutomatedMaxBytes: 0 });
+    try {
+      fx.ptyManager.sendAutomatedMessage({ onUpdate: vi.fn(), workspaceId: fx.workspace.id, paneId: fx.pane.id,
+        handoffId: 'interrupt', text: phase === 'paste' ? 'first\n' + 'x'.repeat(1500) : 'read file', respectDraftShield: false });
+      if (phase === 'verification') vi.advanceTimersByTime(150);
+      expect(phase === 'paste' ? fx.session.activeWrite : phase === 'submit' ? fx.session.submitTimer : fx.session.deliveryVerification).toBeDefined();
+      fx.ptyManager.interruptPane(fx.workspace.id, fx.pane.id);
+      if (phase === 'paste') expect(fx.writes.at(-2)).toBe(BRACKETED_PASTE.END);
+      const sent = [...fx.writes];
+      expect(sent.at(-1)).toBe('\x03');
+      vi.advanceTimersByTime(4000);
+      expect(fx.writes).toEqual(sent);
+      expect(fx.session.deliveryVerification).toBeUndefined();
+    } finally { fx.close(); }
+  });
+
+  it('drains the stopped queue in order even while the TUI emits output every 20ms', () => {
+    vi.useFakeTimers();
+    const fx = createMockPtyFixture({ deliveryVerifyMs: 0 });
+    try {
+      const proc = fx.session.ptyProcess;
+      fx.session.ptyProcess = undefined;
+      for (const text of ['A', 'B', 'C']) fx.ptyManager.sendAutomatedMessage({ workspaceId: fx.workspace.id,
+        paneId: fx.pane.id, handoffId: text, text, submit: false, queueIfStopped: true, onUpdate: vi.fn() });
+      fx.session.ptyProcess = proc;
+      for (let i = 0; i < 20; i++) {
+        fx.emitOutput('refresh\r');
+        vi.advanceTimersByTime(20);
+      }
+      expect(fx.writes.join('')).toBe('ABC');
+    } finally { fx.close(); }
+  });
+
+  it('detects a confirmation across a standalone newline and clears it after Enter', () => {
+    const fx = createMockPtyFixture();
+    try {
+      for (const chunks of [['Output\nRun this command? [y/N]'], ['Output', '\n', 'Run this command? [y/N]'],
+        ['Output\nRun this ', 'command? [y/N]']]) {
+        for (const chunk of chunks) fx.emitOutput(chunk);
+        expect(fx.session.state.status).toBe('waiting_input');
+        fx.ptyManager.writeInput(fx.pane.id, 'n\r');
+        expect(fx.session.state.status).toBe('working');
+      }
+    } finally { fx.close(); }
+  });
+
+  it.each([['codex', '9f1c2d3e-4a5b-4c6d-8e7f-0123456789ab'], ['opencode', 'ses_12345678abcdef']] as const)(
+    'captures a complete %s ID when the label and ID cross output chunks', (adapterId, id) => {
+      const fx = createMockPtyFixture({ adapterId });
+      try {
+        fx.emitOutput('sess');
+        fx.emitOutput('ion id: ' + id.slice(0, 12));
+        expect(fx.store.getPane(fx.pane.id)?.sessionId).toBeUndefined();
+        fx.emitOutput(id.slice(12) + '\r\n');
+        expect(fx.store.getPane(fx.pane.id)?.sessionId).toBe(id);
+      } finally { fx.close(); }
+    },
+  );
+
+  it('starts a fresh stall interval when an idle pane returns to work', () => {
+    vi.useFakeTimers();
+    const fx = createMockPtyFixture();
+    try {
+      fx.store.updateWorkspace(fx.workspace.id, { stallTimeoutMs: 60_000 });
+      fx.emitOutput('previous turn\n');
+      fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'idle');
+      vi.advanceTimersByTime(120_000);
+      fx.ptyManager.reportStatus(fx.workspace.id, fx.pane.id, 'working');
+      vi.advanceTimersByTime(59_999);
+      fx.ptyManager['checkStalledPanes']();
+      expect(fx.session.state.stalled).toBe(false);
+      vi.advanceTimersByTime(1);
+      fx.ptyManager['checkStalledPanes']();
+      expect(fx.session.state.stalled).toBe(true);
+    } finally { fx.close(); }
   });
 
   it('aborts remaining unwritten chunks and Enter immediately on waiting_input, Draft Shield human typing, or pane stop', () => {

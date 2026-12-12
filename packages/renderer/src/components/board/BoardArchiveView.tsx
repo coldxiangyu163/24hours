@@ -163,6 +163,9 @@ const PRIORITY_LABEL_KEYS: Record<TaskPriority, TranslationKey> = {
 export interface BoardArchiveViewProps {
   workspaceId: string;
   tasks: readonly Task[];
+  unloaded?: readonly { archived: boolean }[];
+  onWindowChange?: (limit: number) => void;
+  loading?: boolean;
   nowMs: number;
   selectedTaskId: string | null;
   search: string;
@@ -187,6 +190,9 @@ export interface BoardArchiveViewProps {
 export function BoardArchiveView({
   workspaceId,
   tasks,
+  unloaded,
+  onWindowChange,
+  loading,
   nowMs,
   selectedTaskId,
   search,
@@ -260,13 +266,15 @@ export function BoardArchiveView({
 
   const statusCounts = useMemo(() => {
     let done = 0;
+    for (const entry of unloaded ?? []) if (!entry.archived) done += 1;
     let archived = 0;
+    if (unloaded) archived = unloaded.length - done;
     for (const entry of indexedHistoryTasks) {
       if (entry.task.archived) archived += 1;
       else done += 1;
     }
-    return { all: indexedHistoryTasks.length, done, archived };
-  }, [indexedHistoryTasks]);
+    return { all: done + archived, done, archived };
+  }, [indexedHistoryTasks, unloaded]);
 
   const timeBounds = useMemo(() => computeArchiveTimeBoundaries(nowMs), [nowMs]);
 
@@ -314,7 +322,7 @@ export function BoardArchiveView({
     () => filteredTasks.slice(0, visibleLimit),
     [filteredTasks, visibleLimit],
   );
-  const remainingCount = Math.max(0, filteredTasks.length - visibleTasks.length);
+  const remainingCount = Math.max(0, filteredTasks.length + (unloaded?.length ?? 0) - visibleTasks.length);
 
   // Move focus cleanly to newly revealed first row after Load More (especially when Load More unmounts)
   // or to the adjacent row / archive search input when a restored/unarchived row disappears.
@@ -599,7 +607,8 @@ export function BoardArchiveView({
         data-testid="board-archive-scroll"
         className="min-h-0 w-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden"
       >
-        {filteredTasks.length === 0 ? (
+        {loading && <p role="status" className="p-3 text-center text-sm">{t('common.loading')}</p>}
+        {filteredTasks.length === 0 ? loading ? null : (
           <div
             data-testid="archive-empty-state"
             className="flex flex-col items-center justify-center gap-2 px-4 py-16 text-center"
@@ -799,8 +808,10 @@ export function BoardArchiveView({
                 <button
                   type="button"
                   data-testid="archive-load-more"
+                  disabled={loading}
                   onClick={() => {
                     pendingLoadMoreFocusIdRef.current = filteredTasks[visibleTasks.length]?.id ?? null;
+                    onWindowChange?.(visibleLimit + ARCHIVE_PAGE_SIZE);
                     setVisibleLimit((limit) => limit + ARCHIVE_PAGE_SIZE);
                   }}
                   className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"

@@ -54,3 +54,5 @@ jobs:
         run: pnpm test:win
       - name: Build
         run: pnpm build
+      - name: Verify compiled preload, native runtimes and desktop startup
+        run: pnpm smoke:toolchain && node scripts/verify-desktop.mjs

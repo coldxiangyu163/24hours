@@ -12,7 +12,6 @@ import type {
   ReviewVerdict,
   Task,
   TaskAttachment,
-  TaskPriority,
   TaskStatus,
   UpdateTaskRequest,
   VerifyRunResult,
@@ -92,8 +91,6 @@ export interface LightweightTaskSummaryRow {
   seq?: number;
   title: string;
   status: TaskStatus;
-  priority: TaskPriority;
-  assignedPaneId?: string;
   archived: boolean;
   readyForMerge: boolean;
 }
@@ -104,6 +101,7 @@ export interface StoreContext {
   writeWorkspaceChild: <T extends PaneConfig | PatrolConfig | boolean>(
     workspaceId: string,
     write: () => T,
+    report?: { repoConfigSynced?: boolean },
   ) => T;
   panesWithPermissionAlerts: Set<string>;
   prunePanePermissionTrackingIfClear: (workspaceId: string, paneId: string) => void;

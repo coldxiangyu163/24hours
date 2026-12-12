@@ -1178,6 +1178,17 @@ describe('Wave 1 7-CLI Spawn Spec alignment & session-scoped hooks', () => {
       ptyManager.restartPane(ws.id, paneId);
       expect(specSpy).toHaveBeenCalledTimes(2);
       expect(specSpy.mock.calls[1][1]).toEqual({ resume: true });
+
+      const active = ptyManager['sessions'].get(paneId)!;
+      ptyManager['handlePtyOutput'](active, 'previous shell output\n');
+      const next = store.updatePane(ws.id, paneId, { adapterId: 'codex', command: process.execPath, args: ['--version'] })!;
+      expect(ptyManager.syncPaneConfig(next)).toMatchObject({ adapterId: 'shell', needsRestart: true });
+      expect(ptyManager.listWorkspacePaneStates(ws.id)[0].adapterId).toBe('shell');
+      const state = ptyManager.restartPane(ws.id, paneId);
+      expect(specSpy.mock.calls[2][1]?.resume).toBe(false);
+      expect(specSpy.mock.results[2].value.args).not.toContain('--last');
+      expect(state.adapterId).toBe('codex');
+      expect(state.lastOutputAt).toBeUndefined();
     } finally {
       ptyManager.stopAll();
       db.close();

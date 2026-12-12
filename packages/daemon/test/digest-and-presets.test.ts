@@ -124,6 +124,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
         triggeredRuns: 0,
         errorRuns: 0,
         wakeCount: 0,
+        wakeAttempts: 0,
         quietRatePct: null,
       });
       expect(digest!.unacknowledgedAlertCount).toBe(0);
@@ -132,6 +133,37 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
       expect(digest!.markdown).toContain('_None in this window._');
       expect(digest!.markdown).toContain('_No tasks awaiting local merge._');
       expect(digest!.markdown).toContain('_No unacknowledged alerts._');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('uses actual PR merge times and retains votes across a change of PR HEAD', () => {
+    const db = openDaemonDatabase(':memory:');
+    try {
+      const store = new DaemonStore(db);
+      const ws = store.createWorkspace({ name: 'PR history', repoPath: createTempDir('24h-dig-pr-') });
+      const local = store.createTask(ws.id, { title: 'Local' })!;
+      const pr = store.createTask(ws.id, { title: 'PR' })!;
+      const old = store.createTask(ws.id, { title: 'Synced later' })!;
+      const now = '2026-12-07T08:00:00.000Z';
+      const insert = db.db.prepare(
+        'INSERT INTO task_events (id,task_id,workspace_id,type,actor,summary,payload_json,created_at) VALUES (?,?,?,?,?,?,?,?)',
+      );
+      const event = (id: string, taskId: string, type: string, payload: object) =>
+        insert.run(id, taskId, ws.id, type, 'Advisor', id, JSON.stringify(payload), now);
+      event('local', local.id, 'merged', {});
+      event('pr', pr.id, 'merged', { url: 'https://example.invalid/1', mergedAt: now });
+      event('old', old.id, 'merged', { url: 'https://example.invalid/2', action: 'sync_status', mergedAt: '2026-11-25T00:00:00Z' });
+      event('fix', pr.id, 'review_recorded', { round: 1, decision: 'changes_requested', headSha: 'a'.repeat(40) });
+      event('approve', pr.id, 'review_recorded', { round: 2, decision: 'approved', headSha: 'b'.repeat(40) });
+      const digest = buildWorkspaceDigest(store, ws.id, { sinceHours: 12, nowMs: Date.parse(now) })!;
+      expect(digest).toMatchObject({ mergedCount: 2, externalMergedCount: 1,
+        reviews: { changesRequestedCount: 1, approvedCount: 1, reworkRounds: 1 } });
+      expect(digest.mergedTasks).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: local.id, source: 'local' }), expect.objectContaining({ id: pr.id, source: 'external_pr' }),
+      ]));
+      expect(digest.markdown).toContain('**Merged locally:** 1 · **External PRs merged:** 1');
     } finally {
       db.close();
     }
@@ -338,7 +370,7 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
         zeroTokenSkippedRuns: 3,
         triggeredRuns: 1,
         errorRuns: 0,
-        wakeCount: 1,
+        wakeAttempts: 1, wakeCount: 0,
         quietRatePct: 66.7,
       });
       expect(digest.unacknowledgedAlertCount).toBe(1);

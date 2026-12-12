@@ -12,6 +12,7 @@ import {
 import {
   applyWorkspaceConfig,
   applyWorkspaceSnapshot,
+  finishWorkspaceSnapshot,
   beginWorkspaceSelection,
   canRefreshWorkspace,
   chooseWorkspaceConfig,
@@ -193,7 +194,7 @@ export const createWorkspacesSlice: AppSliceCreator<WorkspacesSlice> = (set, get
 
     const version = workspaceSnapshotVersion(get(), workspaceId);
     try {
-      const snap = await apiClient.getWorkspaceSnapshot(workspaceId);
+      const snap = await apiClient.getWorkspaceSnapshot(workspaceId, version.controller.signal);
       if (
         sel === syncState.selectionSeq &&
         version.listed &&
@@ -248,6 +249,7 @@ export const createWorkspacesSlice: AppSliceCreator<WorkspacesSlice> = (set, get
         tone: 'error',
       });
     } finally {
+      finishWorkspaceSnapshot(version);
       settleSelectionWaiters(sel);
     }
   },
@@ -259,10 +261,12 @@ export const createWorkspacesSlice: AppSliceCreator<WorkspacesSlice> = (set, get
     if (!wid) return;
     const version = workspaceSnapshotVersion(get(), wid);
     try {
-      const snap = await apiClient.getWorkspaceSnapshot(wid);
+      const snap = await apiClient.getWorkspaceSnapshot(wid, version.controller.signal);
       set((state) => applyWorkspaceSnapshot(state, wid, sel, reqSeq, snap, version));
     } catch {
       // A failed background request leaves any in-flight selection responsible for loading.
+    } finally {
+      finishWorkspaceSnapshot(version);
     }
   },
 

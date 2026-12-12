@@ -97,6 +97,7 @@ export type MachineErrorCode =
   | 'unknown';
 
 export interface MachineRuntimeState {
+  selectionEpoch?: number;
   machineId: string;
   status: MachineConnectionStatus;
   resolvedUrl?: string;

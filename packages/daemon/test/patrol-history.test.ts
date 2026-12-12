@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PATROL_SEEN_LINES_LIMIT, type PatrolOutcome, type PatrolRun } from '@24hours/shared';
 import { afterEach, describe, expect, it } from 'vitest';
-import { openDaemonDatabase, runMigrations, type DaemonDatabase } from '../src/db.js';
+import { LATEST_SCHEMA_VERSION, openDaemonDatabase, runMigrations, type DaemonDatabase } from '../src/db.js';
 import { buildWorkspaceDigest } from '../src/digest.js';
 import { DaemonStore } from '../src/store.js';
 
@@ -51,6 +51,23 @@ afterEach(() => {
 });
 
 describe('patrol history', () => {
+  it('counts delivered wakes separately from attempts, including late completion before rollup', () => {
+    const { store, workspaceId, addRun } = createHistoryFixture();
+    const pane = store.listPanes(workspaceId)[0]!;
+    const attempts = ['queued', 'failed', 'cancelled', 'delivered'] as const;
+    const ids = attempts.map((deliveryStatus) => {
+      const handoff = store.createHandoff({ workspaceId, toPaneId: pane.id, toRole: pane.role,
+        kind: 'patrol_wake', message: 'Inspect', deliveryStatus });
+      addRun('triggered', -1000, { triggeredHandoffId: handoff.id });
+      return handoff.id;
+    });
+    expect(store.getPatrolStats24h(workspaceId, NOW_MS)).toMatchObject({ wakeAttempts: 4, wakeCount: 1 });
+    store.updateHandoff(ids[0]!, { deliveryStatus: 'delivered', deliveredAt: isoAt(0) });
+    expect(store.getPatrolStats24h(workspaceId, NOW_MS)).toMatchObject({ wakeAttempts: 4, wakeCount: 2 });
+    addRun('quiet', 600 * HOUR_MS, {}, NOW_MS + 600 * HOUR_MS);
+    expect(store.summarizePatrolRuns(workspaceId, isoAt(-2000), isoAt(600 * HOUR_MS))).toMatchObject({ wakeAttempts: 4, wakeCount: 2 });
+  });
+
   it('retains a complete five-minute day and surfaces triggers and errors through quiet traffic', () => {
     const { store, workspaceId, patrolId, addRun } = createHistoryFixture();
     const dayStart = -24 * HOUR_MS;
@@ -82,7 +99,7 @@ describe('patrol history', () => {
       skippedRuns: 1,
       triggeredRuns: 1,
       errorRuns: 1,
-      wakeCount: 2,
+      wakeAttempts: 2, wakeCount: 0,
       quietRatePct: 99.3,
       windowHours: 24,
       generatedAt: isoAt(0),
@@ -137,7 +154,7 @@ describe('patrol history', () => {
     expect(store.findRecentRunByHash(patrolId, 'same-error', failed.startedAt, ['error'])?.id).toBe(failed.id);
     expect(store.findRecentTriggeredRunByHash(patrolId, 'same-trigger', triggered.startedAt)?.id).toBe(triggered.id);
     expect(buildWorkspaceDigest(store, workspaceId, { sinceHours: 720, nowMs: NOW_MS })?.patrols)
-      .toMatchObject({ totalRuns: 503, triggeredRuns: 501, errorRuns: 2, wakeCount: 1 });
+      .toMatchObject({ totalRuns: 503, triggeredRuns: 501, errorRuns: 2, wakeAttempts: 1, wakeCount: 0 });
 
     store.updatePatrol(workspaceId, patrolId, { dedupWindowSeconds: 0 });
     addRun('quiet', 0);
@@ -172,14 +189,14 @@ describe('patrol history', () => {
       ALTER TABLE patrols DROP COLUMN diff_mode;
       DELETE FROM schema_migrations WHERE version = 20;
     `);
-    expect(runMigrations(db.db)).toBe(20);
+    expect(runMigrations(db.db)).toBe(LATEST_SCHEMA_VERSION);
     expect(store.getPatrol(patrolId)?.diffMode).toBe('snapshot');
     store.updatePatrol(workspaceId, patrolId, { diffMode: 'new_lines' });
     const at = isoAt(0);
     store.addPatrolRun({ patrolId, workspaceId, outcome: 'triggered', durationMs: 0, startedAt: at, finishedAt: at }, NOW_MS, new Set(['line']));
 
     db.db.exec('DELETE FROM schema_migrations WHERE version = 20');
-    expect(runMigrations(db.db)).toBe(20);
+    expect(runMigrations(db.db)).toBe(LATEST_SCHEMA_VERSION);
     const reloaded = new DaemonStore(db);
     expect(reloaded.getPatrol(patrolId)?.diffMode).toBe('new_lines');
     expect(reloaded.getPatrolSeenLineHashes(patrolId)).toEqual(new Set(['line']));

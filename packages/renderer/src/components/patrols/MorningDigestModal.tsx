@@ -350,6 +350,7 @@ export function MorningDigestModal({
                     total: digest.patrols.totalRuns,
                     deduped: digest.patrols.dedupedRuns,
                     wakes: digest.patrols.wakeCount,
+                    attempts: digest.patrols.wakeAttempts ?? digest.patrols.wakeCount,
                   })}
                 </div>
               </div>
@@ -399,10 +400,11 @@ export function MorningDigestModal({
               )}
             </div>
 
-            {/* Merged Locally */}
             <div className="space-y-1.5">
               <div className="text-xs font-semibold text-[var(--text-primary)]">
-                {t('patrols.digest.sectionMerged', { count: digest.mergedCount })}
+                {t('patrols.digest.sectionMerged', {
+                  count: digest.mergedCount - (digest.externalMergedCount ?? 0), external: digest.externalMergedCount ?? 0,
+                })}
               </div>
               {digest.mergedTasks.length === 0 ? (
                 <p className="text-xs text-[var(--text-muted)]">{t('patrols.digest.emptyMerged')}</p>
@@ -415,6 +417,7 @@ export function MorningDigestModal({
                           {task.seq !== undefined ? `#${task.seq}` : task.id}
                         </span>
                         <span className="font-medium text-[var(--text-primary)]">{task.title}</span>
+                        {task.source === 'external_pr' && <span className="text-[var(--text-muted)]">PR</span>}
                         {task.mergedSha && (
                           <code className="font-mono-code text-[0.65625rem] text-[var(--text-muted)]">
                             {task.mergedSha.slice(0, 8)}

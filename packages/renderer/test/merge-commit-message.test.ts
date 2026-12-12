@@ -215,6 +215,8 @@ describe('MergeGateCard recommended merge commit message UX', () => {
       task.id,
       expect.objectContaining({
         expectedHeadSha: preview.headSha,
+        expectedTargetBranch: preview.targetBranch,
+        expectedTargetSha: preview.targetSha,
         strategy: 'merge',
         commitMessage: 'fix(auth): human edited merge subject',
         confirmHumanApproval: true,
@@ -290,6 +292,8 @@ describe('MergeGateCard recommended merge commit message UX', () => {
       task.id,
       expect.objectContaining({
         expectedHeadSha: preview.headSha,
+        expectedTargetBranch: preview.targetBranch,
+        expectedTargetSha: preview.targetSha,
         strategy: 'ff-only',
         commitMessage: undefined,
         confirmHumanApproval: true,

@@ -18,7 +18,7 @@ import { normalizeDesktopLocale } from './tray.js';
 import { presentWindow } from './windowState.js';
 
 export interface QuitDialogParams {
-  activePaneCount: number;
+  activePaneCount: number | null;
   embedded: boolean;
 }
 
@@ -35,6 +35,17 @@ export function getQuitDialogStrings(
   params: QuitDialogParams,
 ): QuitDialogStrings {
   const { activePaneCount, embedded } = params;
+  if (activePaneCount === null) {
+    return locale === 'zh-CN' ? {
+      title: `退出 ${APP_NAME}？`, message: '无法确认活跃终端数量',
+      detail: embedded ? '退出将停止内置服务及其所有终端。' : '关闭桌面客户端后，独立服务将继续运行。',
+      cancelLabel: '取消', quitLabel: '退出',
+    } : {
+      title: `Quit ${APP_NAME}?`, message: 'Active pane count unavailable',
+      detail: embedded ? 'Quitting will stop the embedded daemon and all its panes.' : 'The independent daemon will keep running.',
+      cancelLabel: 'Cancel', quitLabel: 'Quit',
+    };
+  }
 
   if (locale === 'zh-CN') {
     return {

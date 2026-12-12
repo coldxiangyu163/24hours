@@ -118,9 +118,10 @@ export function createPatrol(
   ctx: StoreContext,
   workspaceId: string,
   req: CreatePatrolRequest,
+  report?: { repoConfigSynced?: boolean },
 ): PatrolConfig | undefined {
   if (!ctx.getWorkspace(workspaceId)) return undefined;
-  return ctx.writeWorkspaceChild(workspaceId, () => insertPatrolRow(ctx, workspaceId, req));
+  return ctx.writeWorkspaceChild(workspaceId, () => insertPatrolRow(ctx, workspaceId, req), report);
 }
 
 export function updatePatrol(
@@ -128,6 +129,7 @@ export function updatePatrol(
   workspaceId: string,
   patrolId: string,
   req: UpdatePatrolRequest,
+  report?: { repoConfigSynced?: boolean },
 ): PatrolConfig | undefined {
   const existing = getPatrolInWorkspace(ctx, workspaceId, patrolId);
   if (!existing) return undefined;
@@ -157,7 +159,7 @@ export function updatePatrol(
       name = ?, enabled = ?, interval_seconds = ?, command = ?, url = ?,
       target_pane_id = ?, create_task_on_trigger = ?, wake_pane_on_trigger = ?,
       prompt_template = ?, dedup_window_seconds = ?, timeout_ms = ?, diff_mode = ?,
-      last_output_hash = CASE WHEN ? THEN NULL ELSE last_output_hash END, updated_at = ?
+      last_output_hash = CASE WHEN ? THEN NULL ELSE last_output_hash END, probe_version = probe_version + ?, updated_at = ?
      WHERE workspace_id = ? AND id = ?`,
   );
   ctx.writeWorkspaceChild(workspaceId, () => {
@@ -175,6 +177,7 @@ export function updatePatrol(
       timeoutMs ?? null,
       diffMode,
       resetBaseline ? 1 : 0,
+        sourceChanged || previousDiffMode !== diffMode ? 1 : 0,
       new Date(nowMs).toISOString(),
       workspaceId,
       patrolId,
@@ -186,7 +189,7 @@ export function updatePatrol(
       seedSeenLinesFromSnapshot(ctx, existing, nowMs);
     }
     return true;
-  });
+  }, report);
 
   return getPatrol(ctx, patrolId)!;
 }
@@ -217,9 +220,9 @@ export function updatePatrolLastRun(
   return getPatrol(ctx, patrolId)!;
 }
 
-export function deletePatrol(ctx: StoreContext, workspaceId: string, patrolId: string): boolean {
+export function deletePatrol(ctx: StoreContext, workspaceId: string, patrolId: string, report?: { repoConfigSynced?: boolean }): boolean {
   const remove = ctx.stmt('DELETE FROM patrols WHERE workspace_id = ? AND id = ?');
-  return ctx.writeWorkspaceChild(workspaceId, () => Number(remove.run(workspaceId, patrolId).changes) > 0);
+  return ctx.writeWorkspaceChild(workspaceId, () => Number(remove.run(workspaceId, patrolId).changes) > 0, report);
 }
 
 export function getPatrolSeenLineHashes(ctx: StoreContext, patrolId: string): Set<string> {
@@ -239,6 +242,11 @@ function rememberPatrolLines(
   const mostRecent = ctx.stmt('SELECT MAX(seen_at) AS seen_at FROM patrol_seen_lines WHERE patrol_id = ?')
     .get(patrolId);
   // Keep every line from the current probe ahead of older lines, even within the same clock tick.
+  if (mostRecent?.seen_at != null) {
+    const latest = ctx.stmt('SELECT line_hash FROM patrol_seen_lines WHERE patrol_id = ? AND seen_at = ?')
+      .all(patrolId, mostRecent.seen_at) as Array<{ line_hash: string }>;
+    if (latest.length === lineHashes.size && latest.every(row => lineHashes.has(row.line_hash))) return;
+  }
   const seenAt = Math.max(nowMs, Number(mostRecent?.seen_at ?? 0) + 1);
   const upsert = ctx.stmt(`
     INSERT INTO patrol_seen_lines (patrol_id, line_hash, seen_at) VALUES (?, ?, ?)
@@ -274,6 +282,11 @@ function seedSeenLinesFromSnapshot(ctx: StoreContext, patrol: PatrolConfig, nowM
   rememberPatrolLines(ctx, id, hashes, nowMs);
 }
 
+// Previously compressed rows can prove an attempt only. Reserve 2 for known deliveries.
+const WAKE_STATE = `CASE WHEN COALESCE(triggered_handoff_id, '') = '' THEN 0
+  WHEN EXISTS (SELECT 1 FROM handoffs h WHERE h.id = triggered_handoff_id
+    AND h.delivery_status = 'delivered' AND h.write_pending = 0) THEN 2 ELSE 1 END`;
+
 function prunePatrolRuns(ctx: StoreContext, patrolId: string, nowMs: number): void {
   const now = new Date(nowMs).toISOString();
   const recentSince = new Date(nowMs - PATROL_STATS_WINDOW_HOURS * HOUR_MS).toISOString();
@@ -305,14 +318,17 @@ function prunePatrolRuns(ctx: StoreContext, patrolId: string, nowMs: number): vo
         FROM patrols WHERE id = $patrolId
       ))` : '';
     const selection = `patrol_id = $patrolId AND outcome IN (${outcomes})
-      AND (finished_at, id) < ($cutoffAt, $cutoffId)${dedupCondition}`;
+      AND (finished_at, id) < ($cutoffAt, $cutoffId)${dedupCondition}
+      AND NOT EXISTS (SELECT 1 FROM handoffs h WHERE h.id = triggered_handoff_id
+        AND (h.delivery_status IN ('writing', 'queued', 'waiting_idle', 'waiting_draft_shield')
+          OR (h.delivery_status = 'delivered' AND h.write_pending = 1)))`;
     const params = { $patrolId: patrolId, $cutoffAt: cutoffAt, $cutoffId: cutoffId, ...(protectDedup ? { $now: now } : {}) };
 
     ctx.stmt(
       `INSERT INTO patrol_run_rollups (patrol_id, workspace_id, finished_at, outcome, deduped, woke, run_count)
        SELECT patrol_id, workspace_id, finished_at, outcome,
               outcome = 'quiet' AND COALESCE(output_hash, '') <> '',
-              COALESCE(triggered_handoff_id, '') <> '', 1
+              ${WAKE_STATE}, 1
        FROM patrol_runs WHERE ${selection} AND finished_at >= $digestSince
        ON CONFLICT (patrol_id, finished_at, workspace_id, outcome, deduped, woke)
        DO UPDATE SET run_count = run_count + excluded.run_count`,
@@ -336,8 +352,8 @@ export function addPatrolRun(
       `INSERT INTO patrol_runs (
         id, patrol_id, workspace_id, outcome, output_hash, output_snippet,
         exit_code, duration_ms, triggered_task_id, triggered_handoff_id,
-        error, started_at, finished_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        error, started_at, finished_at, probe_version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT probe_version FROM patrols WHERE id = ?))`,
     ).run(
       id,
       run.patrolId,
@@ -352,6 +368,7 @@ export function addPatrolRun(
       run.error ?? null,
       run.startedAt,
       run.finishedAt,
+        run.patrolId,
     );
 
     if (run.outcome === 'triggered') {
@@ -394,7 +411,7 @@ export function summarizePatrolRuns(
   const counts = ctx.stmt(
     `WITH runs AS (
        SELECT outcome, outcome = 'quiet' AND COALESCE(output_hash, '') <> '' AS deduped,
-              COALESCE(triggered_handoff_id, '') <> '' AS woke, 1 AS run_count
+             ${WAKE_STATE} AS woke, 1 AS run_count
        FROM patrol_runs WHERE workspace_id = ? AND finished_at BETWEEN ? AND ?
        UNION ALL
        SELECT outcome, deduped, woke, run_count
@@ -406,7 +423,8 @@ export function summarizePatrolRuns(
             COALESCE(SUM(run_count) FILTER (WHERE outcome = 'triggered'), 0) AS triggeredRuns,
             COALESCE(SUM(run_count) FILTER (WHERE outcome = 'error'), 0) AS errorRuns,
             COALESCE(SUM(run_count) FILTER (WHERE deduped), 0) AS dedupedRuns,
-            COALESCE(SUM(run_count) FILTER (WHERE woke), 0) AS wakeCount
+            COALESCE(SUM(run_count) FILTER (WHERE woke > 0), 0) AS wakeAttempts,
+            COALESCE(SUM(run_count) FILTER (WHERE woke = 2), 0) AS wakeCount
      FROM runs`,
   ).get(workspaceId, sinceIso, untilIso, workspaceId, sinceIso, untilIso) as
     Omit<DigestPatrolSummary, 'zeroTokenSkippedRuns' | 'quietRatePct'>;
@@ -421,12 +439,13 @@ export function summarizePatrolRuns(
 export function getPatrolStats24h(ctx: StoreContext, workspaceId: string, nowMs: number): PatrolStats24h {
   const sinceIso = new Date(nowMs - PATROL_STATS_WINDOW_HOURS * HOUR_MS).toISOString();
   const generatedAt = new Date(nowMs).toISOString();
-  const { totalRuns, triggeredRuns, wakeCount, errorRuns, quietRuns, skippedRuns, quietRatePct } =
+  const { totalRuns, triggeredRuns, wakeCount, wakeAttempts, errorRuns, quietRuns, skippedRuns, quietRatePct } =
     summarizePatrolRuns(ctx, workspaceId, sinceIso, generatedAt);
   return {
     totalRuns,
     triggeredRuns,
     wakeCount,
+    wakeAttempts,
     errorRuns,
     quietRuns,
     skippedRuns,
@@ -463,6 +482,7 @@ export function findRecentTriggeredRunByHash(
   const row = ctx.stmt(
       `SELECT * FROM patrol_runs
        WHERE patrol_id = ? AND outcome = 'triggered' AND output_hash = ? AND started_at >= ?
+       AND probe_version = (SELECT probe_version FROM patrols WHERE id = patrol_runs.patrol_id)
        ORDER BY started_at DESC LIMIT 1`,
     )
     .get(patrolId, outputHash, sinceIso) as Row | undefined;
@@ -480,6 +500,7 @@ export function findRecentRunByHash(
   const row = ctx.stmt(
       `SELECT * FROM patrol_runs
        WHERE patrol_id = ? AND outcome IN (${placeholders}) AND output_hash = ? AND started_at >= ?
+       AND probe_version = (SELECT probe_version FROM patrols WHERE id = patrol_runs.patrol_id)
        ORDER BY started_at DESC LIMIT 1`,
     )
     .get(patrolId, ...outcomes, outputHash, sinceIso) as Row | undefined;
@@ -591,14 +612,29 @@ export function getAlert(ctx: StoreContext, alertId: string): Alert | undefined 
 export function listAlerts(
   ctx: StoreContext,
   workspaceId: string,
-  opts: { unacknowledgedOnly?: boolean; limit?: number } = {},
+  opts: { unacknowledgedOnly?: boolean; limit?: number; beforeId?: string } = {},
 ): Alert[] {
   const limit = opts.limit ?? 100;
-  const sql = opts.unacknowledgedOnly
-    ? 'SELECT * FROM alerts WHERE workspace_id = ? AND acknowledged = 0 ORDER BY created_at DESC LIMIT ?'
-    : 'SELECT * FROM alerts WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?';
-  const rows = ctx.stmt(sql).all(workspaceId, limit) as Row[];
+  const cursor = opts.beforeId ? ' AND (created_at, rowid) < (SELECT created_at, rowid FROM alerts WHERE workspace_id = ? AND id = ?)' : '';
+  const sql = `SELECT * FROM alerts WHERE workspace_id = ?${opts.unacknowledgedOnly ? ' AND acknowledged = 0' : ''}${cursor}
+    ORDER BY created_at DESC, rowid DESC LIMIT ?`;
+  const rows = ctx.stmt(sql).all(workspaceId, ...(opts.beforeId ? [workspaceId, opts.beforeId] : []), limit) as Row[];
   return rows.map((row) => mapAlert(row));
+}
+
+export function acknowledgeAllAlerts(ctx: StoreContext, workspaceId: string, beforeId: string): Alert[] {
+  const rows = ctx.stmt(`UPDATE alerts SET acknowledged = 1, acknowledged_at = ?
+    WHERE workspace_id = ? AND acknowledged = 0
+      AND rowid <= (SELECT rowid FROM alerts WHERE workspace_id = ? AND id = ?)
+    RETURNING *`).all(new Date().toISOString(), workspaceId, workspaceId, beforeId) as Row[];
+  const paneIds = new Set<string>();
+  const alerts = rows.map(row => {
+    const alert = mapAlert(row);
+    if (alert.paneId && alert.kind === 'human_input_needed' && !alert.taskId) paneIds.add(alert.paneId);
+    return alert;
+  });
+  for (const id of paneIds) ctx.prunePanePermissionTrackingIfClear(workspaceId, id);
+  return alerts;
 }
 
 export function countUnacknowledgedAlerts(ctx: StoreContext, workspaceId: string): number {
@@ -874,7 +910,7 @@ export function updateWebhookTarget(
     );
   }
 
-  const now = new Date().toISOString();
+  const now = new Date(Math.max(Date.now(), Date.parse(existing.target.updatedAt) + 1)).toISOString();
   ctx.stmt(
     `UPDATE webhook_targets
      SET name = ?, url = ?, template = ?, enabled = ?, alert_kinds_json = ?,
@@ -930,9 +966,9 @@ export function recordWebhookDeliveryResult(
 
   ctx.stmt(
     `UPDATE webhook_targets
-     SET last_delivered_at = ?, last_status = ?, last_error = ?, updated_at = ?
+     SET last_delivered_at = ?, last_status = ?, last_error = ?
      WHERE id = ?`,
-  ).run(lastDeliveredAt, lastStatus, lastError, now, id);
+  ).run(lastDeliveredAt, lastStatus, lastError, id);
 
   return getWebhookTarget(ctx, id);
 }

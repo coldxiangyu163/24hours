@@ -586,6 +586,27 @@ describe('workspace pane model overrides', () => {
     expect(host.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it.each([2, 4])('uses the %i-pane repository team even without executable pane overrides', async count => {
+    const panes = Array.from({ length: count }, (_, i) => ({ name: 'R' + i, role: 'review' as const, adapterId: 'shell' as const }));
+    useAppStore.setState({ newWorkspaceModalOpen: true,
+      inspectRepo: vi.fn<AppState['inspectRepo']>().mockResolvedValue({
+        valid: true, exists: true, isGitRepo: true, hasRepoConfig: true, repoConfigHasExecFields: true,
+        repoConfigPath: '/repo/.24hours/workspace.json', repoConfigRevision: 'v1',
+        repoDefaults: { panes, maxReviewRounds: 4, draftWaitMs: 4321, autoStartPanes: false },
+      }),
+    });
+    await mount(createElement(NewWorkspaceModal));
+    await nameWorkspace();
+    await act(async () => { field('workspace-repo-input').focus(); field('create-workspace-submit').focus(); });
+    await click('trust-repo-config-checkbox');
+    expect(host.textContent).toContain('R' + (count - 1));
+    await click('create-workspace-submit');
+    expect(createWorkspace.mock.calls[0][0]).toMatchObject({
+      repoConfigRevision: 'v1', panes: undefined, squadTemplateId: undefined, maxReviewRounds: 4,
+      draftWaitMs: 4321, autoStartPanes: false,
+    });
+  });
+
   it('defers to trusted repository panes when the adapter selection stays the same', async () => {
     useAppStore.setState({
       newWorkspaceModalOpen: true,

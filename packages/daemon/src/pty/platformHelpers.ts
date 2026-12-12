@@ -638,6 +638,52 @@ export function escapePosixSingleQuotes(value: string): string {
   return value.replace(/'/g, "'\\''");
 }
 
+export type InteractiveShell = 'posix' | 'fish' | 'cmd' | 'powershell';
+
+export function interactiveShell(command: string, args: readonly string[]): InteractiveShell | undefined {
+  const name = command.split(/[\\/]/).pop()?.toLowerCase().replace(/\.exe$/, '');
+  if (name === 'cmd') return args.some((a) => /^\/c/i.test(a)) ? undefined : 'cmd';
+  if (name === 'powershell' || name === 'pwsh') {
+    return args.some((a) => /^[-/](?:c|command|commandwithargs|e|enc|encodedcommand|f|file|noni|noninteractive)$/i.test(a))
+      ? undefined : 'powershell';
+  }
+  if (!name || !/^(?:(?:ba|z|da|k)?sh|fish)$/.test(name)) return;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (/^(?:--rcfile|--init-file|-o|-O)$/.test(arg)) i++;
+    else if (!arg.startsWith('-') || /^-[^-]*c|^--command(?:=|$)/.test(arg)) return;
+  }
+  return name === 'fish' ? 'fish' : 'posix';
+}
+
+export function shellAlignmentCommand(
+  shell: InteractiveShell, path: string, fields: [string, string][], marker: string,
+): string {
+  const left = marker.slice(0, 8);
+  const right = marker.slice(8);
+  const target = shell === 'cmd' || shell === 'powershell' ? realpathOrResolve(path) : path;
+  if (/[\r\n]/.test(target)) throw new Error('Unsupported shell directory.');
+  if (shell === 'cmd') {
+    if (/["%!]/.test(target) || fields.some(([, value]) => /["%!]/.test(value))) throw new Error('Unsupported cmd environment value.');
+    // %CD% expands before cd runs. Resolve the FOR variable against the new directory instead.
+    return 'cd /d "' + target + '" && for %I in (.) do if /I "%~fI"=="' + target + '" (' +
+      fields.map(([key, value]) => 'set "' + key + '=' + value + '"').join(' && ') + ' && echo ' + left + '^' + right + ')';
+  }
+  const quote = (value: string) => "'" + (shell === 'powershell' ? value.replaceAll("'", "''")
+    : shell === 'fish' ? value.replaceAll('\\', '\\\\').replaceAll("'", "\\'") : escapePosixSingleQuotes(value)) + "'";
+  const dir = quote(target);
+  if (shell === 'powershell') {
+    return 'Set-Location -LiteralPath ' + dir + '; if ($? -and $PWD.ProviderPath -ceq ' + dir + ') { ' +
+      fields.map(([key, value]) => '$env:' + key + ' = ' + quote(value)).join('; ') +
+      '; Write-Output (' + quote(left) + ' + ' + quote(right) + ') }';
+  }
+  const setEnv = shell === 'fish'
+    ? fields.map(([key, value]) => 'set -gx ' + key + ' ' + quote(value)).join(' && ')
+    : 'export ' + fields.map(([key, value]) => key + '=' + quote(value)).join(' ');
+  // A successful command (e.g. a draft ending in echo) does not prove cd ran. Compare directory identities.
+  return 'cd ' + dir + ' && test . -ef ' + dir + ' && ' + setEnv + " && printf '%s%s\\n' " + left + ' ' + right;
+}
+
 function quoteForWindowsCmd(arg: string): string {
   if (arg.length === 0) return '""';
   if (!/[\s"&|<>^()%]/.test(arg)) return arg;

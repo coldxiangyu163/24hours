@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   BUILTIN_TEMPLATE_SYSTEM_PROMPTS,
@@ -47,6 +48,9 @@ export interface RepoWorkspaceFile {
 }
 
 export interface RepoWorkspaceInspection {
+  path: string;
+  revision: string;
+  error?: string;
   raw: RepoWorkspaceFile | null;
   hasRepoConfig: boolean;
   hasExecFields: boolean;
@@ -186,45 +190,45 @@ export function mergeTrustedRepoPaneFields(
   return merged;
 }
 
+function configPath(repoPath: string): string {
+  return join(resolve(repoPath), '.24hours', 'workspace.json');
+}
+
+function revision(content: string): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+function paneRef(pane: PaneConfig): string {
+  return 'pane:' + JSON.stringify([pane.role, pane.name]);
+}
+
+export function resolveRepoPatrol(patrol: CreatePatrolRequest, panes: PaneConfig[]): CreatePatrolRequest {
+  if (!patrol.targetPaneId) return patrol;
+  const matches = panes.filter(p => paneRef(p) === patrol.targetPaneId || p.id === patrol.targetPaneId);
+  return matches.length === 1 ? { ...patrol, targetPaneId: matches[0].id } : { ...patrol, wakePaneOnTrigger: false };
+}
+
 /**
  * Inspects `<repoPath>/.24hours/workspace.json` and summarizes any executable or sensitive
  * override fields (`verifyCommands`, custom pane `command`/`args`/`env`/`systemPrompt`/`cwd`,
  * `patrols`) that must not apply silently without explicit user trust.
  */
 export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspection {
-  const filePath = join(resolve(repoPath), '.24hours', 'workspace.json');
-  if (!existsSync(filePath)) {
-    return {
-      raw: null,
-      hasRepoConfig: false,
-      hasExecFields: false,
-      summary: null,
-    };
-  }
-
-  let parsed: RepoWorkspaceFile | null = null;
+  const path = configPath(repoPath);
+  const empty = { path, raw: null, hasExecFields: false, summary: null };
+  let parsed: RepoWorkspaceFile;
+  let digest = 'unreadable';
   try {
-    const raw = readFileSync(filePath, 'utf8');
+    const raw = readFileSync(path, 'utf8');
+    digest = revision(raw);
     const obj = JSON.parse(raw);
-    if (typeof obj === 'object' && obj !== null && !Array.isArray(obj)) {
-      parsed = obj as RepoWorkspaceFile;
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('Expected a JSON object');
+    parsed = obj;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { ...empty, hasRepoConfig: false, revision: 'missing' };
     }
-  } catch {
-    return {
-      raw: null,
-      hasRepoConfig: true,
-      hasExecFields: false,
-      summary: null,
-    };
-  }
-
-  if (!parsed) {
-    return {
-      raw: null,
-      hasRepoConfig: true,
-      hasExecFields: false,
-      summary: null,
-    };
+    return { ...empty, hasRepoConfig: true, revision: digest, error: path + ' — ' + String(err) };
   }
 
   const verifyCommandCount = Array.isArray(parsed.verifyCommands)
@@ -291,7 +295,7 @@ export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspe
         ...(disablesBlockGitPush ? { disablesBlockGitPush: true } : {}),
         ...(hasWorktreeSetupCommand ? { hasWorktreeSetupCommand: true } : {}),
         ...(enablesAdvisorWatchdog ? { enablesAdvisorWatchdog: true } : {}),
-        sourcePath: filePath,
+        sourcePath: path,
         verifyCommandCount,
         customPaneCommandCount,
         patrolCount,
@@ -299,6 +303,7 @@ export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspe
     : null;
 
   return {
+    path, revision: digest,
     raw: parsed,
     hasRepoConfig: true,
     hasExecFields,
@@ -328,6 +333,8 @@ export function isRepoWorkspaceConfigGitTracked(repoRoot: string): boolean {
 export function syncRepoWorkspaceConfigToDisk(
   workspace: WorkspaceConfig,
   readAdvisorWatchdogEnabledSource: (workspaceId: string) => unknown,
+  expectedRevision: string | undefined,
+  onWritten: (digest: string) => void,
   force = false,
 ): boolean {
   if (!force && workspace.repoConfigTrusted === false) {
@@ -335,15 +342,20 @@ export function syncRepoWorkspaceConfigToDisk(
   }
   const repoRoot = resolve(workspace.repoPath);
   const dirPath = join(repoRoot, '.24hours');
-  const filePath = join(dirPath, 'workspace.json');
-  if (!force && !existsSync(filePath)) return false;
+  const filePath = configPath(repoRoot);
+  if (!force && (!expectedRevision || expectedRevision === 'missing')) return false;
 
   if (!force && isRepoWorkspaceConfigGitTracked(repoRoot)) {
     return false;
   }
 
+  const temporary = filePath + '.' + randomUUID() + '.tmp';
   try {
     mkdirSync(dirPath, { recursive: true });
+    if (!lstatSync(dirPath).isDirectory()) return false;
+    const original = lstatSync(filePath, { throwIfNoEntry: false });
+    if (original && (!original.isFile() || !(original.mode & 0o222))) return false;
+    if (!original && !force) return false;
     const serializedPatrols: CreatePatrolRequest[] = workspace.patrols.map((p) => {
       const entry: CreatePatrolRequest = {
         name: p.name,
@@ -357,7 +369,10 @@ export function syncRepoWorkspaceConfigToDisk(
       if (p.diffMode === 'new_lines') entry.diffMode = p.diffMode;
       if (p.command !== undefined) entry.command = p.command;
       if (p.url !== undefined) entry.url = p.url;
-      if (p.targetPaneId !== undefined) entry.targetPaneId = p.targetPaneId;
+      if (p.targetPaneId !== undefined) {
+        const target = workspace.panes.find(pane => pane.id === p.targetPaneId);
+        entry.targetPaneId = target ? paneRef(target) : p.targetPaneId;
+      }
       if (p.promptTemplate !== undefined) entry.promptTemplate = p.promptTemplate;
       if (p.timeoutMs !== undefined) entry.timeoutMs = p.timeoutMs;
       return entry;
@@ -408,9 +423,18 @@ export function syncRepoWorkspaceConfigToDisk(
       ),
       ...(serializedPatrols.length > 0 ? { patrols: serializedPatrols } : {}),
     };
-    writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    const serialized = JSON.stringify(payload, null, 2) + '\n';
+    writeFileSync(temporary, serialized, { flag: 'wx', mode: 0o600 });
+    if (original) chmodSync(temporary, original.mode & 0o777);
+    const current = lstatSync(filePath, { throwIfNoEntry: false });
+    if (current?.ino !== original?.ino || current?.mode !== original?.mode) return false;
+    if (!force && revision(readFileSync(filePath, 'utf8')) !== expectedRevision) return false;
+    renameSync(temporary, filePath);
+    onWritten(revision(serialized));
     return true;
   } catch {
     return false;
+  } finally {
+    rmSync(temporary, { force: true });
   }
 }

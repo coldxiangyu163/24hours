@@ -21,6 +21,7 @@ export interface WsPtyInputMessage {
   type: 'pty:input';
   paneId: string;
   data: string;
+  binary?: boolean;
   /** Defaults to true for interactive UI keystrokes; activates the human-typing shield. */
   fromHuman?: boolean;
 }
@@ -155,6 +156,7 @@ export interface WsHandoffCreatedEvent {
   workspaceId: string;
   handoff: HandoffEvent;
   total?: number;
+  patrolStats24h?: PatrolStats24h;
   ts: string;
 }
 

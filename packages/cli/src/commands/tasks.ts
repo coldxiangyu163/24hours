@@ -189,6 +189,8 @@ export async function handleTasksCommand(ctx: CliCommandContext): Promise<number
     const query = new URLSearchParams();
     if (includeArchived) query.set('includeArchived', 'true');
     if (statusFilter) query.set('status', statusFilter);
+    if (limit !== undefined) query.set('limit', String(limit));
+    if (compact) query.set('compact', 'true');
     const qs = query.toString();
     const data = await client.request<ListTasksResponse>(
       'GET',
@@ -199,7 +201,7 @@ export async function handleTasksCommand(ctx: CliCommandContext): Promise<number
       if (statusFilter && t.status !== statusFilter) return false;
       return true;
     });
-    const total = filtered.length;
+    const total = data.total ?? filtered.length;
     const selected = limit !== undefined ? filtered.slice(0, limit) : filtered;
     const truncated = limit !== undefined ? selected.length < total : false;
     const jsonTasks = compact ? selected.map(toCompactTask) : selected;
@@ -210,7 +212,7 @@ export async function handleTasksCommand(ctx: CliCommandContext): Promise<number
     printOutput(
       globals.json,
       jsonPayload,
-      formatTasksList(selected, limit !== undefined ? { total, truncated } : undefined),
+      globals.json ? '' : formatTasksList(selected, limit !== undefined ? { total, truncated } : undefined),
     );
     return 0;
   }
@@ -555,8 +557,11 @@ export async function handleTasksCommand(ctx: CliCommandContext): Promise<number
     const callerPaneId = resolvePaneId(env);
     const hasPaneEnv = Boolean(callerPaneId || resolveHookToken(env));
 
+    const { preview } = await client.mergePreviewTask(workspaceId, taskRef);
     const body: MergeTaskRequest = {
       expectedHeadSha: sha,
+      expectedTargetBranch: preview.targetBranch,
+      expectedTargetSha: preview.targetSha,
       ...(strategyRaw !== undefined ? { strategy: strategyRaw } : {}),
       cleanupWorktree,
       ...(commitMessage !== undefined ? { commitMessage } : {}),

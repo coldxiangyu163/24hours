@@ -2,6 +2,7 @@ import {
   useState,
   useEffect,
   useCallback,
+  useMemo,
   useId,
   useRef,
   type ClipboardEvent,
@@ -56,6 +57,9 @@ import {
   type TranslationParams,
 } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { syncState, newerHandoff, mergeTaskUpdate } from '../../store/syncRuntime';
+import type { PendingMerge } from '@24hours/shared';
+import { RecoveryActions, unresolvedDeliveries } from '../common/WorkspaceRecovery';
 import { isTaskEscalated } from '../../utils/briefing';
 import {
   formatDurationMs,
@@ -80,7 +84,7 @@ import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
 import { TaskPrBadge } from './TaskPrBadge';
-import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
+import { dispatchTaskReview, runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
 import { resolveTaskTargetPane } from './TaskCard';
 
@@ -242,20 +246,9 @@ export interface PulledReviewVerdict {
 }
 
 const TUI_CHROME_LINE_RE = /^[\s─━═│┃┌┐└┘├┤┬┴┼╭╮╰╯•·\-*=_~`❯›>$%#]+$/;
-const CHANGES_REQUESTED_RE =
-  /(?:^|[\s*`#:\[(])(CHANGES[_\s-]+REQUESTED)(?:[\s*`#:\]).!—-]|$)/i;
-const ESCALATED_RE = /(?:^|[\s*`#:\[(])(ESCALATED?)(?:[\s*`#:\]).!—-]|$)/i;
-const APPROVED_RE = /(?:^|[\s*`#:\[(])(APPROVED?)(?:[\s*`#:\]).!—-]|$)/i;
-const NEGATED_APPROVE_RE = /\b(?:not|cannot|can't|do not|don't)\s+approv(?:e|ed)\b/i;
-
-function detectDecisionFromLine(
-  line: string,
-): 'approved' | 'changes_requested' | 'escalated' | undefined {
-  if (CHANGES_REQUESTED_RE.test(line)) return 'changes_requested';
-  if (ESCALATED_RE.test(line)) return 'escalated';
-  if (APPROVED_RE.test(line) && !NEGATED_APPROVE_RE.test(line)) return 'approved';
-  return undefined;
-}
+const DECISION_LINE = /^(?:[*#>\x60_ ]*|(?:decision|verdict|结论|评审决定)\s*[:：]\s*)(approved?|changes[_ -]+requested|escalated?|批准|通过|要求修改|升级)(?=$|[\s*\x60_.!。:：—-])/i;
+const APPROVAL_LINE = /^(?:(?:decision|verdict|结论|评审决定)\s*[:：]\s*)?[*#>\x60_ ]*(?:approved?|批准|通过)[*\x60_ ]*[.!。！]?$/i;
+const NEGATIVE_OR_MIXED = /(?:\b(?:not|cannot|can't|don't|never|if|unless|conditional(?:ly)?)\b.*\bapprove|(?:不|未|暂缓|拒绝).*?(?:通过|批准)|(?:approved?|通过|批准).*?(?:changes[_ -]+requested|escalated?|要求修改|升级)|(?:changes[_ -]+requested|escalated?|要求修改|升级).*?(?:approved?|通过|批准))/i;
 
 export function extractReviewVerdictFromLines(lines: readonly string[]): PulledReviewVerdict {
   const cleaned = lines
@@ -268,13 +261,19 @@ export function extractReviewVerdictFromLines(lines: readonly string[]): PulledR
 
   let matchIndex = -1;
   let detectedDecision: 'approved' | 'changes_requested' | 'escalated' | undefined;
-  for (let i = cleaned.length - 1; i >= 0; i -= 1) {
-    const decision = detectDecisionFromLine(cleaned[i]);
-    if (decision) {
-      matchIndex = i;
-      detectedDecision = decision;
+  for (let i = 0; i < cleaned.length; i++) {
+    const text = cleaned[i].replaceAll('’', "'");
+    const token = DECISION_LINE.exec(text)?.[1];
+    const ambiguousApproval = token && /^(?:approve|批准|通过)/i.test(token) && !APPROVAL_LINE.test(text);
+    if (ambiguousApproval || NEGATIVE_OR_MIXED.test(text) || (token && detectedDecision)) {
+      detectedDecision = undefined;
+      matchIndex = -1;
       break;
     }
+    if (!token) continue;
+    matchIndex = i;
+    detectedDecision = /^(?:approve|批准|通过)/i.test(token) ? 'approved'
+      : /^(?:changes|要求修改)/i.test(token) ? 'changes_requested' : 'escalated';
   }
 
   const slice =
@@ -318,6 +317,27 @@ export function enqueueTaskAttachmentMutation(
   });
   taskAttachmentMutationQueues.set(taskId, tracked);
   return tracked;
+}
+
+function useTaskText(id: string, remote: string) {
+  const [draft, setDraft] = useState({ id, base: remote, text: remote });
+  const submitted = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    setDraft(old => {
+      if (old.id !== id || old.text === old.base || old.text === remote) return { id, text: remote, base: remote };
+      if (submitted.current === remote) return { ...old, base: remote };
+      return old;
+    });
+  }, [id, remote]);
+  return {
+    text: draft.text,
+    set: (text: string) => setDraft(old => ({ id, base: text === remote ? remote : old.base, text })),
+    conflict: draft.base !== remote && draft.text !== remote && draft.text !== draft.base && submitted.current !== remote,
+    keep: () => setDraft(old => ({ ...old, base: remote })),
+    submitted,
+    accept: (sent: string, value: string) => setDraft(old => old.id === id
+      ? { ...old, base: value, text: old.text === sent ? value : old.text } : old),
+  };
 }
 
 export function TaskDetailDrawer({
@@ -390,9 +410,12 @@ export function TaskDetailDrawer({
   const [wideOverride, setWideOverride] = useState<boolean | null>(null);
   const [mergeSummary, setMergeSummary] = useState<MergePreviewSummary | null>(null);
 
-  const [title, setTitle] = useState(task.title);
-  const [description, setDescription] = useState(task.description);
-  const [conclusionInput, setConclusionInput] = useState(task.conclusion ?? '');
+  const titleDraft = useTaskText(task.id, task.title);
+  const descriptionDraft = useTaskText(task.id, task.description);
+  const conclusionDraft = useTaskText(task.id, task.conclusion ?? '');
+  const { text: title, set: setTitle } = titleDraft;
+  const { text: description, set: setDescription } = descriptionDraft;
+  const { text: conclusionInput, set: setConclusionInput } = conclusionDraft;
   const [conclusionFocused, setConclusionFocused] = useState(false);
   const [savingConclusion, setSavingConclusion] = useState(false);
   const [priority, setPriority] = useState<TaskPriority>(task.priority);
@@ -402,6 +425,7 @@ export function TaskDetailDrawer({
 
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [taskHandoffs, setTaskHandoffs] = useState<HandoffEvent[]>([]);
+  const [pendingMerge, setPendingMerge] = useState<PendingMerge>();
   const [activityStatus, setActivityStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const activityRequest = useRef(0);
   const [verifying, setVerifying] = useState(false);
@@ -417,12 +441,40 @@ export function TaskDetailDrawer({
 
   // Record review verdict form
   const [reviewFormOpen, setReviewFormOpen] = useState(false);
-  const [reviewDecision, setReviewDecision] = useState<
-    'approved' | 'changes_requested' | 'escalated'
-  >('approved');
+  const [reviewDecision, setReviewDecision] = useState<PulledReviewVerdict['detectedDecision']>();
   const [reviewSummary, setReviewSummary] = useState('');
   const [reviewerPaneId, setReviewerPaneId] = useState('');
   const [pullingFromPane, setPullingFromPane] = useState(false);
+  const reviewRevision = useRef(0);
+  const invalidatePull = () => { reviewRevision.current++; setPullingFromPane(false); };
+  const boundReview = Boolean(task.branchName || task.worktreePath);
+  const [viewedDiffHead, setViewedDiffHead] = useState<string>();
+  const [reviewHead, setReviewHead] = useState<string>();
+  const [checkedHead, setCheckedHead] = useState<string>();
+  const [headRefresh, setHeadRefresh] = useState(0);
+  const [headError, setHeadError] = useState(false);
+  useEffect(() => {
+    setCheckedHead(undefined);
+    if (activeTab !== 'overview' || !reviewFormOpen || !boundReview) return;
+    let alive = true;
+    setHeadError(false);
+    // A draft pins its original commit. Otherwise start at the last diff the reviewer actually opened.
+    const pinned = reviewSummary.trim() || reviewDecision ? reviewHead : undefined;
+    void apiClient.getTaskDiff(task.workspaceId, task.id, { maxLines: 1 }).then((diff) => {
+      if (!alive) return;
+      setReviewHead(pinned ?? viewedDiffHead ?? diff.headSha);
+      setCheckedHead(diff.headSha);
+      setHeadError(!diff.headSha);
+    }, () => { if (alive) setHeadError(true); });
+    return () => { alive = false; };
+  }, [task.id, task.workspaceId, boundReview, reviewFormOpen, activeTab, viewedDiffHead, headRefresh]);
+  useEffect(() => {
+    invalidatePull();
+    return () => { reviewRevision.current++; };
+  }, [task.id, reviewerPaneId, reviewFormOpen]);
+  const headChanged = Boolean(checkedHead && checkedHead !== reviewHead);
+  const headReady = !boundReview || Boolean(checkedHead && !headChanged);
+  const reviewReady = Boolean(reviewerPaneId && reviewSummary.trim() && reviewDecision && headReady);
 
   // Ask advisor prompt
   const [advisorPromptOpen, setAdvisorPromptOpen] = useState(false);
@@ -439,20 +491,6 @@ export function TaskDetailDrawer({
   const advisorPane = panes.find((p) => p.role === 'advisor');
   const assignedPane = panes.find((p) => p.id === task.assignedPaneId) ?? null;
   const headerTargetPane = resolveTaskTargetPane(task, panes);
-
-  // Sync each editable field independently so updating a single field (e.g. conclusion or
-  // status) never clobbers unsaved drafts in other fields.
-  useEffect(() => {
-    setTitle(task.title);
-  }, [task.id, task.title]);
-
-  useEffect(() => {
-    setDescription(task.description);
-  }, [task.id, task.description]);
-
-  useEffect(() => {
-    setConclusionInput(task.conclusion ?? '');
-  }, [task.id, task.conclusion]);
 
   useEffect(() => {
     setPriority(task.priority);
@@ -471,6 +509,9 @@ export function TaskDetailDrawer({
     setOtherWorkflowOpen(false);
     setExpandedVerifySteps({});
     setReviewFormOpen(false);
+    setReviewDecision(undefined);
+    setReviewHead(undefined);
+    setViewedDiffHead(undefined);
     setAdvisorPromptOpen(false);
     setReviewSummary('');
     setAdvisorPrompt('');
@@ -535,6 +576,7 @@ export function TaskDetailDrawer({
       if (activityRequest.current !== request) return;
       setEvents(detail.events ?? []);
       setTaskHandoffs(detail.handoffs ?? []);
+      setPendingMerge(detail.pendingMerge);
       setActivityStatus('ready');
     } catch {
       if (activityRequest.current === request) setActivityStatus('error');
@@ -604,6 +646,10 @@ export function TaskDetailDrawer({
     }
     return true;
   }, [hasUnsavedChanges, closeDrawer]);
+  useEffect(() => {
+    syncState.drawerLeave = handleBeforeClose;
+    return () => { if (syncState.drawerLeave === handleBeforeClose) syncState.drawerLeave = undefined; };
+  }, [handleBeforeClose]);
 
   const requestLeave = (action: () => void) => {
     if (handleBeforeClose(action)) action();
@@ -625,6 +671,54 @@ export function TaskDetailDrawer({
     clearInlineSaved();
   }, [task.id, clearInlineSaved]);
 
+  // Merge chronological timeline of events + handoffs
+  const liveHandoffs = useAppStore(s => s.handoffs);
+  const { timeline, unresolved } = useMemo(() => {
+      const byId = new Map(taskHandoffs.map(h => [h.id, h]));
+      for (const h of liveHandoffs) {
+        if (h.taskId !== task.id) continue;
+        const historical = byId.get(h.id);
+        byId.set(h.id, historical ? newerHandoff(historical, h) : h);
+      }
+    const unresolved = unresolvedDeliveries(liveHandoffs.filter(h => h.taskId === task.id), taskHandoffs);
+    const timeline = [
+      ...events.map((ev) => ({
+        id: `ev-${ev.id}`,
+        createdAt: ev.createdAt,
+        badge: getTaskEventLabel(ev.type, t),
+        actor: getActorLabel(ev.actor, locale, t),
+        text: ev.summary,
+        escalated: ev.type === 'escalated',
+        positive: ev.type === 'merged' || ev.type === 'verify_passed',
+        deliveryStatus: undefined as HandoffEvent['deliveryStatus'] | undefined,
+        deliveryError: undefined as string | undefined,
+      })),
+      ...[...byId.values()].map((h) => ({
+        id: `ho-${h.id}`,
+        createdAt: h.createdAt,
+        badge: getHandoffKindLabel(h.kind, locale),
+        actor: `${getActorLabel(h.fromRole ?? 'human', locale, t)} → ${getActorLabel(h.toRole, locale, t)}`,
+        text: h.message,
+        escalated: h.escalatedToAdvisor,
+        positive: h.kind === 'review_approved',
+        deliveryStatus: h.deliveryStatus,
+        deliveryError: h.deliveryError || h.error || undefined,
+      })),
+  ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    return { timeline, unresolved };
+  }, [events, taskHandoffs, liveHandoffs, task.id, t, locale]);
+
+  const conflict = (field: ReturnType<typeof useTaskText>, remote: string) => field.conflict && (
+    <div role="status" className="my-2 rounded border border-amber-500/50 p-2 text-xs">
+      <div className="font-medium">{t('board.drawer.conflict')}</div>
+      <p className="my-1 max-h-24 overflow-auto whitespace-pre-wrap break-words">{remote || t('board.drawer.emptyValue')}</p>
+      <div className="flex gap-3 text-[var(--accent-fg)]">
+        <button type="button" className="focus-ring" onClick={field.keep}>{t('board.drawer.keepLocal')}</button>
+        <button type="button" data-testid="use-remote" className="focus-ring" onClick={() => field.set(remote)}>{t('board.drawer.useRemote')}</button>
+      </div>
+    </div>
+  );
+
   if (!activeWorkspace) return null;
 
   const isWide = wideOverride !== null ? wideOverride : activeTab === 'changes';
@@ -634,34 +728,37 @@ export function TaskDetailDrawer({
     const rawValue = overrideValue !== undefined ? overrideValue : conclusionInput;
     const trimmed = typeof rawValue === 'string' ? rawValue.trim() : '';
     const nextValue = trimmed.length > 0 ? trimmed : null;
+    if (conclusionDraft.conflict || conclusionDraft.submitted.current === (nextValue ?? '')) return;
     if ((nextValue ?? '') === savedConclusion.trim()) {
       setConclusionInput(savedConclusion);
       return;
     }
     const reqSession = taskSessionRef.current;
+    conclusionDraft.submitted.current = nextValue ?? '';
     setSavingConclusion(true);
     try {
       const updated = await updateTask(task.id, { conclusion: nextValue });
       if (taskSessionRef.current !== reqSession) return;
+      if (conclusionDraft.submitted.current !== (nextValue ?? '')) return;
       if (updated) {
-        setConclusionInput(updated.conclusion ?? '');
+        conclusionDraft.accept(conclusionInput, updated.conclusion ?? '');
         pushToast({
           title: nextValue
             ? t('board.drawer.toast.conclusionUpdated')
             : t('board.drawer.toast.conclusionCleared'),
           tone: 'success',
         });
-        await loadDetail();
       }
     } finally {
       if (taskSessionRef.current === reqSession) {
-        setSavingConclusion(false);
+        if (conclusionDraft.submitted.current === (nextValue ?? '')) conclusionDraft.submitted.current = undefined;
+        if (conclusionDraft.submitted.current === undefined) setSavingConclusion(false);
       }
     }
   };
 
   const handleSave = async () => {
-    if (saving || !title.trim()) return;
+    if (titleDraft.conflict || descriptionDraft.conflict || saving || !title.trim()) return;
     const reqSession = taskSessionRef.current;
     setSaving(true);
     try {
@@ -671,8 +768,9 @@ export function TaskDetailDrawer({
       });
       if (taskSessionRef.current !== reqSession) return;
       if (updated) {
+        titleDraft.accept(title, updated.title);
+        descriptionDraft.accept(description, updated.description);
         pushToast({ title: t('board.drawer.toast.taskSaved'), tone: 'success' });
-        await loadDetail();
       }
     } finally {
       if (taskSessionRef.current === reqSession) {
@@ -688,7 +786,6 @@ export function TaskDetailDrawer({
     if (taskSessionRef.current !== reqSession) return;
     if (updated) {
       flashInlineSaved(reqSession);
-      await loadDetail();
     } else {
       setStatus(task.status);
     }
@@ -745,24 +842,11 @@ export function TaskDetailDrawer({
       message: `Work on task "${task.title}": ${task.description || 'Follow repo AGENTS.md conventions and hand off to Review when ready.'}`,
       respectDraftShield: true,
     }));
-    await loadDetail();
   };
 
   const handleHandoffReview = async () => {
     if (reviewPanes.length === 0 || dispatching) return;
-    const maxRounds = task.maxReviewRounds || activeWorkspace.maxReviewRounds || 2;
-    const targets = shouldEscalateReview(task.reviewRound, maxRounds) ? [reviewPanes[0]] : reviewPanes;
-    const message = `Please review task "${task.title}" (round ${task.reviewRound + 1}/${maxRounds}). Focus on real bugs, regressions, and test coverage.`;
-    await runTaskHandoff(task, () => Promise.allSettled(
-      targets.map((pane) => handoffTask(task.id, {
-        fromPaneId: devPane?.id,
-        toPaneId: pane.id,
-        kind: 'review_request',
-        message,
-        respectDraftShield: true,
-      })),
-    ));
-    await loadDetail();
+    await dispatchTaskReview(task, activeWorkspace, devPane, reviewPanes, handoffTask);
   };
 
   const handleAskAdvisor = async () => {
@@ -782,7 +866,6 @@ export function TaskDetailDrawer({
         setAdvisorPrompt('');
         setAdvisorPromptOpen(false);
       }
-      await loadDetail();
     } finally {
       setDispatching(false);
     }
@@ -793,7 +876,7 @@ export function TaskDetailDrawer({
     try {
       const res = await apiClient.verifyTask(activeWorkspace.id, task.id);
       useAppStore.setState((s) => ({
-        tasks: s.tasks.map((t) => (t.id === res.task.id ? res.task : t)),
+        tasks: mergeTaskUpdate(s.tasks, res.task),
       }));
       pushToast({
         title: res.result.passed
@@ -805,7 +888,6 @@ export function TaskDetailDrawer({
         }),
         tone: res.result.passed ? 'success' : 'error',
       });
-      await loadDetail();
     } catch (err) {
       pushToast({
         title: t('board.drawer.toast.verifyError'),
@@ -817,7 +899,7 @@ export function TaskDetailDrawer({
     }
   };
 
-  const reviewRouting = activeWorkspace
+  const reviewRouting = activeWorkspace && reviewDecision
     ? resolveReviewSubmitRouting({
         workspace: activeWorkspace,
         task,
@@ -829,9 +911,11 @@ export function TaskDetailDrawer({
 
   const handlePullReviewFromPane = async () => {
     if (!activeWorkspace || !reviewerPaneId) return;
+    const revision = ++reviewRevision.current;
     setPullingFromPane(true);
     try {
       const buf = await apiClient.getPaneBuffer(activeWorkspace.id, reviewerPaneId, 40);
+      if (revision !== reviewRevision.current) return;
       const sourceLines = buf.cleanLines?.length ? buf.cleanLines : buf.lines ?? [];
       const pulled = extractReviewVerdictFromLines(sourceLines);
       if (!pulled.summary) {
@@ -843,22 +927,21 @@ export function TaskDetailDrawer({
         return;
       }
       setReviewSummary(pulled.summary);
-      if (pulled.detectedDecision) {
-        setReviewDecision(pulled.detectedDecision);
-      }
+      setReviewDecision(pulled.detectedDecision);
     } catch (err) {
+      if (revision !== reviewRevision.current) return;
       pushToast({
         title: t('board.drawer.toast.readPaneFailed'),
         description: err instanceof Error ? err.message : String(err),
         tone: 'error',
       });
     } finally {
-      setPullingFromPane(false);
+      if (revision === reviewRevision.current) setPullingFromPane(false);
     }
   };
 
   const handleSubmitReview = async () => {
-    if (!activeWorkspace || !reviewerPaneId || !reviewSummary.trim()) return;
+    if (!activeWorkspace || !reviewReady || !reviewDecision) return;
     setDispatching(true);
     try {
       const routing = resolveReviewSubmitRouting({
@@ -868,48 +951,22 @@ export function TaskDetailDrawer({
         decision: reviewDecision,
         locale,
       });
-      // Omit headSha so the daemon resolves the live HEAD of the task worktree.
       const ok = await recordReview(task.id, {
         reviewerPaneId,
         decision: reviewDecision,
         summary: reviewSummary.trim(),
+        ...(boundReview ? { headSha: reviewHead, requireCurrentHead: true } : {}),
         ...(routing.notifyPaneId ? { notifyPaneId: routing.notifyPaneId } : {}),
       });
       if (ok) {
         setReviewSummary('');
+        setReviewDecision(undefined);
         setReviewFormOpen(false);
-        await loadDetail();
       }
     } finally {
       setDispatching(false);
     }
   };
-
-  // Merge chronological timeline of events + handoffs
-  const timeline = [
-    ...events.map((ev) => ({
-      id: `ev-${ev.id}`,
-      createdAt: ev.createdAt,
-      badge: getTaskEventLabel(ev.type, t),
-      actor: getActorLabel(ev.actor, locale, t),
-      text: ev.summary,
-      escalated: ev.type === 'escalated',
-      positive: ev.type === 'merged' || ev.type === 'verify_passed',
-      deliveryStatus: undefined as HandoffEvent['deliveryStatus'] | undefined,
-      deliveryError: undefined as string | undefined,
-    })),
-    ...taskHandoffs.map((h) => ({
-      id: `ho-${h.id}`,
-      createdAt: h.createdAt,
-      badge: getHandoffKindLabel(h.kind, locale),
-      actor: `${getActorLabel(h.fromRole ?? 'human', locale, t)} → ${getActorLabel(h.toRole, locale, t)}`,
-      text: h.message,
-      escalated: h.escalatedToAdvisor,
-      positive: h.kind === 'review_approved',
-      deliveryStatus: h.deliveryStatus,
-      deliveryError: h.deliveryError || h.error || undefined,
-    })),
-  ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
   // Check archived / done first, then surface the single stage-appropriate primary action
   type SecondaryWorkflowActionKey = 'dispatch' | 'review' | 'verdict' | 'advisor' | 'verify';
@@ -1380,6 +1437,11 @@ export function TaskDetailDrawer({
           </button>
         </nav>
 
+        {(!task.archived && task.status !== 'done' || pendingMerge && !task.mergedSha) && (
+          <RecoveryActions workspaceId={task.workspaceId} merges={pendingMerge && !task.mergedSha ? [pendingMerge] : []}
+            deliveries={unresolved} onPane={openTerminal} onTask={() => setActiveTab('changes')} />
+        )}
+
         {drawerTabs.map(
           (tabId) =>
             tabId !== activeTab && (
@@ -1437,6 +1499,7 @@ export function TaskDetailDrawer({
                 aria-label={t('board.newTaskModal.titleAria')}
                 className="-mx-1.5 block max-h-32 w-[calc(100%+0.75rem)] field-sizing-content resize-none overflow-y-auto rounded-md bg-transparent px-1.5 py-1 text-[1.0625rem] font-semibold leading-[1.45] wrap-anywhere text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-fg)]/50"
               />
+              {conflict(titleDraft, task.title)}
               <textarea
                 rows={1}
                 data-testid="drawer-desc-input"
@@ -1453,6 +1516,7 @@ export function TaskDetailDrawer({
                 aria-label={t('board.newTaskModal.descAria')}
                 className="-mx-1.5 block min-h-[2.75rem] w-[calc(100%+0.75rem)] field-sizing-content resize-y rounded-md bg-transparent px-1.5 py-1 text-[0.8125rem] leading-[1.65] text-[var(--text-secondary)] placeholder:text-[var(--text-faint)] transition hover:bg-[var(--bg-hover)]/40 focus:bg-[var(--bg-app)] focus:outline-none focus:ring-1 focus:ring-[var(--accent-fg)]/50"
               />
+              {conflict(descriptionDraft, task.description)}
 
               {isDirty && (
                 <div className="flex items-center justify-end gap-2 pt-1">
@@ -1572,6 +1636,7 @@ export function TaskDetailDrawer({
                   className="col-start-1 row-start-1 h-full w-full resize-none overflow-hidden break-words rounded-sm bg-transparent py-0.5 text-[0.8125rem] font-medium leading-[1.65] text-[var(--text-primary)] placeholder:font-normal placeholder:text-[var(--text-faint)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-fg)]/60"
                 />
               </div>
+              {conflict(conclusionDraft, savedConclusion)}
             </section>
 
             {/* Stage-Primary Workflow Action + Default-Collapsed Secondary Actions (before attachments) */}
@@ -1674,11 +1739,24 @@ export function TaskDetailDrawer({
                   data-testid="record-review-form"
                   className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3"
                 >
+                  {boundReview && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+                      <code className="break-all">{headError ? t('board.drawer.verdict.headError') : reviewHead || '…'}</code>
+                      {headChanged && <span role="alert">{t('board.drawer.verdict.changed')}</span>}
+                      <button type="button" className="underline" onClick={() => {
+                        invalidatePull();
+                        setReviewDecision(undefined);
+                        setReviewHead(undefined);
+                        setViewedDiffHead(undefined);
+                        setHeadRefresh((v) => v + 1);
+                      }}>{t('board.drawer.verdict.reload')}</button>
+                    </div>
+                  )}
                   <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
                     <select
                       aria-label={t('board.drawer.verdict.reviewer')}
                       value={reviewerPaneId}
-                      onChange={(e) => setReviewerPaneId(e.target.value)}
+                      onChange={(e) => { invalidatePull(); setReviewerPaneId(e.target.value); setReviewDecision(undefined); }}
                       className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
                     >
                       {panes.map((p) => (
@@ -1690,14 +1768,15 @@ export function TaskDetailDrawer({
                     <select
                       data-testid="review-decision-select"
                       aria-label={t('board.drawer.verdict.decision')}
-                      value={reviewDecision}
-                      onChange={(e) =>
-                        setReviewDecision(
-                          e.target.value as 'approved' | 'changes_requested' | 'escalated',
-                        )
-                      }
+                      disabled={!headReady}
+                      value={reviewDecision ?? ''}
+                      onChange={(e) => {
+                        invalidatePull();
+                        setReviewDecision(e.target.value as PulledReviewVerdict['detectedDecision']);
+                      }}
                       className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
                     >
+                      <option value="" disabled>{t('board.drawer.verdict.select')}</option>
                       <option value="approved">{t('board.verdict.decision.approved')}</option>
                       <option value="changes_requested">
                         {t('board.verdict.decision.changes_requested')}
@@ -1714,7 +1793,7 @@ export function TaskDetailDrawer({
                     rows={3}
                     data-testid="review-summary-input"
                     value={reviewSummary}
-                    onChange={(e) => setReviewSummary(e.target.value)}
+                    onChange={(e) => { invalidatePull(); setReviewSummary(e.target.value); }}
                     placeholder={t('board.drawer.verdict.placeholder')}
                     className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
                   />
@@ -1734,7 +1813,7 @@ export function TaskDetailDrawer({
                     <button
                       type="button"
                       data-testid="pull-review-from-pane"
-                      disabled={!reviewerPaneId || pullingFromPane}
+                      disabled={!reviewerPaneId || pullingFromPane || !headReady}
                       onClick={() => void handlePullReviewFromPane()}
                       title={t('board.drawer.verdict.pullTitle')}
                       className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
@@ -1749,7 +1828,7 @@ export function TaskDetailDrawer({
                     <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => { setReviewSummary(''); setReviewFormOpen(false); }}
+                        onClick={() => { setReviewSummary(''); setReviewDecision(undefined); setReviewFormOpen(false); }}
                         className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         {t('common.cancel')}
@@ -1757,7 +1836,7 @@ export function TaskDetailDrawer({
                       <button
                         type="button"
                         data-testid="submit-review-verdict"
-                        disabled={!reviewerPaneId || !reviewSummary.trim() || dispatching}
+                        disabled={!reviewReady || dispatching || pullingFromPane}
                         onClick={() => void handleSubmitReview()}
                         className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-45"
                       >
@@ -2146,17 +2225,16 @@ export function TaskDetailDrawer({
               workspaceId={activeWorkspace.id}
               task={task}
               onPreviewSummary={setMergeSummary}
+              onDiffViewed={setViewedDiffHead}
               onMerged={(mergedTask) => {
                 useAppStore.setState((s) => ({
-                  tasks: s.tasks.map((t) => (t.id === mergedTask.id ? mergedTask : t)),
+                  tasks: mergeTaskUpdate(s.tasks, mergedTask),
                 }));
-                void loadDetail();
               }}
               onPrExported={(updatedTask) => {
                 useAppStore.setState((s) => ({
-                  tasks: s.tasks.map((t) => (t.id === updatedTask.id ? updatedTask : t)),
+                  tasks: mergeTaskUpdate(s.tasks, updatedTask),
                 }));
-                void loadDetail();
               }}
             />
           </div>

@@ -6,6 +6,8 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
+  renameSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -423,49 +425,65 @@ export function syncDurableCliRuntime(
     return durableEntryPath;
   }
 
-  mkdirSync(durableCliRoot, { recursive: true });
-
-  // 1. package.json
-  const sourcePkg = join(sourceCliRoot, 'package.json');
-  if (existsSync(sourcePkg)) {
-    cpSync(sourcePkg, join(durableCliRoot, 'package.json'), { force: true });
-  }
-
-  // 2. dist/
-  const sourceDist = join(sourceCliRoot, 'dist');
-  const destDist = join(durableCliRoot, 'dist');
-  rmSync(destDist, { recursive: true, force: true });
-  if (safeIsDirectory(sourceDist) && isPathInsideOrEqual(resolvedEntry, sourceDist)) {
-    cpSync(sourceDist, destDist, { recursive: true, force: true });
-  } else {
-    mkdirSync(destDist, { recursive: true });
-    cpSync(resolvedEntry, durableEntryPath, { force: true });
-  }
-
-  // 3. Runtime dependencies
-  for (const dependency of DURABLE_CLI_DEPENDENCIES) {
-    const source = join(sourceCliRoot, 'node_modules', dependency);
-    const destination = join(durableCliRoot, 'node_modules', dependency);
-    if (safeIsDirectory(source)) {
-      rmSync(destination, { recursive: true, force: true });
-      mkdirSync(dirname(destination), { recursive: true });
-      cpSync(source, destination, { recursive: true, force: true });
+  if (isDurableCliRuntimeUpToDate(dataDir, resolvedEntry, options.resourcesPath)) return durableEntryPath;
+  mkdirSync(dataDir, { recursive: true });
+  const temp = mkdtempSync(join(dataDir, '.cli-update-'));
+  const staging = join(temp, 'cli');
+  const backup = join(temp, 'previous');
+  try {
+    mkdirSync(staging);
+    // 1. package.json
+    const sourcePkg = join(sourceCliRoot, 'package.json');
+    if (existsSync(sourcePkg)) {
+      cpSync(sourcePkg, join(staging, 'package.json'), { force: true });
     }
-  }
 
-  // 4. skills/24hours
-  const directBundledSkills = join(sourceCliRoot, 'skills', '24hours');
-  const candidateSkills = existsSync(join(directBundledSkills, 'SKILL.md'))
-    ? directBundledSkills
-    : options.resourcesPath &&
-        existsSync(join(options.resourcesPath, 'cli', 'skills', '24hours', 'SKILL.md'))
-      ? join(options.resourcesPath, 'cli', 'skills', '24hours')
-      : undefined;
-  if (candidateSkills) {
-    const destSkills = join(durableCliRoot, 'skills', '24hours');
-    rmSync(destSkills, { recursive: true, force: true });
-    mkdirSync(dirname(destSkills), { recursive: true });
-    cpSync(candidateSkills, destSkills, { recursive: true, force: true });
+    // 2. dist/
+    const sourceDist = join(sourceCliRoot, 'dist');
+    const destDist = join(staging, 'dist');
+    if (safeIsDirectory(sourceDist) && isPathInsideOrEqual(resolvedEntry, sourceDist)) {
+      cpSync(sourceDist, destDist, { recursive: true, force: true });
+    } else {
+      mkdirSync(destDist, { recursive: true });
+      cpSync(resolvedEntry, join(staging, 'dist', 'index.js'), { force: true });
+    }
+
+    // 3. Runtime dependencies
+    for (const dependency of DURABLE_CLI_DEPENDENCIES) {
+      const source = join(sourceCliRoot, 'node_modules', dependency);
+      const destination = join(staging, 'node_modules', dependency);
+      if (safeIsDirectory(source)) {
+        mkdirSync(dirname(destination), { recursive: true });
+        cpSync(safeRealpath(source), destination, { recursive: true, force: true });
+      }
+    }
+
+    // 4. skills/24hours
+    const directBundledSkills = join(sourceCliRoot, 'skills', '24hours');
+    const candidateSkills = existsSync(join(directBundledSkills, 'SKILL.md'))
+      ? directBundledSkills
+      : options.resourcesPath &&
+          existsSync(join(options.resourcesPath, 'cli', 'skills', '24hours', 'SKILL.md'))
+        ? join(options.resourcesPath, 'cli', 'skills', '24hours')
+        : undefined;
+    if (candidateSkills) {
+      const destSkills = join(staging, 'skills', '24hours');
+      mkdirSync(dirname(destSkills), { recursive: true });
+      cpSync(candidateSkills, destSkills, { recursive: true, force: true });
+    }
+    if (!isDurableCliRuntimeUpToDate(temp, resolvedEntry, options.resourcesPath)) {
+      throw new Error('CLI staging verification failed.');
+    }
+    if (existsSync(durableCliRoot)) renameSync(durableCliRoot, backup);
+    try {
+      renameSync(staging, durableCliRoot);
+    } catch (err) {
+      if (existsSync(backup)) renameSync(backup, durableCliRoot);
+      throw err;
+    }
+    rmSync(backup, { recursive: true, force: true });
+  } finally {
+    if (!existsSync(backup)) rmSync(temp, { recursive: true, force: true });
   }
 
   return durableEntryPath;
@@ -487,6 +505,8 @@ function isDurableCliRuntimeUpToDate(
   if (!filesHaveIdenticalBytes(resolvedEntry, durableEntryPath)) {
     return false;
   }
+  const dist = join(sourceCliRoot, 'dist');
+  if (isPathInsideOrEqual(resolvedEntry, dist) && !directoriesHaveIdenticalContent(dist, join(durableCliRoot, 'dist'))) return false;
 
   const sourcePkg = join(sourceCliRoot, 'package.json');
   if (existsSync(sourcePkg) && !filesHaveIdenticalBytes(sourcePkg, join(durableCliRoot, 'package.json'))) {
@@ -511,7 +531,7 @@ function isDurableCliRuntimeUpToDate(
       : undefined;
   if (sourceSkillMd) {
     const destSkillMd = join(durableCliRoot, 'skills', '24hours', 'SKILL.md');
-    if (!filesHaveIdenticalBytes(sourceSkillMd, destSkillMd)) {
+    if (!directoriesHaveIdenticalContent(dirname(sourceSkillMd), dirname(destSkillMd))) {
       return false;
     }
   }
@@ -667,8 +687,8 @@ export function ensureCliShim(
     if (posixStat && (posixStat.isSymbolicLink() || posixStat.isDirectory())) {
       rmSync(posixShimPath, { recursive: true, force: true });
     }
-    writeFileSync(posixShimPath, rendered.posix, 'utf8');
-    if (process.platform !== 'win32') {
+    if (!posixStat?.isFile() || readFileSync(posixShimPath, 'utf8') !== rendered.posix) writeFileSync(posixShimPath, rendered.posix, 'utf8');
+    if (process.platform !== 'win32' && (!posixStat?.isFile() || !(Number(posixStat.mode) & 0o111))) {
       try {
         chmodSync(posixShimPath, 0o755);
       } catch {
@@ -683,7 +703,7 @@ export function ensureCliShim(
     if (winStat && (winStat.isSymbolicLink() || winStat.isDirectory())) {
       rmSync(windowsShimPath, { recursive: true, force: true });
     }
-    writeFileSync(windowsShimPath, rendered.windows, 'utf8');
+    if (!winStat?.isFile() || readFileSync(windowsShimPath, 'utf8') !== rendered.windows) writeFileSync(windowsShimPath, rendered.windows, 'utf8');
   }
 
   return {

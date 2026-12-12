@@ -251,6 +251,9 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'newWorkspace.validRepoWithBranch': '有效的 Git 仓库 · 检测到分支：{branch}',
   'newWorkspace.recommendedVerifyTitle': '识别到仓库常用校验命令',
   'newWorkspace.adoptRecommendedVerify': '启用推荐的合并前校验命令（{count} 条）',
+  'newWorkspace.effectiveConfig': '团队来自{team} · 评审 {review}，最多 {rounds} 轮 · 草稿等待 {wait} ms · 自动启动取自{start}',
+  'newWorkspace.fromRepo': '仓库配置',
+  'newWorkspace.fromForm': '当前表单',
   'newWorkspace.repoConfigHeaderPrefix': '仓库定义了可执行或自定义终端配置：',
   'newWorkspace.repoConfigContains': '包含：{fields}，以及仓库的自动启动终端配置（若已配置）。',
   'newWorkspace.repoConfigFallbackFields':
@@ -351,6 +354,8 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'alerts.filterUnread': '未读',
   'alerts.filterEmptyUnread': '暂无未读告警。',
   'alerts.ackAll': '全部已读',
+  'alerts.loadEarlier': '加载 {name} 更早的告警',
+  'alerts.loadFailed': '无法加载更早的告警',
   'alerts.closeAria': '关闭告警面板',
   'alerts.empty': '一切正常——暂无告警或升级事项。',
   'alerts.openPane': '打开终端',

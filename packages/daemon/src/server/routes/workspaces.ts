@@ -65,6 +65,7 @@ export async function handleWorkspaceCollectionRoutes(
     if (method === 'GET') {
       const workspaces = ctx.store.listWorkspaces();
       const tasksByWs = ctx.store.listAllWorkspaceTaskSummaries();
+      const alertCounts = ctx.store.listAlertCounts();
       const summaries: Record<string, WorkspaceRuntimeSummary> = {};
       for (const ws of workspaces) {
         const paneStates = ctx.ptyManager.listWorkspacePaneStates(ws.id, ws.panes, ws.repoPath);
@@ -97,6 +98,8 @@ export async function handleWorkspaceCollectionRoutes(
           if (p.enabled) enabledPatrolCount += 1;
         }
         summaries[ws.id] = {
+          unackedAlertCount: alertCounts.get(ws.id)?.count ?? 0,
+          latestUnackedAlertId: alertCounts.get(ws.id)?.latestId,
           runningPaneCount,
           openTaskCount,
           enabledPatrolCount,
@@ -138,11 +141,17 @@ export async function handleWorkspaceCollectionRoutes(
         return true;
       }
 
-      const repoCfg = ctx.store.loadRepoWorkspaceConfig(validated.data.repoPath);
+      if (validated.data.repoConfigRevision !== undefined &&
+          validated.data.repoConfigRevision !== inspection.repoConfigRevision) {
+        sendError(res, 409, 'REPO_CONFIG_CHANGED',
+          inspection.repoConfigPath + ' changed since preview. Inspect the repository again.', inspection, corsHeaders);
+        return true;
+      }
       const createPayload = {
         ...validated.data,
         defaultBranch:
-          validated.data.defaultBranch ?? repoCfg?.defaultBranch ?? inspection.defaultBranch,
+          validated.data.defaultBranch ?? inspection.defaultBranch,
+        repoConfigRevision: inspection.repoConfigRevision,
       };
 
       const workspace = ctx.store.createWorkspace(createPayload);
@@ -177,24 +186,27 @@ export async function handleWorkspaceScopedRoutes(
   // /api/workspaces/:wid
   if (parts.length === 3) {
     if (method === 'GET') {
+      const activeOnly = url.searchParams.get('view') === 'active';
+      const panes = ctx.ptyManager.listWorkspacePaneStates(workspaceId, workspace.panes, workspace.repoPath);
       const snapshot: WorkspaceSnapshotResponse = {
         workspace,
-        panes: ctx.ptyManager.listWorkspacePaneStates(
-          workspaceId,
-          workspace.panes,
-          workspace.repoPath,
-        ),
-        tasks: ctx.store.listTasks(workspaceId, {
-          includeArchived: url.searchParams.get('includeArchived') === 'true',
-        }),
+        panes,
+        tasks: ctx.store.listTasks(workspaceId, activeOnly ? {
+          includeArchived: true,
+          activeAndBound: panes.flatMap(p => p.activeTaskId ? [p.activeTaskId] : []),
+        } : { includeArchived: url.searchParams.get('includeArchived') === 'true' }),
+        ...(activeOnly ? { taskHistory: ctx.store.taskHistory(workspaceId) } : {}),
         handoffs: ctx.store.listHandoffs(workspaceId, { limit: 100 }),
         handoffTotal: ctx.store.countHandoffs(workspaceId),
         patrols: workspace.patrols,
         recentPatrolRuns: ctx.store.listPatrolRuns(workspaceId),
         patrolStats24h: ctx.store.getPatrolStats24h(workspaceId),
         alerts: ctx.store.listAlerts(workspaceId, { limit: 100 }),
+        unackedAlertCount: ctx.store.countUnacknowledgedAlerts(workspaceId),
       };
-      sendJson(res, 200, snapshot, corsHeaders);
+      // Missing/offline repositories must not block loading the board.
+      await ctx.gitManager.populateTaskHeads(workspace.repoPath, snapshot.tasks).catch(() => undefined);
+      sendJson(res, 200, activeOnly ? { ...snapshot, patrols: undefined } : snapshot, corsHeaders);
       return true;
     }
     if (method === 'PATCH') {
@@ -347,7 +359,7 @@ export async function handleWorkspaceScopedRoutes(
       return true;
     }
     const paneIdParam = url.searchParams.get('paneId')?.trim() || undefined;
-    const fileParam = url.searchParams.get('file') ?? undefined;
+    const files = url.searchParams.getAll('file');
     const maxBytesRaw = url.searchParams.get('maxBytes');
     const maxLinesRaw = url.searchParams.get('maxLines');
     const maxBytes = maxBytesRaw !== null ? Number(maxBytesRaw) : undefined;
@@ -365,7 +377,8 @@ export async function handleWorkspaceScopedRoutes(
     const changes = await ctx.gitManager.getWorkingTreeChanges(ws, {
       cwd: targetCwd,
       paneId: paneIdParam,
-      file: fileParam,
+      files,
+      previewId: url.searchParams.get('previewId') ?? undefined,
       maxBytes:
         maxBytes !== undefined && Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : undefined,
       maxLines:

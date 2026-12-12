@@ -17,6 +17,8 @@ import {
   type WsServerEvent,
 } from '@24hours/shared';
 import { startDaemonServer, type DaemonServerHandle } from '../src/index.js';
+import { openDaemonDatabase } from '../src/db.js';
+import { DaemonStore } from '../src/store.js';
 
 const handles: DaemonServerHandle[] = [];
 const tempDirs: string[] = [];
@@ -83,6 +85,33 @@ afterEach(async () => {
 });
 
 describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardening', () => {
+  it('distinguishes abandoned queues, partial submissions and finished writes after abrupt loss', async () => {
+    const dataDir = makeTempDir('24h-interrupted-');
+    const dbPath = join(dataDir, 'state.db');
+    const database = openDaemonDatabase(dbPath);
+    const before = new DaemonStore(database);
+    const ws = before.createWorkspace({ name: 'Restart', repoPath: initTempGitRepo() });
+    const task = before.createTask(ws.id, { title: 'Submission' })!;
+    const pane = ws.panes[0]!;
+    const insert = (key: string) => before.createHandoff({ workspaceId: ws.id, taskId: task.id,
+      toPaneId: pane.id, toRole: pane.role, kind: 'human_note', message: key, synthesisKey: key }).id;
+    const ids = ['queued', 'waiting_idle', 'waiting_draft_shield', 'first', 'chunks', 'complete'].map(insert);
+    before.updateHandoff(ids[1]!, { deliveryStatus: 'waiting_idle' });
+    before.updateHandoff(ids[2]!, { deliveryStatus: 'waiting_draft_shield' });
+    for (const id of ids.slice(3)) before.markHandoffWriting(id, true);
+    for (const id of ids.slice(4)) before.updateHandoff(id, { deliveryStatus: 'delivered', deliveredAt: new Date().toISOString() });
+    before.finishHandoffWrite(ids[5]!);
+    database.close(); // No queue cancellation or normal PTY shutdown.
+    const daemon = await startDaemonServer({ dataDir, port: 0, dbPath, enableAutoStartPanes: false, enablePatrolScheduler: false });
+    handles.push(daemon);
+    const { store } = daemon;
+    expect(ids.map((id) => store.getHandoff(id)?.deliveryStatus)).toEqual([
+      'cancelled', 'cancelled', 'cancelled', 'unconfirmed', 'unconfirmed', 'delivered',
+    ]);
+    expect(store.getSynthesisDeliveryState(task.id, pane.id, 'queued')).toBe('failed_only');
+    expect(store.getSynthesisDeliveryState(task.id, pane.id, 'chunks')).toBe('active_or_delivered');
+  });
+
   it('provisions worktree on dispatch, injects Task/Branch/Worktree context, aligns Dev cwd & activeTaskId, safely releases active PTY on squash merge + branch -D, and excludes custom in-repo worktreeBaseDir', async () => {
     const dataDir = makeTempDir('24h-wt-data-');
     const repoDir = initTempGitRepo();
@@ -175,27 +204,15 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
     expect(excludeContent).toContain('.custom-worktrees/');
     expect(git(repoDir, ['status', '--porcelain'])).toBe('');
 
-    // activeTaskId & worktreePath updated on Dev pane & broadcast over WS
-    const devStateBeforeStart = daemon.ptyManager.getPaneState(devPane);
-    expect(devStateBeforeStart.activeTaskId).toBe(task.id);
-    expect(resolve(devStateBeforeStart.cwd)).toBe(resolve(wtPath));
-    expect(devStateBeforeStart.worktreePath).toBe(resolve(wtPath));
-    await waitFor(
-      () => events,
-      (evs) =>
-        evs.some(
-          (e) =>
-            e.type === 'pty:status' &&
-            e.paneId === devPane.id &&
-            e.state.activeTaskId === task.id &&
-            e.state.worktreePath === resolve(wtPath),
-        ),
-    );
-
-    // 2. Start Dev pane -> launches directly inside worktreePath with TASK_ID / BRANCH_NAME / WORKTREE_PATH env!
+    // The queued worktree determines startup cwd without claiming the pending task.
+    expect(daemon.ptyManager.getPaneState(devPane).activeTaskId).toBeUndefined();
+    const env = daemon.ptyManager.buildPaneEnvForTest(devPane);
+    expect(env[HOOK_ENV_VARS.TASK_ID]).toBeUndefined();
+    expect(env[HOOK_ENV_VARS.BRANCH_NAME]).toBeUndefined();
     const startedState = daemon.ptyManager.startPane(ws.id, devPane.id);
     expect(resolve(startedState.cwd)).toBe(resolve(wtPath));
-    expect(startedState.worktreePath).toBe(resolve(wtPath));
+    await waitFor(() => events, (evs) => evs.some((e) => e.type === 'pty:status' &&
+      e.paneId === devPane.id && e.state.activeTaskId === task.id && e.state.worktreePath === resolve(wtPath)));
 
     await daemon.orchestrator.sendToPane(ws.id, devPane.id, {
       text: `echo "WT_ENV:$PWD:$${HOOK_ENV_VARS.TASK_ID}:$${HOOK_ENV_VARS.BRANCH_NAME}"`,
@@ -277,6 +294,13 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
     expect(merged.result.worktreeCleaned).toBe(true);
     expect(merged.result.pushed).toBe(false);
     expect(existsSync(wtPath)).toBe(false);
+    await expect(daemon.orchestrator.sendToPane(ws.id, devPane.id, {
+      taskId: task.id, kind: 'assign', text: 'late',
+    })).rejects.toMatchObject({ code: 'TASK_CLOSED' });
+    await expect(daemon.orchestrator.handoffTask(ws.id, task.id, {
+      toPaneId: devPane.id, kind: 'review_feedback', message: 'late',
+    })).rejects.toMatchObject({ code: 'TASK_CLOSED' });
+    expect(existsSync(wtPath)).toBe(false);
     expect(daemon.ptyManager.getPaneState(reviewPane)).toMatchObject({
       pid: reviewProcess.pid,
       cwd: repoDir,
@@ -324,6 +348,106 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
     expect(daemon.ptyManager.getPaneState(devPane).activeTaskId).toBeUndefined();
 
     socket.close();
+  });
+
+
+  it.each([{ status: 'done' }, { archived: true }] as const)('holds both dispatches through setup and cancels them on %o', async patch => {
+    const daemon = await startDaemonServer({ port: 0, dataDir: makeTempDir('24h-queue-'), dbPath: ':memory:',
+      enablePatrolScheduler: false, enableAutoStartPanes: false });
+    handles.push(daemon);
+    const { gitManager, store, orchestrator, ptyManager } = daemon;
+    const ws = store.createWorkspace({ name: 'Queue', repoPath: initTempGitRepo(), worktreeEnabled: true });
+    const dev = ws.panes.find(p => p.role === 'dev')!;
+    const task = store.createTask(ws.id, { title: 'Setup' })!;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const prepare = gitManager['prepareNewWorktree'].bind(gitManager);
+    let calls = 0;
+    gitManager['prepareNewWorktree'] = async (...args) => {
+      calls++;
+      entered.resolve();
+      await release.promise;
+      return prepare(...args);
+    };
+    const send = () => orchestrator.sendToPane(ws.id, dev.id, { taskId: task.id, kind: 'assign', text: 'first', queueIfStopped: true });
+    const handoff = () => orchestrator.handoffTask(ws.id, task.id, { toPaneId: dev.id, kind: 'review_feedback', message: 'second', queueIfStopped: true });
+    const first = send();
+    await entered.promise;
+    const second = handoff();
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(store.listHandoffs(ws.id)).toEqual([]);
+      expect(store.getTask(task.id)?.worktreePath).toBeUndefined();
+      expect(store.getTask(task.id)?.branchName).toBeUndefined();
+    } finally { release.resolve(); }
+    const [one, two] = await Promise.all([first, second]);
+    expect(calls).toBe(1);
+    expect([one.deliveryStatus, two.handoff.deliveryStatus]).toEqual(['queued', 'queued']);
+    const res = await fetch(daemon.url + API_ROUTES.task(ws.id, task.id), {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch),
+    });
+    expect(res.status).toBe(200);
+    expect(store.listHandoffs(ws.id).map(h => h.deliveryStatus)).toEqual(['cancelled', 'cancelled']);
+    expect(ptyManager.hasPendingAutomatedDeliveries(dev.id)).toBe(false);
+    const closed = store.getTask(task.id);
+    await expect(send()).rejects.toMatchObject({ code: 'TASK_CLOSED' });
+    await expect(handoff()).rejects.toMatchObject({ code: 'TASK_CLOSED' });
+    expect(store.getTask(task.id)).toEqual(closed);
+  });
+
+  it.skipIf(process.platform === 'win32' || !existsSync('/bin/bash'))('keeps queued targets separate and never submits human shell drafts', async () => {
+    const repoPath = initTempGitRepo();
+    const dataDir = makeTempDir('24h-bash-');
+    const daemon = await startDaemonServer({ dataDir, port: 0, dbPath: ':memory:', enablePatrolScheduler: false });
+    handles.push(daemon);
+    const ws = daemon.store.createWorkspace({ name: 'Dispatch', repoPath, draftWaitMs: 25, worktreeEnabled: true,
+      panes: [{ name: 'Dev', role: 'dev', command: '/bin/bash', args: ['--noprofile', '--norc', '-i'], adapterId: 'shell', permissionScope: 'workspace-write', order: 0, persistent: true, autoRestart: false }] });
+    const [pane] = ws.panes;
+    const { ptyManager: manager, orchestrator, store } = daemon;
+    const send = (taskId: string, text: string, waitForIdle = false) => orchestrator.sendToPane(ws.id, pane.id, { taskId, text, waitForIdle, kind: 'assign', queueIfStopped: true });
+    const tasks = ['A', 'B'].map((title) => store.createTask(ws.id, { title })!);
+    const [a, b] = tasks;
+    for (const task of tasks) await send(task.id, 'pwd -P > ' + join(dataDir, task.id) + '; echo "$TWENTYFOUR_TASK_ID" >> ' + join(dataDir, task.id));
+    expect(manager.getPaneState(pane).activeTaskId).toBeUndefined();
+    manager.setActiveTask(pane.id, b.id, { branchName: store.getTask(b.id)!.branchName! });
+    const env = manager.buildPaneEnvForTest(pane);
+    expect(env[HOOK_ENV_VARS.TASK_ID]).toBe(b.id);
+    expect(env[HOOK_ENV_VARS.BRANCH_NAME]).toBe(store.getTask(b.id)!.branchName);
+    const started = manager.startPane(ws.id, pane.id);
+    expect(started.cwd).toBe(store.getTask(a.id)!.worktreePath);
+    for (const task of tasks) {
+      const path = join(dataDir, task.id);
+      await waitFor(() => existsSync(path) && readFileSync(path, 'utf8').includes(task.id), Boolean);
+      expect(readFileSync(path, 'utf8').trim()).toBe(realpathSync(store.getTask(task.id)!.worktreePath!) + '\n' + task.id);
+    }
+    manager.reportStatus(ws.id, pane.id, 'working', 'manual');
+    const waiting = await send(a.id, 'pwd', true);
+    expect(waiting.deliveryStatus).toBe('waiting_idle');
+    expect(manager.getPaneState(pane).activeTaskId).toBe(b.id);
+    git(store.getTask(a.id)!.worktreePath!, ['switch', '-c', 'unexpected']);
+    manager.reportStatus(ws.id, pane.id, 'idle', 'manual');
+    await waitFor(() => store.getHandoff(waiting.id)?.deliveryStatus, (s) => s === 'failed');
+    expect(manager.getPaneState(pane).activeTaskId).toBe(b.id);
+    git(store.getTask(a.id)!.worktreePath!, ['switch', store.getTask(a.id)!.branchName!]);
+    const marker = join(dataDir, 'forbidden');
+    const restored = 'echo restored >> ' + marker + ' \x15\x19';
+    for (const input of [restored, 'echo DRAFT\x15\x18\x15', 'cd -', '\x1b[A', '\x1bOB', '\x1b[200~cd -\x1b[201~', '\x1b[200~cd -\n\x1b[201~', '\x1b[200~cd -\r\n\x1b[201~']) {
+      for (const ch of input) manager.writeInput(pane.id, ch);
+      await new Promise((resolve) => setTimeout(resolve, 45));
+      for (const task of [a, b]) expect((await send(task.id, 'touch ' + marker)).deliveryStatus).toBe('failed');
+      manager.interruptPane(ws.id, pane.id);
+    }
+    manager.writeInput(pane.id, 'cd /\r');
+    for (const task of tasks) {
+      const output = join(dataDir, 'real-' + task.id);
+      await send(task.id, '{ pwd -P; git branch --show-current; } > ' + output);
+      const actual = await waitFor(() => existsSync(output) ? readFileSync(output, 'utf8').trim() : '', s => s.includes('\n'));
+      const { worktreePath, branchName } = store.getTask(task.id)!;
+      expect(actual).toBe(realpathSync(worktreePath!) + '\n' + branchName);
+    }
+    expect(existsSync(marker)).toBe(false);
+    manager.reportStatus(ws.id, pane.id, 'exited', 'manual');
+    expect(manager.startPane(ws.id, pane.id).pid).toBe(started.pid);
   });
 
   it('aligns an already-running Dev shell PTY cwd via cd when sendPaneMessage includes taskId', async () => {
@@ -375,6 +499,7 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
 
     const updatedTask = daemon.store.getTask(task.id)!;
     expect(updatedTask.worktreePath).toBeTruthy();
+    await waitFor(() => daemon.ptyManager.getPaneState(devPane), (state) => state.activeTaskId === task.id);
     expect(daemon.ptyManager.getPaneState(devPane).activeTaskId).toBe(task.id);
     expect(resolve(daemon.ptyManager.getPaneState(devPane).cwd)).toBe(
       resolve(updatedTask.worktreePath!),
@@ -766,6 +891,7 @@ describe('Wave 1 Review & Escalation honesty + no-Advisor self-loop elimination'
     const devPane = ws.panes.find((p) => p.role === 'dev')!;
     const advisorPane = ws.panes.find((p) => p.role === 'advisor')!;
     const task = daemon.store.createTask(ws.id, { title: 'Ask advisor early' })!;
+    daemon.store.updateTask(ws.id, task.id, { reviewedSha: git(repoDir, ['rev-parse', 'HEAD']) });
 
     const res = await fetch(`${daemon.url}${API_ROUTES.taskHandoff(ws.id, task.id)}`, {
       method: 'POST',
@@ -780,6 +906,7 @@ describe('Wave 1 Review & Escalation honesty + no-Advisor self-loop elimination'
     expect(res.status).toBe(200);
     const data = (await res.json()) as CreateHandoffResponse;
     expect(data.escalated).toBe(true);
+    expect(daemon.store.getTask(task.id)?.reviewedSha).toBeUndefined();
     expect(data.handoff.toPaneId).toBe(advisorPane.id);
     expect(data.handoff.message.toLowerCase()).not.toContain('exceeded max review rounds');
 
@@ -856,6 +983,7 @@ describe('Wave 1 Review & Escalation honesty + no-Advisor self-loop elimination'
       kind: 'review_feedback',
       message: 'Round 1 feedback',
     });
+    daemon.store.updateTask(ws.id, task2.id, { reviewedSha: git(repoDir, ['rev-parse', 'HEAD']) });
     const r2 = await daemon.orchestrator.handoffTask(ws.id, task2.id, {
       fromPaneId: reviewPane.id,
       toPaneId: devPane.id,
@@ -863,6 +991,7 @@ describe('Wave 1 Review & Escalation honesty + no-Advisor self-loop elimination'
       message: 'Round 2 feedback hitting cap',
     });
     expect(r2.escalated).toBe(true);
+    expect(r2.task.reviewedSha).toBeUndefined();
     expect(r2.handoff.escalatedToAdvisor).toBe(true);
     expect(r2.handoff.deliveryStatus).toBe('failed');
     expect(r2.handoff.deliveryError?.toLowerCase()).toContain('no advisor');

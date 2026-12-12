@@ -13,6 +13,7 @@ import {
 import { PaneResizeArbitrator } from '../src/paneResizeArbitrator.js';
 import { startDaemonServer, type DaemonServerHandle } from '../src/server.js';
 import { TerminalMirror } from '../src/terminalMirror.js';
+import { ScrollbackBuffer } from '../src/pty/scrollback.js';
 import {
   DEFAULT_TERMINAL_DISPLAY_FACTS,
   TerminalQueryParser,
@@ -156,6 +157,41 @@ describe('Task #102: Offscreen pre-fit arbitration, TerminalMirror cache & serve
         '\x1b[6;19;9t' +
         '\x1b[4;570;900t',
     );
+  });
+
+  it('bounds retained UTF-8 bytes without splitting the final characters', () => {
+    const log = new ScrollbackBuffer(100, 11);
+    for (let i = 0; i < 300; i++) log.append('中文\u{1f30d}');
+    expect(log.getRaw()).toBe('中文\u{1f30d}');
+    log.append('\nOK');
+    expect(log.getRaw()).toBe('OK');
+  });
+
+  it('keeps the exact tail across repeated progress updates, readbacks and a final newline', () => {
+    const log = new ScrollbackBuffer(10, 4096);
+    log.append('中文'.repeat(2000));
+    for (let i = 1; i <= 600; i++) {
+      log.append('x\r');
+      if (i % 50 === 0) {
+        const expected = '中文'.repeat(2000).slice(-Math.floor((4096 - 2 * i) / 3)) + 'x\r'.repeat(i);
+        expect(log.getRaw()).toBe(expected);
+        expect(log.byteLength).toBe(Buffer.byteLength(expected));
+      }
+    }
+    log.append('\n');
+    expect(log.getRaw().endsWith('x\r\n')).toBe(true);
+  });
+
+  it.each([1006, 1016])('restores mouse encoding %i through hibernation and respects reset', async (encoding) => {
+    const mirror = new TerminalMirror('mouse', 80, 24, 0);
+    const mode = '\x1b[?' + encoding;
+    try {
+      mirror.write('\x1b[?1003h' + mode + 'h', 1);
+      expect((await mirror.snapshot(1))?.data).toContain(mode + 'h');
+      mirror.hibernate();
+      mirror.write(mode + 'l', 2);
+      expect((await mirror.snapshot(2))?.data).not.toContain(mode + 'h');
+    } finally { mirror.dispose(); }
   });
 
   it('caches TerminalMirror snapshots across repeated/concurrent requests and invalidates on write/resize', async () => {

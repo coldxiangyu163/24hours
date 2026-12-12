@@ -184,6 +184,9 @@ export interface AutomatedSendOptions {
   paneId: string;
   handoffId: string;
   taskId?: string;
+  taskContext?: { worktreePath?: string; branchName?: string; align: boolean; shellText: string };
+  onWriteStart?: (deferred: boolean) => void;
+  onWriteFinished?: () => void;
   text: string;
   submit?: boolean;
   respectDraftShield?: boolean;
@@ -821,4 +824,40 @@ export function computePromptSubmitDelayMs({
     delayMs += (lineBreaks - 1) * 4;
   }
   return Math.min(maxDelayMs, delayMs);
+}
+
+/** Tracks unfinished interactive shell input independently of the time-based draft shield. */
+export class ShellDraft {
+  private escape = '';
+  private paste = false;
+  private left = 0;
+  private right = 0;
+
+  get active(): boolean { return this.left > 0 || this.right > 0 || this.paste || Boolean(this.escape); }
+
+  feed(data: string): void {
+    for (const ch of data) {
+      // Readline can split Ctrl+X Ctrl+U (undo) across writes. The second key is not a standalone clear.
+      if (this.escape || ch === '\x1b' || (ch === '\x18' && !this.paste)) {
+        this.escape += ch;
+        if (this.escape.length === 1 || this.escape === '\x1b[' || this.escape === '\x1bO' ||
+            (this.escape.startsWith('\x1b[') && this.escape.length < 48 && !/[@-~]/.test(ch))) continue;
+        if (this.escape === BRACKETED_PASTE.START) this.paste = true;
+        else if (this.escape === BRACKETED_PASTE.END) this.paste = false;
+        else if (this.escape[0] === '\x18' || /^\x1b(?:(?:\[[\d;]*|O)[AB]|[._])$/.test(this.escape)) this.left = Infinity;
+        else if (this.escape === '\x1b[D' && this.left) { this.left--; this.right++; }
+        else if (this.escape === '\x1b[C' && this.right) { this.right--; this.left++; }
+        this.escape = '';
+      } else if (this.paste) this.left++;
+      else if (ch === '\r' || ch === '\n' || ch === '\x03') this.left = this.right = 0;
+      else if (ch === '\x15') this.left = 0;
+      else if (ch === '\x04') this.right = Math.max(0, this.right - 1);
+      else if (ch === '\x7f' || ch === '\b') this.left = Math.max(0, this.left - 1);
+      else if (ch === '\x01') { this.right += this.left; this.left = 0; }
+      else if (ch === '\x05') { this.left += this.right; this.right = 0; }
+      // Completion, history, search, yank and undo can restore text of unknown length.
+      else if ('\t\x10\x0e\x12\x13\x19\x1f'.includes(ch)) this.left = Infinity;
+      else if (ch >= ' ') this.left++;
+    }
+  }
 }

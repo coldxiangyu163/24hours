@@ -579,7 +579,7 @@ it('discards a pending replay tail after unmounting', () => {
   expect(write).toHaveBeenCalledTimes(2);
 });
 
-it('flushes a pending replay tail without resizing when hidden mid-replay', () => {
+it.each(['before', 'after'] as const)('flushes the replay tail when hidden %s the parser finishes, before the next frame', (when) => {
   const view = mountTerminal();
   view.settle();
   let finishReplay: (() => void) | undefined;
@@ -591,9 +591,10 @@ it('flushes a pending replay tail without resizing when hidden mid-replay', () =
   view.receive('queued live output', 11, false);
   expect(write).toHaveBeenCalledTimes(2);
 
+  if (when === 'after') act(() => finishReplay?.());
   view.render({ isPaneVisible: false });
   expect(view.unsubscribe).not.toHaveBeenCalled();
-  act(() => finishReplay?.());
+  if (when === 'before') act(() => finishReplay?.());
   expect(view.frames.size).toBe(0);
   expect(view.sendResize).toHaveBeenCalledTimes(1);
   expect(write).toHaveBeenCalledTimes(3);

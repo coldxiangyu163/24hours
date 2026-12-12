@@ -128,6 +128,12 @@ export async function runCli(
       return 0;
     }
 
+    if (options['dry-run'] && command !== 'update' && command !== 'install-bin' &&
+        !(command === 'skill' && rest[0] === 'install') &&
+        !(command === 'patrols' && rest[0] === 'run')) {
+      throw new CliUsageError('--dry-run is only supported by update, install-bin, skill install and patrols run.');
+    }
+
     const offlineCtx: OfflineCommandContext = {
       env,
       cwd,

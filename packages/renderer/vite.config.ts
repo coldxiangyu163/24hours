@@ -35,11 +35,6 @@ export default defineConfig({
               test: /[\\/]packages[\\/]renderer[\\/]src[\\/]i18n[\\/]/,
               priority: 12,
             },
-            {
-              name: 'feature-board',
-              test: /[\\/]packages[\\/]renderer[\\/]src[\\/]components[\\/]board[\\/]/,
-              priority: 10,
-            },
           ],
         },
       },

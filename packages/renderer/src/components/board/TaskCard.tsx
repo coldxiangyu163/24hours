@@ -315,7 +315,7 @@ function normalizeVerdictSha(headSha?: string): string | undefined {
 export interface SummarizeVerdictsOptions {
   taskStatus?: Task['status'];
   activeReviewRequestRound?: number;
-  verifiedSha?: string;
+  currentHeadSha?: string;
 }
 
 export function summarizeLatestRoundVerdicts(
@@ -329,8 +329,10 @@ export function summarizeLatestRoundVerdicts(
   tooltip: string;
   toneClass: string;
 } {
-  const latestRound = verdicts.reduce((max, v) => Math.max(max, v.round), 0);
-  const sameRound = verdicts.filter((v) => v.round === latestRound);
+  const currentHead = normalizeVerdictSha(options?.currentHeadSha);
+  const currentVotes = currentHead ? verdicts.filter((v) => normalizeVerdictSha(v.headSha) === currentHead) : verdicts;
+  const latestRound = currentVotes.reduce((max, v) => Math.max(max, v.round), 0);
+  const sameRound = currentVotes.filter((v) => v.round === latestRound);
 
   // Pick the headSha whose first appearance in this round is latest so a late verdict
   // arriving for an older SHA cannot regress activeSha back and combine stale approvals.
@@ -362,11 +364,7 @@ export function summarizeLatestRoundVerdicts(
 
   const requestedRound = options?.activeReviewRequestRound ?? 0;
   const hasNewerReviewRound = requestedRound > latestRound;
-  const currentVerifiedSha = normalizeVerdictSha(options?.verifiedSha);
-  const hasNewerVerifiedSha = Boolean(
-    currentVerifiedSha && activeSha && currentVerifiedSha !== activeSha,
-  );
-  if (options?.taskStatus === 'review' && (hasNewerReviewRound || hasNewerVerifiedSha)) {
+  if ((options?.taskStatus === 'review' && hasNewerReviewRound) || (currentHead && !currentVotes.length)) {
     const displayRound = hasNewerReviewRound ? requestedRound : latestRound;
     const expectedSeats = isMultiReview ? reviewPanes.length : 1;
     const tooltipLines = reviewPanes.map(
@@ -532,11 +530,12 @@ export const TaskCard = memo(function TaskCard({
   const trimmedConclusion = task.conclusion?.trim() || '';
   const trimmedDescription = task.description?.trim() || '';
   const hasVerdicts = Boolean(task.reviewVerdicts && task.reviewVerdicts.length > 0);
+  const currentHeadSha = externalPr?.headSha ?? task.currentHeadSha ?? task.lastReviewVerdict?.headSha ?? task.reviewedSha;
   const verdictSummary = hasVerdicts
     ? summarizeLatestRoundVerdicts(task.reviewVerdicts!, panes, t, reviewMode, {
         taskStatus: task.status,
         activeReviewRequestRound,
-        verifiedSha: task.verifiedSha,
+        currentHeadSha,
       })
     : null;
 
@@ -647,6 +646,8 @@ export const TaskCard = memo(function TaskCard({
     try {
       const res = await apiClient.mergeTask(workspaceId, task.id, {
         expectedHeadSha: preview.headSha,
+        expectedTargetBranch: preview.targetBranch,
+        expectedTargetSha: preview.targetSha,
         strategy: preview.pendingFinalizationStrategy,
         confirmHumanApproval: true,
         cleanupWorktree: true,
@@ -673,8 +674,9 @@ export const TaskCard = memo(function TaskCard({
   const showVerdictChip =
     !escalated && Boolean(verdictSummary) && (isReview || isReady || task.reviewRound > 0);
   const showReviewRoundFallback = !escalated && !showVerdictChip && task.reviewRound > 0;
-  const verifyFailed = Boolean(task.lastVerifyResult && !task.lastVerifyResult.passed);
-  const showVerifiedIcon = !verifyFailed && Boolean(task.verifiedSha);
+  const verifyFailed = Boolean(task.lastVerifyResult && !task.lastVerifyResult.passed &&
+    (!currentHeadSha || task.lastVerifyResult.headSha === currentHeadSha));
+  const showVerifiedIcon = !verifyFailed && Boolean(task.verifiedSha && (!currentHeadSha || task.verifiedSha === currentHeadSha));
 
   const hasReviewOrVerdictChips = escalated || showVerdictChip || showReviewRoundFallback;
   const attachmentCount = task.attachments?.length ?? 0;
@@ -727,7 +729,7 @@ export const TaskCard = memo(function TaskCard({
     liveRuntimes.length > 0 ||
     hasReviewOrVerdictChips ||
     verifyFailed ||
-    showVerifiedIcon ||
+    Boolean(task.verifiedSha) ||
     visibleLabels.length > 0;
   const inlineAttachmentsInFooter = hasAttachments && !hasPrimarySignals && showActionFooter;
   const showSignalRow = hasPrimarySignals || (hasAttachments && !inlineAttachmentsInFooter);
@@ -962,6 +964,11 @@ export const TaskCard = memo(function TaskCard({
                 </span>
               )}
 
+          {task.verifiedSha && !showVerifiedIcon && (
+            <span className="text-xs text-[var(--text-muted)]" title={t('board.card.pastVerify', { sha: task.verifiedSha })}>
+              {t('board.card.pastVerify', { sha: shortSha(task.verifiedSha) })}
+            </span>
+          )}
               {showVerifiedIcon && (
                 <span
                   title={t('board.card.verifiedAtTitle', { sha: shortSha(task.verifiedSha) })}
