@@ -16,6 +16,8 @@ export const BOARD_EN = {
   'board.filter.activeAssigneeChip': 'Assignee: {value}',
   'board.filter.activeSearchChip': 'Query: “{value}”',
   'board.filter.results': '{active} on the board · {done} done or archived',
+  'board.filter.boardOnly': '{active} on the board · History not searched',
+  'board.filter.searchHistory': 'Search history',
   'board.filter.noMatches': 'No matching tasks',
   'board.filter.showDone': 'Show done or archived matches',
   'board.filter.all': 'All',

@@ -47,11 +47,13 @@ import {
 } from '../../utils/format';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { hasExternalBlockingModal } from '../common/overlayStack';
+import { placePopup } from '../common/placePopup';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import {
   BOARD_SOURCE_OPTIONS,
   ARCHIVE_PAGE_SIZE,
   BoardArchiveView,
+  matchesArchiveSearch,
   matchesBoardSourceFilter,
   type ArchiveStatusFilter,
 } from './BoardArchiveView';
@@ -114,8 +116,6 @@ const PRIORITY_FILTER_OPTIONS: Array<{
   { id: 'medium', labelKey: 'board.filter.medium' },
   { id: 'low', labelKey: 'board.filter.low' },
 ];
-
-type BoardViewMode = 'board' | 'archive';
 
 const TASK_SCOPES = ['development', 'external', 'all'] as const;
 type TaskScope = (typeof TASK_SCOPES)[number];
@@ -319,9 +319,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     pendingArchiveFocusRef.current = false;
     setTaskActionDialog(null);
     setAckingPatrols(false);
-    setViewMode('board');
-    setHistoryFailed(false);
-    setHistoryWindow(ARCHIVE_PAGE_SIZE);
+    setArchiveWorkspaceId(null);
     setTaskScope('development');
     setArchiveStatusFilter('all');
     setFilterOpen(false);
@@ -335,7 +333,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     };
   }, [boardSession]);
 
-  const [viewMode, setViewMode] = useState<BoardViewMode>('board');
+  const [archiveWorkspaceId, setArchiveWorkspaceId] = useState<string | null>(null);
+  const viewMode = boardWorkspaceId && archiveWorkspaceId === boardWorkspaceId ? 'archive' : 'board';
   const [taskScope, setTaskScope] = useState<TaskScope>('development');
   const [archiveStatusFilter, setArchiveStatusFilter] = useState<ArchiveStatusFilter>('all');
   const [filterOpen, setFilterOpen] = useState(false);
@@ -356,13 +355,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
   const selectedTask = tasks.find((item) => item.id === selectedTaskId && item.workspaceId === boardWorkspaceId);
   const history = useAppStore(s => boardWorkspaceId ? s.workspaceSummaries[boardWorkspaceId]?.taskHistory : undefined);
-  const [historyWindow, setHistoryWindow] = useState(ARCHIVE_PAGE_SIZE);
-  const [historyFailed, setHistoryFailed] = useState(false);
-  const pendingHistory = useMemo(() => {
-    if (!history?.length) return [];
-    const loaded = new Set(tasks.map(t => t.id));
-    return history.filter(t => !loaded.has(t.id) && (taskScope === 'all' || t.external === (taskScope === 'external')));
-  }, [tasks, history, taskScope]);
   const target = !selectedTask && selectedTaskId && history?.some(h => h.id === selectedTaskId) ? selectedTaskId : null;
   const selectedScope = selectedTask ? (isExternalPrTask(selectedTask) ? 'external' : 'development') : undefined;
   const selectedInArchive = selectedTask?.archived || selectedTask?.status === 'done';
@@ -370,14 +362,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     if (!selectedScope) return;
     setTaskScope((current) => current === 'all' ? current : selectedScope);
     if (selectedScope !== 'external') return;
-    setViewMode(selectedInArchive ? 'archive' : 'board');
+    setArchiveWorkspaceId(selectedInArchive ? boardWorkspaceId : null);
     setSearch('');
     setPriorityFilter('all');
     setAssigneeFilter('all');
     setSourceFilter('all');
     setStatusFilter('all');
     setArchiveStatusFilter('all');
-  }, [selectedTask?.id, selectedScope, selectedInArchive]);
+  }, [selectedTask?.id, selectedScope, selectedInArchive, boardWorkspaceId]);
 
   const { scopedTasks, openExternalPrCount } = useMemo(() => {
     const visible: Task[] = taskScope === 'all' ? tasks : [];
@@ -390,17 +382,81 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     return { scopedTasks: visible, openExternalPrCount: count };
   }, [tasks, taskScope]);
 
-  const filteringHistory = Boolean(search.trim()) || [priorityFilter, assigneeFilter, sourceFilter, statusFilter, archiveStatusFilter].some(f => f !== 'all');
-  const loadedHistory = useMemo(() => scopedTasks.filter(t => t.archived || t.status === 'done').length, [scopedTasks]);
-  const fetchHistory = viewMode === 'archive' && pendingHistory.length > 0 && (filteringHistory || loadedHistory < historyWindow);
+  const workspacePanesSorted = useMemo(
+    () => (activeWorkspace ? [...activeWorkspace.panes].sort((a, b) => a.order - b.order) : []),
+    [activeWorkspace],
+  );
+  const effectiveAssigneeFilter =
+    assigneeFilter === 'all' ||
+    assigneeFilter === 'unassigned' ||
+    workspacePanesSorted.some((pane) => pane.id === assigneeFilter)
+      ? assigneeFilter
+      : 'all';
+  const filterKey = [
+    boardWorkspaceId, viewMode, taskScope, archiveStatusFilter, statusFilter,
+    search, sourceFilter, priorityFilter, effectiveAssigneeFilter,
+  ].join('\0');
+  const [previousFilterKey, setPreviousFilterKey] = useState(filterKey);
+  const [historyWindow, setHistoryWindow] = useState(ARCHIVE_PAGE_SIZE);
+  const [failedRequest, setFailedRequest] = useState<string | null>(null);
+  if (previousFilterKey !== filterKey) {
+    setPreviousFilterKey(filterKey);
+    setHistoryWindow(ARCHIVE_PAGE_SIZE);
+    setFailedRequest(null);
+  }
+
+  const archiveSegment = viewMode === 'archive' ? archiveStatusFilter : 'all';
+  const openStatus = statusFilter !== 'all' && statusFilter !== 'done';
+  const needsDetails = Boolean(search.trim()) || openStatus || priorityFilter !== 'all' ||
+    effectiveAssigneeFilter !== 'all' || sourceFilter !== 'all';
+  const { historyCounts, unsearched, pageIds, readyLimit } = useMemo(() => {
+    const historyCounts = { all: 0, done: 0, archived: 0 };
+    for (const task of scopedTasks) {
+      if (task.archived) historyCounts.archived++;
+      else if (task.status === 'done') historyCounts.done++;
+    }
+    const pageIds: string[] = [];
+    let unsearched = false;
+    let readyLimit = historyWindow;
+    if (history?.length) {
+      const loaded = new Map<string, Task>();
+      for (const task of tasks) loaded.set(task.id, task);
+      let rank = 0;
+      // Count positions before dropping cached IDs. A bound task may be far beyond this page.
+      for (const entry of history) {
+        const task = loaded.get(entry.id);
+        if (task && !task.archived && task.status !== 'done') continue;
+        const external = task ? isExternalPrTask(task) : entry.external;
+        if (taskScope !== 'all' && external !== (taskScope === 'external')) continue;
+        const archived = task ? Boolean(task.archived) : entry.archived;
+        const segment = archived ? 'archived' : 'done';
+        if (!task) historyCounts[segment]++;
+        if (archiveSegment !== 'all' && archiveSegment !== segment) continue;
+        if (openStatus && !archived) continue;
+        if (!task) {
+          unsearched = true;
+          if (viewMode === 'archive' && (needsDetails || rank < historyWindow)) {
+            if (!pageIds.length) readyLimit = needsDetails ? 0 : rank;
+            if (pageIds.length < ARCHIVE_PAGE_SIZE) pageIds.push(entry.id);
+          }
+        }
+        rank++;
+      }
+    }
+    historyCounts.all = historyCounts.done + historyCounts.archived;
+    return { historyCounts, unsearched, pageIds, readyLimit };
+  }, [history, tasks, scopedTasks, taskScope, archiveSegment, openStatus, viewMode, needsDetails, historyWindow]);
+
+  const requestKey = target ?? pageIds[0];
+  const historyFailed = failedRequest === requestKey;
   useEffect(() => {
-    if (!boardWorkspaceId || historyFailed || (!target && !fetchHistory)) return;
+    if (!boardWorkspaceId || historyFailed || !requestKey) return;
     const controller = new AbortController();
-    const ids = target ? [target] : pendingHistory.slice(0, ARCHIVE_PAGE_SIZE).map(t => t.id);
+    const ids = target ? [target] : pageIds;
     void apiClient.getHistoryTasks(boardWorkspaceId, ids, controller.signal).then(page => {
       if (!boardSession.active || controller.signal.aborted) return;
       useAppStore.setState(state => {
-        if (state.activeWorkspace?.id !== boardWorkspaceId) return state;
+        if (state.activeWorkspaceId !== boardWorkspaceId || state.activeWorkspace?.id !== boardWorkspaceId) return state;
         const summary = state.workspaceSummaries[boardWorkspaceId];
         if (summary?.taskHistory !== history) return state;
         const known = new Set(state.tasks.map(t => t.id));
@@ -414,9 +470,9 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           } } } : {}),
         };
       });
-    }).catch(() => { if (!controller.signal.aborted) setHistoryFailed(true); });
+    }).catch(() => { if (!controller.signal.aborted) setFailedRequest(requestKey); });
     return () => controller.abort();
-  }, [boardSession, boardWorkspaceId, target, history, historyFailed, fetchHistory, pendingHistory]);
+  }, [boardSession, boardWorkspaceId, target, history, historyFailed, requestKey, pageIds]);
 
   useLayoutEffect(() => {
     if (!boardFilterPreset || !boardWorkspaceId) return;
@@ -428,11 +484,11 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     const presetStatus = boardFilterPreset.status ?? 'all';
     setStatusFilter(presetStatus);
     if (presetStatus === 'done') {
-      setViewMode('archive');
+      setArchiveWorkspaceId(boardWorkspaceId);
       setArchiveStatusFilter('done');
       setFilterOpen(false);
     } else {
-      setViewMode('board');
+      setArchiveWorkspaceId(null);
       setArchiveStatusFilter('all');
     }
     if (boardFilterPreset.source === 'patrol') {
@@ -455,6 +511,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const archiveSearchInputRef = useRef<HTMLInputElement>(null);
   const filterPopoverRef = useRef<HTMLDivElement>(null);
+  const filterPanelRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const filterTriggerRef = useRef<HTMLButtonElement>(null);
   const boardTabRef = useRef<HTMLButtonElement>(null);
   const archiveTabRef = useRef<HTMLButtonElement>(null);
@@ -507,21 +565,57 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [newTaskModalOpen, selectedTaskId, visibleTaskActionDialog, viewMode]);
 
-  // Leave the selected filters applied when focus moves back to the board.
-  useEffect(() => {
-    if (!filterOpen) return;
-    const onDocMouseDown = (e: MouseEvent) => {
-      if (filterPopoverRef.current && !filterPopoverRef.current.contains(e.target as Node)) {
+  useLayoutEffect(() => {
+    const trigger = filterTriggerRef.current;
+    const panel = filterPanelRef.current;
+    const toolbar = toolbarRef.current;
+    if (!filterOpen || !trigger || !panel || !toolbar) return;
+    const position = () => {
+      if (!placePopup(trigger, panel, { minWidth: Math.min(320, toolbar.clientWidth - 16), maxHeight: 512 })) {
         setFilterOpen(false);
       }
     };
-    const onFocusIn = (e: FocusEvent) => {
-      if (!filterPopoverRef.current?.contains(e.target as Node)) setFilterOpen(false);
+    position();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(position) : undefined;
+    observer?.observe(toolbar);
+    observer?.observe(trigger);
+    window.addEventListener('resize', position);
+    window.visualViewport?.addEventListener('resize', position);
+    window.visualViewport?.addEventListener('scroll', position);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', position);
+      window.visualViewport?.removeEventListener('resize', position);
+      window.visualViewport?.removeEventListener('scroll', position);
     };
-    document.addEventListener('mousedown', onDocMouseDown);
+  }, [filterOpen]);
+
+  // Leave the selected filters applied when focus moves back to the board.
+  useEffect(() => {
+    if (!filterOpen) return;
+    // Closing moves the results into the toolbar. Wait for the click target to be
+    // settled before that reflow, including when mousedown focuses an outside button.
+    let mouseDown = false;
+    const startPress = () => { mouseDown = true; };
+    const endPress = () => { mouseDown = false; };
+    const dismissOutside = (event: Event) => {
+      if (!filterPopoverRef.current?.contains(event.target as Node)) setFilterOpen(false);
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      if (!mouseDown) dismissOutside(event);
+    };
+    document.addEventListener('mousedown', startPress, true);
+    document.addEventListener('mouseup', endPress, true);
+    window.addEventListener('blur', endPress);
+    document.addEventListener('click', dismissOutside, true);
+    document.addEventListener('dragstart', dismissOutside, true);
     document.addEventListener('focusin', onFocusIn);
     return () => {
-      document.removeEventListener('mousedown', onDocMouseDown);
+      document.removeEventListener('mousedown', startPress, true);
+      document.removeEventListener('mouseup', endPress, true);
+      window.removeEventListener('blur', endPress);
+      document.removeEventListener('click', dismissOutside, true);
+      document.removeEventListener('dragstart', dismissOutside, true);
       document.removeEventListener('focusin', onFocusIn);
     };
   }, [filterOpen]);
@@ -557,17 +651,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     () => computeMorningBriefingStats(scopedTasks, orderedPanes),
     [scopedTasks, orderedPanes],
   );
-  const workspacePanesSorted = useMemo(
-    () => (activeWorkspace ? [...activeWorkspace.panes].sort((a, b) => a.order - b.order) : []),
-    [activeWorkspace],
-  );
-  const effectiveAssigneeFilter =
-    assigneeFilter === 'all' ||
-    assigneeFilter === 'unassigned' ||
-    workspacePanesSorted.some((pane) => pane.id === assigneeFilter)
-      ? assigneeFilter
-      : 'all';
-
   const query = deferredSearch.trim().toLowerCase();
   const hasActiveFilter =
     Boolean(search.trim()) ||
@@ -576,32 +659,16 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     sourceFilter !== 'all' ||
     statusFilter !== 'all';
 
-  const indexedTasks = useMemo(
-    () =>
-      scopedTasks.map((task) => {
-        const seqToken = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
-        return {
-          task,
-          updatedMs: Date.parse(task.updatedAt) || 0,
-          haystack:
-            `${task.id} ${seqToken} ${task.title} ${task.conclusion ?? ''} ${task.mergedSha ?? ''} ${task.reviewedSha ?? ''} ${task.description} ${task.labels.join(' ')} ${task.branchName ?? ''}`.toLowerCase(),
-        };
-      }),
-    [scopedTasks],
-  );
-
   const {
     totalActiveCount,
-    totalArchiveCount,
-    activeLaneTasks,
-    allDoneAndArchivedTasks,
+    activeMatches,
+    matchedHistory,
     activeColumnTasksByStatus,
     activeTaskIdsInWorkspace,
   } = useMemo(() => {
     let activeCount = 0;
-    let archiveCount = 0;
-    const activeMatched: Task[] = [];
-    const doneMatched: Task[] = [];
+    let activeMatches = 0;
+    const matchedHistory: Task[] = [];
     const activeIds = new Set<string>();
     const byCol: Record<Exclude<TaskStatus, 'done'>, Array<{ task: Task; updatedMs: number }>> = {
       inbox: [],
@@ -610,16 +677,18 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       ready: [],
     };
 
-    for (const entry of indexedTasks) {
-      const task = entry.task;
+    for (const task of scopedTasks) {
       const isHistory = task.status === 'done' || Boolean(task.archived);
       if (isHistory) {
-        archiveCount += 1;
+        if (unsearched && (viewMode === 'board' || needsDetails)) continue;
+        if (viewMode === 'board' && !hasActiveFilter) continue;
+        if (archiveSegment !== 'all' && Boolean(task.archived) !== (archiveSegment === 'archived')) continue;
       } else {
         activeCount += 1;
         if (task.workspaceId === boardWorkspaceId) {
           activeIds.add(task.id);
         }
+        if (viewMode === 'archive') continue;
       }
 
       if (priorityFilter !== 'all' && task.priority !== priorityFilter) continue;
@@ -633,15 +702,15 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       }
       if (!matchesBoardSourceFilter(task.source, sourceFilter)) continue;
       if (statusFilter !== 'all' && task.status !== statusFilter) continue;
-      if (query && !entry.haystack.includes(query)) continue;
+      if (query && !matchesArchiveSearch(task, query)) continue;
 
       if (isHistory) {
-        doneMatched.push(task);
+        matchedHistory.push(task);
       } else {
-        activeMatched.push(task);
+        activeMatches++;
         byCol[task.status as Exclude<TaskStatus, 'done'>].push({
           task,
-          updatedMs: entry.updatedMs,
+          updatedMs: Date.parse(task.updatedAt) || 0,
         });
       }
     }
@@ -655,14 +724,18 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
     return {
       totalActiveCount: activeCount,
-      totalArchiveCount: archiveCount,
-      activeLaneTasks: activeMatched,
-      allDoneAndArchivedTasks: doneMatched,
+      activeMatches,
+      matchedHistory,
       activeColumnTasksByStatus: sortedByCol,
       activeTaskIdsInWorkspace: activeIds,
     };
   }, [
-    indexedTasks,
+    scopedTasks,
+    viewMode,
+    hasActiveFilter,
+    needsDetails,
+    unsearched,
+    archiveSegment,
     boardWorkspaceId,
     priorityFilter,
     effectiveAssigneeFilter,
@@ -790,7 +863,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   };
 
   const switchToBoardView = () => {
-    setViewMode('board');
+    setArchiveWorkspaceId(null);
     if (statusFilter === 'done') {
       setStatusFilter('all');
     }
@@ -804,11 +877,33 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     if (options?.focusSearch) {
       pendingArchiveFocusRef.current = true;
     }
-    setViewMode('archive');
+    setArchiveWorkspaceId(boardWorkspaceId);
     if (nextArchiveStatus !== undefined) {
       setArchiveStatusFilter(nextArchiveStatus);
     }
   };
+
+  const filterResults = viewMode === 'board' && hasActiveFilter && (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[0.6875rem] text-[var(--text-secondary)]">
+      <span role="status" data-testid="board-filter-results" className="tabular-nums">
+        {unsearched
+          ? t('board.filter.boardOnly', { active: activeMatches })
+          : activeMatches || matchedHistory.length
+            ? t('board.filter.results', { active: activeMatches, done: matchedHistory.length })
+            : t('board.filter.noMatches')}
+      </span>
+      {(unsearched || matchedHistory.length > 0) && (
+        <button
+          type="button"
+          data-testid="board-show-done-matches"
+          className="focus-ring min-h-6 cursor-pointer rounded-sm font-medium text-[var(--accent-fg)] hover:underline"
+          onClick={() => switchToArchiveView('all', { focusSearch: true })}
+        >
+          {t(unsearched ? 'board.filter.searchHistory' : 'board.filter.showDone')}
+        </button>
+      )}
+    </div>
+  );
 
   // Avoid double red banners & conflicting counts: hide toolbar escalated chip while unread
   // escalation banner is visible; keep it quietly as fallback once all escalation alerts are acked.
@@ -934,6 +1029,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       className="@container flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-x-hidden bg-[var(--bg-app)]"
     >
       <div
+        ref={toolbarRef}
         data-testid="board-toolbar"
         className="relative flex w-full min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 overflow-x-clip border-b border-[var(--border-subtle)]/75 bg-[var(--bg-app)] px-3 py-1.5 sm:px-4"
       >
@@ -1026,7 +1122,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   viewMode === 'archive' ? 'text-[var(--text-secondary)]' : 'text-[var(--text-faint)]'
                 }`}
               >
-                  {totalArchiveCount + pendingHistory.length}
+                {historyCounts.all}
               </span>
             )}
           </button>
@@ -1075,7 +1171,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               setFilterOpen(false);
               filterTriggerRef.current?.focus();
             }}
-            className="shrink-0 @[22rem]:relative"
+            className="shrink-0"
           >
             <button
               type="button"
@@ -1118,10 +1214,11 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
             {filterOpen && (
               <div
+                ref={filterPanelRef}
                 data-testid="board-filter-popover"
                 role="dialog"
                 aria-label={t('board.toolbar.filter')}
-                className="absolute inset-x-3 top-full z-30 mt-1.5 max-h-[min(75dvh,32rem)] overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl @[22rem]:left-0 @[22rem]:right-auto @[22rem]:w-80"
+                className="fixed z-30 overflow-y-auto overscroll-contain rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-xl"
               >
                   <div className="relative flex items-center">
                     <Search
@@ -1153,6 +1250,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                     )}
                   </div>
 
+                  {filterResults && <div className="mt-2">{filterResults}</div>}
                   <div className="mt-2.5">
                     <div className="mb-1 text-[0.625rem] font-medium uppercase tracking-wider text-[var(--text-faint)]">
                       {t('board.field.priority')}
@@ -1209,13 +1307,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                             data-testid={`board-assignee-${opt.id}`}
                             aria-pressed={active}
                             onClick={() => setAssigneeFilter(opt.id)}
-                            className={`focus-ring inline-flex min-h-6 items-center justify-center whitespace-nowrap rounded-sm px-1.5 text-[0.6875rem] font-medium transition ${
+                            title={opt.label}
+                            className={`focus-ring inline-flex min-h-6 min-w-0 max-w-full items-center justify-center rounded-sm px-1.5 text-[0.6875rem] font-medium transition ${
                               active
                                 ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs ring-1 ring-[var(--border-subtle)] dark:bg-[var(--bg-elevated)] dark:ring-[var(--border-default)]'
                                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                             }`}
                           >
-                            <span>{opt.label}</span>
+                            <span className="truncate">{opt.label}</span>
                           </button>
                         );
                       })}
@@ -1354,7 +1453,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               {effectiveAssigneeFilter !== 'all' && (
                 <span
                   data-testid="board-active-filter-assignee"
-                  className="inline-flex items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)]"
+                  className="max-w-full truncate rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)]"
                 >
                   {t('board.filter.activeAssigneeChip', {
                     value:
@@ -1373,24 +1472,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                   {t('board.filter.activeSearchChip', { value: search.trim() })}
                 </span>
               )}
-              <span role="status" data-testid="board-filter-results" className="tabular-nums text-[0.6875rem]">
-                {activeLaneTasks.length || allDoneAndArchivedTasks.length
-                  ? t('board.filter.results', { active: activeLaneTasks.length, done: allDoneAndArchivedTasks.length })
-                  : t('board.filter.noMatches')}
-              </span>
             </div>
-            {allDoneAndArchivedTasks.length > 0 && (
-              <button
-                type="button"
-                data-testid="board-show-done-matches"
-                className="focus-ring cursor-pointer rounded-sm text-[0.6875rem] font-medium text-[var(--accent-fg)] hover:underline"
-                onClick={() => {
-                  switchToArchiveView('all', { focusSearch: true });
-                }}
-              >
-                {t('board.filter.showDone')}
-              </button>
-            )}
+            {!filterOpen && filterResults}
             <button
               type="button"
               data-testid="board-toolbar-clear-filters"
@@ -1536,18 +1619,21 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       )}
 
       {/* Primary Stage: Full-height 4-lane Kanban Board OR Full-height High-Density Archive Timeline */}
-      {historyFailed && (target || fetchHistory) && (
-        <button type="button" className="focus-ring py-2 text-sm text-[var(--accent-fg)]" onClick={() => setHistoryFailed(false)}>
+      {historyFailed && target && (
+        <button type="button" className="focus-ring py-2 text-sm text-[var(--accent-fg)]" onClick={() => setFailedRequest(null)}>
           {t('board.archive.retry')}
         </button>
       )}
       {viewMode === 'archive' ? (
         <BoardArchiveView
-          workspaceId={activeWorkspace.id}
-          tasks={scopedTasks}
-          unloaded={pendingHistory}
-          onWindowChange={setHistoryWindow}
-          loading={fetchHistory && !historyFailed}
+          filterKey={filterKey}
+          tasks={matchedHistory}
+          statusCounts={historyCounts}
+          visibleLimit={readyLimit}
+          totalMatches={needsDetails ? matchedHistory.length : historyCounts[archiveSegment]}
+          onLoadMore={() => setHistoryWindow(limit => limit + ARCHIVE_PAGE_SIZE)}
+          loading={pageIds.length > 0 && (!historyFailed || Boolean(target))}
+          onRetry={historyFailed && !target ? () => setFailedRequest(null) : undefined}
           nowMs={nowMs}
           selectedTaskId={selectedTaskId}
           search={search}
@@ -1688,18 +1774,12 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 )}
 
                 {primaryInboxTasks.length === 0 && patrolInboxTasks.length === 0 ? (
-                  isDropTarget || hasActiveFilter ? (
+                  isDropTarget ? (
                     <div
                       data-testid={`kanban-col-empty-${col.id}`}
-                      className={`flex items-center rounded-[10px] border border-dashed px-3.5 py-2.5 text-[0.71875rem] transition-colors ${
-                        isDropTarget
-                          ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/30 text-[var(--accent-fg)]'
-                          : 'border-[var(--border-subtle)]/55 text-[var(--text-faint)]/65'
-                      }`}
+                      className="flex items-center rounded-[10px] border border-dashed border-[var(--accent-border)] bg-[var(--accent-soft)]/30 px-3.5 py-2.5 text-[0.71875rem] text-[var(--accent-fg)] transition-colors"
                     >
-                      {isDropTarget
-                        ? t('board.col.dropToMove', { title: colTitle })
-                        : t('board.filter.noMatches')}
+                      {t('board.col.dropToMove', { title: colTitle })}
                     </div>
                   ) : null
                 ) : (

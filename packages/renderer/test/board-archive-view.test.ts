@@ -195,6 +195,126 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     vi.unstubAllGlobals();
   });
 
+  function seedHistory() {
+    const rows = Array.from({ length: 121 }, (_, index) => makeTask(wsA.id, {
+      id: `h-${index}`, title: `Task ${index}`, seq: 121 - index,
+      updatedAt: '2026-01-01T00:00:00Z', archived: index % 3 === 2,
+      ...(index === 120 ? { prNumber: 821, priority: 'high', source: 'cli' } : {}),
+    }));
+    const taskHistory = rows.map(t => ({ id: t.id, archived: Boolean(t.archived), external: false }));
+    useAppStore.setState({ workspaceSummaries: { [wsA.id]: {
+      runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0, taskHistory,
+    } } });
+    const fetchPage = vi.spyOn(apiClient, 'getHistoryTasks').mockImplementation(async (_, ids) => ({
+      tasks: rows.filter(t => ids.includes(t.id)).reverse(),
+    }));
+    return { rows, fetchPage };
+  }
+
+  it('pages the ordered status subset before excluding cached old rows and focuses the first new result', async () => {
+    const { rows, fetchPage } = seedHistory();
+    const done = rows.filter(t => !t.archived);
+    useAppStore.setState({ tasks: [done.at(-1)!] });
+    await act(async () => root.render(createElement(BoardView, { newTaskModalOpen: false })));
+    await click('board-filter-trigger');
+    await click('board-status-done');
+    expect(fetchPage.mock.calls.map(([, ids]) => ids)).toEqual([done.slice(0, 50).map(t => t.id)]);
+    expect(byId('archive-load-more').textContent).toBe(translate('zh-CN', 'board.archive.loadMore', { remaining: 31 }));
+    expect(query('archive-row-h-120')).toBeNull();
+    const more = Promise.withResolvers<{ tasks: Task[] }>();
+    fetchPage.mockReturnValueOnce(more.promise);
+    byId('archive-load-more').focus();
+    await click('archive-load-more');
+    expect(fetchPage.mock.calls[1]![1]).toEqual(done.slice(50, -1).map(t => t.id));
+    await act(async () => more.resolve({ tasks: done.slice(50, -1) }));
+    expect(document.activeElement).toBe(byId(`archive-row-open-${done[50]!.id}`));
+    expect(query('archive-load-more')).toBeNull();
+    await click('archive-status-all');
+    expect(fetchPage.mock.calls[2]![1]).toEqual(rows.slice(0, 50).filter(t => t.archived).map(t => t.id));
+    expect(byId('archive-load-more').textContent).toContain('71');
+    await click('archive-status-archived');
+    expect(host.querySelectorAll('[data-testid^="archive-row-open-"]')).toHaveLength(40);
+    expect(query('archive-load-more')).toBeNull();
+    expect(byId('board-view-count-archive').textContent).toBe('121');
+  });
+
+  it('offers explicit history search, retries an incomplete scan and counts the last-page PR consistently', async () => {
+    const { fetchPage } = seedHistory();
+    useAppStore.setState({ locale: 'en' });
+    await act(async () => root.render(createElement(BoardView, { newTaskModalOpen: false })));
+    await click('board-filter-trigger');
+    await fill(byId<HTMLInputElement>('board-search'), 'PR#821');
+    await click('board-priority-high');
+    await click('board-source-cli');
+    expect(byId('board-filter-results').textContent).toBe(translate('en', 'board.filter.boardOnly', { active: 0 }));
+    expect(fetchPage).not.toHaveBeenCalled();
+    const page = fetchPage.getMockImplementation()!;
+    fetchPage.mockImplementationOnce(page).mockRejectedValueOnce(new Error('offline'));
+    await click('board-show-done-matches');
+    expect(document.activeElement).toBe(byId('archive-search'));
+    expect(byId<HTMLInputElement>('archive-search').value).toBe('PR#821');
+    expect(byId<HTMLSelectElement>('archive-source-select').value).toBe('cli');
+    expect(query('archive-empty-state')).toBeNull();
+    expect(query('archive-load-more')).toBeNull();
+    await click('archive-retry');
+    expect(fetchPage.mock.calls.map(([, ids]) => ids.length)).toEqual([50, 50, 50, 21]);
+    expect(fetchPage.mock.calls[1]![1]).toEqual(fetchPage.mock.calls[2]![1]);
+    expect(byId('archive-row-h-120').textContent).toContain('Task 120');
+    await click('board-view-tab-board');
+    expect(byId('board-filter-results').textContent).toBe(translate('en', 'board.filter.results', { active: 0, done: 1 }));
+  });
+
+  it('respects focus changes during a request and discards pages after changing workspace', async () => {
+    const { rows, fetchPage } = seedHistory();
+    await act(async () => root.render(createElement(BoardView, { newTaskModalOpen: false })));
+    await click('board-view-tab-archive');
+    const next = Promise.withResolvers<{ tasks: Task[] }>();
+    fetchPage.mockReturnValueOnce(next.promise);
+    byId('archive-load-more').focus();
+    await click('archive-load-more');
+    byId('archive-search').focus();
+    await act(async () => next.resolve({ tasks: rows.slice(50, 100) }));
+    expect(document.activeElement).toBe(byId('archive-search'));
+    expect(byId('archive-load-more').textContent).toContain('21');
+    const last = Promise.withResolvers<{ tasks: Task[] }>();
+    fetchPage.mockReturnValueOnce(last.promise);
+    await click('archive-load-more');
+    await act(() => useAppStore.setState({
+      activeWorkspaceId: wsB.id, activeWorkspace: wsB, tasks: [],
+      workspaceSummaries: { [wsB.id]: {
+        runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0,
+        taskHistory: [{ id: 'beta', external: false, archived: true }],
+      } },
+    }));
+    await act(async () => last.resolve({ tasks: rows.slice(100) }));
+    expect(fetchPage.mock.calls[2]![2].aborted).toBe(true);
+    expect(fetchPage).toHaveBeenCalledTimes(3);
+    expect(byId('board-view-count-archive').textContent).toBe('1');
+  });
+
+  it('fetches a linked external task outside the current scope without pulling local history', async () => {
+    const { fetchPage } = seedHistory();
+    const pr = makeTask(wsA.id, {
+      id: 'pr', title: 'External change', archived: true,
+      metadata: { externalPr: { repo: 'a/b', url: 'https://github.com/a/b/pull/23', number: 23 } },
+    });
+    const summary = useAppStore.getState().workspaceSummaries[wsA.id]!;
+    useAppStore.setState({ workspaceSummaries: { [wsA.id]: {
+      ...summary, taskHistory: [...summary.taskHistory!, { id: pr.id, archived: true, external: true }],
+    } } });
+    fetchPage.mockResolvedValueOnce({ tasks: [pr] });
+    await act(async () => root.render(createElement(BoardView, { newTaskModalOpen: false })));
+    await act(() => useAppStore.getState().handleNotificationTarget({ workspaceId: wsA.id, taskId: pr.id, view: 'board' }));
+    expect(fetchPage.mock.calls.map(([, ids]) => ids)).toEqual([[pr.id]]);
+    expect(byId('board-scope-external').getAttribute('aria-pressed')).toBe('true');
+    expect(byId('board-view-count-archive').textContent).toBe('1');
+    expect(byId('task-detail-drawer').textContent).toContain(pr.title);
+    await act(() => useAppStore.getState().setSelectedTaskId(null));
+    await click('board-scope-development');
+    expect(fetchPage.mock.calls[1]![1]).toHaveLength(50);
+    expect(query('archive-row-pr')).toBeNull();
+  });
+
   it.each(['en', 'zh-CN'] as const)('separates external PRs and reveals their cards after navigation (%s)', async (locale) => {
     const url = 'https://github.com/Owner/Repo/pull/12';
     const development = makeTask(wsA.id, { id: 'local', title: 'Local change', status: 'active', prUrl: url, prNumber: 12 });
