@@ -593,18 +593,29 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   // Leave the selected filters applied when focus moves back to the board.
   useEffect(() => {
     if (!filterOpen) return;
-    const onDocMouseDown = (e: MouseEvent) => {
-      if (filterPopoverRef.current && !filterPopoverRef.current.contains(e.target as Node)) {
-        setFilterOpen(false);
-      }
+    // Closing moves the results into the toolbar. Wait for the click target to be
+    // settled before that reflow, including when mousedown focuses an outside button.
+    let mouseDown = false;
+    const startPress = () => { mouseDown = true; };
+    const endPress = () => { mouseDown = false; };
+    const dismissOutside = (event: Event) => {
+      if (!filterPopoverRef.current?.contains(event.target as Node)) setFilterOpen(false);
     };
-    const onFocusIn = (e: FocusEvent) => {
-      if (!filterPopoverRef.current?.contains(e.target as Node)) setFilterOpen(false);
+    const onFocusIn = (event: FocusEvent) => {
+      if (!mouseDown) dismissOutside(event);
     };
-    document.addEventListener('mousedown', onDocMouseDown);
+    document.addEventListener('mousedown', startPress, true);
+    document.addEventListener('mouseup', endPress, true);
+    window.addEventListener('blur', endPress);
+    document.addEventListener('click', dismissOutside, true);
+    document.addEventListener('dragstart', dismissOutside, true);
     document.addEventListener('focusin', onFocusIn);
     return () => {
-      document.removeEventListener('mousedown', onDocMouseDown);
+      document.removeEventListener('mousedown', startPress, true);
+      document.removeEventListener('mouseup', endPress, true);
+      window.removeEventListener('blur', endPress);
+      document.removeEventListener('click', dismissOutside, true);
+      document.removeEventListener('dragstart', dismissOutside, true);
       document.removeEventListener('focusin', onFocusIn);
     };
   }, [filterOpen]);
