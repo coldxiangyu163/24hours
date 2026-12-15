@@ -525,7 +525,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     if (viewMode === 'archive' && pendingArchiveFocusRef.current) {
       pendingArchiveFocusRef.current = false;
       const focusTarget = archiveSearchInputRef.current ?? archiveTabRef.current;
-      focusTarget?.focus({ preventScroll: true });
+      focusTarget?.focus();
     }
   }, [viewMode]);
 
@@ -554,6 +554,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       e.preventDefault();
       if (viewMode === 'archive') {
         archiveSearchInputRef.current?.focus();
+        archiveSearchInputRef.current?.scrollIntoView?.({ block: 'nearest' });
         archiveSearchInputRef.current?.select();
         return;
       }
@@ -572,6 +573,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     const panel = filterPanelRef.current;
     const toolbar = toolbarRef.current;
     if (!filterOpen || !trigger || !panel || !toolbar) return;
+    // The shortcut also works when a wrapped toolbar has scrolled past the trigger.
+    trigger.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     const position = () => {
       if (!placePopup(trigger, panel, { minWidth: Math.min(320, toolbar.clientWidth - 16), maxHeight: 512 })) {
         setFilterOpen(false);
@@ -581,11 +584,19 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(position) : undefined;
     observer?.observe(toolbar);
     observer?.observe(trigger);
+    const visibility = typeof IntersectionObserver === 'undefined' ? undefined : new IntersectionObserver(
+      ([entry]) => { if (entry && !entry.isIntersecting) setFilterOpen(false); },
+      { root: toolbar },
+    );
+    visibility?.observe(trigger);
+    toolbar.addEventListener('scroll', position);
     window.addEventListener('resize', position);
     window.visualViewport?.addEventListener('resize', position);
     window.visualViewport?.addEventListener('scroll', position);
     return () => {
       observer?.disconnect();
+      visibility?.disconnect();
+      toolbar.removeEventListener('scroll', position);
       window.removeEventListener('resize', position);
       window.visualViewport?.removeEventListener('resize', position);
       window.visualViewport?.removeEventListener('scroll', position);
@@ -1030,10 +1041,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       inert={Boolean(visibleTaskActionDialog)}
       className="@container flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-x-hidden bg-[var(--bg-app)]"
     >
+      {/* Share the available height with the list even when filters and alerts wrap. */}
       <div
         ref={toolbarRef}
+        className={`min-h-0 shrink-0 overflow-y-auto overscroll-contain ${viewMode === 'archive' ? 'max-h-[30%]' : 'max-h-[40%]'}`}
+      >
+      <div
         data-testid="board-toolbar"
-        className="relative flex w-full min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 overflow-x-clip border-b border-[var(--border-subtle)]/75 bg-[var(--bg-app)] px-3 py-1.5 sm:px-4"
+        className="relative flex w-full min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 overflow-x-clip border-b border-[var(--border-subtle)]/75 bg-[var(--bg-app)] px-3 py-1.5 sm:px-4 [@media(max-height:28rem)]:py-1"
       >
         {/* Dual-View Segmented Switcher: Board | Archive (Archive tab doubles as drop-to-Done target) */}
         <div
@@ -1620,12 +1635,13 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         </div>
       )}
 
-      {/* Primary Stage: Full-height 4-lane Kanban Board OR Full-height High-Density Archive Timeline */}
       {historyFailed && target && (
         <button type="button" className="focus-ring py-2 text-sm text-[var(--accent-fg)]" onClick={() => setFailedRequest(null)}>
           {t('board.archive.retry')}
         </button>
       )}
+      </div>
+
       {viewMode === 'archive' ? (
         <BoardArchiveView
           filterKey={filterKey}

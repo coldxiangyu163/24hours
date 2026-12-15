@@ -385,7 +385,7 @@ export function BoardArchiveView({
       {/* Inline Archive Toolbar: Search + Status Segmented Control + Compact Source Select */}
       <div
         data-testid="board-archive-toolbar"
-        className="flex w-full min-w-0 shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-app)] px-3 py-2 sm:px-4"
+        className="flex max-h-[40%] w-full min-w-0 shrink-0 flex-wrap items-center gap-2 overflow-y-auto overscroll-contain border-b border-[var(--border-subtle)]/70 bg-[var(--bg-app)] px-3 py-2 sm:px-4 [@media(max-height:28rem)]:py-1"
       >
         {/* Instant Search */}
         <div className="relative flex min-w-0 flex-[1_1_12rem] items-center sm:max-w-sm">
@@ -554,7 +554,7 @@ export function BoardArchiveView({
       <div
         ref={scrollContainerRef}
         data-testid="board-archive-scroll"
-        className="min-h-0 w-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden"
+        className="min-h-0 w-full min-w-0 flex-1 scroll-pt-7 overflow-y-auto overflow-x-hidden [@media(max-height:28rem)]:scroll-pt-0"
       >
         {visibleTasks.length === 0 ? pageAction || (
           <div
@@ -598,7 +598,7 @@ export function BoardArchiveView({
                   aria-label={t(ARCHIVE_GROUP_LABEL_KEYS[group.id])}
                   className="w-full min-w-0"
                 >
-                  <header className="sticky top-0 z-10 flex h-7 w-full min-w-0 items-center gap-2 border-b border-[var(--border-subtle)]/65 bg-[var(--bg-app)] px-3 sm:px-4">
+                  <header className="sticky top-0 z-10 flex h-7 w-full min-w-0 items-center gap-2 border-b border-[var(--border-subtle)]/65 bg-[var(--bg-app)] px-3 sm:px-4 [@media(max-height:28rem)]:static [@media(max-height:28rem)]:h-5">
                     <h3 className="text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                       {t(ARCHIVE_GROUP_LABEL_KEYS[group.id])}
                     </h3>
