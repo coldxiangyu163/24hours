@@ -10,6 +10,7 @@ import {
   type TaskAttachment,
   type TaskEvent,
   type TaskEventType,
+  type TaskHistoryEntry,
   type TaskStatus,
   type WorkspaceConfig,
 } from '@24hours/shared';
@@ -21,6 +22,8 @@ import type {
   StoreContext,
 } from '../context.js';
 import {
+  asOptionalNumber,
+  asOptionalString,
   asTrimmedOptionalString,
   mapHandoff,
   mapTask,
@@ -89,10 +92,15 @@ export function listTasks(
   return { tasks, total, truncated: tasks.length < total };
 }
 
-export function taskHistory(ctx: StoreContext, workspaceId: string) {
-  const rows = ctx.stmt(`SELECT id, archived, json_type(metadata_json, '$.externalPr') = 'object' AS external
+export function taskHistory(ctx: StoreContext, workspaceId: string): TaskHistoryEntry[] {
+  const rows = ctx.stmt(`SELECT id, seq, title, status, branch_name, archived,
+      json_type(metadata_json, '$.externalPr') = 'object' AS external
     FROM tasks WHERE workspace_id = ? AND (archived = 1 OR status = 'done') ORDER BY updated_at DESC, seq DESC`).all(workspaceId);
-  return rows.map(row => ({ id: String(row.id), archived: Boolean(row.archived), external: Boolean(row.external) }));
+  return rows.map(row => ({
+    id: String(row.id), seq: asOptionalNumber(row.seq), title: String(row.title),
+    status: row.status as TaskStatus, branchName: asOptionalString(row.branch_name),
+    archived: Boolean(row.archived), external: Boolean(row.external),
+  }));
 }
 
 export function listOpenExternalPrTasks(ctx: StoreContext, workspaceId: string): Task[] {

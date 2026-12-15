@@ -307,6 +307,7 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
                       openTaskCount: nextOpen,
                       readyTaskCount: nextReady,
                       ...(nextSummaryTasks === undefined ? {} : { tasks: nextSummaryTasks }),
+                      taskHistory: existing?.taskHistory?.filter(t => t.id !== event.taskId),
                     },
                   },
                   warmWorkspaceSnapshots: patchWarmWorkspaceSnapshot(
@@ -330,17 +331,18 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
                     tasks: entry.tasks.filter((t) => t.id !== event.taskId),
                   }),
                 );
-                if (!existing?.tasks && warmWorkspaceSnapshots === state.warmWorkspaceSnapshots) {
+                if (!existing?.tasks && !existing?.taskHistory && warmWorkspaceSnapshots === state.warmWorkspaceSnapshots) {
                   return state;
                 }
                 return {
-                  ...(existing?.tasks
+                  ...(existing?.tasks || existing?.taskHistory
                     ? {
                         workspaceSummaries: {
                           ...state.workspaceSummaries,
                           [event.workspaceId]: {
                             ...existing,
                             tasks: removeWorkspaceSummaryTask(existing.tasks, event.taskId!),
+                            taskHistory: existing.taskHistory?.filter(t => t.id !== event.taskId),
                           },
                         },
                       }

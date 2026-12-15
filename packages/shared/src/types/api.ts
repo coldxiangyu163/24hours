@@ -415,6 +415,13 @@ export interface WorkspaceTaskSummary {
   title: string;
 }
 
+export interface TaskHistoryEntry extends WorkspaceTaskSummary {
+  status: TaskStatus;
+  branchName?: string;
+  external: boolean;
+  archived: boolean;
+}
+
 export interface WorkspaceRuntimeSummary {
   runningPaneCount: number;
   unackedAlertCount?: number;
@@ -626,7 +633,8 @@ export interface WorkspaceSnapshotResponse {
   workspace: WorkspaceConfig;
   panes: PaneRuntimeState[];
   tasks: Task[];
-  taskHistory?: { id: string; external: boolean; archived: boolean }[];
+  /** Newest first. Navigation and archive paging share this list without loading task bodies. */
+  taskHistory?: TaskHistoryEntry[];
   handoffs: HandoffEvent[];
   handoffTotal?: number;
   patrols: PatrolConfig[];

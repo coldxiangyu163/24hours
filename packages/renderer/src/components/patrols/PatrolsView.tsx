@@ -19,6 +19,7 @@ import type {
   PatrolOutcome,
   PatrolRun,
   WorkspaceConfig,
+  WorkspaceTaskSummary,
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { WorkspaceRecovery } from '../common/WorkspaceRecovery';
@@ -232,6 +233,7 @@ function WorkspacePatrols({
   const { locale, t } = useI18n();
   const patrols = useAppStore((s) => s.patrols);
   const tasks = useAppStore((s) => s.tasks);
+  const history = useAppStore((s) => s.workspaceSummaries[activeWorkspace.id]?.taskHistory);
   const handoffs = useAppStore((s) => s.handoffs);
   const recentPatrolRuns = useAppStore((s) => s.recentPatrolRuns);
   const patrolStats24h = useAppStore((s) => s.patrolStats24h);
@@ -239,9 +241,11 @@ function WorkspacePatrols({
   const updatePatrol = useAppStore((s) => s.updatePatrol);
   const deletePatrol = useAppStore((s) => s.deletePatrol);
   const runPatrolNow = useAppStore((s) => s.runPatrolNow);
-  const setActiveView = useAppStore((s) => s.setActiveView);
+  const handleNotificationTarget = useAppStore((s) => s.handleNotificationTarget);
   const openBoardWithFilters = useAppStore((s) => s.openBoardWithFilters);
-  const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
+  const openTask = (taskId: string) => {
+    void handleNotificationTarget({ workspaceId: activeWorkspace.id, taskId, view: 'board' });
+  };
   const jumpToPane = useAppStore((s) => s.jumpToPane);
   const pushToast = useAppStore((s) => s.pushToast);
   const explicitPatrolsFocusSeq = useAppStore((s) => s.explicitPatrolsFocusSeq);
@@ -354,10 +358,22 @@ function WorkspacePatrols({
     () => new Map(patrols.map((p) => [p.id, p])),
     [patrols],
   );
-  const taskById = useMemo(
-    () => new Map(tasks.map((item) => [item.id, item])),
-    [tasks],
-  );
+  const taskById = useMemo(() => {
+    const pending = new Set<string>();
+    for (const run of recentPatrolRuns) {
+      if (run.triggeredTaskId) pending.add(run.triggeredTaskId);
+    }
+    if (selectedRun?.triggeredTaskId) pending.add(selectedRun.triggeredTaskId);
+    const linked = new Map<string, WorkspaceTaskSummary>();
+    for (const list of [tasks, history]) {
+      if (!list || !pending.size) break;
+      for (const task of list) {
+        if (pending.delete(task.id)) linked.set(task.id, task);
+        if (!pending.size) break;
+      }
+    }
+    return linked;
+  }, [tasks, history, recentPatrolRuns, selectedRun]);
   const handoffById = useMemo(
     () => new Map(handoffs.map((item) => [item.id, item])),
     [handoffs],
@@ -1132,8 +1148,7 @@ function WorkspacePatrols({
                                         data-testid={`patrol-run-task-${run.id}`}
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          setSelectedTaskId(triggeredTask.id);
-                                          setActiveView('board');
+                                          openTask(triggeredTask.id);
                                         }}
                                         title={t('patrols.runs.openTaskTitle', {
                                           title: triggeredTask.title,
@@ -1498,8 +1513,7 @@ function WorkspacePatrols({
                               data-testid="patrol-inspector-open-task"
                               onClick={() => {
                                 setSelectedRun(null);
-                                setSelectedTaskId(inspectorTriggeredTask.id);
-                                setActiveView('board');
+                                openTask(inspectorTriggeredTask.id);
                               }}
                               title={t('patrols.runs.openTaskTitle', {
                                 title: inspectorTriggeredTask.title,
@@ -1630,10 +1644,7 @@ function WorkspacePatrols({
         open={digestModalOpen}
         workspace={activeWorkspace}
         onClose={() => setDigestModalOpen(false)}
-        onOpenTask={(taskId) => {
-          setSelectedTaskId(taskId);
-          setActiveView('board');
-        }}
+        onOpenTask={openTask}
       />
 
       <ConfirmDialog

@@ -464,7 +464,9 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
         const missing = new Set(ids);
         for (const t of page.tasks) missing.delete(t.id);
         return {
-          tasks: [...state.tasks, ...added],
+          tasks: added.length ? [...state.tasks, ...added] : state.tasks,
+          ...(target && state.selectedTaskId === target && missing.has(target) && !known.has(target)
+            ? { selectedTaskId: null } : {}),
           ...(missing.size && summary ? { workspaceSummaries: { ...state.workspaceSummaries, [boardWorkspaceId]: {
             ...summary, taskHistory: history?.filter(t => !missing.has(t.id)),
           } } } : {}),

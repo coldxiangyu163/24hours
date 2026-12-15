@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   Columns2,
@@ -31,6 +31,8 @@ import {
   type CustomizableShortcutId,
   type PaneRole,
   type PaneStatus,
+  type Task,
+  type TaskHistoryEntry,
   type TaskStatus,
 } from '@24hours/shared';
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
@@ -61,6 +63,7 @@ export interface PaletteItem {
   icon: typeof Terminal;
   cliBrandId?: string;
   statusDotClass?: string;
+  taskSeq?: number;
   /** When true, hidden from the unfiltered default list and surfaced when searching. */
   searchOnly?: boolean;
   run: () => void;
@@ -237,6 +240,7 @@ function matchWordInitials(query: string, rawCandidate: string): number {
 export function scoreMatch(query: string, item: PaletteItem): number {
   const q = query.trim().toLowerCase();
   if (!q) return 1;
+  if (item.taskSeq !== undefined && (q === `#${item.taskSeq}` || q === String(item.taskSeq))) return 1100;
 
   const title = item.title.toLowerCase();
   const aliases = item.aliases ?? [];
@@ -329,9 +333,8 @@ function CommandPaletteBody({
   const splitComparePaneId = useAppStore((s) => s.splitComparePaneId);
 
   const setActiveView = useAppStore((s) => s.setActiveView);
-  const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
+  const handleNotificationTarget = useAppStore((s) => s.handleNotificationTarget);
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
-  const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
   const navigateToWorkspace = useAppStore((s) => s.navigateToWorkspace);
   const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
@@ -365,9 +368,31 @@ function CommandPaletteBody({
   const isMac = platform === 'darwin';
   const modKey = isMac ? '⌘' : 'Ctrl+';
 
+  const taskItem = useCallback((workspaceId: string, task: Task | TaskHistoryEntry, searchOnly: boolean): PaletteItem => {
+    const aliases = [task.title];
+    if (task.seq !== undefined) aliases.push(`#${task.seq}`, String(task.seq));
+    if (task.branchName) aliases.push(task.branchName);
+    const subtitle = [getTaskStatusLabel(task.status, locale)];
+    if (task.branchName) subtitle.push(task.branchName);
+    if (task.archived) subtitle.push(t('palette.taskArchivedTag'));
+    const details = 'priority' in task ? `${task.priority} ${task.labels.join(' ')}` : '';
+    return {
+      id: `task-${task.id}`,
+      taskSeq: task.seq,
+      category: t('palette.category.tasks'),
+      title: task.seq === undefined ? task.title : `#${task.seq} ${task.title}`,
+      subtitle: subtitle.join(' · '),
+      aliases,
+      keywords: `task ${task.status} ${details} ${task.branchName ?? ''} 任务 看板`,
+      icon: Kanban,
+      statusDotClass: TASK_STATUS_DOT[task.status] ?? TASK_STATUS_DOT.inbox,
+      searchOnly,
+      run: () => void handleNotificationTarget({ workspaceId, taskId: task.id, view: 'board' }),
+    };
+  }, [locale, t, handleNotificationTarget]);
+
   const items = useMemo<PaletteItem[]>(() => {
     const viewsCategory = t('palette.category.views');
-    const tasksCategory = t('palette.category.tasks');
     const createCategory = t('palette.category.create');
     const layoutCategory = t('palette.category.layout');
     const jumpCategory = t('palette.category.jumpToPane');
@@ -637,7 +662,6 @@ function CommandPaletteBody({
       // Tasks in current workspace (search by #seq / title / branchName)
       const sortedTasks = tasks
         .filter((task) => task.workspaceId === activeWorkspace.id)
-        .slice()
         .sort((a, b) => {
           if (a.archived !== b.archived) return a.archived ? 1 : -1;
           const rankDiff = (TASK_STATUS_ORDER[a.status] ?? 9) - (TASK_STATUS_ORDER[b.status] ?? 9);
@@ -651,37 +675,7 @@ function CommandPaletteBody({
         const showInDefault = isOpenTask && visibleOpenTasks < 10;
         if (showInDefault) visibleOpenTasks += 1;
 
-        const seqPrefix = typeof task.seq === 'number' ? `#${task.seq} ` : '';
-        const statusLabel = getTaskStatusLabel(task.status, locale);
-        const subtitleParts = [statusLabel];
-        if (task.branchName) subtitleParts.push(task.branchName);
-        if (task.archived) subtitleParts.push(t('palette.taskArchivedTag'));
-
-        const aliases: string[] = [task.title];
-        if (typeof task.seq === 'number') {
-          aliases.push(`#${task.seq}`, String(task.seq));
-        }
-        if (task.branchName) {
-          aliases.push(task.branchName);
-        }
-
-        result.push({
-          id: `task-${task.id}`,
-          category: tasksCategory,
-          title: `${seqPrefix}${task.title}`,
-          subtitle: subtitleParts.join(' · '),
-          aliases,
-          keywords: `task ${task.status} ${task.priority} ${task.labels.join(' ')} ${task.branchName ?? ''} 任务 看板`,
-          icon: Kanban,
-          statusDotClass: TASK_STATUS_DOT[task.status] ?? TASK_STATUS_DOT.inbox,
-          searchOnly: !showInDefault,
-          run: () => {
-            requestSettingsNavigation(() => {
-              setSelectedTaskId(task.id);
-              setActiveView('board');
-            });
-          },
-        });
+        result.push(taskItem(activeWorkspace.id, task, !showInDefault));
       }
 
       for (const pane of orderedPanes) {
@@ -820,9 +814,8 @@ function CommandPaletteBody({
     t,
     setLocale,
     setActiveView,
-    setSelectedTaskId,
+    taskItem,
     openSettingsTab,
-    requestSettingsNavigation,
     navigateToWorkspace,
     refreshActiveWorkspace,
     jumpToPane,
@@ -847,15 +840,25 @@ function CommandPaletteBody({
     onNewPatrol,
   ]);
 
+  const history = activeWorkspace && workspaceSummaries[activeWorkspace.id]?.taskHistory;
   const filtered = useMemo(() => {
     if (!query.trim()) return items.filter((item) => !item.searchOnly).slice(0, 120);
-    return items
-      .map((item) => ({ item, score: scoreMatch(query, item) }))
-      .filter((entry) => entry.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 120)
-      .map((entry) => entry.item);
-  }, [items, query]);
+    const matches: { item: PaletteItem; score: number }[] = [];
+    const consider = (item: PaletteItem) => {
+      const score = scoreMatch(query, item);
+      if (score > 0) matches.push({ item, score });
+    };
+    for (const item of items) consider(item);
+    // Score summaries synchronously so Enter never races a history request. Loaded rows win.
+    if (activeWorkspace && history?.length) {
+      const loaded = new Set<string>();
+      for (const task of tasks) loaded.add(task.id);
+      for (const task of history) {
+        if (!loaded.has(task.id) && task.title) consider(taskItem(activeWorkspace.id, task, true));
+      }
+    }
+    return matches.sort((a, b) => b.score - a.score).slice(0, 120).map(entry => entry.item);
+  }, [items, query, activeWorkspace, history, tasks, taskItem]);
 
   const activeIndex =
     filtered.length > 0 ? Math.min(Math.max(selectedIndex, 0), filtered.length - 1) : -1;
@@ -868,9 +871,10 @@ function CommandPaletteBody({
     setSelectedIndex(0);
   }, [open]);
 
-  useEffect(() => {
+  const changeQuery = (value: string) => {
     setSelectedIndex(0);
-  }, [query]);
+    setQuery(value);
+  };
 
   useEffect(() => {
     if (!open || activeIndex < 0) return;
@@ -913,7 +917,7 @@ function CommandPaletteBody({
           aria-controls={listboxId}
           aria-activedescendant={activeOptionId}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => changeQuery(e.target.value)}
           onCompositionStart={() => {
             imeComposingRef.current = true;
           }}
@@ -951,7 +955,7 @@ function CommandPaletteBody({
             type="button"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
-              setQuery('');
+              changeQuery('');
               inputRef.current?.focus();
             }}
             className="focus-ring rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"

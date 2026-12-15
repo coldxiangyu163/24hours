@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -77,6 +77,11 @@ export function QuickHandoffBar({
   const historyTotal = useRef<number | null>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const workspaceId = activeWorkspace?.id ?? null;
+  const timelineId = useId();
+  const history = useAppStore((s) =>
+    workspaceId && timelineExpanded ? s.workspaceSummaries[workspaceId]?.taskHistory : undefined,
+  );
+  const handleNotificationTarget = useAppStore((s) => s.handleNotificationTarget);
 
   useEffect(() => {
     setTimelineExpanded(false);
@@ -234,21 +239,12 @@ export function QuickHandoffBar({
     return getRoleLabel(fromRole, locale);
   };
 
-  return (
-    <div
-      ref={barRef}
-      data-testid="quick-handoff-bar"
-      className={`relative z-40 shrink-0 border-t transition-colors ${
-        isSlimQuietBar
-          ? 'border-[var(--border-subtle)]/50 bg-[var(--bg-app)]'
-          : 'border-[var(--border-subtle)] bg-[var(--bg-rail)]'
-      }`}
-    >
-      {/* Floating Live Handoff / Activity Timeline Popover */}
-      {timelineExpanded && (
+  // Render after the toggle in tab order even though the timeline opens above it.
+  const timeline = timelineExpanded && (
         <div
+          id={timelineId}
           data-testid="handoff-timeline"
-          className="absolute right-3 bottom-full z-50 mb-2 flex max-h-[min(22rem,70dvh)] w-[33.75rem] max-w-[calc(100vw-1.5rem)] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
+          className="absolute right-3 bottom-full z-50 mb-2 flex max-h-[min(22rem,70dvh)] w-[33.75rem] max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl"
         >
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/60 px-3 py-1.5">
             <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[0.6875rem] font-semibold text-[var(--text-primary)]">
@@ -290,11 +286,13 @@ export function QuickHandoffBar({
                 {visibleHandoffs.map((h) => {
                   const targetPane = panes.find((p) => p.id === h.toPaneId);
                   const targetName = targetPane?.name ?? getRoleLabel(h.toRole, locale);
-                  const linkedTask = h.taskId ? tasks.find((item) => item.id === h.taskId) : undefined;
                   const deliveryMeta = HANDOFF_DELIVERY_META[h.deliveryStatus];
                   const errorText = h.deliveryError || h.error;
                   const isErrorExpanded = expandedErrorIds.has(h.id);
                   const isItemExpanded = expandedItemIds.has(h.id);
+                  const linkedTask = isItemExpanded && h.taskId
+                    ? tasks.find(task => task.id === h.taskId) ?? history?.find(task => task.id === h.taskId)
+                    : undefined;
                   const errorTextId = `handoff-error-text-${h.id}`;
                   const itemDetailId = `handoff-detail-${h.id}`;
                   return (
@@ -310,7 +308,7 @@ export function QuickHandoffBar({
                               {formatFromRole(h.fromRole)}
                             </span>
                             <ArrowRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                            <span className="font-medium text-[var(--text-primary)]">
+                            <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">
                               {targetName}
                             </span>
                             <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
@@ -375,9 +373,8 @@ export function QuickHandoffBar({
                                   type="button"
                                   data-testid={`handoff-open-task-${h.id}`}
                                   onClick={() => {
-                                    setSelectedTaskId(linkedTask.id);
-                                    setActiveView('board');
                                     setTimelineExpanded(false);
+                                    void handleNotificationTarget({ workspaceId: h.workspaceId, taskId: linkedTask.id, view: 'board' });
                                   }}
                                   className="focus-ring inline-flex min-h-6 cursor-pointer items-center gap-1 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[0.625rem] font-medium text-[var(--accent-fg)] transition hover:brightness-95"
                                 >
@@ -397,10 +394,10 @@ export function QuickHandoffBar({
                                     jumpToPane(targetPane.id);
                                     setTimelineExpanded(false);
                                   }}
-                                  className="focus-ring inline-flex min-h-6 cursor-pointer items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+                                  className="focus-ring inline-flex min-h-6 max-w-full cursor-pointer items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[0.625rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
                                 >
                                   <Terminal className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                                  <span>{t('panes.handoff.openPane', { name: targetPane.name })}</span>
+                                  <span className="truncate">{t('panes.handoff.openPane', { name: targetPane.name })}</span>
                                 </button>
                               )}
                             </div>
@@ -495,8 +492,18 @@ export function QuickHandoffBar({
             )}
           </div>
         </div>
-      )}
+  );
 
+  return (
+    <div
+      ref={barRef}
+      data-testid="quick-handoff-bar"
+      className={`relative z-40 shrink-0 border-t transition-colors ${
+        isSlimQuietBar
+          ? 'border-[var(--border-subtle)]/50 bg-[var(--bg-app)]'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-rail)]'
+      }`}
+    >
       <div
         data-testid="panes-status-bar"
         className={`flex min-h-7 items-center justify-between gap-2 px-2.5 ${
@@ -635,6 +642,7 @@ export function QuickHandoffBar({
             type="button"
             data-testid="toggle-handoff-timeline"
             aria-expanded={timelineExpanded}
+            aria-controls={timelineExpanded ? timelineId : undefined}
             onClick={() => setTimelineExpanded((expanded) => !expanded)}
             title={t('panes.handoff.activityToggleTitle')}
             className={`focus-ring inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[0.6875rem] font-medium transition-colors ${
@@ -653,6 +661,7 @@ export function QuickHandoffBar({
           </button>
         )}
       </div>
+      {timeline}
     </div>
   );
 }
