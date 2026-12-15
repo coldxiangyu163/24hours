@@ -672,7 +672,11 @@ describe('GitHub PR export bilingual UI & safe badge rendering', () => {
     await act(async () => {
       root.render(
         createElement(BoardArchiveView, {
-          workspaceId: 'ws-1',
+          filterKey: 'ws-1',
+          statusCounts: { all: 2, done: 0, archived: 2 },
+          totalMatches: 2,
+          visibleLimit: 50,
+          onLoadMore: vi.fn(),
           tasks: [
             { ...safeTask, archived: true },
             { ...unsafeTask, archived: true },

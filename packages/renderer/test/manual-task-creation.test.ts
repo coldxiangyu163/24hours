@@ -677,14 +677,12 @@ describe('BoardView toolbar and filtering', () => {
     expect(container.querySelector('[data-testid="board-quick-create-attach"]')).toBeNull();
     expect(container.querySelector('[data-testid="board-quick-create-attachments-row"]')).toBeNull();
 
-    // Pressing '/' opens the compact filter popover anchored to the left trigger
+    // Pressing '/' opens the search dialog.
     await act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }));
     });
-    const popover = byId('board-filter-popover');
-    expect(popover).toBeTruthy();
-    expect(popover.className).toContain('@[22rem]:left-0');
-    expect(popover.className).toContain('@[22rem]:w-80');
+    expect(byId('board-filter-popover').contains(byId('board-search'))).toBe(true);
+    expect(byId('board-filter-trigger').getAttribute('aria-expanded')).toBe('true');
   });
 
   it('prevents a second card dispatch while a task created via new task dialog is being delivered', async () => {

@@ -1,10 +1,7 @@
 import {
-  useDeferredValue,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
   type RefObject,
 } from 'react';
 import {
@@ -16,7 +13,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import type { Task, TaskPriority, TaskSource, TaskStatus } from '@24hours/shared';
+import { getTaskExternalPr, type Task, type TaskPriority, type TaskSource, type TaskStatus } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { BoardSourceFilter } from '../../store/appStore';
 import { formatRelativeTime, getTaskStatusLabel, shortSha } from '../../utils/format';
@@ -138,15 +135,20 @@ export function groupArchiveTasksByTime(
     .map((id) => ({ id, tasks: buckets[id] }));
 }
 
-function buildArchiveSearchHaystack(task: Task): string {
-  const seqToken = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
-  return `${task.id} ${seqToken} ${task.title} ${task.conclusion ?? ''} ${task.mergedSha ?? ''} ${task.reviewedSha ?? ''} ${task.branchName ?? ''} ${task.prNumber ? `pr#${task.prNumber} #${task.prNumber}` : ''} ${task.description} ${task.labels.join(' ')}`.toLowerCase();
-}
+// Store updates replace task objects. Reuse text for unchanged rows across queries and pages.
+const searchText = new WeakMap<Task, string>();
 
 export function matchesArchiveSearch(task: Task, rawQuery: string): boolean {
   const query = rawQuery.trim().toLowerCase();
   if (!query) return true;
-  return buildArchiveSearchHaystack(task).includes(query);
+  let text = searchText.get(task);
+  if (text === undefined) {
+    const seq = typeof task.seq === 'number' ? `#${task.seq} ${task.seq}` : '';
+    const pr = task.prNumber ?? getTaskExternalPr(task)?.number;
+    text = `${task.id} ${seq} ${task.title} ${task.conclusion ?? ''} ${task.mergedSha ?? ''} ${task.reviewedSha ?? ''} ${task.branchName ?? ''} ${pr ? `pr#${pr} #${pr}` : ''} ${task.description} ${task.labels.join(' ')}`.toLowerCase();
+    searchText.set(task, text);
+  }
+  return text.includes(query);
 }
 
 function collapseSingleLine(text: string): string {
@@ -161,11 +163,14 @@ const PRIORITY_LABEL_KEYS: Record<TaskPriority, TranslationKey> = {
 };
 
 export interface BoardArchiveViewProps {
-  workspaceId: string;
+  filterKey: string;
   tasks: readonly Task[];
-  unloaded?: readonly { archived: boolean }[];
-  onWindowChange?: (limit: number) => void;
+  statusCounts: Record<ArchiveStatusFilter, number>;
+  visibleLimit: number;
+  totalMatches: number;
+  onLoadMore: () => void;
   loading?: boolean;
+  onRetry?: () => void;
   nowMs: number;
   selectedTaskId: string | null;
   search: string;
@@ -188,11 +193,14 @@ export interface BoardArchiveViewProps {
 }
 
 export function BoardArchiveView({
-  workspaceId,
+  filterKey,
   tasks,
-  unloaded,
-  onWindowChange,
+  statusCounts,
+  visibleLimit,
+  totalMatches,
+  onLoadMore,
   loading,
+  onRetry,
   nowMs,
   selectedTaskId,
   search,
@@ -214,11 +222,10 @@ export function BoardArchiveView({
   searchInputRef,
 }: BoardArchiveViewProps) {
   const { locale, t } = useI18n();
-  const [visibleLimit, setVisibleLimit] = useState(ARCHIVE_PAGE_SIZE);
   const internalSearchRef = useRef<HTMLInputElement>(null);
   const effectiveSearchRef = searchInputRef ?? internalSearchRef;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const pendingLoadMoreFocusIdRef = useRef<string | null>(null);
+  const pendingLoadMoreIndex = useRef<number | null>(null);
   const pendingRestoreFocusRef = useRef<{
     removedId: string;
     nextId: string | null;
@@ -227,102 +234,26 @@ export function BoardArchiveView({
     prevGroupId: ArchiveTimeGroupId;
   } | null>(null);
 
-  // Reset batch window and scroll position whenever workspace or any archive filter changes
-  // (using state instead of mutating a ref during render to stay StrictMode-safe).
-  const filterResetKey = `${workspaceId}\0${search}\0${statusFilter}\0${sourceFilter}\0${priorityFilter}\0${assigneeFilter}\0${taskStatusFilter}`;
-  const [prevResetKey, setPrevResetKey] = useState(filterResetKey);
-  if (prevResetKey !== filterResetKey) {
-    setPrevResetKey(filterResetKey);
-    if (visibleLimit !== ARCHIVE_PAGE_SIZE) {
-      setVisibleLimit(ARCHIVE_PAGE_SIZE);
-    }
-  }
-
-  useEffect(() => {
-    pendingLoadMoreFocusIdRef.current = null;
+  useLayoutEffect(() => {
+    pendingLoadMoreIndex.current = null;
     pendingRestoreFocusRef.current = null;
-    if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTop = 0;
-    }
-  }, [filterResetKey]);
+    if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
+  }, [filterKey]);
 
-  const deferredSearch = useDeferredValue(search);
-  const indexedHistoryTasks = useMemo(
-    () =>
-      tasks
-        .filter((item) => item.status === 'done' || item.archived)
-        .map((task) => ({
-          task,
-          tsMs: getTaskArchiveTimestampMs(task),
-          haystack: buildArchiveSearchHaystack(task),
-        }))
-        .sort((a, b) => {
-          const delta = b.tsMs - a.tsMs;
-          if (delta !== 0) return delta;
-          return (b.task.seq ?? 0) - (a.task.seq ?? 0);
-        }),
-    [tasks],
-  );
-
-  const statusCounts = useMemo(() => {
-    let done = 0;
-    for (const entry of unloaded ?? []) if (!entry.archived) done += 1;
-    let archived = 0;
-    if (unloaded) archived = unloaded.length - done;
-    for (const entry of indexedHistoryTasks) {
-      if (entry.task.archived) archived += 1;
-      else done += 1;
-    }
-    return { all: done + archived, done, archived };
-  }, [indexedHistoryTasks, unloaded]);
-
-  const timeBounds = useMemo(() => computeArchiveTimeBoundaries(nowMs), [nowMs]);
-
-  const { filteredTasks, totalCountsByGroup } = useMemo(() => {
-    const normalizedQuery = deferredSearch.trim().toLowerCase();
-    const matched: Task[] = [];
-    const counts: Record<ArchiveTimeGroupId, number> = {
-      today: 0,
-      yesterday: 0,
-      thisWeek: 0,
-      earlier: 0,
-    };
-    for (const entry of indexedHistoryTasks) {
-      const item = entry.task;
-      if (statusFilter === 'done' && (item.archived || item.status !== 'done')) continue;
-      if (statusFilter === 'archived' && !item.archived) continue;
-      if (taskStatusFilter !== 'all' && item.status !== taskStatusFilter) continue;
-      if (priorityFilter !== 'all' && item.priority !== priorityFilter) continue;
-      if (assigneeFilter === 'unassigned' && Boolean(item.assignedPaneId)) continue;
-      if (
-        assigneeFilter !== 'all' &&
-        assigneeFilter !== 'unassigned' &&
-        item.assignedPaneId !== assigneeFilter
-      ) {
-        continue;
-      }
-      if (!matchesBoardSourceFilter(item.source, sourceFilter)) continue;
-      if (normalizedQuery && !entry.haystack.includes(normalizedQuery)) continue;
-      matched.push(item);
-      counts[classifyWithBoundaries(entry.tsMs, timeBounds)] += 1;
-    }
-    return { filteredTasks: matched, totalCountsByGroup: counts };
-  }, [
-    indexedHistoryTasks,
-    statusFilter,
-    taskStatusFilter,
-    priorityFilter,
-    assigneeFilter,
-    sourceFilter,
-    deferredSearch,
-    timeBounds,
-  ]);
-
+  const sortedTasks = useMemo(() => tasks
+    .map(task => ({ task, tsMs: getTaskArchiveTimestampMs(task) }))
+    .sort((a, b) => b.tsMs - a.tsMs || (b.task.seq ?? 0) - (a.task.seq ?? 0)), [tasks]);
+  const totalCountsByGroup = useMemo(() => {
+    const bounds = computeArchiveTimeBoundaries(nowMs);
+    const counts = { today: 0, yesterday: 0, thisWeek: 0, earlier: 0 };
+    for (const entry of sortedTasks) counts[classifyWithBoundaries(entry.tsMs, bounds)]++;
+    return counts;
+  }, [sortedTasks, nowMs]);
   const visibleTasks = useMemo(
-    () => filteredTasks.slice(0, visibleLimit),
-    [filteredTasks, visibleLimit],
+    () => sortedTasks.slice(0, visibleLimit).map(entry => entry.task),
+    [sortedTasks, visibleLimit],
   );
-  const remainingCount = Math.max(0, filteredTasks.length + (unloaded?.length ?? 0) - visibleTasks.length);
+  const remainingCount = Math.max(0, totalMatches - visibleTasks.length);
 
   // Move focus cleanly to newly revealed first row after Load More (especially when Load More unmounts)
   // or to the adjacent row / archive search input when a restored/unarchived row disappears.
@@ -337,18 +268,13 @@ export function BoardArchiveView({
       return null;
     };
 
-    const loadMoreTargetId = pendingLoadMoreFocusIdRef.current;
-    if (loadMoreTargetId && container) {
-      pendingLoadMoreFocusIdRef.current = null;
-      const targetBtn = findRowOpenButton(loadMoreTargetId);
-      if (targetBtn) {
-        targetBtn.focus();
-        return;
-      }
-      const active = document.activeElement;
-      if (!active || active === document.body) {
-        effectiveSearchRef.current?.focus({ preventScroll: true });
-      }
+    const index = pendingLoadMoreIndex.current;
+    if (index !== null && !loading && !onRetry) {
+      pendingLoadMoreIndex.current = null;
+      const next = visibleTasks[index];
+      const target = next && findRowOpenButton(next.id);
+      if (target) target.focus();
+      else effectiveSearchRef.current?.focus({ preventScroll: true });
       return;
     }
 
@@ -386,7 +312,7 @@ export function BoardArchiveView({
         }
       }
     }
-  }, [visibleTasks, effectiveSearchRef, nowMs]);
+  }, [visibleTasks, effectiveSearchRef, nowMs, loading, onRetry]);
 
   const visibleGroups = useMemo(
     () => groupArchiveTasksByTime(visibleTasks, nowMs),
@@ -427,6 +353,29 @@ export function BoardArchiveView({
     { id: 'done', labelKey: 'board.archive.status.done', count: statusCounts.done },
     { id: 'archived', labelKey: 'board.archive.status.archived', count: statusCounts.archived },
   ];
+
+  const pageAction = (loading || onRetry || remainingCount > 0) && (
+    <div className="flex justify-center px-3 pt-4 sm:px-4">
+      <button
+        type="button"
+        data-testid={onRetry ? 'archive-retry' : 'archive-load-more'}
+        aria-disabled={loading}
+        onBlur={() => { pendingLoadMoreIndex.current = null; }}
+        onClick={() => {
+          if (loading) return;
+          // The next row may not exist until the request resolves. Keep the button focused in flight.
+          pendingLoadMoreIndex.current = visibleTasks.length;
+          if (onRetry) onRetry();
+          else onLoadMore();
+        }}
+        className="focus-ring inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] aria-disabled:cursor-wait"
+      >
+        <span role="status">
+          {onRetry ? t('board.archive.retry') : loading ? t('common.loading') : t('board.archive.loadMore', { remaining: remainingCount })}
+        </span>
+      </button>
+    </div>
+  );
 
   return (
     <div
@@ -607,8 +556,7 @@ export function BoardArchiveView({
         data-testid="board-archive-scroll"
         className="min-h-0 w-full min-w-0 flex-1 overflow-y-auto overflow-x-hidden"
       >
-        {loading && <p role="status" className="p-3 text-center text-sm">{t('common.loading')}</p>}
-        {filteredTasks.length === 0 ? loading ? null : (
+        {visibleTasks.length === 0 ? pageAction || (
           <div
             data-testid="archive-empty-state"
             className="flex flex-col items-center justify-center gap-2 px-4 py-16 text-center"
@@ -803,23 +751,7 @@ export function BoardArchiveView({
               );
             })}
 
-            {remainingCount > 0 && (
-              <div className="flex justify-center px-3 pt-4 sm:px-4">
-                <button
-                  type="button"
-                  data-testid="archive-load-more"
-                  disabled={loading}
-                  onClick={() => {
-                    pendingLoadMoreFocusIdRef.current = filteredTasks[visibleTasks.length]?.id ?? null;
-                    onWindowChange?.(visibleLimit + ARCHIVE_PAGE_SIZE);
-                    setVisibleLimit((limit) => limit + ARCHIVE_PAGE_SIZE);
-                  }}
-                  className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
-                >
-                  {t('board.archive.loadMore', { remaining: remainingCount })}
-                </button>
-              </div>
-            )}
+            {pageAction}
           </div>
         )}
       </div>

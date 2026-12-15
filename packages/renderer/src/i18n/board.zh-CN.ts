@@ -18,6 +18,8 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.filter.activeAssigneeChip': '负责人：{value}',
   'board.filter.activeSearchChip': '搜索：“{value}”',
   'board.filter.results': '看板中 {active} 项 · 已完成或归档 {done} 项',
+  'board.filter.boardOnly': '看板中 {active} 项 · 历史尚未检索',
+  'board.filter.searchHistory': '搜索历史任务',
   'board.filter.noMatches': '没有符合筛选条件的任务',
   'board.filter.showDone': '查看已完成或归档的匹配任务',
   'board.filter.all': '全部',

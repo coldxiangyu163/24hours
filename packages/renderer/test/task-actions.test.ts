@@ -2098,20 +2098,21 @@ describe('Task #93 board phase-2 polish (5 refinements)', () => {
     // Still suppresses stale Dev jump on escalated review card even with no live runtimes
     expect(query(`task-jump-pane-${escalatedReview.id}`)).toBeNull();
 
-    // 4) Empty columns stay true whitespace unless filtering or dragging over
+    // 4) Empty columns stay quiet unless dragging over them.
     expect(query('kanban-col-empty-inbox')).toBeNull();
     expect(query('kanban-col-empty-active')).toBeNull();
     expect(query('kanban-col-empty-ready')).toBeNull();
     expect(byId('kanban-col-inbox').dataset.collapsedSingleCol).toBe('true');
 
-    // Active filter with no matches reveals board.filter.noMatches cue
+    // Announce an empty search once for the whole board.
     await click('board-filter-trigger');
     const searchInput = byId<HTMLInputElement>('board-search');
     await act(() => {
       Reflect.set(HTMLInputElement.prototype, 'value', 'no-such-task-xyz', searchInput);
       searchInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    expect(byId('kanban-col-empty-inbox').textContent).toContain('没有符合筛选条件的任务');
+    expect(byId('board-filter-results').textContent).toContain('没有符合筛选条件的任务');
+    expect(byId('kanban-board').textContent).not.toContain('没有符合筛选条件的任务');
     await click('board-toolbar-clear-filters');
     expect(query('kanban-col-empty-inbox')).toBeNull();
 
