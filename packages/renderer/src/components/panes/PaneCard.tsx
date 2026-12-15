@@ -285,7 +285,7 @@ export function PaneCard({
       : '';
 
   const headerActionsReveal =
-    'flex shrink-0 items-center transition-opacity duration-150 motion-reduce:transition-none @[9rem]:gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100';
+    'flex shrink-0 items-center transition-opacity duration-150 motion-reduce:transition-none @[9rem]:gap-0.5 opacity-0 @max-[16rem]:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100';
   const headerMutedDeemphasis = !isFocused && showFocusAccent;
   const showUnfocusedVeil = !flush && showFocusAccent && !isFocused && !isMaximized;
 
@@ -412,14 +412,24 @@ export function PaneCard({
           )}
         </div>
 
+        <span
+          role="status"
+          className={`shrink-0 whitespace-nowrap text-right text-[0.6875rem] font-medium @max-[14rem]:sr-only ${
+            status === 'exited' ? 'text-[var(--text-faint)]' : statusMeta.textClass
+          }`}
+          title={pendingLabel ?? headerTooltip}
+        >
+          {pendingLabel ?? statusLabel}
+        </span>
+
         <div
           data-testid={`pane-actions-scroll-${config.id}`}
-          className="min-w-0 max-w-[min(58%,max(3rem,45%))] overflow-x-auto [direction:rtl] @[16rem]:max-w-[calc(100%_-_5.5rem)]"
+          className="min-w-0 max-w-[min(58%,max(3rem,45%))] overflow-x-auto [direction:rtl] @[12rem]:max-w-[calc(100%_-_5.5rem)]"
         >
           {/* Start at Search and pane view controls when the action row can scroll. */}
           <div className="flex w-max items-center [direction:ltr] @[9rem]:gap-x-0.5">
             <div className="flex shrink-0 items-center gap-x-1.5">
-              <div className="flex shrink-0 items-center gap-x-1.5">
+              <div className="flex shrink-0 items-center gap-x-1.5 empty:hidden">
                 {activeTaskId && (
                   <button
                     type="button"
@@ -517,16 +527,6 @@ export function PaneCard({
                     })}
                   </button>
                 )}
-
-                <span
-                  role="status"
-                  className={`whitespace-nowrap text-right text-[0.6875rem] font-medium ${
-                    status === 'exited' ? 'text-[var(--text-faint)]' : statusMeta.textClass
-                  }`}
-                  title={pendingLabel ?? headerTooltip}
-                >
-                  {pendingLabel ?? statusLabel}
-                </span>
               </div>
 
               <div data-testid={`pane-header-actions-${config.id}`} className={headerActionsReveal}>

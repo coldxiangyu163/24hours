@@ -208,10 +208,20 @@ export function SettingsView({
     contentScrollRef.current?.scrollTo?.({ top: 0 });
   }, [activeTab]);
 
+  const activeToolVisible = isToolsSubTab && toolsExpanded;
   useEffect(() => {
-    const selected = mobileNavRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
-    if (selected?.getClientRects().length) selected.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-  }, [activeTab]);
+    const nav = mobileNavRef.current;
+    const selected = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!nav || !selected) return;
+    const reveal = () => {
+      if (selected.getClientRects().length) selected.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    };
+    reveal();
+    const resize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(reveal) : undefined;
+    resize?.observe(nav);
+    resize?.observe(selected);
+    return () => resize?.disconnect();
+  }, [activeTab, activeToolVisible]);
 
   const handleOpenPatrols = () => {
     requestSettingsNavigation(() => {
@@ -334,7 +344,7 @@ export function SettingsView({
         data-testid={`settings-tab-mobile-${item.id}`}
         onClick={() => handleSelectTab(item.id)}
         aria-current={active ? 'page' : undefined}
-        className={`focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+        className={`focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
           active
             ? 'border-[var(--border-default)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-2xs'
             : 'border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
@@ -350,14 +360,14 @@ export function SettingsView({
   return (
     <div
       data-testid="settings-view"
-      className="@container/settings grid min-h-0 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden"
+      className="@container/settings grid min-h-0 min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[fit-content(40%)_minmax(0,1fr)] overflow-hidden"
     >
       {/* Grouped horizontal tab pills when the settings canvas is narrow */}
       <nav
         ref={mobileNavRef}
         data-testid="settings-mobile-nav"
         aria-label={t('settings.navAriaLabel')}
-        className="col-span-2 min-w-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/95 px-4 py-2 backdrop-blur-xs sm:px-6 lg:@[46rem]/settings:hidden"
+        className="col-span-2 min-h-0 min-w-0 space-y-1.5 overflow-y-auto overscroll-contain border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/95 px-4 py-2 backdrop-blur-xs sm:px-6 lg:@[46rem]/settings:hidden"
       >
         <div
           role="group"
@@ -376,6 +386,7 @@ export function SettingsView({
             <button
               type="button"
               data-testid="settings-mobile-tools-toggle"
+              aria-current={!toolsExpanded && activeToolsItem ? 'page' : undefined}
               aria-expanded={toolsExpanded}
               aria-controls={mobileToolsPanelId}
               onClick={() => setToolsExpanded((prev) => !prev)}
@@ -565,7 +576,7 @@ export function SettingsView({
       {/* Right Content Canvas: Independent scroll, full-width desktop workbench across all tabs */}
       <div
         ref={contentScrollRef}
-        className="col-start-2 row-start-2 min-w-0 overflow-y-auto [scrollbar-gutter:stable] lg:@[46rem]/settings:row-span-full"
+        className="col-start-2 row-start-2 min-h-0 min-w-0 overflow-y-auto [scrollbar-gutter:stable] lg:@[46rem]/settings:row-span-full"
       >
         <div className="w-full px-5 py-5 sm:px-6 sm:py-5">
           {activeTab === 'general' && <GeneralSection />}

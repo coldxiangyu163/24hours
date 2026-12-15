@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Columns2,
@@ -311,6 +311,28 @@ export function TopBar({
     [workspaceTabs, activeWorkspaceTabId, focusedPaneId],
   );
 
+  // Scroll only this strip on selection or size changes. Leave focus and manual scrolling alone.
+  useLayoutEffect(() => {
+    const strip = tabStripRef.current;
+    const tab = strip?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (!strip || !tab || renamingGroupName) return;
+    const reveal = () => {
+      if (strip.scrollWidth <= strip.clientWidth) return;
+      const bounds = strip.getBoundingClientRect();
+      const item = tab.getBoundingClientRect();
+      if (item.left < bounds.left || item.width > bounds.width) {
+        strip.scrollLeft += Math.floor(item.left - bounds.left);
+      } else if (item.right > bounds.right) {
+        strip.scrollLeft += Math.ceil(item.right - bounds.right);
+      }
+    };
+    reveal();
+    const resize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(reveal) : undefined;
+    resize?.observe(strip);
+    resize?.observe(tab);
+    return () => resize?.disconnect();
+  }, [workspaceId, activeView, resolvedTab?.id, workspaceTabs.length, renamingGroupName]);
+
   const runtimeMap = useMemo(() => new Map(panes.map((p) => [p.paneId, p])), [panes]);
   const unseenCompletedSet = useMemo(() => new Set(unseenCompletedPaneIds), [unseenCompletedPaneIds]);
   const configMap = useMemo(() => new Map(orderedConfigs.map((c) => [c.id, c])), [orderedConfigs]);
@@ -461,7 +483,7 @@ export function TopBar({
             : 'none'
       }
       data-win-titlebar-overlay-inset={titleBarLayout.topBarWindowsOverlayInset ? 'right' : 'none'}
-      className={`shell-titlebar-header @container relative flex min-h-10 w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-2 py-1 sm:px-2.5 md:h-10 md:flex-nowrap md:py-0 ${
+      className={`shell-titlebar-header @container relative flex min-h-10 w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-rail)] px-2 py-1 max-md:[anchor-name:--top-bar] sm:px-2.5 md:h-10 md:flex-nowrap md:py-0 ${
         titleBarLayout.enableWindowDrag ? 'mac-titlebar-drag ' : ''
       }${
         titleBarLayout.hasTrafficLightInset ? 'mac-titlebar-header ' : ''
