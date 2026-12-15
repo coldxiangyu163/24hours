@@ -749,7 +749,7 @@ export const TaskCard = memo(function TaskCard({
   ) : null;
 
   const routineGhostCtaClass =
-    'inline-flex h-6 min-w-0 max-w-full -ml-1.5 cursor-pointer items-center gap-1.5 rounded-md border border-transparent bg-transparent px-1.5 text-left text-[0.71875rem] font-medium text-[var(--text-muted)] transition-[color,background-color,border-color] duration-150 group-hover:border-[var(--border-subtle)] group-hover:bg-[var(--bg-elevated)]/65 group-hover:text-[var(--text-primary)] group-focus-within:border-[var(--border-subtle)] group-focus-within:bg-[var(--bg-elevated)]/65 group-focus-within:text-[var(--text-primary)] hover:!border-[var(--border-default)] hover:!bg-[var(--bg-hover)]/85 hover:!text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:ml-0 pointer-coarse:min-h-9 pointer-coarse:border-[var(--border-subtle)] pointer-coarse:bg-[var(--bg-elevated)]/60 pointer-coarse:px-2.5 pointer-coarse:text-[var(--text-primary)] forced-colors:border-[ButtonText]';
+    'inline-flex min-h-6 min-w-0 max-w-full -ml-1.5 cursor-pointer items-center gap-1.5 rounded-md border border-transparent bg-transparent px-1.5 text-left text-[0.71875rem] font-medium text-[var(--text-muted)] transition-[color,background-color,border-color] duration-150 group-hover:border-[var(--border-subtle)] group-hover:bg-[var(--bg-elevated)]/65 group-hover:text-[var(--text-primary)] group-focus-within:border-[var(--border-subtle)] group-focus-within:bg-[var(--bg-elevated)]/65 group-focus-within:text-[var(--text-primary)] hover:!border-[var(--border-default)] hover:!bg-[var(--bg-hover)]/85 hover:!text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:ml-0 pointer-coarse:min-h-9 pointer-coarse:border-[var(--border-subtle)] pointer-coarse:bg-[var(--bg-elevated)]/60 pointer-coarse:px-2.5 pointer-coarse:text-[var(--text-primary)] forced-colors:border-[ButtonText]';
 
   return (
     <div
@@ -990,8 +990,8 @@ export const TaskCard = memo(function TaskCard({
           )}
 
           {showActionFooter && (
-            <div className="flex flex-nowrap items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <div className="flex min-w-0 max-w-full grow items-center gap-1 empty:hidden">
                 {showQuickDispatch && (
                   <button
                     type="button"
@@ -1034,7 +1034,7 @@ export const TaskCard = memo(function TaskCard({
                     className={routineGhostCtaClass}
                   >
                     <ArrowRight className="h-3 w-3 shrink-0 text-amber-600/85 dark:text-amber-400/85" aria-hidden="true" />
-                    <span className="truncate">{t(handoffPending ? 'board.card.handoffPending' : 'board.card.sendToReview')}</span>
+                    <span>{t(handoffPending ? 'board.card.handoffPending' : 'board.card.sendToReview')}</span>
                   </button>
                 )}
 
@@ -1080,7 +1080,7 @@ export const TaskCard = memo(function TaskCard({
                     className={routineGhostCtaClass}
                   >
                     <ClipboardCheck className="h-3 w-3 shrink-0 text-amber-600/85 dark:text-amber-400/85" aria-hidden="true" />
-                    <span className="truncate">{t('board.card.recordVerdict')}</span>
+                    <span>{t('board.card.recordVerdict')}</span>
                   </button>
                 )}
 
@@ -1103,7 +1103,7 @@ export const TaskCard = memo(function TaskCard({
                         ) : (
                           <Check className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                         )}
-                        <span className="tabular-nums whitespace-nowrap">
+                        <span className="tabular-nums">
                           {mergePhase.kind === 'merging'
                             ? t('board.card.mergeMerging')
                             : t('board.card.mergeConfirm', {
@@ -1153,7 +1153,7 @@ export const TaskCard = memo(function TaskCard({
               </div>
 
               {!isConfirmingInlineMerge && (inlineAttachmentsInFooter || showJumpButton) && (
-                <div className="ml-auto flex shrink-0 items-center gap-2">
+                <div className="ml-auto flex min-w-0 max-w-full items-center gap-2">
                   {inlineAttachmentsInFooter && attachmentIndicator}
                   {showJumpButton && targetPane && jumpButtonLabel && onJumpToPane && (
                     <button
@@ -1165,9 +1165,9 @@ export const TaskCard = memo(function TaskCard({
                         e.stopPropagation();
                         onJumpToPane(targetPane.id);
                       }}
-                      className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 text-[0.65625rem] font-medium text-[var(--text-faint)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] group-hover:text-[var(--text-muted)]"
+                      className="inline-flex h-6 min-w-0 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-[0.65625rem] font-medium text-[var(--text-faint)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] group-hover:text-[var(--text-muted)]"
                     >
-                      <span>{jumpButtonLabel}</span>
+                      <span className="truncate">{jumpButtonLabel}</span>
                       <ArrowUpRight className="h-2.5 w-2.5 shrink-0 opacity-75" aria-hidden="true" />
                     </button>
                   )}
