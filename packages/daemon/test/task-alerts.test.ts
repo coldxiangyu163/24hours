@@ -705,6 +705,23 @@ it('returns and broadcasts the live Git head on a priority-only patch', async ()
   }));
 });
 
+it('keeps completed and archived tasks searchable in active snapshots without sending their bodies', async () => {
+  const { daemon, workspace, task } = await fixture('single');
+  const done = task('done');
+  const archived = task('review');
+  daemon.store.updateTask(workspace.id, archived.id, { archived: true, branchName: '24h/ledger', description: 'full body' });
+  const response = await fetch(`${daemon.url}${API_ROUTES.workspace(workspace.id)}?view=active`);
+  const snapshot = await response.json();
+  expect(snapshot).not.toHaveProperty('taskHistory.0.description');
+  expect(snapshot).toMatchObject({
+    tasks: [],
+    taskHistory: [
+      { id: archived.id, seq: archived.seq, title: archived.title, branchName: '24h/ledger', status: 'review', archived: true },
+      { id: done.id, seq: done.seq, title: done.title, status: 'done', archived: false },
+    ],
+  });
+});
+
 it('omits a missing compact verdict and keeps an actual decision', async () => {
   const f = await fixture('single');
   const task = f.task('review');

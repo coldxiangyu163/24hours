@@ -41,6 +41,21 @@ export type BoardSlice = Pick<
   | 'recordReview'
 >;
 
+function removeDisplayedTask(state: AppState, workspaceId: string, taskId: string) {
+  const summary = state.workspaceSummaries[workspaceId];
+  const history = summary?.taskHistory;
+  return {
+    tasks: state.tasks.filter(task => task.id !== taskId),
+    selectedTaskId: state.selectedTaskId === taskId ? null : state.selectedTaskId,
+    ...(summary && history?.some(task => task.id === taskId) && {
+      workspaceSummaries: {
+        ...state.workspaceSummaries,
+        [workspaceId]: { ...summary, taskHistory: history.filter(task => task.id !== taskId) },
+      },
+    }),
+  };
+}
+
 export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
   boardFilterPreset: null,
   selectedTaskId: null,
@@ -232,10 +247,7 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       await apiClient.deleteTask(wid, taskId);
       recordTaskChange(wid, taskId, null);
       if (!isDisplayedWorkspace(get(), wid)) return;
-      set((state) => ({
-        tasks: state.tasks.filter((t) => t.id !== taskId),
-        selectedTaskId: state.selectedTaskId === taskId ? null : state.selectedTaskId,
-      }));
+      set((state) => removeDisplayedTask(state, wid, taskId));
       get().pushToast({
         title: translate(get().locale, 'toast.task.deletedTitle'),
         tone: 'info',
@@ -258,15 +270,11 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
 
     const result = await apiClient.transferTask(sourceWorkspaceId, taskId, payload);
     const { task, deletedSourceTaskId, handoff } = result;
-      recordTaskChange(sourceWorkspaceId, deletedSourceTaskId, null);
-      recordTaskChange(task.workspaceId, task.id, task);
+    recordTaskChange(sourceWorkspaceId, deletedSourceTaskId, null);
+    recordTaskChange(task.workspaceId, task.id, task);
     set((state) => {
       if (isDisplayedWorkspace(state, sourceWorkspaceId)) {
-        return {
-          tasks: state.tasks.filter((item) => item.id !== deletedSourceTaskId),
-          selectedTaskId:
-            state.selectedTaskId === deletedSourceTaskId ? null : state.selectedTaskId,
-        };
+        return removeDisplayedTask(state, sourceWorkspaceId, deletedSourceTaskId);
       }
       if (isDisplayedWorkspace(state, task.workspaceId)) {
         return {

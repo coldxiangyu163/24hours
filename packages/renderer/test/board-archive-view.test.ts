@@ -201,7 +201,7 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
       updatedAt: '2026-01-01T00:00:00Z', archived: index % 3 === 2,
       ...(index === 120 ? { prNumber: 821, priority: 'high', source: 'cli' } : {}),
     }));
-    const taskHistory = rows.map(t => ({ id: t.id, archived: Boolean(t.archived), external: false }));
+    const taskHistory = rows.map(({ id, seq, title, status, archived }) => ({ id, seq, title, status, archived, external: false }));
     useAppStore.setState({ workspaceSummaries: { [wsA.id]: {
       runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0, taskHistory,
     } } });
@@ -283,13 +283,29 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
       activeWorkspaceId: wsB.id, activeWorkspace: wsB, tasks: [],
       workspaceSummaries: { [wsB.id]: {
         runningPaneCount: 0, openTaskCount: 0, enabledPatrolCount: 0,
-        taskHistory: [{ id: 'beta', external: false, archived: true }],
+        taskHistory: [{ id: 'beta', title: 'Beta', status: 'inbox', external: false, archived: true }],
       } },
     }));
     await act(async () => last.resolve({ tasks: rows.slice(100) }));
     expect(fetchPage.mock.calls[2]![2].aborted).toBe(true);
     expect(fetchPage).toHaveBeenCalledTimes(3);
     expect(byId('board-view-count-archive').textContent).toBe('1');
+  });
+
+  it('retries a linked history task in isolation and releases a stale selection when it has disappeared', async () => {
+    const { rows, fetchPage } = seedHistory();
+    const linked = rows.at(-1)!;
+    fetchPage.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ tasks: [] });
+    useAppStore.setState({ selectedTaskId: linked.id });
+    await act(async () => root.render(createElement(BoardView, { newTaskModalOpen: false })));
+    const retry = Array.from(host.querySelectorAll('button')).find(button =>
+      button.textContent === translate('zh-CN', 'board.archive.retry'))!;
+    await act(async () => retry.click());
+    expect(fetchPage.mock.calls.map(([, ids]) => ids)).toEqual([[linked.id], [linked.id]]);
+    expect(useAppStore.getState().selectedTaskId).toBeNull();
+    expect(byId('board-view-count-archive').textContent).toBe('120');
+    await act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '/' })); });
+    expect(byId('board-search')).toBeTruthy();
   });
 
   it('fetches a linked external task outside the current scope without pulling local history', async () => {
@@ -300,7 +316,7 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     });
     const summary = useAppStore.getState().workspaceSummaries[wsA.id]!;
     useAppStore.setState({ workspaceSummaries: { [wsA.id]: {
-      ...summary, taskHistory: [...summary.taskHistory!, { id: pr.id, archived: true, external: true }],
+      ...summary, taskHistory: [...summary.taskHistory!, { id: pr.id, title: pr.title, status: pr.status, archived: true, external: true }],
     } } });
     fetchPage.mockResolvedValueOnce({ tasks: [pr] });
     await act(async () => root.render(createElement(BoardView, { newTaskModalOpen: false })));

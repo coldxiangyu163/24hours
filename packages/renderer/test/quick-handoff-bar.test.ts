@@ -42,6 +42,13 @@ const escalated: Task = {
   ...ready, id: 't-escalated', title: 'Review the escalation', status: 'review',
   metadata: { escalatedToAdvisor: true },
 };
+const earlier = {
+  id: 'old', seq: 1, title: 'Recover archived ledger', branchName: '24h/ledger-sync',
+  status: 'done', archived: false, external: false,
+} as const;
+const workspaceSummaries = { [workspaceId]: {
+  runningPaneCount: 0, openTaskCount: 1, enabledPatrolCount: 0, taskHistory: [earlier],
+} };
 const handoff: HandoffEvent = {
   id: 'h-review', workspaceId, taskId: ready.id, fromPaneId: dev.id, fromRole: 'dev',
   toPaneId: review.id, toRole: 'review', kind: 'review_request', message: 'Review the release candidate',
@@ -405,6 +412,55 @@ describe('terminal status bar', () => {
     expect(useAppStore.getState().toasts.some((toast) => toast.dedupKey === 'attention:none')).toBe(true);
   });
 
+  it('ranks a cold history number ahead of open prefixes and respects IME and pending settings edits', async () => {
+    await act(() => {
+      useAppStore.setState({
+        activeView: 'settings', settingsGuardrailsDirty: true, workspaceSummaries,
+        tasks: [{ ...ready, seq: 125 }], selectedTaskId: null,
+      });
+      root.render(createElement(CommandPalette, {
+        open: true, onClose: vi.fn(), onNewTask: vi.fn(), onNewPatrol: vi.fn(),
+      }));
+    });
+    const input = byId('command-palette-input');
+    const search = (value: string) => act(() => {
+      Reflect.set(HTMLInputElement.prototype, 'value', value, input);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const enter = (isComposing: boolean) => act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing }));
+    });
+    expect(container.textContent).not.toContain(earlier.title);
+    for (const value of ['ledger-sync', 'Recover archived', '#1']) {
+      await search(value);
+      expect(byId('command-item-task-old').getAttribute('aria-selected')).toBe('true');
+    }
+    await enter(true);
+    expect(useAppStore.getState().pendingSettingsNavigation).toBeNull();
+    await enter(false);
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'settings', selectedTaskId: null });
+    await act(() => useAppStore.getState().confirmPendingSettingsNavigation());
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: earlier.id });
+  });
+
+  it('opens an unloaded handoff task by ID and removes the link after deletion', async () => {
+    await act(() => useAppStore.setState({ workspaceSummaries, handoffs: [{ ...handoff, taskId: earlier.id }] }));
+    await act(() => byId('toggle-handoff-timeline').click());
+    await act(() => byId(`handoff-item-toggle-${handoff.id}`).click());
+    expect(byId(`handoff-open-task-${handoff.id}`).textContent).toBe('#1');
+    await act(() => byId(`handoff-open-task-${handoff.id}`).click());
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: earlier.id });
+    await act(() => {
+      useAppStore.getState().handleWsEvent({
+        type: 'board:updated', workspaceId, reason: 'task_deleted', taskId: earlier.id, ts: timestamp,
+      });
+      useAppStore.setState({ activeView: 'panes' });
+      byId('toggle-handoff-timeline').click();
+    });
+    expect(byId(`handoff-item-toggle-${handoff.id}`).getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-testid^="handoff-open-task-"]')).toBeNull();
+  });
+
   it('CommandPalette searches tasks by #seq, title, and branchName and opens selected task on board', async () => {
     const taskWithBranch: Task = {
       ...ready,
@@ -537,7 +593,8 @@ describe('terminal status bar', () => {
         selectedTaskId: null,
         patrols: [patrol],
         handoffs: [historicalWakeHandoff],
-        recentPatrolRuns: [runExistingTask, runDeletedTask],
+        recentPatrolRuns: [runExistingTask, runDeletedTask, { ...runExistingTask, id: 'run-old', triggeredTaskId: earlier.id }],
+        workspaceSummaries,
         tasks: [ready],
       });
     });
@@ -564,6 +621,11 @@ describe('terminal status bar', () => {
     expect(runTaskBtn).not.toBeNull();
     await act(() => runTaskBtn.click());
     expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: ready.id });
+
+    const historyButton = patrolsHost.querySelector<HTMLButtonElement>('[data-testid="patrol-run-task-run-old"]')!;
+    expect(historyButton.textContent).toContain('#1');
+    await act(() => historyButton.click());
+    expect(useAppStore.getState().selectedTaskId).toBe(earlier.id);
 
     // 3. Deleted triggeredTaskId degrades safely to non-clickable badge
     const deletedBadge = patrolsHost.querySelector('[data-testid="patrol-run-task-deleted-run-deleted"]');

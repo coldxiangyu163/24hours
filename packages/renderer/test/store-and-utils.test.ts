@@ -401,7 +401,7 @@ describe('workspace snapshot request ordering', () => {
 
   it('preserves archived task navigation across terminal status updates', async () => {
     const a = snapshot('A');
-    a.taskHistory = [{ id: 'older', external: false, archived: true }];
+    a.taskHistory = [{ id: 'older', title: 'Earlier task', status: 'inbox', external: false, archived: true }];
     await select('A').deliver(a);
     const pane = { ...a.panes[0]!, status: 'working' as const };
     useAppStore.getState().handleWsEvent({ type: 'pty:status', workspaceId: 'A', paneId: pane.paneId,
@@ -414,7 +414,7 @@ describe('workspace snapshot request ordering', () => {
     const task = { ...a.tasks[0]!, status: 'done' as const, archived };
     await select('A').deliver({ ...a, tasks: [task] });
     useAppStore.getState().setSelectedTaskId(task.id);
-    await refresh('A').deliver({ ...a, tasks: [], taskHistory: [{ id: task.id, archived, external: false }] });
+    await refresh('A').deliver({ ...a, tasks: [], taskHistory: [{ id: task.id, title: task.title, status: task.status, archived, external: false }] });
     expect(useAppStore.getState()).toMatchObject({ selectedTaskId: task.id, tasks: [task] });
     await refresh('A').deliver({ ...a, tasks: [], taskHistory: [] });
     expect(useAppStore.getState().tasks).toEqual([]);
