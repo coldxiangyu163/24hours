@@ -631,6 +631,30 @@ describe('Windows integrated titleBarOverlay insets (LTR/RTL), 40px header heigh
     root = createRoot(host);
   });
 
+  it.each(['linux', 'darwin', 'win32'] as const)('reveals offscreen tabs without moving focus or undoing wheel scroll on %s', (platform) => {
+    setBridge({ isElectron: true, platform });
+    renderShell();
+    const strip = host.querySelector<HTMLElement>('[data-testid="top-pane-pills"]')!;
+    const board = strip.querySelector<HTMLElement>('[data-testid="topbar-tab-board"]')!;
+    const first = strip.querySelector<HTMLElement>('[role="tab"]')!;
+    Object.defineProperties(strip, { scrollWidth: { value: 400 }, clientWidth: { value: 240 } });
+    vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue(new DOMRect(80, 0, 240, 32));
+    vi.spyOn(board, 'getBoundingClientRect').mockImplementation(() => new DOMRect(380 - strip.scrollLeft, 0, 100, 30));
+    vi.spyOn(first, 'getBoundingClientRect').mockImplementation(() => new DOMRect(80 - strip.scrollLeft, 0, 90, 30));
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="command-palette-trigger"]')!;
+    trigger.focus();
+    act(() => useAppStore.getState().setActiveView('board'));
+    expect(board.getBoundingClientRect().right).toBeLessThanOrEqual(strip.getBoundingClientRect().right);
+    expect(document.activeElement).toBe(trigger);
+    strip.dispatchEvent(new WheelEvent('wheel', { deltaY: -50, cancelable: true }));
+    const manual = strip.scrollLeft;
+    act(() => useAppStore.setState({ panes: [...useAppStore.getState().panes] }));
+    expect(strip.scrollLeft).toBe(manual);
+    act(() => useAppStore.getState().setActiveView('panes'));
+    expect(first.getBoundingClientRect().left).toBeGreaterThanOrEqual(strip.getBoundingClientRect().left);
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it('translates vertical mouse wheel into horizontal scrollLeft on overflowing top-pane-pills without intercepting non-overflow or horizontal wheel', () => {
     setBridge({ isElectron: true, platform: 'win32' });
     renderShell();
