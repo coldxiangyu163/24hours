@@ -64,6 +64,7 @@ export type WorkspacesSlice = Pick<
   | 'inspectRepo'
   | 'trustRepoConfig'
   | 'createWorkspace'
+  | 'applyTeamDraft'
   | 'updateWorkspace'
   | 'renameWorkspace'
   | 'deleteWorkspace'
@@ -421,6 +422,41 @@ export const createWorkspacesSlice: AppSliceCreator<WorkspacesSlice> = (set, get
         void selectWorkspaceIfEmpty();
       }
     }
+  },
+
+  applyTeamDraft: async (payload) => {
+    const response = await apiClient.applyTeamDraft(payload);
+    const workspace = response.workspace;
+    if (payload.draft.mode === 'create') {
+      const state = get();
+      const current = state.workspaces.find((item) => item.id === workspace.id);
+      const chosen = chooseWorkspaceConfig(current, workspace, syncState.workspaceEventSeq);
+      if (chosen !== current) {
+        syncState.workspaceDeletedSeq.delete(workspace.id);
+        recordWorkspaceMutation(workspace.id);
+      }
+      set({
+        ...(chosen === current ? {} : applyWorkspaceConfig(state, chosen)),
+        newWorkspaceModalOpen: false,
+        teamDraftModalMode: null,
+      });
+      if (get().activeWorkspaceId !== workspace.id) await get().selectWorkspace(workspace.id);
+    } else {
+      const seqBefore = ++syncState.workspaceEventSeq;
+      commitWorkspaceEdit(workspace, seqBefore);
+      set({ teamDraftModalMode: null });
+      if (get().activeWorkspaceId === workspace.id) {
+        await get().refreshActiveWorkspace();
+      }
+    }
+    get().pushToast({
+      title: translate(
+        get().locale,
+        response.alreadyApplied ? 'teamDraft.alreadyAppliedToast' : 'teamDraft.appliedToast',
+      ),
+      tone: 'success',
+    });
+    return response;
   },
 
   updateWorkspace: async (payload) => {

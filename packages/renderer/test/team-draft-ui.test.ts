@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TeamDraft, WorkspaceConfig } from '@24hours/shared';
-import { apiClient } from '../src/api/client';
+import { ApiClientError, apiClient } from '../src/api/client';
 import { TeamDraftModal } from '../src/components/layout/TeamDraftModal';
 import { useAppStore } from '../src/store/appStore';
 import {
@@ -25,12 +25,25 @@ const baseSelection: TeamDraftSelection = {
 };
 
 function makeDraft(overrides: Partial<TeamDraft> = {}): TeamDraft {
+  const mode = overrides.mode ?? 'create';
+  const repoPath = overrides.repoPath ?? '/tmp/draft-repo';
   const base: TeamDraft = {
+    draftId: 'draft-1',
     name: 'Draft Workspace',
     generatedAt: '2026-12-18T00:00:00.000Z',
-    mode: 'create',
-    repoPath: '/tmp/draft-repo',
+    mode,
+    ...(overrides.workspaceId ? { workspaceId: overrides.workspaceId } : {}),
+    repoPath,
     brief: 'A TypeScript team with a reviewer',
+    binding: {
+      mode,
+      repoPath,
+      ...(overrides.workspaceId
+        ? { workspaceId: overrides.workspaceId, workspaceUpdatedAt: '2026-12-01T00:00:00.000Z' }
+        : {}),
+      repoConfigRevision: 'rev-1',
+    },
+    generator: { adapterId: 'claude', adapterName: 'Claude Code' },
     evidence: {
       repoPath: '/tmp/draft-repo',
       repoRoot: '/tmp/draft-repo',
@@ -40,8 +53,8 @@ function makeDraft(overrides: Partial<TeamDraft> = {}): TeamDraft {
       existingGuidanceFiles: ['README.md'],
       recommendedVerifyCommands: ['pnpm test'],
       detectedClients: [
-        { id: 'claude', name: 'Claude Code', version: '2.1.0' },
-        { id: 'codex', name: 'Codex CLI', version: '0.169.0' },
+        { id: 'claude', name: 'Claude Code', version: '2.1.0', supportsReadOnly: true },
+        { id: 'codex', name: 'Codex CLI', version: '0.169.0', supportsReadOnly: true },
       ],
       existingPaneCount: 0,
       existingPatrolEnabledCount: 0,
@@ -184,7 +197,12 @@ afterEach(async () => {
     activeWorkspace: null,
     workspaces: [],
     adapters: [],
+    newWorkspaceModalOpen: false,
+    daemonUrl: 'http://127.0.0.1:24042',
+    authToken: '',
+    activeMachineId: 'local',
     createWorkspace: vi.fn(),
+    applyTeamDraft: vi.fn(),
   });
 });
 
@@ -286,6 +304,40 @@ describe('Team draft helpers', () => {
         workspace,
       ),
     ).toThrowError(TeamDraftApplyError);
+  });
+
+  it('rejects read-only role assignments to clients without a read-only launch mode', () => {
+    const createDraft = makeDraft();
+    createDraft.team.panes[1]!.adapterId = 'pi';
+    expect(() => buildTeamDraftCreatePayload(createDraft, baseSelection)).toThrowError(
+      expect.objectContaining({ code: 'readonlyClientRequired' }),
+    );
+
+    const workspace = makeWorkspace();
+    const updateDraft = makeDraft({
+      mode: 'update',
+      workspaceId: workspace.id,
+      team: {
+        panes: workspace.panes.map((pane, index) => ({
+          key: pane.id,
+          existingPaneId: pane.id,
+          name: pane.name,
+          role: pane.role,
+          adapterId: pane.id === 'pane-review' ? 'pi' : pane.adapterId,
+          order: index,
+          tab: pane.tab,
+          persistent: pane.persistent,
+          autoRestart: pane.autoRestart,
+        })),
+      },
+    });
+    expect(() =>
+      buildTeamDraftUpdatePlan(
+        updateDraft,
+        { ...baseSelection, guidance: false, git: false, verify: false, review: false, merge: false },
+        workspace,
+      ),
+    ).toThrowError(expect.objectContaining({ code: 'readonlyClientRequired', detail: 'Review' }));
   });
 
   it('computes existing-workspace diffs and default selects only changed sections', () => {
@@ -565,32 +617,41 @@ describe('Team draft helpers', () => {
   });
 });
 
+function mockApplyCreate() {
+  const workspace = makeWorkspace({ id: 'ws-created', name: 'Draft Workspace' });
+  const applyTeamDraft = vi.fn(async () => {
+    useAppStore.setState({ teamDraftModalMode: null });
+    return {
+      workspace,
+      appliedSections: ['team', 'guidance', 'git', 'verify', 'review', 'merge'],
+    };
+  });
+  useAppStore.setState({ applyTeamDraft });
+  return { applyTeamDraft, workspace };
+}
+
 describe('TeamDraftModal', () => {
-  it('generates, edits, and applies a new-workspace draft through existing createWorkspace', async () => {
-    const createWorkspace = vi.fn().mockResolvedValue(undefined);
-    const updateWorkspace = vi.spyOn(apiClient, 'updateWorkspace');
-    const createPane = vi.spyOn(apiClient, 'createPane');
+  it('generates, edits, and applies a new-workspace draft through the atomic server apply action', async () => {
+    const { applyTeamDraft } = mockApplyCreate();
     const draft = makeDraft({
       gaps: [
-        {
-          code: 'repo-config-untrusted',
-          field: 'general',
-          message: 'untrusted',
-        },
-        {
-          code: 'model-not-selected',
-          field: 'team',
-          message: 'model gap',
-        },
+        { code: 'repo-config-untrusted', field: 'general', message: 'untrusted' },
+        { code: 'model-not-selected', field: 'team', message: 'model gap' },
       ],
     });
+    draft.evidence.detectedClients.push({
+      id: 'pi',
+      name: 'Pi Agent',
+      version: '1.0.0',
+      supportsReadOnly: false,
+    });
     const generate = vi.spyOn(apiClient, 'generateTeamDraft').mockResolvedValue({ draft });
+    const applyApi = vi.spyOn(apiClient, 'applyTeamDraft');
     useAppStore.setState({
       teamDraftModalMode: 'create',
       activeWorkspace: null,
       workspaces: [],
       adapters: [],
-      createWorkspace,
     });
 
     await act(async () => {
@@ -607,10 +668,18 @@ describe('TeamDraftModal', () => {
     expect(generate).toHaveBeenCalledWith({ repoPath: '/tmp/draft-repo', brief: draft.brief });
     expect(query('team-draft-gap-repo-config-untrusted')).toBeTruthy();
     expect(query('team-draft-gap-model-not-selected')).toBeTruthy();
+    expect(get('team-draft-generator').textContent).toContain('Claude Code');
     expect(get<HTMLInputElement>('team-draft-select-team').checked).toBe(true);
-    expect(createWorkspace).not.toHaveBeenCalled();
-    expect(updateWorkspace).not.toHaveBeenCalled();
-    expect(createPane).not.toHaveBeenCalled();
+    expect(applyTeamDraft).not.toHaveBeenCalled();
+    expect(applyApi).not.toHaveBeenCalled();
+
+    // Read-only Review role cannot select Pi (no read-only launch mode), while Dev can.
+    const reviewClient = get<HTMLSelectElement>('team-draft-pane-client-draft-2-review');
+    const reviewPi = [...reviewClient.options].find((option) => option.value === 'pi');
+    expect(reviewPi?.disabled).toBe(true);
+    const devClient = get<HTMLSelectElement>('team-draft-pane-client-draft-1-dev');
+    const devPi = [...devClient.options].find((option) => option.value === 'pi');
+    expect(devPi?.disabled).toBe(false);
 
     await setValue(get('team-draft-project-guidance'), 'Edited draft guidance');
     await setValue(get('team-draft-verify-command-0'), 'pnpm run test');
@@ -619,28 +688,27 @@ describe('TeamDraftModal', () => {
       get('team-draft-apply').click();
       await Promise.resolve();
       await Promise.resolve();
+      await Promise.resolve();
     });
 
-    expect(createWorkspace).toHaveBeenCalledTimes(1);
-    const payload = createWorkspace.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(payload).toMatchObject({
-      name: 'Draft Workspace',
-      repoPath: '/tmp/draft-repo',
-      projectGuidance: 'Edited draft guidance',
-      mergeAuthority: 'advisor',
-      autoStartPanes: false,
-      verifyCommands: [expect.objectContaining({ command: 'pnpm run test' })],
-    });
-    expect(payload).not.toHaveProperty('trustRepoConfig');
+    expect(applyTeamDraft).toHaveBeenCalledTimes(1);
+    const request = applyTeamDraft.mock.calls[0]?.[0] as {
+      applyId: string;
+      draft: TeamDraft;
+      selection: TeamDraftSelection;
+    };
+    expect(request.applyId).toBeTruthy();
+    expect(request.selection).toEqual(baseSelection);
+    expect(request.draft.guidance.projectGuidance).toBe('Edited draft guidance');
+    expect(request.draft.merge.mergeAuthority).toBe('advisor');
+    expect(request.draft.verify.commands[0]?.command).toBe('pnpm run test');
+    expect(request.draft).not.toHaveProperty('trustRepoConfig');
+    expect(applyApi).not.toHaveBeenCalled();
     expect(useAppStore.getState().teamDraftModalMode).toBeNull();
   });
 
   it('cancels without writing and keeps generation failures side-effect free', async () => {
-    const createWorkspace = vi.fn().mockResolvedValue(undefined);
-    const updateWorkspace = vi.spyOn(apiClient, 'updateWorkspace');
-    const createPane = vi.spyOn(apiClient, 'createPane');
-    const updatePane = vi.spyOn(apiClient, 'updatePane');
-    const deletePane = vi.spyOn(apiClient, 'deletePane');
+    const { applyTeamDraft } = mockApplyCreate();
     const generate = vi
       .spyOn(apiClient, 'generateTeamDraft')
       .mockRejectedValueOnce(new Error('inspection failed'))
@@ -650,7 +718,6 @@ describe('TeamDraftModal', () => {
       activeWorkspace: null,
       workspaces: [],
       adapters: [],
-      createWorkspace,
     });
 
     await act(async () => {
@@ -665,12 +732,9 @@ describe('TeamDraftModal', () => {
     });
     expect(generate).toHaveBeenCalledTimes(1);
     expect(query('team-draft-error')?.textContent).toContain('inspection failed');
+    expect(query('team-draft-open-manual')).toBeTruthy();
     expect(get<HTMLButtonElement>('team-draft-apply').disabled).toBe(true);
-    expect(createWorkspace).not.toHaveBeenCalled();
-    expect(updateWorkspace).not.toHaveBeenCalled();
-    expect(createPane).not.toHaveBeenCalled();
-    expect(updatePane).not.toHaveBeenCalled();
-    expect(deletePane).not.toHaveBeenCalled();
+    expect(applyTeamDraft).not.toHaveBeenCalled();
 
     await act(async () => {
       get('team-draft-generate').click();
@@ -683,19 +747,15 @@ describe('TeamDraftModal', () => {
       await Promise.resolve();
     });
     expect(useAppStore.getState().teamDraftModalMode).toBeNull();
-    expect(createWorkspace).not.toHaveBeenCalled();
-    expect(updateWorkspace).not.toHaveBeenCalled();
+    expect(applyTeamDraft).not.toHaveBeenCalled();
   });
 
-  it('shows differences for an existing workspace and applies only selected sections through real APIs', async () => {
+  it('shows differences for an existing workspace and applies only selected sections through the atomic apply action', async () => {
     const workspace = makeWorkspace();
-    const updateWorkspaceApi = vi.spyOn(apiClient, 'updateWorkspace').mockResolvedValue({
-      workspace: { ...workspace, verifyCommands: [] },
+    const applyTeamDraft = vi.fn(async () => {
+      useAppStore.setState({ teamDraftModalMode: null });
+      return { workspace, appliedSections: ['verify'], alreadyApplied: false };
     });
-    const updatePane = vi.spyOn(apiClient, 'updatePane');
-    const createPane = vi.spyOn(apiClient, 'createPane');
-    const deletePane = vi.spyOn(apiClient, 'deletePane');
-    const refreshActiveWorkspace = vi.fn().mockResolvedValue(undefined);
     const draft = makeDraft({
       mode: 'update',
       workspaceId: workspace.id,
@@ -743,7 +803,7 @@ describe('TeamDraftModal', () => {
       activeWorkspace: workspace,
       workspaces: [workspace],
       adapters: [],
-      refreshActiveWorkspace,
+      applyTeamDraft,
     });
 
     await act(async () => {
@@ -760,7 +820,6 @@ describe('TeamDraftModal', () => {
     expect(query('team-draft-diff-verify')?.textContent).toContain('npm test');
     expect(query('team-draft-diff-verify')?.textContent).toContain('pnpm typecheck');
     expect(query('team-draft-diff-team')?.textContent).toContain('Matches the current configuration');
-    // Only the changed section is preselected.
     expect(get<HTMLInputElement>('team-draft-select-verify').checked).toBe(true);
     expect(get<HTMLInputElement>('team-draft-select-team').checked).toBe(false);
     expect(get<HTMLInputElement>('team-draft-select-guidance').checked).toBe(false);
@@ -771,23 +830,217 @@ describe('TeamDraftModal', () => {
       await Promise.resolve();
     });
 
-    expect(updateWorkspaceApi).toHaveBeenCalledTimes(1);
-    expect(updateWorkspaceApi).toHaveBeenCalledWith(workspace.id, {
-      verifyCommands: [
-        {
-          id: 'v-new',
-          name: 'typecheck',
-          command: 'pnpm typecheck',
-          timeoutMs: 120_000,
-          optional: false,
-          cwdScope: 'workspace',
-        },
-      ],
+    expect(applyTeamDraft).toHaveBeenCalledTimes(1);
+    expect(applyTeamDraft.mock.calls[0]?.[0]).toMatchObject({
+      applyId: expect.any(String),
+      selection: { team: false, guidance: false, git: false, verify: true, review: false, merge: false },
     });
-    expect(updatePane).not.toHaveBeenCalled();
-    expect(createPane).not.toHaveBeenCalled();
-    expect(deletePane).not.toHaveBeenCalled();
-    expect(refreshActiveWorkspace).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().teamDraftModalMode).toBeNull();
+  });
+
+  it('clears a generated draft when the repository target changes', async () => {
+    const { applyTeamDraft } = mockApplyCreate();
+    vi.spyOn(apiClient, 'generateTeamDraft').mockResolvedValue({ draft: makeDraft() });
+    useAppStore.setState({
+      teamDraftModalMode: 'create',
+      activeWorkspace: null,
+      workspaces: [],
+      adapters: [],
+    });
+    await act(async () => {
+      root.render(createElement(TeamDraftModal));
+    });
+    await setValue(get('team-draft-repo-input'), '/tmp/draft-repo');
+    await setValue(get('team-draft-brief-input'), 'Brief');
+    await act(async () => {
+      get('team-draft-generate').click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(query('team-draft-section-team')).toBeTruthy();
+    await setValue(get('team-draft-repo-input'), '/tmp/other-repo');
+    expect(query('team-draft-section-team')).toBeNull();
+    expect(get<HTMLButtonElement>('team-draft-apply').disabled).toBe(true);
+    expect(applyTeamDraft).not.toHaveBeenCalled();
+  });
+
+  it('binds drafts to the active connection and ignores drafts/responses across A→B switching', async () => {
+    const { applyTeamDraft } = mockApplyCreate();
+    let resolveGenerate!: (value: { draft: TeamDraft }) => void;
+    const pendingGenerate = new Promise<{ draft: TeamDraft }>((resolve) => {
+      resolveGenerate = resolve;
+    });
+    const generate = vi
+      .spyOn(apiClient, 'generateTeamDraft')
+      .mockReturnValueOnce(pendingGenerate)
+      .mockResolvedValueOnce({ draft: makeDraft({ brief: 'Connection B draft' }) });
+    useAppStore.setState({
+      teamDraftModalMode: 'create',
+      activeWorkspace: null,
+      workspaces: [],
+      adapters: [],
+      daemonUrl: 'http://127.0.0.1:41001',
+      activeMachineId: 'machine-a',
+    });
+    await act(async () => {
+      root.render(createElement(TeamDraftModal));
+    });
+    await setValue(get('team-draft-repo-input'), '/tmp/draft-repo');
+    await setValue(get('team-draft-brief-input'), 'Connection A draft');
+    await act(async () => {
+      get('team-draft-generate').click();
+      await Promise.resolve();
+    });
+    // Switch connection A→B while A's generation is in flight; late A response must be ignored.
+    await act(async () => {
+      useAppStore.setState({ daemonUrl: 'http://127.0.0.1:41002', activeMachineId: 'machine-b' });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      resolveGenerate({ draft: makeDraft({ brief: 'Connection A late draft' }) });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(query('team-draft-section-team')).toBeNull();
+    expect(get<HTMLButtonElement>('team-draft-apply').disabled).toBe(true);
+
+    // Generate on B, then switch back to A: the displayed B draft must be cleared.
+    await setValue(get('team-draft-repo-input'), '/tmp/draft-repo');
+    await setValue(get('team-draft-brief-input'), 'Connection B draft');
+    await act(async () => {
+      get('team-draft-generate').click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(query('team-draft-section-team')).toBeTruthy();
+    await act(async () => {
+      useAppStore.setState({ daemonUrl: 'http://127.0.0.1:41001', activeMachineId: 'machine-a' });
+      await Promise.resolve();
+    });
+    expect(query('team-draft-section-team')).toBeNull();
+    expect(applyTeamDraft).not.toHaveBeenCalled();
+    expect(generate).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks stale apply conflicts clearly and disables further apply attempts', async () => {
+    const workspace = makeWorkspace();
+    const applyTeamDraft = vi
+      .fn()
+      .mockRejectedValue(new ApiClientError(409, 'TEAM_DRAFT_STALE', 'stale draft'));
+    const draft = makeDraft({ mode: 'update', workspaceId: workspace.id });
+    vi.spyOn(apiClient, 'generateTeamDraft').mockResolvedValue({ draft });
+    useAppStore.setState({
+      teamDraftModalMode: 'update',
+      activeWorkspace: workspace,
+      workspaces: [workspace],
+      adapters: [],
+      applyTeamDraft,
+    });
+    await act(async () => {
+      root.render(createElement(TeamDraftModal));
+    });
+    await setValue(get('team-draft-brief-input'), 'Update team');
+    await act(async () => {
+      get('team-draft-generate').click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      get('team-draft-apply').click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(query('team-draft-apply-error')?.textContent).toContain('stale');
+    expect(get<HTMLButtonElement>('team-draft-apply').disabled).toBe(true);
+    await act(async () => {
+      get('team-draft-apply').click();
+      await Promise.resolve();
+    });
+    expect(applyTeamDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries the same applyId for an unchanged draft and allocates a new one after edits', async () => {
+    const { applyTeamDraft } = mockApplyCreate();
+    applyTeamDraft
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockRejectedValueOnce(new Error('network down again'))
+      .mockImplementationOnce(async () => {
+        useAppStore.setState({ teamDraftModalMode: null });
+        return { workspace: makeWorkspace(), appliedSections: ['team'] };
+      });
+    vi.spyOn(apiClient, 'generateTeamDraft').mockResolvedValue({ draft: makeDraft() });
+    useAppStore.setState({
+      teamDraftModalMode: 'create',
+      activeWorkspace: null,
+      workspaces: [],
+      adapters: [],
+    });
+    await act(async () => {
+      root.render(createElement(TeamDraftModal));
+    });
+    await setValue(get('team-draft-repo-input'), '/tmp/draft-repo');
+    await setValue(get('team-draft-brief-input'), 'Brief');
+    await act(async () => {
+      get('team-draft-generate').click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      get('team-draft-apply').click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(query('team-draft-apply-error')?.textContent).toContain('network down');
+    await act(async () => {
+      get('team-draft-apply').click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const firstId = (applyTeamDraft.mock.calls[0]?.[0] as { applyId: string }).applyId;
+    const secondId = (applyTeamDraft.mock.calls[1]?.[0] as { applyId: string }).applyId;
+    expect(secondId).toBe(firstId);
+
+    await setValue(get('team-draft-project-guidance'), 'Edited after retry');
+    await act(async () => {
+      get('team-draft-apply').click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const thirdId = (applyTeamDraft.mock.calls[2]?.[0] as { applyId: string }).applyId;
+    expect(thirdId).not.toBe(firstId);
+  });
+
+  it('shows explicit generator-unavailable guidance and keeps manual setup reachable', async () => {
+    const { applyTeamDraft } = mockApplyCreate();
+    vi.spyOn(apiClient, 'generateTeamDraft').mockRejectedValue(
+      new ApiClientError(503, 'TEAM_DRAFT_GENERATOR_UNAVAILABLE', 'no generator'),
+    );
+    useAppStore.setState({
+      teamDraftModalMode: 'create',
+      activeWorkspace: null,
+      workspaces: [],
+      adapters: [],
+      newWorkspaceModalOpen: false,
+    });
+    await act(async () => {
+      root.render(createElement(TeamDraftModal));
+    });
+    await setValue(get('team-draft-repo-input'), '/tmp/draft-repo');
+    await setValue(get('team-draft-brief-input'), 'Brief');
+    await act(async () => {
+      get('team-draft-generate').click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(query('team-draft-error')?.textContent).toContain('No supported non-interactive');
+    expect(get('team-draft-open-manual')).toBeTruthy();
+    await act(async () => {
+      get('team-draft-open-manual').click();
+      await Promise.resolve();
+    });
+    expect(useAppStore.getState().teamDraftModalMode).toBeNull();
+    expect(useAppStore.getState().newWorkspaceModalOpen).toBe(true);
+    expect(applyTeamDraft).not.toHaveBeenCalled();
   });
 });

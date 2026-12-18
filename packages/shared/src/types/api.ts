@@ -70,6 +70,7 @@ export const API_ROUTES = {
   ATTACHMENTS_UPLOAD: '/api/attachments/upload',
   ATTACHMENTS_CONTENT: '/api/attachments/content',
   TEAM_DRAFTS: '/api/team-drafts',
+  TEAM_DRAFTS_APPLY: '/api/team-drafts/apply',
   WORKSPACES: '/api/workspaces',
   WORKSPACES_INSPECT_REPO: '/api/workspaces/inspect-repo',
   HOOK_EVENT: '/api/hooks/event',

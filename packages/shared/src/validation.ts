@@ -55,7 +55,13 @@ import {
   type ExternalPrRef,
 } from './externalPr.js';
 import { normalizeCustomMergeCommitMessage } from './mergeCommitMessage.js';
-import type { GenerateTeamDraftRequest } from './types/teamDraft.js';
+import {
+  TEAM_DRAFT_SECTIONS,
+  type ApplyTeamDraftRequest,
+  type GenerateTeamDraftRequest,
+  type TeamDraft,
+  type TeamDraftSelection,
+} from './types/teamDraft.js';
 import {
   INSTALL_TARGETS,
   type CreateHandoffRequest,
@@ -114,7 +120,7 @@ export type ValidationResult<T> =
   | { ok: true; data: T }
   | { ok: false; errors: string[] };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -708,6 +714,77 @@ export function validateGenerateTeamDraftRequest(
       brief,
       ...(repoPath ? { repoPath } : {}),
       ...(workspaceId ? { workspaceId } : {}),
+    },
+  };
+}
+
+export function validateApplyTeamDraftRequest(
+  input: unknown,
+): ValidationResult<ApplyTeamDraftRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const errors: string[] = [];
+  const applyId = typeof input.applyId === 'string' ? input.applyId.trim() : '';
+  if (!applyId) errors.push('applyId must be a non-empty string.');
+  else if (applyId.length > 128) errors.push('applyId must be at most 128 characters.');
+  const selectionRecord = isRecord(input.selection) ? input.selection : null;
+  if (!selectionRecord) {
+    errors.push('selection must be an object.');
+  } else {
+    for (const section of TEAM_DRAFT_SECTIONS) {
+      if (typeof selectionRecord[section] !== 'boolean') {
+        errors.push(`selection.${section} must be a boolean.`);
+      }
+    }
+    if (!TEAM_DRAFT_SECTIONS.some((section) => selectionRecord[section] === true)) {
+      errors.push('At least one draft section must be selected.');
+    }
+  }
+  const draft = input.draft;
+  if (!isRecord(draft)) {
+    errors.push('draft must be an object.');
+  } else {
+    if (typeof draft.draftId !== 'string' || !draft.draftId.trim()) {
+      errors.push('draft.draftId must be a non-empty string.');
+    }
+    if (draft.mode !== 'create' && draft.mode !== 'update') {
+      errors.push('draft.mode must be create or update.');
+    }
+    if (typeof draft.repoPath !== 'string' || !draft.repoPath.trim()) {
+      errors.push('draft.repoPath must be a non-empty string.');
+    }
+    if (typeof draft.name !== 'string') errors.push('draft.name must be a string.');
+    if (!isRecord(draft.binding)) errors.push('draft.binding must be an object.');
+    if (!isRecord(draft.team) || !Array.isArray(draft.team.panes)) {
+      errors.push('draft.team.panes must be an array.');
+    }
+    if (!isRecord(draft.guidance)) errors.push('draft.guidance must be an object.');
+    if (!isRecord(draft.git)) errors.push('draft.git must be an object.');
+    if (!isRecord(draft.verify) || !Array.isArray(draft.verify.commands)) {
+      errors.push('draft.verify.commands must be an array.');
+    }
+    if (!isRecord(draft.review)) errors.push('draft.review must be an object.');
+    if (!isRecord(draft.merge)) errors.push('draft.merge must be an object.');
+    if (!isRecord(draft.patrol)) errors.push('draft.patrol must be an object.');
+    if (!isRecord(draft.generator)) errors.push('draft.generator must be an object.');
+    if (!isRecord(draft.evidence)) errors.push('draft.evidence must be an object.');
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  const selection: TeamDraftSelection = {
+    team: selectionRecord?.team === true,
+    guidance: selectionRecord?.guidance === true,
+    git: selectionRecord?.git === true,
+    verify: selectionRecord?.verify === true,
+    review: selectionRecord?.review === true,
+    merge: selectionRecord?.merge === true,
+  };
+  return {
+    ok: true,
+    data: {
+      applyId,
+      draft: draft as TeamDraft,
+      selection,
     },
   };
 }

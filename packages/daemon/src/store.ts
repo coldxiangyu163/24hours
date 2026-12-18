@@ -24,6 +24,9 @@ import type {
   Task,
   TaskEvent,
   TaskEventType,
+  TeamDraftMode,
+  TeamDraftSectionId,
+  TeamDraftUpdatePlan,
   UpdateCollaborationPreferencesRequest,
   UpdatePaneRequest,
   UpdatePatrolRequest,
@@ -33,6 +36,7 @@ import type {
   WorkspaceConfig,
 } from '@24hours/shared';
 import type { DaemonDatabase } from './db.js';
+import { DaemonHttpError } from './errors.js';
 import type {
   CreateAlertRecordInput,
   CreateHandoffRecordInput,
@@ -71,11 +75,22 @@ export {
 
 const COLLABORATION_PREFERENCES_KEY = 'collaboration_preferences';
 
+export interface TeamDraftApplyRecord {
+  applyId: string;
+  draftId: string;
+  mode: TeamDraftMode;
+  workspaceId?: string;
+  repoPath: string;
+  appliedSections: TeamDraftSectionId[];
+  createdAt: string;
+}
+
 export class DaemonStore {
   private readonly database: DaemonDatabase;
   private readonly stmtCache = new Map<string, StatementSync>();
   private readonly panesWithPermissionAlerts = new Set<string>();
   private readonly ctx: StoreContext;
+  private readonly deferredRepoSyncs = new Map<string, { force: boolean }>();
   private txDepth = 0;
 
   constructor(database: DaemonDatabase) {
@@ -147,8 +162,12 @@ export class DaemonStore {
         } else {
           this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}`);
         }
+      } else if (commit) {
+        this.db.exec('COMMIT');
+        this.flushDeferredRepoSyncs();
       } else {
-        this.db.exec(commit ? 'COMMIT' : 'ROLLBACK');
+        this.db.exec('ROLLBACK');
+        this.deferredRepoSyncs.clear();
       }
       return result;
     } catch (err) {
@@ -158,11 +177,27 @@ export class DaemonStore {
           this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}; RELEASE SAVEPOINT ${sp}`);
         } else {
           this.db.exec('ROLLBACK');
+          this.deferredRepoSyncs.clear();
         }
       } catch {
         // ignore rollback failure
       }
       throw err;
+    }
+  }
+
+  private flushDeferredRepoSyncs(): void {
+    if (this.deferredRepoSyncs.size === 0) return;
+    const pending = this.deferredRepoSyncs;
+    this.deferredRepoSyncs.clear();
+    for (const [workspaceId, options] of pending) {
+      const workspace = this.getWorkspace(workspaceId);
+      if (!workspace) continue;
+      try {
+        this.syncRepoWorkspaceConfig(workspace, options.force);
+      } catch (err) {
+        console.warn('[24hours-daemon] Deferred repo workspace config sync failed:', err);
+      }
     }
   }
 
@@ -185,8 +220,12 @@ export class DaemonStore {
     if (written !== false) {
       const workspace = this.getWorkspace(workspaceId);
       if (workspace && this.stmt('SELECT 1 FROM meta WHERE key = ?').get('repo-config:' + workspaceId)) {
-        const synced = this.syncRepoWorkspaceConfig(workspace);
-        if (report) report.repoConfigSynced = synced;
+        if (this.txDepth > 0) {
+          this.syncRepoWorkspaceConfig(workspace);
+        } else {
+          const synced = this.syncRepoWorkspaceConfig(workspace);
+          if (report) report.repoConfigSynced = synced;
+        }
       }
     }
     return written;
@@ -219,6 +258,13 @@ export class DaemonStore {
    * would self-lock the Merge Gate on main repo modifications).
    */
   syncRepoWorkspaceConfig(workspace: WorkspaceConfig, force = false): boolean {
+    if (this.txDepth > 0) {
+      const previous = this.deferredRepoSyncs.get(workspace.id);
+      this.deferredRepoSyncs.set(workspace.id, {
+        force: Boolean(force || previous?.force),
+      });
+      return false;
+    }
     const key = 'repo-config:' + workspace.id;
     const baseline = this.stmt('SELECT value FROM meta WHERE key = ?').get(key)?.value;
     if (!force && !baseline) return false;
@@ -378,6 +424,195 @@ export class DaemonStore {
 
   deleteWorkspace(id: string): boolean {
     return workspacesPanes.deleteWorkspace(this.ctx, id);
+  }
+
+  getTeamDraftApplyRecord(applyId: string): TeamDraftApplyRecord | undefined {
+    const row = this.stmt('SELECT value FROM meta WHERE key = ?').get(
+      `team-draft-apply:${applyId}`,
+    ) as { value?: unknown } | undefined;
+    if (typeof row?.value !== 'string') return undefined;
+    try {
+      const parsed = JSON.parse(row.value) as Partial<TeamDraftApplyRecord>;
+      if (
+        typeof parsed.applyId !== 'string' ||
+        typeof parsed.draftId !== 'string' ||
+        (parsed.mode !== 'create' && parsed.mode !== 'update') ||
+        typeof parsed.repoPath !== 'string' ||
+        !Array.isArray(parsed.appliedSections) ||
+        typeof parsed.createdAt !== 'string'
+      ) {
+        return undefined;
+      }
+      return {
+        applyId: parsed.applyId,
+        draftId: parsed.draftId,
+        mode: parsed.mode,
+        ...(typeof parsed.workspaceId === 'string' ? { workspaceId: parsed.workspaceId } : {}),
+        repoPath: parsed.repoPath,
+        appliedSections: parsed.appliedSections.filter(
+          (section): section is TeamDraftSectionId =>
+            section === 'team' ||
+            section === 'guidance' ||
+            section === 'git' ||
+            section === 'verify' ||
+            section === 'review' ||
+            section === 'merge',
+        ),
+        createdAt: parsed.createdAt,
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
+  isTeamDraftConsumed(draftId: string): boolean {
+    return Boolean(
+      this.stmt('SELECT 1 AS found FROM meta WHERE key = ?').get(`team-draft-consumed:${draftId}`),
+    );
+  }
+
+  applyTeamDraftCreateAtomic(
+    req: CreateWorkspaceRequest,
+    record: TeamDraftApplyRecord,
+  ): WorkspaceConfig {
+    return this.runInTransaction(() => {
+      const workspace = workspacesPanes.createWorkspace(this.ctx, req);
+      const now = new Date().toISOString();
+      const storedRecord: TeamDraftApplyRecord = {
+        ...record,
+        workspaceId: workspace.id,
+        createdAt: record.createdAt || now,
+      };
+      const metaUpsert = this.stmt(
+        `INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      );
+      metaUpsert.run(
+        `team-draft-apply:${storedRecord.applyId}`,
+        JSON.stringify(storedRecord),
+        now,
+      );
+      metaUpsert.run(`team-draft-consumed:${storedRecord.draftId}`, storedRecord.applyId, now);
+      return workspace;
+    });
+  }
+
+  applyTeamDraftUpdateAtomic(
+    workspaceId: string,
+    plan: TeamDraftUpdatePlan,
+    record: TeamDraftApplyRecord,
+    expectedUpdatedAt: string,
+  ): {
+    workspace: WorkspaceConfig;
+    previousWorkspace: WorkspaceConfig;
+    updatedPanes: PaneConfig[];
+    createdPanes: PaneConfig[];
+    deletedPaneIds: string[];
+  } {
+    return this.runInTransaction(() => {
+      const previousWorkspace = this.getWorkspace(workspaceId);
+      if (!previousWorkspace) {
+        throw new DaemonHttpError(
+          404,
+          'WORKSPACE_NOT_FOUND',
+          `Workspace ${workspaceId} not found.`,
+        );
+      }
+      if (previousWorkspace.updatedAt !== expectedUpdatedAt) {
+        throw new DaemonHttpError(
+          409,
+          'TEAM_DRAFT_STALE',
+          'Workspace changed after this draft was generated. Generate a new draft before applying.',
+          {
+            reason: 'workspace-changed',
+            expectedUpdatedAt,
+            currentUpdatedAt: previousWorkspace.updatedAt,
+          },
+        );
+      }
+      if (Object.keys(plan.workspacePatch).length > 0) {
+        const updated = workspacesPanes.updateWorkspace(this.ctx, workspaceId, plan.workspacePatch);
+        if (!updated) {
+          throw new DaemonHttpError(
+            404,
+            'WORKSPACE_NOT_FOUND',
+            `Workspace ${workspaceId} not found.`,
+          );
+        }
+      }
+      const updatedPanes: PaneConfig[] = [];
+      for (const update of plan.paneUpdates) {
+        const updated = workspacesPanes.updatePane(
+          this.ctx,
+          workspaceId,
+          update.paneId,
+          update.payload,
+        );
+        if (!updated) {
+          throw new DaemonHttpError(
+            409,
+            'TEAM_DRAFT_STALE',
+            `Pane ${update.paneId} no longer exists in this workspace. Generate a new draft before applying.`,
+            { reason: 'pane-missing', paneId: update.paneId },
+          );
+        }
+        updatedPanes.push(updated);
+      }
+      const createdPanes: PaneConfig[] = [];
+      for (const create of plan.paneCreates) {
+        const created = workspacesPanes.createPane(this.ctx, workspaceId, create);
+        if (!created) {
+          throw new DaemonHttpError(
+            404,
+            'WORKSPACE_NOT_FOUND',
+            `Workspace ${workspaceId} not found.`,
+          );
+        }
+        createdPanes.push(created);
+      }
+      for (const paneId of plan.paneDeletes) {
+        const deleted = workspacesPanes.deletePane(this.ctx, workspaceId, paneId);
+        if (!deleted) {
+          throw new DaemonHttpError(
+            409,
+            'TEAM_DRAFT_STALE',
+            `Pane ${paneId} no longer exists in this workspace. Generate a new draft before applying.`,
+            { reason: 'pane-missing', paneId },
+          );
+        }
+      }
+      const workspace = this.getWorkspace(workspaceId);
+      if (!workspace) {
+        throw new DaemonHttpError(
+          404,
+          'WORKSPACE_NOT_FOUND',
+          `Workspace ${workspaceId} not found.`,
+        );
+      }
+      const now = new Date().toISOString();
+      const storedRecord: TeamDraftApplyRecord = {
+        ...record,
+        workspaceId,
+        createdAt: record.createdAt || now,
+      };
+      const metaUpsert = this.stmt(
+        `INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      );
+      metaUpsert.run(
+        `team-draft-apply:${storedRecord.applyId}`,
+        JSON.stringify(storedRecord),
+        now,
+      );
+      metaUpsert.run(`team-draft-consumed:${storedRecord.draftId}`, storedRecord.applyId, now);
+      return {
+        workspace,
+        previousWorkspace,
+        updatedPanes,
+        createdPanes,
+        deletedPaneIds: [...plan.paneDeletes],
+      };
+    });
   }
 
   // --- Panes ---

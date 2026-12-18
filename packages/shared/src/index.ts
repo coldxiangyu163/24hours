@@ -5,6 +5,7 @@ export * from './types/ws.js';
 export * from './types/teamDraft.js';
 export * from './types/desktopUpdates.js';
 export * from './presets.js';
+export * from './teamDraftApply.js';
 export * from './verifyCommands.js';
 export * from './shortcuts.js';
 export * from './mergeCommitMessage.js';

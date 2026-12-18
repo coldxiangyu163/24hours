@@ -6,7 +6,14 @@ import type {
   PaneRole,
   ReviewMode,
   VerifyCommandConfig,
+  WorkspaceConfig,
 } from './domain.js';
+import type {
+  CreatePaneRequest,
+  CreateWorkspaceRequest,
+  UpdatePaneRequest,
+  UpdateWorkspaceRequest,
+} from './api.js';
 
 export const TEAM_DRAFT_SECTIONS = [
   'team',
@@ -31,6 +38,7 @@ export interface TeamDraftClient {
   id: AdapterId;
   name: string;
   version?: string;
+  supportsReadOnly: boolean;
 }
 
 export interface TeamDraftPane {
@@ -104,13 +112,51 @@ export interface TeamDraftEvidence {
   existingPatrolEnabledCount: number;
 }
 
+export interface TeamDraftBinding {
+  mode: TeamDraftMode;
+  repoPath: string;
+  workspaceId?: string;
+  workspaceUpdatedAt?: string;
+  repoConfigRevision?: string | null;
+}
+
+export interface TeamDraftGeneratorInfo {
+  adapterId: AdapterId;
+  adapterName: string;
+  model?: string;
+}
+
+export type TeamDraftSelection = Record<TeamDraftSectionId, boolean>;
+
+export interface TeamDraftUpdatePlan {
+  workspacePatch: UpdateWorkspaceRequest;
+  paneUpdates: Array<{ paneId: string; payload: UpdatePaneRequest }>;
+  paneCreates: CreatePaneRequest[];
+  paneDeletes: string[];
+}
+
+export interface ApplyTeamDraftRequest {
+  applyId: string;
+  draft: TeamDraft;
+  selection: TeamDraftSelection;
+}
+
+export interface ApplyTeamDraftResponse {
+  workspace: WorkspaceConfig;
+  appliedSections: TeamDraftSectionId[];
+  alreadyApplied?: boolean;
+}
+
 export interface TeamDraft {
+  draftId: string;
   name: string;
   generatedAt: string;
   mode: TeamDraftMode;
   workspaceId?: string;
   repoPath: string;
   brief: string;
+  binding: TeamDraftBinding;
+  generator: TeamDraftGeneratorInfo;
   evidence: TeamDraftEvidence;
   gaps: TeamDraftGap[];
   team: { panes: TeamDraftPane[] };

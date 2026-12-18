@@ -2,6 +2,8 @@ import type { StateCreator } from 'zustand';
 import type {
   AdapterId,
   Alert,
+  ApplyTeamDraftRequest,
+  ApplyTeamDraftResponse,
   AuthSessionResponse,
   CreateHandoffRequest,
   CreatePaneRequest,
@@ -373,6 +375,7 @@ export interface AppState {
   inspectRepo: (repoPath: string) => Promise<InspectRepoResponse>;
   trustRepoConfig: (workspaceId: string, trust: boolean) => Promise<WorkspaceConfig | null>;
   createWorkspace: (payload: CreateWorkspaceRequest) => Promise<WorkspaceConfig>;
+  applyTeamDraft: (payload: ApplyTeamDraftRequest) => Promise<ApplyTeamDraftResponse>;
   updateWorkspace: (payload: UpdateWorkspaceRequest) => Promise<void>;
   renameWorkspace: (workspaceId: string, name: string) => Promise<void>;
   deleteWorkspace: (workspaceId: string) => Promise<void>;

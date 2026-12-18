@@ -5,6 +5,8 @@ import {
   type AdapterId,
   type AlertResponse,
   type ApiErrorResponse,
+  type ApplyTeamDraftRequest,
+  type ApplyTeamDraftResponse,
   type AuthLogoutResponse,
   type AuthSessionResponse,
   type AuthWsTicketResponse,
@@ -312,6 +314,13 @@ export class DaemonApiClient {
 
   generateTeamDraft(payload: GenerateTeamDraftRequest): Promise<GenerateTeamDraftResponse> {
     return this.request<GenerateTeamDraftResponse>(API_ROUTES.TEAM_DRAFTS, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  applyTeamDraft(payload: ApplyTeamDraftRequest): Promise<ApplyTeamDraftResponse> {
+    return this.request<ApplyTeamDraftResponse>(API_ROUTES.TEAM_DRAFTS_APPLY, {
       method: 'POST',
       body: JSON.stringify(payload),
     });

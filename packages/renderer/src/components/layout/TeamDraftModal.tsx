@@ -13,7 +13,9 @@ import {
   MAX_PROMPT_GUIDANCE_LENGTH,
   PANE_ROLES,
   PANE_PROMPT_MODES,
+  adapterSupportsReadOnlyMode,
   getAdapterPreset,
+  isRecord,
   type AdapterId,
   type PanePromptMode,
   type PaneRole,
@@ -24,12 +26,9 @@ import {
   type WorkspaceConfig,
 } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
-import { apiClient } from '../../api/client';
+import { ApiClientError, apiClient } from '../../api/client';
 import { useAppStore } from '../../store/appStore';
 import {
-  TeamDraftApplyError,
-  buildTeamDraftCreatePayload,
-  buildTeamDraftUpdatePlan,
   computeTeamDraftDiff,
   defaultTeamDraftSelection,
   type TeamDraftSelection,
@@ -58,6 +57,10 @@ function gapTranslationKey(code: string): TranslationKey | null {
       return 'teamDraft.gap.existingClientNotDetected';
     case 'heterogeneous-review-unavailable':
       return 'teamDraft.gap.heterogeneousReviewUnavailable';
+    case 'readonly-client-required':
+      return 'teamDraft.gap.readonlyClientRequired';
+    case 'existing-readonly-client-incompatible':
+      return 'teamDraft.gap.existingReadonlyClientIncompatible';
     case 'no-verification-evidence':
       return 'teamDraft.gap.noVerificationEvidence';
     default:
@@ -126,6 +129,8 @@ function applyErrorKey(code: string): TranslationKey {
       return 'teamDraft.applyError.invalidVerifyTimeout';
     case 'invalidReviewRounds':
       return 'teamDraft.applyError.invalidReviewRounds';
+    case 'readonlyClientRequired':
+      return 'teamDraft.applyError.readonlyClientRequired';
     default:
       return 'teamDraft.applyError.generic';
   }
@@ -187,16 +192,29 @@ function rolePromptFor(
   );
 }
 
+function createApplyId(): string {
+  const cryptoApi = globalThis.crypto;
+  if (cryptoApi && typeof cryptoApi.randomUUID === 'function') {
+    return cryptoApi.randomUUID();
+  }
+  return `draft-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 export function TeamDraftModal() {
   const mode = useAppStore((s) => s.teamDraftModalMode);
   const workspace = useAppStore((s) => s.activeWorkspace);
+  const daemonUrl = useAppStore((s) => s.daemonUrl);
+  const authToken = useAppStore((s) => s.authToken);
+  const activeMachineId = useAppStore((s) => s.activeMachineId);
+  const connectionKey = `${daemonUrl}|${authToken}|${activeMachineId}`;
   if (!mode) return null;
   if (mode === 'update' && !workspace) return null;
   return (
     <TeamDraftModalInner
-      key={`${mode}|${workspace?.id ?? 'create'}`}
+      key={`${connectionKey}|${mode}|${workspace?.id ?? 'create'}`}
       mode={mode}
       workspace={workspace}
+      connectionKey={connectionKey}
     />
   );
 }
@@ -204,14 +222,16 @@ export function TeamDraftModal() {
 function TeamDraftModalInner({
   mode,
   workspace,
+  connectionKey,
 }: {
   mode: 'create' | 'update';
   workspace: WorkspaceConfig | null;
+  connectionKey: string;
 }) {
   const { t } = useI18n();
   const closeTeamDraftModal = useAppStore((s) => s.closeTeamDraftModal);
-  const createWorkspace = useAppStore((s) => s.createWorkspace);
-  const refreshActiveWorkspace = useAppStore((s) => s.refreshActiveWorkspace);
+  const applyTeamDraft = useAppStore((s) => s.applyTeamDraft);
+  const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
   const pushToast = useAppStore((s) => s.pushToast);
   const adapters = useAppStore((s) => s.adapters);
 
@@ -230,10 +250,12 @@ function TeamDraftModalInner({
   });
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
+  const [draftStale, setDraftStale] = useState(false);
   const activeRef = useRef(true);
   const generateSeqRef = useRef(0);
   const newPaneSeqRef = useRef(1);
   const newVerifySeqRef = useRef(1);
+  const applyAttemptRef = useRef<{ fingerprint: string; applyId: string } | null>(null);
 
   useEffect(() => {
     activeRef.current = true;
@@ -242,6 +264,17 @@ function TeamDraftModalInner({
     };
   }, []);
 
+  const currentConnectionKey = () => {
+    const state = useAppStore.getState();
+    return `${state.daemonUrl}|${state.authToken}|${state.activeMachineId}`;
+  };
+  const clearGeneratedDraft = () => {
+    setDraft(null);
+    setSelection({ team: false, guidance: false, git: false, verify: false, review: false, merge: false });
+    setApplyError(null);
+    setDraftStale(false);
+    applyAttemptRef.current = null;
+  };
   const canBrowse = Boolean(
     typeof window !== 'undefined' && window.twentyFourHours?.pickDirectory,
   );
@@ -259,10 +292,26 @@ function TeamDraftModalInner({
     if (!window.twentyFourHours?.pickDirectory) return;
     try {
       const picked = await window.twentyFourHours.pickDirectory();
-      if (picked) setRepoPath(picked);
+      if (picked) {
+        setRepoPath(picked);
+        setGenerateError(null);
+        clearGeneratedDraft();
+      }
     } catch {
       pushToast({ title: t('teamDraft.directoryPickerCancelled'), tone: 'info' });
     }
+  };
+
+  const formatGenerateError = (error: unknown): string => {
+    if (error instanceof ApiClientError) {
+      if (error.code === 'TEAM_DRAFT_GENERATOR_UNAVAILABLE') {
+        return t('teamDraft.error.generatorUnavailable');
+      }
+      if (error.code === 'TEAM_DRAFT_GENERATION_FAILED') {
+        return t('teamDraft.error.generationFailedDetail', { detail: error.message });
+      }
+    }
+    return error instanceof Error ? error.message : t('teamDraft.error.generateFailed');
   };
 
   const handleGenerate = async () => {
@@ -277,9 +326,12 @@ function TeamDraftModalInner({
       return;
     }
     const seq = ++generateSeqRef.current;
+    const requestWorkspaceId = workspace?.id;
+    const requestConnectionKey = connectionKey;
     setGenerating(true);
     setGenerateError(null);
     setApplyError(null);
+    setDraftStale(false);
     try {
       const response = await apiClient.generateTeamDraft({
         brief: brief.trim(),
@@ -287,13 +339,31 @@ function TeamDraftModalInner({
           ? { workspaceId: workspace!.id }
           : { repoPath: trimmedRepo }),
       });
-      if (!activeRef.current || seq !== generateSeqRef.current) return;
+      if (
+        !activeRef.current ||
+        seq !== generateSeqRef.current ||
+        requestConnectionKey !== connectionKey ||
+        currentConnectionKey() !== requestConnectionKey
+      ) {
+        return;
+      }
+      const currentWorkspace = useAppStore.getState().activeWorkspace;
+      if (mode === 'update' && currentWorkspace?.id !== requestWorkspaceId) {
+        return;
+      }
+      clearGeneratedDraft();
       setDraft(response.draft);
-      setSelection(defaultTeamDraftSelection(response.draft, mode === 'update' ? workspace : null));
+      setSelection(defaultTeamDraftSelection(response.draft, mode === 'update' ? currentWorkspace : null));
     } catch (error) {
-      if (!activeRef.current || seq !== generateSeqRef.current) return;
-      setDraft(null);
-      setGenerateError(error instanceof Error ? error.message : t('teamDraft.error.generateFailed'));
+      if (
+        !activeRef.current ||
+        seq !== generateSeqRef.current ||
+        requestConnectionKey !== connectionKey
+      ) {
+        return;
+      }
+      clearGeneratedDraft();
+      setGenerateError(formatGenerateError(error));
     } finally {
       if (activeRef.current && seq === generateSeqRef.current) setGenerating(false);
     }
@@ -378,7 +448,7 @@ function TeamDraftModalInner({
   };
 
   const clientOptions = useMemo(() => {
-    const map = new Map<string, { id: string; label: string }>();
+    const map = new Map<string, { id: string; label: string; supportsReadOnly: boolean }>();
     for (const adapter of adapters) {
       if (adapter.id === 'shell') continue;
       map.set(adapter.id, {
@@ -386,68 +456,95 @@ function TeamDraftModalInner({
         label: adapter.detected
           ? adapter.name
           : `${adapter.name} · ${t('teamDraft.clientsNotDetected')}`,
+        supportsReadOnly: adapterSupportsReadOnlyMode(adapter.id),
       });
     }
     for (const client of draft?.evidence.detectedClients ?? []) {
-      map.set(client.id, { id: client.id, label: client.name });
+      map.set(client.id, {
+        id: client.id,
+        label: client.name,
+        supportsReadOnly: client.supportsReadOnly,
+      });
     }
     for (const pane of draft?.team.panes ?? []) {
       if (pane.adapterId && !map.has(pane.adapterId)) {
         map.set(pane.adapterId, {
           id: pane.adapterId,
           label: getAdapterPreset(pane.adapterId)?.name ?? pane.adapterId,
+          supportsReadOnly: adapterSupportsReadOnlyMode(pane.adapterId),
         });
       }
     }
-    map.set('shell', { id: 'shell', label: t('teamDraft.clientsShell') });
+    map.set('shell', {
+      id: 'shell',
+      label: t('teamDraft.clientsShell'),
+      supportsReadOnly: false,
+    });
     return [...map.values()];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adapters, draft, t]);
 
-  const formatError = (error: unknown): string => {
-    if (error instanceof TeamDraftApplyError) {
-      return t(applyErrorKey(error.code), error.detail ? { detail: error.detail } : undefined);
+  const formatApplyError = (error: unknown): string => {
+    if (error instanceof ApiClientError) {
+      if (error.code === 'TEAM_DRAFT_STALE') {
+        setDraftStale(true);
+        return t('teamDraft.applyError.stale');
+      }
+      if (error.code === 'TEAM_DRAFT_APPLY_CONFLICT') {
+        return t('teamDraft.applyError.applyConflict');
+      }
+      if (error.code === 'TEAM_DRAFT_INVALID' && isRecord(error.details)) {
+        const draftErrorCode =
+          typeof error.details.draftErrorCode === 'string' ? error.details.draftErrorCode : '';
+        const detail = typeof error.details.detail === 'string' ? error.details.detail : undefined;
+        return t(
+          applyErrorKey(draftErrorCode),
+          detail ? { detail } : undefined,
+        );
+      }
     }
     return error instanceof Error ? error.message : t('teamDraft.applyError.generic');
   };
 
   const handleApply = async () => {
-    if (!draft || applying) return;
+    if (!draft || applying || draftStale) return;
+    if (currentConnectionKey() !== connectionKey) {
+      setDraftStale(true);
+      setApplyError(t('teamDraft.applyError.stale'));
+      return;
+    }
+    const currentWorkspace = useAppStore.getState().activeWorkspace;
+    if (mode === 'update') {
+      if (!currentWorkspace || currentWorkspace.id !== draft.binding.workspaceId) {
+        setDraftStale(true);
+        setApplyError(t('teamDraft.applyError.stale'));
+        return;
+      }
+      if (currentWorkspace.updatedAt !== draft.binding.workspaceUpdatedAt) {
+        setDraftStale(true);
+        setApplyError(t('teamDraft.applyError.stale'));
+        return;
+      }
+    } else if (repoPath.trim() !== draft.repoPath) {
+      setDraftStale(true);
+      setApplyError(t('teamDraft.applyError.stale'));
+      return;
+    }
+    const fingerprint = JSON.stringify({ draft, selection });
+    if (!applyAttemptRef.current || applyAttemptRef.current.fingerprint !== fingerprint) {
+      applyAttemptRef.current = { fingerprint, applyId: createApplyId() };
+    }
     setApplying(true);
     setApplyError(null);
     try {
-      if (mode === 'create') {
-        const payload = buildTeamDraftCreatePayload(draft, selection);
-        await createWorkspace(payload);
-        closeTeamDraftModal();
-        return;
-      }
-      if (!workspace) {
-        throw new TeamDraftApplyError('workspaceNameRequired', 'Workspace is required.');
-      }
-      const plan = buildTeamDraftUpdatePlan(draft, selection, workspace);
-      const wsId = workspace.id;
-      if (Object.keys(plan.workspacePatch).length > 0) {
-        await apiClient.updateWorkspace(wsId, plan.workspacePatch);
-      }
-      for (const update of plan.paneUpdates) {
-        await apiClient.updatePane(wsId, update.paneId, update.payload);
-      }
-      for (const create of plan.paneCreates) {
-        await apiClient.createPane(wsId, create);
-      }
-      for (const paneId of plan.paneDeletes) {
-        await apiClient.deletePane(wsId, paneId);
-      }
-      await refreshActiveWorkspace();
-      pushToast({ title: t('teamDraft.appliedToast'), tone: 'success' });
-      closeTeamDraftModal();
+      await applyTeamDraft({
+        applyId: applyAttemptRef.current.applyId,
+        draft,
+        selection,
+      });
     } catch (error) {
       if (!activeRef.current) return;
-      setApplyError(formatError(error));
-      if (mode === 'update') {
-        await refreshActiveWorkspace().catch(() => undefined);
-      }
+      setApplyError(formatApplyError(error));
     } finally {
       if (activeRef.current) setApplying(false);
     }
@@ -455,6 +552,7 @@ function TeamDraftModalInner({
 
   const selectSection = (section: TeamDraftSectionId, checked: boolean) => {
     setSelection((previous) => ({ ...previous, [section]: checked }));
+    setApplyError(null);
   };
 
   const renderDiff = (section: TeamDraftSectionId) => {
@@ -571,9 +669,11 @@ function TeamDraftModalInner({
                   type="text"
                   data-testid="team-draft-repo-input"
                   value={repoPath}
+                  disabled={generating}
                   onChange={(event) => {
                     setRepoPath(event.target.value);
                     setGenerateError(null);
+                    if (draft) clearGeneratedDraft();
                   }}
                   placeholder={t('teamDraft.repoPlaceholder')}
                   className={`${INPUT_CLASS} font-mono-code min-w-0 flex-[1_1_14rem]`}
@@ -609,6 +709,7 @@ function TeamDraftModalInner({
               maxLength={8000}
               data-testid="team-draft-brief-input"
               value={brief}
+              disabled={generating}
               onChange={(event) => {
                 setBrief(event.target.value);
                 setGenerateError(null);
@@ -624,9 +725,22 @@ function TeamDraftModalInner({
             <div
               role="alert"
               data-testid="team-draft-error"
-              className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 [overflow-wrap:anywhere] dark:text-rose-300"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 [overflow-wrap:anywhere] dark:text-rose-300"
             >
-              {generateError}
+              <span className="min-w-0 flex-1">{generateError}</span>
+              {mode === 'create' && (
+                <button
+                  type="button"
+                  data-testid="team-draft-open-manual"
+                  onClick={() => {
+                    closeTeamDraftModal();
+                    setNewWorkspaceModalOpen(true);
+                  }}
+                  className="shrink-0 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+                >
+                  {t('teamDraft.openManual')}
+                </button>
+              )}
             </div>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -686,6 +800,11 @@ function TeamDraftModalInner({
                       {draft.evidence.existingGuidanceFiles.length > 0
                         ? `${t('teamDraft.evidenceFiles')}: ${draft.evidence.existingGuidanceFiles.join(', ')}`
                         : t('teamDraft.evidenceNoFiles')}
+                    </div>
+                    <div data-testid="team-draft-generator">
+                      {t('teamDraft.generatedBy', {
+                        name: draft.generator.adapterName,
+                      })}
                     </div>
                     {mode === 'update' && (
                       <div>
@@ -781,11 +900,24 @@ function TeamDraftModalInner({
                       className={INPUT_CLASS}
                     >
                       <option value="">{t('teamDraft.clientsUnassigned')}</option>
-                      {clientOptions.map((option) => (
-                        <option key={option.id} value={option.id}>
-                          {option.label}
-                        </option>
-                      ))}
+                      {clientOptions.map((option) => {
+                        const existingPane = pane.existingPaneId
+                          ? workspace?.panes.find((item) => item.id === pane.existingPaneId)
+                          : undefined;
+                        const readOnlyPane = existingPane
+                          ? existingPane.permissionScope === 'read-only'
+                          : pane.role === 'review' || pane.role === 'advisor';
+                        const incompatible =
+                          readOnlyPane &&
+                          !option.supportsReadOnly &&
+                          option.id !== pane.adapterId;
+                        return (
+                          <option key={option.id} value={option.id} disabled={incompatible}>
+                            {option.label}
+                            {incompatible ? ` · ${t('teamDraft.clientsNoReadOnly')}` : ''}
+                          </option>
+                        );
+                      })}
                     </select>
                     <input
                       aria-label={t('teamDraft.paneModelLabel')}
@@ -1217,7 +1349,7 @@ function TeamDraftModalInner({
           <button
             type="button"
             data-testid="team-draft-apply"
-            disabled={!draft || applying || generating || selectedSectionCount === 0}
+            disabled={!draft || applying || generating || draftStale || selectedSectionCount === 0}
             onClick={() => void handleApply()}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
           >

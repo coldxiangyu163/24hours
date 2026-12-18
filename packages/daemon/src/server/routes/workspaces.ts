@@ -4,13 +4,21 @@ import {
   DEFAULT_MERGE_AUTHORITY,
   DEFAULT_REVIEW_MODE,
   MAX_GIT_COMMITS_LIMIT,
+  TEAM_DRAFT_SECTIONS,
+  TeamDraftApplyError,
+  buildTeamDraftCreatePayload,
+  buildTeamDraftUpdatePlan,
+  validateApplyTeamDraftRequest,
+  validateCreatePaneRequest,
   validateCreateWorkspaceRequest,
   validateDigestSinceHours,
   validateGenerateTeamDraftRequest,
   validateInspectRepoRequest,
   validateSendWorkspaceDigestRequest,
   validateTrustRepoConfigRequest,
+  validateUpdatePaneRequest,
   validateUpdateWorkspaceRequest,
+  type ApplyTeamDraftResponse,
   type ListWorkspacesResponse,
   type WorkspaceGitCommitsScope,
   type WorkspaceRuntimeSummary,
@@ -59,6 +67,12 @@ export async function handleWorkspaceCollectionRoutes(
       return true;
     }
     const draft = await generateTeamDraft(ctx, validated.data);
+    ctx.teamDraftCache.record({
+      draftId: draft.draftId,
+      binding: draft.binding,
+      generator: draft.generator,
+      generatedAt: draft.generatedAt,
+    });
     const payload: GenerateTeamDraftResponse = { draft };
     sendJson(res, 200, payload, corsHeaders);
     return true;
@@ -198,7 +212,387 @@ export async function handleWorkspaceCollectionRoutes(
     }
   }
 
+  if (method === 'POST' && pathname === API_ROUTES.TEAM_DRAFTS_APPLY) {
+    return handleApplyTeamDraftRoute(ctx, reqCtx);
+  }
+
   return false;
+}
+
+async function handleApplyTeamDraftRoute(
+  ctx: DaemonRouteContext,
+  reqCtx: ApiRequestContext,
+): Promise<boolean> {
+  const { req, res, corsHeaders } = reqCtx;
+  const raw = await readJsonBody(req);
+  const validated = validateApplyTeamDraftRequest(raw);
+  if (!validated.ok) {
+    sendError(
+      res,
+      400,
+      'VALIDATION_ERROR',
+      validated.errors.join('; '),
+      validated.errors,
+      corsHeaders,
+    );
+    return true;
+  }
+  const { applyId, draft, selection } = validated.data;
+  const priorApply = ctx.store.getTeamDraftApplyRecord(applyId);
+  if (priorApply) {
+    if (
+      priorApply.draftId !== draft.draftId ||
+      priorApply.mode !== draft.mode ||
+      priorApply.repoPath !== draft.repoPath
+    ) {
+      sendError(
+        res,
+        409,
+        'TEAM_DRAFT_APPLY_CONFLICT',
+        'This applyId was already used for a different team draft request.',
+        { reason: 'apply-id-conflict' },
+        corsHeaders,
+      );
+      return true;
+    }
+    const workspace = priorApply.workspaceId
+      ? ctx.store.getWorkspace(priorApply.workspaceId)
+      : undefined;
+    if (!workspace) {
+      sendError(
+        res,
+        409,
+        'TEAM_DRAFT_STALE',
+        'The workspace created by this apply request no longer exists.',
+        { reason: 'workspace-missing' },
+        corsHeaders,
+      );
+      return true;
+    }
+    const response: ApplyTeamDraftResponse = {
+      workspace,
+      appliedSections: priorApply.appliedSections,
+      alreadyApplied: true,
+    };
+    sendJson(res, priorApply.mode === 'create' ? 201 : 200, response, corsHeaders);
+    return true;
+  }
+  if (ctx.store.isTeamDraftConsumed(draft.draftId)) {
+    ctx.teamDraftCache.consume(draft.draftId);
+    sendError(
+      res,
+      409,
+      'TEAM_DRAFT_STALE',
+      'This team draft was already applied. Generate a new draft before applying again.',
+      { reason: 'already-applied' },
+      corsHeaders,
+    );
+    return true;
+  }
+  const pending = ctx.teamDraftCache.lookup(draft.draftId);
+  if (!pending) {
+    sendError(
+      res,
+      409,
+      'TEAM_DRAFT_STALE',
+      'Team draft is unknown, expired, or belongs to another connection. Generate a new draft.',
+      { reason: 'unknown-draft' },
+      corsHeaders,
+    );
+    return true;
+  }
+  const binding = pending.binding;
+  if (
+    draft.mode !== binding.mode ||
+    draft.repoPath !== binding.repoPath ||
+    (draft.workspaceId ?? undefined) !== binding.workspaceId
+  ) {
+    ctx.teamDraftCache.consume(draft.draftId);
+    sendError(
+      res,
+      409,
+      'TEAM_DRAFT_STALE',
+      'Draft target no longer matches its generation binding. Generate a new draft.',
+      { reason: 'binding-mismatch' },
+      corsHeaders,
+    );
+    return true;
+  }
+  const selectedSections = TEAM_DRAFT_SECTIONS.filter((section) => selection[section] === true);
+  const sendStale = (
+    reason: string,
+    message: string,
+    extra?: Record<string, unknown>,
+  ): boolean => {
+    ctx.teamDraftCache.consume(draft.draftId);
+    sendError(res, 409, 'TEAM_DRAFT_STALE', message, { reason, ...(extra ?? {}) }, corsHeaders);
+    return true;
+  };
+  const sendInvalid = (error: TeamDraftApplyError): boolean => {
+    sendError(
+      res,
+      400,
+      'TEAM_DRAFT_INVALID',
+      error.message,
+      { draftErrorCode: error.code, ...(error.detail ? { detail: error.detail } : {}) },
+      corsHeaders,
+    );
+    return true;
+  };
+  const record = {
+    applyId,
+    draftId: draft.draftId,
+    mode: binding.mode,
+    ...(binding.workspaceId ? { workspaceId: binding.workspaceId } : {}),
+    repoPath: binding.repoPath,
+    appliedSections: selectedSections,
+    createdAt: new Date().toISOString(),
+  };
+
+  if (binding.mode === 'create') {
+    const inspection = await ctx.gitManager.inspectRepo(binding.repoPath);
+    if (!inspection.valid) {
+      return sendStale(
+        'repo-changed',
+        'Repository path is no longer a valid Git repository. Generate a new draft.',
+      );
+    }
+    if ((inspection.repoConfigRevision ?? null) !== (binding.repoConfigRevision ?? null)) {
+      return sendStale(
+        'repo-config-changed',
+        'Repository .24hours/workspace.json changed after this draft was generated. Generate a new draft.',
+      );
+    }
+    let createPayload;
+    try {
+      createPayload = buildTeamDraftCreatePayload(draft, selection);
+    } catch (error) {
+      if (error instanceof TeamDraftApplyError) return sendInvalid(error);
+      throw error;
+    }
+    createPayload.autoStartPanes = false;
+    if (inspection.repoConfigRevision !== undefined) {
+      createPayload.repoConfigRevision = inspection.repoConfigRevision;
+    } else {
+      delete createPayload.repoConfigRevision;
+    }
+    const createValidated = validateCreateWorkspaceRequest(createPayload);
+    if (!createValidated.ok) {
+      sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        createValidated.errors.join('; '),
+        createValidated.errors,
+        corsHeaders,
+      );
+      return true;
+    }
+    let workspace;
+    try {
+      workspace = ctx.store.applyTeamDraftCreateAtomic(createPayload, record);
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message.includes('changed since preview')
+      ) {
+        return sendStale(
+          'repo-config-changed',
+          'Repository .24hours/workspace.json changed after this draft was generated. Generate a new draft.',
+        );
+      }
+      throw error;
+    }
+    ctx.teamDraftCache.consume(draft.draftId);
+    for (const patrol of workspace.patrols) {
+      ctx.patrolEngine.syncPatrol(patrol);
+    }
+    ctx.advisorWatchdog.syncWorkspace(workspace);
+    ctx.wsHub.broadcastWorkspaceUpdated(workspace.id, 'created', workspace);
+    const response: ApplyTeamDraftResponse = {
+      workspace,
+      appliedSections: selectedSections,
+    };
+    sendJson(res, 201, response, corsHeaders);
+    return true;
+  }
+
+  const workspaceId = binding.workspaceId;
+  if (!workspaceId) {
+    return sendStale('binding-mismatch', 'Draft is missing its target workspace.');
+  }
+  const workspace = ctx.store.getWorkspace(workspaceId);
+  if (!workspace) {
+    return sendStale('workspace-missing', 'Target workspace no longer exists. Generate a new draft.');
+  }
+  if (workspace.repoPath !== binding.repoPath) {
+    return sendStale(
+      'repo-mismatch',
+      'Workspace repository changed after this draft was generated.',
+    );
+  }
+  if (workspace.updatedAt !== binding.workspaceUpdatedAt) {
+    return sendStale(
+      'workspace-changed',
+      'Workspace changed after this draft was generated. Generate a new draft before applying.',
+      { currentUpdatedAt: workspace.updatedAt },
+    );
+  }
+  const inspection = await ctx.gitManager.inspectRepo(workspace.repoPath);
+  if (
+    !inspection.valid ||
+    (inspection.repoConfigRevision ?? null) !== (binding.repoConfigRevision ?? null)
+  ) {
+    return sendStale(
+      'repo-config-changed',
+      'Repository .24hours/workspace.json changed after this draft was generated. Generate a new draft.',
+    );
+  }
+  let plan;
+  try {
+    plan = buildTeamDraftUpdatePlan(draft, selection, workspace);
+  } catch (error) {
+    if (error instanceof TeamDraftApplyError) return sendInvalid(error);
+    throw error;
+  }
+  if (Object.keys(plan.workspacePatch).length > 0) {
+    const patchValidated = validateUpdateWorkspaceRequest(plan.workspacePatch);
+    if (!patchValidated.ok) {
+      sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        patchValidated.errors.join('; '),
+        patchValidated.errors,
+        corsHeaders,
+      );
+      return true;
+    }
+  }
+  for (const update of plan.paneUpdates) {
+    const paneValidated = validateUpdatePaneRequest(update.payload);
+    if (!paneValidated.ok) {
+      sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        paneValidated.errors.join('; '),
+        paneValidated.errors,
+        corsHeaders,
+      );
+      return true;
+    }
+  }
+  for (const create of plan.paneCreates) {
+    const paneValidated = validateCreatePaneRequest(create);
+    if (!paneValidated.ok) {
+      sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        paneValidated.errors.join('; '),
+        paneValidated.errors,
+        corsHeaders,
+      );
+      return true;
+    }
+  }
+  const expectedUpdatedAt = binding.workspaceUpdatedAt ?? workspace.updatedAt;
+  const result = ctx.store.applyTeamDraftUpdateAtomic(
+    workspaceId,
+    plan,
+    { ...record, workspaceId },
+    expectedUpdatedAt,
+  );
+  ctx.teamDraftCache.consume(draft.draftId);
+
+  const previousById = new Map(result.previousWorkspace.panes.map((pane) => [pane.id, pane]));
+  for (const paneId of result.deletedPaneIds) {
+    ctx.wsHub.clearPaneSubscriptions(paneId);
+    ctx.ptyManager.removePaneSession(workspaceId, paneId);
+    ctx.wsHub.resizeArbitrator.removePane(paneId);
+    for (const alert of ctx.store.acknowledgePanePermissionAlerts(workspaceId, paneId)) {
+      ctx.wsHub.broadcastAlertUpdated(workspaceId, alert);
+    }
+  }
+  for (const updatedPane of result.updatedPanes) {
+    const previous = previousById.get(updatedPane.id);
+    if (previous && previous.adapterId !== updatedPane.adapterId) {
+      ctx.ptyManager.purgePaneSessionFiles(updatedPane.id);
+    }
+    ctx.ptyManager.syncPaneConfig(updatedPane);
+  }
+  ctx.advisorWatchdog.syncWorkspace(result.workspace);
+  ctx.wsHub.broadcastWorkspaceUpdated(workspaceId, 'updated', result.workspace);
+  ctx.wsHub.broadcastBoardUpdated(workspaceId, 'workspace_updated');
+
+  const previousReviewMode = result.previousWorkspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+  const previousMergeAuthority = result.previousWorkspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+  const previousMaxReviewRounds = result.previousWorkspace.maxReviewRounds;
+  const nextReviewMode = result.workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+  const nextMergeAuthority = result.workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
+  const nextMaxReviewRounds = result.workspace.maxReviewRounds;
+  if (
+    previousReviewMode !== nextReviewMode ||
+    previousMergeAuthority !== nextMergeAuthority ||
+    previousMaxReviewRounds !== nextMaxReviewRounds
+  ) {
+    try {
+      await ctx.orchestrator.reconcileWorkspaceWorkflow(workspaceId, {
+        reason: 'workspace_policy_updated',
+        previousReviewMode,
+        previousMergeAuthority,
+        previousMaxReviewRounds,
+      });
+    } catch (err) {
+      console.warn(`[24hours-daemon] Live workflow reconciliation failed for ${workspaceId}:`, err);
+    }
+  }
+  for (const createdPane of result.createdPanes) {
+    try {
+      await ctx.orchestrator.reconcileWorkspaceWorkflow(workspaceId, {
+        reason: 'pane_created',
+        changedPane: { id: createdPane.id, name: createdPane.name, role: createdPane.role },
+      });
+    } catch (err) {
+      console.warn(`[24hours-daemon] Live workflow reconciliation failed for ${workspaceId}:`, err);
+    }
+  }
+  for (const updatedPane of result.updatedPanes) {
+    const previous = previousById.get(updatedPane.id);
+    if (!previous || previous.role === updatedPane.role) continue;
+    try {
+      await ctx.orchestrator.reconcileWorkspaceWorkflow(workspaceId, {
+        reason: 'pane_updated',
+        changedPane: {
+          id: updatedPane.id,
+          name: updatedPane.name,
+          previousRole: previous.role,
+          role: updatedPane.role,
+        },
+      });
+    } catch (err) {
+      console.warn(`[24hours-daemon] Live workflow reconciliation failed for ${workspaceId}:`, err);
+    }
+  }
+  for (const paneId of result.deletedPaneIds) {
+    const previous = previousById.get(paneId);
+    if (!previous) continue;
+    try {
+      await ctx.orchestrator.reconcileWorkspaceWorkflow(workspaceId, {
+        reason: 'pane_deleted',
+        changedPane: { id: previous.id, name: previous.name, previousRole: previous.role },
+      });
+    } catch (err) {
+      console.warn(`[24hours-daemon] Live workflow reconciliation failed for ${workspaceId}:`, err);
+    }
+  }
+  const response: ApplyTeamDraftResponse = {
+    workspace: result.workspace,
+    appliedSections: selectedSections,
+  };
+  sendJson(res, 200, response, corsHeaders);
+  return true;
 }
 
 export async function handleWorkspaceScopedRoutes(

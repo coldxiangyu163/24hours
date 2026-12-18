@@ -1,6 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { InspectCliAndSkillsOptions } from '@24hours/cli/install';
-import type { Task, WorkspaceConfig } from '@24hours/shared';
+import type {
+  Task,
+  TeamDraftBinding,
+  TeamDraftGeneratorInfo,
+  WorkspaceConfig,
+} from '@24hours/shared';
 import type { AdvisorWatchdog } from '../advisorWatchdog.js';
 import { DaemonHttpError } from '../errors.js';
 import type { GitManager } from '../gitManager.js';
@@ -79,6 +84,61 @@ export function createTaskIdempotencyCache(store: DaemonStore): TaskIdempotencyC
   };
 }
 
+export interface TeamDraftPendingRecord {
+  draftId: string;
+  binding: TeamDraftBinding;
+  generator: TeamDraftGeneratorInfo;
+  generatedAt: string;
+  expiresAt: number;
+}
+
+export interface TeamDraftCache {
+  record(entry: Omit<TeamDraftPendingRecord, 'expiresAt'>): void;
+  lookup(draftId: string): TeamDraftPendingRecord | null;
+  consume(draftId: string): void;
+  clear(): void;
+}
+
+const TEAM_DRAFT_TTL_MS = 30 * 60 * 1000;
+const TEAM_DRAFT_MAX_ENTRIES = 200;
+
+export function createTeamDraftCache(): TeamDraftCache {
+  const entries = new Map<string, TeamDraftPendingRecord>();
+  const prune = (now: number): void => {
+    for (const [id, entry] of entries) {
+      if (entry.expiresAt <= now) entries.delete(id);
+    }
+  };
+  return {
+    record(entry): void {
+      const now = Date.now();
+      prune(now);
+      entries.delete(entry.draftId);
+      while (entries.size >= TEAM_DRAFT_MAX_ENTRIES) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+      entries.set(entry.draftId, { ...entry, expiresAt: now + TEAM_DRAFT_TTL_MS });
+    },
+    lookup(draftId): TeamDraftPendingRecord | null {
+      const entry = entries.get(draftId);
+      if (!entry) return null;
+      if (entry.expiresAt <= Date.now()) {
+        entries.delete(draftId);
+        return null;
+      }
+      return entry;
+    },
+    consume(draftId): void {
+      entries.delete(draftId);
+    },
+    clear(): void {
+      entries.clear();
+    },
+  };
+}
+
 export interface DaemonRouteContext {
   readonly host: string;
   readonly dataDir: string;
@@ -105,6 +165,7 @@ export interface DaemonRouteContext {
   readonly webhookNotifier: WebhookNotifier;
   readonly wsHub: DaemonWsHub;
   readonly taskIdempotencyCache: TaskIdempotencyCache;
+  readonly teamDraftCache: TeamDraftCache;
 }
 
 export interface ApiRequestContext {

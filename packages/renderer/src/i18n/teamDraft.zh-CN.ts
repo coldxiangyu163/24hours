@@ -9,7 +9,7 @@ export const TEAM_DRAFT_ZH_CN = {
   'teamDraft.modalTitleCreate': 'AI 辅助团队草稿 · 新建工作区',
   'teamDraft.modalTitleUpdate': 'AI 辅助团队草稿 · 调整 {name}',
   'teamDraft.modalSubtitleCreate':
-    '结合仓库检查、已检测 Agent CLI 和你的描述生成。不配置独立模型 API，不自动写入配置。',
+    '使用本机已检测的非交互 Agent CLI，结合有界仓库证据与你的描述生成。生成阶段无工具权限；确认应用前不写入任何配置。',
   'teamDraft.modalSubtitleUpdate':
     '将草稿与当前工作区对照展示差异；未选中的部分保持原值。',
   'teamDraft.modeBadgeCreate': '新建工作区',
@@ -24,6 +24,14 @@ export const TEAM_DRAFT_ZH_CN = {
   'teamDraft.briefHint':
     '仓库文字和 AI 建议仅作参考，不会自动授信、执行命令或启用任何配置。',
   'teamDraft.generateHint': '草稿生成只读；确认“应用”前不会写入任何配置。',
+  'teamDraft.error.generatorUnavailable':
+    '没有可用的受支持本地非交互 Agent CLI（Claude Code、Oh My Pi 或 Pi Agent）。未修改任何配置；请使用手动配置或先配置受支持的 CLI。',
+  'teamDraft.error.generationFailedDetail':
+    '本地 Agent CLI 生成失败：{detail} 未修改任何配置；请使用手动配置或重试。',
+  'teamDraft.openManual': '改用手动配置',
+  'teamDraft.generatedBy': '由 {name} 生成',
+  'teamDraft.clientsNoReadOnly': '无只读模式',
+  'teamDraft.alreadyAppliedToast': '该团队草稿已应用',
   'teamDraft.generate': '生成草稿',
   'teamDraft.generating': '生成中…',
   'teamDraft.error.repoRequired': '请先选择仓库路径。',
@@ -50,6 +58,10 @@ export const TEAM_DRAFT_ZH_CN = {
     '未探测本机模型可用性；模型字段保持为空（使用 CLI 默认或手动选择），不假定已安装模型。',
   'teamDraft.gap.roleClientUnassigned':
     '有角色未分配已检测的 Agent CLI（名称已在括号中标出）。应用团队变更前请手动选择已安装客户端。',
+  'teamDraft.gap.readonlyClientRequired':
+    '只读角色需要具备显式只读启动模式的客户端。请选择兼容客户端；不会假装保留了只读约束。',
+  'teamDraft.gap.existingReadonlyClientIncompatible':
+    '现有只读角色使用的客户端没有只读启动模式。可手动保持现状，但替换时必须选择兼容客户端。',
   'teamDraft.gap.requestedClientUnavailable':
     '描述中提到的客户端未在本机检测到，未自动分配。',
   'teamDraft.gap.existingClientNotDetected':
@@ -152,5 +164,10 @@ export const TEAM_DRAFT_ZH_CN = {
   'teamDraft.applyError.invalidVerifyCommand': '每个验证步骤都需要非空命令。',
   'teamDraft.applyError.invalidVerifyTimeout': '验证步骤超时需为正整数。',
   'teamDraft.applyError.invalidReviewRounds': '评审轮次必须是 1 到 10 的整数。',
+  'teamDraft.applyError.readonlyClientRequired':
+    '角色“{detail}”为只读，但所选客户端没有只读启动模式。请选择兼容客户端。',
+  'teamDraft.applyError.stale': '草稿已过期（工作区、仓库或连接已变化）。请重新生成草稿后再应用。',
+  'teamDraft.applyError.applyConflict':
+    '本次应用请求与已有请求冲突。请重新生成草稿或原样重试同一请求。',
   'teamDraft.applyError.generic': '应用所选团队草稿变更失败。',
 } as const satisfies Record<keyof typeof TEAM_DRAFT_EN, string>;
