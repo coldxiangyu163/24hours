@@ -1507,7 +1507,7 @@ export class Orchestrator {
     workspaceId: string,
     taskId: string,
     req: RecordDecisionRequest,
-    headerPaneId?: string,
+    actorPaneId?: string,
   ): Promise<RecordDecisionResponse> {
     const workspace = this.store.getWorkspace(workspaceId);
     if (!workspace) {
@@ -1519,39 +1519,62 @@ export class Orchestrator {
     }
     return this.withTaskReviewLock(initialTask.id, () =>
       this.runTaskOperation(workspaceId, initialTask.id, async (task) => {
+        const currentWorkspace = this.store.getWorkspace(workspaceId) ?? workspace;
+        if ((currentWorkspace.reviewMode ?? DEFAULT_REVIEW_MODE) !== 'adaptive') {
+          throw new DaemonHttpError(
+            409,
+            'REVIEW_MODE_NOT_ADAPTIVE',
+            'Advisor per-task decisions are only supported when workspace reviewMode is "adaptive".',
+          );
+        }
         if (isClosedTask(task)) {
           throw new DaemonHttpError(409, 'TASK_CLOSED', 'This task is complete or archived. Reopen it before recording a decision.');
         }
-        const actorRef = (headerPaneId ?? req.callerPaneId ?? '').trim();
-        let actorPane: PaneConfig | undefined;
-        if (actorRef) {
-          actorPane = workspace.panes.find((pane) => pane.id === actorRef);
-          if (!actorPane) {
-            throw new DaemonHttpError(404, 'PANE_NOT_FOUND', `Pane ${actorRef} not found in workspace ${workspaceId}.`);
-          }
-          if (actorPane.role !== 'advisor') {
-            throw new DaemonHttpError(403, 'DECISION_FORBIDDEN_ROLE', 'Only an Advisor pane may record a per-task review/verification decision.');
-          }
-        } else {
-          actorPane = workspace.panes.find((pane) => pane.role === 'advisor');
-          if (!actorPane) {
-            throw new DaemonHttpError(409, 'ADVISOR_PANE_REQUIRED', 'An Advisor pane is required to record a per-task decision.');
-          }
+        const verifiedActorId = (actorPaneId ?? '').trim();
+        if (!verifiedActorId) {
+          throw new DaemonHttpError(
+            403,
+            'DECISION_FORBIDDEN_ROLE',
+            'Advisor decision calls require verified X-Pane-Id and X-Hook-Token credentials.',
+          );
+        }
+        if (req.callerPaneId && req.callerPaneId.trim() !== verifiedActorId) {
+          throw new DaemonHttpError(
+            403,
+            'DECISION_FORBIDDEN_ROLE',
+            'Conflicting X-Pane-Id header and callerPaneId body field.',
+          );
+        }
+        const actorPane = currentWorkspace.panes.find((pane) => pane.id === verifiedActorId);
+        if (!actorPane) {
+          throw new DaemonHttpError(403, 'DECISION_FORBIDDEN_ROLE', `Caller pane ${verifiedActorId} not found in workspace ${workspaceId}.`);
+        }
+        if (actorPane.role !== 'advisor') {
+          throw new DaemonHttpError(403, 'DECISION_FORBIDDEN_ROLE', 'Only an Advisor pane may record a per-task review/verification decision.');
         }
 
-        const heads = await this.gitManager.resolveTaskDecisionHeads(workspace, task);
+        const heads = await this.gitManager.resolveTaskDecisionHeads(currentWorkspace, task);
         let headSha = normalizeFullGitSha(heads.headSha);
         if (!headSha) {
-          const reviewHead = await this.resolveReviewHead(task, workspace.repoPath);
+          const reviewHead = await this.resolveReviewHead(task, currentWorkspace.repoPath);
           headSha = normalizeFullGitSha(reviewHead.sha);
         }
         if (!headSha) {
           throw new DaemonHttpError(409, 'DECISION_HEAD_UNAVAILABLE', 'The task branch has no commit SHA to bind a decision to.');
         }
+        const targetBranch = heads.targetBranch?.trim();
+        const targetSha = normalizeFullGitSha(heads.targetSha);
+        if (!targetBranch || !targetSha) {
+          throw new DaemonHttpError(
+            409,
+            'DECISION_TARGET_UNAVAILABLE',
+            'The current merge target branch and full SHA could not be resolved; record a decision after the target is available.',
+          );
+        }
         if (req.headSha) {
           let supplied = req.headSha.trim().toLowerCase();
           if (supplied.length < 40) {
-            supplied = (await this.gitManager.expandReviewSha(workspace.repoPath, supplied).catch(() => undefined)) ?? supplied;
+            supplied = (await this.gitManager.expandReviewSha(currentWorkspace.repoPath, supplied).catch(() => undefined)) ?? supplied;
           }
           if (supplied !== headSha) {
             throw new DaemonHttpError(
@@ -1579,7 +1602,7 @@ export class Orchestrator {
               'This task explicitly requires verification; a not-required decision cannot waive it.',
             );
           }
-          if (workspace.verifyCommands.length > 0) {
+          if (currentWorkspace.verifyCommands.length > 0) {
             throw new DaemonHttpError(
               409,
               'VERIFICATION_CONSTRAINT_VIOLATION',
@@ -1596,8 +1619,8 @@ export class Orchestrator {
           byPaneId: actorPane.id,
           byPaneName: actorPane.name,
           recordedAt: new Date().toISOString(),
-          ...(heads.targetBranch ? { targetBranch: heads.targetBranch } : {}),
-          ...(normalizeFullGitSha(heads.targetSha) ? { targetSha: normalizeFullGitSha(heads.targetSha) } : {}),
+          targetBranch,
+          targetSha,
           ...(req.adjudication !== undefined && req.adjudication.trim()
             ? { adjudication: req.adjudication.trim() }
             : {}),
@@ -1609,14 +1632,20 @@ export class Orchestrator {
           ...task.metadata,
           reviewDecision: decision,
           escalatedToAdvisor: false,
-          needsHumanReview: false,
           reviewCapExceeded: false,
         };
+        const prospectiveTask: Task = { ...task, metadata };
+        const gate = this.gitManager.evaluateAdaptiveMergeGate(
+          currentWorkspace,
+          prospectiveTask,
+          headSha,
+          targetBranch,
+          targetSha,
+        );
+        const directReady = req.scope === 'direct' && gate.blockers.length === 0;
         const patch: InternalTaskUpdatePatch = {
           metadata,
-          ...(req.scope === 'direct'
-            ? { status: 'ready', reviewedSha: headSha }
-            : {}),
+          ...(directReady ? { status: 'ready' as const } : {}),
         };
         const saved = updateTaskWithAlerts(
           this.store,
@@ -1624,7 +1653,7 @@ export class Orchestrator {
           task.id,
           patch,
           actorPane.name,
-          req.scope === 'direct',
+          directReady,
         );
         if (!saved) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${task.id} not found.`);
         let updated = saved.task;
@@ -1636,7 +1665,7 @@ export class Orchestrator {
           summary: `Decision @ ${headSha.slice(0, 8)}: scope=${decision.scope}, verification=${decision.verification} — ${decision.rationale}`,
           payload: { decision },
         });
-        if (decision.scope === 'direct' && !updated.archived && updated.status !== 'done') {
+        if (directReady && !updated.archived && updated.status !== 'done') {
           const alert = this.store.createAlert({
             workspaceId,
             taskId: updated.id,
@@ -1821,7 +1850,18 @@ export class Orchestrator {
     const maxRounds =
       task.maxReviewRounds || workspace.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
     const configuredReviewMode = workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
-    const reviewMode = resolveEffectiveReviewMode(configuredReviewMode, task, resolvedHeadSha);
+    const adaptiveConfigured = configuredReviewMode === 'adaptive';
+    const normalizedReviewHead = normalizeFullGitSha(resolvedHeadSha);
+    const adaptiveDecision = adaptiveConfigured ? getTaskReviewDecision(task) : undefined;
+    const adaptiveDecisionValid = Boolean(
+      adaptiveDecision && normalizedReviewHead && adaptiveDecision.headSha === normalizedReviewHead,
+    );
+    const adaptiveNoDecision = adaptiveConfigured && !adaptiveDecisionValid;
+    const adaptiveDual = adaptiveConfigured && adaptiveDecisionValid && adaptiveDecision?.scope === 'dual';
+    const adaptiveDualInsufficient = adaptiveDual && allPanes.filter((p) => p.role === 'review').length < 2;
+    let reviewMode = adaptiveConfigured
+      ? (adaptiveDual ? 'dual_consensus' : 'single')
+      : resolveEffectiveReviewMode(configuredReviewMode, task, resolvedHeadSha);
     const reviewPanes = allPanes.filter((p) => p.role === 'review');
     const isMultiReview = reviewMode !== 'single' && reviewPanes.length >= 2;
     const advisorPane = allPanes.find((p) => p.role === 'advisor');
@@ -1951,6 +1991,9 @@ export class Orchestrator {
           .filter((p) => votesByPane.get(p.id)?.decision !== 'approved')
           .map((p) => p.id);
       }
+      if (adaptiveNoDecision || adaptiveDualInsufficient) {
+        consensusReached = false;
+      }
     } else {
       // Multi-review aggregation (`dual_consensus` | `advisor_synthesizes`) with >= 2 review panes
       const shaVerdicts = existingVerdicts.filter((v) => sameSha(v.headSha, resolvedHeadSha));
@@ -2046,6 +2089,23 @@ export class Orchestrator {
             shouldRouteToAdvisorSynthesis = allReviewersReported || hasRejectionOrEscalation;
           }
         }
+      } else if (adaptiveDual) {
+        pendingReviewerPaneIds = reviewPanes
+          .filter((p) => votesByPane.get(p.id)?.decision !== 'approved')
+          .map((p) => p.id);
+        const approvedReviewPaneCount = reviewPanes.filter(
+          (p) => votesByPane.get(p.id)?.decision === 'approved',
+        ).length;
+        const hasBlockingReviewPane = reviewPanes.some((p) => {
+          const vote = votesByPane.get(p.id);
+          return vote !== undefined && vote.decision !== 'approved';
+        });
+        consensusReached =
+          canApprove &&
+          verdictRound >= requestRound &&
+          approvedReviewPaneCount >= 2 &&
+          !hasBlockingReviewPane &&
+          !adaptiveNoDecision;
       } else {
         pendingReviewerPaneIds = reviewPanes
           .filter((p) => votesByPane.get(p.id)?.decision !== 'approved')

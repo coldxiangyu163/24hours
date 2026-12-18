@@ -2258,6 +2258,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     const req = requests.find((r) => r.pathname === '/api/workspaces/ws-1/tasks/%231/decision');
     expect(req).toBeDefined();
     expect(req?.headers['x-pane-id']).toBe('p-adv');
+    expect(req?.headers['x-hook-token']).toBe('advisor-secret-token');
     expect(req?.body).toEqual({
       scope: 'dual',
       verification: 'required',

@@ -355,6 +355,26 @@ function applyBody(draft: TeamDraft, applyId: string, sections: string[]): Apply
 }
 
 describe('AI team draft generation and atomic apply', () => {
+  it('parses and preserves reviewMode=adaptive from model suggestions', async () => {
+    const repoPath = initRepo('adaptive-draft', {
+      'package.json': JSON.stringify({ name: 'adaptive-draft' }),
+    });
+    setResponse('claude', {
+      suggestion: baseSuggestion({ review: { reviewMode: 'adaptive', maxReviewRounds: 3 } }),
+    });
+    const daemon = await startDaemon();
+    mockClients(daemon, ['claude', 'codex']);
+    const res = await jsonRequest<GenerateTeamDraftResponse>(
+      daemon,
+      API_ROUTES.TEAM_DRAFTS,
+      'POST',
+      { repoPath, brief: 'Use Advisor adaptive review scope per task.' },
+    );
+    expect(res.status).toBe(200);
+    expect(res.json.draft.review.reviewMode).toBe('adaptive');
+    expect(res.json.draft.review.maxReviewRounds).toBe(3);
+  });
+
   it('invokes a local non-interactive Agent CLI with tools disabled, bounded evidence, and normalizes untrusted model output', async () => {
     const repoPath = initRepo('dev-app', {
       'package.json': JSON.stringify({
