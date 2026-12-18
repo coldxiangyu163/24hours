@@ -1396,6 +1396,8 @@ export class GitManager {
       verificationSatisfied: false,
       blockers: [],
     };
+    const feedbackBlockers = evaluateUserFeedbackGate(task, headSha);
+    base.blockers = [...feedbackBlockers];
     if (mode !== 'adaptive') return base;
 
     const normalizedHead = normalizeFullGitSha(headSha);
@@ -1693,7 +1695,8 @@ export class GitManager {
     const shaMatchesReview = Boolean(task.reviewedSha && task.reviewedSha === headSha);
     const adaptiveGate = this.evaluateAdaptiveMergeGate(latestWorkspace, task, headSha, targetBranch, targetSha);
     const feedbackBlockers = evaluateUserFeedbackGate(task, headSha);
-    const combinedBlockers = [...feedbackBlockers, ...adaptiveGate.blockers];
+    // Adaptive gate already embeds feedback blockers; fixed mode carries them in adaptiveGate.blockers too.
+    const combinedBlockers = adaptiveGate.blockers;
     const verificationSatisfied = adaptiveGate.adaptive
       ? adaptiveGate.verificationSatisfied
       : verificationOptional || shaMatchesVerification;
@@ -1713,14 +1716,10 @@ export class GitManager {
     if (hasMainRepoChanges) {
       warnings.push('Main repository checkout has uncommitted changes.');
     }
-    for (const blocker of feedbackBlockers) {
+    for (const blocker of combinedBlockers) {
       warnings.push(blocker.message);
     }
-    if (adaptiveGate.adaptive) {
-      for (const blocker of adaptiveGate.blockers) {
-        warnings.push(blocker.message);
-      }
-    } else {
+    if (!adaptiveGate.adaptive) {
       if (!verificationOptional && !shaMatchesVerification) {
         warnings.push('Current HEAD SHA has not passed workspace verification.');
       }
@@ -2205,6 +2204,7 @@ export class GitManager {
       if (await this.getCurrentBranch(repoPath) !== targetBranch) throw new Error('Checked-out branch changed.');
       checkPolicy();
       await assertSourceHeadUnchanged();
+      checkPolicy();
       const publish = await this.git(repoPath, ['update-ref', '-m', '24hours ' + strategy, targetRef, mergedSha, targetBefore]);
       if (publish.exitCode !== 0) throw new Error(publish.stderr.trim());
       const [head, ref, index] = await Promise.all([

@@ -416,4 +416,69 @@ describe('MergeGateCard adaptive decision/waiver states', () => {
       'Unresolved user requirement fb-open',
     );
   });
+
+  it('updates feedback blocking immediately and reloads preview when feedback changes in the same column', async () => {
+    const headSha = 'abc1234def5678901234567890abcdef12345678';
+    const feedback = {
+      id: 'fb-live',
+      text: '保持原话的阻断要求',
+      kind: 'requirement' as const,
+      status: 'open' as const,
+      createdAt: timestamp,
+      source: 'human' as const,
+    };
+    const task = makeTask({ metadata: { userFeedback: [feedback] } });
+    const preview = makePreview({
+      reviewMode: 'single',
+      reviewDecision: null,
+      decisionMatchesHead: false,
+      reviewScope: undefined,
+      requiredReviewCount: 0,
+      approvedReviewerCount: 0,
+      reviewRequired: false,
+      reviewWaived: false,
+      reviewSatisfied: false,
+      verificationRequired: false,
+      verificationWaived: false,
+      verificationSatisfied: true,
+      mergeBlockers: [],
+      canMerge: true,
+    });
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    vi.restoreAllMocks();
+    const previewSpy = vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({ preview });
+    await act(async () => {
+      root.render(createElement(MergeGateCard, { workspaceId: task.workspaceId, task }));
+    });
+    await flush();
+    expect(queryTestId<HTMLButtonElement>('merge-approve-start')?.disabled).toBe(true);
+    expect(queryTestId('merge-feedback-gate')?.textContent).toContain('保持原话的阻断要求');
+
+    const resolvedTask = makeTask({
+      updatedAt: '2026-11-21T10:09:00.000Z',
+      metadata: {
+        userFeedback: [
+          {
+            ...feedback,
+            status: 'resolved',
+            resolution: {
+              conclusion: '已完成',
+              evidence: 'evidence log',
+              headSha,
+              resolvedAt: '2026-11-21T10:08:30.000Z',
+              resolvedBy: { type: 'human' },
+            },
+          },
+        ],
+      },
+    });
+    await act(async () => {
+      root.render(createElement(MergeGateCard, { workspaceId: task.workspaceId, task: resolvedTask }));
+    });
+    await flush();
+    expect(previewSpy.mock.calls.length).toBeGreaterThan(1);
+    expect(queryTestId<HTMLButtonElement>('merge-approve-start')?.disabled).toBe(false);
+    expect(queryTestId('merge-feedback-gate')?.textContent).toContain('evidence log');
+  });
 });

@@ -11,6 +11,7 @@ import {
   getTaskExternalPr,
   getTaskReviewDecision,
   getTaskUserFeedback,
+  evaluateUserFeedbackGate,
   USER_FEEDBACK_METADATA_KEY,
   getTaskWorkflowRequirements,
   hasNewExternalPrHead,
@@ -962,13 +963,13 @@ export class Orchestrator {
     }
     const mode = resolveEffectiveReviewMode(workspace.reviewMode, task);
     const reviewers = workspace.panes.filter((p) => p.role === 'review');
+    const head = await this.resolveReviewHead(task, workspace.repoPath);
+    // Votes, round or merge status may have changed during the Git lookup.
+    task = this.requireTask(workspace.id, taskId);
+    if (isClosedTask(task)) return task;
     let approved = mode === 'single' || reviewers.length < 2;
     let approvalBinding: Pick<Task, 'reviewRound' | 'reviewedSha'> | undefined;
     if (!approved) {
-      const head = await this.resolveReviewHead(task, workspace.repoPath);
-      // Votes, round or merge status may have changed during the Git lookup.
-      task = this.requireTask(workspace.id, taskId);
-      if (isClosedTask(task)) return task;
       const requestRound = this.store.getLatestReviewRequestRound(taskId);
       const verdicts = this.reviewVerdicts(task);
       const round = verdicts.reduce(
@@ -1002,6 +1003,10 @@ export class Orchestrator {
       } else {
         approved = reviewers.every(hasApproved);
       }
+    }
+    if (approved && evaluateUserFeedbackGate(task, head.sha).length > 0) {
+      approved = false;
+      approvalBinding = undefined;
     }
     const status = approved ? 'ready' : 'review';
     if (task.status === status && !approvalBinding) return task;
@@ -1598,6 +1603,108 @@ export class Orchestrator {
     return { eligible: gate.blockers.length === 0, headSha, targetBranch, targetSha };
   }
 
+  private async withCurrentHeadSha(workspace: WorkspaceConfig, task: Task): Promise<Task> {
+    const copy = { ...task };
+    if (isExternalPrTask(copy)) return copy;
+    try {
+      const heads = await this.gitManager.resolveTaskDecisionHeads(workspace, copy);
+      let headSha = normalizeFullGitSha(heads.headSha);
+      if (!headSha) {
+        const resolved = await this.resolveReviewHead(copy, workspace.repoPath);
+        headSha = normalizeFullGitSha(resolved.sha);
+      }
+      if (headSha) copy.currentHeadSha = headSha;
+    } catch {
+      // Preserve the task even if the worktree temporarily cannot be read.
+    }
+    return copy;
+  }
+
+  private async restoreReadyAfterFeedbackResolution(
+    workspaceId: string,
+    task: Task,
+    currentHead: string,
+    actor: string,
+  ): Promise<Task> {
+    let latest = this.store.getTask(task.id) ?? task;
+    if (isClosedTask(latest)) return latest;
+    const currentWs = this.store.getWorkspace(workspaceId);
+    if (!currentWs) return latest;
+    if (evaluateUserFeedbackGate(latest, currentHead).length > 0) return latest;
+    const escalationFlagsPresent = Boolean(
+      latest.metadata?.escalatedToAdvisor ||
+      latest.metadata?.needsHumanReview ||
+      latest.metadata?.reviewCapExceeded,
+    );
+    if (escalationFlagsPresent) return latest;
+    if ((currentWs.reviewMode ?? DEFAULT_REVIEW_MODE) === 'adaptive') {
+      if (latest.status === 'ready') return latest;
+      const promotion = await this.evaluateAdaptiveTaskPromotionGate(currentWs, latest, currentHead);
+      latest = this.store.getTask(latest.id) ?? latest;
+      if (isClosedTask(latest) || latest.status === 'ready') return latest;
+      if (
+        !promotion.eligible ||
+        !promotion.headSha ||
+        promotion.headSha !== currentHead ||
+        !promotion.targetBranch ||
+        !promotion.targetSha
+      ) {
+        return latest;
+      }
+      if (evaluateUserFeedbackGate(latest, currentHead).length > 0) return latest;
+      const gate = this.gitManager.evaluateAdaptiveMergeGate(
+        currentWs,
+        latest,
+        currentHead,
+        promotion.targetBranch,
+        promotion.targetSha,
+      );
+      if (gate.blockers.length > 0) return latest;
+      const decision = getTaskReviewDecision(latest);
+      const nextReviewedSha = decision?.scope === 'direct' ? latest.reviewedSha : currentHead;
+      const updated = this.updateTaskAndAlerts(
+        latest,
+        {
+          status: 'ready',
+          ...(nextReviewedSha ? { reviewedSha: nextReviewedSha } : {}),
+        },
+        actor,
+        false,
+      );
+      if (updated !== latest) {
+        this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', updated);
+        if (!updated.archived && updated.status !== 'done') {
+          this.publishTaskReviewAlert(updated, {
+            kind: 'merge_ready',
+            severity: 'info',
+            title: `Ready to merge: ${updated.title}`,
+            message: `Feedback requirement resolved; adaptive merge gate satisfied at SHA ${currentHead.slice(0, 8)}.`,
+          });
+        }
+      }
+      return updated;
+    }
+    if (
+      latest.status === 'review' &&
+      normalizeFullGitSha(latest.reviewedSha) === currentHead
+    ) {
+      const updated = this.updateTaskAndAlerts(latest, { status: 'ready' }, actor, false);
+      if (updated !== latest) {
+        this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', updated);
+        if (!updated.archived && updated.status !== 'done') {
+          this.publishTaskReviewAlert(updated, {
+            kind: 'merge_ready',
+            severity: 'info',
+            title: `Ready to merge: ${updated.title}`,
+            message: `Feedback requirement resolved at reviewed SHA ${currentHead.slice(0, 8)}.`,
+          });
+        }
+      }
+      return updated;
+    }
+    return latest;
+  }
+
   /** Promote an adaptive task to ready only when the complete adaptive merge gate has zero blockers. */
   async promoteAdaptiveTaskIfReady(
     workspaceId: string,
@@ -1656,6 +1763,10 @@ export class Orchestrator {
     taskId: string,
     req: AddUserFeedbackRequest,
   ): Promise<AddUserFeedbackResponse> {
+    const workspace = this.store.getWorkspace(workspaceId);
+    if (!workspace) {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+    }
     return this.runTaskOperation(workspaceId, taskId, async (task) => {
       if (isClosedTask(task)) {
         throw new DaemonHttpError(409, 'TASK_CLOSED', 'Cannot add feedback to a completed or archived task.');
@@ -1689,8 +1800,14 @@ export class Orchestrator {
         payload: { feedback: entry },
       });
       for (const alert of saved.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
-      this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', updated);
-      return { feedback: entry, task: this.store.getTask(updated.id) ?? updated };
+      if (demoteReady) {
+        for (const alert of this.store.acknowledgeAlertsByTask(workspaceId, updated.id, ['merge_ready'])) {
+          this.callbacks.onAlertUpdated?.(workspaceId, alert);
+        }
+      }
+      const broadcastTask = await this.withCurrentHeadSha(workspace, updated);
+      this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', broadcastTask);
+      return { feedback: entry, task: broadcastTask };
     });
   }
 
@@ -1799,8 +1916,17 @@ export class Orchestrator {
         payload: { feedback: updatedEntry, resolution },
       });
       for (const alert of saved.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
-      this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', updated);
-      return { feedback: updatedEntry, task: this.store.getTask(updated.id) ?? updated };
+      const actorLabel = actor.type === 'advisor' ? (actor.paneName ?? actor.paneId ?? 'advisor') : 'human';
+      const restoredTask = await this.restoreReadyAfterFeedbackResolution(
+        workspaceId,
+        updated,
+        currentHead,
+        actorLabel,
+      );
+      const latestWorkspace = this.store.getWorkspace(workspaceId) ?? workspace;
+      const broadcastTask = await this.withCurrentHeadSha(latestWorkspace, restoredTask);
+      this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', broadcastTask);
+      return { feedback: updatedEntry, task: broadcastTask };
     });
   }
 
@@ -2460,6 +2586,13 @@ export class Orchestrator {
         }
       }
       if (adaptivePromotionBlocked) consensusReached = false;
+      if (
+        consensusReached &&
+        !adaptiveConfigured &&
+        evaluateUserFeedbackGate(task, resolvedHeadSha).length > 0
+      ) {
+        consensusReached = false;
+      }
       nextStatus = consensusReached ? 'ready' : 'review';
       if (consensusReached) {
         nextRound = Math.max(task.reviewRound, verdictRound);
@@ -3129,6 +3262,7 @@ export class Orchestrator {
               return;
             }
 
+            if (evaluateUserFeedbackGate(task, head.sha).length > 0) return;
             const satisfiedForReady =
               reviewMode === 'single'
                 ? anySurvivingApproved && !anySurvivingRejection

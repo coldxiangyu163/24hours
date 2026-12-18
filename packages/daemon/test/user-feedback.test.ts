@@ -481,4 +481,250 @@ describe('user feedback on tasks', () => {
     });
     expect(closedResolve.status).toBe(409);
   });
+
+  it('prevents ready promotion with open requirements and restores ready after resolution', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon);
+
+    const first = await createTaskWithCommit(setup, 'Fixed ready feedback', 'fixed-ready.txt', 'one\n');
+    const review = await jsonFetch(`${daemon.url}${API_ROUTES.taskReview(setup.ws.id, first.task.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        reviewerPaneId: setup.review.id,
+        decision: 'approved',
+        summary: 'approved',
+        headSha: first.headSha,
+      }),
+    });
+    expect(review.status).toBe(200);
+    expect(daemon.store.getTask(first.task.id)!.status).toBe('ready');
+    const mergeReadyBefore = daemon.store
+      .listAlerts(setup.ws.id, { unacknowledgedOnly: true })
+      .find((alert) => alert.taskId === first.task.id && alert.kind === 'merge_ready');
+    expect(mergeReadyBefore).toBeTruthy();
+
+    const added = await jsonFetch(feedbackUrl(setup, first.task.id), {
+      method: 'POST',
+      body: JSON.stringify({ text: 'ready 阶段的阻断要求', kind: 'requirement' }),
+    });
+    expect(added.status).toBe(200);
+    expect(added.json.task.status).toBe('review');
+    expect(added.json.task.currentHeadSha).toBe(first.headSha);
+    expect(
+      daemon.store
+        .listAlerts(setup.ws.id, { unacknowledgedOnly: true })
+        .some((alert) => alert.id === mergeReadyBefore!.id),
+    ).toBe(false);
+
+    const reconcile = await daemon.orchestrator.reconcileWorkspaceWorkflow(setup.ws.id, {
+      reason: 'manual',
+    });
+    expect(reconcile.promotedTaskIds).not.toContain(first.task.id);
+    expect(daemon.store.getTask(first.task.id)!.status).toBe('review');
+    expect(
+      daemon.store
+        .listAlerts(setup.ws.id, { unacknowledgedOnly: true })
+        .some((alert) => alert.taskId === first.task.id && alert.kind === 'merge_ready'),
+    ).toBe(false);
+
+    const resolved = await jsonFetch(resolveFeedbackUrl(setup, first.task.id, added.json.feedback.id), {
+      method: 'POST',
+      body: JSON.stringify({ conclusion: '已满足并验证', evidence: 'ui test log' }),
+    });
+    expect(resolved.status).toBe(200);
+    expect(resolved.json.task.status).toBe('ready');
+    expect(resolved.json.task.currentHeadSha).toBe(first.headSha);
+    expect(
+      daemon.store
+        .listAlerts(setup.ws.id, { unacknowledgedOnly: true })
+        .some((alert) => alert.taskId === first.task.id && alert.kind === 'merge_ready'),
+    ).toBe(true);
+
+    const second = await createTaskWithCommit(setup, 'Review guard feedback', 'review-guard.txt', 'two\n');
+    const secondFeedback = await jsonFetch(feedbackUrl(setup, second.task.id), {
+      method: 'POST',
+      body: JSON.stringify({ text: '评审前仍未解决', kind: 'requirement' }),
+    });
+    expect(secondFeedback.status).toBe(200);
+    const blockedReview = await jsonFetch(`${daemon.url}${API_ROUTES.taskReview(setup.ws.id, second.task.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        reviewerPaneId: setup.review.id,
+        decision: 'approved',
+        summary: 'approved',
+        headSha: second.headSha,
+      }),
+    });
+    expect(blockedReview.status).toBe(200);
+    const secondStored = daemon.store.getTask(second.task.id)!;
+    expect(secondStored.status).toBe('review');
+    expect(secondStored.reviewedSha ?? null).toBeNull();
+    expect(
+      daemon.store
+        .listAlerts(setup.ws.id, { unacknowledgedOnly: true })
+        .some((alert) => alert.taskId === second.task.id && alert.kind === 'merge_ready'),
+    ).toBe(false);
+
+    const third = await createTaskWithCommit(setup, 'Handoff guard feedback', 'handoff-guard.txt', 'three\n');
+    const thirdFeedback = await jsonFetch(feedbackUrl(setup, third.task.id), {
+      method: 'POST',
+      body: JSON.stringify({ text: '交接前仍未解决', kind: 'requirement' }),
+    });
+    expect(thirdFeedback.status).toBe(200);
+    const handoffTask = await (daemon.orchestrator as unknown as {
+      applyApprovalHandoff: (ws: typeof setup.ws, taskId: string) => Promise<Task>;
+    }).applyApprovalHandoff(setup.ws, third.task.id);
+    expect(handoffTask.status).toBe('review');
+  });
+
+  it('restores adaptive ready after resolution only when the adaptive gate is satisfied', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon, { reviewMode: 'adaptive' });
+    const { task, headSha } = await createTaskWithCommit(setup, 'Adaptive feedback restore', 'adaptive-restore.txt', 'a\n');
+    const decide = await jsonFetch(`${daemon.url}${API_ROUTES.taskDecision(setup.ws.id, task.id)}`, {
+      method: 'POST',
+      headers: { 'X-Pane-Id': setup.advisor.id, 'X-Hook-Token': setup.advisorToken },
+      body: JSON.stringify({
+        callerPaneId: setup.advisor.id,
+        scope: 'direct',
+        verification: 'not_required',
+        rationale: 'adaptive direct',
+        headSha,
+      }),
+    });
+    expect(decide.status).toBe(200);
+    expect(decide.json.task.status).toBe('ready');
+
+    const added = await jsonFetch(feedbackUrl(setup, task.id), {
+      method: 'POST',
+      body: JSON.stringify({ text: 'adaptive ready 补充要求', kind: 'requirement' }),
+    });
+    expect(added.status).toBe(200);
+    expect(added.json.task.status).toBe('review');
+    expect(added.json.task.currentHeadSha).toBe(headSha);
+
+    const resolved = await jsonFetch(resolveFeedbackUrl(setup, task.id, added.json.feedback.id), {
+      method: 'POST',
+      body: JSON.stringify({ conclusion: '已完成', evidence: 'adaptive evidence', headSha }),
+    });
+    expect(resolved.status).toBe(200);
+    expect(resolved.json.task.status).toBe('ready');
+    expect(resolved.json.task.currentHeadSha).toBe(headSha);
+    expect(
+      daemon.store
+        .listAlerts(setup.ws.id, { unacknowledgedOnly: true })
+        .some((alert) => alert.taskId === task.id && alert.kind === 'merge_ready'),
+    ).toBe(true);
+    const preview = await jsonFetch(`${daemon.url}${API_ROUTES.taskMergePreview(setup.ws.id, task.id)}`);
+    expect(preview.status).toBe(200);
+    expect(preview.json.preview.canMerge).toBe(true);
+  });
+
+  it('rejects patrol/empty pane credentials and injects patrol env into command probes', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon);
+    const { task } = await createTaskWithCommit(setup, 'Patrol spoof guards', 'patrol.txt', 'p\n');
+
+    for (const headers of [
+      { 'X-Hook-Token': ' ' },
+      { 'X-Pane-Id': ' ' },
+      { 'X-Patrol-Id': 'patrol-1' },
+      { 'X-24h-Source': 'patrol' },
+    ]) {
+      const res = await jsonFetch(feedbackUrl(setup, task.id), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text: 'should reject', kind: 'requirement' }),
+      });
+      expect(res.status, JSON.stringify(headers)).toBe(403);
+    }
+
+    const humanAdded = await jsonFetch(feedbackUrl(setup, task.id), {
+      method: 'POST',
+      body: JSON.stringify({ text: '真实人类要求', kind: 'requirement' }),
+    });
+    expect(humanAdded.status).toBe(200);
+    const feedbackId = humanAdded.json.feedback.id;
+    for (const headers of [
+      { 'X-Pane-Id': setup.advisor.id, 'X-Hook-Token': setup.advisorToken, 'X-24h-Source': 'patrol' },
+      { 'X-Pane-Id': setup.advisor.id, 'X-Hook-Token': setup.advisorToken, 'X-Patrol-Id': 'patrol-2' },
+      { 'X-Pane-Id': ' ' },
+      { 'X-24h-Source': 'patrol' },
+    ]) {
+      const res = await jsonFetch(resolveFeedbackUrl(setup, task.id, feedbackId), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ conclusion: 'done', evidence: 'ev' }),
+      });
+      expect(res.status, JSON.stringify(headers)).toBe(403);
+    }
+
+    const probe = await (daemon.patrolEngine as unknown as {
+      executeProbe: (
+        ws: typeof setup.ws,
+        patrol: { id: string; workspaceId: string; kind: 'command'; command: string; timeoutMs?: number },
+        signal: AbortSignal,
+      ) => Promise<{ ok: boolean; output: string }>;
+    }).executeProbe(
+      setup.ws,
+      {
+        id: 'patrol-env-check',
+        workspaceId: setup.ws.id,
+        kind: 'command',
+        command: 'node -e "console.log(process.env.TWENTYFOUR_PATROL_ID + \':\' + process.env.TWENTYFOUR_ACTOR_SOURCE)"',
+        timeoutMs: 5000,
+      },
+      AbortSignal.timeout(5000),
+    );
+    expect(probe.ok).toBe(true);
+    expect(probe.output.trim()).toBe('patrol-env-check:patrol');
+  });
+
+  it('rechecks policy after async source-head validation and rolls back late requirement additions', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon);
+    const { task, headSha } = await createTaskWithCommit(setup, 'Late requirement merge race', 'late-req.txt', 'r\n');
+    const workspace = daemon.store.getWorkspace(setup.ws.id)!;
+    const storedTask = daemon.store.getTask(task.id)!;
+    const targetSha = git(setup.repo, ['rev-parse', 'main']);
+    const sourceBranch = storedTask.branchName!;
+    const sourceRef = `refs/heads/${sourceBranch}`;
+    let injected = false;
+    const originalGetHeadSha = daemon.gitManager.getHeadSha.bind(daemon.gitManager);
+    (daemon.gitManager as unknown as { getHeadSha: typeof daemon.gitManager.getHeadSha }).getHeadSha = async (repo, ref) => {
+      const sha = await originalGetHeadSha(repo, ref);
+      if (!injected && ref === sourceRef && daemon.store.loadOperation('merge:' + task.id)) {
+        injected = true;
+        const current = daemon.store.getTask(task.id)!;
+        daemon.store.updateTask(setup.ws.id, task.id, {
+          metadata: {
+            ...(current.metadata ?? {}),
+            userFeedback: [
+              {
+                id: 'fb-late-window',
+                text: 'late open requirement',
+                kind: 'requirement',
+                status: 'open',
+                createdAt: new Date().toISOString(),
+                source: 'human',
+              },
+            ],
+          },
+        });
+      }
+      return sha;
+    };
+
+    await expect(
+      daemon.gitManager.mergeTask(workspace, storedTask, {
+        expectedHeadSha: headSha,
+        expectedTargetBranch: 'main',
+        expectedTargetSha: targetSha,
+        confirmHumanApproval: true,
+      }),
+    ).rejects.toMatchObject({ statusCode: 409, code: 'MERGE_POLICY_CHANGED' });
+    expect(git(setup.repo, ['rev-parse', 'main'])).toBe(targetSha);
+    expect(git(setup.repo, ['status', '--porcelain'])).toBe('');
+    expect(daemon.store.loadOperation('merge:' + task.id)).toBeUndefined();
+  });
 });

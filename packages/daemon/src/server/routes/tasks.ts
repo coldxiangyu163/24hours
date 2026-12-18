@@ -2,6 +2,7 @@ import {
   DEFAULT_MERGE_AUTHORITY,
   PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
   PROTECTED_TASK_METADATA_KEYS,
+  normalizeFullGitSha,
   getTaskExternalPr,
   getTaskWorkflowRequirements,
   isTaskStatus,
@@ -52,6 +53,26 @@ function requestHeaderValue(req: { headers: Record<string, string | string[] | u
   const raw = req.headers[name.toLowerCase()];
   const value = Array.isArray(raw) ? raw[0] : raw;
   return typeof value === 'string' ? value.trim() : '';
+}
+
+function hasRequestHeader(
+  req: { headers: Record<string, string | string[] | undefined> },
+  name: string,
+): boolean {
+  const lower = name.toLowerCase();
+  return Object.keys(req.headers).some((key) => key.toLowerCase() === lower);
+}
+
+function hasPaneCredentialHeader(req: { headers: Record<string, string | string[] | undefined> }): boolean {
+  // Presence matters, including empty headers: managed pane/CLI requests must never be mistaken for human input.
+  return hasRequestHeader(req, 'x-pane-id') || hasRequestHeader(req, 'x-hook-token');
+}
+
+function hasPatrolSourceHeader(req: { headers: Record<string, string | string[] | undefined> }): boolean {
+  if (hasRequestHeader(req, 'x-patrol-id')) return true;
+  if (!hasRequestHeader(req, 'x-24h-source')) return false;
+  const source = requestHeaderValue(req, 'x-24h-source').toLowerCase();
+  return source !== 'human' && source !== 'user';
 }
 
 function hasHumanOnlyFeedbackSpoof(raw: unknown): boolean {
@@ -212,11 +233,21 @@ export async function handleWorkspaceTasksRoutes(
 
   if (parts.length === 5) {
     if (method === 'GET') {
+      const detailTask = { ...task };
+      if (!externalPr) {
+        try {
+          const heads = await ctx.gitManager.resolveTaskDecisionHeads(workspace, detailTask);
+          const headSha = normalizeFullGitSha(heads.headSha);
+          if (headSha) detailTask.currentHeadSha = headSha;
+        } catch {
+          // Keep detail readable even if Git state is temporarily unavailable.
+        }
+      }
       sendJson(
         res,
         200,
         {
-          task,
+          task: detailTask,
           events: ctx.store.listTaskEvents(taskId),
           handoffs: ctx.store.listHandoffs(workspaceId, { taskId }),
           pendingMerge: ctx.store.pendingMerges(workspaceId, taskId)[0],
@@ -747,9 +778,7 @@ export async function handleWorkspaceTasksRoutes(
 
   if (parts[5] === 'feedback' && parts.length === 6 && method === 'POST') {
     const raw = await readJsonBody(req);
-    const headerPaneId = requestHeaderValue(req, 'x-pane-id');
-    const headerHookToken = requestHeaderValue(req, 'x-hook-token');
-    if (headerPaneId || headerHookToken || hasHumanOnlyFeedbackSpoof(raw)) {
+    if (hasPaneCredentialHeader(req) || hasPatrolSourceHeader(req) || hasHumanOnlyFeedbackSpoof(raw)) {
       sendError(
         res,
         403,
@@ -774,10 +803,21 @@ export async function handleWorkspaceTasksRoutes(
   if (parts[5] === 'feedback' && parts.length === 8 && parts[7] === 'resolve' && method === 'POST') {
     const feedbackId = parts[6] ?? '';
     const raw = await readJsonBody(req);
+    if (hasPatrolSourceHeader(req)) {
+      sendError(
+        res,
+        403,
+        'FEEDBACK_RESOLUTION_FORBIDDEN',
+        'Patrol/watchdog command probes cannot record human or Advisor feedback resolutions.',
+        undefined,
+        corsHeaders,
+      );
+      return true;
+    }
     const headerPaneId = requestHeaderValue(req, 'x-pane-id');
     const headerHookToken = requestHeaderValue(req, 'x-hook-token');
     let actor: { type: 'human' | 'advisor'; paneId?: string; paneName?: string };
-    if (headerPaneId || headerHookToken) {
+    if (hasPaneCredentialHeader(req)) {
       if (hasHumanOnlyFeedbackSpoof({ ...((raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {}), callerPaneId: undefined })) {
         sendError(res, 403, 'FEEDBACK_RESOLUTION_FORBIDDEN', 'Spoofed non-human source fields are not allowed.', undefined, corsHeaders);
         return true;

@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { DaemonClient } from '../src/client.js';
 import { formatPaneStatus, formatReviewResult, formatTaskDetail, formatVerifyResult } from '../src/format.js';
 import {
   APP_VERSION,
@@ -4697,6 +4698,26 @@ it('prints user feedback, original text, resolution, and evidence in tasks show 
   expect(output).toContain('用户原话：必须保留。');
   expect(output).toContain('evidence: pnpm test 日志');
   expect(output).toContain('[suggestion/open] fb-2');
+});
+
+it('forwards patrol actor source headers from DaemonClient config', async () => {
+  const requests: Array<{ headers: Record<string, string> }> = [];
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon.invalid',
+    actorSource: 'patrol',
+    patrolId: 'patrol-42',
+    fetchImpl: (async (_url, init) => {
+      requests.push({ headers: (init?.headers ?? {}) as Record<string, string> });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch,
+  });
+  await client.request('GET', '/health');
+  expect(requests).toHaveLength(1);
+  expect(requests[0]!.headers['X-24h-Source']).toBe('patrol');
+  expect(requests[0]!.headers['X-Patrol-Id']).toBe('patrol-42');
 });
 
 it('reports unpassed empty verification as not configured instead of passed', () => {

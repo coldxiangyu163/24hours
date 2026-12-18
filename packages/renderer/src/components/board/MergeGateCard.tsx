@@ -29,6 +29,7 @@ import {
   buildRecommendedMergeCommitMessage,
   getTaskExternalPr,
   getTaskUserFeedback,
+  evaluateUserFeedbackGate,
   isUserFeedbackResolutionCoveringHead,
   UNRESOLVED_USER_REQUIREMENT_CODE,
   isSafeHttpUrl,
@@ -583,6 +584,18 @@ function LocalMergeGateCard({
     }
   }, [workspaceId, task.id, shouldLoadPreview, isAlreadyMerged, resetDiffState, onPreviewSummary, t]);
 
+  const feedbackSyncKey = getTaskUserFeedback(task)
+    .map((entry) => [
+      entry.id,
+      entry.kind,
+      entry.status,
+      entry.resolution?.headSha ?? '',
+      entry.resolution?.resolvedAt ?? '',
+      entry.resolution?.conclusion ?? '',
+      entry.resolution?.evidence ?? '',
+    ].join(':'))
+    .join('|');
+
   useEffect(() => {
     void loadPreview();
   }, [
@@ -593,6 +606,8 @@ function LocalMergeGateCard({
     task.branchName,
     task.worktreePath,
     task.mergedSha,
+    task.currentHeadSha,
+    feedbackSyncKey,
   ]);
 
   const previewHead = preview?.headSha;
@@ -992,10 +1007,15 @@ function LocalMergeGateCard({
   const adaptivePreview = Boolean(preview && preview.reviewMode === 'adaptive');
   const adaptiveBlockerCodes = new Set((preview?.mergeBlockers ?? []).map((blocker) => blocker.code));
   const feedbackEntries = getTaskUserFeedback(task);
-  const feedbackBlockers = (preview?.mergeBlockers ?? []).filter(
+  const knownFeedbackHead = preview?.headSha ?? task.currentHeadSha;
+  const previewFeedbackBlockers = (preview?.mergeBlockers ?? []).filter(
     (blocker) => blocker.code === UNRESOLVED_USER_REQUIREMENT_CODE,
   );
-  const feedbackBlocked = feedbackBlockers.length > 0;
+  const liveFeedbackBlockers = evaluateUserFeedbackGate(task, knownFeedbackHead);
+  const feedbackBlockers = knownFeedbackHead ? liveFeedbackBlockers : previewFeedbackBlockers;
+  const feedbackBlocked = knownFeedbackHead
+    ? liveFeedbackBlockers.length > 0
+    : previewFeedbackBlockers.length > 0;
   const adaptiveVerificationBlocked =
     adaptivePreview && (preview?.mergeBlockers ?? []).some((blocker) => blocker.code.startsWith('VERIFICATION_'));
   const adaptiveReviewBlocked =
@@ -1066,7 +1086,12 @@ function LocalMergeGateCard({
       : adaptiveDecisionState === 'waived'
         ? 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300'
         : 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300';
-  const adaptiveBlocked = Boolean(adaptivePreview && (preview?.mergeBlockers?.length ?? 0) > 0);
+  const adaptiveBlocked = Boolean(
+    adaptivePreview &&
+    (preview?.mergeBlockers ?? []).some(
+      (blocker) => blocker.code !== UNRESOLVED_USER_REQUIREMENT_CODE,
+    ),
+  );
   const needsVerificationOverride = preview && !pendingFinalization && preview.reviewMode !== 'adaptive'
     ? !preview.verificationOptional && !preview.shaMatchesVerification
     : false;

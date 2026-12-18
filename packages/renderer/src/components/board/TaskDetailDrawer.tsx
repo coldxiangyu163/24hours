@@ -431,6 +431,7 @@ export function TaskDetailDrawer({
   const [feedbackResolveId, setFeedbackResolveId] = useState<string | null>(null);
   const [feedbackConclusion, setFeedbackConclusion] = useState('');
   const [feedbackEvidence, setFeedbackEvidence] = useState('');
+  const [feedbackResolveHeadSha, setFeedbackResolveHeadSha] = useState<string | null>(null);
   const [feedbackResolving, setFeedbackResolving] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [priority, setPriority] = useState<TaskPriority>(task.priority);
@@ -532,6 +533,15 @@ export function TaskDetailDrawer({
     setAdvisorPrompt('');
     setEvents([]);
     setTaskHandoffs([]);
+    setFeedbackText('');
+    setFeedbackKind('requirement');
+    setFeedbackSubmitting(false);
+    setFeedbackResolveId(null);
+    setFeedbackConclusion('');
+    setFeedbackEvidence('');
+    setFeedbackResolveHeadSha(null);
+    setFeedbackResolving(false);
+    setFeedbackError(null);
   }, [task.id]);
 
   // Switch directly to Changes & Merge when triggered via Open Merge Gate
@@ -589,6 +599,11 @@ export function TaskDetailDrawer({
     try {
       const detail = await apiClient.getTaskDetail(task.workspaceId, task.id);
       if (activityRequest.current !== request) return;
+      if (detail.task) {
+        useAppStore.setState((state) => ({
+          tasks: mergeTaskUpdate(state.tasks, detail.task),
+        }));
+      }
       setEvents(detail.events ?? []);
       setTaskHandoffs(detail.handoffs ?? []);
       setPendingMerge(detail.pendingMerge);
@@ -966,6 +981,7 @@ export function TaskDetailDrawer({
       const res = await apiClient.resolveUserFeedback(activeWorkspace.id, task.id, feedbackId, {
         conclusion,
         evidence,
+        ...(feedbackResolveHeadSha ? { headSha: feedbackResolveHeadSha } : {}),
       });
       useAppStore.setState((state) => ({
         tasks: mergeTaskUpdate(state.tasks, res.task),
@@ -973,6 +989,7 @@ export function TaskDetailDrawer({
       setFeedbackResolveId(null);
       setFeedbackConclusion('');
       setFeedbackEvidence('');
+      setFeedbackResolveHeadSha(null);
       pushToast({ title: t('board.feedback.resolvedToast'), tone: 'success' });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1740,10 +1757,12 @@ export function TaskDetailDrawer({
               ) : (
                 <ul className="space-y-2" data-testid="feedback-list">
                   {feedbackEntries.map((entry) => {
+                    const knownCurrentHeadSha = mergeSummary?.headSha ?? task.currentHeadSha;
                     const uncovered =
                       entry.kind === 'requirement' &&
                       entry.status === 'resolved' &&
-                      !isUserFeedbackResolutionCoveringHead(entry, task.currentHeadSha);
+                      Boolean(knownCurrentHeadSha) &&
+                      !isUserFeedbackResolutionCoveringHead(entry, knownCurrentHeadSha);
                     const blocking =
                       entry.kind === 'requirement' &&
                       (entry.status !== 'resolved' || uncovered);
@@ -1828,8 +1847,11 @@ export function TaskDetailDrawer({
                               type="button"
                               data-testid={`feedback-resolve-${entry.id}`}
                               onClick={() => {
+                                const isClosing = feedbackResolveId === entry.id;
+                                const seenHeadSha = mergeSummary?.headSha ?? task.currentHeadSha ?? null;
                                 setFeedbackError(null);
-                                setFeedbackResolveId((current) => (current === entry.id ? null : entry.id));
+                                setFeedbackResolveId(isClosing ? null : entry.id);
+                                setFeedbackResolveHeadSha(isClosing ? null : seenHeadSha);
                                 setFeedbackConclusion(entry.resolution?.conclusion ?? '');
                                 setFeedbackEvidence(entry.resolution?.evidence ?? '');
                               }}
