@@ -19,13 +19,13 @@ import {
   DEFAULT_PTY_COLS,
   DEFAULT_PTY_ROWS,
   HOOK_ENV_VARS,
-  composePaneSystemPrompt,
   formatBlockedPaneDeliveryError,
   getAdapterPreset,
   getDraftShieldRemainingMs,
   isDraftShieldActive,
   isPaneBlockedForAutomatedDelivery,
   isValidPtySize,
+  resolvePanePromptPreview,
   resolvePlatformShell,
   stripAnsi,
   type HookEventPayload,
@@ -1826,30 +1826,34 @@ export class PtyManager {
       args.push(preset.modelFlag, pane.model.trim());
     }
 
-    // 7. System prompt (`flag`, `codex_config`, or `rule_dir`) — dynamic inheritance + language directive
+    // 7. System prompt (`flag`, `codex_config`, or `rule_dir`) — global/workspace/role guidance + language
     let promptRuleDir: string | undefined;
     if (pane.adapterId !== 'shell') {
       const workspace = this.store.getWorkspace(pane.workspaceId);
-      const effectivePrompt = composePaneSystemPrompt({
+      const globalPreferences = this.store.getCollaborationPreferences();
+      const promptPreview = resolvePanePromptPreview({
         customSystemPrompt: pane.systemPrompt,
+        promptMode: pane.promptMode,
         role: pane.role,
         paneId: pane.id,
         paneName: pane.name,
         peerPanes: workspace?.panes,
         agentLanguage: workspace?.agentLanguage,
+        globalGuidance: globalPreferences.collaborationGuidance,
+        projectGuidance: workspace?.projectGuidance,
+        inheritGlobalGuidance: workspace?.inheritGlobalGuidance,
+        adapterId: pane.adapterId,
       });
-      if (effectivePrompt && effectivePrompt.trim().length > 0) {
-        const promptText = effectivePrompt.trim();
-        if (preset.systemPromptMode === 'codex_config') {
+      const promptText = promptPreview.effectivePrompt.trim();
+      const injectionMode = promptPreview.adapterSupport.injectionMode;
+      if (promptText.length > 0 && injectionMode) {
+        if (injectionMode === 'codex_config') {
           const configKey = preset.systemPromptConfigKey || 'developer_instructions';
           args.push('-c', `${configKey}=${JSON.stringify(promptText)}`);
-        } else if (preset.systemPromptMode === 'rule_dir' && preset.systemPromptFlag) {
+        } else if (injectionMode === 'rule_dir' && preset.systemPromptFlag) {
           promptRuleDir = ensurePanePromptRuleDir(this.dataDir, pane.id, promptText);
           args.push(preset.systemPromptFlag, promptRuleDir);
-        } else if (
-          (preset.systemPromptMode === 'flag' || preset.systemPromptMode === undefined) &&
-          preset.systemPromptFlag
-        ) {
+        } else if (injectionMode === 'flag' && preset.systemPromptFlag) {
           args.push(preset.systemPromptFlag, promptText);
         }
       }

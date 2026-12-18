@@ -6,6 +6,7 @@ import type {
   AlertKind,
   AlertSeverity,
   CliAdapterPreset,
+  CollaborationPreferences,
   DaemonHealth,
   DiffHunk,
   ExportPrRequest,
@@ -19,6 +20,7 @@ import type {
   PaneConfig,
   PaneDeliveryMode,
   PanePermissionScope,
+  PanePromptMode,
   PaneRole,
   PaneRuntimeState,
   PaneStatus,
@@ -56,6 +58,7 @@ export type { TaskDiffResponse };
 export const API_ROUTES = {
   HEALTH: '/api/health',
   AUTH_LOGIN: '/api/auth/login',
+  COLLABORATION_PREFERENCES: '/api/collaboration-preferences',
   AUTH_LOGOUT: '/api/auth/logout',
   AUTH_SESSION: '/api/auth/session',
   AUTH_WS_TICKET: '/api/auth/ws-ticket',
@@ -373,6 +376,8 @@ export interface CreateWorkspaceRequest {
   reviewMode?: ReviewMode;
   mergeAuthority?: MergeAuthority;
   agentLanguage?: AgentLanguage;
+  projectGuidance?: string;
+  inheritGlobalGuidance?: boolean;
   draftWaitMs?: number;
   stallTimeoutMs?: number;
   advisorWatchdogEnabled?: boolean;
@@ -400,6 +405,8 @@ export interface UpdateWorkspaceRequest {
   reviewMode?: ReviewMode;
   mergeAuthority?: MergeAuthority;
   agentLanguage?: AgentLanguage;
+  projectGuidance?: string | null;
+  inheritGlobalGuidance?: boolean;
   draftWaitMs?: number;
   stallTimeoutMs?: number;
   advisorWatchdogEnabled?: boolean;
@@ -648,6 +655,14 @@ export interface DeleteResponse {
   deleted: boolean;
 }
 
+export interface CollaborationPreferencesResponse {
+  preferences: CollaborationPreferences;
+}
+
+export interface UpdateCollaborationPreferencesRequest {
+  collaborationGuidance: string;
+}
+
 // --- Panes ---
 
 export interface CreatePaneRequest {
@@ -660,6 +675,7 @@ export interface CreatePaneRequest {
   cwd?: string;
   env?: Record<string, string>;
   systemPrompt?: string;
+  promptMode?: PanePromptMode;
   tab?: string;
   permissionScope?: PanePermissionScope;
   autoApprove?: boolean;
@@ -679,6 +695,7 @@ export interface UpdatePaneRequest {
   cwd?: string | null;
   env?: Record<string, string> | null;
   systemPrompt?: string | null;
+  promptMode?: PanePromptMode;
   tab?: string | null;
   permissionScope?: PanePermissionScope;
   autoApprove?: boolean;

@@ -13,8 +13,10 @@ import {
   INSTALL_SOURCE_UNAVAILABLE_ERROR_CODE,
   SQUAD_TEMPLATES,
   validateInstallCliAndSkillsRequest,
+  validateUpdateCollaborationPreferencesRequest,
   type AuthLogoutResponse,
   type AuthSessionResponse,
+  type CollaborationPreferencesResponse,
   type DaemonHealth,
   type GetAdaptersResponse,
   type HookEventPayload,
@@ -267,6 +269,36 @@ export async function handleSystemPostAuthRoutes(
   authState: HttpAuthState,
 ): Promise<boolean> {
   const { req, res, url, method, pathname, parts, corsHeaders, noStoreHeaders } = reqCtx;
+
+  if (pathname === API_ROUTES.COLLABORATION_PREFERENCES) {
+    if (method === 'GET') {
+      const payload: CollaborationPreferencesResponse = {
+        preferences: ctx.store.getCollaborationPreferences(),
+      };
+      sendJson(res, 200, payload, noStoreHeaders);
+      return true;
+    }
+    if (method === 'PATCH') {
+      const raw = await readJsonBody(req);
+      const validated = validateUpdateCollaborationPreferencesRequest(raw);
+      if (!validated.ok) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          validated.errors.join('; '),
+          validated.errors,
+          corsHeaders,
+        );
+        return true;
+      }
+      const payload: CollaborationPreferencesResponse = {
+        preferences: ctx.store.updateCollaborationPreferences(validated.data),
+      };
+      sendJson(res, 200, payload, corsHeaders);
+      return true;
+    }
+  }
 
   // 3.5 One-time short-lived WebSocket handshake ticket (authenticated via Bearer or Cookie+CSRF)
   if (method === 'POST' && pathname === API_ROUTES.AUTH_WS_TICKET) {

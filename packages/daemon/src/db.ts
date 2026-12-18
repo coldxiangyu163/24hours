@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 23 as const;
+export const LATEST_SCHEMA_VERSION = 24 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -695,6 +695,24 @@ const MIGRATIONS: readonly SchemaMigration[] = [
     name: 'handoff_delivery_version',
     up: (db) => {
       if (hasTable(db, 'handoffs')) addColumnIfMissing(db, 'handoffs', 'delivery_version', 'INTEGER NOT NULL DEFAULT 0');
+    },
+  },
+  {
+    version: 24,
+    name: 'prompt_guidance_and_pane_prompt_mode',
+    up: (db) => {
+      if (hasTable(db, 'workspaces')) {
+        addColumnIfMissing(db, 'workspaces', 'project_guidance', 'TEXT');
+        addColumnIfMissing(
+          db,
+          'workspaces',
+          'inherit_global_guidance',
+          'INTEGER NOT NULL DEFAULT 1',
+        );
+      }
+      if (hasTable(db, 'panes')) {
+        addColumnIfMissing(db, 'panes', 'prompt_mode', 'TEXT');
+      }
     },
   },
 ];

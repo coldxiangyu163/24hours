@@ -6,12 +6,14 @@ import {
   DEFAULT_AGENT_LANGUAGE,
   DEFAULT_MAX_REVIEW_ROUNDS,
   DEFAULT_MERGE_AUTHORITY,
+  DEFAULT_PANE_PROMPT_MODE,
   DEFAULT_PATROL_DEDUP_SECONDS,
   DEFAULT_REVIEW_MODE,
   MAX_WORKTREE_SETUP_COMMAND_LENGTH,
   isAgentLanguage,
   isAlertKind,
   isMergeAuthority,
+  isPanePromptMode,
   isReviewMode,
   isSafeHttpUrl,
   isTaskStatus,
@@ -30,6 +32,7 @@ import {
   type MergeAuthority,
   type PaneConfig,
   type PanePermissionScope,
+  type PanePromptMode,
   type PaneRole,
   type PatrolConfig,
   type PatrolKind,
@@ -175,6 +178,13 @@ export function normalizeAttachments(items?: readonly TaskAttachment[]): TaskAtt
 }
 
 export function mapPane(row: Row): PaneConfig {
+  const systemPrompt = asOptionalString(row.system_prompt);
+  const rawPromptMode = row.prompt_mode;
+  const promptMode: PanePromptMode = isPanePromptMode(rawPromptMode)
+    ? rawPromptMode
+    : systemPrompt && systemPrompt.trim().length > 0
+      ? 'replace'
+      : DEFAULT_PANE_PROMPT_MODE;
   return {
     id: String(row.id),
     workspaceId: String(row.workspace_id),
@@ -188,7 +198,8 @@ export function mapPane(row: Row): PaneConfig {
     env: row.env_json
       ? parseJson<Record<string, string> | undefined>(row.env_json, undefined)
       : undefined,
-    systemPrompt: asOptionalString(row.system_prompt),
+    systemPrompt,
+    promptMode,
     tab: asTrimmedOptionalString(row.tab),
     permissionScope: String(row.permission_scope) as PanePermissionScope,
     autoApprove: toBool(row.auto_approve),
@@ -273,6 +284,11 @@ export function mapWorkspace(
   )
     ? row.advisor_watchdog_cooldown_seconds
     : DEFAULT_ADVISOR_WATCHDOG_COOLDOWN_SECONDS;
+  const projectGuidance = asTrimmedOptionalString(row.project_guidance);
+  const inheritGlobalGuidance =
+    row.inherit_global_guidance === undefined || row.inherit_global_guidance === null
+      ? true
+      : toBool(row.inherit_global_guidance);
 
   return {
     id,
@@ -289,6 +305,8 @@ export function mapWorkspace(
     reviewMode,
     mergeAuthority,
     agentLanguage,
+    ...(projectGuidance !== undefined ? { projectGuidance } : {}),
+    inheritGlobalGuidance,
     draftWaitMs: Number(row.draft_wait_ms),
     stallTimeoutMs: Number(row.stall_timeout_ms),
     advisorWatchdogEnabled,

@@ -1,9 +1,12 @@
 import {
   DEFAULT_AGENT_LANGUAGE,
+  DEFAULT_PANE_PROMPT_MODE,
   type AgentLanguage,
   type CliAdapterPreset,
+  type CliSystemPromptMode,
   type KnownAdapterId,
   type PaneConfig,
+  type PanePromptMode,
   type PaneRole,
   type PatrolDiffMode,
   type PatrolKind,
@@ -366,32 +369,227 @@ export function buildHandoffLanguageReminder(
   }
 }
 
-export interface ComposePaneSystemPromptInput extends ResolveDefaultRoleSystemPromptInput {
+export type PanePromptSegmentSource =
+  | 'global_guidance'
+  | 'project_guidance'
+  | 'role_builtin'
+  | 'role_custom'
+  | 'language';
+
+export interface PanePromptSegment {
+  source: PanePromptSegmentSource;
+  content: string;
+  /** False when an identical segment was already included from an earlier source. */
+  included: boolean;
+  deduped?: boolean;
+}
+
+export interface PanePromptAdapterSupport {
+  adapterId: string;
+  level: 'supported' | 'limited' | 'unsupported';
+  injectionMode?: CliSystemPromptMode;
+  reason?: 'shell' | 'unknown_adapter' | 'no_system_prompt_flag' | 'rule_dir';
+}
+
+export interface PanePromptPreview {
+  effectivePrompt: string;
+  segments: PanePromptSegment[];
+  promptMode: PanePromptMode;
+  adapterSupport: PanePromptAdapterSupport;
+}
+
+export interface ResolvePanePromptPreviewInput extends ResolveDefaultRoleSystemPromptInput {
   customSystemPrompt?: string | null;
+  promptMode?: PanePromptMode;
   agentLanguage?: AgentLanguage;
+  globalGuidance?: string | null;
+  projectGuidance?: string | null;
+  inheritGlobalGuidance?: boolean;
+  adapterId?: string;
+}
+
+export interface ComposePaneSystemPromptInput extends ResolvePanePromptPreviewInput {}
+
+/**
+ * Resolves legacy and explicit prompt modes consistently:
+ * - explicit `inherit` / `append` / `replace` wins;
+ * - empty/absent custom prompt defaults to dynamic built-in inheritance;
+ * - legacy non-empty custom prompt keeps replacement semantics.
+ */
+export function resolvePanePromptMode(
+  promptMode: PanePromptMode | undefined,
+  customSystemPrompt: string | null | undefined,
+): PanePromptMode {
+  if (promptMode === 'inherit' || promptMode === 'append' || promptMode === 'replace') {
+    return promptMode;
+  }
+  return customSystemPrompt && customSystemPrompt.trim().length > 0
+    ? 'replace'
+    : DEFAULT_PANE_PROMPT_MODE;
 }
 
 /**
- * Composes the effective runtime system prompt for a non-shell agent pane:
- * 1) Non-empty custom / trusted repo override prompt takes precedence as base prompt;
- * 2) Otherwise dynamically inherits `resolveDefaultRoleSystemPrompt(...)`;
- * 3) Cleanly appends `buildAgentLanguageDirective(agentLanguage)` without mutating stored DB values.
+ * Describes whether the selected CLI adapter can receive the composed system prompt
+ * and through which injection mechanism.
  */
-export function composePaneSystemPrompt({
+export function resolvePanePromptAdapterSupport(
+  adapterId: string | undefined,
+): PanePromptAdapterSupport {
+  if (!adapterId) {
+    return { adapterId: '', level: 'supported' };
+  }
+  const preset = getAdapterPreset(adapterId);
+  if (!preset) {
+    return { adapterId, level: 'unsupported', reason: 'unknown_adapter' };
+  }
+  if (adapterId === 'shell' || preset.command === 'auto') {
+    return { adapterId, level: 'unsupported', reason: 'shell' };
+  }
+  if (!preset.systemPromptMode && !preset.systemPromptFlag) {
+    return { adapterId, level: 'unsupported', reason: 'no_system_prompt_flag' };
+  }
+  if (preset.systemPromptMode === 'rule_dir') {
+    return {
+      adapterId,
+      level: 'limited',
+      injectionMode: 'rule_dir',
+      reason: 'rule_dir',
+    };
+  }
+  if (preset.systemPromptMode === 'codex_config') {
+    return {
+      adapterId,
+      level: 'supported',
+      injectionMode: 'codex_config',
+    };
+  }
+  return {
+    adapterId,
+    level: 'supported',
+    injectionMode: preset.systemPromptMode ?? 'flag',
+  };
+}
+
+/**
+ * Resolves the exact runtime system prompt, source segments, and adapter support.
+ * Used both by the PTY launch chain and by settings preview so they stay identical.
+ *
+ * Order: global collaboration guidance (when inherited), workspace project guidance,
+ * role guidance (inherit / append / replace built-in), then workspace language policy.
+ * Exact duplicate segments are injected only once.
+ */
+export function resolvePanePromptPreview({
   customSystemPrompt,
+  promptMode,
   role,
   paneId,
   paneName,
   peerPanes,
   agentLanguage = DEFAULT_AGENT_LANGUAGE,
-}: ComposePaneSystemPromptInput): string | undefined {
-  const custom = customSystemPrompt?.trim();
-  const basePrompt =
-    custom && custom.length > 0
-      ? custom
-      : resolveDefaultRoleSystemPrompt({ role, paneId, paneName, peerPanes });
-  const directive = buildAgentLanguageDirective(agentLanguage);
-  return basePrompt ? `${basePrompt}\n\n${directive}` : directive;
+  globalGuidance,
+  projectGuidance,
+  inheritGlobalGuidance = true,
+  adapterId,
+}: ResolvePanePromptPreviewInput): PanePromptPreview {
+  const resolvedMode = resolvePanePromptMode(promptMode, customSystemPrompt);
+  const builtinPrompt = resolveDefaultRoleSystemPrompt({ role, paneId, paneName, peerPanes });
+  const custom = customSystemPrompt?.trim() ?? '';
+  const global = globalGuidance?.trim() ?? '';
+  const project = projectGuidance?.trim() ?? '';
+  const language = buildAgentLanguageDirective(agentLanguage);
+
+  const segments: PanePromptSegment[] = [];
+  const seen = new Set<string>();
+  const includeSegment = (
+    source: PanePromptSegmentSource,
+    rawContent: string | undefined,
+    options: { skip?: boolean } = {},
+  ): PanePromptSegment | undefined => {
+    const content = rawContent?.trim() ?? '';
+    if (!content) return undefined;
+    if (options.skip || seen.has(content)) {
+      const deduped: PanePromptSegment = {
+        source,
+        content,
+        included: false,
+        ...(options.skip ? {} : { deduped: true }),
+      };
+      segments.push(deduped);
+      return deduped;
+    }
+    seen.add(content);
+    const included: PanePromptSegment = { source, content, included: true };
+    segments.push(included);
+    return included;
+  };
+
+  const globalSegment =
+    inheritGlobalGuidance === false
+      ? includeSegment('global_guidance', global, { skip: true })
+      : includeSegment('global_guidance', global);
+  const projectSegment = includeSegment('project_guidance', project);
+
+  let builtinSegment: PanePromptSegment | undefined;
+  let customSegment: PanePromptSegment | undefined;
+  if (resolvedMode === 'inherit') {
+    builtinSegment = includeSegment('role_builtin', builtinPrompt);
+  } else if (resolvedMode === 'append') {
+    builtinSegment = includeSegment('role_builtin', builtinPrompt);
+    customSegment = includeSegment('role_custom', custom);
+  } else {
+    customSegment = includeSegment('role_custom', custom);
+    if (!custom) {
+      builtinSegment = includeSegment('role_builtin', builtinPrompt);
+    }
+  }
+  const languageSegment = includeSegment('language', language);
+
+  const includedRoleSegments = [builtinSegment, customSegment].filter(
+    (segment): segment is PanePromptSegment => Boolean(segment?.included),
+  );
+  const roleText = includedRoleSegments.map((segment) => segment.content).join('\n\n');
+  const hasShared =
+    Boolean(globalSegment?.included) || Boolean(projectSegment?.included);
+  const blocks: string[] = [];
+
+  if (hasShared) {
+    if (globalSegment?.included) {
+      blocks.push(`## Global Collaboration Guidance\n${globalSegment.content}`);
+    }
+    if (projectSegment?.included) {
+      blocks.push(`## Project Shared Guidance\n${projectSegment.content}`);
+    }
+    if (roleText) {
+      const heading =
+        resolvedMode === 'append'
+          ? '## Role Guidance (Built-in + Supplement)'
+          : '## Role Guidance';
+      blocks.push(`${heading}\n${roleText}`);
+    }
+  } else if (roleText) {
+    blocks.push(roleText);
+  }
+
+  if (languageSegment?.included) {
+    blocks.push(languageSegment.content);
+  }
+
+  return {
+    effectivePrompt: blocks.join('\n\n'),
+    segments,
+    promptMode: resolvedMode,
+    adapterSupport: resolvePanePromptAdapterSupport(adapterId),
+  };
+}
+
+/**
+ * Composes the effective runtime system prompt for a non-shell agent pane.
+ * Backward-compatible wrapper over `resolvePanePromptPreview`.
+ */
+export function composePaneSystemPrompt(
+  input: ComposePaneSystemPromptInput,
+): string | undefined {
+  return resolvePanePromptPreview(input).effectivePrompt;
 }
 
 /**

@@ -14,6 +14,7 @@ import {
   isAgentLanguage,
   isLocalTaskReadyForMerge,
   isMergeAuthority,
+  isPanePromptMode,
   isReviewMode,
   isTaskStatus,
   isValidAdvisorWatchdogCooldownSeconds,
@@ -25,6 +26,7 @@ import {
   type MergeAuthority,
   type PaneConfig,
   type PanePermissionScope,
+  type PanePromptMode,
   type PaneRole,
   type PatrolConfig,
   type ReviewMode,
@@ -288,6 +290,8 @@ export function createWorkspace(ctx: StoreContext, req: CreateWorkspaceRequest):
     : undefined;
   const agentLanguage: AgentLanguage =
     req.agentLanguage ?? repoAgentLanguage ?? DEFAULT_AGENT_LANGUAGE;
+  const projectGuidance = asTrimmedOptionalString(req.projectGuidance);
+  const inheritGlobalGuidance = req.inheritGlobalGuidance ?? true;
 
   const autoStartPanes =
     req.autoStartPanes ?? (repoConfigTrusted ? repoCfg?.autoStartPanes : undefined) ?? false;
@@ -321,6 +325,7 @@ export function createWorkspace(ctx: StoreContext, req: CreateWorkspaceRequest):
             args: _args,
             env: _env,
             systemPrompt: _sp,
+            promptMode: _promptMode,
             cwd: _cwd,
             autoApprove: _autoApprove,
             ...safeRest
@@ -338,12 +343,13 @@ export function createWorkspace(ctx: StoreContext, req: CreateWorkspaceRequest):
         `INSERT INTO workspaces (
           id, name, repo_path, default_branch, worktree_base_dir, worktree_enabled,
           worktree_link_paths_json, worktree_setup_command, worktree_setup_command_source, short_tmp_dir_enabled,
-          block_git_push, block_git_push_source, max_review_rounds, review_mode, merge_authority, agent_language, draft_wait_ms,
+          block_git_push, block_git_push_source, max_review_rounds, review_mode, merge_authority, agent_language,
+          project_guidance, inherit_global_guidance, draft_wait_ms,
           stall_timeout_ms, advisor_watchdog_enabled, advisor_watchdog_enabled_source,
           advisor_watchdog_interval_seconds, advisor_watchdog_cooldown_seconds,
           verify_commands_json, auto_start_panes, repo_config_trusted,
           untrusted_repo_config_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -362,6 +368,8 @@ export function createWorkspace(ctx: StoreContext, req: CreateWorkspaceRequest):
         reviewMode,
         mergeAuthority,
         agentLanguage,
+        projectGuidance ?? null,
+        inheritGlobalGuidance ? 1 : 0,
         draftWaitMs,
         stallTimeoutMs,
         advisorWatchdogEnabled ? 1 : 0,
@@ -573,6 +581,14 @@ export function setWorkspaceRepoConfigTrust(
             rpSystemPrompt !== null && isReplaceableSystemPrompt(match.systemPrompt)
               ? rpSystemPrompt
               : (match.systemPrompt ?? null);
+          const nextPromptMode: PanePromptMode =
+            nextSystemPrompt === null
+              ? 'inherit'
+              : rpSystemPrompt !== null && isReplaceableSystemPrompt(match.systemPrompt)
+                ? rp.promptMode === 'append'
+                  ? 'append'
+                  : 'replace'
+                : match.promptMode ?? 'replace';
           const paneSourceRow = ctx.stmt(
             'SELECT auto_approve_source FROM panes WHERE workspace_id = ? AND id = ?',
           ).get(workspaceId, match.id) as { auto_approve_source?: unknown } | undefined;
@@ -597,6 +613,7 @@ export function setWorkspaceRepoConfigTrust(
                    args_json = COALESCE(args_json, ?),
                    env_json = COALESCE(env_json, ?),
                    system_prompt = ?,
+                   prompt_mode = ?,
                    cwd = COALESCE(cwd, ?),
                    auto_approve = ?,
                    auto_approve_source = ?,
@@ -608,6 +625,7 @@ export function setWorkspaceRepoConfigTrust(
               rpArgs,
               rpEnv,
               nextSystemPrompt,
+              nextPromptMode,
               rpCwd,
               nextAutoApprove,
               nextAutoApproveSource,
@@ -734,6 +752,12 @@ export function updateWorkspace(
   const reviewMode = req.reviewMode ?? existing.reviewMode ?? DEFAULT_REVIEW_MODE;
   const mergeAuthority = req.mergeAuthority ?? existing.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
   const agentLanguage = req.agentLanguage ?? existing.agentLanguage ?? DEFAULT_AGENT_LANGUAGE;
+  const projectGuidance =
+    req.projectGuidance !== undefined
+      ? asTrimmedOptionalString(req.projectGuidance)
+      : existing.projectGuidance;
+  const inheritGlobalGuidance =
+    req.inheritGlobalGuidance ?? existing.inheritGlobalGuidance ?? true;
   const draftWaitMs = req.draftWaitMs ?? existing.draftWaitMs;
   const stallTimeoutMs = req.stallTimeoutMs ?? existing.stallTimeoutMs;
   const existingAdvisorWatchdogEnabled =
@@ -771,6 +795,7 @@ export function updateWorkspace(
           ELSE block_git_push_source
         END,
         max_review_rounds = ?, review_mode = ?, merge_authority = ?, agent_language = ?,
+        project_guidance = ?, inherit_global_guidance = ?,
         draft_wait_ms = ?, stall_timeout_ms = ?,
         advisor_watchdog_enabled = ?,
         advisor_watchdog_enabled_source = CASE
@@ -799,6 +824,8 @@ export function updateWorkspace(
       reviewMode,
       mergeAuthority,
       agentLanguage,
+      projectGuidance ?? null,
+      inheritGlobalGuidance ? 1 : 0,
       draftWaitMs,
       stallTimeoutMs,
       advisorWatchdogEnabled ? 1 : 0,
@@ -857,13 +884,28 @@ export function insertPaneRow(
     permissionScope === 'read-only'
       ? 'default'
       : autoApproveSourceOverride ?? (autoApprove ? 'user' : 'default');
+  const rawSystemPrompt = req.systemPrompt;
+  const hasRawSystemPrompt =
+    rawSystemPrompt !== undefined && rawSystemPrompt.trim().length > 0;
+  let promptMode: PanePromptMode = isPanePromptMode(req.promptMode)
+    ? req.promptMode
+    : hasRawSystemPrompt
+      ? 'replace'
+      : 'inherit';
+  let systemPrompt = rawSystemPrompt;
+  if (promptMode === 'inherit') {
+    if (req.promptMode === 'inherit') systemPrompt = undefined;
+  } else if (!hasRawSystemPrompt) {
+    promptMode = 'inherit';
+    systemPrompt = undefined;
+  }
 
   ctx.stmt(
       `INSERT INTO panes (
         id, workspace_id, name, role, adapter_id, command, args_json, model, cwd,
-        env_json, system_prompt, tab, permission_scope, auto_approve, auto_approve_source, auto_restart, persistent, sort_order,
+        env_json, system_prompt, prompt_mode, tab, permission_scope, auto_approve, auto_approve_source, auto_restart, persistent, sort_order,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -876,7 +918,8 @@ export function insertPaneRow(
       req.model ?? null,
       req.cwd ?? null,
       req.env ? JSON.stringify(req.env) : null,
-      req.systemPrompt ?? null,
+      systemPrompt ?? null,
+      promptMode,
       tab ?? null,
       permissionScope,
       autoApprove ? 1 : 0,
@@ -953,7 +996,46 @@ export function updatePane(
   const model = resolveNullableString(req.model, existing.model, { trim: true });
   const cwd = resolveNullableString(req.cwd, existing.cwd, { trim: true });
   const env = req.env === undefined ? existing.env : (req.env ?? undefined);
-  const systemPrompt = resolveNullableString(req.systemPrompt, existing.systemPrompt);
+  const existingPromptMode: PanePromptMode = isPanePromptMode(existing.promptMode)
+    ? existing.promptMode
+    : existing.systemPrompt && existing.systemPrompt.trim().length > 0
+      ? 'replace'
+      : 'inherit';
+  let promptMode: PanePromptMode;
+  let systemPrompt: string | undefined;
+  if (req.promptMode !== undefined) {
+    promptMode = req.promptMode;
+    if (promptMode === 'inherit') {
+      systemPrompt = undefined;
+    } else {
+      const candidate =
+        req.systemPrompt === undefined
+          ? existing.systemPrompt
+          : resolveNullableString(req.systemPrompt, existing.systemPrompt);
+      if (candidate && candidate.trim().length > 0) {
+        systemPrompt = candidate;
+      } else {
+        promptMode = 'inherit';
+        systemPrompt = undefined;
+      }
+    }
+  } else if (req.systemPrompt !== undefined) {
+    const candidate = resolveNullableString(req.systemPrompt, existing.systemPrompt);
+    if (candidate && candidate.trim().length > 0) {
+      promptMode = 'replace';
+      systemPrompt = candidate;
+    } else {
+      promptMode = 'inherit';
+      systemPrompt = candidate;
+    }
+  } else {
+    promptMode = existingPromptMode;
+    systemPrompt = existing.systemPrompt;
+    if (promptMode !== 'inherit' && !systemPrompt?.trim()) {
+      promptMode = 'inherit';
+      systemPrompt = undefined;
+    }
+  }
   const tab = resolveNullableString(req.tab, existing.tab, { trim: true });
   const permissionScope = req.permissionScope ?? existing.permissionScope;
   if (req.autoApprove === true && permissionScope === 'read-only') {
@@ -994,7 +1076,7 @@ export function updatePane(
   const update = ctx.stmt(
     `UPDATE panes SET
       name = ?, role = ?, adapter_id = ?, command = ?, args_json = ?, model = ?, cwd = ?,
-      env_json = ?, system_prompt = ?, tab = ?, permission_scope = ?, auto_approve = ?, auto_approve_source = ?, auto_restart = ?,
+      env_json = ?, system_prompt = ?, prompt_mode = ?, tab = ?, permission_scope = ?, auto_approve = ?, auto_approve_source = ?, auto_restart = ?,
       persistent = ?, session_id = ?, sort_order = ?, updated_at = ?
      WHERE workspace_id = ? AND id = ?`,
   );
@@ -1008,6 +1090,7 @@ export function updatePane(
     cwd ?? null,
     env ? JSON.stringify(env) : null,
     systemPrompt ?? null,
+    promptMode,
     tab ?? null,
     permissionScope,
     autoApprove ? 1 : 0,

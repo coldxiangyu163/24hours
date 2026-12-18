@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   BellRing,
+  BookOpen,
   ChevronRight,
   Cpu,
   FolderGit2,
@@ -21,6 +22,7 @@ import { AdaptersSection } from './AdaptersSection';
 import { DaemonConnectionSection } from './DaemonConnectionSection';
 import { GeneralSection } from './GeneralSection';
 import { GuardrailsSection } from './GuardrailsSection';
+import { PromptsSection } from './PromptsSection';
 import { ShortcutsSection } from './ShortcutsSection';
 import { SquadSection } from './SquadSection';
 import { WebhooksSection } from './WebhooksSection';
@@ -40,6 +42,7 @@ interface NavItem {
 
 const HASH_TO_TAB: Record<string, SettingsTabId> = {
   'settings-general': 'general',
+  'settings-prompts': 'prompts',
   'settings-shortcuts': 'shortcuts',
   'settings-workspaces': 'workspaces',
   'settings-adapters': 'adapters',
@@ -128,6 +131,12 @@ export function SettingsView({
         label: t('settings.tab.workspaces'),
         group: 'app',
         icon: FolderGit2,
+      },
+      {
+        id: 'prompts',
+        label: t('settings.tab.prompts'),
+        group: 'app',
+        icon: BookOpen,
       },
     ],
     [t],
@@ -580,6 +589,7 @@ export function SettingsView({
       >
         <div className="w-full px-5 py-5 sm:px-6 sm:py-5">
           {activeTab === 'general' && <GeneralSection />}
+          {activeTab === 'prompts' && <PromptsSection />}
           {activeTab === 'shortcuts' && <ShortcutsSection />}
           {activeTab === 'workspaces' && <WorkspacesSection />}
           {activeTab === 'adapters' && <AdaptersSection />}

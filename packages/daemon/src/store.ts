@@ -5,6 +5,7 @@ import type {
   AlertKind,
   CreatePaneRequest,
   CreatePatrolRequest,
+  CollaborationPreferences,
   CreateTaskRequest,
   CreateWebhookRequest,
   CreateWorkspaceRequest,
@@ -23,6 +24,7 @@ import type {
   Task,
   TaskEvent,
   TaskEventType,
+  UpdateCollaborationPreferencesRequest,
   UpdatePaneRequest,
   UpdatePatrolRequest,
   UpdateWebhookRequest,
@@ -66,6 +68,8 @@ export {
   type LightweightTaskSummaryRow,
   type WorkspaceScalars,
 } from './store/context.js';
+
+const COLLABORATION_PREFERENCES_KEY = 'collaboration_preferences';
 
 export class DaemonStore {
   private readonly database: DaemonDatabase;
@@ -230,6 +234,45 @@ export class DaemonStore {
         .run(key, digest, new Date().toISOString()),
       force,
     );
+  }
+
+  // --- Global collaboration preferences ---
+
+  getCollaborationPreferences(): CollaborationPreferences {
+    const row = this.stmt(
+      'SELECT value, updated_at FROM meta WHERE key = ?',
+    ).get(COLLABORATION_PREFERENCES_KEY) as { value?: unknown; updated_at?: unknown } | undefined;
+    let collaborationGuidance = '';
+    if (typeof row?.value === 'string') {
+      try {
+        const parsed = JSON.parse(row.value) as { collaborationGuidance?: unknown };
+        if (typeof parsed?.collaborationGuidance === 'string') {
+          collaborationGuidance = parsed.collaborationGuidance;
+        }
+      } catch {
+        collaborationGuidance = '';
+      }
+    }
+    const updatedAt = typeof row?.updated_at === 'string' ? row.updated_at : undefined;
+    return {
+      collaborationGuidance,
+      ...(updatedAt ? { updatedAt } : {}),
+    };
+  }
+
+  updateCollaborationPreferences(
+    req: UpdateCollaborationPreferencesRequest,
+  ): CollaborationPreferences {
+    const collaborationGuidance = req.collaborationGuidance.trim();
+    const updatedAt = new Date().toISOString();
+    this.stmt(
+      'INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES (?, ?, ?)',
+    ).run(
+      COLLABORATION_PREFERENCES_KEY,
+      JSON.stringify({ collaborationGuidance }),
+      updatedAt,
+    );
+    return { collaborationGuidance, updatedAt };
   }
 
   // --- Workspaces ---

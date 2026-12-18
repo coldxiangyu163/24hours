@@ -6,8 +6,10 @@ import {
   PANE_ROLES,
   getAdapterPreset,
   resolveDefaultRoleSystemPrompt,
+  resolvePanePromptMode,
   type PaneConfig,
   type PanePermissionScope,
+  type PanePromptMode,
   type PaneRole,
   type PaneStatus,
   type WorkspaceConfig,
@@ -53,6 +55,7 @@ interface PaneFormState {
   autoApprove: boolean;
   autoRestart: boolean;
   persistent: boolean;
+  promptMode: PanePromptMode;
   systemPrompt: string;
 }
 
@@ -70,6 +73,7 @@ const EMPTY_FORM: PaneFormState = {
   autoApprove: false,
   autoRestart: true,
   persistent: true,
+  promptMode: 'inherit',
   systemPrompt: '',
 };
 
@@ -520,25 +524,69 @@ function PaneInlineEditor({
               )}
             </div>
 
-            <div>
-              <label htmlFor="pane-edit-prompt" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
-                {t('settings.squad.fieldPrompt')}
-              </label>
-              <textarea
-                id="pane-edit-prompt"
-                rows={3}
-                data-testid="pane-form-prompt"
-                value={form.systemPrompt}
-                onChange={(e) => setForm({ ...form, systemPrompt: e.target.value })}
-                placeholder={t('settings.squad.fieldPromptPlaceholder')}
-                className={`leading-relaxed ${INPUT_CLASS}`}
-              />
-              <p
-                data-testid="pane-form-prompt-hint"
-                className="mt-1 text-[0.6875rem] text-[var(--text-muted)]"
-              >
-                {t('settings.squad.fieldPromptHint')}
-              </p>
+            <div className="space-y-2">
+              <div>
+                <label htmlFor="pane-edit-prompt-mode" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+                  {t('settings.prompts.roleMode')}
+                </label>
+                <select
+                  id="pane-edit-prompt-mode"
+                  data-testid="pane-form-prompt-mode"
+                  value={form.promptMode}
+                  onChange={(e) => {
+                    const promptMode = e.target.value as PanePromptMode;
+                    setForm({
+                      ...form,
+                      promptMode,
+                      ...(promptMode === 'inherit' ? { systemPrompt: '' } : {}),
+                    });
+                  }}
+                  className={INPUT_CLASS}
+                >
+                  <option value="inherit">{t('settings.prompts.mode.inherit')}</option>
+                  <option value="append">{t('settings.prompts.mode.append')}</option>
+                  <option value="replace">{t('settings.prompts.mode.replace')}</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="pane-edit-prompt" className="mb-1 block text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+                  {t('settings.squad.fieldPrompt')}
+                </label>
+                <textarea
+                  id="pane-edit-prompt"
+                  rows={3}
+                  data-testid="pane-form-prompt"
+                  value={form.systemPrompt}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      promptMode:
+                        form.promptMode === 'inherit' && e.target.value.trim().length > 0
+                          ? 'replace'
+                          : form.promptMode,
+                      systemPrompt: e.target.value,
+                    })
+                  }
+                  placeholder={
+                    form.promptMode === 'append'
+                      ? t('settings.prompts.roleSupplementPlaceholder')
+                      : form.promptMode === 'replace'
+                        ? t('settings.prompts.roleCustomPlaceholder')
+                        : t('settings.squad.fieldPromptPlaceholder')
+                  }
+                  className={`leading-relaxed ${INPUT_CLASS}`}
+                />
+                <p
+                  data-testid="pane-form-prompt-hint"
+                  className="mt-1 text-[0.6875rem] text-[var(--text-muted)]"
+                >
+                  {form.promptMode === 'append'
+                    ? t('settings.prompts.modeHint.append')
+                    : form.promptMode === 'replace'
+                      ? t('settings.prompts.modeHint.replace')
+                      : t('settings.squad.fieldPromptHint')}
+                </p>
+              </div>
             </div>
           </div>
         )}
@@ -713,6 +761,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
       autoApprove: pane.permissionScope === 'read-only' ? false : Boolean(pane.autoApprove),
       autoRestart: pane.autoRestart,
       persistent: pane.persistent,
+      promptMode: resolvePanePromptMode(pane.promptMode, pane.systemPrompt),
       systemPrompt: pane.systemPrompt ?? '',
     }, opener));
   };
@@ -778,7 +827,9 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
           autoApprove: effectiveAutoApprove,
           autoRestart: form.autoRestart,
           persistent: form.persistent,
-          systemPrompt: form.systemPrompt.trim() || undefined,
+          promptMode: form.promptMode,
+          systemPrompt:
+            form.promptMode === 'inherit' ? undefined : form.systemPrompt.trim() || undefined,
           order: orderedPanes.length,
           startImmediately: true,
         });
@@ -797,7 +848,9 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
           autoApprove: effectiveAutoApprove,
           autoRestart: form.autoRestart,
           persistent: form.persistent,
-          systemPrompt: form.systemPrompt.trim() || null,
+          promptMode: form.promptMode,
+          systemPrompt:
+            form.promptMode === 'inherit' ? null : form.systemPrompt.trim() || null,
         });
         setJustSavedPaneId(savedPaneId);
       }

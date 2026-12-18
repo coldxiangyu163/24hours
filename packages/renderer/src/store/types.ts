@@ -64,6 +64,7 @@ export type PaneLayoutMode = 'autopilot' | 'split3' | 'split2' | 'grid';
 export type CompanionDrawerTab = 'changes' | 'files' | 'commits' | 'gate';
 export type SettingsTabId =
   | 'general'
+  | 'prompts'
   | 'shortcuts'
   | 'workspaces'
   | 'adapters'

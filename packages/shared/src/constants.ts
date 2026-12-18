@@ -130,6 +130,8 @@ export const STATUS_SIGNAL_SOURCES = [
 
 export const PANE_PERMISSION_SCOPES = ['workspace-write', 'read-only', 'full'] as const;
 export const PANE_DELIVERY_MODES = ['fail_if_stopped', 'queue_if_stopped', 'auto_start'] as const;
+export const PANE_PROMPT_MODES = ['inherit', 'append', 'replace'] as const;
+export const MAX_PROMPT_GUIDANCE_LENGTH = 16000;
 
 export const HANDOFF_KINDS = [
   'assign',

@@ -1,0 +1,500 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  API_ROUTES,
+  BUILTIN_ROLE_DEFAULT_PROMPTS,
+  buildAgentLanguageDirective,
+  resolvePanePromptAdapterSupport,
+  resolvePanePromptPreview,
+  type PaneConfig,
+  type WorkspaceConfig,
+} from '@24hours/shared';
+import { startDaemonServer, type DaemonServerHandle } from '../src/index.js';
+
+const tempDirs: string[] = [];
+const handles: DaemonServerHandle[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: '24hours-test',
+      GIT_AUTHOR_EMAIL: 'test@24hours.local',
+      GIT_COMMITTER_NAME: '24hours-test',
+      GIT_COMMITTER_EMAIL: 'test@24hours.local',
+    },
+  }).trim();
+}
+
+function initTempGitRepo(): string {
+  const dir = makeTempDir('24h-prompt-repo-');
+  git(dir, ['init', '-b', 'main']);
+  mkdirSync(join(dir, '.24hours'), { recursive: true });
+  writeFileSync(join(dir, 'README.md'), '# prompt test\n', 'utf8');
+  git(dir, ['add', 'README.md']);
+  git(dir, ['commit', '-m', 'init']);
+  return dir;
+}
+
+async function startIsolatedDaemon(): Promise<DaemonServerHandle> {
+  const daemon = await startDaemonServer({
+    port: 0,
+    dataDir: makeTempDir('24h-prompt-data-'),
+    dbPath: ':memory:',
+    enablePatrolScheduler: false,
+    enableAutoStartPanes: false,
+  });
+  handles.push(daemon);
+  return daemon;
+}
+
+async function jsonRequest<T>(
+  url: string,
+  method: string,
+  body?: unknown,
+): Promise<{ status: number; json: T }> {
+  const res = await fetch(url, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, json: (await res.json()) as T };
+}
+
+async function createWorkspace(
+  daemon: DaemonServerHandle,
+  name: string,
+): Promise<WorkspaceConfig> {
+  const res = await jsonRequest<{ workspace: WorkspaceConfig }>(
+    `${daemon.url}${API_ROUTES.WORKSPACES}`,
+    'POST',
+    { name, repoPath: initTempGitRepo() },
+  );
+  expect(res.status).toBe(201);
+  return res.json.workspace;
+}
+
+async function patchWorkspace(
+  daemon: DaemonServerHandle,
+  workspaceId: string,
+  body: Record<string, unknown>,
+): Promise<WorkspaceConfig> {
+  const res = await jsonRequest<{ workspace: WorkspaceConfig }>(
+    `${daemon.url}${API_ROUTES.workspace(workspaceId)}`,
+    'PATCH',
+    body,
+  );
+  expect(res.status).toBe(200);
+  return res.json.workspace;
+}
+
+async function patchPane(
+  daemon: DaemonServerHandle,
+  workspaceId: string,
+  paneId: string,
+  body: Record<string, unknown>,
+): Promise<PaneConfig> {
+  const res = await jsonRequest<{ pane: PaneConfig }>(
+    `${daemon.url}${API_ROUTES.pane(workspaceId, paneId)}`,
+    'PATCH',
+    body,
+  );
+  expect(res.status).toBe(200);
+  return res.json.pane;
+}
+
+async function setGlobalGuidance(
+  daemon: DaemonServerHandle,
+  guidance: string,
+): Promise<void> {
+  const res = await jsonRequest(
+    `${daemon.url}${API_ROUTES.COLLABORATION_PREFERENCES}`,
+    'PATCH',
+    { collaborationGuidance: guidance },
+  );
+  expect(res.status).toBe(200);
+}
+
+function previewFor(daemon: DaemonServerHandle, workspaceId: string, paneId: string) {
+  const workspace = daemon.store.getWorkspace(workspaceId)!;
+  const pane = workspace.panes.find((entry) => entry.id === paneId)!;
+  const preferences = daemon.store.getCollaborationPreferences();
+  const preview = resolvePanePromptPreview({
+    customSystemPrompt: pane.systemPrompt,
+    promptMode: pane.promptMode,
+    role: pane.role,
+    paneId: pane.id,
+    paneName: pane.name,
+    peerPanes: workspace.panes,
+    agentLanguage: workspace.agentLanguage,
+    globalGuidance: preferences.collaborationGuidance,
+    projectGuidance: workspace.projectGuidance,
+    inheritGlobalGuidance: workspace.inheritGlobalGuidance,
+    adapterId: pane.adapterId,
+  });
+  return { workspace, pane, preview };
+}
+
+function extractFlagPrompt(daemon: DaemonServerHandle, pane: PaneConfig): string | undefined {
+  const spec = daemon.ptyManager.resolveSpawnSpecForPane(pane);
+  const idx = spec.args.indexOf('--append-system-prompt');
+  return idx >= 0 ? spec.args[idx + 1] : undefined;
+}
+
+afterEach(async () => {
+  while (handles.length > 0) {
+    await handles.pop()!.stop();
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('Prompt inheritance, shared guidance & role customization', () => {
+  it('persists global collaboration preferences and workspace opt-out with validation', async () => {
+    const daemon = await startIsolatedDaemon();
+
+    const initial = await jsonRequest<{
+      preferences: { collaborationGuidance: string };
+    }>(`${daemon.url}${API_ROUTES.COLLABORATION_PREFERENCES}`, 'GET');
+    expect(initial.status).toBe(200);
+    expect(initial.json.preferences.collaborationGuidance).toBe('');
+
+    const invalid = await jsonRequest(
+      `${daemon.url}${API_ROUTES.COLLABORATION_PREFERENCES}`,
+      'PATCH',
+      { collaborationGuidance: 42 },
+    );
+    expect(invalid.status).toBe(400);
+
+    const saved = await jsonRequest<{
+      preferences: { collaborationGuidance: string; updatedAt?: string };
+    }>(`${daemon.url}${API_ROUTES.COLLABORATION_PREFERENCES}`, 'PATCH', {
+      collaborationGuidance: '  GLOBAL_COLLAB_RULE  ',
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.json.preferences.collaborationGuidance).toBe('GLOBAL_COLLAB_RULE');
+    expect(saved.json.preferences.updatedAt).toBeTruthy();
+
+    const reloaded = await jsonRequest<{
+      preferences: { collaborationGuidance: string };
+    }>(`${daemon.url}${API_ROUTES.COLLABORATION_PREFERENCES}`, 'GET');
+    expect(reloaded.json.preferences.collaborationGuidance).toBe('GLOBAL_COLLAB_RULE');
+
+    const wsA = await createWorkspace(daemon, 'Dev Project');
+    const wsB = await createWorkspace(daemon, 'Novel Project');
+    expect(wsA.inheritGlobalGuidance).toBe(true);
+    expect(wsA.projectGuidance).toBeUndefined();
+    expect(wsA.panes.every((pane) => pane.systemPrompt === undefined)).toBe(true);
+    expect(wsA.panes.every((pane) => pane.promptMode === 'inherit')).toBe(true);
+
+    const updatedA = await patchWorkspace(daemon, wsA.id, {
+      projectGuidance: '  PROJECT_A_SHARED  ',
+      inheritGlobalGuidance: true,
+    });
+    expect(updatedA.projectGuidance).toBe('PROJECT_A_SHARED');
+    expect(updatedA.inheritGlobalGuidance).toBe(true);
+
+    const updatedB = await patchWorkspace(daemon, wsB.id, {
+      projectGuidance: 'PROJECT_B_SHARED',
+      inheritGlobalGuidance: false,
+    });
+    expect(updatedB.projectGuidance).toBe('PROJECT_B_SHARED');
+    expect(updatedB.inheritGlobalGuidance).toBe(false);
+    // Cross-project isolation: changing workspace B never leaks into workspace A.
+    expect(daemon.store.getWorkspace(wsA.id)?.projectGuidance).toBe('PROJECT_A_SHARED');
+    expect(daemon.store.getWorkspace(wsA.id)?.inheritGlobalGuidance).toBe(true);
+
+    const badGuidance = await jsonRequest(
+      `${daemon.url}${API_ROUTES.workspace(wsA.id)}`,
+      'PATCH',
+      { projectGuidance: 123 },
+    );
+    expect(badGuidance.status).toBe(400);
+    const badInherit = await jsonRequest(
+      `${daemon.url}${API_ROUTES.workspace(wsB.id)}`,
+      'PATCH',
+      { inheritGlobalGuidance: 'no' },
+    );
+    expect(badInherit.status).toBe(400);
+  });
+
+  it('resolves inherit/append/replace modes, dedupes shared guidance, isolates projects, preserves language and launches exactly what preview shows', async () => {
+    const daemon = await startIsolatedDaemon();
+    await setGlobalGuidance(daemon, 'GLOBAL_COLLAB_RULE');
+    const wsA = await createWorkspace(daemon, 'Dev Project');
+    const wsB = await createWorkspace(daemon, 'Novel Project');
+    await patchWorkspace(daemon, wsA.id, {
+      projectGuidance: 'PROJECT_A_SHARED',
+      inheritGlobalGuidance: true,
+      agentLanguage: 'zh-CN',
+    });
+    await patchWorkspace(daemon, wsB.id, {
+      projectGuidance: 'PROJECT_B_SHARED',
+      inheritGlobalGuidance: false,
+      agentLanguage: 'en',
+    });
+
+    const wsAUpdated = daemon.store.getWorkspace(wsA.id)!;
+    const wsBUpdated = daemon.store.getWorkspace(wsB.id)!;
+    const aDev = wsAUpdated.panes.find((pane) => pane.role === 'dev')!;
+    const aReview = wsAUpdated.panes.find((pane) => pane.role === 'review')!;
+    const aAdvisor = wsAUpdated.panes.find((pane) => pane.role === 'advisor')!;
+    const bDev = wsBUpdated.panes.find((pane) => pane.role === 'dev')!;
+    const bReview = wsBUpdated.panes.find((pane) => pane.role === 'review')!;
+
+    // Permissions must not be altered by prompt changes.
+    const scopesBefore = {
+      aDev: aDev.permissionScope,
+      aReview: aReview.permissionScope,
+      aAdvisor: aAdvisor.permissionScope,
+    };
+
+    // Dev A: inherit built-in + global + project + zh-CN language.
+    const devInherit = previewFor(daemon, wsA.id, aDev.id);
+    expect(devInherit.preview.promptMode).toBe('inherit');
+    expect(devInherit.preview.effectivePrompt).toContain('## Global Collaboration Guidance');
+    expect(devInherit.preview.effectivePrompt).toContain('GLOBAL_COLLAB_RULE');
+    expect(devInherit.preview.effectivePrompt).toContain('## Project Shared Guidance');
+    expect(devInherit.preview.effectivePrompt).toContain('PROJECT_A_SHARED');
+    expect(devInherit.preview.effectivePrompt).toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.dev);
+    expect(devInherit.preview.effectivePrompt).toContain(buildAgentLanguageDirective('zh-CN'));
+    expect(devInherit.preview.effectivePrompt).not.toContain('PROJECT_B_SHARED');
+    expect(devInherit.preview.adapterSupport.level).toBe('supported');
+    expect(extractFlagPrompt(daemon, devInherit.pane)).toBe(devInherit.preview.effectivePrompt);
+
+    // Review A: replace custom content with old replacement semantics and codex_config injection.
+    const aReviewPatched = await patchPane(daemon, wsA.id, aReview.id, {
+      promptMode: 'replace',
+      systemPrompt: 'A_REVIEW_REPLACE_ONLY',
+    });
+    expect(aReviewPatched.systemPrompt).toBe('A_REVIEW_REPLACE_ONLY');
+    expect(aReviewPatched.promptMode).toBe('replace');
+    const reviewReplace = previewFor(daemon, wsA.id, aReview.id);
+    expect(reviewReplace.preview.effectivePrompt).toContain('A_REVIEW_REPLACE_ONLY');
+    expect(reviewReplace.preview.effectivePrompt).not.toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.review);
+    expect(reviewReplace.preview.effectivePrompt).toContain('GLOBAL_COLLAB_RULE');
+    expect(reviewReplace.preview.effectivePrompt).toContain('PROJECT_A_SHARED');
+    const codexSpec = daemon.ptyManager.resolveSpawnSpecForPane(reviewReplace.pane);
+    const codexArg = codexSpec.args.find((arg) => arg.startsWith('developer_instructions='))!;
+    expect(JSON.parse(codexArg.slice('developer_instructions='.length))).toBe(
+      reviewReplace.preview.effectivePrompt,
+    );
+
+    // Dev A append: built-in + supplement, duplicate supplement is deduped if identical to shared/project.
+    const aDevDup = await patchPane(daemon, wsA.id, aDev.id, {
+      promptMode: 'append',
+      systemPrompt: 'PROJECT_A_SHARED',
+    });
+    const devDupPreview = previewFor(daemon, wsA.id, aDevDup.id).preview;
+    const dupSegment = devDupPreview.segments.find((segment) => segment.source === 'role_custom');
+    expect(dupSegment?.included).toBe(false);
+    expect(dupSegment?.deduped).toBe(true);
+    expect(dupSegment?.content).toBe('PROJECT_A_SHARED');
+    expect(devDupPreview.effectivePrompt.split('PROJECT_A_SHARED')).toHaveLength(2);
+
+    const aDevAppend = await patchPane(daemon, wsA.id, aDev.id, {
+      promptMode: 'append',
+      systemPrompt: 'A_DEV_SUPPLEMENT',
+    });
+    expect(aDevAppend.promptMode).toBe('append');
+    const devAppend = previewFor(daemon, wsA.id, aDev.id);
+    expect(devAppend.preview.effectivePrompt).toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.dev);
+    expect(devAppend.preview.effectivePrompt).toContain('A_DEV_SUPPLEMENT');
+    expect(devAppend.preview.effectivePrompt).toContain('## Role Guidance (Built-in + Supplement)');
+    expect(extractFlagPrompt(daemon, devAppend.pane)).toBe(devAppend.preview.effectivePrompt);
+
+    // Legacy updatePane({ systemPrompt }) keeps replacement semantics; clearing restores inheritance.
+    const bAdvisor = wsBUpdated.panes.find((pane) => pane.role === 'advisor')!;
+    const legacyCustom = await patchPane(daemon, wsB.id, bAdvisor.id, {
+      systemPrompt: '  LEGACY_CUSTOM_ADVISOR  ',
+    });
+    expect(legacyCustom.promptMode).toBe('replace');
+    // Existing custom prompt text is preserved verbatim (never silently rewritten).
+    expect(legacyCustom.systemPrompt).toBe('  LEGACY_CUSTOM_ADVISOR  ');
+    const legacyPreview = previewFor(daemon, wsB.id, bAdvisor.id).preview;
+    expect(legacyPreview.effectivePrompt).toContain('LEGACY_CUSTOM_ADVISOR');
+    expect(legacyPreview.effectivePrompt).not.toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.advisor);
+    expect(legacyPreview.effectivePrompt).toContain(buildAgentLanguageDirective('en'));
+    expect(legacyPreview.effectivePrompt).not.toContain('GLOBAL_COLLAB_RULE');
+
+    const cleared = await patchPane(daemon, wsB.id, bAdvisor.id, { systemPrompt: null });
+    expect(cleared.promptMode).toBe('inherit');
+    expect(cleared.systemPrompt).toBeUndefined();
+    const clearedPreview = previewFor(daemon, wsB.id, bAdvisor.id).preview;
+    expect(clearedPreview.effectivePrompt).toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.advisor);
+    expect(clearedPreview.effectivePrompt).not.toContain('LEGACY_CUSTOM_ADVISOR');
+
+    // Workspace B opted out of global guidance; project and role guidance stay workspace-scoped.
+    const bDevPreview = previewFor(daemon, wsB.id, bDev.id).preview;
+    expect(bDevPreview.effectivePrompt).not.toContain('GLOBAL_COLLAB_RULE');
+    expect(bDevPreview.effectivePrompt).not.toContain('PROJECT_A_SHARED');
+    expect(bDevPreview.effectivePrompt).toContain('PROJECT_B_SHARED');
+    expect(bDevPreview.effectivePrompt).toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.dev);
+    expect(bDevPreview.effectivePrompt).toContain(buildAgentLanguageDirective('en'));
+    expect(bDevPreview.effectivePrompt).not.toContain(buildAgentLanguageDirective('zh-CN'));
+    const globalSegment = bDevPreview.segments.find(
+      (segment) => segment.source === 'global_guidance',
+    );
+    expect(globalSegment?.included).toBe(false);
+
+    const bReviewAppend = await patchPane(daemon, wsB.id, bReview.id, {
+      promptMode: 'append',
+      systemPrompt: 'B_REVIEW_SUPPLEMENT',
+    });
+    expect(bReviewAppend.promptMode).toBe('append');
+    const bReviewPreview = previewFor(daemon, wsB.id, bReview.id).preview;
+    expect(bReviewPreview.effectivePrompt).toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.review);
+    expect(bReviewPreview.effectivePrompt).toContain('B_REVIEW_SUPPLEMENT');
+    expect(bReviewPreview.effectivePrompt).toContain('PROJECT_B_SHARED');
+    expect(bReviewPreview.effectivePrompt).not.toContain('PROJECT_A_SHARED');
+    expect(bReviewPreview.effectivePrompt).not.toContain('GLOBAL_COLLAB_RULE');
+
+    // Advisor A dynamically inherits built-in + shared guidance + zh language.
+    const advisorPreview = previewFor(daemon, wsA.id, aAdvisor.id).preview;
+    expect(advisorPreview.effectivePrompt).toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.advisor);
+    expect(advisorPreview.effectivePrompt).toContain('GLOBAL_COLLAB_RULE');
+    expect(advisorPreview.effectivePrompt).toContain('PROJECT_A_SHARED');
+    expect(advisorPreview.effectivePrompt).toContain(buildAgentLanguageDirective('zh-CN'));
+
+    // Adapter capability matrix + no prompt injection for unsupported adapters.
+    expect(resolvePanePromptAdapterSupport('claude')).toMatchObject({
+      level: 'supported',
+      injectionMode: 'flag',
+    });
+    expect(resolvePanePromptAdapterSupport('codex')).toMatchObject({
+      level: 'supported',
+      injectionMode: 'codex_config',
+    });
+    expect(resolvePanePromptAdapterSupport('agy')).toMatchObject({
+      level: 'limited',
+      injectionMode: 'rule_dir',
+      reason: 'rule_dir',
+    });
+    for (const adapterId of ['gemini', 'opencode', 'shell']) {
+      expect(resolvePanePromptAdapterSupport(adapterId).level).toBe('unsupported');
+    }
+    const geminiPane = daemon.store.createPane(wsA.id, {
+      name: 'Gemini Helper',
+      role: 'custom',
+      adapterId: 'gemini',
+      permissionScope: 'workspace-write',
+      autoRestart: false,
+      persistent: false,
+    })!;
+    const geminiSpec = daemon.ptyManager.resolveSpawnSpecForPane(geminiPane);
+    expect(geminiSpec.args.join(' ')).not.toContain('GLOBAL_COLLAB_RULE');
+    expect(geminiSpec.args.join(' ')).not.toContain('PROJECT_A_SHARED');
+
+    const agyPane = daemon.store.createPane(wsA.id, {
+      name: 'Antigravity Helper',
+      role: 'custom',
+      adapterId: 'agy',
+      permissionScope: 'workspace-write',
+      autoRestart: false,
+      persistent: false,
+    })!;
+    const agyPreview = previewFor(daemon, wsA.id, agyPane.id).preview;
+    expect(agyPreview.adapterSupport.level).toBe('limited');
+    const agySpec = daemon.ptyManager.resolveSpawnSpecForPane(agyPane);
+    expect(agySpec.promptRuleDir).toBeTruthy();
+    expect(existsSync(join(agySpec.promptRuleDir!, 'AGENTS.md'))).toBe(true);
+    expect(readFileSync(join(agySpec.promptRuleDir!, 'AGENTS.md'), 'utf8').trim()).toBe(
+      agyPreview.effectivePrompt,
+    );
+
+    // No prompt edits changed any pane permission scope.
+    const wsAFinal = daemon.store.getWorkspace(wsA.id)!;
+    expect(wsAFinal.panes.find((pane) => pane.id === aDev.id)?.permissionScope).toBe(
+      scopesBefore.aDev,
+    );
+    expect(wsAFinal.panes.find((pane) => pane.id === aReview.id)?.permissionScope).toBe(
+      scopesBefore.aReview,
+    );
+    expect(wsAFinal.panes.find((pane) => pane.id === aAdvisor.id)?.permissionScope).toBe(
+      scopesBefore.aAdvisor,
+    );
+  });
+
+  it('saves prompt settings without restarting running panes or interrupting in-flight tasks', async () => {
+    const daemon = await startIsolatedDaemon();
+    const ws = await createWorkspace(daemon, 'Live Project');
+    const taskRes = await jsonRequest<{ task: { id: string; status: string; updatedAt: string } }>(
+      `${daemon.url}${API_ROUTES.tasks(ws.id)}`,
+      'POST',
+      { title: 'In-flight task', status: 'active' },
+    );
+    expect(taskRes.status).toBe(201);
+    const taskBefore = daemon.store.getTask(taskRes.json.task.id)!;
+
+    const quietPane = daemon.store.createPane(ws.id, {
+      name: 'Quiet Runner',
+      role: 'custom',
+      adapterId: 'shell',
+      command: process.execPath,
+      args: ['-e', 'process.stdin.resume(); setInterval(() => {}, 60000);'],
+      permissionScope: 'workspace-write',
+      autoRestart: false,
+      persistent: false,
+    })!;
+    const startRes = await jsonRequest<{ runtime: { pid?: number; startedAt?: string; status: string } }>(
+      `${daemon.url}${API_ROUTES.paneStart(ws.id, quietPane.id)}`,
+      'POST',
+    );
+    expect(startRes.status).toBe(200);
+    const deadline = Date.now() + 3_000;
+    let startedRuntime = startRes.json.runtime;
+    while ((!startedRuntime.pid || startedRuntime.status === 'exited') && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const snapshot = await jsonRequest<{
+        panes: Array<{ paneId: string; pid?: number; startedAt?: string; status: string; restartCount: number }>;
+      }>(`${daemon.url}${API_ROUTES.workspace(ws.id)}?view=active`, 'GET');
+      startedRuntime = snapshot.json.panes.find((pane) => pane.paneId === quietPane.id)!;
+    }
+    expect(startedRuntime.pid).toBeGreaterThan(0);
+    expect(startedRuntime.status).not.toBe('exited');
+
+    await setGlobalGuidance(daemon, 'GLOBAL_SAVE_NO_RESTART');
+    await patchWorkspace(daemon, ws.id, {
+      projectGuidance: 'PROJECT_SAVE_NO_RESTART',
+      inheritGlobalGuidance: true,
+    });
+    const devPane = ws.panes.find((pane) => pane.role === 'dev')!;
+    await patchPane(daemon, ws.id, devPane.id, {
+      promptMode: 'append',
+      systemPrompt: 'DEV_SAVE_NO_RESTART',
+    });
+
+    const snapshotAfter = await jsonRequest<{
+      panes: Array<{
+        paneId: string;
+        pid?: number;
+        startedAt?: string;
+        status: string;
+        restartCount: number;
+      }>;
+    }>(`${daemon.url}${API_ROUTES.workspace(ws.id)}?view=active`, 'GET');
+    const runningAfter = snapshotAfter.json.panes.find((pane) => pane.paneId === quietPane.id)!;
+    expect(runningAfter.pid).toBe(startedRuntime.pid);
+    expect(runningAfter.startedAt).toBe(startedRuntime.startedAt);
+    expect(runningAfter.status).not.toBe('exited');
+    expect(runningAfter.restartCount).toBe(0);
+
+    const taskAfter = daemon.store.getTask(taskBefore.id)!;
+    expect(taskAfter.status).toBe('active');
+    expect(taskAfter.updatedAt).toBe(taskBefore.updatedAt);
+
+    await jsonRequest(`${daemon.url}${API_ROUTES.paneStop(ws.id, quietPane.id)}`, 'POST');
+  });
+});
