@@ -293,6 +293,8 @@ export const BOARD_EN = {
   'board.drawer.toast.taskSaved': 'Task saved',
   'board.drawer.toast.verifyPassed': 'Verification passed',
   'board.drawer.toast.verifyFailed': 'Verification failed',
+  'board.drawer.toast.verifyNotConfiguredTitle': 'Verification not configured',
+  'board.drawer.toast.verifyNotConfiguredDesc': 'No verify commands configured for this workspace at {sha}; this run is not passing evidence.',
   'board.drawer.toast.verifyBoundDesc': 'Locked to commit {sha} ({count} steps)',
   'board.drawer.toast.verifyError': 'Verification error',
   'board.drawer.toast.noReviewerOutput': 'No output found in reviewer pane',

@@ -880,15 +880,22 @@ export function TaskDetailDrawer({
       useAppStore.setState((s) => ({
         tasks: mergeTaskUpdate(s.tasks, res.task),
       }));
+      const verifyNotConfigured = res.result.steps.length === 0 && !res.result.passed;
       pushToast({
-        title: res.result.passed
-          ? t('board.drawer.toast.verifyPassed')
-          : t('board.drawer.toast.verifyFailed'),
-        description: t('board.drawer.toast.verifyBoundDesc', {
-          sha: shortSha(res.result.headSha),
-          count: res.result.steps.length,
-        }),
-        tone: res.result.passed ? 'success' : 'error',
+        title: verifyNotConfigured
+          ? t('board.drawer.toast.verifyNotConfiguredTitle')
+          : res.result.passed
+            ? t('board.drawer.toast.verifyPassed')
+            : t('board.drawer.toast.verifyFailed'),
+        description: verifyNotConfigured
+          ? t('board.drawer.toast.verifyNotConfiguredDesc', {
+              sha: shortSha(res.result.headSha),
+            })
+          : t('board.drawer.toast.verifyBoundDesc', {
+              sha: shortSha(res.result.headSha),
+              count: res.result.steps.length,
+            }),
+        tone: verifyNotConfigured ? 'warning' : res.result.passed ? 'success' : 'error',
       });
     } catch (err) {
       pushToast({

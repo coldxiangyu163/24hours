@@ -1,3 +1,4 @@
+import { PROTECTED_TASK_METADATA_KEYS } from './taskDecision.js';
 import {
   ALERT_KINDS,
   ALERT_SEVERITIES,
@@ -1248,6 +1249,15 @@ export function validateCreateTaskRequest(input: unknown): ValidationResult<Crea
   if (input.requireVerification !== undefined && typeof input.requireVerification !== 'boolean') {
     errors.push('requireVerification must be a boolean.');
   }
+  if (input.metadata !== undefined && !isRecord(input.metadata)) {
+    errors.push('metadata must be a JSON object.');
+  } else if (isRecord(input.metadata)) {
+    for (const key of PROTECTED_TASK_METADATA_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(input.metadata, key)) {
+        errors.push(`metadata.${key} is managed internally and cannot be supplied on task creation.`);
+      }
+    }
+  }
   if (input.clientRequestId !== undefined) {
     const rawKey = input.clientRequestId;
     const trimmedKey = typeof rawKey === 'string' ? rawKey.trim() : '';
@@ -1334,10 +1344,37 @@ export function validateUpdateTaskRequest(input: unknown): ValidationResult<Upda
   }
   if (input.metadata !== undefined && input.metadata !== null && !isRecord(input.metadata)) {
     errors.push('metadata must be a JSON object or null.');
+  } else if (isRecord(input.metadata)) {
+    for (const key of PROTECTED_TASK_METADATA_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(input.metadata, key)) {
+        errors.push(`metadata.${key} is managed internally and cannot be modified via PATCH.`);
+      }
+    }
   }
 
   if (errors.length > 0) return { ok: false, errors };
-  return { ok: true, data: input as unknown as UpdateTaskRequest };
+  const publicWritableFields = [
+    'title',
+    'description',
+    'conclusion',
+    'status',
+    'priority',
+    'labels',
+    'attachments',
+    'archived',
+    'assignedPaneId',
+    'branchName',
+    'worktreePath',
+    'maxReviewRounds',
+    'requireReview',
+    'requireVerification',
+    'metadata',
+  ] as const;
+  const sanitized: Record<string, unknown> = {};
+  for (const field of publicWritableFields) {
+    if (Object.prototype.hasOwnProperty.call(input, field)) sanitized[field] = input[field];
+  }
+  return { ok: true, data: sanitized as unknown as UpdateTaskRequest };
 }
 
 export function validateScheduleExternalPrReviewRequest(input: unknown): ValidationResult<ExternalPrRef> {

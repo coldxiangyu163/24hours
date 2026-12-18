@@ -1023,6 +1023,7 @@ export class GitManager {
       );
     }
 
+    const adaptiveMode = (workspace.reviewMode ?? 'single') === 'adaptive';
     const headSha = await this.getHeadSha(defaultCwd);
     const branch = await this.getCurrentBranch(defaultCwd);
     const policyHash = verificationPolicy(workspace);
@@ -1093,7 +1094,8 @@ export class GitManager {
       steps.length === 0 &&
       task.lastVerifyResult &&
       reviewVerdictMatchesHead(task.lastVerifyResult.headSha, headSha) &&
-      task.lastVerifyResult.passed === false
+      task.lastVerifyResult.passed === false &&
+      (task.lastVerifyResult.steps?.length ?? 0) > 0
     ) {
       // A 0-step empty verification must not launder a same-SHA failure record.
       const preservedTask = this.store.getTask(task.id) ?? task;
@@ -1101,9 +1103,10 @@ export class GitManager {
       return { result: task.lastVerifyResult, task: preservedTask };
     }
     const finishedAt = new Date().toISOString();
-    const overallPassed = steps.every(
+    const stepsPassed = steps.every(
       (step, index) => step.passed || workspace.verifyCommands[index]?.optional === true,
     );
+    const overallPassed = steps.length === 0 && adaptiveMode ? false : stepsPassed;
 
     const result: VerifyRunResult = {
       id: newId('ver'),
@@ -1137,7 +1140,9 @@ export class GitManager {
         ? steps.length === 0
           ? `Verification passed (no verify commands configured) at ${headSha.slice(0, 8)}`
           : `Verification passed (${steps.length}/${steps.length} checks) at ${headSha.slice(0, 8)}`
-        : `Verification failed at ${headSha.slice(0, 8)}`,
+        : steps.length === 0
+          ? `Verification not configured (no verify commands) at ${headSha.slice(0, 8)}`
+          : `Verification failed at ${headSha.slice(0, 8)}`,
       payload: { headSha, passed: overallPassed, stepCount: steps.length },
     });
 
@@ -1150,8 +1155,12 @@ export class GitManager {
         workspaceId: workspace.id,
         kind: 'verify_failed',
         severity: 'warning',
-        title: `Verification failed: ${task.title}`,
-        message: `Failed steps (${failedNames || 'unknown'}) at SHA ${headSha.slice(0, 8)}.`,
+        title: steps.length === 0
+          ? `Verification not configured: ${task.title}`
+          : `Verification failed: ${task.title}`,
+        message: steps.length === 0
+          ? `No verify commands are configured at SHA ${headSha.slice(0, 8)}; this run is not passing evidence.`
+          : `Failed steps (${failedNames || 'unknown'}) at SHA ${headSha.slice(0, 8)}.`,
         taskId: task.id,
       });
       this.callbacks.onAlertCreated?.(workspace.id, alert);
@@ -1364,7 +1373,9 @@ export class GitManager {
         `Advisor decision is bound to ${decision.headSha.slice(0, 8)} but current HEAD is ${headSha.slice(0, 8)}. Record a new decision for the current candidate.`,
       );
     }
+    let decisionBindingValid = base.decisionMatchesHead;
     if (!decision.targetBranch || !decision.targetSha) {
+      decisionBindingValid = false;
       add(
         'TARGET_SNAPSHOT_MISSING',
         'Advisor decision is missing its target branch/SHA snapshot. Re-record the decision for the current candidate and target.',
@@ -1375,6 +1386,7 @@ export class GitManager {
       decision.targetBranch !== targetBranch ||
       decision.targetSha !== targetSha
     ) {
+      decisionBindingValid = false;
       add('TARGET_CHANGED', 'Merge target moved after the Advisor decision. Refresh the preview and record a decision for the new target state.');
     }
 
@@ -1457,7 +1469,12 @@ export class GitManager {
     const verificationCommandsConfigured = workspace.verifyCommands.length > 0;
     const result = task.lastVerifyResult;
     const currentVerificationResult = Boolean(result && reviewVerdictMatchesHead(result.headSha, headSha));
-    const currentVerificationFailed = Boolean(currentVerificationResult && result && result.passed === false);
+    const currentVerificationFailed = Boolean(
+      currentVerificationResult &&
+      result &&
+      result.passed === false &&
+      (result.steps?.length ?? 0) > 0,
+    );
     const addCurrentFailureBlocker = () => add(
       'VERIFICATION_FAILED',
       'A verification run on this HEAD failed; 0-step checks or a not-required decision cannot clear it. Re-verify with non-empty checks on this SHA or move to a new commit.',
@@ -1500,6 +1517,12 @@ export class GitManager {
       }
     }
 
+    if (!decisionBindingValid) {
+      base.reviewWaived = false;
+      base.reviewSatisfied = false;
+      base.verificationWaived = false;
+      base.verificationSatisfied = false;
+    }
     return base;
   }
 
@@ -2047,6 +2070,17 @@ export class GitManager {
       throw new DaemonHttpError(409, 'TARGET_CHANGED', 'The repository switched branches during merge. Refresh the preview.');
     }
     checkPolicy();
+    if (sourceBranch === 'HEAD') {
+      const detachedSource = await this.getHeadSha(worktreePath);
+      if (!detachedSource || detachedSource !== actualHeadSha) {
+        throw new DaemonHttpError(
+          409,
+          'SOURCE_BRANCH_CHANGED',
+          `Detached source HEAD moved from ${actualHeadSha} to ${detachedSource || 'missing'} before publication. Refresh the preview.`,
+          { expectedHeadSha: actualHeadSha, actualHeadSha: detachedSource || null },
+        );
+      }
+    }
     if (currentBranch !== targetBranch) {
       const checkout = await this.git(repoPath, ['checkout', '--no-overwrite-ignore', targetBranch, '--']);
       if (checkout.exitCode !== 0) throw new DaemonHttpError(409, 'CHECKOUT_FAILED', checkout.stderr.trim());
@@ -2059,6 +2093,21 @@ export class GitManager {
       throw new DaemonHttpError(409, 'TARGET_CHANGED', 'Target checkout changed. Local changes were preserved. Refresh the preview.');
     }
     checkPolicy();
+    const sourceRef = 'refs/heads/' + sourceBranch;
+    const assertSourceHeadUnchanged = async () => {
+      // A detached HEAD has no branch ref and is intentionally replaced when switching to target.
+      if (sourceBranch === 'HEAD') return;
+      const liveSource = await this.getHeadSha(repoPath, sourceRef);
+      if (!liveSource || liveSource !== actualHeadSha) {
+        throw new DaemonHttpError(
+          409,
+          'SOURCE_BRANCH_CHANGED',
+          `Source branch ${sourceBranch} HEAD moved from ${actualHeadSha} to ${liveSource || 'missing'} before publication. Refresh the preview.`,
+          { expectedHeadSha: actualHeadSha, actualHeadSha: liveSource || null },
+        );
+      }
+    };
+    await assertSourceHeadUnchanged();
     // read-tree can silently overwrite ignored files. Check additions against the disk, not status.
     // Publish only to the pinned ref, using Git's expected-old-value lock.
     try {
@@ -2073,6 +2122,7 @@ export class GitManager {
       const [liveBranch, liveTarget] = await Promise.all([this.getCurrentBranch(repoPath), this.getHeadSha(repoPath, targetRef)]);
       if (liveBranch !== targetBranch || liveTarget !== targetBefore) throw new Error('Target checkout changed. Refresh the preview.');
       checkPolicy();
+      await assertSourceHeadUnchanged();
       // Journal the checked-out path while symlink parents are still available for recovery.
       if (completed.cleanupRequested) completed.worktreePath = realpathOrResolve(worktreePath);
       this.store.saveOperation('merge:' + task.id, completed);
@@ -2080,6 +2130,7 @@ export class GitManager {
       if (update.exitCode !== 0) throw new Error(update.stderr.trim() || update.stdout.trim());
       if (await this.getCurrentBranch(repoPath) !== targetBranch) throw new Error('Checked-out branch changed.');
       checkPolicy();
+      await assertSourceHeadUnchanged();
       const publish = await this.git(repoPath, ['update-ref', '-m', '24hours ' + strategy, targetRef, mergedSha, targetBefore]);
       if (publish.exitCode !== 0) throw new Error(publish.stderr.trim());
       const [head, ref, index] = await Promise.all([
@@ -2088,6 +2139,7 @@ export class GitManager {
       if (ref !== mergedSha || head !== mergedSha || index.exitCode !== 0) throw new Error('Target or index changed during publication.');
       this.assertNoMergeInProgress(gitDir);
     } catch (error) {
+      if (error instanceof DaemonHttpError && error.code === 'SOURCE_BRANCH_CHANGED') throw error;
       const [head, status] = await Promise.all([this.git(repoPath, ['rev-parse', 'HEAD']), this.git(repoPath, ['status', '--porcelain'])]);
       throw new DaemonHttpError(409, 'MERGE_FAILED', String(error) + ' HEAD ' + head.stdout.trim() +
         '. Index and checkout preserved. ' + (status.stdout || status.stderr || 'Clean.'));

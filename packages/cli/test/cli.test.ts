@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { formatPaneStatus, formatReviewResult } from '../src/format.js';
+import { formatPaneStatus, formatReviewResult, formatVerifyResult } from '../src/format.js';
 import {
   APP_VERSION,
   CLI_ADAPTER_LIST,
@@ -4540,6 +4540,24 @@ describe('24h digest command', () => {
     }
     expect(calls.length).toBe(callsBeforeInvalid);
   });
+});
+
+it('reports unpassed empty verification as not configured instead of passed', () => {
+  const task = { id: 'task-empty', status: 'review' } as Task;
+  const result = {
+    id: 'ver-empty',
+    taskId: 'task-empty',
+    headSha: 'abc1234',
+    policyHash: 'policy',
+    passed: false,
+    steps: [],
+    startedAt: '2026-11-21T10:08:00.000Z',
+    finishedAt: '2026-11-21T10:08:01.000Z',
+  } as import('@24hours/shared').VerifyRunResult;
+  const output = formatVerifyResult(result, task);
+  expect(output).toContain('NOT CONFIGURED');
+  expect(output).toContain('No verify commands configured');
+  expect(output).not.toContain('passed cleanly');
 });
 
 it('distinguishes human intervention and Advisor delivery outcomes', () => {

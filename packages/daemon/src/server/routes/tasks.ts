@@ -376,9 +376,17 @@ export async function handleWorkspaceTasksRoutes(
       return true;
     }
     if (action === 'verify' && method === 'POST') {
-      const result = await ctx.orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
-        ctx.gitManager.verifyTask(workspace, currentTask),
-      );
+      const result = await ctx.orchestrator.runTaskOperation(workspaceId, taskId, async (currentTask) => {
+        const verified = await ctx.gitManager.verifyTask(workspace, currentTask);
+        if (!verified.result.passed) return verified;
+        const promotedTask = await ctx.orchestrator.promoteAdaptiveTaskIfReady(
+          workspaceId,
+          verified.task.id,
+          verified.result.headSha,
+          'daemon',
+        );
+        return { ...verified, task: promotedTask };
+      });
       sendJson(res, 200, result, corsHeaders);
       return true;
     }

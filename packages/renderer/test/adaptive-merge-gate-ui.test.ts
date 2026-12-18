@@ -297,4 +297,58 @@ describe('MergeGateCard adaptive decision/waiver states', () => {
     expect(requireTestId('merge-adaptive-decision-pill').textContent).toContain('当前提交无裁决');
     expect(requireTestId('merge-verify-blocked-badge').textContent).toContain('验证受阻');
   });
+
+  it('shows an unconfigured-verification toast instead of passed for empty adaptive verification results', async () => {
+    const task = makeTask();
+    const preview = makePreview({
+      reviewDecision: makeDecision({ scope: 'direct', verification: 'not_required' }),
+      reviewScope: 'direct',
+      requiredReviewCount: 0,
+      approvedReviewerCount: 0,
+      reviewRequired: false,
+      reviewWaived: true,
+      reviewSatisfied: true,
+      verificationRequired: false,
+      verificationWaived: true,
+      verificationSatisfied: true,
+      canMerge: true,
+    });
+    await renderCard(task, preview);
+    const verifyTask = vi.spyOn(apiClient, 'verifyTask').mockResolvedValue({
+      task: {
+        ...task,
+        lastVerifyResult: {
+          id: 'ver-empty',
+          taskId: task.id,
+          headSha: preview.headSha,
+          policyHash: 'policy',
+          passed: false,
+          steps: [],
+          startedAt: timestamp,
+          finishedAt: timestamp,
+        },
+      },
+      result: {
+        id: 'ver-empty',
+        taskId: task.id,
+        headSha: preview.headSha,
+        policyHash: 'policy',
+        passed: false,
+        steps: [],
+        startedAt: timestamp,
+        finishedAt: timestamp,
+      },
+    });
+    await act(async () => {
+      requireTestId('merge-run-verify-btn').click();
+      await flush();
+    });
+    expect(verifyTask).toHaveBeenCalled();
+    const pushToast = useAppStore.getState().pushToast as unknown as ReturnType<typeof vi.fn>;
+    expect(pushToast).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Verification not configured',
+      tone: 'warning',
+    }));
+    expect(pushToast.mock.calls.some(([toast]) => String(toast.title).includes('Verification passed'))).toBe(false);
+  });
 });

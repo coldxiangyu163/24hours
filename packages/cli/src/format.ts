@@ -550,6 +550,9 @@ export function formatMergeResult(result: MergeResult, task: Task): string {
 }
 
 export function formatVerifyResult(result: VerifyRunResult, task: Task): string {
+  if (result.steps.length === 0 && !result.passed) {
+    return `Verify task ${task.id}: NOT CONFIGURED (HEAD ${result.headSha})\n  (No verify commands configured — not passed; this run is not passing evidence.)`;
+  }
   const header = `Verify task ${task.id}: ${result.passed ? 'PASSED' : 'FAILED'} (HEAD ${result.headSha})`;
   if (result.steps.length === 0) {
     return `${header}\n  (No verify commands configured — passed cleanly.)`;

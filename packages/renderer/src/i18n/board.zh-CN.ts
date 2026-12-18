@@ -293,6 +293,8 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.drawer.toast.taskSaved': '任务已保存',
   'board.drawer.toast.verifyPassed': '校验通过',
   'board.drawer.toast.verifyFailed': '校验未通过',
+  'board.drawer.toast.verifyNotConfiguredTitle': '未配置校验命令',
+  'board.drawer.toast.verifyNotConfiguredDesc': '工作区在 {sha} 未配置校验命令，本次执行不构成通过证据。',
   'board.drawer.toast.verifyBoundDesc': '已锁定提交 {sha}（共 {count} 步）',
   'board.drawer.toast.verifyError': '校验执行出错',
   'board.drawer.toast.noReviewerOutput': '评审窗格暂无可提取的输出',

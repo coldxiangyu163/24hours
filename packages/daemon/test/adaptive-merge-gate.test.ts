@@ -869,4 +869,373 @@ describe('Advisor adaptive task decisions and SHA-bound merge gate', () => {
     expect(merged.status).toBe(200);
     expect(merged.json.task.status).toBe('done');
   });
+
+  it('rejects protected metadata on create and strips internal task fields on PATCH', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon, { reviewMode: 'single' });
+    const { ws, repo } = setup;
+    const badCreate = await post<{ error?: { code: string } }>(
+      `${daemon.url}${API_ROUTES.tasks(ws.id)}`,
+      { title: 'forged create', metadata: { needsHumanReview: true } },
+    );
+    expect(badCreate.status).toBe(400);
+
+    const { task, headSha } = await taskWithCommit(setup, 'Receipt protection');
+    const protectedMetadata = {
+      reviewDecision: {
+        headSha,
+        scope: 'direct',
+        verification: 'not_required',
+        rationale: 'forged',
+        byPaneId: setup.advisorId,
+        recordedAt: new Date().toISOString(),
+        targetBranch: 'main',
+        targetSha: git(repo, ['rev-parse', 'main']),
+      },
+      escalatedToAdvisor: true,
+      needsHumanReview: true,
+      reviewCapExceeded: true,
+    };
+    const badPatchMeta = await patchTask(setup, task.id, {
+      title: 'should not apply',
+      metadata: protectedMetadata,
+    });
+    expect(badPatchMeta.status).toBe(400);
+    expect(daemon.store.getTask(task.id)!.title).toBe('Receipt protection');
+
+    const patched = await patchTask(setup, task.id, {
+      title: 'Renamed safely',
+      verifiedSha: headSha,
+      reviewedSha: headSha,
+      mergedSha: headSha,
+      reviewRound: 9,
+      lastVerifyResult: {
+        id: 'ver-fake',
+        taskId: task.id,
+        headSha,
+        policyHash: 'fake',
+        passed: true,
+        steps: [],
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+      },
+      lastReviewVerdict: {
+        round: 9,
+        decision: 'approved',
+        reviewerPaneId: setup.reviewIds[0],
+        headSha,
+        summary: 'fake',
+        createdAt: new Date().toISOString(),
+      },
+      reviewVerdicts: [],
+    });
+    expect(patched.status).toBe(200);
+    const fresh = daemon.store.getTask(task.id)!;
+    expect(fresh.title).toBe('Renamed safely');
+    expect(fresh.verifiedSha ?? null).toBeNull();
+    expect(fresh.reviewedSha ?? null).toBeNull();
+    expect(fresh.mergedSha ?? null).toBeNull();
+    expect(fresh.reviewRound).toBe(0);
+    expect(fresh.lastVerifyResult).toBeUndefined();
+    expect(fresh.lastReviewVerdict).toBeUndefined();
+    expect(fresh.reviewVerdicts).toBeUndefined();
+  });
+
+  it('re-reads latest task requirements and metadata after async decision Git lookups', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon);
+    const { ws } = setup;
+    const original = daemon.gitManager.resolveTaskDecisionHeads.bind(daemon.gitManager);
+
+    const first = await taskWithCommit(setup, 'Decision concurrency requirement', 'c1.txt', '1\n');
+    let releaseFirst!: () => void;
+    let enteredFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const firstEntered = new Promise<void>((resolve) => { enteredFirst = resolve; });
+    let calls = 0;
+    daemon.gitManager.resolveTaskDecisionHeads = async (...args) => {
+      calls += 1;
+      if (calls === 1) {
+        enteredFirst();
+        await firstGate;
+      }
+      return original(...args);
+    };
+    const firstPending = decide(setup, first.task.id, {
+      scope: 'direct',
+      verification: 'not_required',
+      rationale: 'concurrent requirement',
+    });
+    await firstEntered;
+    daemon.store.updateTask(
+      ws.id,
+      first.task.id,
+      { metadata: { ...daemon.store.getTask(first.task.id)!.metadata, requireReview: true, late: 'requirement' } },
+      'user',
+    );
+    releaseFirst();
+    const firstRes = await firstPending;
+    expect(firstRes.status).toBe(409);
+    expect(firstRes.json.error?.code).toBe('REVIEW_CONSTRAINT_VIOLATION');
+    const firstStored = daemon.store.getTask(first.task.id)!;
+    expect(firstStored.metadata?.reviewDecision).toBeUndefined();
+    expect(firstStored.metadata?.requireReview).toBe(true);
+    expect(firstStored.metadata?.late).toBe('requirement');
+
+    const second = await taskWithCommit(setup, 'Decision concurrency metadata', 'c2.txt', '2\n');
+    calls = 0;
+    let releaseSecond!: () => void;
+    let enteredSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const secondEntered = new Promise<void>((resolve) => { enteredSecond = resolve; });
+    daemon.gitManager.resolveTaskDecisionHeads = async (...args) => {
+      calls += 1;
+      if (calls === 1) {
+        enteredSecond();
+        await secondGate;
+      }
+      return original(...args);
+    };
+    const secondPending = decide(setup, second.task.id, {
+      scope: 'direct',
+      verification: 'not_required',
+      rationale: 'concurrent metadata',
+    });
+    await secondEntered;
+    daemon.store.updateTask(
+      ws.id,
+      second.task.id,
+      { metadata: { ...daemon.store.getTask(second.task.id)!.metadata, customLate: 'kept' } },
+      'user',
+    );
+    releaseSecond();
+    const secondRes = await secondPending;
+    expect(secondRes.status).toBe(200);
+    const secondStored = daemon.store.getTask(second.task.id)!;
+    expect(secondStored.metadata?.customLate).toBe('kept');
+    expect(secondStored.metadata?.reviewDecision).toMatchObject({ scope: 'direct' });
+  });
+
+  it('promotes adaptive tasks to ready only when the full gate is clear and guards escalation metadata', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon, {
+      verifyCommands: [{ id: 'v1', name: 'ok', command: 'node -e "process.exit(0)"' }],
+    });
+    const { ws, reviewIds } = setup;
+    const verifyUrl = (id: string) => `${daemon.url}${API_ROUTES.taskVerify(ws.id, id)}`;
+    const mergeReadyAlerts = (id: string) =>
+      daemon.store.listAlerts(ws.id).filter((a) => a.taskId === id && a.kind === 'merge_ready');
+
+    const reviewTask = await taskWithCommit(setup, 'Review promotion', 'r1.txt', '1\n');
+    expect((await decide(setup, reviewTask.task.id, {
+      scope: 'single',
+      verification: 'required',
+      rationale: 'Review plus verify',
+    })).status).toBe(200);
+    expect((await approve(setup, reviewTask.task.id, reviewIds[0], reviewTask.headSha)).status).toBe(200);
+    let stored = daemon.store.getTask(reviewTask.task.id)!;
+    expect(stored.status).toBe('review');
+    expect(stored.reviewedSha ?? null).toBeNull();
+    expect(mergeReadyAlerts(reviewTask.task.id)).toHaveLength(0);
+    const verified = await post<VerifyTaskResponse>(verifyUrl(reviewTask.task.id));
+    expect(verified.status).toBe(200);
+    expect(verified.json.result.passed).toBe(true);
+    stored = daemon.store.getTask(reviewTask.task.id)!;
+    expect(stored.status).toBe('ready');
+    expect(stored.reviewedSha).toBe(reviewTask.headSha);
+    expect(mergeReadyAlerts(reviewTask.task.id)).toHaveLength(1);
+
+    const directTask = await taskWithCommit(setup, 'Direct verify promotion', 'r2.txt', '2\n');
+    expect((await decide(setup, directTask.task.id, {
+      scope: 'direct',
+      verification: 'required',
+      rationale: 'Direct plus verify',
+    })).status).toBe(200);
+    expect(daemon.store.getTask(directTask.task.id)!.status).not.toBe('ready');
+    expect((await post<VerifyTaskResponse>(verifyUrl(directTask.task.id))).status).toBe(200);
+    stored = daemon.store.getTask(directTask.task.id)!;
+    expect(stored.status).toBe('ready');
+    expect(stored.reviewedSha ?? null).toBeNull();
+    expect(mergeReadyAlerts(directTask.task.id)).toHaveLength(1);
+
+    const escalated = await taskWithCommit(setup, 'Escalation guard', 'r3.txt', '3\n');
+    expect((await decide(setup, escalated.task.id, {
+      scope: 'single',
+      verification: 'required',
+      rationale: 'Escalation guard',
+    })).status).toBe(200);
+    daemon.store.updateTask(
+      ws.id,
+      escalated.task.id,
+      {
+        metadata: {
+          ...daemon.store.getTask(escalated.task.id)!.metadata,
+          escalatedToAdvisor: true,
+          needsHumanReview: true,
+          reviewCapExceeded: true,
+        },
+      },
+      'user',
+    );
+    expect((await approve(setup, escalated.task.id, reviewIds[0], escalated.headSha)).status).toBe(200);
+    stored = daemon.store.getTask(escalated.task.id)!;
+    expect(stored.status).not.toBe('ready');
+    expect(stored.metadata?.escalatedToAdvisor).toBe(true);
+    expect(stored.metadata?.needsHumanReview).toBe(true);
+    expect(stored.metadata?.reviewCapExceeded).toBe(true);
+    expect(mergeReadyAlerts(escalated.task.id)).toHaveLength(0);
+    expect((await post<VerifyTaskResponse>(verifyUrl(escalated.task.id))).status).toBe(200);
+    stored = daemon.store.getTask(escalated.task.id)!;
+    expect(stored.status).not.toBe('ready');
+    expect(stored.metadata?.needsHumanReview).toBe(true);
+    const currentWs = daemon.store.getWorkspace(ws.id)!;
+    await (daemon.orchestrator as unknown as {
+      applyApprovalHandoff: (workspace: WorkspaceConfig, taskId: string, pane?: unknown) => Promise<unknown>;
+    }).applyApprovalHandoff(
+      currentWs,
+      escalated.task.id,
+      currentWs.panes.find((pane) => pane.id === reviewIds[0]),
+    );
+    stored = daemon.store.getTask(escalated.task.id)!;
+    expect(stored.status).not.toBe('ready');
+    expect(stored.metadata?.escalatedToAdvisor).toBe(true);
+    expect(stored.metadata?.needsHumanReview).toBe(true);
+    expect(stored.metadata?.reviewCapExceeded).toBe(true);
+    const reconciliation = await daemon.orchestrator.reconcileWorkspaceWorkflow(ws.id, { reason: 'manual' });
+    expect(reconciliation.promotedTaskIds).not.toContain(escalated.task.id);
+    stored = daemon.store.getTask(escalated.task.id)!;
+    expect(stored.metadata?.needsHumanReview).toBe(true);
+
+    const reconcileTask = await taskWithCommit(setup, 'Reconcile promotion', 'r4.txt', '4\n');
+    expect((await decide(setup, reconcileTask.task.id, {
+      scope: 'single',
+      verification: 'required',
+      rationale: 'Reconcile',
+    })).status).toBe(200);
+    expect((await approve(setup, reconcileTask.task.id, reviewIds[0], reconcileTask.headSha)).status).toBe(200);
+    await daemon.gitManager.verifyTask(
+      daemon.store.getWorkspace(ws.id)!,
+      daemon.store.getTask(reconcileTask.task.id)!,
+    );
+    expect(daemon.store.getTask(reconcileTask.task.id)!.status).toBe('review');
+    const reconciled = await daemon.orchestrator.reconcileWorkspaceWorkflow(ws.id, { reason: 'manual' });
+    expect(reconciled.promotedTaskIds).toContain(reconcileTask.task.id);
+    stored = daemon.store.getTask(reconcileTask.task.id)!;
+    expect(stored.status).toBe('ready');
+    expect(mergeReadyAlerts(reconcileTask.task.id)).toHaveLength(1);
+
+    const handoffTask = await taskWithCommit(setup, 'Handoff promotion', 'r5.txt', '5\n');
+    expect((await decide(setup, handoffTask.task.id, {
+      scope: 'single',
+      verification: 'required',
+      rationale: 'Handoff',
+    })).status).toBe(200);
+    expect((await approve(setup, handoffTask.task.id, reviewIds[0], handoffTask.headSha)).status).toBe(200);
+    await daemon.gitManager.verifyTask(
+      daemon.store.getWorkspace(ws.id)!,
+      daemon.store.getTask(handoffTask.task.id)!,
+    );
+    const latestWs = daemon.store.getWorkspace(ws.id)!;
+    await (daemon.orchestrator as unknown as {
+      applyApprovalHandoff: (workspace: WorkspaceConfig, taskId: string, pane?: unknown) => Promise<unknown>;
+    }).applyApprovalHandoff(
+      latestWs,
+      handoffTask.task.id,
+      latestWs.panes.find((pane) => pane.id === reviewIds[0]),
+    );
+    stored = daemon.store.getTask(handoffTask.task.id)!;
+    expect(stored.status).toBe('ready');
+    expect(mergeReadyAlerts(handoffTask.task.id)).toHaveLength(1);
+  });
+
+  it('clears stale/target-mismatched waiver flags and rejects source branch motion before publish', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon);
+    const { repo, ws } = setup;
+
+    const staleTask = await taskWithCommit(setup, 'Stale waiver', 's1.txt', '1\n');
+    expect((await decide(setup, staleTask.task.id, {
+      scope: 'direct',
+      verification: 'not_required',
+      rationale: 'Direct waiver',
+    })).status).toBe(200);
+    commitIn(repo, staleTask.worktreePath, 's1.txt', '2\n', 'new candidate');
+    let p = await preview(setup, staleTask.task.id);
+    expect(p.mergeBlockers?.map((b) => b.code)).toContain('REVIEW_DECISION_STALE');
+    expect(p.reviewWaived).toBe(false);
+    expect(p.reviewSatisfied).toBe(false);
+    expect(p.verificationWaived).toBe(false);
+    expect(p.verificationSatisfied).toBe(false);
+
+    const targetTask = await taskWithCommit(setup, 'Target waiver', 's2.txt', '2\n');
+    expect((await decide(setup, targetTask.task.id, {
+      scope: 'direct',
+      verification: 'not_required',
+      rationale: 'Direct waiver before target move',
+    })).status).toBe(200);
+    commitIn(repo, repo, 'main-extra.txt', 'target move\n', 'move target');
+    p = await preview(setup, targetTask.task.id);
+    expect(p.mergeBlockers?.map((b) => b.code)).toContain('TARGET_CHANGED');
+    expect(p.reviewWaived).toBe(false);
+    expect(p.reviewSatisfied).toBe(false);
+    expect(p.verificationWaived).toBe(false);
+    expect(p.verificationSatisfied).toBe(false);
+
+    const raceTask = await taskWithCommit(setup, 'Source race', 's3.txt', '3\n');
+    expect((await decide(setup, raceTask.task.id, {
+      scope: 'direct',
+      verification: 'not_required',
+      rationale: 'Source branch race',
+    })).status).toBe(200);
+    const mainBefore = git(repo, ['rev-parse', 'main']);
+    const originalBuildMerge = daemon.gitManager.buildMerge.bind(daemon.gitManager);
+    daemon.gitManager.buildMerge = async (...args) => {
+      const merged = await originalBuildMerge(...args);
+      commitIn(repo, raceTask.worktreePath, 's3.txt', '4\n', 'source moved during merge');
+      return merged;
+    };
+    const raced = await merge(setup, raceTask.task.id, raceTask.headSha);
+    expect(raced.status).toBe(409);
+    expect(raced.json.error?.code).toBe('SOURCE_BRANCH_CHANGED');
+    expect(git(repo, ['rev-parse', 'main'])).toBe(mainBefore);
+  });
+
+  it('reports adaptive empty verification as not passed without verify_passed and keeps fixed-mode contract', async () => {
+    const daemon = await startDaemon();
+    const adaptive = setupWorkspace(daemon);
+    const { ws } = adaptive;
+    const { task, headSha } = await taskWithCommit(adaptive, 'Adaptive empty verify', 'e1.txt', '1\n');
+    const verified = await post<VerifyTaskResponse>(
+      `${daemon.url}${API_ROUTES.taskVerify(ws.id, task.id)}`,
+    );
+    expect(verified.status).toBe(200);
+    expect(verified.json.result.passed).toBe(false);
+    expect(verified.json.result.steps).toEqual([]);
+    const stored = daemon.store.getTask(task.id)!;
+    expect(stored.lastVerifyResult?.passed).toBe(false);
+    expect(stored.lastVerifyResult?.steps).toEqual([]);
+    expect(stored.verifiedSha ?? null).toBeNull();
+    expect(daemon.store.listTaskEvents(task.id).some((event) => event.type === 'verify_passed')).toBe(false);
+
+    const decision = await decide(adaptive, task.id, {
+      scope: 'direct',
+      verification: 'not_required',
+      rationale: 'No workspace checks configured; explicit waiver.',
+    });
+    expect(decision.status).toBe(200);
+    const p = await preview(adaptive, task.id);
+    expect(p.mergeBlockers?.map((b) => b.code)).not.toContain('VERIFICATION_FAILED');
+    expect(p.canMerge).toBe(true);
+    expect((await merge(adaptive, task.id, headSha)).status).toBe(200);
+
+    const fixed = setupWorkspace(daemon, { reviewMode: 'single' });
+    const fixedTask = await taskWithCommit(fixed, 'Fixed empty verify', 'e2.txt', '2\n');
+    const fixedVerified = await post<VerifyTaskResponse>(
+      `${daemon.url}${API_ROUTES.taskVerify(fixed.ws.id, fixedTask.task.id)}`,
+    );
+    expect(fixedVerified.status).toBe(200);
+    expect(fixedVerified.json.result.passed).toBe(true);
+    expect(fixedVerified.json.result.steps).toEqual([]);
+    expect(daemon.store.listTaskEvents(fixedTask.task.id).some((event) => event.type === 'verify_passed')).toBe(true);
+  });
 });

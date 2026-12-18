@@ -1,5 +1,22 @@
 import type { Task, TaskReviewDecision } from './types/domain.js';
 
+export const PROTECTED_TASK_METADATA_KEYS = [
+  'reviewDecision',
+  'escalatedToAdvisor',
+  'needsHumanReview',
+  'reviewCapExceeded',
+] as const;
+
+export const INTERNAL_TASK_UPDATE_FIELDS = [
+  'verifiedSha',
+  'reviewedSha',
+  'mergedSha',
+  'lastVerifyResult',
+  'lastReviewVerdict',
+  'reviewVerdicts',
+  'reviewRound',
+] as const;
+
 export function normalizeFullGitSha(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim().toLowerCase();
