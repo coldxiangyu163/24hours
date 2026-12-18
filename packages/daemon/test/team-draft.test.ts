@@ -1400,5 +1400,26 @@ describe('AI team draft generation and atomic apply', () => {
     ).json.draft;
     expect(roundsOnly.review.reviewMode).toBe('single');
     expect(roundsOnly.review.maxReviewRounds).toBe(4);
+
+    const unrelatedRoundNumber = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: workspace.id,
+        brief: '只用 Codex 做评审。项目还有 3 轮用户访谈。',
+      })
+    ).json.draft;
+    expect(unrelatedRoundNumber.review.reviewMode).toBe('single');
+    expect(unrelatedRoundNumber.review.maxReviewRounds).toBe(2);
+    expect(
+      unrelatedRoundNumber.team.panes.find((pane) => pane.existingPaneId === reviewPane.id)?.adapterId,
+    ).toBe('codex');
+
+    const chineseUpperLimit = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: workspace.id,
+        brief: '把评审上限改成四轮。',
+      })
+    ).json.draft;
+    expect(chineseUpperLimit.review.reviewMode).toBe('single');
+    expect(chineseUpperLimit.review.maxReviewRounds).toBe(4);
   });
 });

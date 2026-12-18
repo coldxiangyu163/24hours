@@ -89,7 +89,7 @@ function briefRequestsReviewModeChange(brief: string): boolean {
 }
 
 function briefRequestsReviewRoundsChange(brief: string): boolean {
-  return /评审轮次|最大评审轮次|review\s+rounds?|max(?:imum)?\s+review\s+rounds?|\d+\s*(?:轮|rounds?)/i.test(
+  return /评审(?:轮次|轮数|上限|最大轮次|最多轮次)|评审[^\n。.;]{0,12}(?:轮次|轮数|上限|最多|最大)|评审[^\n。.;]{0,12}(?:改为|改成|设为|调整到|调到)\s*[0-9一二三四五六七八九十两]+\s*轮|review\s+(?:rounds?|limit|cap|max(?:imum)?)|max(?:imum)?\s+(?:review\s+)?rounds?|(?:change|set|update|switch)\s+(?:the\s+)?review\s+(?:rounds?|limit|cap)/i.test(
     brief,
   );
 }
