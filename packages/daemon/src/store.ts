@@ -85,6 +85,17 @@ export interface TeamDraftApplyRecord {
   createdAt: string;
 }
 
+export interface TeamDraftApplyStoreResult {
+  applied: boolean;
+  alreadyApplied: boolean;
+  workspace: WorkspaceConfig;
+  record: TeamDraftApplyRecord;
+  previousWorkspace?: WorkspaceConfig;
+  updatedPanes: PaneConfig[];
+  createdPanes: PaneConfig[];
+  deletedPaneIds: string[];
+}
+
 export class DaemonStore {
   private readonly database: DaemonDatabase;
   private readonly stmtCache = new Map<string, StatementSync>();
@@ -188,7 +199,7 @@ export class DaemonStore {
 
   private flushDeferredRepoSyncs(): void {
     if (this.deferredRepoSyncs.size === 0) return;
-    const pending = this.deferredRepoSyncs;
+    const pending = [...this.deferredRepoSyncs.entries()];
     this.deferredRepoSyncs.clear();
     for (const [workspaceId, options] of pending) {
       const workspace = this.getWorkspace(workspaceId);
@@ -471,11 +482,60 @@ export class DaemonStore {
     );
   }
 
+  private assertTeamDraftApplyReplay(
+    prior: TeamDraftApplyRecord,
+    record: TeamDraftApplyRecord,
+  ): void {
+    if (
+      prior.draftId !== record.draftId ||
+      prior.mode !== record.mode ||
+      prior.repoPath !== record.repoPath ||
+      (record.mode === 'update' && prior.workspaceId !== record.workspaceId)
+    ) {
+      throw new DaemonHttpError(
+        409,
+        'TEAM_DRAFT_APPLY_CONFLICT',
+        'This applyId was already used for a different team draft request.',
+        { reason: 'apply-id-conflict' },
+      );
+    }
+  }
+
   applyTeamDraftCreateAtomic(
     req: CreateWorkspaceRequest,
     record: TeamDraftApplyRecord,
-  ): WorkspaceConfig {
+  ): TeamDraftApplyStoreResult {
     return this.runInTransaction(() => {
+      const prior = this.getTeamDraftApplyRecord(record.applyId);
+      if (prior) {
+        this.assertTeamDraftApplyReplay(prior, record);
+        const workspace = prior.workspaceId ? this.getWorkspace(prior.workspaceId) : undefined;
+        if (!workspace) {
+          throw new DaemonHttpError(
+            409,
+            'TEAM_DRAFT_STALE',
+            'The workspace created by this apply request no longer exists.',
+            { reason: 'workspace-missing' },
+          );
+        }
+        return {
+          applied: false,
+          alreadyApplied: true,
+          workspace,
+          record: prior,
+          updatedPanes: [],
+          createdPanes: [],
+          deletedPaneIds: [],
+        };
+      }
+      if (this.isTeamDraftConsumed(record.draftId)) {
+        throw new DaemonHttpError(
+          409,
+          'TEAM_DRAFT_STALE',
+          'This team draft was already applied. Generate a new draft before applying again.',
+          { reason: 'already-applied' },
+        );
+      }
       const workspace = workspacesPanes.createWorkspace(this.ctx, req);
       const now = new Date().toISOString();
       const storedRecord: TeamDraftApplyRecord = {
@@ -493,7 +553,15 @@ export class DaemonStore {
         now,
       );
       metaUpsert.run(`team-draft-consumed:${storedRecord.draftId}`, storedRecord.applyId, now);
-      return workspace;
+      return {
+        applied: true,
+        alreadyApplied: false,
+        workspace,
+        record: storedRecord,
+        updatedPanes: [],
+        createdPanes: [],
+        deletedPaneIds: [],
+      };
     });
   }
 
@@ -502,14 +570,38 @@ export class DaemonStore {
     plan: TeamDraftUpdatePlan,
     record: TeamDraftApplyRecord,
     expectedUpdatedAt: string,
-  ): {
-    workspace: WorkspaceConfig;
-    previousWorkspace: WorkspaceConfig;
-    updatedPanes: PaneConfig[];
-    createdPanes: PaneConfig[];
-    deletedPaneIds: string[];
-  } {
+  ): TeamDraftApplyStoreResult {
     return this.runInTransaction(() => {
+      const prior = this.getTeamDraftApplyRecord(record.applyId);
+      if (prior) {
+        this.assertTeamDraftApplyReplay(prior, record);
+        const current = this.getWorkspace(prior.workspaceId ?? workspaceId);
+        if (!current) {
+          throw new DaemonHttpError(
+            409,
+            'TEAM_DRAFT_STALE',
+            'The workspace for this apply request no longer exists.',
+            { reason: 'workspace-missing' },
+          );
+        }
+        return {
+          applied: false,
+          alreadyApplied: true,
+          workspace: current,
+          record: prior,
+          updatedPanes: [],
+          createdPanes: [],
+          deletedPaneIds: [],
+        };
+      }
+      if (this.isTeamDraftConsumed(record.draftId)) {
+        throw new DaemonHttpError(
+          409,
+          'TEAM_DRAFT_STALE',
+          'This team draft was already applied. Generate a new draft before applying again.',
+          { reason: 'already-applied' },
+        );
+      }
       const previousWorkspace = this.getWorkspace(workspaceId);
       if (!previousWorkspace) {
         throw new DaemonHttpError(
@@ -606,7 +698,10 @@ export class DaemonStore {
       );
       metaUpsert.run(`team-draft-consumed:${storedRecord.draftId}`, storedRecord.applyId, now);
       return {
+        applied: true,
+        alreadyApplied: false,
         workspace,
+        record: storedRecord,
         previousWorkspace,
         updatedPanes,
         createdPanes,

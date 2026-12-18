@@ -87,6 +87,8 @@ export const TEAM_DRAFT_EN = {
   'teamDraft.paneClientLabel': 'Client',
   'teamDraft.paneModelLabel': 'Model',
   'teamDraft.paneModelPlaceholder': 'CLI default (not verified)',
+  'teamDraft.existingRoleLocked':
+    'Existing role type is locked here to preserve its permissions and approval settings. Edit it in the team editor to change its role and permissions together.',
   'teamDraft.removeRole': 'Remove role',
   'teamDraft.addRole': 'Add role',
   'teamDraft.guidanceProjectLabel': 'Project shared guidance',
@@ -169,6 +171,8 @@ export const TEAM_DRAFT_EN = {
     'Review rounds must be an integer from 1 to 10.',
   'teamDraft.applyError.readonlyClientRequired':
     'Role "{detail}" is read-only, but the selected client has no read-only launch mode. Choose a compatible client.',
+  'teamDraft.applyError.existingRoleConversionNotAllowed':
+    'Existing role "{detail}" cannot change its role type through a draft because that could leave write or auto-approve permissions attached to a read-only role. Change it explicitly in the team editor.',
   'teamDraft.applyError.stale':
     'This draft is stale (workspace, repository, or connection changed). Generate a new draft before applying.',
   'teamDraft.applyError.applyConflict':

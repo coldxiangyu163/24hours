@@ -657,7 +657,7 @@ describe('TeamDraftModal', () => {
     await act(async () => {
       root.render(createElement(TeamDraftModal));
     });
-    await setValue(get('team-draft-repo-input'), '/tmp/draft-repo');
+    await setValue(get('team-draft-repo-input'), '/tmp/draft-repo/');
     await setValue(get('team-draft-brief-input'), draft.brief);
     await act(async () => {
       get('team-draft-generate').click();
@@ -665,7 +665,7 @@ describe('TeamDraftModal', () => {
       await Promise.resolve();
     });
 
-    expect(generate).toHaveBeenCalledWith({ repoPath: '/tmp/draft-repo', brief: draft.brief });
+    expect(generate).toHaveBeenCalledWith({ repoPath: '/tmp/draft-repo/', brief: draft.brief });
     expect(query('team-draft-gap-repo-config-untrusted')).toBeTruthy();
     expect(query('team-draft-gap-model-not-selected')).toBeTruthy();
     expect(get('team-draft-generator').textContent).toContain('Claude Code');
@@ -823,6 +823,8 @@ describe('TeamDraftModal', () => {
     expect(get<HTMLInputElement>('team-draft-select-verify').checked).toBe(true);
     expect(get<HTMLInputElement>('team-draft-select-team').checked).toBe(false);
     expect(get<HTMLInputElement>('team-draft-select-guidance').checked).toBe(false);
+    expect(get<HTMLSelectElement>('team-draft-pane-role-pane-dev').disabled).toBe(true);
+    expect(get<HTMLSelectElement>('team-draft-pane-role-pane-review').disabled).toBe(true);
 
     await act(async () => {
       get('team-draft-apply').click();

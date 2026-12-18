@@ -131,6 +131,8 @@ function applyErrorKey(code: string): TranslationKey {
       return 'teamDraft.applyError.invalidReviewRounds';
     case 'readonlyClientRequired':
       return 'teamDraft.applyError.readonlyClientRequired';
+    case 'existingRoleConversionNotAllowed':
+      return 'teamDraft.applyError.existingRoleConversionNotAllowed';
     default:
       return 'teamDraft.applyError.generic';
   }
@@ -240,6 +242,7 @@ function TeamDraftModalInner({
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
   const [draft, setDraft] = useState<TeamDraft | null>(null);
+  const [generatedRepoInput, setGeneratedRepoInput] = useState<string | null>(null);
   const [selection, setSelection] = useState<TeamDraftSelection>({
     team: false,
     guidance: false,
@@ -252,6 +255,8 @@ function TeamDraftModalInner({
   const [applyError, setApplyError] = useState<string | null>(null);
   const [draftStale, setDraftStale] = useState(false);
   const activeRef = useRef(true);
+  const repoTextRef = useRef(repoPath);
+  repoTextRef.current = repoPath;
   const generateSeqRef = useRef(0);
   const newPaneSeqRef = useRef(1);
   const newVerifySeqRef = useRef(1);
@@ -270,6 +275,7 @@ function TeamDraftModalInner({
   };
   const clearGeneratedDraft = () => {
     setDraft(null);
+    setGeneratedRepoInput(null);
     setSelection({ team: false, guidance: false, git: false, verify: false, review: false, merge: false });
     setApplyError(null);
     setDraftStale(false);
@@ -351,7 +357,11 @@ function TeamDraftModalInner({
       if (mode === 'update' && currentWorkspace?.id !== requestWorkspaceId) {
         return;
       }
+      if (mode === 'create' && repoTextRef.current.trim() !== trimmedRepo) {
+        return;
+      }
       clearGeneratedDraft();
+      setGeneratedRepoInput(mode === 'create' ? trimmedRepo : null);
       setDraft(response.draft);
       setSelection(defaultTeamDraftSelection(response.draft, mode === 'update' ? currentWorkspace : null));
     } catch (error) {
@@ -525,7 +535,7 @@ function TeamDraftModalInner({
         setApplyError(t('teamDraft.applyError.stale'));
         return;
       }
-    } else if (repoPath.trim() !== draft.repoPath) {
+    } else if (repoPath.trim() !== (generatedRepoInput ?? draft.repoPath)) {
       setDraftStale(true);
       setApplyError(t('teamDraft.applyError.stale'));
       return;
@@ -876,6 +886,12 @@ function TeamDraftModalInner({
                       aria-label={t('teamDraft.roleLabel')}
                       data-testid={`team-draft-pane-role-${pane.key}`}
                       value={pane.role}
+                      disabled={Boolean(pane.existingPaneId)}
+                      title={
+                        pane.existingPaneId
+                          ? t('teamDraft.existingRoleLocked')
+                          : undefined
+                      }
                       onChange={(event) =>
                         updatePaneDraft(pane.key, { role: event.target.value as PaneRole })
                       }

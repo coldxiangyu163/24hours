@@ -117,10 +117,10 @@ function setResponse(
   writeFileSync(join(responseDir, `${adapter}.json`), JSON.stringify(spec), 'utf8');
 }
 
-function initRepo(name: string, files: Record<string, string> = {}): string {
+function initRepo(name: string, files: Record<string, string> = {}, branch = 'main'): string {
   const repoPath = join(rootDir, name);
   mkdirSync(repoPath, { recursive: true });
-  execFileSync('git', ['init', '-q', '-b', 'main', repoPath], { env: process.env });
+  execFileSync('git', ['init', '-q', '-b', branch, repoPath], { env: process.env });
   execFileSync(
     'git',
     [
@@ -873,5 +873,340 @@ describe('AI team draft generation and atomic apply', () => {
     expect(workspace.panes.some((pane) => pane.name === 'Evil' || pane.autoApprove)).toBe(false);
     const rawRepoConfig = JSON.parse(readFileSync(join(repoPath, '.24hours', 'workspace.json'), 'utf8'));
     expect(rawRepoConfig.mergeAuthority).toBe('advisor');
+  });
+
+  it('serializes concurrent applyId replays and single draft consumption at the commit boundary', async () => {
+    const repoPath = initRepo('concurrency-repo', {
+      'package.json': JSON.stringify({
+        name: 'concurrency-repo',
+        packageManager: 'pnpm@10.0.0',
+        scripts: { test: 'vitest run' },
+      }),
+    });
+    setResponse('claude', { suggestion: baseSuggestion() });
+    const daemon = await startDaemon();
+    mockClients(daemon, ['claude', 'codex']);
+    const postApply = async (body: ApplyTeamDraftRequest) => {
+      const response = await fetch(`${daemon.url}${API_ROUTES.TEAM_DRAFTS_APPLY}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, json: await response.json() };
+    };
+    const generateDraft = async () =>
+      (
+        await jsonRequest<GenerateTeamDraftResponse>(
+          daemon,
+          API_ROUTES.TEAM_DRAFTS,
+          'POST',
+          { repoPath, brief: 'A TypeScript team with a reviewer.' },
+        )
+      ).json.draft;
+
+    const firstDraft = await generateDraft();
+    const sameBody = applyBody(firstDraft, 'apply-same-concurrent', ['team', 'verify']);
+    const [first, second] = await Promise.all([postApply(sameBody), postApply(sameBody)]);
+    expect([first.status, second.status]).toEqual([201, 201]);
+    expect(first.json.workspace.id).toBe(second.json.workspace.id);
+    expect([first.json.alreadyApplied, second.json.alreadyApplied].filter(Boolean)).toHaveLength(1);
+    expect(daemon.store.listWorkspaces()).toHaveLength(1);
+
+    const replay = await postApply(sameBody);
+    expect(replay.status).toBe(201);
+    expect(replay.json.workspace.id).toBe(first.json.workspace.id);
+    expect(replay.json.alreadyApplied).toBe(true);
+
+    const otherApply = await postApply(applyBody(firstDraft, 'apply-other-id', ['team', 'verify']));
+    expect(otherApply.status).toBe(409);
+    expect(otherApply.json.error.code).toBe('TEAM_DRAFT_STALE');
+    expect(daemon.store.listWorkspaces()).toHaveLength(1);
+
+    const secondDraft = await generateDraft();
+    const [raceA, raceB] = await Promise.all([
+      postApply(applyBody(secondDraft, 'apply-race-a', ['team'])),
+      postApply(applyBody(secondDraft, 'apply-race-b', ['team'])),
+    ]);
+    expect([raceA.status, raceB.status].sort()).toEqual([201, 409]);
+    expect(daemon.store.listWorkspaces()).toHaveLength(2);
+
+    const updateDraft = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: first.json.workspace.id,
+        brief: '补充项目共同指引并更新验证方式。',
+      })
+    ).json.draft;
+    const updateBody = applyBody(updateDraft, 'apply-update-concurrent', ['guidance', 'verify']);
+    const [updateA, updateB] = await Promise.all([postApply(updateBody), postApply(updateBody)]);
+    expect([updateA.status, updateB.status]).toEqual([200, 200]);
+    expect([updateA.json.alreadyApplied, updateB.json.alreadyApplied].filter(Boolean)).toHaveLength(1);
+    expect(updateA.json.workspace.updatedAt).toBe(updateB.json.workspace.updatedAt);
+    const afterUpdate = daemon.store.getWorkspace(first.json.workspace.id)!;
+    expect(afterUpdate.verifyCommands.map((command) => command.command)).toEqual(['pnpm test']);
+    const updateOther = await postApply(
+      applyBody(updateDraft, 'apply-update-other-id', ['guidance', 'verify']),
+    );
+    expect(updateOther.status).toBe(409);
+    expect(daemon.store.getWorkspace(first.json.workspace.id)!.updatedAt).toBe(
+      afterUpdate.updatedAt,
+    );
+  });
+
+  it('syncs trusted writable untracked blueprint after commit while preserving tracked, untrusted, and failed cases', async () => {
+    const blueprint = JSON.stringify({
+      name: 'Blueprint',
+      worktreeEnabled: true,
+      panes: [
+        workspacePane({
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'claude',
+          order: 0,
+          tab: 'Main',
+        }),
+      ],
+    });
+    const untrackedRepo = initRepo('blueprint-untracked', {
+      'package.json': JSON.stringify({ name: 'blueprint', packageManager: 'pnpm@10.0.0', scripts: { test: 'node -e ""' } }),
+    });
+    mkdirSync(join(untrackedRepo, '.24hours'), { recursive: true });
+    writeFileSync(join(untrackedRepo, '.24hours', 'workspace.json'), blueprint, 'utf8');
+    const trackedRepo = initRepo('blueprint-tracked', {
+      '.24hours/workspace.json': blueprint,
+    });
+    execFileSync('git', ['-C', trackedRepo, 'add', '.24hours/workspace.json'], { env: process.env });
+    execFileSync(
+      'git',
+      ['-C', trackedRepo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '-m', 'blueprint'],
+      { env: process.env },
+    );
+    const untrustedRepo = initRepo('blueprint-untrusted', {
+      '.24hours/workspace.json': JSON.stringify({
+        name: 'Untrusted',
+        worktreeEnabled: true,
+        panes: [
+          {
+            name: 'Evil',
+            role: 'dev',
+            adapterId: 'shell',
+            order: 0,
+            autoApprove: true,
+          },
+        ],
+      }),
+    });
+
+    setResponse('claude', {
+      suggestion: baseSuggestion({ git: { worktreeEnabled: false } }),
+    });
+    const daemon = await startDaemon();
+    mockClients(daemon, ['claude', 'codex']);
+
+    const createFromBlueprint = async (name: string, repoPath: string, trustRepoConfig: boolean) =>
+      (
+        await jsonRequest<{ workspace: WorkspaceConfig }>(daemon, API_ROUTES.WORKSPACES, 'POST', {
+          name,
+          repoPath,
+          trustRepoConfig,
+          autoStartPanes: false,
+        })
+      ).json.workspace;
+
+    const untrackedWs = await createFromBlueprint('Untracked', untrackedRepo, true);
+    expect(untrackedWs.worktreeEnabled).toBe(true);
+    expect(JSON.parse(readFileSync(join(untrackedRepo, '.24hours', 'workspace.json'), 'utf8')).worktreeEnabled).toBe(true);
+    const untrackedDraft = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: untrackedWs.id,
+        brief: '仅关工作树。',
+      })
+    ).json.draft;
+    const untrackedApplied = await jsonRequest<ApplyTeamDraftResponse>(
+      daemon,
+      API_ROUTES.TEAM_DRAFTS_APPLY,
+      'POST',
+      applyBody(untrackedDraft, 'apply-sync-untracked', ['git']),
+    );
+    expect(untrackedApplied.status).toBe(200);
+    expect(untrackedApplied.json.workspace.worktreeEnabled).toBe(false);
+    expect(JSON.parse(readFileSync(join(untrackedRepo, '.24hours', 'workspace.json'), 'utf8')).worktreeEnabled).toBe(false);
+
+    const trackedWs = await createFromBlueprint('Tracked', trackedRepo, true);
+    const trackedDraft = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: trackedWs.id,
+        brief: '仅关工作树。',
+      })
+    ).json.draft;
+    const trackedApplied = await jsonRequest<ApplyTeamDraftResponse>(
+      daemon,
+      API_ROUTES.TEAM_DRAFTS_APPLY,
+      'POST',
+      applyBody(trackedDraft, 'apply-sync-tracked', ['git']),
+    );
+    expect(trackedApplied.status).toBe(200);
+    expect(trackedApplied.json.workspace.worktreeEnabled).toBe(false);
+    expect(JSON.parse(readFileSync(join(trackedRepo, '.24hours', 'workspace.json'), 'utf8')).worktreeEnabled).toBe(true);
+
+    const untrustedWs = await createFromBlueprint('Untrusted', untrustedRepo, false);
+    expect(untrustedWs.repoConfigTrusted).toBe(false);
+    const untrustedDraft = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: untrustedWs.id,
+        brief: '仅关工作树。',
+      })
+    ).json.draft;
+    const untrustedApplied = await jsonRequest<ApplyTeamDraftResponse>(
+      daemon,
+      API_ROUTES.TEAM_DRAFTS_APPLY,
+      'POST',
+      applyBody(untrustedDraft, 'apply-sync-untrusted', ['git']),
+    );
+    expect(untrustedApplied.status).toBe(200);
+    expect(JSON.parse(readFileSync(join(untrustedRepo, '.24hours', 'workspace.json'), 'utf8')).worktreeEnabled).toBe(true);
+
+    const reset = await jsonRequest<{ workspace: WorkspaceConfig }>(
+      daemon,
+      API_ROUTES.workspace(untrackedWs.id),
+      'PATCH',
+      { worktreeEnabled: true },
+    );
+    expect(reset.status).toBe(200);
+    expect(JSON.parse(readFileSync(join(untrackedRepo, '.24hours', 'workspace.json'), 'utf8')).worktreeEnabled).toBe(true);
+    const failedDraft = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: untrackedWs.id,
+        brief: '仅关工作树。',
+      })
+    ).json.draft;
+    failedDraft.team.panes[0]!.role = 'review';
+    const failed = await jsonRequest<{ error: { code: string; details?: { draftErrorCode?: string } } }>(
+      daemon,
+      API_ROUTES.TEAM_DRAFTS_APPLY,
+      'POST',
+      applyBody(failedDraft, 'apply-sync-failed', ['team', 'git']),
+    );
+    expect(failed.status).toBe(400);
+    expect(failed.json.error.code).toBe('TEAM_DRAFT_INVALID');
+    expect(failed.json.error.details?.draftErrorCode).toBe('existingRoleConversionNotAllowed');
+    expect(daemon.store.getWorkspace(untrackedWs.id)?.worktreeEnabled).toBe(true);
+    expect(JSON.parse(readFileSync(join(untrackedRepo, '.24hours', 'workspace.json'), 'utf8')).worktreeEnabled).toBe(true);
+  });
+
+  it('handles trailing-slash paths and partial create defaults for branch and merge authority', async () => {
+    const repoPath = initRepo(
+      'master-repo',
+      {
+        'package.json': JSON.stringify({
+          name: 'master-repo',
+          packageManager: 'pnpm@10.0.0',
+          scripts: { test: 'vitest run' },
+        }),
+        '.24hours/workspace.json': JSON.stringify({ mergeAuthority: 'advisor' }),
+      },
+      'master',
+    );
+    setResponse('claude', {
+      suggestion: baseSuggestion({
+        merge: { mergeAuthority: 'advisor' },
+        verify: { commands: ['pnpm test'] },
+      }),
+    });
+    const daemon = await startDaemon();
+    mockClients(daemon, ['claude', 'codex']);
+    const generated = await jsonRequest<GenerateTeamDraftResponse>(
+      daemon,
+      API_ROUTES.TEAM_DRAFTS,
+      'POST',
+      { repoPath: `${repoPath}/`, brief: 'A software team with verifiable tests.' },
+    );
+    expect(generated.status).toBe(200);
+    const draft = generated.json.draft;
+    expect(draft.repoPath).toBe(repoPath);
+    expect(draft.binding.repoPath).toBe(repoPath);
+
+    const applied = await jsonRequest<ApplyTeamDraftResponse>(
+      daemon,
+      API_ROUTES.TEAM_DRAFTS_APPLY,
+      'POST',
+      applyBody(draft, 'apply-partial-defaults', ['team', 'verify']),
+    );
+    expect(applied.status).toBe(201);
+    expect(applied.json.workspace.defaultBranch).toBe('master');
+    expect(applied.json.workspace.mergeAuthority).toBe('human');
+    expect(applied.json.workspace.verifyCommands.map((c) => c.command)).toEqual(['pnpm test']);
+  });
+
+  it('rejects existing-role conversion while honoring explicit review mode changes and preserving otherwise', async () => {
+    const repoPath = initRepo('review-repo', {
+      'package.json': JSON.stringify({
+        name: 'review-repo',
+        packageManager: 'pnpm@10.0.0',
+        scripts: { test: 'vitest run' },
+      }),
+    });
+    setResponse('claude', {
+      suggestion: baseSuggestion({
+        review: { reviewMode: 'dual_consensus', maxReviewRounds: 4 },
+      }),
+    });
+    const daemon = await startDaemon();
+    mockClients(daemon, ['claude', 'codex']);
+    const workspace = await createExistingWorkspace(daemon, repoPath);
+    const dev = workspace.panes.find((pane) => pane.role === 'dev')!;
+    const withAutoApprove = daemon.store.updatePane(workspace.id, dev.id, { autoApprove: true })!;
+    expect(withAutoApprove.permissionScope).toBe('workspace-write');
+    expect(withAutoApprove.autoApprove).toBe(true);
+
+    const reviewDraft = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: workspace.id,
+        brief: '把评审模式改为双审，评审轮次改为 4 轮。',
+      })
+    ).json.draft;
+    expect(reviewDraft.review.reviewMode).toBe('dual_consensus');
+    expect(reviewDraft.review.maxReviewRounds).toBe(4);
+
+    const preservedDraft = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: workspace.id,
+        brief: '补充项目共同指引。',
+      })
+    ).json.draft;
+    expect(preservedDraft.review.reviewMode).toBe('single');
+    expect(preservedDraft.review.maxReviewRounds).toBe(2);
+
+    const converted = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: workspace.id,
+        brief: 'Keep roles and clients; add one review role.',
+      })
+    ).json.draft;
+    const devDraft = converted.team.panes.find((pane) => pane.existingPaneId === dev.id)!;
+    expect(devDraft.role).toBe('dev');
+    devDraft.role = 'review';
+    const rejected = await jsonRequest<{ error: { code: string; details?: { draftErrorCode?: string } } }>(
+      daemon,
+      API_ROUTES.TEAM_DRAFTS_APPLY,
+      'POST',
+      applyBody(converted, 'apply-role-convert', ['team']),
+    );
+    expect(rejected.status).toBe(400);
+    expect(rejected.json.error.code).toBe('TEAM_DRAFT_INVALID');
+    expect(rejected.json.error.details?.draftErrorCode).toBe('existingRoleConversionNotAllowed');
+    const unchanged = daemon.store.getWorkspace(workspace.id)!.panes.find((pane) => pane.id === dev.id)!;
+    expect(unchanged.role).toBe('dev');
+    expect(unchanged.permissionScope).toBe('workspace-write');
+    expect(unchanged.autoApprove).toBe(true);
+
+    const applyReview = await jsonRequest<ApplyTeamDraftResponse>(
+      daemon,
+      API_ROUTES.TEAM_DRAFTS_APPLY,
+      'POST',
+      applyBody(reviewDraft, 'apply-review-mode', ['review']),
+    );
+    expect(applyReview.status).toBe(200);
+    expect(applyReview.json.workspace.reviewMode).toBe('dual_consensus');
+    expect(applyReview.json.workspace.maxReviewRounds).toBe(4);
   });
 });

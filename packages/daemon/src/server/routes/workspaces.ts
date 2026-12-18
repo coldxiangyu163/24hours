@@ -29,6 +29,7 @@ import {
 import { buildWorkspaceDigest } from '../../digest.js';
 import { generateTeamDraft } from '../../teamDraft.js';
 import { DaemonHttpError } from '../../errors.js';
+import type { TeamDraftApplyRecord } from '../../store.js';
 import {
   listWorkspaceFiles,
   readWorkspaceFileContent,
@@ -238,12 +239,12 @@ async function handleApplyTeamDraftRoute(
     return true;
   }
   const { applyId, draft, selection } = validated.data;
-  const priorApply = ctx.store.getTeamDraftApplyRecord(applyId);
-  if (priorApply) {
+  const respondPriorApply = (priorApply: TeamDraftApplyRecord): boolean => {
     if (
       priorApply.draftId !== draft.draftId ||
       priorApply.mode !== draft.mode ||
-      priorApply.repoPath !== draft.repoPath
+      priorApply.repoPath !== draft.repoPath ||
+      (priorApply.mode === 'update' && priorApply.workspaceId !== draft.workspaceId)
     ) {
       sendError(
         res,
@@ -269,6 +270,7 @@ async function handleApplyTeamDraftRoute(
       );
       return true;
     }
+    ctx.teamDraftCache.consume(draft.draftId);
     const response: ApplyTeamDraftResponse = {
       workspace,
       appliedSections: priorApply.appliedSections,
@@ -276,7 +278,9 @@ async function handleApplyTeamDraftRoute(
     };
     sendJson(res, priorApply.mode === 'create' ? 201 : 200, response, corsHeaders);
     return true;
-  }
+  };
+  const priorApply = ctx.store.getTeamDraftApplyRecord(applyId);
+  if (priorApply) return respondPriorApply(priorApply);
   if (ctx.store.isTeamDraftConsumed(draft.draftId)) {
     ctx.teamDraftCache.consume(draft.draftId);
     sendError(
@@ -291,6 +295,8 @@ async function handleApplyTeamDraftRoute(
   }
   const pending = ctx.teamDraftCache.lookup(draft.draftId);
   if (!pending) {
+    const latePriorApply = ctx.store.getTeamDraftApplyRecord(applyId);
+    if (latePriorApply) return respondPriorApply(latePriorApply);
     sendError(
       res,
       409,
@@ -371,6 +377,12 @@ async function handleApplyTeamDraftRoute(
       throw error;
     }
     createPayload.autoStartPanes = false;
+    if (!createPayload.defaultBranch?.trim()) {
+      createPayload.defaultBranch = inspection.defaultBranch || 'main';
+    }
+    createPayload.mergeAuthority = selection.merge
+      ? createPayload.mergeAuthority ?? 'human'
+      : 'human';
     if (inspection.repoConfigRevision !== undefined) {
       createPayload.repoConfigRevision = inspection.repoConfigRevision;
     } else {
@@ -388,9 +400,9 @@ async function handleApplyTeamDraftRoute(
       );
       return true;
     }
-    let workspace;
+    let createResult;
     try {
-      workspace = ctx.store.applyTeamDraftCreateAtomic(createPayload, record);
+      createResult = ctx.store.applyTeamDraftCreateAtomic(createPayload, record);
     } catch (error) {
       if (
         error instanceof Error &&
@@ -403,6 +415,17 @@ async function handleApplyTeamDraftRoute(
       }
       throw error;
     }
+    if (!createResult.applied) {
+      ctx.teamDraftCache.consume(draft.draftId);
+      const replay: ApplyTeamDraftResponse = {
+        workspace: createResult.workspace,
+        appliedSections: createResult.record.appliedSections,
+        alreadyApplied: true,
+      };
+      sendJson(res, 201, replay, corsHeaders);
+      return true;
+    }
+    const workspace = createResult.workspace;
     ctx.teamDraftCache.consume(draft.draftId);
     for (const patrol of workspace.patrols) {
       ctx.patrolEngine.syncPatrol(patrol);
@@ -504,8 +527,20 @@ async function handleApplyTeamDraftRoute(
     { ...record, workspaceId },
     expectedUpdatedAt,
   );
+  if (!result.applied) {
+    ctx.teamDraftCache.consume(draft.draftId);
+    const replay: ApplyTeamDraftResponse = {
+      workspace: result.workspace,
+      appliedSections: result.record.appliedSections,
+      alreadyApplied: true,
+    };
+    sendJson(res, 200, replay, corsHeaders);
+    return true;
+  }
   ctx.teamDraftCache.consume(draft.draftId);
-
+  if (!result.previousWorkspace) {
+    throw new Error(`Missing previous workspace snapshot for ${workspaceId}`);
+  }
   const previousById = new Map(result.previousWorkspace.panes.map((pane) => [pane.id, pane]));
   for (const paneId of result.deletedPaneIds) {
     ctx.wsHub.clearPaneSubscriptions(paneId);

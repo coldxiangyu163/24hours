@@ -83,7 +83,7 @@ function briefMentionsVerify(brief: string): boolean {
 }
 
 function briefMentionsReviewMode(brief: string): boolean {
-  return /双审|单审|共识|顾问汇总|评审方式|评审模式|评审轮次|dual|consensus|review\s+mode|advisor\s+synthesi[sz]|single\s+review|review\s+rounds?/i.test(
+  return /双审|单审|共识|顾问汇总|评审方式|评审模式|评审轮次|评审[^\n。.;]{0,12}(?:改为|改成|切换|换成)|dual|consensus|review\s+mode|(?:change|switch)\s+(?:the\s+)?review|advisor\s+synthesi[sz]|single\s+review|review\s+rounds?/i.test(
     brief,
   );
 }
@@ -238,7 +238,9 @@ function suggestedReviewMode(
   updateMode: boolean,
   existingMode: ReviewMode | undefined,
 ): ReviewMode {
-  if (updateMode) return existingMode ?? DEFAULT_REVIEW_MODE;
+  if (updateMode) {
+    return suggestion.review.reviewMode ?? existingMode ?? DEFAULT_REVIEW_MODE;
+  }
   return suggestion.review.reviewMode ?? DEFAULT_REVIEW_MODE;
 }
 
@@ -405,12 +407,11 @@ export async function generateTeamDraft(
       });
     }
     let name = existing.name;
-    let role = existing.role;
+    const role = existing.role;
     let adapterId = existing.adapterId;
     let model = existing.model;
     if (explicitRoleChange && suggestionPane) {
       name = suggestionPane.name.trim() || existing.name;
-      role = suggestionPane.role;
     }
     if (explicitClientChange && suggestionPane?.adapterId) {
       const resolvedClient = normalizeDetectedClient(

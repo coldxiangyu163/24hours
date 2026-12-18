@@ -261,6 +261,13 @@ export function buildTeamDraftUpdatePlan(
       const existing = pane.existingPaneId ? existingById.get(pane.existingPaneId) : undefined;
       if (existing) {
         referencedExisting.add(existing.id);
+        if (pane.role !== existing.role) {
+          throw new TeamDraftApplyError(
+            'existingRoleConversionNotAllowed',
+            `Existing role "${existing.name}" cannot switch from ${existing.role} to ${pane.role} through a team draft. Change its permission explicitly in the team editor instead.`,
+            existing.name,
+          );
+        }
         const permissionScope = existing.permissionScope;
         const adapterId = pane.adapterId!.trim();
         assertReadOnlyCapability(
@@ -271,7 +278,6 @@ export function buildTeamDraftUpdatePlan(
         );
         const patch: UpdatePaneRequest = {};
         if (pane.name.trim() !== existing.name) patch.name = pane.name.trim();
-        if (pane.role !== existing.role) patch.role = pane.role;
         if (adapterId !== existing.adapterId) patch.adapterId = adapterId;
         if ((pane.model ?? '').trim() !== (existing.model ?? '').trim()) {
           patch.model = pane.model?.trim() ? pane.model.trim() : null;

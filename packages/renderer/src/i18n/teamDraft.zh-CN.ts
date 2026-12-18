@@ -89,6 +89,8 @@ export const TEAM_DRAFT_ZH_CN = {
   'teamDraft.paneClientLabel': '客户端',
   'teamDraft.paneModelLabel': '模型',
   'teamDraft.paneModelPlaceholder': 'CLI 默认（未验证）',
+  'teamDraft.existingRoleLocked':
+    '为避免权限与自动批准设置残留，草稿中不能改既有角色的类型；请到团队编辑器同时调整角色与权限。',
   'teamDraft.removeRole': '移除角色',
   'teamDraft.addRole': '添加角色',
   'teamDraft.guidanceProjectLabel': '项目共同指引',
@@ -166,6 +168,8 @@ export const TEAM_DRAFT_ZH_CN = {
   'teamDraft.applyError.invalidReviewRounds': '评审轮次必须是 1 到 10 的整数。',
   'teamDraft.applyError.readonlyClientRequired':
     '角色“{detail}”为只读，但所选客户端没有只读启动模式。请选择兼容客户端。',
+  'teamDraft.applyError.existingRoleConversionNotAllowed':
+    '既有角色“{detail}”不能通过草稿更改角色类型，否则可能把写权限或自动批准设置带到只读角色上；请在团队编辑器中明确修改。',
   'teamDraft.applyError.stale': '草稿已过期（工作区、仓库或连接已变化）。请重新生成草稿后再应用。',
   'teamDraft.applyError.applyConflict':
     '本次应用请求与已有请求冲突。请重新生成草稿或原样重试同一请求。',
