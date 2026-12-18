@@ -18,8 +18,10 @@ import {
   DEFAULT_VERIFY_TIMEOUT_MS,
   analyzeTaskTitleForMergeCommit,
   buildRecommendedMergeCommitMessage,
+  getPendingVerificationFailureCommandIds,
   getTaskReviewDecision,
   getTaskWorkflowRequirements,
+  getVerificationFailureState,
   normalizeCustomMergeCommitMessage,
   normalizeFullGitSha,
   type Alert,
@@ -1106,7 +1108,34 @@ export class GitManager {
     const stepsPassed = steps.every(
       (step, index) => step.passed || workspace.verifyCommands[index]?.optional === true,
     );
-    const overallPassed = steps.length === 0 && adaptiveMode ? false : stepsPassed;
+    let pendingFailureIds: string[] = [];
+    let nextMetadata: Record<string, unknown> | undefined;
+    if (adaptiveMode) {
+      const priorState = getVerificationFailureState(current.metadata);
+      const priorIds = priorState && priorState.headSha === headSha ? priorState.commandIds : [];
+      const pendingIds = new Set(priorIds);
+      const currentCommandIds = new Set(workspace.verifyCommands.map((command) => command.id));
+      for (const step of steps) {
+        if (step.passed && currentCommandIds.has(step.commandId)) {
+          pendingIds.delete(step.commandId);
+        }
+      }
+      for (let index = 0; index < steps.length; index += 1) {
+        const step = steps[index];
+        const command = workspace.verifyCommands[index];
+        if (step && !step.passed && command && command.optional !== true) {
+          pendingIds.add(command.id);
+        }
+      }
+      pendingFailureIds = [...pendingIds];
+      nextMetadata = {
+        ...(current.metadata ?? {}),
+        verificationFailures: { headSha, commandIds: pendingFailureIds },
+      };
+    }
+    const overallPassed = adaptiveMode
+      ? steps.length > 0 && stepsPassed && pendingFailureIds.length === 0
+      : stepsPassed;
 
     const result: VerifyRunResult = {
       id: newId('ver'),
@@ -1124,8 +1153,9 @@ export class GitManager {
         workspace.id,
         task.id,
         {
-        verifiedSha: overallPassed && steps.length > 0 ? headSha : null,
+          verifiedSha: overallPassed && steps.length > 0 ? headSha : null,
           lastVerifyResult: result,
+          ...(nextMetadata !== undefined ? { metadata: nextMetadata } : {}),
         },
         'daemon',
       ) ?? task;
@@ -1157,10 +1187,14 @@ export class GitManager {
         severity: 'warning',
         title: steps.length === 0
           ? `Verification not configured: ${task.title}`
-          : `Verification failed: ${task.title}`,
+          : pendingFailureIds.length > 0 && !failedNames
+            ? `Verification pending re-check: ${task.title}`
+            : `Verification failed: ${task.title}`,
         message: steps.length === 0
           ? `No verify commands are configured at SHA ${headSha.slice(0, 8)}; this run is not passing evidence.`
-          : `Failed steps (${failedNames || 'unknown'}) at SHA ${headSha.slice(0, 8)}.`,
+          : pendingFailureIds.length > 0 && !failedNames
+            ? `Previously failed command(s) ${pendingFailureIds.join(', ')} have not passed again at SHA ${headSha.slice(0, 8)}.`
+            : `Failed steps (${failedNames || 'unknown'}) at SHA ${headSha.slice(0, 8)}.`,
         taskId: task.id,
       });
       this.callbacks.onAlertCreated?.(workspace.id, alert);
@@ -1475,30 +1509,33 @@ export class GitManager {
       result.passed === false &&
       (result.steps?.length ?? 0) > 0,
     );
+    const pendingFailedCommandIds = getPendingVerificationFailureCommandIds(task.metadata, headSha);
+    const verificationFailurePending = currentVerificationFailed || pendingFailedCommandIds.length > 0;
     const addCurrentFailureBlocker = () => add(
       'VERIFICATION_FAILED',
-      'A verification run on this HEAD failed; 0-step checks or a not-required decision cannot clear it. Re-verify with non-empty checks on this SHA or move to a new commit.',
+      pendingFailedCommandIds.length > 0
+        ? `Required verification command(s) failed on this HEAD and have not passed again: ${pendingFailedCommandIds.join(', ')}. Re-run the same command id(s) successfully on this SHA or move to a new commit.`
+        : 'A verification run on this HEAD failed; 0-step checks or a not-required decision cannot clear it. Re-verify with non-empty checks on this SHA or move to a new commit.',
     );
     if (decision.verification === 'not_required') {
       if (requirements.requireVerification) {
         base.verificationRequired = true;
         add('VERIFICATION_CONSTRAINT_VIOLATION', 'Task requires verification; a not-required decision cannot waive it.');
-        if (currentVerificationFailed) addCurrentFailureBlocker();
       } else if (verificationCommandsConfigured) {
         base.verificationRequired = true;
         add('VERIFICATION_CONSTRAINT_VIOLATION', 'Workspace verification commands are configured; a not-required decision cannot waive them.');
-        if (currentVerificationFailed) addCurrentFailureBlocker();
-      } else if (currentVerificationFailed) {
+      }
+      if (verificationFailurePending) {
         base.verificationRequired = true;
         addCurrentFailureBlocker();
-      } else {
+      } else if (!requirements.requireVerification && !verificationCommandsConfigured) {
         base.verificationRequired = false;
         base.verificationWaived = true;
         base.verificationSatisfied = true;
       }
     } else {
       base.verificationRequired = true;
-      if (currentVerificationFailed) {
+      if (verificationFailurePending) {
         addCurrentFailureBlocker();
       } else if (!verificationCommandsConfigured) {
         add('VERIFICATION_CONFIG_MISSING', 'Verification is required but the workspace has no verifyCommands; empty checks are not passing evidence.');
@@ -2110,6 +2147,7 @@ export class GitManager {
     await assertSourceHeadUnchanged();
     // read-tree can silently overwrite ignored files. Check additions against the disk, not status.
     // Publish only to the pinned ref, using Git's expected-old-value lock.
+    let stagedMerge = false;
     try {
       const [root, additions] = await Promise.all([
         this.absoluteGitPath(repoPath, '--show-toplevel'),
@@ -2128,6 +2166,7 @@ export class GitManager {
       this.store.saveOperation('merge:' + task.id, completed);
       const update = await this.git(repoPath, ['read-tree', '-m', '-u', targetBefore, mergedSha]);
       if (update.exitCode !== 0) throw new Error(update.stderr.trim() || update.stdout.trim());
+      stagedMerge = true;
       if (await this.getCurrentBranch(repoPath) !== targetBranch) throw new Error('Checked-out branch changed.');
       checkPolicy();
       await assertSourceHeadUnchanged();
@@ -2139,7 +2178,23 @@ export class GitManager {
       if (ref !== mergedSha || head !== mergedSha || index.exitCode !== 0) throw new Error('Target or index changed during publication.');
       this.assertNoMergeInProgress(gitDir);
     } catch (error) {
-      if (error instanceof DaemonHttpError && error.code === 'SOURCE_BRANCH_CHANGED') throw error;
+      if (
+        error instanceof DaemonHttpError &&
+        (error.code === 'SOURCE_BRANCH_CHANGED' || error.code === 'MERGE_POLICY_CHANGED')
+      ) {
+        if (stagedMerge) {
+          const restore = await this.git(repoPath, ['read-tree', '-m', '-u', mergedSha, targetBefore]);
+          this.store.saveOperation('merge:' + task.id, null);
+          if (restore.exitCode !== 0) {
+            throw new DaemonHttpError(
+              409,
+              'MERGE_FAILED',
+              `Late merge rollback failed: ${restore.stderr.trim() || restore.stdout.trim()}`,
+            );
+          }
+        }
+        throw error;
+      }
       const [head, status] = await Promise.all([this.git(repoPath, ['rev-parse', 'HEAD']), this.git(repoPath, ['status', '--porcelain'])]);
       throw new DaemonHttpError(409, 'MERGE_FAILED', String(error) + ' HEAD ' + head.stdout.trim() +
         '. Index and checkout preserved. ' + (status.stdout || status.stderr || 'Clean.'));

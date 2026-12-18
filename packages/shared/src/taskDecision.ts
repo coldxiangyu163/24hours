@@ -5,7 +5,40 @@ export const PROTECTED_TASK_METADATA_KEYS = [
   'escalatedToAdvisor',
   'needsHumanReview',
   'reviewCapExceeded',
+  'verificationFailures',
 ] as const;
+
+export const VERIFICATION_FAILURE_STATE_KEY = 'verificationFailures';
+
+export interface TaskVerificationFailureState {
+  headSha: string;
+  commandIds: string[];
+}
+
+export function getVerificationFailureState(
+  metadata: Record<string, unknown> | undefined,
+): TaskVerificationFailureState | undefined {
+  const raw = metadata?.[VERIFICATION_FAILURE_STATE_KEY];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const candidate = raw as Record<string, unknown>;
+  const headSha = normalizeFullGitSha(candidate.headSha);
+  if (!headSha || !Array.isArray(candidate.commandIds)) return undefined;
+  const commandIds = candidate.commandIds.filter(
+    (id): id is string => typeof id === 'string' && id.trim().length > 0,
+  );
+  return { headSha, commandIds: [...new Set(commandIds)] };
+}
+
+export function getPendingVerificationFailureCommandIds(
+  metadata: Record<string, unknown> | undefined,
+  headSha: string | undefined,
+): string[] {
+  const normalized = normalizeFullGitSha(headSha);
+  if (!normalized) return [];
+  const state = getVerificationFailureState(metadata);
+  if (!state || state.headSha !== normalized) return [];
+  return state.commandIds;
+}
 
 export const INTERNAL_TASK_UPDATE_FIELDS = [
   'verifiedSha',

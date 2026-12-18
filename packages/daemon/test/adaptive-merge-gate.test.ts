@@ -831,7 +831,7 @@ describe('Advisor adaptive task decisions and SHA-bound merge gate', () => {
 
     const passingCommand = `node -e "process.exit(0)"`;
     daemon.store.updateWorkspace(setup.ws.id, {
-      verifyCommands: [{ id: 'v2', name: 'non-empty pass', command: passingCommand }],
+      verifyCommands: [{ id: 'v1', name: 'non-empty pass with same id', command: passingCommand }],
     });
     const passed = await post<VerifyTaskResponse>(`${daemon.url}${API_ROUTES.taskVerify(setup.ws.id, task.id)}`);
     expect(passed.status).toBe(200);
@@ -1237,5 +1237,151 @@ describe('Advisor adaptive task decisions and SHA-bound merge gate', () => {
     expect(fixedVerified.json.result.passed).toBe(true);
     expect(fixedVerified.json.result.steps).toEqual([]);
     expect(daemon.store.listTaskEvents(fixedTask.task.id).some((event) => event.type === 'verify_passed')).toBe(true);
+  });
+
+  it('keeps same-SHA failed command IDs blocked when only remaining checks pass, and clears on same-id rerun', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon, {
+      verifyCommands: [
+        { id: 'v1', name: 'required fail', command: 'node -e "process.exit(1)"' },
+        { id: 'v2', name: 'remaining pass', command: 'node -e "process.exit(0)"' },
+      ],
+    });
+    const { task, headSha } = await taskWithCommit(setup, 'Dual command failure tracking');
+    expect((await decide(setup, task.id, {
+      scope: 'direct',
+      verification: 'required',
+      rationale: 'Both commands required.',
+      headSha,
+    })).status).toBe(200);
+    const first = await post<VerifyTaskResponse>(`${daemon.url}${API_ROUTES.taskVerify(setup.ws.id, task.id)}`);
+    expect(first.status).toBe(200);
+    expect(first.json.result.passed).toBe(false);
+
+    daemon.store.updateWorkspace(setup.ws.id, {
+      verifyCommands: [{ id: 'v2', name: 'remaining pass', command: 'node -e "process.exit(0)"' }],
+    });
+    const remaining = await post<VerifyTaskResponse>(`${daemon.url}${API_ROUTES.taskVerify(setup.ws.id, task.id)}`);
+    expect(remaining.status).toBe(200);
+    expect(remaining.json.result.passed).toBe(false);
+    expect(remaining.json.result.steps).toHaveLength(1);
+    expect(remaining.json.result.steps[0]?.passed).toBe(true);
+    let p = await preview(setup, task.id);
+    expect(p.mergeBlockers?.map((b) => b.code)).toContain('VERIFICATION_FAILED');
+    expect(p.canMerge).toBe(false);
+    const blocked = await merge(setup, task.id, headSha);
+    expect(blocked.status).toBe(409);
+    expect(blocked.json.error?.code).toBe('VERIFICATION_FAILED');
+
+    daemon.store.updateWorkspace(setup.ws.id, {
+      verifyCommands: [{ id: 'v1', name: 'required fixed in place', command: 'node -e "process.exit(0)"' }],
+    });
+    const repaired = await post<VerifyTaskResponse>(`${daemon.url}${API_ROUTES.taskVerify(setup.ws.id, task.id)}`);
+    expect(repaired.status).toBe(200);
+    expect(repaired.json.result.passed).toBe(true);
+    p = await preview(setup, task.id);
+    expect(p.mergeBlockers?.map((b) => b.code)).not.toContain('VERIFICATION_FAILED');
+    expect(p.canMerge).toBe(true);
+    expect((await merge(setup, task.id, headSha)).status).toBe(200);
+  });
+
+  it('demotes ready adaptive tasks and acknowledges merge_ready when a replacement decision is blocked', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon, { verifyCommands: [] });
+    const directTask = await taskWithCommit(setup, 'Direct ready demotion', 'a.txt', 'a\n');
+    const directDecision = await decide(setup, directTask.task.id, {
+      scope: 'direct',
+      verification: 'not_required',
+      rationale: 'Initial direct acceptance.',
+      headSha: directTask.headSha,
+    });
+    expect(directDecision.status).toBe(200);
+    expect(directDecision.json.task.status).toBe('ready');
+    expect(daemon.store.listAlerts(setup.ws.id, { unacknowledgedOnly: true })
+      .filter((a) => a.taskId === directTask.task.id && a.kind === 'merge_ready')).toHaveLength(1);
+
+    const reviewTask = await taskWithCommit(setup, 'Review ready demotion', 'b.txt', 'b\n');
+    const reviewDecision = await decide(setup, reviewTask.task.id, {
+      scope: 'direct',
+      verification: 'not_required',
+      rationale: 'Initial direct acceptance before review restriction.',
+      headSha: reviewTask.headSha,
+    });
+    expect(reviewDecision.status).toBe(200);
+    expect(reviewDecision.json.task.status).toBe('ready');
+
+    daemon.store.updateWorkspace(setup.ws.id, {
+      verifyCommands: [{ id: 'v1', name: 'required check', command: 'node -e "process.exit(0)"' }],
+    });
+    const blockedDirect = await decide(setup, directTask.task.id, {
+      scope: 'direct',
+      verification: 'required',
+      rationale: 'Require verification now; current run is missing.',
+      headSha: directTask.headSha,
+    });
+    expect(blockedDirect.status).toBe(200);
+    expect(blockedDirect.json.task.status).toBe('active');
+    expect(blockedDirect.json.task.reviewedSha ?? null).toBeNull();
+    expect(daemon.store.listAlerts(setup.ws.id, { unacknowledgedOnly: true })
+      .filter((a) => a.taskId === directTask.task.id && a.kind === 'merge_ready')).toEqual([]);
+
+    const blockedReview = await decide(setup, reviewTask.task.id, {
+      scope: 'single',
+      verification: 'required',
+      rationale: 'Switch to single review; current approvals are missing.',
+      headSha: reviewTask.headSha,
+    });
+    expect(blockedReview.status).toBe(200);
+    expect(blockedReview.json.task.status).toBe('review');
+    expect(blockedReview.json.task.reviewedSha ?? null).toBeNull();
+    expect(daemon.store.listAlerts(setup.ws.id, { unacknowledgedOnly: true })
+      .filter((a) => a.taskId === reviewTask.task.id && a.kind === 'merge_ready')).toEqual([]);
+  });
+
+  it('rolls back late source-branch movement after read-tree and clears pending merge state', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon, { verifyCommands: [] });
+    const { task, headSha, worktreePath } = await taskWithCommit(setup, 'Late source race', 'race.txt', 'r\n');
+    expect((await decide(setup, task.id, {
+      scope: 'direct',
+      verification: 'not_required',
+      rationale: 'Ready before source race.',
+      headSha,
+    })).status).toBe(200);
+    const targetBefore = git(setup.repo, ['rev-parse', 'main']);
+    const gm = daemon.gitManager as unknown as {
+      git: (...args: unknown[]) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
+    };
+    const originalGit = gm.git.bind(daemon.gitManager);
+    let advanced = false;
+    gm.git = async (cwd: unknown, args: unknown, ...rest: unknown[]) => {
+      const result = await originalGit(cwd, args, ...rest);
+      if (!advanced && Array.isArray(args) && args[0] === 'read-tree' && args[1] === '-m' && args[2] === '-u' && args[3] === targetBefore && result.exitCode === 0) {
+        advanced = true;
+        writeFileSync(join(worktreePath, 'late.txt'), 'late source commit\n');
+        git(worktreePath, ['add', 'late.txt']);
+        git(worktreePath, ['commit', '-m', 'late source commit']);
+      }
+      return result;
+    };
+    const mergeRes = await merge(setup, task.id, headSha);
+    expect(mergeRes.status).toBe(409);
+    expect(mergeRes.json.error?.code).toBe('SOURCE_BRANCH_CHANGED');
+    expect(advanced).toBe(true);
+    expect(git(setup.repo, ['rev-parse', 'main'])).toBe(targetBefore);
+    expect(git(setup.repo, ['status', '--porcelain'])).toBe('');
+    expect(git(setup.repo, ['diff', '--cached', '--quiet'])).toBe('');
+    expect(daemon.store.loadOperation('merge:' + task.id)).toBeUndefined();
+
+    const newHead = git(worktreePath, ['rev-parse', 'HEAD']);
+    const nextPreview = await preview(setup, task.id);
+    expect(nextPreview.headSha).toBe(newHead);
+    expect((await decide(setup, task.id, {
+      scope: 'direct',
+      verification: 'not_required',
+      rationale: 'Refresh decision for the new source HEAD.',
+      headSha: newHead,
+    })).status).toBe(200);
+    expect((await merge(setup, task.id, newHead)).status).toBe(200);
   });
 });

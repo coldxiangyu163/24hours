@@ -1,6 +1,7 @@
 import {
   DEFAULT_MERGE_AUTHORITY,
   PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
+  PROTECTED_TASK_METADATA_KEYS,
   getTaskExternalPr,
   getTaskWorkflowRequirements,
   isTaskStatus,
@@ -23,13 +24,6 @@ import {
   type WorkspaceRouteContext,
 } from '../context.js';
 import { readJsonBody, sendError, sendJson } from '../webUiAuth.js';
-
-const PROTECTED_TASK_METADATA_KEYS = [
-  'reviewDecision',
-  'escalatedToAdvisor',
-  'needsHumanReview',
-  'reviewCapExceeded',
-] as const;
 
 const WORKFLOW_REQUIREMENT_METADATA_KEYS = [
   'requireReview',

@@ -1774,11 +1774,14 @@ export class Orchestrator {
           targetSha,
         );
         const gateReady = gate.blockers.length === 0;
-        const patch: InternalTaskUpdatePatch = {
-          metadata,
-          ...(gateReady ? { status: 'ready' as const } : {}),
-          ...(gateReady && req.scope !== 'direct' ? { reviewedSha: headSha } : {}),
-        };
+        const patch: InternalTaskUpdatePatch = { metadata };
+        if (gateReady) {
+          patch.status = 'ready';
+          if (req.scope !== 'direct') patch.reviewedSha = headSha;
+        } else if (latestTask.status === 'ready') {
+          patch.status = req.scope === 'direct' ? 'active' : 'review';
+          if (req.scope === 'direct' || !gate.reviewSatisfied) patch.reviewedSha = null;
+        }
         const saved = updateTaskWithAlerts(
           this.store,
           workspaceId,
