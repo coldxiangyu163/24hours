@@ -24,6 +24,8 @@ import {
   type ExportPrResponse,
   type ExportTaskPrRequest,
   type ExternalPrActionRequest,
+  type GenerateTeamDraftRequest,
+  type GenerateTeamDraftResponse,
   type GetAdapterModelsResponse,
   type InspectRepoResponse,
   type InstallCliAndSkillsRequest,
@@ -305,6 +307,13 @@ export class DaemonApiClient {
     return this.request<InspectRepoResponse>(API_ROUTES.WORKSPACES_INSPECT_REPO, {
       method: 'POST',
       body: JSON.stringify({ repoPath }),
+    });
+  }
+
+  generateTeamDraft(payload: GenerateTeamDraftRequest): Promise<GenerateTeamDraftResponse> {
+    return this.request<GenerateTeamDraftResponse>(API_ROUTES.TEAM_DRAFTS, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   }
 

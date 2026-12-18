@@ -25,6 +25,7 @@ import type {
   ShortcutOverrides,
   SquadTemplate,
   Task,
+  TeamDraftMode,
   WorkspaceSnapshotResponse,
   TestWebhookResponse,
   TransferTaskRequest,
@@ -183,6 +184,7 @@ export interface AppState {
   maximizedPaneId: string | null;
   selectedTaskId: string | null;
   newWorkspaceModalOpen: boolean;
+  teamDraftModalMode: TeamDraftMode | null;
   addMachineModalOpen: boolean;
   editingMachine: MachineProfile | null;
   alertsPopoverOpen: boolean;
@@ -308,6 +310,8 @@ export interface AppState {
   scheduleExternalPrReview: (workspaceId: string, payload: ScheduleExternalPrReviewRequest) => Promise<Task | null>;
   loadMoreHandoffs: (pageSize?: number) => Promise<{ loaded: number; hasMore: boolean }>;
   setNewWorkspaceModalOpen: (open: boolean) => void;
+  openTeamDraftModal: (mode: TeamDraftMode) => void;
+  closeTeamDraftModal: () => void;
   openAddMachineModal: (machine?: MachineProfile | null) => void;
   closeAddMachineModal: () => void;
   setAlertsPopoverOpen: (open: boolean) => void;

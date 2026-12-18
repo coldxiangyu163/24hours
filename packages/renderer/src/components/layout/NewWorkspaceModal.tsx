@@ -182,6 +182,8 @@ export function WorkspaceCreatorForm({
   const createWorkspace = useAppStore((s) => s.createWorkspace);
   const inspectRepo = useAppStore((s) => s.inspectRepo);
   const pushToast = useAppStore((s) => s.pushToast);
+  const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
+  const openTeamDraftModal = useAppStore((s) => s.openTeamDraftModal);
 
   const availableTemplates: readonly SquadTemplate[] =
     templates.length > 0 ? templates : SQUAD_TEMPLATES;
@@ -612,6 +614,34 @@ export function WorkspaceCreatorForm({
 
   return (
     <form onSubmit={handleSubmit} className={`@container [overflow-wrap:anywhere] ${compact ? 'space-y-3.5' : 'space-y-4'}`}>
+      <div
+        data-testid="new-workspace-open-team-draft"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-2"
+      >
+        <div className="flex min-w-0 items-start gap-2">
+          <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-[var(--text-primary)]">
+              {t('teamDraft.entryTitleCreate')}
+            </p>
+            <p className="text-[0.6875rem] text-[var(--text-muted)]">
+              {t('teamDraft.entrySubtitleCreate')}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          data-testid="new-workspace-open-team-draft-button"
+          onClick={() => {
+            setNewWorkspaceModalOpen(false);
+            openTeamDraftModal('create');
+          }}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--accent-border)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--bg-hover)]"
+        >
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{t('teamDraft.entryButtonCreate')}</span>
+        </button>
+      </div>
       {error && (
         <div
           data-testid="workspace-form-error"

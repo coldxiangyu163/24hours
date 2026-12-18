@@ -5,9 +5,11 @@ import { PANES_ZH_CN } from './panes.zh-CN';
 import { PATROLS_ZH_CN } from './patrols.zh-CN';
 import { SETTINGS_ZH_CN } from './settings.zh-CN';
 import { SHELL_ZH_CN } from './shell.zh-CN';
+import { TEAM_DRAFT_ZH_CN } from './teamDraft.zh-CN';
 
 export const ZH_CN_MESSAGES: Record<TranslationKey, string> = {
   ...SHELL_ZH_CN,
+  ...TEAM_DRAFT_ZH_CN,
   ...SETTINGS_ZH_CN,
   ...PANES_ZH_CN,
   ...BOARD_ZH_CN,

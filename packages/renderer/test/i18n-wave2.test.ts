@@ -48,6 +48,8 @@ import { EN_MESSAGES, ZH_CN_MESSAGES, type TranslationKey } from '../src/i18n';
 import { BOARD_EN } from '../src/i18n/board.en';
 import { BOARD_ZH_CN } from '../src/i18n/board.zh-CN';
 import { COMMON_EN } from '../src/i18n/common.en';
+import { TEAM_DRAFT_EN } from '../src/i18n/teamDraft.en';
+import { TEAM_DRAFT_ZH_CN } from '../src/i18n/teamDraft.zh-CN';
 import { COMMON_ZH_CN } from '../src/i18n/common.zh-CN';
 import { PANES_EN } from '../src/i18n/panes.en';
 import { PANES_ZH_CN } from '../src/i18n/panes.zh-CN';
@@ -215,7 +217,7 @@ function makePatrolRun(overrides: Partial<PatrolRun> & { id: string }): PatrolRu
 }
 
 describe('Wave 2 i18n full-app dictionary integrity', () => {
-  it('enforces zero key collisions across all 6 domain modules and 100% EN/zh-CN key + placeholder parity', () => {
+  it('enforces zero key collisions across all 7 domain modules and 100% EN/zh-CN key + placeholder parity', () => {
     const domainModules: Array<{
       name: string;
       en: Record<string, string>;
@@ -227,6 +229,7 @@ describe('Wave 2 i18n full-app dictionary integrity', () => {
       { name: 'board', en: BOARD_EN, zh: BOARD_ZH_CN },
       { name: 'patrols', en: PATROLS_EN, zh: PATROLS_ZH_CN },
       { name: 'common', en: COMMON_EN, zh: COMMON_ZH_CN },
+      { name: 'teamDraft', en: TEAM_DRAFT_EN, zh: TEAM_DRAFT_ZH_CN },
     ];
 
     const seenKeys = new Map<string, string>();

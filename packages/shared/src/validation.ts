@@ -55,6 +55,7 @@ import {
   type ExternalPrRef,
 } from './externalPr.js';
 import { normalizeCustomMergeCommitMessage } from './mergeCommitMessage.js';
+import type { GenerateTeamDraftRequest } from './types/teamDraft.js';
 import {
   INSTALL_TARGETS,
   type CreateHandoffRequest,
@@ -673,6 +674,43 @@ export function formatBlockedPaneDeliveryError(
 }
 
 // --- API Request Validators ---
+
+export function validateGenerateTeamDraftRequest(
+  input: unknown,
+): ValidationResult<GenerateTeamDraftRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const errors: string[] = [];
+  const brief = typeof input.brief === 'string' ? input.brief.trim() : '';
+  if (!brief) errors.push('brief must be a non-empty string.');
+  else if (brief.length > 8000) errors.push('brief must be at most 8000 characters.');
+  const repoPath = typeof input.repoPath === 'string' ? input.repoPath.trim() : undefined;
+  const workspaceId =
+    typeof input.workspaceId === 'string' ? input.workspaceId.trim() : undefined;
+  if (input.repoPath !== undefined && typeof input.repoPath !== 'string') {
+    errors.push('repoPath must be a string when provided.');
+  } else if (repoPath !== undefined && repoPath.length === 0) {
+    errors.push('repoPath must be a non-empty string when provided.');
+  }
+  if (input.workspaceId !== undefined && typeof input.workspaceId !== 'string') {
+    errors.push('workspaceId must be a string when provided.');
+  } else if (workspaceId !== undefined && workspaceId.length === 0) {
+    errors.push('workspaceId must be a non-empty string when provided.');
+  }
+  if (!repoPath && !workspaceId) {
+    errors.push('repoPath or workspaceId is required.');
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    data: {
+      brief,
+      ...(repoPath ? { repoPath } : {}),
+      ...(workspaceId ? { workspaceId } : {}),
+    },
+  };
+}
 
 export function validateInspectRepoRequest(
   input: unknown,

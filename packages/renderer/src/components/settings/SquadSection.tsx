@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { shallow } from 'zustand/shallow';
-import { ChevronRight, FolderGit2, Pencil, Plus, RotateCw, Save, Trash2, X, Zap } from 'lucide-react';
+import { ChevronRight, FolderGit2, Pencil, Plus, RotateCw, Save, Sparkles, Trash2, X, Zap } from 'lucide-react';
 import {
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
@@ -643,6 +643,7 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
   const pendingSquadNewPane = useAppStore((s) => s.pendingSquadNewPane);
   const consumePendingSquadNewPane = useAppStore((s) => s.consumePendingSquadNewPane);
   const requestSettingsNavigation = useAppStore((s) => s.requestSettingsNavigation);
+  const openTeamDraftModal = useAppStore((s) => s.openTeamDraftModal);
   const openerRef = useRef<HTMLButtonElement | null>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -904,17 +905,29 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
           </p>
         </div>
 
-        <button
-          type="button"
-          data-testid="add-pane-button"
-          ref={addButtonRef}
-          disabled={saving}
-          onClick={openNew}
-          className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>{t('settings.squad.addPane')}</span>
-        </button>
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            data-testid="open-team-draft-update"
+            disabled={saving}
+            onClick={() => openTeamDraftModal('update')}
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t('teamDraft.entryButtonUpdate')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="add-pane-button"
+            ref={addButtonRef}
+            disabled={saving}
+            onClick={openNew}
+            className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-white transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t('settings.squad.addPane')}</span>
+          </button>
+        </div>
       </div>
 
       {/* Column-aligned pane table + inline creation/edit accordion */}

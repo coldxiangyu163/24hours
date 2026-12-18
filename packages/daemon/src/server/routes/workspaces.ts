@@ -6,6 +6,7 @@ import {
   MAX_GIT_COMMITS_LIMIT,
   validateCreateWorkspaceRequest,
   validateDigestSinceHours,
+  validateGenerateTeamDraftRequest,
   validateInspectRepoRequest,
   validateSendWorkspaceDigestRequest,
   validateTrustRepoConfigRequest,
@@ -15,8 +16,10 @@ import {
   type WorkspaceRuntimeSummary,
   type WorkspaceSnapshotResponse,
   type WorkspaceTaskSummary,
+  type GenerateTeamDraftResponse,
 } from '@24hours/shared';
 import { buildWorkspaceDigest } from '../../digest.js';
+import { generateTeamDraft } from '../../teamDraft.js';
 import { DaemonHttpError } from '../../errors.js';
 import {
   listWorkspaceFiles,
@@ -39,6 +42,27 @@ export async function handleWorkspaceCollectionRoutes(
   reqCtx: ApiRequestContext,
 ): Promise<boolean> {
   const { req, res, method, pathname, corsHeaders } = reqCtx;
+
+  // 5. Read-only team draft generation from repository + brief + local CLI evidence.
+  if (method === 'POST' && pathname === API_ROUTES.TEAM_DRAFTS) {
+    const raw = await readJsonBody(req);
+    const validated = validateGenerateTeamDraftRequest(raw);
+    if (!validated.ok) {
+      sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        validated.errors.join('; '),
+        validated.errors,
+        corsHeaders,
+      );
+      return true;
+    }
+    const draft = await generateTeamDraft(ctx, validated.data);
+    const payload: GenerateTeamDraftResponse = { draft };
+    sendJson(res, 200, payload, corsHeaders);
+    return true;
+  }
 
   // 5a. Inspect repository before workspace creation (MUST precede /api/workspaces/:wid)
   if (method === 'POST' && pathname === API_ROUTES.WORKSPACES_INSPECT_REPO) {
