@@ -1,0 +1,354 @@
+// @vitest-environment happy-dom
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MergePreview, Task, TaskReviewDecision, WorkspaceConfig } from '@24hours/shared';
+import { apiClient } from '../src/api/client';
+import { MergeGateCard } from '../src/components/board/MergeGateCard';
+import { useAppStore } from '../src/store/appStore';
+
+const timestamp = '2026-12-18T10:00:00.000Z';
+const initialState = useAppStore.getState();
+let host: HTMLDivElement;
+let root: Root;
+
+function makeWorkspace(): WorkspaceConfig {
+  return {
+    id: 'ws-adaptive-ui',
+    name: 'Adaptive UI',
+    repoPath: '/tmp/ws-adaptive-ui',
+    defaultBranch: 'main',
+    worktreeEnabled: true,
+    reviewMode: 'adaptive',
+    maxReviewRounds: 2,
+    draftWaitMs: 15_000,
+    stallTimeoutMs: 600_000,
+    verifyCommands: [],
+    autoStartPanes: false,
+    patrols: [],
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    panes: [],
+  };
+}
+
+function makeTask(overrides: Partial<Task> = {}): Task {
+  return {
+    id: 'task-adaptive-ui-1',
+    workspaceId: 'ws-adaptive-ui',
+    seq: 1,
+    title: 'Adaptive merge card',
+    description: '',
+    status: 'ready',
+    priority: 'medium',
+    source: 'manual',
+    labels: [],
+    branchName: '24h/adaptive-ui',
+    worktreePath: '/tmp/ws-adaptive-ui/.24hours/worktrees/task-adaptive-ui-1',
+    archived: false,
+    reviewRound: 0,
+    maxReviewRounds: 2,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    ...overrides,
+  };
+}
+
+function makeDecision(overrides: Partial<TaskReviewDecision> = {}): TaskReviewDecision {
+  return {
+    headSha: 'abc1234def5678901234567890abcdef12345678',
+    scope: 'single',
+    verification: 'required',
+    rationale: 'decision',
+    byPaneId: 'pane-advisor',
+    recordedAt: timestamp,
+    targetBranch: 'main',
+    targetSha: '1112223334445556667778889990001112223334',
+    ...overrides,
+  };
+}
+
+function makePreview(overrides: Partial<MergePreview> = {}): MergePreview {
+  return {
+    taskId: 'task-adaptive-ui-1',
+    workspaceId: 'ws-adaptive-ui',
+    sourceBranch: '24h/adaptive-ui',
+    targetBranch: 'main',
+    worktreePath: '/tmp/ws-adaptive-ui/.24hours/worktrees/task-adaptive-ui-1',
+    headSha: 'abc1234def5678901234567890abcdef12345678',
+    targetSha: '1112223334445556667778889990001112223334',
+    verifiedSha: null,
+    reviewedSha: null,
+    shaMatchesVerification: false,
+    shaMatchesReview: false,
+    verificationOptional: true,
+    reviewMode: 'adaptive',
+    reviewDecision: makeDecision(),
+    decisionMatchesHead: true,
+    reviewScope: 'single',
+    requiredReviewCount: 1,
+    approvedReviewerCount: 1,
+    reviewRequired: true,
+    reviewWaived: false,
+    reviewSatisfied: true,
+    verificationRequired: true,
+    verificationWaived: false,
+    verificationSatisfied: true,
+    mergeBlockers: [],
+    canMerge: true,
+    hasWorktreeChanges: false,
+    hasMainRepoChanges: false,
+    aheadCount: 1,
+    behindCount: 0,
+    canFastForward: true,
+    conflictFiles: [],
+    mergeAuthority: 'human',
+    warnings: [],
+    filesChanged: [],
+    ...overrides,
+  };
+}
+
+async function flush(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+async function renderCard(task: Task, preview: MergePreview): Promise<void> {
+  await act(async () => {
+    root.unmount();
+  });
+  root = createRoot(host);
+  vi.restoreAllMocks();
+  vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({ preview });
+  await act(async () => {
+    root.render(createElement(MergeGateCard, { workspaceId: task.workspaceId, task }));
+  });
+  await flush();
+}
+
+function queryTestId<T extends HTMLElement = HTMLElement>(id: string): T | null {
+  return document.querySelector<T>(`[data-testid="${id}"]`);
+}
+
+function requireTestId<T extends HTMLElement = HTMLElement>(id: string): T {
+  const element = queryTestId<T>(id);
+  if (!element) throw new Error(`Missing data-testid="${id}"`);
+  return element;
+}
+
+describe('MergeGateCard adaptive decision/waiver states', () => {
+  beforeEach(() => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const ws = makeWorkspace();
+    useAppStore.setState({
+      ...initialState,
+      locale: 'en',
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      workspaces: [ws],
+      pushToast: vi.fn(),
+    });
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    vi.restoreAllMocks();
+    useAppStore.setState(initialState);
+  });
+
+  it('labels missing, pending, waived, and satisfied adaptive decisions distinctly', async () => {
+    const task = makeTask({ reviewedSha: 'abc1234def5678901234567890abcdef12345678' });
+
+    await renderCard(
+      makeTask(),
+      makePreview({
+        reviewDecision: null,
+        decisionMatchesHead: false,
+        reviewScope: undefined,
+        requiredReviewCount: 0,
+        approvedReviewerCount: 0,
+        reviewRequired: false,
+        reviewSatisfied: false,
+        verificationRequired: false,
+        verificationSatisfied: false,
+        canMerge: false,
+        mergeBlockers: [{ code: 'REVIEW_DECISION_MISSING', message: 'Missing decision' }],
+      }),
+    );
+    let pill = requireTestId('merge-adaptive-decision-pill');
+    expect(pill.getAttribute('data-state')).toBe('missing');
+    expect(pill.textContent).toContain('No current decision');
+    expect(requireTestId('merge-review-pending-badge').textContent).toContain('Review pending');
+
+    await renderCard(
+      makeTask(),
+      makePreview({
+        reviewSatisfied: false,
+        requiredReviewCount: 1,
+        approvedReviewerCount: 0,
+        verificationWaived: true,
+        verificationSatisfied: true,
+        verificationRequired: false,
+        canMerge: false,
+        mergeBlockers: [{ code: 'REVIEW_REQUIRED', message: 'Review approval required' }],
+      }),
+    );
+    pill = requireTestId('merge-adaptive-decision-pill');
+    expect(pill.getAttribute('data-state')).toBe('pending');
+    expect(pill.textContent).toContain('Decision pending');
+    expect(requireTestId('merge-review-pending-badge').textContent).toContain('Review pending');
+
+    await renderCard(
+      task,
+      makePreview({
+        reviewDecision: makeDecision({ scope: 'direct', verification: 'not_required' }),
+        reviewScope: 'direct',
+        requiredReviewCount: 0,
+        approvedReviewerCount: 0,
+        reviewRequired: false,
+        reviewWaived: true,
+        reviewSatisfied: true,
+        verificationRequired: false,
+        verificationWaived: true,
+        verificationSatisfied: true,
+      }),
+    );
+    pill = requireTestId('merge-adaptive-decision-pill');
+    expect(pill.getAttribute('data-state')).toBe('waived');
+    expect(pill.textContent).toContain('Explicitly waived');
+    expect(requireTestId('merge-review-waived-badge').textContent).toContain('Review explicitly waived');
+    expect(requireTestId('merge-verify-optional-badge').textContent).toContain('Explicitly waived');
+
+    await renderCard(
+      task,
+      makePreview({
+        reviewedSha: 'abc1234def5678901234567890abcdef12345678',
+        verifiedSha: 'abc1234def5678901234567890abcdef12345678',
+        shaMatchesReview: true,
+        shaMatchesVerification: true,
+        verificationOptional: false,
+        verificationRequired: true,
+        verificationSatisfied: true,
+      }),
+    );
+    pill = requireTestId('merge-adaptive-decision-pill');
+    expect(pill.getAttribute('data-state')).toBe('satisfied');
+    expect(pill.textContent).toContain('Decision satisfied');
+    expect(requireTestId('merge-review-satisfied-badge').textContent).toContain('Reviewed');
+  });
+
+  it('never shows green no-verify-scripts when adaptive verification is blocked', async () => {
+    await renderCard(
+      makeTask(),
+      makePreview({
+        reviewDecision: makeDecision({ scope: 'direct', verification: 'required' }),
+        reviewScope: 'direct',
+        requiredReviewCount: 0,
+        approvedReviewerCount: 0,
+        reviewRequired: false,
+        reviewWaived: true,
+        reviewSatisfied: true,
+        verificationOptional: true,
+        verificationRequired: true,
+        verificationWaived: false,
+        verificationSatisfied: false,
+        shaMatchesVerification: false,
+        canMerge: false,
+        mergeBlockers: [
+          { code: 'VERIFICATION_CONFIG_MISSING', message: 'Verification config missing' },
+        ],
+        warnings: ['Verification config missing'],
+      }),
+    );
+    expect(requireTestId('merge-adaptive-decision-pill').getAttribute('data-state')).toBe('pending');
+    expect(requireTestId('merge-verify-blocked-badge').textContent).toContain('Verification blocked');
+    expect(requireTestId('merge-verify-blocked-badge').className).toContain('amber');
+    expect(document.body.textContent).not.toContain('No verify scripts');
+    expect(requireTestId('merge-adaptive-gate').textContent).toContain('VERIFICATION_CONFIG_MISSING');
+  });
+
+  it('uses bilingual adaptive labels in zh-CN', async () => {
+    useAppStore.setState({ locale: 'zh-CN' });
+    await renderCard(
+      makeTask(),
+      makePreview({
+        reviewDecision: null,
+        decisionMatchesHead: false,
+        reviewScope: undefined,
+        requiredReviewCount: 0,
+        approvedReviewerCount: 0,
+        reviewRequired: false,
+        reviewSatisfied: false,
+        verificationRequired: false,
+        verificationSatisfied: false,
+        canMerge: false,
+        mergeBlockers: [{ code: 'VERIFICATION_CONFIG_MISSING', message: '验证配置缺失' }],
+      }),
+    );
+    expect(requireTestId('merge-adaptive-decision-pill').textContent).toContain('当前提交无裁决');
+    expect(requireTestId('merge-verify-blocked-badge').textContent).toContain('验证受阻');
+  });
+
+  it('shows an unconfigured-verification toast instead of passed for empty adaptive verification results', async () => {
+    const task = makeTask();
+    const preview = makePreview({
+      reviewDecision: makeDecision({ scope: 'direct', verification: 'not_required' }),
+      reviewScope: 'direct',
+      requiredReviewCount: 0,
+      approvedReviewerCount: 0,
+      reviewRequired: false,
+      reviewWaived: true,
+      reviewSatisfied: true,
+      verificationRequired: false,
+      verificationWaived: true,
+      verificationSatisfied: true,
+      canMerge: true,
+    });
+    await renderCard(task, preview);
+    const verifyTask = vi.spyOn(apiClient, 'verifyTask').mockResolvedValue({
+      task: {
+        ...task,
+        lastVerifyResult: {
+          id: 'ver-empty',
+          taskId: task.id,
+          headSha: preview.headSha,
+          policyHash: 'policy',
+          passed: false,
+          steps: [],
+          startedAt: timestamp,
+          finishedAt: timestamp,
+        },
+      },
+      result: {
+        id: 'ver-empty',
+        taskId: task.id,
+        headSha: preview.headSha,
+        policyHash: 'policy',
+        passed: false,
+        steps: [],
+        startedAt: timestamp,
+        finishedAt: timestamp,
+      },
+    });
+    await act(async () => {
+      requireTestId('merge-run-verify-btn').click();
+      await flush();
+    });
+    expect(verifyTask).toHaveBeenCalled();
+    const pushToast = useAppStore.getState().pushToast as unknown as ReturnType<typeof vi.fn>;
+    expect(pushToast).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'Verification not configured',
+      tone: 'warning',
+    }));
+    expect(pushToast.mock.calls.some(([toast]) => String(toast.title).includes('Verification passed'))).toBe(false);
+  });
+});

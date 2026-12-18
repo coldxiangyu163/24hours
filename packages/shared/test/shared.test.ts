@@ -1186,7 +1186,7 @@ describe('@24hours/shared contracts', () => {
   });
 
   it('defines Wave 3 dual heterogeneous review squad template and constants', () => {
-    expect(REVIEW_MODES).toEqual(['single', 'dual_consensus', 'advisor_synthesizes']);
+    expect(REVIEW_MODES).toEqual(['single', 'dual_consensus', 'advisor_synthesizes', 'adaptive']);
     expect(MERGE_AUTHORITIES).toEqual(['human', 'advisor', 'either']);
     expect(DEFAULT_REVIEW_MODE).toBe('single');
     expect(DEFAULT_MERGE_AUTHORITY).toBe('human');

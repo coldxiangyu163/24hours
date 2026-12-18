@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Compass,
   Copy,
   GitBranch,
   GitMerge,
@@ -808,15 +809,22 @@ function LocalMergeGateCard({
       }));
       if (currentTaskIdRef.current !== targetTaskId) return;
       setVerifiedTaskOverride(res.task);
+      const verifyNotConfigured = res.result.steps.length === 0 && !res.result.passed;
       pushToast({
-        title: res.result.passed
-          ? t('board.drawer.toast.verifyPassed')
-          : t('board.drawer.toast.verifyFailed'),
-        description: t('board.drawer.toast.verifyBoundDesc', {
-          sha: shortSha(res.result.headSha),
-          count: res.result.steps.length,
-        }),
-        tone: res.result.passed ? 'success' : 'error',
+        title: verifyNotConfigured
+          ? t('board.drawer.toast.verifyNotConfiguredTitle')
+          : res.result.passed
+            ? t('board.drawer.toast.verifyPassed')
+            : t('board.drawer.toast.verifyFailed'),
+        description: verifyNotConfigured
+          ? t('board.drawer.toast.verifyNotConfiguredDesc', {
+              sha: shortSha(res.result.headSha),
+            })
+          : t('board.drawer.toast.verifyBoundDesc', {
+              sha: shortSha(res.result.headSha),
+              count: res.result.steps.length,
+            }),
+        tone: verifyNotConfigured ? 'warning' : res.result.passed ? 'success' : 'error',
       });
       await loadPreview();
     } catch (err) {
@@ -978,12 +986,86 @@ function LocalMergeGateCard({
       preview.hasWorktreeChanges ||
       preview.conflictFiles.length > 0
     : !preview;
-  const needsVerificationOverride = preview && !pendingFinalization
+  const adaptivePreview = Boolean(preview && preview.reviewMode === 'adaptive');
+  const adaptiveBlockerCodes = new Set((preview?.mergeBlockers ?? []).map((blocker) => blocker.code));
+  const adaptiveVerificationBlocked =
+    adaptivePreview && (preview?.mergeBlockers ?? []).some((blocker) => blocker.code.startsWith('VERIFICATION_'));
+  const adaptiveReviewBlocked =
+    adaptivePreview && (preview?.mergeBlockers ?? []).some((blocker) =>
+      blocker.code === 'BLOCKING_REVIEW_VERDICT' ||
+      blocker.code === 'ESCALATION_UNRESOLVED' ||
+      blocker.code.startsWith('REVIEW_'),
+    );
+  const adaptiveDecisionMissing = Boolean(
+    adaptivePreview &&
+    (
+      !preview?.reviewDecision ||
+      preview.decisionMatchesHead !== true ||
+      adaptiveBlockerCodes.has('REVIEW_DECISION_MISSING') ||
+      adaptiveBlockerCodes.has('REVIEW_DECISION_STALE') ||
+      adaptiveBlockerCodes.has('TARGET_CHANGED') ||
+      adaptiveBlockerCodes.has('TARGET_SNAPSHOT_MISSING')
+    ),
+  );
+  const adaptiveRequirementsPending = Boolean(
+    adaptivePreview &&
+    [
+      'REVIEW_REQUIRED',
+      'REVIEW_PANES_UNAVAILABLE',
+      'BLOCKING_REVIEW_VERDICT',
+      'ESCALATION_UNRESOLVED',
+      'REVIEW_CONSTRAINT_VIOLATION',
+      'VERIFICATION_REQUIRED',
+      'VERIFICATION_FAILED',
+      'VERIFICATION_STALE',
+      'VERIFICATION_POLICY_CHANGED',
+      'VERIFICATION_CONFIG_MISSING',
+      'VERIFICATION_CONSTRAINT_VIOLATION',
+    ].some((code) => adaptiveBlockerCodes.has(code)),
+  );
+  const adaptiveDecisionWaived = Boolean(
+    adaptivePreview &&
+    !adaptiveDecisionMissing &&
+    !adaptiveRequirementsPending &&
+    (preview?.reviewWaived || preview?.verificationWaived),
+  );
+  const adaptiveDecisionSatisfied = Boolean(
+    adaptivePreview &&
+    !adaptiveDecisionMissing &&
+    !adaptiveRequirementsPending &&
+    !adaptiveDecisionWaived,
+  );
+  const adaptiveDecisionState = adaptiveDecisionMissing
+    ? 'missing'
+    : adaptiveRequirementsPending
+      ? 'pending'
+      : adaptiveDecisionWaived
+        ? 'waived'
+        : adaptiveDecisionSatisfied
+          ? 'satisfied'
+          : 'pending';
+  const adaptiveDecisionPillKey =
+    adaptiveDecisionState === 'missing'
+      ? 'board.merge.pill.decisionMissing'
+      : adaptiveDecisionState === 'pending'
+        ? 'board.merge.pill.decisionPending'
+        : adaptiveDecisionState === 'waived'
+          ? 'board.merge.pill.decisionWaived'
+          : 'board.merge.pill.decisionSatisfied';
+  const adaptiveDecisionPillClass =
+    adaptiveDecisionState === 'satisfied'
+      ? 'bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-400'
+      : adaptiveDecisionState === 'waived'
+        ? 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300'
+        : 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300';
+  const adaptiveBlocked = Boolean(adaptivePreview && (preview?.mergeBlockers?.length ?? 0) > 0);
+  const needsVerificationOverride = preview && !pendingFinalization && preview.reviewMode !== 'adaptive'
     ? !preview.verificationOptional && !preview.shaMatchesVerification
     : false;
   const canApproveMerge = preview
     ? !advisorOnlyAuthority &&
       !hasHardMergeBlocker &&
+      !adaptiveBlocked &&
       (preview.canMerge
         ? !needsVerificationOverride || allowUnverified
         : needsVerificationOverride && allowUnverified)
@@ -1008,6 +1090,9 @@ function LocalMergeGateCard({
         return t('board.merge.blocker.mainDirty');
       }
       if (strategy === 'ff-only' && !preview.canFastForward) return t('board.merge.blocker.fastForward');
+      if (adaptiveBlocked) {
+        return preview.mergeBlockers?.[0]?.message || t('board.merge.blocker.generic');
+      }
       if (needsVerificationOverride && !allowUnverified) {
         return t('board.merge.blocker.unverified');
       }
@@ -1033,16 +1118,39 @@ function LocalMergeGateCard({
   const verifyStatus = resolveShaBindingStatus({
     headSha: trustHeadSha,
     boundSha: effectiveTask.verifiedSha,
-    backendAligned: preview ? preview.shaMatchesVerification : undefined,
-    optional: preview?.verificationOptional,
+    backendAligned: preview
+      ? adaptivePreview
+        ? preview.verificationWaived
+          ? undefined
+          : preview.verificationSatisfied
+        : preview.shaMatchesVerification
+      : undefined,
+    optional: adaptivePreview ? preview?.verificationWaived : preview?.verificationOptional,
   });
   const reviewStatus = resolveShaBindingStatus({
     headSha: trustHeadSha,
     boundSha: effectiveTask.reviewedSha,
-    backendAligned: preview ? preview.shaMatchesReview : undefined,
+    backendAligned: preview
+      ? adaptivePreview
+        ? preview.reviewWaived && !adaptiveReviewBlocked
+          ? undefined
+          : preview.reviewSatisfied
+        : preview.shaMatchesReview
+      : undefined,
   });
-  const verifyStyle = SHA_STATUS_STYLES[verifyStatus];
-  const reviewStyle = SHA_STATUS_STYLES[reviewStatus];
+  const verifyStyle: (typeof SHA_STATUS_STYLES)[ShaBindingStatus] =
+    adaptivePreview && preview?.verificationWaived
+      ? { ...SHA_STATUS_STYLES.optional, labelKey: 'board.merge.trustStrip.waived' }
+      : SHA_STATUS_STYLES[verifyStatus];
+  const adaptiveReviewWaivedAccepted = Boolean(
+    adaptivePreview && preview?.reviewWaived && !adaptiveReviewBlocked,
+  );
+  const reviewStyle: (typeof SHA_STATUS_STYLES)[ShaBindingStatus] =
+    adaptiveReviewWaivedAccepted
+      ? { ...SHA_STATUS_STYLES.optional, labelKey: 'board.merge.trustStrip.waived' }
+      : adaptivePreview && preview?.reviewSatisfied
+        ? SHA_STATUS_STYLES.aligned
+        : SHA_STATUS_STYLES[reviewStatus];
 
   return (
     <section
@@ -1217,7 +1325,55 @@ function LocalMergeGateCard({
         {/* Row 2: Compact Check Pills (when preview is loaded) */}
         {shouldLoadPreview && preview && (
           <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
-            {preview.verificationOptional ? (
+            {preview.reviewMode === 'adaptive' && (
+              <span
+                data-testid="merge-adaptive-decision-pill"
+                data-state={adaptiveDecisionState}
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${adaptiveDecisionPillClass}`}
+              >
+                <Compass className="h-3 w-3" />
+                <span>{t(adaptiveDecisionPillKey)}</span>
+              </span>
+            )}
+            {adaptivePreview ? (
+              preview.verificationWaived ? (
+                <span
+                  data-testid="merge-verify-optional-badge"
+                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
+                >
+                  <ShieldCheck className="h-3 w-3" />
+                  <span>{t('board.merge.pill.waived')}</span>
+                </span>
+              ) : preview.verificationSatisfied ? (
+                <span
+                  data-testid="merge-verify-optional-badge"
+                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
+                >
+                  <ShieldCheck className="h-3 w-3" />
+                  <span>{t('board.merge.pill.verified')}</span>
+                </span>
+              ) : (
+                <span
+                  data-testid="merge-verify-blocked-badge"
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300"
+                >
+                  <AlertTriangle className="h-3 w-3" />
+                  <span>
+                    {adaptiveVerificationBlocked
+                      ? t('board.merge.pill.verifyBlocked')
+                      : t('board.merge.pill.unverified')}
+                  </span>
+                </span>
+              )
+            ) : preview.verificationWaived ? (
+              <span
+                data-testid="merge-verify-optional-badge"
+                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
+              >
+                <ShieldCheck className="h-3 w-3" />
+                <span>{t('board.merge.pill.waived')}</span>
+              </span>
+            ) : preview.verificationOptional ? (
               <span
                 data-testid="merge-verify-optional-badge"
                 className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
@@ -1237,20 +1393,48 @@ function LocalMergeGateCard({
               </span>
             )}
 
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
-                preview.shaMatchesReview
-                  ? 'bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-400'
-                  : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
-              }`}
-            >
-              <CheckCircle2 className="h-3 w-3" />
-              <span>
-                {preview.shaMatchesReview
-                  ? t('board.merge.pill.reviewed')
-                  : t('board.merge.pill.reviewNotShaBound')}
+            {adaptivePreview ? (
+              preview.reviewWaived && !adaptiveReviewBlocked ? (
+                <span
+                  data-testid="merge-review-waived-badge"
+                  className="inline-flex items-center gap-1 rounded-full bg-sky-500/[0.10] px-2 py-0.5 font-medium text-sky-700 dark:text-sky-300"
+                >
+                  <ShieldCheck className="h-3 w-3" />
+                  <span>{t('board.merge.pill.reviewWaived')}</span>
+                </span>
+              ) : preview.reviewSatisfied ? (
+                <span
+                  data-testid="merge-review-satisfied-badge"
+                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
+                >
+                  <CheckCircle2 className="h-3 w-3" />
+                  <span>{t('board.merge.pill.reviewed')}</span>
+                </span>
+              ) : (
+                <span
+                  data-testid="merge-review-pending-badge"
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300"
+                >
+                  <AlertTriangle className="h-3 w-3" />
+                  <span>{t('board.merge.pill.reviewPending')}</span>
+                </span>
+              )
+            ) : (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
+                  preview.shaMatchesReview
+                    ? 'bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-400'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+                }`}
+              >
+                <CheckCircle2 className="h-3 w-3" />
+                <span>
+                  {preview.shaMatchesReview
+                    ? t('board.merge.pill.reviewed')
+                    : t('board.merge.pill.reviewNotShaBound')}
+                </span>
               </span>
-            </span>
+            )}
 
             {isCleanTree ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
@@ -1357,6 +1541,51 @@ function LocalMergeGateCard({
                         {preview.conflictCheckError || t('board.merge.indeterminate.fallback')}
                       </p>
                     </div>
+                  </div>
+                )}
+
+                {preview.reviewMode === 'adaptive' && (
+                  <div
+                    data-testid="merge-adaptive-gate"
+                    className="space-y-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 px-3 py-2 text-[0.71875rem] text-[var(--text-secondary)]"
+                  >
+                    <div className="font-semibold text-[var(--text-primary)]">
+                      {t('board.merge.adaptive.title')}
+                    </div>
+                    <div>
+                      {t('board.merge.adaptive.scope', {
+                        scope: preview.reviewScope ?? '—',
+                      })}
+                    </div>
+                    <div>
+                      {t('board.merge.adaptive.review', {
+                        status: preview.reviewWaived && !adaptiveReviewBlocked
+                          ? t('board.merge.adaptive.waived')
+                          : preview.reviewSatisfied
+                            ? t('board.merge.adaptive.satisfied')
+                            : preview.reviewRequired || adaptiveReviewBlocked
+                              ? t('board.merge.adaptive.blocked')
+                              : adaptiveDecisionMissing
+                                ? t('board.merge.pill.decisionMissing')
+                                : '—',
+                      })}
+                    </div>
+                    <div>
+                      {t('board.merge.adaptive.verification', {
+                        status: preview.verificationWaived
+                          ? t('board.merge.adaptive.waived')
+                          : preview.verificationSatisfied
+                            ? t('board.merge.adaptive.satisfied')
+                            : preview.verificationRequired || adaptiveVerificationBlocked
+                              ? t('board.merge.adaptive.blocked')
+                              : '—',
+                      })}
+                    </div>
+                    {(preview.mergeBlockers ?? []).map((blocker) => (
+                      <div key={blocker.code} className="text-amber-700 dark:text-amber-300">
+                        {blocker.code}: {blocker.message}
+                      </div>
+                    ))}
                   </div>
                 )}
 

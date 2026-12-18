@@ -24,6 +24,7 @@ import {
   DEFAULT_REVIEW_MODE,
   getTaskExternalPr,
   isExternalPrTask,
+  resolveEffectiveReviewMode,
   type MergePreview,
   type PaneConfig,
   type PaneRole,
@@ -531,8 +532,9 @@ export const TaskCard = memo(function TaskCard({
   const trimmedDescription = task.description?.trim() || '';
   const hasVerdicts = Boolean(task.reviewVerdicts && task.reviewVerdicts.length > 0);
   const currentHeadSha = externalPr?.headSha ?? task.currentHeadSha ?? task.lastReviewVerdict?.headSha ?? task.reviewedSha;
+  const effectiveReviewMode = resolveEffectiveReviewMode(reviewMode, task, currentHeadSha);
   const verdictSummary = hasVerdicts
-    ? summarizeLatestRoundVerdicts(task.reviewVerdicts!, panes, t, reviewMode, {
+    ? summarizeLatestRoundVerdicts(task.reviewVerdicts!, panes, t, effectiveReviewMode, {
         taskStatus: task.status,
         activeReviewRequestRound,
         currentHeadSha,

@@ -1,13 +1,16 @@
 import {
   DEFAULT_MERGE_AUTHORITY,
   PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
+  PROTECTED_TASK_METADATA_KEYS,
   getTaskExternalPr,
+  getTaskWorkflowRequirements,
   isTaskStatus,
   validateCreateHandoffRequest,
   validateCreateTaskRequest,
   validateExportPrRequest,
   validateExternalPrActionRequest,
   validateMergeRequest,
+  validateRecordDecisionRequest,
   validateRecordReviewRequest,
   validateTransferTaskRequest,
   validateScheduleExternalPrReviewRequest,
@@ -21,6 +24,27 @@ import {
   type WorkspaceRouteContext,
 } from '../context.js';
 import { readJsonBody, sendError, sendJson } from '../webUiAuth.js';
+
+const WORKFLOW_REQUIREMENT_METADATA_KEYS = [
+  'requireReview',
+  'requireVerification',
+  'reviewRequired',
+  'verificationRequired',
+  'requiresReview',
+  'requiresVerification',
+] as const;
+
+function stableJsonValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((item) => stableJsonValue(item)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJsonValue(record[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
 
 export async function handleWorkspaceTasksRoutes(
   ctx: DaemonRouteContext,
@@ -200,6 +224,81 @@ export async function handleWorkspaceTasksRoutes(
         return true;
       }
       if (currentExternalPr && patch.metadata !== undefined) patch.metadata = { ...patch.metadata, externalPr: currentExternalPr };
+
+      const managedPaneRequest =
+        req.headers['x-pane-id'] !== undefined || req.headers['x-hook-token'] !== undefined;
+      const existingMetadata = latestTask?.metadata ?? {};
+      if (patch.metadata !== undefined) {
+        const incoming = patch.metadata ?? {};
+        for (const key of PROTECTED_TASK_METADATA_KEYS) {
+          if (
+            Object.prototype.hasOwnProperty.call(incoming, key) &&
+            stableJsonValue(incoming[key]) !== stableJsonValue(existingMetadata[key])
+          ) {
+            sendError(
+              res,
+              400,
+              'VALIDATION_ERROR',
+              `Metadata field "${key}" is managed internally and cannot be modified via PATCH.`,
+              undefined,
+              corsHeaders,
+            );
+            return true;
+          }
+        }
+        for (const key of WORKFLOW_REQUIREMENT_METADATA_KEYS) {
+          if (
+            Object.prototype.hasOwnProperty.call(incoming, key) &&
+            existingMetadata[key] === true &&
+            incoming[key] !== true
+          ) {
+            sendError(
+              res,
+              409,
+              'WORKFLOW_REQUIREMENT_PROTECTED',
+              `Workflow requirement metadata field "${key}" cannot be downgraded via metadata PATCH.`,
+              undefined,
+              corsHeaders,
+            );
+            return true;
+          }
+        }
+        const merged: Record<string, unknown> = { ...incoming };
+        for (const key of [...PROTECTED_TASK_METADATA_KEYS, ...WORKFLOW_REQUIREMENT_METADATA_KEYS]) {
+          if (Object.prototype.hasOwnProperty.call(existingMetadata, key)) {
+            merged[key] = existingMetadata[key];
+          }
+        }
+        patch.metadata =
+          patch.metadata === null && Object.keys(merged).length === 0
+            ? null
+            : merged;
+      }
+      const existingRequirements = getTaskWorkflowRequirements({ metadata: existingMetadata });
+      if (managedPaneRequest) {
+        if (patch.requireReview === false && existingRequirements.requireReview) {
+          sendError(
+            res,
+            403,
+            'WORKFLOW_REQUIREMENT_PROTECTED',
+            'Managed panes cannot downgrade an existing requireReview constraint via PATCH.',
+            undefined,
+            corsHeaders,
+          );
+          return true;
+        }
+        if (patch.requireVerification === false && existingRequirements.requireVerification) {
+          sendError(
+            res,
+            403,
+            'WORKFLOW_REQUIREMENT_PROTECTED',
+            'Managed panes cannot downgrade an existing requireVerification constraint via PATCH.',
+            undefined,
+            corsHeaders,
+          );
+          return true;
+        }
+      }
       const result = updateTaskWithAlerts(ctx.store, workspaceId, taskId, patch);
       if (!result) {
         sendError(res, 404, 'TASK_NOT_FOUND', `Task ${taskId} not found.`, undefined, corsHeaders);
@@ -271,9 +370,92 @@ export async function handleWorkspaceTasksRoutes(
       return true;
     }
     if (action === 'verify' && method === 'POST') {
-      const result = await ctx.orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
-        ctx.gitManager.verifyTask(workspace, currentTask),
-      );
+      const result = await ctx.orchestrator.runTaskOperation(workspaceId, taskId, async (currentTask) => {
+        const verified = await ctx.gitManager.verifyTask(workspace, currentTask);
+        if (!verified.result.passed) return verified;
+        const promotedTask = await ctx.orchestrator.promoteAdaptiveTaskIfReady(
+          workspaceId,
+          verified.task.id,
+          verified.result.headSha,
+          'daemon',
+        );
+        return { ...verified, task: promotedTask };
+      });
+      sendJson(res, 200, result, corsHeaders);
+      return true;
+    }
+    if (action === 'decision' && method === 'POST') {
+      const raw = await readJsonBody(req);
+      const validated = validateRecordDecisionRequest(raw);
+      if (!validated.ok) {
+        sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors, corsHeaders);
+        return true;
+      }
+      const headerPaneIdRaw = req.headers['x-pane-id'];
+      const hasHeaderPaneId = headerPaneIdRaw !== undefined;
+      const headerPaneId = (Array.isArray(headerPaneIdRaw) ? headerPaneIdRaw[0] : headerPaneIdRaw)?.trim() || '';
+      const headerTokenRaw = req.headers['x-hook-token'];
+      const hasHeaderHookToken = headerTokenRaw !== undefined;
+      const headerToken = (Array.isArray(headerTokenRaw) ? headerTokenRaw[0] : headerTokenRaw)?.trim() || '';
+      const bodyCallerPaneId = validated.data.callerPaneId?.trim() || '';
+      if (headerPaneId && bodyCallerPaneId && headerPaneId !== bodyCallerPaneId) {
+        sendError(
+          res,
+          403,
+          'DECISION_FORBIDDEN_ROLE',
+          'Conflicting X-Pane-Id header and callerPaneId body field.',
+          undefined,
+          corsHeaders,
+        );
+        return true;
+      }
+      if (!hasHeaderPaneId || !hasHeaderHookToken || !headerPaneId || !headerToken) {
+        sendError(
+          res,
+          403,
+          'DECISION_FORBIDDEN_ROLE',
+          'Advisor decision calls require valid X-Pane-Id and X-Hook-Token credentials.',
+          undefined,
+          corsHeaders,
+        );
+        return true;
+      }
+      const callerPane = ctx.store.getPaneInWorkspace(workspaceId, headerPaneId);
+      if (!callerPane) {
+        sendError(
+          res,
+          403,
+          'DECISION_FORBIDDEN_ROLE',
+          `Caller pane ${headerPaneId} not found in workspace ${workspaceId}.`,
+          undefined,
+          corsHeaders,
+        );
+        return true;
+      }
+      if (callerPane.role !== 'advisor') {
+        sendError(
+          res,
+          403,
+          'DECISION_FORBIDDEN_ROLE',
+          `Pane "${callerPane.name}" has role "${callerPane.role}" and is forbidden from recording decisions.`,
+          undefined,
+          corsHeaders,
+        );
+        return true;
+      }
+      if (!ctx.ptyManager.verifyHookToken(workspaceId, callerPane.id, headerToken)) {
+        sendError(
+          res,
+          403,
+          'DECISION_FORBIDDEN_ROLE',
+          `Invalid or missing X-Hook-Token for pane ${callerPane.id}.`,
+          undefined,
+          corsHeaders,
+        );
+        return true;
+      }
+      const result = await ctx.orchestrator.recordDecision(workspaceId, taskId, validated.data, callerPane.id);
+      ctx.wsHub.broadcastBoardUpdated(workspaceId, 'task_updated', result.task);
       sendJson(res, 200, result, corsHeaders);
       return true;
     }

@@ -16,6 +16,8 @@ import type {
   PATROL_KINDS,
   PATROL_OUTCOMES,
   REVIEW_MODES,
+  TASK_REVIEW_SCOPES,
+  TASK_VERIFICATION_DECISIONS,
   STATUS_SIGNAL_SOURCES,
   TASK_PRIORITIES,
   TASK_SOURCES,
@@ -66,6 +68,8 @@ export type WebhookTemplate = (typeof WEBHOOK_TEMPLATES)[number];
 
 export type MergeStrategy = (typeof MERGE_STRATEGIES)[number];
 export type ReviewMode = (typeof REVIEW_MODES)[number];
+export type TaskReviewScope = (typeof TASK_REVIEW_SCOPES)[number];
+export type TaskVerificationDecision = (typeof TASK_VERIFICATION_DECISIONS)[number];
 export type MergeAuthority = (typeof MERGE_AUTHORITIES)[number];
 
 export const AGENT_LANGUAGES = ['auto', 'zh-CN', 'en'] as const;
@@ -300,6 +304,24 @@ export interface ReviewVerdict {
   createdAt: string;
 }
 
+export interface TaskReviewDecision {
+  /** Full 40-character candidate SHA this decision is bound to. */
+  headSha: string;
+  scope: TaskReviewScope;
+  verification: TaskVerificationDecision;
+  rationale: string;
+  byPaneId: string;
+  byPaneName?: string;
+  recordedAt: string;
+  /** Target branch/SHA observed when this decision was recorded; target movement blocks merge. */
+  targetBranch?: string;
+  targetSha?: string;
+  /** Optional non-blocking adjudication note for mixed/blocking reviewer opinions. */
+  adjudication?: string;
+  /** Explicitly referenced prior evidence (never a substitute for current-SHA gates). */
+  reusedEvidence?: string[];
+}
+
 /**
  * Task item on the strictly 5-state Kanban board (+ `archived` flag).
  */
@@ -369,6 +391,7 @@ export type TaskEventType =
   | 'verify_passed'
   | 'verify_failed'
   | 'review_recorded'
+  | 'decision_recorded'
   | 'escalated'
   | 'merged'
   | 'pr_exported'
@@ -595,6 +618,11 @@ export interface TaskDiffResponse {
   generatedAt: string;
 }
 
+export interface MergeGateBlocker {
+  code: string;
+  message: string;
+}
+
 export interface MergePreview {
   taskId: string;
   workspaceId: string;
@@ -626,6 +654,24 @@ export interface MergePreview {
   conflictCheckError?: string | null;
   /** Effective workspace merge authority governing who may execute this merge. */
   mergeAuthority?: MergeAuthority;
+  /** Effective review mode governing the merge gate (`adaptive` decisions bind to headSha). */
+  reviewMode?: ReviewMode;
+  /** Advisor scope/verification decision bound to this candidate (adaptive mode). */
+  reviewDecision?: TaskReviewDecision | null;
+  /** True when a decision exists and its full SHA equals the current candidate head. */
+  decisionMatchesHead?: boolean;
+  /** Effective review scope selected by the Advisor decision. */
+  reviewScope?: TaskReviewScope;
+  requiredReviewCount?: number;
+  approvedReviewerCount?: number;
+  reviewRequired?: boolean;
+  reviewWaived?: boolean;
+  reviewSatisfied?: boolean;
+  verificationRequired?: boolean;
+  verificationWaived?: boolean;
+  verificationSatisfied?: boolean;
+  /** Structured reasons blocking the adaptive merge gate. */
+  mergeBlockers?: MergeGateBlocker[];
   /** Concise, single-line technical merge commit subject recommended for this branch. */
   recommendedCommitMessage?: string;
   /** Optional non-blocking hint indicating the task title was condensed (overlong, multiline, or colloquial). */

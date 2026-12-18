@@ -163,7 +163,7 @@ const OUTPUT_JSON_SCHEMA = {
       properties: {
         reviewMode: {
           type: 'string',
-          enum: ['single', 'dual_consensus', 'advisor_synthesizes'],
+          enum: ['single', 'dual_consensus', 'advisor_synthesizes', 'adaptive'],
         },
         maxReviewRounds: { type: 'integer', minimum: 1, maximum: 10 },
       },
@@ -559,7 +559,8 @@ function parseSuggestion(raw: unknown): TeamDraftAiSuggestion {
       if (
         raw.review.reviewMode !== 'single' &&
         raw.review.reviewMode !== 'dual_consensus' &&
-        raw.review.reviewMode !== 'advisor_synthesizes'
+        raw.review.reviewMode !== 'advisor_synthesizes' &&
+        raw.review.reviewMode !== 'adaptive'
       ) {
         throw new Error('review.reviewMode is invalid');
       }

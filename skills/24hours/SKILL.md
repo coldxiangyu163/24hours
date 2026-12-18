@@ -71,8 +71,13 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
    ```bash
    24h handoff dev "Pick up #N: <concise goal, guardrails & acceptance criteria>" --task '#N' --kind assign
    ```
-3. Synthesize multi-reviewer verdicts (`Review A` + `Review B`) with **active triage & filtering**: verify production reachability for every reported blocker, deduplicate overlapping findings, and **actively downgrade or decline** synthetic edge cases, non-blocking P2/P3 nits, unmerged-draft compatibility asks, or suggestions that bloat complexity. Send Dev only the confirmed real blockers in a single concise rework brief, or overrule non-blocking nits and proceed to merge.
-4. Run deterministic verification and execute local SHA-bound merge (when `mergeAuthority` permits `advisor` or `either`):
+3. When the workspace `reviewMode` is `adaptive`, inspect the task requirements, plan and actual diff, then record an Advisor decision bound to the current full candidate SHA before merge. Choose `--scope direct|single|dual`, `--verification required|not_required`, and a concise `--rationale`; add optional `--adjudication` for non-blocking opinions and `--reuse` to note reusable evidence explicitly. Explicit `direct`/`not_required` waivers must never downgrade task `--require-review`/`--require-verification` or workspace `verifyCommands`; moving the candidate SHA or target branch invalidates the decision. Re-record a new decision after any SHA change and re-verify failed checks on the new candidate:
+   ```bash
+   24h tasks decide '#N' --scope single --verification required --rationale "..." --sha <headSha>
+   24h tasks merge-preview '#N' --json
+   ```
+4. Synthesize multi-reviewer verdicts (`Review A` + `Review B`) with **active triage & filtering**: verify production reachability for every reported blocker, deduplicate overlapping findings, and **actively downgrade or decline** synthetic edge cases, non-blocking P2/P3 nits, unmerged-draft compatibility asks, or suggestions that bloat complexity. Send Dev only the confirmed real blockers in a single concise rework brief, or overrule non-blocking nits and proceed to merge (an unresolved blocking verdict on the current SHA still blocks an adaptive merge).
+5. Run deterministic verification and execute local SHA-bound merge (when `mergeAuthority` permits `advisor` or `either`):
    ```bash
    24h tasks verify '#N'
    24h tasks merge-preview '#N' --json
@@ -122,8 +127,8 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h escalate <reason...> [--task '#N'] [--if-idle] [--force] [--queue]` | Formal escalation (`advisor_escalation` + `review_escalated` alert) to Advisor, or human review fallback if no Advisor pane exists (`--force` overrides Draft Shield & blocked guard) |
 | `24h tasks list [--status <col>] [--all] [--limit <n>] [--compact]` | List 5-state Kanban tasks (`inbox\|active\|review\|ready\|done`; alias `24h task`; `--limit <n>` limits the server query after filtering and adds `total`/`truncated` in JSON; `--compact` omits verbose `description`/`reviewVerdicts`/`lastVerifyResult`/`attachments`) |
 | `24h tasks show <id\|#N>` | Full task detail, attachments, verdicts, handoffs & events |
-| `24h tasks create <title> [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>] [--assign <pane>]` | Create a task (`--assign` sets `assignedPaneId` by role/name/id for quiet Advisor/Watchdog queueing; repeatable `--attach` attaches real local file/image paths) |
-| `24h tasks update <id\|#N> [--title] [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>] [--assign <pane>]` | Update task fields, attachments, or assigned pane (`--assign`) |
+| `24h tasks create <title> [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>] [--assign <pane>] [--require-review] [--require-verification]` | Create a task (`--assign` sets `assignedPaneId` by role/name/id for quiet Advisor/Watchdog queueing; repeatable `--attach` attaches real local file/image paths; requirement flags cannot be waived by an adaptive decision) |
+| `24h tasks update <id\|#N> [--title] [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>] [--assign <pane>] [--require-review] [--require-verification]` | Update task fields, attachments, assigned pane, or explicit workflow requirements |
 | `24h tasks move <id\|#N> <status>` | Move task to Kanban column |
 | `24h tasks archive <id\|#N> [--unarchive]` | Archive or restore a task |
 | `24h tasks delete <id\|#N> --yes [--workspace <id\|name>] [--json]` | Permanently delete a task record |
@@ -131,8 +136,9 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h tasks diff <id\|#N> [--file <path>] [--max-lines <n>]` | Inspect bounded unified diff for task branch/worktree |
 | `24h tasks verify <id\|#N>` | Run checks in the clean task checkout. A pass applies to that commit and ordered check configuration only. |
 | `24h tasks review <id\|#N> <approved\|changes_requested\|escalated> <summary...> [--sha <sha>]` | Record SHA-bound review verdict |
+| `24h tasks decide <id\|#N> --scope direct\|single\|dual --verification required\|not_required --rationale <text> [--sha <sha>] [--adjudication <text>] [--reuse <evidence>]... [--caller <pane>]` | Advisor-only adaptive scope/verification decision bound to the current full candidate SHA and target snapshot; requires verified Advisor pane `X-Pane-Id` + `X-Hook-Token`, fixed modes return 409, constraints cannot be waived, and changes require a fresh decision |
 | Review receipts | Local abbreviated SHAs must resolve uniquely. Use a full SHA for handoff. Retry identical feedback to redeliver a failed notice without advancing the round. Check whether escalation requires human review or an Advisor notification is pending, failed, or delivered. |
-| `24h tasks merge-preview <id\|#N>` | Inspect branch, HEAD SHA, conflicts, `mergeAuthority` & recommended commit message |
+| `24h tasks merge-preview <id\|#N>` | Inspect branch, HEAD SHA, conflicts, `mergeAuthority`, adaptive decision/waiver/blockers & recommended commit message |
 | `24h tasks merge <id\|#N> --sha <sha> [--strategy merge\|squash\|ff-only] [--cleanup] [--message <msg>]` | Fetch a fresh preview and bind the local merge to its target branch and full target SHA as well as the supplied source SHA. Re-preview if the target moves (defaults to recommended technical commit message; `--message` overrides for non-`ff-only`) |
 | `24h tasks pr-preview <id\|#N> [--remote <r>] [--base <b>]` | Read-only GitHub PR readiness preview (`gh` auth, remotes, HEAD SHA, structured PR summary) |
 | `24h tasks pr <id\|#N> [--remote origin] [--base main] [--draft] [--title <t>] [--body <b>] [--sha <sha>] --confirm-push` | **External human terminal ONLY** (forbidden inside any managed pane, including Advisor): push task branch and create/sync GitHub PR |

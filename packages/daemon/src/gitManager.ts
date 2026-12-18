@@ -18,15 +18,24 @@ import {
   DEFAULT_VERIFY_TIMEOUT_MS,
   analyzeTaskTitleForMergeCommit,
   buildRecommendedMergeCommitMessage,
+  getPendingVerificationFailureCommandIds,
+  getTaskReviewDecision,
+  getTaskWorkflowRequirements,
+  getVerificationFailureState,
   normalizeCustomMergeCommitMessage,
+  normalizeFullGitSha,
   type Alert,
   type InspectRepoResponse,
+  type MergeGateBlocker,
   type MergePreview,
   type MergeResult,
   type MergeStrategy,
   type MergeTaskRequest,
   type Task,
   type TaskDiffResponse,
+  type TaskReviewDecision,
+  type TaskReviewScope,
+  type TaskVerificationDecision,
   type VerifyRunResult,
   type VerifyStepResult,
   type WorkspaceConfig,
@@ -191,6 +200,30 @@ function verifiedAt(workspace: WorkspaceConfig, task: Task, sha: string): boolea
   const result = task.lastVerifyResult;
   return task.verifiedSha === sha && result?.headSha === sha && result.passed &&
     result.policyHash === verificationPolicy(workspace);
+}
+
+export interface AdaptiveMergeGateEvaluation {
+  adaptive: boolean;
+  reviewMode: import('@24hours/shared').ReviewMode;
+  decision?: TaskReviewDecision;
+  decisionMatchesHead: boolean;
+  reviewScope?: TaskReviewScope;
+  requiredReviewCount: number;
+  approvedReviewerCount: number;
+  reviewRequired: boolean;
+  reviewWaived: boolean;
+  reviewSatisfied: boolean;
+  verificationRequired: boolean;
+  verificationWaived: boolean;
+  verificationSatisfied: boolean;
+  blockers: MergeGateBlocker[];
+}
+
+function reviewVerdictMatchesHead(voteHeadSha: string | undefined, headSha: string): boolean {
+  if (!voteHeadSha) return false;
+  const vote = voteHeadSha.trim().toLowerCase();
+  const head = headSha.trim().toLowerCase();
+  return vote === head || (vote.length >= 7 && head.startsWith(vote));
 }
 
 export class GitManager {
@@ -992,6 +1025,7 @@ export class GitManager {
       );
     }
 
+    const adaptiveMode = (workspace.reviewMode ?? 'single') === 'adaptive';
     const headSha = await this.getHeadSha(defaultCwd);
     const branch = await this.getCurrentBranch(defaultCwd);
     const policyHash = verificationPolicy(workspace);
@@ -1058,10 +1092,69 @@ export class GitManager {
         verificationPolicy(latest) !== policyHash) {
       throw new DaemonHttpError(409, 'VERIFICATION_CHANGED', 'Task checkout or checks changed. Verify again.');
     }
+    if (
+      steps.length === 0 &&
+      task.lastVerifyResult &&
+      reviewVerdictMatchesHead(task.lastVerifyResult.headSha, headSha) &&
+      task.lastVerifyResult.passed === false &&
+      (task.lastVerifyResult.steps?.length ?? 0) > 0
+    ) {
+      // A 0-step empty verification must not launder a same-SHA failure record.
+      const preservedTask = this.store.getTask(task.id) ?? task;
+      preservedTask.currentHeadSha = headSha;
+      return { result: task.lastVerifyResult, task: preservedTask };
+    }
     const finishedAt = new Date().toISOString();
-    const overallPassed = steps.every(
+    const stepsPassed = steps.every(
       (step, index) => step.passed || workspace.verifyCommands[index]?.optional === true,
     );
+    let pendingFailureIds: string[] = [];
+    let nextMetadata: Record<string, unknown> | undefined;
+    const priorState = getVerificationFailureState(current.metadata);
+    let priorIds: string[] = [];
+    if (priorState && priorState.headSha === headSha) {
+      priorIds = priorState.commandIds;
+    } else {
+      // Compatibility fallback for pre-tracking same-SHA failure receipts.
+      const lastFailure = current.lastVerifyResult;
+      if (
+        lastFailure &&
+        lastFailure.passed === false &&
+        reviewVerdictMatchesHead(lastFailure.headSha, headSha)
+      ) {
+        for (const step of lastFailure.steps ?? []) {
+          if (step.passed) continue;
+          const currentCommand = workspace.verifyCommands.find((command) => command.id === step.commandId);
+          if (currentCommand?.optional !== true) priorIds.push(step.commandId);
+        }
+      }
+    }
+    const pendingIds = new Set(priorIds);
+    const currentCommandIds = new Set(workspace.verifyCommands.map((command) => command.id));
+    for (const step of steps) {
+      if (step.passed && currentCommandIds.has(step.commandId)) {
+        pendingIds.delete(step.commandId);
+      }
+    }
+    for (let index = 0; index < steps.length; index += 1) {
+      const step = steps[index];
+      const command = workspace.verifyCommands[index];
+      if (step && !step.passed && command && command.optional !== true) {
+        pendingIds.add(command.id);
+      }
+    }
+    pendingFailureIds = [...pendingIds];
+    // Fixed-mode verification keeps its original overallPassed contract, but still records
+    // mandatory failure ids so a later switch to adaptive cannot launder the same-SHA failure.
+    if (adaptiveMode || pendingFailureIds.length > 0 || priorState !== undefined) {
+      nextMetadata = {
+        ...(current.metadata ?? {}),
+        verificationFailures: { headSha, commandIds: pendingFailureIds },
+      };
+    }
+    const overallPassed = adaptiveMode
+      ? steps.length > 0 && stepsPassed && pendingFailureIds.length === 0
+      : stepsPassed;
 
     const result: VerifyRunResult = {
       id: newId('ver'),
@@ -1079,8 +1172,9 @@ export class GitManager {
         workspace.id,
         task.id,
         {
-        verifiedSha: overallPassed && steps.length > 0 ? headSha : null,
+          verifiedSha: overallPassed && steps.length > 0 ? headSha : null,
           lastVerifyResult: result,
+          ...(nextMetadata !== undefined ? { metadata: nextMetadata } : {}),
         },
         'daemon',
       ) ?? task;
@@ -1095,7 +1189,9 @@ export class GitManager {
         ? steps.length === 0
           ? `Verification passed (no verify commands configured) at ${headSha.slice(0, 8)}`
           : `Verification passed (${steps.length}/${steps.length} checks) at ${headSha.slice(0, 8)}`
-        : `Verification failed at ${headSha.slice(0, 8)}`,
+        : steps.length === 0
+          ? `Verification not configured (no verify commands) at ${headSha.slice(0, 8)}`
+          : `Verification failed at ${headSha.slice(0, 8)}`,
       payload: { headSha, passed: overallPassed, stepCount: steps.length },
     });
 
@@ -1108,8 +1204,16 @@ export class GitManager {
         workspaceId: workspace.id,
         kind: 'verify_failed',
         severity: 'warning',
-        title: `Verification failed: ${task.title}`,
-        message: `Failed steps (${failedNames || 'unknown'}) at SHA ${headSha.slice(0, 8)}.`,
+        title: steps.length === 0
+          ? `Verification not configured: ${task.title}`
+          : pendingFailureIds.length > 0 && !failedNames
+            ? `Verification pending re-check: ${task.title}`
+            : `Verification failed: ${task.title}`,
+        message: steps.length === 0
+          ? `No verify commands are configured at SHA ${headSha.slice(0, 8)}; this run is not passing evidence.`
+          : pendingFailureIds.length > 0 && !failedNames
+            ? `Previously failed command(s) ${pendingFailureIds.join(', ')} have not passed again at SHA ${headSha.slice(0, 8)}.`
+            : `Failed steps (${failedNames || 'unknown'}) at SHA ${headSha.slice(0, 8)}.`,
         taskId: task.id,
       });
       this.callbacks.onAlertCreated?.(workspace.id, alert);
@@ -1247,6 +1351,237 @@ export class GitManager {
     return getWorkspaceCommitDetail(this.queryContext, workspace, rawSha, opts);
   }
 
+  /** Resolve the current candidate HEAD and target branch tip for an Advisor decision snapshot. */
+  async resolveTaskDecisionHeads(
+    workspace: WorkspaceConfig,
+    task: Task,
+  ): Promise<{ headSha?: string; targetBranch?: string; targetSha?: string }> {
+    try {
+      const branches = await this.resolveMergeBranches(workspace, task);
+      const [headSha, targetSha] = await this.readMergeHeads(branches);
+      return {
+        ...(normalizeFullGitSha(headSha) ? { headSha: normalizeFullGitSha(headSha) } : {}),
+        targetBranch: branches.targetBranch,
+        ...(normalizeFullGitSha(targetSha) ? { targetSha: normalizeFullGitSha(targetSha) } : {}),
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  /**
+   * Shared adaptive merge gate used by preview and real merge paths.
+   * Fixed review modes keep their legacy behavior unchanged.
+   */
+  evaluateAdaptiveMergeGate(
+    workspace: WorkspaceConfig,
+    task: Task,
+    headSha: string,
+    targetBranch?: string,
+    targetSha?: string,
+  ): AdaptiveMergeGateEvaluation {
+    const mode = workspace.reviewMode ?? 'single';
+    const base: AdaptiveMergeGateEvaluation = {
+      adaptive: mode === 'adaptive',
+      reviewMode: mode,
+      decisionMatchesHead: false,
+      requiredReviewCount: 0,
+      approvedReviewerCount: 0,
+      reviewRequired: false,
+      reviewWaived: false,
+      reviewSatisfied: false,
+      verificationRequired: false,
+      verificationWaived: false,
+      verificationSatisfied: false,
+      blockers: [],
+    };
+    if (mode !== 'adaptive') return base;
+
+    const normalizedHead = normalizeFullGitSha(headSha);
+    const blockers = base.blockers;
+    const add = (code: string, message: string) => blockers.push({ code, message });
+    const requirements = getTaskWorkflowRequirements(task);
+
+    if (!task.reviewedSha || normalizedHead !== task.reviewedSha) {
+      // Informational only; adaptive gate relies on decision + current verdicts.
+    }
+
+    const decision = getTaskReviewDecision(task);
+    if (!decision) {
+      base.reviewRequired = requirements.requireReview;
+      base.verificationRequired = requirements.requireVerification || workspace.verifyCommands.length > 0;
+      add('REVIEW_DECISION_MISSING', 'No Advisor review/verification decision is recorded for this task.');
+      if (requirements.requireVerification) {
+        add('VERIFICATION_REQUIRED', 'Task requires verification but no verification evidence is recorded.');
+      }
+      return base;
+    }
+
+    base.decision = decision;
+    base.decisionMatchesHead = Boolean(normalizedHead && decision.headSha === normalizedHead);
+    base.reviewScope = decision.scope;
+    if (!base.decisionMatchesHead) {
+      add(
+        'REVIEW_DECISION_STALE',
+        `Advisor decision is bound to ${decision.headSha.slice(0, 8)} but current HEAD is ${headSha.slice(0, 8)}. Record a new decision for the current candidate.`,
+      );
+    }
+    let decisionBindingValid = base.decisionMatchesHead;
+    if (!decision.targetBranch || !decision.targetSha) {
+      decisionBindingValid = false;
+      add(
+        'TARGET_SNAPSHOT_MISSING',
+        'Advisor decision is missing its target branch/SHA snapshot. Re-record the decision for the current candidate and target.',
+      );
+    } else if (
+      !targetBranch ||
+      !targetSha ||
+      decision.targetBranch !== targetBranch ||
+      decision.targetSha !== targetSha
+    ) {
+      decisionBindingValid = false;
+      add('TARGET_CHANGED', 'Merge target moved after the Advisor decision. Refresh the preview and record a decision for the new target state.');
+    }
+
+    const reviewPanes = workspace.panes.filter((pane) => pane.role === 'review');
+    const activePaneIds = new Set(workspace.panes.map((pane) => pane.id));
+    const latestByReviewer = new Map<string, NonNullable<Task['reviewVerdicts']>[number]>();
+    for (const vote of task.reviewVerdicts ?? []) {
+      if (!reviewVerdictMatchesHead(vote.headSha, headSha)) continue;
+      if (!activePaneIds.has(vote.reviewerPaneId)) continue;
+      const prior = latestByReviewer.get(vote.reviewerPaneId);
+      if (!prior || prior.createdAt <= vote.createdAt) latestByReviewer.set(vote.reviewerPaneId, vote);
+    }
+    const approvedReviewers = new Set<string>();
+    let blockingEntries = [...latestByReviewer.entries()].filter(([, vote]) => vote.decision !== 'approved');
+    for (const [reviewerPaneId, vote] of latestByReviewer) {
+      if (vote.decision === 'approved') approvedReviewers.add(reviewerPaneId);
+    }
+    base.approvedReviewerCount = reviewPanes.filter((pane) => approvedReviewers.has(pane.id)).length;
+    const adjudicatedThreshold =
+      decision.scope === 'dual' ? 2 : decision.scope === 'single' ? 1 : 0;
+    if (
+      base.decisionMatchesHead &&
+      decision.adjudication?.trim() &&
+      base.approvedReviewerCount >= adjudicatedThreshold
+    ) {
+      const decisionTime = Date.parse(decision.recordedAt);
+      blockingEntries = blockingEntries.filter(([, vote]) => {
+        const voteTime = Date.parse(vote.createdAt);
+        // Conservative: unparseable timestamps remain blocking.
+        if (Number.isNaN(decisionTime) || Number.isNaN(voteTime)) return true;
+        return voteTime > decisionTime;
+      });
+    }
+    const blockingPanels = new Set(blockingEntries.map(([reviewerPaneId]) => reviewerPaneId));
+
+    if (decision.scope === 'direct') {
+      base.reviewRequired = requirements.requireReview;
+      if (requirements.requireReview) {
+        add('REVIEW_CONSTRAINT_VIOLATION', 'Task requires review; a direct acceptance decision cannot waive required review.');
+      } else {
+        base.reviewWaived = true;
+        base.reviewSatisfied = true;
+      }
+      base.requiredReviewCount = 0;
+    } else {
+      base.reviewRequired = true;
+      base.requiredReviewCount = decision.scope === 'dual' ? 2 : 1;
+      if (decision.scope === 'dual' && reviewPanes.length < 2) {
+        add('REVIEW_PANES_UNAVAILABLE', 'Dual review requires at least two Review panes in the workspace.');
+      } else if (reviewPanes.length === 0) {
+        add('REVIEW_PANES_UNAVAILABLE', 'The selected review scope requires a Review pane.');
+      } else if (base.approvedReviewerCount < base.requiredReviewCount) {
+        add(
+          'REVIEW_REQUIRED',
+          `Review scope "${decision.scope}" requires ${base.requiredReviewCount} current-HEAD approval(s); received ${base.approvedReviewerCount}.`,
+        );
+      }
+      base.reviewSatisfied =
+        !blockers.some((b) => b.code.startsWith('REVIEW_')) &&
+        base.approvedReviewerCount >= base.requiredReviewCount;
+    }
+    if (blockingPanels.size > 0) {
+      add(
+        'BLOCKING_REVIEW_VERDICT',
+        `Unresolved blocking review verdict(s) exist for current HEAD: ${[...blockingPanels].join(', ')}.`,
+      );
+      base.reviewSatisfied = false;
+    }
+    if (
+      task.metadata?.escalatedToAdvisor === true ||
+      task.metadata?.needsHumanReview === true ||
+      task.metadata?.reviewCapExceeded === true
+    ) {
+      add(
+        'ESCALATION_UNRESOLVED',
+        'Task has an unresolved escalation or review-round cap requiring explicit resolution.',
+      );
+    }
+
+    const verificationCommandsConfigured = workspace.verifyCommands.length > 0;
+    const result = task.lastVerifyResult;
+    const currentVerificationResult = Boolean(result && reviewVerdictMatchesHead(result.headSha, headSha));
+    const currentVerificationFailed = Boolean(
+      currentVerificationResult &&
+      result &&
+      result.passed === false &&
+      (result.steps?.length ?? 0) > 0,
+    );
+    const pendingFailedCommandIds = getPendingVerificationFailureCommandIds(task.metadata, headSha);
+    const verificationFailurePending = currentVerificationFailed || pendingFailedCommandIds.length > 0;
+    const addCurrentFailureBlocker = () => add(
+      'VERIFICATION_FAILED',
+      pendingFailedCommandIds.length > 0
+        ? `Required verification command(s) failed on this HEAD and have not passed again: ${pendingFailedCommandIds.join(', ')}. Re-run the same command id(s) successfully on this SHA or move to a new commit.`
+        : 'A verification run on this HEAD failed; 0-step checks or a not-required decision cannot clear it. Re-verify with non-empty checks on this SHA or move to a new commit.',
+    );
+    if (decision.verification === 'not_required') {
+      if (requirements.requireVerification) {
+        base.verificationRequired = true;
+        add('VERIFICATION_CONSTRAINT_VIOLATION', 'Task requires verification; a not-required decision cannot waive it.');
+      } else if (verificationCommandsConfigured) {
+        base.verificationRequired = true;
+        add('VERIFICATION_CONSTRAINT_VIOLATION', 'Workspace verification commands are configured; a not-required decision cannot waive them.');
+      }
+      if (verificationFailurePending) {
+        base.verificationRequired = true;
+        addCurrentFailureBlocker();
+      } else if (!requirements.requireVerification && !verificationCommandsConfigured) {
+        base.verificationRequired = false;
+        base.verificationWaived = true;
+        base.verificationSatisfied = true;
+      }
+    } else {
+      base.verificationRequired = true;
+      if (verificationFailurePending) {
+        addCurrentFailureBlocker();
+      } else if (!verificationCommandsConfigured) {
+        add('VERIFICATION_CONFIG_MISSING', 'Verification is required but the workspace has no verifyCommands; empty checks are not passing evidence.');
+      } else if (!result) {
+        add('VERIFICATION_REQUIRED', 'Verification is required for the current candidate HEAD.');
+      } else if (!currentVerificationResult) {
+        add('VERIFICATION_STALE', 'Verification evidence is bound to an older SHA; re-verify the current candidate.');
+      } else if (task.verifiedSha !== normalizedHead) {
+        add('VERIFICATION_REQUIRED', 'Verification is required for the current candidate HEAD.');
+      } else if (!result.steps || result.steps.length === 0) {
+        add('VERIFICATION_CONFIG_MISSING', 'Verification produced no executable steps; empty checks are not passing evidence.');
+      } else if (result.policyHash !== verificationPolicy(workspace)) {
+        add('VERIFICATION_POLICY_CHANGED', 'Workspace verification policy changed after the last verification run.');
+      } else {
+        base.verificationSatisfied = true;
+      }
+    }
+
+    if (!decisionBindingValid) {
+      base.reviewWaived = false;
+      base.reviewSatisfied = false;
+      base.verificationWaived = false;
+      base.verificationSatisfied = false;
+    }
+    return base;
+  }
+
   async getMergePreview(workspace: WorkspaceConfig, task: Task): Promise<MergePreview> {
     const pending = await this.pendingMerge(task.id);
     if (pending) {
@@ -1352,9 +1687,13 @@ export class GitManager {
 
     const canFastForward = ffRes.exitCode === 0;
     const verificationOptional = workspace.verifyCommands.length === 0;
-    const shaMatchesVerification = verifiedAt(this.store.getWorkspace(workspace.id) ?? workspace, task, headSha);
+    const latestWorkspace = this.store.getWorkspace(workspace.id) ?? workspace;
+    const shaMatchesVerification = verifiedAt(latestWorkspace, task, headSha);
     const shaMatchesReview = Boolean(task.reviewedSha && task.reviewedSha === headSha);
-    const verificationSatisfied = verificationOptional || shaMatchesVerification;
+    const adaptiveGate = this.evaluateAdaptiveMergeGate(latestWorkspace, task, headSha, targetBranch, targetSha);
+    const verificationSatisfied = adaptiveGate.adaptive
+      ? adaptiveGate.verificationSatisfied
+      : verificationOptional || shaMatchesVerification;
 
     const warnings: string[] = [];
     if (sourceBranch === targetBranch) {
@@ -1371,11 +1710,17 @@ export class GitManager {
     if (hasMainRepoChanges) {
       warnings.push('Main repository checkout has uncommitted changes.');
     }
-    if (!verificationOptional && !shaMatchesVerification) {
-      warnings.push('Current HEAD SHA has not passed workspace verification.');
-    }
-    if (!shaMatchesReview) {
-      warnings.push('Current HEAD SHA does not have a matching review approval.');
+    if (adaptiveGate.adaptive) {
+      for (const blocker of adaptiveGate.blockers) {
+        warnings.push(blocker.message);
+      }
+    } else {
+      if (!verificationOptional && !shaMatchesVerification) {
+        warnings.push('Current HEAD SHA has not passed workspace verification.');
+      }
+      if (!shaMatchesReview) {
+        warnings.push('Current HEAD SHA does not have a matching review approval.');
+      }
     }
     if (conflictFiles.length > 0) {
       warnings.push(`Potential merge conflicts in: ${conflictFiles.join(', ')}`);
@@ -1386,13 +1731,17 @@ export class GitManager {
       );
     }
 
-    const canMerge =
+    const baseMergeable =
       sourceBranch !== targetBranch &&
       aheadCount > 0 &&
       !hasWorktreeChanges &&
       !hasMainRepoChanges &&
-      conflictFiles.length === 0 &&
-      verificationSatisfied;
+      conflictFiles.length === 0;
+    const canMerge = baseMergeable && (
+      adaptiveGate.adaptive
+        ? adaptiveGate.blockers.length === 0
+        : verificationSatisfied
+    );
 
     const commitMessageHint = analyzeTaskTitleForMergeCommit(task.title);
     const recommendedCommitMessage = buildRecommendedMergeCommitMessage({
@@ -1426,6 +1775,19 @@ export class GitManager {
       conflictCheckIndeterminate,
       conflictCheckError,
       mergeAuthority: workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY,
+      reviewMode: adaptiveGate.reviewMode,
+      reviewDecision: adaptiveGate.decision ?? null,
+      decisionMatchesHead: adaptiveGate.decisionMatchesHead,
+      reviewScope: adaptiveGate.reviewScope,
+      requiredReviewCount: adaptiveGate.requiredReviewCount,
+      approvedReviewerCount: adaptiveGate.approvedReviewerCount,
+      reviewRequired: adaptiveGate.reviewRequired,
+      reviewWaived: adaptiveGate.reviewWaived,
+      reviewSatisfied: adaptiveGate.reviewSatisfied,
+      verificationRequired: adaptiveGate.verificationRequired,
+      verificationWaived: adaptiveGate.verificationWaived,
+      verificationSatisfied: adaptiveGate.verificationSatisfied,
+      mergeBlockers: adaptiveGate.blockers,
       recommendedCommitMessage,
       commitMessageHint,
       diffStat: diffInfo.diffStat,
@@ -1643,8 +2005,25 @@ export class GitManager {
 
     assertExpectedMergeHead(req.expectedHeadSha, actualHeadSha);
 
+    const initialAdaptiveGate = this.evaluateAdaptiveMergeGate(workspace, task, actualHeadSha, targetBranch, targetBefore);
+    if (initialAdaptiveGate.adaptive && initialAdaptiveGate.blockers.length > 0) {
+      const first = initialAdaptiveGate.blockers[0]!;
+      throw new DaemonHttpError(409, first.code, first.message, {
+        headSha: actualHeadSha,
+        targetSha: targetBefore,
+        blockers: initialAdaptiveGate.blockers,
+        decision: initialAdaptiveGate.decision ?? null,
+        reviewScope: initialAdaptiveGate.reviewScope,
+        requiredReviewCount: initialAdaptiveGate.requiredReviewCount,
+        approvedReviewerCount: initialAdaptiveGate.approvedReviewerCount,
+        verificationRequired: initialAdaptiveGate.verificationRequired,
+        verificationWaived: initialAdaptiveGate.verificationWaived,
+      });
+    }
+
     const allowUnverified = req.allowUnverified === true || req.allowUnverifiedSha === true;
     if (
+      !initialAdaptiveGate.adaptive &&
       workspace.verifyCommands.length > 0 &&
       !allowUnverified &&
       !verifiedAt(workspace, task, actualHeadSha)
@@ -1717,10 +2096,27 @@ export class GitManager {
     const checkPolicy = () => {
       const latest = this.store.getWorkspace(workspace.id);
       const current = this.store.getTask(task.id);
+      const latestReviewMode = latest?.reviewMode ?? 'single';
+      const initialReviewMode = workspace.reviewMode ?? 'single';
+      const reviewModeChanged = latestReviewMode !== initialReviewMode;
+      const latestAdaptiveBlocked = Boolean(
+        latest &&
+        current &&
+        latestReviewMode === 'adaptive' &&
+        this.evaluateAdaptiveMergeGate(latest, current, actualHeadSha, targetBranch, targetBefore).blockers.length > 0,
+      );
+      const adaptiveDecisionChanged = Boolean(
+        latest &&
+        current &&
+        latestReviewMode === 'adaptive' &&
+        initialAdaptiveGate.adaptive &&
+        getTaskReviewDecision(current)?.recordedAt !== getTaskReviewDecision(task)?.recordedAt,
+      );
       if (!latest || !current || latest.defaultBranch !== targetBranch || latest.repoPath !== workspace.repoPath ||
           latest.mergeAuthority !== workspace.mergeAuthority || current.workspaceId !== workspace.id ||
           current.branchName !== task.branchName || current.worktreePath !== task.worktreePath ||
-          (!allowUnverified && latest.verifyCommands.length && !verifiedAt(latest, current, actualHeadSha))) {
+          reviewModeChanged || latestAdaptiveBlocked || adaptiveDecisionChanged ||
+          (!initialAdaptiveGate.adaptive && !allowUnverified && latest.verifyCommands.length && !verifiedAt(latest, current, actualHeadSha))) {
         throw new DaemonHttpError(409, 'MERGE_POLICY_CHANGED', 'Task, merge authority or required checks changed. Refresh the preview.');
       }
       this.assertNoMergeInProgress(gitDir);
@@ -1730,6 +2126,17 @@ export class GitManager {
       throw new DaemonHttpError(409, 'TARGET_CHANGED', 'The repository switched branches during merge. Refresh the preview.');
     }
     checkPolicy();
+    if (sourceBranch === 'HEAD') {
+      const detachedSource = await this.getHeadSha(worktreePath);
+      if (!detachedSource || detachedSource !== actualHeadSha) {
+        throw new DaemonHttpError(
+          409,
+          'SOURCE_BRANCH_CHANGED',
+          `Detached source HEAD moved from ${actualHeadSha} to ${detachedSource || 'missing'} before publication. Refresh the preview.`,
+          { expectedHeadSha: actualHeadSha, actualHeadSha: detachedSource || null },
+        );
+      }
+    }
     if (currentBranch !== targetBranch) {
       const checkout = await this.git(repoPath, ['checkout', '--no-overwrite-ignore', targetBranch, '--']);
       if (checkout.exitCode !== 0) throw new DaemonHttpError(409, 'CHECKOUT_FAILED', checkout.stderr.trim());
@@ -1742,8 +2149,24 @@ export class GitManager {
       throw new DaemonHttpError(409, 'TARGET_CHANGED', 'Target checkout changed. Local changes were preserved. Refresh the preview.');
     }
     checkPolicy();
+    const sourceRef = 'refs/heads/' + sourceBranch;
+    const assertSourceHeadUnchanged = async () => {
+      // A detached HEAD has no branch ref and is intentionally replaced when switching to target.
+      if (sourceBranch === 'HEAD') return;
+      const liveSource = await this.getHeadSha(repoPath, sourceRef);
+      if (!liveSource || liveSource !== actualHeadSha) {
+        throw new DaemonHttpError(
+          409,
+          'SOURCE_BRANCH_CHANGED',
+          `Source branch ${sourceBranch} HEAD moved from ${actualHeadSha} to ${liveSource || 'missing'} before publication. Refresh the preview.`,
+          { expectedHeadSha: actualHeadSha, actualHeadSha: liveSource || null },
+        );
+      }
+    };
+    await assertSourceHeadUnchanged();
     // read-tree can silently overwrite ignored files. Check additions against the disk, not status.
     // Publish only to the pinned ref, using Git's expected-old-value lock.
+    let stagedMerge = false;
     try {
       const [root, additions] = await Promise.all([
         this.absoluteGitPath(repoPath, '--show-toplevel'),
@@ -1756,13 +2179,16 @@ export class GitManager {
       const [liveBranch, liveTarget] = await Promise.all([this.getCurrentBranch(repoPath), this.getHeadSha(repoPath, targetRef)]);
       if (liveBranch !== targetBranch || liveTarget !== targetBefore) throw new Error('Target checkout changed. Refresh the preview.');
       checkPolicy();
+      await assertSourceHeadUnchanged();
       // Journal the checked-out path while symlink parents are still available for recovery.
       if (completed.cleanupRequested) completed.worktreePath = realpathOrResolve(worktreePath);
       this.store.saveOperation('merge:' + task.id, completed);
       const update = await this.git(repoPath, ['read-tree', '-m', '-u', targetBefore, mergedSha]);
       if (update.exitCode !== 0) throw new Error(update.stderr.trim() || update.stdout.trim());
+      stagedMerge = true;
       if (await this.getCurrentBranch(repoPath) !== targetBranch) throw new Error('Checked-out branch changed.');
       checkPolicy();
+      await assertSourceHeadUnchanged();
       const publish = await this.git(repoPath, ['update-ref', '-m', '24hours ' + strategy, targetRef, mergedSha, targetBefore]);
       if (publish.exitCode !== 0) throw new Error(publish.stderr.trim());
       const [head, ref, index] = await Promise.all([
@@ -1771,6 +2197,23 @@ export class GitManager {
       if (ref !== mergedSha || head !== mergedSha || index.exitCode !== 0) throw new Error('Target or index changed during publication.');
       this.assertNoMergeInProgress(gitDir);
     } catch (error) {
+      if (
+        error instanceof DaemonHttpError &&
+        (error.code === 'SOURCE_BRANCH_CHANGED' || error.code === 'MERGE_POLICY_CHANGED')
+      ) {
+        if (stagedMerge) {
+          const restore = await this.git(repoPath, ['read-tree', '-m', '-u', mergedSha, targetBefore]);
+          this.store.saveOperation('merge:' + task.id, null);
+          if (restore.exitCode !== 0) {
+            throw new DaemonHttpError(
+              409,
+              'MERGE_FAILED',
+              `Late merge rollback failed: ${restore.stderr.trim() || restore.stdout.trim()}`,
+            );
+          }
+        }
+        throw error;
+      }
       const [head, status] = await Promise.all([this.git(repoPath, ['rev-parse', 'HEAD']), this.git(repoPath, ['status', '--porcelain'])]);
       throw new DaemonHttpError(409, 'MERGE_FAILED', String(error) + ' HEAD ' + head.stdout.trim() +
         '. Index and checkout preserved. ' + (status.stdout || status.stderr || 'Clean.'));

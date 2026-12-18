@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { formatPaneStatus, formatReviewResult } from '../src/format.js';
+import { formatPaneStatus, formatReviewResult, formatVerifyResult } from '../src/format.js';
 import {
   APP_VERSION,
   CLI_ADAPTER_LIST,
@@ -845,6 +845,42 @@ describe('24h CLI end-to-end against local mock daemon', () => {
               reviewRound: 2,
             },
             escalated: body.decision === 'escalated',
+          });
+          return;
+        }
+
+        if (method === 'POST' && subAction === '/decision') {
+          if (!matchedTask) {
+            sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${rawTaskSegment} not found` } });
+            return;
+          }
+          const body = parsedBody as {
+            scope: 'direct' | 'single' | 'dual';
+            verification: 'required' | 'not_required';
+            rationale: string;
+            headSha?: string;
+            adjudication?: string;
+            reusedEvidence?: string[];
+            callerPaneId?: string;
+          };
+          const decision = {
+            headSha: body.headSha ?? 'abc1234def5678',
+            scope: body.scope,
+            verification: body.verification,
+            rationale: body.rationale,
+            byPaneId: body.callerPaneId ?? 'p-adv',
+            byPaneName: 'Advisor',
+            recordedAt: '2026-11-21T10:09:30.000Z',
+            ...(body.adjudication ? { adjudication: body.adjudication } : {}),
+            ...(body.reusedEvidence ? { reusedEvidence: body.reusedEvidence } : {}),
+          };
+          sendJson(200, {
+            decision,
+            task: {
+              ...matchedTask,
+              status: body.scope === 'direct' ? 'ready' : matchedTask.status,
+              metadata: { ...(matchedTask.metadata ?? {}), reviewDecision: decision },
+            },
           });
           return;
         }
@@ -2184,6 +2220,67 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(ctrlMessage.code).toBe(2);
     expect(ctrlMessage.stderr).toContain('Invalid --message');
     expect(requests).toHaveLength(0);
+  });
+
+  it('records Advisor per-task decisions via tasks decide with SHA, rationale, adjudication, reuse, and pane identity', async () => {
+    requests = [];
+    const result = await execCli(
+      [
+        'tasks',
+        'decide',
+        '#1',
+        '--scope',
+        'dual',
+        '--verification',
+        'required',
+        '--rationale',
+        'Cross-cutting change needs two reviewers and tests.',
+        '--sha',
+        'abc1234def5678',
+        '--adjudication',
+        'Optional notes were non-blocking.',
+        '--reuse',
+        'prior investigation',
+        '--reuse',
+        'issue thread',
+      ],
+      {
+        TWENTYFOUR_API_URL: baseUrl,
+        [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+        [HOOK_ENV_VARS.PANE_ID]: 'p-adv',
+        [HOOK_ENV_VARS.HOOK_TOKEN]: 'advisor-secret-token',
+      },
+    );
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('Decision recorded for task-1');
+    expect(result.stdout).toContain('scope=dual, verification=required');
+    expect(result.stdout).toContain('Adjudication: Optional notes were non-blocking.');
+    const req = requests.find((r) => r.pathname === '/api/workspaces/ws-1/tasks/%231/decision');
+    expect(req).toBeDefined();
+    expect(req?.headers['x-pane-id']).toBe('p-adv');
+    expect(req?.headers['x-hook-token']).toBe('advisor-secret-token');
+    expect(req?.body).toEqual({
+      scope: 'dual',
+      verification: 'required',
+      rationale: 'Cross-cutting change needs two reviewers and tests.',
+      headSha: 'abc1234def5678',
+      adjudication: 'Optional notes were non-blocking.',
+      reusedEvidence: ['prior investigation', 'issue thread'],
+      callerPaneId: 'p-adv',
+    });
+
+    const invalidScope = await execCli(
+      ['tasks', 'decide', '#1', '--scope', 'all', '--verification', 'required', '--rationale', 'x'],
+      { TWENTYFOUR_API_URL: baseUrl, [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1' },
+    );
+    expect(invalidScope.code).toBe(2);
+    expect(invalidScope.stderr).toContain('--scope');
+    const missingRationale = await execCli(
+      ['tasks', 'decide', '#1', '--scope', 'direct', '--verification', 'not_required'],
+      { TWENTYFOUR_API_URL: baseUrl, [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1' },
+    );
+    expect(missingRationale.code).toBe(2);
+    expect(missingRationale.stderr).toContain('--rationale');
   });
 
   it('supports tasks update, archive / --unarchive, conclude, and merge-preview cleanly', async () => {
@@ -4443,6 +4540,24 @@ describe('24h digest command', () => {
     }
     expect(calls.length).toBe(callsBeforeInvalid);
   });
+});
+
+it('reports unpassed empty verification as not configured instead of passed', () => {
+  const task = { id: 'task-empty', status: 'review' } as Task;
+  const result = {
+    id: 'ver-empty',
+    taskId: 'task-empty',
+    headSha: 'abc1234',
+    policyHash: 'policy',
+    passed: false,
+    steps: [],
+    startedAt: '2026-11-21T10:08:00.000Z',
+    finishedAt: '2026-11-21T10:08:01.000Z',
+  } as import('@24hours/shared').VerifyRunResult;
+  const output = formatVerifyResult(result, task);
+  expect(output).toContain('NOT CONFIGURED');
+  expect(output).toContain('No verify commands configured');
+  expect(output).not.toContain('passed cleanly');
 });
 
 it('distinguishes human intervention and Advisor delivery outcomes', () => {

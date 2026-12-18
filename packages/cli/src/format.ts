@@ -11,6 +11,7 @@ import {
   type PatrolConfig,
   type PatrolRun,
   type PrPreview,
+  type RecordDecisionResponse,
   type ReviewVerdict,
   type SquadTemplate,
   type Task,
@@ -458,6 +459,21 @@ export function formatTaskDetail(
   return lines.join('\n');
 }
 
+export function formatDecisionResult(data: RecordDecisionResponse): string {
+  const { decision, task } = data;
+  const lines = [
+    `Decision recorded for ${task.id} @ ${decision.headSha} (scope=${decision.scope}, verification=${decision.verification})`,
+    `  Task status: ${task.status}`,
+    `  By:          ${decision.byPaneName ?? decision.byPaneId}`,
+    `  Rationale:   ${decision.rationale}`,
+  ];
+  if (decision.adjudication) lines.push(`  Adjudication: ${decision.adjudication}`);
+  if (decision.reusedEvidence?.length) {
+    lines.push(`  Reused evidence: ${decision.reusedEvidence.join('; ')}`);
+  }
+  return lines.join('\n');
+}
+
 export function formatMergePreview(preview: MergePreview): string {
   const conflictLabel = preview.conflictCheckIndeterminate
     ? `INDETERMINATE (${preview.conflictCheckError?.trim() || 'git conflict check could not complete'})`
@@ -477,6 +493,16 @@ export function formatMergePreview(preview: MergePreview): string {
     `  Ahead/Behind: +${preview.aheadCount} / -${preview.behindCount}  |  Fast-forward: ${preview.canFastForward ? 'yes' : 'no'}`,
     `  Authority:    ${preview.mergeAuthority ?? 'human'}  |  Can Merge: ${preview.canMerge ? 'yes' : 'no'}`,
     `  Checks:       verify=${verifyLabel}, review=${preview.shaMatchesReview ? 'matched' : 'unreviewed'}`,
+    ...(preview.reviewMode ? [`  Review Mode:  ${preview.reviewMode}`] : []),
+    ...(preview.reviewMode === 'adaptive'
+      ? [
+          `  Decision:     ${preview.reviewDecision ? `${preview.reviewScope} / verification=${preview.reviewDecision.verification} @ ${preview.reviewDecision.headSha.slice(0, 8)}` : 'missing'}${preview.decisionMatchesHead ? '' : ' (stale or missing)'}`,
+          `  Adaptive:     review=${preview.reviewWaived ? 'waived' : preview.reviewSatisfied ? 'satisfied' : 'blocked'}, verification=${preview.verificationWaived ? 'waived' : preview.verificationSatisfied ? 'satisfied' : preview.verificationRequired ? 'blocked' : 'none'}`,
+          ...(preview.mergeBlockers?.length
+            ? [`  Blockers:     ${preview.mergeBlockers.map((b) => b.code).join(', ')}`]
+            : []),
+        ]
+      : []),
     `  Conflicts:    ${conflictLabel}`,
     `  Worktree:     ${preview.worktreePath}`,
   ];
@@ -524,6 +550,9 @@ export function formatMergeResult(result: MergeResult, task: Task): string {
 }
 
 export function formatVerifyResult(result: VerifyRunResult, task: Task): string {
+  if (result.steps.length === 0 && !result.passed) {
+    return `Verify task ${task.id}: NOT CONFIGURED (HEAD ${result.headSha})\n  (No verify commands configured — not passed; this run is not passing evidence.)`;
+  }
   const header = `Verify task ${task.id}: ${result.passed ? 'PASSED' : 'FAILED'} (HEAD ${result.headSha})`;
   if (result.steps.length === 0) {
     return `${header}\n  (No verify commands configured — passed cleanly.)`;

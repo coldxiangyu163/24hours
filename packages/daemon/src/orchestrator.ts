@@ -9,11 +9,15 @@ import {
   EXTERNAL_PR_ADVISOR_GUIDANCE,
   EXTERNAL_PR_READ_ONLY_GUIDANCE,
   getTaskExternalPr,
+  getTaskReviewDecision,
+  getTaskWorkflowRequirements,
   hasNewExternalPrHead,
   isDraftShieldActive,
   isPaneBlockedForAutomatedDelivery,
   isExternalPrTask,
   normalizeExternalPrHeadSha,
+  normalizeFullGitSha,
+  resolveEffectiveReviewMode,
   shouldEscalateReview,
   type AgentLanguage,
   type Alert,
@@ -26,6 +30,8 @@ import {
   type HandoffKind,
   type MergeAuthority,
   type PaneConfig,
+  type RecordDecisionRequest,
+  type RecordDecisionResponse,
   type RecordReviewRequest,
   type RecordReviewResponse,
   type ReviewVerdict,
@@ -35,6 +41,7 @@ import {
   type SyncExternalPrStatusResponse,
   type Task,
   type TaskEvent,
+  type TaskReviewDecision,
   type TaskAttachment,
   type TaskStatus,
   type TransferTaskRequest,
@@ -873,7 +880,56 @@ export class Orchestrator {
   ): Promise<Task> {
     let task = this.requireTask(workspace.id, taskId);
     if (isClosedTask(task)) return task;
-    const mode = workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+    if ((workspace.reviewMode ?? DEFAULT_REVIEW_MODE) === 'adaptive') {
+      const promotion = await this.evaluateAdaptiveTaskPromotionGate(workspace, task);
+      task = this.requireTask(workspace.id, taskId);
+      if (isClosedTask(task)) return task;
+      const currentWs = this.store.getWorkspace(workspace.id) ?? workspace;
+      const escalationFlagsPresent = Boolean(
+        task.metadata?.escalatedToAdvisor ||
+        task.metadata?.needsHumanReview ||
+        task.metadata?.reviewCapExceeded,
+      );
+      const eligible = Boolean(
+        (currentWs.reviewMode ?? DEFAULT_REVIEW_MODE) === 'adaptive' &&
+        !escalationFlagsPresent &&
+        promotion.headSha &&
+        promotion.targetBranch &&
+        promotion.targetSha &&
+        this.gitManager.evaluateAdaptiveMergeGate(
+          currentWs,
+          task,
+          promotion.headSha,
+          promotion.targetBranch,
+          promotion.targetSha,
+        ).blockers.length === 0,
+      );
+      const status: TaskStatus = eligible ? 'ready' : 'review';
+      const decision = getTaskReviewDecision(task);
+      const approvalBinding: Pick<Task, 'reviewedSha'> | undefined =
+        eligible && decision && decision.scope !== 'direct' && promotion.headSha && task.reviewedSha !== promotion.headSha
+          ? { reviewedSha: promotion.headSha }
+          : undefined;
+      if (task.status === status && !approvalBinding) return task;
+      const previousStatus = task.status;
+      const updated = this.updateTaskAndAlerts(
+        task,
+        { status, ...(approvalBinding ?? {}) },
+        fromPane?.name ?? 'daemon',
+        false,
+      );
+      this.callbacks.onBoardUpdated?.(workspace.id, 'task_updated', updated);
+      if (eligible && previousStatus !== 'ready' && !updated.archived && updated.status !== 'done') {
+        this.publishTaskReviewAlert(updated, {
+          kind: 'merge_ready',
+          severity: 'info',
+          title: `Ready to merge: ${updated.title}`,
+          message: `Adaptive merge gate satisfied via approval handoff${promotion.headSha ? ` at SHA ${promotion.headSha.slice(0, 8)}` : ''}.`,
+        });
+      }
+      return updated;
+    }
+    const mode = resolveEffectiveReviewMode(workspace.reviewMode, task);
     const reviewers = workspace.panes.filter((p) => p.role === 'review');
     let approved = mode === 'single' || reviewers.length < 2;
     let approvalBinding: Pick<Task, 'reviewRound' | 'reviewedSha'> | undefined;
@@ -1493,6 +1549,278 @@ export class Orchestrator {
   }
 
   /**
+   * Advisor per-task scope/verification decision bound to the current candidate SHA.
+   * Fixed review modes remain unchanged; this records metadata consumed by the adaptive merge gate.
+   */
+  private async evaluateAdaptiveTaskPromotionGate(
+    workspace: WorkspaceConfig,
+    task: Task,
+    fallbackHeadSha?: string,
+  ): Promise<{ eligible: boolean; headSha?: string; targetBranch?: string; targetSha?: string }> {
+    if ((workspace.reviewMode ?? DEFAULT_REVIEW_MODE) !== 'adaptive') return { eligible: false };
+    const heads = await this.gitManager.resolveTaskDecisionHeads(workspace, task);
+    const targetBranch = heads.targetBranch?.trim();
+    const targetSha = normalizeFullGitSha(heads.targetSha);
+    const headSha = normalizeFullGitSha(heads.headSha) ?? normalizeFullGitSha(fallbackHeadSha);
+    if (!headSha || !targetBranch || !targetSha) return { eligible: false };
+    const gate = this.gitManager.evaluateAdaptiveMergeGate(workspace, task, headSha, targetBranch, targetSha);
+    return { eligible: gate.blockers.length === 0, headSha, targetBranch, targetSha };
+  }
+
+  /** Promote an adaptive task to ready only when the complete adaptive merge gate has zero blockers. */
+  async promoteAdaptiveTaskIfReady(
+    workspaceId: string,
+    taskId: string,
+    fallbackHeadSha?: string,
+    actor = 'daemon',
+  ): Promise<Task> {
+    let task = this.requireTask(workspaceId, taskId);
+    if (isClosedTask(task)) return task;
+    const workspace = this.store.getWorkspace(workspaceId);
+    if (!workspace || (workspace.reviewMode ?? DEFAULT_REVIEW_MODE) !== 'adaptive') return task;
+    const heads = await this.gitManager.resolveTaskDecisionHeads(workspace, task);
+    task = this.store.getTask(taskId) ?? task;
+    if (isClosedTask(task)) return task;
+    const latestWorkspace = this.store.getWorkspace(workspaceId) ?? workspace;
+    if ((latestWorkspace.reviewMode ?? DEFAULT_REVIEW_MODE) !== 'adaptive') return task;
+    const targetBranch = heads.targetBranch?.trim();
+    const targetSha = normalizeFullGitSha(heads.targetSha);
+    const headSha = normalizeFullGitSha(heads.headSha) ?? normalizeFullGitSha(fallbackHeadSha);
+    if (!headSha || !targetBranch || !targetSha) return task;
+    const gate = this.gitManager.evaluateAdaptiveMergeGate(latestWorkspace, task, headSha, targetBranch, targetSha);
+    if (gate.blockers.length > 0) return task;
+    const decision = getTaskReviewDecision(task);
+    const nextReviewedSha =
+      decision?.scope === 'direct' ? task.reviewedSha : headSha;
+    if (task.status === 'ready' && (task.reviewedSha ?? null) === (nextReviewedSha ?? null)) return task;
+    const previousStatus = task.status;
+    const updated = this.updateTaskAndAlerts(
+      task,
+      {
+        status: 'ready',
+        ...(nextReviewedSha ? { reviewedSha: nextReviewedSha } : {}),
+      },
+      actor,
+      false,
+    );
+    if (updated === task) return task;
+    this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', updated);
+    if (previousStatus !== 'ready' && !updated.archived && updated.status !== 'done') {
+      this.publishTaskReviewAlert(updated, {
+        kind: 'merge_ready',
+        severity: 'info',
+        title: `Ready to merge: ${updated.title}`,
+        message: `Adaptive merge gate satisfied at SHA ${headSha.slice(0, 8)}.`,
+      });
+    }
+    return updated;
+  }
+
+  async recordDecision(
+    workspaceId: string,
+    taskId: string,
+    req: RecordDecisionRequest,
+    actorPaneId?: string,
+  ): Promise<RecordDecisionResponse> {
+    const workspace = this.store.getWorkspace(workspaceId);
+    if (!workspace) {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+    }
+    const initialTask = this.requireTask(workspaceId, taskId);
+    if (isExternalPrTask(initialTask)) {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_READ_ONLY', 'External PR tasks are not governed by local merge decisions.');
+    }
+    return this.withTaskReviewLock(initialTask.id, () =>
+      this.runTaskOperation(workspaceId, initialTask.id, async (task) => {
+        const currentWorkspace = this.store.getWorkspace(workspaceId) ?? workspace;
+        if ((currentWorkspace.reviewMode ?? DEFAULT_REVIEW_MODE) !== 'adaptive') {
+          throw new DaemonHttpError(
+            409,
+            'REVIEW_MODE_NOT_ADAPTIVE',
+            'Advisor per-task decisions are only supported when workspace reviewMode is "adaptive".',
+          );
+        }
+        if (isClosedTask(task)) {
+          throw new DaemonHttpError(409, 'TASK_CLOSED', 'This task is complete or archived. Reopen it before recording a decision.');
+        }
+        const verifiedActorId = (actorPaneId ?? '').trim();
+        if (!verifiedActorId) {
+          throw new DaemonHttpError(
+            403,
+            'DECISION_FORBIDDEN_ROLE',
+            'Advisor decision calls require verified X-Pane-Id and X-Hook-Token credentials.',
+          );
+        }
+        if (req.callerPaneId && req.callerPaneId.trim() !== verifiedActorId) {
+          throw new DaemonHttpError(
+            403,
+            'DECISION_FORBIDDEN_ROLE',
+            'Conflicting X-Pane-Id header and callerPaneId body field.',
+          );
+        }
+        const actorPane = currentWorkspace.panes.find((pane) => pane.id === verifiedActorId);
+        if (!actorPane) {
+          throw new DaemonHttpError(403, 'DECISION_FORBIDDEN_ROLE', `Caller pane ${verifiedActorId} not found in workspace ${workspaceId}.`);
+        }
+        if (actorPane.role !== 'advisor') {
+          throw new DaemonHttpError(403, 'DECISION_FORBIDDEN_ROLE', 'Only an Advisor pane may record a per-task review/verification decision.');
+        }
+
+        const heads = await this.gitManager.resolveTaskDecisionHeads(currentWorkspace, task);
+        let headSha = normalizeFullGitSha(heads.headSha);
+        if (!headSha) {
+          const reviewHead = await this.resolveReviewHead(task, currentWorkspace.repoPath);
+          headSha = normalizeFullGitSha(reviewHead.sha);
+        }
+        if (!headSha) {
+          throw new DaemonHttpError(409, 'DECISION_HEAD_UNAVAILABLE', 'The task branch has no commit SHA to bind a decision to.');
+        }
+        const targetBranch = heads.targetBranch?.trim();
+        const targetSha = normalizeFullGitSha(heads.targetSha);
+        if (!targetBranch || !targetSha) {
+          throw new DaemonHttpError(
+            409,
+            'DECISION_TARGET_UNAVAILABLE',
+            'The current merge target branch and full SHA could not be resolved; record a decision after the target is available.',
+          );
+        }
+        if (req.headSha) {
+          let supplied = req.headSha.trim().toLowerCase();
+          if (supplied.length < 40) {
+            supplied = (await this.gitManager.expandReviewSha(currentWorkspace.repoPath, supplied).catch(() => undefined)) ?? supplied;
+          }
+          if (supplied !== headSha) {
+            throw new DaemonHttpError(
+              409,
+              'SHA_MISMATCH',
+              `Decision headSha ${req.headSha} does not match current task HEAD ${headSha}. Refresh the candidate before deciding.`,
+              { expectedHeadSha: req.headSha, actualHeadSha: headSha },
+            );
+          }
+        }
+
+        // Re-read after asynchronous Git lookups so concurrent close/requirement/metadata changes win.
+        const latestTask = this.store.getTask(task.id) ?? task;
+        if (isClosedTask(latestTask)) {
+          throw new DaemonHttpError(409, 'TASK_CLOSED', 'This task is complete or archived. Reopen it before recording a decision.');
+        }
+        const latestWorkspace = this.store.getWorkspace(workspaceId) ?? currentWorkspace;
+        if ((latestWorkspace.reviewMode ?? DEFAULT_REVIEW_MODE) !== 'adaptive') {
+          throw new DaemonHttpError(
+            409,
+            'REVIEW_MODE_NOT_ADAPTIVE',
+            'Advisor per-task decisions are only supported when workspace reviewMode is "adaptive".',
+          );
+        }
+        const latestActorPane = latestWorkspace.panes.find((pane) => pane.id === actorPane.id) ?? actorPane;
+        if (latestActorPane.role !== 'advisor') {
+          throw new DaemonHttpError(403, 'DECISION_FORBIDDEN_ROLE', 'Only an Advisor pane may record a per-task review/verification decision.');
+        }
+
+        const requirements = getTaskWorkflowRequirements(latestTask);
+        if (req.scope === 'direct' && requirements.requireReview) {
+          throw new DaemonHttpError(
+            409,
+            'REVIEW_CONSTRAINT_VIOLATION',
+            'This task explicitly requires review; a direct acceptance decision cannot waive it.',
+          );
+        }
+        if (req.verification === 'not_required') {
+          if (requirements.requireVerification) {
+            throw new DaemonHttpError(
+              409,
+              'VERIFICATION_CONSTRAINT_VIOLATION',
+              'This task explicitly requires verification; a not-required decision cannot waive it.',
+            );
+          }
+          if (latestWorkspace.verifyCommands.length > 0) {
+            throw new DaemonHttpError(
+              409,
+              'VERIFICATION_CONSTRAINT_VIOLATION',
+              'Workspace verifyCommands are configured; a not-required decision cannot waive configured checks.',
+            );
+          }
+        }
+
+        const decision: TaskReviewDecision = {
+          headSha,
+          scope: req.scope,
+          verification: req.verification,
+          rationale: req.rationale.trim(),
+          byPaneId: latestActorPane.id,
+          byPaneName: latestActorPane.name,
+          recordedAt: new Date().toISOString(),
+          targetBranch,
+          targetSha,
+          ...(req.adjudication !== undefined && req.adjudication.trim()
+            ? { adjudication: req.adjudication.trim() }
+            : {}),
+          ...(req.reusedEvidence && req.reusedEvidence.length > 0
+            ? { reusedEvidence: req.reusedEvidence.map((item) => item.trim()).filter(Boolean) }
+            : {}),
+        };
+        const metadata = {
+          ...latestTask.metadata,
+          reviewDecision: decision,
+          escalatedToAdvisor: false,
+          reviewCapExceeded: false,
+        };
+        const prospectiveTask: Task = { ...latestTask, metadata };
+        const gate = this.gitManager.evaluateAdaptiveMergeGate(
+          latestWorkspace,
+          prospectiveTask,
+          headSha,
+          targetBranch,
+          targetSha,
+        );
+        const gateReady = gate.blockers.length === 0;
+        const patch: InternalTaskUpdatePatch = { metadata };
+        if (gateReady) {
+          patch.status = 'ready';
+          if (req.scope !== 'direct') patch.reviewedSha = headSha;
+        } else if (latestTask.status === 'ready') {
+          patch.status = req.scope === 'direct' ? 'active' : 'review';
+          if (req.scope === 'direct' || !gate.reviewSatisfied) patch.reviewedSha = null;
+        }
+        const saved = updateTaskWithAlerts(
+          this.store,
+          workspaceId,
+          latestTask.id,
+          patch,
+          latestActorPane.name,
+          gateReady,
+        );
+        if (!saved) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${latestTask.id} not found.`);
+        let updated = saved.task;
+        this.store.addTaskEvent({
+          taskId: updated.id,
+          workspaceId,
+          type: 'decision_recorded',
+          actor: latestActorPane.name,
+          summary: `Decision @ ${headSha.slice(0, 8)}: scope=${decision.scope}, verification=${decision.verification} — ${decision.rationale}`,
+          payload: { decision },
+        });
+        if (gateReady && !updated.archived && updated.status !== 'done') {
+          const alert = this.store.createAlert({
+            workspaceId,
+            taskId: updated.id,
+            kind: 'merge_ready',
+            severity: 'info',
+            title: `Ready to merge: ${updated.title}`,
+            message: `${req.scope === 'direct' ? 'Direct acceptance' : 'Advisor review/verification gate satisfied'} by ${latestActorPane.name} at SHA ${headSha.slice(0, 8)}.`,
+            paneId: latestActorPane.id,
+          });
+          this.callbacks.onAlertCreated?.(workspaceId, alert);
+        }
+        for (const alert of saved.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
+        updated = this.store.getTask(updated.id) ?? updated;
+        this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', updated);
+        return { decision, task: updated };
+      }),
+    );
+  }
+
+  /**
    * Records a review verdict (`approved` | `changes_requested` | `escalated`),
    * resolving live HEAD SHA when omitted/empty, persisting multi-reviewer verdicts in
    * `task.reviewVerdicts`, supporting `single`, `dual_consensus`, and `advisor_synthesizes`
@@ -1656,7 +1984,19 @@ export class Orchestrator {
 
     const maxRounds =
       task.maxReviewRounds || workspace.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
-    const reviewMode = workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+    const configuredReviewMode = workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+    const adaptiveConfigured = configuredReviewMode === 'adaptive';
+    const normalizedReviewHead = normalizeFullGitSha(resolvedHeadSha);
+    const adaptiveDecision = adaptiveConfigured ? getTaskReviewDecision(task) : undefined;
+    const adaptiveDecisionValid = Boolean(
+      adaptiveDecision && normalizedReviewHead && adaptiveDecision.headSha === normalizedReviewHead,
+    );
+    const adaptiveNoDecision = adaptiveConfigured && !adaptiveDecisionValid;
+    const adaptiveDual = adaptiveConfigured && adaptiveDecisionValid && adaptiveDecision?.scope === 'dual';
+    const adaptiveDualInsufficient = adaptiveDual && allPanes.filter((p) => p.role === 'review').length < 2;
+    let reviewMode = adaptiveConfigured
+      ? (adaptiveDual ? 'dual_consensus' : 'single')
+      : resolveEffectiveReviewMode(configuredReviewMode, task, resolvedHeadSha);
     const reviewPanes = allPanes.filter((p) => p.role === 'review');
     const isMultiReview = reviewMode !== 'single' && reviewPanes.length >= 2;
     const advisorPane = allPanes.find((p) => p.role === 'advisor');
@@ -1786,6 +2126,9 @@ export class Orchestrator {
           .filter((p) => votesByPane.get(p.id)?.decision !== 'approved')
           .map((p) => p.id);
       }
+      if (adaptiveNoDecision || adaptiveDualInsufficient) {
+        consensusReached = false;
+      }
     } else {
       // Multi-review aggregation (`dual_consensus` | `advisor_synthesizes`) with >= 2 review panes
       const shaVerdicts = existingVerdicts.filter((v) => sameSha(v.headSha, resolvedHeadSha));
@@ -1881,6 +2224,18 @@ export class Orchestrator {
             shouldRouteToAdvisorSynthesis = allReviewersReported || hasRejectionOrEscalation;
           }
         }
+      } else if (adaptiveDual) {
+        pendingReviewerPaneIds = reviewPanes
+          .filter((p) => votesByPane.get(p.id)?.decision !== 'approved')
+          .map((p) => p.id);
+        const approvedReviewPaneCount = reviewPanes.filter(
+          (p) => votesByPane.get(p.id)?.decision === 'approved',
+        ).length;
+        consensusReached =
+          canApprove &&
+          verdictRound >= requestRound &&
+          approvedReviewPaneCount >= 2 &&
+          !adaptiveNoDecision;
       } else {
         pendingReviewerPaneIds = reviewPanes
           .filter((p) => votesByPane.get(p.id)?.decision !== 'approved')
@@ -1891,6 +2246,32 @@ export class Orchestrator {
 
     if (!isApproval && task.status !== 'done' && verdictRound >= requestRound) nextReviewedSha = undefined;
     if (appliesApproval) {
+      let adaptivePromotionBlocked = false;
+      if (consensusReached && adaptiveConfigured) {
+        const escalationFlagsPresent = Boolean(
+          task.metadata?.escalatedToAdvisor ||
+          task.metadata?.needsHumanReview ||
+          task.metadata?.reviewCapExceeded,
+        );
+        if (escalationFlagsPresent) {
+          adaptivePromotionBlocked = true;
+        } else {
+          const prospectiveTask: Task = {
+            ...task,
+            reviewRound: Math.max(task.reviewRound, verdictRound),
+            reviewedSha: resolvedHeadSha ?? task.reviewedSha,
+            lastReviewVerdict: verdict,
+            reviewVerdicts: updatedVerdicts,
+          };
+          const promotion = await this.evaluateAdaptiveTaskPromotionGate(
+            workspace,
+            prospectiveTask,
+            resolvedHeadSha,
+          );
+          adaptivePromotionBlocked = !promotion.eligible;
+        }
+      }
+      if (adaptivePromotionBlocked) consensusReached = false;
       nextStatus = consensusReached ? 'ready' : 'review';
       if (consensusReached) {
         nextRound = Math.max(task.reviewRound, verdictRound);
@@ -1898,7 +2279,9 @@ export class Orchestrator {
       }
     }
 
-    const shouldClearStaleEscalation = !escalated && (advisorRework || (
+    // Adaptive ordinary review approvals never clear escalation metadata; needsHumanReview is
+    // preserved, and active escalation flags also prevented promotion above.
+    const shouldClearStaleEscalation = !adaptiveConfigured && !escalated && (advisorRework || (
       appliesApproval && consensusReached &&
       Boolean(
         task.metadata?.escalatedToAdvisor ||
@@ -1951,7 +2334,8 @@ export class Orchestrator {
             round: verdictRound,
             decision: req.decision,
             headSha: resolvedHeadSha,
-            reviewMode,
+            reviewMode: configuredReviewMode,
+            ...(configuredReviewMode === 'adaptive' ? { effectiveReviewMode: reviewMode } : {}),
             consensusReached,
             pendingReviewerPaneIds,
           },
@@ -2269,7 +2653,8 @@ export class Orchestrator {
             const currentWs = this.store.getWorkspace(workspaceId);
             if (!currentWs) return;
 
-            const reviewMode = currentWs.reviewMode ?? DEFAULT_REVIEW_MODE;
+            const configuredReviewMode = currentWs.reviewMode ?? DEFAULT_REVIEW_MODE;
+            let reviewMode = configuredReviewMode;
             const mergeAuthority = currentWs.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
             const advisorCanMerge = mergeAuthority === 'advisor' || mergeAuthority === 'either';
             const workspaceMaxRounds = currentWs.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
@@ -2328,6 +2713,102 @@ export class Orchestrator {
             task = this.store.getTask(task.id) ?? task;
             if (task.archived || task.status !== 'review') return;
             if (head.git && hasBoundReviewHead(task) && !head.sha) return;
+            reviewMode = resolveEffectiveReviewMode(configuredReviewMode, task, head.sha);
+
+            if (configuredReviewMode === 'adaptive') {
+              const goal = await this.evaluateAdaptiveTaskPromotionGate(currentWs, task, head.sha);
+              task = this.store.getTask(task.id) ?? task;
+              if (task.archived || task.status !== 'review') return;
+              if (!goal.eligible || !goal.headSha || !goal.targetBranch || !goal.targetSha) return;
+              const gate = this.gitManager.evaluateAdaptiveMergeGate(
+                currentWs,
+                task,
+                goal.headSha,
+                goal.targetBranch,
+                goal.targetSha,
+              );
+              if (gate.blockers.length > 0) return;
+              const decision = getTaskReviewDecision(task);
+              const verdicts = this.reviewVerdicts(task);
+              const matchingVerdicts = verdicts.filter(
+                (vote) => typeof vote.headSha === 'string' && vote.headSha === goal.headSha,
+              );
+              const latestShaRound = matchingVerdicts.reduce((max, vote) => Math.max(max, vote.round), 0);
+              const requestRound = this.store.getLatestReviewRequestRound(task.id);
+              const activeRound = Math.max(latestShaRound, task.reviewRound, requestRound);
+              const latestVotes = new Map<string, ReviewVerdict>();
+              for (const vote of matchingVerdicts) {
+                const prior = latestVotes.get(vote.reviewerPaneId);
+                if (!prior || prior.createdAt <= vote.createdAt) latestVotes.set(vote.reviewerPaneId, vote);
+              }
+              const approverNames = currentWs.panes
+                .filter((pane) => pane.role === 'review' && latestVotes.get(pane.id)?.decision === 'approved')
+                .map((pane) => pane.name)
+                .join(', ');
+              const nextReviewedSha =
+                decision?.scope === 'direct'
+                  ? task.reviewedSha
+                  : (task.reviewedSha === goal.headSha ? task.reviewedSha : goal.headSha);
+              const saved = this.store.updateTaskWith(
+                workspaceId,
+                task.id,
+                {
+                  status: 'ready',
+                  reviewRound: Math.max(task.reviewRound, activeRound),
+                  ...(nextReviewedSha ? { reviewedSha: nextReviewedSha } : {}),
+                },
+                'daemon',
+                (previous, updated) => {
+                  const kinds = resolveStaleAlertKindsForTaskTransition(previous, updated, false, false);
+                  const acknowledgedAlerts = this.store.acknowledgeAlertsByTask(
+                    workspaceId,
+                    updated.id,
+                    kinds,
+                  );
+                  this.store.addTaskEvent({
+                    taskId: updated.id,
+                    workspaceId,
+                    type: 'review_recorded',
+                    actor: 'daemon',
+                    summary: `Live reconciliation promoted adaptive task to ready (${changeHeadline})${approverNames ? `; approved by ${approverNames}` : ''} @ ${goal.headSha!.slice(0, 8)}`,
+                    payload: {
+                      liveReconciliation: true,
+                      reason: change.reason,
+                      round: activeRound,
+                      headSha: goal.headSha,
+                      reviewMode: configuredReviewMode,
+                      approvers: [...latestVotes.entries()]
+                        .filter(([, vote]) => vote.decision === 'approved')
+                        .map(([paneId]) => paneId),
+                    },
+                  });
+                  const mergeReadyAlert = !updated.archived
+                    ? this.store.createAlert({
+                        workspaceId,
+                        taskId: updated.id,
+                        kind: 'merge_ready',
+                        severity: 'info',
+                        title: `Ready to merge: ${updated.title}`,
+                        message: `Adaptive merge gate satisfied${approverNames ? `; approved by ${approverNames}` : ''} at SHA ${goal.headSha!.slice(0, 8)} (${changeHeadline}).`,
+                      })
+                    : undefined;
+                  return { task: updated, acknowledgedAlerts, mergeReadyAlert };
+                },
+              );
+              if (!saved) return;
+              for (const alert of saved.acknowledgedAlerts) {
+                result.acknowledgedAlertIds.push(alert.id);
+                this.callbacks.onAlertUpdated?.(workspaceId, alert);
+              }
+              if (saved.mergeReadyAlert) this.callbacks.onAlertCreated?.(workspaceId, saved.mergeReadyAlert);
+              this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', saved.task);
+              result.promotedTaskIds.push(saved.task.id);
+              const adaptiveAdvisorPane = currentWs.panes.find((pane) => pane.role === 'advisor');
+              if (advisorCanMerge && adaptiveAdvisorPane) {
+                mergeReminderCandidates.set(saved.task.id, saved.task);
+              }
+              return;
+            }
 
             const verdicts = this.reviewVerdicts(task);
             const matchingVerdicts = verdicts.filter((v) => matchesReviewHead(head, v.headSha));

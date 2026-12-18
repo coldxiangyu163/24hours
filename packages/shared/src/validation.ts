@@ -1,3 +1,4 @@
+import { PROTECTED_TASK_METADATA_KEYS } from './taskDecision.js';
 import {
   ALERT_KINDS,
   ALERT_SEVERITIES,
@@ -43,6 +44,8 @@ import {
   PATROL_OUTCOMES,
   REVIEW_MODES,
   TASK_PRIORITIES,
+  TASK_REVIEW_SCOPES,
+  TASK_VERIFICATION_DECISIONS,
   TASK_SOURCES,
   WEBHOOK_TEMPLATES,
   type DeliveryBlockedErrorCode,
@@ -68,6 +71,7 @@ import {
   type CreatePaneRequest,
   type CreatePatrolRequest,
   type CreateTaskRequest,
+  type RecordDecisionRequest,
   type CreateWebhookRequest,
   type CreateWorkspaceRequest,
   type ExternalPrActionRequest,
@@ -1239,6 +1243,21 @@ export function validateCreateTaskRequest(input: unknown): ValidationResult<Crea
   if (input.maxReviewRounds !== undefined && !isPositiveInt(input.maxReviewRounds)) {
     errors.push('maxReviewRounds must be a positive integer.');
   }
+  if (input.requireReview !== undefined && typeof input.requireReview !== 'boolean') {
+    errors.push('requireReview must be a boolean.');
+  }
+  if (input.requireVerification !== undefined && typeof input.requireVerification !== 'boolean') {
+    errors.push('requireVerification must be a boolean.');
+  }
+  if (input.metadata !== undefined && !isRecord(input.metadata)) {
+    errors.push('metadata must be a JSON object.');
+  } else if (isRecord(input.metadata)) {
+    for (const key of PROTECTED_TASK_METADATA_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(input.metadata, key)) {
+        errors.push(`metadata.${key} is managed internally and cannot be supplied on task creation.`);
+      }
+    }
+  }
   if (input.clientRequestId !== undefined) {
     const rawKey = input.clientRequestId;
     const trimmedKey = typeof rawKey === 'string' ? rawKey.trim() : '';
@@ -1317,12 +1336,45 @@ export function validateUpdateTaskRequest(input: unknown): ValidationResult<Upda
   if (input.maxReviewRounds !== undefined && !isPositiveInt(input.maxReviewRounds)) {
     errors.push('maxReviewRounds must be a positive integer.');
   }
+  if (input.requireReview !== undefined && typeof input.requireReview !== 'boolean') {
+    errors.push('requireReview must be a boolean.');
+  }
+  if (input.requireVerification !== undefined && typeof input.requireVerification !== 'boolean') {
+    errors.push('requireVerification must be a boolean.');
+  }
   if (input.metadata !== undefined && input.metadata !== null && !isRecord(input.metadata)) {
     errors.push('metadata must be a JSON object or null.');
+  } else if (isRecord(input.metadata)) {
+    for (const key of PROTECTED_TASK_METADATA_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(input.metadata, key)) {
+        errors.push(`metadata.${key} is managed internally and cannot be modified via PATCH.`);
+      }
+    }
   }
 
   if (errors.length > 0) return { ok: false, errors };
-  return { ok: true, data: input as unknown as UpdateTaskRequest };
+  const publicWritableFields = [
+    'title',
+    'description',
+    'conclusion',
+    'status',
+    'priority',
+    'labels',
+    'attachments',
+    'archived',
+    'assignedPaneId',
+    'branchName',
+    'worktreePath',
+    'maxReviewRounds',
+    'requireReview',
+    'requireVerification',
+    'metadata',
+  ] as const;
+  const sanitized: Record<string, unknown> = {};
+  for (const field of publicWritableFields) {
+    if (Object.prototype.hasOwnProperty.call(input, field)) sanitized[field] = input[field];
+  }
+  return { ok: true, data: sanitized as unknown as UpdateTaskRequest };
 }
 
 export function validateScheduleExternalPrReviewRequest(input: unknown): ValidationResult<ExternalPrRef> {
@@ -1443,6 +1495,64 @@ export function validateCreateHandoffRequest(
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as CreateHandoffRequest };
+}
+
+export function validateRecordDecisionRequest(
+  input: unknown,
+): ValidationResult<RecordDecisionRequest> {
+  if (!isRecord(input)) return { ok: false, errors: ['Request body must be a JSON object.'] };
+  const errors: string[] = [];
+  const rawScope = input.scope ?? input.reviewScope;
+  const rawVerification =
+    input.verification ??
+    input.verificationDecision ??
+    (typeof input.verificationRequired === 'boolean'
+      ? (input.verificationRequired ? 'required' : 'not_required')
+      : undefined);
+  let verification: unknown = rawVerification;
+  if (verification === 'none' || verification === 'waived' || verification === 'skip') verification = 'not_required';
+  if (verification === 'require' || verification === 'run') verification = 'required';
+  const rationale = input.rationale ?? input.reason;
+  const headSha = input.headSha ?? input.sha;
+  const adjudication = input.adjudication ?? input.note;
+  const reusedEvidence = input.reusedEvidence ?? input.reuse;
+  if (typeof rawScope !== 'string' || !(TASK_REVIEW_SCOPES as readonly string[]).includes(rawScope)) {
+    errors.push(`scope must be one of: ${TASK_REVIEW_SCOPES.join(', ')}.`);
+  }
+  if (
+    typeof verification !== 'string' ||
+    !(TASK_VERIFICATION_DECISIONS as readonly string[]).includes(verification)
+  ) {
+    errors.push(`verification must be one of: ${TASK_VERIFICATION_DECISIONS.join(', ')}.`);
+  }
+  if (!isNonEmptyString(rationale)) errors.push('rationale must be a non-empty string.');
+  if (headSha !== undefined && !isGitSha(headSha)) {
+    errors.push('headSha must be a 7-40 character hex Git SHA.');
+  }
+  if (adjudication !== undefined && typeof adjudication !== 'string') {
+    errors.push('adjudication must be a string.');
+  }
+  if (reusedEvidence !== undefined) {
+    if (!isStringArray(reusedEvidence) || reusedEvidence.some((item) => !item.trim())) {
+      errors.push('reusedEvidence must be an array of non-empty strings.');
+    }
+  }
+  if (input.callerPaneId !== undefined && !isNonEmptyString(input.callerPaneId)) {
+    errors.push('callerPaneId must be a non-empty string.');
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    data: {
+      scope: rawScope as RecordDecisionRequest['scope'],
+      verification: verification as RecordDecisionRequest['verification'],
+      rationale: rationale as string,
+      ...(headSha !== undefined ? { headSha: headSha as string } : {}),
+      ...(adjudication !== undefined ? { adjudication: adjudication as string } : {}),
+      ...(reusedEvidence !== undefined ? { reusedEvidence: reusedEvidence as string[] } : {}),
+      ...(typeof input.callerPaneId === 'string' && input.callerPaneId.trim() ? { callerPaneId: input.callerPaneId } : {}),
+    },
+  };
 }
 
 export function validateRecordReviewRequest(

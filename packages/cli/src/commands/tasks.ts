@@ -19,6 +19,8 @@ import {
   type MergeTaskRequest,
   type PaneRuntimeState,
   type PrPreviewResponse,
+  type RecordDecisionRequest,
+  type RecordDecisionResponse,
   type RecordReviewRequest,
   type RecordReviewResponse,
   type TaskDetailResponse,
@@ -41,6 +43,7 @@ import {
   type DaemonClient,
 } from '../client.js';
 import {
+  formatDecisionResult,
   formatMergePreview,
   formatMergeResult,
   formatPrExportResult,
@@ -273,6 +276,8 @@ export async function handleTasksCommand(ctx: CliCommandContext): Promise<number
       ...(assignedPaneId ? { assignedPaneId } : {}),
       branchName: getStringOption(options, 'branch'),
       maxReviewRounds: getPositiveIntOption(options, 'max-review-rounds'),
+      ...(getBoolOption(options, 'require-review') ? { requireReview: true } : {}),
+      ...(getBoolOption(options, 'require-verification') ? { requireVerification: true } : {}),
     };
     const data = await client.request<TaskResponse>('POST', API_ROUTES.tasks(workspaceId), body);
     printOutput(
@@ -332,6 +337,8 @@ export async function handleTasksCommand(ctx: CliCommandContext): Promise<number
     if (labels !== undefined) body.labels = labels;
     if (attachments !== undefined) body.attachments = attachments;
     if (assignedPaneId !== undefined) body.assignedPaneId = assignedPaneId;
+    if (getBoolOption(options, 'require-review')) body.requireReview = true;
+    if (getBoolOption(options, 'require-verification')) body.requireVerification = true;
 
     if (Object.keys(body).length === 0) {
       throw new CliUsageError(
@@ -452,6 +459,50 @@ export async function handleTasksCommand(ctx: CliCommandContext): Promise<number
     );
     printOutput(globals.json, data, formatVerifyResult(data.result, data.task));
     return data.result.passed ? 0 : 1;
+  }
+
+  if (sub === 'decide' || sub === 'decision') {
+    const taskRef = rest[1];
+    if (!taskRef) {
+      throw new CliUsageError(
+        'Usage: 24h tasks decide <id|#N> --scope direct|single|dual --verification required|not_required --rationale <text> [--sha <sha>] [--adjudication <text>] [--reuse <evidence>]...',
+      );
+    }
+    const scope = getStringOption(options, 'scope')?.trim();
+    if (scope !== 'direct' && scope !== 'single' && scope !== 'dual') {
+      throw new CliUsageError('Option --scope must be one of: direct, single, dual.');
+    }
+    const verification = getStringOption(options, 'verification')?.trim();
+    if (verification !== 'required' && verification !== 'not_required') {
+      throw new CliUsageError('Option --verification must be one of: required, not_required.');
+    }
+    const rationale = getStringOption(options, 'rationale')?.trim();
+    if (!rationale) {
+      throw new CliUsageError('Option --rationale is required and must be non-empty.');
+    }
+    const headSha = getStringOption(options, 'sha')?.trim() || undefined;
+    if (headSha !== undefined && !isGitSha(headSha)) {
+      throw new CliUsageError(`Invalid --sha "${headSha}". Expected a 7-40 character hex Git SHA.`);
+    }
+    const adjudication = getStringOption(options, 'adjudication');
+    const reusedEvidence = getStringListOption(options, 'reuse');
+    const callerPaneId = getStringOption(options, 'caller')?.trim() || resolvePaneId(env);
+    const body: RecordDecisionRequest = {
+      scope,
+      verification,
+      rationale,
+      ...(headSha ? { headSha } : {}),
+      ...(adjudication !== undefined ? { adjudication } : {}),
+      ...(reusedEvidence && reusedEvidence.length > 0 ? { reusedEvidence } : {}),
+      ...(callerPaneId ? { callerPaneId } : {}),
+    };
+    const data = await client.request<RecordDecisionResponse>(
+      'POST',
+      API_ROUTES.taskDecision(workspaceId, taskRef),
+      body,
+    );
+    printOutput(globals.json, data, formatDecisionResult(data));
+    return 0;
   }
 
   if (sub === 'review') {
@@ -606,6 +657,6 @@ export async function handleTasksCommand(ctx: CliCommandContext): Promise<number
   }
 
   throw new CliUsageError(
-    `Unknown tasks subcommand "${sub}". Use: list | show | create | update | move | archive | delete | conclude | diff | verify | review | merge-preview | merge | pr-preview | pr`,
+    `Unknown tasks subcommand "${sub}". Use: list | show | create | update | move | archive | delete | conclude | diff | verify | review | decide | merge-preview | merge | pr-preview | pr`,
   );
 }
