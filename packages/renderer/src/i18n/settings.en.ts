@@ -364,15 +364,19 @@ export const SETTINGS_EN = {
   'settings.policy.reviewMode.single': 'Single Reviewer (Default)',
   'settings.policy.reviewMode.dual_consensus': 'Dual Consensus (All Reviewers)',
   'settings.policy.reviewMode.advisor_synthesizes': 'Advisor Synthesizes (Multi-Reviewer)',
+  'settings.policy.reviewMode.adaptive': 'Advisor Adaptive Decision (Per Task)',
   'settings.policy.reviewModeShort.single': 'Single',
   'settings.policy.reviewModeShort.dual_consensus': 'Dual',
   'settings.policy.reviewModeShort.advisor_synthesizes': 'Advisor',
+  'settings.policy.reviewModeShort.adaptive': 'Adaptive',
   'settings.policy.reviewModeDesc.single':
     'A single independent Review pane approves or requests changes.',
   'settings.policy.reviewModeDesc.dual_consensus':
     'Every configured Review pane must approve the same commit before merge.',
   'settings.policy.reviewModeDesc.advisor_synthesizes':
     'Collects verdicts from all Review panes and routes to Advisor for final synthesis.',
+  'settings.policy.reviewModeDesc.adaptive':
+    'Advisor records a per-task scope and verification decision bound to the current candidate SHA; merge enforces that decision.',
   'settings.policy.maxReviewRounds': 'Max Review Rounds',
   'settings.policy.maxReviewRoundsUnit': 'rounds',
   'settings.policy.maxReviewRoundsHint': 'Escalates to Advisor after limit',

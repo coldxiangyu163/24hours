@@ -8,6 +8,7 @@ import {
   validateExportPrRequest,
   validateExternalPrActionRequest,
   validateMergeRequest,
+  validateRecordDecisionRequest,
   validateRecordReviewRequest,
   validateTransferTaskRequest,
   validateScheduleExternalPrReviewRequest,
@@ -274,6 +275,26 @@ export async function handleWorkspaceTasksRoutes(
       const result = await ctx.orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
         ctx.gitManager.verifyTask(workspace, currentTask),
       );
+      sendJson(res, 200, result, corsHeaders);
+      return true;
+    }
+    if (action === 'decision' && method === 'POST') {
+      const raw = await readJsonBody(req);
+      const validated = validateRecordDecisionRequest(raw);
+      if (!validated.ok) {
+        sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors, corsHeaders);
+        return true;
+      }
+      const headerPaneIdRaw = req.headers['x-pane-id'];
+      const headerPaneId = (Array.isArray(headerPaneIdRaw) ? headerPaneIdRaw[0] : headerPaneIdRaw)?.trim() || undefined;
+      const headerTokenRaw = req.headers['x-hook-token'];
+      const headerToken = (Array.isArray(headerTokenRaw) ? headerTokenRaw[0] : headerTokenRaw)?.trim() || undefined;
+      if (headerPaneId && headerToken && !ctx.ptyManager.verifyHookToken(workspaceId, headerPaneId, headerToken)) {
+        sendError(res, 403, 'DECISION_FORBIDDEN_ROLE', `Invalid or missing X-Hook-Token for pane ${headerPaneId}.`, undefined, corsHeaders);
+        return true;
+      }
+      const result = await ctx.orchestrator.recordDecision(workspaceId, taskId, validated.data, headerPaneId);
+      ctx.wsHub.broadcastBoardUpdated(workspaceId, 'task_updated', result.task);
       sendJson(res, 200, result, corsHeaders);
       return true;
     }

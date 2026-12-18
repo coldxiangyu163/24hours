@@ -163,7 +163,7 @@ const OUTPUT_JSON_SCHEMA = {
       properties: {
         reviewMode: {
           type: 'string',
-          enum: ['single', 'dual_consensus', 'advisor_synthesizes'],
+          enum: ['single', 'dual_consensus', 'advisor_synthesizes', 'adaptive'],
         },
         maxReviewRounds: { type: 'integer', minimum: 1, maximum: 10 },
       },

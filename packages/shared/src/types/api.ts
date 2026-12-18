@@ -41,8 +41,11 @@ import type {
   TaskDiffResponse,
   TaskEvent,
   TaskPriority,
+  TaskReviewDecision,
+  TaskReviewScope,
   TaskSource,
   TaskStatus,
+  TaskVerificationDecision,
   VerifyCommandConfig,
   VerifyRunResult,
   WebhookTarget,
@@ -125,6 +128,8 @@ export const API_ROUTES = {
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/review`,
   taskDiff: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/diff`,
+  taskDecision: (workspaceId: string, taskId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/decision`,
   taskMergePreview: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/merge-preview`,
   taskMerge: (workspaceId: string, taskId: string) =>
@@ -800,6 +805,8 @@ export interface CreateTaskRequest {
   assignedPaneId?: string;
   branchName?: string;
   maxReviewRounds?: number;
+  requireReview?: boolean;
+  requireVerification?: boolean;
   fingerprint?: string;
   clientRequestId?: string;
   metadata?: Record<string, unknown>;
@@ -842,6 +849,8 @@ export interface UpdateTaskRequest {
   branchName?: string | null;
   worktreePath?: string | null;
   maxReviewRounds?: number;
+  requireReview?: boolean;
+  requireVerification?: boolean;
   metadata?: Record<string, unknown> | null;
 }
 
@@ -931,6 +940,22 @@ export interface RecordReviewResponse {
   consensusReached?: boolean;
   /** Reviewer pane IDs that have not yet submitted a verdict for the current round / SHA. */
   pendingReviewerPaneIds?: string[];
+}
+
+export interface RecordDecisionRequest {
+  scope: TaskReviewScope;
+  verification: TaskVerificationDecision;
+  rationale: string;
+  /** Optional current candidate SHA; when supplied it must match the actual full HEAD. */
+  headSha?: string;
+  adjudication?: string;
+  reusedEvidence?: string[];
+  callerPaneId?: string;
+}
+
+export interface RecordDecisionResponse {
+  decision: TaskReviewDecision;
+  task: Task;
 }
 
 export interface MergePreviewResponse {

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Compass,
   Copy,
   GitBranch,
   GitMerge,
@@ -978,12 +979,16 @@ function LocalMergeGateCard({
       preview.hasWorktreeChanges ||
       preview.conflictFiles.length > 0
     : !preview;
-  const needsVerificationOverride = preview && !pendingFinalization
+  const adaptiveBlocked = Boolean(
+    preview && preview.reviewMode === 'adaptive' && (preview.mergeBlockers?.length ?? 0) > 0,
+  );
+  const needsVerificationOverride = preview && !pendingFinalization && preview.reviewMode !== 'adaptive'
     ? !preview.verificationOptional && !preview.shaMatchesVerification
     : false;
   const canApproveMerge = preview
     ? !advisorOnlyAuthority &&
       !hasHardMergeBlocker &&
+      !adaptiveBlocked &&
       (preview.canMerge
         ? !needsVerificationOverride || allowUnverified
         : needsVerificationOverride && allowUnverified)
@@ -1008,6 +1013,9 @@ function LocalMergeGateCard({
         return t('board.merge.blocker.mainDirty');
       }
       if (strategy === 'ff-only' && !preview.canFastForward) return t('board.merge.blocker.fastForward');
+      if (adaptiveBlocked) {
+        return preview.mergeBlockers?.[0]?.message || t('board.merge.blocker.generic');
+      }
       if (needsVerificationOverride && !allowUnverified) {
         return t('board.merge.blocker.unverified');
       }
@@ -1217,7 +1225,32 @@ function LocalMergeGateCard({
         {/* Row 2: Compact Check Pills (when preview is loaded) */}
         {shouldLoadPreview && preview && (
           <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
-            {preview.verificationOptional ? (
+            {preview.reviewMode === 'adaptive' && (
+              <span
+                data-testid="merge-adaptive-decision-pill"
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
+                  adaptiveBlocked
+                    ? 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300'
+                    : 'bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                <Compass className="h-3 w-3" />
+                <span>
+                  {adaptiveBlocked
+                    ? t('board.merge.pill.required')
+                    : t('board.merge.pill.waived')}
+                </span>
+              </span>
+            )}
+            {preview.verificationWaived ? (
+              <span
+                data-testid="merge-verify-optional-badge"
+                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
+              >
+                <ShieldCheck className="h-3 w-3" />
+                <span>{t('board.merge.pill.waived')}</span>
+              </span>
+            ) : preview.verificationOptional ? (
               <span
                 data-testid="merge-verify-optional-badge"
                 className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
@@ -1357,6 +1390,41 @@ function LocalMergeGateCard({
                         {preview.conflictCheckError || t('board.merge.indeterminate.fallback')}
                       </p>
                     </div>
+                  </div>
+                )}
+
+                {preview.reviewMode === 'adaptive' && (
+                  <div
+                    data-testid="merge-adaptive-gate"
+                    className="space-y-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 px-3 py-2 text-[0.71875rem] text-[var(--text-secondary)]"
+                  >
+                    <div className="font-semibold text-[var(--text-primary)]">
+                      {t('board.merge.adaptive.title')}
+                    </div>
+                    <div>
+                      {t('board.merge.adaptive.scope', {
+                        scope: preview.reviewScope ?? '—',
+                      })}
+                    </div>
+                    <div>
+                      {t('board.merge.adaptive.verification', {
+                        status: preview.verificationWaived
+                          ? t('board.merge.adaptive.waived')
+                          : preview.verificationSatisfied
+                            ? t('board.merge.adaptive.satisfied')
+                            : preview.verificationRequired
+                              ? t('board.merge.adaptive.blocked')
+                              : '—',
+                      })}
+                    </div>
+                    {preview.reviewWaived && (
+                      <div>{t('board.merge.adaptive.waived')}</div>
+                    )}
+                    {(preview.mergeBlockers ?? []).map((blocker) => (
+                      <div key={blocker.code} className="text-amber-700 dark:text-amber-300">
+                        {blocker.code}: {blocker.message}
+                      </div>
+                    ))}
                   </div>
                 )}
 

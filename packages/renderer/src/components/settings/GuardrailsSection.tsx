@@ -330,12 +330,14 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
     single: t('settings.policy.reviewModeShort.single'),
     dual_consensus: t('settings.policy.reviewModeShort.dual_consensus'),
     advisor_synthesizes: t('settings.policy.reviewModeShort.advisor_synthesizes'),
+    adaptive: t('settings.policy.reviewModeShort.adaptive'),
   };
 
   const reviewModeDescMap: Record<ReviewMode, string> = {
     single: t('settings.policy.reviewModeDesc.single'),
     dual_consensus: t('settings.policy.reviewModeDesc.dual_consensus'),
     advisor_synthesizes: t('settings.policy.reviewModeDesc.advisor_synthesizes'),
+    adaptive: t('settings.policy.reviewModeDesc.adaptive'),
   };
 
   const mergeAuthorityDescMap: Record<MergeAuthority, string> = {
@@ -1109,6 +1111,9 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
                   </option>
                   <option value="advisor_synthesizes">
                     {t('settings.policy.reviewMode.advisor_synthesizes')}
+                  </option>
+                  <option value="adaptive">
+                    {t('settings.policy.reviewMode.adaptive')}
                   </option>
                 </select>
               </div>

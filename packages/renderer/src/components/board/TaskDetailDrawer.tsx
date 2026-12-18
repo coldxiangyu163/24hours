@@ -36,6 +36,7 @@ import {
   KANBAN_COLUMNS,
   getTaskExternalPr,
   isSafeHttpUrl,
+  resolveEffectiveReviewMode,
   shouldEscalateReview,
   type HandoffEvent,
   type PaneRole,
@@ -119,6 +120,7 @@ const TASK_EVENT_TYPE_KEYS: Record<TaskEventType, TranslationKey> = {
   verify_passed: 'board.event.verify_passed',
   verify_failed: 'board.event.verify_failed',
   review_recorded: 'board.event.review_recorded',
+  decision_recorded: 'board.event.decision_recorded',
   escalated: 'board.event.escalated',
   merged: 'board.event.merged',
   pr_exported: 'board.event.pr_exported',
@@ -174,13 +176,13 @@ export interface ReviewSubmitRouting {
 
 export function resolveReviewSubmitRouting(params: {
   workspace: Pick<WorkspaceConfig, 'reviewMode' | 'maxReviewRounds' | 'panes'>;
-  task: Pick<Task, 'reviewRound' | 'maxReviewRounds' | 'assignedPaneId'>;
+  task: Pick<Task, 'reviewRound' | 'maxReviewRounds' | 'assignedPaneId'> & { metadata?: Task['metadata'] };
   reviewerPaneId: string;
   decision: 'approved' | 'changes_requested' | 'escalated';
   locale?: Locale;
 }): ReviewSubmitRouting {
   const { workspace, task, reviewerPaneId, decision, locale = 'en' } = params;
-  const reviewMode = workspace.reviewMode ?? 'single';
+  const reviewMode = resolveEffectiveReviewMode(workspace.reviewMode, task);
   const reviewPanes = workspace.panes.filter((p) => p.role === 'review');
   const selectedReviewer = workspace.panes.find((p) => p.id === reviewerPaneId);
   const advisorPane = workspace.panes.find((p) => p.role === 'advisor');

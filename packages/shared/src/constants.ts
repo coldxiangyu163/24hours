@@ -212,7 +212,9 @@ export const MAX_WEBHOOK_CHAT_ID_LENGTH = 128 as const;
 
 export const MERGE_STRATEGIES = ['merge', 'squash', 'ff-only'] as const;
 
-export const REVIEW_MODES = ['single', 'dual_consensus', 'advisor_synthesizes'] as const;
+export const REVIEW_MODES = ['single', 'dual_consensus', 'advisor_synthesizes', 'adaptive'] as const;
+export const TASK_REVIEW_SCOPES = ['direct', 'single', 'dual'] as const;
+export const TASK_VERIFICATION_DECISIONS = ['required', 'not_required'] as const;
 export const MERGE_AUTHORITIES = ['human', 'advisor', 'either'] as const;
 
 export const DEFAULT_REVIEW_MODE = 'single' as const;

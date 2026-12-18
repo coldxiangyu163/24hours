@@ -294,6 +294,7 @@ export const SHELL_EN = {
   'newWorkspace.launchPreviewRepoPanesStopped': 'Will configure custom terminals defined by .24hours/workspace.json (won’t auto-start).',
   'newWorkspace.reviewMode.dual_consensus': 'dual consensus',
   'newWorkspace.reviewMode.advisor_synthesizes': 'advisor synthesizes',
+  'newWorkspace.reviewMode.adaptive': 'advisor adaptive decision',
   'newWorkspace.roleCliMapping': 'Role → Local CLI',
   'newWorkspace.detectedLocally': '{count} detected locally',
   'newWorkspace.recommendationHeterogeneous':

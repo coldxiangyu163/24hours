@@ -117,6 +117,7 @@ export const TEAM_DRAFT_ZH_CN = {
   'teamDraft.reviewMode.single': '单审',
   'teamDraft.reviewMode.dual_consensus': '双审共识',
   'teamDraft.reviewMode.advisor_synthesizes': '顾问汇总',
+  'teamDraft.reviewMode.adaptive': 'Advisor 按任务裁决',
   'teamDraft.reviewRoundsLabel': '最多评审轮次',
   'teamDraft.mergeAuthorityLabel': '合入权限',
   'teamDraft.mergeAuthority.human': '人工',

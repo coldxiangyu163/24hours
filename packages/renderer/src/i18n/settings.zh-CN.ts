@@ -350,14 +350,18 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.policy.reviewMode.single': '单人评审（默认）',
   'settings.policy.reviewMode.dual_consensus': '双人共识（全部通过）',
   'settings.policy.reviewMode.advisor_synthesizes': 'Advisor 综合裁决（多评审）',
+  'settings.policy.reviewMode.adaptive': 'Advisor 按任务自适应裁决',
   'settings.policy.reviewModeShort.single': '单人评审',
   'settings.policy.reviewModeShort.dual_consensus': '双人共识',
   'settings.policy.reviewModeShort.advisor_synthesizes': 'Advisor 综合',
+  'settings.policy.reviewModeShort.adaptive': '自适应',
   'settings.policy.reviewModeDesc.single': '由单个独立 Review 窗格给出通过或修改意见。',
   'settings.policy.reviewModeDesc.dual_consensus':
     '所有已配置的 Review 窗格必须对同一提交版本均给出通过。',
   'settings.policy.reviewModeDesc.advisor_synthesizes':
     '汇总全部 Review 窗格意见后交由 Advisor 综合并给出最终结论。',
+  'settings.policy.reviewModeDesc.adaptive':
+    '由 Advisor 按任务记录绑定当前候选 SHA 的评审范围与验证要求，合入时按该决定校验。',
   'settings.policy.maxReviewRounds': '最大评审轮次',
   'settings.policy.maxReviewRoundsUnit': '轮',
   'settings.policy.maxReviewRoundsHint': '达到上限后自动升级至 Advisor',

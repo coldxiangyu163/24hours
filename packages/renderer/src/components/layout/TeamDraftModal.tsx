@@ -152,6 +152,8 @@ function reviewModeLabelKey(mode: string): TranslationKey {
       return 'teamDraft.reviewMode.dual_consensus';
     case 'advisor_synthesizes':
       return 'teamDraft.reviewMode.advisor_synthesizes';
+    case 'adaptive':
+      return 'teamDraft.reviewMode.adaptive';
     default:
       return 'teamDraft.reviewMode.single';
   }
@@ -1244,7 +1246,7 @@ function TeamDraftModalInner({
                     }
                     className="rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)]"
                   >
-                    {(['single', 'dual_consensus', 'advisor_synthesizes'] as const).map((mode) => (
+                    {(['single', 'dual_consensus', 'advisor_synthesizes', 'adaptive'] as const).map((mode) => (
                       <option key={mode} value={mode}>
                         {t(reviewModeLabelKey(mode))}
                       </option>

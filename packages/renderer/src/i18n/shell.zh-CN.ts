@@ -289,6 +289,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'newWorkspace.launchPreviewRepoPanesStopped': '创建后将配置 .24hours/workspace.json 中自定义的终端（暂不自动启动）。',
   'newWorkspace.reviewMode.dual_consensus': '双人共识',
   'newWorkspace.reviewMode.advisor_synthesizes': 'Advisor 综合',
+  'newWorkspace.reviewMode.adaptive': 'Advisor 按任务裁决',
   'newWorkspace.roleCliMapping': '角色 → 本地 CLI',
   'newWorkspace.detectedLocally': '本地已检测到 {count} 个',
   'newWorkspace.recommendationHeterogeneous':

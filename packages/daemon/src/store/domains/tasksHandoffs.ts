@@ -241,6 +241,9 @@ function insertTask(
   const seq = Number(seqRow.last_task_seq);
 
   const attachments = normalizeAttachments(req.attachments);
+  const metadata = req.metadata ? { ...req.metadata } : {};
+  if (req.requireReview !== undefined) metadata.requireReview = req.requireReview === true;
+  if (req.requireVerification !== undefined) metadata.requireVerification = req.requireVerification === true;
   ctx.stmt(
       `INSERT INTO tasks (
         id, workspace_id, seq, title, description, conclusion, status, priority, source, source_ref,
@@ -266,7 +269,7 @@ function insertTask(
       req.branchName ?? null,
       maxReviewRounds,
       req.fingerprint ?? null,
-      req.metadata ? JSON.stringify(req.metadata) : null,
+      Object.keys(metadata).length > 0 ? JSON.stringify(metadata) : null,
       now,
       now,
     );
@@ -429,8 +432,14 @@ function writeTask(
     patch.reviewVerdicts !== undefined
       ? (patch.reviewVerdicts ?? undefined)
       : existing.reviewVerdicts;
-  const metadata =
+  let metadata =
     patch.metadata === undefined ? existing.metadata : (patch.metadata ?? undefined);
+  if (patch.requireReview !== undefined || patch.requireVerification !== undefined) {
+    const next = { ...(metadata ?? {}) };
+    if (patch.requireReview !== undefined) next.requireReview = patch.requireReview === true;
+    if (patch.requireVerification !== undefined) next.requireVerification = patch.requireVerification === true;
+    metadata = Object.keys(next).length > 0 ? next : undefined;
+  }
 
   ctx.stmt(
       `UPDATE tasks SET

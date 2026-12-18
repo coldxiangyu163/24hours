@@ -9,11 +9,15 @@ import {
   EXTERNAL_PR_ADVISOR_GUIDANCE,
   EXTERNAL_PR_READ_ONLY_GUIDANCE,
   getTaskExternalPr,
+  getTaskReviewDecision,
+  getTaskWorkflowRequirements,
   hasNewExternalPrHead,
   isDraftShieldActive,
   isPaneBlockedForAutomatedDelivery,
   isExternalPrTask,
   normalizeExternalPrHeadSha,
+  normalizeFullGitSha,
+  resolveEffectiveReviewMode,
   shouldEscalateReview,
   type AgentLanguage,
   type Alert,
@@ -26,6 +30,8 @@ import {
   type HandoffKind,
   type MergeAuthority,
   type PaneConfig,
+  type RecordDecisionRequest,
+  type RecordDecisionResponse,
   type RecordReviewRequest,
   type RecordReviewResponse,
   type ReviewVerdict,
@@ -35,6 +41,7 @@ import {
   type SyncExternalPrStatusResponse,
   type Task,
   type TaskEvent,
+  type TaskReviewDecision,
   type TaskAttachment,
   type TaskStatus,
   type TransferTaskRequest,
@@ -873,7 +880,7 @@ export class Orchestrator {
   ): Promise<Task> {
     let task = this.requireTask(workspace.id, taskId);
     if (isClosedTask(task)) return task;
-    const mode = workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+    const mode = resolveEffectiveReviewMode(workspace.reviewMode, task);
     const reviewers = workspace.panes.filter((p) => p.role === 'review');
     let approved = mode === 'single' || reviewers.length < 2;
     let approvalBinding: Pick<Task, 'reviewRound' | 'reviewedSha'> | undefined;
@@ -1493,6 +1500,163 @@ export class Orchestrator {
   }
 
   /**
+   * Advisor per-task scope/verification decision bound to the current candidate SHA.
+   * Fixed review modes remain unchanged; this records metadata consumed by the adaptive merge gate.
+   */
+  async recordDecision(
+    workspaceId: string,
+    taskId: string,
+    req: RecordDecisionRequest,
+    headerPaneId?: string,
+  ): Promise<RecordDecisionResponse> {
+    const workspace = this.store.getWorkspace(workspaceId);
+    if (!workspace) {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+    }
+    const initialTask = this.requireTask(workspaceId, taskId);
+    if (isExternalPrTask(initialTask)) {
+      throw new DaemonHttpError(409, 'EXTERNAL_PR_READ_ONLY', 'External PR tasks are not governed by local merge decisions.');
+    }
+    return this.withTaskReviewLock(initialTask.id, () =>
+      this.runTaskOperation(workspaceId, initialTask.id, async (task) => {
+        if (isClosedTask(task)) {
+          throw new DaemonHttpError(409, 'TASK_CLOSED', 'This task is complete or archived. Reopen it before recording a decision.');
+        }
+        const actorRef = (headerPaneId ?? req.callerPaneId ?? '').trim();
+        let actorPane: PaneConfig | undefined;
+        if (actorRef) {
+          actorPane = workspace.panes.find((pane) => pane.id === actorRef);
+          if (!actorPane) {
+            throw new DaemonHttpError(404, 'PANE_NOT_FOUND', `Pane ${actorRef} not found in workspace ${workspaceId}.`);
+          }
+          if (actorPane.role !== 'advisor') {
+            throw new DaemonHttpError(403, 'DECISION_FORBIDDEN_ROLE', 'Only an Advisor pane may record a per-task review/verification decision.');
+          }
+        } else {
+          actorPane = workspace.panes.find((pane) => pane.role === 'advisor');
+          if (!actorPane) {
+            throw new DaemonHttpError(409, 'ADVISOR_PANE_REQUIRED', 'An Advisor pane is required to record a per-task decision.');
+          }
+        }
+
+        const heads = await this.gitManager.resolveTaskDecisionHeads(workspace, task);
+        let headSha = normalizeFullGitSha(heads.headSha);
+        if (!headSha) {
+          const reviewHead = await this.resolveReviewHead(task, workspace.repoPath);
+          headSha = normalizeFullGitSha(reviewHead.sha);
+        }
+        if (!headSha) {
+          throw new DaemonHttpError(409, 'DECISION_HEAD_UNAVAILABLE', 'The task branch has no commit SHA to bind a decision to.');
+        }
+        if (req.headSha) {
+          let supplied = req.headSha.trim().toLowerCase();
+          if (supplied.length < 40) {
+            supplied = (await this.gitManager.expandReviewSha(workspace.repoPath, supplied).catch(() => undefined)) ?? supplied;
+          }
+          if (supplied !== headSha) {
+            throw new DaemonHttpError(
+              409,
+              'SHA_MISMATCH',
+              `Decision headSha ${req.headSha} does not match current task HEAD ${headSha}. Refresh the candidate before deciding.`,
+              { expectedHeadSha: req.headSha, actualHeadSha: headSha },
+            );
+          }
+        }
+
+        const requirements = getTaskWorkflowRequirements(task);
+        if (req.scope === 'direct' && requirements.requireReview) {
+          throw new DaemonHttpError(
+            409,
+            'REVIEW_CONSTRAINT_VIOLATION',
+            'This task explicitly requires review; a direct acceptance decision cannot waive it.',
+          );
+        }
+        if (req.verification === 'not_required') {
+          if (requirements.requireVerification) {
+            throw new DaemonHttpError(
+              409,
+              'VERIFICATION_CONSTRAINT_VIOLATION',
+              'This task explicitly requires verification; a not-required decision cannot waive it.',
+            );
+          }
+          if (workspace.verifyCommands.length > 0) {
+            throw new DaemonHttpError(
+              409,
+              'VERIFICATION_CONSTRAINT_VIOLATION',
+              'Workspace verifyCommands are configured; a not-required decision cannot waive configured checks.',
+            );
+          }
+        }
+
+        const decision: TaskReviewDecision = {
+          headSha,
+          scope: req.scope,
+          verification: req.verification,
+          rationale: req.rationale.trim(),
+          byPaneId: actorPane.id,
+          byPaneName: actorPane.name,
+          recordedAt: new Date().toISOString(),
+          ...(heads.targetBranch ? { targetBranch: heads.targetBranch } : {}),
+          ...(normalizeFullGitSha(heads.targetSha) ? { targetSha: normalizeFullGitSha(heads.targetSha) } : {}),
+          ...(req.adjudication !== undefined && req.adjudication.trim()
+            ? { adjudication: req.adjudication.trim() }
+            : {}),
+          ...(req.reusedEvidence && req.reusedEvidence.length > 0
+            ? { reusedEvidence: req.reusedEvidence.map((item) => item.trim()).filter(Boolean) }
+            : {}),
+        };
+        const metadata = {
+          ...task.metadata,
+          reviewDecision: decision,
+          escalatedToAdvisor: false,
+          needsHumanReview: false,
+          reviewCapExceeded: false,
+        };
+        const patch: InternalTaskUpdatePatch = {
+          metadata,
+          ...(req.scope === 'direct'
+            ? { status: 'ready', reviewedSha: headSha }
+            : {}),
+        };
+        const saved = updateTaskWithAlerts(
+          this.store,
+          workspaceId,
+          task.id,
+          patch,
+          actorPane.name,
+          req.scope === 'direct',
+        );
+        if (!saved) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${task.id} not found.`);
+        let updated = saved.task;
+        this.store.addTaskEvent({
+          taskId: updated.id,
+          workspaceId,
+          type: 'decision_recorded',
+          actor: actorPane.name,
+          summary: `Decision @ ${headSha.slice(0, 8)}: scope=${decision.scope}, verification=${decision.verification} — ${decision.rationale}`,
+          payload: { decision },
+        });
+        if (decision.scope === 'direct' && !updated.archived && updated.status !== 'done') {
+          const alert = this.store.createAlert({
+            workspaceId,
+            taskId: updated.id,
+            kind: 'merge_ready',
+            severity: 'info',
+            title: `Ready to merge: ${updated.title}`,
+            message: `Direct acceptance by ${actorPane.name} at SHA ${headSha.slice(0, 8)}.`,
+            paneId: actorPane.id,
+          });
+          this.callbacks.onAlertCreated?.(workspaceId, alert);
+        }
+        for (const alert of saved.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
+        updated = this.store.getTask(updated.id) ?? updated;
+        this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', updated);
+        return { decision, task: updated };
+      }),
+    );
+  }
+
+  /**
    * Records a review verdict (`approved` | `changes_requested` | `escalated`),
    * resolving live HEAD SHA when omitted/empty, persisting multi-reviewer verdicts in
    * `task.reviewVerdicts`, supporting `single`, `dual_consensus`, and `advisor_synthesizes`
@@ -1656,7 +1820,8 @@ export class Orchestrator {
 
     const maxRounds =
       task.maxReviewRounds || workspace.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
-    const reviewMode = workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+    const configuredReviewMode = workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
+    const reviewMode = resolveEffectiveReviewMode(configuredReviewMode, task, resolvedHeadSha);
     const reviewPanes = allPanes.filter((p) => p.role === 'review');
     const isMultiReview = reviewMode !== 'single' && reviewPanes.length >= 2;
     const advisorPane = allPanes.find((p) => p.role === 'advisor');
@@ -1951,7 +2116,8 @@ export class Orchestrator {
             round: verdictRound,
             decision: req.decision,
             headSha: resolvedHeadSha,
-            reviewMode,
+            reviewMode: configuredReviewMode,
+            ...(configuredReviewMode === 'adaptive' ? { effectiveReviewMode: reviewMode } : {}),
             consensusReached,
             pendingReviewerPaneIds,
           },
@@ -2269,7 +2435,8 @@ export class Orchestrator {
             const currentWs = this.store.getWorkspace(workspaceId);
             if (!currentWs) return;
 
-            const reviewMode = currentWs.reviewMode ?? DEFAULT_REVIEW_MODE;
+            const configuredReviewMode = currentWs.reviewMode ?? DEFAULT_REVIEW_MODE;
+            let reviewMode = configuredReviewMode;
             const mergeAuthority = currentWs.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
             const advisorCanMerge = mergeAuthority === 'advisor' || mergeAuthority === 'either';
             const workspaceMaxRounds = currentWs.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
@@ -2328,6 +2495,7 @@ export class Orchestrator {
             task = this.store.getTask(task.id) ?? task;
             if (task.archived || task.status !== 'review') return;
             if (head.git && hasBoundReviewHead(task) && !head.sha) return;
+            reviewMode = resolveEffectiveReviewMode(configuredReviewMode, task, head.sha);
 
             const verdicts = this.reviewVerdicts(task);
             const matchingVerdicts = verdicts.filter((v) => matchesReviewHead(head, v.headSha));

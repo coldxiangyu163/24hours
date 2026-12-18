@@ -115,6 +115,7 @@ export const TEAM_DRAFT_EN = {
   'teamDraft.reviewMode.single': 'Single review',
   'teamDraft.reviewMode.dual_consensus': 'Dual consensus',
   'teamDraft.reviewMode.advisor_synthesizes': 'Advisor synthesizes',
+  'teamDraft.reviewMode.adaptive': 'Advisor adaptive decision',
   'teamDraft.reviewRoundsLabel': 'Max review rounds',
   'teamDraft.mergeAuthorityLabel': 'Merge authority',
   'teamDraft.mergeAuthority.human': 'Human',

@@ -268,6 +268,7 @@ export const BOARD_EN = {
   'board.event.verify_passed': 'Verify passed',
   'board.event.verify_failed': 'Verify failed',
   'board.event.review_recorded': 'Review recorded',
+  'board.event.decision_recorded': 'Decision recorded',
   'board.event.escalated': 'Escalated',
   'board.event.merged': 'Merged',
   'board.event.pr_exported': 'PR exported',
@@ -443,6 +444,14 @@ export const BOARD_EN = {
   'board.merge.pill.mainRepoDirty': 'Main repo dirty',
   'board.merge.pill.worktreeDirty': 'Task directory has uncommitted edits',
   'board.merge.pill.conflicts': '{count} conflict(s)',
+  'board.merge.pill.waived': 'Explicitly waived',
+  'board.merge.pill.required': 'Decision required',
+  'board.merge.adaptive.title': 'Advisor decision',
+  'board.merge.adaptive.scope': 'Review scope: {scope}',
+  'board.merge.adaptive.verification': 'Verification: {status}',
+  'board.merge.adaptive.waived': 'Explicitly waived',
+  'board.merge.adaptive.satisfied': 'Satisfied',
+  'board.merge.adaptive.blocked': 'Blocked',
   'board.merge.inbox.title':
     'Dispatch this task to Dev first to create an isolated directory & branch',
   'board.merge.inbox.desc':
