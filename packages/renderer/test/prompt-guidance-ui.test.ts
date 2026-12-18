@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BUILTIN_ROLE_DEFAULT_PROMPTS,
   buildAgentLanguageDirective,
+  getAdapterPreset,
   type DaemonHealth,
   type PaneConfig,
   type WorkspaceConfig,
@@ -553,6 +554,102 @@ describe('Prompt settings UI: global/project guidance, role modes & injection pr
     expect(query('prompts-global-save-error')).toBeNull();
     expect(input.value).toBe('DRAFT_TO_RETRY');
     expect(pushToast).toHaveBeenCalled();
+  });
+
+  it('evaluates Win32 bare advanced commands from resolved executable type, explicit .cmd, native .exe, and unknown commands', async () => {
+    const longGlobal = 'G'.repeat(4000);
+    const longProject = 'P'.repeat(4000);
+    const baseWorkspace = makeWorkspace({ projectGuidance: longProject });
+    const codexPreset = getAdapterPreset('codex')!;
+    const detectedCodex = {
+      ...codexPreset,
+      detected: true,
+      binaryPath: 'C:\\Users\\Alice\\AppData\\Roaming\\npm\\codex.cmd',
+      capabilities: { hooks: false, osc: false, resume: false, readOnly: false },
+    };
+    const panes: PaneConfig[] = baseWorkspace.panes.map((pane) => {
+      if (pane.id === 'pane-dev') {
+        return { ...pane, adapterId: 'codex', command: 'codex' };
+      }
+      if (pane.id === 'pane-review') {
+        return { ...pane, adapterId: 'codex', command: 'C:\\tools\\codex.cmd' };
+      }
+      return pane;
+    });
+    panes.push(
+      {
+        ...baseWorkspace.panes[3]!,
+        id: 'pane-native',
+        name: 'Native CLI',
+        adapterId: 'claude',
+        command: 'C:\\tools\\claude.exe',
+        order: 5,
+      },
+      {
+        ...baseWorkspace.panes[3]!,
+        id: 'pane-unknown',
+        name: 'Unknown CLI',
+        adapterId: 'claude',
+        command: 'mystery-cli',
+        order: 6,
+      },
+      {
+        ...baseWorkspace.panes[3]!,
+        id: 'pane-lookup',
+        name: 'Daemon Lookup CLI',
+        adapterId: 'claude',
+        command: 'lookup-tool',
+        order: 7,
+      },
+    );
+    const workspace = makeWorkspace({ projectGuidance: longProject, panes });
+    const resolveSpy = vi
+      .spyOn(apiClient, 'resolveCommands')
+      .mockImplementation(async ({ commands }) => ({
+        results: commands.map((command) => ({
+          command,
+          resolvedPath:
+            command === 'codex'
+              ? 'C:\\Users\\Alice\\AppData\\Roaming\\npm\\codex.cmd'
+              : command === 'lookup-tool'
+                ? 'C:\\Users\\Alice\\AppData\\Roaming\\npm\\lookup-tool.cmd'
+                : null,
+        })),
+      }));
+    vi.spyOn(apiClient, 'getCollaborationPreferences').mockResolvedValue({
+      preferences: { collaborationGuidance: longGlobal },
+    });
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspace: workspace,
+      workspaces: [workspace],
+      daemonUrl: 'http://machine-a.local:24042',
+      authToken: '',
+      activeMachineId: 'local',
+      health: makeHealth('win32'),
+      adapters: [detectedCodex],
+    });
+
+    await act(async () => {
+      root.render(createElement(PromptsSection));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Bare commands resolve through daemon PATH lookup; explicit paths bypass resolution.
+    expect(resolveSpy).toHaveBeenCalledWith({
+      commands: ['codex', 'lookup-tool', 'mystery-cli'],
+    });
+    for (const id of ['pane-dev', 'pane-review', 'pane-lookup']) {
+      const warning = query(`prompts-carrier-warning-${id}`);
+      expect(warning).toBeTruthy();
+      expect(warning?.textContent).toContain('8191');
+    }
+    // Native .exe uses CreateProcessW (32767), and unresolved unknown command is not guessed.
+    expect(query('prompts-carrier-warning-pane-native')).toBeNull();
+    expect(query('prompts-carrier-warning-pane-unknown')).toBeNull();
+    expect(get('prompts-preview-final-pane-native').textContent).toContain(longGlobal);
   });
 
   it('warns in configuration preview when composed guidance exceeds the Win32 cmd carrier limit without truncating text', async () => {

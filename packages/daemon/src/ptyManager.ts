@@ -842,6 +842,57 @@ export class PtyManager {
     return repoFallback;
   }
 
+  /**
+   * Preflights the exact launch command line for a newly-created pane without
+   * spawning a PTY, so create-with-start routes can fail (and roll back) before
+   * broadcasting a successful workspace update or emitting PTY status events.
+   */
+  preflightPaneStart(pane: PaneConfig): void {
+    const session = this.getOrCreateSession(pane);
+    const cwd = this.resolveEffectiveStartCwd(pane, session, 'start');
+    const spawnSpec = this.resolveSpawnSpecForPane(pane, { resume: false });
+    const { env: baseEnv } = this.buildPaneEnvWithMeta(pane, session, cwd);
+    const shellWired = applyManagedShellInit(
+      spawnSpec.command,
+      spawnSpec.args,
+      baseEnv,
+      this.managedShellInit,
+      this.cliBinDir,
+      this.platform,
+    );
+    const spawnTarget = resolvePtySpawnCommand(
+      shellWired.command,
+      shellWired.args,
+      this.platform,
+      shellWired.env,
+    );
+    this.assertLaunchCarrier(spawnTarget.file, spawnTarget.args, pane.id);
+  }
+
+  private assertLaunchCarrier(
+    spawnFile: string,
+    spawnArgs: string[] | string,
+    paneId: string,
+  ): void {
+    const carrierAssessment = assessSpawnCarrier({
+      platform: this.platform,
+      spawnFile,
+      spawnArgs,
+    });
+    if (carrierAssessment.ok) return;
+    throw new DaemonHttpError(
+      400,
+      'PROMPT_CARRIER_LIMIT_EXCEEDED',
+      `Prompt launch arguments exceed the ${carrierAssessment.carrier} limit on ${carrierAssessment.platform}: ${carrierAssessment.used} ${carrierAssessment.unit} > ${carrierAssessment.limit} ${carrierAssessment.unit}. The prompt configuration is preserved; shorten the composed guidance before starting this pane.`,
+      {
+        paneId,
+        carrier: carrierAssessment,
+        message:
+          'The full prompt configuration was preserved; no truncation was applied and the pane was not started.',
+      },
+    );
+  }
+
   private getOrCreateSession(pane: PaneConfig): PaneSession {
     let session = this.sessions.get(pane.id);
     if (!session) {
@@ -2389,24 +2440,7 @@ export class PtyManager {
       this.platform,
       env,
     );
-    const carrierAssessment = assessSpawnCarrier({
-      platform: this.platform,
-      spawnFile: spawnTarget.file,
-      spawnArgs: spawnTarget.args,
-    });
-    if (!carrierAssessment.ok) {
-      throw new DaemonHttpError(
-        400,
-        'PROMPT_CARRIER_LIMIT_EXCEEDED',
-        `Prompt launch arguments exceed the ${carrierAssessment.carrier} limit on ${carrierAssessment.platform}: ${carrierAssessment.used} ${carrierAssessment.unit} > ${carrierAssessment.limit} ${carrierAssessment.unit}. The prompt configuration is preserved; shorten the composed guidance before starting this pane.`,
-        {
-          paneId: pane.id,
-          carrier: carrierAssessment,
-          message:
-            'The full prompt configuration was preserved; no truncation was applied and the pane was not started.',
-        },
-      );
-    }
+    this.assertLaunchCarrier(spawnTarget.file, spawnTarget.args, pane.id);
 
     session.manualStop = false;
     this.clearActiveInputCleanup(session);

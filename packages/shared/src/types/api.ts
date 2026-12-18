@@ -62,6 +62,7 @@ export const API_ROUTES = {
   AUTH_LOGOUT: '/api/auth/logout',
   AUTH_SESSION: '/api/auth/session',
   AUTH_WS_TICKET: '/api/auth/ws-ticket',
+  COMMAND_RESOLVE: '/api/commands/resolve',
   ADAPTERS: '/api/adapters',
   adapterModels: (adapterId: AdapterId) => `/api/adapters/${encodeURIComponent(adapterId)}/models`,
   CLI_INSTALL_STATUS: '/api/install/status',
@@ -661,6 +662,19 @@ export interface CollaborationPreferencesResponse {
 
 export interface UpdateCollaborationPreferencesRequest {
   collaborationGuidance: string;
+}
+
+export interface ResolveCommandsRequest {
+  commands: string[];
+}
+
+export interface ResolvedCommandResult {
+  command: string;
+  resolvedPath: string | null;
+}
+
+export interface ResolveCommandsResponse {
+  results: ResolvedCommandResult[];
 }
 
 // --- Panes ---

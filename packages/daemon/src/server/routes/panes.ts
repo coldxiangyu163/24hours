@@ -5,6 +5,7 @@ import {
   validateCreatePaneRequest,
   validateSendPaneMessageRequest,
   validateUpdatePaneRequest,
+  type PaneRuntimeState,
   type ReportPaneStatusRequest,
 } from '@24hours/shared';
 import type { DaemonRouteContext, WorkspaceRouteContext } from '../context.js';
@@ -55,14 +56,36 @@ export async function handleWorkspacePanesRoutes(
           );
           return true;
         }
+        const rollbackCreatedPane = () => {
+          ctx.wsHub.clearPaneSubscriptions(pane.id);
+          ctx.ptyManager.removePaneSession(workspaceId, pane.id);
+          ctx.wsHub.resizeArbitrator.removePane(pane.id);
+          ctx.store.deletePane(workspaceId, pane.id);
+        };
+        if (validated.data.startImmediately) {
+          try {
+            ctx.ptyManager.preflightPaneStart(pane);
+          } catch (error) {
+            rollbackCreatedPane();
+            throw error;
+          }
+        }
         ctx.wsHub.broadcastWorkspaceUpdated(
           workspaceId,
           'updated',
           ctx.store.getWorkspace(workspaceId),
         );
-        const runtime = validated.data.startImmediately
-          ? ctx.ptyManager.startPane(workspaceId, pane.id)
-          : ctx.ptyManager.getPaneState(pane);
+        let runtime: PaneRuntimeState;
+        if (validated.data.startImmediately) {
+          try {
+            runtime = ctx.ptyManager.startPane(workspaceId, pane.id);
+          } catch (error) {
+            rollbackCreatedPane();
+            throw error;
+          }
+        } else {
+          runtime = ctx.ptyManager.getPaneState(pane);
+        }
         ctx.wsHub.broadcastBoardUpdated(workspaceId, 'workspace_updated');
         try {
           await ctx.orchestrator.reconcileWorkspaceWorkflow(workspaceId, {

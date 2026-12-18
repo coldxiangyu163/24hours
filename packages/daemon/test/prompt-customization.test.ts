@@ -16,6 +16,7 @@ import {
   BUILTIN_ROLE_DEFAULT_PROMPTS,
   LINUX_MAX_ARG_BYTES,
   WIN32_CMD_MAX_COMMAND_LINE_CHARS,
+  WIN32_CREATE_PROCESS_MAX_COMMAND_LINE_CHARS,
   assessSpawnCarrier,
   buildAgentLanguageDirective,
   resolvePanePromptAdapterSupport,
@@ -646,6 +647,66 @@ describe('Prompt inheritance, shared guidance & role customization', () => {
       unit: 'chars',
       limit: WIN32_CMD_MAX_COMMAND_LINE_CHARS,
     });
+
+    const nativePreview = resolvePanePromptPreview({
+      role: 'dev',
+      customSystemPrompt: '',
+      promptMode: 'inherit',
+      agentLanguage: 'en',
+      globalGuidance,
+      projectGuidance,
+      inheritGlobalGuidance: true,
+      adapterId: 'claude',
+      platform: 'win32',
+      command: 'C:\\Program Files\\nodejs\\codex.exe',
+    });
+    expect(nativePreview.promptCarrier).toMatchObject({
+      ok: true,
+      carrier: 'win32_create_process',
+      platform: 'win32',
+      unit: 'chars',
+      limit: WIN32_CREATE_PROCESS_MAX_COMMAND_LINE_CHARS,
+    });
+
+    const unknownCommandPreview = resolvePanePromptPreview({
+      role: 'dev',
+      customSystemPrompt: '',
+      promptMode: 'inherit',
+      agentLanguage: 'en',
+      globalGuidance,
+      projectGuidance,
+      inheritGlobalGuidance: true,
+      adapterId: 'claude',
+      platform: 'win32',
+      command: 'mystery-cli',
+      commandKnown: false,
+    });
+    expect(unknownCommandPreview.promptCarrier).toBeUndefined();
+  });
+
+  it('resolves commands through the same scanner lookup used by PTY launch', async () => {
+    const daemon = await startIsolatedDaemon();
+    const resolved = await jsonRequest<{
+      results: Array<{ command: string; resolvedPath: string | null }>;
+    }>(`${daemon.url}${API_ROUTES.COMMAND_RESOLVE}`, 'POST', {
+      commands: ['node', 'definitely-missing-24h-command'],
+    });
+    expect(resolved.status).toBe(200);
+    expect(resolved.json.results).toHaveLength(2);
+    expect(resolved.json.results[0]!.command).toBe('node');
+    expect(resolved.json.results[0]!.resolvedPath).toBeTruthy();
+    expect(existsSync(resolved.json.results[0]!.resolvedPath!)).toBe(true);
+    expect(resolved.json.results[1]).toEqual({
+      command: 'definitely-missing-24h-command',
+      resolvedPath: null,
+    });
+
+    const invalid = await jsonRequest(
+      `${daemon.url}${API_ROUTES.COMMAND_RESOLVE}`,
+      'POST',
+      { commands: [] },
+    );
+    expect(invalid.status).toBe(400);
   });
 
   it('blocks Win32 .cmd launch through cmd.exe carrier preflight before spawning a PTY', async () => {
@@ -682,6 +743,87 @@ describe('Prompt inheritance, shared guidance & role customization', () => {
       WIN32_CMD_MAX_COMMAND_LINE_CHARS,
     );
   });
+
+  it.runIf(process.platform === 'linux')(
+    'rolls back immediate-start pane creation when launch is blocked so retries never duplicate panes',
+    async () => {
+      const daemon = await startIsolatedDaemon();
+      const shimDir = makeTempDir('24h-claude-rollback-shim-');
+      const shimPath = join(shimDir, 'fake-claude');
+      const capturePath = join(shimDir, 'captured-args.json');
+      writeFileSync(
+        shimPath,
+        `#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.writeFileSync(process.env.CAPTURE_ARGS_FILE, JSON.stringify(process.argv.slice(2)));\nprocess.stdin.resume();\nsetInterval(() => {}, 60000);\n`,
+        'utf8',
+      );
+      chmodSync(shimPath, 0o755);
+      const ws = await createWorkspace(daemon, 'Rollback Project');
+      await setGlobalGuidance(daemon, '中'.repeat(15500));
+      await patchWorkspace(daemon, ws.id, {
+        projectGuidance: '文'.repeat(15500),
+        inheritGlobalGuidance: true,
+        agentLanguage: 'en',
+      });
+      const beforeCount = daemon.store.getWorkspace(ws.id)!.panes.length;
+      const basePayload = {
+        name: 'Carrier New Agent',
+        role: 'custom' as const,
+        adapterId: 'claude' as const,
+        command: shimPath,
+        promptMode: 'append' as const,
+        systemPrompt: '段'.repeat(15500),
+        permissionScope: 'workspace-write' as const,
+        autoRestart: false,
+        persistent: false,
+        env: { CAPTURE_ARGS_FILE: capturePath },
+        order: beforeCount,
+        startImmediately: true,
+      };
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const blocked = await jsonRequest<{ error: { code: string } }>(
+          `${daemon.url}${API_ROUTES.panes(ws.id)}`,
+          'POST',
+          basePayload,
+        );
+        expect(blocked.status).toBe(400);
+        expect(blocked.json.error.code).toBe('PROMPT_CARRIER_LIMIT_EXCEEDED');
+        const workspace = daemon.store.getWorkspace(ws.id)!;
+        expect(workspace.panes).toHaveLength(beforeCount);
+        expect(workspace.panes.some((pane) => pane.name === 'Carrier New Agent')).toBe(false);
+        expect(
+          daemon.ptyManager
+            .listWorkspacePaneStates(ws.id)
+            .some((pane) => pane.name === 'Carrier New Agent'),
+        ).toBe(false);
+        expect(existsSync(capturePath)).toBe(false);
+      }
+
+      const created = await jsonRequest<{
+        pane: PaneConfig;
+        runtime: { paneId: string };
+      }>(`${daemon.url}${API_ROUTES.panes(ws.id)}`, 'POST', {
+        ...basePayload,
+        systemPrompt: '短补充指引',
+      });
+      expect(created.status).toBe(201);
+      expect(created.json.pane.name).toBe('Carrier New Agent');
+      expect(created.json.runtime.paneId).toBe(created.json.pane.id);
+      const workspaceAfter = daemon.store.getWorkspace(ws.id)!;
+      expect(
+        workspaceAfter.panes.filter((pane) => pane.name === 'Carrier New Agent'),
+      ).toHaveLength(1);
+      const captureDeadline = Date.now() + 5_000;
+      while (!existsSync(capturePath) && Date.now() < captureDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(existsSync(capturePath)).toBe(true);
+      await jsonRequest(
+        `${daemon.url}${API_ROUTES.paneStop(ws.id, created.json.pane.id)}`,
+        'POST',
+      );
+    },
+  );
 
   it.runIf(process.platform === 'linux')(
     'blocks Linux start before PTY spawn when composed prompt exceeds MAX_ARG_STRLEN, preserves config, and launches short content in full',

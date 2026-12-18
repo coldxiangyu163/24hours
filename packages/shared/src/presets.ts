@@ -557,6 +557,20 @@ function processPlatformFallback(): string {
       : 'linux';
 }
 
+export type WindowsExecutableKind = 'cmd_wrapper' | 'native' | 'unknown';
+
+/**
+ * Classifies an already-resolved Win32 executable path for PTY launch carrier purposes.
+ * Unresolved bare names or unknown extensions deliberately stay `unknown` so callers
+ * resolve them against the daemon's PATH instead of guessing a carrier.
+ */
+export function classifyWindowsExecutable(command: string): WindowsExecutableKind {
+  const trimmed = command.trim().toLowerCase();
+  if (/\.(cmd|bat)$/.test(trimmed)) return 'cmd_wrapper';
+  if (/\.(exe|com)$/.test(trimmed)) return 'native';
+  return 'unknown';
+}
+
 /**
  * Estimates the prompt-injection carrier cost for settings preview. PTY startup
  * performs the same assessment on the complete resolved spawn command line.
@@ -581,7 +595,7 @@ export function assessPanePromptPreviewCarrier(input: {
       ? ['-c', promptArg]
       : [preset?.systemPromptFlag ?? '', promptArg].filter((arg) => arg.length > 0);
   const command = input.command?.trim() || preset?.command || input.adapterId;
-  if (input.platform === 'win32' && /\.(cmd|bat)$/i.test(command)) {
+  if (input.platform === 'win32' && classifyWindowsExecutable(command) === 'cmd_wrapper') {
     const quotedCmd = `"${command}"`;
     const formattedArgs = injectionArgs.map(quoteForWindowsCmdWrapper).join(' ');
     const inner = formattedArgs ? `${quotedCmd} ${formattedArgs}` : quotedCmd;
@@ -610,6 +624,12 @@ export interface ResolvePanePromptPreviewInput extends ResolveDefaultRoleSystemP
   platform?: string;
   /** Effective executable/path used to detect Win32 .cmd/.bat wrappers. */
   command?: string;
+  /**
+   * Whether `command` was resolved with the same mechanism as PTY launch.
+   * On Win32, false means the executable type is unknown and no carrier estimate is shown.
+   * Defaults to true for daemon callers that already resolved the launch command.
+   */
+  commandKnown?: boolean;
 }
 
 export interface ComposePaneSystemPromptInput extends ResolvePanePromptPreviewInput {}
@@ -696,6 +716,7 @@ export function resolvePanePromptPreview({
   adapterId,
   platform,
   command,
+  commandKnown = true,
 }: ResolvePanePromptPreviewInput): PanePromptPreview {
   const resolvedMode = resolvePanePromptMode(promptMode, customSystemPrompt);
   const builtinPrompt = resolveDefaultRoleSystemPrompt({ role, paneId, paneName, peerPanes });
@@ -782,7 +803,7 @@ export function resolvePanePromptPreview({
 
   const effectivePrompt = blocks.join('\n\n');
   const promptCarrier =
-    platform && adapterId
+    platform && adapterId && !(platform === 'win32' && commandKnown === false)
       ? assessPanePromptPreviewCarrier({
           platform,
           adapterId,

@@ -47,6 +47,8 @@ import {
   type PrPreviewResponse,
   type RecordReviewRequest,
   type RecordReviewResponse,
+  type ResolveCommandsRequest,
+  type ResolveCommandsResponse,
   type ScheduleExternalPrReviewRequest,
   type ScheduleExternalPrReviewResponse,
   type SendPaneMessageRequest,
@@ -278,6 +280,13 @@ export class DaemonApiClient {
   ): Promise<CollaborationPreferencesResponse> {
     return this.request<CollaborationPreferencesResponse>(API_ROUTES.COLLABORATION_PREFERENCES, {
       method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  resolveCommands(payload: ResolveCommandsRequest): Promise<ResolveCommandsResponse> {
+    return this.request<ResolveCommandsResponse>(API_ROUTES.COMMAND_RESOLVE, {
+      method: 'POST',
       body: JSON.stringify(payload),
     });
   }

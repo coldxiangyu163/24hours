@@ -71,6 +71,7 @@ import {
   type MergeTaskRequest,
   type PatrolDryRunResponse,
   type RecordReviewRequest,
+  type ResolveCommandsRequest,
   type RunPatrolRequest,
   type SendPaneMessageRequest,
   type SendWorkspaceDigestRequest,
@@ -998,6 +999,34 @@ export function validateUpdatePaneRequest(input: unknown): ValidationResult<Upda
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as UpdatePaneRequest };
+}
+
+export function validateResolveCommandsRequest(
+  input: unknown,
+): ValidationResult<ResolveCommandsRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  if (!Array.isArray(input.commands) || input.commands.length === 0) {
+    return { ok: false, errors: ['commands must be a non-empty string array.'] };
+  }
+  if (input.commands.length > 64) {
+    return { ok: false, errors: ['commands must contain at most 64 entries.'] };
+  }
+  const commands: string[] = [];
+  for (const [index, entry] of input.commands.entries()) {
+    if (typeof entry !== 'string' || entry.trim().length === 0) {
+      return {
+        ok: false,
+        errors: [`commands[${index}] must be a non-empty string.`],
+      };
+    }
+    if (entry.length > 4096) {
+      return { ok: false, errors: [`commands[${index}] is too long.`] };
+    }
+    commands.push(entry.trim());
+  }
+  return { ok: true, data: { commands } };
 }
 
 export function validateUpdateCollaborationPreferencesRequest(

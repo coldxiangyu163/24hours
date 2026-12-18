@@ -10,7 +10,9 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_PANE_PROMPT_MODE,
+  classifyWindowsExecutable,
   getAdapterPreset,
+  resolvePanePromptAdapterSupport,
   resolvePanePromptMode,
   resolvePanePromptPreview,
   type PaneConfig,
@@ -129,6 +131,49 @@ function PromptsWorkspaceView({
   const [paneDrafts, setPaneDrafts] = useState<Record<string, PaneDraft>>({});
   const [paneErrors, setPaneErrors] = useState<Record<string, string>>({});
   const [savingPanes, setSavingPanes] = useState<Record<string, boolean>>({});
+  const [resolvedCommands, setResolvedCommands] = useState<Record<string, string | null>>(
+    {},
+  );
+  const previewPlatform =
+    health?.platform ??
+    (typeof navigator !== 'undefined' && /Win/i.test(navigator.platform)
+      ? 'win32'
+      : typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
+        ? 'darwin'
+        : 'linux');
+
+  const matchDetectedAdapterBinary = (rawCommand: string): string | undefined => {
+    const normalized = rawCommand.toLowerCase();
+    const matched = adapters.find(
+      (adapter) =>
+        Boolean(adapter.binaryPath) &&
+        (adapter.command?.trim().toLowerCase() === normalized ||
+          adapter.id.toLowerCase() === normalized),
+    );
+    const binaryPath = matched?.binaryPath;
+    return binaryPath && classifyWindowsExecutable(binaryPath) !== 'unknown'
+      ? binaryPath
+      : undefined;
+  };
+
+  const resolvePreviewCommand = (rawCommand: string): { command?: string; known: boolean } => {
+    if (previewPlatform !== 'win32') {
+      return { command: rawCommand, known: true };
+    }
+    if (classifyWindowsExecutable(rawCommand) !== 'unknown') {
+      return { command: rawCommand, known: true };
+    }
+    // Prefer fresh daemon PATH resolution (same lookup as PTY launch) once available.
+    if (Object.prototype.hasOwnProperty.call(resolvedCommands, rawCommand)) {
+      const daemonResolved = resolvedCommands[rawCommand];
+      return daemonResolved && classifyWindowsExecutable(daemonResolved) !== 'unknown'
+        ? { command: daemonResolved, known: true }
+        : { known: false };
+    }
+    const detectedBinary = matchDetectedAdapterBinary(rawCommand);
+    if (detectedBinary) return { command: detectedBinary, known: true };
+    return { known: false };
+  };
 
   const isCurrentConnection = () => {
     if (!activeRef.current || connectionKeyRef.current !== connectionKey) return false;
@@ -142,6 +187,49 @@ function PromptsWorkspaceView({
       activeRef.current = false;
     };
   }, []);
+
+  const unresolvedPreviewCommands = useMemo(() => {
+    if (previewPlatform !== 'win32' || !workspace) return [];
+    const pending = new Set<string>();
+    for (const pane of workspace.panes) {
+      const support = resolvePanePromptAdapterSupport(pane.adapterId);
+      if (!support.injectionMode || support.injectionMode === 'rule_dir') continue;
+      const preset = getAdapterPreset(pane.adapterId);
+      const rawCommand = (pane.command?.trim() || preset?.command || pane.adapterId).trim();
+      if (!rawCommand || classifyWindowsExecutable(rawCommand) !== 'unknown') continue;
+      pending.add(rawCommand);
+    }
+    return [...pending].sort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewPlatform, workspace, adapters]);
+  const unresolvedPreviewCommandsKey = unresolvedPreviewCommands.join('\u0000');
+
+  useEffect(() => {
+    if (unresolvedPreviewCommands.length === 0) {
+      setResolvedCommands({});
+      return;
+    }
+    let cancelled = false;
+    const commands = unresolvedPreviewCommands;
+    apiClient
+      .resolveCommands({ commands })
+      .then((res) => {
+        if (cancelled || !isCurrentConnection()) return;
+        const next: Record<string, string | null> = {};
+        for (const result of res.results) {
+          next[result.command] = result.resolvedPath;
+        }
+        setResolvedCommands(next);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setResolvedCommands({});
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectionKey, unresolvedPreviewCommandsKey]);
 
   const loadGlobal = async () => {
     const seq = ++loadSeqRef.current;
@@ -198,13 +286,6 @@ function PromptsWorkspaceView({
   const globalValue = globalDraft ?? savedGlobal;
   const projectValue = projectDraft ?? savedProject;
   const inheritValue = inheritDraft ?? savedInherit;
-  const previewPlatform =
-    health?.platform ??
-    (typeof navigator !== 'undefined' && /Win/i.test(navigator.platform)
-      ? 'win32'
-      : typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
-        ? 'darwin'
-        : 'linux');
 
   const globalDirty =
     globalStatus === 'ready' &&
@@ -593,14 +674,12 @@ function PromptsWorkspaceView({
                   const baseline = paneBaseline(pane);
                   const draft = paneDrafts[pane.id] ?? baseline;
                   const adapterPreset = getAdapterPreset(pane.adapterId);
-                  const detectedAdapter = adapters.find(
-                    (adapter) => adapter.id === pane.adapterId,
-                  );
-                  const previewCommand =
+                  const rawPreviewCommand = (
                     pane.command?.trim() ||
-                    detectedAdapter?.binaryPath ||
                     adapterPreset?.command ||
-                    pane.adapterId;
+                    pane.adapterId
+                  ).trim();
+                  const previewCommandResolution = resolvePreviewCommand(rawPreviewCommand);
                   const preview = resolvePanePromptPreview({
                     role: pane.role,
                     paneId: pane.id,
@@ -614,7 +693,8 @@ function PromptsWorkspaceView({
                     inheritGlobalGuidance: inheritValue,
                     adapterId: pane.adapterId,
                     platform: previewPlatform,
-                    command: previewCommand,
+                    command: previewCommandResolution.command,
+                    commandKnown: previewCommandResolution.known,
                   });
                   const carrier = preview.promptCarrier;
                   const carrierBlocked = Boolean(carrier && !carrier.ok);

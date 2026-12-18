@@ -13,6 +13,7 @@ import {
   INSTALL_SOURCE_UNAVAILABLE_ERROR_CODE,
   SQUAD_TEMPLATES,
   validateInstallCliAndSkillsRequest,
+  validateResolveCommandsRequest,
   validateUpdateCollaborationPreferencesRequest,
   type AuthLogoutResponse,
   type AuthSessionResponse,
@@ -21,6 +22,7 @@ import {
   type GetAdaptersResponse,
   type HookEventPayload,
   type InstallCliAndSkillsResponse,
+  type ResolveCommandsResponse,
   type TaskAttachmentSource,
   type UploadAttachmentResponse,
 } from '@24hours/shared';
@@ -304,6 +306,31 @@ export async function handleSystemPostAuthRoutes(
   if (method === 'POST' && pathname === API_ROUTES.AUTH_WS_TICKET) {
     const ticketPayload = ctx.webAuth.issueWsTicket(authState.sessionId);
     sendJson(res, 200, ticketPayload, noStoreHeaders);
+    return true;
+  }
+
+  // 3.6 Resolve executable paths with the same scanner/PATH lookup used by PTY launch
+  if (method === 'POST' && pathname === API_ROUTES.COMMAND_RESOLVE) {
+    const raw = await readJsonBody(req);
+    const validated = validateResolveCommandsRequest(raw);
+    if (!validated.ok) {
+      sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        validated.errors.join('; '),
+        validated.errors,
+        corsHeaders,
+      );
+      return true;
+    }
+    const payload: ResolveCommandsResponse = {
+      results: validated.data.commands.map((command) => ({
+        command,
+        resolvedPath: ctx.scanner.resolveCommand(command) ?? null,
+      })),
+    };
+    sendJson(res, 200, payload, corsHeaders);
     return true;
   }
 
