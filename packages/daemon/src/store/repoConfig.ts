@@ -167,6 +167,7 @@ export function mergeTrustedRepoPaneFields(
       rp.systemPrompt.trim().length > 0
     ) {
       next.systemPrompt = rp.systemPrompt;
+      next.promptMode = rp.promptMode === 'append' ? 'append' : 'replace';
     }
     if (
       (!next.cwd || next.cwd.trim().length === 0) &&

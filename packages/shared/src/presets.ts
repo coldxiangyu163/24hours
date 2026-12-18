@@ -1,9 +1,12 @@
 import {
   DEFAULT_AGENT_LANGUAGE,
+  DEFAULT_PANE_PROMPT_MODE,
   type AgentLanguage,
   type CliAdapterPreset,
+  type CliSystemPromptMode,
   type KnownAdapterId,
   type PaneConfig,
+  type PanePromptMode,
   type PaneRole,
   type PatrolDiffMode,
   type PatrolKind,
@@ -366,32 +369,465 @@ export function buildHandoffLanguageReminder(
   }
 }
 
-export interface ComposePaneSystemPromptInput extends ResolveDefaultRoleSystemPromptInput {
-  customSystemPrompt?: string | null;
-  agentLanguage?: AgentLanguage;
+export type PanePromptSegmentSource =
+  | 'global_guidance'
+  | 'project_guidance'
+  | 'role_builtin'
+  | 'role_custom'
+  | 'language';
+
+export interface PanePromptSegment {
+  source: PanePromptSegmentSource;
+  content: string;
+  /** False when an identical segment was already included from an earlier source. */
+  included: boolean;
+  deduped?: boolean;
+}
+
+export interface PanePromptAdapterSupport {
+  adapterId: string;
+  level: 'supported' | 'limited' | 'unsupported';
+  injectionMode?: CliSystemPromptMode;
+  reason?: 'shell' | 'unknown_adapter' | 'no_system_prompt_flag' | 'rule_dir';
+}
+
+export const WIN32_CMD_MAX_COMMAND_LINE_CHARS = 8191;
+export const WIN32_CREATE_PROCESS_MAX_COMMAND_LINE_CHARS = 32767;
+/** Linux MAX_ARG_STRLEN (131072) includes the terminating NUL byte. */
+export const LINUX_MAX_ARG_BYTES = 131071;
+/** macOS ARG_MAX (1048576) includes the terminating NUL byte. */
+export const DARWIN_MAX_ARGS_BYTES = 1048575;
+
+export type PanePromptCarrierKind =
+  | 'win32_cmd'
+  | 'win32_create_process'
+  | 'posix_argv'
+  | 'rule_dir';
+
+export interface PanePromptCarrierStatus {
+  ok: boolean;
+  carrier: PanePromptCarrierKind;
+  platform: string;
+  unit: 'chars' | 'bytes';
+  limit: number;
+  used: number;
+  reason?: 'single_argument_too_long' | 'command_line_too_long';
+}
+
+export interface PanePromptPreview {
+  effectivePrompt: string;
+  segments: PanePromptSegment[];
+  promptMode: PanePromptMode;
+  adapterSupport: PanePromptAdapterSupport;
+  /** Present when platform/command are supplied and the prompt is passed via argv/cmd.exe. */
+  promptCarrier?: PanePromptCarrierStatus;
+}
+
+export interface AssessSpawnCarrierInput {
+  platform: string;
+  spawnFile: string;
+  /** A string means a pre-built command line (Win32 cmd.exe wrapper); arrays mean exec argv. */
+  spawnArgs: string | readonly string[];
+}
+
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+function formatWindowsArgForCommandLine(arg: string): string {
+  if (arg.length === 0) return '""';
+  const firstQuote = arg[0] === '"';
+  const lastQuote = arg[arg.length - 1] === '"';
+  const hasLopsidedEnclosingQuote = firstQuote !== lastQuote;
+  const hasNoEnclosingQuotes = !firstQuote && !lastQuote;
+  const needsQuote =
+    (arg.includes(' ') || arg.includes('\t')) &&
+    arg.length > 1 &&
+    (hasLopsidedEnclosingQuote || hasNoEnclosingQuotes);
+  let result = needsQuote ? '"' : '';
+  let backslashes = 0;
+  for (let i = 0; i < arg.length; i += 1) {
+    const ch = arg[i]!;
+    if (ch === '\\') {
+      backslashes += 1;
+    } else if (ch === '"') {
+      result += '\\'.repeat(backslashes * 2 + 1) + '"';
+      backslashes = 0;
+    } else {
+      result += '\\'.repeat(backslashes) + ch;
+      backslashes = 0;
+    }
+  }
+  if (needsQuote) {
+    result += '\\'.repeat(backslashes * 2) + '"';
+  } else {
+    result += '\\'.repeat(backslashes);
+  }
+  return result;
+}
+
+function quoteForWindowsCmdWrapper(arg: string): string {
+  if (arg.length === 0) return '""';
+  if (!/[\s"&|<>^()%]/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '\\"')}"`;
+}
+
+function buildWindowsExecCommandLine(file: string, args: readonly string[]): string {
+  return [file, ...args].map(formatWindowsArgForCommandLine).join(' ');
 }
 
 /**
- * Composes the effective runtime system prompt for a non-shell agent pane:
- * 1) Non-empty custom / trusted repo override prompt takes precedence as base prompt;
- * 2) Otherwise dynamically inherits `resolveDefaultRoleSystemPrompt(...)`;
- * 3) Cleanly appends `buildAgentLanguageDirective(agentLanguage)` without mutating stored DB values.
+ * Assesses whether final PTY spawn arguments fit the current OS launch carrier:
+ * - Win32 `.cmd`/`.bat` wrappers are passed through `cmd.exe` (8191-char command line);
+ * - Direct Win32 spawn uses CreateProcessW (32767-char command line);
+ * - Linux limits each argv string to 131071 UTF-8 bytes (+ NUL);
+ * - macOS limits total argv bytes to 1048575 (+ NUL).
  */
-export function composePaneSystemPrompt({
+export function assessSpawnCarrier({
+  platform,
+  spawnFile,
+  spawnArgs,
+}: AssessSpawnCarrierInput): PanePromptCarrierStatus {
+  const normalizedPlatform = platform || processPlatformFallback();
+  if (normalizedPlatform === 'win32') {
+    if (typeof spawnArgs === 'string') {
+      const used = `${formatWindowsArgForCommandLine(spawnFile)} ${spawnArgs}`.length;
+      const limit = WIN32_CMD_MAX_COMMAND_LINE_CHARS;
+      return {
+        ok: used <= limit,
+        carrier: 'win32_cmd',
+        platform: 'win32',
+        unit: 'chars',
+        limit,
+        used,
+        ...(used > limit ? { reason: 'command_line_too_long' as const } : {}),
+      };
+    }
+    const used = buildWindowsExecCommandLine(spawnFile, spawnArgs).length;
+    const limit = WIN32_CREATE_PROCESS_MAX_COMMAND_LINE_CHARS;
+    return {
+      ok: used <= limit,
+      carrier: 'win32_create_process',
+      platform: 'win32',
+      unit: 'chars',
+      limit,
+      used,
+      ...(used > limit ? { reason: 'command_line_too_long' as const } : {}),
+    };
+  }
+  const args = typeof spawnArgs === 'string' ? [spawnArgs] : [...spawnArgs];
+  if (normalizedPlatform === 'darwin') {
+    const used = [spawnFile, ...args].reduce(
+      (total, arg) => total + utf8ByteLength(arg) + 1,
+      0,
+    );
+    const limit = DARWIN_MAX_ARGS_BYTES;
+    return {
+      ok: used <= limit,
+      carrier: 'posix_argv',
+      platform: 'darwin',
+      unit: 'bytes',
+      limit,
+      used,
+      ...(used > limit ? { reason: 'command_line_too_long' as const } : {}),
+    };
+  }
+  let maxArgBytes = utf8ByteLength(spawnFile);
+  for (const arg of args) {
+    maxArgBytes = Math.max(maxArgBytes, utf8ByteLength(arg));
+  }
+  return {
+    ok: maxArgBytes <= LINUX_MAX_ARG_BYTES,
+    carrier: 'posix_argv',
+    platform: normalizedPlatform,
+    unit: 'bytes',
+    limit: LINUX_MAX_ARG_BYTES,
+    used: maxArgBytes,
+    ...(maxArgBytes > LINUX_MAX_ARG_BYTES
+      ? { reason: 'single_argument_too_long' as const }
+      : {}),
+  };
+}
+
+function processPlatformFallback(): string {
+  return typeof navigator !== 'undefined' && /Win/i.test(navigator.platform)
+    ? 'win32'
+    : typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
+      ? 'darwin'
+      : 'linux';
+}
+
+export type WindowsExecutableKind = 'cmd_wrapper' | 'native' | 'unknown';
+
+/**
+ * Classifies an already-resolved Win32 executable path for PTY launch carrier purposes.
+ * Unresolved bare names or unknown extensions deliberately stay `unknown` so callers
+ * resolve them against the daemon's PATH instead of guessing a carrier.
+ */
+export function classifyWindowsExecutable(command: string): WindowsExecutableKind {
+  const trimmed = command.trim().toLowerCase();
+  if (/\.(cmd|bat)$/.test(trimmed)) return 'cmd_wrapper';
+  if (/\.(exe|com)$/.test(trimmed)) return 'native';
+  return 'unknown';
+}
+
+/**
+ * Estimates the prompt-injection carrier cost for settings preview. PTY startup
+ * performs the same assessment on the complete resolved spawn command line.
+ */
+export function assessPanePromptPreviewCarrier(input: {
+  platform: string;
+  adapterId?: string;
+  command?: string;
+  effectivePrompt: string;
+}): PanePromptCarrierStatus | undefined {
+  const promptText = input.effectivePrompt.trim();
+  if (!input.platform || !input.adapterId || promptText.length === 0) return undefined;
+  const support = resolvePanePromptAdapterSupport(input.adapterId);
+  if (!support.injectionMode || support.injectionMode === 'rule_dir') return undefined;
+  const preset = getAdapterPreset(input.adapterId);
+  const promptArg =
+    support.injectionMode === 'codex_config'
+      ? `${preset?.systemPromptConfigKey || 'developer_instructions'}=${JSON.stringify(promptText)}`
+      : promptText;
+  const injectionArgs =
+    support.injectionMode === 'codex_config'
+      ? ['-c', promptArg]
+      : [preset?.systemPromptFlag ?? '', promptArg].filter((arg) => arg.length > 0);
+  const command = input.command?.trim() || preset?.command || input.adapterId;
+  if (input.platform === 'win32' && classifyWindowsExecutable(command) === 'cmd_wrapper') {
+    const quotedCmd = `"${command}"`;
+    const formattedArgs = injectionArgs.map(quoteForWindowsCmdWrapper).join(' ');
+    const inner = formattedArgs ? `${quotedCmd} ${formattedArgs}` : quotedCmd;
+    return assessSpawnCarrier({
+      platform: 'win32',
+      spawnFile: 'cmd.exe',
+      spawnArgs: `/d /s /c "${inner}"`,
+    });
+  }
+  return assessSpawnCarrier({
+    platform: input.platform,
+    spawnFile: command,
+    spawnArgs: injectionArgs,
+  });
+}
+
+export interface ResolvePanePromptPreviewInput extends ResolveDefaultRoleSystemPromptInput {
+  customSystemPrompt?: string | null;
+  promptMode?: PanePromptMode;
+  agentLanguage?: AgentLanguage;
+  globalGuidance?: string | null;
+  projectGuidance?: string | null;
+  inheritGlobalGuidance?: boolean;
+  adapterId?: string;
+  /** Target daemon platform for launch-carrier limit estimation (e.g. 'linux', 'win32'). */
+  platform?: string;
+  /** Effective executable/path used to detect Win32 .cmd/.bat wrappers. */
+  command?: string;
+  /**
+   * Whether `command` was resolved with the same mechanism as PTY launch.
+   * On Win32, false means the executable type is unknown and no carrier estimate is shown.
+   * Defaults to true for daemon callers that already resolved the launch command.
+   */
+  commandKnown?: boolean;
+}
+
+export interface ComposePaneSystemPromptInput extends ResolvePanePromptPreviewInput {}
+
+/**
+ * Resolves legacy and explicit prompt modes consistently:
+ * - explicit `inherit` / `append` / `replace` wins;
+ * - empty/absent custom prompt defaults to dynamic built-in inheritance;
+ * - legacy non-empty custom prompt keeps replacement semantics.
+ */
+export function resolvePanePromptMode(
+  promptMode: PanePromptMode | undefined,
+  customSystemPrompt: string | null | undefined,
+): PanePromptMode {
+  if (promptMode === 'inherit' || promptMode === 'append' || promptMode === 'replace') {
+    return promptMode;
+  }
+  return customSystemPrompt && customSystemPrompt.trim().length > 0
+    ? 'replace'
+    : DEFAULT_PANE_PROMPT_MODE;
+}
+
+/**
+ * Describes whether the selected CLI adapter can receive the composed system prompt
+ * and through which injection mechanism.
+ */
+export function resolvePanePromptAdapterSupport(
+  adapterId: string | undefined,
+): PanePromptAdapterSupport {
+  if (!adapterId) {
+    return { adapterId: '', level: 'supported' };
+  }
+  const preset = getAdapterPreset(adapterId);
+  if (!preset) {
+    return { adapterId, level: 'unsupported', reason: 'unknown_adapter' };
+  }
+  if (adapterId === 'shell' || preset.command === 'auto') {
+    return { adapterId, level: 'unsupported', reason: 'shell' };
+  }
+  if (!preset.systemPromptMode && !preset.systemPromptFlag) {
+    return { adapterId, level: 'unsupported', reason: 'no_system_prompt_flag' };
+  }
+  if (preset.systemPromptMode === 'rule_dir') {
+    return {
+      adapterId,
+      level: 'limited',
+      injectionMode: 'rule_dir',
+      reason: 'rule_dir',
+    };
+  }
+  if (preset.systemPromptMode === 'codex_config') {
+    return {
+      adapterId,
+      level: 'supported',
+      injectionMode: 'codex_config',
+    };
+  }
+  return {
+    adapterId,
+    level: 'supported',
+    injectionMode: preset.systemPromptMode ?? 'flag',
+  };
+}
+
+/**
+ * Resolves the exact runtime system prompt, source segments, and adapter support.
+ * Used both by the PTY launch chain and by settings preview so they stay identical.
+ *
+ * Order: global collaboration guidance (when inherited), workspace project guidance,
+ * role guidance (inherit / append / replace built-in), then workspace language policy.
+ * Exact duplicate segments are injected only once.
+ */
+export function resolvePanePromptPreview({
   customSystemPrompt,
+  promptMode,
   role,
   paneId,
   paneName,
   peerPanes,
   agentLanguage = DEFAULT_AGENT_LANGUAGE,
-}: ComposePaneSystemPromptInput): string | undefined {
-  const custom = customSystemPrompt?.trim();
-  const basePrompt =
-    custom && custom.length > 0
-      ? custom
-      : resolveDefaultRoleSystemPrompt({ role, paneId, paneName, peerPanes });
-  const directive = buildAgentLanguageDirective(agentLanguage);
-  return basePrompt ? `${basePrompt}\n\n${directive}` : directive;
+  globalGuidance,
+  projectGuidance,
+  inheritGlobalGuidance = true,
+  adapterId,
+  platform,
+  command,
+  commandKnown = true,
+}: ResolvePanePromptPreviewInput): PanePromptPreview {
+  const resolvedMode = resolvePanePromptMode(promptMode, customSystemPrompt);
+  const builtinPrompt = resolveDefaultRoleSystemPrompt({ role, paneId, paneName, peerPanes });
+  const custom = customSystemPrompt?.trim() ?? '';
+  const global = globalGuidance?.trim() ?? '';
+  const project = projectGuidance?.trim() ?? '';
+  const language = buildAgentLanguageDirective(agentLanguage);
+
+  const segments: PanePromptSegment[] = [];
+  const seen = new Set<string>();
+  const includeSegment = (
+    source: PanePromptSegmentSource,
+    rawContent: string | undefined,
+    options: { skip?: boolean } = {},
+  ): PanePromptSegment | undefined => {
+    const content = rawContent?.trim() ?? '';
+    if (!content) return undefined;
+    if (options.skip || seen.has(content)) {
+      const deduped: PanePromptSegment = {
+        source,
+        content,
+        included: false,
+        ...(options.skip ? {} : { deduped: true }),
+      };
+      segments.push(deduped);
+      return deduped;
+    }
+    seen.add(content);
+    const included: PanePromptSegment = { source, content, included: true };
+    segments.push(included);
+    return included;
+  };
+
+  const globalSegment =
+    inheritGlobalGuidance === false
+      ? includeSegment('global_guidance', global, { skip: true })
+      : includeSegment('global_guidance', global);
+  const projectSegment = includeSegment('project_guidance', project);
+
+  let builtinSegment: PanePromptSegment | undefined;
+  let customSegment: PanePromptSegment | undefined;
+  if (resolvedMode === 'inherit') {
+    builtinSegment = includeSegment('role_builtin', builtinPrompt);
+  } else if (resolvedMode === 'append') {
+    builtinSegment = includeSegment('role_builtin', builtinPrompt);
+    customSegment = includeSegment('role_custom', custom);
+  } else {
+    customSegment = includeSegment('role_custom', custom);
+    if (!custom) {
+      builtinSegment = includeSegment('role_builtin', builtinPrompt);
+    }
+  }
+  const languageSegment = includeSegment('language', language);
+
+  const includedRoleSegments = [builtinSegment, customSegment].filter(
+    (segment): segment is PanePromptSegment => Boolean(segment?.included),
+  );
+  const roleText = includedRoleSegments.map((segment) => segment.content).join('\n\n');
+  const hasShared =
+    Boolean(globalSegment?.included) || Boolean(projectSegment?.included);
+  const blocks: string[] = [];
+
+  if (hasShared) {
+    if (globalSegment?.included) {
+      blocks.push(`## Global Collaboration Guidance\n${globalSegment.content}`);
+    }
+    if (projectSegment?.included) {
+      blocks.push(`## Project Shared Guidance\n${projectSegment.content}`);
+    }
+    if (roleText) {
+      const heading =
+        resolvedMode === 'append'
+          ? '## Role Guidance (Built-in + Supplement)'
+          : '## Role Guidance';
+      blocks.push(`${heading}\n${roleText}`);
+    }
+  } else if (roleText) {
+    blocks.push(roleText);
+  }
+
+  if (languageSegment?.included) {
+    blocks.push(languageSegment.content);
+  }
+
+  const effectivePrompt = blocks.join('\n\n');
+  const promptCarrier =
+    platform && adapterId && !(platform === 'win32' && commandKnown === false)
+      ? assessPanePromptPreviewCarrier({
+          platform,
+          adapterId,
+          command,
+          effectivePrompt,
+        })
+      : undefined;
+  return {
+    effectivePrompt,
+    segments,
+    promptMode: resolvedMode,
+    adapterSupport: resolvePanePromptAdapterSupport(adapterId),
+    ...(promptCarrier ? { promptCarrier } : {}),
+  };
+}
+
+/**
+ * Composes the effective runtime system prompt for a non-shell agent pane.
+ * Backward-compatible wrapper over `resolvePanePromptPreview`.
+ */
+export function composePaneSystemPrompt(
+  input: ComposePaneSystemPromptInput,
+): string | undefined {
+  return resolvePanePromptPreview(input).effectivePrompt;
 }
 
 /**

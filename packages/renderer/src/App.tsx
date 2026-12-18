@@ -73,6 +73,7 @@ const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', '
 
 const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTabId, TranslationKey> = {
   general: 'settings.tab.general',
+  prompts: 'settings.tab.prompts',
   shortcuts: 'settings.tab.shortcuts',
   workspaces: 'settings.tab.workspaces',
   adapters: 'settings.tab.adapters',

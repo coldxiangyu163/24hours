@@ -8,6 +8,7 @@ import type {
   MERGE_STRATEGIES,
   PANE_DELIVERY_MODES,
   PANE_PERMISSION_SCOPES,
+  PANE_PROMPT_MODES,
   PANE_ROLES,
   PANE_STATUSES,
   PATROL_DIFF_MODES,
@@ -49,6 +50,8 @@ export type PaneStatus = (typeof PANE_STATUSES)[number];
 export type StatusSignalSource = (typeof STATUS_SIGNAL_SOURCES)[number];
 export type PanePermissionScope = (typeof PANE_PERMISSION_SCOPES)[number];
 export type PaneDeliveryMode = (typeof PANE_DELIVERY_MODES)[number];
+export type PanePromptMode = (typeof PANE_PROMPT_MODES)[number];
+export const DEFAULT_PANE_PROMPT_MODE: PanePromptMode = 'inherit';
 
 export type HandoffKind = (typeof HANDOFF_KINDS)[number];
 export type HandoffDeliveryStatus = (typeof HANDOFF_DELIVERY_STATUSES)[number];
@@ -186,6 +189,12 @@ export interface PaneConfig {
   env?: Record<string, string>;
   /** Short natural-language role instruction; optional, never forces rigid ceremony. */
   systemPrompt?: string;
+  /**
+   * How `systemPrompt` composes with the dynamic built-in role prompt:
+   * `inherit` (default), `append` to the built-in prompt, or `replace` it.
+   * Legacy rows with non-empty `systemPrompt` and no stored mode resolve to `replace`.
+   */
+  promptMode?: PanePromptMode;
   /** Optional pane tab group; absent or empty belongs to the default group. */
   tab?: string;
   permissionScope: PanePermissionScope;
@@ -736,6 +745,12 @@ export interface MergeResult {
  * Summary of potentially executable fields discovered inside a repository's `.24hours/workspace.json`.
  * Used to guard against untrusted command execution when opening third-party repositories.
  */
+/** Daemon-wide collaboration guidance shared by inheriting workspaces. */
+export interface CollaborationPreferences {
+  collaborationGuidance: string;
+  updatedAt?: string;
+}
+
 export interface RepoConfigTrustSummary {
   hasVerifyCommands: boolean;
   hasCustomPaneCommands: boolean;
@@ -778,6 +793,10 @@ export interface WorkspaceConfig {
   mergeAuthority?: MergeAuthority;
   /** Output language policy injected into managed agent panes and orchestration handoffs (defaults to `'auto'`). */
   agentLanguage?: AgentLanguage;
+  /** Workspace-scoped shared guidance injected into every managed agent pane in this workspace. */
+  projectGuidance?: string;
+  /** When true (default), inherit the daemon-wide collaboration guidance in this workspace. */
+  inheritGlobalGuidance?: boolean;
   draftWaitMs: number;
   stallTimeoutMs: number;
   /** When true (default `true`), runs a guarded idle auto-wake watchdog for the workspace Advisor pane. */

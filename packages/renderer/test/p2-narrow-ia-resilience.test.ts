@@ -221,6 +221,7 @@ describe('P2 narrow-viewport IA and error resilience', () => {
       'settings-tab-mobile-general',
       'settings-tab-mobile-shortcuts',
       'settings-tab-mobile-workspaces',
+      'settings-tab-mobile-prompts',
     ]);
     const mobileToolsToggle = byTestId('settings-mobile-tools-toggle');
     expect(mobileToolsToggle.getAttribute('aria-expanded')).toBe('false');
@@ -234,6 +235,7 @@ describe('P2 narrow-viewport IA and error resilience', () => {
       'settings-tab-mobile-general',
       'settings-tab-mobile-shortcuts',
       'settings-tab-mobile-workspaces',
+      'settings-tab-mobile-prompts',
       'settings-tab-mobile-adapters',
       'settings-tab-mobile-daemon',
       'settings-tab-mobile-webhooks',

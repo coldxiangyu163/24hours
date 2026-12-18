@@ -8,6 +8,7 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.group.toolsAndConnections': '工具与连接',
   'settings.group.workspace': '工作区',
   'settings.tab.general': '通用',
+  'settings.tab.prompts': '提示词与指引',
   'settings.tab.shortcuts': '快捷键',
   'settings.tab.workspaces': '工作区管理',
   'settings.tab.adapters': '本地 CLI',
@@ -627,6 +628,95 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.squad.deleteDialogTitle': '移除窗格',
   'settings.squad.deleteDialogDesc':
     '确定要从团队中移除“{name}”（{role}）窗格吗？其运行中的终端会话将被停止。',
+
+  // Prompts & shared guidance section
+  'settings.prompts.title': '提示词与共同指引',
+  'settings.prompts.subtitle':
+    '自定义全局协作偏好与各角色指引，无需复制整套内置默认提示词。修改将在下次启动或重启窗格时注入。',
+  'settings.prompts.globalTitle': '全局协作偏好',
+  'settings.prompts.globalScopeBadge': '全部工作区',
+  'settings.prompts.globalHint':
+    '供继承它的所有工作区共享，适合放置团队级协作约定，例如沟通方式、验证要求或交接格式。',
+  'settings.prompts.globalPlaceholder': '可选全局协作偏好，例如：“交接简洁并附带确切验证证据。”',
+  'settings.prompts.globalScopeNote':
+    '工作区可在下方选择不继承。提示词不会改变权限、工具或任务派发。',
+  'settings.prompts.globalLoading': '正在加载当前连接的全局协作偏好…',
+  'settings.prompts.globalLoadError': '加载全局协作偏好失败',
+  'settings.prompts.globalLoadFailed': '无法加载全局协作偏好。',
+  'settings.prompts.globalSaveError': '保存全局协作偏好失败',
+  'settings.prompts.globalSaveFailed': '保存全局协作偏好失败。',
+  'settings.prompts.retrySave': '重试保存',
+  'settings.prompts.globalSavedToast': '全局协作偏好已保存',
+  'settings.prompts.retry': '重试',
+  'settings.prompts.saveGlobal': '保存全局协作偏好',
+  'settings.prompts.saving': '保存中…',
+  'settings.prompts.noWorkspace': '选择工作区后可配置项目共同指引与角色指引。',
+  'settings.prompts.workspaceTitle': '项目共同指引',
+  'settings.prompts.workspaceScopeBadge': '仅本工作区',
+  'settings.prompts.inheritGlobal': '继承全局协作偏好',
+  'settings.prompts.inheritGlobalHint': '关闭后，本工作区各 Agent 均不注入上方的全局协作偏好。',
+  'settings.prompts.inheritGlobalToggle': '继承全局指引',
+  'settings.prompts.inheritGlobalOptedOut':
+    '本工作区已退出全局协作偏好继承；项目共同指引与角色指引仍然生效。',
+  'settings.prompts.projectGuidance': '项目共同指引',
+  'settings.prompts.projectGuidancePlaceholder':
+    '可选的本工作区所有 Agent 共同指引，例如领域术语、评审标准或项目原则。',
+  'settings.prompts.projectGuidanceHint':
+    '仅注入本工作区的各托管 Agent 窗格；仓库原有 AGENTS.md 约定与工作区输出语言设置继续生效。',
+  'settings.prompts.saveWorkspace': '保存项目共同指引',
+  'settings.prompts.rolesTitle': '角色指引与注入预览',
+  'settings.prompts.rolesHint':
+    '每个角色可继承内置角色指引、在其上补充，或完全替换内置指引。角色指引不会改变窗格权限。',
+  'settings.prompts.noPanes': '此工作区尚未配置窗格。',
+  'settings.prompts.adapterSupportedBadge': '可注入',
+  'settings.prompts.adapterLimitedBadge': '受限支持',
+  'settings.prompts.adapterUnsupportedBadge': '不支持',
+  'settings.prompts.roleMode': '角色提示词模式',
+  'settings.prompts.mode.inherit': '继承内置角色指引',
+  'settings.prompts.mode.append': '在内置指引上补充',
+  'settings.prompts.mode.replace': '替换内置角色指引',
+  'settings.prompts.modeHint.inherit':
+    '动态继承最新内置角色提示词，包括当前双评审角色变体与工作区语言策略。',
+  'settings.prompts.modeHint.append':
+    '注入内置角色提示词并追加下方补充内容（自动去重），适合只补一句项目原则。',
+  'settings.prompts.modeHint.replace':
+    '仅注入下方自定义内容以替换内置角色提示词；旧自定义提示词保持原替换语义。',
+  'settings.prompts.roleSupplementLabel': '角色补充指引',
+  'settings.prompts.roleSupplementPlaceholder': '追加在内置角色指引之后的简短补充说明…',
+  'settings.prompts.roleCustomLabel': '自定义角色指引',
+  'settings.prompts.roleCustomPlaceholder': '替换内置角色指引的自定义内容…',
+  'settings.prompts.roleInheritPlaceholder': '当前继承内置角色指引；切换为补充或替换后可编辑。',
+  'settings.prompts.saveRole': '保存角色指引',
+  'settings.prompts.roleEmptyError': '补充或替换模式需要填写内容，或切换回继承模式。',
+  'settings.prompts.previewTitle': '实际注入预览',
+  'settings.prompts.previewEffectiveAt': '下次启动/重启生效',
+  'settings.prompts.previewEffectiveHint':
+    '预览展示保存后 24hours 实际注入的内容。保存不会重启运行中窗格或打断在途任务；未保存修改也会实时预览。',
+  'settings.prompts.previewSources': '内容来源与去重',
+  'settings.prompts.previewEmpty': '当前不会注入任何提示词内容。',
+  'settings.prompts.previewFinalLabel': '最终注入内容',
+  'settings.prompts.previewNotInjected': '当前适配器不支持系统提示词注入，以上组合内容不会发送。',
+  'settings.prompts.previewAdapterSupported': '该适配器会在窗格启动时注入完整的组合提示词。',
+  'settings.prompts.previewAdapterLimited': '该适配器通过受限机制接收提示词。',
+  'settings.prompts.previewLimitedRuleDir':
+    '受限支持：以临时 AGENTS.md 规则目录（--add-dir）注入；仓库自身 AGENTS.md 仍会另行加载。',
+  'settings.prompts.previewAdapterUnsupported': '该适配器不支持系统提示词注入。',
+  'settings.prompts.previewUnsupportedShell': '不支持：Shell 窗格不会接收系统提示词注入。',
+  'settings.prompts.previewUnsupportedUnknown': '不支持：未知适配器，未配置系统提示词注入路径。',
+  'settings.prompts.previewUnsupportedNoFlag':
+    '不支持：该 CLI 没有可用的系统提示词参数，预览内容不会被注入。',
+  'settings.prompts.segment.global_guidance': '全局协作偏好',
+  'settings.prompts.segment.project_guidance': '项目共同指引',
+  'settings.prompts.segment.role_builtin': '内置角色指引',
+  'settings.prompts.segment.role_custom_append': '角色补充指引',
+  'settings.prompts.segment.role_custom_replace': '自定义角色指引（替换内置）',
+  'settings.prompts.segment.language': '工作区语言策略',
+  'settings.prompts.segment.deduped': '重复内容已跳过',
+  'settings.prompts.segment.excluded': '未启用',
+  'settings.prompts.carrierLimitWarning':
+    '超出启动上限：当前组合提示词在 {platform} 上需要 {used} {unit}，超过该启动方式 {limit} {unit} 的上限。完整提示词文本仍会保留，但缩短指引前该窗格无法启动。',
+  'settings.prompts.unit.chars': '个字符',
+  'settings.prompts.unit.bytes': '字节',
 
   // Outbound Webhooks section
   'settings.webhooks.title': '出站 Webhook 告警通知',

@@ -186,6 +186,7 @@ export function computePaneStartupConfigSignature(
     | 'args'
     | 'autoApprove'
     | 'systemPrompt'
+    | 'promptMode'
     | 'permissionScope'
     | 'cwd'
     | 'env'
@@ -202,6 +203,9 @@ export function computePaneStartupConfigSignature(
     args: Array.isArray(pane.args) ? pane.args : [],
     autoApprove: pane.permissionScope === 'read-only' ? false : pane.autoApprove === true,
     systemPrompt: pane.systemPrompt?.trim() || '',
+    promptMode:
+      pane.promptMode ??
+      (pane.systemPrompt && pane.systemPrompt.trim().length > 0 ? 'replace' : 'inherit'),
     permissionScope: pane.permissionScope,
     cwd: pane.cwd?.trim() || '',
     env: envEntries,

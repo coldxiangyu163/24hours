@@ -13,12 +13,16 @@ import {
   INSTALL_SOURCE_UNAVAILABLE_ERROR_CODE,
   SQUAD_TEMPLATES,
   validateInstallCliAndSkillsRequest,
+  validateResolveCommandsRequest,
+  validateUpdateCollaborationPreferencesRequest,
   type AuthLogoutResponse,
   type AuthSessionResponse,
+  type CollaborationPreferencesResponse,
   type DaemonHealth,
   type GetAdaptersResponse,
   type HookEventPayload,
   type InstallCliAndSkillsResponse,
+  type ResolveCommandsResponse,
   type TaskAttachmentSource,
   type UploadAttachmentResponse,
 } from '@24hours/shared';
@@ -268,10 +272,65 @@ export async function handleSystemPostAuthRoutes(
 ): Promise<boolean> {
   const { req, res, url, method, pathname, parts, corsHeaders, noStoreHeaders } = reqCtx;
 
+  if (pathname === API_ROUTES.COLLABORATION_PREFERENCES) {
+    if (method === 'GET') {
+      const payload: CollaborationPreferencesResponse = {
+        preferences: ctx.store.getCollaborationPreferences(),
+      };
+      sendJson(res, 200, payload, noStoreHeaders);
+      return true;
+    }
+    if (method === 'PATCH') {
+      const raw = await readJsonBody(req);
+      const validated = validateUpdateCollaborationPreferencesRequest(raw);
+      if (!validated.ok) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          validated.errors.join('; '),
+          validated.errors,
+          corsHeaders,
+        );
+        return true;
+      }
+      const payload: CollaborationPreferencesResponse = {
+        preferences: ctx.store.updateCollaborationPreferences(validated.data),
+      };
+      sendJson(res, 200, payload, corsHeaders);
+      return true;
+    }
+  }
+
   // 3.5 One-time short-lived WebSocket handshake ticket (authenticated via Bearer or Cookie+CSRF)
   if (method === 'POST' && pathname === API_ROUTES.AUTH_WS_TICKET) {
     const ticketPayload = ctx.webAuth.issueWsTicket(authState.sessionId);
     sendJson(res, 200, ticketPayload, noStoreHeaders);
+    return true;
+  }
+
+  // 3.6 Resolve executable paths with the same scanner/PATH lookup used by PTY launch
+  if (method === 'POST' && pathname === API_ROUTES.COMMAND_RESOLVE) {
+    const raw = await readJsonBody(req);
+    const validated = validateResolveCommandsRequest(raw);
+    if (!validated.ok) {
+      sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        validated.errors.join('; '),
+        validated.errors,
+        corsHeaders,
+      );
+      return true;
+    }
+    const payload: ResolveCommandsResponse = {
+      results: validated.data.commands.map((command) => ({
+        command,
+        resolvedPath: ctx.scanner.resolveCommand(command) ?? null,
+      })),
+    };
+    sendJson(res, 200, payload, corsHeaders);
     return true;
   }
 

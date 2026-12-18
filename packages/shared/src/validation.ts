@@ -14,6 +14,7 @@ import {
   MAX_PR_BODY_LENGTH,
   MAX_PR_TITLE_LENGTH,
   MAX_PR_URL_LENGTH,
+  MAX_PROMPT_GUIDANCE_LENGTH,
   MAX_PTY_COLS,
   MAX_PTY_ROWS,
   MAX_WEBHOOK_CHAT_ID_LENGTH,
@@ -32,6 +33,7 @@ import {
   PANE_BLOCKED_ERROR_CODE,
   PANE_DELIVERY_MODES,
   PANE_PERMISSION_SCOPES,
+  PANE_PROMPT_MODES,
   PANE_ROLES,
   PANE_STATUSES,
   PANE_WAITING_INPUT_ERROR_CODE,
@@ -69,11 +71,13 @@ import {
   type MergeTaskRequest,
   type PatrolDryRunResponse,
   type RecordReviewRequest,
+  type ResolveCommandsRequest,
   type RunPatrolRequest,
   type SendPaneMessageRequest,
   type SendWorkspaceDigestRequest,
   type TransferTaskRequest,
   type TrustRepoConfigRequest,
+  type UpdateCollaborationPreferencesRequest,
   type UpdatePaneRequest,
   type UpdatePatrolRequest,
   type UpdateTaskRequest,
@@ -90,6 +94,7 @@ import {
   type MergeStrategy,
   type PaneDeliveryMode,
   type PanePermissionScope,
+  type PanePromptMode,
   type PaneRole,
   type PaneStatus,
   type PatrolDiffMode,
@@ -121,6 +126,26 @@ const MAX_ATTACHMENT_NAME_LENGTH = 512;
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+function validatePromptGuidanceValue(
+  value: unknown,
+  fieldName: string,
+  errors: string[],
+  allowNull = false,
+): void {
+  if (value === null && allowNull) return;
+  if (typeof value !== 'string') {
+    errors.push(`${fieldName} must be a string${allowNull ? ' or null' : ''}.`);
+    return;
+  }
+  if (value.includes('\0')) {
+    errors.push(`${fieldName} must not contain NUL bytes.`);
+    return;
+  }
+  if (value.length > MAX_PROMPT_GUIDANCE_LENGTH) {
+    errors.push(`${fieldName} must be at most ${MAX_PROMPT_GUIDANCE_LENGTH} characters.`);
+  }
 }
 
 /** Model selectors are single CLI arguments. Reject option prefixes, whitespace and nonprintable Unicode. */
@@ -269,6 +294,9 @@ function validateWorkspacePanes(value: unknown, errors: string[]): void {
     if (entry.systemPrompt !== undefined && typeof entry.systemPrompt !== 'string') {
       errors.push(`panes[${index}].systemPrompt must be a string.`);
     }
+    if (entry.promptMode !== undefined && !isPanePromptMode(entry.promptMode)) {
+      errors.push(`panes[${index}].promptMode must be one of: ${PANE_PROMPT_MODES.join(', ')}.`);
+    }
     if (entry.tab !== undefined && !isValidPaneTab(entry.tab)) {
       errors.push(
         `panes[${index}].tab must be a non-empty string of at most ${MAX_PANE_TAB_LENGTH} characters.`,
@@ -333,6 +361,10 @@ export function isPanePermissionScope(value: unknown): value is PanePermissionSc
 
 export function isPaneDeliveryMode(value: unknown): value is PaneDeliveryMode {
   return typeof value === 'string' && (PANE_DELIVERY_MODES as readonly string[]).includes(value);
+}
+
+export function isPanePromptMode(value: unknown): value is PanePromptMode {
+  return typeof value === 'string' && (PANE_PROMPT_MODES as readonly string[]).includes(value);
 }
 
 export function isHandoffKind(value: unknown): value is HandoffKind {
@@ -697,6 +729,12 @@ export function validateCreateWorkspaceRequest(
   if (input.agentLanguage !== undefined && !isAgentLanguage(input.agentLanguage)) {
     errors.push(`agentLanguage must be one of: ${AGENT_LANGUAGES.join(', ')}.`);
   }
+  if (input.projectGuidance !== undefined) {
+    validatePromptGuidanceValue(input.projectGuidance, 'projectGuidance', errors);
+  }
+  if (input.inheritGlobalGuidance !== undefined && typeof input.inheritGlobalGuidance !== 'boolean') {
+    errors.push('inheritGlobalGuidance must be a boolean.');
+  }
   if (input.draftWaitMs !== undefined && !isNonNegativeInt(input.draftWaitMs)) {
     errors.push('draftWaitMs must be a non-negative integer.');
   }
@@ -808,6 +846,12 @@ export function validateUpdateWorkspaceRequest(
   if (input.agentLanguage !== undefined && !isAgentLanguage(input.agentLanguage)) {
     errors.push(`agentLanguage must be one of: ${AGENT_LANGUAGES.join(', ')}.`);
   }
+  if (input.projectGuidance !== undefined) {
+    validatePromptGuidanceValue(input.projectGuidance, 'projectGuidance', errors, true);
+  }
+  if (input.inheritGlobalGuidance !== undefined && typeof input.inheritGlobalGuidance !== 'boolean') {
+    errors.push('inheritGlobalGuidance must be a boolean.');
+  }
   if (input.draftWaitMs !== undefined && !isNonNegativeInt(input.draftWaitMs)) {
     errors.push('draftWaitMs must be a non-negative integer.');
   }
@@ -872,6 +916,9 @@ export function validateCreatePaneRequest(input: unknown): ValidationResult<Crea
   if (input.systemPrompt !== undefined && typeof input.systemPrompt !== 'string') {
     errors.push('systemPrompt must be a string.');
   }
+  if (input.promptMode !== undefined && !isPanePromptMode(input.promptMode)) {
+    errors.push(`promptMode must be one of: ${PANE_PROMPT_MODES.join(', ')}.`);
+  }
   if (input.tab !== undefined && !isValidPaneTab(input.tab)) {
     errors.push(`tab must be a non-empty string of at most ${MAX_PANE_TAB_LENGTH} characters.`);
   }
@@ -921,12 +968,11 @@ export function validateUpdatePaneRequest(input: unknown): ValidationResult<Upda
   if (input.env !== undefined && input.env !== null && !isStringRecord(input.env)) {
     errors.push('env must be an object with string values or null.');
   }
-  if (
-    input.systemPrompt !== undefined &&
-    input.systemPrompt !== null &&
-    typeof input.systemPrompt !== 'string'
-  ) {
+  if (input.systemPrompt !== undefined && input.systemPrompt !== null && typeof input.systemPrompt !== 'string') {
     errors.push('systemPrompt must be a string or null.');
+  }
+  if (input.promptMode !== undefined && !isPanePromptMode(input.promptMode)) {
+    errors.push(`promptMode must be one of: ${PANE_PROMPT_MODES.join(', ')}.`);
   }
   if (input.tab !== undefined && input.tab !== null && !isValidPaneTab(input.tab)) {
     errors.push(
@@ -953,6 +999,50 @@ export function validateUpdatePaneRequest(input: unknown): ValidationResult<Upda
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as UpdatePaneRequest };
+}
+
+export function validateResolveCommandsRequest(
+  input: unknown,
+): ValidationResult<ResolveCommandsRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  if (!Array.isArray(input.commands) || input.commands.length === 0) {
+    return { ok: false, errors: ['commands must be a non-empty string array.'] };
+  }
+  if (input.commands.length > 64) {
+    return { ok: false, errors: ['commands must contain at most 64 entries.'] };
+  }
+  const commands: string[] = [];
+  for (const [index, entry] of input.commands.entries()) {
+    if (typeof entry !== 'string' || entry.trim().length === 0) {
+      return {
+        ok: false,
+        errors: [`commands[${index}] must be a non-empty string.`],
+      };
+    }
+    if (entry.length > 4096) {
+      return { ok: false, errors: [`commands[${index}] is too long.`] };
+    }
+    commands.push(entry.trim());
+  }
+  return { ok: true, data: { commands } };
+}
+
+export function validateUpdateCollaborationPreferencesRequest(
+  input: unknown,
+): ValidationResult<UpdateCollaborationPreferencesRequest> {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ['Request body must be a JSON object.'] };
+  }
+  const errors: string[] = [];
+  if (input.collaborationGuidance === undefined) {
+    errors.push('collaborationGuidance is required.');
+  } else {
+    validatePromptGuidanceValue(input.collaborationGuidance, 'collaborationGuidance', errors);
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data: input as unknown as UpdateCollaborationPreferencesRequest };
 }
 
 export function validateSendPaneMessageRequest(

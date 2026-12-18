@@ -239,6 +239,55 @@ describe('workspace WebSocket updates', () => {
     expect(await Promise.all(clients.map((client) => client.drain()))).toEqual([[], []]);
   });
 
+  it('publishes a corrected workspace snapshot when immediate pane start throws after the success broadcast', async () => {
+    const { daemon, repoPath } = await setup();
+    const workspace = daemon.store.createWorkspace({ name: 'Workspace', repoPath, panes: [] });
+    const scoped = await connectWs(daemon);
+    await scoped.subscribe(workspace.id);
+    const startSpy = vi
+      .spyOn(daemon.ptyManager, 'startPane')
+      .mockImplementation(() => {
+        throw new Error('Simulated synchronous ConPTY launch failure');
+      });
+
+    const failedResponse = await fetch(`${daemon.url}${API_ROUTES.panes(workspace.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...runningPane, startImmediately: true }),
+    });
+    expect(failedResponse.status).toBeGreaterThanOrEqual(400);
+    expect(daemon.store.getWorkspace(workspace.id)?.panes).toEqual([]);
+
+    const failedEvents = await scoped.drain();
+    const workspaceUpdates = failedEvents.filter(
+      (event): event is Extract<WsServerEvent, { type: 'workspace:updated' }> =>
+        event.type === 'workspace:updated',
+    );
+    expect(workspaceUpdates.length).toBeGreaterThanOrEqual(2);
+    expect(workspaceUpdates[0]?.workspace?.panes).toHaveLength(1);
+    expect(workspaceUpdates[workspaceUpdates.length - 1]?.workspace?.panes).toEqual([]);
+
+    startSpy.mockRestore();
+    const created = await requestJson<CreatePaneResponse>(
+      daemon,
+      API_ROUTES.panes(workspace.id),
+      'POST',
+      201,
+      { ...runningPane, startImmediately: true },
+    );
+    expect(daemon.store.getWorkspace(workspace.id)?.panes).toHaveLength(1);
+    expect(daemon.store.getWorkspace(workspace.id)?.panes[0]?.name).toBe(runningPane.name);
+    const successEvents = await scoped.drain();
+    expect(workspaceAndPaneEvents(successEvents)).toMatchObject([
+      { type: 'workspace:updated' },
+      {
+        type: 'pty:status',
+        workspaceId: workspace.id,
+        paneId: created.pane.id,
+      },
+    ]);
+  });
+
   it('publishes fresh workspace snapshots for pane creation, updates, and deletion', async () => {
     const { daemon, repoPath } = await setup();
     const workspace = daemon.store.createWorkspace({ name: 'Workspace', repoPath, panes: [] });

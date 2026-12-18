@@ -6,6 +6,7 @@ export const SETTINGS_EN = {
   'settings.group.toolsAndConnections': 'Tools & connections',
   'settings.group.workspace': 'Workspace',
   'settings.tab.general': 'General',
+  'settings.tab.prompts': 'Prompts',
   'settings.tab.shortcuts': 'Shortcuts',
   'settings.tab.workspaces': 'Workspaces',
   'settings.tab.adapters': 'Local CLIs',
@@ -654,6 +655,105 @@ export const SETTINGS_EN = {
   'settings.squad.deleteDialogTitle': 'Remove Pane',
   'settings.squad.deleteDialogDesc':
     'Remove the "{name}" ({role}) pane from this squad? Its active terminal session will be stopped.',
+
+  // Prompts & shared guidance section
+  'settings.prompts.title': 'Prompts & Shared Guidance',
+  'settings.prompts.subtitle':
+    'Customize shared collaboration guidance and per-role instructions without copying built-in defaults. Changes are injected on the next pane start or restart.',
+  'settings.prompts.globalTitle': 'Global Collaboration Guidance',
+  'settings.prompts.globalScopeBadge': 'All workspaces',
+  'settings.prompts.globalHint':
+    'Shared across workspaces that inherit it. Use it for team-wide collaboration norms such as how to communicate, verify work, or hand off tasks.',
+  'settings.prompts.globalPlaceholder':
+    'Optional global collaboration preferences, e.g. “Keep handoffs concise and state exact verification evidence.”',
+  'settings.prompts.globalScopeNote':
+    'Workspaces can opt out below. This does not change permissions, tools, or task routing.',
+  'settings.prompts.globalLoading': 'Loading global collaboration guidance for this connection…',
+  'settings.prompts.globalLoadError': 'Could not load global guidance',
+  'settings.prompts.globalLoadFailed': 'Failed to load global guidance.',
+  'settings.prompts.globalSaveError': 'Could not save global guidance',
+  'settings.prompts.globalSaveFailed': 'Failed to save global guidance.',
+  'settings.prompts.retrySave': 'Retry save',
+  'settings.prompts.globalSavedToast': 'Global collaboration guidance saved',
+  'settings.prompts.retry': 'Retry',
+  'settings.prompts.saveGlobal': 'Save Global Guidance',
+  'settings.prompts.saving': 'Saving…',
+  'settings.prompts.noWorkspace': 'Select a workspace to configure project and role guidance.',
+  'settings.prompts.workspaceTitle': 'Project Shared Guidance',
+  'settings.prompts.workspaceScopeBadge': 'This workspace only',
+  'settings.prompts.inheritGlobal': 'Inherit global collaboration guidance',
+  'settings.prompts.inheritGlobalHint':
+    'When disabled, every agent in this workspace ignores the global collaboration guidance above.',
+  'settings.prompts.inheritGlobalToggle': 'Include global guidance',
+  'settings.prompts.inheritGlobalOptedOut':
+    'Global collaboration guidance is disabled for this workspace. Project shared guidance and role guidance still apply.',
+  'settings.prompts.projectGuidance': 'Project Shared Guidance',
+  'settings.prompts.projectGuidancePlaceholder':
+    'Optional guidance for every agent in this workspace, e.g. domain vocabulary, review criteria, or project principles.',
+  'settings.prompts.projectGuidanceHint':
+    'Injected into every managed agent pane in this workspace only. Repository AGENTS.md conventions and the workspace output language remain in effect.',
+  'settings.prompts.saveWorkspace': 'Save Workspace Guidance',
+  'settings.prompts.rolesTitle': 'Role Guidance & Injection Preview',
+  'settings.prompts.rolesHint':
+    'Each role can inherit its built-in guidance, append a short supplement, or replace the built-in guidance. Role guidance never changes pane permissions.',
+  'settings.prompts.noPanes': 'This workspace has no panes yet.',
+  'settings.prompts.adapterSupportedBadge': 'Injected',
+  'settings.prompts.adapterLimitedBadge': 'Limited support',
+  'settings.prompts.adapterUnsupportedBadge': 'Not supported',
+  'settings.prompts.roleMode': 'Role prompt mode',
+  'settings.prompts.mode.inherit': 'Inherit built-in role guidance',
+  'settings.prompts.mode.append': 'Append to built-in guidance',
+  'settings.prompts.mode.replace': 'Replace built-in guidance',
+  'settings.prompts.modeHint.inherit':
+    'Dynamically inherits the latest built-in role prompt, including the current dual-review role variant and workspace language policy.',
+  'settings.prompts.modeHint.append':
+    'Injects the built-in role prompt plus your supplement below (duplicates are removed). Best for adding one project principle.',
+  'settings.prompts.modeHint.replace':
+    'Injects only your custom content in place of the built-in role prompt. Legacy custom prompts keep this replacement behavior.',
+  'settings.prompts.roleSupplementLabel': 'Role Supplement',
+  'settings.prompts.roleSupplementPlaceholder':
+    'Short extra instruction added after the built-in role guidance…',
+  'settings.prompts.roleCustomLabel': 'Custom Role Guidance',
+  'settings.prompts.roleCustomPlaceholder': 'Custom role guidance replacing the built-in prompt…',
+  'settings.prompts.roleInheritPlaceholder':
+    'Inheriting built-in role guidance; switch mode to append or replace to customize.',
+  'settings.prompts.saveRole': 'Save Role Guidance',
+  'settings.prompts.roleEmptyError':
+    'Enter role guidance for append/replace mode, or switch to inherit.',
+  'settings.prompts.previewTitle': 'Effective Injection Preview',
+  'settings.prompts.previewEffectiveAt': 'Applies on next start/restart',
+  'settings.prompts.previewEffectiveHint':
+    'Preview shows the exact content 24hours will inject after saving. Saving does not restart running panes or interrupt in-flight tasks; unsaved edits are previewed live.',
+  'settings.prompts.previewSources': 'Sources & deduplication',
+  'settings.prompts.previewEmpty': 'No prompt content would be injected.',
+  'settings.prompts.previewFinalLabel': 'Final injected prompt',
+  'settings.prompts.previewNotInjected':
+    'This adapter does not support system prompt injection; the composed prompt above will not be sent.',
+  'settings.prompts.previewAdapterSupported': 'This adapter injects the full composed prompt at pane launch.',
+  'settings.prompts.previewAdapterLimited':
+    'This adapter receives the prompt through a limited mechanism.',
+  'settings.prompts.previewLimitedRuleDir':
+    'Limited support: injected as a temporary AGENTS.md rule directory (--add-dir); the repository AGENTS.md still loads separately.',
+  'settings.prompts.previewAdapterUnsupported':
+    'This adapter does not support system prompt injection.',
+  'settings.prompts.previewUnsupportedShell':
+    'Unsupported: shell panes never receive system prompt injection.',
+  'settings.prompts.previewUnsupportedUnknown':
+    'Unsupported: unknown adapter; no system prompt injection path is configured.',
+  'settings.prompts.previewUnsupportedNoFlag':
+    'Unsupported: this CLI has no supported system prompt flag; the preview will not be injected.',
+  'settings.prompts.segment.global_guidance': 'Global collaboration guidance',
+  'settings.prompts.segment.project_guidance': 'Project shared guidance',
+  'settings.prompts.segment.role_builtin': 'Built-in role guidance',
+  'settings.prompts.segment.role_custom_append': 'Role supplement',
+  'settings.prompts.segment.role_custom_replace': 'Custom role guidance (replacement)',
+  'settings.prompts.segment.language': 'Workspace language policy',
+  'settings.prompts.segment.deduped': 'Skipped duplicate',
+  'settings.prompts.segment.excluded': 'Excluded',
+  'settings.prompts.carrierLimitWarning':
+    'Launch limit exceeded: the composed prompt needs {used} {unit} on {platform}, above the {limit} {unit} limit of this launch carrier. The full prompt text is preserved, but this pane cannot start until the guidance is shortened.',
+  'settings.prompts.unit.chars': 'characters',
+  'settings.prompts.unit.bytes': 'bytes',
 
   // Outbound Webhooks section
   'settings.webhooks.title': 'Outbound Webhooks',

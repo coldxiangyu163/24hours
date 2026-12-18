@@ -9,6 +9,7 @@ import {
   type AuthSessionResponse,
   type AuthWsTicketResponse,
   type CliInstallStatusResponse,
+  type CollaborationPreferencesResponse,
   type CreateHandoffRequest,
   type CreateHandoffResponse,
   type CreatePaneRequest,
@@ -46,6 +47,8 @@ import {
   type PrPreviewResponse,
   type RecordReviewRequest,
   type RecordReviewResponse,
+  type ResolveCommandsRequest,
+  type ResolveCommandsResponse,
   type ScheduleExternalPrReviewRequest,
   type ScheduleExternalPrReviewResponse,
   type SendPaneMessageRequest,
@@ -63,6 +66,7 @@ import {
   type TransferTaskRequest,
   type TransferTaskResponse,
   type TrustRepoConfigRequest,
+  type UpdateCollaborationPreferencesRequest,
   type UpdatePaneRequest,
   type UpdatePatrolRequest,
   type UpdateTaskRequest,
@@ -258,6 +262,30 @@ export class DaemonApiClient {
     payload: InstallCliAndSkillsRequest,
   ): Promise<InstallCliAndSkillsResponse> {
     return this.request<InstallCliAndSkillsResponse>(API_ROUTES.CLI_INSTALL, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  // --- Collaboration preferences ---
+
+  getCollaborationPreferences(): Promise<CollaborationPreferencesResponse> {
+    return this.request<CollaborationPreferencesResponse>(API_ROUTES.COLLABORATION_PREFERENCES, {
+      cache: 'no-store',
+    });
+  }
+
+  updateCollaborationPreferences(
+    payload: UpdateCollaborationPreferencesRequest,
+  ): Promise<CollaborationPreferencesResponse> {
+    return this.request<CollaborationPreferencesResponse>(API_ROUTES.COLLABORATION_PREFERENCES, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  resolveCommands(payload: ResolveCommandsRequest): Promise<ResolveCommandsResponse> {
+    return this.request<ResolveCommandsResponse>(API_ROUTES.COMMAND_RESOLVE, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
