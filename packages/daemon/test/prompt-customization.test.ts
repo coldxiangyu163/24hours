@@ -1,18 +1,33 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   API_ROUTES,
   BUILTIN_ROLE_DEFAULT_PROMPTS,
+  LINUX_MAX_ARG_BYTES,
+  WIN32_CMD_MAX_COMMAND_LINE_CHARS,
+  assessSpawnCarrier,
   buildAgentLanguageDirective,
   resolvePanePromptAdapterSupport,
   resolvePanePromptPreview,
   type PaneConfig,
   type WorkspaceConfig,
 } from '@24hours/shared';
-import { startDaemonServer, type DaemonServerHandle } from '../src/index.js';
+import {
+  resolvePtySpawnCommand,
+  startDaemonServer,
+  type DaemonServerHandle,
+} from '../src/index.js';
 
 const tempDirs: string[] = [];
 const handles: DaemonServerHandle[] = [];
@@ -47,13 +62,16 @@ function initTempGitRepo(): string {
   return dir;
 }
 
-async function startIsolatedDaemon(): Promise<DaemonServerHandle> {
+async function startIsolatedDaemon(
+  extra: { platform?: NodeJS.Platform } = {},
+): Promise<DaemonServerHandle> {
   const daemon = await startDaemonServer({
     port: 0,
     dataDir: makeTempDir('24h-prompt-data-'),
     dbPath: ':memory:',
     enablePatrolScheduler: false,
     enableAutoStartPanes: false,
+    ...extra,
   });
   handles.push(daemon);
   return daemon;
@@ -426,6 +444,373 @@ describe('Prompt inheritance, shared guidance & role customization', () => {
       scopesBefore.aAdvisor,
     );
   });
+
+  it('imports legacy repo workspace.json panes whose systemPrompt is null without crashing while preserving custom replacement semantics', async () => {
+    const daemon = await startIsolatedDaemon();
+
+    const nullPromptRepo = initTempGitRepo();
+    writeFileSync(
+      join(nullPromptRepo, '.24hours', 'workspace.json'),
+      JSON.stringify(
+        {
+          panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude', systemPrompt: null }],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const nullPromptRes = await jsonRequest<{ workspace: WorkspaceConfig }>(
+      `${daemon.url}${API_ROUTES.WORKSPACES}`,
+      'POST',
+      { name: 'Null Prompt Project', repoPath: nullPromptRepo },
+    );
+    expect(nullPromptRes.status).toBe(201);
+    const nullPane = nullPromptRes.json.workspace.panes[0]!;
+    expect(nullPane.systemPrompt).toBeUndefined();
+    expect(nullPane.promptMode).toBe('inherit');
+    const nullPreview = resolvePanePromptPreview({
+      role: nullPane.role,
+      paneId: nullPane.id,
+      paneName: nullPane.name,
+      peerPanes: nullPromptRes.json.workspace.panes,
+      customSystemPrompt: nullPane.systemPrompt,
+      promptMode: nullPane.promptMode,
+      agentLanguage: nullPromptRes.json.workspace.agentLanguage,
+      adapterId: nullPane.adapterId,
+    });
+    expect(nullPreview.effectivePrompt).toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.dev);
+
+    const omittedRepo = initTempGitRepo();
+    writeFileSync(
+      join(omittedRepo, '.24hours', 'workspace.json'),
+      JSON.stringify(
+        {
+          panes: [{ name: 'Dev', role: 'dev', adapterId: 'claude' }],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const omittedRes = await jsonRequest<{ workspace: WorkspaceConfig }>(
+      `${daemon.url}${API_ROUTES.WORKSPACES}`,
+      'POST',
+      { name: 'Omitted Prompt Project', repoPath: omittedRepo },
+    );
+    expect(omittedRes.status).toBe(201);
+    expect(omittedRes.json.workspace.panes[0]?.systemPrompt).toBeUndefined();
+    expect(omittedRes.json.workspace.panes[0]?.promptMode).toBe('inherit');
+
+    const customRepo = initTempGitRepo();
+    writeFileSync(
+      join(customRepo, '.24hours', 'workspace.json'),
+      JSON.stringify(
+        {
+          panes: [
+            {
+              name: 'Dev',
+              role: 'dev',
+              adapterId: 'claude',
+              systemPrompt: 'LEGACY_REPO_CUSTOM_REPLACE',
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+    const trustedCustomRes = await jsonRequest<{ workspace: WorkspaceConfig }>(
+      `${daemon.url}${API_ROUTES.WORKSPACES}`,
+      'POST',
+      { name: 'Legacy Custom Project', repoPath: customRepo, trustRepoConfig: true },
+    );
+    expect(trustedCustomRes.status).toBe(201);
+    const customPane = trustedCustomRes.json.workspace.panes[0]!;
+    expect(customPane.systemPrompt).toBe('LEGACY_REPO_CUSTOM_REPLACE');
+    expect(customPane.promptMode).toBe('replace');
+    const customPreview = resolvePanePromptPreview({
+      role: customPane.role,
+      paneId: customPane.id,
+      paneName: customPane.name,
+      peerPanes: trustedCustomRes.json.workspace.panes,
+      customSystemPrompt: customPane.systemPrompt,
+      promptMode: customPane.promptMode,
+      agentLanguage: trustedCustomRes.json.workspace.agentLanguage,
+      adapterId: customPane.adapterId,
+    });
+    expect(customPreview.effectivePrompt).toContain('LEGACY_REPO_CUSTOM_REPLACE');
+    expect(customPreview.effectivePrompt).not.toContain(BUILTIN_ROLE_DEFAULT_PROMPTS.dev);
+  });
+
+  it('assesses Win32 cmd.exe wrapper limits in preview and wrapped spawn targets', () => {
+    const globalGuidance = 'G'.repeat(4000);
+    const projectGuidance = 'P'.repeat(4000);
+    const claudeCmd = 'C:\\Users\\Alice Smith\\AppData\\Roaming\\npm\\claude.cmd';
+    const codexCmd = 'C:\\Users\\Alice Smith\\AppData\\Roaming\\npm\\codex.cmd';
+    const claudePreview = resolvePanePromptPreview({
+      role: 'dev',
+      customSystemPrompt: '',
+      promptMode: 'inherit',
+      agentLanguage: 'en',
+      globalGuidance,
+      projectGuidance,
+      inheritGlobalGuidance: true,
+      adapterId: 'claude',
+      platform: 'win32',
+      command: claudeCmd,
+    });
+    expect(claudePreview.effectivePrompt).toContain(globalGuidance);
+    expect(claudePreview.effectivePrompt).toContain(projectGuidance);
+    expect(claudePreview.promptCarrier).toMatchObject({
+      ok: false,
+      carrier: 'win32_cmd',
+      platform: 'win32',
+      unit: 'chars',
+      limit: WIN32_CMD_MAX_COMMAND_LINE_CHARS,
+    });
+    expect(claudePreview.promptCarrier!.used).toBeGreaterThan(
+      WIN32_CMD_MAX_COMMAND_LINE_CHARS,
+    );
+
+    const codexPreview = resolvePanePromptPreview({
+      role: 'review',
+      customSystemPrompt: '',
+      promptMode: 'inherit',
+      agentLanguage: 'en',
+      globalGuidance,
+      projectGuidance,
+      inheritGlobalGuidance: true,
+      adapterId: 'codex',
+      platform: 'win32',
+      command: codexCmd,
+    });
+    expect(codexPreview.promptCarrier).toMatchObject({
+      ok: false,
+      carrier: 'win32_cmd',
+      platform: 'win32',
+      unit: 'chars',
+      limit: WIN32_CMD_MAX_COMMAND_LINE_CHARS,
+    });
+    expect(codexPreview.promptCarrier!.used).toBeGreaterThan(
+      WIN32_CMD_MAX_COMMAND_LINE_CHARS,
+    );
+
+    const comspecEnv = { COMSPEC: 'C:\\Windows\\System32\\cmd.exe' };
+    const claudeWrapped = resolvePtySpawnCommand(
+      claudeCmd,
+      ['--append-system-prompt', claudePreview.effectivePrompt],
+      'win32',
+      comspecEnv,
+    );
+    const claudeTargetCarrier = assessSpawnCarrier({
+      platform: 'win32',
+      spawnFile: claudeWrapped.file,
+      spawnArgs: claudeWrapped.args,
+    });
+    expect(claudeTargetCarrier.ok).toBe(false);
+    expect(claudeTargetCarrier.carrier).toBe('win32_cmd');
+    expect(claudeTargetCarrier.used).toBeGreaterThan(WIN32_CMD_MAX_COMMAND_LINE_CHARS);
+
+    const codexWrapped = resolvePtySpawnCommand(
+      codexCmd,
+      ['-c', `developer_instructions=${JSON.stringify(codexPreview.effectivePrompt)}`],
+      'win32',
+      comspecEnv,
+    );
+    const codexTargetCarrier = assessSpawnCarrier({
+      platform: 'win32',
+      spawnFile: codexWrapped.file,
+      spawnArgs: codexWrapped.args,
+    });
+    expect(codexTargetCarrier.ok).toBe(false);
+    expect(codexTargetCarrier.carrier).toBe('win32_cmd');
+    expect(codexTargetCarrier.used).toBeGreaterThan(WIN32_CMD_MAX_COMMAND_LINE_CHARS);
+
+    const shortPreview = resolvePanePromptPreview({
+      role: 'dev',
+      customSystemPrompt: '',
+      promptMode: 'inherit',
+      agentLanguage: 'en',
+      globalGuidance: 'short',
+      projectGuidance: 'also short',
+      inheritGlobalGuidance: true,
+      adapterId: 'claude',
+      platform: 'win32',
+      command: claudeCmd,
+    });
+    expect(shortPreview.promptCarrier).toMatchObject({
+      ok: true,
+      carrier: 'win32_cmd',
+      unit: 'chars',
+      limit: WIN32_CMD_MAX_COMMAND_LINE_CHARS,
+    });
+  });
+
+  it('blocks Win32 .cmd launch through cmd.exe carrier preflight before spawning a PTY', async () => {
+    const daemon = await startIsolatedDaemon({ platform: 'win32' });
+    const ws = await createWorkspace(daemon, 'Win32 Carrier Project');
+    await setGlobalGuidance(daemon, 'G'.repeat(4000));
+    await patchWorkspace(daemon, ws.id, {
+      projectGuidance: 'P'.repeat(4000),
+      inheritGlobalGuidance: true,
+      agentLanguage: 'en',
+      blockGitPush: false,
+    });
+    const devPane = ws.panes.find((pane) => pane.role === 'dev')!;
+    await patchPane(daemon, ws.id, devPane.id, {
+      command: 'C:\\Users\\Alice\\AppData\\Roaming\\npm\\claude.cmd',
+    });
+
+    const blocked = await jsonRequest<{
+      error: {
+        code: string;
+        details?: {
+          carrier?: { carrier: string; platform: string; used: number; limit: number };
+        };
+      };
+    }>(`${daemon.url}${API_ROUTES.paneStart(ws.id, devPane.id)}`, 'POST');
+    expect(blocked.status).toBe(400);
+    expect(blocked.json.error.code).toBe('PROMPT_CARRIER_LIMIT_EXCEEDED');
+    expect(blocked.json.error.details?.carrier).toMatchObject({
+      carrier: 'win32_cmd',
+      platform: 'win32',
+      limit: WIN32_CMD_MAX_COMMAND_LINE_CHARS,
+    });
+    expect(blocked.json.error.details?.carrier?.used).toBeGreaterThan(
+      WIN32_CMD_MAX_COMMAND_LINE_CHARS,
+    );
+  });
+
+  it.runIf(process.platform === 'linux')(
+    'blocks Linux start before PTY spawn when composed prompt exceeds MAX_ARG_STRLEN, preserves config, and launches short content in full',
+    async () => {
+      const daemon = await startIsolatedDaemon();
+      const shimDir = makeTempDir('24h-claude-shim-');
+      const shimPath = join(shimDir, 'fake-claude');
+      const capturePath = join(shimDir, 'captured-args.json');
+      writeFileSync(
+        shimPath,
+        `#!/usr/bin/env node\nconst fs = require('node:fs');\nfs.writeFileSync(process.env.CAPTURE_ARGS_FILE, JSON.stringify(process.argv.slice(2)));\nprocess.stdin.resume();\nsetInterval(() => {}, 60000);\n`,
+        'utf8',
+      );
+      chmodSync(shimPath, 0o755);
+
+      const ws = await createWorkspace(daemon, 'Carrier Limit Project');
+      const globalFragment = '中'.repeat(15500);
+      const projectFragment = '文'.repeat(15500);
+      const roleFragment = '段'.repeat(15500);
+      await setGlobalGuidance(daemon, globalFragment);
+      await patchWorkspace(daemon, ws.id, {
+        projectGuidance: projectFragment,
+        inheritGlobalGuidance: true,
+        agentLanguage: 'en',
+      });
+      const pane = daemon.store.createPane(ws.id, {
+        name: 'Carrier Claude',
+        role: 'custom',
+        adapterId: 'claude',
+        command: shimPath,
+        promptMode: 'append',
+        systemPrompt: roleFragment,
+        permissionScope: 'workspace-write',
+        persistent: false,
+        autoRestart: false,
+        env: { CAPTURE_ARGS_FILE: capturePath },
+      })!;
+
+      const previewForPane = () => {
+        const workspace = daemon.store.getWorkspace(ws.id)!;
+        const currentPane = workspace.panes.find((entry) => entry.id === pane.id)!;
+        return resolvePanePromptPreview({
+          customSystemPrompt: currentPane.systemPrompt,
+          promptMode: currentPane.promptMode,
+          role: currentPane.role,
+          paneId: currentPane.id,
+          paneName: currentPane.name,
+          peerPanes: workspace.panes,
+          agentLanguage: workspace.agentLanguage,
+          globalGuidance: daemon.store.getCollaborationPreferences().collaborationGuidance,
+          projectGuidance: workspace.projectGuidance,
+          inheritGlobalGuidance: workspace.inheritGlobalGuidance,
+          adapterId: currentPane.adapterId,
+          platform: 'linux',
+          command: shimPath,
+        });
+      };
+
+      const longPreview = previewForPane();
+      expect(Buffer.byteLength(longPreview.effectivePrompt, 'utf8')).toBeGreaterThan(
+        LINUX_MAX_ARG_BYTES,
+      );
+      expect(longPreview.promptCarrier).toMatchObject({
+        ok: false,
+        carrier: 'posix_argv',
+        platform: 'linux',
+        unit: 'bytes',
+        limit: LINUX_MAX_ARG_BYTES,
+        reason: 'single_argument_too_long',
+      });
+
+      const blocked = await jsonRequest<{
+        error: { code: string; message: string; details?: { carrier?: { used: number; limit: number } } };
+      }>(`${daemon.url}${API_ROUTES.paneStart(ws.id, pane.id)}`, 'POST');
+      expect(blocked.status).toBe(400);
+      expect(blocked.json.error.code).toBe('PROMPT_CARRIER_LIMIT_EXCEEDED');
+      expect(blocked.json.error.details?.carrier?.used).toBeGreaterThan(LINUX_MAX_ARG_BYTES);
+      expect(blocked.json.error.details?.carrier?.limit).toBe(LINUX_MAX_ARG_BYTES);
+      expect(existsSync(capturePath)).toBe(false);
+      const runtimeRes = await jsonRequest<{
+        runtime: { status: string; pid?: number };
+      }>(`${daemon.url}${API_ROUTES.pane(ws.id, pane.id)}`, 'GET');
+      expect(runtimeRes.status).toBe(200);
+      expect(runtimeRes.json.runtime.status).not.toBe('working');
+      expect(runtimeRes.json.runtime.status).not.toBe('idle');
+      expect(runtimeRes.json.runtime.pid).toBeUndefined();
+
+      // Failed start must not rewrite or truncate stored prompt configuration.
+      const afterBlocked = daemon.store.getWorkspace(ws.id)!;
+      expect(afterBlocked.projectGuidance).toBe(projectFragment);
+      expect(afterBlocked.panes.find((entry) => entry.id === pane.id)?.systemPrompt).toBe(
+        roleFragment,
+      );
+      expect(daemon.store.getCollaborationPreferences().collaborationGuidance).toBe(
+        globalFragment,
+      );
+
+      // Shortening the role fragment makes the combined prompt fit; full text injects unchanged.
+      await patchPane(daemon, ws.id, pane.id, {
+        promptMode: 'append',
+        systemPrompt: '短补充指引',
+      });
+      const started = await jsonRequest<{ runtime: { status: string } }>(
+        `${daemon.url}${API_ROUTES.paneStart(ws.id, pane.id)}`,
+        'POST',
+      );
+      expect(started.status).toBe(200);
+      const captureDeadline = Date.now() + 5_000;
+      while (!existsSync(capturePath) && Date.now() < captureDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(existsSync(capturePath)).toBe(true);
+      const capturedArgs = JSON.parse(readFileSync(capturePath, 'utf8')) as string[];
+      const promptFlagIndex = capturedArgs.indexOf('--append-system-prompt');
+      expect(promptFlagIndex).toBeGreaterThanOrEqual(0);
+      const capturedPrompt = capturedArgs[promptFlagIndex + 1]!;
+      const shortPreview = previewForPane();
+      expect(shortPreview.promptCarrier?.ok).toBe(true);
+      expect(capturedPrompt).toBe(shortPreview.effectivePrompt);
+      expect(Buffer.byteLength(capturedPrompt, 'utf8')).toBeLessThanOrEqual(
+        LINUX_MAX_ARG_BYTES,
+      );
+      expect(capturedPrompt).toContain(globalFragment);
+      expect(capturedPrompt).toContain(projectFragment);
+      expect(capturedPrompt).toContain('短补充指引');
+
+      await jsonRequest(`${daemon.url}${API_ROUTES.paneStop(ws.id, pane.id)}`, 'POST');
+    },
+  );
 
   it('saves prompt settings without restarting running panes or interrupting in-flight tasks', async () => {
     const daemon = await startIsolatedDaemon();

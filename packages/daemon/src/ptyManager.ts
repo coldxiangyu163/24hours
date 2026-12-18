@@ -19,6 +19,7 @@ import {
   DEFAULT_PTY_COLS,
   DEFAULT_PTY_ROWS,
   HOOK_ENV_VARS,
+  assessSpawnCarrier,
   formatBlockedPaneDeliveryError,
   getAdapterPreset,
   getDraftShieldRemainingMs,
@@ -32,6 +33,7 @@ import {
   type PaneBufferReadMode,
   type PaneBufferResponse,
   type PaneConfig,
+  type PanePromptCarrierStatus,
   type PaneRuntimeState,
   type PaneStatus,
   type StatusSignalSource,
@@ -546,6 +548,7 @@ export interface ResolvedPaneSpawnSpec {
   sessionDir?: string;
   logFilePath?: string;
   sessionId?: string;
+  promptCarrier?: PanePromptCarrierStatus;
 }
 
 export interface ResolveSpawnSpecOptions {
@@ -1691,7 +1694,7 @@ export class PtyManager {
           args: pane.args ? [...pane.args] : [],
         };
       }
-      const shellSpec = resolvePlatformShell(process.platform, process.env);
+      const shellSpec = resolvePlatformShell(this.platform, process.env);
       const resolvedShell = this.scanner.resolveCommand(shellSpec.command) ?? shellSpec.command;
       return {
         command: resolvedShell,
@@ -1828,6 +1831,7 @@ export class PtyManager {
 
     // 7. System prompt (`flag`, `codex_config`, or `rule_dir`) — global/workspace/role guidance + language
     let promptRuleDir: string | undefined;
+    let promptCarrier: PanePromptCarrierStatus | undefined;
     if (pane.adapterId !== 'shell') {
       const workspace = this.store.getWorkspace(pane.workspaceId);
       const globalPreferences = this.store.getCollaborationPreferences();
@@ -1843,7 +1847,10 @@ export class PtyManager {
         projectGuidance: workspace?.projectGuidance,
         inheritGlobalGuidance: workspace?.inheritGlobalGuidance,
         adapterId: pane.adapterId,
+        platform: this.platform,
+        command: resolvedCmd,
       });
+      promptCarrier = promptPreview.promptCarrier;
       const promptText = promptPreview.effectivePrompt.trim();
       const injectionMode = promptPreview.adapterSupport.injectionMode;
       if (promptText.length > 0 && injectionMode) {
@@ -1883,6 +1890,7 @@ export class PtyManager {
       ...(sessionDir ? { sessionDir } : {}),
       ...(logFilePath ? { logFilePath } : {}),
       ...(sessionId ? { sessionId } : {}),
+      ...(promptCarrier ? { promptCarrier } : {}),
     };
   }
 
@@ -2378,9 +2386,27 @@ export class PtyManager {
     const spawnTarget = resolvePtySpawnCommand(
       shellWired.command,
       shellWired.args,
-      process.platform,
+      this.platform,
       env,
     );
+    const carrierAssessment = assessSpawnCarrier({
+      platform: this.platform,
+      spawnFile: spawnTarget.file,
+      spawnArgs: spawnTarget.args,
+    });
+    if (!carrierAssessment.ok) {
+      throw new DaemonHttpError(
+        400,
+        'PROMPT_CARRIER_LIMIT_EXCEEDED',
+        `Prompt launch arguments exceed the ${carrierAssessment.carrier} limit on ${carrierAssessment.platform}: ${carrierAssessment.used} ${carrierAssessment.unit} > ${carrierAssessment.limit} ${carrierAssessment.unit}. The prompt configuration is preserved; shorten the composed guidance before starting this pane.`,
+        {
+          paneId: pane.id,
+          carrier: carrierAssessment,
+          message:
+            'The full prompt configuration was preserved; no truncation was applied and the pane was not started.',
+        },
+      );
+    }
 
     session.manualStop = false;
     this.clearActiveInputCleanup(session);

@@ -640,8 +640,12 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.prompts.globalPlaceholder': '可选全局协作偏好，例如：“交接简洁并附带确切验证证据。”',
   'settings.prompts.globalScopeNote':
     '工作区可在下方选择不继承。提示词不会改变权限、工具或任务派发。',
+  'settings.prompts.globalLoading': '正在加载当前连接的全局协作偏好…',
   'settings.prompts.globalLoadError': '加载全局协作偏好失败',
   'settings.prompts.globalLoadFailed': '无法加载全局协作偏好。',
+  'settings.prompts.globalSaveError': '保存全局协作偏好失败',
+  'settings.prompts.globalSaveFailed': '保存全局协作偏好失败。',
+  'settings.prompts.retrySave': '重试保存',
   'settings.prompts.globalSavedToast': '全局协作偏好已保存',
   'settings.prompts.retry': '重试',
   'settings.prompts.saveGlobal': '保存全局协作偏好',
@@ -709,6 +713,10 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.prompts.segment.language': '工作区语言策略',
   'settings.prompts.segment.deduped': '重复内容已跳过',
   'settings.prompts.segment.excluded': '未启用',
+  'settings.prompts.carrierLimitWarning':
+    '超出启动上限：当前组合提示词在 {platform} 上需要 {used} {unit}，超过该启动方式 {limit} {unit} 的上限。完整提示词文本仍会保留，但缩短指引前该窗格无法启动。',
+  'settings.prompts.unit.chars': '个字符',
+  'settings.prompts.unit.bytes': '字节',
 
   // Outbound Webhooks section
   'settings.webhooks.title': '出站 Webhook 告警通知',

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_PANE_PROMPT_MODE,
+  getAdapterPreset,
   resolvePanePromptMode,
   resolvePanePromptPreview,
   type PaneConfig,
@@ -80,20 +81,45 @@ function adapterSupportDetailKey(support: PanePromptAdapterSupport) {
 
 export function PromptsSection() {
   const workspace = useAppStore((s) => s.activeWorkspace);
-  return <PromptsWorkspaceView key={workspace?.id ?? 'no-workspace'} workspace={workspace} />;
+  const daemonUrl = useAppStore((s) => s.daemonUrl);
+  const authToken = useAppStore((s) => s.authToken);
+  const activeMachineId = useAppStore((s) => s.activeMachineId);
+  const connectionKey = `${daemonUrl}|${authToken}|${activeMachineId}`;
+  return (
+    <PromptsWorkspaceView
+      key={`${connectionKey}|${workspace?.id ?? 'no-workspace'}`}
+      workspace={workspace}
+      connectionKey={connectionKey}
+    />
+  );
 }
 
-function PromptsWorkspaceView({ workspace }: { workspace: WorkspaceConfig | null }) {
+type GlobalLoadStatus = 'loading' | 'ready' | 'error';
+
+function PromptsWorkspaceView({
+  workspace,
+  connectionKey,
+}: {
+  workspace: WorkspaceConfig | null;
+  connectionKey: string;
+}) {
   const { locale, t } = useI18n();
   const updateWorkspace = useAppStore((s) => s.updateWorkspace);
   const updatePane = useAppStore((s) => s.updatePane);
   const pushToast = useAppStore((s) => s.pushToast);
+  const health = useAppStore((s) => s.health);
+  const adapters = useAppStore((s) => s.adapters);
 
+  const [globalStatus, setGlobalStatus] = useState<GlobalLoadStatus>('loading');
   const [savedGlobal, setSavedGlobal] = useState('');
   const [globalDraft, setGlobalDraft] = useState<string | null>(null);
-  const [globalLoading, setGlobalLoading] = useState(true);
-  const [globalError, setGlobalError] = useState<string | null>(null);
+  const [globalLoadError, setGlobalLoadError] = useState<string | null>(null);
+  const [globalSaveError, setGlobalSaveError] = useState<string | null>(null);
   const [savingGlobal, setSavingGlobal] = useState(false);
+  const loadSeqRef = useRef(0);
+  const activeRef = useRef(true);
+  const connectionKeyRef = useRef(connectionKey);
+  connectionKeyRef.current = connectionKey;
 
   const [projectDraft, setProjectDraft] = useState<string | null>(null);
   const [inheritDraft, setInheritDraft] = useState<boolean | null>(null);
@@ -104,52 +130,86 @@ function PromptsWorkspaceView({ workspace }: { workspace: WorkspaceConfig | null
   const [paneErrors, setPaneErrors] = useState<Record<string, string>>({});
   const [savingPanes, setSavingPanes] = useState<Record<string, boolean>>({});
 
+  const isCurrentConnection = () => {
+    if (!activeRef.current || connectionKeyRef.current !== connectionKey) return false;
+    const state = useAppStore.getState();
+    return `${state.daemonUrl}|${state.authToken}|${state.activeMachineId}` === connectionKey;
+  };
+
+  useEffect(() => {
+    activeRef.current = true;
+    return () => {
+      activeRef.current = false;
+    };
+  }, []);
+
   const loadGlobal = async () => {
-    setGlobalLoading(true);
-    setGlobalError(null);
+    const seq = ++loadSeqRef.current;
+    setGlobalStatus('loading');
+    setGlobalLoadError(null);
+    setGlobalSaveError(null);
     try {
       const res = await apiClient.getCollaborationPreferences();
+      if (seq !== loadSeqRef.current || !isCurrentConnection()) return;
       setSavedGlobal(res.preferences.collaborationGuidance);
       setGlobalDraft(null);
+      setGlobalStatus('ready');
+      setGlobalLoadError(null);
     } catch (error) {
-      setGlobalError(error instanceof Error ? error.message : t('settings.prompts.globalLoadFailed'));
-    } finally {
-      setGlobalLoading(false);
+      if (seq !== loadSeqRef.current || !isCurrentConnection()) return;
+      setGlobalStatus('error');
+      setGlobalLoadError(
+        error instanceof Error ? error.message : t('settings.prompts.globalLoadFailed'),
+      );
     }
   };
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const res = await apiClient.getCollaborationPreferences();
-        if (cancelled) return;
+    const seq = ++loadSeqRef.current;
+    setGlobalStatus('loading');
+    setSavedGlobal('');
+    setGlobalDraft(null);
+    setGlobalLoadError(null);
+    setGlobalSaveError(null);
+    apiClient
+      .getCollaborationPreferences()
+      .then((res) => {
+        if (cancelled || seq !== loadSeqRef.current || !isCurrentConnection()) return;
         setSavedGlobal(res.preferences.collaborationGuidance);
-        setGlobalDraft(null);
-        setGlobalError(null);
-      } catch (error) {
-        if (cancelled) return;
-        setGlobalError(
+        setGlobalStatus('ready');
+      })
+      .catch((error: unknown) => {
+        if (cancelled || seq !== loadSeqRef.current || !isCurrentConnection()) return;
+        setGlobalStatus('error');
+        setGlobalLoadError(
           error instanceof Error ? error.message : t('settings.prompts.globalLoadFailed'),
         );
-      } finally {
-        if (!cancelled) setGlobalLoading(false);
-      }
-    })();
+      });
     return () => {
       cancelled = true;
     };
-    // Global preferences load once per workbench view; locale changes never discard an in-progress draft.
+    // Global baseline is bound to the active daemon connection; locale changes keep drafts intact.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [connectionKey]);
 
   const savedProject = workspace?.projectGuidance ?? '';
   const savedInherit = workspace?.inheritGlobalGuidance ?? true;
   const globalValue = globalDraft ?? savedGlobal;
   const projectValue = projectDraft ?? savedProject;
   const inheritValue = inheritDraft ?? savedInherit;
+  const previewPlatform =
+    health?.platform ??
+    (typeof navigator !== 'undefined' && /Win/i.test(navigator.platform)
+      ? 'win32'
+      : typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
+        ? 'darwin'
+        : 'linux');
 
-  const globalDirty = globalDraft !== null && globalDraft.trim() !== savedGlobal.trim();
+  const globalDirty =
+    globalStatus === 'ready' &&
+    globalDraft !== null &&
+    globalDraft.trim() !== savedGlobal.trim();
   const workspaceDirty =
     (projectDraft !== null && projectDraft.trim() !== savedProject.trim()) ||
     (inheritDraft !== null && inheritDraft !== savedInherit);
@@ -170,8 +230,10 @@ function PromptsWorkspaceView({ workspace }: { workspace: WorkspaceConfig | null
 
   useSettingsDraftGuard(dirty, () => {
     setGlobalDraft(null);
+    setGlobalSaveError(null);
     setProjectDraft(null);
     setInheritDraft(null);
+    setWorkspaceError(null);
     setPaneDrafts({});
     setPaneErrors({});
   });
@@ -182,20 +244,24 @@ function PromptsWorkspaceView({ workspace }: { workspace: WorkspaceConfig | null
   );
 
   const handleSaveGlobal = async () => {
-    if (savingGlobal || globalLoading || globalError) return;
+    if (savingGlobal || globalStatus !== 'ready' || !isCurrentConnection()) return;
     setSavingGlobal(true);
-    setGlobalError(null);
+    setGlobalSaveError(null);
     try {
       const res = await apiClient.updateCollaborationPreferences({
         collaborationGuidance: globalValue,
       });
+      if (!isCurrentConnection()) return;
       setSavedGlobal(res.preferences.collaborationGuidance);
       setGlobalDraft(null);
       pushToast({ title: t('settings.prompts.globalSavedToast'), tone: 'success' });
     } catch (error) {
-      setGlobalError(error instanceof Error ? error.message : t('settings.saveError'));
+      if (!isCurrentConnection()) return;
+      setGlobalSaveError(
+        error instanceof Error ? error.message : t('settings.prompts.globalSaveFailed'),
+      );
     } finally {
-      setSavingGlobal(false);
+      if (isCurrentConnection()) setSavingGlobal(false);
     }
   };
 
@@ -325,13 +391,22 @@ function PromptsWorkspaceView({ workspace }: { workspace: WorkspaceConfig | null
           <p className="text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
             {t('settings.prompts.globalHint')}
           </p>
-          {globalError && (
+          {globalStatus === 'loading' && (
+            <div
+              data-testid="prompts-global-loading"
+              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 py-2 text-xs text-[var(--text-muted)]"
+            >
+              {t('settings.prompts.globalLoading')}
+            </div>
+          )}
+          {globalStatus === 'error' && (
             <div
               role="alert"
+              data-testid="prompts-global-load-error"
               className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300"
             >
               <span className="min-w-0 [overflow-wrap:anywhere]">
-                {t('settings.prompts.globalLoadError')}: {globalError}
+                {t('settings.prompts.globalLoadError')}: {globalLoadError}
               </span>
               <button
                 type="button"
@@ -343,27 +418,49 @@ function PromptsWorkspaceView({ workspace }: { workspace: WorkspaceConfig | null
               </button>
             </div>
           )}
+          {globalSaveError && (
+            <div
+              role="alert"
+              data-testid="prompts-global-save-error"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300"
+            >
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                {t('settings.prompts.globalSaveError')}: {globalSaveError}
+              </span>
+              <button
+                type="button"
+                data-testid="prompts-global-retry-save"
+                disabled={savingGlobal || globalStatus !== 'ready'}
+                onClick={() => void handleSaveGlobal()}
+                className="cursor-pointer rounded border border-current/30 px-2 py-0.5 text-[0.6875rem] font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {t('settings.prompts.retrySave')}
+              </button>
+            </div>
+          )}
           <textarea
             id="prompts-global-guidance"
             rows={4}
             data-testid="prompts-global-input"
-            disabled={globalLoading || savingGlobal}
+            disabled={globalStatus !== 'ready' || savingGlobal}
             value={globalValue}
             onChange={(e) => {
               setGlobalDraft(e.target.value);
-              setGlobalError(null);
+              setGlobalSaveError(null);
             }}
             placeholder={t('settings.prompts.globalPlaceholder')}
             className={TEXTAREA_CLASS}
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[0.6875rem] text-[var(--text-muted)]">
-              {t('settings.prompts.globalScopeNote')}
+              {globalStatus === 'loading'
+                ? t('settings.prompts.globalLoading')
+                : t('settings.prompts.globalScopeNote')}
             </span>
             <button
               type="button"
               data-testid="prompts-save-global"
-              disabled={globalLoading || savingGlobal || !globalDirty || Boolean(globalError)}
+              disabled={globalStatus !== 'ready' || savingGlobal || !globalDirty}
               onClick={() => void handleSaveGlobal()}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -495,6 +592,15 @@ function PromptsWorkspaceView({ workspace }: { workspace: WorkspaceConfig | null
                 {orderedPanes.map((pane) => {
                   const baseline = paneBaseline(pane);
                   const draft = paneDrafts[pane.id] ?? baseline;
+                  const adapterPreset = getAdapterPreset(pane.adapterId);
+                  const detectedAdapter = adapters.find(
+                    (adapter) => adapter.id === pane.adapterId,
+                  );
+                  const previewCommand =
+                    pane.command?.trim() ||
+                    detectedAdapter?.binaryPath ||
+                    adapterPreset?.command ||
+                    pane.adapterId;
                   const preview = resolvePanePromptPreview({
                     role: pane.role,
                     paneId: pane.id,
@@ -507,7 +613,11 @@ function PromptsWorkspaceView({ workspace }: { workspace: WorkspaceConfig | null
                     projectGuidance: projectValue,
                     inheritGlobalGuidance: inheritValue,
                     adapterId: pane.adapterId,
+                    platform: previewPlatform,
+                    command: previewCommand,
                   });
+                  const carrier = preview.promptCarrier;
+                  const carrierBlocked = Boolean(carrier && !carrier.ok);
                   const paneModified =
                     draft.promptMode !== baseline.promptMode ||
                     draft.systemPrompt.trim() !== baseline.systemPrompt.trim();
@@ -555,6 +665,26 @@ function PromptsWorkspaceView({ workspace }: { workspace: WorkspaceConfig | null
                               : t('settings.prompts.adapterUnsupportedBadge')}
                         </span>
                       </div>
+                      {carrierBlocked && carrier && (
+                        <div
+                          role="alert"
+                          data-testid={`prompts-carrier-warning-${pane.id}`}
+                          className="flex items-start gap-2 border-b border-rose-500/25 bg-rose-500/10 px-4 py-2.5 text-[0.6875rem] leading-relaxed text-rose-700 dark:text-rose-300"
+                        >
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            {t('settings.prompts.carrierLimitWarning', {
+                              used: carrier.used,
+                              limit: carrier.limit,
+                              unit:
+                                carrier.unit === 'chars'
+                                  ? t('settings.prompts.unit.chars')
+                                  : t('settings.prompts.unit.bytes'),
+                              platform: carrier.platform,
+                            })}
+                          </span>
+                        </div>
+                      )}
 
                       <div className="grid gap-4 px-4 py-3.5 @[56rem]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
                         <div className="min-w-0 space-y-2.5">

@@ -391,11 +391,211 @@ export interface PanePromptAdapterSupport {
   reason?: 'shell' | 'unknown_adapter' | 'no_system_prompt_flag' | 'rule_dir';
 }
 
+export const WIN32_CMD_MAX_COMMAND_LINE_CHARS = 8191;
+export const WIN32_CREATE_PROCESS_MAX_COMMAND_LINE_CHARS = 32767;
+/** Linux MAX_ARG_STRLEN (131072) includes the terminating NUL byte. */
+export const LINUX_MAX_ARG_BYTES = 131071;
+/** macOS ARG_MAX (1048576) includes the terminating NUL byte. */
+export const DARWIN_MAX_ARGS_BYTES = 1048575;
+
+export type PanePromptCarrierKind =
+  | 'win32_cmd'
+  | 'win32_create_process'
+  | 'posix_argv'
+  | 'rule_dir';
+
+export interface PanePromptCarrierStatus {
+  ok: boolean;
+  carrier: PanePromptCarrierKind;
+  platform: string;
+  unit: 'chars' | 'bytes';
+  limit: number;
+  used: number;
+  reason?: 'single_argument_too_long' | 'command_line_too_long';
+}
+
 export interface PanePromptPreview {
   effectivePrompt: string;
   segments: PanePromptSegment[];
   promptMode: PanePromptMode;
   adapterSupport: PanePromptAdapterSupport;
+  /** Present when platform/command are supplied and the prompt is passed via argv/cmd.exe. */
+  promptCarrier?: PanePromptCarrierStatus;
+}
+
+export interface AssessSpawnCarrierInput {
+  platform: string;
+  spawnFile: string;
+  /** A string means a pre-built command line (Win32 cmd.exe wrapper); arrays mean exec argv. */
+  spawnArgs: string | readonly string[];
+}
+
+function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+function formatWindowsArgForCommandLine(arg: string): string {
+  if (arg.length === 0) return '""';
+  const firstQuote = arg[0] === '"';
+  const lastQuote = arg[arg.length - 1] === '"';
+  const hasLopsidedEnclosingQuote = firstQuote !== lastQuote;
+  const hasNoEnclosingQuotes = !firstQuote && !lastQuote;
+  const needsQuote =
+    (arg.includes(' ') || arg.includes('\t')) &&
+    arg.length > 1 &&
+    (hasLopsidedEnclosingQuote || hasNoEnclosingQuotes);
+  let result = needsQuote ? '"' : '';
+  let backslashes = 0;
+  for (let i = 0; i < arg.length; i += 1) {
+    const ch = arg[i]!;
+    if (ch === '\\') {
+      backslashes += 1;
+    } else if (ch === '"') {
+      result += '\\'.repeat(backslashes * 2 + 1) + '"';
+      backslashes = 0;
+    } else {
+      result += '\\'.repeat(backslashes) + ch;
+      backslashes = 0;
+    }
+  }
+  if (needsQuote) {
+    result += '\\'.repeat(backslashes * 2) + '"';
+  } else {
+    result += '\\'.repeat(backslashes);
+  }
+  return result;
+}
+
+function quoteForWindowsCmdWrapper(arg: string): string {
+  if (arg.length === 0) return '""';
+  if (!/[\s"&|<>^()%]/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '\\"')}"`;
+}
+
+function buildWindowsExecCommandLine(file: string, args: readonly string[]): string {
+  return [file, ...args].map(formatWindowsArgForCommandLine).join(' ');
+}
+
+/**
+ * Assesses whether final PTY spawn arguments fit the current OS launch carrier:
+ * - Win32 `.cmd`/`.bat` wrappers are passed through `cmd.exe` (8191-char command line);
+ * - Direct Win32 spawn uses CreateProcessW (32767-char command line);
+ * - Linux limits each argv string to 131071 UTF-8 bytes (+ NUL);
+ * - macOS limits total argv bytes to 1048575 (+ NUL).
+ */
+export function assessSpawnCarrier({
+  platform,
+  spawnFile,
+  spawnArgs,
+}: AssessSpawnCarrierInput): PanePromptCarrierStatus {
+  const normalizedPlatform = platform || processPlatformFallback();
+  if (normalizedPlatform === 'win32') {
+    if (typeof spawnArgs === 'string') {
+      const used = `${formatWindowsArgForCommandLine(spawnFile)} ${spawnArgs}`.length;
+      const limit = WIN32_CMD_MAX_COMMAND_LINE_CHARS;
+      return {
+        ok: used <= limit,
+        carrier: 'win32_cmd',
+        platform: 'win32',
+        unit: 'chars',
+        limit,
+        used,
+        ...(used > limit ? { reason: 'command_line_too_long' as const } : {}),
+      };
+    }
+    const used = buildWindowsExecCommandLine(spawnFile, spawnArgs).length;
+    const limit = WIN32_CREATE_PROCESS_MAX_COMMAND_LINE_CHARS;
+    return {
+      ok: used <= limit,
+      carrier: 'win32_create_process',
+      platform: 'win32',
+      unit: 'chars',
+      limit,
+      used,
+      ...(used > limit ? { reason: 'command_line_too_long' as const } : {}),
+    };
+  }
+  const args = typeof spawnArgs === 'string' ? [spawnArgs] : [...spawnArgs];
+  if (normalizedPlatform === 'darwin') {
+    const used = [spawnFile, ...args].reduce(
+      (total, arg) => total + utf8ByteLength(arg) + 1,
+      0,
+    );
+    const limit = DARWIN_MAX_ARGS_BYTES;
+    return {
+      ok: used <= limit,
+      carrier: 'posix_argv',
+      platform: 'darwin',
+      unit: 'bytes',
+      limit,
+      used,
+      ...(used > limit ? { reason: 'command_line_too_long' as const } : {}),
+    };
+  }
+  let maxArgBytes = utf8ByteLength(spawnFile);
+  for (const arg of args) {
+    maxArgBytes = Math.max(maxArgBytes, utf8ByteLength(arg));
+  }
+  return {
+    ok: maxArgBytes <= LINUX_MAX_ARG_BYTES,
+    carrier: 'posix_argv',
+    platform: normalizedPlatform,
+    unit: 'bytes',
+    limit: LINUX_MAX_ARG_BYTES,
+    used: maxArgBytes,
+    ...(maxArgBytes > LINUX_MAX_ARG_BYTES
+      ? { reason: 'single_argument_too_long' as const }
+      : {}),
+  };
+}
+
+function processPlatformFallback(): string {
+  return typeof navigator !== 'undefined' && /Win/i.test(navigator.platform)
+    ? 'win32'
+    : typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform)
+      ? 'darwin'
+      : 'linux';
+}
+
+/**
+ * Estimates the prompt-injection carrier cost for settings preview. PTY startup
+ * performs the same assessment on the complete resolved spawn command line.
+ */
+export function assessPanePromptPreviewCarrier(input: {
+  platform: string;
+  adapterId?: string;
+  command?: string;
+  effectivePrompt: string;
+}): PanePromptCarrierStatus | undefined {
+  const promptText = input.effectivePrompt.trim();
+  if (!input.platform || !input.adapterId || promptText.length === 0) return undefined;
+  const support = resolvePanePromptAdapterSupport(input.adapterId);
+  if (!support.injectionMode || support.injectionMode === 'rule_dir') return undefined;
+  const preset = getAdapterPreset(input.adapterId);
+  const promptArg =
+    support.injectionMode === 'codex_config'
+      ? `${preset?.systemPromptConfigKey || 'developer_instructions'}=${JSON.stringify(promptText)}`
+      : promptText;
+  const injectionArgs =
+    support.injectionMode === 'codex_config'
+      ? ['-c', promptArg]
+      : [preset?.systemPromptFlag ?? '', promptArg].filter((arg) => arg.length > 0);
+  const command = input.command?.trim() || preset?.command || input.adapterId;
+  if (input.platform === 'win32' && /\.(cmd|bat)$/i.test(command)) {
+    const quotedCmd = `"${command}"`;
+    const formattedArgs = injectionArgs.map(quoteForWindowsCmdWrapper).join(' ');
+    const inner = formattedArgs ? `${quotedCmd} ${formattedArgs}` : quotedCmd;
+    return assessSpawnCarrier({
+      platform: 'win32',
+      spawnFile: 'cmd.exe',
+      spawnArgs: `/d /s /c "${inner}"`,
+    });
+  }
+  return assessSpawnCarrier({
+    platform: input.platform,
+    spawnFile: command,
+    spawnArgs: injectionArgs,
+  });
 }
 
 export interface ResolvePanePromptPreviewInput extends ResolveDefaultRoleSystemPromptInput {
@@ -406,6 +606,10 @@ export interface ResolvePanePromptPreviewInput extends ResolveDefaultRoleSystemP
   projectGuidance?: string | null;
   inheritGlobalGuidance?: boolean;
   adapterId?: string;
+  /** Target daemon platform for launch-carrier limit estimation (e.g. 'linux', 'win32'). */
+  platform?: string;
+  /** Effective executable/path used to detect Win32 .cmd/.bat wrappers. */
+  command?: string;
 }
 
 export interface ComposePaneSystemPromptInput extends ResolvePanePromptPreviewInput {}
@@ -490,6 +694,8 @@ export function resolvePanePromptPreview({
   projectGuidance,
   inheritGlobalGuidance = true,
   adapterId,
+  platform,
+  command,
 }: ResolvePanePromptPreviewInput): PanePromptPreview {
   const resolvedMode = resolvePanePromptMode(promptMode, customSystemPrompt);
   const builtinPrompt = resolveDefaultRoleSystemPrompt({ role, paneId, paneName, peerPanes });
@@ -574,11 +780,22 @@ export function resolvePanePromptPreview({
     blocks.push(languageSegment.content);
   }
 
+  const effectivePrompt = blocks.join('\n\n');
+  const promptCarrier =
+    platform && adapterId
+      ? assessPanePromptPreviewCarrier({
+          platform,
+          adapterId,
+          command,
+          effectivePrompt,
+        })
+      : undefined;
   return {
-    effectivePrompt: blocks.join('\n\n'),
+    effectivePrompt,
     segments,
     promptMode: resolvedMode,
     adapterSupport: resolvePanePromptAdapterSupport(adapterId),
+    ...(promptCarrier ? { promptCarrier } : {}),
   };
 }
 

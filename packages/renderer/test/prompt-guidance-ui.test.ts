@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BUILTIN_ROLE_DEFAULT_PROMPTS,
   buildAgentLanguageDirective,
+  type DaemonHealth,
   type PaneConfig,
   type WorkspaceConfig,
 } from '@24hours/shared';
@@ -107,6 +108,38 @@ function makeWorkspace(overrides: Partial<WorkspaceConfig> = {}): WorkspaceConfi
   };
 }
 
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (error: unknown) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeHealth(platform: string): DaemonHealth {
+  return {
+    ok: true,
+    version: '0.1.0',
+    pid: 123,
+    uptimeSeconds: 1,
+    platform,
+    nodeVersion: 'v22.0.0',
+    sqliteDriver: 'node:sqlite',
+    ptyReady: true,
+    workspaceCount: 0,
+    activePaneCount: 0,
+    startedAt: '2026-12-01T00:00:00.000Z',
+  };
+}
+
 async function setControlValue(
   el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
   value: string,
@@ -135,6 +168,11 @@ describe('Prompt settings UI: global/project guidance, role modes & injection pr
   const originalUpdateWorkspace = useAppStore.getState().updateWorkspace;
   const originalUpdatePane = useAppStore.getState().updatePane;
   const originalPushToast = useAppStore.getState().pushToast;
+  const originalDaemonUrl = useAppStore.getState().daemonUrl;
+  const originalAuthToken = useAppStore.getState().authToken;
+  const originalActiveMachineId = useAppStore.getState().activeMachineId;
+  const originalHealth = useAppStore.getState().health;
+  const originalAdapters = useAppStore.getState().adapters;
 
   function query<T extends HTMLElement = HTMLElement>(id: string) {
     return host.querySelector<T>(`[data-testid="${id}"]`);
@@ -163,6 +201,11 @@ describe('Prompt settings UI: global/project guidance, role modes & injection pr
       updateWorkspace: originalUpdateWorkspace,
       updatePane: originalUpdatePane,
       pushToast: originalPushToast,
+      daemonUrl: originalDaemonUrl,
+      authToken: originalAuthToken,
+      activeMachineId: originalActiveMachineId,
+      health: originalHealth,
+      adapters: originalAdapters,
     });
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -308,6 +351,264 @@ describe('Prompt settings UI: global/project guidance, role modes & injection pr
       await Promise.resolve();
     });
     expect(query('prompts-error-pane-dev')?.textContent).toContain('Enter role guidance');
+  });
+
+  it('binds global preferences to the active connection and ignores stale loads and drafts when switching empty-workspace machines', async () => {
+    const getA = deferred<{ preferences: { collaborationGuidance: string } }>();
+    const getB = deferred<{ preferences: { collaborationGuidance: string } }>();
+    const getA2 = deferred<{ preferences: { collaborationGuidance: string } }>();
+    const getMock = vi
+      .spyOn(apiClient, 'getCollaborationPreferences')
+      .mockReturnValueOnce(getA.promise)
+      .mockReturnValueOnce(getB.promise)
+      .mockReturnValueOnce(getA2.promise);
+    const updateGlobal = vi.spyOn(apiClient, 'updateCollaborationPreferences');
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspace: null,
+      workspaces: [],
+      daemonUrl: 'http://machine-a.local:24042',
+      authToken: 'token-a',
+      activeMachineId: 'local',
+      health: null,
+      adapters: [],
+    });
+
+    await act(async () => {
+      root.render(createElement(PromptsSection));
+      await Promise.resolve();
+    });
+
+    // Machine A baseline is still pending: input and save are locked.
+    expect(get<HTMLTextAreaElement>('prompts-global-input').disabled).toBe(true);
+    expect(get<HTMLButtonElement>('prompts-save-global').disabled).toBe(true);
+
+    // Switch to machine B before A resolves; B is also an empty-workspace machine.
+    await act(async () => {
+      useAppStore.setState({
+        daemonUrl: 'http://machine-b.local:24042',
+        authToken: 'token-b',
+        activeMachineId: 'machine-b',
+        activeWorkspace: null,
+        workspaces: [],
+      });
+      await Promise.resolve();
+    });
+    expect(getMock).toHaveBeenCalledTimes(2);
+    expect(get<HTMLTextAreaElement>('prompts-global-input').value).toBe('');
+    expect(get<HTMLTextAreaElement>('prompts-global-input').disabled).toBe(true);
+
+    // Late A response must not leak into B.
+    await act(async () => {
+      getA.resolve({ preferences: { collaborationGuidance: 'MACHINE_A_ONLY' } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(get<HTMLTextAreaElement>('prompts-global-input').value).toBe('');
+    expect(get<HTMLTextAreaElement>('prompts-global-input').disabled).toBe(true);
+
+    await act(async () => {
+      getB.resolve({ preferences: { collaborationGuidance: 'MACHINE_B_BASELINE' } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const input = get<HTMLTextAreaElement>('prompts-global-input');
+    expect(input.disabled).toBe(false);
+    expect(input.value).toBe('MACHINE_B_BASELINE');
+
+    // Edit a draft on B, then switch back to A; B draft must not follow the connection.
+    await setControlValue(input, 'MACHINE_B_DRAFT');
+    await act(async () => {
+      useAppStore.setState({
+        daemonUrl: 'http://machine-a.local:24042',
+        authToken: 'token-a2',
+        activeMachineId: 'local',
+      });
+      await Promise.resolve();
+    });
+    expect(getMock).toHaveBeenCalledTimes(3);
+    expect(get<HTMLTextAreaElement>('prompts-global-input').disabled).toBe(true);
+    expect(get<HTMLTextAreaElement>('prompts-global-input').value).toBe('');
+
+    await act(async () => {
+      getA2.resolve({ preferences: { collaborationGuidance: 'MACHINE_A_BASELINE_2' } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // A's old response/draft never re-appears; B's unsaved draft cannot be saved to A.
+    expect(get<HTMLTextAreaElement>('prompts-global-input').value).toBe(
+      'MACHINE_A_BASELINE_2',
+    );
+    expect(get<HTMLButtonElement>('prompts-save-global').disabled).toBe(true);
+    expect(updateGlobal).not.toHaveBeenCalled();
+  });
+
+  it('blocks blind writes after a load failure and retries loading separately from saving', async () => {
+    const getMock = vi
+      .spyOn(apiClient, 'getCollaborationPreferences')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        preferences: { collaborationGuidance: 'RECOVERED_BASELINE' },
+      });
+    const updateGlobal = vi.spyOn(apiClient, 'updateCollaborationPreferences');
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspace: null,
+      workspaces: [],
+      daemonUrl: 'http://machine-a.local:24042',
+      authToken: '',
+      activeMachineId: 'local',
+      health: null,
+      adapters: [],
+    });
+
+    await act(async () => {
+      root.render(createElement(PromptsSection));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(query('prompts-global-load-error')).toBeTruthy();
+    expect(query('prompts-global-save-error')).toBeNull();
+    expect(query('prompts-global-retry-save')).toBeNull();
+    expect(get<HTMLTextAreaElement>('prompts-global-input').disabled).toBe(true);
+    expect(get<HTMLButtonElement>('prompts-save-global').disabled).toBe(true);
+
+    await act(async () => {
+      get<HTMLButtonElement>('prompts-save-global').click();
+      await Promise.resolve();
+    });
+    expect(updateGlobal).not.toHaveBeenCalled();
+
+    await act(async () => {
+      get<HTMLButtonElement>('prompts-global-retry').click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getMock).toHaveBeenCalledTimes(2);
+    expect(updateGlobal).not.toHaveBeenCalled();
+    expect(query('prompts-global-load-error')).toBeNull();
+    expect(get<HTMLTextAreaElement>('prompts-global-input').disabled).toBe(false);
+    expect(get<HTMLTextAreaElement>('prompts-global-input').value).toBe(
+      'RECOVERED_BASELINE',
+    );
+  });
+
+  it('preserves the draft on save failure and retries saving without reloading the baseline', async () => {
+    const getMock = vi.spyOn(apiClient, 'getCollaborationPreferences').mockResolvedValue({
+      preferences: { collaborationGuidance: 'BASE_GLOBAL' },
+    });
+    const updateGlobal = vi
+      .spyOn(apiClient, 'updateCollaborationPreferences')
+      .mockRejectedValueOnce(new Error('write failed'))
+      .mockImplementation(async (payload) => ({
+        preferences: { collaborationGuidance: payload.collaborationGuidance.trim() },
+      }));
+    const pushToast = vi.fn();
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspace: null,
+      workspaces: [],
+      daemonUrl: 'http://machine-a.local:24042',
+      authToken: '',
+      activeMachineId: 'local',
+      health: null,
+      adapters: [],
+      pushToast,
+    });
+
+    await act(async () => {
+      root.render(createElement(PromptsSection));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const input = get<HTMLTextAreaElement>('prompts-global-input');
+    expect(input.value).toBe('BASE_GLOBAL');
+    await setControlValue(input, 'DRAFT_TO_RETRY');
+    await act(async () => {
+      get<HTMLButtonElement>('prompts-save-global').click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(updateGlobal).toHaveBeenCalledTimes(1);
+    expect(query('prompts-global-save-error')).toBeTruthy();
+    expect(query('prompts-global-load-error')).toBeNull();
+    expect(query('prompts-global-retry')).toBeNull();
+    expect(input.disabled).toBe(false);
+    expect(input.value).toBe('DRAFT_TO_RETRY');
+    expect(get<HTMLButtonElement>('prompts-save-global').disabled).toBe(false);
+    expect(getMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      get<HTMLButtonElement>('prompts-global-retry-save').click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(updateGlobal).toHaveBeenCalledTimes(2);
+    expect(updateGlobal).toHaveBeenLastCalledWith({ collaborationGuidance: 'DRAFT_TO_RETRY' });
+    expect(getMock).toHaveBeenCalledTimes(1);
+    expect(query('prompts-global-save-error')).toBeNull();
+    expect(input.value).toBe('DRAFT_TO_RETRY');
+    expect(pushToast).toHaveBeenCalled();
+  });
+
+  it('warns in configuration preview when composed guidance exceeds the Win32 cmd carrier limit without truncating text', async () => {
+    const longGlobal = 'G'.repeat(4000);
+    const longProject = 'P'.repeat(4000);
+    const baseWorkspace = makeWorkspace({ projectGuidance: longProject });
+    const workspace = makeWorkspace({
+      projectGuidance: longProject,
+      panes: baseWorkspace.panes.map((pane) =>
+        pane.id === 'pane-dev'
+          ? { ...pane, command: 'C:\\Users\\Alice\\AppData\\Roaming\\npm\\claude.cmd' }
+          : pane.id === 'pane-review'
+            ? { ...pane, command: 'C:\\Users\\Alice\\AppData\\Roaming\\npm\\codex.cmd' }
+            : pane,
+      ),
+    });
+    vi.spyOn(apiClient, 'getCollaborationPreferences').mockResolvedValue({
+      preferences: { collaborationGuidance: longGlobal },
+    });
+    useAppStore.setState({
+      locale: 'en',
+      activeWorkspace: workspace,
+      workspaces: [workspace],
+      daemonUrl: 'http://machine-a.local:24042',
+      authToken: '',
+      activeMachineId: 'local',
+      health: makeHealth('win32'),
+      adapters: [],
+    });
+
+    await act(async () => {
+      root.render(createElement(PromptsSection));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    for (const id of ['pane-dev', 'pane-review']) {
+      const warning = query(`prompts-carrier-warning-${id}`);
+      expect(warning).toBeTruthy();
+      expect(warning?.textContent).toContain('8191');
+      expect(warning?.textContent).toContain('characters');
+    }
+    // Full prompt is preserved in preview (no silent truncation).
+    const finalText = get('prompts-preview-final-pane-dev').textContent ?? '';
+    expect(finalText).toContain(longGlobal);
+    expect(finalText).toContain(longProject);
+    expect(finalText.length).toBeGreaterThan(8191);
+    expect(query('prompts-carrier-warning-pane-shell')).toBeNull();
+
+    // Same content is below Linux's per-argument byte limit, so no carrier warning.
+    await act(async () => {
+      useAppStore.setState({ health: makeHealth('linux') });
+      await Promise.resolve();
+    });
+    expect(query('prompts-carrier-warning-pane-dev')).toBeNull();
+    expect(query('prompts-carrier-warning-pane-review')).toBeNull();
   });
 
   it('renders the Prompts tab inside SettingsView and supports zh-CN labels', async () => {

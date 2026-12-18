@@ -139,6 +139,8 @@ export interface DaemonServerOptions {
   loginRateLimitWindowMs?: number;
   /** Optional deterministic wall-clock override for auth sessions, tickets, and rate limits. */
   authNow?: () => number;
+  /** Optional platform override for PTY launch carrier/Win32 wrapper checks (defaults to process.platform). */
+  platform?: NodeJS.Platform;
 }
 
 export interface DaemonServerHandle {
@@ -295,6 +297,7 @@ export async function startDaemonServer(
     dataDir,
     daemonUrl: normalizeInternalDaemonUrl(host, requestedPort),
     authToken,
+    platform: options.platform,
     cliEntryPath: options.cliEntryPath,
     silenceIdleMs: options.silenceIdleMs,
     stallCheckIntervalMs: options.stallCheckIntervalMs,

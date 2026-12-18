@@ -668,8 +668,12 @@ export const SETTINGS_EN = {
     'Optional global collaboration preferences, e.g. “Keep handoffs concise and state exact verification evidence.”',
   'settings.prompts.globalScopeNote':
     'Workspaces can opt out below. This does not change permissions, tools, or task routing.',
+  'settings.prompts.globalLoading': 'Loading global collaboration guidance for this connection…',
   'settings.prompts.globalLoadError': 'Could not load global guidance',
   'settings.prompts.globalLoadFailed': 'Failed to load global guidance.',
+  'settings.prompts.globalSaveError': 'Could not save global guidance',
+  'settings.prompts.globalSaveFailed': 'Failed to save global guidance.',
+  'settings.prompts.retrySave': 'Retry save',
   'settings.prompts.globalSavedToast': 'Global collaboration guidance saved',
   'settings.prompts.retry': 'Retry',
   'settings.prompts.saveGlobal': 'Save Global Guidance',
@@ -746,6 +750,10 @@ export const SETTINGS_EN = {
   'settings.prompts.segment.language': 'Workspace language policy',
   'settings.prompts.segment.deduped': 'Skipped duplicate',
   'settings.prompts.segment.excluded': 'Excluded',
+  'settings.prompts.carrierLimitWarning':
+    'Launch limit exceeded: the composed prompt needs {used} {unit} on {platform}, above the {limit} {unit} limit of this launch carrier. The full prompt text is preserved, but this pane cannot start until the guidance is shortened.',
+  'settings.prompts.unit.chars': 'characters',
+  'settings.prompts.unit.bytes': 'bytes',
 
   // Outbound Webhooks section
   'settings.webhooks.title': 'Outbound Webhooks',

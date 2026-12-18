@@ -886,13 +886,13 @@ export function insertPaneRow(
       : autoApproveSourceOverride ?? (autoApprove ? 'user' : 'default');
   const rawSystemPrompt = req.systemPrompt;
   const hasRawSystemPrompt =
-    rawSystemPrompt !== undefined && rawSystemPrompt.trim().length > 0;
+    typeof rawSystemPrompt === 'string' && rawSystemPrompt.trim().length > 0;
   let promptMode: PanePromptMode = isPanePromptMode(req.promptMode)
     ? req.promptMode
     : hasRawSystemPrompt
       ? 'replace'
       : 'inherit';
-  let systemPrompt = rawSystemPrompt;
+  let systemPrompt = typeof rawSystemPrompt === 'string' ? rawSystemPrompt : undefined;
   if (promptMode === 'inherit') {
     if (req.promptMode === 'inherit') systemPrompt = undefined;
   } else if (!hasRawSystemPrompt) {
