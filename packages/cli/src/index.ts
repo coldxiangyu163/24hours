@@ -164,6 +164,8 @@ export async function runCli(
       authToken,
       paneId: resolvePaneId(env),
       hookToken: resolveHookToken(env),
+      actorSource: env.TWENTYFOUR_ACTOR_SOURCE,
+      patrolId: env.TWENTYFOUR_PATROL_ID,
       fetchImpl: runtime.fetchImpl,
     });
 

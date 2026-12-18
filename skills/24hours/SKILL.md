@@ -76,6 +76,13 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
    24h tasks decide '#N' --scope single --verification required --rationale "..." --sha <headSha>
    24h tasks merge-preview '#N' --json
    ```
+3b. **User feedback on an open task** (never create a new task/version for a single comment): human-authored feedback only (`requirement` is blocking; `suggestion` is non-blocking) is stored on the original task, shown in `tasks show`, task history, task context, and the task drawer. Managed panes must never append feedback or forge human source fields. After implementing a `requirement`, Advisor (verified Advisor credentials) or a human records a resolution conclusion + verifiable evidence bound to the current full candidate SHA:
+   ```bash
+   24h tasks feedback '#N' requirement "Preserve the user's exact wording"
+   24h tasks feedback resolve '#N' <feedbackId> --conclusion "..." --evidence "..." --sha <headSha>
+   ```
+   An open requirement, or a resolution bound to an older SHA, appears as `UNRESOLVED_USER_REQUIREMENT` in `merge-preview` and blocks merge for both fixed and adaptive modes; suggestions never block or auto-escalate. Re-resolution is required after HEAD changes.
+
 4. Synthesize multi-reviewer verdicts (`Review A` + `Review B`) with **active triage & filtering**: verify production reachability for every reported blocker, deduplicate overlapping findings, and **actively downgrade or decline** synthetic edge cases, non-blocking P2/P3 nits, unmerged-draft compatibility asks, or suggestions that bloat complexity. Send Dev only the confirmed real blockers in a single concise rework brief, or overrule non-blocking nits and proceed to merge (an unresolved blocking verdict on the current SHA still blocks an adaptive merge).
 5. Run deterministic verification and execute local SHA-bound merge (when `mergeAuthority` permits `advisor` or `either`):
    ```bash
@@ -126,7 +133,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h handoff <pane> <msg...> [--task '#N'] [--kind <k>] [--attach <path>] [--if-idle] [--force] [--queue]` | Tracked task/pane handoff with review-round enforcement, `waiting_input`/`blocked` guard (`--force` overrides both Draft Shield and blocked guard), & local file path injection. Targeting `advisor` defaults to non-escalating `advisor_report` (no `review_escalated` alert); pass `--kind advisor_escalation` or use `24h escalate` for true escalations. |
 | `24h escalate <reason...> [--task '#N'] [--if-idle] [--force] [--queue]` | Formal escalation (`advisor_escalation` + `review_escalated` alert) to Advisor, or human review fallback if no Advisor pane exists (`--force` overrides Draft Shield & blocked guard) |
 | `24h tasks list [--status <col>] [--all] [--limit <n>] [--compact]` | List 5-state Kanban tasks (`inbox\|active\|review\|ready\|done`; alias `24h task`; `--limit <n>` limits the server query after filtering and adds `total`/`truncated` in JSON; `--compact` omits verbose `description`/`reviewVerdicts`/`lastVerifyResult`/`attachments`) |
-| `24h tasks show <id\|#N>` | Full task detail, attachments, verdicts, handoffs & events |
+| `24h tasks show <id\|#N>` | Full task detail, attachments, user feedback/resolutions, verdicts, handoffs & events |
 | `24h tasks create <title> [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>] [--assign <pane>] [--require-review] [--require-verification]` | Create a task (`--assign` sets `assignedPaneId` by role/name/id for quiet Advisor/Watchdog queueing; repeatable `--attach` attaches real local file/image paths; requirement flags cannot be waived by an adaptive decision) |
 | `24h tasks update <id\|#N> [--title] [--desc] [--priority] [--status] [--conclusion] [--label] [--attach <path>] [--assign <pane>] [--require-review] [--require-verification]` | Update task fields, attachments, assigned pane, or explicit workflow requirements |
 | `24h tasks move <id\|#N> <status>` | Move task to Kanban column |
@@ -137,6 +144,8 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h tasks verify <id\|#N>` | Run checks in the clean task checkout. A pass applies to that commit and ordered check configuration only. |
 | `24h tasks review <id\|#N> <approved\|changes_requested\|escalated> <summary...> [--sha <sha>]` | Record SHA-bound review verdict |
 | `24h tasks decide <id\|#N> --scope direct\|single\|dual --verification required\|not_required --rationale <text> [--sha <sha>] [--adjudication <text>] [--reuse <evidence>]... [--caller <pane>]` | Advisor-only adaptive scope/verification decision bound to the current full candidate SHA and target snapshot; requires verified Advisor pane `X-Pane-Id` + `X-Hook-Token`, fixed modes return 409, constraints cannot be waived, and changes require a fresh decision |
+| `24h tasks feedback <id\|#N> <requirement\|suggestion> <text...> [--kind <k>] [--text <text>]` | Append human-authored feedback in the user's original wording to an open task; managed panes/agents/watchdog/patrol/review sources are rejected (403) |
+| `24h tasks feedback resolve <id\|#N> <feedbackId> --conclusion <text> --evidence <text> [--sha <sha>]` | Record a human or verified Advisor resolution receipt bound to the current full candidate SHA; unresolved requirements block merge, suggestions do not |
 | Review receipts | Local abbreviated SHAs must resolve uniquely. Use a full SHA for handoff. Retry identical feedback to redeliver a failed notice without advancing the round. Check whether escalation requires human review or an Advisor notification is pending, failed, or delivered. |
 | `24h tasks merge-preview <id\|#N>` | Inspect branch, HEAD SHA, conflicts, `mergeAuthority`, adaptive decision/waiver/blockers & recommended commit message |
 | `24h tasks merge <id\|#N> --sha <sha> [--strategy merge\|squash\|ff-only] [--cleanup] [--message <msg>]` | Fetch a fresh preview and bind the local merge to its target branch and full target SHA as well as the supplied source SHA. Re-preview if the target moves (defaults to recommended technical commit message; `--message` overrides for non-`ff-only`) |

@@ -1,4 +1,5 @@
 import { PROTECTED_TASK_METADATA_KEYS } from './taskDecision.js';
+import type { AddUserFeedbackRequest, ResolveUserFeedbackRequest } from './userFeedback.js';
 import {
   ALERT_KINDS,
   ALERT_SEVERITIES,
@@ -2609,4 +2610,110 @@ export function parseWsServerEvent(raw: string): ValidationResult<WsServerEvent>
       errors: [`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`],
     };
   }
+}
+
+
+const FEEDBACK_SPOOF_FIELDS = [
+  'callerPaneId',
+  'paneId',
+  'fromPaneId',
+  'reviewerPaneId',
+  'reviewer',
+  'paneRole',
+  'agentRole',
+] as const;
+
+const FEEDBACK_SOURCE_FIELDS = ['source', 'origin', 'actor', 'author', 'createdBy'] as const;
+
+function isHumanSourceValue(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  return typeof value === 'string' && ['human', 'user'].includes(value.trim().toLowerCase());
+}
+
+export function validateAddUserFeedbackRequest(
+  input: unknown,
+): { ok: true; data: AddUserFeedbackRequest } | { ok: false; errors: string[] } {
+  if (!isRecord(input)) return { ok: false, errors: ['Request body must be a JSON object.'] };
+  const errors: string[] = [];
+  const rawText = input.text ?? input.originalText ?? input.content;
+  if (typeof rawText !== 'string' || rawText.trim().length === 0) {
+    errors.push('text must be a non-empty string.');
+  } else if (rawText.length > 20000) {
+    errors.push('text must be at most 20000 characters.');
+  }
+  if (input.kind !== 'requirement' && input.kind !== 'suggestion') {
+    errors.push('kind must be "requirement" or "suggestion".');
+  }
+  for (const field of FEEDBACK_SPOOF_FIELDS) {
+    if (input[field] !== undefined && input[field] !== null && input[field] !== '') {
+      errors.push(`${field} is not allowed for human user feedback.`);
+    }
+  }
+  for (const field of FEEDBACK_SOURCE_FIELDS) {
+    if (!isHumanSourceValue(input[field])) {
+      errors.push(`${field} must be human when provided.`);
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    data: {
+      text: rawText as string,
+      kind: input.kind as AddUserFeedbackRequest['kind'],
+    },
+  };
+}
+
+export function validateResolveUserFeedbackRequest(
+  input: unknown,
+): { ok: true; data: ResolveUserFeedbackRequest } | { ok: false; errors: string[] } {
+  if (!isRecord(input)) return { ok: false, errors: ['Request body must be a JSON object.'] };
+  const errors: string[] = [];
+  const conclusion = typeof input.conclusion === 'string' ? input.conclusion.trim() : '';
+  if (!conclusion) errors.push('conclusion must be a non-empty string.');
+  else if (conclusion.length > 10000) errors.push('conclusion must be at most 10000 characters.');
+  let evidence = '';
+  if (typeof input.evidence === 'string') {
+    evidence = input.evidence.trim();
+  } else if (
+    Array.isArray(input.evidence) &&
+    input.evidence.length > 0 &&
+    input.evidence.every((item) => typeof item === 'string' && item.trim().length > 0)
+  ) {
+    evidence = input.evidence.map((item) => (item as string).trim()).join('\n');
+  }
+  if (!evidence) errors.push('evidence must be a non-empty string or non-empty string array.');
+  else if (evidence.length > 20000) errors.push('evidence must be at most 20000 characters.');
+  if (input.headSha !== undefined) {
+    if (typeof input.headSha !== 'string' || !/^[0-9a-fA-F]{7,40}$/.test(input.headSha.trim())) {
+      errors.push('headSha must be a 7-40 character hex Git SHA.');
+    }
+  }
+  if (input.callerPaneId !== undefined && input.callerPaneId !== null && input.callerPaneId !== '') {
+    if (typeof input.callerPaneId !== 'string') errors.push('callerPaneId must be a string.');
+  }
+  for (const field of ['paneId', 'fromPaneId', 'reviewerPaneId', 'paneRole', 'agentRole'] as const) {
+    if (input[field] !== undefined && input[field] !== null && input[field] !== '') {
+      errors.push(`${field} is not allowed for feedback resolution.`);
+    }
+  }
+  for (const field of FEEDBACK_SOURCE_FIELDS) {
+    if (!isHumanSourceValue(input[field])) {
+      errors.push(`${field} must be human when provided.`);
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    data: {
+      conclusion,
+      evidence,
+      ...(typeof input.headSha === 'string' && input.headSha.trim()
+        ? { headSha: input.headSha.trim() }
+        : {}),
+      ...(typeof input.callerPaneId === 'string' && input.callerPaneId.trim()
+        ? { callerPaneId: input.callerPaneId.trim() }
+        : {}),
+    },
+  };
 }

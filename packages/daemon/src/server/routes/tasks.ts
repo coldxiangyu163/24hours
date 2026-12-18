@@ -2,15 +2,18 @@ import {
   DEFAULT_MERGE_AUTHORITY,
   PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
   PROTECTED_TASK_METADATA_KEYS,
+  normalizeFullGitSha,
   getTaskExternalPr,
   getTaskWorkflowRequirements,
   isTaskStatus,
   validateCreateHandoffRequest,
+  validateAddUserFeedbackRequest,
   validateCreateTaskRequest,
   validateExportPrRequest,
   validateExternalPrActionRequest,
   validateMergeRequest,
   validateRecordDecisionRequest,
+  validateResolveUserFeedbackRequest,
   validateRecordReviewRequest,
   validateTransferTaskRequest,
   validateScheduleExternalPrReviewRequest,
@@ -44,6 +47,58 @@ function stableJsonValue(value: unknown): string {
       .join(',')}}`;
   }
   return JSON.stringify(value);
+}
+
+function requestHeaderValue(req: { headers: Record<string, string | string[] | undefined> }, name: string): string {
+  const raw = req.headers[name.toLowerCase()];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function hasRequestHeader(
+  req: { headers: Record<string, string | string[] | undefined> },
+  name: string,
+): boolean {
+  const lower = name.toLowerCase();
+  return Object.keys(req.headers).some((key) => key.toLowerCase() === lower);
+}
+
+function hasPaneCredentialHeader(req: { headers: Record<string, string | string[] | undefined> }): boolean {
+  // Presence matters, including empty headers: managed pane/CLI requests must never be mistaken for human input.
+  return hasRequestHeader(req, 'x-pane-id') || hasRequestHeader(req, 'x-hook-token');
+}
+
+function hasPatrolSourceHeader(req: { headers: Record<string, string | string[] | undefined> }): boolean {
+  if (hasRequestHeader(req, 'x-patrol-id')) return true;
+  if (!hasRequestHeader(req, 'x-24h-source')) return false;
+  const source = requestHeaderValue(req, 'x-24h-source').toLowerCase();
+  return source !== 'human' && source !== 'user';
+}
+
+function hasHumanOnlyFeedbackSpoof(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const record = raw as Record<string, unknown>;
+  for (const field of [
+    'callerPaneId',
+    'paneId',
+    'fromPaneId',
+    'reviewerPaneId',
+    'reviewer',
+    'paneRole',
+    'agentRole',
+  ]) {
+    const value = record[field];
+    if (typeof value === 'string' && value.trim()) return true;
+    if (value !== undefined && value !== null && value !== '') return true;
+  }
+  for (const field of ['source', 'origin', 'actor', 'author', 'createdBy']) {
+    const value = record[field];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== 'string' || !['human', 'user'].includes(value.trim().toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function handleWorkspaceTasksRoutes(
@@ -178,11 +233,21 @@ export async function handleWorkspaceTasksRoutes(
 
   if (parts.length === 5) {
     if (method === 'GET') {
+      const detailTask = { ...task };
+      if (!externalPr) {
+        try {
+          const heads = await ctx.gitManager.resolveTaskDecisionHeads(workspace, detailTask);
+          const headSha = normalizeFullGitSha(heads.headSha);
+          if (headSha) detailTask.currentHeadSha = headSha;
+        } catch {
+          // Keep detail readable even if Git state is temporarily unavailable.
+        }
+      }
       sendJson(
         res,
         200,
         {
-          task,
+          task: detailTask,
           events: ctx.store.listTaskEvents(taskId),
           handoffs: ctx.store.listHandoffs(workspaceId, { taskId }),
           pendingMerge: ctx.store.pendingMerges(workspaceId, taskId)[0],
@@ -668,7 +733,7 @@ export async function handleWorkspaceTasksRoutes(
           return true;
         }
 
-        const result = await ctx.orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
+        const result = await ctx.orchestrator.runTaskExclusive(workspaceId, taskId, (currentTask) =>
           ctx.gitManager.mergeTask(workspace, currentTask, validated.data, {
             actor: 'advisor',
             actorPaneId: callerPane.id,
@@ -703,12 +768,109 @@ export async function handleWorkspaceTasksRoutes(
         return true;
       }
 
-      const result = await ctx.orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
+      const result = await ctx.orchestrator.runTaskExclusive(workspaceId, taskId, (currentTask) =>
         ctx.gitManager.mergeTask(workspace, currentTask, validated.data, { actor: 'human' }),
       );
       sendJson(res, 200, result, corsHeaders);
       return true;
     }
+  }
+
+  if (parts[5] === 'feedback' && parts.length === 6 && method === 'POST') {
+    const raw = await readJsonBody(req);
+    if (hasPaneCredentialHeader(req) || hasPatrolSourceHeader(req) || hasHumanOnlyFeedbackSpoof(raw)) {
+      sendError(
+        res,
+        403,
+        'USER_FEEDBACK_HUMAN_ONLY',
+        'User feedback may only be authored by a human; managed panes, agents, watchdog/patrol, and review suggestions are not allowed to impersonate user requirements.',
+        undefined,
+        corsHeaders,
+      );
+      return true;
+    }
+    const validated = validateAddUserFeedbackRequest(raw);
+    if (!validated.ok) {
+      sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors, corsHeaders);
+      return true;
+    }
+    const result = await ctx.orchestrator.addUserFeedback(workspaceId, taskId, validated.data);
+    ctx.wsHub.broadcastBoardUpdated(workspaceId, 'task_updated', result.task);
+    sendJson(res, 200, result, corsHeaders);
+    return true;
+  }
+
+  if (parts[5] === 'feedback' && parts.length === 8 && parts[7] === 'resolve' && method === 'POST') {
+    const feedbackId = parts[6] ?? '';
+    const raw = await readJsonBody(req);
+    if (hasPatrolSourceHeader(req)) {
+      sendError(
+        res,
+        403,
+        'FEEDBACK_RESOLUTION_FORBIDDEN',
+        'Patrol/watchdog command probes cannot record human or Advisor feedback resolutions.',
+        undefined,
+        corsHeaders,
+      );
+      return true;
+    }
+    const headerPaneId = requestHeaderValue(req, 'x-pane-id');
+    const headerHookToken = requestHeaderValue(req, 'x-hook-token');
+    let actor: { type: 'human' | 'advisor'; paneId?: string; paneName?: string };
+    if (hasPaneCredentialHeader(req)) {
+      if (hasHumanOnlyFeedbackSpoof({ ...((raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {}), callerPaneId: undefined })) {
+        sendError(res, 403, 'FEEDBACK_RESOLUTION_FORBIDDEN', 'Spoofed non-human source fields are not allowed.', undefined, corsHeaders);
+        return true;
+      }
+      const validated = validateResolveUserFeedbackRequest(raw);
+      if (!validated.ok) {
+        sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors, corsHeaders);
+        return true;
+      }
+      const bodyCallerPaneId = validated.data.callerPaneId?.trim() || '';
+      if (bodyCallerPaneId && headerPaneId && bodyCallerPaneId !== headerPaneId) {
+        sendError(res, 403, 'FEEDBACK_RESOLUTION_FORBIDDEN', 'Conflicting X-Pane-Id header and callerPaneId body field.', undefined, corsHeaders);
+        return true;
+      }
+      if (!headerPaneId || !headerHookToken) {
+        sendError(res, 403, 'FEEDBACK_RESOLUTION_FORBIDDEN', 'Advisor feedback resolution requires valid X-Pane-Id and X-Hook-Token credentials.', undefined, corsHeaders);
+        return true;
+      }
+      const callerPane = ctx.store.getPaneInWorkspace(workspaceId, headerPaneId);
+      if (!callerPane || callerPane.role !== 'advisor' || !ctx.ptyManager.verifyHookToken(workspaceId, callerPane.id, headerHookToken)) {
+        sendError(res, 403, 'FEEDBACK_RESOLUTION_FORBIDDEN', 'Only a verified same-workspace Advisor pane or human may resolve user feedback.', undefined, corsHeaders);
+        return true;
+      }
+      actor = { type: 'advisor', paneId: callerPane.id, paneName: callerPane.name };
+      const result = await ctx.orchestrator.resolveUserFeedback(workspaceId, taskId, feedbackId, validated.data, actor);
+      ctx.wsHub.broadcastBoardUpdated(workspaceId, 'task_updated', result.task);
+      sendJson(res, 200, result, corsHeaders);
+      return true;
+    }
+    const rawRecord = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    if (typeof rawRecord.callerPaneId === 'string' && rawRecord.callerPaneId.trim()) {
+      sendError(res, 403, 'FEEDBACK_RESOLUTION_FORBIDDEN', 'callerPaneId requires valid Advisor pane credentials.', undefined, corsHeaders);
+      return true;
+    }
+    if (hasHumanOnlyFeedbackSpoof(rawRecord)) {
+      sendError(res, 403, 'FEEDBACK_RESOLUTION_FORBIDDEN', 'Spoofed non-human source fields are not allowed.', undefined, corsHeaders);
+      return true;
+    }
+    const validated = validateResolveUserFeedbackRequest(raw);
+    if (!validated.ok) {
+      sendError(res, 400, 'VALIDATION_ERROR', validated.errors.join('; '), validated.errors, corsHeaders);
+      return true;
+    }
+    const result = await ctx.orchestrator.resolveUserFeedback(
+      workspaceId,
+      taskId,
+      feedbackId,
+      validated.data,
+      { type: 'human' },
+    );
+    ctx.wsHub.broadcastBoardUpdated(workspaceId, 'task_updated', result.task);
+    sendJson(res, 200, result, corsHeaders);
+    return true;
   }
 
   return false;

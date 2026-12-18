@@ -107,6 +107,8 @@ export interface DaemonClientConfig {
   authToken?: string;
   paneId?: string;
   hookToken?: string;
+  actorSource?: string;
+  patrolId?: string;
   fetchImpl?: FetchLike;
 }
 
@@ -159,6 +161,8 @@ export class DaemonClient {
   readonly authToken?: string;
   readonly paneId?: string;
   readonly hookToken?: string;
+  readonly actorSource?: string;
+  readonly patrolId?: string;
   private readonly fetchImpl: FetchLike;
 
   constructor(config: DaemonClientConfig) {
@@ -166,6 +170,14 @@ export class DaemonClient {
     this.authToken = config.authToken;
     this.paneId = config.paneId?.trim() || undefined;
     this.hookToken = config.hookToken?.trim() || undefined;
+    this.actorSource =
+      config.actorSource?.trim() ||
+      process.env.TWENTYFOUR_ACTOR_SOURCE?.trim() ||
+      undefined;
+    this.patrolId =
+      config.patrolId?.trim() ||
+      process.env.TWENTYFOUR_PATROL_ID?.trim() ||
+      undefined;
     this.fetchImpl = config.fetchImpl ?? globalThis.fetch;
   }
 
@@ -190,6 +202,13 @@ export class DaemonClient {
     }
     if (this.hookToken) {
       headers['X-Hook-Token'] = this.hookToken;
+    }
+    if (this.actorSource) {
+      headers['X-24h-Source'] = this.actorSource;
+    }
+    if (this.patrolId) {
+      headers['X-Patrol-Id'] = this.patrolId;
+      if (!this.actorSource) headers['X-24h-Source'] = 'patrol';
     }
 
     let response: Response;

@@ -28,6 +28,10 @@ import {
   DEFAULT_MERGE_AUTHORITY,
   buildRecommendedMergeCommitMessage,
   getTaskExternalPr,
+  getTaskUserFeedback,
+  evaluateUserFeedbackGate,
+  isUserFeedbackResolutionCoveringHead,
+  UNRESOLVED_USER_REQUIREMENT_CODE,
   isSafeHttpUrl,
   normalizeCustomMergeCommitMessage,
   type MergeAuthority,
@@ -580,6 +584,18 @@ function LocalMergeGateCard({
     }
   }, [workspaceId, task.id, shouldLoadPreview, isAlreadyMerged, resetDiffState, onPreviewSummary, t]);
 
+  const feedbackSyncKey = getTaskUserFeedback(task)
+    .map((entry) => [
+      entry.id,
+      entry.kind,
+      entry.status,
+      entry.resolution?.headSha ?? '',
+      entry.resolution?.resolvedAt ?? '',
+      entry.resolution?.conclusion ?? '',
+      entry.resolution?.evidence ?? '',
+    ].join(':'))
+    .join('|');
+
   useEffect(() => {
     void loadPreview();
   }, [
@@ -590,7 +606,21 @@ function LocalMergeGateCard({
     task.branchName,
     task.worktreePath,
     task.mergedSha,
+    feedbackSyncKey,
   ]);
+
+  useEffect(() => {
+    if (!preview?.headSha) return;
+    useAppStore.setState((state) => {
+      const existing = state.tasks.find((item) => item.id === task.id);
+      if (!existing || existing.currentHeadSha === preview.headSha) return {};
+      return {
+        tasks: state.tasks.map((item) =>
+          item.id === task.id ? { ...item, currentHeadSha: preview.headSha } : item,
+        ),
+      };
+    });
+  }, [preview?.headSha, task.id]);
 
   const previewHead = preview?.headSha;
   const previewTarget = preview?.targetSha;
@@ -988,6 +1018,16 @@ function LocalMergeGateCard({
     : !preview;
   const adaptivePreview = Boolean(preview && preview.reviewMode === 'adaptive');
   const adaptiveBlockerCodes = new Set((preview?.mergeBlockers ?? []).map((blocker) => blocker.code));
+  const feedbackEntries = getTaskUserFeedback(task);
+  const knownFeedbackHead = preview?.headSha ?? task.currentHeadSha;
+  const previewFeedbackBlockers = (preview?.mergeBlockers ?? []).filter(
+    (blocker) => blocker.code === UNRESOLVED_USER_REQUIREMENT_CODE,
+  );
+  const liveFeedbackBlockers = evaluateUserFeedbackGate(task, knownFeedbackHead);
+  const feedbackBlockers = knownFeedbackHead ? liveFeedbackBlockers : previewFeedbackBlockers;
+  const feedbackBlocked = knownFeedbackHead
+    ? liveFeedbackBlockers.length > 0
+    : previewFeedbackBlockers.length > 0;
   const adaptiveVerificationBlocked =
     adaptivePreview && (preview?.mergeBlockers ?? []).some((blocker) => blocker.code.startsWith('VERIFICATION_'));
   const adaptiveReviewBlocked =
@@ -1058,7 +1098,12 @@ function LocalMergeGateCard({
       : adaptiveDecisionState === 'waived'
         ? 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300'
         : 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300';
-  const adaptiveBlocked = Boolean(adaptivePreview && (preview?.mergeBlockers?.length ?? 0) > 0);
+  const adaptiveBlocked = Boolean(
+    adaptivePreview &&
+    (preview?.mergeBlockers ?? []).some(
+      (blocker) => blocker.code !== UNRESOLVED_USER_REQUIREMENT_CODE,
+    ),
+  );
   const needsVerificationOverride = preview && !pendingFinalization && preview.reviewMode !== 'adaptive'
     ? !preview.verificationOptional && !preview.shaMatchesVerification
     : false;
@@ -1066,6 +1111,7 @@ function LocalMergeGateCard({
     ? !advisorOnlyAuthority &&
       !hasHardMergeBlocker &&
       !adaptiveBlocked &&
+      !feedbackBlocked &&
       (preview.canMerge
         ? !needsVerificationOverride || allowUnverified
         : needsVerificationOverride && allowUnverified)
@@ -1090,6 +1136,9 @@ function LocalMergeGateCard({
         return t('board.merge.blocker.mainDirty');
       }
       if (strategy === 'ff-only' && !preview.canFastForward) return t('board.merge.blocker.fastForward');
+      if (feedbackBlocked) {
+        return feedbackBlockers[0]?.message || t('board.merge.feedback.blocked');
+      }
       if (adaptiveBlocked) {
         return preview.mergeBlockers?.[0]?.message || t('board.merge.blocker.generic');
       }
@@ -1525,6 +1574,8 @@ function LocalMergeGateCard({
             {(preview.conflictCheckIndeterminate ||
               preview.warnings.length > 0 ||
               preview.conflictFiles.length > 0 ||
+              feedbackBlocked ||
+              feedbackEntries.length > 0 ||
               (!task.mergedSha && advisorOnlyAuthority)) && (
               <div className="space-y-2 border-b border-[var(--border-subtle)] px-3 py-2.5 @[34rem]:px-5 @[34rem]:py-3">
                 {preview.conflictCheckIndeterminate && (
@@ -1541,6 +1592,74 @@ function LocalMergeGateCard({
                         {preview.conflictCheckError || t('board.merge.indeterminate.fallback')}
                       </p>
                     </div>
+                  </div>
+                )}
+
+                {(feedbackEntries.length > 0 || feedbackBlocked) && (
+                  <div
+                    data-testid="merge-feedback-gate"
+                    className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 px-3 py-2 text-[0.71875rem] text-[var(--text-secondary)]"
+                  >
+                    <div className="font-semibold text-[var(--text-primary)]">
+                      {t('board.merge.feedback.title')}
+                    </div>
+                    {feedbackBlocked && (
+                      <div className="text-amber-700 dark:text-amber-300">
+                        {feedbackBlockers.map((blocker, idx) => (
+                          <div key={`${blocker.code}-${idx}`}>{blocker.message}</div>
+                        ))}
+                      </div>
+                    )}
+                    {feedbackEntries.map((entry) => {
+                      const uncovered =
+                        entry.kind === 'requirement' &&
+                        entry.status === 'resolved' &&
+                        !isUserFeedbackResolutionCoveringHead(entry, preview?.headSha);
+                      const blocking =
+                        entry.kind === 'requirement' &&
+                        (entry.status !== 'resolved' || uncovered);
+                      return (
+                        <div
+                          key={entry.id}
+                          data-testid={`merge-feedback-item-${entry.id}`}
+                          data-feedback-kind={entry.kind}
+                          data-feedback-status={entry.status}
+                          className="space-y-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)]/60 px-2 py-1.5"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 font-medium ${
+                                entry.kind === 'requirement'
+                                  ? 'bg-amber-500/[0.12] text-amber-800 dark:text-amber-300'
+                                  : 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300'
+                              }`}
+                            >
+                              {t(
+                                entry.kind === 'requirement'
+                                  ? 'board.feedback.kind.requirement'
+                                  : 'board.feedback.kind.suggestion',
+                              )}
+                            </span>
+                            <span>{t(entry.status === 'resolved' ? 'board.feedback.status.resolved' : 'board.feedback.status.open')}</span>
+                            {blocking && (
+                              <span className="rounded-full bg-rose-500/[0.10] px-1.5 py-0.5 font-medium text-rose-700 dark:text-rose-300">
+                                {t(uncovered ? 'board.feedback.uncoveredSha' : 'board.feedback.openBlocking')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="whitespace-pre-wrap break-words text-[var(--text-primary)]">
+                            {entry.text}
+                          </div>
+                          {entry.resolution && (
+                            <div className="space-y-0.5 text-[var(--text-muted)]">
+                              <div>{t('board.feedback.conclusionLabel')}: {entry.resolution.conclusion}</div>
+                              <div>{t('board.feedback.evidenceLabel')}: {entry.resolution.evidence}</div>
+                              <div>{t('board.feedback.boundSha')}: {entry.resolution.headSha.slice(0, 8)}</div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 

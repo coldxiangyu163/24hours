@@ -12,6 +12,8 @@ import {
   type AuthWsTicketResponse,
   type CliInstallStatusResponse,
   type CollaborationPreferencesResponse,
+  type AddUserFeedbackRequest,
+  type AddUserFeedbackResponse,
   type CreateHandoffRequest,
   type CreateHandoffResponse,
   type CreatePaneRequest,
@@ -50,6 +52,8 @@ import {
   type PatrolRunResponse,
   type PrPreviewResponse,
   type RecordReviewRequest,
+  type ResolveUserFeedbackRequest,
+  type ResolveUserFeedbackResponse,
   type RecordReviewResponse,
   type ResolveCommandsRequest,
   type ResolveCommandsResponse,
@@ -677,6 +681,32 @@ export class DaemonApiClient {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  }
+
+  addUserFeedback(
+    workspaceId: string,
+    taskId: string,
+    payload: AddUserFeedbackRequest,
+  ): Promise<AddUserFeedbackResponse> {
+    return this.request<AddUserFeedbackResponse>(API_ROUTES.taskFeedback(workspaceId, taskId), {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  resolveUserFeedback(
+    workspaceId: string,
+    taskId: string,
+    feedbackId: string,
+    payload: ResolveUserFeedbackRequest,
+  ): Promise<ResolveUserFeedbackResponse> {
+    return this.request<ResolveUserFeedbackResponse>(
+      API_ROUTES.taskFeedbackResolve(workspaceId, taskId, feedbackId),
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    );
   }
 
   getMergePreview(workspaceId: string, taskId: string): Promise<MergePreviewResponse> {

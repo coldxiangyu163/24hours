@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import {
   DEFAULT_DRAFT_WAIT_MS,
@@ -10,6 +10,9 @@ import {
   EXTERNAL_PR_READ_ONLY_GUIDANCE,
   getTaskExternalPr,
   getTaskReviewDecision,
+  getTaskUserFeedback,
+  evaluateUserFeedbackGate,
+  USER_FEEDBACK_METADATA_KEY,
   getTaskWorkflowRequirements,
   hasNewExternalPrHead,
   isDraftShieldActive,
@@ -19,6 +22,8 @@ import {
   normalizeFullGitSha,
   resolveEffectiveReviewMode,
   shouldEscalateReview,
+  type AddUserFeedbackRequest,
+  type AddUserFeedbackResponse,
   type AgentLanguage,
   type Alert,
   type CreateHandoffRequest,
@@ -34,6 +39,10 @@ import {
   type RecordDecisionResponse,
   type RecordReviewRequest,
   type RecordReviewResponse,
+  type ResolveUserFeedbackRequest,
+  type ResolveUserFeedbackResponse,
+  type UserFeedbackEntry,
+  type UserFeedbackResolution,
   type ReviewVerdict,
   type ReviewMode,
   type ScheduleExternalPrReviewResponse,
@@ -187,6 +196,25 @@ function mergeUniqueAttachments(
   return merged;
 }
 
+const USER_FEEDBACK_CONTEXT_MARKER = '[User feedback]';
+
+function formatTaskFeedbackContext(task: Task): string {
+  const entries = getTaskUserFeedback(task);
+  if (entries.length === 0) return '';
+  const lines = [USER_FEEDBACK_CONTEXT_MARKER];
+  for (const entry of entries) {
+    lines.push(
+      `- [${entry.kind}/${entry.status}] ${entry.id} @ ${entry.createdAt}: ${JSON.stringify(entry.text)}`,
+    );
+    if (entry.resolution) {
+      lines.push(
+        `  Resolved @ ${entry.resolution.headSha.slice(0, 8)} by ${entry.resolution.resolvedBy.type}${entry.resolution.resolvedBy.paneName ? ` (${entry.resolution.resolvedBy.paneName})` : ''}: ${entry.resolution.conclusion} | evidence: ${entry.resolution.evidence}`,
+      );
+    }
+  }
+  return lines.join('\n');
+}
+
 function attachTaskContext(
   text: string,
   task: Task,
@@ -202,8 +230,12 @@ function attachTaskContext(
     : text.trim().length > 0
       ? `${header}\n${text}`
       : header;
+  const feedbackBlock = formatTaskFeedbackContext(task);
+  const withFeedback = feedbackBlock && !withHeader.includes(USER_FEEDBACK_CONTEXT_MARKER)
+    ? `${withHeader}\n${feedbackBlock}`
+    : withHeader;
   const mergedAttachments = mergeUniqueAttachments(task.attachments, options?.extraAttachments);
-  return appendMissingAttachments(withHeader, mergedAttachments);
+  return appendMissingAttachments(withFeedback, mergedAttachments);
 }
 
 export class Orchestrator {
@@ -561,6 +593,11 @@ export class Orchestrator {
   async runTaskOperation<T>(workspaceId: string, taskRef: string, run: (task: Task) => Promise<T>): Promise<T> {
     const { id } = this.requireTask(workspaceId, taskRef);
     return this.withTaskOperation(id, () => run(this.requireTask(workspaceId, id)));
+  }
+
+  async runTaskExclusive<T>(workspaceId: string, taskRef: string, run: (task: Task) => Promise<T>): Promise<T> {
+    const { id } = this.requireTask(workspaceId, taskRef);
+    return this.withTaskReviewLock(id, () => this.runTaskOperation(workspaceId, id, run));
   }
 
   private assertTaskIdle(taskId: string): void {
@@ -931,13 +968,13 @@ export class Orchestrator {
     }
     const mode = resolveEffectiveReviewMode(workspace.reviewMode, task);
     const reviewers = workspace.panes.filter((p) => p.role === 'review');
+    const head = await this.resolveReviewHead(task, workspace.repoPath);
+    // Votes, round or merge status may have changed during the Git lookup.
+    task = this.requireTask(workspace.id, taskId);
+    if (isClosedTask(task)) return task;
     let approved = mode === 'single' || reviewers.length < 2;
-    let approvalBinding: Pick<Task, 'reviewRound' | 'reviewedSha'> | undefined;
+    let approvalBinding: Partial<Pick<Task, 'reviewRound' | 'reviewedSha'>> | undefined;
     if (!approved) {
-      const head = await this.resolveReviewHead(task, workspace.repoPath);
-      // Votes, round or merge status may have changed during the Git lookup.
-      task = this.requireTask(workspace.id, taskId);
-      if (isClosedTask(task)) return task;
       const requestRound = this.store.getLatestReviewRequestRound(taskId);
       const verdicts = this.reviewVerdicts(task);
       const round = verdicts.reduce(
@@ -970,6 +1007,13 @@ export class Orchestrator {
         }
       } else {
         approved = reviewers.every(hasApproved);
+      }
+    }
+    if (approved && evaluateUserFeedbackGate(task, head.sha).length > 0) {
+      const reviewedSha = head.sha ?? task.reviewedSha;
+      approved = false;
+      if (reviewedSha && task.reviewedSha !== reviewedSha) {
+        approvalBinding = { ...(approvalBinding ?? {}), reviewedSha };
       }
     }
     const status = approved ? 'ready' : 'review';
@@ -1567,6 +1611,108 @@ export class Orchestrator {
     return { eligible: gate.blockers.length === 0, headSha, targetBranch, targetSha };
   }
 
+  private async withCurrentHeadSha(workspace: WorkspaceConfig, task: Task): Promise<Task> {
+    const copy = { ...task };
+    if (isExternalPrTask(copy)) return copy;
+    try {
+      const heads = await this.gitManager.resolveTaskDecisionHeads(workspace, copy);
+      let headSha = normalizeFullGitSha(heads.headSha);
+      if (!headSha) {
+        const resolved = await this.resolveReviewHead(copy, workspace.repoPath);
+        headSha = normalizeFullGitSha(resolved.sha);
+      }
+      if (headSha) copy.currentHeadSha = headSha;
+    } catch {
+      // Preserve the task even if the worktree temporarily cannot be read.
+    }
+    return copy;
+  }
+
+  private async restoreReadyAfterFeedbackResolution(
+    workspaceId: string,
+    task: Task,
+    currentHead: string,
+    actor: string,
+  ): Promise<Task> {
+    let latest = this.store.getTask(task.id) ?? task;
+    if (isClosedTask(latest)) return latest;
+    const currentWs = this.store.getWorkspace(workspaceId);
+    if (!currentWs) return latest;
+    if (evaluateUserFeedbackGate(latest, currentHead).length > 0) return latest;
+    const escalationFlagsPresent = Boolean(
+      latest.metadata?.escalatedToAdvisor ||
+      latest.metadata?.needsHumanReview ||
+      latest.metadata?.reviewCapExceeded,
+    );
+    if (escalationFlagsPresent) return latest;
+    if ((currentWs.reviewMode ?? DEFAULT_REVIEW_MODE) === 'adaptive') {
+      if (latest.status === 'ready') return latest;
+      const promotion = await this.evaluateAdaptiveTaskPromotionGate(currentWs, latest, currentHead);
+      latest = this.store.getTask(latest.id) ?? latest;
+      if (isClosedTask(latest) || latest.status === 'ready') return latest;
+      if (
+        !promotion.eligible ||
+        !promotion.headSha ||
+        promotion.headSha !== currentHead ||
+        !promotion.targetBranch ||
+        !promotion.targetSha
+      ) {
+        return latest;
+      }
+      if (evaluateUserFeedbackGate(latest, currentHead).length > 0) return latest;
+      const gate = this.gitManager.evaluateAdaptiveMergeGate(
+        currentWs,
+        latest,
+        currentHead,
+        promotion.targetBranch,
+        promotion.targetSha,
+      );
+      if (gate.blockers.length > 0) return latest;
+      const decision = getTaskReviewDecision(latest);
+      const nextReviewedSha = decision?.scope === 'direct' ? latest.reviewedSha : currentHead;
+      const updated = this.updateTaskAndAlerts(
+        latest,
+        {
+          status: 'ready',
+          ...(nextReviewedSha ? { reviewedSha: nextReviewedSha } : {}),
+        },
+        actor,
+        false,
+      );
+      if (updated !== latest) {
+        this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', updated);
+        if (!updated.archived && updated.status !== 'done') {
+          this.publishTaskReviewAlert(updated, {
+            kind: 'merge_ready',
+            severity: 'info',
+            title: `Ready to merge: ${updated.title}`,
+            message: `Feedback requirement resolved; adaptive merge gate satisfied at SHA ${currentHead.slice(0, 8)}.`,
+          });
+        }
+      }
+      return updated;
+    }
+    if (
+      latest.status === 'review' &&
+      normalizeFullGitSha(latest.reviewedSha) === currentHead
+    ) {
+      const updated = this.updateTaskAndAlerts(latest, { status: 'ready' }, actor, false);
+      if (updated !== latest) {
+        this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', updated);
+        if (!updated.archived && updated.status !== 'done') {
+          this.publishTaskReviewAlert(updated, {
+            kind: 'merge_ready',
+            severity: 'info',
+            title: `Ready to merge: ${updated.title}`,
+            message: `Feedback requirement resolved at reviewed SHA ${currentHead.slice(0, 8)}.`,
+          });
+        }
+      }
+      return updated;
+    }
+    return latest;
+  }
+
   /** Promote an adaptive task to ready only when the complete adaptive merge gate has zero blockers. */
   async promoteAdaptiveTaskIfReady(
     workspaceId: string,
@@ -1614,6 +1760,182 @@ export class Orchestrator {
       });
     }
     return updated;
+  }
+
+  /**
+   * Appends human-authored user feedback to an open task without creating a new task or version.
+   * Human-only authentication is enforced at the route boundary.
+   */
+  async addUserFeedback(
+    workspaceId: string,
+    taskId: string,
+    req: AddUserFeedbackRequest,
+  ): Promise<AddUserFeedbackResponse> {
+    const workspace = this.store.getWorkspace(workspaceId);
+    if (!workspace) {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+    }
+    return this.runTaskExclusive(workspaceId, taskId, async (task) => {
+      if (isClosedTask(task)) {
+        throw new DaemonHttpError(409, 'TASK_CLOSED', 'Cannot add feedback to a completed or archived task.');
+      }
+      const entry: UserFeedbackEntry = {
+        id: `fb_${randomUUID()}`,
+        text: req.text,
+        kind: req.kind,
+        status: 'open',
+        createdAt: new Date().toISOString(),
+        source: 'human',
+      };
+      const metadata = {
+        ...(task.metadata ?? {}),
+        [USER_FEEDBACK_METADATA_KEY]: [...getTaskUserFeedback(task), entry],
+      };
+      const demoteReady = entry.kind === 'requirement' && task.status === 'ready';
+      const patch: InternalTaskUpdatePatch = {
+        metadata,
+        ...(demoteReady ? { status: 'review' as const } : {}),
+      };
+      const saved = updateTaskWithAlerts(this.store, workspaceId, task.id, patch, 'human', false);
+      if (!saved) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${task.id} not found.`);
+      const updated = saved.task;
+      this.store.addTaskEvent({
+        taskId: updated.id,
+        workspaceId,
+        type: 'feedback_added',
+        actor: 'human',
+        summary: `User ${entry.kind} feedback added: ${entry.text.trim().slice(0, 200)}`,
+        payload: { feedback: entry },
+      });
+      for (const alert of saved.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
+      if (demoteReady) {
+        for (const alert of this.store.acknowledgeAlertsByTask(workspaceId, updated.id, ['merge_ready'])) {
+          this.callbacks.onAlertUpdated?.(workspaceId, alert);
+        }
+      }
+      const broadcastTask = await this.withCurrentHeadSha(workspace, updated);
+      this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', broadcastTask);
+      return { feedback: entry, task: broadcastTask };
+    });
+  }
+
+  /**
+   * Records a human or verified-Advisor resolution receipt for one user feedback entry,
+   * bound to the current full candidate HEAD SHA. Routes enforce actor authentication.
+   */
+  async resolveUserFeedback(
+    workspaceId: string,
+    taskId: string,
+    feedbackId: string,
+    req: ResolveUserFeedbackRequest,
+    actor: { type: 'human' | 'advisor'; paneId?: string; paneName?: string },
+  ): Promise<ResolveUserFeedbackResponse> {
+    const workspace = this.store.getWorkspace(workspaceId);
+    if (!workspace) {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+    }
+    return this.runTaskExclusive(workspaceId, taskId, async (task) => {
+      if (isClosedTask(task)) {
+        throw new DaemonHttpError(409, 'TASK_CLOSED', 'Cannot resolve feedback on a completed or archived task.');
+      }
+      if (!getTaskUserFeedback(task).some((entry) => entry.id === feedbackId)) {
+        throw new DaemonHttpError(404, 'FEEDBACK_NOT_FOUND', `Feedback ${feedbackId} not found on task ${task.id}.`);
+      }
+      const heads = await this.gitManager.resolveTaskDecisionHeads(workspace, task);
+      let currentHead = normalizeFullGitSha(heads.headSha);
+      if (!currentHead) {
+        const head = await this.resolveReviewHead(task, workspace.repoPath);
+        currentHead = normalizeFullGitSha(head.sha);
+      }
+      if (!currentHead) {
+        throw new DaemonHttpError(
+          409,
+          'FEEDBACK_HEAD_UNAVAILABLE',
+          'Cannot resolve feedback because the task has no current candidate HEAD SHA.',
+        );
+      }
+      if (req.headSha) {
+        let requested = normalizeFullGitSha(req.headSha);
+        if (!requested) {
+          requested =
+            normalizeFullGitSha(
+              await this.gitManager.expandReviewSha(workspace.repoPath, req.headSha).catch(() => undefined),
+            ) ?? normalizeFullGitSha(req.headSha);
+        }
+        if (requested !== currentHead) {
+          throw new DaemonHttpError(
+            409,
+            'SHA_MISMATCH',
+            `Feedback resolution HEAD ${req.headSha} does not match current candidate HEAD ${currentHead}.`,
+            { headSha: currentHead },
+          );
+        }
+      }
+      const latestTask = this.store.getTask(task.id);
+      if (!latestTask) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${task.id} not found.`);
+      if (isClosedTask(latestTask)) {
+        throw new DaemonHttpError(409, 'TASK_CLOSED', 'Cannot resolve feedback on a completed or archived task.');
+      }
+      const entries = getTaskUserFeedback(latestTask);
+      const targetIndex = entries.findIndex((entry) => entry.id === feedbackId);
+      if (targetIndex < 0) {
+        throw new DaemonHttpError(404, 'FEEDBACK_NOT_FOUND', `Feedback ${feedbackId} not found on task ${latestTask.id}.`);
+      }
+      const resolution: UserFeedbackResolution = {
+        conclusion: req.conclusion.trim(),
+        evidence: req.evidence.trim(),
+        headSha: currentHead,
+        resolvedAt: new Date().toISOString(),
+        resolvedBy:
+          actor.type === 'advisor'
+            ? {
+                type: 'advisor',
+                ...(actor.paneId ? { paneId: actor.paneId } : {}),
+                ...(actor.paneName ? { paneName: actor.paneName } : {}),
+              }
+            : { type: 'human' },
+      };
+      const updatedEntry: UserFeedbackEntry = {
+        ...entries[targetIndex]!,
+        status: 'resolved',
+        resolution,
+      };
+      const nextEntries = entries.map((entry, index) => (index === targetIndex ? updatedEntry : entry));
+      const metadata = {
+        ...(latestTask.metadata ?? {}),
+        [USER_FEEDBACK_METADATA_KEY]: nextEntries,
+      };
+      const saved = updateTaskWithAlerts(
+        this.store,
+        workspaceId,
+        latestTask.id,
+        { metadata },
+        actor.type === 'advisor' ? (actor.paneName ?? 'advisor') : 'human',
+        false,
+      );
+      if (!saved) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${latestTask.id} not found.`);
+      const updated = saved.task;
+      this.store.addTaskEvent({
+        taskId: updated.id,
+        workspaceId,
+        type: 'feedback_resolved',
+        actor: actor.type === 'advisor' ? (actor.paneName ?? actor.paneId ?? 'advisor') : 'human',
+        summary: `User ${updatedEntry.kind} ${feedbackId} resolved @ ${currentHead.slice(0, 8)}: ${resolution.conclusion.slice(0, 200)}`,
+        payload: { feedback: updatedEntry, resolution },
+      });
+      for (const alert of saved.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
+      const actorLabel = actor.type === 'advisor' ? (actor.paneName ?? actor.paneId ?? 'advisor') : 'human';
+      const restoredTask = await this.restoreReadyAfterFeedbackResolution(
+        workspaceId,
+        updated,
+        currentHead,
+        actorLabel,
+      );
+      const latestWorkspace = this.store.getWorkspace(workspaceId) ?? workspace;
+      const broadcastTask = await this.withCurrentHeadSha(latestWorkspace, restoredTask);
+      this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', broadcastTask);
+      return { feedback: updatedEntry, task: broadcastTask };
+    });
   }
 
   async recordDecision(
@@ -2272,8 +2594,17 @@ export class Orchestrator {
         }
       }
       if (adaptivePromotionBlocked) consensusReached = false;
+      let fixedFeedbackBlockedConsensus = false;
+      if (
+        consensusReached &&
+        !adaptiveConfigured &&
+        evaluateUserFeedbackGate(task, resolvedHeadSha).length > 0
+      ) {
+        consensusReached = false;
+        fixedFeedbackBlockedConsensus = true;
+      }
       nextStatus = consensusReached ? 'ready' : 'review';
-      if (consensusReached) {
+      if (consensusReached || fixedFeedbackBlockedConsensus) {
         nextRound = Math.max(task.reviewRound, verdictRound);
         nextReviewedSha = resolvedHeadSha ?? task.reviewedSha;
       }
@@ -2941,6 +3272,7 @@ export class Orchestrator {
               return;
             }
 
+            if (evaluateUserFeedbackGate(task, head.sha).length > 0) return;
             const satisfiedForReady =
               reviewMode === 'single'
                 ? anySurvivingApproved && !anySurvivingRejection

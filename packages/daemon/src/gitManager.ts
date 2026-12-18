@@ -18,6 +18,7 @@ import {
   DEFAULT_VERIFY_TIMEOUT_MS,
   analyzeTaskTitleForMergeCommit,
   buildRecommendedMergeCommitMessage,
+  evaluateUserFeedbackGate,
   getPendingVerificationFailureCommandIds,
   getTaskReviewDecision,
   getTaskWorkflowRequirements,
@@ -1395,6 +1396,8 @@ export class GitManager {
       verificationSatisfied: false,
       blockers: [],
     };
+    const feedbackBlockers = evaluateUserFeedbackGate(task, headSha);
+    base.blockers = [...feedbackBlockers];
     if (mode !== 'adaptive') return base;
 
     const normalizedHead = normalizeFullGitSha(headSha);
@@ -1691,6 +1694,9 @@ export class GitManager {
     const shaMatchesVerification = verifiedAt(latestWorkspace, task, headSha);
     const shaMatchesReview = Boolean(task.reviewedSha && task.reviewedSha === headSha);
     const adaptiveGate = this.evaluateAdaptiveMergeGate(latestWorkspace, task, headSha, targetBranch, targetSha);
+    const feedbackBlockers = evaluateUserFeedbackGate(task, headSha);
+    // Adaptive gate already embeds feedback blockers; fixed mode carries them in adaptiveGate.blockers too.
+    const combinedBlockers = adaptiveGate.blockers;
     const verificationSatisfied = adaptiveGate.adaptive
       ? adaptiveGate.verificationSatisfied
       : verificationOptional || shaMatchesVerification;
@@ -1710,11 +1716,10 @@ export class GitManager {
     if (hasMainRepoChanges) {
       warnings.push('Main repository checkout has uncommitted changes.');
     }
-    if (adaptiveGate.adaptive) {
-      for (const blocker of adaptiveGate.blockers) {
-        warnings.push(blocker.message);
-      }
-    } else {
+    for (const blocker of combinedBlockers) {
+      warnings.push(blocker.message);
+    }
+    if (!adaptiveGate.adaptive) {
       if (!verificationOptional && !shaMatchesVerification) {
         warnings.push('Current HEAD SHA has not passed workspace verification.');
       }
@@ -1739,8 +1744,8 @@ export class GitManager {
       conflictFiles.length === 0;
     const canMerge = baseMergeable && (
       adaptiveGate.adaptive
-        ? adaptiveGate.blockers.length === 0
-        : verificationSatisfied
+        ? combinedBlockers.length === 0
+        : verificationSatisfied && feedbackBlockers.length === 0
     );
 
     const commitMessageHint = analyzeTaskTitleForMergeCommit(task.title);
@@ -1787,7 +1792,7 @@ export class GitManager {
       verificationRequired: adaptiveGate.verificationRequired,
       verificationWaived: adaptiveGate.verificationWaived,
       verificationSatisfied: adaptiveGate.verificationSatisfied,
-      mergeBlockers: adaptiveGate.blockers,
+      mergeBlockers: combinedBlockers,
       recommendedCommitMessage,
       commitMessageHint,
       diffStat: diffInfo.diffStat,
@@ -2005,6 +2010,15 @@ export class GitManager {
 
     assertExpectedMergeHead(req.expectedHeadSha, actualHeadSha);
 
+    const initialFeedbackBlockers = evaluateUserFeedbackGate(task, actualHeadSha);
+    if (initialFeedbackBlockers.length > 0) {
+      const first = initialFeedbackBlockers[0]!;
+      throw new DaemonHttpError(409, first.code, first.message, {
+        headSha: actualHeadSha,
+        targetSha: targetBefore,
+        blockers: initialFeedbackBlockers,
+      });
+    }
     const initialAdaptiveGate = this.evaluateAdaptiveMergeGate(workspace, task, actualHeadSha, targetBranch, targetBefore);
     if (initialAdaptiveGate.adaptive && initialAdaptiveGate.blockers.length > 0) {
       const first = initialAdaptiveGate.blockers[0]!;
@@ -2112,10 +2126,11 @@ export class GitManager {
         initialAdaptiveGate.adaptive &&
         getTaskReviewDecision(current)?.recordedAt !== getTaskReviewDecision(task)?.recordedAt,
       );
+      const feedbackBlocked = Boolean(current && evaluateUserFeedbackGate(current, actualHeadSha).length > 0);
       if (!latest || !current || latest.defaultBranch !== targetBranch || latest.repoPath !== workspace.repoPath ||
           latest.mergeAuthority !== workspace.mergeAuthority || current.workspaceId !== workspace.id ||
           current.branchName !== task.branchName || current.worktreePath !== task.worktreePath ||
-          reviewModeChanged || latestAdaptiveBlocked || adaptiveDecisionChanged ||
+          reviewModeChanged || latestAdaptiveBlocked || adaptiveDecisionChanged || feedbackBlocked ||
           (!initialAdaptiveGate.adaptive && !allowUnverified && latest.verifyCommands.length && !verifiedAt(latest, current, actualHeadSha))) {
         throw new DaemonHttpError(409, 'MERGE_POLICY_CHANGED', 'Task, merge authority or required checks changed. Refresh the preview.');
       }
@@ -2189,6 +2204,7 @@ export class GitManager {
       if (await this.getCurrentBranch(repoPath) !== targetBranch) throw new Error('Checked-out branch changed.');
       checkPolicy();
       await assertSourceHeadUnchanged();
+      checkPolicy();
       const publish = await this.git(repoPath, ['update-ref', '-m', '24hours ' + strategy, targetRef, mergedSha, targetBefore]);
       if (publish.exitCode !== 0) throw new Error(publish.stderr.trim());
       const [head, ref, index] = await Promise.all([

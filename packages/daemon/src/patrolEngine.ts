@@ -378,7 +378,17 @@ export class PatrolEngine {
         (patrol.kind !== 'http_poll' && patrol.command?.trim())) && !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
       return { ok: false, output: '', exitCode: null, error: 'Workspace directory unavailable: ' + cwd };
     }
-    const commandOptions = { cwd, timeoutMs, signal, detectStdoutTruncation: true };
+    const commandOptions = {
+      cwd,
+      timeoutMs,
+      signal,
+      detectStdoutTruncation: true,
+      env: {
+        ...process.env,
+        TWENTYFOUR_PATROL_ID: patrol.id,
+        TWENTYFOUR_ACTOR_SOURCE: 'patrol',
+      },
+    };
 
     if (patrol.kind === 'command') {
       if (!patrol.command || !patrol.command.trim()) {

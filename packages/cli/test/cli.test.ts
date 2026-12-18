@@ -18,7 +18,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { formatPaneStatus, formatReviewResult, formatVerifyResult } from '../src/format.js';
+import { DaemonClient } from '../src/client.js';
+import { formatPaneStatus, formatReviewResult, formatTaskDetail, formatVerifyResult } from '../src/format.js';
 import {
   APP_VERSION,
   CLI_ADAPTER_LIST,
@@ -584,7 +585,7 @@ describe('24h CLI end-to-end against local mock daemon', () => {
         return;
       }
 
-      const taskRouteMatch = /^\/api\/workspaces\/ws-1\/tasks\/([^/]+)(\/[^/]+)?$/.exec(pathname);
+      const taskRouteMatch = /^\/api\/workspaces\/ws-1\/tasks\/([^/]+)((?:\/[^/]+)*)?$/.exec(pathname);
       if (taskRouteMatch) {
         const rawTaskSegment = taskRouteMatch[1]!;
         const subAction = taskRouteMatch[2] ?? '';
@@ -882,6 +883,52 @@ describe('24h CLI end-to-end against local mock daemon', () => {
               metadata: { ...(matchedTask.metadata ?? {}), reviewDecision: decision },
             },
           });
+          return;
+        }
+
+        if (method === 'POST' && subAction === '/feedback') {
+          if (!matchedTask) {
+            sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${rawTaskSegment} not found` } });
+            return;
+          }
+          const body = parsedBody as { text: string; kind: 'requirement' | 'suggestion' };
+          const feedback = {
+            id: 'fb-test-1',
+            text: body.text,
+            kind: body.kind,
+            status: 'open',
+            createdAt: '2026-11-21T10:10:00.000Z',
+            source: 'human',
+          };
+          sendJson(200, { feedback, task: matchedTask });
+          return;
+        }
+
+        const feedbackResolveMatch = subAction.match(/^\/feedback\/([^/]+)\/resolve$/);
+        if (method === 'POST' && feedbackResolveMatch) {
+          if (!matchedTask) {
+            sendJson(404, { error: { code: 'TASK_NOT_FOUND', message: `Task ${rawTaskSegment} not found` } });
+            return;
+          }
+          const body = parsedBody as { conclusion: string; evidence: string; headSha?: string; callerPaneId?: string };
+          const feedback = {
+            id: decodeURIComponent(feedbackResolveMatch[1]!),
+            text: 'Requirement text',
+            kind: 'requirement',
+            status: 'resolved',
+            createdAt: '2026-11-21T10:10:00.000Z',
+            source: 'human',
+            resolution: {
+              conclusion: body.conclusion,
+              evidence: body.evidence,
+              headSha: body.headSha ?? 'abc1234def5678',
+              resolvedAt: '2026-11-21T10:11:00.000Z',
+              resolvedBy: body.callerPaneId
+                ? { type: 'advisor', paneId: body.callerPaneId, paneName: 'Advisor' }
+                : { type: 'human' },
+            },
+          };
+          sendJson(200, { feedback, task: matchedTask });
           return;
         }
 
@@ -2281,6 +2328,66 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     );
     expect(missingRationale.code).toBe(2);
     expect(missingRationale.stderr).toContain('--rationale');
+  });
+
+  it('adds and resolves user feedback via tasks feedback commands', async () => {
+    requests = [];
+    const added = await execCli(
+      ['tasks', 'feedback', '#1', 'requirement', '保留用户原话：不能丢失这句话。'],
+      {
+        TWENTYFOUR_API_URL: baseUrl,
+        [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+      },
+    );
+    expect(added.code).toBe(0);
+    expect(added.stdout).toContain('User feedback added to task-1: fb-test-1 [requirement/open]');
+    const addReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/tasks/%231/feedback');
+    expect(addReq?.body).toEqual({ text: '保留用户原话：不能丢失这句话。', kind: 'requirement' });
+    expect(addReq?.headers['x-pane-id']).toBeUndefined();
+
+    const suggestion = await execCli(
+      ['tasks', 'feedback', '#1', '--kind', 'suggestion', '--text', '可选建议'],
+      {
+        TWENTYFOUR_API_URL: baseUrl,
+        [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+      },
+    );
+    expect(suggestion.code).toBe(0);
+    const suggestionReq = requests.filter((r) => r.pathname === '/api/workspaces/ws-1/tasks/%231/feedback').at(-1);
+    expect(suggestionReq?.body).toEqual({ text: '可选建议', kind: 'suggestion' });
+
+    const resolved = await execCli(
+      [
+        'tasks',
+        'feedback',
+        'resolve',
+        '#1',
+        'fb-test-1',
+        '--conclusion',
+        '已修复并验证',
+        '--evidence',
+        'pnpm test 日志',
+        '--sha',
+        'abc1234def5678',
+      ],
+      {
+        TWENTYFOUR_API_URL: baseUrl,
+        [HOOK_ENV_VARS.WORKSPACE_ID]: 'ws-1',
+        [HOOK_ENV_VARS.PANE_ID]: 'p-adv',
+        [HOOK_ENV_VARS.HOOK_TOKEN]: 'advisor-secret-token',
+      },
+    );
+    expect(resolved.code, resolved.stderr).toBe(0);
+    expect(resolved.stdout).toContain('User feedback fb-test-1 resolved on task-1 [requirement/resolved]');
+    expect(resolved.stdout).toContain('Evidence:    pnpm test 日志');
+    const resolveReq = requests.find((r) => r.pathname === '/api/workspaces/ws-1/tasks/%231/feedback/fb-test-1/resolve');
+    expect(resolveReq?.headers['x-pane-id']).toBe('p-adv');
+    expect(resolveReq?.body).toEqual({
+      conclusion: '已修复并验证',
+      evidence: 'pnpm test 日志',
+      headSha: 'abc1234def5678',
+      callerPaneId: 'p-adv',
+    });
   });
 
   it('supports tasks update, archive / --unarchive, conclude, and merge-preview cleanly', async () => {
@@ -4540,6 +4647,77 @@ describe('24h digest command', () => {
     }
     expect(calls.length).toBe(callsBeforeInvalid);
   });
+});
+
+it('prints user feedback, original text, resolution, and evidence in tasks show output', () => {
+  const task = {
+    id: 'task-feedback',
+    seq: 1,
+    workspaceId: 'ws-1',
+    title: 'Feedback task',
+    description: '',
+    status: 'review',
+    priority: 'medium',
+    source: 'manual',
+    labels: [],
+    reviewRound: 0,
+    maxReviewRounds: 2,
+    createdAt: '2026-11-21T10:00:00.000Z',
+    updatedAt: '2026-11-21T10:05:00.000Z',
+    metadata: {
+      userFeedback: [
+        {
+          id: 'fb-1',
+          text: '用户原话：必须保留。',
+          kind: 'requirement',
+          status: 'resolved',
+          createdAt: '2026-11-21T10:01:00.000Z',
+          source: 'human',
+          resolution: {
+            conclusion: '已修复',
+            evidence: 'pnpm test 日志',
+            headSha: 'a'.repeat(40),
+            resolvedAt: '2026-11-21T10:02:00.000Z',
+            resolvedBy: { type: 'advisor', paneId: 'p-adv', paneName: 'Advisor' },
+          },
+        },
+        {
+          id: 'fb-2',
+          text: '普通建议',
+          kind: 'suggestion',
+          status: 'open',
+          createdAt: '2026-11-21T10:03:00.000Z',
+          source: 'human',
+        },
+      ],
+    },
+  } as Task;
+  const output = formatTaskDetail(task);
+  expect(output).toContain('User Feedback (2):');
+  expect(output).toContain('[requirement/resolved] fb-1');
+  expect(output).toContain('用户原话：必须保留。');
+  expect(output).toContain('evidence: pnpm test 日志');
+  expect(output).toContain('[suggestion/open] fb-2');
+});
+
+it('forwards patrol actor source headers from DaemonClient config', async () => {
+  const requests: Array<{ headers: Record<string, string> }> = [];
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon.invalid',
+    actorSource: 'patrol',
+    patrolId: 'patrol-42',
+    fetchImpl: (async (_url, init) => {
+      requests.push({ headers: (init?.headers ?? {}) as Record<string, string> });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch,
+  });
+  await client.request('GET', '/health');
+  expect(requests).toHaveLength(1);
+  expect(requests[0]!.headers['X-24h-Source']).toBe('patrol');
+  expect(requests[0]!.headers['X-Patrol-Id']).toBe('patrol-42');
 });
 
 it('reports unpassed empty verification as not configured instead of passed', () => {
