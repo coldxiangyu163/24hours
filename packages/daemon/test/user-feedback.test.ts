@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   API_ROUTES,
   getTaskUserFeedback,
@@ -558,12 +558,28 @@ describe('user feedback on tasks', () => {
     expect(blockedReview.status).toBe(200);
     const secondStored = daemon.store.getTask(second.task.id)!;
     expect(secondStored.status).toBe('review');
-    expect(secondStored.reviewedSha ?? null).toBeNull();
+    expect(secondStored.reviewedSha).toBe(second.headSha);
     expect(
       daemon.store
         .listAlerts(setup.ws.id, { unacknowledgedOnly: true })
         .some((alert) => alert.taskId === second.task.id && alert.kind === 'merge_ready'),
     ).toBe(false);
+
+    const secondResolved = await jsonFetch(
+      resolveFeedbackUrl(setup, second.task.id, secondFeedback.json.feedback.id),
+      {
+        method: 'POST',
+        body: JSON.stringify({ conclusion: '评审满足且要求已处理', evidence: 'review evidence' }),
+      },
+    );
+    expect(secondResolved.status).toBe(200);
+    expect(secondResolved.json.task.status).toBe('ready');
+    expect(secondResolved.json.task.reviewedSha).toBe(second.headSha);
+    expect(
+      daemon.store
+        .listAlerts(setup.ws.id, { unacknowledgedOnly: true })
+        .some((alert) => alert.taskId === second.task.id && alert.kind === 'merge_ready'),
+    ).toBe(true);
 
     const third = await createTaskWithCommit(setup, 'Handoff guard feedback', 'handoff-guard.txt', 'three\n');
     const thirdFeedback = await jsonFetch(feedbackUrl(setup, third.task.id), {
@@ -575,6 +591,17 @@ describe('user feedback on tasks', () => {
       applyApprovalHandoff: (ws: typeof setup.ws, taskId: string) => Promise<Task>;
     }).applyApprovalHandoff(setup.ws, third.task.id);
     expect(handoffTask.status).toBe('review');
+    expect(handoffTask.reviewedSha).toBe(third.headSha);
+    const thirdResolved = await jsonFetch(
+      resolveFeedbackUrl(setup, third.task.id, thirdFeedback.json.feedback.id),
+      {
+        method: 'POST',
+        body: JSON.stringify({ conclusion: '交接评审已满足', evidence: 'handoff evidence' }),
+      },
+    );
+    expect(thirdResolved.status).toBe(200);
+    expect(thirdResolved.json.task.status).toBe('ready');
+    expect(thirdResolved.json.task.reviewedSha).toBe(third.headSha);
   });
 
   it('restores adaptive ready after resolution only when the adaptive gate is satisfied', async () => {
@@ -727,4 +754,88 @@ describe('user feedback on tasks', () => {
     expect(git(setup.repo, ['status', '--porcelain'])).toBe('');
     expect(daemon.store.loadOperation('merge:' + task.id)).toBeUndefined();
   });
+
+  it('serializes merge publish before concurrent feedback append and closes feedback after merge', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon);
+    const { task, headSha } = await createTaskWithCommit(setup, 'Merge feedback lock', 'lock-merge.txt', 'm\n');
+    const targetSha = git(setup.repo, ['rev-parse', 'main']);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const originalMerge = daemon.gitManager.mergeTask.bind(daemon.gitManager);
+    vi.spyOn(daemon.gitManager, 'mergeTask').mockImplementation(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return originalMerge(...args);
+    });
+    const mergePromise = jsonFetch(`${daemon.url}${API_ROUTES.taskMerge(setup.ws.id, task.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        expectedHeadSha: headSha,
+        expectedTargetBranch: 'main',
+        expectedTargetSha: targetSha,
+        confirmHumanApproval: true,
+      }),
+    });
+    await entered.promise;
+    let feedbackSettled = false;
+    const feedbackPromise = jsonFetch(feedbackUrl(setup, task.id), {
+      method: 'POST',
+      body: JSON.stringify({ text: 'merge 期间追加要求', kind: 'requirement' }),
+    }).then((response) => {
+      feedbackSettled = true;
+      return response;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(feedbackSettled).toBe(false);
+    release.resolve();
+    const [mergeRes, feedbackRes] = await Promise.all([mergePromise, feedbackPromise]);
+    expect(mergeRes.status).toBe(200);
+    expect(feedbackRes.status).toBe(409);
+    expect(feedbackRes.json.error?.code).toBe('TASK_CLOSED');
+    expect(getTaskUserFeedback(daemon.store.getTask(task.id)!)).toEqual([]);
+    expect(daemon.store.listTaskEvents(task.id).some((event) => event.type === 'feedback_added')).toBe(false);
+  });
+
+  it('serializes feedback append before concurrent merge so merge sees the unresolved requirement', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon);
+    const { task, headSha } = await createTaskWithCommit(setup, 'Feedback merge lock', 'lock-feedback.txt', 'f\n');
+    const targetSha = git(setup.repo, ['rev-parse', 'main']);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const originalResolveHeads = daemon.gitManager.resolveTaskDecisionHeads.bind(daemon.gitManager);
+    vi.spyOn(daemon.gitManager, 'resolveTaskDecisionHeads').mockImplementation(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return originalResolveHeads(...args);
+    });
+    const feedbackPromise = jsonFetch(feedbackUrl(setup, task.id), {
+      method: 'POST',
+      body: JSON.stringify({ text: '先行追加的阻断要求', kind: 'requirement' }),
+    });
+    await entered.promise;
+    let mergeSettled = false;
+    const mergePromise = jsonFetch(`${daemon.url}${API_ROUTES.taskMerge(setup.ws.id, task.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        expectedHeadSha: headSha,
+        expectedTargetBranch: 'main',
+        expectedTargetSha: targetSha,
+        confirmHumanApproval: true,
+      }),
+    }).then((response) => {
+      mergeSettled = true;
+      return response;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(mergeSettled).toBe(false);
+    release.resolve();
+    const feedbackRes = await feedbackPromise;
+    const mergeRes = await mergePromise;
+    expect(feedbackRes.status).toBe(200);
+    expect(mergeRes.status).toBe(409);
+    expect(mergeRes.json.error?.code).toBe('UNRESOLVED_USER_REQUIREMENT');
+  });
+
 });

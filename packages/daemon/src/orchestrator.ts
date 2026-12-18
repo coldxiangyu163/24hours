@@ -595,6 +595,11 @@ export class Orchestrator {
     return this.withTaskOperation(id, () => run(this.requireTask(workspaceId, id)));
   }
 
+  async runTaskExclusive<T>(workspaceId: string, taskRef: string, run: (task: Task) => Promise<T>): Promise<T> {
+    const { id } = this.requireTask(workspaceId, taskRef);
+    return this.withTaskReviewLock(id, () => this.runTaskOperation(workspaceId, id, run));
+  }
+
   private assertTaskIdle(taskId: string): void {
     if (this.taskOperations.has(taskId) || this.transferringTasks.has(taskId)) {
       throw taskTransferConflict('in_use', 'An operation is in progress for this task. Try again when it finishes.');
@@ -968,7 +973,7 @@ export class Orchestrator {
     task = this.requireTask(workspace.id, taskId);
     if (isClosedTask(task)) return task;
     let approved = mode === 'single' || reviewers.length < 2;
-    let approvalBinding: Pick<Task, 'reviewRound' | 'reviewedSha'> | undefined;
+    let approvalBinding: Partial<Pick<Task, 'reviewRound' | 'reviewedSha'>> | undefined;
     if (!approved) {
       const requestRound = this.store.getLatestReviewRequestRound(taskId);
       const verdicts = this.reviewVerdicts(task);
@@ -1005,8 +1010,11 @@ export class Orchestrator {
       }
     }
     if (approved && evaluateUserFeedbackGate(task, head.sha).length > 0) {
+      const reviewedSha = head.sha ?? task.reviewedSha;
       approved = false;
-      approvalBinding = undefined;
+      if (reviewedSha && task.reviewedSha !== reviewedSha) {
+        approvalBinding = { ...(approvalBinding ?? {}), reviewedSha };
+      }
     }
     const status = approved ? 'ready' : 'review';
     if (task.status === status && !approvalBinding) return task;
@@ -1767,7 +1775,7 @@ export class Orchestrator {
     if (!workspace) {
       throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
     }
-    return this.runTaskOperation(workspaceId, taskId, async (task) => {
+    return this.runTaskExclusive(workspaceId, taskId, async (task) => {
       if (isClosedTask(task)) {
         throw new DaemonHttpError(409, 'TASK_CLOSED', 'Cannot add feedback to a completed or archived task.');
       }
@@ -1826,7 +1834,7 @@ export class Orchestrator {
     if (!workspace) {
       throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
     }
-    return this.runTaskOperation(workspaceId, taskId, async (task) => {
+    return this.runTaskExclusive(workspaceId, taskId, async (task) => {
       if (isClosedTask(task)) {
         throw new DaemonHttpError(409, 'TASK_CLOSED', 'Cannot resolve feedback on a completed or archived task.');
       }
@@ -2586,15 +2594,17 @@ export class Orchestrator {
         }
       }
       if (adaptivePromotionBlocked) consensusReached = false;
+      let fixedFeedbackBlockedConsensus = false;
       if (
         consensusReached &&
         !adaptiveConfigured &&
         evaluateUserFeedbackGate(task, resolvedHeadSha).length > 0
       ) {
         consensusReached = false;
+        fixedFeedbackBlockedConsensus = true;
       }
       nextStatus = consensusReached ? 'ready' : 'review';
-      if (consensusReached) {
+      if (consensusReached || fixedFeedbackBlockedConsensus) {
         nextRound = Math.max(task.reviewRound, verdictRound);
         nextReviewedSha = resolvedHeadSha ?? task.reviewedSha;
       }

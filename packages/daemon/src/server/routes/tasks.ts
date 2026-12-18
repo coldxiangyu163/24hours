@@ -733,7 +733,7 @@ export async function handleWorkspaceTasksRoutes(
           return true;
         }
 
-        const result = await ctx.orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
+        const result = await ctx.orchestrator.runTaskExclusive(workspaceId, taskId, (currentTask) =>
           ctx.gitManager.mergeTask(workspace, currentTask, validated.data, {
             actor: 'advisor',
             actorPaneId: callerPane.id,
@@ -768,7 +768,7 @@ export async function handleWorkspaceTasksRoutes(
         return true;
       }
 
-      const result = await ctx.orchestrator.runTaskOperation(workspaceId, taskId, (currentTask) =>
+      const result = await ctx.orchestrator.runTaskExclusive(workspaceId, taskId, (currentTask) =>
         ctx.gitManager.mergeTask(workspace, currentTask, validated.data, { actor: 'human' }),
       );
       sendJson(res, 200, result, corsHeaders);

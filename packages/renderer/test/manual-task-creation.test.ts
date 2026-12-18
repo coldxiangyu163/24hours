@@ -1055,6 +1055,166 @@ describe('Attachment upload concurrency guards (Task #87 R2)', () => {
     }
   });
 
+  it('waits for current candidate SHA before enabling feedback resolution and retains a captured SHA across HEAD changes', async () => {
+    const h1 = '1'.repeat(40);
+    const h2 = '2'.repeat(40);
+    const task = makeTask(
+      workspace.id,
+      {
+        title: 'Feedback candidate binding',
+        status: 'active',
+        metadata: {
+          userFeedback: [
+            {
+              id: 'fb-bind',
+              text: '必须保留原话',
+              kind: 'requirement',
+              status: 'open',
+              createdAt: timestamp,
+              source: 'human',
+            },
+          ],
+        },
+      },
+      'task-feedback-bind',
+    );
+    useAppStore.setState({ tasks: [task], selectedTaskId: task.id });
+    const deferredDetail = Promise.withResolvers<{
+      task: Task;
+      events: [];
+      handoffs: [];
+      pendingMerge: null;
+    }>();
+    vi.spyOn(apiClient, 'getTaskDetail').mockReturnValue(deferredDetail.promise);
+    const resolveSpy = vi.spyOn(apiClient, 'resolveUserFeedback').mockResolvedValue({
+      feedback: {
+        ...task.metadata!.userFeedback[0],
+        status: 'resolved',
+        resolution: {
+          conclusion: 'done',
+          evidence: 'log',
+          headSha: h2,
+          resolvedAt: timestamp,
+          resolvedBy: { type: 'human' },
+        },
+      },
+      task: { ...task, currentHeadSha: h2 },
+    } as never);
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const drawerRoot = createRoot(host);
+    function Harness() {
+      const currentTask = useAppStore((state) => state.tasks.find((item) => item.id === task.id))!;
+      return createElement(TaskDetailDrawer, { task: currentTask, onClose: () => {} });
+    }
+    try {
+      await act(() => drawerRoot.render(createElement(Harness)));
+      await act(async () => {
+        (host.querySelector('[data-testid="drawer-tab-overview"]') as HTMLElement | null)?.click();
+      });
+      const openResolve = host.querySelector('[data-testid^="feedback-resolve-"]') as HTMLButtonElement;
+      await act(async () => openResolve.click());
+      const submit = host.querySelector('[data-testid="feedback-resolve-submit"]') as HTMLButtonElement;
+      expect(submit.disabled).toBe(true);
+      expect(host.querySelector('[data-testid="feedback-resolution-head-pending"]')).toBeTruthy();
+
+      const setText = (sel: string, value: string) => {
+        const el = host.querySelector(sel) as HTMLTextAreaElement;
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+        setter.call(el, value);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      await act(async () => {
+        setText('[data-testid="feedback-resolution-conclusion"]', '已处理');
+        setText('[data-testid="feedback-resolution-evidence"]', 'evidence log');
+      });
+      expect(submit.disabled).toBe(true);
+
+      await act(async () => {
+        deferredDetail.resolve({
+          task: { ...task, currentHeadSha: h2 },
+          events: [],
+          handoffs: [],
+          pendingMerge: null,
+        });
+        await deferredDetail.promise;
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(useAppStore.getState().tasks.find((item) => item.id === task.id)?.currentHeadSha).toBe(h2);
+      expect((host.querySelector('[data-testid="feedback-resolve-submit"]') as HTMLButtonElement).disabled).toBe(false);
+
+      await act(async () => {
+        (host.querySelector('[data-testid="feedback-resolve-submit"]') as HTMLButtonElement).click();
+        await Promise.resolve();
+      });
+      expect(resolveSpy).toHaveBeenCalledWith(
+        workspace.id,
+        task.id,
+        'fb-bind',
+        expect.objectContaining({ headSha: h2, conclusion: '已处理', evidence: 'evidence log' }),
+      );
+
+      // Re-open with a known H1 then move task.currentHeadSha to H2: captured H1 must remain.
+      resolveSpy.mockClear();
+      const h1Task: Task = {
+        ...task,
+        currentHeadSha: h1,
+        metadata: {
+          userFeedback: [
+            {
+              id: 'fb-bind-2',
+              text: '第二个要求',
+              kind: 'requirement',
+              status: 'open',
+              createdAt: timestamp,
+              source: 'human',
+            },
+          ],
+        },
+      };
+      vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({
+        task: h1Task,
+        events: [],
+        handoffs: [],
+        pendingMerge: null,
+      });
+      await act(async () => {
+        useAppStore.setState({ tasks: [h1Task] });
+      });
+      await act(async () => {
+        drawerRoot.render(createElement(Harness));
+      });
+      await act(async () => {
+        (host.querySelector('[data-testid="feedback-resolve-fb-bind-2"]') as HTMLButtonElement).click();
+      });
+      await act(async () => {
+        setText('[data-testid="feedback-resolution-conclusion"]', '已处理2');
+        setText('[data-testid="feedback-resolution-evidence"]', 'evidence2');
+      });
+      await act(async () => {
+        useAppStore.setState((state) => ({
+          tasks: state.tasks.map((item) => item.id === task.id ? { ...item, currentHeadSha: h2 } : item),
+        }));
+      });
+      await act(async () => {
+        (host.querySelector('[data-testid="feedback-resolve-submit"]') as HTMLButtonElement).click();
+        await Promise.resolve();
+      });
+      expect(resolveSpy).toHaveBeenCalledWith(
+        workspace.id,
+        task.id,
+        'fb-bind-2',
+        expect.objectContaining({ headSha: h1 }),
+      );
+    } finally {
+      await act(() => drawerRoot.unmount());
+      host.remove();
+    }
+  });
+
   it('serializes in-flight delete PATCH and concurrent upload append in TaskDetailDrawer so only the new attachment remains (R3 #2)', async () => {
     const attA: TaskAttachment = {
       id: 'serial-a',

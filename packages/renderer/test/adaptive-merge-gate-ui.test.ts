@@ -449,9 +449,11 @@ describe('MergeGateCard adaptive decision/waiver states', () => {
     vi.restoreAllMocks();
     const previewSpy = vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({ preview });
     await act(async () => {
+      useAppStore.setState({ tasks: [task] });
       root.render(createElement(MergeGateCard, { workspaceId: task.workspaceId, task }));
     });
     await flush();
+    expect(useAppStore.getState().tasks.find((item) => item.id === task.id)?.currentHeadSha).toBe(preview.headSha);
     expect(queryTestId<HTMLButtonElement>('merge-approve-start')?.disabled).toBe(true);
     expect(queryTestId('merge-feedback-gate')?.textContent).toContain('保持原话的阻断要求');
 

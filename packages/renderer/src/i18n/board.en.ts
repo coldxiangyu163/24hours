@@ -639,4 +639,6 @@ export const BOARD_EN = {
   "board.merge.feedback.title": "User feedback gate",
   "board.merge.feedback.blocked": "Unresolved user requirement blocks merge",
 
+  "board.feedback.candidateHeadPending": "Waiting for the current candidate SHA before submitting\u2026",
+
 } as const;

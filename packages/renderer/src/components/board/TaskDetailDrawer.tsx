@@ -433,6 +433,7 @@ export function TaskDetailDrawer({
   const [feedbackEvidence, setFeedbackEvidence] = useState('');
   const [feedbackResolveHeadSha, setFeedbackResolveHeadSha] = useState<string | null>(null);
   const [feedbackResolving, setFeedbackResolving] = useState(false);
+  const knownFeedbackHeadSha = task.currentHeadSha ?? mergeSummary?.headSha ?? null;
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [priority, setPriority] = useState<TaskPriority>(task.priority);
   const [status, setStatus] = useState<TaskStatus>(task.status);
@@ -543,6 +544,18 @@ export function TaskDetailDrawer({
     setFeedbackResolving(false);
     setFeedbackError(null);
   }, [task.id]);
+
+  useEffect(() => {
+    if (task.currentHeadSha && mergeSummary?.headSha && task.currentHeadSha !== mergeSummary.headSha) {
+      setMergeSummary(null);
+    }
+  }, [task.currentHeadSha, mergeSummary?.headSha]);
+
+  useEffect(() => {
+    if (feedbackResolveId && !feedbackResolveHeadSha && knownFeedbackHeadSha) {
+      setFeedbackResolveHeadSha(knownFeedbackHeadSha);
+    }
+  }, [feedbackResolveId, feedbackResolveHeadSha, knownFeedbackHeadSha]);
 
   // Switch directly to Changes & Merge when triggered via Open Merge Gate
   useEffect(() => {
@@ -975,13 +988,17 @@ export function TaskDetailDrawer({
       setFeedbackError(t('board.feedback.resolutionRequired'));
       return;
     }
+    if (!feedbackResolveHeadSha) {
+      setFeedbackError(t('board.feedback.candidateHeadPending'));
+      return;
+    }
     setFeedbackResolving(true);
     setFeedbackError(null);
     try {
       const res = await apiClient.resolveUserFeedback(activeWorkspace.id, task.id, feedbackId, {
         conclusion,
         evidence,
-        ...(feedbackResolveHeadSha ? { headSha: feedbackResolveHeadSha } : {}),
+        headSha: feedbackResolveHeadSha,
       });
       useAppStore.setState((state) => ({
         tasks: mergeTaskUpdate(state.tasks, res.task),
@@ -1757,12 +1774,11 @@ export function TaskDetailDrawer({
               ) : (
                 <ul className="space-y-2" data-testid="feedback-list">
                   {feedbackEntries.map((entry) => {
-                    const knownCurrentHeadSha = mergeSummary?.headSha ?? task.currentHeadSha;
                     const uncovered =
                       entry.kind === 'requirement' &&
                       entry.status === 'resolved' &&
-                      Boolean(knownCurrentHeadSha) &&
-                      !isUserFeedbackResolutionCoveringHead(entry, knownCurrentHeadSha);
+                      Boolean(knownFeedbackHeadSha) &&
+                      !isUserFeedbackResolutionCoveringHead(entry, knownFeedbackHeadSha ?? undefined);
                     const blocking =
                       entry.kind === 'requirement' &&
                       (entry.status !== 'resolved' || uncovered);
@@ -1848,10 +1864,9 @@ export function TaskDetailDrawer({
                               data-testid={`feedback-resolve-${entry.id}`}
                               onClick={() => {
                                 const isClosing = feedbackResolveId === entry.id;
-                                const seenHeadSha = mergeSummary?.headSha ?? task.currentHeadSha ?? null;
                                 setFeedbackError(null);
                                 setFeedbackResolveId(isClosing ? null : entry.id);
-                                setFeedbackResolveHeadSha(isClosing ? null : seenHeadSha);
+                                setFeedbackResolveHeadSha(isClosing ? null : knownFeedbackHeadSha);
                                 setFeedbackConclusion(entry.resolution?.conclusion ?? '');
                                 setFeedbackEvidence(entry.resolution?.evidence ?? '');
                               }}
@@ -1883,10 +1898,18 @@ export function TaskDetailDrawer({
                                     className="mt-1 w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 text-xs text-[var(--text-primary)]"
                                   />
                                 </label>
+                                {!feedbackResolveHeadSha && (
+                                  <p
+                                    data-testid="feedback-resolution-head-pending"
+                                    className="text-[0.6875rem] text-[var(--text-muted)]"
+                                  >
+                                    {t('board.feedback.candidateHeadPending')}
+                                  </p>
+                                )}
                                 <button
                                   type="button"
                                   data-testid="feedback-resolve-submit"
-                                  disabled={feedbackResolving}
+                                  disabled={feedbackResolving || !feedbackResolveHeadSha}
                                   onClick={() => void handleResolveFeedback(entry.id)}
                                   className="inline-flex h-7 items-center gap-1 rounded bg-[var(--accent)] px-2.5 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-45"
                                 >

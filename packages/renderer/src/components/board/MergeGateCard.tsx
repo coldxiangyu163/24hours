@@ -606,9 +606,21 @@ function LocalMergeGateCard({
     task.branchName,
     task.worktreePath,
     task.mergedSha,
-    task.currentHeadSha,
     feedbackSyncKey,
   ]);
+
+  useEffect(() => {
+    if (!preview?.headSha) return;
+    useAppStore.setState((state) => {
+      const existing = state.tasks.find((item) => item.id === task.id);
+      if (!existing || existing.currentHeadSha === preview.headSha) return {};
+      return {
+        tasks: state.tasks.map((item) =>
+          item.id === task.id ? { ...item, currentHeadSha: preview.headSha } : item,
+        ),
+      };
+    });
+  }, [preview?.headSha, task.id]);
 
   const previewHead = preview?.headSha;
   const previewTarget = preview?.targetSha;

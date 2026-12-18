@@ -627,4 +627,6 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   "board.merge.feedback.title": "\u7528\u6237\u53cd\u9988\u95e8\u7981",
   "board.merge.feedback.blocked": "\u672a\u89e3\u51b3\u7684\u7528\u6237\u8981\u6c42\u963b\u65ad\u5408\u5165",
 
+  "board.feedback.candidateHeadPending": "\u7b49\u5f85\u89e3\u6790\u5f53\u524d\u5019\u9009 SHA \u540e\u518d\u63d0\u4ea4\u2026",
+
 };
