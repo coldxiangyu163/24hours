@@ -5,6 +5,8 @@ import {
   type AdapterId,
   type AlertResponse,
   type ApiErrorResponse,
+  type ApplyTeamDraftRequest,
+  type ApplyTeamDraftResponse,
   type AuthLogoutResponse,
   type AuthSessionResponse,
   type AuthWsTicketResponse,
@@ -24,6 +26,8 @@ import {
   type ExportPrResponse,
   type ExportTaskPrRequest,
   type ExternalPrActionRequest,
+  type GenerateTeamDraftRequest,
+  type GenerateTeamDraftResponse,
   type GetAdapterModelsResponse,
   type InspectRepoResponse,
   type InstallCliAndSkillsRequest,
@@ -305,6 +309,20 @@ export class DaemonApiClient {
     return this.request<InspectRepoResponse>(API_ROUTES.WORKSPACES_INSPECT_REPO, {
       method: 'POST',
       body: JSON.stringify({ repoPath }),
+    });
+  }
+
+  generateTeamDraft(payload: GenerateTeamDraftRequest): Promise<GenerateTeamDraftResponse> {
+    return this.request<GenerateTeamDraftResponse>(API_ROUTES.TEAM_DRAFTS, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  applyTeamDraft(payload: ApplyTeamDraftRequest): Promise<ApplyTeamDraftResponse> {
+    return this.request<ApplyTeamDraftResponse>(API_ROUTES.TEAM_DRAFTS_APPLY, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   }
 

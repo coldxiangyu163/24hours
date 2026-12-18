@@ -32,6 +32,7 @@ import {
 import { DesktopUpdateNotice } from './components/layout/DesktopUpdateNotice';
 import { WorkspaceLanding } from './components/layout/OnboardingEmptyState';
 import { NewWorkspaceModal } from './components/layout/NewWorkspaceModal';
+import { TeamDraftModal } from './components/layout/TeamDraftModal';
 import { AlertsPopover } from './components/layout/AlertsPopover';
 import { ShortcutsAboutModal } from './components/layout/ShortcutsAboutModal';
 import { ToastContainer } from './components/layout/ToastContainer';
@@ -713,6 +714,7 @@ export function App() {
         />
       </div>
       <NewWorkspaceModal />
+      <TeamDraftModal />
       <LazyDesktopModals />
       <SettingsNavigationGuardDialog />
       {hasTaskWorkspace && (

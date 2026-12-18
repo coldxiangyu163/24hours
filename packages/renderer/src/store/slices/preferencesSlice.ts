@@ -5,6 +5,7 @@ import {
   normalizeShortcutOverrides,
   validateShortcutBinding,
   type ShortcutOverrides,
+  type TeamDraftMode,
 } from '@24hours/shared';
 import { DEFAULT_UI_FONT_SIZE } from '../../utils/uiFontSize';
 import {
@@ -99,6 +100,7 @@ export type PreferencesSlice = Pick<
   | 'terminalRenderer'
   | 'explicitPatrolsFocusSeq'
   | 'newWorkspaceModalOpen'
+  | 'teamDraftModalMode'
   | 'addMachineModalOpen'
   | 'editingMachine'
   | 'alertsPopoverOpen'
@@ -151,6 +153,8 @@ export type PreferencesSlice = Pick<
   | 'setAdapterHidden'
   | 'resetAdapterPreferences'
   | 'setNewWorkspaceModalOpen'
+  | 'openTeamDraftModal'
+  | 'closeTeamDraftModal'
   | 'openAddMachineModal'
   | 'closeAddMachineModal'
   | 'setAlertsPopoverOpen'
@@ -196,6 +200,7 @@ export function createPreferencesSlice(
     terminalRenderer: resolveInitialTerminalRenderer(),
     explicitPatrolsFocusSeq: 0,
     newWorkspaceModalOpen: false,
+    teamDraftModalMode: null,
     addMachineModalOpen: false,
     editingMachine: null,
     alertsPopoverOpen: false,
@@ -534,6 +539,8 @@ export function createPreferencesSlice(
     },
 
     setNewWorkspaceModalOpen: (newWorkspaceModalOpen) => set({ newWorkspaceModalOpen }),
+    openTeamDraftModal: (mode: TeamDraftMode) => set({ teamDraftModalMode: mode }),
+    closeTeamDraftModal: () => set({ teamDraftModalMode: null }),
     openAddMachineModal: (machine = null) =>
       set({ addMachineModalOpen: true, editingMachine: machine ?? null }),
     closeAddMachineModal: () => set({ addMachineModalOpen: false, editingMachine: null }),

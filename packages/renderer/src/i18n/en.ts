@@ -4,9 +4,11 @@ import { PANES_EN } from './panes.en';
 import { PATROLS_EN } from './patrols.en';
 import { SETTINGS_EN } from './settings.en';
 import { SHELL_EN } from './shell.en';
+import { TEAM_DRAFT_EN } from './teamDraft.en';
 
 export const EN_MESSAGES = {
   ...SHELL_EN,
+  ...TEAM_DRAFT_EN,
   ...SETTINGS_EN,
   ...PANES_EN,
   ...BOARD_EN,

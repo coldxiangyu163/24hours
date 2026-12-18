@@ -2,6 +2,8 @@ import type { StateCreator } from 'zustand';
 import type {
   AdapterId,
   Alert,
+  ApplyTeamDraftRequest,
+  ApplyTeamDraftResponse,
   AuthSessionResponse,
   CreateHandoffRequest,
   CreatePaneRequest,
@@ -25,6 +27,7 @@ import type {
   ShortcutOverrides,
   SquadTemplate,
   Task,
+  TeamDraftMode,
   WorkspaceSnapshotResponse,
   TestWebhookResponse,
   TransferTaskRequest,
@@ -183,6 +186,7 @@ export interface AppState {
   maximizedPaneId: string | null;
   selectedTaskId: string | null;
   newWorkspaceModalOpen: boolean;
+  teamDraftModalMode: TeamDraftMode | null;
   addMachineModalOpen: boolean;
   editingMachine: MachineProfile | null;
   alertsPopoverOpen: boolean;
@@ -308,6 +312,8 @@ export interface AppState {
   scheduleExternalPrReview: (workspaceId: string, payload: ScheduleExternalPrReviewRequest) => Promise<Task | null>;
   loadMoreHandoffs: (pageSize?: number) => Promise<{ loaded: number; hasMore: boolean }>;
   setNewWorkspaceModalOpen: (open: boolean) => void;
+  openTeamDraftModal: (mode: TeamDraftMode) => void;
+  closeTeamDraftModal: () => void;
   openAddMachineModal: (machine?: MachineProfile | null) => void;
   closeAddMachineModal: () => void;
   setAlertsPopoverOpen: (open: boolean) => void;
@@ -369,6 +375,7 @@ export interface AppState {
   inspectRepo: (repoPath: string) => Promise<InspectRepoResponse>;
   trustRepoConfig: (workspaceId: string, trust: boolean) => Promise<WorkspaceConfig | null>;
   createWorkspace: (payload: CreateWorkspaceRequest) => Promise<WorkspaceConfig>;
+  applyTeamDraft: (payload: ApplyTeamDraftRequest) => Promise<ApplyTeamDraftResponse>;
   updateWorkspace: (payload: UpdateWorkspaceRequest) => Promise<void>;
   renameWorkspace: (workspaceId: string, name: string) => Promise<void>;
   deleteWorkspace: (workspaceId: string) => Promise<void>;

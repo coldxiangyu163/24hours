@@ -31,6 +31,7 @@ import {
 import { WebhookNotifier, type WebhookDnsLookup } from './webhookNotifier.js';
 import {
   createTaskIdempotencyCache,
+  createTeamDraftCache,
   type ApiRequestContext,
   type DaemonRouteContext,
   type WorkspaceRouteContext,
@@ -252,6 +253,7 @@ export async function startDaemonServer(
   });
 
   const taskIdempotencyCache = createTaskIdempotencyCache(store);
+  const teamDraftCache = createTeamDraftCache();
 
   // 退出后会不会自动重启：运行后退出和终端就绪前退出的告警共用这段说明
   const describeAutoRestart = (info: {
@@ -466,6 +468,7 @@ export async function startDaemonServer(
     webhookNotifier,
     wsHub,
     taskIdempotencyCache,
+    teamDraftCache,
   };
 
   const handleApiRequest = async (
@@ -662,6 +665,7 @@ export async function startDaemonServer(
       shortTmpDirManager.cleanupAll();
       wsHub.terminateAllClients();
       taskIdempotencyCache.clear();
+      teamDraftCache.clear();
 
       await new Promise<void>((resolveClose) => {
         wsHub.wss.close(() => {
