@@ -1209,4 +1209,196 @@ describe('AI team draft generation and atomic apply', () => {
     expect(applyReview.json.workspace.reviewMode).toBe('dual_consensus');
     expect(applyReview.json.workspace.maxReviewRounds).toBe(4);
   });
+
+  it('prefers a committed apply receipt over stale checks when concurrent repo inspection is staggered', async () => {
+    const blueprint = JSON.stringify({
+      name: 'Staggered Blueprint',
+      worktreeEnabled: true,
+      panes: [
+        workspacePane({
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'claude',
+          order: 0,
+          tab: 'Main',
+        }),
+      ],
+    });
+    const repoPath = initRepo('staggered-repo', {
+      'package.json': JSON.stringify({
+        name: 'staggered-repo',
+        packageManager: 'pnpm@10.0.0',
+        scripts: { test: 'node -e ""' },
+      }),
+    });
+    mkdirSync(join(repoPath, '.24hours'), { recursive: true });
+    writeFileSync(join(repoPath, '.24hours', 'workspace.json'), blueprint, 'utf8');
+    setResponse('claude', { suggestion: baseSuggestion({ git: { worktreeEnabled: false } }) });
+    const daemon = await startDaemon();
+    mockClients(daemon, ['claude', 'codex']);
+    const created = await jsonRequest<{ workspace: WorkspaceConfig }>(
+      daemon,
+      API_ROUTES.WORKSPACES,
+      'POST',
+      { name: 'Staggered', repoPath, trustRepoConfig: true, autoStartPanes: false },
+    );
+    expect(created.status).toBe(201);
+    const draft = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: created.json.workspace.id,
+        brief: '仅关工作树。',
+      })
+    ).json.draft;
+    const body = applyBody(draft, 'apply-staggered', ['git']);
+
+    const originalInspect = daemon.gitManager.inspectRepo.bind(daemon.gitManager);
+    let inspectCalls = 0;
+    let markFirstEntered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      markFirstEntered = resolve;
+    });
+    let markSecondEntered!: () => void;
+    const secondEntered = new Promise<void>((resolve) => {
+      markSecondEntered = resolve;
+    });
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const inspectSpy = vi
+      .spyOn(daemon.gitManager, 'inspectRepo')
+      .mockImplementation(async (path) => {
+        const call = ++inspectCalls;
+        if (call === 1) markFirstEntered();
+        if (call === 2) {
+          markSecondEntered();
+          await secondGate;
+        }
+        return originalInspect(path);
+      });
+    const postApply = () =>
+      fetch(`${daemon.url}${API_ROUTES.TEAM_DRAFTS_APPLY}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    try {
+      const firstPromise = postApply();
+      await firstEntered;
+      const secondPromise = postApply();
+      await secondEntered;
+      const firstResponse = await firstPromise;
+      expect(firstResponse.status).toBe(200);
+      const firstJson = (await firstResponse.json()) as ApplyTeamDraftResponse;
+      expect(firstJson.alreadyApplied).toBeFalsy();
+      releaseSecond();
+      const secondResponse = await secondPromise;
+      expect(secondResponse.status).toBe(200);
+      const secondJson = (await secondResponse.json()) as ApplyTeamDraftResponse;
+      expect(secondJson.alreadyApplied).toBe(true);
+      expect(secondJson.workspace.id).toBe(firstJson.workspace.id);
+      expect(secondJson.workspace.updatedAt).toBe(firstJson.workspace.updatedAt);
+      expect(daemon.store.getWorkspace(created.json.workspace.id)?.worktreeEnabled).toBe(false);
+      expect(
+        JSON.parse(readFileSync(join(repoPath, '.24hours', 'workspace.json'), 'utf8')).worktreeEnabled,
+      ).toBe(false);
+
+      const conflict = await fetch(`${daemon.url}${API_ROUTES.TEAM_DRAFTS_APPLY}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...body, draft: { ...draft, draftId: 'different-draft' } }),
+      });
+      expect(conflict.status).toBe(409);
+      expect(((await conflict.json()) as { error: { code: string } }).error.code).toBe(
+        'TEAM_DRAFT_APPLY_CONFLICT',
+      );
+
+      const staleDraft = (
+        await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+          workspaceId: created.json.workspace.id,
+          brief: '仅关工作树。',
+        })
+      ).json.draft;
+      const changed = JSON.parse(readFileSync(join(repoPath, '.24hours', 'workspace.json'), 'utf8'));
+      changed.worktreeEnabled = true;
+      writeFileSync(join(repoPath, '.24hours', 'workspace.json'), JSON.stringify(changed), 'utf8');
+      const stale = await fetch(`${daemon.url}${API_ROUTES.TEAM_DRAFTS_APPLY}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(applyBody(staleDraft, 'apply-staggered-stale', ['git'])),
+      });
+      expect(stale.status).toBe(409);
+      expect(((await stale.json()) as { error: { code: string } }).error.code).toBe(
+        'TEAM_DRAFT_STALE',
+      );
+      expect(daemon.store.getWorkspace(created.json.workspace.id)?.worktreeEnabled).toBe(false);
+    } finally {
+      inspectSpy.mockRestore();
+    }
+  });
+
+  it('does not adopt review mode or rounds suggestions for client-only review changes', async () => {
+    setResponse('claude', {
+      suggestion: baseSuggestion({
+        review: { reviewMode: 'dual_consensus', maxReviewRounds: 4 },
+      }),
+    });
+    const repoPath = initRepo('client-only-review', {
+      'package.json': JSON.stringify({
+        name: 'client-only-review',
+        packageManager: 'pnpm@10.0.0',
+        scripts: { test: 'vitest run' },
+      }),
+    });
+    const daemon = await startDaemon();
+    mockClients(daemon, ['claude', 'codex']);
+    const workspace = await createExistingWorkspace(daemon, repoPath);
+    const reviewPane = workspace.panes.find((pane) => pane.role === 'review')!;
+    daemon.store.updatePane(workspace.id, reviewPane.id, { adapterId: 'claude' });
+    const suggestionForReviewChange = baseSuggestion({
+      team: {
+        panes: workspace.panes.map((pane) => ({
+          existingPaneId: pane.id,
+          name: pane.name,
+          role: pane.role,
+          adapterId: pane.role === 'review' ? 'codex' : pane.adapterId,
+          order: pane.order,
+          tab: pane.tab,
+          promptMode: 'inherit',
+        })),
+      },
+      review: { reviewMode: 'dual_consensus', maxReviewRounds: 4 },
+    });
+    setResponse('claude', { suggestion: suggestionForReviewChange });
+
+    const clientOnly = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: workspace.id,
+        brief: '只把评审客户端换成 Codex。',
+      })
+    ).json.draft;
+    expect(clientOnly.review.reviewMode).toBe('single');
+    expect(clientOnly.review.maxReviewRounds).toBe(2);
+    expect(clientOnly.team.panes.find((pane) => pane.existingPaneId === reviewPane.id)?.adapterId).toBe(
+      'codex',
+    );
+
+    const modeOnly = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: workspace.id,
+        brief: '只把评审模式改为双审。',
+      })
+    ).json.draft;
+    expect(modeOnly.review.reviewMode).toBe('dual_consensus');
+    expect(modeOnly.review.maxReviewRounds).toBe(2);
+
+    const roundsOnly = (
+      await jsonRequest<GenerateTeamDraftResponse>(daemon, API_ROUTES.TEAM_DRAFTS, 'POST', {
+        workspaceId: workspace.id,
+        brief: '只把评审轮次改为 4 轮。',
+      })
+    ).json.draft;
+    expect(roundsOnly.review.reviewMode).toBe('single');
+    expect(roundsOnly.review.maxReviewRounds).toBe(4);
+  });
 });

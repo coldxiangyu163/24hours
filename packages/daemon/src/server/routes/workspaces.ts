@@ -330,6 +330,10 @@ async function handleApplyTeamDraftRoute(
     message: string,
     extra?: Record<string, unknown>,
   ): boolean => {
+    // A concurrent request with the same applyId may have committed while this request
+    // was awaiting repository inspection. Its committed receipt wins over stale checks.
+    const lateReceipt = ctx.store.getTeamDraftApplyRecord(applyId);
+    if (lateReceipt) return respondPriorApply(lateReceipt);
     ctx.teamDraftCache.consume(draft.draftId);
     sendError(res, 409, 'TEAM_DRAFT_STALE', message, { reason, ...(extra ?? {}) }, corsHeaders);
     return true;

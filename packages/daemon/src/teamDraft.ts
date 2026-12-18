@@ -82,8 +82,14 @@ function briefMentionsVerify(brief: string): boolean {
   return /验证|测试|构建|type-?check|lint|test|verify|verification|build|ci/i.test(brief);
 }
 
-function briefMentionsReviewMode(brief: string): boolean {
-  return /双审|单审|共识|顾问汇总|评审方式|评审模式|评审轮次|评审[^\n。.;]{0,12}(?:改为|改成|切换|换成)|dual|consensus|review\s+mode|(?:change|switch)\s+(?:the\s+)?review|advisor\s+synthesi[sz]|single\s+review|review\s+rounds?/i.test(
+function briefRequestsReviewModeChange(brief: string): boolean {
+  return /双审|单审|共识|顾问汇总|评审(?:模式|方式|策略)|dual\s+review|single\s+review|consensus|advisor\s+synthesi[sz]|review\s+(?:mode|strategy|policy)|(?:change|switch|set)\s+(?:the\s+)?review\s+(?:mode|strategy|policy)/i.test(
+    brief,
+  );
+}
+
+function briefRequestsReviewRoundsChange(brief: string): boolean {
+  return /评审轮次|最大评审轮次|review\s+rounds?|max(?:imum)?\s+review\s+rounds?|\d+\s*(?:轮|rounds?)/i.test(
     brief,
   );
 }
@@ -337,7 +343,8 @@ export async function generateTeamDraft(
   const explicitRoleChange = briefRequestsRoleChange(input.brief);
   const explicitGuidanceChange = briefMentionsGuidance(input.brief);
   const explicitVerifyChange = briefMentionsVerify(input.brief);
-  const explicitReviewChange = briefMentionsReviewMode(input.brief);
+  const explicitReviewModeChange = briefRequestsReviewModeChange(input.brief);
+  const explicitReviewRoundsChange = briefRequestsReviewRoundsChange(input.brief);
   const explicitWorktreeChange = briefMentionsWorktree(input.brief);
   const explicitLanguageChange = briefMentionsLanguage(input.brief);
 
@@ -587,12 +594,16 @@ export async function generateTeamDraft(
     worktreeEnabled = suggestion.git.worktreeEnabled ?? true;
   }
 
-  const reviewMode = explicitReviewChange
-    ? suggestedReviewMode(suggestion, mode === 'update', workspace?.reviewMode)
-    : workspace?.reviewMode ?? DEFAULT_REVIEW_MODE;
-  const maxReviewRounds = explicitReviewChange
-    ? suggestion.review.maxReviewRounds ?? workspace?.maxReviewRounds ?? 2
-    : workspace?.maxReviewRounds ?? suggestion.review.maxReviewRounds ?? 2;
+  const reviewMode = workspace
+    ? explicitReviewModeChange
+      ? suggestedReviewMode(suggestion, true, workspace.reviewMode)
+      : workspace.reviewMode ?? DEFAULT_REVIEW_MODE
+    : suggestedReviewMode(suggestion, false, undefined);
+  const maxReviewRounds = workspace
+    ? explicitReviewRoundsChange
+      ? suggestion.review.maxReviewRounds ?? workspace.maxReviewRounds ?? 2
+      : workspace.maxReviewRounds ?? suggestion.review.maxReviewRounds ?? 2
+    : suggestion.review.maxReviewRounds ?? 2;
   const mergeAuthority: MergeAuthority =
     workspace?.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
 
