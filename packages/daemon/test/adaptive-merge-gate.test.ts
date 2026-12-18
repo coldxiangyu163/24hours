@@ -1384,4 +1384,68 @@ describe('Advisor adaptive task decisions and SHA-bound merge gate', () => {
     })).status).toBe(200);
     expect((await merge(setup, task.id, newHead)).status).toBe(200);
   });
+
+  it('inherits same-SHA fixed-mode verification failures after switching to adaptive', async () => {
+    const daemon = await startDaemon();
+    const fixed = setupWorkspace(daemon, {
+      reviewMode: 'single',
+      verifyCommands: [
+        { id: 'v1', name: 'required fail', command: 'node -e "process.exit(1)"' },
+        { id: 'v2', name: 'remaining pass', command: 'node -e "process.exit(0)"' },
+      ],
+    });
+    const { task, headSha } = await taskWithCommit(fixed, 'Fixed to adaptive failure inheritance', 'inherit.txt', 'i\n');
+    const fixedRun = await post<VerifyTaskResponse>(`${daemon.url}${API_ROUTES.taskVerify(fixed.ws.id, task.id)}`);
+    expect(fixedRun.status).toBe(200);
+    expect(fixedRun.json.result.passed).toBe(false);
+    const fixedStored = daemon.store.getTask(task.id)!;
+    expect(fixedStored.metadata?.verificationFailures).toMatchObject({
+      headSha,
+      commandIds: ['v1'],
+    });
+
+    // Simulate a historical fixed-mode failure receipt without tracked failure metadata.
+    const strippedMetadata = { ...(fixedStored.metadata ?? {}) };
+    delete strippedMetadata.verificationFailures;
+    daemon.store.updateTask(fixed.ws.id, task.id, { metadata: strippedMetadata });
+    expect(daemon.store.getTask(task.id)!.metadata?.verificationFailures).toBeUndefined();
+
+    daemon.store.updateWorkspace(fixed.ws.id, {
+      reviewMode: 'adaptive',
+      verifyCommands: [{ id: 'v2', name: 'remaining pass', command: 'node -e "process.exit(0)"' }],
+    });
+    const decision = await decide(fixed, task.id, {
+      scope: 'direct',
+      verification: 'required',
+      rationale: 'Adaptive verification after fixed-mode failure.',
+      headSha,
+    });
+    expect(decision.status).toBe(200);
+    const inheritedRun = await post<VerifyTaskResponse>(`${daemon.url}${API_ROUTES.taskVerify(fixed.ws.id, task.id)}`);
+    expect(inheritedRun.status).toBe(200);
+    expect(inheritedRun.json.result.passed).toBe(false);
+    expect(inheritedRun.json.result.steps).toHaveLength(1);
+    expect(inheritedRun.json.result.steps[0]?.passed).toBe(true);
+    expect(daemon.store.getTask(task.id)!.metadata?.verificationFailures).toMatchObject({
+      headSha,
+      commandIds: ['v1'],
+    });
+    let p = await preview(fixed, task.id);
+    expect(p.mergeBlockers?.map((b) => b.code)).toContain('VERIFICATION_FAILED');
+    expect(p.canMerge).toBe(false);
+    const blocked = await merge(fixed, task.id, headSha);
+    expect(blocked.status).toBe(409);
+    expect(blocked.json.error?.code).toBe('VERIFICATION_FAILED');
+
+    daemon.store.updateWorkspace(fixed.ws.id, {
+      verifyCommands: [{ id: 'v1', name: 'required fixed', command: 'node -e "process.exit(0)"' }],
+    });
+    const repaired = await post<VerifyTaskResponse>(`${daemon.url}${API_ROUTES.taskVerify(fixed.ws.id, task.id)}`);
+    expect(repaired.status).toBe(200);
+    expect(repaired.json.result.passed).toBe(true);
+    p = await preview(fixed, task.id);
+    expect(p.mergeBlockers?.map((b) => b.code)).not.toContain('VERIFICATION_FAILED');
+    expect(p.canMerge).toBe(true);
+    expect((await merge(fixed, task.id, headSha)).status).toBe(200);
+  });
 });

@@ -1110,24 +1110,43 @@ export class GitManager {
     );
     let pendingFailureIds: string[] = [];
     let nextMetadata: Record<string, unknown> | undefined;
-    if (adaptiveMode) {
-      const priorState = getVerificationFailureState(current.metadata);
-      const priorIds = priorState && priorState.headSha === headSha ? priorState.commandIds : [];
-      const pendingIds = new Set(priorIds);
-      const currentCommandIds = new Set(workspace.verifyCommands.map((command) => command.id));
-      for (const step of steps) {
-        if (step.passed && currentCommandIds.has(step.commandId)) {
-          pendingIds.delete(step.commandId);
+    const priorState = getVerificationFailureState(current.metadata);
+    let priorIds: string[] = [];
+    if (priorState && priorState.headSha === headSha) {
+      priorIds = priorState.commandIds;
+    } else {
+      // Compatibility fallback for pre-tracking same-SHA failure receipts.
+      const lastFailure = current.lastVerifyResult;
+      if (
+        lastFailure &&
+        lastFailure.passed === false &&
+        reviewVerdictMatchesHead(lastFailure.headSha, headSha)
+      ) {
+        for (const step of lastFailure.steps ?? []) {
+          if (step.passed) continue;
+          const currentCommand = workspace.verifyCommands.find((command) => command.id === step.commandId);
+          if (currentCommand?.optional !== true) priorIds.push(step.commandId);
         }
       }
-      for (let index = 0; index < steps.length; index += 1) {
-        const step = steps[index];
-        const command = workspace.verifyCommands[index];
-        if (step && !step.passed && command && command.optional !== true) {
-          pendingIds.add(command.id);
-        }
+    }
+    const pendingIds = new Set(priorIds);
+    const currentCommandIds = new Set(workspace.verifyCommands.map((command) => command.id));
+    for (const step of steps) {
+      if (step.passed && currentCommandIds.has(step.commandId)) {
+        pendingIds.delete(step.commandId);
       }
-      pendingFailureIds = [...pendingIds];
+    }
+    for (let index = 0; index < steps.length; index += 1) {
+      const step = steps[index];
+      const command = workspace.verifyCommands[index];
+      if (step && !step.passed && command && command.optional !== true) {
+        pendingIds.add(command.id);
+      }
+    }
+    pendingFailureIds = [...pendingIds];
+    // Fixed-mode verification keeps its original overallPassed contract, but still records
+    // mandatory failure ids so a later switch to adaptive cannot launder the same-SHA failure.
+    if (adaptiveMode || pendingFailureIds.length > 0 || priorState !== undefined) {
       nextMetadata = {
         ...(current.metadata ?? {}),
         verificationFailures: { headSha, commandIds: pendingFailureIds },
