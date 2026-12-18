@@ -849,12 +849,14 @@ export class PtyManager {
    */
   preflightPaneStart(pane: PaneConfig): void {
     const session = this.getOrCreateSession(pane);
-    const cwd = this.resolveEffectiveStartCwd(pane, session, 'start');
-    const spawnSpec = this.resolveSpawnSpecForPane(pane, { resume: false });
-    const { env: baseEnv } = this.buildPaneEnvWithMeta(pane, session, cwd);
+    const launch = this.resolvePaneLaunchInputs(pane, session, {
+      resume: false,
+      persistSessionMutations: false,
+    });
+    const { env: baseEnv } = this.buildPaneEnvWithMeta(launch.pane, session, launch.cwd);
     const shellWired = applyManagedShellInit(
-      spawnSpec.command,
-      spawnSpec.args,
+      launch.spawnSpec.command,
+      launch.spawnSpec.args,
       baseEnv,
       this.managedShellInit,
       this.cliBinDir,
@@ -867,6 +869,54 @@ export class PtyManager {
       shellWired.env,
     );
     this.assertLaunchCarrier(spawnTarget.file, spawnTarget.args, pane.id);
+  }
+
+  private resolvePaneLaunchInputs(
+    pane: PaneConfig,
+    session: PaneSession,
+    options: { resume?: boolean; persistSessionMutations: boolean },
+  ): { pane: PaneConfig; cwd: string; spawnSpec: ResolvedPaneSpawnSpec } {
+    const preset = getAdapterPreset(pane.adapterId);
+    let launchPane = pane;
+    if (preset?.sessionIsolationMode === 'explicit_uuid' && launchPane.persistent && !launchPane.sessionId) {
+      const generatedId = randomUUID();
+      launchPane = options.persistSessionMutations
+        ? (this.store.setPaneSessionId(launchPane.id, generatedId) ?? {
+            ...launchPane,
+            sessionId: generatedId,
+          })
+        : { ...launchPane, sessionId: generatedId };
+    }
+    const cwd = this.resolveEffectiveStartCwd(launchPane, session, 'start');
+    let sessionOnDisk = this.paneSessionOnDisk(launchPane, cwd);
+    let startFreshUntilCaptured = session.startFreshUntilCaptured;
+    if (preset?.sessionIsolationMode === 'captured_id' && launchPane.sessionId && !sessionOnDisk) {
+      launchPane = options.persistSessionMutations
+        ? (this.store.setPaneSessionId(launchPane.id, null) ?? {
+            ...launchPane,
+            sessionId: undefined,
+          })
+        : { ...launchPane, sessionId: undefined };
+      sessionOnDisk = undefined;
+      startFreshUntilCaptured = true;
+      if (options.persistSessionMutations) session.startFreshUntilCaptured = true;
+    } else if (launchPane.sessionId) {
+      startFreshUntilCaptured = false;
+      if (options.persistSessionMutations) session.startFreshUntilCaptured = false;
+    }
+    const hasSiblingInSameCwd = this.hasSiblingPaneInSameCwd(launchPane, cwd);
+    const hasPersisted = this.hasPersistedPaneSession(launchPane, sessionOnDisk);
+    const shouldResume = startFreshUntilCaptured
+      ? false
+      : (options.resume ??
+        ((session.lastAdapter === launchPane.adapterId && session.lastLaunch?.cwd === cwd) ||
+          hasPersisted));
+    const spawnSpec = this.resolveSpawnSpecForPane(launchPane, {
+      resume: shouldResume,
+      ...(hasSiblingInSameCwd ? { hasSiblingInSameCwd: true } : {}),
+      ...(sessionOnDisk !== undefined ? { persistedSessionExists: sessionOnDisk } : {}),
+    });
+    return { pane: launchPane, cwd, spawnSpec };
   }
 
   private assertLaunchCarrier(
@@ -2364,35 +2414,11 @@ export class PtyManager {
 
     const session = this.getOrCreateSession(pane);
     if (session.ptyProcess) return { ...session.state };
-    const preset = getAdapterPreset(pane.adapterId);
-    if (preset?.sessionIsolationMode === 'explicit_uuid' && pane.persistent && !pane.sessionId) {
-      const generatedId = randomUUID();
-      pane = this.store.setPaneSessionId(pane.id, generatedId) ?? {
-        ...pane,
-        sessionId: generatedId,
-      };
-    }
 
     // 熔断后由人启动、重启：原因已经处理，重新给满一轮自动重试。
     // 没熔断时手动启动不清零，免得反复手动重启绕过熔断；投递消息时自动拉起也不清零，免得自动化一直把崩溃循环重新点着
     if (options.manual && session.quickExitStreak >= AUTO_RESTART_MAX_QUICK_EXITS) {
       session.quickExitStreak = 0;
-    }
-
-    const cwd = this.resolveEffectiveStartCwd(pane, session, 'start');
-    // 按这次启动的环境和目录探测一次，丢弃失效会话号、判断能否恢复、拼恢复参数都用这个结果
-    let sessionOnDisk = this.paneSessionOnDisk(pane, cwd);
-
-    // A captured session ID that was never saved (codex prints its ID at startup, but may not save that session)
-    // can't be resumed.
-    // Drop it and start fresh until the new session's ID gets captured; skip resuming altogether until then
-    // (auto-restarts included), since the shared `resume --last` fallback would attach to an unrelated session.
-    if (preset?.sessionIsolationMode === 'captured_id' && pane.sessionId && !sessionOnDisk) {
-      pane = this.store.setPaneSessionId(pane.id, null) ?? { ...pane, sessionId: undefined };
-      sessionOnDisk = undefined;
-      session.startFreshUntilCaptured = true;
-    } else if (pane.sessionId) {
-      session.startFreshUntilCaptured = false;
     }
 
     if (session.restartTimer) {
@@ -2401,16 +2427,13 @@ export class PtyManager {
     }
     this.clearSessionCaptureTimer(session);
 
-    const hasSiblingInSameCwd = this.hasSiblingPaneInSameCwd(pane, cwd);
-    const hasPersisted = this.hasPersistedPaneSession(pane, sessionOnDisk);
-    const shouldResume = session.startFreshUntilCaptured
-      ? false
-      : (options.resume ?? ((session.lastAdapter === pane.adapterId && session.lastLaunch?.cwd === cwd) || hasPersisted));
-    const spawnSpec = this.resolveSpawnSpecForPane(pane, {
-      resume: shouldResume,
-      ...(hasSiblingInSameCwd ? { hasSiblingInSameCwd: true } : {}),
-      ...(sessionOnDisk !== undefined ? { persistedSessionExists: sessionOnDisk } : {}),
+    const launch = this.resolvePaneLaunchInputs(pane, session, {
+      resume: options.resume,
+      persistSessionMutations: true,
     });
+    pane = launch.pane;
+    const cwd = launch.cwd;
+    const spawnSpec = launch.spawnSpec;
 
     if (spawnSpec.logFilePath) {
       try {

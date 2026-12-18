@@ -81,6 +81,13 @@ export async function handleWorkspacePanesRoutes(
             runtime = ctx.ptyManager.startPane(workspaceId, pane.id);
           } catch (error) {
             rollbackCreatedPane();
+            // The success broadcast already contained this pane; publish the corrected
+            // persisted workspace snapshot so every subscriber converges after rollback.
+            ctx.wsHub.broadcastWorkspaceUpdated(
+              workspaceId,
+              'updated',
+              ctx.store.getWorkspace(workspaceId),
+            );
             throw error;
           }
         } else {

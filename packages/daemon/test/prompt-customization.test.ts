@@ -24,6 +24,7 @@ import {
   type PaneConfig,
   type WorkspaceConfig,
 } from '@24hours/shared';
+import { DaemonHttpError } from '../src/errors.js';
 import {
   resolvePtySpawnCommand,
   startDaemonServer,
@@ -742,6 +743,72 @@ describe('Prompt inheritance, shared guidance & role customization', () => {
     expect(blocked.json.error.details?.carrier?.used).toBeGreaterThan(
       WIN32_CMD_MAX_COMMAND_LINE_CHARS,
     );
+  });
+
+  it('preflights persistent generated session ID arguments consistently with actual start', async () => {
+    const daemon = await startIsolatedDaemon({ platform: 'win32' });
+    const ws = await createWorkspace(daemon, 'Generated Session Preflight Project');
+    await patchWorkspace(daemon, ws.id, {
+      agentLanguage: 'en',
+      blockGitPush: false,
+    });
+    const command = 'C:\\Users\\Alice\\AppData\\Roaming\\npm\\claude.cmd';
+    const pane = daemon.store.createPane(ws.id, {
+      name: 'Persistent Claude',
+      role: 'custom',
+      adapterId: 'claude',
+      command,
+      persistent: true,
+      promptMode: 'replace',
+      systemPrompt: 'BASE',
+      env: { COMSPEC: 'C:\\Windows\\System32\\cmd.exe' },
+      permissionScope: 'workspace-write',
+      autoRestart: false,
+    })!;
+    const fixedSessionId = '11111111-1111-4111-8111-111111111111';
+    const measure = (sessionId: string | undefined) => {
+      const current = daemon.store.getPaneInWorkspace(ws.id, pane.id)!;
+      const spec = daemon.ptyManager.resolveSpawnSpecForPane(
+        sessionId ? { ...current, sessionId } : current,
+        { resume: false },
+      );
+      const wrapped = resolvePtySpawnCommand(spec.command, spec.args, 'win32', {
+        COMSPEC: 'C:\\Windows\\System32\\cmd.exe',
+      });
+      return assessSpawnCarrier({
+        platform: 'win32',
+        spawnFile: wrapped.file,
+        spawnArgs: wrapped.args,
+      });
+    };
+    const baseWithSession = measure(fixedSessionId);
+    const targetLength = 'BASE'.length + (8200 - baseWithSession.used);
+    const updated = daemon.store.updatePane(ws.id, pane.id, {
+      promptMode: 'replace',
+      systemPrompt: 'X'.repeat(targetLength),
+    })!;
+    const withoutSession = measure(undefined);
+    const withSession = measure(fixedSessionId);
+    expect(withoutSession.ok).toBe(true);
+    expect(withoutSession.used).toBeLessThanOrEqual(WIN32_CMD_MAX_COMMAND_LINE_CHARS);
+    expect(withSession.ok).toBe(false);
+    expect(withSession.used).toBeGreaterThan(WIN32_CMD_MAX_COMMAND_LINE_CHARS);
+
+    let caught: unknown;
+    try {
+      daemon.ptyManager.preflightPaneStart(updated);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(DaemonHttpError);
+    if (!(caught instanceof DaemonHttpError)) throw caught;
+    expect(caught.code).toBe('PROMPT_CARRIER_LIMIT_EXCEEDED');
+    expect(caught.details).toMatchObject({
+      carrier: {
+        used: withSession.used,
+        limit: WIN32_CMD_MAX_COMMAND_LINE_CHARS,
+      },
+    });
   });
 
   it.runIf(process.platform === 'linux')(
