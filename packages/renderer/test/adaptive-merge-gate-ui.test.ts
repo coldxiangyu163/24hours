@@ -351,4 +351,69 @@ describe('MergeGateCard adaptive decision/waiver states', () => {
     }));
     expect(pushToast.mock.calls.some(([toast]) => String(toast.title).includes('Verification passed'))).toBe(false);
   });
+
+  it('shows user feedback kinds, evidence, and blocks merge for unresolved requirements in fixed mode', async () => {
+    const task = makeTask({
+      metadata: {
+        userFeedback: [
+          {
+            id: 'fb-open',
+            text: '必须保留的用户原话',
+            kind: 'requirement',
+            status: 'open',
+            createdAt: timestamp,
+            source: 'human',
+          },
+          {
+            id: 'fb-suggestion',
+            text: '普通建议',
+            kind: 'suggestion',
+            status: 'resolved',
+            createdAt: timestamp,
+            source: 'human',
+            resolution: {
+              conclusion: '已考虑',
+              evidence: '设计记录 /tmp/evidence.log',
+              headSha: 'abc1234def5678901234567890abcdef12345678',
+              resolvedAt: timestamp,
+              resolvedBy: { type: 'human' },
+            },
+          },
+        ],
+      },
+    });
+    const preview = makePreview({
+      reviewMode: 'single',
+      reviewDecision: null,
+      decisionMatchesHead: false,
+      reviewScope: undefined,
+      requiredReviewCount: undefined,
+      approvedReviewerCount: undefined,
+      reviewRequired: undefined,
+      reviewWaived: undefined,
+      reviewSatisfied: undefined,
+      verificationRequired: undefined,
+      verificationWaived: undefined,
+      verificationSatisfied: undefined,
+      mergeBlockers: [
+        {
+          code: 'UNRESOLVED_USER_REQUIREMENT',
+          message: 'Unresolved user requirement fb-open: 必须保留的用户原话',
+        },
+      ],
+      canMerge: false,
+    });
+    await renderCard(task, preview);
+    const gate = requireTestId('merge-feedback-gate');
+    expect(gate.textContent).toContain('User feedback gate');
+    expect(gate.textContent).toContain('必须保留的用户原话');
+    expect(gate.textContent).toContain('Requirement (blocking)');
+    expect(gate.textContent).toContain('Suggestion');
+    expect(gate.textContent).toContain('设计记录 /tmp/evidence.log');
+    expect(gate.textContent).toContain('Unresolved user requirement fb-open');
+    expect((requireTestId<HTMLButtonElement>('merge-approve-start')).disabled).toBe(true);
+    expect(requireTestId('merge-blocker-hint').textContent).toContain(
+      'Unresolved user requirement fb-open',
+    );
+  });
 });

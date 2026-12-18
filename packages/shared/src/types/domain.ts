@@ -392,6 +392,8 @@ export type TaskEventType =
   | 'verify_failed'
   | 'review_recorded'
   | 'decision_recorded'
+  | 'feedback_added'
+  | 'feedback_resolved'
   | 'escalated'
   | 'merged'
   | 'pr_exported'

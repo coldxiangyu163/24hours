@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import {
   DEFAULT_DRAFT_WAIT_MS,
@@ -10,6 +10,8 @@ import {
   EXTERNAL_PR_READ_ONLY_GUIDANCE,
   getTaskExternalPr,
   getTaskReviewDecision,
+  getTaskUserFeedback,
+  USER_FEEDBACK_METADATA_KEY,
   getTaskWorkflowRequirements,
   hasNewExternalPrHead,
   isDraftShieldActive,
@@ -19,6 +21,8 @@ import {
   normalizeFullGitSha,
   resolveEffectiveReviewMode,
   shouldEscalateReview,
+  type AddUserFeedbackRequest,
+  type AddUserFeedbackResponse,
   type AgentLanguage,
   type Alert,
   type CreateHandoffRequest,
@@ -34,6 +38,10 @@ import {
   type RecordDecisionResponse,
   type RecordReviewRequest,
   type RecordReviewResponse,
+  type ResolveUserFeedbackRequest,
+  type ResolveUserFeedbackResponse,
+  type UserFeedbackEntry,
+  type UserFeedbackResolution,
   type ReviewVerdict,
   type ReviewMode,
   type ScheduleExternalPrReviewResponse,
@@ -187,6 +195,25 @@ function mergeUniqueAttachments(
   return merged;
 }
 
+const USER_FEEDBACK_CONTEXT_MARKER = '[User feedback]';
+
+function formatTaskFeedbackContext(task: Task): string {
+  const entries = getTaskUserFeedback(task);
+  if (entries.length === 0) return '';
+  const lines = [USER_FEEDBACK_CONTEXT_MARKER];
+  for (const entry of entries) {
+    lines.push(
+      `- [${entry.kind}/${entry.status}] ${entry.id} @ ${entry.createdAt}: ${JSON.stringify(entry.text)}`,
+    );
+    if (entry.resolution) {
+      lines.push(
+        `  Resolved @ ${entry.resolution.headSha.slice(0, 8)} by ${entry.resolution.resolvedBy.type}${entry.resolution.resolvedBy.paneName ? ` (${entry.resolution.resolvedBy.paneName})` : ''}: ${entry.resolution.conclusion} | evidence: ${entry.resolution.evidence}`,
+      );
+    }
+  }
+  return lines.join('\n');
+}
+
 function attachTaskContext(
   text: string,
   task: Task,
@@ -202,8 +229,12 @@ function attachTaskContext(
     : text.trim().length > 0
       ? `${header}\n${text}`
       : header;
+  const feedbackBlock = formatTaskFeedbackContext(task);
+  const withFeedback = feedbackBlock && !withHeader.includes(USER_FEEDBACK_CONTEXT_MARKER)
+    ? `${withHeader}\n${feedbackBlock}`
+    : withHeader;
   const mergedAttachments = mergeUniqueAttachments(task.attachments, options?.extraAttachments);
-  return appendMissingAttachments(withHeader, mergedAttachments);
+  return appendMissingAttachments(withFeedback, mergedAttachments);
 }
 
 export class Orchestrator {
@@ -1614,6 +1645,163 @@ export class Orchestrator {
       });
     }
     return updated;
+  }
+
+  /**
+   * Appends human-authored user feedback to an open task without creating a new task or version.
+   * Human-only authentication is enforced at the route boundary.
+   */
+  async addUserFeedback(
+    workspaceId: string,
+    taskId: string,
+    req: AddUserFeedbackRequest,
+  ): Promise<AddUserFeedbackResponse> {
+    return this.runTaskOperation(workspaceId, taskId, async (task) => {
+      if (isClosedTask(task)) {
+        throw new DaemonHttpError(409, 'TASK_CLOSED', 'Cannot add feedback to a completed or archived task.');
+      }
+      const entry: UserFeedbackEntry = {
+        id: `fb_${randomUUID()}`,
+        text: req.text,
+        kind: req.kind,
+        status: 'open',
+        createdAt: new Date().toISOString(),
+        source: 'human',
+      };
+      const metadata = {
+        ...(task.metadata ?? {}),
+        [USER_FEEDBACK_METADATA_KEY]: [...getTaskUserFeedback(task), entry],
+      };
+      const demoteReady = entry.kind === 'requirement' && task.status === 'ready';
+      const patch: InternalTaskUpdatePatch = {
+        metadata,
+        ...(demoteReady ? { status: 'review' as const } : {}),
+      };
+      const saved = updateTaskWithAlerts(this.store, workspaceId, task.id, patch, 'human', false);
+      if (!saved) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${task.id} not found.`);
+      const updated = saved.task;
+      this.store.addTaskEvent({
+        taskId: updated.id,
+        workspaceId,
+        type: 'feedback_added',
+        actor: 'human',
+        summary: `User ${entry.kind} feedback added: ${entry.text.trim().slice(0, 200)}`,
+        payload: { feedback: entry },
+      });
+      for (const alert of saved.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
+      this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', updated);
+      return { feedback: entry, task: this.store.getTask(updated.id) ?? updated };
+    });
+  }
+
+  /**
+   * Records a human or verified-Advisor resolution receipt for one user feedback entry,
+   * bound to the current full candidate HEAD SHA. Routes enforce actor authentication.
+   */
+  async resolveUserFeedback(
+    workspaceId: string,
+    taskId: string,
+    feedbackId: string,
+    req: ResolveUserFeedbackRequest,
+    actor: { type: 'human' | 'advisor'; paneId?: string; paneName?: string },
+  ): Promise<ResolveUserFeedbackResponse> {
+    const workspace = this.store.getWorkspace(workspaceId);
+    if (!workspace) {
+      throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
+    }
+    return this.runTaskOperation(workspaceId, taskId, async (task) => {
+      if (isClosedTask(task)) {
+        throw new DaemonHttpError(409, 'TASK_CLOSED', 'Cannot resolve feedback on a completed or archived task.');
+      }
+      if (!getTaskUserFeedback(task).some((entry) => entry.id === feedbackId)) {
+        throw new DaemonHttpError(404, 'FEEDBACK_NOT_FOUND', `Feedback ${feedbackId} not found on task ${task.id}.`);
+      }
+      const heads = await this.gitManager.resolveTaskDecisionHeads(workspace, task);
+      let currentHead = normalizeFullGitSha(heads.headSha);
+      if (!currentHead) {
+        const head = await this.resolveReviewHead(task, workspace.repoPath);
+        currentHead = normalizeFullGitSha(head.sha);
+      }
+      if (!currentHead) {
+        throw new DaemonHttpError(
+          409,
+          'FEEDBACK_HEAD_UNAVAILABLE',
+          'Cannot resolve feedback because the task has no current candidate HEAD SHA.',
+        );
+      }
+      if (req.headSha) {
+        let requested = normalizeFullGitSha(req.headSha);
+        if (!requested) {
+          requested =
+            normalizeFullGitSha(
+              await this.gitManager.expandReviewSha(workspace.repoPath, req.headSha).catch(() => undefined),
+            ) ?? normalizeFullGitSha(req.headSha);
+        }
+        if (requested !== currentHead) {
+          throw new DaemonHttpError(
+            409,
+            'SHA_MISMATCH',
+            `Feedback resolution HEAD ${req.headSha} does not match current candidate HEAD ${currentHead}.`,
+            { headSha: currentHead },
+          );
+        }
+      }
+      const latestTask = this.store.getTask(task.id);
+      if (!latestTask) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${task.id} not found.`);
+      if (isClosedTask(latestTask)) {
+        throw new DaemonHttpError(409, 'TASK_CLOSED', 'Cannot resolve feedback on a completed or archived task.');
+      }
+      const entries = getTaskUserFeedback(latestTask);
+      const targetIndex = entries.findIndex((entry) => entry.id === feedbackId);
+      if (targetIndex < 0) {
+        throw new DaemonHttpError(404, 'FEEDBACK_NOT_FOUND', `Feedback ${feedbackId} not found on task ${latestTask.id}.`);
+      }
+      const resolution: UserFeedbackResolution = {
+        conclusion: req.conclusion.trim(),
+        evidence: req.evidence.trim(),
+        headSha: currentHead,
+        resolvedAt: new Date().toISOString(),
+        resolvedBy:
+          actor.type === 'advisor'
+            ? {
+                type: 'advisor',
+                ...(actor.paneId ? { paneId: actor.paneId } : {}),
+                ...(actor.paneName ? { paneName: actor.paneName } : {}),
+              }
+            : { type: 'human' },
+      };
+      const updatedEntry: UserFeedbackEntry = {
+        ...entries[targetIndex]!,
+        status: 'resolved',
+        resolution,
+      };
+      const nextEntries = entries.map((entry, index) => (index === targetIndex ? updatedEntry : entry));
+      const metadata = {
+        ...(latestTask.metadata ?? {}),
+        [USER_FEEDBACK_METADATA_KEY]: nextEntries,
+      };
+      const saved = updateTaskWithAlerts(
+        this.store,
+        workspaceId,
+        latestTask.id,
+        { metadata },
+        actor.type === 'advisor' ? (actor.paneName ?? 'advisor') : 'human',
+        false,
+      );
+      if (!saved) throw new DaemonHttpError(404, 'TASK_NOT_FOUND', `Task ${latestTask.id} not found.`);
+      const updated = saved.task;
+      this.store.addTaskEvent({
+        taskId: updated.id,
+        workspaceId,
+        type: 'feedback_resolved',
+        actor: actor.type === 'advisor' ? (actor.paneName ?? actor.paneId ?? 'advisor') : 'human',
+        summary: `User ${updatedEntry.kind} ${feedbackId} resolved @ ${currentHead.slice(0, 8)}: ${resolution.conclusion.slice(0, 200)}`,
+        payload: { feedback: updatedEntry, resolution },
+      });
+      for (const alert of saved.acknowledgedAlerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
+      this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', updated);
+      return { feedback: updatedEntry, task: this.store.getTask(updated.id) ?? updated };
+    });
   }
 
   async recordDecision(

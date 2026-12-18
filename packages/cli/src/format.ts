@@ -1,4 +1,5 @@
 import {
+  getTaskUserFeedback,
   maskSensitiveWebhookUrl,
   type Alert,
   type CliAdapterPreset,
@@ -11,7 +12,9 @@ import {
   type PatrolConfig,
   type PatrolRun,
   type PrPreview,
+  type AddUserFeedbackResponse,
   type RecordDecisionResponse,
+  type ResolveUserFeedbackResponse,
   type ReviewVerdict,
   type SquadTemplate,
   type Task,
@@ -441,6 +444,24 @@ export function formatTaskDetail(
   if (task.description) {
     lines.push('', 'Description:', `  ${task.description}`);
   }
+  const feedbackEntries = getTaskUserFeedback(task);
+  if (feedbackEntries.length > 0) {
+    lines.push('', `User Feedback (${feedbackEntries.length}):`);
+    for (const entry of feedbackEntries) {
+      lines.push(
+        `  - [${entry.kind}/${entry.status}] ${entry.id} @ ${entry.createdAt}: ${entry.text}`,
+      );
+      if (entry.resolution) {
+        const resolver = entry.resolution.resolvedBy.type === 'advisor'
+          ? `advisor${entry.resolution.resolvedBy.paneName ? ` (${entry.resolution.resolvedBy.paneName})` : ''}`
+          : 'human';
+        lines.push(
+          `      resolved @ ${entry.resolution.headSha} by ${resolver} (${entry.resolution.resolvedAt}): ${entry.resolution.conclusion}`,
+        );
+        lines.push(`      evidence: ${entry.resolution.evidence}`);
+      }
+    }
+  }
   if (handoffs.length > 0) {
     lines.push('', `Handoffs (${handoffs.length}):`);
     for (const h of handoffs.slice(0, 5)) {
@@ -502,6 +523,9 @@ export function formatMergePreview(preview: MergePreview): string {
             ? [`  Blockers:     ${preview.mergeBlockers.map((b) => b.code).join(', ')}`]
             : []),
         ]
+      : []),
+    ...(preview.reviewMode !== 'adaptive' && (preview.mergeBlockers?.length ?? 0) > 0
+      ? [`  Blockers:     ${preview.mergeBlockers!.map((b) => b.code).join(', ')}`]
       : []),
     `  Conflicts:    ${conflictLabel}`,
     `  Worktree:     ${preview.worktreePath}`,
@@ -814,4 +838,30 @@ export function formatCliBinInstallResult(result: InstallCliBinResult): string {
     `  PATH check: ${result.onPath ? `${result.dir} is on PATH` : pathHint}`,
   ];
   return lines.join('\n');
+}
+
+export function formatFeedbackResult(data: AddUserFeedbackResponse): string {
+  const { feedback, task } = data;
+  return [
+    `User feedback added to ${task.id}: ${feedback.id} [${feedback.kind}/${feedback.status}]`,
+    `  Text:         ${feedback.text}`,
+    `  Task status:  ${task.status}`,
+  ].join('\n');
+}
+
+export function formatFeedbackResolveResult(data: ResolveUserFeedbackResponse): string {
+  const { feedback, task } = data;
+  const resolution = feedback.resolution;
+  return [
+    `User feedback ${feedback.id} resolved on ${task.id} [${feedback.kind}/${feedback.status}]`,
+    ...(resolution
+      ? [
+          `  HEAD SHA:    ${resolution.headSha}`,
+          `  By:          ${resolution.resolvedBy.type}${resolution.resolvedBy.paneName ? ` (${resolution.resolvedBy.paneName})` : ''}`,
+          `  Conclusion:  ${resolution.conclusion}`,
+          `  Evidence:    ${resolution.evidence}`,
+        ]
+      : []),
+    `  Task status: ${task.status}`,
+  ].join('\n');
 }

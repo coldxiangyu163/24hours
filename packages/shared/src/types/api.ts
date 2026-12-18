@@ -130,6 +130,10 @@ export const API_ROUTES = {
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/diff`,
   taskDecision: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/decision`,
+  taskFeedback: (workspaceId: string, taskId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/feedback`,
+  taskFeedbackResolve: (workspaceId: string, taskId: string, feedbackId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/feedback/${encodeURIComponent(feedbackId)}/resolve`,
   taskMergePreview: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/merge-preview`,
   taskMerge: (workspaceId: string, taskId: string) =>

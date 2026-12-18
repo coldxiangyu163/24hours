@@ -35,6 +35,8 @@ import {
 import {
   KANBAN_COLUMNS,
   getTaskExternalPr,
+  getTaskUserFeedback,
+  isUserFeedbackResolutionCoveringHead,
   isSafeHttpUrl,
   resolveEffectiveReviewMode,
   shouldEscalateReview,
@@ -47,6 +49,7 @@ import {
   type TaskEventType,
   type TaskPriority,
   type TaskStatus,
+  type UserFeedbackKind,
   type WorkspaceConfig,
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
@@ -121,6 +124,8 @@ const TASK_EVENT_TYPE_KEYS: Record<TaskEventType, TranslationKey> = {
   verify_failed: 'board.event.verify_failed',
   review_recorded: 'board.event.review_recorded',
   decision_recorded: 'board.event.decision_recorded',
+  feedback_added: 'board.event.feedback_added',
+  feedback_resolved: 'board.event.feedback_resolved',
   escalated: 'board.event.escalated',
   merged: 'board.event.merged',
   pr_exported: 'board.event.pr_exported',
@@ -420,6 +425,14 @@ export function TaskDetailDrawer({
   const { text: conclusionInput, set: setConclusionInput } = conclusionDraft;
   const [conclusionFocused, setConclusionFocused] = useState(false);
   const [savingConclusion, setSavingConclusion] = useState(false);
+  const [feedbackText, setFeedbackText] = useState('');
+  const [feedbackKind, setFeedbackKind] = useState<UserFeedbackKind>('requirement');
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
+  const [feedbackResolveId, setFeedbackResolveId] = useState<string | null>(null);
+  const [feedbackConclusion, setFeedbackConclusion] = useState('');
+  const [feedbackEvidence, setFeedbackEvidence] = useState('');
+  const [feedbackResolving, setFeedbackResolving] = useState(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [priority, setPriority] = useState<TaskPriority>(task.priority);
   const [status, setStatus] = useState<TaskStatus>(task.status);
   const [newLabelInput, setNewLabelInput] = useState('');
@@ -905,6 +918,68 @@ export function TaskDetailDrawer({
       });
     } finally {
       setVerifying(false);
+    }
+  };
+
+  const feedbackEntries = getTaskUserFeedback(task);
+  const feedbackClosed = Boolean(task.archived || task.status === 'done');
+
+  const handleAddFeedback = async () => {
+    if (!activeWorkspace) return;
+    const rawText = feedbackText;
+    if (!rawText.trim()) {
+      setFeedbackError(t('board.feedback.addPlaceholder'));
+      return;
+    }
+    setFeedbackSubmitting(true);
+    setFeedbackError(null);
+    try {
+      const res = await apiClient.addUserFeedback(activeWorkspace.id, task.id, {
+        text: rawText,
+        kind: feedbackKind,
+      });
+      useAppStore.setState((state) => ({
+        tasks: mergeTaskUpdate(state.tasks, res.task),
+      }));
+      setFeedbackText('');
+      pushToast({ title: t('board.feedback.addedToast'), tone: 'success' });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setFeedbackError(message);
+      pushToast({ title: t('board.feedback.addFailed'), description: message, tone: 'error' });
+    } finally {
+      setFeedbackSubmitting(false);
+    }
+  };
+
+  const handleResolveFeedback = async (feedbackId: string) => {
+    if (!activeWorkspace) return;
+    const conclusion = feedbackConclusion.trim();
+    const evidence = feedbackEvidence.trim();
+    if (!conclusion || !evidence) {
+      setFeedbackError(t('board.feedback.resolutionRequired'));
+      return;
+    }
+    setFeedbackResolving(true);
+    setFeedbackError(null);
+    try {
+      const res = await apiClient.resolveUserFeedback(activeWorkspace.id, task.id, feedbackId, {
+        conclusion,
+        evidence,
+      });
+      useAppStore.setState((state) => ({
+        tasks: mergeTaskUpdate(state.tasks, res.task),
+      }));
+      setFeedbackResolveId(null);
+      setFeedbackConclusion('');
+      setFeedbackEvidence('');
+      pushToast({ title: t('board.feedback.resolvedToast'), tone: 'success' });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setFeedbackError(message);
+      pushToast({ title: t('board.feedback.resolveFailed'), description: message, tone: 'error' });
+    } finally {
+      setFeedbackResolving(false);
     }
   };
 
@@ -1646,6 +1721,219 @@ export function TaskDetailDrawer({
                 />
               </div>
               {conflict(conclusionDraft, savedConclusion)}
+            </section>
+
+            <section
+              data-testid="task-feedback-section"
+              className="space-y-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/35 px-3.5 py-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                  {t('board.feedback.title')}
+                </h3>
+                <span className="text-[0.6875rem] text-[var(--text-muted)]">
+                  {feedbackEntries.length}
+                </span>
+              </div>
+              {feedbackEntries.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)]">{t('board.feedback.empty')}</p>
+              ) : (
+                <ul className="space-y-2" data-testid="feedback-list">
+                  {feedbackEntries.map((entry) => {
+                    const uncovered =
+                      entry.kind === 'requirement' &&
+                      entry.status === 'resolved' &&
+                      !isUserFeedbackResolutionCoveringHead(entry, task.currentHeadSha);
+                    const blocking =
+                      entry.kind === 'requirement' &&
+                      (entry.status !== 'resolved' || uncovered);
+                    return (
+                      <li
+                        key={entry.id}
+                        data-testid={`feedback-item-${entry.id}`}
+                        data-feedback-kind={entry.kind}
+                        data-feedback-status={entry.status}
+                        className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/60 px-2.5 py-2"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 font-medium ${
+                              entry.kind === 'requirement'
+                                ? 'bg-amber-500/[0.12] text-amber-800 dark:text-amber-300'
+                                : 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300'
+                            }`}
+                          >
+                            {t(
+                              entry.kind === 'requirement'
+                                ? 'board.feedback.kind.requirement'
+                                : 'board.feedback.kind.suggestion',
+                            )}
+                          </span>
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 font-medium ${
+                              entry.status === 'resolved'
+                                ? 'bg-emerald-500/[0.10] text-emerald-700 dark:text-emerald-300'
+                                : 'bg-zinc-500/[0.12] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {t(
+                              entry.status === 'resolved'
+                                ? 'board.feedback.status.resolved'
+                                : 'board.feedback.status.open',
+                            )}
+                          </span>
+                          {blocking && (
+                            <span
+                              data-testid={`feedback-blocking-${entry.id}`}
+                              className="rounded-full bg-rose-500/[0.10] px-1.5 py-0.5 font-medium text-rose-700 dark:text-rose-300"
+                            >
+                              {t(
+                                uncovered
+                                  ? 'board.feedback.uncoveredSha'
+                                  : 'board.feedback.openBlocking',
+                              )}
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          data-testid="feedback-original-text"
+                          className="whitespace-pre-wrap break-words text-[0.8125rem] leading-relaxed text-[var(--text-primary)]"
+                        >
+                          {entry.text}
+                        </p>
+                        <div className="text-[0.6875rem] text-[var(--text-faint)]">
+                          {entry.createdAt}
+                        </div>
+                        {entry.resolution && (
+                          <div
+                            data-testid="feedback-resolution"
+                            className="space-y-0.5 rounded bg-[var(--bg-elevated)]/70 px-2 py-1.5 text-[0.71875rem] text-[var(--text-secondary)]"
+                          >
+                            <div>
+                              <span className="font-medium">{t('board.feedback.conclusionLabel')}: </span>
+                              {entry.resolution.conclusion}
+                            </div>
+                            <div>
+                              <span className="font-medium">{t('board.feedback.evidenceLabel')}: </span>
+                              {entry.resolution.evidence}
+                            </div>
+                            <div className="text-[var(--text-muted)]">
+                              {t('board.feedback.boundSha')}: {shortSha(entry.resolution.headSha)} · {t('board.feedback.resolvedBy')}: {entry.resolution.resolvedBy.type === 'advisor' ? (entry.resolution.resolvedBy.paneName ?? 'advisor') : 'human'} · {t('board.feedback.resolvedAt')}: {entry.resolution.resolvedAt}
+                            </div>
+                          </div>
+                        )}
+                        {!feedbackClosed && (
+                          <div className="space-y-1.5">
+                            <button
+                              type="button"
+                              data-testid={`feedback-resolve-${entry.id}`}
+                              onClick={() => {
+                                setFeedbackError(null);
+                                setFeedbackResolveId((current) => (current === entry.id ? null : entry.id));
+                                setFeedbackConclusion(entry.resolution?.conclusion ?? '');
+                                setFeedbackEvidence(entry.resolution?.evidence ?? '');
+                              }}
+                              className="text-[0.71875rem] font-medium text-[var(--accent-fg)] hover:underline"
+                            >
+                              {t('board.feedback.resolveTitle')}
+                            </button>
+                            {feedbackResolveId === entry.id && (
+                              <div className="space-y-1.5 rounded-md border border-[var(--border-subtle)] p-2">
+                                <label className="block text-[0.6875rem] text-[var(--text-muted)]">
+                                  {t('board.feedback.conclusionLabel')}
+                                  <textarea
+                                    data-testid="feedback-resolution-conclusion"
+                                    rows={2}
+                                    value={feedbackConclusion}
+                                    onChange={(e) => setFeedbackConclusion(e.target.value)}
+                                    placeholder={t('board.feedback.conclusionPlaceholder')}
+                                    className="mt-1 w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 text-xs text-[var(--text-primary)]"
+                                  />
+                                </label>
+                                <label className="block text-[0.6875rem] text-[var(--text-muted)]">
+                                  {t('board.feedback.evidenceLabel')}
+                                  <textarea
+                                    data-testid="feedback-resolution-evidence"
+                                    rows={2}
+                                    value={feedbackEvidence}
+                                    onChange={(e) => setFeedbackEvidence(e.target.value)}
+                                    placeholder={t('board.feedback.evidencePlaceholder')}
+                                    className="mt-1 w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 text-xs text-[var(--text-primary)]"
+                                  />
+                                </label>
+                                <button
+                                  type="button"
+                                  data-testid="feedback-resolve-submit"
+                                  disabled={feedbackResolving}
+                                  onClick={() => void handleResolveFeedback(entry.id)}
+                                  className="inline-flex h-7 items-center gap-1 rounded bg-[var(--accent)] px-2.5 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-45"
+                                >
+                                  {feedbackResolving
+                                    ? t('board.feedback.resolving')
+                                    : t('board.feedback.resolveSubmit')}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {!feedbackClosed && (
+                <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2.5">
+                  <label className="block text-[0.6875rem] font-medium text-[var(--text-muted)]">
+                    {t('board.feedback.addLabel')}
+                    <textarea
+                      data-testid="feedback-input"
+                      rows={2}
+                      value={feedbackText}
+                      onChange={(e) => setFeedbackText(e.target.value)}
+                      placeholder={t('board.feedback.addPlaceholder')}
+                      className="mt-1 w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
+                    />
+                  </label>
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-secondary)]">
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="radio"
+                        name={`${tabIdPrefix}-feedback-kind`}
+                        data-testid="feedback-kind-requirement"
+                        checked={feedbackKind === 'requirement'}
+                        onChange={() => setFeedbackKind('requirement')}
+                      />
+                      {t('board.feedback.kind.requirement')}
+                    </label>
+                    <label className="inline-flex items-center gap-1.5">
+                      <input
+                        type="radio"
+                        name={`${tabIdPrefix}-feedback-kind`}
+                        data-testid="feedback-kind-suggestion"
+                        checked={feedbackKind === 'suggestion'}
+                        onChange={() => setFeedbackKind('suggestion')}
+                      />
+                      {t('board.feedback.kind.suggestion')}
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="feedback-submit"
+                      disabled={feedbackSubmitting || !feedbackText.trim()}
+                      onClick={() => void handleAddFeedback()}
+                      className="ml-auto inline-flex h-7 items-center gap-1 rounded bg-[var(--accent)] px-2.5 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-45"
+                    >
+                      {feedbackSubmitting
+                        ? t('board.feedback.adding')
+                        : t('board.feedback.addSubmit')}
+                    </button>
+                  </div>
+                  {feedbackError && (
+                    <p data-testid="feedback-error" role="alert" className="text-[0.71875rem] text-rose-600 dark:text-rose-400">
+                      {feedbackError}
+                    </p>
+                  )}
+                </div>
+              )}
             </section>
 
             {/* Stage-Primary Workflow Action + Default-Collapsed Secondary Actions (before attachments) */}

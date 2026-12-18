@@ -12,6 +12,7 @@ import {
   isValidGitBranchRefName,
   isValidGitRemoteName,
   normalizeCustomMergeCommitMessage,
+  type AddUserFeedbackResponse,
   type CreateTaskRequest,
   type ExportPrResponse,
   type ExportTaskPrRequest,
@@ -23,6 +24,7 @@ import {
   type RecordDecisionResponse,
   type RecordReviewRequest,
   type RecordReviewResponse,
+  type ResolveUserFeedbackResponse,
   type TaskDetailResponse,
   type TaskDiffResponse,
   type TaskResponse,
@@ -44,6 +46,8 @@ import {
 } from '../client.js';
 import {
   formatDecisionResult,
+  formatFeedbackResolveResult,
+  formatFeedbackResult,
   formatMergePreview,
   formatMergeResult,
   formatPrExportResult,
@@ -502,6 +506,70 @@ export async function handleTasksCommand(ctx: CliCommandContext): Promise<number
       body,
     );
     printOutput(globals.json, data, formatDecisionResult(data));
+    return 0;
+  }
+
+  if (sub === 'feedback' || sub === 'feedback-resolve') {
+    const isResolveSubcommand = sub === 'feedback-resolve' || rest[1] === 'resolve';
+    const taskRef = isResolveSubcommand
+      ? sub === 'feedback-resolve' ? rest[1] : rest[2]
+      : rest[1];
+    if (!taskRef) {
+      throw new CliUsageError(
+        'Usage: 24h tasks feedback <id|#N> <requirement|suggestion> <text...> [--kind requirement|suggestion] [--text <text>] | 24h tasks feedback resolve <id|#N> <feedbackId> --conclusion <text> --evidence <text> [--sha <sha>]',
+      );
+    }
+    if (isResolveSubcommand) {
+      const feedbackId = sub === 'feedback-resolve' ? rest[2] : rest[3];
+      if (!feedbackId) {
+        throw new CliUsageError(
+          'Usage: 24h tasks feedback resolve <id|#N> <feedbackId> --conclusion <text> --evidence <text> [--sha <sha>]',
+        );
+      }
+      const conclusion = getStringOption(options, 'conclusion')?.trim();
+      const evidence = getStringOption(options, 'evidence')?.trim();
+      if (!conclusion || !evidence) {
+        throw new CliUsageError('Options --conclusion and --evidence are required.');
+      }
+      const headSha = getStringOption(options, 'sha')?.trim() || undefined;
+      if (headSha !== undefined && !isGitSha(headSha)) {
+        throw new CliUsageError(`Invalid --sha "${headSha}". Expected a 7-40 character hex Git SHA.`);
+      }
+      const callerPaneId = resolvePaneId(env)?.trim() || undefined;
+      const data = await client.request<ResolveUserFeedbackResponse>(
+        'POST',
+        API_ROUTES.taskFeedbackResolve(workspaceId, taskRef, feedbackId),
+        {
+          conclusion,
+          evidence,
+          ...(headSha ? { headSha } : {}),
+          ...(callerPaneId ? { callerPaneId } : {}),
+        },
+      );
+      printOutput(globals.json, data, formatFeedbackResolveResult(data));
+      return 0;
+    }
+
+    const kindOption = getStringOption(options, 'kind')?.trim();
+    const positionalKind = rest[2] === 'requirement' || rest[2] === 'suggestion' ? rest[2] : undefined;
+    if (kindOption && positionalKind && kindOption !== positionalKind) {
+      throw new CliUsageError('Conflicting feedback kind arguments.');
+    }
+    const kind = positionalKind ?? kindOption;
+    if (kind !== 'requirement' && kind !== 'suggestion') {
+      throw new CliUsageError('Feedback kind must be "requirement" or "suggestion".');
+    }
+    const positionalText = (positionalKind ? rest.slice(3) : rest.slice(2)).join(' ').trim();
+    const text = (getStringOption(options, 'text') ?? positionalText).trim();
+    if (!text) {
+      throw new CliUsageError('Feedback text is required (preserve the user wording).');
+    }
+    const data = await client.request<AddUserFeedbackResponse>(
+      'POST',
+      API_ROUTES.taskFeedback(workspaceId, taskRef),
+      { text, kind },
+    );
+    printOutput(globals.json, data, formatFeedbackResult(data));
     return 0;
   }
 

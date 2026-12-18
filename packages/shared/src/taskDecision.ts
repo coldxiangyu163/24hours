@@ -6,6 +6,7 @@ export const PROTECTED_TASK_METADATA_KEYS = [
   'needsHumanReview',
   'reviewCapExceeded',
   'verificationFailures',
+  'userFeedback',
 ] as const;
 
 export const VERIFICATION_FAILURE_STATE_KEY = 'verificationFailures';

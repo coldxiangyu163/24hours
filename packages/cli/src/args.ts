@@ -35,6 +35,8 @@ const COMMAND_VALUE_FLAGS = new Set([
   '--priority',
   '--status',
   '--conclusion',
+  '--evidence',
+  '--text',
   '--label',
   '--attach',
   '--assign',
