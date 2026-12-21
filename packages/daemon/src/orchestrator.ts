@@ -174,7 +174,11 @@ function formatTaskContextHeader(
     options.repoPath &&
     resolve(task.worktreePath) !== resolve(options.repoPath)
   ) {
-    return `${header}\n[IMPORTANT: Work ONLY inside ${task.worktreePath}. NEVER modify files in the main repository checkout ${options.repoPath}.]`;
+    return [
+      header,
+      `[IMPORTANT: Work ONLY inside ${task.worktreePath}. NEVER modify files in the main repository checkout ${options.repoPath}.]`,
+      `[Commit repo: always bind commit.draft({ repo: ${JSON.stringify(task.worktreePath)} }); never omit repo or rely on process.chdir. d.only, pre-commit hooks, HEAD reads, and Review handoff (full SHA) must all use that task worktree repo.]`,
+    ].join('\n');
   }
   return header;
 }
