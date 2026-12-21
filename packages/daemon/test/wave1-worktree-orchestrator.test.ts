@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -198,6 +198,11 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
     expect(dispatched.handoff.message).toContain(
       `NEVER modify files in the main repository checkout ${repoDir}`,
     );
+    expect(dispatched.handoff.message).toContain(
+      `always bind commit.draft({ repo: ${JSON.stringify(wtPath)} })`,
+    );
+    expect(dispatched.handoff.message).toContain('never omit repo or rely on process.chdir');
+    expect(dispatched.handoff.message).toContain('d.only, pre-commit hooks, HEAD reads, and Review handoff');
 
     // Custom in-repo worktreeBaseDir was added to .git/info/exclude so main repo stays clean!
     const excludeContent = readFileSync(join(repoDir, '.git', 'info', 'exclude'), 'utf8');
@@ -350,6 +355,145 @@ describe('Wave 1 Worktree ↔ Dev ↔ activeTaskId closure & GitManager hardenin
     socket.close();
   });
 
+  it('binds Dev handoff commit repo to the isolated worktree through only/pre-commit/new HEAD/review SHA while keeping main clean and pane cwd stable', async () => {
+    const dataDir = makeTempDir('24h-wt-commit-binding-');
+    const repoDir = initTempGitRepo();
+    const mainSha = git(repoDir, ['rev-parse', 'HEAD']);
+    const hookMarker = join(dataDir, 'pre-commit-cwd.txt');
+    const preCommitHook = join(repoDir, '.git', 'hooks', 'pre-commit');
+    writeFileSync(
+      preCommitHook,
+      `#!/bin/sh\npwd -P > ${JSON.stringify(hookMarker)}\nexit 0\n`,
+      'utf8',
+    );
+    chmodSync(preCommitHook, 0o755);
+
+    const daemon = await startDaemonServer({
+      port: 0,
+      dataDir,
+      dbPath: ':memory:',
+      enablePatrolScheduler: false,
+      enableAutoStartPanes: false,
+    });
+    handles.push(daemon);
+
+    const ws = daemon.store.createWorkspace({
+      name: 'Worktree Commit Binding',
+      repoPath: repoDir,
+      defaultBranch: 'main',
+      worktreeEnabled: true,
+      verifyCommands: [],
+      panes: [
+        {
+          name: 'Dev',
+          role: 'dev',
+          adapterId: 'omp',
+          permissionScope: 'workspace-write',
+          autoRestart: false,
+          persistent: true,
+          order: 0,
+        },
+        {
+          name: 'Review',
+          role: 'review',
+          adapterId: 'omp',
+          permissionScope: 'read-only',
+          autoRestart: false,
+          persistent: true,
+          order: 1,
+        },
+      ],
+    });
+    const devPane = ws.panes[0]!;
+    const reviewPane = ws.panes[1]!;
+    const task = daemon.store.createTask(ws.id, { title: 'Bind commit repo to worktree' })!;
+
+    const dispatched = await daemon.orchestrator.handoffTask(ws.id, task.id, {
+      toPaneId: devPane.id,
+      kind: 'assign',
+      message: 'Implement and commit the feature in the task worktree.',
+      queueIfStopped: true,
+      respectDraftShield: false,
+    });
+    const worktreePath = dispatched.task.worktreePath!;
+    const branchName = dispatched.task.branchName!;
+    expect(worktreePath).toBeTruthy();
+    expect(resolve(worktreePath)).not.toBe(resolve(repoDir));
+
+    const message = dispatched.handoff.message;
+    expect(message).toContain(`Worktree: ${worktreePath}`);
+    const bindingMatch = message.match(/commit\.draft\(\{ repo: ("(?:[^"\\]|\\.)*") \}\)/);
+    expect(bindingMatch).not.toBeNull();
+    const boundRepo = JSON.parse(bindingMatch![1]!) as string;
+    expect(realpathSync(boundRepo)).toBe(realpathSync(worktreePath));
+    expect(message).not.toContain(`commit.draft({ repo: ${JSON.stringify(repoDir)} })`);
+    expect(message).toContain('d.only, pre-commit hooks, HEAD reads, and Review handoff');
+    expect(message).toContain('never omit repo or rely on process.chdir');
+
+    // Persistent Agent pane keeps its stable repo cwd while runtime worktree context tracks the task.
+    expect(resolve(daemon.ptyManager.getPaneState(devPane).cwd)).toBe(resolve(repoDir));
+    daemon.ptyManager.setActiveTask(devPane.id, task.id, { worktreePath, branchName });
+    const devEnv = daemon.ptyManager.buildPaneEnvForTest(devPane);
+    expect(resolve(daemon.ptyManager.getPaneState(devPane).cwd)).toBe(resolve(repoDir));
+    expect(devEnv[HOOK_ENV_VARS.TASK_ID]).toBe(task.id);
+    expect(realpathSync(devEnv[HOOK_ENV_VARS.WORKTREE_PATH]!)).toBe(realpathSync(worktreePath));
+
+    // Task worktree has changes while main checkout stays clean.
+    mkdirSync(join(boundRepo, 'src'), { recursive: true });
+    writeFileSync(join(boundRepo, 'src', 'feature.txt'), 'worktree feature\n', 'utf8');
+    writeFileSync(join(boundRepo, 'docs.md'), 'not part of this commit\n', 'utf8');
+    expect(git(repoDir, ['status', '--porcelain'])).toBe('');
+    expect(git(repoDir, ['rev-parse', 'HEAD'])).toBe(mainSha);
+
+    // commit.draft({ repo }) resolves changed paths in the task worktree only; d.only keeps src/**.
+    const changedPaths = git(boundRepo, ['status', '--porcelain=v1', '--untracked-files=all'])
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => line.slice(3));
+    expect(changedPaths.sort()).toEqual(['docs.md', 'src/feature.txt']);
+    const selectedPaths = changedPaths.filter((path) => path.startsWith('src/'));
+    expect(selectedPaths).toEqual(['src/feature.txt']);
+    git(boundRepo, ['add', ...selectedPaths]);
+    git(boundRepo, ['commit', '-m', 'feat: worktree only commit']);
+
+    // Pre-commit hook ran inside the task worktree, not the main checkout.
+    expect(realpathSync(readFileSync(hookMarker, 'utf8').trim())).toBe(realpathSync(worktreePath));
+
+    const newSha = git(worktreePath, ['rev-parse', 'HEAD']);
+    expect(newSha).not.toBe(mainSha);
+    expect(git(repoDir, ['rev-parse', 'HEAD'])).toBe(mainSha);
+    expect(git(repoDir, ['status', '--porcelain'])).toBe('');
+    expect(git(repoDir, ['rev-parse', `refs/heads/${branchName}`])).toBe(newSha);
+    expect(git(worktreePath, ['show', '--pretty=format:', '--name-only', 'HEAD']).trim().split('\n')).toEqual([
+      'src/feature.txt',
+    ]);
+    expect(git(worktreePath, ['status', '--porcelain', '--untracked-files=all'])).toContain('?? docs.md');
+
+    // Dev hands off Review using the full SHA read from the task worktree; the verdict binds to that SHA.
+    const reviewHandoff = await daemon.orchestrator.handoffTask(ws.id, task.id, {
+      fromPaneId: devPane.id,
+      toPaneId: reviewPane.id,
+      kind: 'review_request',
+      message: `Implemented worktree feature. HEAD ${newSha}`,
+      queueIfStopped: true,
+      respectDraftShield: false,
+    });
+    expect(reviewHandoff.task.status).toBe('review');
+    expect(reviewHandoff.handoff.message).toContain(`HEAD ${newSha}`);
+    expect(reviewHandoff.handoff.message).toContain(`Worktree: ${worktreePath}`);
+
+    const reviewed = await daemon.orchestrator.recordReview(ws.id, task.id, {
+      reviewerPaneId: reviewPane.id,
+      decision: 'approved',
+      summary: 'Verified task worktree commit',
+      headSha: newSha,
+    });
+    expect(reviewed.verdict.headSha).toBe(newSha);
+    expect(reviewed.task.currentHeadSha).toBe(newSha);
+    expect(reviewed.task.reviewedSha).toBe(newSha);
+    expect(reviewed.task.currentHeadSha).not.toBe(mainSha);
+    expect(git(repoDir, ['status', '--porcelain'])).toBe('');
+  });
 
   it.each([{ status: 'done' }, { archived: true }] as const)('holds both dispatches through setup and cancels them on %o', async patch => {
     const daemon = await startDaemonServer({ port: 0, dataDir: makeTempDir('24h-queue-'), dbPath: ':memory:',
