@@ -13,6 +13,14 @@ Tracked pane handoffs use a bounded review loop (`maxReviewRounds = 2` by defaul
 - In `dual_consensus`, every Review pane must approve the current round. For Git tasks, each vote must also match the task branch HEAD. A Review pane can return feedback to Dev for its dispatched round after another pane has completed that round.
 - A late approval preserves a valid Advisor decision for the current round and task HEAD. The daemon keeps approval for an older commit on a bound task or for a completed task in review history, preserving task status and the last effective verdict. Approval notices for completed tasks preserve the recipient’s active task and working directory.
 
+## Feedback and adaptive decisions
+
+A human can append feedback to an open task. A suggestion carries context. A requirement prevents local merge until a human or an authenticated Advisor records a conclusion and evidence for the current candidate commit. A new requirement takes a ready task back to review. Resolving it only restores readiness if the remaining checks also permit that transition. The bulk workspace read includes candidate refs for tasks with requirements, even before a verification run.
+
+Saving and sending are separate actions. Sending feedback from the drawer creates a tracked `human_note` with the original task ID. The daemon attaches saved feedback. The renderer keeps unsaved text local and keeps resolution drafts separate by feedback ID. Only a user's explicit recheck can move a populated draft to a new commit.
+
+In `adaptive` mode, an authenticated Advisor sets the review scope and verification requirement. The preview shows the rationale, candidate and target snapshot. A changed candidate or target requires a new decision. An explicit waiver cannot override task constraints or configured checks.
+
 ## Alerts and merge recovery
 
 Entering Ready or receiving rework from Advisor clears prior review escalation alerts. Leaving Ready clears merge readiness alerts. Completing or explicitly archiving a task clears both in the same transaction as the task update. Task history retains late reviews and handoffs. Existing, unfinished, unarchived tasks can raise new review alerts. Deleting or transferring a task acknowledges all its alerts in the source workspace. Worktree cleanup warnings remain actionable after a merge.
@@ -22,6 +30,8 @@ If Git succeeds and saving the merge fails, reopen or refresh Merge Gate while t
 ## Task creation and transfer
 
 **+ Task** in the top bar opens a dialog with a target workspace selector. **Transfer to another workspace** in the card or task details menu moves the task and its attachments to the destination inbox. Worktree changes, nonempty submodule directories, unmerged commits, terminal occupancy, and in-flight task operations can block transfer. Cleanup preserves checkouts and Git metadata referenced by task or handoff attachments. Deleting or transferring a task retires its number in the source workspace.
+
+Interactive creation saves a task to the inbox first. Assignment to Dev advances the card through the daemon. Agent handoffs from the board request draft protection, idle delivery and queueing for stopped recipients. A queued receipt indicates work left to deliver. Selecting a pending card can reveal the target terminal without starting it. The renderer does not enable stopped-pane queueing for shell adapters.
 
 ## Terminal sessions and message delivery
 
@@ -36,6 +46,12 @@ The sidebar lists agents under their workspaces and remembers each workspace’s
 **Runtimes & Config → General** previews a theme’s workspace and terminal colors together. The sidebar theme menu and command palette apply the same presets to open terminals. Search for `ghostty` to select Everforest Dark. The light/dark toggle recalls the last preset used for each appearance.
 
 When creating a workspace or editing a pane in squad settings, search for a model by name, model ID, or provider. The daemon queries the installed `omp`, `agy`, and `opencode` clients on its host and caches each list for five minutes. Refresh the field after changing CLI configuration. Select a preset, enter a custom model ID, or leave the field blank to use the CLI default.
+
+## Loading and terminal delivery
+
+The hosted renderer and desktop shell share the bundle groups in [rendererChunks.ts](../packages/renderer/rendererChunks.ts). The terminal module loads on the first workspace mount. Changing views preserves mounted terminals. Setup without a workspace does not load xterm. A terminal that finishes loading after a modal opens must leave keyboard focus inside that modal.
+
+A stopped client can hold a pending delivery. Waiting for a running client to become idle has a separate deadline. A client or role change invalidates the queued recipient. The daemon still rechecks the task and checkout before writing. A closing task, a changed checkout or an unresolved prompt can prevent delivery. On daemon restart, inspect the receipt before retrying.
 
 ## Electron runtime
 

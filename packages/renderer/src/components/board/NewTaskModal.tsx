@@ -16,7 +16,8 @@ import {
   type TaskPriority,
 } from '@24hours/shared';
 import { useI18n } from '../../i18n';
-import { useAppStore } from '../../store/appStore';
+import { selectWorkspacePanes, useAppStore } from '../../store/appStore';
+import { dispatchNotice, dispatchPolicy } from '../../utils/deliveries';
 import { getPriorityLabel } from '../../utils/format';
 import {
   hasClipboardFileOrImage,
@@ -63,6 +64,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const openingWorkspaceId = activeWorkspace?.id;
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
   const targetWorkspaceId = selectedWorkspaceId ?? openingWorkspaceId;
+  const runtimes = useAppStore(s => selectWorkspacePanes(s, targetWorkspaceId));
   const selectedWorkspace = targetWorkspaceId === openingWorkspaceId
     ? activeWorkspace
     : workspaces.find((workspace) => workspace.id === targetWorkspaceId);
@@ -144,23 +146,21 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     advisor: {
       pane: advisorPane,
       label: advisorPane && t('board.newTaskModal.dispatchAdvisor', { name: advisorPane.name }),
-      status: 'inbox' as const,
       hint: t('board.newTaskModal.advisorStartsInbox'),
     },
     dev: {
       pane: devPane,
       label: devPane && t('board.newTaskModal.dispatchDev', { name: devPane.name }),
-      status: 'active' as const,
       hint: t('board.newTaskModal.dispatchedStartsActive'),
     },
     none: {
       pane: undefined,
       label: t('board.newTaskModal.dispatchNone'),
-      status: 'inbox' as const,
       hint: t('board.newTaskModal.queueOnlyHint'),
     },
   } as const;
   const { pane: target, hint: routeHint } = routes[effectiveDispatchTarget];
+  const notice = dispatchNotice(target, runtimes, locale);
   const parsedMultiLines = !title.trim() ? parseBatchTaskLines(description) : [];
   const hasContent = Boolean(title.trim() || description.trim() || (batchRows && batchRows.length > 0));
   const ownsDraft = () => session.active && useAppStore.getState().activeWorkspaceId === openingWorkspaceId;
@@ -221,7 +221,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     const resolvedRoute = overrideRoute ?? effectiveDispatchTarget;
     const routeSpec = routes[resolvedRoute];
     const resolvedTargetPane = routeSpec.pane;
-    const resolvedStatus = routeSpec.status;
+    if (dispatchNotice(resolvedTargetPane, runtimes, locale)?.blocked) return;
     session.submitting = true;
     setError(null);
     setSubmitting(true);
@@ -237,7 +237,8 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         title: deriveTaskTitle(title, description),
         description: description.trim(),
         priority,
-        status: resolvedStatus,
+        // Only a successful assignment can advance the new card to active.
+        status: 'inbox',
         labels,
         ...(attachments.length > 0 ? { attachments } : {}),
         branchName: branchName.trim() || undefined,
@@ -275,7 +276,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         kind: 'assign',
         message,
         ...(attachments.length > 0 ? { attachments } : {}),
-        respectDraftShield: true,
+        ...dispatchPolicy(resolvedTargetPane),
       }, saved.workspaceId));
     } catch (err) {
       useAppStore.getState().pushToast({
@@ -691,6 +692,12 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             </div>
           </div>
 
+          {notice && (
+            <p role="status" data-testid="new-task-delivery-notice"
+              className={`shrink-0 border-t border-[var(--border-subtle)] px-4 py-2 text-xs leading-relaxed [overflow-wrap:anywhere] @[24rem]:px-5 ${notice.blocked ? 'text-amber-800 dark:text-amber-300' : 'text-[var(--text-secondary)]'}`}>
+              {notice.hint}
+            </p>
+          )}
           {error === 'create' && (
             <p role="alert" className="shrink-0 border-t border-rose-500/30 bg-rose-500/10 px-5 py-2 text-xs text-rose-700 dark:text-rose-300">
               {t('board.newTaskModal.createFailed')}
@@ -742,7 +749,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               <button
                 type="submit"
                 data-testid="create-task-submit"
-                disabled={submitting || uploadingAttachments || !selectedWorkspace}
+                disabled={submitting || uploadingAttachments || !selectedWorkspace || notice?.blocked}
                 aria-busy={submitting || uploadingAttachments || undefined}
                 title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
                 className={`focus-ring group/task-submit inline-flex min-h-9 items-center gap-2 rounded-md border px-3.5 py-1 text-xs font-semibold enabled:hover:brightness-110 disabled:opacity-60 ${

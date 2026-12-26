@@ -162,6 +162,23 @@ describe('terminal companion drawer', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(['linux', 'darwin', 'win32'] as const)('reveals the selected terminal from an overlay but keeps a docked companion on %s', async platform => {
+    vi.stubGlobal('twentyFourHours', { platform });
+    mockFilesList();
+    await renderApp(true);
+    await click(filesToggle);
+    await click('pane-pill-' + config.id);
+    expect(useAppStore.getState()).toMatchObject({
+      changesDrawerOpen: false, focusedPaneId: config.id, explicitPaneFocus: { paneId: config.id },
+    });
+    expect(host.querySelector('[data-testid="changes-companion-drawer"]')).toBeNull();
+    await renderApp(false);
+    await click(filesToggle);
+    await click('pane-pill-' + config.id);
+    expect(useAppStore.getState().changesDrawerOpen).toBe(true);
+    expect(item('topbar-new-task').classList).toContain('max-md:min-h-[44px]');
+  });
+
   it('restores each workspace’s tab and legacy open state, including a closed drawer', async () => {
     const store = useAppStore.getState();
     const openA = `24hours:changesDrawerOpen:${workspaceA.id}`;

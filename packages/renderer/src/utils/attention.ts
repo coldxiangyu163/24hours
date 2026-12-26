@@ -1,9 +1,11 @@
-import { isLocalTaskReadyForMerge, type PaneConfig, type PaneRuntimeState, type Task } from '@24hours/shared';
-import { isTaskEscalated } from './briefing';
+import type { HandoffEvent, PaneConfig, PaneRuntimeState, Task } from '@24hours/shared';
+import { computeMorningBriefingStats } from './briefing';
 
 export type AttentionTargetKind =
   | 'blocked'
   | 'waiting_input'
+  | 'requirement'
+  | 'delivery'
   | 'merge_ready'
   | 'escalated'
   | 'unseen_done';
@@ -15,7 +17,7 @@ export type AttentionTarget =
       label: string;
     }
   | {
-      kind: 'merge_ready' | 'escalated';
+      kind: 'requirement' | 'delivery' | 'merge_ready' | 'escalated';
       taskId: string;
       label: string;
     };
@@ -61,12 +63,13 @@ function formatTaskAttentionLabel(task: Task): string {
 
 /**
  * Builds the strictly prioritized queue of actionable attention targets:
- * `blocked > waiting_input > merge_ready > escalated > unseen_done`.
+ * `blocked > waiting_input > requirement > delivery > merge_ready > escalated > unseen_done`.
  */
 export function buildAttentionQueue(params: {
   workspacePanes?: readonly PaneConfig[];
   panes: readonly PaneRuntimeState[];
   tasks: readonly Task[];
+  handoffs?: readonly HandoffEvent[];
   unseenCompletedPaneIds: readonly string[];
 }): AttentionTarget[] {
   const orderedPanes = orderPanesByWorkspace(params.panes, params.workspacePanes);
@@ -100,24 +103,10 @@ export function buildAttentionQueue(params: {
     .slice()
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
 
-  const mergeReady: AttentionTarget[] = [];
-  const escalated: AttentionTarget[] = [];
-
-  for (const task of openTasks) {
-    if (isLocalTaskReadyForMerge(task)) {
-      mergeReady.push({
-        kind: 'merge_ready',
-        taskId: task.id,
-        label: formatTaskAttentionLabel(task),
-      });
-    } else if (isTaskEscalated(task)) {
-      escalated.push({
-        kind: 'escalated',
-        taskId: task.id,
-        label: formatTaskAttentionLabel(task),
-      });
-    }
-  }
+  const { requirementTasks, readyTasks, escalatedTasks, deliveryTasks } =
+    computeMorningBriefingStats(openTasks, orderedPanes, params.handoffs);
+  const taskTargets = (tasks: Task[], kind: 'requirement' | 'delivery' | 'merge_ready' | 'escalated') =>
+    tasks.map(task => ({ kind, taskId: task.id, label: formatTaskAttentionLabel(task) }));
 
   const unseenSet = new Set(params.unseenCompletedPaneIds);
   const unseenDone: AttentionTarget[] = [];
@@ -147,7 +136,14 @@ export function buildAttentionQueue(params: {
     }
   }
 
-  return [...blocked, ...waiting, ...mergeReady, ...escalated, ...unseenDone];
+  return [
+    ...blocked, ...waiting,
+    ...taskTargets(requirementTasks, 'requirement'),
+    ...taskTargets(deliveryTasks, 'delivery'),
+    ...taskTargets(readyTasks, 'merge_ready'),
+    ...taskTargets(escalatedTasks, 'escalated'),
+    ...unseenDone,
+  ];
 }
 
 function isTargetActive(

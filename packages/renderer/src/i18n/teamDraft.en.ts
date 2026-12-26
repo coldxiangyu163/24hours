@@ -179,4 +179,6 @@ export const TEAM_DRAFT_EN = {
   'teamDraft.applyError.applyConflict':
     'This apply request conflicts with an earlier attempt. Generate a new draft or retry the exact same request.',
   'teamDraft.applyError.generic': 'Could not apply the selected team draft changes.',
+  'teamDraft.noGenerator': 'AI team setup needs Claude Code, Oh My Pi or Pi Agent. You can use a template now.',
+  'teamDraft.rescan': 'Check again',
 } as const;

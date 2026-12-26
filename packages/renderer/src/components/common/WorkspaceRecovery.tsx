@@ -3,34 +3,19 @@ import type { WorkspaceRecoveryResponse } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { formatDurationMs, formatRelativeTime, getHandoffDeliveryLabel, getPaneStatusLabel } from '../../utils/format';
-
-type Delivery = WorkspaceRecoveryResponse['deliveries'][number];
-
-// Both inputs are newest first. An updated receipt or a later dispatch to the same target supersedes an older warning.
-export function unresolvedDeliveries(live: Delivery[], history: Delivery[]) {
-  const latest = new Map<string, Delivery>();
-  for (const list of [live, history]) {
-    for (const item of list) {
-      if (!item.taskId) continue;
-      const key = [item.taskId, item.toPaneId, item.kind].join('/');
-      const previous = latest.get(key);
-      if (!previous || previous.createdAt < item.createdAt ||
-        (previous.id === item.id && (previous.deliveryVersion ?? 0) < (item.deliveryVersion ?? 0))) latest.set(key, item);
-    }
-  }
-  return [...latest.values()].filter(h => ['failed', 'cancelled', 'unconfirmed'].includes(h.deliveryStatus));
-}
+import { formatDurationMs, formatRelativeTime, getHandoffKindLabel, getPaneStatusLabel } from '../../utils/format';
+import { deliveryLabel, unresolvedDeliveries } from '../../utils/deliveries';
 
 export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTask }: WorkspaceRecoveryResponse & {
   workspaceId: string; onPane?: (id: string) => void; onTask: (id: string) => void;
 }) {
   const { t, locale } = useI18n();
   const panes = useAppStore(s => s.activeWorkspace?.id === workspaceId ? s.activeWorkspace.panes : undefined);
+  const runtime = useAppStore(s => s.panes);
   if (!merges.length && !deliveries.length) return null;
-  const action = 'focus-ring rounded-sm font-medium text-[var(--accent-fg)] hover:underline';
+  const action = 'focus-ring min-h-6 shrink-0 rounded-sm font-medium text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-9';
   return (
-    <ul data-testid="workspace-recovery" className="max-h-40 shrink-0 space-y-2 overflow-y-auto border-b border-amber-500/40 bg-amber-500/5 px-4 py-3 text-xs leading-relaxed">
+    <ul data-testid="workspace-recovery" className="max-h-[min(22dvh,10rem)] shrink-0 space-y-2 overflow-y-auto border-b border-amber-500/30 bg-amber-500/5 px-4 py-1.5 text-xs leading-relaxed [overflow-wrap:anywhere]">
       {merges.map(m => (
         <li key={m.taskId}>
           <div>{t(m.applied ? 'recovery.merge' : 'recovery.inspect')}</div>
@@ -40,12 +25,23 @@ export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTas
       ))}
       {deliveries.map(h => {
         const pane = panes?.find(p => p.id === h.toPaneId);
+        const idleTimeout = h.deliveryError === `Timed out waiting for pane ${h.toPaneId} to become idle`;
         return (
-          <li key={h.id}>
-            <div className="font-medium">{getHandoffDeliveryLabel(h.deliveryStatus, locale)} · {pane?.name ?? h.toPaneId} · {formatRelativeTime(h.createdAt, locale)}</div>
-            {h.deliveryError && <p className="break-words">{h.deliveryError}</p>}
+          <li key={h.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <div className="min-w-0 flex-1 basis-36">
+              <span className="font-medium text-amber-800 dark:text-amber-300">
+                {deliveryLabel(h, runtime.find(rt => rt.paneId === h.toPaneId)?.status, locale)}
+              </span>
+              {' · '}{pane?.name ?? h.toPaneId}{' · '}{getHandoffKindLabel(h.kind, locale)}
+              <span className="ml-2 text-[0.6875rem] text-[var(--text-muted)]">{formatRelativeTime(h.createdAt, locale)}</span>
+            </div>
             {onPane ? pane && <button type="button" className={action} onClick={() => onPane(pane.id)}>{t('recovery.openPane')}</button>
               : h.taskId && <button type="button" className={action} onClick={() => onTask(h.taskId!)}>{t('recovery.openTask')}</button>}
+            {h.deliveryError && (
+              <p className="w-full text-[0.6875rem] text-[var(--text-secondary)]" title={h.deliveryError}>
+                {idleTimeout ? t('board.delivery.timedOut') : h.deliveryError}
+              </p>
+            )}
           </li>
         );
       })}

@@ -923,6 +923,12 @@ body,
   }
 }
 
+@container pane-empty (height < 13rem) {
+  .pane-empty-queued {
+    display: none;
+  }
+}
+
 @container pane-empty (height < 9.5rem) {
   .pane-empty-card {
     width: auto;
@@ -984,5 +990,26 @@ body,
 
   .pane-empty-cta {
     padding: 0.25rem 0.5rem;
+  }
+}
+
+/* When large type or a short window leaves too little room for a file,
+   keep one continuous scroll area for the checks, diff and actions. */
+.merge-gate-viewport {
+  container: merge-gate / size;
+}
+
+@container merge-gate (height < 24rem) or ((width < 26rem) and (height < 30rem)) {
+  .merge-gate-summary,
+  .merge-gate-changes,
+  .merge-gate-actions {
+    min-height: auto;
+    max-height: none;
+    flex: none;
+    overflow: visible;
+  }
+
+  .merge-gate-jumps {
+    display: flex;
   }
 }

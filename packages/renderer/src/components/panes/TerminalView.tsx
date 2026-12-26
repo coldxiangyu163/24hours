@@ -908,6 +908,8 @@ export function TerminalView({
     const container = containerRef.current;
     if (!term) return;
     if (container?.closest('[inert], [hidden], [aria-hidden="true"]')) return;
+    // An asynchronously mounted terminal must not steal a dialog’s input.
+    if (document.activeElement?.closest('[role="dialog"][aria-modal="true"]')) return;
 
     let prevViewportY: number | null = null;
     let prevBaseY = 0;

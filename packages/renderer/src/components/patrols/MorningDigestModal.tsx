@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  ChevronRight,
   FileText,
   Loader2,
   RotateCw,
@@ -16,7 +17,9 @@ import {
   type WorkspaceDigest,
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
-import { useI18n } from '../../i18n';
+import { useI18n, type TranslationKey } from '../../i18n';
+import { buildAttentionQueue, type AttentionTargetKind } from '../../utils/attention';
+import { pendingRequirements } from '../../utils/taskFeedback';
 import { useAppStore } from '../../store/appStore';
 import { CopyButton } from '../common/CopyButton';
 import { ModalShell } from '../common/ModalShell';
@@ -30,6 +33,82 @@ interface MorningDigestModalProps {
   onOpenTask?: (taskId: string) => void;
 }
 
+const attentionLabels = {
+  merge_ready: 'patrols.digest.statReady',
+  blocked: 'shell.paneStatus.blocked',
+  waiting_input: 'shell.paneStatus.waiting_input',
+  unseen_done: 'patrols.digest.unseen',
+  requirement: 'board.feedback.review',
+  delivery: 'patrols.digest.delivery',
+  escalated: 'patrols.digest.escalated',
+} satisfies Record<AttentionTargetKind, TranslationKey>;
+
+// This list is local, live context. It is intentionally outside the Markdown
+// report and the optional webhook payload.
+function LiveAttention({ workspace, onClose, disabled }: {
+  workspace: WorkspaceConfig; onClose: () => void; disabled: boolean;
+}) {
+  const { t } = useI18n();
+  const displayedId = useAppStore(s => s.activeWorkspace?.id);
+  const tasks = useAppStore(s => s.tasks);
+  const panes = useAppStore(s => s.panes);
+  const handoffs = useAppStore(s => s.handoffs);
+  const unseenCompletedPaneIds = useAppStore(s => s.unseenCompletedPaneIds);
+  const [all, setAll] = useState(false);
+  const queue = useMemo(() => buildAttentionQueue({
+    workspacePanes: workspace.panes, tasks, panes, handoffs, unseenCompletedPaneIds,
+  }).filter(item => item.kind !== 'merge_ready'), [workspace.panes, tasks, panes, handoffs, unseenCompletedPaneIds]);
+  if (!queue.length || displayedId !== workspace.id) return null;
+  const shown = all ? queue : queue.slice(0, 4);
+  return (
+    <section data-testid="digest-live-attention" className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('patrols.digest.live', { count: queue.length })}</h4>
+        {queue.length > 4 && (
+          <button type="button" onClick={() => setAll(!all)} aria-expanded={all}
+            className="focus-ring rounded text-xs text-[var(--accent-fg)] hover:underline">
+            {t(all ? 'patrols.digest.collapse' : 'patrols.digest.showMore', { count: queue.length - 4 })}
+          </button>
+        )}
+      </div>
+      <ul className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)]">
+        {shown.map(item => {
+          const id = 'taskId' in item ? item.taskId : item.paneId;
+          const task = item.kind === 'requirement' ? tasks.find(task => task.id === id) : undefined;
+          const detail = task ? pendingRequirements(task)[0]?.text : undefined;
+          return (
+            <li key={item.kind + id}>
+              <button type="button" data-testid={`digest-attention-${id}`} disabled={disabled}
+                onClick={() => {
+                  const state = useAppStore.getState();
+                  if (state.activeWorkspace?.id !== workspace.id) return;
+                  onClose();
+                  if ('paneId' in item) state.jumpToPane(item.paneId);
+                  else state.requestSettingsNavigation(() => {
+                    const current = useAppStore.getState();
+                    if (current.activeWorkspace?.id !== workspace.id) return;
+                    current.setSelectedTaskId(item.taskId, item.kind === 'requirement' ? 'feedback' : undefined);
+                    current.setActiveView('board');
+                  });
+                }}
+                className="focus-ring-inset flex min-h-10 w-full items-center gap-3 rounded-md px-3 py-2 text-left hover:bg-[var(--bg-hover)]">
+                <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <span className="text-[0.6875rem] font-medium text-amber-800 dark:text-amber-300">
+                    {t(attentionLabels[item.kind])}
+                  </span>
+                  <span className="line-clamp-2 text-xs font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">{item.label}</span>
+                  {detail && <span className="line-clamp-1 w-full text-xs text-[var(--text-muted)] [overflow-wrap:anywhere]">{detail}</span>}
+                </span>
+                <ArrowUpRight aria-hidden="true" className="size-3.5 text-[var(--text-muted)]" />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 export function MorningDigestModal({
   open,
   workspace,
@@ -40,7 +119,8 @@ export function MorningDigestModal({
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [sinceHours, setSinceHours] = useState<number>(DEFAULT_DIGEST_SINCE_HOURS);
-  const [digest, setDigest] = useState<WorkspaceDigest | null>(null);
+  const [snapshot, setSnapshot] = useState<WorkspaceDigest | null>(null);
+  const digest = snapshot?.workspaceId === workspace.id && snapshot.sinceHours === sinceHours ? snapshot : null;
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -56,7 +136,7 @@ export function MorningDigestModal({
       try {
         const res = await apiClient.getWorkspaceDigest(workspace.id, hours);
         if (reqIdRef.current !== reqId) return;
-        setDigest(res.digest);
+        setSnapshot(res.digest);
       } catch (err) {
         if (reqIdRef.current !== reqId) return;
         setLoadError(err instanceof Error ? err.message : String(err));
@@ -75,6 +155,7 @@ export function MorningDigestModal({
       setSending(false);
       return;
     }
+    setSending(false);
     setLastSendResult(null);
     void fetchDigest(sinceHours);
     return () => {
@@ -83,12 +164,14 @@ export function MorningDigestModal({
   }, [open, sinceHours, fetchDigest]);
 
   const handleSendWebhook = async () => {
-    if (!digest || sending || digest.enabledWebhookCount <= 0) return;
+    if (!digest || loading || loadError || sending || digest.enabledWebhookCount <= 0) return;
+    const request = ++reqIdRef.current;
     setSending(true);
     setLastSendResult(null);
     try {
       const res = await apiClient.sendWorkspaceDigest(workspace.id, { sinceHours });
-      setDigest(res.digest);
+      if (request !== reqIdRef.current) return;
+      setSnapshot(res.digest);
       setLastSendResult(res);
       if (res.ok) {
         pushToast({
@@ -108,13 +191,14 @@ export function MorningDigestModal({
         });
       }
     } catch (err) {
+      if (request !== reqIdRef.current) return;
       pushToast({
         title: t('patrols.digest.sendFailedToast'),
         description: err instanceof Error ? err.message : String(err),
         tone: 'error',
       });
     } finally {
-      setSending(false);
+      if (request === reqIdRef.current) setSending(false);
     }
   };
 
@@ -205,7 +289,7 @@ export function MorningDigestModal({
             label={t('patrols.digest.copyMarkdown')}
             size="xs"
             variant="secondary"
-            disabled={!digest || loading}
+            disabled={!digest || loading || Boolean(loadError)}
             onCopied={() => pushToast({ title: t('patrols.digest.copiedToast'), tone: 'success' })}
             onCopyFailed={() =>
               pushToast({ title: t('patrols.digest.copyFailedToast'), tone: 'error' })
@@ -215,7 +299,7 @@ export function MorningDigestModal({
             <button
               type="button"
               data-testid="digest-send-webhook-button"
-              disabled={sending || loading}
+              disabled={sending || loading || Boolean(loadError)}
               onClick={() => void handleSendWebhook()}
               className="focus-ring inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -235,7 +319,8 @@ export function MorningDigestModal({
       </div>
 
       {/* Body */}
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-5">
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 [overflow-wrap:anywhere] @[28rem]:p-5">
+        <LiveAttention workspace={workspace} onClose={onClose} disabled={sending} />
         {loadError && (
           <div
             role="alert"
@@ -326,7 +411,7 @@ export function MorningDigestModal({
                   data-testid="digest-stat-ready"
                   className={`mt-1 tabular-nums text-base font-semibold ${
                     digest.readyCount > 0
-                      ? 'text-amber-600 dark:text-amber-400'
+                      ? 'text-emerald-700 dark:text-emerald-400'
                       : 'text-[var(--text-primary)]'
                   }`}
                 >
@@ -384,6 +469,8 @@ export function MorningDigestModal({
                       {onOpenTask && (
                         <button
                           type="button"
+                          disabled={sending}
+                          aria-label={t('patrols.digest.openNamedTask', { title: task.title })}
                           onClick={() => {
                             onOpenTask(task.id);
                             onClose();
@@ -418,6 +505,14 @@ export function MorningDigestModal({
                         </span>
                         <span className="font-medium text-[var(--text-primary)]">{task.title}</span>
                         {task.source === 'external_pr' && <span className="text-[var(--text-muted)]">PR</span>}
+                        {onOpenTask && (
+                          <button type="button" data-testid={`digest-merged-${task.id}`} disabled={sending}
+                            className="focus-ring ml-auto inline-flex min-h-6 items-center gap-1 rounded text-[0.6875rem] text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-9"
+                            aria-label={t('patrols.digest.openNamedTask', { title: task.title })}
+                            onClick={() => { onOpenTask(task.id); onClose(); }}>
+                            {t('patrols.digest.openTask')}<ArrowUpRight aria-hidden="true" className="size-3" />
+                          </button>
+                        )}
                         {task.mergedSha && (
                           <code className="font-mono-code text-[0.65625rem] text-[var(--text-muted)]">
                             {task.mergedSha.slice(0, 8)}
@@ -450,7 +545,15 @@ export function MorningDigestModal({
                         <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1 py-0.5 text-[0.5625rem] font-semibold uppercase text-amber-700 dark:text-amber-300">
                           {alert.severity}
                         </span>
-                        <span className="font-medium text-[var(--text-primary)]">{alert.title}</span>
+                        <span className="min-w-0 font-medium text-[var(--text-primary)]">{alert.title}</span>
+                        {alert.taskId && onOpenTask && (
+                          <button type="button" data-testid={`digest-alert-${alert.id}`} disabled={sending}
+                            className="focus-ring ml-auto inline-flex min-h-6 shrink-0 items-center gap-1 rounded text-[0.6875rem] text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-9"
+                            aria-label={t('patrols.digest.openNamedTask', { title: alert.title })}
+                            onClick={() => { onOpenTask(alert.taskId!); onClose(); }}>
+                            {t('patrols.digest.openTask')}<ArrowUpRight aria-hidden="true" className="size-3" />
+                          </button>
+                        )}
                       </div>
                       {alert.message && (
                         <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
@@ -463,18 +566,18 @@ export function MorningDigestModal({
               )}
             </div>
 
-            {/* Markdown Preview */}
-            <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-[var(--text-primary)]">
+            <details className="group/markdown space-y-1.5">
+              <summary className="focus-ring flex cursor-pointer list-none items-center gap-1.5 rounded-sm text-xs font-medium text-[var(--text-secondary)]">
+                <ChevronRight aria-hidden="true" className="size-3.5 group-open/markdown:rotate-90" />
                 {t('patrols.digest.sectionMarkdown')}
-              </div>
+              </summary>
               <pre
                 data-testid="digest-markdown-preview"
                 className="font-mono-code max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3 text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]"
               >
                 {digest.markdown}
               </pre>
-            </div>
+            </details>
           </>
         )}
       </div>

@@ -35,8 +35,6 @@ import {
 import {
   KANBAN_COLUMNS,
   getTaskExternalPr,
-  getTaskUserFeedback,
-  isUserFeedbackResolutionCoveringHead,
   isSafeHttpUrl,
   resolveEffectiveReviewMode,
   shouldEscalateReview,
@@ -49,7 +47,6 @@ import {
   type TaskEventType,
   type TaskPriority,
   type TaskStatus,
-  type UserFeedbackKind,
   type WorkspaceConfig,
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
@@ -63,8 +60,10 @@ import {
 import { useAppStore } from '../../store/appStore';
 import { syncState, newerHandoff, mergeTaskUpdate } from '../../store/syncRuntime';
 import type { PendingMerge } from '@24hours/shared';
-import { RecoveryActions, unresolvedDeliveries } from '../common/WorkspaceRecovery';
+import { RecoveryActions } from '../common/WorkspaceRecovery';
+import { dispatchPolicy, isPendingAssignment, isPendingDelivery, latestDeliveries } from '../../utils/deliveries';
 import { isTaskEscalated } from '../../utils/briefing';
+import { isCandidateReady } from '../../utils/taskFeedback';
 import {
   formatDurationMs,
   formatPaneWithRole,
@@ -87,6 +86,7 @@ import { DrawerShell } from '../common/DrawerShell';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
+import { TaskFeedbackSection, useTaskFeedback } from './TaskFeedback';
 import { TaskPrBadge } from './TaskPrBadge';
 import { dispatchTaskReview, runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
@@ -97,7 +97,7 @@ interface TaskDetailDrawerProps {
   taskActions?: TaskActions;
   scrollToMergeGate?: boolean;
   onMergeGateScrolled?: () => void;
-  initialAction?: 'verdict' | 'advisor' | null;
+  initialAction?: 'verdict' | 'advisor' | 'feedback' | null;
   onInitialActionConsumed?: () => void;
   onClose: () => void;
 }
@@ -367,7 +367,8 @@ export function TaskDetailDrawer({
   const externalPr = getTaskExternalPr(task);
   const drawerTabs = externalPr ? EXTERNAL_PR_DRAWER_TABS : DRAWER_TABS;
 
-  const initialTab = !externalPr && (scrollToMergeGate || (!task.archived && task.status === 'ready')) ? 'changes' : 'overview';
+  const initialTab = !externalPr && initialAction !== 'feedback' &&
+    (scrollToMergeGate || isCandidateReady(task)) ? 'changes' : 'overview';
   const [activeTab, setActiveTab] = useState<DrawerTabId>(initialTab);
   const tabIdPrefix = useId();
   const activeTaskIdRef = useRef(task.id);
@@ -415,6 +416,7 @@ export function TaskDetailDrawer({
     tabRefs.current[nextTab]?.focus();
   };
   const [wideOverride, setWideOverride] = useState<boolean | null>(null);
+  const [mergeDraftDirty, setMergeDraftDirty] = useState(false);
   const [mergeSummary, setMergeSummary] = useState<MergePreviewSummary | null>(null);
 
   const titleDraft = useTaskText(task.id, task.title);
@@ -425,16 +427,8 @@ export function TaskDetailDrawer({
   const { text: conclusionInput, set: setConclusionInput } = conclusionDraft;
   const [conclusionFocused, setConclusionFocused] = useState(false);
   const [savingConclusion, setSavingConclusion] = useState(false);
-  const [feedbackText, setFeedbackText] = useState('');
-  const [feedbackKind, setFeedbackKind] = useState<UserFeedbackKind>('requirement');
-  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
-  const [feedbackResolveId, setFeedbackResolveId] = useState<string | null>(null);
-  const [feedbackConclusion, setFeedbackConclusion] = useState('');
-  const [feedbackEvidence, setFeedbackEvidence] = useState('');
-  const [feedbackResolveHeadSha, setFeedbackResolveHeadSha] = useState<string | null>(null);
-  const [feedbackResolving, setFeedbackResolving] = useState(false);
-  const knownFeedbackHeadSha = task.currentHeadSha ?? mergeSummary?.headSha ?? null;
-  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const feedbackSection = useRef<HTMLElement>(null);
+  const [focusFeedback, setFocusFeedback] = useState(false);
   const [priority, setPriority] = useState<TaskPriority>(task.priority);
   const [status, setStatus] = useState<TaskStatus>(task.status);
   const [newLabelInput, setNewLabelInput] = useState('');
@@ -502,7 +496,8 @@ export function TaskDetailDrawer({
   const { copied: copiedTaskId, copy: copyTaskId } = useCopyFeedback(2000);
 
   const panes = activeWorkspace?.panes ?? [];
-  const devPane = panes.find((p) => p.role === 'dev');
+  const devPane = panes.find(p => p.role === 'dev' && p.id === task.assignedPaneId)
+    ?? panes.find(p => p.role === 'dev');
   const reviewPanes = panes.filter((p) => p.role === 'review');
   const reviewPane = reviewPanes[0];
   const advisorPane = panes.find((p) => p.role === 'advisor');
@@ -521,6 +516,7 @@ export function TaskDetailDrawer({
   useEffect(() => {
     setActiveTab(initialTab);
     setWideOverride(null);
+    setMergeDraftDirty(false);
     setMergeSummary(null);
     setNewLabelInput('');
     setOtherWorkflowOpen(false);
@@ -534,15 +530,7 @@ export function TaskDetailDrawer({
     setAdvisorPrompt('');
     setEvents([]);
     setTaskHandoffs([]);
-    setFeedbackText('');
-    setFeedbackKind('requirement');
-    setFeedbackSubmitting(false);
-    setFeedbackResolveId(null);
-    setFeedbackConclusion('');
-    setFeedbackEvidence('');
-    setFeedbackResolveHeadSha(null);
-    setFeedbackResolving(false);
-    setFeedbackError(null);
+    setFocusFeedback(false);
   }, [task.id]);
 
   useEffect(() => {
@@ -551,12 +539,12 @@ export function TaskDetailDrawer({
     }
   }, [task.currentHeadSha, mergeSummary?.headSha]);
 
-  useEffect(() => {
-    if (feedbackResolveId && !feedbackResolveHeadSha && knownFeedbackHeadSha) {
-      setFeedbackResolveHeadSha(knownFeedbackHeadSha);
-    }
-  }, [feedbackResolveId, feedbackResolveHeadSha, knownFeedbackHeadSha]);
-
+  const openFeedback = () => {
+    setAdvisorPromptOpen(false);
+    setReviewFormOpen(false);
+    setActiveTab('overview');
+    setFocusFeedback(true);
+  };
   // Switch directly to Changes & Merge when triggered via Open Merge Gate
   useEffect(() => {
     if (!scrollToMergeGate || externalPr) return;
@@ -564,11 +552,13 @@ export function TaskDetailDrawer({
     onMergeGateScrolled?.();
   }, [scrollToMergeGate, externalPr, onMergeGateScrolled]);
 
-  // Open inline Verdict or Ask Advisor composer when triggered directly from a review card CTA
+  // Consume a direct link once, including navigation from the terminal or keyboard.
   useEffect(() => {
     if (!initialAction) return;
     setActiveTab('overview');
-    if (initialAction === 'advisor' && advisorPane) {
+    if (initialAction === 'feedback') {
+      openFeedback();
+    } else if (initialAction === 'advisor' && advisorPane) {
       setReviewFormOpen(false);
       setAdvisorPromptOpen(true);
     } else if (initialAction === 'verdict') {
@@ -631,6 +621,16 @@ export function TaskDetailDrawer({
     return () => { activityRequest.current += 1; };
   }, [loadDetail, task.updatedAt]);
 
+  const feedback = useTaskFeedback(task, task.currentHeadSha ?? mergeSummary?.headSha, loadDetail);
+
+  useEffect(() => {
+    if (!focusFeedback || activeTab !== 'overview') return;
+    if (feedback.pending.length === 0) feedback.setExpanded(true);
+    feedbackSection.current?.focus({ preventScroll: true });
+    feedbackSection.current?.scrollIntoView?.({ block: 'start' });
+    setFocusFeedback(false);
+  }, [activeTab, focusFeedback, feedback.pending.length, feedback.setExpanded]);
+
   const [discardAction, setDiscardAction] = useState<(() => void) | null>(null);
   const [inlineSaved, setInlineSaved] = useState(false);
   const inlineSavedTimerRef = useRef<number | null>(null);
@@ -679,7 +679,7 @@ export function TaskDetailDrawer({
   const isDirty = title.trim() !== task.title || description !== task.description;
   const savedConclusion = task.conclusion ?? '';
   const conclusionDirty = conclusionInput.trim() !== savedConclusion.trim();
-  const hasUnsavedChanges = isDirty || conclusionDirty || Boolean(reviewSummary.trim() || advisorPrompt.trim() || newLabelInput.trim());
+  const hasUnsavedChanges = feedback.dirty || mergeDraftDirty || isDirty || conclusionDirty || Boolean(reviewSummary.trim() || advisorPrompt.trim() || newLabelInput.trim());
 
   const handleBeforeClose = useCallback((action = closeDrawer) => {
     if (hasUnsavedChanges) {
@@ -716,14 +716,16 @@ export function TaskDetailDrawer({
 
   // Merge chronological timeline of events + handoffs
   const liveHandoffs = useAppStore(s => s.handoffs);
-  const { timeline, unresolved } = useMemo(() => {
-      const byId = new Map(taskHandoffs.map(h => [h.id, h]));
-      for (const h of liveHandoffs) {
-        if (h.taskId !== task.id) continue;
-        const historical = byId.get(h.id);
-        byId.set(h.id, historical ? newerHandoff(historical, h) : h);
-      }
-    const unresolved = unresolvedDeliveries(liveHandoffs.filter(h => h.taskId === task.id), taskHandoffs);
+  const { timeline, unresolved, pendingNotes } = useMemo(() => {
+    const byId = new Map(taskHandoffs.map(h => [h.id, h]));
+    for (const h of liveHandoffs) {
+      if (h.taskId !== task.id) continue;
+      const historical = byId.get(h.id);
+      byId.set(h.id, historical ? newerHandoff(historical, h) : h);
+    }
+    const receipts = latestDeliveries(liveHandoffs.filter(h => h.taskId === task.id), taskHandoffs);
+    const unresolved = receipts.filter(h => h.deliveryStatus !== 'delivered');
+    const pendingNotes = unresolved.filter(h => h.kind === 'human_note' && isPendingDelivery(h));
     const timeline = [
       ...events.map((ev) => ({
         id: `ev-${ev.id}`,
@@ -748,7 +750,7 @@ export function TaskDetailDrawer({
         deliveryError: h.deliveryError || h.error || undefined,
       })),
   ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-    return { timeline, unresolved };
+    return { timeline, unresolved, pendingNotes };
   }, [events, taskHandoffs, liveHandoffs, task.id, t, locale]);
 
   const conflict = (field: ReturnType<typeof useTaskText>, remote: string) => field.conflict && (
@@ -877,23 +879,30 @@ export function TaskDetailDrawer({
     }
   };
 
+  const assignmentPending = unresolved.some(isPendingAssignment);
+  // A failed delivery is not evidence that development started. Offer the
+  // current assignment again only for its actual Dev, never for an uncertain receipt.
+  const retryAssignment = task.status === 'active' && devPane?.id === task.assignedPaneId &&
+    unresolved.some(h => h.kind === 'assign' && h.toPaneId === devPane?.id && h.deliveryStatus === 'failed');
+  const escalationPending = unresolved.some(h => h.kind === 'advisor_escalation' && isPendingDelivery(h));
+
   const handleDispatchDev = async () => {
-    if (!devPane || dispatching) return;
+    if (!devPane || dispatching || assignmentPending) return;
     await runTaskHandoff(task, () => handoffTask(task.id, {
       toPaneId: devPane.id,
       kind: 'assign',
       message: `Work on task "${task.title}": ${task.description || 'Follow repo AGENTS.md conventions and hand off to Review when ready.'}`,
-      respectDraftShield: true,
+      ...dispatchPolicy(devPane),
     }));
   };
 
   const handleHandoffReview = async () => {
-    if (reviewPanes.length === 0 || dispatching) return;
+    if (reviewPanes.length === 0 || dispatching || assignmentPending) return;
     await dispatchTaskReview(task, activeWorkspace, devPane, reviewPanes, handoffTask);
   };
 
   const handleAskAdvisor = async () => {
-    if (!advisorPane) return;
+    if (!advisorPane || dispatching || escalationPending) return;
     setDispatching(true);
     try {
       const text =
@@ -903,7 +912,7 @@ export function TaskDetailDrawer({
         toPaneId: advisorPane.id,
         kind: 'advisor_escalation',
         message: text,
-        respectDraftShield: true,
+        ...dispatchPolicy(advisorPane),
       });
       if (ok) {
         setAdvisorPrompt('');
@@ -946,74 +955,6 @@ export function TaskDetailDrawer({
       });
     } finally {
       setVerifying(false);
-    }
-  };
-
-  const feedbackEntries = getTaskUserFeedback(task);
-  const feedbackClosed = Boolean(task.archived || task.status === 'done');
-
-  const handleAddFeedback = async () => {
-    if (!activeWorkspace) return;
-    const rawText = feedbackText;
-    if (!rawText.trim()) {
-      setFeedbackError(t('board.feedback.addPlaceholder'));
-      return;
-    }
-    setFeedbackSubmitting(true);
-    setFeedbackError(null);
-    try {
-      const res = await apiClient.addUserFeedback(activeWorkspace.id, task.id, {
-        text: rawText,
-        kind: feedbackKind,
-      });
-      useAppStore.setState((state) => ({
-        tasks: mergeTaskUpdate(state.tasks, res.task),
-      }));
-      setFeedbackText('');
-      pushToast({ title: t('board.feedback.addedToast'), tone: 'success' });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setFeedbackError(message);
-      pushToast({ title: t('board.feedback.addFailed'), description: message, tone: 'error' });
-    } finally {
-      setFeedbackSubmitting(false);
-    }
-  };
-
-  const handleResolveFeedback = async (feedbackId: string) => {
-    if (!activeWorkspace) return;
-    const conclusion = feedbackConclusion.trim();
-    const evidence = feedbackEvidence.trim();
-    if (!conclusion || !evidence) {
-      setFeedbackError(t('board.feedback.resolutionRequired'));
-      return;
-    }
-    if (!feedbackResolveHeadSha) {
-      setFeedbackError(t('board.feedback.candidateHeadPending'));
-      return;
-    }
-    setFeedbackResolving(true);
-    setFeedbackError(null);
-    try {
-      const res = await apiClient.resolveUserFeedback(activeWorkspace.id, task.id, feedbackId, {
-        conclusion,
-        evidence,
-        headSha: feedbackResolveHeadSha,
-      });
-      useAppStore.setState((state) => ({
-        tasks: mergeTaskUpdate(state.tasks, res.task),
-      }));
-      setFeedbackResolveId(null);
-      setFeedbackConclusion('');
-      setFeedbackEvidence('');
-      setFeedbackResolveHeadSha(null);
-      pushToast({ title: t('board.feedback.resolvedToast'), tone: 'success' });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setFeedbackError(message);
-      pushToast({ title: t('board.feedback.resolveFailed'), description: message, tone: 'error' });
-    } finally {
-      setFeedbackResolving(false);
     }
   };
 
@@ -1088,11 +1029,12 @@ export function TaskDetailDrawer({
 
   // Check archived / done first, then surface the single stage-appropriate primary action
   type SecondaryWorkflowActionKey = 'dispatch' | 'review' | 'verdict' | 'advisor' | 'verify';
-  const isTerminalWorkflowState = Boolean(task.archived || task.status === 'done');
+  const isTerminalWorkflowState = feedback.closed;
+  const feedbackSectionContent = <TaskFeedbackSection editor={feedback} sectionRef={feedbackSection} pendingNotes={pendingNotes} />;
   const primaryActionKey: 'dispatch' | 'review' | 'verdict' | 'advisor' | 'merge' | null =
-    isTerminalWorkflowState
+    isTerminalWorkflowState || (feedback.pending.length > 0 && (task.status === 'review' || task.status === 'ready'))
       ? null
-      : task.status === 'inbox'
+      : task.status === 'inbox' || retryAssignment
         ? 'dispatch'
         : task.status === 'active'
           ? 'review'
@@ -1145,7 +1087,7 @@ export function TaskDetailDrawer({
             key="dispatch"
             type="button"
             data-testid="task-dispatch-dev"
-            disabled={dispatching || !devPane}
+            disabled={dispatching || assignmentPending || !devPane}
             title={
               devPane
                 ? t('board.drawer.action.dispatchDevTitle', { name: devPane.name })
@@ -1155,7 +1097,9 @@ export function TaskDetailDrawer({
             className={btnClass}
           >
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t('board.drawer.action.dispatchDev')}</span>
+            <span>{retryAssignment && devPane
+              ? t('board.delivery.reassign', { name: devPane.name })
+              : t('board.drawer.action.dispatchDev')}</span>
           </button>
         );
       case 'review':
@@ -1164,7 +1108,7 @@ export function TaskDetailDrawer({
             key="review"
             type="button"
             data-testid="task-handoff-review"
-            disabled={dispatching || !reviewPane}
+            disabled={dispatching || assignmentPending || !reviewPane}
             title={
               reviewPanes.length > 0
                 ? t('board.drawer.action.handoffReviewTitle', {
@@ -1208,7 +1152,7 @@ export function TaskDetailDrawer({
             type="button"
             data-testid="task-ask-advisor"
             aria-expanded={advisorPromptOpen}
-            disabled={dispatching || !advisorPane}
+            disabled={dispatching || escalationPending || !advisorPane}
             title={
               advisorPane
                 ? t('board.drawer.action.askAdvisorTitle', { name: advisorPane.name })
@@ -1286,6 +1230,7 @@ export function TaskDetailDrawer({
             setReviewSummary('');
             setAdvisorPrompt('');
             setNewLabelInput('');
+            feedback.reset();
             setDiscardAction(null);
             discardAction?.();
           }}
@@ -1297,10 +1242,10 @@ export function TaskDetailDrawer({
       }
     >
         {/* Sticky header */}
-        <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 @[24rem]:px-5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 @[24rem]:px-5">
+          <div className="contents min-w-0 flex-wrap items-center gap-2 @[36rem]:flex">
             {activeTab !== 'overview' && (
-              <h2 title={task.title} className="max-w-52 truncate text-sm font-semibold text-[var(--text-primary)]">
+              <h2 title={task.title} className="min-w-0 flex-1 truncate text-[0.8125rem] font-semibold text-[var(--text-primary)] @[36rem]:max-w-52 @[36rem]:flex-auto @[36rem]:text-sm">
                 {task.title}
               </h2>
             )}
@@ -1324,70 +1269,71 @@ export function TaskDetailDrawer({
               />
             </div>
 
-            {/* Clickable Status Selector */}
-            <div className="relative inline-flex shrink-0 items-center">
-              <span
-                aria-hidden="true"
-                className={`pointer-events-none absolute left-2 h-2 w-2 rounded-full ${STATUS_DOT_CLASS[status]}`}
-              />
+            <div className={`order-last flex w-full min-w-0 flex-wrap items-center gap-1.5 @[36rem]:order-none @[36rem]:w-auto ${activeTab !== 'overview' ? '[@media(max-height:28rem)]:hidden' : ''}`}>
+              <div className="relative inline-flex min-w-0 max-w-[46%] items-center @[36rem]:max-w-none">
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute left-2 h-2 w-2 rounded-full ${STATUS_DOT_CLASS[status]}`}
+                />
+                <select
+                  data-testid="drawer-status-select"
+                  aria-label={t('board.drawer.statusAria')}
+                  value={status}
+                  onChange={(e) => void handleStatusChange(e.target.value as TaskStatus)}
+                  className="focus-ring h-7 min-w-0 cursor-pointer rounded-md border border-transparent bg-[var(--bg-elevated)]/45 pl-5 [field-sizing:content] @[36rem]:[field-sizing:fixed] pr-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]"
+                >
+                  {KANBAN_COLUMNS.map((col) => (
+                    <option key={col} value={col}>
+                      {externalPr && col === 'ready' ? t('board.externalPr.ready') : getTaskStatusLabel(col, locale)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Clickable Priority Selector */}
               <select
-                data-testid="drawer-status-select"
-                aria-label={t('board.drawer.statusAria')}
-                value={status}
-                onChange={(e) => void handleStatusChange(e.target.value as TaskStatus)}
-                className="focus-ring h-7 cursor-pointer rounded-md border border-transparent bg-[var(--bg-elevated)]/45 pl-5 pr-2 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]"
+                data-testid="drawer-priority-select"
+                aria-label={t('board.drawer.priorityAria')}
+                value={priority}
+                onChange={(e) => void handlePriorityChange(e.target.value as TaskPriority)}
+                className="focus-ring h-7 min-w-0 max-w-[35%] cursor-pointer rounded-md border border-transparent bg-[var(--bg-elevated)]/45 px-2 [field-sizing:content] @[36rem]:max-w-none @[36rem]:[field-sizing:fixed] text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
               >
-                {KANBAN_COLUMNS.map((col) => (
-                  <option key={col} value={col}>
-                    {externalPr && col === 'ready' ? t('board.externalPr.ready') : getTaskStatusLabel(col, locale)}
-                  </option>
-                ))}
+                <option value="urgent">{getPriorityLabel('urgent', locale)}</option>
+                <option value="high">{getPriorityLabel('high', locale)}</option>
+                <option value="medium">{getPriorityLabel('medium', locale)}</option>
+                <option value="low">{getPriorityLabel('low', locale)}</option>
               </select>
-            </div>
 
-            {/* Clickable Priority Selector */}
-            <select
-              data-testid="drawer-priority-select"
-              aria-label={t('board.drawer.priorityAria')}
-              value={priority}
-              onChange={(e) => void handlePriorityChange(e.target.value as TaskPriority)}
-              className="focus-ring h-7 shrink-0 cursor-pointer rounded-md border border-transparent bg-[var(--bg-elevated)]/45 px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-            >
-              <option value="urgent">{getPriorityLabel('urgent', locale)}</option>
-              <option value="high">{getPriorityLabel('high', locale)}</option>
-              <option value="medium">{getPriorityLabel('medium', locale)}</option>
-              <option value="low">{getPriorityLabel('low', locale)}</option>
-            </select>
-
-            {/* Review Round / Escalation Indicator */}
-            <span
-              data-testid="drawer-review-rounds"
-              className={`font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium ${
-                escalated
-                  ? 'bg-rose-500/[0.10] text-rose-600 dark:text-rose-400'
-                  : task.reviewRound > 0
-                    ? 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300'
-                    : 'text-[var(--text-muted)]'
-              }`}
-            >
-              {escalated && <AlertTriangle className="h-3 w-3 shrink-0" />}
-              <span>
-                R{task.reviewRound}{!externalPr && `/${task.maxReviewRounds}`}
-                {escalated ? t('board.drawer.escalatedSuffix') : ''}
-              </span>
-            </span>
-
-            {inlineSaved && (
+              {/* Review Round / Escalation Indicator */}
               <span
-                data-testid="drawer-inline-saved"
-                role="status"
-                aria-live="polite"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/[0.12] px-2 py-0.5 text-[0.6875rem] font-medium text-emerald-700 dark:text-emerald-300"
+                data-testid="drawer-review-rounds"
+                className={`font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium ${
+                  escalated
+                    ? 'bg-rose-500/[0.10] text-rose-600 dark:text-rose-400'
+                    : task.reviewRound > 0
+                      ? 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300'
+                      : 'text-[var(--text-muted)]'
+                }`}
               >
-                <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>{t('board.drawer.inlineSaved')}</span>
+                {escalated && <AlertTriangle className="h-3 w-3 shrink-0" />}
+                <span>
+                  R{task.reviewRound}{!externalPr && `/${task.maxReviewRounds}`}
+                  {escalated ? t('board.drawer.escalatedSuffix') : ''}
+                </span>
               </span>
-            )}
+
+              {inlineSaved && (
+                <span
+                  data-testid="drawer-inline-saved"
+                  role="status"
+                  aria-live="polite"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/[0.12] px-2 py-0.5 text-[0.6875rem] font-medium text-emerald-700 dark:text-emerald-300"
+                >
+                  <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{t('board.drawer.inlineSaved')}</span>
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
@@ -1403,10 +1349,10 @@ export function TaskDetailDrawer({
                 className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <Terminal className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                <span className="max-w-24 truncate">
+                <span className="sr-only max-w-24 truncate @[28rem]:not-sr-only">
                   {t('board.drawer.openTerminal', { name: headerTargetPane.name })}
                 </span>
-                <ArrowUpRight className="h-3 w-3 shrink-0 text-[var(--text-faint)]" />
+                <ArrowUpRight className="hidden size-3 shrink-0 text-[var(--text-faint)] @[28rem]:block" />
               </button>
             )}
 
@@ -1459,7 +1405,7 @@ export function TaskDetailDrawer({
         <nav
           role="tablist"
           aria-label={t('board.drawer.tabsAria')}
-          className="flex min-h-9 shrink-0 flex-wrap items-stretch gap-x-5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 @[24rem]:px-5"
+          className="flex min-h-9 shrink-0 items-stretch gap-x-2.5 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 @[24rem]:gap-x-5 @[24rem]:px-5"
         >
           <button
             ref={(el) => {
@@ -1474,7 +1420,7 @@ export function TaskDetailDrawer({
             data-testid="drawer-tab-overview"
             onClick={() => setActiveTab('overview')}
             onKeyDown={(e) => handleTabKeyDown(e, 'overview')}
-            className={`focus-ring relative inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-t-sm text-xs font-medium transition ${
+            className={`focus-ring relative inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-t-sm text-xs font-medium transition ${
               activeTab === 'overview'
                 ? 'text-[var(--text-primary)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -1497,17 +1443,19 @@ export function TaskDetailDrawer({
             aria-controls={`${tabIdPrefix}-panel-changes`}
             tabIndex={activeTab === 'changes' ? 0 : -1}
             data-testid="drawer-tab-changes"
+            aria-label={t('board.drawer.tab.changes')}
             onClick={() => setActiveTab('changes')}
             onKeyDown={(e) => handleTabKeyDown(e, 'changes')}
-            className={`focus-ring relative inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-t-sm text-xs font-medium transition ${
+            className={`focus-ring relative inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-t-sm text-xs font-medium transition ${
               activeTab === 'changes'
                 ? 'text-[var(--text-primary)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
             }`}
           >
-            <span>{t('board.drawer.tab.changes')}</span>
+            <span className="hidden @[24rem]:inline">{t('board.drawer.tab.changes')}</span>
+            <span className="@[24rem]:hidden">{t('board.drawer.tab.changesShort')}</span>
             {mergeSummary && mergeSummary.filesCount > 0 && (
-              <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
+              <span className="font-mono-code hidden tabular-nums @[22rem]:inline rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-secondary)]">
                 {mergeSummary.filesCount}
               </span>
             )}
@@ -1537,7 +1485,7 @@ export function TaskDetailDrawer({
             data-testid="drawer-tab-activity"
             onClick={() => setActiveTab('activity')}
             onKeyDown={(e) => handleTabKeyDown(e, 'activity')}
-            className={`focus-ring relative inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-t-sm text-xs font-medium transition ${
+            className={`focus-ring relative inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-t-sm text-xs font-medium transition ${
               activeTab === 'activity'
                 ? 'text-[var(--text-primary)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -1545,7 +1493,7 @@ export function TaskDetailDrawer({
           >
             <span>{t('board.drawer.tab.activity')}</span>
             {(activityStatus === 'ready' || timeline.length > 0) && (
-              <span className="font-mono-code tabular-nums rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+              <span className="font-mono-code hidden tabular-nums @[22rem]:inline rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
                 {timeline.length}
               </span>
             )}
@@ -1562,7 +1510,7 @@ export function TaskDetailDrawer({
 
         {drawerTabs.map(
           (tabId) =>
-            tabId !== activeTab && (
+            tabId !== activeTab && !(tabId === 'changes' && mergeDraftDirty) && (
               <div
                 key={tabId}
                 id={`${tabIdPrefix}-panel-${tabId}`}
@@ -1757,229 +1705,7 @@ export function TaskDetailDrawer({
               {conflict(conclusionDraft, savedConclusion)}
             </section>
 
-            <section
-              data-testid="task-feedback-section"
-              className="space-y-2.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/35 px-3.5 py-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-                  {t('board.feedback.title')}
-                </h3>
-                <span className="text-[0.6875rem] text-[var(--text-muted)]">
-                  {feedbackEntries.length}
-                </span>
-              </div>
-              {feedbackEntries.length === 0 ? (
-                <p className="text-xs text-[var(--text-muted)]">{t('board.feedback.empty')}</p>
-              ) : (
-                <ul className="space-y-2" data-testid="feedback-list">
-                  {feedbackEntries.map((entry) => {
-                    const uncovered =
-                      entry.kind === 'requirement' &&
-                      entry.status === 'resolved' &&
-                      Boolean(knownFeedbackHeadSha) &&
-                      !isUserFeedbackResolutionCoveringHead(entry, knownFeedbackHeadSha ?? undefined);
-                    const blocking =
-                      entry.kind === 'requirement' &&
-                      (entry.status !== 'resolved' || uncovered);
-                    return (
-                      <li
-                        key={entry.id}
-                        data-testid={`feedback-item-${entry.id}`}
-                        data-feedback-kind={entry.kind}
-                        data-feedback-status={entry.status}
-                        className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/60 px-2.5 py-2"
-                      >
-                        <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
-                          <span
-                            className={`rounded-full px-1.5 py-0.5 font-medium ${
-                              entry.kind === 'requirement'
-                                ? 'bg-amber-500/[0.12] text-amber-800 dark:text-amber-300'
-                                : 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300'
-                            }`}
-                          >
-                            {t(
-                              entry.kind === 'requirement'
-                                ? 'board.feedback.kind.requirement'
-                                : 'board.feedback.kind.suggestion',
-                            )}
-                          </span>
-                          <span
-                            className={`rounded-full px-1.5 py-0.5 font-medium ${
-                              entry.status === 'resolved'
-                                ? 'bg-emerald-500/[0.10] text-emerald-700 dark:text-emerald-300'
-                                : 'bg-zinc-500/[0.12] text-[var(--text-secondary)]'
-                            }`}
-                          >
-                            {t(
-                              entry.status === 'resolved'
-                                ? 'board.feedback.status.resolved'
-                                : 'board.feedback.status.open',
-                            )}
-                          </span>
-                          {blocking && (
-                            <span
-                              data-testid={`feedback-blocking-${entry.id}`}
-                              className="rounded-full bg-rose-500/[0.10] px-1.5 py-0.5 font-medium text-rose-700 dark:text-rose-300"
-                            >
-                              {t(
-                                uncovered
-                                  ? 'board.feedback.uncoveredSha'
-                                  : 'board.feedback.openBlocking',
-                              )}
-                            </span>
-                          )}
-                        </div>
-                        <p
-                          data-testid="feedback-original-text"
-                          className="whitespace-pre-wrap break-words text-[0.8125rem] leading-relaxed text-[var(--text-primary)]"
-                        >
-                          {entry.text}
-                        </p>
-                        <div className="text-[0.6875rem] text-[var(--text-faint)]">
-                          {entry.createdAt}
-                        </div>
-                        {entry.resolution && (
-                          <div
-                            data-testid="feedback-resolution"
-                            className="space-y-0.5 rounded bg-[var(--bg-elevated)]/70 px-2 py-1.5 text-[0.71875rem] text-[var(--text-secondary)]"
-                          >
-                            <div>
-                              <span className="font-medium">{t('board.feedback.conclusionLabel')}: </span>
-                              {entry.resolution.conclusion}
-                            </div>
-                            <div>
-                              <span className="font-medium">{t('board.feedback.evidenceLabel')}: </span>
-                              {entry.resolution.evidence}
-                            </div>
-                            <div className="text-[var(--text-muted)]">
-                              {t('board.feedback.boundSha')}: {shortSha(entry.resolution.headSha)} · {t('board.feedback.resolvedBy')}: {entry.resolution.resolvedBy.type === 'advisor' ? (entry.resolution.resolvedBy.paneName ?? 'advisor') : 'human'} · {t('board.feedback.resolvedAt')}: {entry.resolution.resolvedAt}
-                            </div>
-                          </div>
-                        )}
-                        {!feedbackClosed && (
-                          <div className="space-y-1.5">
-                            <button
-                              type="button"
-                              data-testid={`feedback-resolve-${entry.id}`}
-                              onClick={() => {
-                                const isClosing = feedbackResolveId === entry.id;
-                                setFeedbackError(null);
-                                setFeedbackResolveId(isClosing ? null : entry.id);
-                                setFeedbackResolveHeadSha(isClosing ? null : knownFeedbackHeadSha);
-                                setFeedbackConclusion(entry.resolution?.conclusion ?? '');
-                                setFeedbackEvidence(entry.resolution?.evidence ?? '');
-                              }}
-                              className="text-[0.71875rem] font-medium text-[var(--accent-fg)] hover:underline"
-                            >
-                              {t('board.feedback.resolveTitle')}
-                            </button>
-                            {feedbackResolveId === entry.id && (
-                              <div className="space-y-1.5 rounded-md border border-[var(--border-subtle)] p-2">
-                                <label className="block text-[0.6875rem] text-[var(--text-muted)]">
-                                  {t('board.feedback.conclusionLabel')}
-                                  <textarea
-                                    data-testid="feedback-resolution-conclusion"
-                                    rows={2}
-                                    value={feedbackConclusion}
-                                    onChange={(e) => setFeedbackConclusion(e.target.value)}
-                                    placeholder={t('board.feedback.conclusionPlaceholder')}
-                                    className="mt-1 w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 text-xs text-[var(--text-primary)]"
-                                  />
-                                </label>
-                                <label className="block text-[0.6875rem] text-[var(--text-muted)]">
-                                  {t('board.feedback.evidenceLabel')}
-                                  <textarea
-                                    data-testid="feedback-resolution-evidence"
-                                    rows={2}
-                                    value={feedbackEvidence}
-                                    onChange={(e) => setFeedbackEvidence(e.target.value)}
-                                    placeholder={t('board.feedback.evidencePlaceholder')}
-                                    className="mt-1 w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1 text-xs text-[var(--text-primary)]"
-                                  />
-                                </label>
-                                {!feedbackResolveHeadSha && (
-                                  <p
-                                    data-testid="feedback-resolution-head-pending"
-                                    className="text-[0.6875rem] text-[var(--text-muted)]"
-                                  >
-                                    {t('board.feedback.candidateHeadPending')}
-                                  </p>
-                                )}
-                                <button
-                                  type="button"
-                                  data-testid="feedback-resolve-submit"
-                                  disabled={feedbackResolving || !feedbackResolveHeadSha}
-                                  onClick={() => void handleResolveFeedback(entry.id)}
-                                  className="inline-flex h-7 items-center gap-1 rounded bg-[var(--accent)] px-2.5 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-45"
-                                >
-                                  {feedbackResolving
-                                    ? t('board.feedback.resolving')
-                                    : t('board.feedback.resolveSubmit')}
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {!feedbackClosed && (
-                <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2.5">
-                  <label className="block text-[0.6875rem] font-medium text-[var(--text-muted)]">
-                    {t('board.feedback.addLabel')}
-                    <textarea
-                      data-testid="feedback-input"
-                      rows={2}
-                      value={feedbackText}
-                      onChange={(e) => setFeedbackText(e.target.value)}
-                      placeholder={t('board.feedback.addPlaceholder')}
-                      className="mt-1 w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2 py-1.5 text-xs text-[var(--text-primary)]"
-                    />
-                  </label>
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-secondary)]">
-                    <label className="inline-flex items-center gap-1.5">
-                      <input
-                        type="radio"
-                        name={`${tabIdPrefix}-feedback-kind`}
-                        data-testid="feedback-kind-requirement"
-                        checked={feedbackKind === 'requirement'}
-                        onChange={() => setFeedbackKind('requirement')}
-                      />
-                      {t('board.feedback.kind.requirement')}
-                    </label>
-                    <label className="inline-flex items-center gap-1.5">
-                      <input
-                        type="radio"
-                        name={`${tabIdPrefix}-feedback-kind`}
-                        data-testid="feedback-kind-suggestion"
-                        checked={feedbackKind === 'suggestion'}
-                        onChange={() => setFeedbackKind('suggestion')}
-                      />
-                      {t('board.feedback.kind.suggestion')}
-                    </label>
-                    <button
-                      type="button"
-                      data-testid="feedback-submit"
-                      disabled={feedbackSubmitting || !feedbackText.trim()}
-                      onClick={() => void handleAddFeedback()}
-                      className="ml-auto inline-flex h-7 items-center gap-1 rounded bg-[var(--accent)] px-2.5 text-xs font-medium text-white transition hover:brightness-110 disabled:opacity-45"
-                    >
-                      {feedbackSubmitting
-                        ? t('board.feedback.adding')
-                        : t('board.feedback.addSubmit')}
-                    </button>
-                  </div>
-                  {feedbackError && (
-                    <p data-testid="feedback-error" role="alert" className="text-[0.71875rem] text-rose-600 dark:text-rose-400">
-                      {feedbackError}
-                    </p>
-                  )}
-                </div>
-              )}
-            </section>
+            {feedback.pending.length > 0 && feedbackSectionContent}
 
             {/* Stage-Primary Workflow Action + Default-Collapsed Secondary Actions (before attachments) */}
             {!externalPr && <section data-testid="drawer-workflow-actions" className="space-y-3">
@@ -2065,7 +1791,7 @@ export function TaskDetailDrawer({
                     <button
                       type="button"
                       data-testid="confirm-ask-advisor"
-                      disabled={dispatching}
+                      disabled={dispatching || escalationPending}
                       onClick={() => void handleAskAdvisor()}
                       className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
                     >
@@ -2189,6 +1915,8 @@ export function TaskDetailDrawer({
                 </div>
               )}
             </section>}
+
+            {feedback.pending.length === 0 && feedbackSectionContent}
 
             {/* Native Local Attachments */}
             <section
@@ -2554,19 +2282,34 @@ export function TaskDetailDrawer({
         )}
 
         {/* Tab 2: Changes & Merge (Full-Bleed inside Wide Drawer) */}
-        {!externalPr && activeTab === 'changes' && (
+        {!externalPr && (activeTab === 'changes' || mergeDraftDirty) && (
           <div
             id={`${tabIdPrefix}-panel-changes`}
             role="tabpanel"
             aria-labelledby={`${tabIdPrefix}-tab-changes`}
             tabIndex={0}
             data-testid="drawer-panel-changes"
-            className="focus-ring-inset flex min-h-0 flex-1 flex-col overflow-hidden"
+            hidden={activeTab !== 'changes'}
+            className={`focus-ring-inset min-h-0 flex-1 flex-col overflow-hidden ${activeTab === 'changes' ? 'flex' : 'hidden'}`}
           >
             <MergeGateCard
               workspaceId={activeWorkspace.id}
               task={task}
               onPreviewSummary={setMergeSummary}
+              onOpenFeedback={openFeedback}
+              onOpenPolicy={() => requestLeave(() => {
+                closeDrawer();
+                useAppStore.getState().openSettingsTab('policy');
+              })}
+              onOpenAdvisor={paneId => {
+                if (paneId) openTerminal(paneId);
+                else requestLeave(() => {
+                  closeDrawer();
+                  useAppStore.getState().openSettingsTab('squad');
+                });
+              }}
+              visible={activeTab === 'changes'}
+              onDraftChange={setMergeDraftDirty}
               onDiffViewed={setViewedDiffHead}
               onMerged={(mergedTask) => {
                 useAppStore.setState((s) => ({

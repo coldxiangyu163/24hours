@@ -443,6 +443,7 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
     });
 
     act(() => root.render(createElement(App)));
+    await act(async () => { await vi.dynamicImportSettled(); });
     settleFrames();
 
     // Unvisited Review tab slots already have fallback 50%/50% slot geometry + visibility:hidden + inert + aria-hidden (NEVER display:none)
@@ -708,6 +709,7 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
     await act(async () => {
       await useAppStore.getState().selectWorkspace('ws-a');
     });
+    await act(async () => { await vi.dynamicImportSettled(); });
     settleFrames();
     act(() => useAppStore.getState().selectWorkspaceTab('group:Review'));
     settleFrames();
@@ -1132,6 +1134,7 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
     await act(async () => {
       await useAppStore.getState().selectWorkspace('ws-del-a');
     });
+    await act(async () => { await vi.dynamicImportSettled(); });
     settleFrames();
     const searchBtnA = host.querySelector<HTMLButtonElement>('[data-testid="pane-search-del-a-dev"]')!;
     act(() => searchBtnA.click());
@@ -1239,6 +1242,7 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
 
     useAppStore.setState({ workspaces: [wsAFull, wsB] });
     act(() => root.render(createElement(App)));
+    await act(async () => { await vi.dynamicImportSettled(); });
 
     await act(async () => {
       await useAppStore.getState().selectWorkspace('ws-race-a');
@@ -1427,6 +1431,7 @@ describe('Zero-flicker geometry-preserving hiding, WebGL LRU retention, silent v
 
     useAppStore.setState({ workspaces: [wsA, wsB] });
     act(() => root.render(createElement(App)));
+    await act(async () => { await vi.dynamicImportSettled(); });
 
     await act(async () => {
       await useAppStore.getState().selectWorkspace('ws-drw-a');

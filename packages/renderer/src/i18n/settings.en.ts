@@ -835,4 +835,6 @@ export const SETTINGS_EN = {
   'settings.webhooks.alertKind.verify_failed': 'Verify failed',
   'settings.webhooks.alertKind.merge_ready': 'Merge ready',
   'settings.webhooks.alertKind.human_input_needed': 'Human input needed',
+  'settings.policy.noAdvisor': 'No Advisor is configured. Add one under Team & Roles or select a policy that does not require one.',
+  'settings.policy.adaptiveNeedsAdvisor': 'Add an Advisor before enabling adaptive review.',
 } as const;

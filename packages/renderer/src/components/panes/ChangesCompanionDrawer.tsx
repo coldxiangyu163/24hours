@@ -37,8 +37,8 @@ import {
   useAppStore,
 } from '../../store/appStore';
 import { shortSha } from '../../utils/format';
+import { isCandidateReady } from '../../utils/taskFeedback';
 import { isImeComposingEvent } from '../../utils/shortcuts';
-import { MergeGateCard } from '../board/MergeGateCard';
 import {
   COMPANION_AUTO_REFRESH_COALESCE_MS,
   COMPANION_AUTO_REFRESH_THROTTLE_MS,
@@ -47,6 +47,7 @@ import {
 import { GitDiffFileList } from './GitDiffFileList';
 import { COMPANION_OVERLAY_QUERY, PANE_HEADER_HEIGHT_REM } from './splitLayout';
 import { COMPANION_SUBHEADER_STRIP_CLASS, WorkspaceCommitsPanel } from './WorkspaceCommitsPanel';
+const MergeGateCard = lazy(() => import('../board/MergeGateCard').then(m => ({ default: m.MergeGateCard })));
 const WorkspaceFilesPanel = lazy(() => import('./WorkspaceFilesPanel').then(m => ({ default: m.WorkspaceFilesPanel })));
 
 export const COMPANION_DRAWER_WIDTH_STORAGE_KEY = '24hours:companionDrawerWidth';
@@ -537,7 +538,7 @@ export function ChangesCompanionDrawer({
   const selectedTask = openTasks.find((task) => task.id === chosenTaskId)
     ?? openTasks.find((task) => task.id === focusedRuntime?.activeTaskId)
     ?? openTasks[0];
-  const hasReadyTask = openTasks.some((item) => item.status === 'ready');
+  const hasReadyTask = openTasks.some(isCandidateReady);
   const panelProps = {
     id: `${tabId}-${activeTab}-panel`,
     role: 'tabpanel',
@@ -987,12 +988,27 @@ export function ChangesCompanionDrawer({
                     </select>
                   </div>
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                    <MergeGateCard
-                      key={selectedTask.id}
-                      workspaceId={activeWorkspace.id}
-                      task={selectedTask}
-                      onMerged={() => void refreshActiveWorkspace()}
-                    />
+                    <Suspense fallback={<p role="status" className="p-3 text-xs">{t('common.loading')}</p>}>
+                      <MergeGateCard
+                        key={selectedTask.id}
+                        workspaceId={activeWorkspace.id}
+                        task={selectedTask}
+                        onMerged={() => void refreshActiveWorkspace()}
+                        onOpenPolicy={() => useAppStore.getState().openSettingsTab('policy')}
+                        onOpenAdvisor={paneId => {
+                          const state = useAppStore.getState();
+                          if (state.activeWorkspace?.id !== selectedTask.workspaceId) return;
+                          if (paneId) state.jumpToPane(paneId);
+                          else state.openSettingsTab('squad');
+                        }}
+                        onOpenFeedback={() => {
+                          const state = useAppStore.getState();
+                          if (state.activeWorkspace?.id !== selectedTask.workspaceId) return;
+                          state.setSelectedTaskId(selectedTask.id, 'feedback');
+                          setActiveView('board');
+                        }}
+                      />
+                    </Suspense>
                   </div>
                 </>
               ) : (

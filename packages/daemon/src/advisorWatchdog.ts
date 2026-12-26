@@ -20,6 +20,7 @@ import {
   type TaskStatus,
   type WorkspaceConfig,
 } from '@24hours/shared';
+import { advisorTaskGuidance } from './taskGuidance.js';
 import type { Orchestrator } from './orchestrator.js';
 import type { PtyManager } from './ptyManager.js';
 import {
@@ -358,6 +359,7 @@ export function buildWakeMessage(
     'Pane states:',
     ...paneLines,
     ...(idleRecoveryLine ? [idleRecoveryLine] : []),
+    ...advisorTaskGuidance(workspace, shownTasks),
     'Please inspect status (`24h status` / `24h tasks`), unblock stalled work or coordinate next steps, and leave unassigned inbox drafts untouched.',
   ].join('\n');
 }

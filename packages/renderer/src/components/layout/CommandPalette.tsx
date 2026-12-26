@@ -4,6 +4,7 @@ import {
   Columns2,
   FileDiff,
   FolderGit2,
+  FileText,
   FolderOpen,
   GitCommitHorizontal,
   Kanban,
@@ -38,6 +39,7 @@ import {
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
+import { pendingRequirements } from '../../utils/taskFeedback';
 import { getTaskStatusLabel, PANE_STATUS_META } from '../../utils/format';
 import { detectRendererPlatform } from '../../utils/platform';
 import { isImeComposingEvent } from '../../utils/shortcuts';
@@ -49,6 +51,7 @@ interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   onNewTask: () => void;
+  onOpenDigest?: () => void;
   onNewPatrol: () => void;
 }
 
@@ -318,6 +321,7 @@ function CommandPaletteBody({
   open,
   onClose,
   onNewTask,
+  onOpenDigest,
   onNewPatrol,
 }: CommandPaletteProps) {
   const { locale, setLocale, t } = useI18n();
@@ -372,7 +376,9 @@ function CommandPaletteBody({
     const aliases = [task.title];
     if (task.seq !== undefined) aliases.push(`#${task.seq}`, String(task.seq));
     if (task.branchName) aliases.push(task.branchName);
+    const requirements = 'priority' in task ? pendingRequirements(task) : [];
     const subtitle = [getTaskStatusLabel(task.status, locale)];
+    if (requirements.length) subtitle.push(t('board.feedback.pendingCount', { count: requirements.length }));
     if (task.branchName) subtitle.push(task.branchName);
     if (task.archived) subtitle.push(t('palette.taskArchivedTag'));
     const details = 'priority' in task ? `${task.priority} ${task.labels.join(' ')}` : '';
@@ -383,7 +389,7 @@ function CommandPaletteBody({
       title: task.seq === undefined ? task.title : `#${task.seq} ${task.title}`,
       subtitle: subtitle.join(' · '),
       aliases,
-      keywords: `task ${task.status} ${details} ${task.branchName ?? ''} 任务 看板`,
+      keywords: `task ${task.status} ${details} ${task.branchName ?? ''} 任务 看板 ${requirements.map(entry => entry.text).join(' ')}`,
       icon: Kanban,
       statusDotClass: TASK_STATUS_DOT[task.status] ?? TASK_STATUS_DOT.inbox,
       searchOnly,
@@ -411,7 +417,7 @@ function CommandPaletteBody({
               title: t('palette.jumpNextAttention'),
               subtitle: t('palette.jumpNextAttentionSubtitle'),
               keywords:
-                'jump next attention urgent blocked waiting input ready merge escalated unseen done 跳转 介入 阻塞 待输入 待合并 升级 未读 完成',
+                'jump next attention urgent blocked waiting input requirement feedback delivery ready merge escalated unseen done 跳转 介入 阻塞 待输入 要求 反馈 交接 待合并 升级 未读 完成',
               shortcut: shortcutFor('jump_next_attention'),
               icon: AlertTriangle,
               run: () => {
@@ -439,6 +445,15 @@ function CommandPaletteBody({
               icon: Kanban,
               run: () => setActiveView('board'),
             } satisfies PaletteItem,
+            ...(onOpenDigest ? [{
+              id: 'view-digest',
+              category: viewsCategory,
+              title: t('patrols.header.morningDigest'),
+              subtitle: t('patrols.header.morningDigestTitle'),
+              keywords: 'morning digest daily report progress attention handoff 早报 日报 战报 接手 进度 待办 交接',
+              icon: FileText,
+              run: onOpenDigest,
+            } satisfies PaletteItem] : []),
             {
               id: 'view-patrols',
               category: viewsCategory,
@@ -837,6 +852,7 @@ function CommandPaletteBody({
     setNewWorkspaceModalOpen,
     setShortcutsModalOpen,
     onNewTask,
+    onOpenDigest,
     onNewPatrol,
   ]);
 

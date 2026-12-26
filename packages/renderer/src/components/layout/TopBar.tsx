@@ -23,11 +23,11 @@ import {
   DEFAULT_DRAFT_WAIT_MS,
   getEffectiveShortcutLabel,
   isExternalPrTask,
-  isLocalTaskReadyForMerge,
   type CustomizableShortcutId,
   type PaneRole,
   type PaneStatus,
 } from '@24hours/shared';
+import { isCandidateReady } from '../../utils/taskFeedback';
 import { useI18n, type TranslationKey } from '../../i18n';
 import {
   getGlobalUnackedAlertCount,
@@ -342,7 +342,7 @@ export function TopBar({
     [tasks],
   );
   const readyTaskCount = useMemo(
-    () => tasks.filter(isLocalTaskReadyForMerge).length,
+    () => tasks.filter(isCandidateReady).length,
     [tasks],
   );
 
@@ -991,7 +991,7 @@ export function TopBar({
             data-emphasis={isPrimaryNewTaskView ? 'primary' : 'secondary'}
             onClick={onQuickNewTask}
             title={newTaskShortcut ? `${t('topbar.newTaskTitle')} (${newTaskShortcut})` : t('topbar.newTaskTitle')}
-            className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition max-md:min-h-[36px] max-md:min-w-[36px] sm:pl-2 sm:pr-2.5 ${
+            className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition ${MOBILE_ACTION_CLASS} sm:pl-2 sm:pr-2.5 ${
               isPrimaryNewTaskView
                 ? 'bg-[var(--accent)] text-white shadow-[var(--shadow-accent-btn)] hover:brightness-110'
                 : 'bg-[var(--bg-app)]/70 text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] hover:ring-[var(--border-default)]'
@@ -1011,7 +1011,7 @@ export function TopBar({
               type="button"
               data-testid="topbar-new-workspace"
               onClick={() => setNewWorkspaceModalOpen(true)}
-              className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 max-md:min-h-[36px] max-md:min-w-[36px]`}
+              className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-2.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 ${MOBILE_ACTION_CLASS}`}
             >
               <Plus className="h-3.5 w-3.5 text-white/95" />
               <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.newWorkspace')}</span>

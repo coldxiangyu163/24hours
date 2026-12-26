@@ -21,6 +21,7 @@ import {
   evaluateUserFeedbackGate,
   getPendingVerificationFailureCommandIds,
   getTaskReviewDecision,
+  getTaskUserFeedback,
   getTaskWorkflowRequirements,
   getVerificationFailureState,
   normalizeCustomMergeCommitMessage,
@@ -652,8 +653,12 @@ export class GitManager {
   }
 
   async populateTaskHeads(repoPath: string, tasks: Task[]): Promise<void> {
+    // Feedback can be resolved before the first verification or review. The
+    // board still needs the current ref to tell whether that evidence applies.
     const relevant = tasks.filter((task) => !task.archived && task.status !== 'done' &&
-      (task.branchName || task.worktreePath) && (task.verifiedSha || task.lastVerifyResult || task.reviewedSha || task.lastReviewVerdict || task.reviewVerdicts?.length));
+      (task.branchName || task.worktreePath) && (task.verifiedSha || task.lastVerifyResult ||
+        task.reviewedSha || task.lastReviewVerdict || task.reviewVerdicts?.length ||
+        getTaskUserFeedback(task).some(entry => entry.kind === 'requirement')));
     if (!relevant.length) return;
     const refs = new Map<string, string>();
     const paths = new Map<string, string>();

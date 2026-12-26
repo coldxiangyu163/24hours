@@ -495,6 +495,34 @@ export const ALERT_SEVERITY_CLASSES: Record<AlertSeverity, string> = {
   critical: 'bg-rose-600/20 text-rose-700 dark:text-rose-200 border-rose-500/50',
 };
 
+/**
+ * Formats a local timestamp with explicit seconds and timezone abbreviation
+ * so events occurring within the same minute are unambiguously distinguishable.
+ */
+export function formatExactTimestamp(
+  iso: string,
+  locale: Locale,
+  timeZone?: string,
+): string {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      timeZoneName: 'short',
+      ...(timeZone ? { timeZone } : {}),
+    }).format(new Date(ms));
+  } catch {
+    return iso;
+  }
+}
+
 export function formatRelativeTime(iso?: string, locale: Locale = 'en'): string {
   if (!iso) return '—';
   const ms = Date.parse(iso);

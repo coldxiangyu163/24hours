@@ -181,7 +181,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'palette.uiFontReset': '重置界面字号（{size}px）',
   'palette.crossWorkspaceAgent': '{workspace} · {role} · {status}',
   'palette.jumpNextAttention': '跳转到下一个最需介入项',
-  'palette.jumpNextAttentionSubtitle': '按 阻塞 > 待输入 > 待合并 > 升级 > 未读完成 顺序跳转',
+  'palette.jumpNextAttentionSubtitle': '依次查看阻塞、待输入、用户要求、交接异常、待合并、已升级和未读完成项',
   'palette.taskArchivedTag': '已归档',
 
   // Shortcuts & About modal
@@ -496,4 +496,13 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'machines.error.remote_daemon_unreachable':
     'SSH 隧道已连通（或端点可达），但远端端口未响应 24hours 服务，请确认远端主机已启动 24hours。',
   'machines.error.unknown': '无法连接到该主机。',
+  'briefing.requirements': '要求待核对 · {count}',
+  'briefing.inspectRequirements': '核对「{title}」的要求',
+  'briefing.chooseTask': '选择要处理的任务',
+  'briefing.deliveries': '交接待查看 · {count}',
+  'briefing.inspectDelivery': '查看「{title}」的交接',
+  'newWorkspace.readOnlyUnavailable': '{names} 所选客户端没有只读启动参数。如需限制写入，请在「自定义角色与策略」中更换客户端。',
+  'newWorkspace.promptUnsupported': '{names} 所选客户端无法在启动时加载角色提示词，请在交接时写明角色要求。',
+  'briefing.actionCount': '{count} 项待处理',
+  'newWorkspace.useReadOnlyClient': '将这些角色换为 {client}',
 };

@@ -32,11 +32,9 @@ import {
 import { DesktopUpdateNotice } from './components/layout/DesktopUpdateNotice';
 import { WorkspaceLanding } from './components/layout/OnboardingEmptyState';
 import { NewWorkspaceModal } from './components/layout/NewWorkspaceModal';
-import { TeamDraftModal } from './components/layout/TeamDraftModal';
 import { AlertsPopover } from './components/layout/AlertsPopover';
 import { ShortcutsAboutModal } from './components/layout/ShortcutsAboutModal';
 import { ToastContainer } from './components/layout/ToastContainer';
-import { PanesView } from './components/panes/PanesView';
 import {
   buildWorkspaceTabs,
   loadWorkspaceTabOrder,
@@ -46,6 +44,10 @@ import { NewTaskModal } from './components/board/NewTaskModal';
 import { PatrolModal } from './components/patrols/PatrolModal';
 import { applyRendererPlatformAttribute } from './utils/platform';
 
+// Keep xterm and the workbench out of setup and connection recovery. The
+// mounted workspace stages below still own their terminals across view changes.
+const PanesView = lazy(() => import('./components/panes/PanesView').then(m => ({ default: m.PanesView })));
+const TeamDraftModal = lazy(() => import('./components/layout/TeamDraftModal').then(m => ({ default: m.TeamDraftModal })));
 const AddMachineModal = lazy(() =>
   import('./components/layout/AddMachineModal').then((m) => ({ default: m.AddMachineModal })),
 );
@@ -53,6 +55,7 @@ const SettingsView = lazy(() =>
   import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView })),
 );
 const BoardView = lazy(() => import('./components/board/BoardView').then(m => ({ default: m.BoardView })));
+const MorningDigestModal = lazy(() => import('./components/patrols/MorningDigestModal').then(m => ({ default: m.MorningDigestModal })));
 const PatrolsView = lazy(() => import('./components/patrols/PatrolsView').then(m => ({ default: m.PatrolsView })));
 import { applyFontFamiliesToDocument } from './utils/fonts';
 import { hasDesktopMachinesBridge } from './utils/machines';
@@ -109,6 +112,7 @@ function SettingsNavigationGuardDialog() {
 }
 
 function LazyDesktopModals() {
+  const teamDraftModalMode = useAppStore(s => s.teamDraftModalMode);
   const addMachineModalOpen = useAppStore((s) => s.addMachineModalOpen);
   const [mountAddMachine, setMountAddMachine] = useState(addMachineModalOpen);
 
@@ -120,6 +124,9 @@ function LazyDesktopModals() {
     <>
       <Suspense fallback={null}>
         {(mountAddMachine || addMachineModalOpen) && <AddMachineModal />}
+      </Suspense>
+      <Suspense fallback={null}>
+        {teamDraftModalMode && <TeamDraftModal />}
       </Suspense>
       <ShortcutsAboutModal />
     </>
@@ -197,6 +204,14 @@ export function App() {
   const setWindowFullScreen = useAppStore((s) => s.setWindowFullScreen);
 
   const [newTaskModalOpen, setNewTaskModalOpen] = useState(false);
+  const openNewTask = () => {
+    if (!hasVisibleModal()) setNewTaskModalOpen(true);
+  };
+  const [digestWorkspaceId, setDigestWorkspaceId] = useState<string | null>(null);
+  const openDigest = () => {
+    if (activeWorkspace?.id === activeWorkspaceId) setDigestWorkspaceId(activeWorkspaceId);
+  };
+  useEffect(() => { setDigestWorkspaceId(null); }, [activeWorkspaceId]);
   const [newPatrolModalOpen, setNewPatrolModalOpen] = useState(false);
   const [navigationDialog, setNavigationDialog] = useState<'drawer' | 'palette' | null>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(readSidebarViewportWidth);
@@ -209,7 +224,8 @@ export function App() {
   const canOpenCommandPalette = useCallback(() => !hasVisibleModal(sidebarRef.current), []);
   const hasTaskWorkspace = activeWorkspace !== null && activeWorkspace.id === activeWorkspaceId;
   const taskDialogVisible = newTaskModalOpen && hasTaskWorkspace;
-  const workspaceInert = taskDialogVisible || commandPaletteOpen;
+  const digestOpen = Boolean(hasTaskWorkspace && digestWorkspaceId === activeWorkspaceId);
+  const workspaceInert = taskDialogVisible || commandPaletteOpen || digestOpen;
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -645,11 +661,9 @@ export function App() {
         />
       </div>
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden" inert={workspaceInert}>
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden" inert={workspaceInert || mobileNavOpen}>
         <TopBar
-          onQuickNewTask={() => {
-            if (!hasVisibleModal()) setNewTaskModalOpen(true);
-          }}
+          onQuickNewTask={openNewTask}
           onOpenCommandPalette={() => {
             if (canOpenCommandPalette()) setNavigationDialog('palette');
           }}
@@ -676,7 +690,9 @@ export function App() {
                     : { visibility: 'hidden', pointerEvents: 'none', zIndex: -1 }
                 }
               >
-                <PanesView workspaceId={wsId} isVisible={isStageVisible} />
+                <Suspense fallback={<p role="status" className="m-auto p-3 text-xs text-[var(--text-muted)]">{t('common.loading')}</p>}>
+                  <PanesView workspaceId={wsId} isVisible={isStageVisible} />
+                </Suspense>
               </div>
             );
           })}
@@ -686,7 +702,7 @@ export function App() {
           ) : (
             <Suspense fallback={<p role="status" className="p-3 text-xs">{t('common.loading')}</p>}>
               {activeView === 'board' && (
-                <BoardView newTaskModalOpen={newTaskModalOpen} />
+                <BoardView newTaskModalOpen={newTaskModalOpen} onNewTask={openNewTask} onOpenDigest={openDigest} />
               )}
 
               {activeView === 'patrols' && (
@@ -711,10 +727,17 @@ export function App() {
             if (!hasVisibleModal(commandPaletteRef.current)) setNewTaskModalOpen(true);
           }}
           onNewPatrol={() => setNewPatrolModalOpen(true)}
+          onOpenDigest={openDigest}
         />
       </div>
+      {digestOpen && activeWorkspace && (
+        <Suspense fallback={<p role="status" className="m-auto p-3 text-xs">{t('common.loading')}</p>}>
+          <MorningDigestModal key={activeWorkspace.id} open workspace={activeWorkspace}
+            onClose={() => setDigestWorkspaceId(null)}
+            onOpenTask={taskId => void handleNotificationTarget({ workspaceId: activeWorkspace.id, taskId, view: 'board' })} />
+        </Suspense>
+      )}
       <NewWorkspaceModal />
-      <TeamDraftModal />
       <LazyDesktopModals />
       <SettingsNavigationGuardDialog />
       {hasTaskWorkspace && (

@@ -798,4 +798,6 @@ export const SETTINGS_ZH_CN: Record<keyof typeof SETTINGS_EN, string> = {
   'settings.webhooks.alertKind.verify_failed': '校验失败',
   'settings.webhooks.alertKind.merge_ready': '待合并就绪',
   'settings.webhooks.alertKind.human_input_needed': '需要人工介入',
+  'settings.policy.noAdvisor': '当前没有顾问，依赖顾问的操作无法完成。请在「团队与角色」中添加顾问，或调整策略。',
+  'settings.policy.adaptiveNeedsAdvisor': '添加顾问后才能启用按任务裁决。',
 };

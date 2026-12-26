@@ -247,6 +247,24 @@ describe('WorkspaceCreatorForm smart CLI recommendation UI', () => {
     },
   );
 
+  it('checks generation support separately from interactive roles and reports missing read-only options', async () => {
+    const fetchAdapters = vi.fn();
+    useAppStore.setState({ locale: 'en', adapters: makeAdapters(['agy']), templates: [...SQUAD_TEMPLATES], fetchAdapters });
+    await act(() => root.render(createElement(WorkspaceCreatorForm)));
+    expect(host.querySelector('[data-testid="workspace-readonly-warning"]')?.textContent).toContain('Review');
+    expect(host.querySelector('[data-testid="new-workspace-open-team-draft-button"]')).toBeNull();
+    await act(() => host.querySelector<HTMLButtonElement>('[data-testid="team-draft-rescan"]')!.click());
+    expect(fetchAdapters).toHaveBeenCalledWith(true);
+    await act(() => useAppStore.setState({ adapters: makeAdapters(['codex', 'agy']) }));
+    await act(() => host.querySelector<HTMLButtonElement>('[data-testid="workspace-use-read-only-client"]')!.click());
+    expect(host.querySelector('[data-testid="workspace-readonly-warning"]')).toBeNull();
+    expect(host.querySelector('[data-testid="workspace-launch-preview"]')?.textContent).toContain('Codex');
+    await act(() => useAppStore.setState({ adapters: makeAdapters(['claude', 'gemini']).filter(a => a.id !== 'codex') }));
+    expect(host.querySelector('[data-testid="new-workspace-open-team-draft-button"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="workspace-readonly-warning"]')).toBeNull();
+    expect(host.querySelector('[data-testid="workspace-prompt-warning"]')?.textContent).toContain('Review');
+  });
+
   it('shows shell fallback note when 0 coding CLIs are detected locally', async () => {
     await act(async () => {
       useAppStore.setState({

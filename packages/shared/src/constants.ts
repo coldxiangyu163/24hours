@@ -129,6 +129,9 @@ export const STATUS_SIGNAL_SOURCES = [
 ] as const;
 
 export const PANE_PERMISSION_SCOPES = ['workspace-write', 'read-only', 'full'] as const;
+// Local adapters that implement non-interactive team draft generation.
+export const TEAM_DRAFT_GENERATOR_ADAPTER_IDS = ['claude', 'omp', 'pi'] as const;
+
 export const PANE_DELIVERY_MODES = ['fail_if_stopped', 'queue_if_stopped', 'auto_start'] as const;
 export const PANE_PROMPT_MODES = ['inherit', 'append', 'replace'] as const;
 export const MAX_PROMPT_GUIDANCE_LENGTH = 16000;

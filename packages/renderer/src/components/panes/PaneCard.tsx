@@ -16,7 +16,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { PaneConfig, PaneRuntimeState, PaneStatus } from '@24hours/shared';
+import { adapterSupportsReadOnlyMode, type PaneConfig, type PaneRuntimeState, type PaneStatus } from '@24hours/shared';
 import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import {
@@ -188,6 +188,10 @@ export function PaneCard({
   const hasUnseenDone = useAppStore((s) =>
     selectWorkspaceUnseenCompletedPaneIds(s, resolvedWorkspaceId).includes(config.id),
   );
+  const queuedCount = useAppStore(s => runtime?.status === 'exited'
+    ? selectWorkspaceHandoffs(s, resolvedWorkspaceId).reduce((count, handoff) =>
+        count + Number(handoff.toPaneId === config.id && handoff.deliveryStatus === 'queued'), 0)
+    : 0);
   const deferredByDraftShield = useAppStore((s) =>
     selectWorkspaceHandoffs(s, resolvedWorkspaceId).some(
       (h) => h.toPaneId === config.id && h.deliveryStatus === 'waiting_draft_shield',
@@ -215,6 +219,8 @@ export function PaneCard({
   const roleLabel = getRoleLabel(config.role, locale);
   const isRunning = status !== 'exited';
   const isReadOnly = config.permissionScope === 'read-only';
+  const readOnlySupported = adapterSupportsReadOnlyMode(config.adapterId);
+  const canShowLock = readOnlySupported && !(isRunning && runtime?.needsRestart);
   const isAutoApprove = !isReadOnly && config.autoApprove === true;
   const showDistinctRoleLabel =
     config.name.trim().toLowerCase() !== roleLabel.trim().toLowerCase();
@@ -368,7 +374,14 @@ export function PaneCard({
             </span>
           </span>
 
-          {isReadOnly && (
+          {isReadOnly && !readOnlySupported && (
+            <span data-testid="pane-ro-unsupported" className="inline-flex shrink-0 items-center gap-1 text-[0.65625rem] text-amber-800 dark:text-amber-300"
+              title={t('panes.card.readOnlyUnavailable')} aria-label={t('panes.card.readOnlyUnavailable')}>
+              <AlertTriangle className="size-3" aria-hidden="true" />
+              <span className="hidden @[28rem]:inline">{t('panes.card.readOnlyUnconfirmed')}</span>
+            </span>
+          )}
+          {isReadOnly && canShowLock && (
             <span
               data-testid="pane-ro-badge"
               className="inline-flex shrink-0 items-center text-[var(--text-muted)]"
@@ -842,6 +855,11 @@ export function PaneCard({
                   )}
                 </div>
               </div>
+              {queuedCount > 0 && (
+                <p data-testid={`pane-queued-${config.id}`} className="pane-empty-queued text-xs leading-relaxed text-[var(--text-secondary)]">
+                  {t('panes.card.queueNotice', { count: queuedCount })}
+                </p>
+              )}
               <button
                 type="button"
                 data-testid={`pane-empty-start-${config.id}`}
@@ -854,7 +872,8 @@ export function PaneCard({
                 className="pane-empty-cta focus-ring inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] pl-3 pr-3.5 py-1.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:cursor-wait disabled:opacity-60"
               >
                 <Play className="h-3 w-3 shrink-0 translate-x-[0.5px]" aria-hidden="true" />
-                <span className="truncate">{pendingLabel ?? t('panes.card.startSession')}</span>
+                <span className="truncate">{pendingLabel ?? (queuedCount
+                  ? t('panes.card.startWithQueue', { count: queuedCount }) : t('panes.card.startSession'))}</span>
               </button>
             </div>
           </div>
@@ -863,7 +882,7 @@ export function PaneCard({
         {!isRunning && hasTerminalOutput && (
           <div
             data-testid={`pane-stopped-banner-${config.id}`}
-            className="pointer-events-auto absolute bottom-3 left-3 z-10 flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 text-xs shadow-lg backdrop-blur-xs"
+            className="pointer-events-auto absolute bottom-3 left-3 z-10 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 text-xs shadow-lg backdrop-blur-xs"
           >
             <span className="whitespace-nowrap text-[var(--text-secondary)]">
               {t('panes.card.paneStopped')}
@@ -887,7 +906,8 @@ export function PaneCard({
               className="focus-ring inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-[var(--accent)] px-2 py-0.5 text-[0.6875rem] font-medium text-white transition hover:brightness-110 disabled:cursor-wait disabled:opacity-60"
             >
               <Play className="h-2.5 w-2.5" aria-hidden="true" />
-              <span>{pendingLabel ?? t('panes.card.start')}</span>
+              <span>{pendingLabel ?? (queuedCount
+                ? t('panes.card.startWithQueue', { count: queuedCount }) : t('panes.card.start'))}</span>
             </button>
           </div>
         )}

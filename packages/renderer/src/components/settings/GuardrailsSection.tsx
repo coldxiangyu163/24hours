@@ -264,6 +264,8 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
   const waitInvalid = draft.draftWaitSeconds !== undefined && (draftWait === null || draftWait > 300);
   const stallInvalid = draft.stallTimeoutMinutes !== undefined &&
     (!stallTimeoutMinutes.trim() || !Number.isFinite(stallMinutes) || stallMinutes < 0 || stallMinutes > 180);
+  const hasAdvisor = activeWorkspace.panes.some(p => p.role === 'advisor');
+  const missingAdvisor = !hasAdvisor && (reviewMode === 'adaptive' || mergeAuthority === 'advisor');
   const advancedInvalid = roundsInvalid || waitInvalid || stallInvalid ||
     (worktreeEnabled && (!linkPathsValidation.ok || setupCommandTooLong)) ||
     (advisorWatchdogEnabled && (!advisorWatchdogIntervalValid || !advisorWatchdogCooldownValid));
@@ -563,6 +565,12 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
                 </select>
               </div>
 
+              {missingAdvisor && (
+                <p role="status" data-testid="policy-advisor-missing" className="flex items-start gap-1.5 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                  {t('settings.policy.noAdvisor')}
+                </p>
+              )}
               {mergeAuthority !== 'human' && (
                 <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 border-l-2 border-l-amber-500 bg-amber-500/10 px-3 py-2 text-[0.6875rem] leading-relaxed text-amber-800 dark:text-amber-200">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
@@ -1096,6 +1104,9 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
                   <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
                     {reviewModeDescMap[reviewMode]}
                   </p>
+                  {!hasAdvisor && (
+                    <p className="mt-1 text-[0.6875rem] text-[var(--text-secondary)]">{t('settings.policy.adaptiveNeedsAdvisor')}</p>
+                  )}
                 </div>
 
                 <select
@@ -1112,7 +1123,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
                   <option value="advisor_synthesizes">
                     {t('settings.policy.reviewMode.advisor_synthesizes')}
                   </option>
-                  <option value="adaptive">
+                  <option value="adaptive" disabled={!hasAdvisor && saved.reviewMode !== 'adaptive'}>
                     {t('settings.policy.reviewMode.adaptive')}
                   </option>
                 </select>

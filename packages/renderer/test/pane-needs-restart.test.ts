@@ -108,6 +108,38 @@ describe('Pane needsRestart badge & one-click hot restart UX', () => {
     useAppStore.setState(initialState);
   });
 
+  it.each(['linux', 'darwin', 'win32'] as const)('only advertises read-only launch support when the adapter has it on %s', async platform => {
+    vi.stubGlobal('twentyFourHours', { platform });
+    try {
+      for (const adapterId of ['shell', 'agy', 'claude', 'codex']) {
+        const pane = makePane({ adapterId, permissionScope: 'read-only' });
+        await act(() => root.render(createElement(PaneCard, {
+          config: pane, workspaceId: pane.workspaceId, runtime: makeRuntime(pane), draftWaitMs: 15_000,
+          isFocused: true, isMaximized: false, onFocus: vi.fn(),
+        })));
+        const supported = adapterId === 'claude' || adapterId === 'codex';
+        expect(Boolean(queryTestId('pane-ro-badge'))).toBe(supported);
+        expect(Boolean(queryTestId('pane-ro-unsupported'))).toBe(!supported);
+      }
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('shows how many messages will be delivered before starting a stopped pane', async () => {
+    const config = makePane();
+    const ws = makeWorkspace([config]);
+    const handoffs = ['queued', 'delivered', 'queued'].map((deliveryStatus, index) => ({
+      id: 'handoff-' + index, workspaceId: ws.id, toPaneId: config.id, deliveryStatus,
+    }));
+    useAppStore.setState({ activeWorkspace: ws, activeWorkspaceId: ws.id, locale: 'en', handoffs });
+    await act(() => root.render(createElement(PaneCard, {
+      config, workspaceId: ws.id, runtime: makeRuntime(config, { status: 'exited' }),
+      draftWaitMs: 15_000, isFocused: true, isMaximized: false, onFocus: vi.fn(),
+    })));
+    expect(byTestId('pane-empty-start-' + config.id).textContent).toContain('2 queued');
+    await act(() => useAppStore.setState({ handoffs: [] }));
+    expect(queryTestId('pane-queued-' + config.id)).toBeNull();
+  });
+
   it('renders restrained needsRestart pill in PaneCard only when running, and triggers restartPane on click', async () => {
     const pane = makePane();
     const ws = makeWorkspace([pane]);

@@ -193,6 +193,7 @@ async function flush(): Promise<void> {
 
 describe('Hosted remote Web UI renderer adaptation, WS ticket auth, logout & 390x844 mobile closure', () => {
   beforeEach(() => {
+    vi.spyOn(apiClient, 'workspaceRecovery').mockResolvedValue({ merges: [], deliveries: [] });
     host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);

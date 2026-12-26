@@ -462,6 +462,11 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
     vi.unstubAllGlobals();
   });
 
+  async function renderTerminalApp() {
+    await act(() => root.render(createElement(App)));
+    await act(async () => { await vi.dynamicImportSettled(); });
+  }
+
   it('routes global shortcuts from a focused xterm textarea with 0 bytes written to PTY and passes native control keys through', async () => {
     const sendInput = vi.spyOn(wsClient, 'sendInput').mockImplementation(() => {});
     const capturedHandlers: Array<(e: KeyboardEvent) => boolean> = [];
@@ -474,9 +479,7 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
       return origAttach.call(this, handler);
     });
 
-    await act(async () => {
-      root.render(createElement(App));
-    });
+    await renderTerminalApp();
 
     const terminalInput = item(`terminal-pane-${paneDev.id}`).querySelector<HTMLTextAreaElement>(
       'textarea',
@@ -632,7 +635,7 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
 
   it('follows keyboard focus into the comparison terminal and keeps IME candidate keys in search', async () => {
     const sendInput = vi.spyOn(wsClient, 'sendInput').mockImplementation(() => {});
-    await act(async () => { root.render(createElement(App)); });
+    await renderTerminalApp();
     await act(() => useAppStore.getState().setSplitComparePaneId(paneReview.id));
     const input = item(`terminal-pane-${paneReview.id}`).querySelector('textarea')!;
     await act(() => input.focus());
@@ -653,9 +656,7 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
   });
 
   it('does not trigger global navigation shortcuts while a blocking modal is open or during IME composition', async () => {
-    await act(async () => {
-      root.render(createElement(App));
-    });
+    await renderTerminalApp();
 
     const terminalInput = item(`terminal-pane-${paneDev.id}`).querySelector<HTMLTextAreaElement>(
       'textarea',
@@ -712,9 +713,7 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
       return origAttach.call(this, handler);
     });
 
-    await act(async () => {
-      root.render(createElement(App));
-    });
+    await renderTerminalApp();
 
     const terminalInput = item(`terminal-pane-${paneDev.id}`).querySelector<HTMLTextAreaElement>(
       'textarea',
@@ -770,10 +769,12 @@ describe('Task #30: focused xterm terminal shortcut routing end-to-end in App', 
     await act(async () => {
       item('mobile-nav-toggle').click();
     });
+    await act(async () => { await vi.dynamicImportSettled(); });
     const drawer = item('sidebar-rail');
     const closeBtn = item('mobile-nav-close');
     expect(drawer.getAttribute('role')).toBe('dialog');
     expect(drawer.getAttribute('aria-modal')).toBe('true');
+    expect(item(`terminal-pane-${paneDev.id}`).closest('[inert]')).toBeTruthy();
     expect(document.activeElement).toBe(closeBtn);
 
     // Ctrl+3 MUST NOT switch background tabs or move focus into the background terminal

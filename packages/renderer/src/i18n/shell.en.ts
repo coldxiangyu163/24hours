@@ -179,7 +179,7 @@ export const SHELL_EN = {
   'palette.uiFontReset': 'Reset Interface Font Size ({size}px)',
   'palette.crossWorkspaceAgent': '{workspace} · {role} · {status}',
   'palette.jumpNextAttention': 'Jump to Next Attention Item',
-  'palette.jumpNextAttentionSubtitle': 'Cycle blocked, waiting input, merge ready, escalated, and unseen done',
+  'palette.jumpNextAttentionSubtitle': 'Cycle through blocked panes, input requests, requirements, delivery issues, merges, escalations and unseen results',
   'palette.taskArchivedTag': 'archived',
 
   // Shortcuts & About modal
@@ -506,4 +506,13 @@ export const SHELL_EN = {
   'machines.error.remote_daemon_unreachable':
     'SSH tunnel connected (or endpoint reachable), but no 24hours service responded on the remote port. Make sure 24hours is running on the remote host.',
   'machines.error.unknown': 'Unable to connect to this machine.',
+  'briefing.requirements': 'Check requirements · {count}',
+  'briefing.inspectRequirements': 'Review requirements for {title}',
+  'briefing.chooseTask': 'Choose a task',
+  'briefing.deliveries': 'Check delivery · {count}',
+  'briefing.inspectDelivery': 'Check delivery for {title}',
+  'newWorkspace.readOnlyUnavailable': 'The selected clients for {names} have no read-only launch flag. Change clients under Customize roles & policy if read-only access is required.',
+  'newWorkspace.promptUnsupported': 'The clients for {names} cannot load role instructions at startup. Include them in the handoff.',
+  'briefing.actionCount': '{count} to check',
+  'newWorkspace.useReadOnlyClient': 'Switch these roles to {client}',
 } as const;

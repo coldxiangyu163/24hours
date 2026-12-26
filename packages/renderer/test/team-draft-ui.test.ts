@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TeamDraft, WorkspaceConfig } from '@24hours/shared';
 import { ApiClientError, apiClient } from '../src/api/client';
+import { NewWorkspaceModal } from '../src/components/layout/NewWorkspaceModal';
 import { TeamDraftModal } from '../src/components/layout/TeamDraftModal';
 import { useAppStore } from '../src/store/appStore';
 import {
@@ -194,6 +195,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
   useAppStore.setState({
     teamDraftModalMode: null,
+    workspaceSetupPath: '',
+    inspectRepo: useAppStore.getInitialState().inspectRepo,
     activeWorkspace: null,
     workspaces: [],
     adapters: [],
@@ -1011,6 +1014,20 @@ describe('TeamDraftModal', () => {
     });
     const thirdId = (applyTeamDraft.mock.calls[2]?.[0] as { applyId: string }).applyId;
     expect(thirdId).not.toBe(firstId);
+  });
+
+  it('carries only the repository path across manual and AI setup and clears it on close', async () => {
+    useAppStore.setState({ newWorkspaceModalOpen: true, adapters: [], teamDraftModalMode: null,
+      workspaceSetupPath: '', inspectRepo: vi.fn().mockResolvedValue(null) });
+    await act(() => root.render(createElement('div', null, createElement(NewWorkspaceModal), createElement(TeamDraftModal))));
+    await setValue(get('workspace-repo-input'), '/local/team project');
+    await act(() => get('new-workspace-open-team-draft-button').click());
+    expect(get<HTMLInputElement>('team-draft-repo-input').value).toBe('/local/team project');
+    await setValue(get('team-draft-repo-input'), 'C:\\Projects\\Next');
+    await act(() => get('team-draft-open-manual').click());
+    expect(get<HTMLInputElement>('workspace-repo-input').value).toBe('C:\\Projects\\Next');
+    await act(() => useAppStore.getState().setNewWorkspaceModalOpen(false));
+    expect(useAppStore.getState().workspaceSetupPath).toBe('');
   });
 
   it('shows explicit generator-unavailable guidance and keeps manual setup reachable', async () => {

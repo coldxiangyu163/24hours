@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MergePreview, Task, WorkspaceConfig } from '@24hours/shared';
 import { apiClient } from '../src/api/client';
+import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
 import { MergeGateCard } from '../src/components/board/MergeGateCard';
 import { translate } from '../src/i18n';
 import { useAppStore } from '../src/store/appStore';
@@ -143,6 +144,51 @@ describe('MergeGateCard recommended merge commit message UX', () => {
     useAppStore.setState(initialState);
   });
 
+  it('ignores a late preview when another workspace snapshot observes a newer commit on the same task', async () => {
+    const first = makeMergePreview();
+    const next = makeMergePreview({ headSha: 'f'.repeat(40) });
+    const task = makeTask({ currentHeadSha: first.headSha });
+    const deferred = Promise.withResolvers<{ preview: MergePreview }>();
+    const read = vi.spyOn(apiClient, 'getMergePreview').mockReturnValueOnce(deferred.promise)
+      .mockResolvedValue({ preview: next });
+    const render = (item: Task) => root.render(createElement(MergeGateCard, { workspaceId: task.workspaceId, task: item }));
+    await act(() => render(task));
+    const updated = { ...task, currentHeadSha: next.headSha };
+    await act(() => {
+      useAppStore.setState({ tasks: [updated] });
+      render(updated);
+    });
+    await act(async () => { deferred.resolve({ preview: first }); await deferred.promise; });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(byTestId('merge-head-sha').textContent).toBe(next.headSha.slice(0, 7));
+    expect(useAppStore.getState().tasks[0]?.currentHeadSha).toBe(next.headSha);
+    expect(queryTestId('merge-confirm-box')).toBeNull();
+  });
+
+  it('retains an edited message across feedback navigation, refreshes the gate and requires a fresh confirmation', async () => {
+    const task = makeTask({ metadata: { userFeedback: [{
+      id: 'note', kind: 'suggestion', text: 'Keep the link', status: 'open', createdAt: timestamp,
+    }] } });
+    const preview = makeMergePreview();
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    const read = vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({ preview });
+    await act(() => root.render(createElement(TaskDetailDrawer, { task, onClose: vi.fn() })));
+    await act(() => byTestId<HTMLButtonElement>('merge-commit-message-toggle').click());
+    await act(() => setInputValue(byTestId<HTMLTextAreaElement>('merge-commit-message-input'), 'Restore selection'));
+    await act(() => byTestId<HTMLButtonElement>('merge-approve-start').click());
+    expect(byTestId('merge-confirm-box')).toBeTruthy();
+    await act(() => byTestId<HTMLButtonElement>('merge-open-feedback').click());
+    expect(document.activeElement).toBe(byTestId('task-feedback-section'));
+    expect(byTestId('drawer-panel-changes').hidden).toBe(true);
+    expect(byTestId('task-detail-drawer').dataset.dirty).toBe('true');
+    await act(() => byTestId<HTMLButtonElement>('drawer-tab-changes').click());
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(queryTestId('merge-confirm-box')).toBeNull();
+    expect(byTestId<HTMLTextAreaElement>('merge-commit-message-input').value).toBe('Restore selection');
+    await act(() => byTestId<HTMLButtonElement>('close-task-drawer').click());
+    expect(byTestId('confirm-dialog')).toBeTruthy();
+  });
+
   it('prefills recommendedCommitMessage, shows non-blocking hint, supports inline edit & reset, and submits edited message', async () => {
     const task = makeTask();
     const preview = makeMergePreview();
@@ -174,7 +220,12 @@ describe('MergeGateCard recommended merge commit message UX', () => {
     });
     await flush();
 
-    // Prefilled directly outside collapsed options + non-blocking hint shown
+    // The subject stays visible, and expanding the editor reveals the prefilled body and hint.
+    const toggle = byTestId<HTMLButtonElement>('merge-commit-message-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain(preview.recommendedCommitMessage);
+    await act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     const input = byTestId<HTMLTextAreaElement>('merge-commit-message-input');
     expect(input.value).toBe(preview.recommendedCommitMessage);
     expect(queryTestId('merge-commit-message-reset')).toBeNull();

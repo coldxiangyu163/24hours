@@ -12,6 +12,7 @@ import type {
 import { apiClient, ApiClientError } from '../src/api/client';
 import { ExternalPrReviewActions } from '../src/components/common/ExternalPrReviewActions';
 import { AlertsPopover } from '../src/components/layout/AlertsPopover';
+import { MorningDigestModal } from '../src/components/patrols/MorningDigestModal';
 import { PatrolsView } from '../src/components/patrols/PatrolsView';
 import { translate } from '../src/i18n';
 import { useAppStore } from '../src/store/appStore';
@@ -154,6 +155,7 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.spyOn(apiClient, 'workspaceRecovery').mockResolvedValue({ merges: [], deliveries: [] });
     host = document.body.appendChild(document.createElement('div'));
     root = createRoot(host);
     useAppStore.setState({
@@ -450,6 +452,37 @@ describe('PatrolModal new 0-token presets & MorningDigestModal UI', () => {
       }
     },
   );
+
+  it('opens live feedback from the digest without including it in the report or sending a webhook', async () => {
+    const feedback = { id: 'req', kind: 'requirement', text: 'Preserve selection', status: 'open', createdAt: timestamp };
+    const task = { ...reviewTask, id: 'local', metadata: { userFeedback: [feedback] } };
+    useAppStore.setState({ tasks: [task], activeView: 'patrols' });
+    const close = vi.fn();
+    const send = vi.spyOn(apiClient, 'sendWorkspaceDigest');
+    vi.spyOn(apiClient, 'getWorkspaceDigest').mockResolvedValue({ digest: makeDigest() });
+    await act(() => root.render(createElement(MorningDigestModal, { open: true, workspace, onClose: close })));
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="digest-attention-local"]')!;
+    expect(button.textContent).toContain(feedback.text);
+    const markdown = host.querySelector('[data-testid="digest-markdown-preview"]')!;
+    expect(markdown.textContent).not.toContain(feedback.text);
+    expect(markdown.closest('details')?.open).toBe(false);
+    await act(() => button.click());
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: 'local',
+      taskDrawerRequest: { taskId: 'local', action: 'feedback' } });
+  });
+
+  it('never sends or copies the previous time window after a report fetch fails', async () => {
+    vi.spyOn(apiClient, 'getWorkspaceDigest').mockResolvedValueOnce({ digest: makeDigest() })
+      .mockRejectedValueOnce(new Error('Unavailable'));
+    await act(() => root.render(createElement(MorningDigestModal, { open: true, workspace, onClose: vi.fn() })));
+    await act(() => host.querySelector<HTMLButtonElement>('[data-testid="digest-window-24h"]')!.click());
+    expect(host.querySelector('[data-testid="digest-error"]')?.textContent).toContain('Unavailable');
+    expect(host.querySelector('[data-testid="digest-send-webhook-button"]')).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="digest-copy-button"]')!.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="digest-markdown-preview"]')).toBeNull();
+  });
 
   it.each(['en', 'zh-CN'] as const)(
     'loads Morning Digest, switches window, copies markdown, and pushes to enabled webhook (%s)',

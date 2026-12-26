@@ -13,6 +13,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import { TaskAttentionButton } from '../common/TaskAttentionButton';
 import { useI18n } from '../../i18n';
 import {
   selectWorkspaceConfig,
@@ -63,8 +64,7 @@ export function QuickHandoffBar({
   const loadMoreHandoffs = useAppStore((s) => s.loadMoreHandoffs);
   const tasks = useAppStore((s) => selectWorkspaceTasks(s, propWorkspaceId));
   const jumpToPane = useAppStore((s) => s.jumpToPane);
-  const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
-  const setActiveView = useAppStore((s) => s.setActiveView);
+
 
   const panes = activeWorkspace?.panes ?? [];
   const [timelineExpanded, setTimelineExpanded] = useState(false);
@@ -147,7 +147,7 @@ export function QuickHandoffBar({
   // Single pure-function rollup shared with BoardView (zero state divergence)
   const orderedRuntimes = orderPanesByWorkspace(paneRuntimes, panes);
   const runningCount = orderedRuntimes.filter((p) => p.status !== 'exited').length;
-  const briefingStats = computeMorningBriefingStats(tasks, orderedRuntimes);
+  const briefingStats = computeMorningBriefingStats(tasks, orderedRuntimes, handoffs);
   const readyTasks = briefingStats.readyTasks;
   const blockedPanes = briefingStats.needsAttentionPanes.filter((p) => p.status === 'blocked');
   const waitingPanes = briefingStats.needsAttentionPanes.filter(
@@ -177,6 +177,8 @@ export function QuickHandoffBar({
   const nextWaitingPane = waitingPanes.find((p) => p.paneId === nextWaitingPaneId) ?? waitingPanes[0];
   const nextUnseenPane = unseenDonePanes.find((p) => p.paneId === nextUnseenPaneId) ?? unseenDonePanes[0];
   const hasAttentionAlerts =
+    briefingStats.requirementTasks.length > 0 ||
+    briefingStats.deliveryTasks.length > 0 ||
     readyTasks.length > 0 ||
     blockedPanes.length > 0 ||
     waitingPanes.length > 0 ||
@@ -512,7 +514,7 @@ export function QuickHandoffBar({
             : 'text-[0.6875rem] text-[var(--text-muted)]'
         }`}
       >
-        {/* Left: Attention Exceptions first (Blocked → Waiting → Ready → Escalated → Unseen Done), then quiet Branch + Running Ratio */}
+        {/* Left: Attention Exceptions first (Blocked → Waiting → Requirements → Ready → Escalated → Unseen Done), then quiet Branch + Running Ratio */}
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 py-0.5">
           {blockedPanes.length > 0 && nextBlockedPane && (
             <button
@@ -550,39 +552,10 @@ export function QuickHandoffBar({
             </button>
           )}
 
-          {readyTasks.length > 0 && (
-            <button
-              type="button"
-              data-testid="status-ready-merge"
-              onClick={() => {
-                setSelectedTaskId(readyTasks[0]!.id);
-                setActiveView('board');
-              }}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/25 transition hover:bg-emerald-500/20 dark:text-emerald-300"
-            >
-              <CheckCircle2 className="h-3 w-3 shrink-0" />
-              <span className="tabular-nums">
-                {t('briefing.readyToMerge', { count: readyTasks.length })}
-              </span>
-            </button>
-          )}
-
-          {escalatedTasks.length > 0 && (
-            <button
-              type="button"
-              data-testid="status-escalated-tasks"
-              onClick={() => {
-                setSelectedTaskId(escalatedTasks[0]!.id);
-                setActiveView('board');
-              }}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
-            >
-              <AlertTriangle className="h-3 w-3 shrink-0" />
-              <span className="tabular-nums">
-                {t('briefing.escalatedCount', { count: escalatedTasks.length })}
-              </span>
-            </button>
-          )}
+          <TaskAttentionButton compact kind="requirement" tasks={briefingStats.requirementTasks} testId="status-requirements" />
+          <TaskAttentionButton compact kind="delivery" tasks={briefingStats.deliveryTasks} testId="status-deliveries" />
+          <TaskAttentionButton compact kind="ready" tasks={readyTasks} testId="status-ready-merge" />
+          <TaskAttentionButton compact kind="escalated" tasks={escalatedTasks} testId="status-escalated-tasks" />
 
           {unseenDonePanes.length > 0 && nextUnseenPane && (
             <button

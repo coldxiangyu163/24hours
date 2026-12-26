@@ -270,4 +270,11 @@ export const PATROLS_ZH_CN: Record<keyof typeof PATROLS_EN, string> = {
   'patrols.digest.sendPartialToast': '战报部分推送成功（{succeeded}/{attempted}）',
   'patrols.digest.sendFailedToast': 'Webhook 推送战报失败',
   'patrols.digest.openTask': '查看',
+  'patrols.digest.live': '现在需要你处理 · {count}',
+  'patrols.digest.showMore': '再看 {count} 项',
+  'patrols.digest.collapse': '收起',
+  'patrols.digest.delivery': '查看交接',
+  'patrols.digest.escalated': '已升级',
+  'patrols.digest.unseen': '新结果',
+  'patrols.digest.openNamedTask': '查看「{title}」的任务',
 };

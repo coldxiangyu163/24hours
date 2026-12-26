@@ -239,7 +239,9 @@ function TeamDraftModalInner({
   const pushToast = useAppStore((s) => s.pushToast);
   const adapters = useAppStore((s) => s.adapters);
 
-  const [repoPath, setRepoPath] = useState(mode === 'update' ? workspace?.repoPath ?? '' : '');
+  const [repoPath, setRepoPath] = useState(() => mode === 'update'
+    ? workspace?.repoPath ?? ''
+    : useAppStore.getState().workspaceSetupPath);
   const [brief, setBrief] = useState('');
   const [generating, setGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
@@ -740,25 +742,22 @@ function TeamDraftModalInner({
               className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 [overflow-wrap:anywhere] dark:text-rose-300"
             >
               <span className="min-w-0 flex-1">{generateError}</span>
-              {mode === 'create' && (
-                <button
-                  type="button"
-                  data-testid="team-draft-open-manual"
-                  onClick={() => {
-                    closeTeamDraftModal();
-                    setNewWorkspaceModalOpen(true);
-                  }}
-                  className="shrink-0 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
-                >
-                  {t('teamDraft.openManual')}
-                </button>
-              )}
             </div>
           )}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[0.6875rem] text-[var(--text-muted)]">
               {t('teamDraft.generateHint')}
             </span>
+            {mode === 'create' && !draft && (
+              <button type="button" data-testid="team-draft-open-manual" disabled={generating || applying}
+                onClick={() => {
+                  closeTeamDraftModal();
+                  setNewWorkspaceModalOpen(true, repoPath);
+                }}
+                className="focus-ring ml-auto min-h-7 rounded-md px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50">
+                {t('teamDraft.openManual')}
+              </button>
+            )}
             <button
               type="button"
               data-testid="team-draft-generate"
@@ -871,7 +870,7 @@ function TeamDraftModalInner({
             >
               {sectionHeader('team', t('teamDraft.sectionTeam'))}
               <div className="space-y-2">
-                {draft.team.panes.map((pane, index) => (
+                {draft.team.panes.map((pane) => (
                   <div
                     key={pane.key}
                     data-testid={`team-draft-pane-${pane.key}`}

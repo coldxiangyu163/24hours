@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   MAX_PROMPT_GUIDANCE_LENGTH,
+  TEAM_DRAFT_GENERATOR_ADAPTER_IDS,
   PANE_PROMPT_MODES,
   PANE_ROLES,
   adapterSupportsReadOnlyMode,
@@ -20,7 +21,7 @@ import { DaemonHttpError } from './errors.js';
 import { resolvePtySpawnCommand } from './pty/platformHelpers.js';
 import type { DetectedCliAdapter } from './scanner.js';
 
-export const TEAM_DRAFT_GENERATOR_ADAPTER_IDS = ['claude', 'omp', 'pi'] as const;
+export { TEAM_DRAFT_GENERATOR_ADAPTER_IDS };
 
 const GENERATION_TIMEOUT_MS = 90_000;
 const MAX_GENERATOR_OUTPUT_BYTES = 1_048_576;

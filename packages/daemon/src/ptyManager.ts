@@ -290,6 +290,7 @@ interface PendingDelivery {
   handoffId: string;
   paneId: string;
   workspaceId: string;
+  recipient: Pick<PaneConfig, 'adapterId' | 'role'>;
   taskId?: string;
   taskContext?: AutomatedSendOptions['taskContext'];
   onWriteStart?: (deferred: boolean) => void;
@@ -300,7 +301,6 @@ interface PendingDelivery {
   allowWhenBlocked: boolean;
   waitForIdle: boolean;
   idleTimeoutMs: number;
-  createdAtMs: number;
   draftTimer?: NodeJS.Timeout;
   idleTimer?: NodeJS.Timeout;
   update?: AutomatedSendUpdate;
@@ -3725,6 +3725,7 @@ export class PtyManager {
       handoffId: opts.handoffId,
       paneId: opts.paneId,
       workspaceId: opts.workspaceId,
+      recipient: { adapterId: pane.adapterId, role: pane.role },
       taskId: opts.taskId,
       taskContext: opts.taskContext,
       onWriteStart: opts.onWriteStart,
@@ -3735,7 +3736,6 @@ export class PtyManager {
       allowWhenBlocked: opts.allowWhenBlocked === true,
       waitForIdle: opts.waitForIdle ?? false,
       idleTimeoutMs: opts.idleTimeoutMs ?? 30_000,
-      createdAtMs: Date.now(),
       onUpdate: opts.onUpdate,
       onFallbackRetry: opts.onFallbackRetry,
       onDeliveryUnacknowledged: opts.onDeliveryUnacknowledged,
@@ -4030,6 +4030,11 @@ export class PtyManager {
   }
 
   private checkPendingTarget(session: PaneSession, pending: PendingDelivery): string | undefined {
+    // A stopped pane can be reconfigured while a message is queued. In
+    // particular, never send an agent prompt to a replacement shell.
+    if (pending.recipient.adapterId !== session.state.adapterId || pending.recipient.role !== session.state.role) {
+      return 'The receiving client or role changed before delivery. Check the recipient and resend.';
+    }
     const context = pending.taskContext;
     if (!context || !pending.taskId) return;
     const task = this.store.getTaskInWorkspace(session.workspaceId, pending.taskId);
@@ -4137,8 +4142,9 @@ export class PtyManager {
       session.state.status !== 'done'
     ) {
       if (!pending.idleTimer) {
-        const elapsed = Date.now() - pending.createdAtMs;
-        const remainingTimeout = Math.max(50, pending.idleTimeoutMs - elapsed);
+        // The idle deadline starts once, when this delivery is eligible to
+        // wait on the running pane. Time stopped or behind another submission
+        // must not exhaust its budget before the recipient can accept work.
         const idleTimer = setTimeout(() => {
           if (session.ptyProcess !== proc || pending.idleTimer !== idleTimer) return;
           if (deliveries !== session.pendingDeliveries && deliveries !== session.submitQueue) return;
@@ -4152,7 +4158,7 @@ export class PtyManager {
             deliveryError: msg,
           });
           if (deliveries === session.submitQueue) this.drainPendingDeliveries(session);
-        }, remainingTimeout);
+        }, Math.max(50, pending.idleTimeoutMs));
         pending.idleTimer = idleTimer;
         idleTimer.unref();
       }
@@ -5180,6 +5186,7 @@ export class PtyManager {
       handoffId: original.handoffId,
       paneId: original.paneId,
       workspaceId: original.workspaceId,
+      recipient: original.recipient,
       taskId: original.taskId,
       text: pointerPrompt,
       submit: true,
@@ -5187,7 +5194,6 @@ export class PtyManager {
       allowWhenBlocked: original.allowWhenBlocked,
       waitForIdle: false,
       idleTimeoutMs: original.idleTimeoutMs,
-      createdAtMs: Date.now(),
       isDegradedFallback: true,
       fallbackPath,
       originalPending: original,

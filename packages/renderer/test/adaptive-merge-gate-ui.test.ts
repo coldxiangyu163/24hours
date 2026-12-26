@@ -246,6 +246,29 @@ describe('MergeGateCard adaptive decision/waiver states', () => {
     expect(requireTestId('merge-review-satisfied-badge').textContent).toContain('Reviewed');
   });
 
+  it('shows the current rationale and routes a missing decision to the correct Advisor or team setup', async () => {
+    const task = makeTask();
+    const preview = makePreview({
+      canMerge: false, decisionMatchesHead: false,
+      reviewDecision: makeDecision({ rationale: 'Independently verify the risky change', adjudication: 'Recheck on latest' }),
+      mergeBlockers: [{ code: 'REVIEW_DECISION_STALE', message: 'Technical detail' }],
+    });
+    const open = vi.fn();
+    vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({ preview });
+    await act(() => root.render(createElement(MergeGateCard, { workspaceId: task.workspaceId, task, onOpenAdvisor: open })));
+    expect(requireTestId('merge-adaptive-gate').textContent).toContain('Independently verify the risky change');
+    expect(requireTestId('merge-adaptive-gate').textContent).toContain('Recheck on latest');
+    const action = () => requireTestId('merge-advisor-next-step').querySelector('button')!;
+    expect(action().textContent).toContain('Set up Advisor');
+    await act(() => action().click());
+    expect(open).toHaveBeenLastCalledWith(undefined);
+    await act(() => useAppStore.setState({ activeWorkspace: { ...makeWorkspace(), panes: [{ role: 'advisor', id: 'new-advisor' }] } }));
+    await act(() => action().click());
+    expect(open).toHaveBeenLastCalledWith('new-advisor');
+    expect(requireTestId('merge-blocker-hint').textContent).toContain('The candidate changed');
+    expect(requireTestId<HTMLButtonElement>('merge-approve-start').disabled).toBe(true);
+  });
+
   it('never shows green no-verify-scripts when adaptive verification is blocked', async () => {
     await renderCard(
       makeTask(),
@@ -395,6 +418,7 @@ describe('MergeGateCard adaptive decision/waiver states', () => {
       verificationRequired: undefined,
       verificationWaived: undefined,
       verificationSatisfied: undefined,
+      warnings: ['Unresolved user requirement fb-open: 必须保留的用户原话', 'Other Git warning'],
       mergeBlockers: [
         {
           code: 'UNRESOLVED_USER_REQUIREMENT',
@@ -410,10 +434,12 @@ describe('MergeGateCard adaptive decision/waiver states', () => {
     expect(gate.textContent).toContain('Requirement (blocking)');
     expect(gate.textContent).toContain('Suggestion');
     expect(gate.textContent).toContain('设计记录 /tmp/evidence.log');
-    expect(gate.textContent).toContain('Unresolved user requirement fb-open');
+    expect(requireTestId('merge-gate-scroll-body').textContent).toContain('Other Git warning');
+    expect(requireTestId('merge-gate-scroll-body').textContent).not.toContain('fb-open');
+    expect(gate.textContent?.split('必须保留的用户原话')).toHaveLength(2);
     expect((requireTestId<HTMLButtonElement>('merge-approve-start')).disabled).toBe(true);
     expect(requireTestId('merge-blocker-hint').textContent).toContain(
-      'Unresolved user requirement fb-open',
+      'Unresolved user requirement blocks merge',
     );
   });
 

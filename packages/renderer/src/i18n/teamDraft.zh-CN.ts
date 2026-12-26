@@ -175,4 +175,6 @@ export const TEAM_DRAFT_ZH_CN = {
   'teamDraft.applyError.applyConflict':
     '本次应用请求与已有请求冲突。请重新生成草稿或原样重试同一请求。',
   'teamDraft.applyError.generic': '应用所选团队草稿变更失败。',
+  'teamDraft.noGenerator': '生成团队草稿需要 Claude Code、Oh My Pi 或 Pi Agent。可直接使用上面的模板。',
+  'teamDraft.rescan': '重新检测',
 } as const satisfies Record<keyof typeof TEAM_DRAFT_EN, string>;

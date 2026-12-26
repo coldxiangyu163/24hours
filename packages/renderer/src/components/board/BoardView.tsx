@@ -12,15 +12,18 @@ import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Check,
-  CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   CircleCheck,
   CircleDashed,
   CircleDot,
   Clock,
+  FileText,
   Filter,
   LoaderCircle,
+  Plus,
   Radar,
   Search,
   Send,
@@ -38,6 +41,7 @@ import { useI18n, type Locale, type TranslationKey, type TranslationParams } fro
 import { useAppStore, type BoardSourceFilter, type BoardStatusFilter } from '../../store/appStore';
 import { apiClient } from '../../api/client';
 import { orderPanesByWorkspace } from '../../utils/attention';
+import { dispatchPolicy, isPendingDelivery } from '../../utils/deliveries';
 import { computeMorningBriefingStats } from '../../utils/briefing';
 import {
   formatRelativeTime,
@@ -47,6 +51,7 @@ import {
 } from '../../utils/format';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { hasExternalBlockingModal } from '../common/overlayStack';
+import { TaskAttentionButton } from '../common/TaskAttentionButton';
 import { placePopup } from '../common/placePopup';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import {
@@ -65,6 +70,8 @@ import { TransferTaskModal } from './TransferTaskModal';
 
 interface BoardViewProps {
   newTaskModalOpen: boolean;
+  onNewTask?: () => void;
+  onOpenDigest?: () => void;
 }
 
 interface TaskActionDialog {
@@ -279,7 +286,7 @@ function DeleteTaskDialog({
   );
 }
 
-export function BoardView({ newTaskModalOpen }: BoardViewProps) {
+export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardViewProps) {
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
@@ -319,6 +326,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     pendingArchiveFocusRef.current = false;
     setTaskActionDialog(null);
     setAckingPatrols(false);
+    setInspectedAlertId(null);
     setArchiveWorkspaceId(null);
     setTaskScope('development');
     setArchiveStatusFilter('all');
@@ -371,16 +379,19 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     setArchiveStatusFilter('all');
   }, [selectedTask?.id, selectedScope, selectedInArchive, boardWorkspaceId]);
 
-  const { scopedTasks, openExternalPrCount } = useMemo(() => {
+  const { scopedTasks, openExternalPrCount, hasExternalTasks } = useMemo(() => {
     const visible: Task[] = taskScope === 'all' ? tasks : [];
     let count = 0;
+    let hasExternalTasks = false;
     for (const task of tasks) {
       const external = isExternalPrTask(task);
+      if (external) hasExternalTasks = true;
       if (external && !task.archived && task.status !== 'done') count += 1;
       if (taskScope !== 'all' && (taskScope === 'external') === external) visible.push(task);
     }
-    return { scopedTasks: visible, openExternalPrCount: count };
-  }, [tasks, taskScope]);
+    return { scopedTasks: visible, openExternalPrCount: count,
+      hasExternalTasks: hasExternalTasks || Boolean(history?.some(entry => entry.external)) };
+  }, [tasks, taskScope, history]);
 
   const workspacePanesSorted = useMemo(
     () => (activeWorkspace ? [...activeWorkspace.panes].sort((a, b) => a.order - b.order) : []),
@@ -500,15 +511,15 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     consumeBoardFilterPreset(boardFilterPreset.seq);
   }, [boardFilterPreset, consumeBoardFilterPreset, boardWorkspaceId]);
 
+  const [inspectedAlertId, setInspectedAlertId] = useState<string | null>(null);
   const [patrolExpanded, setPatrolExpanded] = useState(true);
   const [ackingPatrols, setAckingPatrols] = useState(false);
 
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<TaskStatus | null>(null);
-  const [scrollToMergeGate, setScrollToMergeGate] = useState(false);
-  const [drawerInitialAction, setDrawerInitialAction] = useState<'verdict' | 'advisor' | null>(
-    null,
-  );
+  const drawerRequest = useAppStore(s => s.taskDrawerRequest);
+  const consumeDrawerRequest = useAppStore(s => s.consumeTaskDrawerRequest);
+  const drawerAction = drawerRequest?.taskId === selectedTask?.id ? drawerRequest?.action : undefined;
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const archiveSearchInputRef = useRef<HTMLInputElement>(null);
@@ -661,8 +672,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
     [panes, activeWorkspace],
   );
   const boardAttention = useMemo(
-    () => computeMorningBriefingStats(scopedTasks, orderedPanes),
-    [scopedTasks, orderedPanes],
+    () => computeMorningBriefingStats(scopedTasks, orderedPanes, handoffs),
+    [scopedTasks, orderedPanes, handoffs],
   );
   const query = deferredSearch.trim().toLowerCase();
   const hasActiveFilter =
@@ -790,11 +801,9 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   });
 
   const stableCardClick = useCallback(
-    (taskId?: string) => {
+    (taskId?: string, action?: 'feedback') => {
       if (!taskId) return;
-      setScrollToMergeGate(false);
-      setDrawerInitialAction(null);
-      setSelectedTaskId(taskId);
+      setSelectedTaskId(taskId, action);
     },
     [setSelectedTaskId],
   );
@@ -922,14 +931,21 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   // escalation banner is visible; keep it quietly as fallback once all escalation alerts are acked.
   const showEscalatedAttentionChip =
     boardEscalatedTasks.length > 0 && unackedEscalations.length === 0;
-  const hasBoardAttentionChips =
-    boardReadyTasks.length > 0 ||
-    boardBlockedPanes.length > 0 ||
-    boardWaitingPanes.length > 0 ||
-    showEscalatedAttentionChip;
-  const primaryEscalationDisplay = unackedEscalations[0]
-    ? formatEscalationAlertDisplay(unackedEscalations[0], locale, t)
-    : null;
+  const attentionCounts = [
+    boardAttention.requirementTasks.length, boardAttention.deliveryTasks.length,
+    boardReadyTasks.length, boardBlockedPanes.length, boardWaitingPanes.length,
+    showEscalatedAttentionChip ? boardEscalatedTasks.length : 0,
+  ].filter(Boolean);
+  const hasBoardAttentionChips = attentionCounts.length > 0;
+  const consolidateAttention = Boolean(onOpenDigest && attentionCounts.length > 2);
+  const attentionTotal = attentionCounts.reduce((sum, n) => sum + n, 0);
+  const alertIndex = Math.max(0, unackedEscalations.findIndex(alert => alert.id === inspectedAlertId));
+  const primaryAlert = unackedEscalations[alertIndex];
+  const primaryEscalationDisplay = primaryAlert ? formatEscalationAlertDisplay(primaryAlert, locale, t) : null;
+  const stepAlert = (step: number) => {
+    const index = (alertIndex + step + unackedEscalations.length) % unackedEscalations.length;
+    setInspectedAlertId(unackedEscalations[index]!.id);
+  };
 
   const handleDropOnColumn = (e: DragEvent<HTMLElement>, targetStatus: TaskStatus) => {
     e.preventDefault();
@@ -956,7 +972,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
       message: isAdvisor
         ? `New incoming task "${task.title}": ${task.description || 'Inspect the board and codebase, triage/split if needed, and assign Dev via `24h handoff dev ... --kind assign`.'}`
         : `Work on task "${task.title}": ${task.description || 'Follow repo AGENTS.md conventions and hand off to Review when ready.'}`,
-      respectDraftShield: true,
+      ...dispatchPolicy(intakePane),
     }));
   };
 
@@ -966,22 +982,15 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
   };
 
   const handleOpenMergeGate = (task: Task) => {
-    setDrawerInitialAction(null);
-    setScrollToMergeGate(true);
-    setSelectedTaskId(task.id);
+    // A slow inline preview must not replace a different task the user has
+    // since opened, or navigate back after a workspace switch.
+    const state = useAppStore.getState();
+    if (!ownsBoardSession() || !readDisplayedTask(task) ||
+        (state.selectedTaskId && state.selectedTaskId !== task.id)) return;
+    setSelectedTaskId(task.id, 'merge');
   };
-
-  const handleQuickVerdict = (task: Task) => {
-    setScrollToMergeGate(false);
-    setDrawerInitialAction('verdict');
-    setSelectedTaskId(task.id);
-  };
-
-  const handleQuickAdvisor = (task: Task) => {
-    setScrollToMergeGate(false);
-    setDrawerInitialAction('advisor');
-    setSelectedTaskId(task.id);
-  };
+  const handleQuickVerdict = (task: Task) => setSelectedTaskId(task.id, 'verdict');
+  const handleQuickAdvisor = (task: Task) => setSelectedTaskId(task.id, 'advisor');
 
   const handleInlineMerged = (mergedTask: Task, mergedSha?: string) => {
     pushToast({
@@ -1145,7 +1154,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           </button>
         </div>
 
-        <div
+        {(hasExternalTasks || taskScope !== 'development') && <div
           role="group"
           aria-label={t('board.scope.label')}
           className="inline-flex min-w-0 shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 p-0.5"
@@ -1175,7 +1184,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
               )}
             </button>
           ))}
-        </div>
+        </div>}
 
         {/* Compact Filter & Search Popover (Board mode only; Archive view renders its own inline toolbar) */}
         {viewMode === 'board' && (
@@ -1506,26 +1515,29 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           </div>
         )}
 
+        {onOpenDigest && (
+          <button type="button" data-testid="board-open-digest" onClick={onOpenDigest}
+            title={t('patrols.header.morningDigestTitle')}
+            aria-label={consolidateAttention
+              ? `${t('patrols.header.morningDigest')} · ${t('briefing.actionCount', { count: attentionTotal })}`
+              : t('patrols.header.morningDigest')}
+            className="focus-ring inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] pointer-coarse:min-h-9">
+            <FileText aria-hidden="true" className="size-3.5" />
+            <span className="hidden @[24rem]:inline">{t('patrols.header.morningDigest')}</span>
+            {consolidateAttention && (
+              <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[0.6875rem] text-amber-800 tabular-nums @[58rem]:hidden dark:text-amber-300">
+                {t('briefing.actionCount', { count: attentionTotal })}
+              </span>
+            )}
+          </button>
+        )}
+
         {/* Exception-only attention pills consolidated from retired MorningBriefingBar */}
         {hasBoardAttentionChips && (
           <div
             data-testid="board-attention-chips"
-            className="ml-auto flex max-w-full flex-wrap items-center gap-1 @[40rem]:shrink-0 @[40rem]:flex-nowrap"
+            className={`ml-auto max-w-full flex-wrap items-center justify-end gap-1.5 @[40rem]:shrink-0 @[40rem]:flex-nowrap ${consolidateAttention ? 'hidden @[58rem]:flex' : 'flex'}`}
           >
-            {boardReadyTasks.length > 0 && (
-              <button
-                type="button"
-                data-testid="board-attention-ready"
-                onClick={() => handleOpenMergeGate(boardReadyTasks[0]!)}
-                title={t('briefing.inspectReadyTitle', { title: boardReadyTasks[0]!.title })}
-                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md bg-emerald-500/12 px-2 text-[0.65625rem] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/25 transition hover:bg-emerald-500/20 dark:text-emerald-300"
-              >
-                <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span className="tabular-nums">
-                  {t('briefing.readyToMerge', { count: boardReadyTasks.length })}
-                </span>
-              </button>
-            )}
             {boardBlockedPanes.length > 0 && (
               <button
                 type="button"
@@ -1560,28 +1572,18 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                 </span>
               </button>
             )}
+            <TaskAttentionButton kind="requirement" tasks={boardAttention.requirementTasks} testId="board-attention-requirements" />
+            <TaskAttentionButton kind="delivery" tasks={boardAttention.deliveryTasks} testId="board-attention-deliveries" />
+            <TaskAttentionButton kind="ready" tasks={boardReadyTasks} testId="board-attention-ready" />
             {showEscalatedAttentionChip && (
-              <button
-                type="button"
-                data-testid="board-attention-escalated"
-                onClick={() => setSelectedTaskId(boardEscalatedTasks[0]!.id)}
-                title={t('briefing.inspectEscalatedTitle', {
-                  title: boardEscalatedTasks[0]!.title,
-                })}
-                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md border border-rose-500/20 bg-rose-500/[0.08] px-1.5 text-[0.65625rem] font-medium text-rose-700/90 transition hover:bg-rose-500/[0.14] dark:border-rose-400/20 dark:bg-rose-400/[0.08] dark:text-rose-300/90 dark:hover:bg-rose-400/[0.15]"
-              >
-                <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span className="tabular-nums">
-                  {t('briefing.escalatedCount', { count: boardEscalatedTasks.length })}
-                </span>
-              </button>
+              <TaskAttentionButton kind="escalated" tasks={boardEscalatedTasks} testId="board-attention-escalated" />
             )}
           </div>
         )}
       </div>
 
       {/* Task escalation strip */}
-      {unackedEscalations.length > 0 && primaryEscalationDisplay && (
+      {primaryAlert && primaryEscalationDisplay && (
         <div
           data-testid="board-alerts-banner"
           className="flex min-h-8.5 w-full min-w-0 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 overflow-x-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-3 py-1 text-xs sm:px-4"
@@ -1599,6 +1601,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             </span>
             <span
               data-testid="board-alerts-summary"
+              aria-live="polite"
               title={primaryEscalationDisplay.fullTooltip}
               className="block min-w-0 flex-1 truncate text-[var(--text-secondary)]"
             >
@@ -1609,13 +1612,23 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            {unackedEscalations[0].taskId && (
+            {unackedEscalations.length > 1 && (
+              <div className="inline-flex items-center gap-1 text-[0.6875rem] text-[var(--text-muted)] tabular-nums">
+                <button type="button" data-testid="board-alerts-prev" aria-label={t('board.alerts.previous')}
+                  className="focus-ring grid size-6 place-items-center rounded hover:bg-[var(--bg-hover)] pointer-coarse:size-9"
+                  onClick={() => stepAlert(-1)}><ChevronLeft className="size-3.5" aria-hidden="true" /></button>
+                <span>{alertIndex + 1}/{unackedEscalations.length}</span>
+                <button type="button" data-testid="board-alerts-next" aria-label={t('board.alerts.next')}
+                  className="focus-ring grid size-6 place-items-center rounded hover:bg-[var(--bg-hover)] pointer-coarse:size-9"
+                  onClick={() => stepAlert(1)}><ChevronRight className="size-3.5" aria-hidden="true" /></button>
+              </div>
+            )}
+            {primaryAlert.taskId && (
               <button
                 type="button"
                 data-testid="board-alerts-inspect"
                 onClick={() => {
-                  setScrollToMergeGate(false);
-                  setSelectedTaskId(unackedEscalations[0].taskId!);
+                  setSelectedTaskId(primaryAlert.taskId!);
                 }}
                 className="focus-ring cursor-pointer rounded px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
@@ -1625,7 +1638,7 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
             <button
               type="button"
               data-testid="board-alerts-ack"
-              onClick={() => void ackAlert(unackedEscalations[0].id)}
+              onClick={() => void ackAlert(primaryAlert.id)}
               className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-elevated)]/65 px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
             >
               <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -1681,13 +1694,45 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           onClearTaskStatusFilter={() => setStatusFilter('all')}
           onClearFilters={clearBoardFilters}
           onSelectTask={(task) => {
-            setScrollToMergeGate(false);
-            setDrawerInitialAction(null);
             setSelectedTaskId(task.id);
           }}
           onRestoreTask={handleRestoreArchiveTask}
           searchInputRef={archiveSearchInputRef}
         />
+      ) : onNewTask && !hasActiveFilter && !totalActiveCount && taskScope !== 'external' && boardWorkspaceId ? (
+        <div data-testid="kanban-board" className="flex min-h-0 flex-1 overflow-y-auto">
+          <section data-testid="board-empty" className="m-auto flex w-full max-w-md flex-col items-center px-6 py-8 text-center text-balance [overflow-wrap:anywhere]">
+            <div aria-hidden="true" className="mb-5 flex items-center text-[var(--text-muted)]">
+              {ACTIVE_COLUMNS.map(({ id, icon: StatusIcon, iconClass }, index) => (
+                <div className="flex items-center" key={id}>
+                  {index > 0 && <span className="h-px w-6 bg-[var(--border-strong)]" />}
+                  <div className="grid size-9 place-items-center rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-[var(--shadow-control)]">
+                    <StatusIcon strokeWidth={1.75} className={`size-4 ${iconClass}`} />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <h2 className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
+              {t(historyCounts.all || hasExternalTasks ? 'board.empty.clear' : 'board.empty.start')}
+            </h2>
+            <p className="mt-2 text-[0.8125rem] leading-relaxed text-[var(--text-secondary)]">
+              {intakePane ? t('board.empty.assign', { name: intakePane.name }) : t('board.empty.save')}
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+              <button type="button" data-testid="board-empty-create" onClick={onNewTask}
+                className="focus-ring inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] hover:brightness-110 pointer-coarse:min-h-11">
+                <Plus className="size-3.5" aria-hidden="true" />{t('topbar.newTaskTitle')}
+              </button>
+              {openExternalPrCount > 0 ? (
+                <button type="button" className="focus-ring min-h-9 rounded-md px-2 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--bg-hover)]"
+                  onClick={() => setTaskScope('external')}>{t('board.empty.openPrs', { count: openExternalPrCount })}</button>
+              ) : historyCounts.all > 0 && (
+                <button type="button" className="focus-ring min-h-9 rounded-md px-2 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--bg-hover)]"
+                  onClick={() => switchToArchiveView('all', { focusSearch: true })}>{t('board.empty.history')}</button>
+              )}
+            </div>
+          </section>
+        </div>
       ) : (
         <div
           data-testid="kanban-board"
@@ -1817,7 +1862,8 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                         nowMs={nowMs}
                         isSelected={selectedTaskId === task.id}
                         isDragging={draggingTaskId === task.id}
-                        handoffPending={pendingTaskHandoffs.has(task.id)}
+                        handoffPending={pendingTaskHandoffs.has(task.id) || boardAttention.pendingAssignments.has(task.id)}
+                        delivery={boardAttention.deliveryByTask.get(task.id)}
                         hasDevPane={Boolean(intakePane)}
                         dispatchTargetName={intakePane?.name}
                         hasReviewPane={Boolean(reviewPane)}
@@ -1874,7 +1920,10 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
 
                         {patrolExpanded && (
                           <div className="space-y-1.5">
-                            {patrolInboxTasks.map((pt) => (
+                            {patrolInboxTasks.map((pt) => {
+                            const receipt = boardAttention.deliveryByTask.get(pt.id);
+                            const pending = pendingTaskHandoffs.has(pt.id) || boardAttention.pendingAssignments.has(pt.id) || Boolean(receipt && isPendingDelivery(receipt));
+                            return (
                               <div
                                 key={pt.id}
                                 data-testid={`patrol-finding-${pt.id}`}
@@ -1883,7 +1932,6 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setScrollToMergeGate(false);
                                     setSelectedTaskId(pt.id);
                                   }}
                                   className="w-full text-left"
@@ -1901,14 +1949,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                                   <button
                                     type="button"
                                     data-testid={`task-quick-dispatch-${pt.id}`}
-                                    disabled={!intakePane || pendingTaskHandoffs.has(pt.id)}
-                                    aria-busy={pendingTaskHandoffs.has(pt.id)}
+                                    disabled={!intakePane || pending}
+                                    aria-busy={pending}
                                     onClick={() => handleQuickDispatch(pt)}
-                                    className="inline-flex min-h-5 max-w-full items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 py-0.5 text-left text-[0.625rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                                    className="focus-ring inline-flex min-h-5 max-w-full items-center gap-1 pointer-coarse:min-h-9 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 py-0.5 text-left text-[0.625rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                                   >
                                     <Send className="h-2.5 w-2.5 shrink-0 text-[var(--accent-fg)]" />
                                     <span className="[overflow-wrap:anywhere]">
-                                      {pendingTaskHandoffs.has(pt.id)
+                                      {pending
                                         ? t('board.card.handoffPending')
                                         : intakePane ? t('board.card.dispatchTo', { name: intakePane.name }) : t('board.card.dispatch')}
                                     </span>
@@ -1917,13 +1965,14 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
                                     type="button"
                                     disabled={ackingPatrols}
                                     onClick={() => void handleAckPatrolTasks([pt])}
-                                    className="inline-flex h-5 items-center rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    className="focus-ring inline-flex h-5 items-center rounded px-1.5 pointer-coarse:min-h-9 text-[0.625rem] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                   >
                                     {t('board.patrol.ackOne')}
                                   </button>
                                 </div>
                               </div>
-                            ))}
+                            );
+                          })}
                           </div>
                         )}
                       </div>
@@ -1942,14 +1991,12 @@ export function BoardView({ newTaskModalOpen }: BoardViewProps) {
           key={selectedTask.id}
           task={selectedTask}
           taskActions={taskActions}
-          scrollToMergeGate={scrollToMergeGate}
-          onMergeGateScrolled={() => setScrollToMergeGate(false)}
-          initialAction={drawerInitialAction}
-          onInitialActionConsumed={() => setDrawerInitialAction(null)}
+          scrollToMergeGate={drawerAction === 'merge'}
+          onMergeGateScrolled={consumeDrawerRequest}
+          initialAction={drawerAction === 'merge' ? null : drawerAction}
+          onInitialActionConsumed={consumeDrawerRequest}
           onClose={() => {
             if (visibleTaskActionDialog) return;
-            setScrollToMergeGate(false);
-            setDrawerInitialAction(null);
             setSelectedTaskId(null);
           }}
         />

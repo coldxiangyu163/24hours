@@ -15,7 +15,10 @@ import {
   DEFAULT_AGENT_LANGUAGE,
   DEFAULT_DRAFT_WAIT_MS,
   DEFAULT_MAX_REVIEW_ROUNDS,
+  adapterSupportsReadOnlyMode,
   getAdapterPreset,
+  resolvePanePromptAdapterSupport,
+  TEAM_DRAFT_GENERATOR_ADAPTER_IDS,
   SQUAD_TEMPLATES,
   type InspectRepoResponse,
   type PaneConfig,
@@ -40,6 +43,7 @@ interface WorkspaceCreatorFormProps {
   onSuccess?: () => void;
   onCancel?: () => void;
   compact?: boolean;
+  initialRepoPath?: string;
 }
 
 type PaneOverride = Pick<PaneConfig, 'adapterId' | 'model'>;
@@ -158,6 +162,7 @@ export function WorkspaceCreatorForm({
   onSuccess,
   onCancel,
   compact = false,
+  initialRepoPath = '',
 }: WorkspaceCreatorFormProps) {
   const { locale, t } = useI18n();
   const formId = useId();
@@ -165,10 +170,12 @@ export function WorkspaceCreatorForm({
   const adapterPreferences = useAppStore(
     (s) => s.adapterPreferences ?? DEFAULT_ADAPTER_PREFERENCES,
   );
-  const orderedAdapters = useMemo(
-    () => arrangeAdapters(adapters, adapterPreferences).pickerOrder,
+  const arrangedAdapters = useMemo(
+    () => arrangeAdapters(adapters, adapterPreferences),
     [adapters, adapterPreferences],
   );
+  const orderedAdapters = arrangedAdapters.pickerOrder;
+  const readOnlyAlternative = arrangedAdapters.active.find(adapter => adapterSupportsReadOnlyMode(adapter.id));
   // Adapter detection may still be loading; keep the built-in runtimes selectable meanwhile.
   const pickerAdapters = useMemo<readonly CliAdapterPickerOption[]>(
     () => orderedAdapters.length > 0
@@ -182,15 +189,18 @@ export function WorkspaceCreatorForm({
   const createWorkspace = useAppStore((s) => s.createWorkspace);
   const inspectRepo = useAppStore((s) => s.inspectRepo);
   const pushToast = useAppStore((s) => s.pushToast);
-  const setNewWorkspaceModalOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
+  const fetchAdapters = useAppStore(s => s.fetchAdapters);
+  const scanning = useAppStore(s => s.adaptersLoading);
+  const generatorMissing = adapters.length > 0 && !adapters.some(a =>
+    a.detected && TEAM_DRAFT_GENERATOR_ADAPTER_IDS.some(id => id === a.id));
   const openTeamDraftModal = useAppStore((s) => s.openTeamDraftModal);
 
   const availableTemplates: readonly SquadTemplate[] =
     templates.length > 0 ? templates : SQUAD_TEMPLATES;
 
-  const [name, setName] = useState('');
+  const [name, setName] = useState(() => inferWorkspaceNameFromPath(initialRepoPath));
   const nameManuallyEditedRef = useRef(false);
-  const [repoPath, setRepoPath] = useState('');
+  const [repoPath, setRepoPath] = useState(initialRepoPath);
   const repoInputRef = useRef<HTMLInputElement>(null);
   const [defaultBranch, setDefaultBranch] = useState('main');
   const [branchManuallyEdited, setBranchManuallyEdited] = useState(false);
@@ -323,6 +333,10 @@ export function WorkspaceCreatorForm({
       return pane;
     });
   }, [cliRecommendation.panes, selectedTemplate?.id, orderedAdapters, paneOverrides]);
+  const unsupportedReadOnly = paneDrafts.filter(pane =>
+    pane.permissionScope === 'read-only' && !adapterSupportsReadOnlyMode(pane.adapterId));
+  const unsupportedPrompt = paneDrafts.filter(pane => pane.adapterId !== 'shell' &&
+    resolvePanePromptAdapterSupport(pane.adapterId).level === 'unsupported');
   const hasActiveTemplateOverrides = useMemo(() => {
     const prefix = `${selectedTemplate?.id}/`;
     for (const key of paneOverrides.keys()) {
@@ -614,34 +628,6 @@ export function WorkspaceCreatorForm({
 
   return (
     <form onSubmit={handleSubmit} className={`@container [overflow-wrap:anywhere] ${compact ? 'space-y-3.5' : 'space-y-4'}`}>
-      <div
-        data-testid="new-workspace-open-team-draft"
-        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-2"
-      >
-        <div className="flex min-w-0 items-start gap-2">
-          <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-[var(--text-primary)]">
-              {t('teamDraft.entryTitleCreate')}
-            </p>
-            <p className="text-[0.6875rem] text-[var(--text-muted)]">
-              {t('teamDraft.entrySubtitleCreate')}
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          data-testid="new-workspace-open-team-draft-button"
-          onClick={() => {
-            setNewWorkspaceModalOpen(false);
-            openTeamDraftModal('create');
-          }}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-[var(--accent-border)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-fg)] transition hover:bg-[var(--bg-hover)]"
-        >
-          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{t('teamDraft.entryButtonCreate')}</span>
-        </button>
-      </div>
       {error && (
         <div
           data-testid="workspace-form-error"
@@ -995,6 +981,30 @@ export function WorkspaceCreatorForm({
                   </span>
                 ))}
               </div>
+              {unsupportedReadOnly.length > 0 && (
+                <p data-testid="workspace-readonly-warning" className="mt-2 flex items-start gap-1.5 leading-relaxed text-amber-800 dark:text-amber-300">
+                  <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
+                  <span>
+                    {t('newWorkspace.readOnlyUnavailable', { names: unsupportedReadOnly.map(pane => pane.name).join(', ') })}
+                    {readOnlyAlternative && (
+                      <button type="button" data-testid="workspace-use-read-only-client"
+                        className="focus-ring ml-1.5 rounded-sm font-semibold underline underline-offset-2" disabled={submitting}
+                        onClick={() => {
+                          paneDrafts.forEach((pane, index) => {
+                            if (unsupportedReadOnly.includes(pane)) handlePaneOverride(index, { adapterId: readOnlyAlternative.id });
+                          });
+                        }}>
+                        {t('newWorkspace.useReadOnlyClient', { client: readOnlyAlternative.name })}
+                      </button>
+                    )}
+                  </span>
+                </p>
+              )}
+              {unsupportedPrompt.length > 0 && (
+                <p data-testid="workspace-prompt-warning" className="mt-1.5 leading-relaxed text-[var(--text-secondary)]">
+                  {t('newWorkspace.promptUnsupported', { names: unsupportedPrompt.map(pane => pane.name).join(', ') })}
+                </p>
+              )}
               {recommendationNote && (
                 <p
                   data-testid="workspace-cli-recommendation-note"
@@ -1006,6 +1016,34 @@ export function WorkspaceCreatorForm({
             </div>
           )}
         </div>
+      </div>
+
+      <div data-testid="new-workspace-open-team-draft"
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
+        <Sparkles className="size-3.5 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
+        {generatorMissing ? (
+          <>
+            <span className="min-w-[10rem] flex-1" data-testid="team-draft-unavailable">{t('teamDraft.noGenerator')}</span>
+            <button type="button" className="focus-ring min-h-7 rounded text-[var(--accent-fg)] hover:underline disabled:opacity-50"
+              data-testid="team-draft-rescan" disabled={scanning || submitting} onClick={() => void fetchAdapters(true)}>
+              {t(scanning ? 'common.loading' : 'teamDraft.rescan')}
+            </button>
+          </>
+        ) : (
+          <>
+            <span className="min-w-[10rem] flex-1">{t('teamDraft.entrySubtitleCreate')}</span>
+            <button
+              type="button"
+              data-testid="new-workspace-open-team-draft-button"
+              disabled={submitting}
+              title={t('teamDraft.entryTitleCreate')}
+              onClick={() => openTeamDraftModal('create', repoPath)}
+              className="focus-ring min-h-7 shrink-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 font-medium text-[var(--accent-fg)] transition hover:bg-[var(--bg-hover)] disabled:opacity-50"
+            >
+              {t('teamDraft.entryButtonCreate')}
+            </button>
+          </>
+        )}
       </div>
 
       {/* Secondary Roles & Policy (default-collapsed L1 disclosure) */}
@@ -1284,6 +1322,7 @@ export function WorkspaceCreatorForm({
 export function NewWorkspaceModal() {
   const { t } = useI18n();
   const open = useAppStore((s) => s.newWorkspaceModalOpen);
+  const initialRepoPath = useAppStore(s => s.workspaceSetupPath);
   const setOpen = useAppStore((s) => s.setNewWorkspaceModalOpen);
 
   if (!open) return null;
@@ -1318,6 +1357,7 @@ export function NewWorkspaceModal() {
 
       <div className="min-h-0 overflow-y-auto overscroll-contain p-5">
         <WorkspaceCreatorForm
+          initialRepoPath={initialRepoPath}
           onSuccess={() => setOpen(false)}
           onCancel={() => setOpen(false)}
         />

@@ -1,4 +1,4 @@
-import { isLocalTaskReadyForMerge } from '@24hours/shared';
+import { isCandidateReady } from '../../utils/taskFeedback';
 import { translate } from '../../i18n/translate';
 import {
   DESKTOP_NOTIFY_ALERT_KINDS,
@@ -495,7 +495,7 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
                         taskHistory: existing.taskHistory?.filter(t => t.id !== event.taskId),
                         openTaskCount: nextTasks.filter((t) => !t.archived && t.status !== 'done')
                           .length,
-                        readyTaskCount: nextTasks.filter(isLocalTaskReadyForMerge).length,
+                        readyTaskCount: nextTasks.filter(isCandidateReady).length,
                         tasks: toWorkspaceTaskSummaries(nextTasks, state.panes),
                       },
                     },
@@ -531,7 +531,7 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
                         ...existing,
                         openTaskCount: nextTasks.filter((t) => !t.archived && t.status !== 'done')
                           .length,
-                        readyTaskCount: nextTasks.filter(isLocalTaskReadyForMerge).length,
+                        readyTaskCount: nextTasks.filter(isCandidateReady).length,
                         tasks: toWorkspaceTaskSummaries(nextTasks, state.panes),
                       },
                     },
@@ -540,8 +540,8 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
             };
           });
           if (
-            isLocalTaskReadyForMerge(updated) &&
-            !(prevTask && isLocalTaskReadyForMerge(prevTask))
+            isCandidateReady(updated) &&
+            !(prevTask && isCandidateReady(prevTask))
           ) {
             const locale = get().locale;
             const prefix = typeof updated.seq === 'number' ? `#${updated.seq} ` : '';
@@ -723,7 +723,10 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
             : alert.kind === 'patrol_triggered' && alert.patrolId
               ? `patrol:${alert.patrolId}`
               : `alert:${alert.id}`;
-        get().pushToast({
+        // The active drawer already presents the result of resolving feedback.
+        // Keep the alert and OS notification, without stacking a duplicate toast.
+        const inOpenTask = isForDisplay && get().activeView === 'board' && get().selectedTaskId === alert.taskId;
+        if (!(inOpenTask && alert.kind === 'merge_ready' && alert.taskId)) get().pushToast({
           title: alert.title,
           description: alert.message,
           tone:

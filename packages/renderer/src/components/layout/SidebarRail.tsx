@@ -30,7 +30,6 @@ import {
   APP_NAME,
   APP_VERSION,
   getEffectiveShortcutLabel,
-  isLocalTaskReadyForMerge,
   type PaneRuntimeState,
   type PaneStatus,
   type Task,
@@ -38,6 +37,7 @@ import {
   type WorkspaceRuntimeSummary,
   type WorkspaceTaskSummary,
 } from '@24hours/shared';
+import { isCandidateReady } from '../../utils/taskFeedback';
 import { useI18n } from '../../i18n';
 import { useAppStore, getGlobalUnackedAlertCount } from '../../store/appStore';
 import { formatCompactDuration, getPaneStatusLabel, PANE_STATUS_META } from '../../utils/format';
@@ -754,7 +754,7 @@ export function SidebarRail({
     selectedWorkspaceId,
     workspaceSummaries,
   );
-  const activeReadyCount = tasks.filter(isLocalTaskReadyForMerge).length;
+  const activeReadyCount = tasks.filter(isCandidateReady).length;
   const enabledPatrolCount = (patrols ?? []).filter((p) => p.enabled).length;
   const hasPatrolInboxTask = (tasks ?? []).some(
     (item) => !item.archived && item.source === 'patrol' && item.status === 'inbox',

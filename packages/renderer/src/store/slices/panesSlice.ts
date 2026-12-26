@@ -57,6 +57,14 @@ export type PanesSlice = Pick<
   | 'sendPaneMessage'
 >;
 
+function revealTerminal(state: AppState): boolean {
+  if (!state.changesDrawerOpen || typeof window === 'undefined' || !window.matchMedia?.(COMPANION_OVERLAY_QUERY).matches) {
+    return false;
+  }
+  state.setChangesDrawerOpen(false);
+  return true;
+}
+
 export const createPanesSlice: AppSliceCreator<PanesSlice> = (set, get) => ({
   activePaneTab: null,
   activeWorkspaceTabId: null,
@@ -75,6 +83,7 @@ export const createPanesSlice: AppSliceCreator<PanesSlice> = (set, get) => ({
   selectWorkspaceTab: (tabId) => {
     get().requestSettingsNavigation(() => {
       ++syncState.navigationSeq;
+      const revealed = revealTerminal(get());
       set((state) => {
         const ws = state.activeWorkspace;
         if (!ws) return { activeView: 'panes', activeWorkspaceTabId: tabId };
@@ -100,6 +109,7 @@ export const createPanesSlice: AppSliceCreator<PanesSlice> = (set, get) => ({
           activeWorkspaceTabId: targetTab.id,
           activePaneTab: targetTab.kind === 'group' ? (targetTab.groupName ?? null) : null,
           focusedPaneId: keepFocus,
+          ...(revealed && keepFocus ? { explicitPaneFocus: nextExplicitPaneFocus(state.explicitPaneFocus, keepFocus) } : {}),
           maximizedPaneId: null,
           splitComparePaneId: nextCompare,
           unseenCompletedPaneIds: withoutPaneIds(state.unseenCompletedPaneIds, [
@@ -178,13 +188,7 @@ export const createPanesSlice: AppSliceCreator<PanesSlice> = (set, get) => ({
   jumpToPane: (paneId) => {
     get().requestSettingsNavigation(() => {
       ++syncState.navigationSeq;
-      if (
-        get().changesDrawerOpen &&
-        typeof window !== 'undefined' &&
-        window.matchMedia?.(COMPANION_OVERLAY_QUERY).matches
-      ) {
-        get().setChangesDrawerOpen(false);
-      }
+      revealTerminal(get());
       set((state) => {
         const ws = state.activeWorkspace;
         const tabOrder = ws ? (state.workspaceTabOrder[ws.id] ?? loadWorkspaceTabOrder(ws.id)) : [];
@@ -305,6 +309,7 @@ export const createPanesSlice: AppSliceCreator<PanesSlice> = (set, get) => ({
       workspacePanes: state.activeWorkspace.panes,
       panes: state.panes,
       tasks: state.tasks,
+      handoffs: state.handoffs,
       unseenCompletedPaneIds: state.unseenCompletedPaneIds,
     });
     const target = pickNextAttentionTarget({
@@ -325,7 +330,8 @@ export const createPanesSlice: AppSliceCreator<PanesSlice> = (set, get) => ({
       const targetTaskId = target.taskId;
       state.requestSettingsNavigation(() => {
         const curr = get();
-        curr.setSelectedTaskId(targetTaskId);
+        if (curr.activeWorkspace?.id !== state.activeWorkspace?.id) return;
+        curr.setSelectedTaskId(targetTaskId, target.kind === 'requirement' ? 'feedback' : undefined);
         curr.setActiveView('board');
       });
     } else {

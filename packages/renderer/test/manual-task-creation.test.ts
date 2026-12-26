@@ -93,7 +93,7 @@ function BoardScreen() {
       onOpenCommandPalette: () => {},
       onOpenMobileNav: () => {},
     }),
-    createElement(BoardView, { newTaskModalOpen: open }),
+    createElement(BoardView, { newTaskModalOpen: open, onNewTask: () => setOpen(true) }),
     createElement(NewTaskModal, { open, onClose: () => setOpen(false) }),
   );
 }
@@ -314,7 +314,7 @@ describe('NewTaskModal', () => {
 
   it.each([
     { target: 'advisor', status: 'inbox', shortcut: { ctrlKey: true } },
-    { target: 'dev', status: 'active', shortcut: { metaKey: true } },
+    { target: 'dev', status: 'inbox', shortcut: { metaKey: true } },
     { target: 'none', status: 'inbox', shortcut: null },
   ] as const)('creates a manual task in $status when $target is selected', async ({ target, status, shortcut }) => {
     await openModal();
@@ -337,7 +337,7 @@ describe('NewTaskModal', () => {
       expect(handoffTask).not.toHaveBeenCalled();
     } else {
       expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
-        toPaneId: `${workspace.id}-${target}`, kind: 'assign', respectDraftShield: true,
+        toPaneId: `${workspace.id}-${target}`, kind: 'assign', respectDraftShield: true, waitForIdle: true, queueIfStopped: true,
       }), workspace.id);
     }
     expect(container.querySelector('[role="dialog"]')).toBeNull();
@@ -521,7 +521,7 @@ describe('NewTaskModal', () => {
     expect(apiClient.createTask).toHaveBeenCalledTimes(2);
     expect(apiClient.createTask).toHaveBeenLastCalledWith(workspace.id, expect.objectContaining({
       title: 'Investigate', description: 'Details', priority: 'high', labels: ['triage', 'ui'],
-      branchName: 'fix/board', status: 'active', source: 'manual', attachments: [attachment],
+      branchName: 'fix/board', status: 'inbox', source: 'manual', attachments: [attachment],
     }));
     expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
       toPaneId: `${workspace.id}-dev`, attachments: [attachment],
@@ -669,6 +669,59 @@ describe('NewTaskModal', () => {
 });
 
 describe('BoardView toolbar and filtering', () => {
+  it('guides the first task, queues a stopped agent, and hides unavailable PR filters', async () => {
+    const advisor = workspace.panes[1]!;
+    await act(() => useAppStore.setState({ panes: [{ paneId: advisor.id, status: 'exited', name: advisor.name }] }));
+    expect(container.querySelector('[data-testid="board-scope-external"]')).toBeNull();
+    await click(byId('board-empty-create'));
+    expect(byId('new-task-delivery-notice').textContent).toContain('stopped');
+    await fill(description(), 'Wait for startup');
+    await click(submit());
+    expect(handoffTask).toHaveBeenCalledWith('created-1', expect.objectContaining({
+      toPaneId: advisor.id, queueIfStopped: true, respectDraftShield: true, waitForIdle: true,
+    }), workspace.id);
+    const receipt = { id: 'delivery-1', taskId: 'created-1', workspaceId: workspace.id,
+      kind: 'assign', toPaneId: advisor.id, deliveryStatus: 'queued', createdAt: timestamp };
+    await act(() => useAppStore.setState({ handoffs: [receipt] }));
+    expect(byId('task-delivery-created-1').textContent).toContain('Waiting for start');
+    expect(container.querySelector('[data-testid="task-quick-dispatch-created-1"]')).toBeNull();
+    await act(() => useAppStore.setState({ handoffs: [{ ...receipt, deliveryStatus: 'delivered', deliveryVersion: 2 }, receipt] }));
+    expect(container.querySelector('[data-testid="task-delivery-created-1"]')).toBeNull();
+    expect(byId('task-quick-dispatch-created-1')).toBeTruthy();
+  });
+
+  it('offers a failed assignment back to its original Dev and avoids automatic retries for uncertain delivery', async () => {
+    const team = makeWorkspace('two-dev', ['dev', 'dev', 'advisor']);
+    team.panes[1] = { ...team.panes[1]!, name: 'Dev B', id: 'second-dev' };
+    const task = makeTask(team.id, { status: 'active', title: 'Inspect delivery', assignedPaneId: 'second-dev' });
+    const receipt = { id: 'h', workspaceId: team.id, taskId: task.id, toPaneId: 'second-dev', kind: 'assign',
+      deliveryStatus: 'failed', createdAt: timestamp, deliveryVersion: 1 };
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    await act(() => {
+      activate(team);
+      useAppStore.setState({ tasks: [task], handoffs: [receipt], selectedTaskId: task.id });
+    });
+    expect(byId('task-dispatch-dev').textContent).toContain('Dev B');
+    await click(byId('task-dispatch-dev'));
+    expect(handoffTask).toHaveBeenCalledWith(task.id, expect.objectContaining({ toPaneId: 'second-dev', queueIfStopped: true }));
+    await act(() => useAppStore.setState({ handoffs: [{ ...receipt, deliveryStatus: 'unconfirmed', deliveryVersion: 2 }] }));
+    expect(container.querySelector('[data-testid="task-dispatch-dev"]')).toBeNull();
+    expect(handoffTask).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows inbox save but not accidental dispatch to a blocked pane, including keyboard submission', async () => {
+    const advisor = workspace.panes[1]!;
+    await act(() => useAppStore.setState({ panes: [{ paneId: advisor.id, name: advisor.name, status: 'blocked' }] }));
+    await openModal();
+    await fill(description(), 'Blocked target');
+    expect(submit().disabled).toBe(true);
+    await enter(description(), { ctrlKey: true });
+    expect(apiClient.createTask).not.toHaveBeenCalled();
+    await click(queueOnly());
+    expect(apiClient.createTask).toHaveBeenCalledTimes(1);
+    expect(handoffTask).not.toHaveBeenCalled();
+  });
+
   it('omits the redundant inline quick-create widget while keeping the slim filter toolbar and "/" shortcut', async () => {
     expect(byId('board-toolbar')).toBeTruthy();
     expect(container.querySelector('[data-testid="board-quick-create-input"]')).toBeNull();
@@ -1055,6 +1108,84 @@ describe('Attachment upload concurrency guards (Task #87 R2)', () => {
     }
   });
 
+  it('keeps saved cards visible when batch dispatch fails without offering a duplicate create', async () => {
+    let n = 0;
+    vi.mocked(apiClient.createTask).mockImplementation(async (id, payload) => ({
+      task: makeTask(id, payload, 'task-' + (++n)),
+    }));
+    handoffTask.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await openModal();
+    await fill(description(), 'One\nTwo');
+    await click(byId('new-task-batch-preview-toggle'));
+    await click(byId('batch-task-submit'));
+    expect(byId('batch-task-row-0').textContent).toContain(translate('en', 'board.batchCreate.handoffWarning'));
+    expect(container.querySelector('[data-testid="batch-task-retry-failed"]')).toBeNull();
+    expect(container.querySelector('[data-testid="batch-task-submit"]')).toBeNull();
+    expect(handoffTask).toHaveBeenCalledTimes(2);
+    expect(apiClient.createTask).toHaveBeenCalledTimes(2);
+    await click(byId('batch-task-cancel'));
+    expect(container.querySelector('[data-testid="batch-task-checklist"]')).toBeNull();
+  });
+
+  it('opens the exact requirement, preserves each draft across tabs and guards leaving the drawer', async () => {
+    const task = makeTask(workspace.id, {
+      title: 'Review feedback', status: 'review', currentHeadSha: 'a'.repeat(40),
+      metadata: { userFeedback: ['one', 'two'].map(id => ({
+        id, kind: 'requirement', status: 'open', createdAt: timestamp, text: 'Check ' + id,
+      })) },
+    });
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    await act(() => { useAppStore.setState({ tasks: [task] }); });
+    await click(byId('task-requirements-' + task.id));
+    expect(document.activeElement).toBe(byId('task-feedback-section'));
+    expect(container.querySelector('[data-testid="feedback-input"]')).toBeNull();
+    await click(byId('feedback-resolve-one'));
+    await fill(byId<HTMLTextAreaElement>('feedback-resolution-evidence'), 'First evidence');
+    await click(byId('feedback-resolve-two'));
+    expect(byId<HTMLTextAreaElement>('feedback-resolution-evidence').value).toBe('');
+    await fill(byId<HTMLTextAreaElement>('feedback-resolution-conclusion'), 'Second result');
+    await click(byId('feedback-resolve-one'));
+    expect(byId<HTMLTextAreaElement>('feedback-resolution-evidence').value).toBe('First evidence');
+    await click(byId('drawer-tab-activity'));
+    await click(byId('close-task-drawer'));
+    await click(byId('confirm-dialog-cancel'));
+    await click(byId('drawer-tab-overview'));
+    await click(byId('feedback-resolve-two'));
+    expect(byId<HTMLTextAreaElement>('feedback-resolution-conclusion').value).toBe('Second result');
+    await click(byId('close-task-drawer'));
+    await click(byId('confirm-dialog-confirm'));
+    expect(useAppStore.getState().selectedTaskId).toBeNull();
+  });
+
+  it('keeps unsaved feedback local, retries failed saves, and forwards only a saved note on explicit request', async () => {
+    const task = makeTask(workspace.id, { title: 'New input', status: 'active' });
+    const feedback = { id: 'fb-1', kind: 'requirement', status: 'open', source: 'human', text: 'Keep my draft', createdAt: timestamp } as const;
+    const updated = { ...task, metadata: { userFeedback: [feedback] } };
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    const add = vi.spyOn(apiClient, 'addUserFeedback').mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ task: updated, feedback });
+    const send = vi.fn().mockResolvedValue({ id: 'h', toPaneId: workspace.panes[1]!.id, taskId: task.id,
+      workspaceId: workspace.id, deliveryStatus: 'waiting_idle', createdAt: timestamp });
+    await act(() => { useAppStore.setState({ tasks: [task], selectedTaskId: task.id, sendPaneMessage: send }); });
+    await click(byId('feedback-add-toggle'));
+    await fill(byId<HTMLTextAreaElement>('feedback-input'), feedback.text);
+    await click(byId('close-task-drawer'));
+    await click(byId('confirm-dialog-cancel'));
+    await click(byId('feedback-submit'));
+    expect(byId('feedback-error').textContent).toContain('offline');
+    expect(byId<HTMLTextAreaElement>('feedback-input').value).toBe(feedback.text);
+    await click(byId('feedback-submit'));
+    expect(add).toHaveBeenLastCalledWith(workspace.id, task.id, { text: feedback.text, kind: 'requirement' });
+    expect(send).not.toHaveBeenCalled();
+    expect(byId('task-detail-drawer').dataset.dirty).toBe('false');
+    await click(byId('feedback-forward'));
+    expect(send).toHaveBeenCalledWith(workspace.panes[1]!.id, expect.objectContaining({
+      taskId: task.id, kind: 'human_note', respectDraftShield: true, waitForIdle: true, queueIfStopped: true,
+    }));
+    expect(byId('feedback-delivery').textContent).toContain('advisor');
+    expect(byId<HTMLButtonElement>('feedback-forward').disabled).toBe(true);
+  });
+
   it('waits for current candidate SHA before enabling feedback resolution and retains a captured SHA across HEAD changes', async () => {
     const h1 = '1'.repeat(40);
     const h2 = '2'.repeat(40);
@@ -1203,11 +1334,17 @@ describe('Attachment upload concurrency guards (Task #87 R2)', () => {
         (host.querySelector('[data-testid="feedback-resolve-submit"]') as HTMLButtonElement).click();
         await Promise.resolve();
       });
+      // Keep the old binding until the user explicitly checks the new commit.
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(get<HTMLButtonElement>('[data-testid="feedback-resolve-submit"]', host).disabled).toBe(true);
+      expect(host.querySelector('code[title="' + h1 + '"]')).toBeTruthy();
+      await click(get('[data-testid="feedback-use-current-head"]', host));
+      await click(get('[data-testid="feedback-resolve-submit"]', host));
       expect(resolveSpy).toHaveBeenCalledWith(
         workspace.id,
         task.id,
         'fb-bind-2',
-        expect.objectContaining({ headSha: h1 }),
+        expect.objectContaining({ headSha: h2, conclusion: '已处理2', evidence: 'evidence2' }),
       );
     } finally {
       await act(() => drawerRoot.unmount());

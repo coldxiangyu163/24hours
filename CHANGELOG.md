@@ -4,6 +4,27 @@ All notable changes to **24hours** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Follow pending user requirements and delivery issues from the board, terminal status bar, keyboard navigation and Morning Digest. Select a specific task when several need attention.
+- Send saved feedback explicitly to an agent and review the outcome against a specific commit. Keep separate drafts while editing different requirements.
+- Inspect the Advisor’s decision, rationale, evidence and corrective actions in the local Merge Gate.
+
+### Changed
+
+- Start with a task from the empty board. Show stopped or busy recipients before dispatch and retain saved cards after a failed batch handoff.
+- Keep commit messages and PR text when visiting another task detail tab. Refresh the preview and require a new confirmation on return.
+- Prioritize changed files on small screens, collapse repeated details and explain changed commits before retrying a merge.
+- Preserve repository paths between setup flows and report client limitations before launching a team.
+- Load the terminal when a workspace mounts, keeping setup and connection recovery independent of xterm.
+
+### Fixed
+
+- Start the idle timer when a queued handoff reaches a running pane. Reject stale queued messages after the recipient changes role or client.
+- Keep navigation focus inside a dialog while a terminal loads. Selecting a terminal tab dismisses an overlapping companion panel and preserves a docked panel.
+
 ## [0.1.1] - 2026-12-10
 
 ### Added

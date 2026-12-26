@@ -551,6 +551,26 @@ describe('board review escalations', () => {
     expect(query('board-alerts-banner')).toBeNull();
   });
 
+  it('browses escalations without acknowledging them or targeting the wrong task after an insertion', async () => {
+    const second = makeTask('second', source.id, 'review');
+    const third = makeTask('third', source.id, 'active');
+    const alerts = [makeEscalation(inboxTask), makeEscalation(second)];
+    const ackAlert = vi.fn();
+    await act(() => useAppStore.setState({ tasks: [inboxTask, second, third], alerts, ackAlert }));
+    await click('board-alerts-next');
+    expect(byId('board-alerts-summary').textContent).toContain(second.title);
+    await act(() => useAppStore.setState({ alerts: [makeEscalation(third), ...alerts] }));
+    expect(byId('board-alerts-summary').textContent).toContain(second.title);
+    await click('board-alerts-next');
+    expect(byId('board-alerts-summary').textContent).toContain(third.title);
+    await click('board-alerts-prev');
+    expect(ackAlert).not.toHaveBeenCalled();
+    await click('board-alerts-ack');
+    expect(ackAlert).toHaveBeenCalledExactlyOnceWith(alerts[1]!.id);
+    await click('board-alerts-inspect');
+    expect(useAppStore.getState().selectedTaskId).toBe(second.id);
+  });
+
   it('hides the previous workspace’s escalation when switching starts', async () => {
     const alert = makeEscalation(inboxTask);
     await act(() => useAppStore.setState({ alerts: [alert] }));

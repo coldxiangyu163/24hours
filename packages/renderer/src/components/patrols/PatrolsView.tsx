@@ -23,12 +23,13 @@ import type {
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { WorkspaceRecovery } from '../common/WorkspaceRecovery';
-import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
+import { useI18n, type TranslationKey, type TranslationParams } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import type { AppState } from '../../store/types';
 import { parseExternalPrEntries } from '../../utils/externalPr';
 import {
   formatDurationMs,
+  formatExactTimestamp as formatExactPatrolTimestamp,
   formatInterval,
   formatRelativeTime,
   getPatrolKindLabel,
@@ -190,33 +191,7 @@ function formatPercent(value: number): string {
   return Number.isInteger(value) ? `${value}%` : `${value.toFixed(1)}%`;
 }
 
-/**
- * Formats a patrol run timestamp with explicit seconds and timezone abbreviation
- * so runs occurring within the same minute are unambiguously distinguishable.
- */
-export function formatExactPatrolTimestamp(
-  iso: string,
-  locale: Locale,
-  timeZone?: string,
-): string {
-  const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return iso;
-  try {
-    return new Intl.DateTimeFormat(locale, {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-      timeZoneName: 'short',
-      ...(timeZone ? { timeZone } : {}),
-    }).format(new Date(ms));
-  } catch {
-    return iso;
-  }
-}
+export { formatExactPatrolTimestamp };
 
 let lastFocusedPatrolsSeq = 0;
 

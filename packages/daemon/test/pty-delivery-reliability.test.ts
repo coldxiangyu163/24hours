@@ -97,6 +97,7 @@ afterEach(async () => {
 });
 
 function createMockPtyFixture(options?: {
+  platform?: NodeJS.Platform;
   adapterId?: PaneConfig['adapterId'];
   dataDir?: string;
   shortTmpBaseDir?: string;
@@ -118,7 +119,8 @@ function createMockPtyFixture(options?: {
     scanner: new CliScanner(),
     dataDir,
     shortTmpBaseDir: options?.shortTmpBaseDir,
-    daemonUrl: 'http://127.0.0.1:24042',
+    platform: options?.platform,
+    daemonUrl: 'http://127.0.0.1:0',
     automatedWriteChunkBytes: options?.automatedWriteChunkBytes,
     automatedWriteChunkDelayMs: options?.automatedWriteChunkDelayMs,
     deliveryVerifyMs: options?.deliveryVerifyMs,
@@ -471,6 +473,61 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
       vi.advanceTimersByTime(4000);
       expect(fx.writes).toEqual(sent);
       expect(fx.session.deliveryVerification).toBeUndefined();
+    } finally { fx.close(); }
+  });
+
+  it.each(['linux', 'darwin', 'win32'] as const)('starts the idle deadline when the queued delivery reaches a running pane on %s', platform => {
+    vi.useFakeTimers();
+    const fx = createMockPtyFixture({ platform, deliveryVerifyMs: 0 });
+    try {
+      const { workspace, pane, ptyManager, session } = fx;
+      const proc = session.ptyProcess;
+      session.ptyProcess = undefined;
+      const first = vi.fn();
+      const second = vi.fn();
+      const queue = (text: string, onUpdate: typeof first) => ptyManager.sendAutomatedMessage({
+        workspaceId: workspace.id, paneId: pane.id, handoffId: text, text, onUpdate,
+        queueIfStopped: true, waitForIdle: true, idleTimeoutMs: 1_000, submit: false,
+      });
+      expect(queue('first', first).deliveryStatus).toBe('queued');
+      expect(queue('second', second).deliveryStatus).toBe('queued');
+      vi.advanceTimersByTime(60_000);
+      session.ptyProcess = proc;
+      ptyManager.reportStatus(workspace.id, pane.id, 'working', 'hook');
+      ptyManager['flushStoppedQueue'](session);
+      vi.advanceTimersByTime(999);
+      expect(first).toHaveBeenLastCalledWith(expect.objectContaining({ deliveryStatus: 'waiting_idle' }));
+      expect(fx.writes).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(first).toHaveBeenLastCalledWith(expect.objectContaining({ deliveryStatus: 'failed' }));
+      vi.advanceTimersByTime(500);
+      expect(second).toHaveBeenLastCalledWith(expect.objectContaining({ deliveryStatus: 'waiting_idle' }));
+      ptyManager.reportStatus(workspace.id, pane.id, 'idle', 'hook');
+      vi.advanceTimersByTime(1_500);
+      expect(second).toHaveBeenLastCalledWith(expect.objectContaining({ deliveryStatus: 'delivered' }));
+      expect(fx.writes).toEqual(['second']);
+    } finally { fx.close(); }
+  });
+
+  it.each(['linux', 'darwin', 'win32'] as const)('does not flush an agent note into a replacement shell on %s', platform => {
+    const fx = createMockPtyFixture({ platform, adapterId: 'codex', deliveryVerifyMs: 0 });
+    try {
+      const { workspace, pane, ptyManager, session } = fx;
+      const proc = session.ptyProcess;
+      session.ptyProcess = undefined;
+      const onUpdate = vi.fn();
+      ptyManager.sendAutomatedMessage({
+        workspaceId: workspace.id, paneId: pane.id, handoffId: 'note', text: 'Read the saved feedback',
+        queueIfStopped: true, waitForIdle: true, onUpdate,
+      });
+      const replacement = fx.store.updatePane(workspace.id, pane.id, { adapterId: 'shell' })!;
+      ptyManager.syncPaneConfig(replacement);
+      session.ptyProcess = proc;
+      ptyManager['flushStoppedQueue'](session);
+      expect(fx.writes).toEqual([]);
+      expect(onUpdate).toHaveBeenLastCalledWith(expect.objectContaining({
+        deliveryStatus: 'failed', deliveryError: expect.stringContaining('recipient'),
+      }));
     } finally { fx.close(); }
   });
 

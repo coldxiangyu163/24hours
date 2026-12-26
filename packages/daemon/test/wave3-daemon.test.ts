@@ -1083,10 +1083,24 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
 
   it('delivers approval notices for a done task without rebinding working Dev or creating a worktree', async () => {
     const repoPath = initTempGitRepo();
-    const { daemon, ws, task: taskDone, dev, reviewA, advisorPane, handoff, startLocalPane } =
+    const { daemon, ws, task: taskDone, dev, reviewA, advisorPane, handoff } =
       await createReviewFixture({ repoPath, worktreeEnabled: true });
     daemon.store.updateTask(ws.id, taskDone.id, { status: 'done' });
     const taskActive = daemon.store.createTask(ws.id, { title: 'Active implementation' })!;
+    // Configure the line reader before queueing. Replacing an agent with a
+    // shell while its messages are queued intentionally rejects those messages.
+    daemon.store.updatePane(ws.id, dev.id, {
+      adapterId: 'shell',
+      command: process.execPath,
+      args: ['-e', `
+        const { createInterface } = require('node:readline');
+        createInterface({ input: process.stdin, terminal: false }).on('line', (line) => {
+          console.log('\\nReceived in ' + process.cwd() + ': ' + line);
+        });
+        console.log('Dev test pane ready');
+      `],
+      autoRestart: false,
+    });
     const assignmentMessage = 'Implement the next change';
     const assignment = await handoff({
       fromPaneId: advisorPane.id,
@@ -1102,13 +1116,7 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     const worktreePath = assignment.task.worktreePath!;
     const branchName = assignment.task.branchName!;
     const worktrees = git(repoPath, ['worktree', 'list', '--porcelain']);
-    const { pid } = startLocalPane(dev.id, `
-      const { createInterface } = require('node:readline');
-      createInterface({ input: process.stdin, terminal: false }).on('line', (line) => {
-        console.log('\\nReceived in ' + process.cwd() + ': ' + line);
-      });
-      console.log('Dev test pane ready');
-    `);
+    const { pid } = daemon.ptyManager.startPane(ws.id, dev.id);
     const receiptPrefix = `Received in ${realpathSync(worktreePath)}: `;
     function receipts() {
       const { lines } = daemon.ptyManager.getPaneBuffer(dev.id);

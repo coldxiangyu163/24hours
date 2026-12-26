@@ -4,6 +4,7 @@ import { ChevronRight, FolderGit2, Pencil, Plus, RotateCw, Save, Sparkles, Trash
 import {
   PANE_PERMISSION_SCOPES,
   PANE_ROLES,
+  adapterSupportsReadOnlyMode,
   getAdapterPreset,
   resolveDefaultRoleSystemPrompt,
   resolvePanePromptMode,
@@ -325,6 +326,11 @@ function PaneInlineEditor({
                 </option>
               ))}
             </select>
+            {isReadOnlyScope && !adapterSupportsReadOnlyMode(form.adapterId) && (
+              <p role="status" data-testid="pane-readonly-warning" className="mt-1 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+                {t('panes.card.readOnlyUnavailable')}
+              </p>
+            )}
           </div>
 
           <div>
@@ -994,7 +1000,9 @@ function WorkspaceSquad({ activeWorkspace }: { activeWorkspace: WorkspaceConfig 
             : defaultModelLabel
               ? `${pane.adapterId} · ${defaultModelLabel}`
               : pane.adapterId;
-          const scopeParts: string[] = [getPermissionScopeLabel(pane.permissionScope, locale)];
+          const scopeParts: string[] = [pane.permissionScope === 'read-only' && !adapterSupportsReadOnlyMode(pane.adapterId)
+            ? t('panes.card.readOnlyUnconfirmed')
+            : getPermissionScopeLabel(pane.permissionScope, locale)];
           if (pane.tab) scopeParts.push(t('settings.squad.tabTag', { tab: pane.tab }));
           if (envCount > 0) scopeParts.push(t('settings.squad.envTag', { count: envCount }));
           const scopeSummary = scopeParts.join(' · ');

@@ -25,6 +25,8 @@ export type BoardSlice = Pick<
   AppState,
   | 'boardFilterPreset'
   | 'selectedTaskId'
+  | 'taskDrawerRequest'
+  | 'consumeTaskDrawerRequest'
   | 'tasks'
   | 'handoffs'
   | 'handoffsTotal'
@@ -59,14 +61,19 @@ function removeDisplayedTask(state: AppState, workspaceId: string, taskId: strin
 export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
   boardFilterPreset: null,
   selectedTaskId: null,
+  taskDrawerRequest: null,
   tasks: [],
   handoffs: [],
   handoffsTotal: null,
 
-  setSelectedTaskId: (selectedTaskId) => {
+  setSelectedTaskId: (selectedTaskId, action) => {
     ++syncState.navigationSeq;
-    set({ selectedTaskId });
+    set({
+      selectedTaskId,
+      taskDrawerRequest: selectedTaskId && action ? { taskId: selectedTaskId, action } : null,
+    });
   },
+  consumeTaskDrawerRequest: () => set({ taskDrawerRequest: null }),
 
   openBoardWithFilters: (filters) => {
     get().requestSettingsNavigation(() => {

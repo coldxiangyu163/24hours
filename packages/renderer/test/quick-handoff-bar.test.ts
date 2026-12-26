@@ -18,6 +18,7 @@ import { QuickHandoffBar } from '../src/components/panes/QuickHandoffBar';
 import { PatrolsView } from '../src/components/patrols/PatrolsView';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
 import { buildAttentionQueue } from '../src/utils/attention';
+import { isCandidateReady } from '../src/utils/taskFeedback';
 
 const timestamp = '2026-01-01T00:00:00.000Z';
 const workspaceId = 'ws-status-bar';
@@ -327,6 +328,48 @@ describe('terminal status bar', () => {
       await useAppStore.getState().selectWorkspace(null);
     });
     expect(useAppStore.getState().unseenCompletedPaneIds).toEqual([]);
+  });
+
+  it('surfaces only delivery exceptions still requiring attention, dropping superseded and finished tasks', async () => {
+    const task = { ...ready, status: 'active' as const };
+    const failed = { ...handoff, deliveryStatus: 'failed' as const };
+    const later = { ...handoff, id: 'newer', createdAt: '2026-02-01T00:00:00.000Z' };
+    const panes = [runtime(review, 'exited')];
+    const queue = (handoffs: HandoffEvent[], tasks: Task[] = [task]) =>
+      buildAttentionQueue({ tasks, panes, handoffs, unseenCompletedPaneIds: [] });
+    expect(queue([failed])).toEqual([expect.objectContaining({ kind: 'delivery', taskId: task.id })]);
+    expect(queue([later, failed])).toEqual([]);
+    expect(queue([failed], [{ ...task, archived: true }])).toEqual([]);
+    expect(queue([{ ...handoff, deliveryStatus: 'waiting_idle' }])).toEqual([]);
+    await act(() => useAppStore.setState({ tasks: [task], panes, handoffs: [{ ...handoff, deliveryStatus: 'queued' }] }));
+    await act(() => byId('status-deliveries').click());
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: task.id });
+  });
+
+  it('groups requirements by task, respects the candidate, and lets the user choose any matching task', async () => {
+    const requirement = { id: 'one', kind: 'requirement', status: 'open', createdAt: timestamp, text: 'Pending input' };
+    const resolved = { ...requirement, status: 'resolved', resolution: { conclusion: 'Fixed', evidence: 'Tests',
+      headSha: 'a'.repeat(40), resolvedBy: { type: 'advisor' }, resolvedAt: timestamp } };
+    const first = { ...escalated, metadata: { escalatedToAdvisor: true, userFeedback: [requirement, { ...requirement, id: 'two' }] } };
+    const stale = { ...ready, id: 'stale', metadata: { userFeedback: [resolved] }, currentHeadSha: 'b'.repeat(40) };
+    const tasks: Task[] = [
+      first, stale, { ...stale, id: 'matched', currentHeadSha: 'a'.repeat(40) },
+      { ...first, id: 'archived', archived: true }, { ...first, id: 'done', status: 'done' },
+      { ...first, id: 'external', metadata: { ...first.metadata, externalPr: { repo: 'org/repo', number: 7, url: 'https://github.com/org/repo/pull/7' } } },
+      { ...first, id: 'advice', metadata: { userFeedback: [{ ...requirement, kind: 'suggestion' }] } },
+    ];
+    await act(() => { useAppStore.setState({ tasks, panes: [] }); });
+    expect(tasks.filter(isCandidateReady).map(task => task.id)).toEqual(['matched']);
+    const queue = buildAttentionQueue({ tasks, panes: [runtime(dev, 'waiting_input')], unseenCompletedPaneIds: [] });
+    expect(queue.map(q => q.kind)).toEqual(['waiting_input', 'requirement', 'requirement', 'merge_ready']);
+    await act(() => byId('status-requirements').click());
+    const target = document.querySelector<HTMLButtonElement>('[data-testid="attention-target-stale"]')!;
+    expect(target.textContent).toContain('Pending input');
+    await act(() => target.click());
+    expect(useAppStore.getState()).toMatchObject({ activeView: 'board', selectedTaskId: 'stale',
+      taskDrawerRequest: { taskId: 'stale', action: 'feedback' } });
+    await act(() => { useAppStore.getState().setSelectedTaskId(null); useAppStore.getState().jumpToNextAttentionItem(); });
+    expect(useAppStore.getState().taskDrawerRequest).toEqual({ taskId: first.id, action: 'feedback' });
   });
 
   it('jumps to next attention item in strict priority: blocked > waiting_input > merge_ready > escalated > unseen_done', async () => {

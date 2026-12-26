@@ -101,6 +101,7 @@ export type PreferencesSlice = Pick<
   | 'explicitPatrolsFocusSeq'
   | 'newWorkspaceModalOpen'
   | 'teamDraftModalMode'
+  | 'workspaceSetupPath'
   | 'addMachineModalOpen'
   | 'editingMachine'
   | 'alertsPopoverOpen'
@@ -201,6 +202,7 @@ export function createPreferencesSlice(
     explicitPatrolsFocusSeq: 0,
     newWorkspaceModalOpen: false,
     teamDraftModalMode: null,
+    workspaceSetupPath: '',
     addMachineModalOpen: false,
     editingMachine: null,
     alertsPopoverOpen: false,
@@ -538,9 +540,11 @@ export function createPreferencesSlice(
       set({ adapterPreferences: next });
     },
 
-    setNewWorkspaceModalOpen: (newWorkspaceModalOpen) => set({ newWorkspaceModalOpen }),
-    openTeamDraftModal: (mode: TeamDraftMode) => set({ teamDraftModalMode: mode }),
-    closeTeamDraftModal: () => set({ teamDraftModalMode: null }),
+    setNewWorkspaceModalOpen: (newWorkspaceModalOpen, workspaceSetupPath = '') =>
+      set({ newWorkspaceModalOpen, workspaceSetupPath }),
+    openTeamDraftModal: (mode: TeamDraftMode, workspaceSetupPath = '') =>
+      set({ teamDraftModalMode: mode, workspaceSetupPath, newWorkspaceModalOpen: false }),
+    closeTeamDraftModal: () => set({ teamDraftModalMode: null, workspaceSetupPath: '' }),
     openAddMachineModal: (machine = null) =>
       set({ addMachineModalOpen: true, editingMachine: machine ?? null }),
     closeAddMachineModal: () => set({ addMachineModalOpen: false, editingMachine: null }),

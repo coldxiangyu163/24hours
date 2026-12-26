@@ -308,6 +308,18 @@ describe('BoardView dual-view switcher & BoardArchiveView integration', () => {
     expect(byId('board-search')).toBeTruthy();
   });
 
+  it('finds a receipt by original text, evidence and bound commit after archiving', async () => {
+    const timestamp = wsA.createdAt;
+    const task = makeTask(wsA.id, { id: 'receipt', title: 'Previous task', archived: true, metadata: {
+      userFeedback: [{ id: 'f1', kind: 'requirement', status: 'resolved', createdAt: timestamp,
+        text: 'Keep typed input', resolution: { conclusion: 'Added protection', evidence: 'Form.spec.ts',
+          resolvedBy: { type: 'human' }, headSha: 'af'.repeat(20), resolvedAt: timestamp } }],
+    } });
+    for (const term of ['typed input', 'PROTECTION', 'form.spec', 'afafafaf']) {
+      expect(matchesArchiveSearch(task, term)).toBe(true);
+    }
+  });
+
   it('fetches a linked external task outside the current scope without pulling local history', async () => {
     const { fetchPage } = seedHistory();
     const pr = makeTask(wsA.id, {

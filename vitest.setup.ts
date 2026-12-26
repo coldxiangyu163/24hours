@@ -27,3 +27,17 @@ export function applyDeterministicNavigatorDefaults(
 }
 
 applyDeterministicNavigatorDefaults();
+
+// UI fixtures must never fall through to the desktop daemon when a component
+// starts making a new request. Integration tests use isolated, ephemeral ports.
+if (typeof window !== 'undefined' && typeof globalThis.fetch === 'function') {
+  const originalFetch = globalThis.fetch.bind(globalThis);
+  globalThis.fetch = async (input, init) => {
+    const address = typeof input === 'object' && 'url' in input ? input.url : String(input);
+    const url = new URL(address, window.location.href);
+    if (url.port === '24042' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
+      throw new Error('Test request to the host daemon blocked. Mock the API or use a temporary daemon.');
+    }
+    return originalFetch(input, init);
+  };
+}

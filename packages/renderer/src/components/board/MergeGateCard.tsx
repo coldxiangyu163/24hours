@@ -14,6 +14,7 @@ import {
   Info,
   Loader2,
   Lock,
+  Pencil,
   Play,
   RefreshCw,
   RotateCcw,
@@ -29,8 +30,8 @@ import {
   buildRecommendedMergeCommitMessage,
   getTaskExternalPr,
   getTaskUserFeedback,
+  getTaskReviewDecision,
   evaluateUserFeedbackGate,
-  isUserFeedbackResolutionCoveringHead,
   UNRESOLVED_USER_REQUIREMENT_CODE,
   isSafeHttpUrl,
   normalizeCustomMergeCommitMessage,
@@ -52,10 +53,12 @@ import {
   type TranslationParams,
 } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { feedbackState } from '../../utils/taskFeedback';
 import { shortSha } from '../../utils/format';
 import { useCopyFeedback } from '../common/CopyButton';
 import { Switch } from '../common/Switch';
 import { UnifiedDiffViewer, type UnifiedDiffLine } from '../common/UnifiedDiffViewer';
+import { AdvisorDecision, decisionBlockerLabel } from './AdvisorDecision';
 import { ExternalPrMergeGateCard } from './ExternalPrMergeGateCard';
 import { TaskPrBadge } from './TaskPrBadge';
 
@@ -112,7 +115,7 @@ const SHA_STATUS_STYLES: Record<
   },
   optional: {
     labelKey: 'board.merge.trustStrip.optional',
-    badgeClass: 'bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-400',
+    badgeClass: 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]',
     shaClass: 'text-[var(--text-muted)]',
   },
   pending: {
@@ -129,6 +132,11 @@ interface MergeGateCardProps {
   onPrExported?: (updatedTask: Task) => void;
   onExternalPrUpdated?: (updatedTask: Task) => void;
   onPreviewSummary?: (summary: MergePreviewSummary | null) => void;
+  onOpenFeedback?: () => void;
+  onOpenAdvisor?: (paneId?: string) => void;
+  onOpenPolicy?: () => void;
+  visible?: boolean;
+  onDraftChange?: (dirty: boolean) => void;
   onDiffViewed?: (headSha: string | undefined) => void;
 }
 
@@ -389,6 +397,11 @@ function LocalMergeGateCard({
   onMerged,
   onPrExported,
   onPreviewSummary,
+  onOpenFeedback,
+  onOpenAdvisor,
+  onOpenPolicy,
+  visible = true,
+  onDraftChange,
   onDiffViewed,
 }: MergeGateCardProps) {
   const { locale, t } = useI18n();
@@ -409,8 +422,23 @@ function LocalMergeGateCard({
   const [cleanupWorktree, setCleanupWorktree] = useState(true);
   const [unverifiedHead, setUnverifiedHead] = useState<string | null>(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const filesRef = useRef<HTMLDivElement>(null);
+  const approvalRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const revisionRef = useRef<HTMLDivElement>(null);
+  const [revisionChanged, setRevisionChanged] = useState(false);
+  const footerRef = useRef<HTMLDivElement>(null);
+  const [messageOpen, setMessageOpen] = useState(false);
+  const [checksOpen, setChecksOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [merging, setMerging] = useState(false);
+
+  useEffect(() => {
+    if (confirmOpen) {
+      cancelRef.current?.focus({ preventScroll: true });
+      cancelRef.current?.parentElement?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [confirmOpen]);
   const [verifying, setVerifying] = useState(false);
   const [verifiedTaskOverride, setVerifiedTaskOverride] = useState<Task | null>(null);
 
@@ -497,6 +525,9 @@ function LocalMergeGateCard({
     setRawPreviewError(null);
     setStrategy('merge');
     setCommitMessage('');
+    setMessageOpen(false);
+    setChecksOpen(false);
+    setRevisionChanged(false);
     commitMessageDirtyRef.current = false;
     setCleanupWorktree(true);
     setUnverifiedHead(null);
@@ -584,7 +615,8 @@ function LocalMergeGateCard({
     }
   }, [workspaceId, task.id, shouldLoadPreview, isAlreadyMerged, resetDiffState, onPreviewSummary, t]);
 
-  const feedbackSyncKey = getTaskUserFeedback(task)
+  const feedbackEntries = getTaskUserFeedback(task);
+  const feedbackSyncKey = feedbackEntries
     .map((entry) => [
       entry.id,
       entry.kind,
@@ -596,12 +628,24 @@ function LocalMergeGateCard({
     ].join(':'))
     .join('|');
 
+  const previousCandidate = useRef(task.currentHeadSha);
   useEffect(() => {
+    previousCandidate.current = task.currentHeadSha;
+    if (!visible) {
+      previewSeqRef.current++;
+      setConfirmOpen(false);
+      setPrPanelOpen(false);
+      return;
+    }
     void loadPreview();
   }, [
+    visible,
     loadPreview,
     task.verifiedSha,
     task.reviewedSha,
+    task.lastVerifyResult?.id,
+    task.lastReviewVerdict?.createdAt,
+    getTaskReviewDecision(task)?.recordedAt,
     task.status,
     task.branchName,
     task.worktreePath,
@@ -621,6 +665,24 @@ function LocalMergeGateCard({
       };
     });
   }, [preview?.headSha, task.id]);
+
+  useEffect(() => {
+    if (visible && revisionChanged && preview) {
+      revisionRef.current?.focus({ preventScroll: true });
+      revisionRef.current?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [visible, revisionChanged, preview]);
+
+  useEffect(() => {
+    const changed = task.currentHeadSha && previousCandidate.current !== task.currentHeadSha;
+    previousCandidate.current = task.currentHeadSha;
+    // A new snapshot may report a commit without moving the card or changing
+    // any verdict. Ignore our own preview being written back to the store.
+    if (changed && visible && shouldLoadPreview && task.currentHeadSha !== preview?.headSha) {
+      onDiffViewed?.(undefined);
+      void loadPreview();
+    }
+  }, [task.currentHeadSha, visible, shouldLoadPreview, preview?.headSha, onDiffViewed, loadPreview]);
 
   const previewHead = preview?.headSha;
   const previewTarget = preview?.targetSha;
@@ -755,6 +817,15 @@ function LocalMergeGateCard({
     Boolean(recommendedCommitMessage) &&
     commitMessage !== recommendedCommitMessage;
 
+  // Keep the editor alive when navigating to feedback. Returning to the
+  // gate always fetches a fresh preview and never restores approval.
+  const dirty = !effectiveTask.mergedSha && (
+    (commitMessageDirtyRef.current && (!preview || commitMessage !== recommendedCommitMessage)) ||
+    (prTitleDirtyRef.current && prTitle !== prPreview?.suggestedTitle) ||
+    (prBodyDirtyRef.current && prBody !== prPreview?.suggestedBody)
+  );
+  useEffect(() => { onDraftChange?.(dirty); }, [dirty, onDraftChange]);
+
   const customCommitMessageCheck =
     strategy !== 'ff-only' && commitMessage.trim().length > 0
       ? normalizeCustomMergeCommitMessage(commitMessage)
@@ -777,7 +848,7 @@ function LocalMergeGateCard({
   };
 
   const handleConfirmMerge = async () => {
-    if (!preview || !confirmOpen || loading || verifying || merging || commitMessageError) return;
+    if (!preview || !confirmOpen || !approvalEnabled || commitMessageError) return;
     const seq = previewSeqRef.current;
     const resolvedCommitMessage =
       strategy === 'ff-only' || Boolean(preview.pendingFinalizationStrategy)
@@ -815,11 +886,17 @@ function LocalMergeGateCard({
         if (mountedRef.current && seq === previewSeqRef.current) await loadPreview();
       }
     } catch (err) {
-      pushToast({
-        title: t('board.merge.toast.rejectedTitle'),
-        description: err instanceof Error ? err.message : String(err),
-        tone: 'error',
-      });
+      if (mountedRef.current && seq === previewSeqRef.current &&
+          err instanceof ApiClientError && (err.code === 'SHA_MISMATCH' || err.code === 'TARGET_CHANGED')) {
+        setRevisionChanged(true);
+        onDiffViewed?.(undefined);
+      } else {
+        pushToast({
+          title: t('board.merge.toast.rejectedTitle'),
+          description: err instanceof Error ? err.message : String(err),
+          tone: 'error',
+        });
+      }
       if (mountedRef.current && seq === previewSeqRef.current) await loadPreview();
     } finally {
       setMerging(false);
@@ -934,7 +1011,9 @@ function LocalMergeGateCard({
     setPrExportError(null);
     if (nextOpen) {
       setConfirmOpen(false);
-      void loadPrPreview();
+      setMessageOpen(false);
+      setOptionsOpen(false);
+      void loadPrPreview(prPreview ? { remote: prRemote, base: prBase, preserveEdits: true } : undefined);
     }
   };
 
@@ -959,6 +1038,8 @@ function LocalMergeGateCard({
       }));
       if (currentTaskIdRef.current !== targetTaskId) return;
       setVerifiedTaskOverride(res.task);
+      prTitleDirtyRef.current = false;
+      prBodyDirtyRef.current = false;
       onPrExported?.(res.task);
       pushToast({
         title: res.result.alreadyExisted
@@ -1007,6 +1088,7 @@ function LocalMergeGateCard({
     : 0;
 
   const advisorOnlyAuthority = effectiveMergeAuthority === 'advisor';
+  const advisor = activeWorkspace?.id === workspaceId ? activeWorkspace.panes.find(p => p.role === 'advisor') : undefined;
   const pendingFinalization = Boolean(preview?.pendingFinalizationStrategy);
   const hasHardMergeBlocker = preview && !pendingFinalization
     ? preview.sourceBranch === preview.targetBranch ||
@@ -1018,16 +1100,22 @@ function LocalMergeGateCard({
     : !preview;
   const adaptivePreview = Boolean(preview && preview.reviewMode === 'adaptive');
   const adaptiveBlockerCodes = new Set((preview?.mergeBlockers ?? []).map((blocker) => blocker.code));
-  const feedbackEntries = getTaskUserFeedback(task);
   const knownFeedbackHead = preview?.headSha ?? task.currentHeadSha;
+  const pendingIds = new Set(feedbackEntries.filter(entry =>
+    entry.kind === 'requirement' && feedbackState(entry, knownFeedbackHead) !== 'resolved').map(entry => entry.id));
+  feedbackEntries.sort((a, b) => Number(pendingIds.has(b.id)) - Number(pendingIds.has(a.id)));
   const previewFeedbackBlockers = (preview?.mergeBlockers ?? []).filter(
     (blocker) => blocker.code === UNRESOLVED_USER_REQUIREMENT_CODE,
   );
   const liveFeedbackBlockers = evaluateUserFeedbackGate(task, knownFeedbackHead);
-  const feedbackBlockers = knownFeedbackHead ? liveFeedbackBlockers : previewFeedbackBlockers;
-  const feedbackBlocked = knownFeedbackHead
-    ? liveFeedbackBlockers.length > 0
-    : previewFeedbackBlockers.length > 0;
+  // The same blocker also arrives as a plain warning. Render it once from
+  // the structured data, keeping unrelated Git warnings intact.
+  const described = new Set((preview?.mergeBlockers ?? [])
+    .filter(blocker => adaptivePreview || blocker.code === UNRESOLVED_USER_REQUIREMENT_CODE)
+    .map(blocker => blocker.message));
+  const warnings = preview?.warnings.filter(message => !described.has(message)) ?? [];
+  const otherBlockers = (preview?.mergeBlockers ?? []).filter(b => b.code !== UNRESOLVED_USER_REQUIREMENT_CODE);
+  const feedbackBlocked = liveFeedbackBlockers.length > 0 || previewFeedbackBlockers.length > 0;
   const adaptiveVerificationBlocked =
     adaptivePreview && (preview?.mergeBlockers ?? []).some((blocker) => blocker.code.startsWith('VERIFICATION_'));
   const adaptiveReviewBlocked =
@@ -1098,12 +1186,7 @@ function LocalMergeGateCard({
       : adaptiveDecisionState === 'waived'
         ? 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300'
         : 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300';
-  const adaptiveBlocked = Boolean(
-    adaptivePreview &&
-    (preview?.mergeBlockers ?? []).some(
-      (blocker) => blocker.code !== UNRESOLVED_USER_REQUIREMENT_CODE,
-    ),
-  );
+  const adaptiveBlocked = adaptivePreview && otherBlockers.length > 0;
   const needsVerificationOverride = preview && !pendingFinalization && preview.reviewMode !== 'adaptive'
     ? !preview.verificationOptional && !preview.shaMatchesVerification
     : false;
@@ -1137,10 +1220,10 @@ function LocalMergeGateCard({
       }
       if (strategy === 'ff-only' && !preview.canFastForward) return t('board.merge.blocker.fastForward');
       if (feedbackBlocked) {
-        return feedbackBlockers[0]?.message || t('board.merge.feedback.blocked');
+        return t('board.merge.feedback.blocked');
       }
       if (adaptiveBlocked) {
-        return preview.mergeBlockers?.[0]?.message || t('board.merge.blocker.generic');
+        return otherBlockers[0] ? decisionBlockerLabel(otherBlockers[0], t) : t('board.merge.blocker.generic');
       }
       if (needsVerificationOverride && !allowUnverified) {
         return t('board.merge.blocker.unverified');
@@ -1166,7 +1249,8 @@ function LocalMergeGateCard({
   const trustHeadSha = preview?.headSha || (isAlreadyMerged ? effectiveTask.mergedSha : undefined) || '';
   const verifyStatus = resolveShaBindingStatus({
     headSha: trustHeadSha,
-    boundSha: effectiveTask.verifiedSha,
+    boundSha: preview?.verificationOptional && !adaptivePreview && !preview.shaMatchesVerification
+      ? undefined : effectiveTask.verifiedSha,
     backendAligned: preview
       ? adaptivePreview
         ? preview.verificationWaived
@@ -1204,12 +1288,12 @@ function LocalMergeGateCard({
   return (
     <section
       data-testid="merge-gate-card"
-      className="@container flex h-full min-h-0 flex-1 flex-col overflow-hidden"
+      className="merge-gate-viewport flex h-full min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
     >
       {/* Fixed Gate Summary Header outside the diff scroll container so sticky file headers never overlap */}
       <div
         data-testid="merge-gate-header"
-        className="shrink-0 space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5 @[34rem]:px-5 @[34rem]:py-3"
+        className="merge-gate-summary max-h-[38%] shrink-0 space-y-1.5 overflow-y-auto overscroll-contain border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 @[34rem]:px-5 @[34rem]:py-2.5"
       >
         {/* Row 1: Branch Arrow + Ahead/Behind + Copyable SHA + Refresh | Policy Tags */}
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1218,11 +1302,11 @@ function LocalMergeGateCard({
               <>
                 <div className="flex min-w-0 items-center gap-1.5 text-xs">
                   <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" />
-                  <code className="font-mono-code max-w-[200px] truncate font-semibold text-[var(--text-primary)]">
+                  <code title={preview.sourceBranch} className="font-mono-code max-w-[200px] truncate font-semibold text-[var(--text-primary)]">
                     {preview.sourceBranch}
                   </code>
                   <ArrowRight className="h-3 w-3 shrink-0 text-[var(--text-faint)]" />
-                  <code className="font-mono-code max-w-[140px] truncate font-semibold text-[var(--accent-fg)]">
+                  <code title={preview.targetBranch} className="font-mono-code max-w-[140px] truncate font-semibold text-[var(--accent-fg)]">
                     {preview.targetBranch}
                   </code>
                 </div>
@@ -1235,7 +1319,7 @@ function LocalMergeGateCard({
                   type="button"
                   onClick={() => void copySha(preview.headSha)}
                   title={t('board.merge.copyHeadShaTitle', { sha: preview.headSha })}
-                  className={`font-mono-code inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[0.6875rem] font-medium transition ${
+                  className={`focus-ring font-mono-code inline-flex h-6 items-center gap-1 rounded border px-1.5 text-[0.6875rem] font-medium transition ${
                     copiedSha
                       ? 'border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-default)]'
@@ -1272,7 +1356,7 @@ function LocalMergeGateCard({
                 disabled={loading || verifying || merging}
                 title={t('board.merge.refreshTitle')}
                 aria-label={t('board.merge.refreshTitle')}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                className="focus-ring inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               </button>
@@ -1295,11 +1379,212 @@ function LocalMergeGateCard({
           </div>
         </div>
 
-        {/* Persistent SHA Trust Strip: exact HEAD vs Verify vs Review comparison + inline Run Verify */}
+        {preview && !effectiveTask.mergedSha && (
+          <div className="merge-gate-jumps hidden flex-wrap items-center gap-3 text-xs text-[var(--accent-fg)]">
+            {preview.filesChanged.length > 0 && (
+              <button type="button" data-testid="merge-jump-files" className="focus-ring min-h-7 rounded-sm hover:underline"
+                onClick={() => {
+                  filesRef.current?.focus({ preventScroll: true });
+                  filesRef.current?.scrollIntoView?.({ block: 'start' });
+                }}>
+                {t('board.merge.jumpFiles', { count: preview.filesChanged.length })}
+              </button>
+            )}
+            <button type="button" data-testid="merge-jump-actions" className="focus-ring min-h-7 rounded-sm hover:underline"
+              onClick={() => {
+                footerRef.current?.focus({ preventScroll: true });
+                footerRef.current?.scrollIntoView?.({ block: 'start' });
+              }}>
+              {t('board.merge.actions')}
+            </button>
+          </div>
+        )}
+
+        {/* Keep the verdicts visible. Exact commit bindings are one disclosure away. */}
+        <div className="flex flex-wrap items-start justify-between gap-1.5">
+          <button
+            type="button"
+            data-testid="merge-checks-toggle"
+            aria-expanded={checksOpen}
+            onClick={() => setChecksOpen(open => !open)}
+            className="focus-ring inline-flex min-h-6 min-w-0 flex-1 basis-48 items-center gap-1.5 rounded-md text-left text-[0.6875rem] text-[var(--text-muted)] pointer-coarse:min-h-9"
+          >
+            <ChevronDown aria-hidden="true" className={`size-3 shrink-0 ${checksOpen ? '' : '-rotate-90'}`} />
+            <span className={preview ? 'sr-only' : undefined}>{t('board.merge.trustStrip.ariaLabel')}</span>
+            {shouldLoadPreview && preview && (
+              <span className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
+                {preview.reviewMode === 'adaptive' && (
+                  <span
+                    data-testid="merge-adaptive-decision-pill"
+                    data-state={adaptiveDecisionState}
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${adaptiveDecisionPillClass}`}
+                  >
+                    <Compass className="h-3 w-3" />
+                    <span>{t(adaptiveDecisionPillKey)}</span>
+                  </span>
+                )}
+                {adaptivePreview ? (
+                  preview.verificationWaived ? (
+                    <span
+                      data-testid="merge-verify-optional-badge"
+                      className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
+                    >
+                      <ShieldCheck className="h-3 w-3" />
+                      <span>{t('board.merge.pill.waived')}</span>
+                    </span>
+                  ) : preview.verificationSatisfied ? (
+                    <span
+                      data-testid="merge-verify-optional-badge"
+                      className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
+                    >
+                      <ShieldCheck className="h-3 w-3" />
+                      <span>{t('board.merge.pill.verified')}</span>
+                    </span>
+                  ) : (
+                    <span
+                      data-testid="merge-verify-blocked-badge"
+                      className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300"
+                    >
+                      <AlertTriangle className="h-3 w-3" />
+                      <span>
+                        {adaptiveVerificationBlocked
+                          ? t('board.merge.pill.verifyBlocked')
+                          : t('board.merge.pill.unverified')}
+                      </span>
+                    </span>
+                  )
+                ) : preview.verificationWaived ? (
+                  <span
+                    data-testid="merge-verify-optional-badge"
+                    className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
+                  >
+                    <ShieldCheck className="h-3 w-3" />
+                    <span>{t('board.merge.pill.waived')}</span>
+                  </span>
+                ) : preview.verificationOptional ? (
+                  <span
+                    data-testid="merge-verify-optional-badge"
+                    className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 font-medium text-[var(--text-secondary)]"
+                  >
+                    <Info className="h-3 w-3" />
+                    <span>{t('board.merge.pill.noVerifyScripts')}</span>
+                  </span>
+                ) : preview.shaMatchesVerification ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
+                    <ShieldCheck className="h-3 w-3" />
+                    <span>{t('board.merge.pill.verified')}</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300">
+                    <AlertTriangle className="h-3 w-3" />
+                    <span>{t('board.merge.pill.unverified')}</span>
+                  </span>
+                )}
+
+                {adaptivePreview ? (
+                  preview.reviewWaived && !adaptiveReviewBlocked ? (
+                    <span
+                      data-testid="merge-review-waived-badge"
+                      className="inline-flex items-center gap-1 rounded-full bg-sky-500/[0.10] px-2 py-0.5 font-medium text-sky-700 dark:text-sky-300"
+                    >
+                      <ShieldCheck className="h-3 w-3" />
+                      <span>{t('board.merge.pill.reviewWaived')}</span>
+                    </span>
+                  ) : preview.reviewSatisfied ? (
+                    <span
+                      data-testid="merge-review-satisfied-badge"
+                      className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
+                    >
+                      <CheckCircle2 className="h-3 w-3" />
+                      <span>{t('board.merge.pill.reviewed')}</span>
+                    </span>
+                  ) : (
+                    <span
+                      data-testid="merge-review-pending-badge"
+                      className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300"
+                    >
+                      <AlertTriangle className="h-3 w-3" />
+                      <span>{t('board.merge.pill.reviewPending')}</span>
+                    </span>
+                  )
+                ) : (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
+                      preview.shaMatchesReview
+                        ? 'bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-400'
+                        : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3 w-3" />
+                    <span>
+                      {preview.shaMatchesReview
+                        ? t('board.merge.pill.reviewed')
+                        : t('board.merge.pill.reviewNotShaBound')}
+                    </span>
+                  </span>
+                )}
+
+                {isCleanTree ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
+                    <Check className="h-3 w-3" />
+                    <span>{t('board.merge.pill.cleanTree')}</span>
+                  </span>
+                ) : (
+                  <>
+                    {preview.conflictCheckIndeterminate && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
+                        <ShieldAlert className="h-3 w-3" />
+                        <span>{t('board.merge.pill.conflictIndeterminate')}</span>
+                      </span>
+                    )}
+                    {(preview.hasWorktreeChanges || preview.hasMainRepoChanges) && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
+                        <XCircle className="h-3 w-3" />
+                        <span>
+                          {preview.hasMainRepoChanges
+                            ? t('board.merge.pill.mainRepoDirty')
+                            : t('board.merge.pill.worktreeDirty')}
+                        </span>
+                      </span>
+                    )}
+                    {preview.conflictFiles.length > 0 && (
+                      <span className="tabular-nums inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
+                        <AlertTriangle className="h-3 w-3" />
+                        <span>
+                          {t('board.merge.pill.conflicts', { count: preview.conflictFiles.length })}
+                        </span>
+                      </span>
+                    )}
+                  </>
+                )}
+              </span>
+            )}
+          </button>
+          {shouldLoadPreview && !isAlreadyMerged && (
+            <button
+              type="button"
+              data-testid="merge-run-verify-btn"
+              disabled={verifying || merging}
+              onClick={() => void handleRunVerify()}
+              title={t('board.merge.trustStrip.runVerifyTitle')}
+              className="focus-ring inline-flex min-h-6 shrink-0 cursor-pointer pointer-coarse:min-h-9 items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent-border)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {verifying ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <Play className="h-3 w-3 text-[var(--accent-fg)]" aria-hidden="true" />
+              )}
+              <span>
+                {verifying ? t('board.drawer.action.verifying') : t('board.drawer.action.runVerify')}
+              </span>
+            </button>
+          )}
+        </div>
         <div
           data-testid="merge-sha-trust-strip"
           aria-label={t('board.merge.trustStrip.ariaLabel')}
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-2.5 py-1.5 text-[0.6875rem]"
+          hidden={!checksOpen}
+          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/70 px-2.5 py-1.5 text-[0.6875rem]"
         >
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
             <div
@@ -1349,181 +1634,11 @@ function LocalMergeGateCard({
               </span>
             </div>
           </div>
-
-          {shouldLoadPreview && !isAlreadyMerged && (
-            <button
-              type="button"
-              data-testid="merge-run-verify-btn"
-              disabled={verifying || merging}
-              onClick={() => void handleRunVerify()}
-              title={t('board.merge.trustStrip.runVerifyTitle')}
-              className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent-border)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {verifying ? (
-                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-              ) : (
-                <Play className="h-3 w-3 text-[var(--accent-fg)]" aria-hidden="true" />
-              )}
-              <span>
-                {verifying ? t('board.drawer.action.verifying') : t('board.drawer.action.runVerify')}
-              </span>
-            </button>
-          )}
         </div>
-
-        {/* Row 2: Compact Check Pills (when preview is loaded) */}
-        {shouldLoadPreview && preview && (
-          <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
-            {preview.reviewMode === 'adaptive' && (
-              <span
-                data-testid="merge-adaptive-decision-pill"
-                data-state={adaptiveDecisionState}
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${adaptiveDecisionPillClass}`}
-              >
-                <Compass className="h-3 w-3" />
-                <span>{t(adaptiveDecisionPillKey)}</span>
-              </span>
-            )}
-            {adaptivePreview ? (
-              preview.verificationWaived ? (
-                <span
-                  data-testid="merge-verify-optional-badge"
-                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
-                >
-                  <ShieldCheck className="h-3 w-3" />
-                  <span>{t('board.merge.pill.waived')}</span>
-                </span>
-              ) : preview.verificationSatisfied ? (
-                <span
-                  data-testid="merge-verify-optional-badge"
-                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
-                >
-                  <ShieldCheck className="h-3 w-3" />
-                  <span>{t('board.merge.pill.verified')}</span>
-                </span>
-              ) : (
-                <span
-                  data-testid="merge-verify-blocked-badge"
-                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300"
-                >
-                  <AlertTriangle className="h-3 w-3" />
-                  <span>
-                    {adaptiveVerificationBlocked
-                      ? t('board.merge.pill.verifyBlocked')
-                      : t('board.merge.pill.unverified')}
-                  </span>
-                </span>
-              )
-            ) : preview.verificationWaived ? (
-              <span
-                data-testid="merge-verify-optional-badge"
-                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
-              >
-                <ShieldCheck className="h-3 w-3" />
-                <span>{t('board.merge.pill.waived')}</span>
-              </span>
-            ) : preview.verificationOptional ? (
-              <span
-                data-testid="merge-verify-optional-badge"
-                className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
-              >
-                <ShieldCheck className="h-3 w-3" />
-                <span>{t('board.merge.pill.noVerifyScripts')}</span>
-              </span>
-            ) : preview.shaMatchesVerification ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
-                <ShieldCheck className="h-3 w-3" />
-                <span>{t('board.merge.pill.verified')}</span>
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300">
-                <AlertTriangle className="h-3 w-3" />
-                <span>{t('board.merge.pill.unverified')}</span>
-              </span>
-            )}
-
-            {adaptivePreview ? (
-              preview.reviewWaived && !adaptiveReviewBlocked ? (
-                <span
-                  data-testid="merge-review-waived-badge"
-                  className="inline-flex items-center gap-1 rounded-full bg-sky-500/[0.10] px-2 py-0.5 font-medium text-sky-700 dark:text-sky-300"
-                >
-                  <ShieldCheck className="h-3 w-3" />
-                  <span>{t('board.merge.pill.reviewWaived')}</span>
-                </span>
-              ) : preview.reviewSatisfied ? (
-                <span
-                  data-testid="merge-review-satisfied-badge"
-                  className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400"
-                >
-                  <CheckCircle2 className="h-3 w-3" />
-                  <span>{t('board.merge.pill.reviewed')}</span>
-                </span>
-              ) : (
-                <span
-                  data-testid="merge-review-pending-badge"
-                  className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300"
-                >
-                  <AlertTriangle className="h-3 w-3" />
-                  <span>{t('board.merge.pill.reviewPending')}</span>
-                </span>
-              )
-            ) : (
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
-                  preview.shaMatchesReview
-                    ? 'bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-400'
-                    : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
-                }`}
-              >
-                <CheckCircle2 className="h-3 w-3" />
-                <span>
-                  {preview.shaMatchesReview
-                    ? t('board.merge.pill.reviewed')
-                    : t('board.merge.pill.reviewNotShaBound')}
-                </span>
-              </span>
-            )}
-
-            {isCleanTree ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/[0.08] px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
-                <Check className="h-3 w-3" />
-                <span>{t('board.merge.pill.cleanTree')}</span>
-              </span>
-            ) : (
-              <>
-                {preview.conflictCheckIndeterminate && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
-                    <ShieldAlert className="h-3 w-3" />
-                    <span>{t('board.merge.pill.conflictIndeterminate')}</span>
-                  </span>
-                )}
-                {(preview.hasWorktreeChanges || preview.hasMainRepoChanges) && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
-                    <XCircle className="h-3 w-3" />
-                    <span>
-                      {preview.hasMainRepoChanges
-                        ? t('board.merge.pill.mainRepoDirty')
-                        : t('board.merge.pill.worktreeDirty')}
-                    </span>
-                  </span>
-                )}
-                {preview.conflictFiles.length > 0 && (
-                  <span className="tabular-nums inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
-                    <AlertTriangle className="h-3 w-3" />
-                    <span>
-                      {t('board.merge.pill.conflicts', { count: preview.conflictFiles.length })}
-                    </span>
-                  </span>
-                )}
-              </>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Independent Scrollable Content Area (per-file sticky headers stay strictly below the fixed header) */}
-      <div data-testid="merge-gate-scroll-body" className="min-h-0 flex-1 overflow-y-auto">
+      <div data-testid="merge-gate-scroll-body" className="merge-gate-changes min-h-[min(36%,14rem)] flex-1 overflow-y-auto overscroll-contain">
         {isUnbranchedInbox && (
           <div
             data-testid="merge-gate-inbox-guidance"
@@ -1555,6 +1670,13 @@ function LocalMergeGateCard({
           </div>
         )}
 
+        {revisionChanged && preview && (
+          <div role="alert" tabIndex={-1} ref={revisionRef} data-testid="merge-revision-changed"
+            className="focus-ring-inset border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-800 @[34rem]:px-5 dark:text-amber-300">
+            {t('board.merge.revisionRejected', { sha: shortSha(preview.headSha) })}
+          </div>
+        )}
+
         {shouldLoadPreview && loading && !preview && (
           <div className="flex items-center gap-2 px-3 py-8 text-xs text-[var(--text-muted)] @[34rem]:px-5">
             <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-fg)]" />
@@ -1572,7 +1694,7 @@ function LocalMergeGateCard({
           <div>
             {/* Conditional Full Warning Callouts (ONLY when blocked / dirty / indeterminate / advisor-only) */}
             {(preview.conflictCheckIndeterminate ||
-              preview.warnings.length > 0 ||
+              warnings.length > 0 || adaptivePreview ||
               preview.conflictFiles.length > 0 ||
               feedbackBlocked ||
               feedbackEntries.length > 0 ||
@@ -1596,121 +1718,62 @@ function LocalMergeGateCard({
                 )}
 
                 {(feedbackEntries.length > 0 || feedbackBlocked) && (
-                  <div
+                  <section
                     data-testid="merge-feedback-gate"
-                    className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 px-3 py-2 text-[0.71875rem] text-[var(--text-secondary)]"
+                    className={`rounded-md border px-3 py-2 text-xs [overflow-wrap:anywhere] ${feedbackBlocked
+                      ? 'border-amber-500/30 bg-amber-500/[0.06]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40'}`}
                   >
-                    <div className="font-semibold text-[var(--text-primary)]">
-                      {t('board.merge.feedback.title')}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <h3 className="font-medium text-[var(--text-primary)]">{t('board.merge.feedback.title')}</h3>
+                      {onOpenFeedback && (
+                        <button type="button" data-testid="merge-open-feedback" onClick={onOpenFeedback}
+                          className="focus-ring inline-flex min-h-6 items-center gap-1 rounded-sm font-medium text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-9">
+                          {t(feedbackBlocked ? 'board.feedback.review' : 'board.feedback.view')}
+                          <ArrowRight className="size-3" aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
-                    {feedbackBlocked && (
-                      <div className="text-amber-700 dark:text-amber-300">
-                        {feedbackBlockers.map((blocker, idx) => (
-                          <div key={`${blocker.code}-${idx}`}>{blocker.message}</div>
-                        ))}
-                      </div>
-                    )}
-                    {feedbackEntries.map((entry) => {
-                      const uncovered =
-                        entry.kind === 'requirement' &&
-                        entry.status === 'resolved' &&
-                        !isUserFeedbackResolutionCoveringHead(entry, preview?.headSha);
-                      const blocking =
-                        entry.kind === 'requirement' &&
-                        (entry.status !== 'resolved' || uncovered);
+                    {feedbackEntries.length === 0 && feedbackBlocked && <p>{t('board.merge.feedback.blocked')}</p>}
+                    {feedbackEntries.map(entry => {
+                      const state = feedbackState(entry, knownFeedbackHead);
+                      const pending = entry.kind === 'requirement' && state !== 'resolved';
                       return (
-                        <div
-                          key={entry.id}
-                          data-testid={`merge-feedback-item-${entry.id}`}
-                          data-feedback-kind={entry.kind}
-                          data-feedback-status={entry.status}
-                          className="space-y-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)]/60 px-2 py-1.5"
-                        >
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={`rounded-full px-1.5 py-0.5 font-medium ${
-                                entry.kind === 'requirement'
-                                  ? 'bg-amber-500/[0.12] text-amber-800 dark:text-amber-300'
-                                  : 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300'
-                              }`}
-                            >
-                              {t(
-                                entry.kind === 'requirement'
-                                  ? 'board.feedback.kind.requirement'
-                                  : 'board.feedback.kind.suggestion',
-                              )}
-                            </span>
-                            <span>{t(entry.status === 'resolved' ? 'board.feedback.status.resolved' : 'board.feedback.status.open')}</span>
-                            {blocking && (
-                              <span className="rounded-full bg-rose-500/[0.10] px-1.5 py-0.5 font-medium text-rose-700 dark:text-rose-300">
-                                {t(uncovered ? 'board.feedback.uncoveredSha' : 'board.feedback.openBlocking')}
+                        <details key={entry.id} data-testid={`merge-feedback-item-${entry.id}`}
+                          data-feedback-kind={entry.kind} data-feedback-status={entry.status}
+                          className="group/entry mt-1 text-[var(--text-secondary)]">
+                          <summary className="focus-ring flex min-h-6 cursor-pointer list-none items-start gap-1.5 rounded-sm leading-relaxed">
+                            <ChevronRight aria-hidden="true" className="mt-1 size-3 shrink-0 group-open/entry:rotate-90" />
+                            <span className={`min-w-0 group-open/entry:line-clamp-none ${pending ? 'line-clamp-2' : 'line-clamp-1'}`}>
+                              <span className={pending ? 'mr-2 font-medium text-amber-800 dark:text-amber-300' : 'mr-2 text-[var(--text-muted)]'}>
+                                {t(entry.kind === 'suggestion' ? 'board.feedback.kind.suggestion' :
+                                  state === 'outdated' ? 'board.feedback.uncoveredSha' :
+                                  pending ? 'board.feedback.kind.requirement' : 'board.feedback.status.resolved')}
                               </span>
-                            )}
+                              <span className="whitespace-pre-wrap">{entry.text}</span>
+                            </span>
+                          </summary>
+                          <div className="ml-4 space-y-1 border-l border-[var(--border-default)] pl-2.5 text-[0.71875rem] leading-relaxed">
+                            {entry.resolution ? <>
+                              <p className="whitespace-pre-wrap">{entry.resolution.conclusion}</p>
+                              <p className="whitespace-pre-wrap">{t('board.feedback.evidenceLabel')} · {entry.resolution.evidence}</p>
+                              <code title={entry.resolution.headSha}>{shortSha(entry.resolution.headSha)}</code>
+                            </> : <p>{t(pending ? 'board.feedback.openBlocking' : 'board.feedback.suggestionHint')}</p>}
                           </div>
-                          <div className="whitespace-pre-wrap break-words text-[var(--text-primary)]">
-                            {entry.text}
-                          </div>
-                          {entry.resolution && (
-                            <div className="space-y-0.5 text-[var(--text-muted)]">
-                              <div>{t('board.feedback.conclusionLabel')}: {entry.resolution.conclusion}</div>
-                              <div>{t('board.feedback.evidenceLabel')}: {entry.resolution.evidence}</div>
-                              <div>{t('board.feedback.boundSha')}: {entry.resolution.headSha.slice(0, 8)}</div>
-                            </div>
-                          )}
-                        </div>
+                        </details>
                       );
                     })}
-                  </div>
+                  </section>
                 )}
 
-                {preview.reviewMode === 'adaptive' && (
-                  <div
-                    data-testid="merge-adaptive-gate"
-                    className="space-y-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 px-3 py-2 text-[0.71875rem] text-[var(--text-secondary)]"
-                  >
-                    <div className="font-semibold text-[var(--text-primary)]">
-                      {t('board.merge.adaptive.title')}
-                    </div>
-                    <div>
-                      {t('board.merge.adaptive.scope', {
-                        scope: preview.reviewScope ?? '—',
-                      })}
-                    </div>
-                    <div>
-                      {t('board.merge.adaptive.review', {
-                        status: preview.reviewWaived && !adaptiveReviewBlocked
-                          ? t('board.merge.adaptive.waived')
-                          : preview.reviewSatisfied
-                            ? t('board.merge.adaptive.satisfied')
-                            : preview.reviewRequired || adaptiveReviewBlocked
-                              ? t('board.merge.adaptive.blocked')
-                              : adaptiveDecisionMissing
-                                ? t('board.merge.pill.decisionMissing')
-                                : '—',
-                      })}
-                    </div>
-                    <div>
-                      {t('board.merge.adaptive.verification', {
-                        status: preview.verificationWaived
-                          ? t('board.merge.adaptive.waived')
-                          : preview.verificationSatisfied
-                            ? t('board.merge.adaptive.satisfied')
-                            : preview.verificationRequired || adaptiveVerificationBlocked
-                              ? t('board.merge.adaptive.blocked')
-                              : '—',
-                      })}
-                    </div>
-                    {(preview.mergeBlockers ?? []).map((blocker) => (
-                      <div key={blocker.code} className="text-amber-700 dark:text-amber-300">
-                        {blocker.code}: {blocker.message}
-                      </div>
-                    ))}
-                  </div>
+                {adaptivePreview && !pendingFinalization && (
+                  <AdvisorDecision preview={preview} blockers={otherBlockers} needsDecision={adaptiveDecisionMissing}
+                    advisorId={advisor?.id} onOpenAdvisor={onOpenAdvisor} onOpenPolicy={onOpenPolicy} />
                 )}
 
-                {(preview.warnings.length > 0 || preview.conflictFiles.length > 0) && (
+                {(warnings.length > 0 || preview.conflictFiles.length > 0) && (
                   <div className="space-y-1 rounded-md border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2 text-[0.71875rem] [overflow-wrap:anywhere] text-amber-800 dark:text-amber-300">
-                    {preview.warnings.map((w, i) => (
+                    {warnings.map((w, i) => (
                       <div key={i} className="flex items-start gap-1.5">
                         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
                         <span>{localizeMergeWarning(w, locale)}</span>
@@ -1755,7 +1818,7 @@ function LocalMergeGateCard({
                 {t('board.merge.files.empty')}
               </div>
             ) : (
-              <div>
+              <div ref={filesRef} tabIndex={-1} className="focus-ring-inset" aria-label={t('board.merge.files.title')}>
                 {/* Changed Files Toolbar (replaces raw ASCII diffStat <pre>) */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 @[34rem]:px-5">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1910,8 +1973,11 @@ function LocalMergeGateCard({
       {shouldLoadPreview && preview && !effectiveTask.mergedSha && (
         <div
           data-testid="merge-gate-footer"
-          className={`shrink-0 border-t border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-2.5 backdrop-blur-sm @[34rem]:px-5 @[34rem]:py-3 ${
-            prPanelOpen ? 'max-h-[65vh] overflow-y-auto' : ''
+          ref={footerRef}
+          tabIndex={-1}
+          aria-label={t('board.merge.actions')}
+          className={`merge-gate-actions focus-ring-inset min-h-0 overflow-y-auto overscroll-contain border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 @[34rem]:px-5 ${
+            prPanelOpen ? 'max-h-[65vh]' : 'max-h-[50%]'
           }`}
         >
           {/* Collapsible Merge Options Disclosure */}
@@ -1960,16 +2026,23 @@ function LocalMergeGateCard({
           {!pendingFinalization && (
             <div
               data-testid="merge-commit-message-section"
-              className="mb-3 space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-3 py-2"
+              className="mb-2 space-y-1.5"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label
-                  htmlFor="task-merge-message"
-                  className="text-[0.6875rem] font-medium text-[var(--text-secondary)]"
-                >
-                  {t('board.merge.commitMessage.label')}
-                </label>
-                {strategy !== 'ff-only' && isCommitMessageEdited && (
+              <div className="flex min-w-0 items-center gap-2">
+                <button type="button" data-testid="merge-commit-message-toggle"
+                  className="focus-ring inline-flex min-h-6 min-w-0 flex-1 items-center gap-2 rounded text-left text-[0.6875rem] text-[var(--text-muted)] hover:text-[var(--text-primary)] pointer-coarse:min-h-9"
+                  aria-expanded={messageOpen || Boolean(commitMessageError)}
+                  disabled={strategy === 'ff-only' || merging}
+                  title={commitMessage || recommendedCommitMessage}
+                  onClick={() => setMessageOpen(value => !value)}>
+                  <Pencil className="size-3 shrink-0" aria-hidden="true" />
+                  <span className="sr-only shrink-0 font-medium @[25rem]:not-sr-only">{t('board.merge.commitMessage.label')}</span>
+                  {strategy !== 'ff-only' && <>
+                    <span className="font-mono-code min-w-0 flex-1 truncate text-[var(--text-secondary)]">{commitMessage || recommendedCommitMessage}</span>
+                    <ChevronDown aria-hidden="true" className={`size-3 shrink-0 ${messageOpen ? 'rotate-180' : ''}`} />
+                  </>}
+                </button>
+                {strategy !== 'ff-only' && isCommitMessageEdited && messageOpen && (
                   <button
                     type="button"
                     data-testid="merge-commit-message-reset"
@@ -1978,7 +2051,7 @@ function LocalMergeGateCard({
                       commitMessageDirtyRef.current = false;
                       setCommitMessage(recommendedCommitMessage);
                     }}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="focus-ring inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <RotateCcw className="h-3 w-3" aria-hidden="true" />
                     <span>{t('board.merge.commitMessage.reset')}</span>
@@ -1994,9 +2067,10 @@ function LocalMergeGateCard({
                   {t('board.merge.commitMessage.ffOnlyNotice')}
                 </p>
               ) : (
-                <>
+                <div hidden={!messageOpen && !commitMessageError} className="space-y-1.5">
                   <textarea
                     id="task-merge-message"
+                    aria-label={t('board.merge.commitMessage.label')}
                     data-testid="merge-commit-message-input"
                     rows={2}
                     value={commitMessage}
@@ -2031,18 +2105,19 @@ function LocalMergeGateCard({
                       </span>
                     </div>
                   )}
-                </>
+                </div>
               )}
             </div>
           )}
 
           {/* Step 1 vs Step 2 SHA-Pinned Confirmation */}
           {!confirmOpen ? (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={advisorOnlyAuthority}
+                  data-testid="merge-options-toggle"
                   aria-expanded={optionsOpen}
                   onClick={() => setOptionsOpen((v) => !v)}
                   className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${
@@ -2053,7 +2128,7 @@ function LocalMergeGateCard({
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                   <span>{t('board.merge.options.button')}</span>
-                  <span className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] text-[var(--text-muted)]">
+                  <span className="hidden rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.625rem] text-[var(--text-muted)] @[28rem]:inline">
                     {t(STRATEGY_LABEL_KEYS[strategy])}
                   </span>
                 </button>
@@ -2083,19 +2158,23 @@ function LocalMergeGateCard({
                 {!canApproveMerge && mergeBlockerReason && !advisorOnlyAuthority && (
                   <span
                     data-testid="merge-blocker-hint"
-                    className="inline-flex max-w-full items-center gap-1 text-[0.6875rem] font-medium text-amber-700 dark:text-amber-400"
+                    className="inline-flex min-w-0 max-w-full items-center gap-1 text-[0.6875rem] font-medium text-amber-800 dark:text-amber-300"
                   >
                     <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    <span className="[overflow-wrap:anywhere]">{mergeBlockerReason}</span>
+                    <span className="line-clamp-2 [overflow-wrap:anywhere]" title={mergeBlockerReason}>{mergeBlockerReason}</span>
                   </span>
                 )}
                 <button
                   type="button"
+                  ref={approvalRef}
                   data-testid="merge-approve-start"
-                  disabled={!approvalEnabled}
+                  disabled={!approvalEnabled || Boolean(commitMessageError)}
                   title={mergeBlockerReason ?? undefined}
                   onClick={() => {
                     setOptionsOpen(false);
+                    setMessageOpen(false);
+                    setRevisionChanged(false);
+                    setPrPanelOpen(false);
                     setConfirmOpen(true);
                   }}
                   className={`group/merge-approve inline-flex min-h-8 max-w-full items-center gap-2 rounded-md border px-3.5 py-1 text-left text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-fg)]/50 ${
@@ -2139,7 +2218,7 @@ function LocalMergeGateCard({
                   {preview.targetBranch}
                 </code>
                 <span className="mx-1 text-[var(--text-muted)]">@</span>
-                <code className="font-mono-code tabular-nums rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-semibold text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300">
+                <code className="font-mono-code inline-block whitespace-nowrap tabular-nums rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-semibold text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300">
                   {shortSha(preview.headSha)}
                 </code>
                 <span className="ml-1.5 text-[0.71875rem] text-[var(--text-secondary)]">
@@ -2150,9 +2229,13 @@ function LocalMergeGateCard({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  ref={cancelRef}
                   disabled={merging}
-                  onClick={() => setConfirmOpen(false)}
-                  className="h-8 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                  onClick={() => {
+                    setConfirmOpen(false);
+                    window.requestAnimationFrame(() => approvalRef.current?.focus());
+                  }}
+                  className="focus-ring h-8 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
                 >
                   {t('common.cancel')}
                 </button>
@@ -2161,7 +2244,7 @@ function LocalMergeGateCard({
                   data-testid="confirm-merge-button"
                   disabled={!approvalEnabled || Boolean(commitMessageError)}
                   onClick={() => void handleConfirmMerge()}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:opacity-50"
+                  className="focus-ring inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   <span>
@@ -2175,25 +2258,19 @@ function LocalMergeGateCard({
           {/* Separated Human-Explicit GitHub PR Export Bypass (clearly distinct from Local Merge Gate) */}
           <div
             data-testid="pr-export-section"
-            className="mt-2.5 border-t border-dashed border-[var(--border-subtle)] pt-2.5"
+            className="mt-2 border-t border-dashed border-[var(--border-subtle)] pt-1.5"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
-                  <GitPullRequest className="h-3.5 w-3.5 shrink-0 text-violet-500" aria-hidden="true" />
-                  <span>{t('board.pr.sectionTitle')}</span>
-                </span>
-                {effectiveTask.prUrl && isSafeHttpUrl(effectiveTask.prUrl) && (
-                  <TaskPrBadge task={effectiveTask} testId="merge-gate-pr-badge" />
-                )}
-              </div>
-
+            <div className="flex flex-wrap items-center gap-2">
+              {effectiveTask.prUrl && isSafeHttpUrl(effectiveTask.prUrl) && (
+                <TaskPrBadge task={effectiveTask} testId="merge-gate-pr-badge" />
+              )}
               <button
                 type="button"
                 data-testid="pr-export-toggle"
                 aria-expanded={prPanelOpen}
                 onClick={handleTogglePrPanel}
-                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-violet-500/35 bg-violet-500/[0.08] px-2.5 text-xs font-medium text-violet-700 transition hover:bg-violet-500/[0.15] dark:text-violet-300"
+                title={t('board.pr.sectionSubtitle')}
+                className="focus-ring inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md text-[0.6875rem] font-medium text-[var(--text-muted)] transition hover:text-[var(--text-primary)] pointer-coarse:min-h-9"
               >
                 <GitPullRequest className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span>
@@ -2206,9 +2283,9 @@ function LocalMergeGateCard({
               </button>
             </div>
 
-            <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
+            {prPanelOpen && <p className="mt-1 text-[0.6875rem] text-[var(--text-muted)]">
               {t('board.pr.sectionSubtitle')}
-            </p>
+            </p>}
 
             {prPanelOpen && (
               <div

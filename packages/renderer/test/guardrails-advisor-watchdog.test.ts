@@ -81,6 +81,21 @@ describe('GuardrailsSection Advisor Idle Auto-Wake Watchdog & SecurityBanners', 
     vi.unstubAllGlobals();
   });
 
+  it('explains missing Advisors without locking a team out of an existing adaptive policy', async () => {
+    const workspace = makeWorkspace();
+    useAppStore.setState({ locale: 'en', activeWorkspace: workspace });
+    await act(() => root.render(createElement(GuardrailsSection)));
+    await act(() => get('guardrails-advanced-toggle').click());
+    const adaptive = () => get('guardrails-review-mode').querySelector<HTMLOptionElement>('option[value="adaptive"]')!;
+    expect(adaptive().disabled).toBe(true);
+    await act(() => useAppStore.setState({ activeWorkspace: { ...workspace, reviewMode: 'adaptive' } }));
+    expect(get('policy-advisor-missing').textContent).toContain('No Advisor');
+    expect(get<HTMLSelectElement>('guardrails-review-mode').disabled).toBe(false);
+    await act(() => useAppStore.setState({ activeWorkspace: { ...workspace, panes: [{ id: 'adv', role: 'advisor' }] } }));
+    expect(adaptive().disabled).toBe(false);
+    expect(query('policy-advisor-missing')).toBeNull();
+  });
+
   it('renders bilingual labels & boundary notice, validates interval/cooldown bounds live, and submits normalized config', async () => {
     const updateWorkspaceMock = vi.fn().mockResolvedValue(undefined);
     useAppStore.setState({

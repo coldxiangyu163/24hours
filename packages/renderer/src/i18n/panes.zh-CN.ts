@@ -272,4 +272,8 @@ export const PANES_ZH_CN: Record<keyof typeof PANES_EN, string> = {
   'panes.diff.collapse': '折叠 Diff',
   'panes.diff.oldLineLabel': '旧行号',
   'panes.diff.newLineLabel': '新行号',
+  'panes.card.readOnlyUnavailable': '已配置只读，但该客户端没有只读启动参数，仍可能写入文件。',
+  'panes.card.readOnlyUnconfirmed': '只读未确认',
+  'panes.card.queueNotice': '终端就绪后会自动投递排队中的消息。',
+  'panes.card.startWithQueue': '启动并投递 · {count}',
 };

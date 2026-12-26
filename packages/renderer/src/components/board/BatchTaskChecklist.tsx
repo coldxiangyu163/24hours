@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { AlertTriangle, CheckCircle2, ListChecks, Loader2, RotateCcw, Send, Trash2 } from 'lucide-react';
 import type { Task, TaskAttachment, TaskPriority, WorkspaceConfig } from '@24hours/shared';
 import { useI18n } from '../../i18n';
-import { useAppStore } from '../../store/appStore';
+import { selectWorkspacePanes, useAppStore } from '../../store/appStore';
+import { dispatchNotice, dispatchPolicy } from '../../utils/deliveries';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { runTaskHandoff } from './pendingTaskHandoffs';
 
@@ -15,7 +16,7 @@ export interface BatchTaskRow {
   status: 'pending' | 'creating' | 'created' | 'failed';
   createdTask?: Task;
   error?: string;
-  handoffError?: string;
+  handoffError?: true | string;
 }
 
 const CHECKLIST_PREFIX_PATTERN = /^(?:[-*•]\s+(?:\[[ xX]\]\s+)?|\[\s?[xX]?\]\s+|\d+[.)]\s+)/;
@@ -103,7 +104,7 @@ export function BatchTaskChecklistView({
   onSwitchToSingle,
   isSessionActive,
 }: BatchTaskChecklistViewProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const createTask = useAppStore((s) => s.createTask);
   const handoffTask = useAppStore((s) => s.handoffTask);
 
@@ -152,19 +153,16 @@ export function BatchTaskChecklistView({
         advisor: {
           pane: advisorPane,
           label: advisorPane ? t('board.newTaskModal.dispatchAdvisor', { name: advisorPane.name }) : '',
-          status: 'inbox' as const,
           hint: t('board.newTaskModal.advisorStartsInbox'),
         },
         dev: {
           pane: devPane,
           label: devPane ? t('board.newTaskModal.dispatchDev', { name: devPane.name }) : '',
-          status: 'active' as const,
           hint: t('board.newTaskModal.dispatchedStartsActive'),
         },
         none: {
           pane: undefined,
           label: t('board.newTaskModal.dispatchNone'),
-          status: 'inbox' as const,
           hint: t('board.newTaskModal.queueOnlyHint'),
         },
       }) as const,
@@ -172,6 +170,8 @@ export function BatchTaskChecklistView({
   );
 
   const activeRoute = routes[effectiveDispatchTarget];
+  const runtimes = useAppStore(s => selectWorkspacePanes(s, targetWorkspaceId));
+  const notice = dispatchNotice(activeRoute.pane, runtimes, locale);
   const createdCount = rows.filter((row) => row.status === 'created').length;
   const failedCount = rows.filter((row) => row.status === 'failed').length;
   const pendingValidCount = rows.filter(
@@ -194,6 +194,7 @@ export function BatchTaskChecklistView({
     const submitWorkspaceId = selectedWorkspace.id;
     const resolvedRoute =
       overrideRoute ?? committedDispatchTargetRef.current ?? effectiveDispatchTarget;
+    if (dispatchNotice(routes[resolvedRoute].pane, runtimes, locale)?.blocked) return;
     if (committedDispatchTargetRef.current === null) {
       committedDispatchTargetRef.current = resolvedRoute;
       setCommittedDispatchTarget(resolvedRoute);
@@ -201,7 +202,6 @@ export function BatchTaskChecklistView({
     }
     const routeSpec = routes[resolvedRoute];
     const resolvedTargetPane = routeSpec.pane;
-    const resolvedStatus = routeSpec.status;
 
     const candidates = rowsRef.current.filter(
       (row) =>
@@ -215,6 +215,7 @@ export function BatchTaskChecklistView({
     runningRef.current = true;
     onSubmittingChange(true);
 
+    let handoffFailed = rowsRef.current.some(row => row.handoffError);
     const statusTracker = new Map<string, BatchTaskRow['status']>(
       rowsRef.current.map((row) => [row.id, row.status]),
     );
@@ -246,7 +247,7 @@ export function BatchTaskChecklistView({
               title: trimmedTitle,
               description: '',
               priority,
-              status: resolvedStatus,
+              status: 'inbox',
               labels: [...labels],
               clientRequestId: currentRow.clientRequestId,
               ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
@@ -293,24 +294,31 @@ export function BatchTaskChecklistView({
               ? `New incoming task [${created.title}]: Please inspect the board and codebase, triage/split if needed, and assign Dev via \`24h handoff dev ... --kind assign\`.`
               : `Task [${created.title}]: Please inspect and implement according to repo conventions.`;
           try {
-            await runTaskHandoff(created, (saved) =>
-              handoffTask(
+            await runTaskHandoff(created, async (saved) => {
+              const delivered = await handoffTask(
                 saved.id,
                 {
                   toPaneId: resolvedTargetPane.id,
                   kind: 'assign',
                   message,
                   ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
-                  respectDraftShield: true,
+                  ...dispatchPolicy(resolvedTargetPane),
                 },
                 saved.workspaceId,
-              ),
-            );
+              );
+              if (!delivered) {
+                handoffFailed = true;
+                if (isSessionActive()) onChangeRows(prev => prev.map(row =>
+                  row.id === currentRow.id ? { ...row, handoffError: true } : row,
+                ));
+              }
+            });
           } catch (err) {
+            handoffFailed = true;
             if (isSessionActive()) {
               const warning = err instanceof Error && err.message.trim()
                 ? err.message.trim()
-                : t('board.batchCreate.handoffWarning');
+                : true;
               onChangeRows((prev) =>
                 prev.map((row) =>
                   row.id === currentRow.id ? { ...row, handoffError: warning } : row,
@@ -333,7 +341,7 @@ export function BatchTaskChecklistView({
           const tracked = statusTracker.get(row.id) ?? row.status;
           return tracked !== 'created' && row.title.trim().length > 0;
         });
-        if (!remainingIncomplete && rowsRef.current.length > 0) {
+        if (!remainingIncomplete && !handoffFailed && rowsRef.current.length > 0) {
           onAllCreated();
         }
       }
@@ -438,7 +446,7 @@ export function BatchTaskChecklistView({
         </div>
 
         <p className="text-[0.6875rem] text-[var(--text-muted)]">
-          {activeRoute.hint}
+          {notice?.hint ?? activeRoute.hint}
         </p>
 
         {!submitting && failedCount > 0 && (
@@ -559,7 +567,8 @@ export function BatchTaskChecklistView({
                 )}
                 {row.status === 'created' && row.handoffError && (
                   <p className="mt-1 pl-7 text-[0.6875rem] [overflow-wrap:anywhere] text-amber-700 dark:text-amber-300">
-                    {t('board.batchCreate.handoffWarning')} ({row.handoffError})
+                    {t('board.batchCreate.handoffWarning')}
+                    {typeof row.handoffError === 'string' && ` (${row.handoffError})`}
                   </p>
                 )}
               </li>
@@ -606,7 +615,7 @@ export function BatchTaskChecklistView({
             <button
               type="button"
               data-testid="batch-task-retry-failed"
-              disabled={submitting || uploadingAttachments || !selectedWorkspace || retryableFailedCount === 0}
+              disabled={notice?.blocked || submitting || uploadingAttachments || !selectedWorkspace || retryableFailedCount === 0}
               aria-busy={submitting || uploadingAttachments || undefined}
               title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
               onClick={() => void runRows(new Set(['failed']))}
@@ -642,7 +651,7 @@ export function BatchTaskChecklistView({
               <button
                 type="button"
                 data-testid="batch-task-submit"
-                disabled={submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
+                disabled={notice?.blocked || submitting || uploadingAttachments || !selectedWorkspace || pendingValidCount === 0}
                 aria-busy={submitting || uploadingAttachments || undefined}
                 title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
                 onClick={() => void runRows(new Set(['pending']))}

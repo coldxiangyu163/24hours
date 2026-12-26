@@ -240,10 +240,8 @@ describe('sidebar drag resize, keyboard accessibility, terminal debounce, and OS
   }
 
   async function renderApp() {
-    await act(async () => {
-      root.render(createElement(App));
-      await Promise.resolve();
-    });
+    await act(() => root.render(createElement(App)));
+    await act(async () => { await vi.dynamicImportSettled(); });
   }
 
   it('supports pointer drag, body cursor lock & cleanup, double-click reset, persistence, and sidebarResizing -> PanesView drag guard', async () => {

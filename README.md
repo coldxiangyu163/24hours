@@ -51,6 +51,8 @@ Most multi-agent coding tools fall into two camps:
 
 ## Core Capabilities
 
+- **Pick up work after a break.** Open Morning Digest from the board or command palette. Jump from a pending requirement, delivery issue or input request to the relevant task or terminal. The report also covers merges, review activity and patrols for the selected time window.
+- **Follow up on the original task.** Add a requirement or a suggestion in Overview. You can send saved feedback to Advisor or Dev. A requirement needs a conclusion and evidence for the current commit before local merge. Adaptive review shows the Advisor’s rationale and the commit it covers.
 - **Heterogeneous Multi-CLI Squads with Auto-Recommendation.** Combine different coding CLIs and models by role in the same workspace: `claude`, `codex`, `gemini`, `opencode`, `agy`, `omp`, `pi`, and configurable `shell` (8 built-in adapters). Pick from 4 squad templates (`squad-3pane`, `squad-4pane-dual-review`, `squad-2pane`, `squad-solo`), with automatic heterogeneous CLI pairing when creating a new workspace based on detected local tools.
 - **Persistent PTY Panes & Companion Workbench.** Daemon-owned `node-pty` sessions survive renderer reloads and preserve stable dimensions across restarts, backed by `@xterm/headless` snapshot replay. Inspect work beside the terminal in **Changes**, **Files** (cross-platform verified browsing), and **Merge Gate**. Choose from **11 built-in themes** (9 dark: `everforest-dark`, `tokyo-night`, `catppuccin-mocha`, `nord`, `gruvbox-dark`, `graphite`, `moss`, `dark`, `obsidian`; 2 light: `light`, `everforest-light`) with independent UI/terminal font sizing and symmetric English / Simplified Chinese (`en` / `zh-CN`) localization.
 - **SHA-Bound Local Merge Gate & Clean Commit Messages.** Isolated Git worktrees keep your main checkout clean. Verification, review verdicts, and merge approvals bind to the exact branch HEAD SHA. Merge Gate automatically generates a concise single-line technical merge commit subject (with a non-blocking hint if a task title is overlong, multi-line, or colloquial) and lets you edit inline or reset before executing a local-only `merge`, `squash`, or `ff-only` merge.
@@ -243,6 +245,7 @@ For manual SSH port forwarding without opening a host firewall port, forward a l
 ## Documentation & Community
 
 - [Architecture Notes & Verified Toolchain](docs/architecture-notes.md)
+- [Product decisions and acceptance scenarios (Chinese)](docs/product-evolution.zh-CN.md)
 - [Workbench UX Walkthrough & Polish Log](docs/ux-walkthrough.md)
 - [Declarative Workspace Blueprints (`examples/`)](examples/README.md)
 - [24hours Agent Skill & `24h` CLI Reference](skills/24hours/SKILL.md)

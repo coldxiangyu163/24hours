@@ -7,18 +7,19 @@ export function ToastContainer() {
   const toasts = useAppStore((s) => s.toasts);
   const dismissToast = useAppStore((s) => s.dismissToast);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
+  const onBoard = useAppStore(s => s.activeView === 'board');
 
   if (toasts.length === 0) return null;
 
-  // Keep the toast fully on-screen when the scaled drawer consumes most of the viewport.
+  // Leave board actions clear and use the space beside the drawer on desktop.
   const positionClass = selectedTaskId
-    ? 'top-13 left-4 lg:left-auto lg:right-[min(37rem,calc(100vw-21rem))]'
-    : 'top-13 right-4';
+    ? 'top-3 left-4 xl:top-13'
+    : onBoard ? 'bottom-4 right-4' : 'top-13 right-4 max-md:top-[calc(anchor(--top-bar_bottom,3.25rem)+0.5rem)]';
 
   return (
     <div
       data-testid="toast-container"
-      className={`pointer-events-none fixed z-[var(--z-toast)] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 transition-[right,left,opacity] duration-150 ease-out max-md:top-[calc(anchor(--top-bar_bottom,3.25rem)+0.5rem)] ${positionClass}`}
+      className={`pointer-events-none fixed z-[var(--z-toast)] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 transition-opacity duration-150 ease-out ${positionClass}`}
     >
       {toasts.map((toast) => {
         const Icon =
@@ -42,7 +43,7 @@ export function ToastContainer() {
           <div
             key={toast.id}
             role="status"
-            className="pointer-events-auto flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2.5 shadow-xl"
+            className="flex items-start gap-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2.5 shadow-xl"
           >
             <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconTone}`} />
             <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
@@ -57,7 +58,7 @@ export function ToastContainer() {
               type="button"
               onClick={() => dismissToast(toast.id)}
               aria-label={t('toast.dismissAria')}
-              className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+              className="focus-ring pointer-events-auto shrink-0 rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>

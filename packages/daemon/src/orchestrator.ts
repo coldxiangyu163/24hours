@@ -1,3 +1,4 @@
+import { advisorTaskGuidance } from './taskGuidance.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import {
@@ -11,6 +12,7 @@ import {
   getTaskExternalPr,
   getTaskReviewDecision,
   getTaskUserFeedback,
+  resolvePanePromptAdapterSupport,
   evaluateUserFeedbackGate,
   USER_FEEDBACK_METADATA_KEY,
   getTaskWorkflowRequirements,
@@ -345,6 +347,15 @@ export class Orchestrator {
       }
     } else if (req.attachments && req.attachments.length > 0) {
       effectiveText = appendMissingAttachments(effectiveText, req.attachments);
+    }
+
+    if (task && !externalPr && toPane.adapterId !== 'shell' && req.kind !== 'patrol_wake') {
+      if (toPane.role === 'advisor') {
+        effectiveText = [effectiveText, ...advisorTaskGuidance(workspace, [task])].join('\n');
+      } else if (toPane.role === 'review' && req.kind === 'review_request' &&
+          resolvePanePromptAdapterSupport(toPane.adapterId).level === 'unsupported') {
+        effectiveText += `\nInspect the task diff read-only. Record a verdict with 24h tasks review ${task.id} <decision> "..." --sha <full-head>.`;
+      }
     }
 
     if (task && externalPr && req.kind === 'review_request' && toPane.role === 'review') {

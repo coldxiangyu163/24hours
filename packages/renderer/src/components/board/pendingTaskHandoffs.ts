@@ -1,6 +1,7 @@
 import { shouldEscalateReview, type Task, type PaneConfig, type WorkspaceConfig } from '@24hours/shared';
 import type { AppState } from '../../store/types';
 import { create } from 'zustand';
+import { dispatchPolicy } from '../../utils/deliveries';
 
 // A handoff can outlive its card, drawer, or the board view that started it.
 export const usePendingTaskHandoffs = create<ReadonlySet<string>>(() => new Set());
@@ -26,6 +27,6 @@ export function dispatchTaskReview(
   const targets = shouldEscalateReview(task.reviewRound, limit) ? reviewers.slice(0, 1) : reviewers;
   const message = `Please review task "${task.title}" (round ${task.reviewRound + 1}/${limit}). Focus on real bugs, regressions, and test coverage.`;
   return runTaskHandoff(task, () => Promise.allSettled(targets.map((pane) => send(task.id, {
-    fromPaneId: dev?.id, toPaneId: pane.id, kind: 'review_request', message, respectDraftShield: true,
+    fromPaneId: dev?.id, toPaneId: pane.id, kind: 'review_request', message, ...dispatchPolicy(pane),
   }))));
 }

@@ -3,7 +3,6 @@ import {
   DEFAULT_PTY_COLS,
   DEFAULT_PTY_ROWS,
   PATROL_RECENT_RUN_LIMIT,
-  isLocalTaskReadyForMerge,
   type AdapterId,
   type Alert,
   type HandoffEvent,
@@ -16,6 +15,7 @@ import {
   type WorkspaceSnapshotResponse,
   type WorkspaceTaskSummary,
 } from '@24hours/shared';
+import { isCandidateReady } from '../utils/taskFeedback';
 import { apiClient, ApiClientError } from '../api/client';
 import { wsClient } from '../api/ws';
 import {
@@ -447,7 +447,7 @@ function mergeWorkspaceSummaryTasks(
 export function toTrackedTaskFlags(task: Task, seq: number, synced = true): TrackedTaskFlags {
   return {
     open: !task.archived && task.status !== 'done',
-    ready: isLocalTaskReadyForMerge(task),
+    ready: isCandidateReady(task),
     seq,
     synced,
   };
@@ -1589,6 +1589,7 @@ export function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
     alerts: [],
     unseenCompletedPaneIds: [],
     selectedTaskId: null,
+    taskDrawerRequest: null,
     focusedPaneId: null,
     explicitPaneFocus: null,
     maximizedPaneId: null,
@@ -1894,7 +1895,7 @@ export function applyWorkspaceSnapshot(
       [workspaceId]: {
         runningPaneCount: panes.filter((p) => p.status !== 'exited').length,
         openTaskCount: snap.tasks.filter((t) => !t.archived && t.status !== 'done').length,
-        readyTaskCount: snap.tasks.filter(isLocalTaskReadyForMerge).length,
+        readyTaskCount: snap.tasks.filter(isCandidateReady).length,
         enabledPatrolCount: patrols.filter((p) => p.enabled).length,
         panes,
         tasks: toWorkspaceTaskSummaries(snap.tasks, panes),
@@ -1917,6 +1918,7 @@ export function applyWorkspaceSnapshot(
     alerts: snapshotAlerts,
     ...paneSelection,
     selectedTaskId: isWorkspaceSwitch ? null : state.selectedTaskId,
+    taskDrawerRequest: isWorkspaceSwitch ? null : state.taskDrawerRequest,
     ...(isWorkspaceSwitch
       ? {
           boardFilterPreset: null,

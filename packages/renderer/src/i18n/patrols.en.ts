@@ -276,4 +276,11 @@ export const PATROLS_EN = {
   'patrols.digest.sendPartialToast': 'Digest partially sent ({succeeded}/{attempted} succeeded)',
   'patrols.digest.sendFailedToast': 'Failed to send digest via webhook',
   'patrols.digest.openTask': 'Open',
+  'patrols.digest.live': 'Needs attention now · {count}',
+  'patrols.digest.showMore': 'Show {count} more',
+  'patrols.digest.collapse': 'Show less',
+  'patrols.digest.delivery': 'Check delivery',
+  'patrols.digest.escalated': 'Escalated',
+  'patrols.digest.unseen': 'New result',
+  'patrols.digest.openNamedTask': 'Open task for {title}',
 } as const;

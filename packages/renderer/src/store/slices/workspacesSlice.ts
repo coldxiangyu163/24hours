@@ -395,6 +395,7 @@ export const createWorkspacesSlice: AppSliceCreator<WorkspacesSlice> = (set, get
       set({
         ...(chosen === current ? {} : applyWorkspaceConfig(state, chosen)),
         newWorkspaceModalOpen: false,
+        workspaceSetupPath: '',
       });
       if (get().activeWorkspaceId !== workspace.id) await get().selectWorkspace(workspace.id);
       if (
@@ -438,6 +439,7 @@ export const createWorkspacesSlice: AppSliceCreator<WorkspacesSlice> = (set, get
       set({
         ...(chosen === current ? {} : applyWorkspaceConfig(state, chosen)),
         newWorkspaceModalOpen: false,
+        workspaceSetupPath: '',
         teamDraftModalMode: null,
       });
       if (get().activeWorkspaceId !== workspace.id) await get().selectWorkspace(workspace.id);

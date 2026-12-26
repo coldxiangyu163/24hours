@@ -274,4 +274,8 @@ export const PANES_EN = {
   'panes.diff.collapse': 'Collapse diff',
   'panes.diff.oldLineLabel': 'Old line',
   'panes.diff.newLineLabel': 'New line',
+  'panes.card.readOnlyUnavailable': 'Read-only was requested, but this client has no read-only launch flag. It may be able to write files.',
+  'panes.card.readOnlyUnconfirmed': 'Read-only unconfirmed',
+  'panes.card.queueNotice': 'Queued messages will be delivered when the terminal is ready.',
+  'panes.card.startWithQueue': 'Start · {count} queued',
 } as const;

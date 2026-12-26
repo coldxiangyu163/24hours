@@ -10,6 +10,7 @@ import {
   type Task,
   type WorkspaceConfig,
 } from '@24hours/shared';
+import { buildWakeMessage } from '../src/advisorWatchdog.js';
 import { startDaemonServer } from '../src/server.js';
 import type { DaemonServer } from '../src/server.js';
 
@@ -41,7 +42,10 @@ async function startDaemon(): Promise<DaemonServer> {
     enablePatrolScheduler: false,
     enableAutoStartPanes: false,
   });
-  cleanups.push(async () => { await daemon.stop(); });
+  cleanups.push(async () => {
+    try { await daemon.stop(); }
+    finally { rmSync(daemon.dataDir, { recursive: true, force: true }); }
+  });
   return daemon;
 }
 
@@ -134,6 +138,43 @@ afterEach(async () => {
 });
 
 describe('user feedback on tasks', () => {
+  it('gives only an authorized Advisor the applicable local decision and receipt instructions', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon, { reviewMode: 'adaptive' });
+    const advisor = daemon.store.createPane(setup.ws.id, { name: 'Lead', role: 'advisor', adapterId: 'codex' })!;
+    const reviewer = daemon.store.createPane(setup.ws.id, { name: 'Review B', role: 'review', adapterId: 'gemini' })!;
+    const task = daemon.store.createTask(setup.ws.id, { title: 'Check requirements', status: 'active' })!;
+    const { task: updated } = await daemon.orchestrator.addUserFeedback(setup.ws.id, task.id, { kind: 'requirement', text: 'Keep selection' });
+    const note = { taskId: task.id, text: 'Inspect the changes', queueIfStopped: true, waitForIdle: true };
+    const result = await daemon.orchestrator.sendToPane(setup.ws.id, advisor.id, { ...note, kind: 'human_note' });
+    expect(result.deliveryStatus).toBe('queued');
+    expect(result.message).toContain('24h tasks feedback resolve');
+    expect(result.message).toContain('24h tasks decide');
+    expect(result.message).toContain('Keep selection');
+    const review = await daemon.orchestrator.sendToPane(setup.ws.id, reviewer.id, { ...note, kind: 'review_request' });
+    expect(review.message).not.toContain('24h tasks feedback resolve');
+    expect(review.message).toContain('24h tasks review ' + task.id);
+    expect(buildWakeMessage(setup.ws, [updated], [])).toContain('24h tasks feedback resolve');
+    expect(buildWakeMessage({ ...setup.ws, reviewMode: 'single' }, [task], [])).not.toContain('24h tasks decide');
+    expect(daemon.store.getTask(task.id)?.reviewRound).toBe(0);
+  });
+
+  it('refreshes the candidate for a resolved requirement even before the first review or verification', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon);
+    const { task, headSha } = await createTaskWithCommit(setup, 'Check receipt after reload');
+    const note = await daemon.orchestrator.addUserFeedback(setup.ws.id, task.id, { text: 'Preserve state', kind: 'requirement' });
+    await daemon.orchestrator.resolveUserFeedback(setup.ws.id, task.id, note.feedback.id,
+      { headSha, conclusion: 'Preserved', evidence: 'Test' }, { type: 'human' });
+    const snapshot = async () => (await jsonFetch(`${daemon.url}${API_ROUTES.workspace(setup.ws.id)}?view=active`)).json.tasks[0];
+    expect((await snapshot()).currentHeadSha).toBe(headSha);
+    git(task.worktreePath!, ['commit', '--allow-empty', '-m', 'New candidate']);
+    const updated = await snapshot();
+    expect(updated.currentHeadSha).toBe(git(task.worktreePath!, ['rev-parse', 'HEAD']));
+    expect(updated.currentHeadSha).not.toBe(headSha);
+    expect(getTaskUserFeedback(updated)[0]?.resolution?.headSha).toBe(headSha);
+  });
+
   it('appends human feedback across active/review/ready phases with events and ready demotion', async () => {
     const daemon = await startDaemon();
     const setup = setupWorkspace(daemon);

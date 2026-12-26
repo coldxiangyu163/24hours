@@ -65,6 +65,8 @@ import type {
 export type ThemeMode = ThemeAppearance;
 export type PaneLayoutMode = 'autopilot' | 'split3' | 'split2' | 'grid';
 export type CompanionDrawerTab = 'changes' | 'files' | 'commits' | 'gate';
+export type TaskDrawerAction = 'feedback' | 'merge' | 'advisor' | 'verdict';
+
 export type SettingsTabId =
   | 'general'
   | 'prompts'
@@ -185,8 +187,10 @@ export interface AppState {
   boardFilterPreset: BoardFilterPreset | null;
   maximizedPaneId: string | null;
   selectedTaskId: string | null;
+  taskDrawerRequest: { taskId: string; action: TaskDrawerAction } | null;
   newWorkspaceModalOpen: boolean;
   teamDraftModalMode: TeamDraftMode | null;
+  workspaceSetupPath: string;
   addMachineModalOpen: boolean;
   editingMachine: MachineProfile | null;
   alertsPopoverOpen: boolean;
@@ -306,13 +310,14 @@ export interface AppState {
   toggleMaximizePane: (paneId: string) => void;
   clearUnseenCompletedPane: (paneId: string) => void;
   jumpToNextAttentionItem: () => AttentionTarget | null;
-  setSelectedTaskId: (taskId: string | null) => void;
+  setSelectedTaskId: (taskId: string | null, action?: TaskDrawerAction) => void;
+  consumeTaskDrawerRequest: () => void;
   openBoardWithFilters: (filters: { source?: BoardSourceFilter; status?: BoardStatusFilter }) => void;
   consumeBoardFilterPreset: (seq: number) => void;
   scheduleExternalPrReview: (workspaceId: string, payload: ScheduleExternalPrReviewRequest) => Promise<Task | null>;
   loadMoreHandoffs: (pageSize?: number) => Promise<{ loaded: number; hasMore: boolean }>;
-  setNewWorkspaceModalOpen: (open: boolean) => void;
-  openTeamDraftModal: (mode: TeamDraftMode) => void;
+  setNewWorkspaceModalOpen: (open: boolean, repoPath?: string) => void;
+  openTeamDraftModal: (mode: TeamDraftMode, repoPath?: string) => void;
   closeTeamDraftModal: () => void;
   openAddMachineModal: (machine?: MachineProfile | null) => void;
   closeAddMachineModal: () => void;

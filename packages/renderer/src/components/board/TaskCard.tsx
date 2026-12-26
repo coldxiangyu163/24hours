@@ -13,6 +13,7 @@ import {
   GitMerge,
   GitPullRequest,
   Loader2,
+  MessageSquareWarning,
   Paperclip,
   Radar,
   Send,
@@ -37,6 +38,8 @@ import {
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
+import { deliveryLabel, deliveryNeedsAttention, isPendingAssignment, isPendingDelivery, type Delivery } from '../../utils/deliveries';
+import { pendingRequirements } from '../../utils/taskFeedback';
 import { isTaskEscalated } from '../../utils/briefing';
 import {
   formatCompactDuration,
@@ -63,11 +66,12 @@ interface TaskCardProps {
   isSelected: boolean;
   isDragging?: boolean;
   handoffPending?: boolean;
+  delivery?: Delivery;
   hasDevPane: boolean;
   dispatchTargetName?: string;
   hasReviewPane: boolean;
   hasAdvisorPane?: boolean;
-  onClick: (taskId?: string) => void;
+  onClick: (taskId?: string, action?: 'feedback') => void;
   onDragStart?: (taskId: string) => void;
   onDragEnd?: () => void;
   onQuickDispatch?: (task: Task) => void;
@@ -493,6 +497,7 @@ export const TaskCard = memo(function TaskCard({
   isSelected,
   isDragging = false,
   handoffPending = false,
+  delivery,
   hasDevPane,
   dispatchTargetName,
   hasReviewPane,
@@ -525,7 +530,9 @@ export const TaskCard = memo(function TaskCard({
       (rt.role === 'advisor' || panes.find((p) => p.id === rt.paneId)?.role === 'advisor'),
   );
   const escalated = isTaskEscalated(task);
-  const isReady = task.status === 'ready';
+  const requirements = pendingRequirements(task);
+  const firstRequirement = requirements[0];
+  const isReady = task.status === 'ready' && !task.mergedSha && !firstRequirement;
   const isReview = task.status === 'review';
   const isDone = task.status === 'done' || task.archived;
   const trimmedConclusion = task.conclusion?.trim() || '';
@@ -667,10 +674,14 @@ export const TaskCard = memo(function TaskCard({
     }
   };
 
-  const showQuickDispatch = !externalPr && task.status === 'inbox' && Boolean(onQuickDispatch);
-  const showQuickReview = !externalPr && task.status === 'active' && Boolean(onQuickReview);
+  const deliveryPane = delivery && panes.find(p => p.id === delivery.toPaneId);
+  const deliveryStatus = delivery && paneRuntimes.find(p => p.paneId === delivery.toPaneId)?.status;
+  const awaitingDispatch = delivery && isPendingAssignment(delivery);
+  const showQuickDispatch = !awaitingDispatch && !externalPr && task.status === 'inbox' && Boolean(onQuickDispatch);
+  const showQuickReview = !awaitingDispatch && delivery?.kind !== 'assign' && !externalPr &&
+    task.status === 'active' && Boolean(onQuickReview);
   const showQuickAdvisor = !externalPr && isReview && escalated && hasAdvisorPane && Boolean(onQuickAdvisor);
-  const showQuickVerdict = !externalPr && isReview && !showQuickAdvisor && Boolean(onQuickVerdict);
+  const showQuickVerdict = !firstRequirement && !externalPr && isReview && !showQuickAdvisor && Boolean(onQuickVerdict);
   const showQuickMerge = !externalPr && isReady && Boolean(onOpenMergeGate);
 
   const showVerdictChip =
@@ -705,7 +716,7 @@ export const TaskCard = memo(function TaskCard({
     showQuickMerge && (mergePhase.kind === 'confirming' || mergePhase.kind === 'merging');
 
   const showJumpButton =
-    !isConfirmingInlineMerge &&
+    !isConfirmingInlineMerge && !delivery &&
     shouldShowTaskJumpButton({
       taskStatus: task.status,
       escalated,
@@ -720,6 +731,7 @@ export const TaskCard = memo(function TaskCard({
     });
 
   const showActionFooter =
+    Boolean(delivery) ||
     showQuickDispatch ||
     showQuickReview ||
     showQuickAdvisor ||
@@ -751,7 +763,7 @@ export const TaskCard = memo(function TaskCard({
   ) : null;
 
   const routineGhostCtaClass =
-    'inline-flex min-h-6 min-w-0 max-w-full -ml-1.5 cursor-pointer items-center gap-1.5 rounded-md border border-transparent bg-transparent px-1.5 text-left text-[0.71875rem] font-medium text-[var(--text-muted)] transition-[color,background-color,border-color] duration-150 group-hover:border-[var(--border-subtle)] group-hover:bg-[var(--bg-elevated)]/65 group-hover:text-[var(--text-primary)] group-focus-within:border-[var(--border-subtle)] group-focus-within:bg-[var(--bg-elevated)]/65 group-focus-within:text-[var(--text-primary)] hover:!border-[var(--border-default)] hover:!bg-[var(--bg-hover)]/85 hover:!text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:ml-0 pointer-coarse:min-h-9 pointer-coarse:border-[var(--border-subtle)] pointer-coarse:bg-[var(--bg-elevated)]/60 pointer-coarse:px-2.5 pointer-coarse:text-[var(--text-primary)] forced-colors:border-[ButtonText]';
+    'focus-ring inline-flex min-h-6 min-w-0 max-w-full -ml-1.5 cursor-pointer items-center gap-1.5 rounded-md border border-transparent bg-transparent px-1.5 text-left text-[0.71875rem] font-medium text-[var(--text-muted)] transition-[color,background-color,border-color] duration-150 group-hover:border-[var(--border-subtle)] group-hover:bg-[var(--bg-elevated)]/65 group-hover:text-[var(--text-primary)] group-focus-within:border-[var(--border-subtle)] group-focus-within:bg-[var(--bg-elevated)]/65 group-focus-within:text-[var(--text-primary)] hover:!border-[var(--border-default)] hover:!bg-[var(--bg-hover)]/85 hover:!text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:ml-0 pointer-coarse:min-h-9 pointer-coarse:border-[var(--border-subtle)] pointer-coarse:bg-[var(--bg-elevated)]/60 pointer-coarse:px-2.5 pointer-coarse:text-[var(--text-primary)] forced-colors:border-[ButtonText]';
 
   return (
     <div
@@ -771,7 +783,7 @@ export const TaskCard = memo(function TaskCard({
       } ${isDragging ? 'opacity-50 shadow-lg ring-1 ring-[var(--accent-border)]' : ''}`}
     >
       {/* Zone 1: Quiet Eyebrow */}
-      <div className="flex min-h-5 items-center justify-between gap-2">
+      <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {typeof task.seq === 'number' && (
             <span
@@ -815,7 +827,26 @@ export const TaskCard = memo(function TaskCard({
           </button>
         </h4>
 
-        {trimmedConclusion ? (
+        {firstRequirement ? (
+          <button
+            type="button"
+            data-testid={`task-requirements-${task.id}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onClick(task.id, 'feedback');
+            }}
+            className="focus-ring group/feedback block w-full cursor-pointer rounded-md border-l-2 border-amber-500/60 bg-amber-500/[0.065] px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-amber-500/12"
+          >
+            <span className="flex items-center gap-1 text-[0.6875rem] font-medium text-amber-800 dark:text-amber-300">
+              <MessageSquareWarning className="size-3 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{t('board.feedback.pendingCount', { count: requirements.length })}</span>
+              <ArrowRight className="ml-auto size-3 shrink-0 transition-transform motion-safe:group-hover/feedback:translate-x-0.5" aria-hidden="true" />
+            </span>
+            <span className="mt-1 line-clamp-2 leading-relaxed text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+              {firstRequirement.text}
+            </span>
+          </button>
+        ) : trimmedConclusion ? (
           <p
             data-testid="task-card-conclusion"
             className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[0.75rem] leading-[1.6] text-[var(--text-secondary)]"
@@ -993,6 +1024,23 @@ export const TaskCard = memo(function TaskCard({
 
           {showActionFooter && (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              {delivery && (
+                <button type="button" data-testid={`task-delivery-${task.id}`}
+                  title={delivery.deliveryError || undefined}
+                  onClick={event => {
+                    event.stopPropagation();
+                    if (deliveryPane && isPendingDelivery(delivery) && onJumpToPane) onJumpToPane(deliveryPane.id);
+                    else onClick(task.id);
+                  }}
+                  className={`focus-ring inline-flex min-h-6 min-w-0 max-w-full items-center gap-1 rounded-sm text-left text-[0.6875rem] font-medium hover:underline pointer-coarse:min-h-9 ${deliveryNeedsAttention(delivery, deliveryStatus)
+                    ? 'text-amber-800 dark:text-amber-300' : 'text-[var(--text-secondary)]'}`}>
+                  <Send className="size-3 shrink-0" aria-hidden="true" />
+                  <span className="[overflow-wrap:anywhere]">
+                    {deliveryPane?.name ?? delivery.toPaneId} · {deliveryLabel(delivery, deliveryStatus, locale)}
+                  </span>
+                  <ArrowUpRight className="size-3 shrink-0" aria-hidden="true" />
+                </button>
+              )}
               <div className="flex min-w-0 max-w-full grow items-center gap-1 empty:hidden">
                 {showQuickDispatch && (
                   <button
@@ -1057,7 +1105,7 @@ export const TaskCard = memo(function TaskCard({
                     className={
                       advisorWorking
                         ? routineGhostCtaClass
-                        : 'inline-flex h-6.5 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-rose-500/25 bg-rose-500/[0.08] px-2.5 text-left text-[0.71875rem] font-medium text-rose-700 transition-[background-color,border-color,color] hover:border-rose-500/40 hover:bg-rose-500/[0.14] dark:border-rose-400/25 dark:bg-rose-400/[0.09] dark:text-rose-300 dark:hover:bg-rose-400/[0.16] forced-colors:border-[ButtonText]'
+                        : 'focus-ring inline-flex h-6.5 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-rose-500/25 pointer-coarse:min-h-9 bg-rose-500/[0.08] px-2.5 text-left text-[0.71875rem] font-medium text-rose-700 transition-[background-color,border-color,color] hover:border-rose-500/40 hover:bg-rose-500/[0.14] dark:border-rose-400/25 dark:bg-rose-400/[0.09] dark:text-rose-300 dark:hover:bg-rose-400/[0.16] forced-colors:border-[ButtonText]'
                     }
                   >
                     <Compass
@@ -1098,7 +1146,7 @@ export const TaskCard = memo(function TaskCard({
                           e.stopPropagation();
                           void handleConfirmInlineMerge(mergePhase.preview);
                         }}
-                        className="inline-flex min-h-6.5 max-w-full cursor-pointer items-center gap-1 rounded-md bg-[var(--accent)] px-2 py-0.5 text-left text-[0.6875rem] font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:opacity-60 forced-colors:border forced-colors:border-[ButtonText]"
+                        className="focus-ring pointer-coarse:min-h-9 pointer-coarse:min-w-9 inline-flex min-h-6.5 max-w-full cursor-pointer items-center gap-1 rounded-md bg-[var(--accent)] px-2 py-0.5 text-left text-[0.6875rem] font-medium text-white shadow-[var(--shadow-accent-btn)] transition hover:brightness-110 disabled:opacity-60 forced-colors:border forced-colors:border-[ButtonText]"
                       >
                         {mergePhase.kind === 'merging' ? (
                           <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" aria-hidden="true" />
@@ -1123,7 +1171,7 @@ export const TaskCard = memo(function TaskCard({
                           e.stopPropagation();
                           setMergePhase({ kind: 'idle' });
                         }}
-                        className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="focus-ring pointer-coarse:min-h-9 pointer-coarse:min-w-9 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
                       </button>
@@ -1138,7 +1186,7 @@ export const TaskCard = memo(function TaskCard({
                         e.stopPropagation();
                         void handleStartInlineMerge();
                       }}
-                      className="inline-flex h-6.5 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 text-left text-[0.71875rem] font-medium text-emerald-700 transition-[background-color,border-color,color] hover:border-emerald-500/50 hover:bg-emerald-500/20 disabled:opacity-60 dark:border-emerald-400/30 dark:bg-emerald-400/12 dark:text-emerald-300 dark:hover:bg-emerald-400/20 forced-colors:border-[ButtonText]"
+                      className="focus-ring pointer-coarse:min-h-9 pointer-coarse:min-w-9 inline-flex h-6.5 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2.5 text-left text-[0.71875rem] font-medium text-emerald-700 transition-[background-color,border-color,color] hover:border-emerald-500/50 hover:bg-emerald-500/20 disabled:opacity-60 dark:border-emerald-400/30 dark:bg-emerald-400/12 dark:text-emerald-300 dark:hover:bg-emerald-400/20 forced-colors:border-[ButtonText]"
                     >
                       {mergePhase.kind === 'checking' ? (
                         <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
@@ -1167,7 +1215,7 @@ export const TaskCard = memo(function TaskCard({
                         e.stopPropagation();
                         onJumpToPane(targetPane.id);
                       }}
-                      className="inline-flex h-6 min-w-0 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-[0.65625rem] font-medium text-[var(--text-faint)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] group-hover:text-[var(--text-muted)]"
+                      className="focus-ring pointer-coarse:min-h-9 pointer-coarse:min-w-9 inline-flex h-6 min-w-0 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-[0.65625rem] font-medium text-[var(--text-faint)] transition-colors hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] group-hover:text-[var(--text-muted)]"
                     >
                       <span className="truncate">{jumpButtonLabel}</span>
                       <ArrowUpRight className="h-2.5 w-2.5 shrink-0 opacity-75" aria-hidden="true" />

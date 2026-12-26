@@ -51,6 +51,8 @@
 
 ## 核心能力
 
+- **离开后接手工作**。从任务看板或命令面板打开「自治战报」，先查看当前需要输入、核对要求或检查交接的事项，再看指定时段内的合并和巡检记录。点击事项可回到对应任务或终端。
+- **在原任务上跟进反馈**。在「概览」中追加必须满足的要求或普通建议。保存后可选择转交给顾问或开发成员。每条要求的结论和证据绑定到具体提交，候选提交更新后须重新核对。自适应评审还会展示顾问的裁决理由和适用提交。
 - **异构多 CLI 研发小队与自动搭配推荐**：在同一工作区按角色混搭不同编码 CLI 与模型，内置 **8 种适配器**（`claude`、`codex`、`gemini`、`opencode`、`agy`、`omp`、`pi` 及可配置 `shell`）与 **4 套团队模板**（`squad-3pane`、`squad-4pane-dual-review`、`squad-2pane`、`squad-solo`）；新建工作区时会自动探测本机已安装 CLI，为 Dev / Review / Advisor 推荐异构组合。
 - **常驻 PTY 窗格与并排伴读工作台**：由 Daemon 持有长生命周期 `node-pty` 会话，刷新或重启 UI 不丢上下文，并借助 `@xterm/headless` 快照按尺寸精准回放；在终端旁随时打开**变更**、**文件**（三端路径校验浏览）与**合并门禁**。内置 **11 套主题**（9 套深色：`everforest-dark`、`tokyo-night`、`catppuccin-mocha`、`nord`、`gruvbox-dark`、`graphite`、`moss`、`dark`、`obsidian`；2 套浅色：`light`、`everforest-light`），支持界面/终端字号独立调节与中英双语（`en` / `zh-CN`）对称切换。
 - **SHA 绑定本地 Merge Gate 与精简合并提交信息**：每个任务在独立 Git Worktree 中隔离开发；校验结果、评审结论与合并批准全部绑定到精确分支 HEAD SHA。Merge Gate 自动生成精简、单行、技术型的推荐合并提交信息（当任务标题过长、包含多行或偏口语化时给出非阻塞提示），并支持合并前直接内联编辑或一键重置，再执行仅本地的 `merge` / `squash` / `ff-only` 合并。
@@ -243,6 +245,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $daemon_toke
 ## 文档与社区
 
 - [架构说明与已验证工具链](docs/architecture-notes.md)
+- [产品走查、设计取舍与验收路径](docs/product-evolution.zh-CN.md)
 - [工作台体验走查与改进清单](docs/ux-walkthrough.md)
 - [声明式工作区蓝图（`examples/`）](examples/README.md)
 - [24hours Agent Skill 与 `24h` 命令行参考](skills/24hours/SKILL.md)
