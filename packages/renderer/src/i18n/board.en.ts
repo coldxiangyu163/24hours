@@ -356,6 +356,10 @@ export const BOARD_EN = {
   'order.audit.open': 'Inspect delivery audit',
   'order.audit.eventProof': 'Candidate {candidate} · integrated as {merged}',
 
+  'order.reviewCheckout': 'The checkout changed while editing. Recheck the new diff before assigning.',
+  'order.useHead': 'Continue at {sha}',
+  'order.checkout': 'Working commit',
+
   // BoardView toolbar & filters
   'board.search.placeholder': 'Find tasks or feedback…',
   'board.search.aria': 'Filter tasks',

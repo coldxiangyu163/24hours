@@ -47,7 +47,7 @@ export async function handleOrdersCommand(ctx: CliCommandContext) {
   const flags: Record<string, string[]> = {
     import: ['file'], show: [], start: ['attempt'], ack: ['attempt'],
     submit: ['attempt', 'sha', 'message', 'risk'], review: ['attempt', 'sha', 'message'],
-    retry: ['attempt', 'message', 'assign'], 'retry-review': ['attempt'],
+    retry: ['attempt', 'message', 'assign', 'sha'], 'retry-review': ['attempt'],
   };
   if (!action || !Object.hasOwn(flags, action) || Object.keys(options).some(k => !flags[action]!.includes(k)) ||
       rest.length !== (action === 'import' ? 1 : action === 'review' || action === 'retry-review' ? 3 : 2)) {
@@ -81,7 +81,9 @@ export async function handleOrdersCommand(ctx: CliCommandContext) {
         if (!validOrderText(message, 1000) || (developerPaneId !== undefined && !validOrderId(developerPaneId))) {
           throw new CliUsageError('Provide --message <reason> and optionally --assign <developer-pane-id>.');
         }
-        body = { attemptId, reason: message, developerPaneId };
+        const expectedHeadSha = value('sha');
+        if (expectedHeadSha !== undefined && !fullOrderSha(expectedHeadSha)) throw new CliUsageError('Supply --sha <currentHeadSha>.');
+        body = { attemptId, reason: message, developerPaneId, expectedHeadSha };
       } else if (action === 'review' || action === 'submit') {
         const headSha = value('sha');
         if (!validOrderText(message) || !fullOrderSha(headSha)) {

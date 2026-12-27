@@ -4871,6 +4871,8 @@ it('imports bounded orders, reports the separate milestones and never guesses an
     expect(calls.at(-1)?.body).toEqual({ attemptId, headSha, summary: 'Checked', decision: 'changes_requested' });
     await run('retry', externalId, '--attempt', attemptId, '--assign', 'dev2', '--message', 'Fix overflow');
     expect(calls.at(-1)?.body).toEqual({ attemptId, developerPaneId: 'dev2', reason: 'Fix overflow' });
+    await run('retry', externalId, '--attempt', attemptId, '--sha', headSha, '--message', 'Review the new head');
+    expect(calls.at(-1)?.body).toMatchObject({ expectedHeadSha: headSha });
     expect(help).toContain('24h orders retry-review');
     await run('retry-review', externalId, 'hof_previous', '--attempt', attemptId);
     expect(calls.at(-1)).toMatchObject({ path: '/api/workspaces/ws/orders/studio.7/retry-review',

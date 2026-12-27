@@ -58,7 +58,7 @@ export function buildHelpText(baseUrl: string): string {
     '  24h orders ack <business-id> --attempt <id>',
     '  24h orders submit <business-id> --attempt <id> --sha <full-sha> --message <summary> [--risk <gap>]...',
     '  24h orders review <business-id> <approved|changes_requested> --attempt <id> --sha <full-sha> --message <evidence>',
-    '  24h orders retry <business-id> --attempt <id> --message <reason> [--assign <dev-pane-id>]',
+    '  24h orders retry <business-id> --attempt <id> --message <reason> [--assign <dev-pane-id>] [--sha <current-head>]',
     '  24h orders retry-review <business-id> <undelivered-handoff-id> --attempt <id>',
     '      Only intake can start/retry. Assigned panes report their own work. Read the receipt after any interruption.',
     '  24h tasks [list | show <id|#N> | create <title> | update <id|#N> | move <id|#N> <status> | archive <id|#N> | conclude <id|#N> <summary...> | diff <id|#N> | verify <id|#N> | review <id|#N> <decision> <summary...> | merge-preview <id|#N> | merge <id|#N> --sha <sha> | pr-preview <id|#N> | pr <id|#N> --confirm-push]',

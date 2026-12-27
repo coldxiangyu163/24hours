@@ -429,7 +429,9 @@ export class WorkOrderService {
       if ((saved.submittedDecision ?? saved.decision) === data.decision && saved.summary === data.summary && saved.headSha === data.headSha) return;
       conflict('ORDER_ALREADY_REVIEWED', 'This reviewer has already reported for the attempt.');
     }
-    if (current.phase !== 'review' || !current.verification?.passed || task.verifiedSha !== data.headSha ||
+    // A verdict transaction can commit before a process exits and records the order phase.
+    const rejected = orderVotes(this.ctx.store, order, task).some(v => v.decision && v.decision !== 'approved');
+    if (rejected || current.phase !== 'review' || !current.verification?.passed || task.verifiedSha !== data.headSha ||
         current.verification.id !== task.lastVerifyResult?.id || task.assignedPaneId !== current.owner.paneId) {
       conflict('ORDER_REVIEW_CLOSED', 'This candidate is not awaiting review.');
     }
@@ -454,7 +456,8 @@ export class WorkOrderService {
   }
 
   private async retry(ws: WorkspaceConfig, order: OrderRecord, task: Task, data: Record<string, unknown>) {
-    if (!onlyKeys(data, ['attemptId', 'reason', 'developerPaneId']) || !validOrderText(data.reason, 1000) ||
+    if (!onlyKeys(data, ['attemptId', 'reason', 'developerPaneId', 'expectedHeadSha']) ||
+        (data.expectedHeadSha !== undefined && !fullOrderSha(data.expectedHeadSha)) || !validOrderText(data.reason, 1000) ||
         (data.developerPaneId !== undefined && !validOrderId(data.developerPaneId))) {
       return invalid('Give a reason and optionally select a developer pane.');
     }
@@ -465,9 +468,16 @@ export class WorkOrderService {
     if (!receipt.actions.includes('retry')) {
       conflict('ORDER_REPLAY_UNSAFE', 'Do not repeat an active, accepted or unconfirmed operation.');
     }
+    const moved = receipt.candidateSha && receipt.candidateSha !== receipt.currentHeadSha;
+    if ((moved || data.expectedHeadSha) && data.expectedHeadSha !== receipt.currentHeadSha) {
+      conflict('ORDER_HEAD_CHANGED', 'Supply the exact currentHeadSha to authorize a new attempt on a changed candidate.');
+    }
     await this.assertBase(ws, order.contract.baseSha);
     if (task.worktreePath && task.branchName) {
       await this.ctx.gitManager.assertCheckout(ws.repoPath, task.worktreePath, task.branchName);
+      if (receipt.currentHeadSha && await this.ctx.gitManager.getHeadSha(task.worktreePath) !== receipt.currentHeadSha) {
+        conflict('ORDER_HEAD_CHANGED', 'The checkout changed during reassignment.');
+      }
       if (await this.ctx.gitManager.hasWorkingTreeChanges(task.worktreePath)) {
         conflict('WORKTREE_DIRTY', 'Inspect the uncommitted edits before reassigning.');
       }
@@ -477,7 +487,8 @@ export class WorkOrderService {
     history.push({
       attemptId: current.id, attempt: history.length + 1, owner: current.owner.paneId,
       headSha: current.submission?.headSha, reason: data.reason.trim(),
-      outcome: current.reason ?? receipt.delivery.status, treeSha: current.treeSha,
+      outcome: current.reason ?? (receipt.status === 'rework' ? 'ORDER_CHANGES_REQUESTED' :
+        moved ? 'ORDER_HEAD_CHANGED' : receipt.delivery.status), treeSha: current.treeSha,
       ...(current.verification ? { verification: current.verification } : {}),
       reviewers: receipt.reviewers, synthesis: receipt.synthesis, measurements: current.measurements, appliedRules: current.appliedRules,
       completedAt: current.submission?.completedAt, summary: current.submission?.summary, risks: current.submission?.risks,

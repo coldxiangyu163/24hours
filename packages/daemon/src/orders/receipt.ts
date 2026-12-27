@@ -143,12 +143,13 @@ export async function readOrderReceipt(
   if (safe) {
     const reviewsSettled = reviewers.every(v => ['not_sent', 'failed', 'cancelled', 'delivered'].includes(v.delivery.status));
     const endedBeforeReceipt = !current.receivedAt && ['failed', 'cancelled'].includes(delivery.status);
-    const invalidated = current.phase === 'review' && reviewers.every(v => v.decision === 'approved') &&
-      (blockers.has('ORDER_HEAD_CHANGED') || blockers.has('UNRESOLVED_USER_REQUIREMENT'));
+    const declined = reviewers.some(v => v.decision && v.decision !== 'approved');
+    const invalidated = current.phase === 'review' && (declined || blockers.has('ORDER_HEAD_CHANGED') ||
+      reviewers.every(v => v.decision === 'approved') && blockers.has('UNRESOLVED_USER_REQUIREMENT'));
     if (reviewsSettled && record.history.length + 1 < record.maxAttempts && (endedBeforeReceipt || current.phase === 'rework' || invalidated)) {
       actions.push('retry');
     }
-    if (current.phase === 'review' && current.verification?.passed && currentHeadSha === candidate &&
+    if (!declined && current.phase === 'review' && current.verification?.passed && currentHeadSha === candidate &&
         !blockers.has('ORDER_OWNER_CHANGED') && !blockers.has('ORDER_CHECKS_REQUIRED')) {
       for (const v of reviewers) {
         if (!v.decision && v.delivery.id && ['failed', 'cancelled'].includes(v.delivery.status)) v.canRedeliver = true;

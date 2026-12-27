@@ -167,6 +167,7 @@ export interface OrderRetry {
   attemptId: string;
   reason: string;
   developerPaneId?: string;
+  expectedHeadSha?: string;
 }
 
 export function orderId(task: Pick<Task, 'metadata'>): string | undefined {

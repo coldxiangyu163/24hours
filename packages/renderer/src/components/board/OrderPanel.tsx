@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import { ArrowRight, Check, ChevronRight, Circle, CircleAlert, FileCode2, GitBranch, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
-import { canReceiveTaskPrompt, isRecord, type OrderMeasurement, type OrderReceipt, type PaneConfig, type Task } from '@24hours/shared';
+import { canReceiveTaskPrompt, fullOrderSha, isRecord, type OrderMeasurement, type OrderReceipt, type PaneConfig, type Task } from '@24hours/shared';
 import { EN_MESSAGES, useI18n, type TranslationKey } from '../../i18n';
 import { draftKey, readWindowDraft, useWindowDraft } from '../../store/windowDrafts';
 import { useAppStore } from '../../store/appStore';
@@ -62,20 +62,23 @@ function OrderActions({ state, receipt, panes, onChanges, onFeedback }: Pick<Pro
     const value = readWindowDraft(key);
     if (isRecord(value) && value.attemptId === attemptId && typeof value.reason === 'string' &&
         value.reason.length <= 1000 && typeof value.id === 'string' && typeof value.adapterId === 'string') {
-      return { reason: value.reason, id: value.id, adapterId: value.adapterId };
+      return { reason: value.reason, id: value.id, adapterId: value.adapterId,
+        head: fullOrderSha(value.head) ? value.head : undefined };
     }
   });
   const [form, setForm] = useState<'retry' | 'start' | { handoffId: string; name: string } | undefined>(saved ? 'retry' : undefined);
+  const [head, setHead] = useState(saved?.head ?? receipt.currentHeadSha);
+  const changed = form === 'retry' && head !== receipt.currentHeadSha;
   const [reason, setReason] = useState(saved?.reason ?? '');
   const [selected, setSelected] = useState<Pick<PaneConfig, 'id' | 'adapterId'> | undefined>(saved);
   const snapshot = useMemo(() => form === 'retry' && reason.trim() && !receipt.merged
-    ? { reason, attemptId, id: selected?.id ?? owner.paneId, adapterId: selected?.adapterId ?? owner.adapterId } : null,
-  [form, reason, attemptId, owner, selected, receipt.merged]);
+    ? { reason, attemptId, head, id: selected?.id ?? owner.paneId, adapterId: selected?.adapterId ?? owner.adapterId } : null,
+  [form, reason, attemptId, head, owner, selected, receipt.merged]);
   const draft = useWindowDraft(key, snapshot);
   const devs = panes.filter(p => p.role === 'dev' && canReceiveTaskPrompt(p));
   const current = devs.find(p => p.id === (selected?.id ?? owner.paneId) && p.adapterId === (selected?.adapterId ?? owner.adapterId));
   const missing = (receipt.synthesis ? [...receipt.reviewers, receipt.synthesis] : receipt.reviewers).filter(v => v.canRedeliver && v.delivery.id);
-  const disabled = state.loading || state.saving;
+  const disabled = state.loading || state.saving || changed;
   const maySend = typeof form === 'object' ? missing.some(v => v.delivery.id === form.handoffId) : form && actions.includes(form);
   if (form && maySend) return (
     <form data-testid="order-action-form" className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3"
@@ -83,9 +86,19 @@ function OrderActions({ state, receipt, panes, onChanges, onFeedback }: Pick<Pro
         event.preventDefault();
         if (disabled || (form === 'retry' && (!reason.trim() || !current))) return;
         void state.manage(typeof form === 'object' ? { action: 'retry-review', attemptId, handoffId: form.handoffId } :
-          form === 'retry' ? { action: form, attemptId, developerPaneId: current!.id, reason: reason.trim() } : { action: form, attemptId });
+          form === 'retry' ? { action: form, attemptId, developerPaneId: current!.id, reason: reason.trim(),
+            ...(head ? { expectedHeadSha: head } : {}) } : { action: form, attemptId });
       }}>
       {form === 'retry' ? <>
+        {head && <p className={caption}>{t('order.checkout')} · <code title={head}>{head.slice(0, 8)}</code></p>}
+        {changed && <div role="alert" className={amber}>
+          {t('order.reviewCheckout')}
+          <button type="button" onClick={onChanges} className={link}>{t('order.changes')}</button>
+          {receipt.currentHeadSha && <button type="button" data-testid="order-use-head" className={secondary}
+            onClick={() => setHead(receipt.currentHeadSha)}>
+            {t('order.useHead', { sha: receipt.currentHeadSha.slice(0, 8) })}
+          </button>}
+        </div>}
         <label className="block space-y-1">
           <span className={caption}>{t('order.choose')}</span>
           <select data-testid="order-owner" className={field} value={current?.id ?? ''} disabled={state.saving}
@@ -115,7 +128,7 @@ function OrderActions({ state, receipt, panes, onChanges, onFeedback }: Pick<Pro
   return (
     <div className={row}>
       {actions.map(action => <button key={action} type="button" data-testid={'order-' + action} className={primary}
-        disabled={disabled} onClick={() => setForm(action)}>
+        disabled={disabled} onClick={() => { setHead(receipt.currentHeadSha); setForm(action); }}>
         {action === 'retry' && <RotateCcw aria-hidden className="size-3.5" />}
         {t(action === 'retry' ? 'order.repair' : 'order.start')}
       </button>)}

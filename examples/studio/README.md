@@ -31,7 +31,7 @@ All endpoints are under `/api/workspaces/{workspaceId}/orders`. Use the same dae
 | Assigned developer | POST `/{externalId}/submit` | `attemptId`, full `headSha`, `summary`, `risks` array. The daemon reads the real checkout and runs the workspace checks. |
 | Each assigned reviewer | POST `/{externalId}/review` | `attemptId`, full `headSha`, `summary`, `decision` of `approved` or `changes_requested`. |
 | External intake | POST `/{externalId}/start` | `attemptId` for waiting work when offered in `actions`. |
-| External intake | POST `/{externalId}/retry` | `attemptId`, `reason`, optional `developerPaneId` for a new bounded attempt. |
+| External intake | POST `/{externalId}/retry` | `attemptId`, `reason`, optional `developerPaneId` for a new bounded attempt. When HEAD moved, also supply the inspected `expectedHeadSha` or CLI `--sha`. |
 | External intake | POST `/{externalId}/retry-review` | `attemptId`, `handoffId` of the one failed or withdrawn request marked `canRedeliver`. |
 
 The pane CLI supplies its own pane ID and hook credential. Never copy a developer credential into a reviewer session. See the [role instructions](../../skills/24hours/SKILL.md#external-work-orders).

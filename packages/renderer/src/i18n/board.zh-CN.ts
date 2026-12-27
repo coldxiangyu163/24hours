@@ -358,6 +358,10 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'order.audit.open': '查看委托审计',
   'order.audit.eventProof': '候选 {candidate} · 合并为 {merged}',
 
+  'order.reviewCheckout': '编辑期间工作树已变化，请核对新变更后再派发。',
+  'order.useHead': '按 {sha} 继续',
+  'order.checkout': '本轮起点',
+
   // BoardView toolbar & filters
   'board.search.placeholder': '搜索任务或反馈…',
   'board.search.aria': '筛选任务',

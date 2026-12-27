@@ -743,3 +743,49 @@ it('distinguishes an unconfirmed write, a repeated start across a window boundar
   expect(longer.entries).toHaveLength(80);
   expect(longer.truncated).toBe(true);
 });
+
+it('requires the inspected HEAD when superseding incomplete approvals and rejects every late vote', async () => {
+  const f = await setup(true);
+  const original = (await f.intake()).data;
+  const checkout = await f.receive(original);
+  const headSha = commit(checkout, 'fixed');
+  const { attemptId } = original;
+  const submitted = (await f.action('submit', { attemptId, headSha, risks: [], summary: 'First version' }, f.first)).data;
+  const [first, other] = submitted.reviewers;
+  f.deliver(first!.delivery.id);
+  const vote = { attemptId, headSha, summary: 'Looks good', decision: 'approved' };
+  await f.action('review', vote, first!.member.paneId);
+  const next = commit(checkout, 'fixed again');
+  expect((await f.show()).actions).toEqual([]);
+  f.deliver(other!.delivery.id);
+  expect((await f.show()).actions).toEqual(['retry']);
+  const repair = { attemptId, reason: 'Check the additional change' };
+  expect((await f.action('retry', repair)).data.error?.code).toBe('ORDER_HEAD_CHANGED');
+  const third = commit(checkout, 'fixed again and again');
+  expect((await f.action('retry', { ...repair, expectedHeadSha: next })).status).toBe(409);
+  const fresh = (await f.action('retry', { ...repair, expectedHeadSha: third })).data;
+  expect(fresh).toMatchObject({ attempt: 2, accepted: false, history: [{ outcome: 'ORDER_HEAD_CHANGED' }] });
+  expect((await f.action('review', vote, other!.member.paneId)).data.error?.code).toBe('ORDER_ATTEMPT_CHANGED');
+  expect(f.store.getTask(original.taskId)?.reviewedSha).toBeUndefined();
+  expect(f.store.countHandoffs(f.ws.id, { taskId: original.taskId })).toBe(4);
+});
+
+it('uses a durable rejection after interruption between verdict and order phase updates', async () => {
+  const f = await setup(true);
+  const first = (await f.intake()).data;
+  const checkout = await f.receive(first);
+  const headSha = commit(checkout, 'fixed');
+  const request = { attemptId: first.attemptId, headSha, summary: 'Submitted' };
+  const submitted = (await f.action('submit', { ...request, risks: [] }, f.first)).data;
+  for (const r of submitted.reviewers) f.deliver(r.delivery.id);
+  const [a, b] = f.order.reviewerPaneIds;
+  const before = f.store.getOrder(f.order.externalId)!;
+  await f.action('review', { ...request, summary: 'Reproducible layout issue', decision: 'changes_requested' }, a);
+  // Simulate a restart with the last persisted order state and the already committed verdict.
+  f.daemon.database.db.prepare('UPDATE work_orders SET revision = ?, record_json = ? WHERE external_id = ?')
+    .run(before.revision, JSON.stringify(before), f.order.externalId);
+  expect(await f.show()).toMatchObject({ accepted: false, status: 'rework', actions: ['retry'] });
+  expect((await f.action('review', { ...request, decision: 'approved' }, b)).data.error?.code).toBe('ORDER_REVIEW_CLOSED');
+  expect((await f.action('retry', { attemptId: first.attemptId, reason: 'Fix the layout' })).data)
+    .toMatchObject({ attempt: 2, history: [{ outcome: 'ORDER_CHANGES_REQUESTED' }] });
+});
