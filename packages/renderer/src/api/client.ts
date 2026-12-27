@@ -48,6 +48,7 @@ import {
   type MergeTaskResponse,
   type PaneBufferResponse,
   type PaneRuntimeResponse,
+  type PaneQueueResponse,
   type PatrolDryRunResponse,
   type PatrolResponse,
   type PatrolRunResponse,
@@ -563,6 +564,33 @@ export class DaemonApiClient {
   interruptPane(workspaceId: string, paneId: string): Promise<PaneRuntimeResponse> {
     return this.request<PaneRuntimeResponse>(API_ROUTES.paneInterrupt(workspaceId, paneId), {
       method: 'POST',
+    });
+  }
+
+  async paneQueue(workspaceId: string, paneId: string, signal: AbortSignal): Promise<PaneQueueResponse> {
+    const result = await this.request<PaneQueueResponse>(API_ROUTES.paneQueue(workspaceId, paneId), {
+      cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    });
+    if (result?.workspaceId !== workspaceId || result.paneId !== paneId || !Array.isArray(result.items)) {
+      throw new Error('Invalid pane queue response');
+    }
+    return result;
+  }
+
+  async getHandoff(workspaceId: string, handoffId: string, signal?: AbortSignal): Promise<SendPaneMessageResponse> {
+    const timeout = AbortSignal.timeout(5_000);
+    const result = await this.request<SendPaneMessageResponse>(API_ROUTES.handoff(workspaceId, handoffId), {
+      cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (result?.handoff?.workspaceId !== workspaceId || result.handoff.id !== handoffId) {
+      throw new Error('Unexpected handoff receipt');
+    }
+    return result;
+  }
+
+  withdrawHandoff(workspaceId: string, paneId: string, handoffId: string): Promise<SendPaneMessageResponse> {
+    return this.request(API_ROUTES.queuedHandoff(workspaceId, paneId, handoffId), {
+      method: 'DELETE', signal: AbortSignal.timeout(10_000),
     });
   }
 

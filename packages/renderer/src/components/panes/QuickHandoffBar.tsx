@@ -13,6 +13,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import { isPendingDelivery, isWithdrawn } from '@24hours/shared';
 import { TaskAttentionButton } from '../common/TaskAttentionButton';
 import { useI18n } from '../../i18n';
 import {
@@ -289,7 +290,7 @@ export function QuickHandoffBar({
                   const targetPane = panes.find((p) => p.id === h.toPaneId);
                   const targetName = targetPane?.name ?? getRoleLabel(h.toRole, locale);
                   const deliveryMeta = HANDOFF_DELIVERY_META[h.deliveryStatus];
-                  const errorText = h.deliveryError || h.error;
+                  const errorText = isWithdrawn(h) ? null : h.deliveryError || h.error;
                   const isErrorExpanded = expandedErrorIds.has(h.id);
                   const isItemExpanded = expandedItemIds.has(h.id);
                   const linkedTask = isItemExpanded && h.taskId
@@ -330,7 +331,7 @@ export function QuickHandoffBar({
                             <span
                               className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[0.625rem] ${deliveryMeta.className}`}
                             >
-                              {getHandoffDeliveryLabel(h.deliveryStatus, locale)}
+                              {isWithdrawn(h) ? t('queue.withdrawn') : getHandoffDeliveryLabel(h.deliveryStatus, locale)}
                             </span>
                           </div>
 
@@ -370,6 +371,13 @@ export function QuickHandoffBar({
 
                           {isItemExpanded && (linkedTask || targetPane) && (
                             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              {targetPane && isPendingDelivery(h) && (
+                                <button type="button" className="focus-ring min-h-6 rounded px-1.5 font-medium text-[var(--accent-fg)] hover:underline"
+                                  onClick={() => {
+                                    setTimelineExpanded(false);
+                                    useAppStore.getState().setPaneQueueTarget({ workspaceId: h.workspaceId, paneId: targetPane.id, handoffId: h.id });
+                                  }}>{t('queue.inspect')}</button>
+                              )}
                               {linkedTask && (
                                 <button
                                   type="button"

@@ -25,6 +25,7 @@ import {
   DEFAULT_REVIEW_MODE,
   getTaskExternalPr,
   isExternalPrTask,
+  isWithdrawn,
   resolveEffectiveReviewMode,
   type MergePreview,
   type PaneConfig,
@@ -1026,7 +1027,7 @@ export const TaskCard = memo(function TaskCard({
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               {delivery && (
                 <button type="button" data-testid={`task-delivery-${task.id}`}
-                  title={delivery.deliveryError || undefined}
+                  title={isWithdrawn(delivery) ? t('queue.withdrawn') : delivery.deliveryError || undefined}
                   onClick={event => {
                     event.stopPropagation();
                     if (deliveryPane && isPendingDelivery(delivery) && onJumpToPane) onJumpToPane(deliveryPane.id);

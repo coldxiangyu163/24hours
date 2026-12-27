@@ -36,6 +36,7 @@ import {
   type PanePromptCarrierStatus,
   type PaneRuntimeState,
   type PaneStatus,
+  type QueuedHandoff,
   type StatusSignalSource,
   type Task,
   type TerminalDisplayFacts,
@@ -1143,6 +1144,65 @@ export class PtyManager {
       session.stoppedQueue.length > 0 ||
       this.isAutomatedDeliveryInFlight(session)
     );
+  }
+
+  private pendingEntries(session: PaneSession) {
+    return [...session.stoppedQueue, ...session.pendingDeliveries, ...session.submitQueue];
+  }
+
+  private canWithdraw(session: PaneSession, pending: PendingDelivery): boolean {
+    // Alignment may already have sent a shell command. A degraded retry is
+    // part of a previous write, even if it happens to be waiting again.
+    return !pending.originalPending && !pending.isDegradedFallback && !pending.publishingUpdate &&
+      session.alignment?.pending !== pending && session.aligned !== pending &&
+      session.activeWrite?.pending !== pending && session.activeSubmitPending !== pending &&
+      session.deliveryVerification?.pending !== pending;
+  }
+
+  private syncPendingCount(session: PaneSession): void {
+    const count = session.pendingDeliveries.size + session.submitQueue.size + session.stoppedQueue.length;
+    if ((session.state.pendingHandoffCount ?? 0) === count) return;
+    session.state.pendingHandoffCount = count;
+    this.emitStatus(session);
+  }
+
+  listQueuedHandoffs(workspaceId: string, paneId: string): QueuedHandoff[] {
+    const session = this.sessions.get(paneId);
+    if (!session || session.workspaceId !== workspaceId) return [];
+    const waiting = new Map(this.pendingEntries(session).map(pending => [pending.handoffId, pending]));
+    if (!waiting.size) return [];
+    return this.store.queuedHandoffs(workspaceId, paneId).flatMap(item => {
+      const pending = waiting.get(item.id);
+      if (!pending) return [];
+      const text = pending.taskContext?.shellText ?? pending.text;
+      const preview = text.length > 320 ? text.slice(0, 320).replace(/[\uD800-\uDBFF]$/, '') + '…' : text;
+      return [{ ...item, preview, previewTruncated: text.length > 320, canWithdraw: this.canWithdraw(session, pending) }];
+    });
+  }
+
+  /** A single, not-yet-written message. Never interrupt or clean up terminal input. */
+  withdrawQueuedHandoff(workspaceId: string, paneId: string, handoffId: string) {
+    const session = this.sessions.get(paneId);
+    if (!session || session.workspaceId !== workspaceId) return;
+    const pending = this.pendingEntries(session).find(item => item.handoffId === handoffId);
+    if (!pending || !this.canWithdraw(session, pending)) return;
+    // No yield or callback between the guarded SQLite update and detachment.
+    // A failed write leaves the original queue and its timers intact.
+    const receipt = this.store.withdrawHandoff(workspaceId, paneId, handoffId);
+    if (!receipt) return;
+    this.clearPendingDeliveryTimers(pending);
+    session.pendingDeliveries.delete(pending);
+    session.submitQueue.delete(pending);
+    const index = session.stoppedQueue.indexOf(pending);
+    if (index !== -1) session.stoppedQueue.splice(index, 1);
+    if (!session.stoppedQueue.length && session.stoppedQueueFlushTimer) {
+      clearTimeout(session.stoppedQueueFlushTimer);
+      session.stoppedQueueFlushTimer = undefined;
+      session.stoppedQueueDue = undefined;
+    }
+    this.syncPendingCount(session);
+    this.drainPendingDeliveries(session);
+    return receipt;
   }
 
   /** Returns epoch ms when a live pane most recently entered `idle` or `done` status. */
@@ -5293,6 +5353,8 @@ export class PtyManager {
     } finally {
       pending.publishingUpdate = false;
       pending.deferredUpdates = undefined;
+      const session = this.sessions.get(pending.paneId);
+      if (session && session.workspaceId === pending.workspaceId) this.syncPendingCount(session);
     }
   }
 

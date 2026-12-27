@@ -380,8 +380,9 @@ export class DaemonStore {
       WHERE h.workspace_id = ? AND t.archived = 0 AND t.status <> 'done'
         ${opts.taskId ? 'AND h.task_id = ?' : ''}
         AND h.delivery_status IN ('failed', 'unconfirmed', 'cancelled'${pending})
-        AND NOT EXISTS (SELECT 1 FROM handoffs n WHERE n.task_id = h.task_id AND n.to_pane_id = h.to_pane_id
-          AND n.kind = h.kind AND (n.created_at, n.rowid) > (h.created_at, h.rowid))
+        AND (h.delivery_status IN ('queued', 'waiting_idle', 'waiting_draft_shield')
+          OR NOT EXISTS (SELECT 1 FROM handoffs n WHERE n.task_id = h.task_id AND n.to_pane_id = h.to_pane_id
+            AND n.kind = h.kind AND (n.created_at, n.rowid) > (h.created_at, h.rowid)))
       ORDER BY h.created_at DESC, h.rowid DESC`)
       .all(workspaceId, ...(opts.taskId ? [opts.taskId] : [])) as WorkspaceRecoveryResponse['deliveries'];
   }
@@ -920,6 +921,14 @@ export class DaemonStore {
 
   getHandoff(id: string): HandoffEvent | undefined {
     return tasksHandoffs.getHandoff(this.ctx, id);
+  }
+
+  queuedHandoffs(workspaceId: string, paneId: string) {
+    return tasksHandoffs.queuedHandoffs(this.ctx, workspaceId, paneId);
+  }
+
+  withdrawHandoff(workspaceId: string, paneId: string, id: string) {
+    return tasksHandoffs.withdrawHandoff(this.ctx, workspaceId, paneId, id);
   }
 
   updateHandoff(

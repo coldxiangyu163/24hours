@@ -14,22 +14,39 @@ export function pendingRequirements(task: Task): UserFeedbackEntry[] {
 
 export type Delivery = WorkspaceRecoveryResponse['deliveries'][number];
 
+/** Retain the existing cancelled receipt format for older clients. */
+export const HANDOFF_WITHDRAWN_REASON = 'Withdrawn by the user before delivery.';
+
+export function isWithdrawn(item: Pick<Delivery, 'deliveryStatus' | 'deliveryError'>) {
+  return item.deliveryStatus === 'cancelled' && item.deliveryError === HANDOFF_WITHDRAWN_REASON;
+}
+
+/** A withdrawn assignment still needs a dispatch decision. A withdrawn note is complete. */
+export function isOutstandingDelivery(item: Delivery) {
+  return item.deliveryStatus !== 'delivered' &&
+    (!isWithdrawn(item) || item.kind === 'assign' || item.kind === 'review_request');
+}
+
 // A later dispatch to the same recipient supersedes an older failure. For
 // updates of a single receipt the version wins, even when timestamps tie.
 export function latestDeliveries(live: readonly Delivery[], history: readonly Delivery[] = []) {
-  const latest = new Map<string, Delivery>();
+  const byId = new Map<string, Delivery>();
   for (const list of [live, history]) {
     for (const item of list) {
       if (!item.taskId) continue;
-      const key = [item.taskId, item.toPaneId, item.kind].join('/');
-      const previous = latest.get(key);
-      if (!previous || previous.createdAt < item.createdAt ||
-          (previous.id === item.id && (previous.deliveryVersion ?? 0) < (item.deliveryVersion ?? 0))) {
-        latest.set(key, item);
-      }
+      const prior = byId.get(item.id);
+      if (!prior || (prior.deliveryVersion ?? 0) < (item.deliveryVersion ?? 0)) byId.set(item.id, item);
     }
   }
-  return [...latest.values()];
+  const latest = new Map<string, Delivery>();
+  for (const item of byId.values()) {
+    const key = [item.taskId, item.toPaneId, item.kind].join('/');
+    const prior = latest.get(key);
+    if (!prior || prior.createdAt < item.createdAt) latest.set(key, item);
+  }
+  // A second note to the same recipient cannot supersede an actual queued write.
+  const visible = new Set(latest.values());
+  return [...byId.values()].filter(item => visible.has(item) || isPendingDelivery(item));
 }
 
 export function isPendingDelivery(item: Delivery) {
@@ -42,6 +59,7 @@ export function isPendingAssignment(item: Delivery) {
 }
 
 export function deliveryNeedsAttention(item: Delivery, status?: PaneRuntimeState['status']) {
+  if (!isOutstandingDelivery(item)) return false;
   return item.deliveryStatus === 'failed' || item.deliveryStatus === 'unconfirmed' ||
     item.deliveryStatus === 'cancelled' || (item.deliveryStatus === 'queued' && status === 'exited');
 }
@@ -94,7 +112,7 @@ export function computeMorningBriefingStats(
   const urgency = (item: Delivery) => item.deliveryStatus === 'unconfirmed' ? 3
     : !needsAction(item) ? 0 : item.deliveryStatus === 'queued' ? 1 : 2;
   for (const delivery of latestDeliveries(handoffs)) {
-    if (!delivery.taskId || delivery.deliveryStatus === 'delivered') continue;
+    if (!delivery.taskId || !isOutstandingDelivery(delivery)) continue;
     if (isPendingAssignment(delivery)) pendingAssignments.add(delivery.taskId);
     const previous = deliveryByTask.get(delivery.taskId);
     if (!previous || urgency(delivery) > urgency(previous)) {

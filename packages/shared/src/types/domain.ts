@@ -240,6 +240,8 @@ export interface PaneRuntimeState {
   activeTaskId?: string;
   /** Persisted per-pane CLI session/conversation ID (for isolated resume). */
   sessionId?: string;
+  /** Live messages still waiting to start. Independent of the history window. */
+  pendingHandoffCount?: number;
   restartCount: number;
   stalled: boolean;
   /**

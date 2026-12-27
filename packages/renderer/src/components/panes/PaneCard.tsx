@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Folder,
   GitBranch,
+  ListOrdered,
   Lock,
   Maximize2,
   Minimize2,
@@ -16,7 +17,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { adapterSupportsReadOnlyMode, type PaneConfig, type PaneRuntimeState, type PaneStatus } from '@24hours/shared';
+import { adapterSupportsReadOnlyMode, isPendingDelivery, type PaneConfig, type PaneRuntimeState, type PaneStatus } from '@24hours/shared';
 import { wsClient, type PtySize } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import {
@@ -188,10 +189,10 @@ export function PaneCard({
   const hasUnseenDone = useAppStore((s) =>
     selectWorkspaceUnseenCompletedPaneIds(s, resolvedWorkspaceId).includes(config.id),
   );
-  const queuedCount = useAppStore(s => runtime?.status === 'exited'
-    ? selectWorkspaceHandoffs(s, resolvedWorkspaceId).reduce((count, handoff) =>
-        count + Number(handoff.toPaneId === config.id && handoff.deliveryStatus === 'queued'), 0)
-    : 0);
+  const queuedCount = useAppStore(s => runtime?.pendingHandoffCount ??
+    selectWorkspaceHandoffs(s, resolvedWorkspaceId).reduce((count, handoff) =>
+      count + Number(handoff.toPaneId === config.id && isPendingDelivery(handoff)), 0));
+  const openQueue = () => useAppStore.getState().setPaneQueueTarget({ workspaceId: resolvedWorkspaceId, paneId: config.id });
   const deferredByDraftShield = useAppStore((s) =>
     selectWorkspaceHandoffs(s, resolvedWorkspaceId).some(
       (h) => h.toPaneId === config.id && h.deliveryStatus === 'waiting_draft_shield',
@@ -425,6 +426,15 @@ export function PaneCard({
           )}
         </div>
 
+        {queuedCount > 0 && (
+          <button type="button" id={`pane-queue-open-${config.id}`} data-testid={`pane-queue-open-${config.id}`}
+            className="focus-ring inline-flex min-h-6 shrink-0 items-center gap-1 rounded px-1 text-[0.6875rem] font-medium tabular-nums text-[var(--accent-fg)] hover:bg-[var(--accent-soft)]"
+            aria-haspopup="dialog" aria-label={t('queue.open', { name: config.name, count: queuedCount })}
+            title={t('queue.open', { name: config.name, count: queuedCount })}
+            onClick={event => { event.stopPropagation(); openQueue(); }}>
+            <ListOrdered className="size-3.5" aria-hidden />{queuedCount}
+          </button>
+        )}
         <span
           role="status"
           className={`shrink-0 whitespace-nowrap text-right text-[0.6875rem] font-medium @max-[14rem]:sr-only ${
@@ -857,7 +867,11 @@ export function PaneCard({
               </div>
               {queuedCount > 0 && (
                 <p data-testid={`pane-queued-${config.id}`} className="pane-empty-queued text-xs leading-relaxed text-[var(--text-secondary)]">
-                  {t('panes.card.queueNotice', { count: queuedCount })}
+                  {t('panes.card.queueNotice', { count: queuedCount })}{' '}
+                  <button type="button" className="focus-ring rounded-sm font-medium text-[var(--accent-fg)] hover:underline"
+                    aria-haspopup="dialog" onClick={event => { event.stopPropagation(); openQueue(); }}>
+                    {t('queue.inspect')}
+                  </button>
                 </p>
               )}
               <button

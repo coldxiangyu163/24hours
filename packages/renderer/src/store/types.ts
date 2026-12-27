@@ -195,6 +195,7 @@ export interface AppState {
   addMachineModalOpen: boolean;
   editingMachine: MachineProfile | null;
   alertsPopoverOpen: boolean;
+  paneQueueTarget: { workspaceId: string; paneId: string; handoffId?: string } | null;
   shortcutsModalOpen: boolean;
   shortcutOverrides: ShortcutOverrides;
   toasts: ToastItem[];
@@ -323,6 +324,7 @@ export interface AppState {
   openAddMachineModal: (machine?: MachineProfile | null) => void;
   closeAddMachineModal: () => void;
   setAlertsPopoverOpen: (open: boolean) => void;
+  setPaneQueueTarget: (target: AppState['paneQueueTarget']) => void;
   setShortcutsModalOpen: (open: boolean) => void;
   setShortcutBinding: (id: CustomizableShortcutId, binding: ShortcutBinding | null) => void;
   replaceShortcutBinding: (

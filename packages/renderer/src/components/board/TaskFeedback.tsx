@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type Ref } from 'react';
 import { CheckCircle2, ChevronDown, MessageSquarePlus, Send } from 'lucide-react';
 import {
+  isWithdrawn,
   getTaskUserFeedback,
   isExternalPrTask,
   type HandoffEvent,
@@ -236,7 +237,7 @@ function FeedbackDelivery({ editor, pendingNotes }: { editor: Editor; pendingNot
       {blocked && <p>{t('board.feedback.busy', { name: target.name, status: getPaneStatusLabel(pane.status, locale) })}</p>}
       {latest && !pendingNotes.some(note => note.id === latest.id) && <p role="status" data-testid="feedback-delivery">
         {workspace?.panes.find(p => p.id === latest.toPaneId)?.name ?? latest.toPaneId}
-        {' · '}{getHandoffDeliveryLabel(latest.deliveryStatus, locale)} · <FeedbackTime iso={latest.createdAt} />
+        {' · '}{isWithdrawn(latest) ? t('queue.withdrawn') : getHandoffDeliveryLabel(latest.deliveryStatus, locale)} · <FeedbackTime iso={latest.createdAt} />
         {latest.deliveryError && <span className="block text-rose-700 dark:text-rose-300">{latest.deliveryError}</span>}
       </p>}
     </div>

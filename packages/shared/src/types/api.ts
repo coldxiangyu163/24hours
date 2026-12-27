@@ -102,6 +102,10 @@ export const API_ROUTES = {
     `/api/workspaces/${encodeURIComponent(workspaceId)}/panes/${encodeURIComponent(paneId)}/stop`,
   paneRestart: (workspaceId: string, paneId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/panes/${encodeURIComponent(paneId)}/restart`,
+  paneQueue: (workspaceId: string, paneId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/panes/${encodeURIComponent(paneId)}/queue`,
+  queuedHandoff: (workspaceId: string, paneId: string, handoffId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/panes/${encodeURIComponent(paneId)}/queue/${encodeURIComponent(handoffId)}`,
   paneSend: (workspaceId: string, paneId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/panes/${encodeURIComponent(paneId)}/send`,
   paneBuffer: (workspaceId: string, paneId: string) =>
@@ -143,6 +147,8 @@ export const API_ROUTES = {
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/pr-preview`,
   taskExportPr: (workspaceId: string, taskId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/${encodeURIComponent(taskId)}/export-pr`,
+  handoff: (workspaceId: string, handoffId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/handoffs/${encodeURIComponent(handoffId)}`,
   handoffs: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/handoffs`,
   patrols: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/patrols`,
   patrol: (workspaceId: string, patrolId: string) =>
@@ -761,6 +767,19 @@ export interface SendPaneMessageRequest {
   attachments?: TaskAttachment[];
 }
 
+export interface QueuedHandoff extends Pick<HandoffEvent, 'id' | 'createdAt' | 'kind' | 'taskId' | 'fromRole'> {
+  deliveryStatus: 'queued' | 'waiting_draft_shield' | 'waiting_idle';
+  preview: string;
+  previewTruncated?: boolean;
+  canWithdraw: boolean;
+}
+
+export interface PaneQueueResponse {
+  workspaceId: string;
+  paneId: string;
+  items: QueuedHandoff[];
+}
+
 export interface SendPaneMessageResponse {
   handoff: HandoffEvent;
 }
@@ -1054,7 +1073,7 @@ export type WorkspaceAttentionItem =
   | (Pick<Task, 'title' | 'seq' | 'updatedAt'> & { taskId: string } & (
       | { kind: 'merge_recovery' | 'merge_ready' | 'escalated' }
       | { kind: 'requirement'; reason: 'open' | 'outdated' | 'unchecked' }
-      | { kind: 'delivery'; status: HandoffEvent['deliveryStatus']; recipient: string }
+      | { kind: 'delivery'; status: HandoffEvent['deliveryStatus']; recipient: string; withdrawn?: boolean }
     ));
 
 /** On-demand, daemon-wide summary. No task bodies, terminal logs or raw delivery errors. */

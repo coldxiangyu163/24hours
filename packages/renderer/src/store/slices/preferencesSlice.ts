@@ -106,6 +106,8 @@ export type PreferencesSlice = Pick<
   | 'addMachineModalOpen'
   | 'editingMachine'
   | 'alertsPopoverOpen'
+  | 'paneQueueTarget'
+  | 'setPaneQueueTarget'
   | 'shortcutsModalOpen'
   | 'shortcutOverrides'
   | 'toasts'
@@ -207,6 +209,8 @@ export function createPreferencesSlice(
     addMachineModalOpen: false,
     editingMachine: null,
     alertsPopoverOpen: false,
+    paneQueueTarget: null,
+    setPaneQueueTarget: paneQueueTarget => set({ paneQueueTarget }),
     shortcutsModalOpen: false,
     shortcutOverrides: loadShortcutOverrides(),
     toasts: [],

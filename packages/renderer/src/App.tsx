@@ -55,6 +55,7 @@ const SettingsView = lazy(() =>
   import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView })),
 );
 const BoardView = lazy(() => import('./components/board/BoardView').then(m => ({ default: m.BoardView })));
+const PaneQueueDialog = lazy(() => import('./components/panes/PaneQueueDialog'));
 const WorkspaceInbox = lazy(() => import('./components/layout/WorkspaceInbox'));
 const MorningDigestModal = lazy(() => import('./components/patrols/MorningDigestModal').then(m => ({ default: m.MorningDigestModal })));
 const PatrolsView = lazy(() => import('./components/patrols/PatrolsView').then(m => ({ default: m.PatrolsView })));
@@ -228,7 +229,14 @@ export function App() {
   const hasTaskWorkspace = activeWorkspace !== null && activeWorkspace.id === activeWorkspaceId;
   const taskDialogVisible = newTaskModalOpen && hasTaskWorkspace;
   const digestOpen = Boolean(hasTaskWorkspace && digestWorkspaceId === activeWorkspaceId);
-  const workspaceInert = taskDialogVisible || commandPaletteOpen || digestOpen || inboxOpen;
+  const queueTarget = useAppStore(s => s.paneQueueTarget);
+  const setPaneQueueTarget = useAppStore(s => s.setPaneQueueTarget);
+  const queuePane = hasTaskWorkspace && queueTarget?.workspaceId === activeWorkspace.id
+    ? activeWorkspace.panes.find(p => p.id === queueTarget.paneId) : undefined;
+  useEffect(() => {
+    if (queueTarget && !queuePane) setPaneQueueTarget(null);
+  }, [queueTarget, queuePane, setPaneQueueTarget]);
+  const workspaceInert = taskDialogVisible || commandPaletteOpen || digestOpen || inboxOpen || Boolean(queuePane);
   const machine = useAppStore(s => s.activeMachineId);
   const daemonUrl = useAppStore(s => s.daemonUrl);
   useEffect(() => {
@@ -740,6 +748,12 @@ export function App() {
           onOpenInbox={openInbox}
         />
       </div>
+      {queuePane && queueTarget && (
+        <Suspense fallback={<p role="status" className="m-auto p-3 text-xs">{t('common.loading')}</p>}>
+          <PaneQueueDialog key={queuePane.id} pane={queuePane} handoffId={queueTarget.handoffId}
+            onClose={() => setPaneQueueTarget(null)} />
+        </Suspense>
+      )}
       {inboxOpen && (
         <Suspense fallback={<p role="status" className="m-auto p-3 text-xs">{t('common.loading')}</p>}>
           <WorkspaceInbox onClose={closeNavigationDialog} />

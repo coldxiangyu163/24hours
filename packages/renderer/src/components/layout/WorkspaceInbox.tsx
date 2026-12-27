@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   CheckCircle2, ChevronRight, CircleAlert, GitMerge, Inbox, MessageSquareText, RefreshCw,
   Search, Send, ShieldAlert, Terminal, X,
 } from 'lucide-react';
-import type { WorkspaceAttentionItem, WorkspacesAttentionResponse } from '@24hours/shared';
+import type { WorkspaceAttentionItem, WsServerEvent } from '@24hours/shared';
 import { apiClient } from '../../api/client';
-import { wsClient } from '../../api/ws';
+import { useLiveReport } from '../common/useLiveReport';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { formatRelativeTime, getHandoffDeliveryLabel, getPaneStatusLabel } from '../../utils/format';
@@ -21,78 +21,23 @@ const icons = {
   delivery: Send, merge_ready: GitMerge, escalated: ShieldAlert,
 };
 
-// No background poll or full snapshots. Coalesce bursts, including changes
-// during a slow read, without continually aborting and starving the first read.
-function useInbox() {
-  const [report, setReport] = useState<WorkspacesAttentionResponse>();
-  const [busy, setBusy] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const reload = useRef<() => void>(() => {});
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    let loading = false;
-    let queued = false;
-    let timer: number | undefined;
-    function schedule() {
-      if (loading) queued = true;
-      else timer ??= window.setTimeout(read, 600);
-    }
-    async function read() {
-      if (signal.aborted || loading) return;
-      window.clearTimeout(timer);
-      timer = undefined;
-      loading = true;
-      setBusy(true);
-      try {
-        const data = await apiClient.workspacesAttention(signal);
-        if (signal.aborted) return;
-        setReport(data);
-        setFailed(false);
-      } catch {
-        if (signal.aborted) return;
-        setReport(undefined);
-        setFailed(true);
-      } finally {
-        loading = false;
-        if (!signal.aborted) {
-          setBusy(false);
-          if (queued) schedule();
-          queued = false;
-        }
-      }
-    }
-    reload.current = read;
-    const states = new Map<string, string>();
-    const offEvent = wsClient.onEvent(event => {
-      if (event.type === 'pty:status') {
-        if (states.get(event.paneId) === event.state.status) return;
-        states.set(event.paneId, event.state.status);
-      } else if (event.type !== 'board:updated' && event.type !== 'handoff:created' && event.type !== 'workspace:updated') return;
-      schedule();
-    });
-    let connected = wsClient.getStatus() === 'connected';
-    const offStatus = wsClient.onStatus(status => {
-      if (!connected && status === 'connected') schedule();
-      connected = status === 'connected';
-    });
-    window.addEventListener('focus', schedule);
-    void read();
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-      window.removeEventListener('focus', schedule);
-      offEvent();
-      offStatus();
-    };
-  }, []);
-  return { report, busy, failed, refresh: () => reload.current() };
-}
+const loadInbox = (signal: AbortSignal) => apiClient.workspacesAttention(signal);
 
 export default function WorkspaceInbox({ onClose }: { onClose: () => void }) {
   const { t, locale } = useI18n();
   const navigate = useAppStore(s => s.handleNotificationTarget);
-  const { report, busy, failed, refresh } = useInbox();
+  const relevant = useMemo(() => {
+    const states = new Map<string, string>();
+    return (event: WsServerEvent) => {
+      if (event.type !== 'pty:status') {
+        return event.type === 'board:updated' || event.type === 'handoff:created' || event.type === 'workspace:updated';
+      }
+      if (states.get(event.paneId) === event.state.status) return false;
+      states.set(event.paneId, event.state.status);
+      return true;
+    };
+  }, []);
+  const { report, busy, failed, refresh } = useLiveReport(loadInbox, relevant);
   const search = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLUListElement>(null);
   const [query, setQuery] = useState('');
@@ -132,7 +77,7 @@ export default function WorkspaceInbox({ onClose }: { onClose: () => void }) {
         case 'merge_ready': return t('fmt.taskStatus.ready');
         case 'requirement': return t(`inbox.${item.reason}`);
         case 'escalated': return t('inbox.escalated');
-        case 'delivery': return item.recipient + ' · ' + (item.status === 'queued' ? t('board.delivery.awaitingStart')
+        case 'delivery': return item.recipient + ' · ' + (item.withdrawn ? t('queue.withdrawn') : item.status === 'queued' ? t('board.delivery.awaitingStart')
           : item.status === 'unconfirmed' ? t('inbox.uncertain') : getHandoffDeliveryLabel(item.status, locale));
       }
     }

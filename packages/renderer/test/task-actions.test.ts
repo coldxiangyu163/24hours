@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Alert, MergePreview, PaneRuntimeState, Task, TaskDetailResponse, TaskDiffResponse, TransferTaskResponse, WorkspaceConfig } from '@24hours/shared';
+import { HANDOFF_WITHDRAWN_REASON } from '@24hours/shared';
 import { App } from '../src/App';
 import { ApiClientError, apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
@@ -833,6 +834,50 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(byId('alert-item-other').dataset.acknowledged).toBe('false');
     expect(byId('alerts-count').textContent).toBe('1');
   });
+
+  it('keeps a queued review on Escape, withdraws only the selected receipt, then lets the user retry one reviewer', async () => {
+    const workspace = makeWorkspace(source.id, true);
+    const [one, two] = ['One', 'Two'].map(name => ({
+      ...workspace.panes[0]!, id: name, name, role: 'review' as const,
+    }));
+    const task = makeTask('review-pair', source.id, 'review');
+    const queued = {
+      id: 'old', taskId: task.id, workspaceId: source.id, toPaneId: one.id, toRole: one.role,
+      kind: 'review_request', message: 'Check the new diff', deliveryStatus: 'queued', deliveryVersion: 1,
+      respectDraftShield: true, escalatedToAdvisor: false, createdAt: timestamp,
+    } as const;
+    const withdrawn = { ...queued, deliveryStatus: 'cancelled' as const, deliveryVersion: 2, deliveryError: HANDOFF_WITHDRAWN_REASON };
+    vi.spyOn(apiClient, 'paneQueue').mockResolvedValueOnce({
+      workspaceId: source.id, paneId: one.id, items: [{ ...queued, preview: queued.message, canWithdraw: true }],
+    }).mockResolvedValue({ workspaceId: source.id, paneId: one.id, items: [] });
+    const withdraw = vi.spyOn(apiClient, 'withdrawHandoff').mockResolvedValue({ handoff: withdrawn });
+    const send = vi.fn<typeof initialState.handoffTask>().mockResolvedValue(true);
+    await act(() => useAppStore.setState({
+      activeWorkspace: { ...workspace, panes: [one, two] }, tasks: [task], handoffTask: send,
+      handoffs: [queued, { ...queued, id: 'two', toPaneId: two.id, deliveryStatus: 'delivered' }], wsStatus: 'connected',
+    }));
+    await click(card(task));
+    await click('recovery-queue-old');
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(byId('queue-item-old').textContent).toContain(queued.message);
+    await click('queue-withdraw-old');
+    expect(document.activeElement?.textContent).toContain('Keep queued');
+    await press(document.activeElement!, 'Escape');
+    expect(query('queue-withdraw-confirm')).toBeNull();
+    expect(withdraw).not.toHaveBeenCalled();
+    await click('queue-withdraw-old');
+    await click('queue-withdraw-confirm');
+    expect(withdraw).toHaveBeenCalledWith(source.id, one.id, queued.id);
+    expect(send).not.toHaveBeenCalled();
+    expect(byId('pane-queue').textContent).toContain('Message withdrawn before delivery');
+    await press(byId('pane-queue'), 'Escape');
+    expect(query('pane-queue')).toBeNull();
+    expect(byId('task-detail-drawer').textContent).toContain('Withdrawn');
+    await click('retry-review-old');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[1]).toMatchObject({ toPaneId: one.id, kind: 'review_request' });
+  });
+
 
   it.each(['inbox', 'patrol', 'review'] as const)('holds the %s handoff across repeated card clicks, board remounts and drawer entry until every recipient settles', async (entry) => {
     const workspace = makeWorkspace(source.id, true);

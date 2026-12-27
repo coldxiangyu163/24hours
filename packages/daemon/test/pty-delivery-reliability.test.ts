@@ -259,6 +259,9 @@ describe('Interactive shell dispatch', () => {
         taskContext: { worktreePath, align: true, shellText: 'payload' }, onUpdate: u => statuses.push(u.deliveryStatus),
       });
       const marker = f.session.alignment!.marker;
+      const persist = vi.spyOn(f.store, 'withdrawHandoff');
+      expect(f.ptyManager.withdrawQueuedHandoff(f.workspace.id, f.pane.id, 'align')).toBeUndefined();
+      expect(persist).not.toHaveBeenCalled();
       if (confirmed) f.emitOutput(marker);
       f.ptyManager.writeInput(f.pane.id, 'cd /tmp\r');
       f.emitOutput(marker);
@@ -473,6 +476,81 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
       vi.advanceTimersByTime(4000);
       expect(fx.writes).toEqual(sent);
       expect(fx.session.deliveryVerification).toBeUndefined();
+    } finally { fx.close(); }
+  });
+
+  it.each(['linux', 'darwin', 'win32'] as const)('withdraws just one stopped, idle or draft-protected delivery before any write on %s', platform => {
+    vi.useFakeTimers();
+    const fx = createMockPtyFixture({ platform, deliveryVerifyMs: 0 });
+    const { workspace, pane, ptyManager, session, store } = fx;
+    const queue = (text: string) => {
+      const receipt = store.createHandoff({ workspaceId: workspace.id, toPaneId: pane.id, toRole: pane.role,
+        kind: 'human_note', message: text, deliveryStatus: 'queued' });
+      ptyManager.sendAutomatedMessage({
+        workspaceId: workspace.id, paneId: pane.id, handoffId: receipt.id, text, submit: false,
+        onUpdate: update => { store.updateHandoff(receipt.id, update); },
+        queueIfStopped: true, waitForIdle: true, idleTimeoutMs: 1_000,
+      });
+      return receipt.id;
+    };
+    const withdraw = (id: string) => ptyManager.withdrawQueuedHandoff(workspace.id, pane.id, id);
+    try {
+      const proc = session.ptyProcess;
+      session.ptyProcess = undefined;
+      const keep = queue('first');
+      const stopped = queue('second');
+      const last = queue('third');
+      expect(ptyManager.getPaneState(pane).pendingHandoffCount).toBe(3);
+      expect(withdraw(stopped)?.deliveryStatus).toBe('cancelled');
+      expect(ptyManager.listQueuedHandoffs(workspace.id, pane.id).map(item => item.id)).toEqual([keep, last]);
+      expect(ptyManager.getPaneState(pane).pendingHandoffCount).toBe(2);
+      session.ptyProcess = proc;
+      ptyManager.reportStatus(workspace.id, pane.id, 'working', 'hook');
+      ptyManager['flushStoppedQueue'](session);
+      expect(store.getHandoff(keep)?.deliveryStatus).toBe('waiting_idle');
+      expect(withdraw(keep)?.deliveryStatus).toBe('cancelled');
+      expect(store.getHandoff(last)?.deliveryStatus).toBe('waiting_idle');
+      ptyManager.reportStatus(workspace.id, pane.id, 'idle', 'hook');
+      expect(fx.writes).toEqual(['third']);
+      expect(withdraw(last)).toBeUndefined();
+      session.state.lastHumanInputAt = new Date().toISOString();
+      const draft = queue('fourth');
+      expect(store.getHandoff(draft)?.deliveryStatus).toBe('waiting_draft_shield');
+      fx.db.db.exec(`CREATE TEMP TRIGGER fail_cancel BEFORE UPDATE ON handoffs
+        WHEN NEW.delivery_status='cancelled' BEGIN SELECT RAISE(ABORT, 'injected write failure'); END`);
+      expect(() => withdraw(draft)).toThrow('injected write failure');
+      expect(ptyManager.listQueuedHandoffs(workspace.id, pane.id)).toMatchObject([{ id: draft, canWithdraw: true }]);
+      fx.db.db.exec('DROP TRIGGER fail_cancel');
+      expect(withdraw(draft)?.deliveryStatus).toBe('cancelled');
+      vi.advanceTimersByTime(4000);
+      expect(fx.writes).toEqual(['third']);
+      expect(ptyManager.getPaneState(pane).pendingHandoffCount).toBe(0);
+      for (const id of [stopped, keep, draft]) expect(store.getHandoff(id)?.deliveryStatus).toBe('cancelled');
+    } finally { fx.close(); }
+  });
+
+  it('does not interrupt a paste, submit timer, or verification when withdrawing', () => {
+    vi.useFakeTimers();
+    const fx = createMockPtyFixture({ adapterId: 'omp', deliveryVerifyMs: 500, automatedWriteChunkBytes: 256,
+      automatedWriteChunkDelayMs: 10, inlineAutomatedMaxBytes: 0 });
+    const { workspace, pane, ptyManager, store } = fx;
+    try {
+      const text = 'large\n' + 'x'.repeat(1500);
+      const receipt = store.createHandoff({ workspaceId: workspace.id, toPaneId: pane.id, toRole: pane.role,
+        kind: 'human_note', message: text, deliveryStatus: 'queued' });
+      ptyManager.sendAutomatedMessage({ workspaceId: workspace.id, paneId: pane.id, handoffId: receipt.id,
+        text, respectDraftShield: false, onUpdate: () => {} });
+      const attempt = () => expect(ptyManager.withdrawQueuedHandoff(workspace.id, pane.id, receipt.id)).toBeUndefined();
+      expect(fx.session.activeWrite).toBeDefined();
+      attempt();
+      vi.advanceTimersByTime(70);
+      expect(fx.session.submitTimer).toBeDefined();
+      attempt();
+      vi.advanceTimersToNextTimer();
+      expect(fx.session.deliveryVerification).toBeDefined();
+      attempt();
+      expect(fx.writes.join('')).toContain(text);
+      expect(fx.writes).not.toContain('\x03');
     } finally { fx.close(); }
   });
 

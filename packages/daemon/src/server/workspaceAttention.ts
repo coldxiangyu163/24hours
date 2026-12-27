@@ -1,6 +1,7 @@
 import {
   computeMorningBriefingStats,
   pendingRequirements,
+  isWithdrawn,
   type Task,
   type WorkspaceAttentionItem,
   type WorkspaceConfig,
@@ -40,7 +41,8 @@ async function summarizeWorkspace(ctx: DaemonRouteContext, workspace: WorkspaceC
   for (const task of stats.deliveryTasks) {
     const receipt = stats.deliveryByTask.get(task.id)!;
     items.push({ ...summary(task), kind: 'delivery', updatedAt: receipt.createdAt,
-      status: receipt.deliveryStatus, recipient: panes.find(p => p.paneId === receipt.toPaneId)?.name ?? receipt.toPaneId });
+      status: receipt.deliveryStatus, ...(isWithdrawn(receipt) ? { withdrawn: true } : {}),
+      recipient: panes.find(p => p.paneId === receipt.toPaneId)?.name ?? receipt.toPaneId });
   }
   for (const task of stats.readyTasks) {
     items.push({ ...summary(task), kind: 'merge_ready' });

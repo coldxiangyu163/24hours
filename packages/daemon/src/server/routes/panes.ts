@@ -2,6 +2,7 @@ import {
   PANE_BUFFER_READ_MODES,
   isPaneBufferReadMode,
   isPaneStatus,
+  isWithdrawn,
   validateCreatePaneRequest,
   validateSendPaneMessageRequest,
   validateUpdatePaneRequest,
@@ -116,6 +117,31 @@ export async function handleWorkspacePanesRoutes(
     const pane = ctx.store.getPaneInWorkspace(workspaceId, paneId);
     if (!pane) {
       sendError(res, 404, 'PANE_NOT_FOUND', `Pane ${paneId} not found.`, undefined, corsHeaders);
+      return true;
+    }
+
+    if (parts[5] === 'queue' && parts.length === 6 && method === 'GET') {
+      res.setHeader('Cache-Control', 'no-store');
+      sendJson(res, 200, { workspaceId, paneId, items: ctx.ptyManager.listQueuedHandoffs(workspaceId, paneId) }, corsHeaders);
+      return true;
+    }
+    if (parts[5] === 'queue' && parts.length === 7 && method === 'DELETE') {
+      const previous = ctx.store.getHandoff(parts[6]!);
+      if (!previous || previous.workspaceId !== workspaceId || previous.toPaneId !== paneId) {
+        sendError(res, 404, 'HANDOFF_NOT_FOUND', 'No such handoff for this pane.', undefined, corsHeaders);
+        return true;
+      }
+      if (isWithdrawn(previous)) {
+        sendJson(res, 200, { handoff: previous }, corsHeaders);
+        return true;
+      }
+      const handoff = ctx.ptyManager.withdrawQueuedHandoff(workspaceId, paneId, previous.id);
+      if (!handoff) {
+        sendError(res, 409, 'HANDOFF_NO_LONGER_QUEUED', 'Delivery may have started. Check the terminal before resending.', undefined, corsHeaders);
+        return true;
+      }
+      ctx.wsHub.broadcastHandoff(workspaceId, handoff);
+      sendJson(res, 200, { handoff }, corsHeaders);
       return true;
     }
 
@@ -333,6 +359,16 @@ export async function handleWorkspacePanesRoutes(
   }
 
   // --- HANDOFFS ---
+  if (section === 'handoffs' && parts.length === 5 && method === 'GET') {
+    res.setHeader('Cache-Control', 'no-store');
+    const handoff = ctx.store.getHandoff(parts[4]!);
+    if (!handoff || handoff.workspaceId !== workspaceId) {
+      sendError(res, 404, 'HANDOFF_NOT_FOUND', 'Handoff not found in this workspace.', undefined, corsHeaders);
+    } else {
+      sendJson(res, 200, { handoff }, corsHeaders);
+    }
+    return true;
+  }
   if (section === 'handoffs' && parts.length === 4 && method === 'GET') {
     const rawTaskId = url.searchParams.get('taskId') ?? undefined;
     const taskId = rawTaskId

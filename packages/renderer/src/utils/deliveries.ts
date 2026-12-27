@@ -1,5 +1,7 @@
 import {
   isPendingDelivery,
+  isOutstandingDelivery,
+  isWithdrawn,
   latestDeliveries,
   type Delivery,
   type PaneConfig,
@@ -11,10 +13,11 @@ import { translate } from '../i18n/translate';
 import type { Locale } from '../i18n/types';
 
 export function unresolvedDeliveries(live: readonly Delivery[], history: readonly Delivery[]) {
-  return latestDeliveries(live, history).filter(item => !isPendingDelivery(item) && item.deliveryStatus !== 'delivered');
+  return latestDeliveries(live, history).filter(item => !isPendingDelivery(item) && isOutstandingDelivery(item));
 }
 
 export function deliveryLabel(item: Delivery, status: PaneRuntimeState['status'] | undefined, locale: Locale) {
+  if (isWithdrawn(item)) return translate(locale, 'queue.withdrawn');
   return item.deliveryStatus === 'queued' && status === 'exited'
     ? translate(locale, 'board.delivery.awaitingStart')
     : getHandoffDeliveryLabel(item.deliveryStatus, locale);

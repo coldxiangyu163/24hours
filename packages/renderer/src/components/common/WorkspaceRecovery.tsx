@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { WorkspaceRecoveryResponse } from '@24hours/shared';
+import { isPendingDelivery, isWithdrawn, type WorkspaceRecoveryResponse } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { formatDurationMs, formatRelativeTime, getHandoffKindLabel, getPaneStatusLabel } from '../../utils/format';
 import { deliveryLabel, unresolvedDeliveries } from '../../utils/deliveries';
 
-export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTask }: WorkspaceRecoveryResponse & {
-  workspaceId: string; onPane?: (id: string) => void; onTask: (id: string) => void;
+export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTask, onRetryReview }: WorkspaceRecoveryResponse & {
+  workspaceId: string;
+  onPane?: (id: string) => void;
+  onTask: (id: string) => void;
+  onRetryReview?: (paneId: string) => void;
 }) {
   const { t, locale } = useI18n();
   const panes = useAppStore(s => s.activeWorkspace?.id === workspaceId ? s.activeWorkspace.panes : undefined);
@@ -35,9 +38,20 @@ export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTas
               {' · '}{pane?.name ?? h.toPaneId}{' · '}{getHandoffKindLabel(h.kind, locale)}
               <span className="ml-2 text-[0.6875rem] text-[var(--text-muted)]">{formatRelativeTime(h.createdAt, locale)}</span>
             </div>
+            {isPendingDelivery(h) && pane && (
+              <button type="button" className={action} id={`recovery-queue-${h.id}`} data-testid={`recovery-queue-${h.id}`}
+                onClick={() => useAppStore.getState().setPaneQueueTarget({ workspaceId, paneId: pane.id, handoffId: h.id })}>
+                {t('queue.inspect')}
+              </button>
+            )}
+            {onRetryReview && pane?.role === 'review' && h.kind === 'review_request' && isWithdrawn(h) &&
+              !deliveries.some(other => other.toPaneId === pane.id && isPendingDelivery(other)) && (
+              <button type="button" className={action} data-testid={`retry-review-${h.id}`}
+                onClick={() => onRetryReview(pane.id)}>{t('queue.retryReview', { name: pane.name })}</button>
+            )}
             {onPane ? pane && <button type="button" className={action} onClick={() => onPane(pane.id)}>{t('recovery.openPane')}</button>
               : h.taskId && <button type="button" className={action} onClick={() => onTask(h.taskId!)}>{t('recovery.openTask')}</button>}
-            {h.deliveryError && (
+            {h.deliveryError && !isWithdrawn(h) && (
               <p className="w-full text-[0.6875rem] text-[var(--text-secondary)]" title={h.deliveryError}>
                 {idleTimeout ? t('board.delivery.timedOut') : h.deliveryError}
               </p>

@@ -1,4 +1,5 @@
 import {
+  HANDOFF_WITHDRAWN_REASON,
   isSafeHttpUrl,
   isTaskStatus,
   type Alert,
@@ -6,6 +7,7 @@ import {
   type HandoffDeliveryStatus,
   type HandoffEvent,
   type HandoffKind,
+  type QueuedHandoff,
   type Task,
   type TaskAttachment,
   type TaskEvent,
@@ -760,6 +762,29 @@ export function createHandoff(ctx: StoreContext, input: CreateHandoffRecordInput
 
 export function getHandoff(ctx: StoreContext, id: string): HandoffEvent | undefined {
   const row = ctx.stmt('SELECT * FROM handoffs WHERE id = ?').get(id) as Row | undefined;
+  return row ? mapHandoff(row) : undefined;
+}
+
+export function queuedHandoffs(ctx: StoreContext, workspaceId: string, paneId: string) {
+  const rows = ctx.stmt(`SELECT id, task_id AS taskId, from_role AS fromRole, kind,
+      created_at AS createdAt, delivery_status AS deliveryStatus FROM handoffs
+    WHERE workspace_id = ? AND to_pane_id = ? AND write_pending = 0
+      AND delivery_status IN ('queued', 'waiting_draft_shield', 'waiting_idle')
+    ORDER BY created_at, rowid`).all(workspaceId, paneId);
+  return rows.map(row => ({
+    id: String(row.id), taskId: asOptionalString(row.taskId),
+    fromRole: asOptionalString(row.fromRole) as QueuedHandoff['fromRole'],
+    createdAt: String(row.createdAt), kind: row.kind as HandoffKind,
+    deliveryStatus: row.deliveryStatus as QueuedHandoff['deliveryStatus'],
+  }));
+}
+
+export function withdrawHandoff(ctx: StoreContext, workspaceId: string, paneId: string, id: string) {
+  const row = ctx.stmt(`UPDATE handoffs SET delivery_version = delivery_version + 1,
+      delivery_status = 'cancelled', error = ?, delivery_error = ?
+    WHERE workspace_id = ? AND to_pane_id = ? AND id = ? AND write_pending = 0 AND delivered_at IS NULL
+      AND delivery_status IN ('queued', 'waiting_draft_shield', 'waiting_idle') RETURNING *`)
+    .get(HANDOFF_WITHDRAWN_REASON, HANDOFF_WITHDRAWN_REASON, workspaceId, paneId, id);
   return row ? mapHandoff(row) : undefined;
 }
 

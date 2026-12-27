@@ -37,6 +37,8 @@ import {
   getTaskExternalPr,
   isSafeHttpUrl,
   resolveEffectiveReviewMode,
+  isOutstandingDelivery,
+  isWithdrawn,
   shouldEscalateReview,
   type HandoffEvent,
   type PaneRole,
@@ -624,6 +626,15 @@ export function TaskDetailDrawer({
     return () => { activityRequest.current += 1; };
   }, [loadDetail, task.updatedAt]);
 
+  // An update for a very old receipt can fall outside the paginated
+  // workspace history. Reconcile the task after inspecting its queue.
+  const queueOpen = useAppStore(s => s.paneQueueTarget !== null);
+  const wasInspecting = useRef(false);
+  useEffect(() => {
+    if (!queueOpen && wasInspecting.current) void loadDetail();
+    wasInspecting.current = queueOpen;
+  }, [queueOpen, loadDetail]);
+
   const feedback = useTaskFeedback(task, task.currentHeadSha ?? mergeSummary?.headSha, loadDetail);
 
   useEffect(() => {
@@ -727,7 +738,7 @@ export function TaskDetailDrawer({
       byId.set(h.id, historical ? newerHandoff(historical, h) : h);
     }
     const receipts = latestDeliveries(liveHandoffs.filter(h => h.taskId === task.id), [...taskHandoffs, ...olderReceipts]);
-    const unresolved = receipts.filter(h => h.deliveryStatus !== 'delivered');
+    const unresolved = receipts.filter(isOutstandingDelivery);
     const pendingNotes = unresolved.filter(h => h.kind === 'human_note' && isPendingDelivery(h));
     const timeline = [
       ...events.map((ev) => ({
@@ -750,7 +761,8 @@ export function TaskDetailDrawer({
         escalated: h.escalatedToAdvisor,
         positive: h.kind === 'review_approved',
         deliveryStatus: h.deliveryStatus,
-        deliveryError: h.deliveryError || h.error || undefined,
+        deliveryError: isWithdrawn(h) ? undefined : h.deliveryError || h.error || undefined,
+        withdrawn: isWithdrawn(h),
       })),
   ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     return { timeline, unresolved, pendingNotes };
@@ -886,7 +898,7 @@ export function TaskDetailDrawer({
   // A failed delivery is not evidence that development started. Offer the
   // current assignment again only for its actual Dev, never for an uncertain receipt.
   const retryAssignment = task.status === 'active' && devPane?.id === task.assignedPaneId &&
-    unresolved.some(h => h.kind === 'assign' && h.toPaneId === devPane?.id && h.deliveryStatus === 'failed');
+    unresolved.some(h => h.kind === 'assign' && h.toPaneId === devPane?.id && (h.deliveryStatus === 'failed' || isWithdrawn(h)));
   const escalationPending = unresolved.some(h => h.kind === 'advisor_escalation' && isPendingDelivery(h));
 
   const handleDispatchDev = async () => {
@@ -1508,7 +1520,14 @@ export function TaskDetailDrawer({
 
         {(!task.archived && task.status !== 'done' || pendingMerge && !task.mergedSha) && (
           <RecoveryActions workspaceId={task.workspaceId} merges={pendingMerge && !task.mergedSha ? [pendingMerge] : []}
-            deliveries={unresolved} onPane={openTerminal} onTask={() => setActiveTab('changes')} />
+            deliveries={unresolved} onPane={openTerminal} onTask={() => setActiveTab('changes')}
+            onRetryReview={task.status === 'review' && !externalPr && !escalated && !dispatching &&
+              !feedback.pending.length && !shouldEscalateReview(task.reviewRound, task.maxReviewRounds)
+              ? id => {
+                  const reviewer = reviewPanes.find(p => p.id === id);
+                  if (reviewer) void dispatchTaskReview(task, activeWorkspace, devPane, [reviewer], handoffTask);
+                }
+              : undefined} />
         )}
 
         {drawerTabs.map(
@@ -2388,7 +2407,7 @@ export function TaskDetailDrawer({
                             <span
                               className={`rounded px-1.5 py-0.5 text-[0.625rem] font-medium ${HANDOFF_DELIVERY_META[item.deliveryStatus].className}`}
                             >
-                              {getHandoffDeliveryLabel(item.deliveryStatus, locale)}
+                              {'withdrawn' in item && item.withdrawn ? t('queue.withdrawn') : getHandoffDeliveryLabel(item.deliveryStatus, locale)}
                             </span>
                           )}
                         </div>

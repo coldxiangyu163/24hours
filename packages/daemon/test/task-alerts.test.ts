@@ -708,6 +708,53 @@ it('returns and broadcasts the live Git head on a priority-only patch', async ()
   }));
 });
 
+it('inspects the live queue outside the recent history window, scopes withdrawal and preserves receipts', async () => {
+  const { daemon, workspace, target, dev, reviewA, task, ws } = await fixture('single');
+  const item = task('active');
+  const send = async (text: string) => daemon.orchestrator.sendToPane(workspace.id, dev.id, {
+    kind: 'human_note', text, queueIfStopped: true, taskId: item.id,
+  });
+  const first = await send('First private note');
+  const last = await send('Last note');
+  for (let i = 0; i < 105; i++) daemon.store.createHandoff({
+    workspaceId: workspace.id, taskId: item.id, kind: 'human_note', toPaneId: reviewA.id, toRole: 'review',
+    deliveryStatus: 'delivered', message: 'Other receipt',
+  });
+  const queue = () => fetch(daemon.url + API_ROUTES.paneQueue(workspace.id, dev.id)).then(res => res.json());
+  const withdraw = (id: string, paneId = dev.id, wsId = workspace.id) =>
+    fetch(daemon.url + API_ROUTES.queuedHandoff(wsId, paneId, id), { method: 'DELETE' });
+  expect(await queue()).toMatchObject({ workspaceId: workspace.id, paneId: dev.id, items: [
+    { id: first.id, preview: 'First private note', canWithdraw: true },
+    { id: last.id, preview: 'Last note', canWithdraw: true },
+  ] });
+  expect((await withdraw(first.id, reviewA.id)).status).toBe(404);
+  expect((await withdraw(first.id, dev.id, target.id)).status).toBe(404);
+  expect(daemon.store.getHandoff(first.id)?.deliveryStatus).toBe('queued');
+  const result = await withdraw(first.id);
+  expect(result.status).toBe(200);
+  const body = await result.json() as { handoff: HandoffEvent };
+  expect(body.handoff.deliveryStatus).toBe('cancelled');
+  const recorded = await fetch(daemon.url + API_ROUTES.handoff(workspace.id, first.id));
+  expect(recorded.headers.get('Cache-Control')).toBe('no-store');
+  expect(await recorded.json()).toEqual(body);
+  expect((await fetch(daemon.url + API_ROUTES.handoff(target.id, first.id))).status).toBe(404);
+  expect(await (await withdraw(first.id)).json()).toEqual(body);
+  expect(await queue()).toMatchObject({ items: [{ id: last.id }] });
+  await ws.flush();
+  const updates = ws.events.filter(e => e.type === 'handoff:created' && e.handoff.id === first.id && e.handoff.deliveryStatus === 'cancelled');
+  expect(updates).toHaveLength(1);
+  expect(daemon.store.getTask(item.id)?.status).toBe('active');
+  const uncertain = daemon.store.createHandoff({ workspaceId: workspace.id, kind: 'human_note', toPaneId: dev.id,
+    toRole: dev.role, deliveryStatus: 'unconfirmed', message: 'Already attempted' });
+  expect((await withdraw(uncertain.id)).status).toBe(409);
+  expect(daemon.store.getHandoff(uncertain.id)?.deliveryStatus).toBe('unconfirmed');
+  expect((await withdraw(last.id)).status).toBe(200);
+  expect(await queue()).toMatchObject({ items: [] });
+  const report = await (await fetch(daemon.url + API_ROUTES.WORKSPACES_ATTENTION)).json() as WorkspacesAttentionResponse;
+  expect(report.workspaces.find(w => w.id === workspace.id)?.items).toEqual([]);
+});
+
+
 it('finds outstanding receipts beyond both recent history windows without transferring private content', async () => {
   const { daemon, workspace, target, dev, reviewA, reviewB, task } = await fixture('single');
   const { store } = daemon;
