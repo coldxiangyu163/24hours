@@ -1795,6 +1795,12 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(highCard.querySelector('[data-testid="task-priority-high"]')).toBeTruthy();
     expect(byId(`task-jump-pane-${distinctHighInbox.id}`).textContent).toBe('Dev');
 
+    expect(shouldShowTaskJumpButton({
+      taskStatus: 'inbox', targetPane: advisorWorkspace.panes[1]!, jumpButtonLabel: 'Dev', hasJumpHandler: true,
+      liveRuntimes: [], showQuickDispatch: true, dispatchTargetName: 'Dev', dispatchTargetId: 'different-pane',
+      showQuickAdvisor: false,
+    })).toBe(true);
+
     // 4. Conclusion aligns flush left without legacy border-l-2 pl-2 indentation, urgent priority visible
     const urgentCard = byId(`task-card-${urgentConcludedActive.id}`);
     const conclusionEl = urgentCard.querySelector('[data-testid="task-card-conclusion"]')!;

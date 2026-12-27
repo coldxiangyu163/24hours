@@ -23,10 +23,11 @@ export function dispatchTaskReview(
   task: Task, workspace: WorkspaceConfig, dev: PaneConfig | undefined,
   reviewers: PaneConfig[], send: AppState['handoffTask'],
 ): Promise<void> {
+  const developer = workspace.panes.find(p => p.id === task.assignedPaneId && p.role === 'dev') ?? dev;
   const limit = task.maxReviewRounds || workspace.maxReviewRounds || 2;
   const targets = shouldEscalateReview(task.reviewRound, limit) ? reviewers.slice(0, 1) : reviewers;
   const message = `Please review task "${task.title}" (round ${task.reviewRound + 1}/${limit}). Focus on real bugs, regressions, and test coverage.`;
   return runTaskHandoff(task, () => Promise.allSettled(targets.map((pane) => send(task.id, {
-    fromPaneId: dev?.id, toPaneId: pane.id, kind: 'review_request', message, ...dispatchPolicy(pane),
+    fromPaneId: developer?.id, toPaneId: pane.id, kind: 'review_request', message, ...dispatchPolicy(pane),
   }))));
 }

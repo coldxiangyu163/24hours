@@ -3,6 +3,7 @@ import { CheckCircle2, ChevronDown, MessageSquarePlus, Send } from 'lucide-react
 import {
   getTaskUserFeedback,
   isExternalPrTask,
+  isWithdrawn,
   type HandoffEvent,
   type Task,
   type UserFeedbackEntry,
@@ -14,6 +15,7 @@ import { useAppStore } from '../../store/appStore';
 import { isDisplayedWorkspace, mergeTaskUpdate, syncState } from '../../store/syncRuntime';
 import { formatExactTimestamp, formatRelativeTime, getPaneStatusLabel, shortSha } from '../../utils/format';
 import { CopyButton } from '../common/CopyButton';
+import { matchesRecipient, type Recipient } from './DispatchRecipient';
 import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import { deliveryLabel, dispatchPolicy, isPendingDelivery, type Delivery } from '../../utils/deliveries';
 import { feedbackState } from '../../utils/taskFeedback';
@@ -46,7 +48,7 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
   const session = useRef(0);
   const closed = task.archived || task.status === 'done' || Boolean(task.mergedSha);
   const [receipt, setReceipt] = useState<HandoffEvent | null>(null);
-  const [choice, setChoice] = useState<string>();
+  const [choice, setChoice] = useState<Recipient>();
   const dirty = Boolean(text.trim()) || [...drafts.values()].some(hasText);
 
   function reset() {
@@ -180,8 +182,8 @@ function FeedbackDelivery({ editor, pendingNotes }: { editor: Editor; pendingNot
   // Free-form feedback is for agent CLIs. Never submit it to a plain shell.
   const targets = workspace?.panes.filter(p => (p.role === 'dev' || p.role === 'advisor') && p.adapterId !== 'shell') ?? [];
   const { choice, setChoice } = editor;
-  const target = choice ? targets.find(p => p.id === choice) :
-    targets.find(p => p.role === 'advisor') ?? targets[0];
+  const target = choice ? targets.find(p => matchesRecipient(p, choice)) :
+    targets.find(p => p.id === task.assignedPaneId) ?? targets.find(p => p.role === 'advisor') ?? targets[0];
   const pane = useAppStore(s => s.panes.find(p => p.paneId === target?.id));
   const latest = useAppStore(s => receipt && s.handoffs.find(h => h.id === receipt.id)) ?? receipt;
   const waiting = pendingNotes.some(note => note.toPaneId === target?.id) ||
@@ -205,7 +207,7 @@ function FeedbackDelivery({ editor, pendingNotes }: { editor: Editor; pendingNot
   const send = () => {
     const current = useAppStore.getState();
     if (current.activeWorkspace?.id !== task.workspaceId || current.activeWorkspaceId !== task.workspaceId ||
-        !current.activeWorkspace.panes.some(p => p.id === target.id && p.adapterId === target.adapterId && p.role === target.role) ||
+        !current.activeWorkspace.panes.some(p => matchesRecipient(p, target)) ||
         !current.tasks.some(item => item.id === task.id && !item.archived && item.status !== 'done' && !item.mergedSha)) return;
     // The daemon attaches saved entries and worktree context to the note.
     // Keep unsaved text local and leave review rounds unchanged.
@@ -223,8 +225,12 @@ function FeedbackDelivery({ editor, pendingNotes }: { editor: Editor; pendingNot
         <label className="inline-flex min-w-0 max-w-full items-center gap-2">
           <span className="shrink-0">{t('board.feedback.forward')}</span>
           <select className="focus-ring min-h-7 min-w-0 truncate rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs pointer-coarse:min-h-10"
-            value={target.id} onChange={event => setChoice(event.target.value)} data-testid="feedback-recipient" disabled={sending}>
-            {targets.map(pane => <option key={pane.id} value={pane.id}>{pane.name}</option>)}
+            value={target.id} onChange={event => setChoice(targets.find(p => p.id === event.target.value))} data-testid="feedback-recipient" disabled={sending}>
+            {targets.map(pane => (
+              <option key={pane.id} value={pane.id}>
+                {pane.name}{targets.some(other => other !== pane && other.name === pane.name) && ' · ' + pane.id.slice(-6)}
+              </option>
+            ))}
           </select>
         </label>
         <button type="button" className={`${link} px-1`} data-testid="feedback-forward" onClick={send}
@@ -237,7 +243,7 @@ function FeedbackDelivery({ editor, pendingNotes }: { editor: Editor; pendingNot
       {latest && !pendingNotes.some(note => note.id === latest.id) && <p role="status" data-testid="feedback-delivery">
         {workspace?.panes.find(p => p.id === latest.toPaneId)?.name ?? latest.toPaneId}
         {' · '}{deliveryLabel(latest, undefined, locale)} · <FeedbackTime iso={latest.createdAt} />
-        {latest.deliveryError && <span className="block text-rose-700 dark:text-rose-300">{latest.deliveryError}</span>}
+        {latest.deliveryError && !isWithdrawn(latest) && <span className="block text-rose-700 dark:text-rose-300">{latest.deliveryError}</span>}
       </p>}
     </div>
   );

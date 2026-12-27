@@ -850,6 +850,9 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
   const advisorPane = activeWorkspace.panes.find((p) => p.role === 'advisor');
   // Unified intake entrypoint: prefer Advisor when configured; fall back to Dev otherwise.
   const intakePane = advisorPane ?? devPane;
+  // Keep Advisor intake separate from the developer linked to an inbox card.
+  const intakeFor = (task: Task) => activeWorkspace.panes.find(pane =>
+    pane.id === task.assignedPaneId && pane.role === intakePane?.role) ?? intakePane;
   const ownsBoardSession = () =>
     boardSession.active && useAppStore.getState().activeWorkspaceId === boardSession.workspaceId;
 
@@ -965,15 +968,16 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
   };
 
   const handleQuickDispatch = (task: Task) => {
-    if (!intakePane || !readDisplayedTask(task)) return;
-    const isAdvisor = intakePane.role === 'advisor';
+    const recipient = intakeFor(task);
+    if (!recipient || !readDisplayedTask(task)) return;
+    const isAdvisor = recipient.role === 'advisor';
     void runTaskHandoff(task, () => handoffTask(task.id, {
-      toPaneId: intakePane.id,
+      toPaneId: recipient.id,
       kind: 'assign',
       message: isAdvisor
         ? `New incoming task "${task.title}": ${task.description || 'Inspect the board and codebase, triage/split if needed, and assign Dev via `24h handoff dev ... --kind assign`.'}`
         : `Work on task "${task.title}": ${task.description || 'Follow repo AGENTS.md conventions and hand off to Review when ready.'}`,
-      ...dispatchPolicy(intakePane),
+      ...dispatchPolicy(recipient),
     }));
   };
 
@@ -1868,7 +1872,8 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
                         handoffPending={pendingTaskHandoffs.has(task.id) || boardAttention.pendingAssignments.has(task.id)}
                         delivery={boardAttention.deliveryByTask.get(task.id)}
                         hasDevPane={Boolean(intakePane)}
-                        dispatchTargetName={intakePane?.name}
+                        dispatchTargetName={intakeFor(task)?.name}
+                        dispatchTargetId={intakeFor(task)?.id}
                         hasReviewPane={Boolean(reviewPane)}
                         hasAdvisorPane={Boolean(advisorPane)}
                         onClick={stableCardClick}
@@ -1924,6 +1929,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
                         {patrolExpanded && (
                           <div className="space-y-1.5">
                             {patrolInboxTasks.map((pt) => {
+                            const recipient = intakeFor(pt);
                             const receipt = boardAttention.deliveryByTask.get(pt.id);
                             const pending = pendingTaskHandoffs.has(pt.id) || boardAttention.pendingAssignments.has(pt.id) || Boolean(receipt && isPendingDelivery(receipt));
                             return (
@@ -1952,7 +1958,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
                                   <button
                                     type="button"
                                     data-testid={`task-quick-dispatch-${pt.id}`}
-                                    disabled={!intakePane || pending}
+                                    disabled={!recipient || pending}
                                     aria-busy={pending}
                                     onClick={() => handleQuickDispatch(pt)}
                                     className="focus-ring inline-flex min-h-5 max-w-full items-center gap-1 pointer-coarse:min-h-9 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 py-0.5 text-left text-[0.625rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
@@ -1961,7 +1967,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
                                     <span className="[overflow-wrap:anywhere]">
                                       {pending
                                         ? t('board.card.handoffPending')
-                                        : intakePane ? t('board.card.dispatchTo', { name: intakePane.name }) : t('board.card.dispatch')}
+                                        : recipient ? t('board.card.dispatchTo', { name: recipient.name }) : t('board.card.dispatch')}
                                     </span>
                                   </button>
                                   <button

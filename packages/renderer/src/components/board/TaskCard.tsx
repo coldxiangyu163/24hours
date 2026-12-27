@@ -70,6 +70,7 @@ interface TaskCardProps {
   delivery?: Delivery;
   hasDevPane: boolean;
   dispatchTargetName?: string;
+  dispatchTargetId?: string;
   hasReviewPane: boolean;
   hasAdvisorPane?: boolean;
   onClick: (taskId?: string, action?: 'feedback') => void;
@@ -226,6 +227,7 @@ export function shouldShowTaskJumpButton(opts: {
   liveRuntimes: readonly PaneRuntimeState[];
   showQuickDispatch: boolean;
   dispatchTargetName?: string;
+  dispatchTargetId?: string;
   showQuickAdvisor: boolean;
 }): boolean {
   const {
@@ -238,6 +240,7 @@ export function shouldShowTaskJumpButton(opts: {
     liveRuntimes,
     showQuickDispatch,
     dispatchTargetName,
+    dispatchTargetId,
     showQuickAdvisor,
   } = opts;
   if (!targetPane || !jumpButtonLabel || !hasJumpHandler) return false;
@@ -248,7 +251,9 @@ export function shouldShowTaskJumpButton(opts: {
   if ((taskStatus === 'review' || escalated) && assignedPane?.role === 'dev') {
     return false;
   }
-  if (showQuickDispatch && dispatchTargetName && targetPane.name === dispatchTargetName) {
+  if (showQuickDispatch && (dispatchTargetId
+    ? targetPane.id === dispatchTargetId
+    : dispatchTargetName && targetPane.name === dispatchTargetName)) {
     return false;
   }
   if (showQuickAdvisor && targetPane.role === 'advisor') {
@@ -501,6 +506,7 @@ export const TaskCard = memo(function TaskCard({
   delivery,
   hasDevPane,
   dispatchTargetName,
+  dispatchTargetId,
   hasReviewPane,
   hasAdvisorPane = false,
   onClick,
@@ -728,6 +734,7 @@ export const TaskCard = memo(function TaskCard({
       liveRuntimes,
       showQuickDispatch,
       dispatchTargetName,
+      dispatchTargetId,
       showQuickAdvisor,
     });
 

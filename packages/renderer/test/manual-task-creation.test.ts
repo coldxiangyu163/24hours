@@ -1237,6 +1237,38 @@ describe('Attachment upload concurrency guards (Task #87 R2)', () => {
     expect(useAppStore.getState().selectedTaskId).toBeNull();
   });
 
+  it('uses the current owner for saved feedback and quick review, and preserves a deliberate change of recipient', async () => {
+    const team = makeWorkspace('owners', ['dev', 'dev', 'review', 'advisor']);
+    const [first, second, reviewer, advisor] = team.panes;
+    second.id = 'second-owner';
+    second.name = 'Dev B';
+    const active = makeTask(team.id, {
+      title: 'Check ownership', status: 'active', assignedPaneId: second.id,
+      metadata: { userFeedback: [{ id: 'q1', kind: 'suggestion', status: 'open',
+        source: 'human', text: 'Check the focus position', createdAt: timestamp }] },
+    });
+    const send = vi.fn().mockResolvedValue(null);
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task: active, events: [], handoffs: [] });
+    await act(() => {
+      activate(team);
+      useAppStore.setState({ tasks: [active], selectedTaskId: active.id, sendPaneMessage: send });
+    });
+    expect(byId<HTMLSelectElement>('feedback-recipient').value).toBe(second.id);
+    await click(byId('feedback-forward'));
+    expect(send).toHaveBeenLastCalledWith(second.id, expect.objectContaining({ kind: 'human_note' }));
+    await fill(byId('feedback-recipient'), advisor.id);
+    await act(() => activate({ ...team, panes: [reviewer, second, first, advisor] }));
+    expect(byId<HTMLSelectElement>('feedback-recipient').value).toBe(advisor.id);
+    await act(() => activate({ ...team, panes: [first, second, reviewer, { ...advisor, role: 'dev' }] }));
+    expect(byId('feedback-reselect')).toBeTruthy();
+    expect(send).toHaveBeenCalledOnce();
+    await click(byId('close-task-drawer'));
+    await click(byId('task-quick-review-' + active.id));
+    expect(handoffTask).toHaveBeenCalledExactlyOnceWith(active.id, expect.objectContaining({
+      fromPaneId: second.id, toPaneId: reviewer.id, kind: 'review_request',
+    }));
+  });
+
   it('keeps unsaved feedback local, retries failed saves, and forwards only a saved note on explicit request', async () => {
     const task = makeTask(workspace.id, { title: 'New input', status: 'active' });
     const feedback = { id: 'fb-1', kind: 'requirement', status: 'open', source: 'human', text: 'Keep my draft', createdAt: timestamp } as const;
