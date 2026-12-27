@@ -7,6 +7,7 @@ import {
   getTaskWorkflowRequirements,
   isTaskStatus,
   isClientRequestId,
+  isSubmissionId,
   MAX_CLIENT_REQUEST_ID_LENGTH,
   validateCreateHandoffRequest,
   validateAddUserFeedbackRequest,
@@ -532,6 +533,21 @@ export async function handleWorkspaceTasksRoutes(
       sendJson(res, 200, result, corsHeaders);
       return true;
     }
+    if (action === 'review' && method === 'GET') {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = requestHeaderValue(req, 'idempotency-key');
+      if (!isSubmissionId(id)) {
+        sendError(res, 400, 'VALIDATION_ERROR', 'A valid Idempotency-Key is required.', undefined, corsHeaders);
+        return true;
+      }
+      // An in-progress vote can commit before its notification is linked.
+      // Read under the same lock so a retry never sees a transient absence.
+      const receipt = await ctx.orchestrator.runTaskExclusive(workspaceId, taskId,
+        async current => ctx.store.getReviewReceipt(current, id));
+      if (!receipt) sendError(res, 404, 'REVIEW_RECEIPT_NOT_FOUND', 'No saved review for this request.', undefined, corsHeaders);
+      else sendJson(res, 200, receipt, corsHeaders);
+      return true;
+    }
     if (action === 'review' && method === 'POST') {
       const raw = await readJsonBody(req);
       const validated = validateRecordReviewRequest(raw);
@@ -546,7 +562,13 @@ export async function handleWorkspaceTasksRoutes(
         );
         return true;
       }
-      const result = await ctx.orchestrator.recordReview(workspaceId, taskId, validated.data);
+      const key = requestHeaderValue(req, 'idempotency-key');
+      if (key && (!isSubmissionId(key) || (validated.data.clientRequestId && key !== validated.data.clientRequestId))) {
+        sendError(res, 400, 'VALIDATION_ERROR', 'Invalid or mismatched Idempotency-Key.', undefined, corsHeaders);
+        return true;
+      }
+      const result = await ctx.orchestrator.recordReview(workspaceId, taskId,
+        key ? { ...validated.data, clientRequestId: key } : validated.data);
       sendJson(res, 200, result, corsHeaders);
       return true;
     }

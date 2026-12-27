@@ -2247,7 +2247,27 @@ export class Orchestrator {
 
     const initialTask = this.requireTask(workspaceId, taskId);
     return this.withTaskReviewLock(initialTask.id, () =>
-      this.runTaskOperation(workspaceId, initialTask.id, (task) => this.applyReview(workspace, task, req)),
+      this.runTaskOperation(workspaceId, initialTask.id, async (task) => {
+        const id = req.clientRequestId;
+        if (!id) return this.applyReview(workspace, task, req);
+        const saved = this.store.getReviewReceipt(task, id, req);
+        if (saved) return saved;
+        if (isClosedTask(task)) throw new DaemonHttpError(409, 'TASK_CLOSED', 'This task is closed.');
+        const current = this.store.getWorkspace(workspaceId) ?? workspace;
+        try {
+          const result = await this.applyReview(current, task, req);
+          this.store.saveReviewReceipt(task.id, req, result, 'finished');
+          return { ...result, clientRequestId: id };
+        } catch (error) {
+          // A notification or a later write may fail after the verdict
+          // transaction commits. Do not turn that into a second review.
+          const latest = this.store.getTask(task.id);
+          const receipt = latest && this.store.getReviewReceipt(latest, id, req);
+          if (!receipt) throw error;
+          this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', latest);
+          return receipt;
+        }
+      }),
     );
   }
 
@@ -2269,6 +2289,7 @@ export class Orchestrator {
       throw new DaemonHttpError(409, 'EXTERNAL_PR_HEAD_CHANGED', `This external PR review is bound to ${boundSha}.`);
     }
     const reviewer = workspace.panes.find((pane) => pane.id === req.reviewerPaneId);
+    assertRecipient(reviewer, req.expectedReviewer);
     if (!reviewer || (reviewer.role !== 'review' && reviewer.role !== 'advisor')) {
       throw new DaemonHttpError(400, 'EXTERNAL_PR_REVIEWER_REQUIRED', 'Select a Review or Advisor pane for an external PR.');
     }
@@ -2310,6 +2331,9 @@ export class Orchestrator {
         },
       },
     }, reviewer.name, (previous, updated) => {
+      if (req.clientRequestId) this.store.saveReviewReceipt(updated.id, req, {
+        verdict, escalated: false, consensusReached: finalize, pendingReviewerPaneIds,
+      }, 'recorded');
       this.store.addTaskEvent({
         workspaceId, taskId: updated.id, type: 'review_recorded', actor: reviewer.name,
         summary: `External PR review round ${round}: ${req.decision} — ${req.summary}`,
@@ -2382,6 +2406,11 @@ export class Orchestrator {
     const allPanes = this.store.listPanes(workspaceId);
     const paneById = new Map(allPanes.map((p) => [p.id, p]));
     const reviewerPane = paneById.get(req.reviewerPaneId);
+    assertRecipient(reviewerPane, req.expectedReviewer);
+    if (req.notifyPaneId) assertRecipient(paneById.get(req.notifyPaneId), req.expectedRecipient);
+    if (req.clientRequestId && isClosedTask(task)) {
+      throw new DaemonHttpError(409, 'TASK_CLOSED', 'This task is closed.');
+    }
     if (!reviewerPane) {
       throw new DaemonHttpError(
         404,
@@ -2470,6 +2499,7 @@ export class Orchestrator {
         pendingReviewerPaneIds: reviewPanes.filter((p) => !votes.some((v) => v.reviewerPaneId === p.id &&
           (isNonAdvisorSynthesis || v.decision === 'approved'))).map((p) => p.id),
       };
+      if (req.clientRequestId) this.store.saveReviewReceipt(task.id, req, response, 'recorded');
       if (stillCurrent && retry.decision === 'changes_requested' && req.notifyPaneId && task.status === 'active' &&
         this.store.getSynthesisDeliveryState(task.id, req.notifyPaneId, receiptKey(retry)) !== 'active_or_delivered') {
         response.handoff = await this.notifyReviewFeedback(workspace, task, reviewerPane, req.notifyPaneId, retry, maxRounds, receiptKey(retry));
@@ -2571,6 +2601,7 @@ export class Orchestrator {
           consensusReached: false,
           pendingReviewerPaneIds: [],
         };
+        if (req.clientRequestId) this.store.saveReviewReceipt(task.id, req, response, 'recorded');
         if (synthesisAdvisor && reviewerPane.role === 'review' && !isLateApproval && task.status === 'review') {
           const key = computeSynthesisKey(verdictRound, resolvedHeadSha, reviewPanes, votesByPane);
           const delivery = this.store.getSynthesisDeliveryState(task.id, synthesisAdvisor.id, key);
@@ -2739,6 +2770,9 @@ export class Orchestrator {
       },
       reviewerPane.name,
       (previous, updated) => {
+        if (req.clientRequestId) this.store.saveReviewReceipt(updated.id, req, {
+          verdict, escalated, consensusReached, pendingReviewerPaneIds,
+        }, 'recorded');
         const kinds = resolveStaleAlertKindsForTaskTransition(previous, updated, shouldClearStaleEscalation, false);
         const acknowledgedAlerts = this.store.acknowledgeAlertsByTask(workspaceId, updated.id, kinds);
         this.store.addTaskEvent({

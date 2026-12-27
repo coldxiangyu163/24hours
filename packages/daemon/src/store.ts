@@ -22,6 +22,7 @@ import type {
   PatrolOutcome,
   PatrolRun,
   PatrolStats24h,
+  RecordReviewRequest,
   Task,
   TaskEvent,
   TaskEventType,
@@ -54,6 +55,7 @@ import {
 import { nextWorkspaceUpdatedAt, type WebhookTargetWithSecret } from './store/rowMappers.js';
 import * as patrolsAlertsWebhooks from './store/domains/patrolsAlertsWebhooks.js';
 import * as tasksHandoffs from './store/domains/tasksHandoffs.js';
+import * as reviewReceipts from './store/domains/reviewReceipts.js';
 import * as workspacesPanes from './store/domains/workspacesPanes.js';
 
 export type { WebhookTargetWithSecret } from './store/rowMappers.js';
@@ -910,6 +912,14 @@ export class DaemonStore {
     payload?: Record<string, unknown>;
   }): TaskEvent {
     return tasksHandoffs.addTaskEvent(this.ctx, input);
+  }
+
+  getReviewReceipt(task: Task, requestId: string, req?: RecordReviewRequest) {
+    return reviewReceipts.getReviewReceipt(this.ctx, task, requestId, req);
+  }
+
+  saveReviewReceipt(taskId: string, req: RecordReviewRequest, result: reviewReceipts.ReviewResult, phase: 'recorded' | 'finished') {
+    reviewReceipts.saveReviewReceipt(this.ctx, taskId, req, result, phase);
   }
 
   listTaskEvents(taskId: string, limit = 100): TaskEvent[] {

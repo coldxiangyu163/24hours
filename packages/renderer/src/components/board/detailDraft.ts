@@ -2,7 +2,7 @@ import {
   feedbackIdForRequest,
   getTaskUserFeedback,
   isExternalPrTask,
-  isFeedbackRequestId,
+  isSubmissionId,
   isPaneRole,
   isRecord,
   normalizeFullGitSha,
@@ -24,6 +24,7 @@ export interface ResolutionDraft {
 export interface ReviewDraft {
   summary: string;
   reviewer: Recipient | null;
+  requestId?: string;
   headSha?: string;
 }
 
@@ -56,7 +57,7 @@ export function readDetailDraft(key: string | null, task: Task): DetailDraft | n
   const note = raw.note;
   if (isRecord(note) && typeof note.text === 'string' && note.text.trim() &&
       (note.kind === 'requirement' || note.kind === 'suggestion')) {
-    const id = isFeedbackRequestId(note.clientRequestId) ? note.clientRequestId : undefined;
+    const id = isSubmissionId(note.clientRequestId) ? note.clientRequestId : undefined;
     const saved = id ? entries.get(feedbackIdForRequest(id)) : undefined;
     if (!saved || saved.text !== note.text || saved.kind !== note.kind) {
       result.note = { text: note.text, kind: note.kind, ...(!saved && id ? { clientRequestId: id } : {}) };
@@ -82,7 +83,10 @@ export function readDetailDraft(key: string | null, task: Task): DetailDraft | n
   if (!isExternalPrTask(task) && isRecord(review) && typeof review.summary === 'string' && review.summary.trim()) {
     const reviewer = readReviewer(review.reviewer, task.workspaceId);
     if (reviewer !== undefined) {
-      result.review = { summary: review.summary, headSha: normalizeFullGitSha(review.headSha), reviewer };
+      result.review = {
+        summary: review.summary, headSha: normalizeFullGitSha(review.headSha), reviewer,
+        requestId: isSubmissionId(review.requestId) ? review.requestId : undefined,
+      };
     }
   }
   return result.note || result.resolutions.length || result.review ? result : null;

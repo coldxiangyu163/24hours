@@ -64,6 +64,7 @@ import { useAppStore } from '../../store/appStore';
 import { detailDraftKey, useWindowDraft } from '../../store/windowDrafts';
 import { readDetailDraft, type DetailDraft } from './detailDraft';
 import { recipientRef } from './taskDraft';
+import { useReviewReceipt } from './useReviewReceipt';
 import { applyReceiptUpdate, syncState, newerHandoff, mergeTaskUpdate } from '../../store/syncRuntime';
 import type { PendingMerge } from '@24hours/shared';
 import { BackToInbox } from '../common/BackToInbox';
@@ -379,7 +380,6 @@ function TaskEditor({
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const updateTask = useAppStore((s) => s.updateTask);
   const handoffTask = useAppStore((s) => s.handoffTask);
-  const recordReview = useAppStore((s) => s.recordReview);
   const jumpToPane = useAppStore((s) => s.jumpToPane);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -476,6 +476,12 @@ function TaskEditor({
   const [reviewFormOpen, setReviewFormOpen] = useState(false);
   const [reviewDecision, setReviewDecision] = useState<PulledReviewVerdict['detectedDecision']>();
   const [reviewSummary, setReviewSummary] = useState(saved?.review?.summary ?? '');
+  const finishReview = useCallback(() => {
+    setReviewSummary('');
+    setReviewDecision(undefined);
+    setReviewFormOpen(false);
+  }, []);
+  const receipt = useReviewReceipt(task.id, saved?.review?.requestId, finishReview);
   const [reviewer, setReviewer] = useState<Recipient | null>(saved?.review?.reviewer ?? null);
   const panes = activeWorkspace?.panes ?? [];
   const agents = panes.filter(canReceiveTaskPrompt);
@@ -523,14 +529,16 @@ function TaskEditor({
   const headChanged = Boolean(checkedHead && checkedHead !== reviewHead);
   const headReady = !boundReview || Boolean(checkedHead && !headChanged);
   const reviewClosed = task.archived || task.status === 'done' || Boolean(task.mergedSha);
-  const reviewReady = !reviewClosed && Boolean(reviewerPaneId && reviewSummary.trim() && reviewDecision && headReady);
+  const reviewLocked = sendingFromDrawer || reviewClosed || receipt.locked;
+  const reviewReady = !reviewLocked && Boolean(reviewerPaneId && reviewSummary.trim() && reviewDecision && headReady);
   useEffect(() => {
-    if (reviewerMissing || reviewClosed || headChanged) setReviewDecision(undefined);
-  }, [reviewerMissing, reviewClosed, headChanged]);
+    if (reviewerMissing || reviewClosed || headChanged || receipt.status === 'unknown' || receipt.status === 'missing') setReviewDecision(undefined);
+  }, [reviewerMissing, reviewClosed, headChanged, receipt.status]);
 
   // Ask advisor prompt
   const [advisorPromptOpen, setAdvisorPromptOpen] = useState(false);
   const [advisorPrompt, setAdvisorPrompt] = useState('');
+  const checkReceiptButton = useRef<HTMLButtonElement>(null);
   const reviewInput = useRef<HTMLTextAreaElement>(null);
   const advisorInput = useRef<HTMLTextAreaElement>(null);
 
@@ -597,9 +605,10 @@ function TaskEditor({
 
   useEffect(() => {
     if (activeTab !== 'overview') return;
-    if (reviewFormOpen) reviewInput.current?.focus();
+    if (reviewFormOpen && receipt.status === 'unknown') checkReceiptButton.current?.focus();
+    else if (reviewFormOpen && !receipt.locked) reviewInput.current?.focus();
     if (advisorPromptOpen) advisorInput.current?.focus();
-  }, [activeTab, reviewFormOpen, advisorPromptOpen]);
+  }, [activeTab, reviewFormOpen, advisorPromptOpen, receipt.status, receipt.locked]);
 
   // Default expand failed verification steps when verify result updates
   useEffect(() => {
@@ -659,9 +668,9 @@ function TaskEditor({
       createdAt: task.createdAt,
       note: feedback.note,
       resolutions: feedback.resolutions,
-      review: reviewSummary.trim() ? { summary: reviewSummary, reviewer, headSha: reviewHead } : undefined,
+      review: reviewSummary.trim() ? { summary: reviewSummary, reviewer, headSha: reviewHead, requestId: receipt.requestId } : undefined,
     };
-  }, [task.createdAt, feedback.closed, feedback.dirty, feedback.note, feedback.resolutions, reviewSummary, reviewer, reviewHead]);
+  }, [task.createdAt, feedback.closed, feedback.dirty, feedback.note, feedback.resolutions, reviewSummary, reviewer, reviewHead, receipt.requestId]);
   const localDraft = useWindowDraft(scope, detailSnapshot, feedback.busy || sendingFromDrawer);
   const resumeFeedback = () => {
     setAdvisorPromptOpen(false);
@@ -1059,28 +1068,18 @@ function TaskEditor({
   };
 
   const handleSubmitReview = async () => {
-    if (!activeWorkspace || !reviewReady || !reviewDecision || dispatching || pullingFromPane) return;
+    if (!reviewRouting || !selectedReviewer || !reviewReady || !reviewDecision || dispatching || pullingFromPane) return;
+    const notify = panes.find(p => p.id === reviewRouting.notifyPaneId);
     setDispatching(true);
     try {
-      const routing = resolveReviewSubmitRouting({
-        workspace: activeWorkspace,
-        task,
+      await receipt.submit({
         reviewerPaneId,
-        decision: reviewDecision,
-        locale,
-      });
-      const ok = await recordReview(task.id, {
-        reviewerPaneId,
+        expectedReviewer: { role: selectedReviewer.role, adapterId: selectedReviewer.adapterId },
         decision: reviewDecision,
         summary: reviewSummary.trim(),
         ...(boundReview ? { headSha: reviewHead, requireCurrentHead: true } : {}),
-        ...(routing.notifyPaneId ? { notifyPaneId: routing.notifyPaneId } : {}),
+        ...(notify ? { notifyPaneId: notify.id, expectedRecipient: { role: notify.role, adapterId: notify.adapterId } } : {}),
       });
-      if (ok) {
-        setReviewSummary('');
-        setReviewDecision(undefined);
-        setReviewFormOpen(false);
-      }
     } finally {
       setDispatching(false);
     }
@@ -1315,6 +1314,7 @@ function TaskEditor({
             setDescription(task.description);
             setConclusionInput(task.conclusion ?? '');
             localDraft.clear();
+            receipt.clear();
             setReviewSummary('');
             setReviewDecision(undefined);
             setAdvisorPrompt('');
@@ -1930,6 +1930,18 @@ function TaskEditor({
                   data-testid="record-review-form"
                   className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3"
                 >
+                  {receipt.status && receipt.status !== 'saving' && (
+                    <div data-testid="review-receipt-status" role="status"
+                      className="rounded-md bg-amber-500/10 px-2.5 py-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+                      {t(`board.reviewReceipt.${receipt.status}`)}{' '}
+                      {receipt.status === 'unknown' && (
+                        <button type="button" ref={checkReceiptButton} data-testid="review-receipt-check" onClick={receipt.recheck}
+                          className="focus-ring min-h-7 font-medium text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-10">
+                          {t('board.reviewReceipt.check')}
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {boundReview && (
                     <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-relaxed ${headChanged
                       ? 'rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-amber-800 dark:text-amber-300'
@@ -1950,7 +1962,7 @@ function TaskEditor({
                         </details>
                       )}
                       {headChanged && <span role="alert" className="w-full">{t('board.drawer.verdict.changed')}</span>}
-                      <button type="button" data-testid="review-check-current" className="focus-ring min-h-6 text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-9" onClick={() => {
+                      <button type="button" data-testid="review-check-current" disabled={reviewLocked} className="focus-ring min-h-6 text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-9" onClick={() => {
                         invalidatePull();
                         setReviewDecision(undefined);
                         setReviewHead(undefined);
@@ -1965,7 +1977,7 @@ function TaskEditor({
                   <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
                     <select
                       data-testid="reviewer-select"
-                      disabled={sendingFromDrawer || reviewClosed}
+                      disabled={reviewLocked}
                       aria-label={t('board.drawer.verdict.reviewer')}
                       value={reviewerPaneId}
                       onChange={(e) => {
@@ -1985,7 +1997,7 @@ function TaskEditor({
                     <select
                       data-testid="review-decision-select"
                       aria-label={t('board.drawer.verdict.decision')}
-                      disabled={sendingFromDrawer || reviewClosed || !headReady || reviewerMissing}
+                      disabled={reviewLocked || !headReady || reviewerMissing}
                       value={reviewDecision ?? ''}
                       onChange={(e) => {
                         invalidatePull();
@@ -2004,7 +2016,7 @@ function TaskEditor({
                   {reviewerMissing && <p role="status" className="text-xs text-amber-800 dark:text-amber-300">
                     {t('board.detailDraft.reselect')}
                   </p>}
-                  {saved?.review && reviewSummary.trim() && !reviewDecision && !headChanged && !reviewerMissing && (
+                  {saved?.review && !receipt.status && reviewSummary.trim() && !reviewDecision && !headChanged && !reviewerMissing && (
                     <p className="text-xs text-[var(--text-secondary)]">{t('board.detailDraft.verdict')}</p>
                   )}
                   {panes.length === 0 && (
@@ -2015,7 +2027,7 @@ function TaskEditor({
                     aria-label={t('board.drawer.verdict.summary')}
                     rows={3}
                     data-testid="review-summary-input"
-                    disabled={sendingFromDrawer || reviewClosed}
+                    readOnly={reviewLocked}
                     value={reviewSummary}
                     onChange={(e) => { invalidatePull(); setReviewSummary(e.target.value); }}
                     placeholder={t('board.drawer.verdict.placeholder')}
@@ -2037,7 +2049,7 @@ function TaskEditor({
                     <button
                       type="button"
                       data-testid="pull-review-from-pane"
-                      disabled={sendingFromDrawer || reviewClosed || !reviewerPaneId || pullingFromPane || !headReady}
+                      disabled={reviewLocked || !reviewerPaneId || pullingFromPane || !headReady}
                       onClick={() => void handlePullReviewFromPane()}
                       title={t('board.drawer.verdict.pullTitle')}
                       className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"

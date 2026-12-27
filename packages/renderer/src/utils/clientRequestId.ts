@@ -1,6 +1,6 @@
 let requestCounter = 0;
 
-export function nextClientRequestId(prefix: 'task' | 'batch' | 'feedback'): string {
+export function nextClientRequestId(prefix: 'task' | 'batch' | 'feedback' | 'review'): string {
   requestCounter += 1;
   const randomPart =
     typeof globalThis.crypto?.randomUUID === 'function'

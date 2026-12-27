@@ -1,4 +1,4 @@
-import { parseExternalPrUrl, type ScheduleExternalPrReviewResponse, type TaskResponse } from '@24hours/shared';
+import { parseExternalPrUrl, type RecordReviewResponse, type ScheduleExternalPrReviewResponse, type TaskResponse } from '@24hours/shared';
 import { apiClient, ApiClientError } from '../../api/client';
 import { translate } from '../../i18n/translate';
 import type { TranslationKey } from '../../i18n';
@@ -44,7 +44,32 @@ export type BoardSlice = Pick<
   | 'transferTask'
   | 'handoffTask'
   | 'recordReview'
+  | 'checkReviewReceipt'
 >;
+
+function applyReviewReceipt(
+  set: Parameters<AppSliceCreator<BoardSlice>>[0], state: AppState, res: RecordReviewResponse,
+) {
+  const handoff = res.handoff && latestHandoff(state, res.handoff);
+  set(current => ({
+    tasks: mergeTaskUpdate(current.tasks, res.task),
+    ...(handoff ? upsertHandoffState(current, handoff, { isKnownNew: !res.recovered }) : {}),
+  }));
+  const { locale, pushToast } = state;
+  const decision = translate(locale, `toast.review.decision.${res.verdict.decision}`);
+  const title = res.recovered
+    ? translate(locale, 'toast.review.recovered', { decision })
+    : res.escalated
+      ? translate(locale, handoff ? 'toast.review.escalated' : 'toast.review.humanNeeded')
+      : translate(locale, 'toast.review.recorded', { decision });
+  pushToast({
+    title,
+    ...(res.notificationUnconfirmed
+      ? { description: translate(locale, 'toast.review.notificationUnknown'), tone: 'warning' as const }
+      : reviewDeliveryNotice(locale, handoff, res.escalated, res.verdict.summary.slice(0, 90))),
+    dedupKey: res.escalated ? `escalation:${res.task.id}` : `review:${res.task.id}:${res.verdict.round}`,
+  });
+}
 
 function removeDisplayedTask(state: AppState, workspaceId: string, taskId: string) {
   const summary = state.workspaceSummaries[workspaceId];
@@ -383,6 +408,22 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
     }
   },
 
+  checkReviewReceipt: async (taskId, requestId, signal) => {
+    const wid = displayedWorkspaceId(get());
+    if (!wid) return 'unconfirmed';
+    const targetSeq = syncState.workspaceTargetSeq;
+    const current = () => !signal.aborted && targetSeq === syncState.workspaceTargetSeq && isDisplayedWorkspace(get(), wid);
+    try {
+      const result = await apiClient.getReviewReceipt(wid, taskId, requestId, signal);
+      if (!current()) return 'unconfirmed';
+      applyReviewReceipt(set, get(), result);
+      return 'recorded';
+    } catch (err) {
+      if (current() && err instanceof ApiClientError && err.code === 'REVIEW_RECEIPT_NOT_FOUND') return 'missing';
+      return 'unconfirmed';
+    }
+  },
+
   recordReview: async (taskId, payload) => {
     const wid = displayedWorkspaceId(get());
     if (!wid) return false;
@@ -391,37 +432,18 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       const res = await apiClient.recordReview(wid, taskId, payload);
       if (targetSeq !== syncState.workspaceTargetSeq) return false;
       if (!isDisplayedWorkspace(get(), wid)) return false;
-      const handoff = res.handoff && latestHandoff(get(), res.handoff);
-      set((state) => ({
-        tasks: mergeTaskUpdate(state.tasks, res.task),
-        ...(handoff ? upsertHandoffState(state, handoff, { isKnownNew: true }) : {}),
-      }));
-      const locale = get().locale;
-      const escalatedWithoutAdvisor = res.escalated && !res.handoff;
-      const decisionLabel =
-        res.verdict.decision === 'approved'
-          ? translate(locale, 'toast.review.decision.approved')
-          : res.verdict.decision === 'changes_requested'
-            ? translate(locale, 'toast.review.decision.changes_requested')
-            : res.verdict.decision === 'escalated'
-              ? translate(locale, 'toast.review.decision.escalated')
-              : String(res.verdict.decision).replace('_', ' ');
-      get().pushToast({
-        title: escalatedWithoutAdvisor
-          ? translate(locale, 'toast.review.humanNeeded')
-          : res.escalated
-            ? translate(locale, 'toast.review.escalated')
-            : translate(locale, 'toast.review.recorded', { decision: decisionLabel }),
-        ...reviewDeliveryNotice(locale, handoff, Boolean(res.escalated), res.verdict.summary.slice(0, 90)),
-        dedupKey: res.escalated ? `escalation:${taskId}` : `review:${taskId}:${res.verdict.round}`,
-      });
+      applyReviewReceipt(set, get(), res);
       return true;
     } catch (err) {
       if (targetSeq !== syncState.workspaceTargetSeq) return false;
+      if (err instanceof ApiClientError && err.code === 'REVIEW_RECEIPT_NOT_FOUND') return 'missing';
+      if (err instanceof ApiClientError && err.code === 'REVIEW_RESULT_UNKNOWN') return 'unconfirmed';
       get().pushToast({
         title: translate(get().locale, 'toast.review.recordFailed'),
         description: err instanceof ApiClientError && err.code === 'REVIEW_HEAD_CHANGED'
-          ? translate(get().locale, 'board.drawer.verdict.changed') : getErrorMessage(err),
+          ? translate(get().locale, 'board.drawer.verdict.changed')
+          : err instanceof ApiClientError && err.code === 'PANE_TARGET_CHANGED'
+            ? translate(get().locale, 'board.delivery.recipientChanged') : getErrorMessage(err),
         tone: 'error',
       });
       return false;

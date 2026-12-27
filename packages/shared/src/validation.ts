@@ -1174,10 +1174,10 @@ export function validateUpdateCollaborationPreferencesRequest(
   return { ok: true, data: input as unknown as UpdateCollaborationPreferencesRequest };
 }
 
-function validateExpectedRecipient(value: unknown, errors: string[]) {
+function validateExpectedRecipient(value: unknown, errors: string[], field = 'expectedRecipient') {
   if (value === undefined) return;
   if (!isRecord(value) || !isPaneRole(value.role) || !isNonEmptyString(value.adapterId)) {
-    errors.push('expectedRecipient must specify a role and adapterId.');
+    errors.push(`${field} must specify a role and adapterId.`);
   }
 }
 
@@ -1575,6 +1575,14 @@ export function validateRecordReviewRequest(
   const errors: string[] = [];
   if (!isNonEmptyString(input.reviewerPaneId)) {
     errors.push('reviewerPaneId must be a non-empty string.');
+  }
+  if (input.clientRequestId !== undefined && !isSubmissionId(input.clientRequestId)) {
+    errors.push('clientRequestId must be 1-128 letters, digits, underscores or hyphens.');
+  }
+  validateExpectedRecipient(input.expectedReviewer, errors, 'expectedReviewer');
+  validateExpectedRecipient(input.expectedRecipient, errors);
+  if ((input.notifyPaneId !== undefined || input.expectedRecipient !== undefined) && !isNonEmptyString(input.notifyPaneId)) {
+    errors.push('notifyPaneId must be a non-empty string when specifying a recipient.');
   }
   if (
     input.decision !== 'approved' &&
@@ -2654,7 +2662,7 @@ export function validateAddUserFeedbackRequest(
   if (input.kind !== 'requirement' && input.kind !== 'suggestion') {
     errors.push('kind must be "requirement" or "suggestion".');
   }
-  if (input.clientRequestId !== undefined && !isFeedbackRequestId(input.clientRequestId)) {
+  if (input.clientRequestId !== undefined && !isSubmissionId(input.clientRequestId)) {
     errors.push('clientRequestId must be 1-128 letters, digits, underscores or hyphens.');
   }
   for (const field of FEEDBACK_SPOOF_FIELDS) {
@@ -2678,7 +2686,7 @@ export function validateAddUserFeedbackRequest(
   };
 }
 
-export function isFeedbackRequestId(value: unknown): value is string {
+export function isSubmissionId(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 }
 

@@ -233,6 +233,8 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'toast.review.deliveryStatus.queued': '排队中',
   'toast.review.deliveryStatus.waiting_draft_shield': '输入防打断',
   'toast.review.deliveryStatus.waiting_idle': '等待空闲',
+  'toast.review.recovered': '已找回评审记录 · {decision}',
+  'toast.review.notificationUnknown': '评审已记录，成员通知尚未确认。请查看动态记录。',
   'toast.review.recordFailed': '记录评审结论失败',
 
   // Toasts — Patrols & Alerts (appStore.ts)

@@ -757,15 +757,47 @@ export class DaemonApiClient {
     });
   }
 
-  recordReview(
+  async recordReview(
     workspaceId: string,
     taskId: string,
     payload: RecordReviewRequest,
   ): Promise<RecordReviewResponse> {
-    return this.request<RecordReviewResponse>(API_ROUTES.taskReview(workspaceId, taskId), {
-      method: 'POST',
-      body: JSON.stringify(payload),
+    const { baseUrl, authToken } = this;
+    const key = payload.clientRequestId;
+    try {
+      const saved = await this.request<RecordReviewResponse>(API_ROUTES.taskReview(workspaceId, taskId), {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        ...(key ? { headers: { 'Idempotency-Key': key }, signal: AbortSignal.timeout(20_000) } : {}),
+      });
+      if (!saved?.verdict || saved.task?.id !== taskId || saved.task.workspaceId !== workspaceId ||
+          (saved.clientRequestId !== undefined && saved.clientRequestId !== key)) {
+        throw new Error('Unexpected review response');
+      }
+      return saved;
+    } catch (error) {
+      if (!key || baseUrl !== this.baseUrl || authToken !== this.authToken ||
+          (error instanceof ApiClientError && error.status < 500 && error.status !== 408)) throw error;
+      try {
+        return await this.getReviewReceipt(workspaceId, taskId, key);
+      } catch (readError) {
+        if (readError instanceof ApiClientError && readError.code === 'REVIEW_RECEIPT_NOT_FOUND') throw readError;
+        throw new ApiClientError(0, 'REVIEW_RESULT_UNKNOWN', 'The review could not be confirmed.');
+      }
+    }
+  }
+
+  async getReviewReceipt(workspaceId: string, taskId: string, key: string, signal?: AbortSignal): Promise<RecordReviewResponse> {
+    const timeout = AbortSignal.timeout(5_000);
+    const receipt = await this.request<RecordReviewResponse>(API_ROUTES.taskReview(workspaceId, taskId), {
+      cache: 'no-store', headers: { 'Idempotency-Key': key },
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
+    if (!receipt?.recovered || receipt.clientRequestId !== key || !receipt.verdict ||
+        receipt.task?.id !== taskId || receipt.task.workspaceId !== workspaceId) {
+      throw new Error('Unexpected review receipt');
+    }
+    return receipt;
   }
 
   private async postFeedback(

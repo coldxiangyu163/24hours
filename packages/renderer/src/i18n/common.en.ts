@@ -233,6 +233,8 @@ export const COMMON_EN = {
   'toast.review.deliveryStatus.queued': 'queued',
   'toast.review.deliveryStatus.waiting_draft_shield': 'waiting draft shield',
   'toast.review.deliveryStatus.waiting_idle': 'waiting idle',
+  'toast.review.recovered': 'Recovered review · {decision}',
+  'toast.review.notificationUnknown': 'The review was saved. Check Activity to confirm whether the pane was notified.',
   'toast.review.recordFailed': 'Failed to record review',
 
   // Toasts — Patrols & Alerts (appStore.ts)

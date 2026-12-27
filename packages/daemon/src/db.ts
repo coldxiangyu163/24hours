@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 27 as const;
+export const LATEST_SCHEMA_VERSION = 28 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -740,6 +740,19 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       addColumnIfMissing(db, 'tasks', 'creation_request_id', 'TEXT');
       db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_creation_request
         ON tasks(workspace_id, creation_request_id) WHERE creation_request_id IS NOT NULL`);
+    },
+  },
+  {
+    version: 28,
+    name: 'review_receipts',
+    up: (db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS review_receipts (
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        request_id TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        PRIMARY KEY (task_id, request_id)
+      ) WITHOUT ROWID`);
     },
   },
 ];

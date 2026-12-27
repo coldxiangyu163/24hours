@@ -945,6 +945,78 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     return { daemon, ws, task, dev, reviewA, reviewB, advisorPane, record, startLocalPane, dispatch, requestReview, handoff, expectApprovalHandoff };
   }
 
+  it.each(['approved', 'changes_requested', 'escalated'] as const)(
+    'records a concurrent %s request once and returns the original verdict and notification on retry', async decision => {
+      const { daemon, ws, task, reviewA, dev } = await createReviewFixture({ repoPath: initTempGitRepo(), reviewMode: 'single' });
+      const request = {
+        reviewerPaneId: reviewA.id, decision, summary: 'Verify this once', clientRequestId: 'one_review',
+        expectedReviewer: { role: reviewA.role, adapterId: reviewA.adapterId },
+        ...(decision === 'changes_requested' ? { notifyPaneId: dev.id } : {}),
+      };
+      const url = daemon.url + API_ROUTES.taskReview(ws.id, task.id);
+      const headers = { 'Content-Type': 'application/json', 'Idempotency-Key': request.clientRequestId };
+      const post = (body: object) => fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+      expect((await fetch(url)).status).toBe(400);
+      expect((await fetch(url, { headers })).status).toBe(404);
+      const votes = await Promise.all(Array.from({ length: 5 }, async () => {
+        const res = await post(request);
+        expect(res.status).toBe(200);
+        return await res.json() as RecordReviewResponse;
+      }));
+      const first = votes.find(v => !v.recovered)!;
+      expect(votes.filter(v => v.recovered)).toHaveLength(4);
+      expect(first.task.reviewRound).toBe(1);
+      expect(first.clientRequestId).toBe(request.clientRequestId);
+      for (const vote of votes) {
+        expect(vote.verdict).toEqual(first.verdict);
+        expect(vote.handoff?.id).toBe(first.handoff?.id);
+      }
+      expect(daemon.store.countHandoffs(ws.id)).toBe(decision === 'approved' ? 0 : 1);
+      expect(daemon.store.listTaskEvents(task.id).filter(e => e.type === 'review_recorded')).toHaveLength(1);
+      expect((await post({ ...request, summary: 'Do not silently reuse the first verdict' })).status).toBe(409);
+      expect((await post({ ...request, clientRequestId: 'different_id' })).status).toBe(400);
+      const get = await fetch(url, { headers });
+      expect(get.headers.get('cache-control')).toBe('no-store');
+      expect(await get.json()).toMatchObject({ recovered: true, verdict: first.verdict, task: { id: task.id } });
+      const other = daemon.store.createTask(ws.id, { title: 'Other review', status: 'review' })!;
+      expect((await fetch(daemon.url + API_ROUTES.taskReview(ws.id, other.id), { headers })).status).toBe(404);
+      expect(daemon.orchestrator.deleteTask(daemon.store.getTask(task.id)!)).toBe(true);
+      expect(daemon.store.getReviewReceipt(task, request.clientRequestId)).toBeUndefined();
+    },
+  );
+
+  it('keeps a committed verdict when the notification fails and rolls back its receipt when the verdict fails', async () => {
+    const { daemon, ws, task, reviewA, dev } = await createReviewFixture({ repoPath: initTempGitRepo(), reviewMode: 'single' });
+    const req: RecordReviewRequest = { clientRequestId: 'notify_once', reviewerPaneId: reviewA.id,
+      decision: 'changes_requested', notifyPaneId: dev.id, summary: 'Check focus' };
+    const record = () => daemon.orchestrator.recordReview(ws.id, task.id, req);
+    const fail = vi.spyOn(daemon.store, 'addTaskEvent').mockImplementationOnce(() => { throw new Error('No event written'); });
+    await expect(record()).rejects.toThrow('No event written');
+    fail.mockRestore();
+    expect(daemon.store.getReviewReceipt(task, req.clientRequestId!)).toBeUndefined();
+    expect(daemon.store.getTask(task.id)!.reviewRound).toBe(0);
+    const send = vi.spyOn(daemon.orchestrator, 'sendToPane').mockRejectedValueOnce(new Error('Disconnected'));
+    const first = await record();
+    expect(first).toMatchObject({ recovered: true, notificationUnconfirmed: true, verdict: { summary: req.summary } });
+    expect(await record()).toMatchObject({ recovered: true, notificationUnconfirmed: true, verdict: first.verdict });
+    expect(send).toHaveBeenCalledOnce();
+    expect(daemon.store.getTask(task.id)!.reviewRound).toBe(1);
+  });
+
+  it('rejects a changed reviewer or destination before writing a verdict', async () => {
+    const { daemon, ws, task, reviewA, dev } = await createReviewFixture({ repoPath: initTempGitRepo(), reviewMode: 'single' });
+    const wrong = { role: 'custom' as const, adapterId: 'shell' };
+    const req: RecordReviewRequest = { clientRequestId: 'changed_pane', reviewerPaneId: reviewA.id,
+      decision: 'changes_requested', notifyPaneId: dev.id, summary: 'Only notify the chosen recipient' };
+    for (const guard of [{ expectedReviewer: wrong }, { expectedRecipient: wrong }]) {
+      await expect(daemon.orchestrator.recordReview(ws.id, task.id, { ...req, ...guard }))
+        .rejects.toMatchObject({ code: 'PANE_TARGET_CHANGED' });
+    }
+    expect(daemon.store.getTask(task.id)!.reviewRound).toBe(0);
+    expect(daemon.store.getReviewReceipt(task, req.clientRequestId!)).toBeUndefined();
+    expect(daemon.store.countHandoffs(ws.id)).toBe(0);
+  });
+
   async function createSynthesisReview(maxReviewRounds = 2) {
     const repoPath = initTempGitRepo('main');
     const fixture = await createReviewFixture({ repoPath, maxReviewRounds });

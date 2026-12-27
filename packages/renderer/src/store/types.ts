@@ -426,7 +426,8 @@ export interface AppState {
   deleteTask: (taskId: string) => Promise<void>;
   transferTask: (taskId: string, payload: TransferTaskRequest) => Promise<TransferTaskResponse>;
   handoffTask: (taskId: string, payload: CreateHandoffRequest, workspaceId?: string, feedback?: 'inline') => Promise<boolean>;
-  recordReview: (taskId: string, payload: RecordReviewRequest) => Promise<boolean>;
+  recordReview: (taskId: string, payload: RecordReviewRequest) => Promise<boolean | 'unconfirmed' | 'missing'>;
+  checkReviewReceipt: (taskId: string, requestId: string, signal: AbortSignal) => Promise<'recorded' | 'missing' | 'unconfirmed'>;
 
   createPatrol: (payload: CreatePatrolRequest) => Promise<void>;
   updatePatrol: (patrolId: string, payload: UpdatePatrolRequest) => Promise<void>;

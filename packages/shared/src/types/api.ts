@@ -974,6 +974,10 @@ export interface VerifyTaskResponse {
 }
 
 export interface RecordReviewRequest {
+  /** A single save action, shared by all retries for this task. */
+  clientRequestId?: string;
+  expectedReviewer?: Pick<PaneConfig, 'role' | 'adapterId'>;
+  expectedRecipient?: Pick<PaneConfig, 'role' | 'adapterId'>;
   reviewerPaneId: string;
   decision: 'approved' | 'changes_requested' | 'escalated';
   summary: string;
@@ -984,6 +988,11 @@ export interface RecordReviewRequest {
 }
 
 export interface RecordReviewResponse {
+  clientRequestId?: string;
+  /** Returned from an existing receipt without recording another vote. */
+  recovered?: boolean;
+  /** The verdict committed, but the notification step did not finish. */
+  notificationUnconfirmed?: boolean;
   verdict: ReviewVerdict;
   task: Task;
   escalated: boolean;

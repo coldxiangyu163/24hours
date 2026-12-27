@@ -1537,6 +1537,41 @@ describe('Attachment upload concurrency guards (Task #87 R2)', () => {
     expect(readWindowDraft(key)).toBeNull();
   });
 
+  it('checks an unknown review on reopen without restoring the approval or sending another verdict', async () => {
+    const team = makeWorkspace('unconfirmed', ['dev', 'review']);
+    const task = makeTask(team.id, { title: 'Save once', status: 'review' });
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    const record = vi.fn<typeof initialState.recordReview>().mockResolvedValue('unconfirmed');
+    const check = vi.fn<typeof initialState.checkReviewReceipt>()
+      .mockResolvedValueOnce('unconfirmed').mockResolvedValueOnce('recorded');
+    await act(() => {
+      activate(team);
+      useAppStore.setState({ tasks: [task], selectedTaskId: task.id, recordReview: record, checkReviewReceipt: check });
+    });
+    await click(byId('task-record-review-toggle'));
+    await fill(byId('review-summary-input'), 'Keep this review');
+    await fill(byId('review-decision-select'), 'approved');
+    await click(byId('submit-review-verdict'));
+    expect(byId<HTMLButtonElement>('submit-review-verdict').disabled).toBe(true);
+    expect(byId<HTMLSelectElement>('review-decision-select').value).toBe('');
+    const request = record.mock.calls[0]![1];
+    expect(request.clientRequestId).toMatch(/^review_/);
+    expect(request.expectedReviewer).toEqual({ role: 'review', adapterId: 'claude' });
+    await click(byId('close-task-drawer'));
+    await click(byId('confirm-dialog-alternative'));
+    const key = detailDraftKey(useAppStore.getState(), task);
+    expect(readWindowDraft(key)).toMatchObject({ review: { requestId: request.clientRequestId, summary: request.summary } });
+    expect(JSON.stringify(readWindowDraft(key))).not.toContain('approved');
+    await click(byId('task-draft-' + task.id));
+    expect(check.mock.calls[0]?.slice(0, 2)).toEqual([task.id, request.clientRequestId]);
+    await click(byId('detail-resume-review'));
+    await click(byId('review-receipt-check'));
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(record).toHaveBeenCalledOnce();
+    expect(readWindowDraft(key)).toBeNull();
+    expect(container.querySelector('[data-testid="record-review-form"]')).toBeNull();
+  });
+
   it('uses the current owner for saved feedback and quick review, and preserves a deliberate change of recipient', async () => {
     const team = makeWorkspace('owners', ['dev', 'dev', 'review', 'advisor']);
     const [first, second, reviewer, advisor] = team.panes;

@@ -507,6 +507,32 @@ describe('workspace snapshot request ordering', () => {
       description: 'Verdict saved, but pane notification failed: Stopped' }]);
   });
 
+  it('recovers only a review receipt for the original workspace, task and request with a single read', async () => {
+    const client = new DaemonApiClient('http://first.invalid');
+    const task = snapshot('A').tasks[0]!;
+    const payload = { reviewerPaneId: 'A-review', decision: 'approved' as const, summary: 'Reviewed',
+      clientRequestId: 'review_1' };
+    const result = { task, recovered: true, clientRequestId: 'review_1', escalated: false,
+      verdict: { ...payload, round: 1, createdAt: task.createdAt } };
+    vi.mocked(fetch).mockRejectedValueOnce(new Error('No response')).mockResolvedValueOnce(Response.json(result));
+    expect(await client.recordReview('A', task.id, payload)).toEqual(result);
+    expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['POST', 'GET']);
+    for (const [, init] of vi.mocked(fetch).mock.calls) {
+      expect(new Headers(init?.headers).get('idempotency-key')).toBe('review_1');
+    }
+    for (const wrong of [{ task: { ...task, workspaceId: 'B' } }, { task: { ...task, id: 'another' } },
+      { clientRequestId: 'another' }, { recovered: false }]) {
+      vi.mocked(fetch).mockRejectedValueOnce(new Error('Lost')).mockResolvedValueOnce(Response.json({ ...result, ...wrong }));
+      await expect(client.recordReview('A', task.id, payload)).rejects.toMatchObject({ code: 'REVIEW_RESULT_UNKNOWN' });
+    }
+    const active = nextResponse();
+    const pending = client.recordReview('A', task.id, payload);
+    client.setConfig('http://second.invalid');
+    active.reject(new Error('Switched'));
+    await expect(pending).rejects.toThrow('Switched');
+    expect(fetch).toHaveBeenCalledTimes(11);
+  });
+
   it('looks up a lost task response once without repeating the POST or duplicating a live card', async () => {
     const a = snapshot('A');
     const existing = a.tasks[0]!;
