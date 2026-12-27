@@ -7,6 +7,8 @@ description: Control and orchestrate the 24hours multi-agent persistent pane wor
 
 Use the `24h` CLI to inspect and control a running `24hours` daemon (default `http://127.0.0.1:24042`). It works identically inside `24hours`-managed PTY panes and from any external terminal or agent.
 
+In a source checkout, run `pnpm build` once after installing dependencies. Use `node packages/cli/bin/24h.mjs --help` to check this checkout's CLI without installing a global command or contacting a daemon. The workspace launcher resolves its own compiled entry. If it reports a missing build, do not fall back to a different host installation.
+
 ## Core Rules
 
 1. **Never run `git push` or `24h tasks pr`**: `24hours` merges locally via the SHA-bound Merge Gate (`24h tasks merge --sha <sha>`). Remote pushes and GitHub PR export (`24h tasks pr`) are strictly external human-only actions and are hard-blocked inside every managed pane (including Dev, Review, and Advisor) at both CLI and daemon API layers.

@@ -5073,3 +5073,33 @@ it('keeps the order reference visible to a compact reader without leaking other 
   expect(formatTasksList([task])).toContain('ORDER');
   expect(formatTasksList([makeTask()])).not.toContain('ORDER');
 });
+
+describe('source workspace command launchers', () => {
+  it.each([['cli', '24h'], ['daemon', '24hours-daemon']])('links %s before compilation and forwards to its own entry', (pkg, command) => {
+    const source = join(import.meta.dirname, '..', '..', pkg);
+    const target = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')).bin[command] as string;
+    const temp = mkdtempSync(join(tmpdir(), '24h 空格 #'));
+    try {
+      mkdirSync(join(temp, 'bin'));
+      const launcher = join(temp, target);
+      cpSync(join(source, target), launcher);
+      const run = () => spawnSync(process.execPath, [launcher, 'one two', '第三项'], { cwd: tmpdir(), encoding: 'utf8' });
+      const missing = run();
+      expect(missing.status).toBe(1);
+      expect(missing.stderr).toContain('pnpm build');
+      mkdirSync(join(temp, 'dist'));
+      writeFileSync(join(temp, 'package.json'), '{"type":"module"}');
+      // Use a probe instead of starting any real server from this test.
+      writeFileSync(join(temp, 'dist', 'index.js'), [
+        "import { pathToFileURL } from 'node:url';",
+        "console.log(JSON.stringify([import.meta.url === pathToFileURL(process.argv[1]).href, ...process.argv.slice(2)]));",
+        'process.exitCode = 23;',
+      ].join('\n'));
+      const ready = run();
+      expect(ready.status, ready.stderr).toBe(23);
+      expect(JSON.parse(ready.stdout)).toEqual([true, 'one two', '第三项']);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+});

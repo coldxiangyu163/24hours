@@ -43,6 +43,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Link workspace commands during a clean dependency install. The source launchers use their own build and report a missing build before the CLI or daemon runs.
+
 - Prevent the offline studio example from reporting verified acceptance when evidence is absent or contradictory. Return evidence gaps for inspection.
 
 - Read real patrol dry-run responses from the preview envelope. A preview still executes the configured probe.

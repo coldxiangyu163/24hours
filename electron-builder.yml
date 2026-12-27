@@ -35,6 +35,7 @@ files:
     to: node_modules/@24hours/daemon
     filter:
       - 'package.json'
+      - 'bin/*.mjs'
       - 'dist/**/*'
       - '!**/*.map'
       - '!**/*.d.ts'
@@ -42,6 +43,7 @@ files:
     to: node_modules/@24hours/cli
     filter:
       - 'package.json'
+      - 'bin/*.mjs'
       - 'dist/**/*'
       - '!**/*.map'
       - '!**/*.d.ts'

@@ -7,7 +7,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "24hours-daemon": "./dist/index.js"
+    "24hours-daemon": "./bin/24hours-daemon.mjs"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",

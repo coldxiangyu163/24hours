@@ -103,6 +103,8 @@ pnpm build
 pnpm start
 ```
 
+For a source build, keep the 24hours checkout in a path without `#`. Chinese characters and spaces worked in the tested Linux environment. A `#` in the source path caused Vite to misread SVG assets. After building, run `node packages/cli/bin/24h.mjs --help` to check this checkout without a global install.
+
 1. Check where the repository and terminals run. In a browser or SSH session, enter the Git repository path on that host. Check the detected branch. If inspection fails, choose **Check again** to retry with your entries intact.
 2. Review the team and its clients. If no coding CLI is available, choose **Use one terminal** for manual work. Rescan after installing a CLI. The board keeps generated instructions out of interactive shells.
 3. Create the workspace and select **+ Task**. Describe the goal and acceptance criteria. Pick a recipient or **Save to Inbox**. If a role has multiple members, choose one under **More options**.

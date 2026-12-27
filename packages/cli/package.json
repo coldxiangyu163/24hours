@@ -19,7 +19,7 @@
     }
   },
   "bin": {
-    "24h": "./dist/index.js"
+    "24h": "./bin/24h.mjs"
   },
   "scripts": {
     "dev": "tsx src/index.ts",
