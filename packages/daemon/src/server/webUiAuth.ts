@@ -1,4 +1,4 @@
-import { createReadStream, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
@@ -7,6 +7,7 @@ import {
   type ApiErrorResponse,
 } from '@24hours/shared';
 import { DaemonHttpError } from '../errors.js';
+import { streamWebAsset, webAssetEncoding } from './webAssetEncoding.js';
 import {
   WebAuthSessionManager,
   buildWebSecurityHeaders,
@@ -526,32 +527,23 @@ export function handleWebUiRequest(
     return;
   }
 
-  res.writeHead(200, {
-    'Content-Type': precheck.contentType,
-    'Content-Length': String(precheck.size),
-    ...buildWebSecurityHeaders({
-      isHtml: false,
-      isHashedAsset: precheck.isHashedAsset,
-    }),
-  });
-  if (method === 'HEAD') {
+  const negotiable = precheck.isHashedAsset &&
+    /^(application\/javascript|text\/css)(;|$)/i.test(precheck.contentType);
+  const encoding = negotiable ? webAssetEncoding(req.headers['accept-encoding'], precheck.size) : 'identity';
+  const headers = {
+    ...buildWebSecurityHeaders({ isHtml: false, isHashedAsset: precheck.isHashedAsset }),
+    ...(negotiable ? { Vary: 'Accept-Encoding' } : {}),
+  };
+  if (!encoding) {
+    res.writeHead(406, { ...headers, 'Cache-Control': 'no-store', 'Content-Length': '0' });
     res.end();
     return;
   }
-  const stream = createReadStream(precheck.filePath);
-  stream.on('error', () => {
-    if (!res.headersSent) {
-      sendError(
-        res,
-        500,
-        'ASSET_READ_FAILED',
-        'Failed to read static Web UI asset.',
-        undefined,
-        buildWebSecurityHeaders({ isHtml: true }),
-      );
-    } else if (!res.writableEnded) {
-      res.destroy();
-    }
+  res.writeHead(200, {
+    ...headers,
+    'Content-Type': precheck.contentType,
+    ...(encoding === 'identity' ? { 'Content-Length': String(precheck.size) } : { 'Content-Encoding': encoding }),
   });
-  stream.pipe(res);
+  if (method === 'HEAD') res.end();
+  else streamWebAsset(precheck.filePath, encoding, res);
 }

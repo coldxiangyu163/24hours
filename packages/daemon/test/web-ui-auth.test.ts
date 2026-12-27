@@ -150,6 +150,55 @@ afterEach(async () => {
 });
 
 describe('Opt-in authenticated remote Web UI hosting, opaque sessions, WS tickets & security headers', () => {
+  it('negotiates compression only for authorized static bundles and keeps HEAD and identity representations consistent', async () => {
+    const { webUiDir } = createFakeWebUiDir();
+    const source = '/* Test 登录 and review assets */\n'.repeat(250);
+    for (const file of ['app-1234.js', 'app-1234.css', 'font.woff2']) {
+      writeFileSync(join(webUiDir, 'assets', file), source);
+    }
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1', port: 0, dbPath: ':memory:', dataDir: makeTempDir('24h-compression-'),
+      webUiDir, enableWebUi: true, authToken: 'test-static', enablePatrolScheduler: false,
+      enableAutoStartPanes: false, enableAdvisorWatchdog: false,
+    });
+    handles.push(daemon);
+    const url = daemon.url + '/assets/app-1234.js';
+    const headers = { Authorization: 'Bearer test-static', 'Accept-Encoding': 'gzip, br' };
+    const denied = await fetch(url, { headers: { 'Accept-Encoding': 'br' } });
+    expect(denied.status).toBe(401);
+    expect(denied.headers.has('content-encoding')).toBe(false);
+    await denied.text();
+
+    for (const [accepted, encoding] of [
+      ['gzip, br', 'br'], ['BR;q=0.3, GZip;q=1', 'gzip'], ['gzip;q=0, *;q=0.7', 'br'],
+      ['br; q=0, gzip', 'gzip'], ['br;q=0.5, identity;q=1', null], ['identity', null],
+      ['br;q=0, gzip;q=0', null], ['deflate', null], ['br;q=invalid, gzip;q=0.8', 'gzip'],
+    ] as const) {
+      const res = await fetch(url, { headers: { ...headers, 'Accept-Encoding': accepted } });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-encoding'), accepted).toBe(encoding);
+      expect(res.headers.get('vary')).toBe('Accept-Encoding');
+      expect(res.headers.get('cache-control')).toContain('private');
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(res.headers.get('content-length')).toBe(encoding ? null : String(Buffer.byteLength(source)));
+      expect(await res.text()).toBe(source);
+    }
+    const head = await fetch(daemon.url + '/assets/app-1234.css', { method: 'HEAD', headers });
+    expect(head.headers.get('content-encoding')).toBe('br');
+    expect(head.headers.has('content-length')).toBe(false);
+    expect(await head.text()).toBe('');
+    const unsupported = await fetch(url, { headers: { ...headers, 'Accept-Encoding': '*;q=0' } });
+    expect(unsupported.status).toBe(406);
+    expect(unsupported.headers.get('cache-control')).toBe('no-store');
+    for (const path of ['/', '/assets/font.woff2', API_ROUTES.AUTH_SESSION]) {
+      const result = await fetch(daemon.url + path, { headers });
+      expect(result.status).toBe(200);
+      expect(result.headers.has('content-encoding')).toBe(false);
+      if (path !== '/assets/font.woff2') expect(result.headers.get('cache-control')).toBe('no-store');
+      await result.arrayBuffer();
+    }
+  });
+
   it('keeps Web UI disabled by default (404 WEB_UI_DISABLED) and fails closed on non-loopback opt-in without authToken', async () => {
     const dataDir = makeTempDir('24h-webui-default-');
     const daemon = await startDaemonServer({
