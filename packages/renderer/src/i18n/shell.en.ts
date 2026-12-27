@@ -238,12 +238,12 @@ export const SHELL_EN = {
   // Onboarding empty state
   'onboarding.title': 'Create your first workspace',
   'onboarding.subtitle':
-    'Pick a local Git repository and choose who writes code and who reviews it.',
+    'Pick a Git repository and choose who writes code and who reviews it.',
 
   // New Workspace modal & form
   'newWorkspace.modalTitle': 'Create Workspace',
   'newWorkspace.modalSubtitle':
-    'Pick a local Git repository and choose who writes code and who reviews changes.',
+    'Pick a Git repository and choose who writes code and who reviews changes.',
   'newWorkspace.closeModal': 'Close modal',
   'newWorkspace.directoryPickerCancelled': 'Directory picker cancelled',
   'newWorkspace.errDirNotFound': 'Directory does not exist.',
@@ -261,6 +261,8 @@ export const SHELL_EN = {
   'newWorkspace.defaultBranch': 'Default Branch',
   'newWorkspace.autoDetected': 'auto-detected',
   'newWorkspace.repoPath': 'Git Repository Path',
+  'newWorkspace.runOn': 'Repository and terminals on {host}',
+  'newWorkspace.windowsPath': 'C:\\Projects\\repo',
   'newWorkspace.repoPathPlaceholder': '/path/to/repo',
   'newWorkspace.browse': 'Browse',
   'newWorkspace.inspectingRepo': 'Checking Git repository…',
@@ -303,13 +305,13 @@ export const SHELL_EN = {
   'newWorkspace.reviewMode.dual_consensus': 'dual consensus',
   'newWorkspace.reviewMode.advisor_synthesizes': 'advisor synthesizes',
   'newWorkspace.reviewMode.adaptive': 'advisor adaptive decision',
-  'newWorkspace.roleCliMapping': 'Role → Local CLI',
-  'newWorkspace.detectedLocally': '{count} detected locally',
+  'newWorkspace.roleCliMapping': 'Role → CLI',
+  'newWorkspace.detectedLocally': '{count} detected on this host',
   'newWorkspace.recommendationHeterogeneous':
-    'Auto-matched {count} local CLIs so Dev and Review use different tools.',
+    'Detected {count} CLIs on this host. Dev and Review will use different tools.',
   'newWorkspace.recommendationSingleCli':
-    '1 local CLI detected ({cli}) — reused across roles; install a second CLI anytime for cross-tool review.',
-  'newWorkspace.recommendationSingleRole': 'Auto-matched {cli} from your local CLIs.',
+    'Only {cli} was detected on this host. All roles will use it. Install another CLI for cross-tool review.',
+  'newWorkspace.recommendationSingleRole': 'Selected {cli} from the tools on this host.',
   'newWorkspace.recommendationShellFallback': 'No coding CLI is available. Tasks stay in Inbox for manual work.',
   'newWorkspace.manualShell': 'Shells accept commands. Tasks stay in Inbox until you assign them.',
   'newWorkspace.shellReadOnly': 'Shells cannot enforce read-only access for {names}.',
@@ -319,7 +321,7 @@ export const SHELL_EN = {
   'newWorkspace.recommendationReset': 'Reset to auto-match',
   'newWorkspace.adapterReady': 'ready',
   'newWorkspace.adapterNotFound': 'not found',
-  'newWorkspace.cliRuntimeSrOnly': '{name} local CLI',
+  'newWorkspace.cliRuntimeSrOnly': 'CLI for {name}',
   'newWorkspace.modelOverrideSrOnly': '{name} model override',
   'newWorkspace.modelPlaceholder': 'Model',
   'newWorkspace.interactiveShell': 'Interactive Shell',

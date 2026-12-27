@@ -126,7 +126,7 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'modelPicker.custom': '使用自定义模型 ID',
   'modelPicker.shell': 'Shell 无模型',
   'modelPicker.loading': '正在加载模型…',
-  'modelPicker.cli': '来自本地 CLI 的模型',
+  'modelPicker.cli': '当前主机的 CLI 模型',
   'modelPicker.fallback': '内置模型列表',
   'modelPicker.fallbackUnsupported': '此 CLI 暂不支持自动获取模型，已显示内置模型。',
   'modelPicker.fallbackNotFound': '未找到可用模型，已显示内置模型。',
@@ -156,7 +156,7 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'toast.daemon.targetUpdated': '已切换服务地址',
   'toast.adapters.scanComplete': 'CLI 扫描完成',
   'toast.adapters.scanCompleteDesc': '检测到 {count}/{total} 个终端运行环境。',
-  'toast.adapters.scanFailed': '扫描本地 CLI 失败',
+  'toast.adapters.scanFailed': '扫描当前主机的 CLI 失败',
 
   // Toasts — Workspaces & Repo Trust (appStore.ts)
   'toast.workspace.loadFailed': '加载工作区失败',

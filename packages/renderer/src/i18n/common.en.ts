@@ -124,7 +124,7 @@ export const COMMON_EN = {
   'modelPicker.custom': 'Use custom model ID',
   'modelPicker.shell': 'No model for Shell',
   'modelPicker.loading': 'Loading models…',
-  'modelPicker.cli': 'Models from the local CLI',
+  'modelPicker.cli': 'Models from the connected CLI',
   'modelPicker.fallback': 'Built-in model list',
   'modelPicker.fallbackUnsupported': 'Automatic model lookup is unavailable for this CLI. Showing built-in models.',
   'modelPicker.fallbackNotFound': 'No models found. Showing built-in models.',
@@ -154,7 +154,7 @@ export const COMMON_EN = {
   'toast.daemon.targetUpdated': 'Service target updated',
   'toast.adapters.scanComplete': 'CLI scan complete',
   'toast.adapters.scanCompleteDesc': 'Found {count} of {total} terminal runtimes.',
-  'toast.adapters.scanFailed': 'Failed to scan CLIs',
+  'toast.adapters.scanFailed': 'Could not scan CLIs on this host',
 
   // Toasts — Workspaces & Repo Trust (appStore.ts)
   'toast.workspace.loadFailed': 'Failed to load workspace',

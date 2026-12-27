@@ -28,6 +28,7 @@ import {
 import { useI18n, type TranslationKey } from '../../i18n';
 import { ApiClientError, apiClient } from '../../api/client';
 import { useAppStore } from '../../store/appStore';
+import { RepositoryField, useRepositoryLocation } from './RepositoryLocation';
 import {
   computeTeamDraftDiff,
   defaultTeamDraftSelection,
@@ -285,9 +286,7 @@ function TeamDraftModalInner({
     setDraftStale(false);
     applyAttemptRef.current = null;
   };
-  const canBrowse = Boolean(
-    typeof window !== 'undefined' && window.twentyFourHours?.pickDirectory,
-  );
+  const location = useRepositoryLocation();
   const diff = useMemo(
     () => (draft && workspace ? computeTeamDraftDiff(draft, workspace) : null),
     [draft, workspace],
@@ -299,16 +298,19 @@ function TeamDraftModalInner({
   };
 
   const handleBrowse = async () => {
-    if (!window.twentyFourHours?.pickDirectory) return;
+    if (!window.twentyFourHours?.pickDirectory || !location.canPickNow()) return;
+    const before = repoTextRef.current;
+    const isCurrent = () => activeRef.current && currentConnectionKey() === connectionKey &&
+      before === repoTextRef.current && location.canPickNow();
     try {
       const picked = await window.twentyFourHours.pickDirectory();
-      if (picked) {
+      if (picked && isCurrent()) {
         setRepoPath(picked);
         setGenerateError(null);
         clearGeneratedDraft();
       }
     } catch {
-      pushToast({ title: t('teamDraft.directoryPickerCancelled'), tone: 'info' });
+      if (isCurrent()) pushToast({ title: t('teamDraft.directoryPickerCancelled'), tone: 'info' });
     }
   };
 
@@ -672,12 +674,10 @@ function TeamDraftModalInner({
 
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
         <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/25 p-4">
-          <div className="space-y-1.5">
-            <label htmlFor="team-draft-repo" className="block text-xs font-medium text-[var(--text-secondary)]">
-              {t('teamDraft.repoLabel')}
-            </label>
+          <RepositoryField inputId={mode === 'create' ? 'team-draft-repo' : undefined}
+            label={t('teamDraft.repoLabel')} hint={location.hint}>
             {mode === 'create' ? (
-              <div className="flex flex-wrap items-center gap-2">
+              <>
                 <input
                   id="team-draft-repo"
                   type="text"
@@ -689,10 +689,12 @@ function TeamDraftModalInner({
                     setGenerateError(null);
                     if (draft) clearGeneratedDraft();
                   }}
-                  placeholder={t('teamDraft.repoPlaceholder')}
+                  aria-describedby={location.descriptionId}
+                  autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                  placeholder={t(location.windows ? 'newWorkspace.windowsPath' : 'teamDraft.repoPlaceholder')}
                   className={`${INPUT_CLASS} font-mono-code min-w-0 flex-[1_1_14rem]`}
                 />
-                {canBrowse && (
+                {location.canBrowse && (
                   <button
                     type="button"
                     data-testid="team-draft-browse"
@@ -703,16 +705,16 @@ function TeamDraftModalInner({
                     <span>{t('teamDraft.browse')}</span>
                   </button>
                 )}
-              </div>
+              </>
             ) : (
               <div
                 data-testid="team-draft-current-repo"
-                className="font-mono-code rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] [overflow-wrap:anywhere]"
+                className="font-mono-code w-full min-w-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] [overflow-wrap:anywhere]"
               >
                 {workspace?.repoPath}
               </div>
             )}
-          </div>
+          </RepositoryField>
           <div className="space-y-1.5">
             <label htmlFor="team-draft-brief" className="block text-xs font-medium text-[var(--text-secondary)]">
               {t('teamDraft.briefLabel')}

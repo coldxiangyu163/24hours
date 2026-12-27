@@ -237,11 +237,11 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
 
   // Onboarding empty state
   'onboarding.title': '创建你的第一个工作区',
-  'onboarding.subtitle': '选择本地 Git 仓库与团队模板，决定由谁开发、谁来复核。',
+  'onboarding.subtitle': '选择 Git 仓库与团队模板，决定由谁开发、谁来复核。',
 
   // New Workspace modal & form
   'newWorkspace.modalTitle': '创建工作区',
-  'newWorkspace.modalSubtitle': '选择本地 Git 仓库，决定由谁开发、谁来独立复核。',
+  'newWorkspace.modalSubtitle': '选择 Git 仓库，决定由谁开发、谁来独立复核。',
   'newWorkspace.closeModal': '关闭弹窗',
   'newWorkspace.directoryPickerCancelled': '已取消目录选择',
   'newWorkspace.errDirNotFound': '目录不存在。',
@@ -259,6 +259,8 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'newWorkspace.defaultBranch': '默认分支',
   'newWorkspace.autoDetected': '已自动检测',
   'newWorkspace.repoPath': 'Git 仓库路径',
+  'newWorkspace.runOn': '仓库和终端位于 {host}',
+  'newWorkspace.windowsPath': 'C:\\Projects\\repo',
   'newWorkspace.repoPathPlaceholder': '/path/to/repo',
   'newWorkspace.browse': '浏览',
   'newWorkspace.inspectingRepo': '正在自动校验 Git 仓库…',
@@ -301,13 +303,13 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'newWorkspace.reviewMode.dual_consensus': '双人共识',
   'newWorkspace.reviewMode.advisor_synthesizes': 'Advisor 综合',
   'newWorkspace.reviewMode.adaptive': 'Advisor 按任务裁决',
-  'newWorkspace.roleCliMapping': '角色 → 本地 CLI',
-  'newWorkspace.detectedLocally': '本地已检测到 {count} 个',
+  'newWorkspace.roleCliMapping': '角色 → CLI',
+  'newWorkspace.detectedLocally': '当前主机已检测到 {count} 个',
   'newWorkspace.recommendationHeterogeneous':
-    '已按本机检测到的 {count} 个 CLI 自动搭配不同 CLI 进行开发与评审。',
+    '当前主机检测到 {count} 个 CLI，开发和评审会使用不同工具。',
   'newWorkspace.recommendationSingleCli':
-    '本机仅检测到 1 个 CLI（{cli}），已自动复用到各角色；安装第二个 CLI 后可开启跨工具交叉评审。',
-  'newWorkspace.recommendationSingleRole': '已按本机可用 CLI 自动匹配 {cli}。',
+    '当前主机只检测到 {cli}，各角色会使用它。安装第二个 CLI 后可以跨工具评审。',
+  'newWorkspace.recommendationSingleRole': '已选择当前主机上的 {cli}。',
   'newWorkspace.recommendationShellFallback': '暂无可用的编码 CLI。任务会留在「待分配」，由你手动处理。',
   'newWorkspace.manualShell': 'Shell 用于执行命令，任务需手动处理。',
   'newWorkspace.shellReadOnly': 'Shell 无法将 {names} 的权限限制为只读。',
@@ -317,7 +319,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'newWorkspace.recommendationReset': '恢复自动推荐',
   'newWorkspace.adapterReady': '已就绪',
   'newWorkspace.adapterNotFound': '未安装',
-  'newWorkspace.cliRuntimeSrOnly': '{name} 的本地 CLI',
+  'newWorkspace.cliRuntimeSrOnly': '{name} 使用的 CLI',
   'newWorkspace.modelOverrideSrOnly': '{name} 的模型覆盖',
   'newWorkspace.modelPlaceholder': '模型',
   'newWorkspace.interactiveShell': '交互式 Shell',

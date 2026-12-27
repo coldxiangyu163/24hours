@@ -1,6 +1,5 @@
 import {
   MAX_ATTACHMENT_UPLOAD_BYTES,
-  type DaemonHealth,
   type TaskAttachment,
   type TaskAttachmentKind,
   type TaskAttachmentSource,
@@ -8,7 +7,8 @@ import {
 import { apiClient, ApiClientError } from '../api/client';
 import { translate } from '../i18n/translate';
 import { useAppStore } from '../store/appStore';
-import type { AttachmentThumbnailResult, DaemonBridgeInfo, TwentyFourHoursBridge } from '../vite-env';
+import { sharesLocalFilesystem, type FilesystemContext } from './filesystem';
+import type { AttachmentThumbnailResult, TwentyFourHoursBridge } from '../vite-env';
 import { copyToClipboard } from './format';
 import { detectRendererPlatform, type RendererPlatform } from './platform';
 
@@ -30,18 +30,8 @@ const MIME_TO_DEFAULT_EXT: Record<string, string> = {
   'image/avif': '.avif',
 };
 
-export interface AttachmentUploadDecisionContext {
-  /** Whether an Electron desktop bridge (`window.twentyFourHours`) is available (false in Web browser mode). */
-  hasElectronBridge: boolean;
-  /** Target daemon base URL (e.g. `http://127.0.0.1:24042` or `http://100.64.0.1:24042`). */
-  daemonUrl: string;
-  /** Optional Electron `DaemonBridgeInfo` from `getDaemonInfo()` / `setDaemonTarget()`. */
-  daemonInfo?: Pick<DaemonBridgeInfo, 'mode' | 'embedded'> | null;
-  /** Optional `/api/health` snapshot from the connected daemon. */
-  health?: Pick<DaemonHealth, 'platform'> | null;
-  /** Local renderer OS platform (`win32` | `darwin` | `linux`). */
-  rendererPlatform: RendererPlatform;
-}
+export type AttachmentUploadDecisionContext = FilesystemContext;
+export { isLoopbackDaemonUrl } from './filesystem';
 
 export interface ResolvedAttachmentThumbnail extends AttachmentThumbnailResult {
   /** True when the attachment preview/availability was resolved via the connected daemon HTTP API. */
@@ -51,22 +41,6 @@ export interface ResolvedAttachmentThumbnail extends AttachmentThumbnailResult {
 export type OpenOrDownloadAttachmentOutcome =
   | { ok: true; mode: 'local' | 'downloaded' | 'copied_path' | 'remote_host_path_copied' }
   | { ok: false; mode: 'unavailable_copied_path' | 'local_error'; error?: string };
-
-/**
- * Returns true if `rawUrl` targets a local loopback interface (`127.x.x.x`, `localhost`, `::1`).
- */
-export function isLoopbackDaemonUrl(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
-  try {
-    const parsed = new URL(trimmed);
-    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-    if (host === 'localhost' || host === '::1') return true;
-    return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Decides whether attachments MUST be uploaded to the daemon via `POST /api/attachments/upload`
@@ -81,12 +55,7 @@ export function isLoopbackDaemonUrl(rawUrl: string): boolean {
  * loopback tunnels like Windows -> Linux, or unknown remote health) and Web browser mode MUST upload.
  */
 export function shouldUploadAttachmentsToDaemon(ctx: AttachmentUploadDecisionContext): boolean {
-  if (!ctx.hasElectronBridge) return true;
-  if (ctx.daemonInfo?.embedded === true) return false;
-  if (ctx.daemonInfo?.mode === 'remote') return true;
-  if (!isLoopbackDaemonUrl(ctx.daemonUrl)) return true;
-  if (!ctx.health?.platform) return true;
-  return ctx.health.platform !== ctx.rendererPlatform;
+  return !sharesLocalFilesystem(ctx);
 }
 
 /**

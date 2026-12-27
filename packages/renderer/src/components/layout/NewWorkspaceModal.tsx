@@ -27,6 +27,7 @@ import {
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { ApiClientError } from '../../api/client';
 import { useAppStore } from '../../store/appStore';
+import { RepositoryField, setupSession, useRepositoryLocation } from './RepositoryLocation';
 import {
   DEFAULT_ADAPTER_PREFERENCES,
   arrangeAdapters,
@@ -159,7 +160,12 @@ export function formatAdapterOptionLabel(
   return `${statusGlyph}${adapter.name} · ${statusText}`;
 }
 
-export function WorkspaceCreatorForm({
+export function WorkspaceCreatorForm(props: WorkspaceCreatorFormProps) {
+  const session = useAppStore(setupSession);
+  return <WorkspaceEditor key={session} {...props} />;
+}
+
+function WorkspaceEditor({
   onSuccess,
   onCancel,
   compact = false,
@@ -167,6 +173,8 @@ export function WorkspaceCreatorForm({
 }: WorkspaceCreatorFormProps) {
   const { locale, t } = useI18n();
   const formId = useId();
+  const location = useRepositoryLocation();
+  const { session } = location;
   const adapters = useAppStore((s) => s.adapters);
   const adapterPreferences = useAppStore(
     (s) => s.adapterPreferences ?? DEFAULT_ADAPTER_PREFERENCES,
@@ -248,6 +256,7 @@ export function WorkspaceCreatorForm({
 
   const runInspectRepo = useCallback(
     async (rawPath: string): Promise<InspectRepoResponse | null> => {
+      if (session !== setupSession(useAppStore.getState())) return null;
       const trimmed = rawPath.trim();
       if (!trimmed) {
         inspectReqIdRef.current += 1;
@@ -294,7 +303,7 @@ export function WorkspaceCreatorForm({
       inFlightInspectRef.current = { path: trimmed, promise };
       return promise;
     },
-    [inspectRepo],
+    [inspectRepo, session],
   );
 
   // Debounced auto-inspection when repoPath changes
@@ -351,10 +360,6 @@ export function WorkspaceCreatorForm({
     return false;
   }, [paneOverrides, selectedTemplate?.id]);
 
-  const canBrowseDirectory = Boolean(
-    typeof window !== 'undefined' && window.twentyFourHours?.pickDirectory,
-  );
-
   const handleRepoPathChange = (nextPath: string) => {
     submitEpochRef.current += 1;
     latestRepoPathRef.current = nextPath;
@@ -389,15 +394,16 @@ export function WorkspaceCreatorForm({
   };
 
   const handleBrowse = async () => {
-    if (!window.twentyFourHours?.pickDirectory) return;
+    if (!window.twentyFourHours?.pickDirectory || !location.canPickNow()) return;
+    const epoch = submitEpochRef.current;
     try {
       const picked = await window.twentyFourHours.pickDirectory();
-      if (picked) {
+      if (picked && location.canPickNow() && epoch === submitEpochRef.current) {
         handleRepoPathChange(picked);
         void runInspectRepo(picked);
       }
     } catch {
-      pushToast({ title: t('newWorkspace.directoryPickerCancelled'), tone: 'info' });
+      if (location.canPickNow() && epoch === submitEpochRef.current) pushToast({ title: t('newWorkspace.directoryPickerCancelled'), tone: 'info' });
     }
   };
 
@@ -486,7 +492,7 @@ export function WorkspaceCreatorForm({
     setSubmitting(true);
     try {
       const inspection = currentInspection ?? (await runInspectRepo(submittedPath));
-      if (submitEpochRef.current !== epoch || latestRepoPathRef.current.trim() !== submittedPath) {
+      if (!location.isCurrent() || submitEpochRef.current !== epoch || latestRepoPathRef.current.trim() !== submittedPath) {
         return;
       }
       if (!inspection?.valid) {
@@ -538,7 +544,7 @@ export function WorkspaceCreatorForm({
         ...(resolvedVerifyCommands ? { verifyCommands: resolvedVerifyCommands } : {}),
         trustRepoConfig: untrustedExec ? trustRepoConfig : undefined,
       });
-      if (submitEpochRef.current !== epoch || latestRepoPathRef.current.trim() !== submittedPath) {
+      if (!location.isCurrent() || submitEpochRef.current !== epoch || latestRepoPathRef.current.trim() !== submittedPath) {
         return;
       }
       onSuccess?.();
@@ -552,7 +558,7 @@ export function WorkspaceCreatorForm({
           setAutoStartPanes(start => start === false ? false : undefined);
           setInspectedRepo(null);
           const fresh = await runInspectRepo(submittedPath);
-          if (submitEpochRef.current !== epoch || latestRepoPathRef.current.trim() !== submittedPath) return;
+          if (!location.isCurrent() || submitEpochRef.current !== epoch || latestRepoPathRef.current.trim() !== submittedPath) return;
           if (fresh?.valid) {
             setPreviewChanged(true);
             requestAnimationFrame(() => revisionNotice.current?.focus());
@@ -672,20 +678,15 @@ export function WorkspaceCreatorForm({
     <form onSubmit={handleSubmit} className={`workspace-creator @container [overflow-wrap:anywhere] ${compact ? 'space-y-3.5' : 'space-y-4'}`}>
       {/* Primary Step 1 Decision A: Git Repository Path */}
       <div className="space-y-1.5">
-        <label
-          htmlFor={`${formId}-repo-path`}
-          className="block text-xs font-medium text-[var(--text-secondary)]"
-        >
-          {t('newWorkspace.repoPath')}
-        </label>
-        <div className="flex flex-wrap items-center gap-2">
+        <RepositoryField inputId={`${formId}-repo-path`} label={t('newWorkspace.repoPath')} hint={location.hint}>
           <input
             id={`${formId}-repo-path`}
             ref={repoInputRef}
             aria-required="true"
             aria-invalid={Boolean(repoInvalidMessage) || undefined}
-            aria-describedby={repoInvalidMessage ? `${formId}-repo-error` : undefined}
+            aria-describedby={[location.descriptionId, repoInvalidMessage && `${formId}-repo-error`].filter(Boolean).join(' ') || undefined}
             name="repoPath"
+            autoComplete="off"
             type="text"
             spellCheck={false}
             autoCorrect="off"
@@ -698,7 +699,7 @@ export function WorkspaceCreatorForm({
                 void runInspectRepo(trimmedRepoPath);
               }
             }}
-            placeholder={t('newWorkspace.repoPathPlaceholder')}
+            placeholder={t(location.windows ? 'newWorkspace.windowsPath' : 'newWorkspace.repoPathPlaceholder')}
             className={`font-mono-code min-w-0 flex-[1_1_14rem] rounded-md border bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:outline-none ${
               repoInvalidMessage
                 ? 'border-rose-500/70 focus:border-rose-500'
@@ -707,7 +708,7 @@ export function WorkspaceCreatorForm({
                   : 'border-[var(--border-default)] focus:border-[var(--accent-fg)]'
             }`}
           />
-          {canBrowseDirectory && (
+          {location.canBrowse && (
             <button
               type="button"
               data-testid="workspace-browse-button"
@@ -718,7 +719,7 @@ export function WorkspaceCreatorForm({
               <span>{t('newWorkspace.browse')}</span>
             </button>
           )}
-        </div>
+        </RepositoryField>
 
         {/* Inline repo validation status */}
         {inspecting && !repoInvalidMessage && (

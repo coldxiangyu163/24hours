@@ -68,6 +68,9 @@ export type MachinesSlice = Pick<
   | 'fetchHealth'
 >;
 
+// Repository paths and unsubmitted trust decisions are specific to a host.
+const clearRepositorySetup = { workspaceSetupPath: '', newWorkspaceModalOpen: false, teamDraftModalMode: null };
+
 export function createMachinesSlice(
   initial: InitialConnection,
 ): AppSliceCreator<MachinesSlice> {
@@ -153,15 +156,13 @@ export function createMachinesSlice(
         resetWorkspaceSync();
         set((state) => ({
           ...clearWorkspaceDisplay(state),
+          ...clearRepositorySetup,
           ...clearWarmWorkspaces(),
           daemonUrl,
           authToken,
           ...(switchedDaemonInfo !== undefined ? { daemonInfo: switchedDaemonInfo } : {}),
           health: null,
           adapters: [],
-          workspaceSetupPath: '',
-          newWorkspaceModalOpen: false,
-          teamDraftModalMode: null,
           adaptersError: null,
           templates: [...SQUAD_TEMPLATES],
           adapterModels: new Map(),
@@ -256,6 +257,7 @@ export function createMachinesSlice(
           resetWorkspaceSync();
           set((state) => ({
             ...(machineChanged ? clearWorkspaceDisplay(state) : {}),
+            ...(machineChanged || endpointChanged ? clearRepositorySetup : {}),
             ...clearWarmWorkspaces(),
             machines,
             activeMachineId,
@@ -355,6 +357,7 @@ export function createMachinesSlice(
         apiClient.setConfig('', '');
         set((state) => ({
           ...clearWorkspaceDisplay(state),
+          ...clearRepositorySetup,
           ...clearWarmWorkspaces(),
           activeMachineId: machineId,
           machineSwitching: true,
@@ -567,7 +570,7 @@ export function createMachinesSlice(
           apiClient.setConfig(canConnect ? nextUrl : '', canConnect ? nextToken : '');
 
           set((state) => ({
-            ...(endpointChanged ? clearWorkspaceDisplay(state) : {}),
+            ...(endpointChanged ? { ...clearWorkspaceDisplay(state), ...clearRepositorySetup } : {}),
             ...clearWarmWorkspaces(),
             machines,
             activeMachineId: res.activeMachineId,
@@ -745,6 +748,7 @@ export function createMachinesSlice(
 
           set((state) => ({
             ...clearWorkspaceDisplay(state),
+            ...clearRepositorySetup,
             ...clearWarmWorkspaces(),
             machines,
             activeMachineId: res.activeMachineId,
@@ -1015,6 +1019,7 @@ export function createMachinesSlice(
         apiClient.setConfig(canConnect ? nextUrl : '', canConnect ? nextToken : '');
         set((state) => ({
           ...clearWorkspaceDisplay(state),
+          ...clearRepositorySetup,
           ...clearWarmWorkspaces(),
           activeMachineId: event.activeMachineId,
           machineRuntime: event.runtime,
@@ -1024,9 +1029,6 @@ export function createMachinesSlice(
           machineSwitching: false,
           health: null,
           adapters: [],
-          workspaceSetupPath: '',
-          newWorkspaceModalOpen: false,
-          teamDraftModalMode: null,
           adaptersError: null,
           templates: [...SQUAD_TEMPLATES],
           adapterModels: new Map(),

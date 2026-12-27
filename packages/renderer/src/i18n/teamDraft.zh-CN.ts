@@ -9,7 +9,7 @@ export const TEAM_DRAFT_ZH_CN = {
   'teamDraft.modalTitleCreate': 'AI 辅助团队草稿 · 新建工作区',
   'teamDraft.modalTitleUpdate': 'AI 辅助团队草稿 · 调整 {name}',
   'teamDraft.modalSubtitleCreate':
-    '使用本机已检测的非交互 Agent CLI，结合有界仓库证据与你的描述生成。生成阶段无工具权限；确认应用前不写入任何配置。',
+    '当前主机上的 Agent CLI 会根据你的说明和有限的仓库信息生成草稿。生成时不调用工具，确认应用后才写入配置。',
   'teamDraft.modalSubtitleUpdate':
     '将草稿与当前工作区对照展示差异；未选中的部分保持原值。',
   'teamDraft.modeBadgeCreate': '新建工作区',
@@ -25,9 +25,9 @@ export const TEAM_DRAFT_ZH_CN = {
     '仓库文字和 AI 建议仅作参考，不会自动授信、执行命令或启用任何配置。',
   'teamDraft.generateHint': '草稿生成只读；确认“应用”前不会写入任何配置。',
   'teamDraft.error.generatorUnavailable':
-    '没有可用的受支持本地非交互 Agent CLI（Claude Code、Oh My Pi 或 Pi Agent）。未修改任何配置；请使用手动配置或先配置受支持的 CLI。',
+    '当前主机上没有可用的非交互式 Agent CLI。请手动配置团队，或先配置 Claude Code、Oh My Pi 或 Pi Agent。现有配置未变。',
   'teamDraft.error.generationFailedDetail':
-    '本地 Agent CLI 生成失败：{detail} 未修改任何配置；请使用手动配置或重试。',
+    '主机上的 Agent CLI 未能生成草稿。{detail} 现有配置未变。请重试或手动配置。',
   'teamDraft.openManual': '改用手动配置',
   'teamDraft.generatedBy': '由 {name} 生成',
   'teamDraft.clientsNoReadOnly': '无只读模式',
@@ -53,9 +53,9 @@ export const TEAM_DRAFT_ZH_CN = {
   'teamDraft.gap.repoConfigUntrusted':
     '仓库 .24hours/workspace.json 含未授信的可执行或覆盖字段；本草稿不会信任、执行或自动采用它们。',
   'teamDraft.gap.noAgentClients':
-    '未在本机检测到已安装的 Agent CLI；不会假定存在客户端，角色保持未分配直到你手动选择。',
+    '当前主机未检测到 Agent CLI。手动选择客户端前，角色保持未分配。',
   'teamDraft.gap.modelNotSelected':
-    '未探测本机模型可用性；模型字段保持为空（使用 CLI 默认或手动选择），不假定已安装模型。',
+    '尚未检查当前主机可用的模型。留空可使用 CLI 默认模型，也可以手动选择。',
   'teamDraft.gap.roleClientUnassigned':
     '有角色未分配已检测的 Agent CLI（名称已在括号中标出）。应用团队变更前请手动选择已安装客户端。',
   'teamDraft.gap.readonlyClientRequired':
@@ -63,11 +63,11 @@ export const TEAM_DRAFT_ZH_CN = {
   'teamDraft.gap.existingReadonlyClientIncompatible':
     '现有只读角色使用的客户端没有只读启动模式。可手动保持现状，但替换时必须选择兼容客户端。',
   'teamDraft.gap.requestedClientUnavailable':
-    '描述中提到的客户端未在本机检测到，未自动分配。',
+    '当前主机未检测到描述中提及的客户端，因此未自动分配。',
   'teamDraft.gap.existingClientNotDetected':
     '现有角色保留已保存的客户端，但当前 PATH 中未检测到它。',
   'teamDraft.gap.heterogeneousReviewUnavailable':
-    '要求双审，但本机不足两个不同评审客户端。',
+    '请求了双审，但当前主机可用的不同评审客户端不足两个。',
   'teamDraft.gap.noVerificationEvidence':
     '未从仓库清单中检测到安全的验证命令。如有需要请手动添加；未执行任何仓库脚本。',
   'teamDraft.sectionTeam': '团队角色与客户端',

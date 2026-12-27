@@ -1129,7 +1129,7 @@ body,
 }
 
 /* In a short window the repository field should be immediately reachable. */
-@media (height < 30rem) {
+@media (height < 30rem), (width < 26rem) and (height < 36rem) {
   .workspace-landing {
     padding-block: 10px;
   }

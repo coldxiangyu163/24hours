@@ -7,6 +7,8 @@ import { apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
 import { AddMachineModal } from '../src/components/layout/AddMachineModal';
 import { SidebarRail } from '../src/components/layout/SidebarRail';
+import { NewWorkspaceModal, WorkspaceCreatorForm } from '../src/components/layout/NewWorkspaceModal';
+import { TeamDraftModal } from '../src/components/layout/TeamDraftModal';
 import { DaemonConnectionSection } from '../src/components/settings/DaemonConnectionSection';
 import {
   resetWorkspaceSync,
@@ -368,6 +370,66 @@ afterEach(() => {
 });
 
 describe('multi-machine store: switching, token isolation, race guard, and SSH port recovery', () => {
+  it.each(['linux', 'darwin', 'win32'] as const)('uses the host filesystem for setup and rejects a late %s picker after switching to SSH', async platform => {
+    const pending = Promise.withResolvers<string | null>();
+    window.twentyFourHours = createMockDesktopBridge({ platform, pickDirectory: () => pending.promise }).bridge;
+    const inspect = vi.fn().mockResolvedValue({ valid: true, defaultBranch: 'main' });
+    const create = vi.fn();
+    useAppStore.setState({
+      inspectRepo: inspect, createWorkspace: create, health: { ...HEALTH_OK, platform },
+      daemonInfo: { mode: 'embedded', embedded: true }, workspaceSetupPath: '/local/path',
+    });
+    await act(() => root.render(createElement(WorkspaceCreatorForm)));
+    expect(byTestId<HTMLInputElement>('workspace-repo-input').placeholder.startsWith('C:')).toBe(platform === 'win32');
+    await act(() => byTestId('workspace-browse-button').click());
+    await act(async () => { await useAppStore.getState().selectMachine(SSH_MACHINE.id); });
+    await act(async () => { pending.resolve('/private/only-on-desktop'); await pending.promise; });
+    expect(inspect).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+    expect(useAppStore.getState().workspaceSetupPath).toBe('');
+    expect(byTestId<HTMLInputElement>('workspace-repo-input').value).toBe('');
+    expect(byTestId<HTMLInputElement>('workspace-repo-input').placeholder.startsWith('/')).toBe(true);
+    expect(host.querySelector('[data-testid="workspace-browse-button"]')).toBeNull();
+    expect(byTestId('repository-host').textContent).toContain(SSH_MACHINE.name);
+    expect(byTestId('repository-host').textContent).toContain('Linux');
+    expect(byTestId('repository-host').textContent).not.toContain('127.0.0.1');
+  });
+
+  it('keeps the repository and its approval on the original connection when inspection returns late', async () => {
+    const waiting = Promise.withResolvers<{ valid: boolean; defaultBranch: string }>();
+    const create = vi.fn();
+    useAppStore.setState({ inspectRepo: vi.fn(() => waiting.promise), createWorkspace: create, newWorkspaceModalOpen: true });
+    window.twentyFourHours = createMockDesktopBridge().bridge;
+    await act(() => root.render(createElement(NewWorkspaceModal)));
+    await setInputValue(byTestId('workspace-repo-input'), '/private/location');
+    await act(() => byTestId('create-workspace-submit').click());
+    await act(async () => { await useAppStore.getState().selectMachine(SSH_MACHINE.id); });
+    await act(async () => { waiting.resolve({ valid: true, defaultBranch: 'private' }); await waiting.promise; });
+    expect(useAppStore.getState().newWorkspaceModalOpen).toBe(false);
+    expect(create).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain('/private/location');
+  });
+
+  it('shows a sanitized target on the web and does not offer a desktop picker through a loopback tunnel', async () => {
+    useAppStore.setState({
+      daemonUrl: 'https://test:private@build.example.test:8443/team?token=private',
+      teamDraftModalMode: 'create', adapters: [], health: { ...HEALTH_OK, platform: 'win32' },
+    });
+    await act(() => root.render(createElement(TeamDraftModal)));
+    expect(byTestId('repository-host').textContent).toContain('build.example.test:8443');
+    expect(byTestId('repository-host').textContent).not.toContain('private');
+    expect(byTestId<HTMLInputElement>('team-draft-repo-input').placeholder).toContain('C:');
+    window.twentyFourHours = createMockDesktopBridge({ pickDirectory: vi.fn() }).bridge;
+    await act(() => useAppStore.setState({
+      activeMachineId: SSH_MACHINE.id, daemonInfo: { mode: 'remote', embedded: false },
+      daemonUrl: 'http://127.0.0.1:51836', health: HEALTH_OK,
+    }));
+    expect(host.querySelector('[data-testid="team-draft-browse"]')).toBeNull();
+    const hint = byTestId('repository-host');
+    expect(hint.textContent).toContain(SSH_MACHINE.name);
+    expect(byTestId('team-draft-repo-input').getAttribute('aria-describedby')).toBe(hint.id);
+  });
+
   it('clears old machine caches, preserves daemonInfo.mode=remote (#87), and strictly isolates authToken per machine', async () => {
     const { bridge } = createMockDesktopBridge();
     window.twentyFourHours = bridge;
