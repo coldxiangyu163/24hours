@@ -6,6 +6,7 @@ import { ORDER_SCHEMA, parseWorkOrder, type WorkspaceConfig } from '@24hours/sha
 import { apiClient } from '../src/api/client';
 import { IntakeDialog } from '../src/components/delivery/IntakeDialog';
 import { useAppStore } from '../src/store/appStore';
+import { criterionIssue, restoreCriteria } from '../src/components/delivery/criteria';
 import { deliveryStartKey } from '../src/store/storagePrefs';
 
 describe('delivery workspace entry', () => {
@@ -138,4 +139,24 @@ it('preserves a manual order draft across remounts, only authorizes explicit fil
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+
+it('recovers the original single condition and refuses incomplete, truncated or overlapping controls', () => {
+  const previous = { description: 'The titles match', checkId: 'titles', secret: 'not part of a criterion' };
+  const rows = restoreCriteria(previous)!;
+  expect(rows).toEqual([{ id: 'result', description: previous.description, checkId: 'titles' }]);
+  const checks = [{ id: 'titles' }];
+  const metric = { enabled: true, key: 'count', comparison: 'at_most' as const, target: '0', unit: 'items', paths: 'control.ts' };
+  const validate = (patch: Partial<typeof metric>) => criterionIssue([{ ...rows[0]!, metric: { ...metric, ...patch } }], checks, ['edit.ts']);
+  expect(validate({})).toBeUndefined();
+  for (const target of ['', ' ', 'NaN', 'Infinity', '1e9999', '1e-999', '0x10']) expect(validate({ target })?.field).toBe('target');
+  for (const target of ['0', '0.2', '.1', '-0.1', '1e-3']) expect(validate({ target })).toBeUndefined();
+  expect(validate({ key: 'too many spaces' })?.field).toBe('key');
+  expect(validate({ unit: 'x'.repeat(33) })?.field).toBe('unit');
+  expect(validate({ paths: 'edit.ts' })?.message).toBe('order.criterion.overlap');
+  expect(validate({ paths: '../unsafe' })?.field).toBe('paths');
+  expect(validate({ paths: 'a.ts\na.ts' })?.field).toBe('paths');
+  expect(validate({ paths: Array.from({ length: 13 }, (_, i) => i + '.ts').join('\n') })?.field).toBe('paths');
+  expect(validate({ enabled: false, key: '', paths: '' })).toBeUndefined();
 });

@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PLAN_SCHEMA, type IntakeResult, type WorkspaceConfig } from '@24hours/shared';
-import { apiClient } from '../src/api/client';
+import { apiClient, ApiClientError } from '../src/api/client';
 import { useAppStore } from '../src/store/appStore';
 import { clearWindowDrafts } from '../src/store/windowDrafts';
 import { IntakeDialog } from '../src/components/delivery/IntakeDialog';
@@ -115,6 +115,41 @@ describe('native plan authoring', () => {
     await click('intake-submit');
     expect(review.mock.calls[0]?.[1]).toMatchObject({ schema: PLAN_SCHEMA, goal: 'Publish a guide', autoAdvanceOnMerge: false,
       steps: [{ externalId: 'first', goal: 'Add example' }, { dependsOn: ['first'], goal: 'Check 1.2.3' }] });
+  });
+
+  it('preserves measured criteria and pinpoints a missing test in another step without submitting', async () => {
+    const read = vi.spyOn(apiClient, 'reviewIntake').mockImplementation(async (_, doc) => preview(doc));
+    await twoSteps();
+    await click('criterion-add');
+    expect(document.activeElement).toBe(item('compose-standard-1'));
+    await fill('compose-standard-1', 'No formatting errors');
+    await click('criterion-metric-1');
+    await fill('metric-key-1', 'format_errors');
+    await fill('metric-target-1', ' ');
+    await fill('metric-unit-1', 'items');
+    await fill('metric-files-1', 'guide.md');
+    await click('intake-submit');
+    expect(document.activeElement).toBe(item('metric-target-1'));
+    await fill('metric-target-1', '0');
+    await click('intake-submit');
+    expect(document.activeElement).toBe(item('metric-files-1'));
+    expect(read).not.toHaveBeenCalled();
+    await fill('metric-files-1', 'missing.cjs');
+    await click('plan-step-0');
+    read.mockRejectedValueOnce(new ApiClientError(409, 'ORDER_TEST_MISSING', 'Missing input',
+      { orderId: 'guide.2', criterionId: 'result-2', path: 'missing.cjs' }));
+    await click('intake-submit');
+    expect(item('plan-step-1').getAttribute('aria-current')).toBe('step');
+    expect(document.activeElement).toBe(item('metric-files-1'));
+    expect(item('metric-target-1').value).toBe('0');
+    await fill('metric-files-1', 'test.cjs');
+    await click('intake-submit');
+    expect(read.mock.calls[1]?.[1]).toMatchObject({ steps: [
+      { acceptance: [{ description: 'Has an example' }] },
+      { acceptance: [{ description: 'Version intact' }, { metric: { key: 'format_errors', comparison: 'at_most',
+        target: 0, unit: 'items', testFiles: ['test.cjs'] } }] },
+    ] });
+    expect(read.mock.calls.every(call => call[2] === undefined)).toBe(true);
   });
 
   it.each([true, false])('uses the original document only for reconciliation after reload, recorded=%s', async recorded => {

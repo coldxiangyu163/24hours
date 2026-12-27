@@ -7,6 +7,7 @@ import type { TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { draftKey, readWindowDraft, useWindowDraft } from '../../store/windowDrafts';
 import { nextClientRequestId } from '../../utils/clientRequestId';
+import { emptyCriterion, pathsFromLines } from './criteria';
 import { orderFieldModel, restoreOrderFields, type OrderFields } from './useOrderForm';
 
 // Keep links independent of editable business IDs and the displayed step numbers.
@@ -81,7 +82,7 @@ export function usePlanForm(ws: WorkspaceConfig, head: string | undefined, onCha
       ? { ...step, fields: { ...step.fields, externalId: stepId(externalId, step.key) } } : step) });
   const nextStep = (key: number, goal: string): Step => {
     const last = steps.at(-1)!.fields;
-    return { key, after: [], fields: { ...last, externalId: stepId(plan.externalId, key), goal, paths: '', description: '' } };
+    return { key, after: [], fields: { ...last, externalId: stepId(plan.externalId, key), goal, paths: '', criteria: last.criteria.map(c => emptyCriterion(c.checkId, c.id)) } };
   };
   const append = () => {
     if (steps.length >= MAX_PLAN_STEPS) return;
@@ -129,7 +130,7 @@ export function usePlanForm(ws: WorkspaceConfig, head: string | undefined, onCha
   };
   const conflict = missingPlanDependency(steps.map(s => ({
     externalId: String(s.key), dependsOn: s.after.map(String),
-    allowedPaths: [...new Set(s.fields.paths.split(/\r?\n/).map(p => p.trim()).filter(Boolean))],
+    allowedPaths: [...new Set(pathsFromLines(s.fields.paths))],
   })));
   const issue = (i: number): TranslationKey | undefined => {
     const entry = validated[i]!;

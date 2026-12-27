@@ -84,6 +84,10 @@ Keep the original document for offline inspection. Supply the complete, independ
 
 ## Measured regression
 
+In **New order** or a plan step, use **Add pass condition** for additional checks. For a measurable defect, select **Compare before and after the change**. Enter the metric name, unit, comparison and threshold. Specify one to twelve committed test files outside the allowed edit scope. The preview reads regular files from the input revision without running any check. If an earlier step can change a test, its identity is checked when the step actually starts.
+
+Use a measurement only for conditions that should reproduce a failing result on the input. All measured conditions must reproduce before assignment. Put invariants that already pass in ordinary required checks. One check can report several metrics on separate lines. The workbench compares each outcome independently and runs the shared check once per version.
+
 For a bug with a reproducible UI or performance symptom, add an optional metric to a criterion. This example counts saved titles that differ from an independent fixture.
 
 ```json

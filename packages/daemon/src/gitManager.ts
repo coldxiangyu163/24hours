@@ -1076,6 +1076,29 @@ export class GitManager {
     return { result: 'compatible', changedFiles, paths: paths.slice(0, 12) };
   }
 
+  /** Inspect only committed regular files. Batch path arguments to fit Windows command lines. */
+  async orderTestBlobs(dir: string, head: string, files: readonly string[]) {
+    if (!fullOrderSha(head) || !files.every(validOrderPath)) {
+      throw new DaemonHttpError(409, 'ORDER_INPUT_UNKNOWN', 'Check the input commit and protected paths.');
+    }
+    const paths = [...new Set(files)];
+    const blobs = new Map<string, string>();
+    for (let start = 0; start < paths.length;) {
+      let end = start, size = 0;
+      while (end < paths.length && size < 20_000) size += paths[end++]!.length + 3;
+      const listing = await this.gitRead(dir, ['ls-tree', '--full-tree', '-z', head, '--', ...paths.slice(start, end)]);
+      if (listing.exitCode !== 0 || listing.stdout && !listing.stdout.endsWith('\0')) {
+        throw new DaemonHttpError(409, 'ORDER_INPUT_UNKNOWN', 'Could not read the protected files from Git.');
+      }
+      for (const row of listing.stdout.split('\0')) {
+        const match = /^100(?:644|755) blob ([a-f0-9]{40})\t(.+)$/.exec(row);
+        if (match) blobs.set(match[2]!, match[1]!);
+      }
+      start = end;
+    }
+    return blobs;
+  }
+
   /** Run opt-in controls on the real, pristine task checkout before any developer receives it. */
   async measureOrderBaseline(workspace: WorkspaceConfig, task: Task, contract: WorkOrder): Promise<OrderMeasurement[]> {
     const { worktreePath, branchName } = task;
@@ -1092,20 +1115,14 @@ export class GitManager {
     await verifyBase();
     const cwd = worktreePath!;
     const measurements: OrderMeasurement[] = [];
+    const protectedFiles = contract.acceptance.flatMap(item => item.metric?.testFiles ?? []);
+    const blobs = await this.orderTestBlobs(cwd, contract.baseSha, protectedFiles);
+    if (protectedFiles.some(path => !blobs.has(path))) {
+      throw new DaemonHttpError(409, 'ORDER_TEST_MISSING', 'Each protected test must be a regular file in the input commit.');
+    }
     for (const command of workspace.verifyCommands) {
       const criteria = contract.acceptance.filter(c => c.checkId === command.id && c.metric);
       if (!criteria.length) continue;
-      const records = new Map<string, OrderMeasurement['tests']>();
-      for (const c of criteria) {
-        const tests = c.metric!.testFiles;
-        const listing = await this.gitRead(cwd, ['ls-tree', '--full-tree', '-z', contract.baseSha, '--', ...tests]);
-        const entries = listing.stdout.split('\0').filter(Boolean).map(line => /^100(?:644|755) blob ([a-f0-9]{40})\t(.+)$/.exec(line));
-        if (listing.exitCode || !listing.stdout.endsWith('\0') || entries.length !== tests.length ||
-            tests.some(path => !entries.some(e => e?.[2] === path))) {
-          throw new DaemonHttpError(409, 'ORDER_TEST_MISSING', 'Each protected test must be a regular file in the input commit.');
-        }
-        records.set(c.id, entries.map(e => ({ path: e![2]!, blob: e![1]! })));
-      }
       const scope = command.cwdScope === 'workspace' ? await this.resolveVerifyWorkingDirectory(workspace, task) : { ok: true as const, cwd };
       if (!scope.ok) throw new DaemonHttpError(409, 'ORDER_CHECKOUT_MISSING', 'Cannot resolve the verification directory.');
       const run = await runShellCommand(command.command, {
@@ -1113,7 +1130,8 @@ export class GitManager {
       });
       await verifyBase();
       for (const c of criteria) {
-        measurements.push(baselineMeasurement(c.id, c.metric!, contract.baseSha, records.get(c.id)!,
+        measurements.push(baselineMeasurement(c.id, c.metric!, contract.baseSha,
+          c.metric!.testFiles.map(path => ({ path, blob: blobs.get(path)! })),
           run.exitCode, run.timedOut || run.stdoutTruncated ? undefined : run.stdout));
       }
     }

@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Add multiple pass conditions and numerical before-and-after measurements in order and plan forms. Check protected test files in Git during preview and inspect the specific cause of a blocked merge.
+
 - Create a multi-step plan from a list in Delivery. Inspect dependencies, resolve overlapping file scope and copy the validated JSON before confirming. Recover interrupted imports with a read-only lookup after reloading.
 
 - Compare a changed target for an untouched waiting order in Delivery or with `24h orders compare`. An explicit operator confirmation preserves the original document and task, rotates the start token and leaves dispatch as a separate decision.

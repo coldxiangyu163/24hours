@@ -120,8 +120,12 @@ export async function readOrderReceipt(
           for (const code of orderBlockers(store, workspace, task, head, target, verificationPolicy(workspace))) blockers.add(code);
           if (!blockers.size) {
             const preview = await git.getMergePreview(workspace, task);
-            if (preview.headSha !== candidate || preview.targetSha !== contract.baseSha || !preview.canMerge ||
-                preview.conflictCheckIndeterminate || preview.hasMainRepoChanges || preview.hasWorktreeChanges) blockers.add('MERGE_GATE_BLOCKED');
+            if (preview.headSha !== candidate || preview.targetSha !== contract.baseSha) blockers.add('ORDER_GIT_UNKNOWN');
+            if (preview.hasMainRepoChanges) blockers.add('ORDER_TARGET_DIRTY');
+            if (preview.hasWorktreeChanges) blockers.add('WORKTREE_DIRTY');
+            if (preview.conflictCheckIndeterminate) blockers.add('ORDER_CONFLICT_UNKNOWN');
+            else if (preview.conflictFiles.length) blockers.add('ORDER_MERGE_CONFLICT');
+            if (!preview.canMerge || blockers.size) blockers.add('MERGE_GATE_BLOCKED');
           }
         }
       } catch {

@@ -4,6 +4,8 @@ import type { HandoffDeliveryStatus, Task } from './types/domain.js';
 import type { UserFeedbackKind } from './userFeedback.js';
 import { isRecord } from './validation.js';
 
+export const MAX_ORDER_CRITERIA = 30;
+export const MAX_ORDER_TEST_FILES = 12;
 export const ORDER_SCHEMA = '24hours.order.v1' as const;
 export const RECEIPT_SCHEMA = '24hours.receipt.v1' as const;
 
@@ -259,7 +261,7 @@ function parseMetric(raw: unknown, allowed: string[]): OrderMetric {
       !validOrderId(raw.key) || !validOrderText(raw.unit, 32) || /[\r\n]/.test(raw.unit) ||
       (raw.comparison !== 'at_most' && raw.comparison !== 'at_least') ||
       typeof raw.target !== 'number' || !Number.isFinite(raw.target) ||
-      !Array.isArray(raw.testFiles) || raw.testFiles.length < 1 || raw.testFiles.length > 12 ||
+      !Array.isArray(raw.testFiles) || raw.testFiles.length < 1 || raw.testFiles.length > MAX_ORDER_TEST_FILES ||
       !raw.testFiles.every(file => validOrderPath(file) && !allowed.includes(file)) ||
       new Set(raw.testFiles).size !== raw.testFiles.length) {
     throw new Error('A measurement needs a key, unit, numeric target, comparison and protected test files outside allowedPaths.');
@@ -287,7 +289,7 @@ export function parseWorkOrder(raw: unknown): WorkOrder {
       reviewerPaneIds.includes(raw.advisorPaneId) || raw.developerPaneId === raw.advisorPaneId)) {
     throw new Error('The synthesis Advisor must be a separate pane.');
   }
-  if (!Array.isArray(acceptance) || !acceptance.length || acceptance.length > 30) {
+  if (!Array.isArray(acceptance) || !acceptance.length || acceptance.length > MAX_ORDER_CRITERIA) {
     throw new Error('Provide 1–30 acceptance criteria.');
   }
   const ids = new Set<string>();

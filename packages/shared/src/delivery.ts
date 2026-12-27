@@ -92,6 +92,8 @@ export interface IntakeResult {
   participants?: { id: string; name: string; role: string; adapterId: string; model?: string }[];
   checks?: { id: string; name: string; optional: boolean }[];
   rules?: { id: string; revision: number; text: string }[];
+  /** No blob until the relevant predecessor has actually merged. */
+  controls?: { orderId: string; criterionId: string; path: string; blob?: string }[];
   taskId?: string;
   /** An existing local task is still using the delivery lane. */
   waiting: boolean;

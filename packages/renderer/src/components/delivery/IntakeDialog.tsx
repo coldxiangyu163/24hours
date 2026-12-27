@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CircleCheck, FileJson, GitBranch, Save, Trash2, X } from 'lucide-react';
 import {
-  ORDER_SCHEMA, PLAN_SCHEMA, canReceiveTaskPrompt, parseWorkOrder, parseWorkPlan,
+  ORDER_SCHEMA, PLAN_SCHEMA, canReceiveTaskPrompt, isRecord, validOrderId, validOrderPath, parseWorkOrder, parseWorkPlan,
   type IntakeResult, type WorkspaceConfig, type ResourceReport,
 } from '@24hours/shared';
 import { apiClient, ApiClientError } from '../../api/client';
@@ -14,6 +14,7 @@ import { ModalShell } from '../common/ModalShell';
 import { useOrderForm } from './useOrderForm';
 import { OrderForm } from './OrderForm';
 import { usePlanForm } from './usePlanForm';
+import type { MissingControl } from './CriteriaEditor';
 import { PlanEditor } from './PlanEditor';
 import { amber, button, field, green, outline, primary, small } from './styles';
 
@@ -97,8 +98,18 @@ function Preview({ result }: { result: IntakeResult }) {
         <h4 className={small}>{t('order.criteria')}</h4>
         {step.acceptance.map(c => <div key={c.id}>
           <p>{c.description} <code className={small}>{c.checkId}</code></p>
-          {c.metric && <p className={small}>{c.metric.key} {c.metric.comparison === 'at_most' ? '≤' : '≥'} {c.metric.target} {c.metric.unit}
-            {' · '}{t('order.metric.controls')} · {c.metric.testFiles.join(', ')}</p>}
+          {c.metric && <div className="mt-1.5 space-y-1 rounded-md bg-[var(--bg-surface)] p-2">
+            <p className="font-medium text-[var(--text-primary)]"><code>{c.metric.key}</code> {c.metric.comparison === 'at_most' ? '≤' : '≥'} {c.metric.target} {c.metric.unit}</p>
+            <p className={small}>{t('order.metric.controls')}</p>
+            {c.metric.testFiles.map(file => {
+              const item = result.controls?.find(entry => entry.orderId === step.externalId && entry.criterionId === c.id && entry.path === file);
+              return <div key={file} className="flex flex-wrap items-baseline justify-between gap-x-2">
+                <code>{file}</code>
+                {item?.blob ? <code className={small} title={item.blob}>{item.blob.slice(0, 8)}</code>
+                  : <span className={amber}>{t(item ? 'order.criterion.atStart' : 'order.criterion.notChecked')}</span>}
+              </div>;
+            })}
+          </div>}
         </div>)}
       </div>
     </section>)}
@@ -127,7 +138,8 @@ export function IntakeDialog({ workspace, headSha, initialMode = 'json', reposit
   const [mode, setMode] = useState(initialMode);
   const [discard, setDiscard] = useState(false);
   const goalRef = useRef<HTMLTextAreaElement>(null);
-  const edited = () => { setProblem(undefined); setDiscard(false); };
+  const [missing, setMissing] = useState<MissingControl>();
+  const edited = () => { setProblem(undefined); setDiscard(false); setMissing(undefined); };
   const single = useOrderForm(workspace, headSha, edited);
   const planner = usePlanForm(workspace, headSha, edited);
   const editor = mode === 'plan' ? planner : single;
@@ -164,7 +176,7 @@ export function IntakeDialog({ workspace, headSha, initialMode = 'json', reposit
     if (!compose) setText(JSON.stringify(doc.schema === PLAN_SCHEMA ? { ...doc, autoAdvanceOnMerge: false } : doc, null, 2));
   };
   const done = result && result.stage !== 'preview';
-  const fieldError = compose && (problem?.startsWith('order.compose.') || problem?.startsWith('plan.edit.')) ? problem : undefined;
+  const fieldError = compose && (problem?.startsWith('order.compose.') || problem?.startsWith('order.criterion.') || problem?.startsWith('plan.edit.')) ? problem : undefined;
   const id = workspace.id;
   const active = (ticket: number) => token.current === ticket && generation === draftGeneration() &&
     useAppStore.getState().activeWorkspaceId === id && draftKey(useAppStore.getState(), 'intake-pending', id) === pendingScope;
@@ -254,7 +266,18 @@ export function IntakeDialog({ workspace, headSha, initialMode = 'json', reposit
       if (active(ticket)) check(next);
     } catch (e) {
       if (!active(ticket)) return;
-      if (e instanceof ApiClientError && errors[e.code]) {
+      if (e instanceof ApiClientError && e.code === 'ORDER_TEST_MISSING' && isRecord(e.details) &&
+          validOrderId(e.details.orderId) && validOrderId(e.details.criterionId) && validOrderPath(e.details.path)) {
+        const { orderId, criterionId, path } = e.details;
+        if (mode === 'plan') {
+          const step = planner.plan.steps.find(s => s.fields.externalId.trim() === orderId);
+          if (step) planner.focus(step.key);
+        }
+        if (stamp || pending) returnToDraft(doc);
+        setResult(undefined);
+        setMissing({ orderId, criterionId, path });
+        setProblem('order.criterion.missing');
+      } else if (e instanceof ApiClientError && errors[e.code]) {
         setProblem(errors[e.code]);
         refresh();
         if (stamp || pending) returnToDraft(doc);
@@ -301,7 +324,7 @@ export function IntakeDialog({ workspace, headSha, initialMode = 'json', reposit
               data-testid={'intake-mode-' + value} disabled={busy} onClick={() => {
                 if (mode === value) return;
                 flushEditor();
-                token.current++; setMode(value); setProblem(undefined); setDiscard(false);
+                token.current++; setMode(value); edited();
                 setPending(savedIntake(keyFor(value))); setMemoryOnly(false);
               }}>
               <span className="hidden @[26rem]:inline">{label}</span>
@@ -317,9 +340,9 @@ export function IntakeDialog({ workspace, headSha, initialMode = 'json', reposit
           <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{t('order.intake.readOnly')}</p>
           {memoryOnly && <p className={amber} role="status">{t('board.draft.volatile')}</p>}
         </div> : !result && mode === 'plan' ? <PlanEditor editor={planner} workspace={workspace} headSha={headSha}
-          repositoryPrefix={repositoryPrefix} resources={resources} goalRef={goalRef} disabled={busy} onClose={onClose} error={fieldError} />
+          repositoryPrefix={repositoryPrefix} resources={resources} goalRef={goalRef} disabled={busy} onClose={onClose} error={fieldError} missing={missing} />
           : !result && compose ? <OrderForm state={single} workspace={workspace} headSha={headSha} repositoryPrefix={repositoryPrefix}
-          resources={resources} goalRef={goalRef} disabled={busy} onClose={onClose} error={fieldError} /> : !result ? <>
+          resources={resources} goalRef={goalRef} disabled={busy} onClose={onClose} error={fieldError} missing={missing} /> : !result ? <>
           <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{t('order.intake.help')}</p>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" disabled={busy} className={outline} onClick={() => file.current?.click()}>
@@ -345,7 +368,7 @@ export function IntakeDialog({ workspace, headSha, initialMode = 'json', reposit
 
       </div>
       <footer className="flex max-h-[42%] shrink-0 flex-wrap items-center justify-end gap-2 overflow-y-auto border-t border-[var(--border-subtle)] px-4 py-3 @max-[25rem]:px-2.5 @max-[25rem]:py-1.5">
-        {problem && !fieldError && <p role="alert" className={'basis-full text-xs ' + amber}>{t(problem)}</p>}
+        {problem && !fieldError && <p role="alert" className={'basis-full text-xs ' + amber}>{t(problem)} {problem === 'order.criterion.missing' && missing?.path}</p>}
         {compose && editor.dirty && !uncertain && !result && !busy && <>
           {discard && <span role="alert" className={'basis-full text-xs ' + amber}>{t(mode === 'plan' ? 'plan.edit.clear' : 'order.compose.clear')}</span>}
           <button type="button" className={outline + ' mr-auto @max-[20rem]:px-1.5'} data-testid="compose-discard"

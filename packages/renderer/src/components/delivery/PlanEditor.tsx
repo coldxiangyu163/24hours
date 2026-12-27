@@ -3,17 +3,18 @@ import { ArrowDown, ArrowUp, CheckCircle2, ListPlus, Plus, Trash2 } from 'lucide
 import { MAX_PLAN_STEPS, type ResourceReport, type WorkspaceConfig } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { parseBatchTaskLines } from '../board/BatchTaskChecklist';
+import type { MissingControl } from './CriteriaEditor';
 import { OrderForm } from './OrderForm';
 import { amber, field, green, outline, small, soft } from './styles';
 import type { PlanFormState } from './usePlanForm';
 
 type Props = {
-  editor: PlanFormState; workspace: WorkspaceConfig; headSha?: string; repositoryPrefix?: string;
+  missing?: MissingControl; editor: PlanFormState; workspace: WorkspaceConfig; headSha?: string; repositoryPrefix?: string;
   resources?: ResourceReport; goalRef: RefObject<HTMLTextAreaElement | null>; disabled: boolean;
   onClose: () => void; error?: TranslationKey;
 };
 
-export function PlanEditor({ editor, workspace, headSha, repositoryPrefix, resources, goalRef, disabled, onClose, error }: Props) {
+export function PlanEditor({ editor, workspace, headSha, repositoryPrefix, resources, goalRef, disabled, onClose, error, missing }: Props) {
   const { t } = useI18n();
   const { plan, index, selected, step, conflict } = editor;
   const { steps, active } = plan;
@@ -28,7 +29,7 @@ export function PlanEditor({ editor, workspace, headSha, repositoryPrefix, resou
   const lines = steps.length === 1 ? parseBatchTaskLines(step.form.goal) : [];
   const completed = steps.filter((_, i) => !editor.issue(i)).length;
   const dependent = steps.findIndex(s => s === editor.dependent);
-  const fieldError = error?.startsWith('order.compose.') || error === 'plan.edit.duplicate' ? error : undefined;
+  const fieldError = error?.startsWith('order.compose.') || error?.startsWith('order.criterion.') || error === 'plan.edit.duplicate' ? error : undefined;
   const goalMissing = error === 'plan.edit.missingGoal';
   const badId = error === 'plan.edit.invalidId';
   const nameOf = (i: number) => steps[i]!.fields.goal.trim() || t('plan.edit.untitled');
@@ -57,7 +58,7 @@ export function PlanEditor({ editor, workspace, headSha, repositoryPrefix, resou
       {editor.saved && editor.dirty && <p role="status" className={small}>{t('plan.edit.restored')}</p>}
       <label className="block space-y-1.5 font-medium">
         <span>{t('plan.edit.goal')}</span>
-        <textarea ref={goalRef} className={field + ' resize-y text-[0.8125rem] leading-relaxed'} rows={2} maxLength={1500}
+        <textarea ref={goalRef} className={field + ' resize-y text-[0.8125rem] leading-relaxed'} rows={2}
           placeholder={t('plan.edit.hint')} value={plan.goal} data-testid="plan-goal"
           aria-invalid={goalMissing} aria-describedby={goalMissing ? issueId : undefined}
           onChange={e => editor.change({ goal: e.target.value })} />
@@ -90,7 +91,7 @@ export function PlanEditor({ editor, workspace, headSha, repositoryPrefix, resou
       </label>}
       <label className="block space-y-1.5"><span>{t('plan.edit.id')}</span>
         <input ref={name} spellCheck={false} className={field + ' font-mono-code'} value={plan.externalId} data-testid="plan-id"
-          aria-invalid={badId} aria-describedby={badId ? issueId : undefined} maxLength={120} onChange={e => editor.rename(e.target.value)} />
+          aria-invalid={badId} aria-describedby={badId ? issueId : undefined} onChange={e => editor.rename(e.target.value)} />
       </label>
       {badId && <p className={amber} id={issueId} role="alert">{t('plan.edit.invalidId')}</p>}
       <p className={small}>{workspace.defaultBranch} · <code title={plan.baseSha ?? headSha}>{(plan.baseSha ?? headSha)?.slice(0, 10)}</code></p>
@@ -141,7 +142,7 @@ export function PlanEditor({ editor, workspace, headSha, repositoryPrefix, resou
         </div>}
       </fieldset>
       <OrderForm key={active} step={steps.length === 1 ? 'initial' : 'next'} state={step} workspace={workspace} headSha={headSha} repositoryPrefix={repositoryPrefix}
-        resources={resources} goalRef={title} disabled={disabled} error={fieldError} onClose={onClose}
+        resources={resources} goalRef={title} disabled={disabled} error={fieldError} missing={missing} onClose={onClose}
         afterGoal={lines.length > 1 && (lines.length <= MAX_PLAN_STEPS && lines.every(line => line.length <= 1500) ?
           <button type="button" className={soft} data-testid="plan-split" onClick={() => editor.split(lines)}>
             <ListPlus className="size-3.5" aria-hidden />{t('plan.edit.split', { n: lines.length })}

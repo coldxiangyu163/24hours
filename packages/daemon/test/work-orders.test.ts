@@ -517,6 +517,10 @@ describe('reconfirming an untouched order after the target advances', () => {
     expect(submitted.reviewers[0]!.delivery.status).toBe('delivered');
     const vote = { attemptId, headSha, summary: 'Verified', decision: 'approved' };
     expect((await f.action('review', vote, f.reviewer)).data.accepted).toBe(true);
+    const local = join(f.repo, 'draft.txt');
+    writeFileSync(local, 'not part of this task');
+    expect(await f.show()).toMatchObject({ accepted: false, blockers: expect.arrayContaining(['ORDER_TARGET_DIRTY']) });
+    rmSync(local);
     const merge = { strategy: 'ff-only', confirmHumanApproval: true, expectedHeadSha: headSha,
       expectedTargetBranch: 'main', expectedTargetSha: target };
     expect((await f.call(API_ROUTES.taskMerge(f.ws.id, fresh.taskId), merge)).status).toBe(200);
@@ -935,6 +939,35 @@ describe('separate synthesis and review roles', () => {
     expect(f.store.listAlerts(f.ws.id).some(a => a.kind === 'merge_ready')).toBe(false);
     expect((await f.action('review', vote, submitted.reviewers[1]!.member.paneId)).data.accepted).toBe(true);
   });
+});
+
+it('previews real input blobs, refuses uncommitted controls and defers a control produced by an earlier step', async () => {
+  const f = await setup(false, "throw new Error('A preview must never run this script')");
+  const path = API_ROUTES.intake(f.ws.id);
+  const preview = (document: unknown) => f.call<{ controls: unknown[] }>(path, { document, stage: 'preview' });
+  const measure = vi.spyOn(f.daemon.gitManager, 'measureOrderBaseline');
+  const blob = git(f.repo, 'rev-parse', 'HEAD:measure.cjs');
+  expect((await preview(f.order)).data).toMatchObject({
+    stage: 'preview', controls: [{ orderId: f.order.externalId, criterionId: 'a', path: 'measure.cjs', blob }],
+  });
+  writeFileSync(join(f.repo, 'new.cjs'), 'not committed');
+  const future = structuredClone(f.order);
+  future.acceptance[0]!.metric!.testFiles = ['new.cjs'];
+  expect((await preview(future)).data).toMatchObject({
+    error: { code: 'ORDER_TEST_MISSING', details: { orderId: f.order.externalId, criterionId: 'a', path: 'new.cjs' } },
+  });
+  const { schema: _, executor, baseSha, ...item } = future;
+  const plan = { schema: '24hours.plan.v1', executor, externalId: 'plan', goal: 'Test before repair', baseSha,
+    steps: [{ ...item, externalId: 'prepare', allowedPaths: ['new.cjs'], dependsOn: [], acceptance: f.order.acceptance },
+      { ...item, dependsOn: ['prepare'] }] };
+  const planned = await preview(plan);
+  expect(planned.status).toBe(200);
+  expect(planned.data).toMatchObject({ controls: [{ orderId: 'prepare', blob }, { orderId: item.externalId, path: 'new.cjs' }] });
+  expect(planned.data.controls[1]).not.toHaveProperty('blob');
+  expect(measure).not.toHaveBeenCalled();
+  expect(f.store.listPlans(f.ws.id)).toHaveLength(0);
+  expect(f.store.listTasks(f.ws.id)).toHaveLength(0);
+  expect(f.store.countHandoffs(f.ws.id)).toBe(0);
 });
 
 it('previews studio documents without mutation and rejects team drift, edited payloads and duplicate intake', async () => {

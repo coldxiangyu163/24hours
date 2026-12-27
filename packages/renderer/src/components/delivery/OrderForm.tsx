@@ -1,65 +1,23 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowUpRight, Search } from 'lucide-react';
-import { validOrderPath, type PaneConfig, type ResourceReport, type WorkspaceConfig } from '@24hours/shared';
-import { apiClient } from '../../api/client';
+import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react';
+import { ArrowUpRight } from 'lucide-react';
+import type { PaneConfig, ResourceReport, WorkspaceConfig } from '@24hours/shared';
+import { FileScope } from './FileScope';
+import { CriteriaEditor, type MissingControl } from './CriteriaEditor';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { memberRef, same, type OrderFormState } from './useOrderForm';
 import { amber, field, outline, small, soft } from './styles';
 
-function FileScope({ ws, prefix, value, update, invalid }: {
-  ws: WorkspaceConfig; prefix?: string; value: string; update: (value: string) => void; invalid?: string;
-}) {
-  const { t } = useI18n();
-  const input = useRef<HTMLTextAreaElement>(null);
-  const [matches, setMatches] = useState<string[]>([]);
-  const [unavailable, setUnavailable] = useState(false);
-  const term = value.split('\n').at(-1)?.trim() ?? '';
-  const query = prefix && term.startsWith(prefix) ? term.slice(prefix.length) : term;
-  useEffect(() => {
-    setMatches([]);
-    setUnavailable(false);
-    if (prefix === undefined || query.length < 2) return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      void apiClient.searchWorkspaceFiles(ws.id, { q: query, limit: 6, signal: controller.signal }).then(response => {
-        if (controller.signal.aborted || response.workspaceId !== ws.id || response.query !== query) return;
-        const used = new Set(value.split('\n').map(line => line.trim()));
-        setMatches(response.matches.map(m => prefix + m.path).filter(file => !used.has(file) && validOrderPath(file)));
-      }).catch(() => { if (!controller.signal.aborted) setUnavailable(true); });
-    }, 180);
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [ws.id, prefix, query, value]);
-  return <div className="space-y-1.5">
-    <label className="flex flex-col gap-1.5">
-      <span>{t('order.compose.files')}</span>
-      <textarea rows={2} ref={input} className={field + ' font-mono-code'} value={value}
-        aria-invalid={!!invalid} aria-describedby={invalid} data-testid="compose-files" spellCheck={false} maxLength={51300} placeholder={t('order.compose.filesHint')}
-        onChange={e => update(e.target.value)} />
-    </label>
-    {unavailable && <p role="status" className={small}>{t('order.compose.fileError')}</p>}
-    {!!matches.length && <div role="group" aria-label={t('order.compose.pick')}
-      className="divide-y divide-[var(--border-subtle)] rounded-md border border-[var(--border-default)] bg-[var(--bg-app)]">
-      {matches.map(file => <button key={file} type="button" data-testid="compose-file"
-        onClick={() => { update(value.slice(0, value.lastIndexOf('\n') + 1) + file + '\n'); input.current?.focus(); }}
-        className="focus-ring-inset flex min-h-8 w-full items-center gap-2 px-2.5 py-1 text-left hover:bg-[var(--bg-hover)] pointer-coarse:min-h-10">
-        <Search aria-hidden className="size-3 shrink-0 text-[var(--text-muted)]" /><code className="min-w-0">{file}</code>
-      </button>)}
-    </div>}
-  </div>;
-}
-
-export function OrderForm({ state, workspace, headSha, repositoryPrefix, resources, goalRef, disabled, onClose, error, step, afterGoal }: {
-  step?: 'initial' | 'next'; afterGoal?: ReactNode; state: OrderFormState; workspace: WorkspaceConfig; headSha?: string; error?: TranslationKey; repositoryPrefix?: string;
+export function OrderForm({ state, workspace, headSha, repositoryPrefix, resources, goalRef, disabled, onClose, error, step, afterGoal, missing }: {
+  missing?: MissingControl; step?: 'initial' | 'next'; afterGoal?: ReactNode; state: OrderFormState; workspace: WorkspaceConfig; headSha?: string; error?: TranslationKey; repositoryPrefix?: string;
   resources?: ResourceReport; goalRef: RefObject<HTMLTextAreaElement | null>; disabled: boolean; onClose: () => void;
 }) {
   const { t } = useI18n();
-  const { form, setup, developers, reviewers, advisors, checks, update } = state;
+  const { form, setup, developers, reviewers, advisors, update } = state;
   const ref = useRef<HTMLFieldSetElement>(null);
   const issueId = useId();
   const target = !error ? '' : error === 'order.compose.invalidId' || error === 'plan.edit.duplicate' ? 'id' : error === 'order.compose.invalidFiles' ? 'paths' :
-    error === 'order.compose.selection' ? 'team' : !form.goal.trim() || error === 'order.compose.goalLength' ? 'goal' : !form.paths.trim() ? 'paths' :
-      !form.description.trim() ? 'condition' : 'check';
+    error === 'order.compose.selection' ? 'team' : !form.goal.trim() || error === 'order.compose.goalLength' ? 'goal' : !form.paths.trim() ? 'paths' : 'criteria';
   const attrs = (field: string) => target === field ? { 'aria-invalid': true, 'aria-describedby': issueId } : {};
   const message = (field: string) => error && target === field &&
     <p className={amber + ' text-xs leading-snug'} role="alert" id={issueId}>{t(error)}</p>;
@@ -110,29 +68,13 @@ export function OrderForm({ state, workspace, headSha, repositoryPrefix, resourc
     <label className="flex flex-col gap-1.5">
       <span>{t(step ? 'plan.edit.stepGoal' : 'order.compose.goal')}</span>
       <textarea className={field + ' text-[0.8125rem] leading-relaxed'} rows={step ? 2 : 3} ref={goalRef} {...attrs('goal')} data-testid="compose-goal"
-        maxLength={step === 'initial' ? undefined : 1500} placeholder={t(step === 'initial' ? 'plan.edit.stepHint' : 'order.compose.goalHint')} value={form.goal} onChange={e => update({ goal: e.target.value })} />
+        placeholder={t(step === 'initial' ? 'plan.edit.stepHint' : 'order.compose.goalHint')} value={form.goal} onChange={e => update({ goal: e.target.value })} />
     </label>
     {message('goal')}
     {afterGoal}
     <FileScope invalid={target === 'paths' ? issueId : undefined} ws={workspace} prefix={repositoryPrefix} value={form.paths} update={paths => update({ paths })} />
     {message('paths')}
-    <div className="space-y-2.5 rounded-lg border border-[var(--border-default)] p-3">
-      <label className="flex flex-col gap-1.5">
-        <span>{t('order.compose.acceptance')}</span>
-        <textarea className={field} rows={2} {...attrs('condition')} data-testid="compose-standard" maxLength={500}
-          placeholder={t('order.compose.acceptanceHint')} value={form.description} onChange={e => update({ description: e.target.value })} />
-      </label>
-      {message('condition')}
-      <label className="flex flex-col gap-1.5">
-        <span>{t('order.compose.check')}</span>
-        <select {...attrs('check')} data-testid="compose-check" className={field} value={checks.some(c => c.id === form.checkId) ? form.checkId : ''}
-          onChange={e => update({ checkId: e.target.value })}>
-          <option value="" disabled>{t('order.compose.chooseCheck')}</option>
-          {checks.map(c => <option value={c.id} key={c.id}>{c.name} · {c.id}</option>)}
-        </select>
-      </label>
-      {message('check')}
-    </div>
+    <CriteriaEditor state={state} workspace={workspace} prefix={repositoryPrefix} invalid={target === 'criteria'} missing={missing} />
     <div className="grid gap-3 @[26rem]:grid-cols-2">
       {list('developer', developers)}
       {state.synthesis && list('advisor', advisors)}
@@ -156,7 +98,7 @@ export function OrderForm({ state, workspace, headSha, repositoryPrefix, resourc
     <p className={small}>{t('order.compose.chosen')}</p>
     <label className="flex flex-col gap-1.5">
       <span>{t(step ? 'plan.edit.stepId' : 'order.compose.id')}</span>
-      <input {...attrs('id')} data-testid="compose-external-id" className={field + ' font-mono-code'} maxLength={120} value={form.externalId}
+      <input {...attrs('id')} data-testid="compose-external-id" className={field + ' font-mono-code'} value={form.externalId}
         spellCheck={false} onChange={e => update({ externalId: e.target.value })} />
     </label>
     {message('id')}

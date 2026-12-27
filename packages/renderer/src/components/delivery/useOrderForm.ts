@@ -1,20 +1,20 @@
 import { useState } from 'react';
 import {
-  ORDER_SCHEMA, canReceiveTaskPrompt, fullOrderSha, isRecord, parseWorkOrder, validOrderId, validOrderPath,
+  ORDER_SCHEMA, canReceiveTaskPrompt, fullOrderSha, isRecord, parseWorkOrder, validOrderId, validOrderPath, validOrderText,
   type PaneConfig, type WorkOrder, type WorkspaceConfig,
 } from '@24hours/shared';
 import type { TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { draftKey, readWindowDraft, useWindowDraft } from '../../store/windowDrafts';
 import { nextClientRequestId } from '../../utils/clientRequestId';
+import { criterionIssue, emptyCriterion, pathsFromLines, restoreCriteria, toCriterion, type CriterionFields } from './criteria';
 
 type Member = Pick<PaneConfig, 'id' | 'adapterId'>;
 export type OrderFields = {
   externalId: string;
   goal: string;
   paths: string;
-  checkId: string;
-  description: string;
+  criteria: CriterionFields[];
   baseSha?: string;
   developer?: Member;
   reviewers: Member[];
@@ -28,11 +28,13 @@ const member = (v: unknown) => isRecord(v) && validOrderId(v.id) && validOrderId
 
 export function restoreOrderFields(raw: unknown): OrderFields | undefined {
   if (!isRecord(raw) || typeof raw.externalId !== 'string' || typeof raw.goal !== 'string' ||
-      typeof raw.paths !== 'string' || typeof raw.checkId !== 'string' || typeof raw.description !== 'string' ||
+      typeof raw.paths !== 'string' ||
       !Array.isArray(raw.reviewers) || raw.baseSha !== undefined && !fullOrderSha(raw.baseSha)) return;
+  const criteria = restoreCriteria(raw);
+  if (!criteria) return;
   return {
     externalId: raw.externalId, baseSha: raw.baseSha, goal: raw.goal, paths: raw.paths,
-    description: raw.description, checkId: raw.checkId, developer: member(raw.developer),
+    criteria, developer: member(raw.developer),
     reviewers: raw.reviewers.flatMap(v => member(v) ?? []), advisor: member(raw.advisor),
   };
 }
@@ -54,22 +56,24 @@ export function orderFieldModel(ws: WorkspaceConfig, head: string | undefined) {
     team: !validTeam, advisor: synthesis && !advisors.length,
   };
   const blank = (): OrderFields => ({
-    externalId: nextClientRequestId('order'), goal: '', paths: '', description: '', baseSha: head,
+    externalId: nextClientRequestId('order'), goal: '', paths: '', baseSha: head,
     developer: developers.length === 1 ? memberRef(developers[0]!) : undefined,
     reviewers: requireAll || reviewers.length === 1 ? reviewers.map(memberRef) : [],
     advisor: synthesis && advisors.length === 1 ? memberRef(advisors[0]!) : undefined,
-    checkId: checks.length === 1 ? checks[0]!.id : '',
+    criteria: [emptyCriterion(checks.length === 1 ? checks[0]!.id : '')],
   });
   const validateFields = (form: OrderFields): WorkOrder | TranslationKey => {
     if (Object.values(setup).some(Boolean)) return 'order.intake.config';
     if (form.baseSha && form.baseSha !== head) return 'order.compose.stale';
-    if (form.goal.length > 1500) return 'order.compose.goalLength';
-    if (!form.goal.trim() || !form.description.trim() || !form.paths.trim() || !checks.some(c => c.id === form.checkId)) {
+    if (form.goal.trim() && !validOrderText(form.goal, 1500)) return 'order.compose.goalLength';
+    if (!form.goal.trim() || !form.paths.trim()) {
       return 'order.compose.missingInput';
     }
     if (!validOrderId(form.externalId.trim())) return 'order.compose.invalidId';
-    const files = form.paths.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const files = pathsFromLines(form.paths);
     if (!files.every(validOrderPath) || files.length > 100 || files.length !== new Set(files).size) return 'order.compose.invalidFiles';
+    const issue = criterionIssue(form.criteria, checks, files);
+    if (issue) return issue.message;
     const dev = developers.find(p => same(p, form.developer));
     const advisor = advisors.find(p => same(p, form.advisor));
     if (!dev || !form.reviewers.length || form.reviewers.some(r => !reviewers.some(p => same(p, r))) ||
@@ -77,7 +81,7 @@ export function orderFieldModel(ws: WorkspaceConfig, head: string | undefined) {
     return parseWorkOrder({ schema: ORDER_SCHEMA, externalId: form.externalId.trim(), executor: '24hours',
       goal: form.goal, allowedPaths: files, baseSha: head, developerPaneId: dev.id,
       reviewerPaneIds: form.reviewers.map(p => p.id), ...(synthesis && advisor ? { advisorPaneId: advisor.id } : {}),
-      acceptance: [{ id: 'result', checkId: form.checkId, description: form.description }],
+      acceptance: form.criteria.map(toCriterion),
     });
   };
   return { blank, validateFields, setup, developers, reviewers, advisors, checks,
