@@ -3,6 +3,7 @@ import { CheckCircle2, ChevronDown, MessageSquarePlus, Send } from 'lucide-react
 import {
   getTaskUserFeedback,
   isExternalPrTask,
+  orderId,
   type HandoffEvent,
   type Task,
   type UserFeedbackEntry,
@@ -209,7 +210,8 @@ function FeedbackDelivery({ editor, pendingNotes }: { editor: Editor; pendingNot
   const sendPaneMessage = useAppStore(s => s.sendPaneMessage);
   const sending = usePendingTaskHandoffs(s => s.has(task.id));
   // Free-form feedback is for agent CLIs. Never submit it to a plain shell.
-  const targets = workspace?.panes.filter(p => (p.role === 'dev' || p.role === 'advisor') && canReceiveTaskPrompt(p)) ?? [];
+  const targets = workspace?.panes.filter(p =>
+    (!orderId(task) || p.id === task.assignedPaneId && p.role === 'dev') && (p.role === 'dev' || p.role === 'advisor') && canReceiveTaskPrompt(p)) ?? [];
   const { choice, setChoice } = editor;
   const target = choice ? targets.find(p => matchesRecipient(p, choice)) :
     targets.find(p => p.id === task.assignedPaneId) ?? targets.find(p => p.role === 'advisor') ?? targets[0];

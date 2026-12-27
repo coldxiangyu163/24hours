@@ -321,7 +321,8 @@ export async function handleWorkspacePanesRoutes(
           return true;
         }
         const task = validated.data.taskId && ctx.store.resolveTask(workspaceId, validated.data.taskId);
-        if (task && orderId(task) && validated.data.kind !== 'human_note') {
+        if (task && orderId(task) && (validated.data.kind !== 'human_note' || pane.id !== task.assignedPaneId ||
+            pane.role !== 'dev' || 'x-pane-id' in req.headers || 'x-hook-token' in req.headers || 'x-patrol-id' in req.headers)) {
           sendError(res, 409, 'ORDER_MANAGED', 'Use the current work order attempt to dispatch work.', undefined, corsHeaders);
           return true;
         }

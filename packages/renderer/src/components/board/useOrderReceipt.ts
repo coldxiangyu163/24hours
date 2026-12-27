@@ -1,0 +1,126 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { fullOrderSha, RECEIPT_SCHEMA, type OrderReceipt } from '@24hours/shared';
+import { apiClient } from '../../api/client';
+import { wsClient } from '../../api/ws';
+import { useAppStore } from '../../store/appStore';
+
+type Request = Parameters<typeof apiClient.manageOrder>[2];
+type View = { receipt?: OrderReceipt; error?: boolean; loading: boolean };
+
+export function matchesOrder(value: OrderReceipt | undefined, workspaceId: string, taskId: string, id: string): value is OrderReceipt {
+  return value?.schema === RECEIPT_SCHEMA && value.workspaceId === workspaceId && value.taskId === taskId &&
+    value.externalId === id && value.executor === '24hours' && !!value.attemptId && !!value.owner?.paneId &&
+    Array.isArray(value.actions) && Array.isArray(value.reviewers) && Array.isArray(value.acceptance) &&
+    Array.isArray(value.artifacts) && Array.isArray(value.risks) && Array.isArray(value.history) &&
+    Array.isArray(value.requirements) && Array.isArray(value.blockers) && Array.isArray(value.allowedPaths) &&
+    (value.status !== 'accepted' || value.accepted && !value.merged) && (value.status !== 'merged' || value.merged) &&
+    (!value.accepted || !!(fullOrderSha(value.candidateSha) && value.execution?.headSha === value.candidateSha &&
+      value.verification?.passed && value.verification.headSha === value.candidateSha && !value.blockers.length &&
+      value.reviewers.length > 0 && value.reviewers.every(r => r.decision === 'approved' && r.headSha === value.candidateSha) &&
+      (value.merged ? value.mergeReceipt?.headSha === value.candidateSha : value.currentHeadSha === value.candidateSha)));
+}
+
+export function useOrderReceipt(workspaceId: string, taskId: string, id: string) {
+  const machine = useAppStore(s => s.activeMachineId);
+  const connected = useAppStore(s => s.wsStatus === 'connected');
+  const [view, setView] = useState<View>({ loading: true });
+  const [saving, setSaving] = useState(false);
+  const [interrupted, setInterrupted] = useState<Request>();
+  const [confirmedAttempt, setConfirmedAttempt] = useState<string>();
+  const session = useRef<{ refresh: () => void; pending?: boolean } | null>(null);
+  const refresh = useCallback(() => session.current?.refresh(), []);
+
+  useEffect(() => {
+    let active = true;
+    let request: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () => {
+      request?.abort();
+      clearTimeout(timer);
+      setView(v => ({ receipt: v.receipt, loading: true }));
+      const controller = request = new AbortController();
+      void apiClient.getOrder(workspaceId, id, controller.signal).then(receipt => {
+        if (active && !controller.signal.aborted) {
+          setView(matchesOrder(receipt, workspaceId, taskId, id) ? { receipt, loading: false } : { loading: false, error: true });
+        }
+      }).catch(() => {
+        if (active && !controller.signal.aborted) setView({ loading: false, error: true });
+      });
+    };
+    // Coalesce the board, delivery and verdict events from a single operation.
+    const invalidate = () => {
+      if (!active) return;
+      request?.abort();
+      clearTimeout(timer);
+      setView(v => ({ receipt: v.receipt, loading: true }));
+      timer = setTimeout(load, 100);
+    };
+    const unsubscribe = wsClient.onEvent(e => {
+      if (e.type === 'board:updated' && e.workspaceId === workspaceId && (e.taskId === taskId || !e.taskId) ||
+          e.type === 'handoff:created' && e.workspaceId === workspaceId && e.handoff.taskId === taskId ||
+          e.type === 'workspace:updated' && e.workspaceId === workspaceId) invalidate();
+    });
+    const config = apiClient.onConfigChange(() => {
+      active = false;
+      clearTimeout(timer);
+      request?.abort();
+      session.current = null;
+      setView({ loading: false, error: true });
+    });
+    const focus = () => { if (active && document.visibilityState !== 'hidden') invalidate(); };
+    window.addEventListener('focus', focus);
+    document.addEventListener('visibilitychange', focus);
+    session.current = { refresh: load };
+    setSaving(false);
+    setInterrupted(undefined);
+    setConfirmedAttempt(undefined);
+    setView({ loading: true });
+    load();
+    return () => {
+      active = false;
+      session.current = null;
+      request?.abort();
+      clearTimeout(timer);
+      config();
+      unsubscribe();
+      window.removeEventListener('focus', focus);
+      document.removeEventListener('visibilitychange', focus);
+    };
+  }, [workspaceId, id, taskId, machine, connected]);
+
+  const manage = async (request: Request) => {
+    const live = session.current;
+    const before = view.receipt;
+    if (!live || live.pending || view.loading || !before || request.attemptId !== before.attemptId) return;
+    live.pending = true;
+    setSaving(true);
+    setInterrupted(undefined);
+    setConfirmedAttempt(undefined);
+    try {
+      const next = await apiClient.manageOrder(workspaceId, id, request);
+      if (!matchesOrder(next, workspaceId, taskId, id)) throw new Error('ORDER_CHANGED');
+    } catch {
+      // Never retry a mutation on a dropped response. Refresh the original business ID.
+      if (session.current === live) setInterrupted(request);
+    } finally {
+      if (session.current === live) {
+        live.pending = false;
+        setSaving(false);
+        live.refresh();
+      }
+    }
+  };
+  const latest = view.receipt;
+  const matched = latest && interrupted && (interrupted.action === 'retry'
+    ? latest.attemptId !== interrupted.attemptId && latest.history.at(-1)?.attemptId === interrupted.attemptId &&
+      latest.history.at(-1)?.reason === interrupted.reason && latest.owner.paneId === interrupted.developerPaneId
+    : latest.attemptId === interrupted.attemptId && (interrupted.action === 'start' ? !!latest.delivery.id :
+      latest.reviewers.some(v => v.previousDeliveries?.some(d => d.id === interrupted.handoffId))));
+  useEffect(() => {
+    if (!matched || !latest) return;
+    setConfirmedAttempt(latest.attemptId);
+    setInterrupted(undefined);
+  }, [matched, latest]);
+  const recovered = !!latest && (matched || latest.attemptId === confirmedAttempt);
+  return { ...view, refresh, manage, saving, recovered, uncertain: !!interrupted && !recovered };
+}

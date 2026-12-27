@@ -25,6 +25,7 @@ import {
   DEFAULT_REVIEW_MODE,
   getTaskExternalPr,
   isExternalPrTask,
+  orderId,
   isWithdrawn,
   preferredPaneForRole,
   resolveEffectiveReviewMode,
@@ -110,6 +111,7 @@ export function resolveTaskTargetPane(
     if (direct && (!externalPr || direct.role === 'review' || direct.role === 'advisor')) return direct;
   }
 
+  if (orderId(task)) return null;
   const findRole = (role: PaneRole) => preferredPaneForRole(panes, role) ?? null;
   if (externalPr) return findRole('advisor') ?? findRole('review');
 
@@ -528,6 +530,7 @@ export const TaskCard = memo(function TaskCard({
   const { locale, t } = useI18n();
   const [mergePhase, setMergePhase] = useState<InlineMergePhase>({ kind: 'idle' });
   const externalPr = getTaskExternalPr(task);
+  const order = orderId(task);
   const actionsMenu = taskActions && <TaskActionsMenu task={task} {...taskActions} />;
 
   const assignedPane = task.assignedPaneId
@@ -544,7 +547,8 @@ export const TaskCard = memo(function TaskCard({
   const escalated = isTaskEscalated(task);
   const requirements = pendingRequirements(task);
   const firstRequirement = requirements[0];
-  const isReady = task.status === 'ready' && !task.mergedSha && !firstRequirement;
+  const isReady = task.status === 'ready' && !task.mergedSha && !firstRequirement &&
+    (!order || Boolean(task.currentHeadSha && task.currentHeadSha === task.verifiedSha && task.currentHeadSha === task.reviewedSha));
   const isReview = task.status === 'review';
   const isDone = task.status === 'done' || task.archived;
   const trimmedConclusion = task.conclusion?.trim() || '';
@@ -561,6 +565,7 @@ export const TaskCard = memo(function TaskCard({
     : null;
 
   const handleDragStart = (e: DragEvent<HTMLDivElement>) => {
+    if (order) { e.preventDefault(); return; }
     e.dataTransfer.setData('text/plain', task.id);
     e.dataTransfer.effectAllowed = 'move';
     onDragStart?.(task.id);
@@ -570,14 +575,14 @@ export const TaskCard = memo(function TaskCard({
   if (isDone) {
     return (
       <div
-        draggable
+        draggable={!order}
         data-testid={`task-card-${task.id}`}
         data-task-status={task.status}
         style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 56px' }}
         onClick={() => onClick(task.id)}
         onDragStart={handleDragStart}
         onDragEnd={() => onDragEnd?.()}
-        className={`group flex w-full min-w-0 cursor-grab flex-col gap-1 overflow-hidden rounded-lg border px-3 py-2 text-left transition-[border-color,background-color,box-shadow] duration-150 select-none active:cursor-grabbing forced-colors:border-[CanvasText] ${
+        className={`group flex w-full min-w-0 ${order ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'} flex-col gap-1 overflow-hidden rounded-lg border px-3 py-2 text-left transition-[border-color,background-color,box-shadow] duration-150 select-none forced-colors:border-[CanvasText] ${
           isSelected
             ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/35 forced-colors:border-[Highlight]'
             : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)]'
@@ -604,6 +609,7 @@ export const TaskCard = memo(function TaskCard({
                 <span>{shortSha(task.mergedSha)}</span>
               </span>
             )}
+            {order && <span title={order} className="max-w-[9rem] truncate text-[0.6875rem] text-[var(--accent-fg)]">{t('order.badge')}</span>}
             <TaskPrBadge task={task} testId={`task-pr-badge-${task.id}`} compact />
             {task.source === 'patrol' && (
               <Radar
@@ -689,15 +695,15 @@ export const TaskCard = memo(function TaskCard({
   const deliveryPane = delivery && panes.find(p => p.id === delivery.toPaneId);
   const deliveryStatus = delivery && paneRuntimes.find(p => p.paneId === delivery.toPaneId)?.status;
   const awaitingDispatch = delivery && isPendingAssignment(delivery);
-  const showQuickDispatch = !awaitingDispatch && !externalPr && task.status === 'inbox' && Boolean(onQuickDispatch);
-  const showQuickReview = !awaitingDispatch && delivery?.kind !== 'assign' && !externalPr &&
+  const showQuickDispatch = !order && !awaitingDispatch && !externalPr && task.status === 'inbox' && Boolean(onQuickDispatch);
+  const showQuickReview = !order && !awaitingDispatch && delivery?.kind !== 'assign' && !externalPr &&
     task.status === 'active' && Boolean(onQuickReview);
   const manualAction = (showQuickDispatch && !hasDevPane && panes.some(p =>
     (p.role === 'dev' || p.role === 'advisor') && !canReceiveTaskPrompt(p))) ||
     (showQuickReview && panes.some(p => p.role === 'review' && !canReceiveTaskPrompt(p)));
-  const showQuickAdvisor = !externalPr && isReview && escalated && hasAdvisorPane && Boolean(onQuickAdvisor);
-  const showQuickVerdict = !firstRequirement && !externalPr && isReview && !showQuickAdvisor && Boolean(onQuickVerdict);
-  const showQuickMerge = !externalPr && isReady && Boolean(onOpenMergeGate);
+  const showQuickAdvisor = !order && !externalPr && isReview && escalated && hasAdvisorPane && Boolean(onQuickAdvisor);
+  const showQuickVerdict = !order && !firstRequirement && !externalPr && isReview && !showQuickAdvisor && Boolean(onQuickVerdict);
+  const showQuickMerge = !order && !externalPr && isReady && Boolean(onOpenMergeGate);
 
   const showVerdictChip =
     !escalated && Boolean(verdictSummary) && (isReview || isReady || task.reviewRound > 0);
@@ -711,7 +717,7 @@ export const TaskCard = memo(function TaskCard({
   const hasAttachments = attachmentCount > 0;
   const visibleLabels = hasReviewOrVerdictChips ? [] : task.labels.slice(0, 2);
   const showDistinctDescription =
-    !trimmedConclusion &&
+    !order && !trimmedConclusion &&
     Boolean(trimmedDescription) &&
     !isDuplicateTaskDescription(task.title, trimmedDescription);
 
@@ -783,14 +789,14 @@ export const TaskCard = memo(function TaskCard({
 
   return (
     <div
-      draggable
+      draggable={!order}
       data-testid={`task-card-${task.id}`}
       data-task-status={task.status}
       style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 108px' }}
       onClick={() => onClick(task.id)}
       onDragStart={handleDragStart}
       onDragEnd={() => onDragEnd?.()}
-      className={`group relative flex w-full min-w-0 cursor-grab flex-col gap-2.5 overflow-hidden rounded-[10px] border p-3.5 text-left transition-[border-color,background-color,box-shadow,translate,transform] duration-150 ease-out select-none active:cursor-grabbing hover:-translate-y-[1px] motion-reduce:hover:translate-y-0 forced-colors:border-[CanvasText] ${
+      className={`group relative flex w-full min-w-0 ${order ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'} flex-col gap-2.5 overflow-hidden rounded-[10px] border p-3.5 text-left transition-[border-color,background-color,box-shadow,translate,transform] duration-150 ease-out select-none hover:-translate-y-[1px] motion-reduce:hover:translate-y-0 forced-colors:border-[CanvasText] ${
         isSelected
           ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] ring-1 ring-[var(--accent)]/40 shadow-[var(--shadow-card-hover)] forced-colors:border-[Highlight]'
           : isReady
@@ -818,6 +824,10 @@ export const TaskCard = memo(function TaskCard({
               {t('board.draft.short')}
             </button>
           )}
+          {order && <span data-testid={'task-order-' + task.id} title={order}
+            className="max-w-[11rem] truncate text-[0.6875rem] text-[var(--accent-fg)]">
+            {t('order.badge')} · {order}
+          </span>}
           {externalPr ? (
             <span className="inline-flex min-w-0 items-center gap-1 text-[0.625rem] text-[var(--text-muted)]">
               <GitPullRequest className="h-3 w-3 shrink-0" aria-hidden="true" />

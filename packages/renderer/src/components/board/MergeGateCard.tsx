@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_MERGE_AUTHORITY,
+  orderId,
   buildRecommendedMergeCommitMessage,
   getTaskExternalPr,
   getTaskUserFeedback,
@@ -413,6 +414,7 @@ function LocalMergeGateCard({
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const pushToast = useAppStore((s) => s.pushToast);
 
+  const managed = !!orderId(task);
   const [rawPreview, setPreview] = useState<MergePreview | null>(null);
   const [loading, setLoading] = useState(false);
   const [rawPreviewError, setRawPreviewError] = useState<{
@@ -1204,7 +1206,7 @@ function LocalMergeGateCard({
         ? 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300'
         : 'bg-amber-500/[0.10] text-amber-800 dark:text-amber-300';
   const adaptiveBlocked = adaptivePreview && otherBlockers.length > 0;
-  const needsVerificationOverride = preview && !pendingFinalization && preview.reviewMode !== 'adaptive'
+  const needsVerificationOverride = !managed && preview && !pendingFinalization && preview.reviewMode !== 'adaptive'
     ? !preview.verificationOptional && !preview.shaMatchesVerification
     : false;
   const canApproveMerge = preview
@@ -1239,6 +1241,7 @@ function LocalMergeGateCard({
       if (feedbackBlocked) {
         return t('board.merge.feedback.blocked');
       }
+      if (managed && otherBlockers.some(b => b.code.startsWith('ORDER_'))) return t('order.mergeBlocked');
       if (adaptiveBlocked) {
         return otherBlockers[0] ? decisionBlockerLabel(otherBlockers[0], t) : t('board.merge.blocker.generic');
       }
@@ -1581,7 +1584,7 @@ function LocalMergeGateCard({
               </span>
             )}
           </button>
-          {shouldLoadPreview && !isAlreadyMerged && (
+          {!managed && shouldLoadPreview && !isAlreadyMerged && (
             <button
               type="button"
               data-testid="merge-run-verify-btn"
@@ -2279,7 +2282,7 @@ function LocalMergeGateCard({
           )}
 
           {/* Separated Human-Explicit GitHub PR Export Bypass (clearly distinct from Local Merge Gate) */}
-          <div
+          {!managed && <div
             data-testid="pr-export-section"
             className="mt-2 border-t border-dashed border-[var(--border-subtle)] pt-1.5"
           >
@@ -2594,7 +2597,7 @@ function LocalMergeGateCard({
                 )}
               </div>
             )}
-          </div>
+          </div>}
         </div>
       )}
     </section>

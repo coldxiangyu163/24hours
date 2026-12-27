@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import {
   isExternalPrTask,
+  orderId,
   type Alert,
   type Task,
   type TaskPriority,
@@ -963,7 +964,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
     setDraggingTaskId(null);
     if (!taskId) return;
     const task = tasks.find((item) => item.id === taskId);
-    if (!task) return;
+    if (!task || orderId(task)) return;
     const restore = task.archived && targetStatus !== 'done';
     if (task.status === targetStatus && !restore) return;
     void updateTask(task.id, {

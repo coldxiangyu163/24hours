@@ -7,6 +7,7 @@ import type {
   CreateHandoffResponse,
   CreateTaskRequest,
   PaneRole,
+  OrderReceipt,
   Task,
   TaskAttachment,
   TaskResponse,
@@ -998,6 +999,61 @@ describe('BoardView toolbar and filtering', () => {
     await click(byId('batch-task-retry-failed'));
     expect(handoffTask.mock.calls.map(([id, body]) => [id, body.toPaneId])).toEqual([['one', second.id], ['two', first.id]]);
     expect(apiClient.createTask).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps external cards bound to a receipt and recovers a confirmed repair after losing the response', async () => {
+    const team = makeWorkspace('order', ['dev', 'dev', 'review']);
+    const [first, next, review] = team.panes;
+    next.id = 'other-developer';
+    next.env = { PRIVATE_SETTING: 'never-store' };
+    const task = makeTask(team.id, {
+      title: 'Check version numbers', status: 'active', assignedPaneId: first.id,
+      metadata: { deliveryOrderId: 'studio.7' },
+    });
+    const receipt: OrderReceipt = {
+      schema: '24hours.receipt.v1', attempt: 1, maxAttempts: 2, attemptId: 'old', revision: 2, observedAt: timestamp,
+      externalId: 'studio.7', executor: '24hours', goal: task.title, workspaceId: team.id, taskId: task.id, taskNumber: 7,
+      targetBranch: 'main', baseSha: 'a'.repeat(40), candidateSha: 'b'.repeat(40), allowedPaths: ['file.ts'],
+      owner: { paneId: first.id, name: first.name, adapterId: first.adapterId }, delivery: { status: 'delivered' },
+      receivedAt: timestamp, execution: { headSha: 'b'.repeat(40), summary: 'Fix attempt', completedAt: timestamp },
+      reviewers: [{ member: { paneId: review.id, name: review.name, adapterId: review.adapterId }, delivery: { status: 'not_sent' } }],
+      acceptance: [{ id: 'one', checkId: 'test', description: 'Regression passes', outcome: 'failed' }],
+      requirements: [], artifacts: [], risks: ['Native platform unchecked'], blockers: ['ORDER_CHECK_FAILED'],
+      next: 'return_with_reason', accepted: false, merged: false, history: [], actions: ['retry'], status: 'rework',
+    };
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    const read = vi.spyOn(apiClient, 'getOrder').mockResolvedValue(receipt);
+    const manage = vi.spyOn(apiClient, 'manageOrder').mockRejectedValue(new Error('lost'));
+    await act(() => { activate(team); useAppStore.setState({ tasks: [task], selectedTaskId: task.id, handoffs: [] }); });
+    expect(byId('order-risks').textContent).toContain(receipt.risks[0]);
+    expect(byId('order-status').textContent).toBe('Needs revision');
+    for (const name of ['drawer-status-select', 'drawer-title-input', 'drawer-workflow-actions', 'task-quick-review-' + task.id]) {
+      expect(container.querySelector('[data-testid="' + name + '"]')).toBeNull();
+    }
+    expect(byId('task-card-' + task.id).getAttribute('draggable')).toBe('false');
+    await click(byId('order-retry'));
+    expect(byId<HTMLButtonElement>('order-confirm').disabled).toBe(true);
+    await fill(byId('order-owner'), next.id);
+    await fill(byId('order-reason'), 'Cover versions too');
+    await click(byId('drawer-tab-activity'));
+    expect(JSON.stringify(sessionStorage)).not.toContain('never-store');
+    await click(byId('drawer-tab-overview'));
+    expect(byId<HTMLSelectElement>('order-owner').value).toBe(next.id);
+    expect(byId<HTMLTextAreaElement>('order-reason').value).toBe('Cover versions too');
+    read.mockResolvedValue({ ...receipt, attempt: 2, attemptId: 'new', owner: { ...receipt.owner, paneId: next.id },
+      status: 'dispatched', actions: [], history: [{ attemptId: 'old', attempt: 1, owner: first.id,
+        reason: 'Cover versions too', outcome: 'ORDER_CHECK_FAILED', reviewers: [] }] });
+    await click(byId('order-confirm'));
+    expect(manage).toHaveBeenCalledExactlyOnceWith(team.id, receipt.externalId, {
+      action: 'retry', reason: 'Cover versions too', attemptId: 'old', developerPaneId: next.id,
+    });
+    expect(byId('order-recovered')).toBeTruthy();
+    expect(container.querySelector('[data-testid="order-action-form"]')).toBeNull();
+    expect(handoffTask).not.toHaveBeenCalled();
+    read.mockResolvedValue({ ...receipt, taskId: 'unrelated' });
+    await click(byId('order-refresh'));
+    expect(container.querySelector('[data-testid="order-receipt"]')).toBeNull();
+    expect(byId('order-panel').textContent).toContain('Could not confirm');
   });
 
   it('can redirect a withdrawn assignment to another Dev without duplicating execution', async () => {

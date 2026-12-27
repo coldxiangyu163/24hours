@@ -1,5 +1,7 @@
 import {
   API_ROUTES,
+  type OrderReceipt,
+  type OrderRetry,
   MAX_ATTACHMENT_UPLOAD_BYTES,
   isPatrolDryRunResponse,
   feedbackIdForRequest,
@@ -712,6 +714,21 @@ export class DaemonApiClient {
 
   syncExternalPrStatus(workspaceId: string, taskId: string): Promise<SyncExternalPrStatusResponse> {
     return this.request<SyncExternalPrStatusResponse>(API_ROUTES.taskExternalPrSync(workspaceId, taskId), { method: 'POST' });
+  }
+
+  getOrder(workspaceId: string, externalId: string, signal?: AbortSignal): Promise<OrderReceipt> {
+    return this.request(API_ROUTES.order(workspaceId, externalId), { cache: 'no-store', signal });
+  }
+
+  manageOrder(workspaceId: string, externalId: string, request:
+    | { action: 'start'; attemptId: string }
+    | { action: 'retry-review'; attemptId: string; handoffId: string }
+    | ({ action: 'retry' } & OrderRetry),
+  ): Promise<OrderReceipt> {
+    const { action, ...payload } = request;
+    return this.request(API_ROUTES.order(workspaceId, externalId) + '/' + action, {
+      method: 'POST', body: JSON.stringify(payload),
+    });
   }
 
   getTaskDetail(workspaceId: string, taskId: string): Promise<TaskDetailResponse> {

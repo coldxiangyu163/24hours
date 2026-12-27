@@ -35,6 +35,7 @@ import {
 import {
   KANBAN_COLUMNS,
   getTaskExternalPr,
+  orderId,
   isSafeHttpUrl,
   resolveEffectiveReviewMode,
   isOutstandingDelivery,
@@ -65,6 +66,7 @@ import { useAppStore } from '../../store/appStore';
 import { detailDraftKey, useWindowDraft } from '../../store/windowDrafts';
 import { readDetailDraft, type DetailDraft } from './detailDraft';
 import { recipientRef } from './taskDraft';
+import { OrderPanel } from './OrderPanel';
 import { useReviewReceipt } from './useReviewReceipt';
 import { ReviewConflict, useReviewRevision } from './ReviewRevision';
 import { ReviewNotification, useReviewNotification } from './ReviewNotification';
@@ -391,10 +393,11 @@ function TaskEditor({
   const pushToast = useAppStore((s) => s.pushToast);
 
   const externalPr = getTaskExternalPr(task);
+  const order = orderId(task);
   const drawerTabs = externalPr ? EXTERNAL_PR_DRAWER_TABS : DRAWER_TABS;
 
   const initialTab = !externalPr && initialAction !== 'feedback' &&
-    (scrollToMergeGate || (!saved && isCandidateReady(task))) ? 'changes' : 'overview';
+    (scrollToMergeGate || (!order && !saved && isCandidateReady(task))) ? 'changes' : 'overview';
   const [activeTab, setActiveTab] = useState<DrawerTabId>(initialTab);
   const tabIdPrefix = useId();
   const activeTaskIdRef = useRef(task.id);
@@ -603,15 +606,15 @@ function TaskEditor({
     setActiveTab('overview');
     if (initialAction === 'feedback') {
       openFeedback();
-    } else if (initialAction === 'advisor' && advisorPane) {
+    } else if (!order && initialAction === 'advisor' && advisorPane) {
       setReviewFormOpen(false);
       setAdvisorPromptOpen(true);
-    } else if (initialAction === 'verdict') {
+    } else if (!order && initialAction === 'verdict') {
       setAdvisorPromptOpen(false);
       setReviewFormOpen(true);
     }
     onInitialActionConsumed?.();
-  }, [initialAction, advisorPane, onInitialActionConsumed]);
+  }, [initialAction, advisorPane, onInitialActionConsumed, order]);
 
   useEffect(() => {
     if (activeTab !== 'overview') return;
@@ -1134,7 +1137,7 @@ function TaskEditor({
               : null;
 
   const verifyInlineInFailedResult =
-    !isTerminalWorkflowState && task.lastVerifyResult?.passed === false;
+    !order && !isTerminalWorkflowState && task.lastVerifyResult?.passed === false;
 
   const otherWorkflowKeys: SecondaryWorkflowActionKey[] = (
     ['dispatch', 'review', 'verdict', 'advisor', 'verify'] as const
@@ -1391,7 +1394,9 @@ function TaskEditor({
             </div>
 
             <div className={`task-detail-controls order-last flex w-full min-w-0 flex-wrap items-center gap-1.5 @[36rem]:order-none @[36rem]:w-auto ${activeTab !== 'overview' ? '[@media(max-height:28rem)]:hidden' : ''}`}>
-              <div className="relative inline-flex min-w-0 max-w-[46%] items-center @[36rem]:max-w-none">
+              {order ? <span className="inline-flex min-h-7 items-center gap-1.5 rounded-md bg-[var(--accent-soft)] px-2 text-xs font-medium text-[var(--accent-fg)]">
+                {t('order.badge')}
+              </span> : <div className="relative inline-flex min-w-0 max-w-[46%] items-center @[36rem]:max-w-none">
                 <span
                   aria-hidden="true"
                   className={`pointer-events-none absolute left-2 h-2 w-2 rounded-full ${STATUS_DOT_CLASS[status]}`}
@@ -1409,11 +1414,12 @@ function TaskEditor({
                     </option>
                   ))}
                 </select>
-              </div>
+              </div>}
 
               {/* Clickable Priority Selector */}
               <select
                 data-testid="drawer-priority-select"
+                style={order ? { maxWidth: '100%' } : undefined}
                 aria-label={t('board.drawer.priorityAria')}
                 value={priority}
                 onChange={(e) => void handlePriorityChange(e.target.value as TaskPriority)}
@@ -1426,7 +1432,7 @@ function TaskEditor({
               </select>
 
               {/* Review Round / Escalation Indicator */}
-              <span
+              {!order && <span
                 data-testid="drawer-review-rounds"
                 title={escalated ? 'R' + task.reviewRound + '/' + task.maxReviewRounds + t('board.drawer.escalatedSuffix') : undefined}
                 className={`task-detail-rounds font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium ${
@@ -1442,7 +1448,7 @@ function TaskEditor({
                   R{task.reviewRound}{!externalPr && `/${task.maxReviewRounds}`}
                   {escalated && <span className="task-detail-escalation">{t('board.drawer.escalatedSuffix')}</span>}
                 </span>
-              </span>
+              </span>}
 
               {inlineSaved && (
                 <span
@@ -1630,7 +1636,7 @@ function TaskEditor({
         {(!task.archived && task.status !== 'done' || pendingMerge && !task.mergedSha) && (
           <RecoveryActions workspaceId={task.workspaceId} merges={pendingMerge && !task.mergedSha ? [pendingMerge] : []}
             deliveries={unresolved} onCheck={setInspecting} onPane={openTerminal} onTask={() => setActiveTab('changes')}
-            onRetryReview={task.status === 'review' && !externalPr && !escalated && !dispatching &&
+            onRetryReview={!order && task.status === 'review' && !externalPr && !escalated && !dispatching &&
               !feedback.pending.length && !shouldEscalateReview(task.reviewRound, task.maxReviewRounds)
               ? id => {
                   const reviewer = reviewPanes.find(p => p.id === id);
@@ -1679,8 +1685,8 @@ function TaskEditor({
                 </button>}
               </div>
             )}
-            {/* Inline-Editable Borderless Hero Title + Description */}
-            <div
+            {order ? <OrderPanel key={order} task={task} externalId={order} panes={panes}
+              onChanges={() => { setActiveTab('changes'); tabRefs.current.changes?.focus(); }} onFeedback={openFeedback} /> : <div
               className="space-y-1.5"
               onPaste={(e: ClipboardEvent<HTMLDivElement>) => {
                 const originatingTaskId = task.id;
@@ -1757,7 +1763,7 @@ function TaskEditor({
                   </button>
                 </div>
               )}
-            </div>
+            </div>}
 
             {externalPr && (
               <MergeGateCard
@@ -1772,7 +1778,7 @@ function TaskEditor({
             )}
 
             {/* Wrapping Editable Conclusion Callout */}
-            <section
+            {(!order || savedConclusion) && <section
               data-testid="task-conclusion-card"
               className={`rounded-r-md border-l-2 px-3.5 py-2.5 transition-colors ${conclusionBarClass}`}
             >
@@ -1851,12 +1857,12 @@ function TaskEditor({
                 />
               </div>
               {conflict(conclusionDraft, savedConclusion)}
-            </section>
+            </section>}
 
             {feedback.primary.length > 0 && feedbackSectionContent}
 
             {/* Stage-Primary Workflow Action + Default-Collapsed Secondary Actions (before attachments) */}
-            {!externalPr && <section data-testid="drawer-workflow-actions" className="space-y-3">
+            {!order && !externalPr && <section data-testid="drawer-workflow-actions" className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 {primaryActionKey && renderWorkflowActionButton(primaryActionKey, true)}
 
@@ -2327,7 +2333,7 @@ function TaskEditor({
             </dl>
 
             {/* Reviewer Verdicts — Flat Hairline Section */}
-            {task.reviewVerdicts && task.reviewVerdicts.length > 0 && (
+            {!order && task.reviewVerdicts && task.reviewVerdicts.length > 0 && (
               <section
                 data-testid="drawer-review-verdicts"
                 className="space-y-2 border-t border-[var(--border-subtle)] pt-4"
