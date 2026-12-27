@@ -208,7 +208,7 @@ const SIDEBAR_FOOTER_INACTIVE_SURFACE =
   'text-[var(--text-primary)]/85 hover:bg-[var(--bg-elevated)]/65 hover:text-[var(--text-primary)]';
 
 const WORKSPACE_AVATAR_TONES = [
-  'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300',
+  'bg-emerald-500/12 text-emerald-800 dark:bg-emerald-400/14 dark:text-emerald-300',
   'bg-sky-500/12 text-sky-700 dark:bg-sky-400/14 dark:text-sky-300',
   'bg-amber-500/12 text-amber-800 dark:bg-amber-300/14 dark:text-amber-200',
   'bg-violet-500/12 text-violet-700 dark:bg-violet-400/14 dark:text-violet-300',
@@ -567,7 +567,7 @@ export function SidebarRail({
   const suppressClickAfterDragRef = useRef(false);
   const suppressClickTimerRef = useRef<number | null>(null);
   const pendingFocusWorkspaceOptionRef = useRef<string | null>(null);
-  const drawerRef = useRef<HTMLElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
   const workspaceMenuRef = useRef<HTMLDivElement>(null);
   const workspaceMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -1299,11 +1299,11 @@ export function SidebarRail({
         />
       )}
 
-      <aside
+      <div
         ref={drawerRef}
-        role={mobileOpen ? 'dialog' : undefined}
+        role={mobileOpen ? 'dialog' : 'navigation'}
         aria-modal={mobileOpen || undefined}
-        aria-label={mobileOpen ? t('shell.primaryNav') : undefined}
+        aria-label={t('shell.primaryNav')}
         data-testid="sidebar-rail"
         onKeyDown={mobileOpen ? handleDrawerOrMenuTab : undefined}
         className={`${
@@ -1799,7 +1799,7 @@ export function SidebarRail({
                             <span
                               data-testid={`workspace-ready-${ws.id}`}
                               title={readyLabel}
-                              className="font-mono-code tabular-nums inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[4px] bg-emerald-500/12 px-1 text-[0.625rem] font-semibold leading-none text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300"
+                              className="font-mono-code tabular-nums inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[4px] bg-emerald-500/12 px-1 text-[0.625rem] font-semibold leading-none text-emerald-800 dark:bg-emerald-400/14 dark:text-emerald-300"
                             >
                               {readyCount}
                             </span>
@@ -1976,7 +1976,7 @@ export function SidebarRail({
                               : agent.status === 'idle'
                                 ? 'text-[var(--text-faint)]'
                                 : agent.status === 'exited'
-                                  ? 'text-[var(--text-faint)] opacity-75'
+                                  ? 'text-[var(--text-secondary)]'
                                   : statusMeta.textClass;
 
                         return (
@@ -2270,7 +2270,7 @@ export function SidebarRail({
                       <span
                         aria-hidden="true"
                         data-testid="nav-settings-shortcut"
-                        className="font-mono-code tabular-nums shrink-0 text-[0.59375rem] font-normal tracking-[-0.02em] text-[var(--text-faint)]/75 transition-opacity pointer-fine:max-w-0 pointer-fine:overflow-hidden pointer-fine:opacity-0 pointer-fine:group-hover:ml-0.5 pointer-fine:group-hover:max-w-20 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-visible:ml-0.5 pointer-fine:group-focus-visible:max-w-20 pointer-fine:group-focus-visible:opacity-100 pointer-coarse:hidden"
+                        className="font-mono-code tabular-nums shrink-0 text-[0.59375rem] font-normal tracking-[-0.02em] text-[var(--text-secondary)] transition-opacity pointer-fine:max-w-0 pointer-fine:overflow-hidden pointer-fine:opacity-0 pointer-fine:group-hover:ml-0.5 pointer-fine:group-hover:max-w-20 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-visible:ml-0.5 pointer-fine:group-focus-visible:max-w-20 pointer-fine:group-focus-visible:opacity-100 pointer-coarse:hidden"
                       >
                         {settingsShortcut}
                       </span>
@@ -2342,7 +2342,7 @@ export function SidebarRail({
             />
           </div>
         )}
-      </aside>
+      </div>
 
       {activeMenuWorkspace && workspaceMenuState && (
         <div

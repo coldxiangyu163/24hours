@@ -139,7 +139,7 @@ function RuntimeDiagnosticsCard({ health }: { health: DaemonHealth | null }) {
         type="button"
         data-testid="daemon-diagnostics-toggle"
         aria-expanded={diagnosticsOpen}
-        aria-controls={diagnosticsPanelId}
+        aria-controls={diagnosticsOpen ? diagnosticsPanelId : undefined}
         onClick={() => setDiagnosticsOpen((prev) => !prev)}
         className={`focus-ring-inset flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-elevated)]/60 hover:text-[var(--text-primary)] ${
           diagnosticsOpen ? 'rounded-t-xl' : 'rounded-xl'

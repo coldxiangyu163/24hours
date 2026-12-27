@@ -875,7 +875,7 @@ function PatrolForm({
               type="button"
               data-testid="patrol-modal-advanced-toggle"
               aria-expanded={advancedOpen}
-              aria-controls="patrol-modal-advanced-panel"
+              aria-controls={advancedOpen ? 'patrol-modal-advanced-panel' : undefined}
               onClick={() => setAdvancedOpen((prev) => !prev)}
               className="focus-ring flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-[var(--bg-elevated)]/45"
             >

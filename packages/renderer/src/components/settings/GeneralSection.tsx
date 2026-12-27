@@ -925,7 +925,7 @@ export function GeneralSection() {
           type="button"
           data-testid="general-advanced-toggle"
           aria-expanded={advancedOpen}
-          aria-controls="general-advanced-panel"
+          aria-controls={advancedOpen ? 'general-advanced-panel' : undefined}
           onClick={() => setAdvancedOpen((prev) => !prev)}
           className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-[var(--bg-elevated)]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
         >

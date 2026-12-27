@@ -246,7 +246,12 @@ function FeedbackDelivery({ editor, pendingNotes }: { editor: Editor; pendingNot
 function FeedbackTime({ iso }: { iso: string }) {
   const { locale } = useI18n();
   const exact = formatExactTimestamp(iso, locale);
-  return <time dateTime={iso} title={exact} aria-label={exact}>{formatRelativeTime(iso, locale)}</time>;
+  return (
+    <time dateTime={iso} title={exact}>
+      <span aria-hidden="true">{formatRelativeTime(iso, locale)}</span>
+      <span className="sr-only">{exact}</span>
+    </time>
+  );
 }
 
 function FeedbackError({ message }: { message: string }) {

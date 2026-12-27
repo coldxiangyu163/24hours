@@ -122,7 +122,7 @@ describe('theme pickers', () => {
     });
     act(() => root.render(createElement(SidebarRail, { mobileOpen: true })));
     const trigger = button('[data-testid="theme-toggle"]');
-    const first = button('aside button');
+    const first = button('[data-testid="sidebar-rail"][role="dialog"] button');
     expect(document.querySelector('[data-testid="daemon-status"]')).toBeNull();
     click(trigger);
     expect(document.activeElement).toBe(option('everforest-dark'));

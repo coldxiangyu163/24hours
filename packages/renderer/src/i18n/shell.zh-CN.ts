@@ -369,6 +369,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'alerts.openPane': '打开终端',
   'alerts.openTask': '查看任务',
   'alerts.openPatrols': '查看巡检',
+  'alerts.acknowledged': '已确认',
   'alerts.ack': '已读',
   'alerts.severity.info': '信息',
   'alerts.severity.warning': '警告',

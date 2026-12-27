@@ -105,8 +105,8 @@ const SHA_STATUS_STYLES: Record<
   },
   stale: {
     labelKey: 'board.merge.trustStrip.stale',
-    badgeClass: 'bg-amber-500/[0.14] text-amber-700 dark:text-amber-300',
-    shaClass: 'text-amber-700 dark:text-amber-300',
+    badgeClass: 'bg-amber-500/[0.14] text-amber-800 dark:text-amber-300',
+    shaClass: 'text-amber-800 dark:text-amber-300',
   },
   missing: {
     labelKey: 'board.merge.trustStrip.missing',
@@ -224,7 +224,7 @@ function getFileStatusChip(
   }
   return {
     code: 'M',
-    className: 'bg-amber-500/[0.12] text-amber-700 dark:text-amber-400',
+    className: 'bg-amber-500/[0.12] text-amber-800 dark:text-amber-400',
     title: t('board.merge.fileStatus.modified'),
   };
 }
@@ -271,7 +271,7 @@ function InlineFileDiff({
       )}
 
       {!loading && error && (
-        <div className="px-3 py-2.5 text-xs text-rose-600 dark:text-rose-400 @[34rem]:px-5">
+        <div className="px-3 py-2.5 text-xs text-rose-700 dark:text-rose-300 @[34rem]:px-5">
           {t('board.merge.diff.loadFailed', { error })}
         </div>
       )}
@@ -1185,7 +1185,7 @@ function LocalMergeGateCard({
       ? 'bg-emerald-500/[0.08] text-emerald-700 dark:text-emerald-400'
       : adaptiveDecisionState === 'waived'
         ? 'bg-sky-500/[0.10] text-sky-700 dark:text-sky-300'
-        : 'bg-amber-500/[0.10] text-amber-700 dark:text-amber-300';
+        : 'bg-amber-500/[0.10] text-amber-800 dark:text-amber-300';
   const adaptiveBlocked = adaptivePreview && otherBlockers.length > 0;
   const needsVerificationOverride = preview && !pendingFinalization && preview.reviewMode !== 'adaptive'
     ? !preview.verificationOptional && !preview.shaMatchesVerification
@@ -1329,7 +1329,7 @@ function LocalMergeGateCard({
                     {shortSha(preview.headSha)}
                   </span>
                   {copiedSha ? (
-                    <span className="inline-flex items-center gap-0.5 text-[0.65625rem] font-sans font-medium text-emerald-600 dark:text-emerald-400">
+                    <span className="inline-flex items-center gap-0.5 text-[0.65625rem] font-sans font-medium text-emerald-700 dark:text-emerald-400">
                       <Check className="h-3 w-3" />
                       <span>{t('copyBtn.copied')}</span>
                     </span>
@@ -1443,7 +1443,7 @@ function LocalMergeGateCard({
                   ) : (
                     <span
                       data-testid="merge-verify-blocked-badge"
-                      className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300"
+                      className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-800 dark:text-amber-300"
                     >
                       <AlertTriangle className="h-3 w-3" />
                       <span>
@@ -1475,7 +1475,7 @@ function LocalMergeGateCard({
                     <span>{t('board.merge.pill.verified')}</span>
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-800 dark:text-amber-300">
                     <AlertTriangle className="h-3 w-3" />
                     <span>{t('board.merge.pill.unverified')}</span>
                   </span>
@@ -1501,7 +1501,7 @@ function LocalMergeGateCard({
                   ) : (
                     <span
                       data-testid="merge-review-pending-badge"
-                      className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-700 dark:text-amber-300"
+                      className="inline-flex items-center gap-1 rounded-full bg-amber-500/[0.10] px-2 py-0.5 font-medium text-amber-800 dark:text-amber-300"
                     >
                       <AlertTriangle className="h-3 w-3" />
                       <span>{t('board.merge.pill.reviewPending')}</span>
@@ -1532,13 +1532,13 @@ function LocalMergeGateCard({
                 ) : (
                   <>
                     {preview.conflictCheckIndeterminate && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-700 dark:text-rose-300">
                         <ShieldAlert className="h-3 w-3" />
                         <span>{t('board.merge.pill.conflictIndeterminate')}</span>
                       </span>
                     )}
                     {(preview.hasWorktreeChanges || preview.hasMainRepoChanges) && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-700 dark:text-rose-300">
                         <XCircle className="h-3 w-3" />
                         <span>
                           {preview.hasMainRepoChanges
@@ -1548,7 +1548,7 @@ function LocalMergeGateCard({
                       </span>
                     )}
                     {preview.conflictFiles.length > 0 && (
-                      <span className="tabular-nums inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-600 dark:text-rose-400">
+                      <span className="tabular-nums inline-flex items-center gap-1 rounded-full bg-rose-500/[0.10] px-2 py-0.5 font-medium text-rose-700 dark:text-rose-300">
                         <AlertTriangle className="h-3 w-3" />
                         <span>
                           {t('board.merge.pill.conflicts', { count: preview.conflictFiles.length })}
@@ -1780,7 +1780,7 @@ function LocalMergeGateCard({
                       </div>
                     ))}
                     {preview.conflictFiles.length > 0 && (
-                      <div className="font-mono-code pt-0.5 text-rose-600 dark:text-rose-300">
+                      <div className="font-mono-code pt-0.5 text-rose-700 dark:text-rose-300">
                         {t('board.merge.conflictsList', {
                           files: preview.conflictFiles.join(', '),
                         })}
@@ -1818,7 +1818,7 @@ function LocalMergeGateCard({
                 {t('board.merge.files.empty')}
               </div>
             ) : (
-              <div ref={filesRef} tabIndex={-1} className="focus-ring-inset" aria-label={t('board.merge.files.title')}>
+              <div ref={filesRef} role="group" tabIndex={-1} className="focus-ring-inset" aria-label={t('board.merge.files.title')}>
                 {/* Changed Files Toolbar (replaces raw ASCII diffStat <pre>) */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 @[34rem]:px-5">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1834,10 +1834,10 @@ function LocalMergeGateCard({
                       ·
                     </span>
                     <span className="font-mono-code tabular-nums text-[0.6875rem] font-medium">
-                      <span className="text-emerald-600 dark:text-emerald-400">
+                      <span className="text-emerald-700 dark:text-emerald-400">
                         +{totalInsertions}
                       </span>{' '}
-                      <span className="text-rose-600 dark:text-rose-400">-{totalDeletions}</span>
+                      <span className="text-rose-700 dark:text-rose-300">-{totalDeletions}</span>
                     </span>
                   </div>
 
@@ -1934,10 +1934,10 @@ function LocalMergeGateCard({
                             </span>
                           ) : (
                             <span className="font-mono-code tabular-nums shrink-0 text-[0.6875rem] font-medium">
-                              <span className="text-emerald-600 dark:text-emerald-400">
+                              <span className="text-emerald-700 dark:text-emerald-400">
                                 +{f.insertions}
                               </span>{' '}
-                              <span className="text-rose-600 dark:text-rose-400">
+                              <span className="text-rose-700 dark:text-rose-300">
                                 -{f.deletions}
                               </span>
                             </span>
@@ -1974,6 +1974,7 @@ function LocalMergeGateCard({
         <div
           data-testid="merge-gate-footer"
           ref={footerRef}
+          role="group"
           tabIndex={-1}
           aria-label={t('board.merge.actions')}
           className={`merge-gate-actions focus-ring-inset min-h-0 overflow-y-auto overscroll-contain border-t border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 @[34rem]:px-5 ${
@@ -2087,7 +2088,7 @@ function LocalMergeGateCard({
                   {commitMessageError && (
                     <p
                       data-testid="merge-commit-message-error"
-                      className="text-[0.6875rem] font-medium text-rose-600 dark:text-rose-400"
+                      className="text-[0.6875rem] font-medium text-rose-700 dark:text-rose-300"
                     >
                       {commitMessageError}
                     </p>
@@ -2146,7 +2147,7 @@ function LocalMergeGateCard({
                     />
                     <label
                       htmlFor="merge-allow-unverified-switch"
-                      className="cursor-pointer text-xs font-medium text-amber-700 select-none dark:text-amber-400"
+                      className="cursor-pointer text-xs font-medium text-amber-800 select-none dark:text-amber-400"
                     >
                       {t('board.merge.allowUnverified')}
                     </label>
@@ -2302,7 +2303,7 @@ function LocalMergeGateCard({
                     {prPreviewError && (
                       <div
                         data-testid="pr-export-preview-error"
-                        className="flex items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-rose-600 dark:text-rose-400"
+                        className="flex items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-rose-700 dark:text-rose-300"
                       >
                         <span>{prPreviewError}</span>
                         <button
@@ -2329,7 +2330,7 @@ function LocalMergeGateCard({
                         className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[0.6875rem] font-medium ${
                           prPreview.ghStatusCode === 'ready'
                             ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                            : 'border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                            : 'border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300'
                         }`}
                       >
                         {prPreview.ghStatusCode === 'ready' ? (
@@ -2404,7 +2405,7 @@ function LocalMergeGateCard({
                             ))}
                           </select>
                         ) : (
-                          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[0.6875rem] text-amber-700 dark:text-amber-300">
+                          <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[0.6875rem] text-amber-800 dark:text-amber-300">
                             {t('board.pr.noRemotes')}
                           </div>
                         )}

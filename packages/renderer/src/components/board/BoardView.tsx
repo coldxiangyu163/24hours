@@ -1548,7 +1548,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
                   name: boardBlockedPanes[0]!.name,
                   status: getPaneStatusLabel('blocked', locale),
                 })}
-                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-rose-500/12 px-1.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-rose-500/12 px-1.5 text-[0.65625rem] font-medium text-rose-800 transition hover:bg-rose-500/20 dark:text-rose-300"
               >
                 <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span className="tabular-nums">
@@ -1565,7 +1565,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
                   name: boardWaitingPanes[0]!.name,
                   status: getPaneStatusLabel('waiting_input', locale),
                 })}
-                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-amber-500/12 px-1.5 text-[0.65625rem] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+                className="focus-ring inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded bg-amber-500/12 px-1.5 text-[0.65625rem] font-medium text-amber-800 transition hover:bg-amber-500/20 dark:text-amber-300"
               >
                 <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span className="tabular-nums">
@@ -1596,7 +1596,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
             />
             <span
               data-testid="board-alerts-count"
-              className="tabular-nums shrink-0 rounded bg-rose-500/[0.09] px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-700/90 dark:bg-rose-400/[0.10] dark:text-rose-300/90"
+              className="tabular-nums shrink-0 rounded bg-rose-500/[0.09] px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-800 dark:bg-rose-400/[0.10] dark:text-rose-300/90"
             >
               {t('board.alerts.escalatedCount', { count: unackedEscalations.length })}
             </span>
@@ -1656,6 +1656,8 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
       )}
       </div>
 
+      <h2 className="sr-only">{viewMode === 'archive' ? t('board.view.archive')
+        : t(`board.scope.${taskScope}`) + ' · ' + activeMatches}</h2>
       {viewMode === 'archive' ? (
         <BoardArchiveView
           filterKey={filterKey}
@@ -1810,7 +1812,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
                   </h3>
                   <span
                     className={`font-mono-code tabular-nums text-[0.71875rem] font-normal ${
-                      colTasks.length > 0 ? 'text-[var(--text-muted)]' : 'text-[var(--text-faint)]/65'
+                      colTasks.length > 0 ? 'text-[var(--text-muted)]' : 'text-[var(--text-faint)]'
                     }`}
                   >
                     {colTasks.length}
@@ -1893,7 +1895,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
                             type="button"
                             aria-expanded={patrolExpanded}
                             onClick={() => setPatrolExpanded((v) => !v)}
-                            className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[0.6875rem] font-medium text-amber-700 dark:text-amber-300"
+                            className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left text-[0.6875rem] font-medium text-amber-800 dark:text-amber-300"
                           >
                             <Radar className="h-3 w-3 shrink-0" />
                             <span className="truncate">{t('board.patrol.sectionTitle')}</span>

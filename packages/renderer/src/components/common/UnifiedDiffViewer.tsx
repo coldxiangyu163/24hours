@@ -50,9 +50,9 @@ function getLinePrefix(kind: DiffLine['kind']): string {
 function getGutterClass(kind: DiffLine['kind']): string {
   switch (kind) {
     case 'add':
-      return 'bg-emerald-500/[0.11] text-emerald-700/85 shadow-[inset_2px_0_0_rgb(16_185_129/0.55)] dark:text-emerald-300/85';
+      return 'bg-emerald-500/[0.11] text-emerald-800 shadow-[inset_2px_0_0_rgb(16_185_129/0.55)] dark:text-emerald-300/85';
     case 'del':
-      return 'bg-rose-500/[0.11] text-rose-700/85 shadow-[inset_2px_0_0_rgb(244_63_94/0.55)] dark:text-rose-300/85';
+      return 'bg-rose-500/[0.11] text-rose-800 shadow-[inset_2px_0_0_rgb(244_63_94/0.55)] dark:text-rose-300/85';
     default:
       return 'bg-[var(--bg-rail)]/55 text-[var(--text-faint)]';
   }
@@ -61,9 +61,9 @@ function getGutterClass(kind: DiffLine['kind']): string {
 function getPrefixCellClass(kind: DiffLine['kind']): string {
   switch (kind) {
     case 'add':
-      return 'bg-emerald-500/[0.09] text-emerald-700 dark:text-emerald-400';
+      return 'bg-emerald-500/[0.09] text-emerald-800 dark:text-emerald-400';
     case 'del':
-      return 'bg-rose-500/[0.09] text-rose-700 dark:text-rose-400';
+      return 'bg-rose-500/[0.09] text-rose-800 dark:text-rose-400';
     case 'meta':
       return 'bg-[var(--bg-elevated)]/50 text-[var(--text-muted)]';
     default:

@@ -45,7 +45,7 @@ function resolveAlertsFocusTarget(opener: HTMLElement | null): HTMLElement | nul
     isElementFocusableVisible(alertsButton) &&
     (isDesktop ||
       Boolean(alertsButton.closest('[role="dialog"][aria-modal="true"]')) ||
-      !alertsButton.closest('aside')?.classList.contains('hidden'));
+      !alertsButton.closest('[data-testid="sidebar-rail"]')?.classList.contains('hidden'));
   if (alertsButtonVisible) {
     return alertsButton;
   }
@@ -297,7 +297,7 @@ function AlertsPopoverContent({
               }`}
             >
               {t('alerts.filterAll')}
-              <span className="font-mono-code tabular-nums ml-1 opacity-75">
+              <span className="font-mono-code tabular-nums ml-1 text-[var(--text-secondary)]">
                 {globalAlerts.length}
               </span>
             </button>
@@ -313,7 +313,7 @@ function AlertsPopoverContent({
               }`}
             >
               {t('alerts.filterUnread')}
-              <span className="font-mono-code tabular-nums ml-1 opacity-75">
+              <span className="font-mono-code tabular-nums ml-1 text-[var(--text-secondary)]">
                 {unackedCount}
               </span>
             </button>
@@ -345,12 +345,13 @@ function AlertsPopoverContent({
                 key={alert.id}
                 data-testid={`alert-item-${alert.id}`}
                 data-acknowledged={alert.acknowledged ? 'true' : 'false'}
-                className={`space-y-1.5 px-3.5 py-3 ${alert.acknowledged ? 'opacity-55' : ''}`}
+                className={`space-y-1.5 px-3.5 py-3 ${alert.acknowledged ? 'bg-[var(--bg-app)]/50' : ''}`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex min-w-0 items-start gap-2">
                     <span
                       className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${SEVERITY_DOT_CLASSES[alert.severity]}`}
+                      role="img"
                       title={severityLabel}
                       aria-label={severityLabel}
                     />
@@ -438,7 +439,11 @@ function AlertsPopoverContent({
                       <span>{t('alerts.openPatrols')}</span>
                     </button>
                   )}
-                  {!alert.acknowledged && (
+                  {alert.acknowledged ? (
+                    <span className="ml-auto inline-flex items-center gap-1 text-[0.6875rem] text-[var(--text-secondary)]">
+                      <Check className="size-3" aria-hidden />{t('alerts.acknowledged')}
+                    </span>
+                  ) : (
                     <button
                       type="button"
                       onClick={() => void ackAlert(alert.id, alert.workspaceId)}

@@ -522,12 +522,12 @@ export function TopBar({
         </button>
 
         {activeWorkspace ? (
-          <h1
+          <span
             title={activeWorkspace.name}
             className={`hidden max-w-[160px] truncate pl-1 text-[0.8125rem] font-medium text-[var(--text-primary)] ${railCollapsed ? 'md:block' : ''}`}
           >
             {activeWorkspace.name}
-          </h1>
+          </span>
         ) : (
           <span className="truncate pl-1 text-xs font-medium text-[var(--text-muted)]">
             {t('topbar.welcome')}
@@ -706,7 +706,7 @@ export function TopBar({
                 <span
                   className={`font-mono-code tabular-nums rounded px-1 text-[0.625rem] leading-4 ${
                     readyTaskCount > 0
-                      ? 'bg-emerald-500/15 font-medium text-emerald-700 dark:text-emerald-300'
+                      ? 'bg-emerald-500/15 font-medium text-emerald-800 dark:text-emerald-300'
                       : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
                   }`}
                 >
@@ -940,7 +940,7 @@ export function TopBar({
           {unackedAlertCount > 0 && (
             <span
               data-testid="topbar-mobile-alerts-count"
-              className="font-mono-code tabular-nums absolute right-1 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500/20 px-1 text-[0.5625rem] font-semibold leading-none text-amber-700 dark:text-amber-300"
+              className="font-mono-code tabular-nums absolute right-1 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500/20 px-1 text-[0.5625rem] font-semibold leading-none text-amber-800 dark:text-amber-300"
             >
               {unackedAlertCount}
             </span>

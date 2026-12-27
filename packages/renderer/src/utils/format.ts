@@ -222,14 +222,14 @@ export const PANE_STATUS_META: Record<
   waiting_input: {
     label: 'Waiting Input',
     dotClass: 'bg-amber-500 animate-pulse',
-    textClass: 'text-amber-600 dark:text-amber-400',
+    textClass: 'text-amber-800 dark:text-amber-300',
     animated: true,
     pulse: true,
   },
   blocked: {
     label: 'Blocked',
     dotClass: 'bg-rose-500 animate-pulse',
-    textClass: 'text-rose-600 dark:text-rose-400',
+    textClass: 'text-rose-800 dark:text-rose-400',
     animated: true,
     pulse: true,
   },
@@ -251,12 +251,12 @@ export const PRIORITY_META: Record<
 > = {
   urgent: {
     label: 'Urgent',
-    badgeClass: 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/30',
+    badgeClass: 'bg-rose-500/15 text-rose-800 dark:text-rose-300 border-rose-500/30',
     dotClass: 'bg-rose-500',
   },
   high: {
     label: 'High',
-    badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
+    badgeClass: 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30',
     dotClass: 'bg-amber-500',
   },
   medium: {
@@ -296,10 +296,10 @@ export const HANDOFF_DELIVERY_META: Record<
   { label: string; className: string }
 > = {
   queued: { label: 'Queued', className: MONOCHROME_BADGE_CLASS },
-  unconfirmed: { label: 'Unconfirmed', className: 'border bg-amber-500/12 text-amber-700 dark:text-amber-300' },
+  unconfirmed: { label: 'Unconfirmed', className: 'border bg-amber-500/12 text-amber-800 dark:text-amber-300' },
   waiting_draft_shield: {
     label: 'Draft Shield',
-    className: 'border bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
+    className: 'border bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/25',
   },
   waiting_idle: {
     label: 'Waiting Idle',
@@ -311,7 +311,7 @@ export const HANDOFF_DELIVERY_META: Record<
   },
   failed: {
     label: 'Failed',
-    className: 'border bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
+    className: 'border bg-rose-500/12 text-rose-800 dark:text-rose-300 border-rose-500/25',
   },
   cancelled: {
     label: 'Cancelled',
@@ -462,18 +462,18 @@ export function getPatrolOutcomeMeta(
       return {
         label: translate(locale, 'fmt.patrolOutcome.quiet'),
         className:
-          'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
+          'bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 border-emerald-500/25',
       };
     case 'triggered':
       return {
         label: translate(locale, 'fmt.patrolOutcome.triggered'),
         className:
-          'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35',
+          'bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/35',
       };
     case 'error':
       return {
         label: translate(locale, 'fmt.patrolOutcome.error'),
-        className: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35',
+        className: 'bg-rose-500/15 text-rose-800 dark:text-rose-300 border-rose-500/35',
       };
     case 'skipped':
       return {
@@ -490,9 +490,9 @@ export function getPatrolOutcomeMeta(
 
 export const ALERT_SEVERITY_CLASSES: Record<AlertSeverity, string> = {
   info: 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30',
-  warning: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30',
-  error: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/30',
-  critical: 'bg-rose-600/20 text-rose-700 dark:text-rose-200 border-rose-500/50',
+  warning: 'bg-amber-500/12 text-amber-800 dark:text-amber-300 border-amber-500/30',
+  error: 'bg-rose-500/12 text-rose-800 dark:text-rose-300 border-rose-500/30',
+  critical: 'bg-rose-600/20 text-rose-800 dark:text-rose-200 border-rose-500/50',
 };
 
 /**

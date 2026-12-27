@@ -1766,7 +1766,7 @@ export function TaskDetailDrawer({
                     type="button"
                     data-testid="drawer-other-workflow-toggle"
                     aria-expanded={otherWorkflowOpen}
-                    aria-controls="drawer-other-workflow-panel"
+                    aria-controls={otherWorkflowOpen ? 'drawer-other-workflow-panel' : undefined}
                     onClick={() => setOtherWorkflowOpen((open) => !open)}
                     className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >

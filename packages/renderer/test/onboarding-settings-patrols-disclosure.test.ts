@@ -303,9 +303,8 @@ describe('Task #84 Part 2: SettingsView Tools & connections disclosure & DaemonC
       const mobileToggle = byId<HTMLButtonElement>('settings-mobile-tools-toggle');
       expect(desktopToggle.getAttribute('aria-expanded')).toBe('false');
       expect(mobileToggle.getAttribute('aria-expanded')).toBe('false');
-      expect(desktopToggle.getAttribute('aria-controls')).not.toBe(
-        mobileToggle.getAttribute('aria-controls'),
-      );
+      expect(desktopToggle.getAttribute('aria-controls')).toBeNull();
+      expect(mobileToggle.getAttribute('aria-controls')).toBeNull();
       expect(query('settings-tab-adapters')).toBeNull();
       expect(query('settings-tab-daemon')).toBeNull();
 
@@ -313,6 +312,9 @@ describe('Task #84 Part 2: SettingsView Tools & connections disclosure & DaemonC
       await act(async () => useAppStore.getState().openSettingsTab('daemon'));
       expect(desktopToggle.getAttribute('aria-expanded')).toBe('true');
       expect(mobileToggle.getAttribute('aria-expanded')).toBe('true');
+      expect(desktopToggle.getAttribute('aria-controls')).toBe(byId('settings-tools-panel').id);
+      expect(mobileToggle.getAttribute('aria-controls')).toBe(byId('settings-mobile-tools-panel').id);
+      expect(mobileToggle.getAttribute('aria-controls')).not.toBe(desktopToggle.getAttribute('aria-controls'));
       expect(byId('settings-tab-daemon')).toBeTruthy();
       expect(byId('daemon-url-input')).toBeTruthy();
 

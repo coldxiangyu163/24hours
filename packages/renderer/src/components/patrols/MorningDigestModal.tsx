@@ -325,7 +325,7 @@ export function MorningDigestModal({
           <div
             role="alert"
             data-testid="digest-error"
-            className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
+            className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-800 dark:text-rose-300"
           >
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>{t('patrols.digest.loadFailed', { error: loadError })}</span>
@@ -349,8 +349,8 @@ export function MorningDigestModal({
                 data-testid="digest-send-status"
                 className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
                   lastSendResult.ok
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                    : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
                 }`}
               >
                 <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
@@ -379,7 +379,7 @@ export function MorningDigestModal({
                 </div>
                 <div
                   data-testid="digest-stat-merged"
-                  className="mt-1 tabular-nums text-base font-semibold text-emerald-600 dark:text-emerald-400"
+                  className="mt-1 tabular-nums text-base font-semibold text-emerald-800 dark:text-emerald-400"
                 >
                   {digest.mergedCount}
                 </div>
@@ -411,7 +411,7 @@ export function MorningDigestModal({
                   data-testid="digest-stat-ready"
                   className={`mt-1 tabular-nums text-base font-semibold ${
                     digest.readyCount > 0
-                      ? 'text-emerald-700 dark:text-emerald-400'
+                      ? 'text-emerald-800 dark:text-emerald-400'
                       : 'text-[var(--text-primary)]'
                   }`}
                 >
@@ -500,7 +500,7 @@ export function MorningDigestModal({
                   {digest.mergedTasks.map((task) => (
                     <li key={task.id} className="px-3 py-2 text-xs">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono-code text-[0.6875rem] text-emerald-600 dark:text-emerald-400">
+                        <span className="font-mono-code text-[0.6875rem] text-emerald-800 dark:text-emerald-400">
                           {task.seq !== undefined ? `#${task.seq}` : task.id}
                         </span>
                         <span className="font-medium text-[var(--text-primary)]">{task.title}</span>
@@ -542,7 +542,7 @@ export function MorningDigestModal({
                   {digest.unacknowledgedAlerts.map((alert) => (
                     <li key={alert.id} className="px-3 py-2 text-xs">
                       <div className="flex items-center gap-1.5">
-                        <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1 py-0.5 text-[0.5625rem] font-semibold uppercase text-amber-700 dark:text-amber-300">
+                        <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1 py-0.5 text-[0.5625rem] font-semibold uppercase text-amber-800 dark:text-amber-300">
                           {alert.severity}
                         </span>
                         <span className="min-w-0 font-medium text-[var(--text-primary)]">{alert.title}</span>

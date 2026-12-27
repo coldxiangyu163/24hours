@@ -378,6 +378,7 @@ export const SHELL_EN = {
   'alerts.openPane': 'Open Pane',
   'alerts.openTask': 'Open Task',
   'alerts.openPatrols': 'Open Patrols',
+  'alerts.acknowledged': 'Acknowledged',
   'alerts.ack': 'Ack',
   'alerts.severity.info': 'info',
   'alerts.severity.warning': 'warning',

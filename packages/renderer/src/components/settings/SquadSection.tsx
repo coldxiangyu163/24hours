@@ -433,7 +433,7 @@ function PaneInlineEditor({
           type="button"
           data-testid="pane-form-advanced-toggle"
           aria-expanded={advancedOpen}
-          aria-controls="pane-editor-advanced"
+          aria-controls={advancedOpen ? 'pane-editor-advanced' : undefined}
           onClick={() => setAdvancedOpen(!advancedOpen)}
           className="inline-flex cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-1 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50"
         >

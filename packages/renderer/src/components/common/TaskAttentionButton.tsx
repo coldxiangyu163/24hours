@@ -25,13 +25,13 @@ const groups = {
     icon: CheckCircle2,
     label: 'briefing.readyToMerge',
     title: 'briefing.inspectReadyTitle',
-    color: 'bg-emerald-500/12 text-emerald-700 ring-1 ring-inset ring-emerald-500/25 hover:bg-emerald-500/20 dark:text-emerald-300',
+    color: 'bg-emerald-500/12 text-emerald-800 ring-1 ring-inset ring-emerald-500/25 hover:bg-emerald-500/20 dark:text-emerald-300',
   },
   escalated: {
     icon: AlertTriangle,
     label: 'briefing.escalatedCount',
     title: 'briefing.inspectEscalatedTitle',
-    color: 'bg-rose-500/10 text-rose-700 hover:bg-rose-500/20 dark:text-rose-300',
+    color: 'bg-rose-500/10 text-rose-800 hover:bg-rose-500/20 dark:text-rose-300',
   },
 } as const;
 

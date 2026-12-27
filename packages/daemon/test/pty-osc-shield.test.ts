@@ -294,10 +294,12 @@ describe('Real node-pty manager, scrollback, OSC/hooks, draft shield, auto-resta
       }),
     });
 
-    await waitFor(
+    const idleResult = await waitFor(
       () => daemon.store.getHandoff(idleHandoff.id),
-      (h) => h?.deliveryStatus === 'delivered' && Boolean(h.deliveredAt),
+      (h) => h?.deliveryStatus === 'delivered' && !h.writePending && Boolean(h.deliveredAt),
     );
+    expect(idleResult?.deliveryStatus).toBe('delivered');
+    expect(idleResult?.writePending).not.toBe(true);
 
     // Human-Typing Shield: simulate UI human keystroke via WS pty:input
     ws.send(JSON.stringify({ type: 'pty:input', paneId, data: '# human typing\r', fromHuman: true }));
@@ -319,20 +321,24 @@ describe('Real node-pty manager, scrollback, OSC/hooks, draft shield, auto-resta
     expect(shieldedHandoff.deliveryStatus).toBe('waiting_draft_shield');
     expect(shieldedHandoff.deliveredAt).toBeUndefined();
 
+    // SQLite is updated synchronously. Wait for the client to receive the
+    // same final version, including completion of a deferred Enter.
     const delivered = await waitFor(
-      () => daemon.store.getHandoff(shieldedHandoff.id),
-      (h) => h?.deliveryStatus === 'delivered' && Boolean(h.deliveredAt),
+      () => {
+        const receipt = daemon.store.getHandoff(shieldedHandoff.id);
+        const received = events.some(e =>
+          e.type === 'handoff:created' && e.handoff.id === shieldedHandoff.id &&
+          e.handoff.deliveryStatus === 'delivered' && !e.handoff.writePending &&
+          e.handoff.deliveryVersion === receipt?.deliveryVersion);
+        return { receipt, received };
+      },
+      ({ receipt, received }) => received && !receipt?.writePending && Boolean(receipt?.deliveredAt),
       4_000,
     );
-    expect(delivered?.deliveryStatus).toBe('delivered');
-    expect(
-      events.some(
-        (e) =>
-          e.type === 'handoff:created' &&
-          e.handoff.id === shieldedHandoff.id &&
-          e.handoff.deliveryStatus === 'delivered',
-      ),
-    ).toBe(true);
+    expect(delivered.receipt?.deliveryStatus).toBe('delivered');
+    expect(delivered.receipt?.writePending).not.toBe(true);
+    expect(delivered.receipt?.deliveredAt).toBeTruthy();
+    expect(delivered.received).toBe(true);
 
     ws.close();
   });

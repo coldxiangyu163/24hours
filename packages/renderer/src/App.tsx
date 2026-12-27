@@ -180,7 +180,7 @@ export function App() {
     <main className="grid h-full place-items-center overflow-auto bg-[var(--bg-app)] p-4 text-center text-[var(--text-primary)]">
       <section data-testid="web-session-exit" className="max-w-sm space-y-3">
         <BrandIcon className="mx-auto size-8" />
-        <h1 role="status" className="text-base font-semibold">{t(`sessionExit.${exit}`)}</h1>
+        <h1 aria-live="polite" className="text-base font-semibold">{t(`sessionExit.${exit}`)}</h1>
         {exit === 'unconfirmed' && (
           <p className="text-sm text-[var(--text-secondary)]">{t('sessionExit.description')}</p>
         )}
@@ -730,6 +730,10 @@ function Workbench() {
 
         <InboxReturnContext.Provider value={inboxReturn}>
           <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <h1 className="sr-only" data-testid="workbench-heading">
+              {activeWorkspace ? activeWorkspace.name + ' · ' + t(`nav.${activeView}`)
+                : activeView === 'settings' ? t('nav.settings') : t('topbar.welcome')}
+            </h1>
             {mountedWorkspaceIds.map((wsId) => {
               const isStageVisible = activeView === 'panes' && displayedWorkspaceId === wsId;
               return (

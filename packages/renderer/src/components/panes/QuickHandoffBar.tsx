@@ -326,7 +326,7 @@ export function QuickHandoffBar({
                               </span>
                             )}
                             {h.escalatedToAdvisor && (
-                              <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded bg-rose-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold text-rose-600 dark:text-rose-300">
+                              <span className="inline-flex items-center gap-0.5 whitespace-nowrap rounded bg-rose-500/15 px-1.5 py-0.5 text-[0.625rem] font-semibold text-rose-800 dark:text-rose-300">
                                 <AlertTriangle className="h-2.5 w-2.5" />
                                 {t('panes.handoff.escalated')}
                               </span>
@@ -419,7 +419,7 @@ export function QuickHandoffBar({
                           {errorText && (
                             <div
                               data-testid={`handoff-error-${h.id}`}
-                              className="rounded border border-rose-500/20 bg-rose-500/[0.06] px-2 py-1 text-[0.625rem] text-rose-600 dark:text-rose-300"
+                              className="rounded border border-rose-500/20 bg-rose-500/[0.06] px-2 py-1 text-[0.625rem] text-rose-800 dark:text-rose-300"
                             >
                               <p
                                 id={errorTextId}
@@ -438,7 +438,7 @@ export function QuickHandoffBar({
                                 aria-expanded={isErrorExpanded}
                                 aria-controls={errorTextId}
                                 onClick={() => toggleErrorExpanded(h.id)}
-                                className="focus-ring mt-1 inline-flex min-h-6 cursor-pointer items-center gap-1 rounded px-1 py-0.5 font-medium text-rose-700 underline-offset-2 transition hover:bg-rose-500/12 hover:underline dark:text-rose-200"
+                                className="focus-ring mt-1 inline-flex min-h-6 cursor-pointer items-center gap-1 rounded px-1 py-0.5 font-medium text-rose-800 underline-offset-2 transition hover:bg-rose-500/12 hover:underline dark:text-rose-200"
                               >
                                 {isErrorExpanded ? (
                                   <>
@@ -467,7 +467,7 @@ export function QuickHandoffBar({
                   <div
                     role="alert"
                     data-testid="handoff-load-more-error"
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/25 bg-rose-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-rose-700 dark:text-rose-300"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/25 bg-rose-500/[0.06] px-2.5 py-1.5 text-[0.6875rem] text-rose-800 dark:text-rose-300"
                   >
                     <span>{loadMoreError}</span>
                     <button
@@ -541,7 +541,7 @@ export function QuickHandoffBar({
             aria-label={t('briefing.attentionSummaryMany', { count: attentionCount })}
             onClick={() => { setTimelineExpanded(false); setShowAttention(open => !open); }}
             className={`handoff-summary focus-ring min-h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 font-medium hover:bg-[var(--bg-hover)] pointer-coarse:min-h-[44px] ${blockedPanes.length
-              ? 'text-rose-700 dark:text-rose-300' : waitingPanes.length || briefingStats.requirementTasks.length || briefingStats.deliveryTasks.length
+              ? 'text-rose-800 dark:text-rose-300' : waitingPanes.length || briefingStats.requirementTasks.length || briefingStats.deliveryTasks.length
               ? 'text-amber-800 dark:text-amber-300' : 'text-[var(--text-secondary)]'}`}>
             <Activity className="size-3.5 shrink-0" aria-hidden />
             <span className="truncate">{t('briefing.actionCount', { count: attentionCount })}</span>
@@ -559,7 +559,7 @@ export function QuickHandoffBar({
                 status: getPaneStatusLabel('blocked', locale),
               })}
               onClick={() => jumpToPane(nextBlockedPane.paneId)}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-400"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-rose-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-rose-800 transition hover:bg-rose-500/20 dark:text-rose-300"
             >
               <AlertTriangle className="h-3 w-3 shrink-0" />
               <span className="tabular-nums">
@@ -577,7 +577,7 @@ export function QuickHandoffBar({
                 status: getPaneStatusLabel('waiting_input', locale),
               })}
               onClick={() => jumpToPane(nextWaitingPane.paneId)}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-amber-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-amber-700 transition hover:bg-amber-500/20 dark:text-amber-300"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-amber-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-amber-800 transition hover:bg-amber-500/20 dark:text-amber-300"
             >
               <Clock className="h-3 w-3 shrink-0" />
               <span className="tabular-nums">
@@ -597,7 +597,7 @@ export function QuickHandoffBar({
               data-testid="status-unseen-done"
               title={t('briefing.unseenDoneTitle', { name: nextUnseenPane.name })}
               onClick={() => jumpToPane(nextUnseenPane.paneId)}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-emerald-700 transition hover:bg-emerald-500/20 dark:text-emerald-300"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-emerald-500/12 px-1.5 py-0.5 text-[0.65625rem] font-medium text-emerald-800 transition hover:bg-emerald-500/20 dark:text-emerald-300"
             >
               <CheckCircle2 className="h-3 w-3 shrink-0" />
               <span className="tabular-nums">

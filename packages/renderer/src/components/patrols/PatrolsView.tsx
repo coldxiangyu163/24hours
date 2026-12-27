@@ -652,7 +652,7 @@ function WorkspacePatrols({
                 const isToggling = pendingActions.has(`toggle:${patrol.id}`);
 
                 const borderAccentClass = !patrol.enabled
-                  ? 'border-[var(--border-subtle)] hover:border-[var(--border-default)] opacity-65'
+                  ? 'border-dashed border-[var(--border-default)] hover:border-[var(--border-strong)]'
                   : patrol.lastOutcome === 'error'
                     ? 'border-rose-500/35 shadow-[inset_0_2px_0_0_rgb(244_63_94/0.55),var(--shadow-card)] hover:border-rose-500/50'
                     : patrol.lastOutcome === 'triggered'
@@ -677,6 +677,11 @@ function WorkspacePatrols({
                         <span className="shrink-0 text-[0.6875rem] text-[var(--text-muted)]">
                           {kindLabel}
                         </span>
+                        {!patrol.enabled && (
+                          <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
+                            {t('patrols.card.paused')}
+                          </span>
+                        )}
                         {patrol.diffMode === 'new_lines' && (
                           <span className="shrink-0 text-[0.6875rem] font-medium text-[var(--text-secondary)]">
                             {t('patrols.card.newLinesOnly')}
@@ -841,6 +846,7 @@ function WorkspacePatrols({
                           type="button"
                           data-testid={`patrol-preview-${patrol.id}`}
                           aria-label={t('patrols.card.previewAria', { name: patrol.name })}
+                          title={t('patrols.card.previewHint')}
                           disabled={!supportsDryRun}
                           aria-describedby={supportsDryRun ? undefined : 'patrol-preview-unavailable'}
                           onClick={() => void handlePreview(patrol)}
@@ -852,10 +858,10 @@ function WorkspacePatrols({
                           type="button"
                           data-testid={`patrol-run-${patrol.id}`}
                           disabled={isRunning}
+                          aria-label={t('patrols.card.runAria', { name: patrol.name })}
+                          title={t('patrols.card.runHint')}
                           onClick={() => void handleRunNow(patrol.id)}
-                          className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50 ${
-                            patrol.enabled ? '' : 'opacity-60'
-                          }`}
+                          className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/50 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {isRunning ? (
                             <RotateCw className="h-3 w-3 animate-spin" />
@@ -1174,7 +1180,7 @@ function WorkspacePatrols({
                                 <div className="space-y-0.5">
                                   {run.error && (
                                     <div
-                                      className={`truncate font-medium ${outcome === 'skipped' ? 'text-[var(--text-secondary)]' : 'text-rose-600 dark:text-rose-400'}`}
+                                      className={`truncate font-medium ${outcome === 'skipped' ? 'text-[var(--text-secondary)]' : 'text-rose-800 dark:text-rose-300'}`}
                                       title={run.error}
                                     >
                                       {run.error}
@@ -1289,7 +1295,7 @@ function WorkspacePatrols({
                   <span>{t('patrols.preview.duration', { duration: formatDurationMs(preview.result.durationMs) })}</span>
                   {preview.result.exitCode !== null && <span>{getRunCodeLabel(preview.result, preview.patrol, t)}</span>}
                 </div>
-                {preview.result.error && <p className="wrap-anywhere text-rose-600 dark:text-rose-400">{preview.result.error}</p>}
+                {preview.result.error && <p className="wrap-anywhere text-rose-800 dark:text-rose-300">{preview.result.error}</p>}
                 {preview.result.outputSnippet && preview.result.outputSnippet !== preview.result.error && (
                   <pre data-testid="patrol-preview-output" className="font-mono-code whitespace-pre-wrap wrap-anywhere rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3 text-[var(--text-primary)]">
                     {preview.result.outputSnippet}
@@ -1297,7 +1303,7 @@ function WorkspacePatrols({
                 )}
               </>
             ) : preview.error !== undefined ? (
-              <p role="alert" className="wrap-anywhere text-rose-600 dark:text-rose-400">
+              <p role="alert" className="wrap-anywhere text-rose-800 dark:text-rose-300">
                 {t('patrols.preview.failed', { error: preview.error })}
               </p>
             ) : (
@@ -1413,7 +1419,7 @@ function WorkspacePatrols({
                       <span
                         className={
                           outcome === 'error'
-                            ? 'font-medium text-rose-600 dark:text-rose-400'
+                            ? 'font-medium text-rose-800 dark:text-rose-300'
                             : 'text-[var(--text-primary)]'
                         }
                       >

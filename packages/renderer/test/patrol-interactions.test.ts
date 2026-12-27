@@ -252,6 +252,11 @@ describe('patrol workflows', () => {
     expect(useAppStore.getState().toasts.some((toast) => toast.description === 'Offline')).toBe(true);
     await click('patrol-toggle-health');
     expect(button('patrol-toggle-health').getAttribute('aria-checked')).toBe('false');
+    expect(button('patrol-item-health').textContent).toContain('Schedule paused');
+    const manualRun = vi.spyOn(apiClient, 'runPatrolNow').mockResolvedValueOnce({ run: run('manual', health) });
+    await click('patrol-run-health');
+    expect(manualRun).toHaveBeenCalledTimes(1);
+    expect(button('patrol-toggle-health').getAttribute('aria-checked')).toBe('false');
     await click('patrol-delete-health');
     expect(host.querySelector('[role="dialog"]')?.textContent).toContain('permanently deletes its run history');
     await click('confirm-dialog-cancel');

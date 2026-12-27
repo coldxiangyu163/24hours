@@ -1066,7 +1066,8 @@ describe('sidebar workspace tree', () => {
     const betaAgents = document.getElementById('workspace-agents-beta')!;
     expect(betaAgents.hasAttribute('inert')).toBe(true);
     expect(betaAgents.getAttribute('aria-hidden')).toBe('true');
-    const aside = host.querySelector('aside')!;
+    const aside = item('sidebar-rail');
+    expect(aside.getAttribute('aria-label')).toBeTruthy();
     const betaOption = item('workspace-option-beta');
     act(() => betaOption.focus());
     // Pressing Shift+Tab / Tab inside open drawer must never land inside inert betaAgents

@@ -534,7 +534,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 type="button"
                 data-testid="new-task-more-options-toggle"
                 aria-expanded={moreOptionsOpen}
-                aria-controls="new-task-more-options-panel"
+                aria-controls={moreOptionsOpen ? 'new-task-more-options-panel' : undefined}
                 onClick={() => setMoreOptionsOpen((prev) => !prev)}
                 className="focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-[var(--bg-elevated)]/60"
               >

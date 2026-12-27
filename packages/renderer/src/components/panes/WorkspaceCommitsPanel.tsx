@@ -1022,12 +1022,12 @@ function WorkspaceCommitsScope({
                 )}
               </div>
 
-              <h3
+              <h2
                 data-testid="commit-detail-subject"
                 className="mt-1 text-xs font-semibold leading-snug text-[var(--text-primary)] [overflow-wrap:anywhere]"
               >
                 {selectedCommit.subject}
-              </h3>
+              </h2>
 
               {selectedCommit.body && (
                 <pre

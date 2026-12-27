@@ -784,7 +784,7 @@ function WorkspacePolicy({ activeWorkspace }: { activeWorkspace: WorkspaceConfig
             type="button"
             data-testid="guardrails-advanced-toggle"
             aria-expanded={advancedOpen}
-            aria-controls="guardrails-advanced-panel"
+            aria-controls={advancedOpen ? 'guardrails-advanced-panel' : undefined}
             onClick={() => setAdvancedOpen((prev) => !prev)}
             className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-3 text-left transition hover:bg-[var(--bg-elevated)]/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]/50"
           >

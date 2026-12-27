@@ -863,7 +863,7 @@ export function WorkspaceCreatorForm({
             type="button"
             data-testid="workspace-change-team-toggle"
             aria-expanded={teamPickerOpen}
-            aria-controls={`${formId}-team-picker`}
+            aria-controls={teamPickerOpen ? `${formId}-team-picker` : undefined}
             onClick={() => setTeamPickerOpen((prev) => !prev)}
             className="focus-ring inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 py-1 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
@@ -1052,7 +1052,7 @@ export function WorkspaceCreatorForm({
           type="button"
           data-testid="workspace-customize-toggle"
           aria-expanded={customizeOpen}
-          aria-controls={`${formId}-customize-panel`}
+          aria-controls={customizeOpen ? `${formId}-customize-panel` : undefined}
           onClick={() => setCustomizeOpen((prev) => !prev)}
           className="focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-[var(--bg-elevated)]/60"
         >

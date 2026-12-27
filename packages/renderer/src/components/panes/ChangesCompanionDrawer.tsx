@@ -953,10 +953,10 @@ export function ChangesCompanionDrawer({
                   <div className="flex shrink-0 items-center gap-1.5 max-sm:gap-1">
                     <div className="font-mono-code tabular-nums flex shrink-0 items-center gap-1.5 text-[0.65625rem] max-sm:gap-1">
                       {totals.partial && <span className="text-[var(--text-muted)]">{t('panes.changes.partial')}</span>}
-                      <span className="text-emerald-600 dark:text-emerald-400">
+                      <span className="text-emerald-700 dark:text-emerald-400">
                         +{totals.additions}
                       </span>
-                      <span className="text-rose-600 dark:text-rose-400">
+                      <span className="text-rose-700 dark:text-rose-300">
                         -{totals.deletions}
                       </span>
                     </div>
@@ -1008,7 +1008,7 @@ export function ChangesCompanionDrawer({
                     data-testid="changes-clean-state"
                     className="flex flex-col items-center justify-center px-4 py-12 text-center"
                   >
-                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
                       <FileDiff className="h-4 w-4" />
                     </div>
                     <p className="mt-2.5 text-xs font-medium text-[var(--text-primary)]">

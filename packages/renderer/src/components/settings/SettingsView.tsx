@@ -241,14 +241,14 @@ export function SettingsView({
   const renderBadge = (id: SettingsTabId) => {
     if (id === 'shortcuts' && customizedShortcutCount > 0) {
       return (
-        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]">
+        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-secondary)]">
           {customizedShortcutCount}
         </span>
       );
     }
     if (id === 'workspaces') {
       return (
-        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]">
+        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-secondary)]">
           {workspaces.length}
         </span>
       );
@@ -290,14 +290,14 @@ export function SettingsView({
     }
     if (id === 'squad') {
       return (
-        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]">
+        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-secondary)]">
           {paneCount}
         </span>
       );
     }
     if (id === 'policy' && verifyCount > 0) {
       return (
-        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-muted)]">
+        <span className="font-mono-code tabular-nums shrink-0 rounded bg-[var(--bg-hover)] px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-[var(--text-secondary)]">
           {verifyCount}
         </span>
       );
@@ -397,7 +397,7 @@ export function SettingsView({
               data-testid="settings-mobile-tools-toggle"
               aria-current={!toolsExpanded && activeToolsItem ? 'page' : undefined}
               aria-expanded={toolsExpanded}
-              aria-controls={mobileToolsPanelId}
+              aria-controls={toolsExpanded ? mobileToolsPanelId : undefined}
               onClick={() => setToolsExpanded((prev) => !prev)}
               className={`focus-ring inline-flex max-w-full cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border px-2.5 py-1 text-left text-xs transition ${
                 !toolsExpanded && activeToolsItem
@@ -496,7 +496,7 @@ export function SettingsView({
               type="button"
               data-testid="settings-tools-toggle"
               aria-expanded={toolsExpanded}
-              aria-controls={desktopToolsPanelId}
+              aria-controls={toolsExpanded ? desktopToolsPanelId : undefined}
               onClick={() => setToolsExpanded((prev) => !prev)}
               className={`focus-ring group relative flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
                 !toolsExpanded && activeToolsItem
@@ -587,6 +587,8 @@ export function SettingsView({
         ref={contentScrollRef}
         className="col-start-2 row-start-2 min-h-0 min-w-0 overflow-y-auto [scrollbar-gutter:stable] lg:@[46rem]/settings:row-span-full"
       >
+        <h2 className="sr-only">{t(isToolsSubTab ? 'settings.group.toolsAndConnections'
+          : workspaceNavItems.some(item => item.id === activeTab) ? 'settings.group.workspace' : 'settings.group.app')}</h2>
         <div className="w-full px-5 py-5 sm:px-6 sm:py-5">
           {activeTab === 'general' && <GeneralSection />}
           {activeTab === 'prompts' && <PromptsSection />}

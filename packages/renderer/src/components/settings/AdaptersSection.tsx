@@ -161,7 +161,7 @@ function AdapterRow({
           type="button"
           data-testid={`adapter-toggle-${adapter.id}`}
           aria-expanded={isExpanded}
-          aria-controls={detailsId}
+          aria-controls={isExpanded ? detailsId : undefined}
           aria-label={t('settings.adapters.expandDetails', { name: adapter.name })}
           onClick={onToggleExpand}
           className="focus-ring flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-3 rounded-lg py-0.5 text-left sm:min-h-9"
@@ -738,7 +738,7 @@ export function AdaptersSection({ initialExpandedIds }: AdaptersSectionProps = {
               type="button"
               data-testid="adapters-hidden-toggle"
               aria-expanded={effectiveHiddenOpen}
-              aria-controls="adapters-hidden-list"
+              aria-controls={effectiveHiddenOpen ? 'adapters-hidden-list' : undefined}
               onClick={() => {
                 const nextOpen = !effectiveHiddenOpen;
                 if (hasSearch) {

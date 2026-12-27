@@ -35,7 +35,7 @@ export const FILE_STATUS_BADGE: Record<
   },
   modified: {
     code: 'M',
-    className: 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
+    className: 'bg-amber-500/12 text-amber-800 dark:text-amber-300',
   },
   deleted: {
     code: 'D',
@@ -151,7 +151,7 @@ export function GitDiffFileList({
                     {t('panes.commits.binaryTag')}
                   </span>
                 ) : file.previewTruncated && file.previewTruncatedReason === 'size_limit' ? (
-                  <span className="font-mono-code tabular-nums rounded bg-amber-500/12 px-1.5 py-0.5 text-[0.59375rem] font-medium text-amber-700 dark:text-amber-300">
+                  <span className="font-mono-code tabular-nums rounded bg-amber-500/12 px-1.5 py-0.5 text-[0.59375rem] font-medium text-amber-800 dark:text-amber-300">
                     {t('panes.changes.untrackedSizeLimitBadge', {
                       limit: formatAttachmentSize(file.previewByteLimit ?? 64 * 1024) ?? '64 KB',
                     })}
@@ -212,7 +212,7 @@ export function GitDiffFileList({
                 ) : unavailableReason ? (
                   <div
                     data-testid="commit-file-diff-unavailable"
-                    className="bg-amber-500/[0.06] px-3 py-2 text-[0.6875rem] text-amber-700 dark:text-amber-300"
+                    className="bg-amber-500/[0.06] px-3 py-2 text-[0.6875rem] text-amber-800 dark:text-amber-300"
                   >
                     {unavailableReason === 'shallow_boundary'
                       ? t('panes.commits.diffUnavailableShallow')
@@ -251,7 +251,7 @@ export function GitDiffFileList({
                 ) : isSingleFileTruncated && (!file.hunks || file.hunks.length === 0) ? (
                   <div
                     data-testid="commit-file-truncated-only"
-                    className="bg-amber-500/[0.06] px-3 py-2 text-[0.6875rem] text-amber-700 dark:text-amber-300"
+                    className="bg-amber-500/[0.06] px-3 py-2 text-[0.6875rem] text-amber-800 dark:text-amber-300"
                   >
                     {t('panes.commits.fileTruncatedNotice')}
                   </div>
