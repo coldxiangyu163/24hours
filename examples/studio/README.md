@@ -4,6 +4,18 @@ Choose one executor. Keep discovery and priority in the studio. After assigning 
 
 Use a trusted workspace with Git worktrees, a clean local target branch, a developer pane and separate reviewer panes. Define the mandatory checks in the workspace first. The example uses the IDs `prefixes` and `composer`. Agree on the check definitions and keep the regression suite outside the allowed files. An allowed path is a check on committed history. It does not sandbox the process or guarantee that the code is safe to run. Only connect repositories and agents you trust.
 
+## Run a disposable example
+
+With the development dependencies and Git available, run these commands from the 24hours repository.
+
+```sh
+pnpm build
+node examples/studio/demo.mjs
+node examples/studio/demo.mjs --json
+```
+
+Each invocation creates an isolated local Git repository, an in-memory daemon on an ephemeral port and two real PTYs. Scripted Node programs stand in for the developer and independent reviewer. The first change leaves a failing test. The repair fixes it. The expected count of incorrect titles goes from 2 to 1 to 0. The example explicitly merges the verified result into its temporary repository, checks the audit and removes that repository on exit. It does not install a CLI, contact a model provider, change a user project or enable a schedule. The JSON result contains the order, observations, final receipt and audit, with fixture IDs that are only valid during that invocation.
+
 ## Minimal intake
 
 1. Copy [order.json](./order.json). Supply the actual full target commit, workspace pane IDs, exact repository-relative files and configured check IDs. Use a fresh business ID for a new commission. Dual consensus requires all configured review panes.
