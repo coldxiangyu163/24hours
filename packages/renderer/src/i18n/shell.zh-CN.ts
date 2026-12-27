@@ -396,6 +396,23 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'briefing.cyclePaneTitle': '切换至终端：{name}（{status}）',
   'attention.noneToast': '当前一切正常，暂无待介入项。',
 
+  'inbox.title': '全部待处理',
+  'inbox.subtitle': '查看这台机器上所有工作区待处理的任务和终端',
+  'inbox.placeholder': '搜索待办',
+  'inbox.uncertain': '尚未确认送达',
+  'inbox.search': '搜索任务、终端或工作区',
+  'inbox.all': '全部工作区',
+  'inbox.empty': '暂无需要处理的任务或终端',
+  'inbox.noResults': '没有符合条件的待办',
+  'inbox.reset': '清除筛选',
+  'inbox.failed': '无法读取待办，请检查连接后重试。',
+  'inbox.gone': '该待办已完成或已移除。',
+  'inbox.recovery': '核对合并结果',
+  'inbox.open': '要求待处理',
+  'inbox.outdated': '提交已变更，需复核要求',
+  'inbox.unchecked': '提交未读取，需复核要求',
+  'inbox.escalated': '评审已升级',
+
   // Remote Machines (侧栏主机切换器、添加远程主机弹窗、设置页)
   'machines.localName': '本机',
   'machines.browserCurrentName': '当前端点',

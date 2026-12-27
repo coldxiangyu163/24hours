@@ -61,7 +61,7 @@ import { useAppStore } from '../../store/appStore';
 import { syncState, newerHandoff, mergeTaskUpdate } from '../../store/syncRuntime';
 import type { PendingMerge } from '@24hours/shared';
 import { RecoveryActions } from '../common/WorkspaceRecovery';
-import { dispatchPolicy, isPendingAssignment, isPendingDelivery, latestDeliveries } from '../../utils/deliveries';
+import { dispatchPolicy, isPendingAssignment, isPendingDelivery, latestDeliveries, type Delivery } from '../../utils/deliveries';
 import { isTaskEscalated } from '../../utils/briefing';
 import { isCandidateReady } from '../../utils/taskFeedback';
 import {
@@ -436,6 +436,7 @@ export function TaskDetailDrawer({
 
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [taskHandoffs, setTaskHandoffs] = useState<HandoffEvent[]>([]);
+  const [olderReceipts, setOlderReceipts] = useState<Delivery[]>([]);
   const [pendingMerge, setPendingMerge] = useState<PendingMerge>();
   const [activityStatus, setActivityStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const activityRequest = useRef(0);
@@ -530,6 +531,7 @@ export function TaskDetailDrawer({
     setAdvisorPrompt('');
     setEvents([]);
     setTaskHandoffs([]);
+    setOlderReceipts([]);
     setFocusFeedback(false);
   }, [task.id]);
 
@@ -609,6 +611,7 @@ export function TaskDetailDrawer({
       }
       setEvents(detail.events ?? []);
       setTaskHandoffs(detail.handoffs ?? []);
+      setOlderReceipts(detail.outstandingDeliveries ?? []);
       setPendingMerge(detail.pendingMerge);
       setActivityStatus('ready');
     } catch {
@@ -723,7 +726,7 @@ export function TaskDetailDrawer({
       const historical = byId.get(h.id);
       byId.set(h.id, historical ? newerHandoff(historical, h) : h);
     }
-    const receipts = latestDeliveries(liveHandoffs.filter(h => h.taskId === task.id), taskHandoffs);
+    const receipts = latestDeliveries(liveHandoffs.filter(h => h.taskId === task.id), [...taskHandoffs, ...olderReceipts]);
     const unresolved = receipts.filter(h => h.deliveryStatus !== 'delivered');
     const pendingNotes = unresolved.filter(h => h.kind === 'human_note' && isPendingDelivery(h));
     const timeline = [
@@ -751,7 +754,7 @@ export function TaskDetailDrawer({
       })),
   ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     return { timeline, unresolved, pendingNotes };
-  }, [events, taskHandoffs, liveHandoffs, task.id, t, locale]);
+  }, [events, taskHandoffs, olderReceipts, liveHandoffs, task.id, t, locale]);
 
   const conflict = (field: ReturnType<typeof useTaskText>, remote: string) => field.conflict && (
     <div role="status" className="my-2 rounded border border-amber-500/50 p-2 text-xs">

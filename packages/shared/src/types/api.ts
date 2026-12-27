@@ -75,6 +75,7 @@ export const API_ROUTES = {
   TEAM_DRAFTS: '/api/team-drafts',
   TEAM_DRAFTS_APPLY: '/api/team-drafts/apply',
   WORKSPACES: '/api/workspaces',
+  WORKSPACES_ATTENTION: '/api/workspaces/attention',
   WORKSPACES_INSPECT_REPO: '/api/workspaces/inspect-repo',
   HOOK_EVENT: '/api/hooks/event',
   WS: '/ws',
@@ -877,6 +878,8 @@ export interface TaskDetailResponse {
   events: TaskEvent[];
   handoffs: HandoffEvent[];
   pendingMerge?: PendingMerge;
+  /** Outstanding receipts may predate the task's activity window. */
+  outstandingDeliveries?: WorkspaceRecoveryResponse['deliveries'];
 }
 
 export interface TransferTaskRequest {
@@ -1047,6 +1050,19 @@ export interface PatrolRunResponse {
 }
 
 // --- Alerts ---
+
+export type WorkspaceAttentionItem =
+  | { kind: 'blocked' | 'waiting_input'; paneId: string; name: string }
+  | (Pick<Task, 'title' | 'seq' | 'updatedAt'> & { taskId: string } & (
+      | { kind: 'merge_recovery' | 'merge_ready' | 'escalated' }
+      | { kind: 'requirement'; reason: 'open' | 'outdated' | 'unchecked' }
+      | { kind: 'delivery'; status: HandoffEvent['deliveryStatus']; recipient: string }
+    ));
+
+/** On-demand, daemon-wide summary. No task bodies, terminal logs or raw delivery errors. */
+export interface WorkspacesAttentionResponse {
+  workspaces: { id: string; name: string; items: WorkspaceAttentionItem[] }[];
+}
 
 export interface PendingMerge {
   taskId: string;

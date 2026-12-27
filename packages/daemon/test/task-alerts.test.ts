@@ -15,6 +15,9 @@ import {
   type MergeStrategy,
   type MergeTaskResponse,
   type HandoffKind,
+  type HandoffEvent,
+  type WorkspacesAttentionResponse,
+  type TaskDetailResponse,
   type PaneConfig,
   type RecordReviewRequest,
   type ScheduleExternalPrReviewResponse,
@@ -703,6 +706,75 @@ it('returns and broadcasts the live Git head on a priority-only patch', async ()
   expect(f.ws.events).toContainEqual(expect.objectContaining({ type: 'board:updated',
     task: expect.objectContaining({ id: task.id, verifiedSha, currentHeadSha, priority: 'urgent' }),
   }));
+});
+
+it('finds outstanding receipts beyond both recent history windows without transferring private content', async () => {
+  const { daemon, workspace, target, dev, reviewA, reviewB, task } = await fixture('single');
+  const { store } = daemon;
+  const failed = task('active');
+  const stopped = task('active');
+  const superseded = task('active');
+  const escalation = task('review', { escalatedToAdvisor: true });
+  const other = store.createTask(target.id, { title: 'Other project', status: 'ready', description: 'private body' })!;
+  task('done', { escalatedToAdvisor: true });
+  task('ready', { externalPr: { repo: 'Owner/Repo', number: 12, url: prUrl } });
+  const receipt = (t: Task, deliveryStatus: HandoffEvent['deliveryStatus'], to = dev) =>
+    store.createHandoff({ workspaceId: workspace.id, taskId: t.id, toPaneId: to.id, toRole: to.role,
+      kind: 'assign', deliveryStatus, message: 'private handoff', deliveryError: 'private error' });
+  const oldest = receipt(failed, 'unconfirmed');
+  receipt(superseded, 'failed');
+  receipt(superseded, 'delivered');
+  receipt(stopped, 'queued');
+  const pending = receipt(failed, 'queued', reviewB);
+  for (let i = 0; i < 101; i++) receipt(failed, 'delivered', reviewA);
+  const inspect = vi.spyOn(daemon.gitManager, 'populateTaskHeads');
+  const report = await (await fetch(daemon.url + API_ROUTES.WORKSPACES_ATTENTION)).json() as WorkspacesAttentionResponse;
+  expect(inspect).not.toHaveBeenCalled();
+  expect(JSON.stringify(report)).not.toMatch(/private|repoPath|metadata|deliveryError/);
+  const items = report.workspaces.find(ws => ws.id === workspace.id)!.items;
+  expect(items).toHaveLength(3);
+  expect(items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'delivery', taskId: failed.id, status: 'unconfirmed', recipient: 'Dev' }),
+    expect.objectContaining({ kind: 'delivery', taskId: stopped.id, status: 'queued' }),
+    expect.objectContaining({ kind: 'escalated', taskId: escalation.id }),
+  ]));
+  expect(report.workspaces.find(ws => ws.id === target.id)?.items).toMatchObject([{ taskId: other.id, kind: 'merge_ready' }]);
+  const detail = await (await fetch(daemon.url + API_ROUTES.task(workspace.id, failed.id))).json() as TaskDetailResponse;
+  expect(detail.handoffs).toHaveLength(100);
+  expect(detail.outstandingDeliveries).toMatchObject([
+    { id: pending.id, deliveryStatus: 'queued' }, { id: oldest.id, deliveryStatus: 'unconfirmed' },
+  ]);
+  receipt(failed, 'delivered');
+  expect(store.recoveryDeliveries(workspace.id)).toEqual([]);
+});
+
+it('checks only previously resolved requirements and treats a missing candidate as unchecked', async () => {
+  const { daemon, workspace, task, dev } = await fixture('single');
+  const repo = workspace.repoPath;
+  const headSha = initRepo(repo);
+  const now = new Date().toISOString();
+  const entry = { id: 'fb', kind: 'requirement', status: 'open', text: 'private request', createdAt: now, source: 'human' };
+  const resolution = { headSha, conclusion: 'ok', evidence: 'private evidence', resolvedAt: now, resolvedBy: { type: 'human' } };
+  const open = task('ready', { userFeedback: [entry] });
+  daemon.store.createHandoff({ workspaceId: workspace.id, taskId: open.id, toPaneId: dev.id, toRole: dev.role,
+    kind: 'assign', deliveryStatus: 'failed', message: 'private message' });
+  const resolved = task('ready', { userFeedback: [{ ...entry, status: 'resolved', resolution }] });
+  daemon.store.updateTask(workspace.id, resolved.id, { branchName: 'main' });
+  const inspect = vi.spyOn(daemon.gitManager, 'populateTaskHeads');
+  const read = async () => {
+    const response = await fetch(daemon.url + API_ROUTES.WORKSPACES_ATTENTION);
+    expect(response.status).toBe(200);
+    const report = await response.json() as WorkspacesAttentionResponse;
+    expect(JSON.stringify(report)).not.toContain('private');
+    return report.workspaces.find(ws => ws.id === workspace.id)!.items;
+  };
+  expect(await read()).toMatchObject([{ taskId: open.id, kind: 'requirement', reason: 'open' },
+    { taskId: resolved.id, kind: 'merge_ready' }]);
+  expect(inspect).toHaveBeenCalledWith(repo, [expect.objectContaining({ id: resolved.id })]);
+  git(repo, ['commit', '--allow-empty', '-m', 'advance']);
+  expect(await read()).toContainEqual(expect.objectContaining({ taskId: resolved.id, kind: 'requirement', reason: 'outdated' }));
+  daemon.store.updateTask(workspace.id, resolved.id, { branchName: 'missing' });
+  expect(await read()).toContainEqual(expect.objectContaining({ taskId: resolved.id, kind: 'requirement', reason: 'unchecked' }));
 });
 
 it('keeps completed and archived tasks searchable in active snapshots without sending their bodies', async () => {

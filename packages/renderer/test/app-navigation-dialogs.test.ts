@@ -125,6 +125,59 @@ describe('app navigation dialogs on mobile', () => {
     expect(host.querySelector('[data-testid="mobile-nav-backdrop"]')).toBeNull();
   });
 
+  it.each(['linux', 'darwin', 'win32'] as const)('opens the inbox on demand in place of navigation on %s', async platform => {
+    const time = '2026-01-01T00:00:00.000Z';
+    const workspaces = ['Alpha', 'Beta'].map((name): WorkspaceConfig => ({
+      id: name, name, repoPath: '/repo/' + name, defaultBranch: 'main', worktreeEnabled: true,
+      maxReviewRounds: 2, draftWaitMs: 15_000, stallTimeoutMs: 600_000, verifyCommands: [],
+      autoStartPanes: false, panes: [], patrols: [], createdAt: time, updatedAt: time,
+    }));
+    const read = vi.spyOn(apiClient, 'workspacesAttention').mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+      workspaces: [
+        { id: 'Alpha', name: 'Alpha', items: [{ kind: 'merge_ready', title: 'Release', taskId: 'a', seq: 1, updatedAt: time }] },
+        { id: 'Beta', name: 'Beta', items: [
+          { kind: 'requirement', reason: 'open', title: 'Release', taskId: 'b', seq: 1, updatedAt: time },
+          { kind: 'blocked', paneId: 'p', name: 'Agent' },
+        ] },
+      ],
+    });
+    const navigate = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('twentyFourHours', { platform });
+    act(() => useAppStore.setState({ loadingWorkspaces: false, workspaces, handleNotificationTarget: navigate }));
+    act(() => item('mobile-nav-toggle').click());
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => {
+      item('workspace-inbox-trigger').click();
+      await import('../src/components/layout/WorkspaceInbox');
+    });
+    const inbox = item('workspace-inbox');
+    expect(dialogs()).toEqual([inbox]);
+    expect(inbox.textContent).toContain('Couldn’t load pending items');
+    expect(inbox.textContent).not.toContain('No tasks or panes');
+    const retry = [...inbox.querySelectorAll('button')].find(button => button.textContent === 'Retry')!;
+    await act(async () => retry.click());
+    const search = inbox.querySelector('input')!;
+    const rows = () => [...inbox.querySelectorAll('li button')];
+    expect(rows().map(row => row.textContent)).toMatchObject([expect.stringContaining('Agent'),
+      expect.stringContaining('Beta'), expect.stringContaining('Alpha')]);
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(search, 'beta #1');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(rows()).toHaveLength(1);
+    press(search, 'Enter', { isComposing: true });
+    expect(navigate).not.toHaveBeenCalled();
+    press(search, 'ArrowDown');
+    expect(document.activeElement).toBe(rows()[0]);
+    press(document.activeElement!, 'ArrowUp');
+    expect(document.activeElement).toBe(search);
+    press(search, 'Enter');
+    expect(navigate).toHaveBeenCalledWith({ workspaceId: 'Beta', taskId: 'b', attentionKind: 'requirement' });
+    expect(dialogs()).toEqual([]);
+    expect(read.mock.calls.at(-1)![0].aborted).toBe(true);
+  });
+
   it('keeps the workspace dialog in place when Ctrl+K is pressed inside it', () => {
     act(() => item('mobile-nav-toggle').click());
     // When there are zero workspaces, SidebarRail hides new-workspace-button so WorkspaceLanding owns onboarding

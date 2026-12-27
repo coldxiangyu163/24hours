@@ -1,19 +1,12 @@
 import {
-  getUnresolvedUserRequirementFeedback,
-  isExternalPrTask,
+  pendingRequirements,
   isLocalTaskReadyForMerge,
   isUserFeedbackResolutionCoveringHead,
   type Task,
   type UserFeedbackEntry,
 } from '@24hours/shared';
 
-/** Only local, open tasks have a local merge decision to make. */
-export function pendingRequirements(task: Task): UserFeedbackEntry[] {
-  if (task.archived || task.mergedSha || task.status === 'done' || !task.metadata?.userFeedback || isExternalPrTask(task)) {
-    return [];
-  }
-  return getUnresolvedUserRequirementFeedback(task, task.currentHeadSha);
-}
+export { pendingRequirements } from '@24hours/shared';
 
 // A card may remain in the ready column after a commit advances. The
 // renderer has the live head that is absent from lightweight server summaries.

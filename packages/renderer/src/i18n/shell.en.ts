@@ -405,6 +405,23 @@ export const SHELL_EN = {
   'briefing.cyclePaneTitle': 'Cycle to pane: {name} ({status})',
   'attention.noneToast': 'All clear — nothing needs attention right now.',
 
+  'inbox.title': 'Pending items',
+  'inbox.subtitle': 'Review tasks and panes across all workspaces on this machine',
+  'inbox.placeholder': 'Search pending items',
+  'inbox.uncertain': 'Delivery unconfirmed',
+  'inbox.search': 'Search by task, pane, or workspace',
+  'inbox.all': 'All workspaces',
+  'inbox.empty': 'No tasks or panes need attention.',
+  'inbox.noResults': 'No items match your filters.',
+  'inbox.reset': 'Clear filters',
+  'inbox.failed': 'Couldn’t load pending items. Check the connection and try again.',
+  'inbox.gone': 'This item is no longer available.',
+  'inbox.recovery': 'Check merge result',
+  'inbox.open': 'Open requirement',
+  'inbox.outdated': 'Commit changed · recheck requirement',
+  'inbox.unchecked': 'Commit unavailable · recheck requirement',
+  'inbox.escalated': 'Review escalated',
+
   // Remote Machines (sidebar switcher, add/edit modal, settings view)
   'machines.localName': 'Local',
   'machines.browserCurrentName': 'Current Endpoint',

@@ -92,6 +92,21 @@ export function listTasks(
   return { tasks, total, truncated: tasks.length < total };
 }
 
+// The cross-workspace inbox never needs descriptions, attachments, terminal
+// output, verification logs, or the full history of review verdicts.
+export function listAttentionTasks(ctx: StoreContext, workspaceId: string): Task[] {
+  const rows = ctx.stmt(`SELECT id, workspace_id, seq, title, status, priority, source,
+      archived, branch_name, worktree_path, review_round, max_review_rounds, created_at, updated_at,
+      CASE WHEN last_review_verdict_json IS NOT NULL
+        THEN json_object('decision', json_extract(last_review_verdict_json, '$.decision')) END AS last_review_verdict_json,
+      json_object('userFeedback', metadata_json -> 'userFeedback',
+        'externalPr', metadata_json -> 'externalPr',
+        'escalatedToAdvisor', metadata_json -> 'escalatedToAdvisor') AS metadata_json
+    FROM tasks WHERE workspace_id = ? AND archived = 0 AND status <> 'done' AND merged_sha IS NULL
+    ORDER BY updated_at DESC, seq DESC`).all(workspaceId);
+  return rows.map(mapTask);
+}
+
 export function taskHistory(ctx: StoreContext, workspaceId: string): TaskHistoryEntry[] {
   const rows = ctx.stmt(`SELECT id, seq, title, status, branch_name, archived,
       json_type(metadata_json, '$.externalPr') = 'object' AS external

@@ -1,44 +1,17 @@
-import type { PaneConfig, PaneRuntimeState, WorkspaceRecoveryResponse } from '@24hours/shared';
+import {
+  isPendingDelivery,
+  latestDeliveries,
+  type Delivery,
+  type PaneConfig,
+  type PaneRuntimeState,
+} from '@24hours/shared';
+export { deliveryNeedsAttention, isPendingAssignment, isPendingDelivery, latestDeliveries, type Delivery } from '@24hours/shared';
 import { getHandoffDeliveryLabel } from './format';
 import { translate } from '../i18n/translate';
 import type { Locale } from '../i18n/types';
 
-export type Delivery = WorkspaceRecoveryResponse['deliveries'][number];
-
-// A later dispatch to the same recipient supersedes an older failure. For
-// updates of a single receipt the version wins, even when timestamps tie.
-export function latestDeliveries(live: readonly Delivery[], history: readonly Delivery[] = []) {
-  const latest = new Map<string, Delivery>();
-  for (const list of [live, history]) {
-    for (const item of list) {
-      if (!item.taskId) continue;
-      const key = [item.taskId, item.toPaneId, item.kind].join('/');
-      const previous = latest.get(key);
-      if (!previous || previous.createdAt < item.createdAt ||
-          (previous.id === item.id && (previous.deliveryVersion ?? 0) < (item.deliveryVersion ?? 0))) {
-        latest.set(key, item);
-      }
-    }
-  }
-  return [...latest.values()];
-}
-
-export function isPendingDelivery(item: Delivery) {
-  return item.deliveryStatus === 'queued' || item.deliveryStatus === 'waiting_idle' ||
-    item.deliveryStatus === 'waiting_draft_shield';
-}
-
-export function isPendingAssignment(item: Delivery) {
-  return isPendingDelivery(item) && (item.kind === 'assign' || item.kind === 'review_request');
-}
-
 export function unresolvedDeliveries(live: readonly Delivery[], history: readonly Delivery[]) {
   return latestDeliveries(live, history).filter(item => !isPendingDelivery(item) && item.deliveryStatus !== 'delivered');
-}
-
-export function deliveryNeedsAttention(item: Delivery, status?: PaneRuntimeState['status']) {
-  return item.deliveryStatus === 'failed' || item.deliveryStatus === 'unconfirmed' ||
-    item.deliveryStatus === 'cancelled' || (item.deliveryStatus === 'queued' && status === 'exited');
 }
 
 export function deliveryLabel(item: Delivery, status: PaneRuntimeState['status'] | undefined, locale: Locale) {

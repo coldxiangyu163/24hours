@@ -369,15 +369,21 @@ export class DaemonStore {
     return rows.map(row => ({ taskId: String(row.id), target: String(row.target), updatedAt: String(row.updated_at), applied: Boolean(row.applied) }));
   }
 
-  recoveryDeliveries(workspaceId: string): WorkspaceRecoveryResponse['deliveries'] {
+  recoveryDeliveries(
+    workspaceId: string,
+    opts: { taskId?: string; includePending?: boolean } = {},
+  ): WorkspaceRecoveryResponse['deliveries'] {
+    const pending = opts.includePending ? ", 'queued', 'waiting_idle', 'waiting_draft_shield'" : '';
     return this.stmt(`SELECT h.id, h.task_id AS taskId, h.to_pane_id AS toPaneId, h.kind,
         h.delivery_status AS deliveryStatus, h.delivery_version AS deliveryVersion, h.created_at AS createdAt, h.delivery_error AS deliveryError
       FROM handoffs h JOIN tasks t ON t.id = h.task_id AND t.workspace_id = h.workspace_id
       WHERE h.workspace_id = ? AND t.archived = 0 AND t.status <> 'done'
-        AND h.delivery_status IN ('failed', 'unconfirmed', 'cancelled')
+        ${opts.taskId ? 'AND h.task_id = ?' : ''}
+        AND h.delivery_status IN ('failed', 'unconfirmed', 'cancelled'${pending})
         AND NOT EXISTS (SELECT 1 FROM handoffs n WHERE n.task_id = h.task_id AND n.to_pane_id = h.to_pane_id
           AND n.kind = h.kind AND (n.created_at, n.rowid) > (h.created_at, h.rowid))
-      ORDER BY h.created_at DESC, h.rowid DESC`).all(workspaceId) as WorkspaceRecoveryResponse['deliveries'];
+      ORDER BY h.created_at DESC, h.rowid DESC`)
+      .all(workspaceId, ...(opts.taskId ? [opts.taskId] : [])) as WorkspaceRecoveryResponse['deliveries'];
   }
 
   historyCounts(workspaceId: string) {
@@ -767,6 +773,10 @@ export class DaemonStore {
 
   queryTasks(workspaceId: string, opts: tasksHandoffs.TaskQuery) {
     return tasksHandoffs.listTasks(this.ctx, workspaceId, opts);
+  }
+
+  listAttentionTasks(workspaceId: string) {
+    return tasksHandoffs.listAttentionTasks(this.ctx, workspaceId);
   }
 
   taskHistory(workspaceId: string) {

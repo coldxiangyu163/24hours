@@ -861,6 +861,21 @@ describe('workspace snapshot request ordering', () => {
     expect(useAppStore.getState()).toMatchObject({ activeWorkspaceTabId: 'pane:A-dev', focusedPaneId: 'A-dev', activePaneTab: null });
   });
 
+  it('opens cross-workspace attention at the requested task section and ignores a removed target', async () => {
+    await select('A').deliver(snapshot('A'));
+    const pending = pendingGet('B', () => useAppStore.getState().handleNotificationTarget({
+      workspaceId: 'B', taskId: 'task-B-v1', attentionKind: 'requirement',
+    }));
+    await pending.deliver(snapshot('B'));
+    const state = useAppStore.getState();
+    expect(state).toMatchObject({ activeView: 'board', selectedTaskId: 'task-B-v1',
+      taskDrawerRequest: { taskId: 'task-B-v1', action: 'feedback' } });
+    await state.handleNotificationTarget({ workspaceId: 'B', taskId: 'task-B-v1', attentionKind: 'merge_ready' });
+    expect(useAppStore.getState().taskDrawerRequest?.action).toBe('merge');
+    await state.handleNotificationTarget({ workspaceId: 'B', taskId: 'removed', attentionKind: 'delivery' });
+    expect(useAppStore.getState()).toMatchObject({ selectedTaskId: 'task-B-v1', toasts: [{ tone: 'info' }] });
+  });
+
   describe.each([
     ['live pane', () => useAppStore.getState().jumpToWorkspacePane('B', 'B-review')],
     ['task notification', () => useAppStore.getState().handleNotificationTarget({ workspaceId: 'B', taskId: 'task-B-v1' })],

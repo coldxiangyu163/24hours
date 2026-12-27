@@ -36,6 +36,7 @@ import {
   type InstallCliAndSkillsResponse,
   type ListAlertsResponse,
   type WorkspaceRecoveryResponse,
+  type WorkspacesAttentionResponse,
   type ListHandoffsResponse,
   type ListPanesResponse,
   type ListPatrolsResponse,
@@ -307,6 +308,16 @@ export class DaemonApiClient {
     });
     if (!Array.isArray(result?.workspaces)) throw new Error('Invalid daemon workspace list');
     return result;
+  }
+
+  async workspacesAttention(signal: AbortSignal): Promise<WorkspacesAttentionResponse> {
+    const report = await this.request<WorkspacesAttentionResponse>(API_ROUTES.WORKSPACES_ATTENTION, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    });
+    if (!Array.isArray(report?.workspaces) || !report.workspaces.every(ws => Array.isArray(ws?.items))) {
+      throw new Error('Invalid workspace attention report');
+    }
+    return report;
   }
 
   inspectRepo(repoPath: string): Promise<InspectRepoResponse> {

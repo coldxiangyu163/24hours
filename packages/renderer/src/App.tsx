@@ -55,6 +55,7 @@ const SettingsView = lazy(() =>
   import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsView })),
 );
 const BoardView = lazy(() => import('./components/board/BoardView').then(m => ({ default: m.BoardView })));
+const WorkspaceInbox = lazy(() => import('./components/layout/WorkspaceInbox'));
 const MorningDigestModal = lazy(() => import('./components/patrols/MorningDigestModal').then(m => ({ default: m.MorningDigestModal })));
 const PatrolsView = lazy(() => import('./components/patrols/PatrolsView').then(m => ({ default: m.PatrolsView })));
 import { applyFontFamiliesToDocument } from './utils/fonts';
@@ -213,19 +214,26 @@ export function App() {
   };
   useEffect(() => { setDigestWorkspaceId(null); }, [activeWorkspaceId]);
   const [newPatrolModalOpen, setNewPatrolModalOpen] = useState(false);
-  const [navigationDialog, setNavigationDialog] = useState<'drawer' | 'palette' | null>(null);
+  const [navigationDialog, setNavigationDialog] = useState<'drawer' | 'palette' | 'inbox' | null>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(readSidebarViewportWidth);
   const [sidebarWidth, setSidebarWidth] = useState<number>(loadPreferredSidebarWidth);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const commandPaletteRef = useRef<HTMLDivElement>(null);
   const mobileNavOpen = navigationDialog === 'drawer';
   const commandPaletteOpen = navigationDialog === 'palette';
+  const inboxOpen = navigationDialog === 'inbox';
+  const openInbox = useCallback(() => setNavigationDialog('inbox'), []);
   const closeNavigationDialog = useCallback(() => setNavigationDialog(null), []);
   const canOpenCommandPalette = useCallback(() => !hasVisibleModal(sidebarRef.current), []);
   const hasTaskWorkspace = activeWorkspace !== null && activeWorkspace.id === activeWorkspaceId;
   const taskDialogVisible = newTaskModalOpen && hasTaskWorkspace;
   const digestOpen = Boolean(hasTaskWorkspace && digestWorkspaceId === activeWorkspaceId);
-  const workspaceInert = taskDialogVisible || commandPaletteOpen || digestOpen;
+  const workspaceInert = taskDialogVisible || commandPaletteOpen || digestOpen || inboxOpen;
+  const machine = useAppStore(s => s.activeMachineId);
+  const daemonUrl = useAppStore(s => s.daemonUrl);
+  useEffect(() => {
+    setNavigationDialog(open => open === 'inbox' ? null : open);
+  }, [machine, daemonUrl]);
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -655,6 +663,7 @@ export function App() {
         <SidebarRail
           mobileOpen={mobileNavOpen}
           onCloseMobile={closeNavigationDialog}
+          onOpenInbox={openInbox}
           sidebarWidth={effectiveSidebarWidth}
           maxSidebarWidth={maxSidebarWidth}
           onSidebarWidthChange={handleSidebarWidthChange}
@@ -728,8 +737,14 @@ export function App() {
           }}
           onNewPatrol={() => setNewPatrolModalOpen(true)}
           onOpenDigest={openDigest}
+          onOpenInbox={openInbox}
         />
       </div>
+      {inboxOpen && (
+        <Suspense fallback={<p role="status" className="m-auto p-3 text-xs">{t('common.loading')}</p>}>
+          <WorkspaceInbox onClose={closeNavigationDialog} />
+        </Suspense>
+      )}
       {digestOpen && activeWorkspace && (
         <Suspense fallback={<p role="status" className="m-auto p-3 text-xs">{t('common.loading')}</p>}>
           <MorningDigestModal key={activeWorkspace.id} open workspace={activeWorkspace}

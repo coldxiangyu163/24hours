@@ -25,6 +25,7 @@ import {
   type AdapterPreferences,
 } from '../../utils/adapterPreferences';
 import type { Locale } from '../../i18n/types';
+import { translate } from '../../i18n/translate';
 import { isThemePresetId, type ThemePresetId } from '../../theme/presets';
 import type { NavViewId } from '../../vite-env';
 import { loadShortcutOverrides, saveShortcutOverrides } from '../../utils/shortcuts';
@@ -651,30 +652,46 @@ export function createPreferencesSlice(
 
     handleNotificationTarget: async (target) => {
       const current = get();
+      const daemon = syncState.workspaceTargetSeq;
       if (current.selectedTaskId && (target.taskId !== current.selectedTaskId || target.workspaceId !== current.activeWorkspace?.id)) {
         if (syncState.drawerLeave && !syncState.drawerLeave(() => void navigate())) return;
       }
       return navigate();
       function navigate() {
+        if (daemon !== syncState.workspaceTargetSeq) return;
         return current.navigateToWorkspace(target.workspaceId, () => {
-        if (target.taskId) {
-          set({ activeView: 'board', selectedTaskId: target.taskId });
-          return;
-        }
-        set({ selectedTaskId: null });
-        if (target.paneId) {
-          get().jumpToPane(target.paneId);
-          return;
-        }
-        if (target.view && VALID_NAV_VIEWS.has(target.view)) {
-          const nextView = target.view as NavViewId;
-          set((state) => ({
-            activeView: nextView,
-            ...(nextView === 'patrols'
-              ? { explicitPatrolsFocusSeq: nextExplicitPatrolsFocusSeq(state.explicitPatrolsFocusSeq) }
-              : {}),
-          }));
-        }
+          if (daemon !== syncState.workspaceTargetSeq) return;
+          const state = get();
+          if (target.attentionKind) {
+            const exists = target.taskId
+              ? state.tasks.some(task => task.id === target.taskId && !task.archived && task.status !== 'done' && !task.mergedSha)
+              : state.activeWorkspace?.panes.some(pane => pane.id === target.paneId);
+            if (!exists || state.activeWorkspace?.id !== target.workspaceId) {
+              state.pushToast({ title: translate(state.locale, 'inbox.gone'), tone: 'info' });
+              return;
+            }
+          }
+          if (target.taskId) {
+            const action = target.attentionKind === 'requirement' ? 'feedback'
+              : target.attentionKind === 'merge_ready' || target.attentionKind === 'merge_recovery' ? 'merge' : null;
+            set({ activeView: 'board', selectedTaskId: target.taskId,
+              taskDrawerRequest: action ? { taskId: target.taskId, action } : null });
+            return;
+          }
+          set({ selectedTaskId: null, taskDrawerRequest: null });
+          if (target.paneId) {
+            state.jumpToPane(target.paneId);
+            return;
+          }
+          if (target.view && VALID_NAV_VIEWS.has(target.view)) {
+            const nextView = target.view as NavViewId;
+            set((state) => ({
+              activeView: nextView,
+              ...(nextView === 'patrols'
+                ? { explicitPatrolsFocusSeq: nextExplicitPatrolsFocusSeq(state.explicitPatrolsFocusSeq) }
+                : {}),
+            }));
+          }
         });
       }
     },

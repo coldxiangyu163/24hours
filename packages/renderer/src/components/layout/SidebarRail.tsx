@@ -14,6 +14,7 @@ import {
   Bell,
   Check,
   ChevronRight,
+  Inbox,
   MoreHorizontal,
   PanelLeft,
   PanelLeftOpen,
@@ -83,6 +84,7 @@ export {
 
 interface SidebarRailProps {
   mobileOpen?: boolean;
+  onOpenInbox?: () => void;
   onCloseMobile?: () => void;
   sidebarWidth?: number;
   maxSidebarWidth?: number;
@@ -489,6 +491,7 @@ function collectDrawerFocusables(
 
 export function SidebarRail({
   mobileOpen = false,
+  onOpenInbox,
   onCloseMobile,
   sidebarWidth: controlledSidebarWidth,
   maxSidebarWidth: controlledMaxSidebarWidth,
@@ -1433,6 +1436,20 @@ export function SidebarRail({
               title={`${APP_NAME} v${APP_VERSION}`}
             >
               <BrandIcon className="size-5 shrink-0" />
+            </button>
+          )}
+          {onOpenInbox && effectiveWorkspaces.length > 1 && (
+            <button
+              type="button"
+              data-testid="workspace-inbox-trigger"
+              aria-label={t('inbox.title')}
+              title={t('inbox.subtitle')}
+              aria-haspopup="dialog"
+              onClick={onOpenInbox}
+              className={`focus-ring mb-1.5 flex min-h-8 shrink-0 items-center gap-2 rounded-md text-[0.8125rem] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] pointer-coarse:min-h-10 ${effectiveCollapsed ? 'justify-center' : 'px-2'}`}
+            >
+              <Inbox className="size-4 shrink-0" strokeWidth={1.65} />
+              {!effectiveCollapsed && <span className="truncate">{t('inbox.title')}</span>}
             </button>
           )}
           {!effectiveCollapsed && (

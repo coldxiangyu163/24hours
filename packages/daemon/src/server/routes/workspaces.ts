@@ -43,6 +43,7 @@ import {
   type WorkspaceRouteContext,
 } from '../context.js';
 import { readJsonBody, sendError, sendJson } from '../webUiAuth.js';
+import { buildWorkspacesAttention } from '../workspaceAttention.js';
 
 const MAX_SAFE_GIT_SKIP = 2_147_483_647;
 
@@ -96,6 +97,12 @@ export async function handleWorkspaceCollectionRoutes(
     }
     const inspection = await ctx.gitManager.inspectRepo(validated.data.repoPath);
     sendJson(res, 200, inspection, corsHeaders);
+    return true;
+  }
+
+  if (method === 'GET' && pathname === API_ROUTES.WORKSPACES_ATTENTION) {
+    const report = await buildWorkspacesAttention(ctx, () => res.destroyed);
+    if (!res.destroyed) sendJson(res, 200, report, corsHeaders);
     return true;
   }
 

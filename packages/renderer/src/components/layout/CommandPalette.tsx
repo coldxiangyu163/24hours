@@ -7,6 +7,7 @@ import {
   FileText,
   FolderOpen,
   GitCommitHorizontal,
+  Inbox,
   Kanban,
   Keyboard,
   Languages,
@@ -52,6 +53,7 @@ interface CommandPaletteProps {
   onClose: () => void;
   onNewTask: () => void;
   onOpenDigest?: () => void;
+  onOpenInbox?: () => void;
   onNewPatrol: () => void;
 }
 
@@ -322,6 +324,7 @@ function CommandPaletteBody({
   onClose,
   onNewTask,
   onOpenDigest,
+  onOpenInbox,
   onNewPatrol,
 }: CommandPaletteProps) {
   const { locale, setLocale, t } = useI18n();
@@ -466,6 +469,15 @@ function CommandPaletteBody({
             } satisfies PaletteItem,
           ]
         : []),
+      ...(onOpenInbox && workspaces.length ? [{
+        id: 'view-inbox',
+        category: viewsCategory,
+        title: t('inbox.title'),
+        subtitle: t('inbox.subtitle'),
+        keywords: 'all workspace attention inbox todo blocked pending delivery feedback 全部 跨工作区 待办 收件箱 阻塞 交接 反馈',
+        icon: Inbox,
+        run: onOpenInbox,
+      } satisfies PaletteItem] : []),
       {
         id: 'view-settings',
         category: viewsCategory,
@@ -853,6 +865,7 @@ function CommandPaletteBody({
     setShortcutsModalOpen,
     onNewTask,
     onOpenDigest,
+    onOpenInbox,
     onNewPatrol,
   ]);
 

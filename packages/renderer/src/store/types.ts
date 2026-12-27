@@ -39,6 +39,7 @@ import type {
   UpdateWorkspaceRequest,
   WebhookTarget,
   WorkspaceConfig,
+  WorkspaceAttentionItem,
   WorkspaceRuntimeSummary,
   WsServerEvent,
 } from '@24hours/shared';
@@ -333,7 +334,7 @@ export interface AppState {
   resetAllShortcuts: () => void;
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
-  handleNotificationTarget: (target: NotificationTarget) => Promise<void>;
+  handleNotificationTarget: (target: NotificationTarget & { attentionKind?: WorkspaceAttentionItem['kind'] }) => Promise<void>;
 
   // Actions: Connection & Sync
   setDaemonInfo: (info: DaemonBridgeInfo | null) => void;
