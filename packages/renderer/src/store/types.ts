@@ -127,6 +127,10 @@ export interface WorkspacePaneViewState {
 export type PaneLifecycleAction = 'start' | 'stop' | 'restart' | 'interrupt';
 export type PendingPaneActions = Partial<Record<string, PaneLifecycleAction>>;
 
+/** Versioned delivery fields only. Keep the history page and its cursor intact. */
+export type ReceiptUpdates = ReadonlyMap<string, Pick<HandoffEvent,
+  'deliveryStatus' | 'deliveryVersion' | 'writePending' | 'deliveredAt' | 'deliveryError' | 'error'>>;
+
 export interface WarmWorkspaceStageSnapshot {
   workspace: WorkspaceConfig;
   panes: PaneRuntimeState[];
@@ -135,6 +139,7 @@ export interface WarmWorkspaceStageSnapshot {
   handoffsTotal: number | null;
   /** Complete active set, including updates that fall outside the history page. */
   outstandingDeliveries?: WorkspaceSnapshotResponse['outstandingDeliveries'];
+  receiptUpdates?: ReceiptUpdates;
   patrols: PatrolConfig[];
   recentPatrolRuns: PatrolRun[];
   patrolStats24h?: PatrolStats24h;
@@ -248,6 +253,7 @@ export interface AppState {
   handoffsTotal: number | null;
   /** Complete active set, including updates that fall outside the history page. */
   outstandingDeliveries?: WorkspaceSnapshotResponse['outstandingDeliveries'];
+  receiptUpdates?: ReceiptUpdates;
   patrols: PatrolConfig[];
   recentPatrolRuns: PatrolRun[];
   patrolStats24h?: PatrolStats24h;

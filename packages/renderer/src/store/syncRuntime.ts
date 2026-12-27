@@ -8,6 +8,7 @@ import {
   outstandingReceipts,
   isPendingDelivery,
   type HandoffEvent,
+  type Delivery,
   type ListWorkspacesResponse,
   type PaneRuntimeState,
   type PatrolRun,
@@ -47,6 +48,7 @@ import {
   type PaneLifecycleAction,
   type PendingPaneActions,
   type RendererWorkspaceSummary,
+  type ReceiptUpdates,
   type ToastItem,
   type WarmWorkspaceStageSnapshot,
   type WorkspacePaneViewState,
@@ -756,6 +758,7 @@ function captureDisplayedWorkspaceSnapshot(state: AppState): WarmWorkspaceStageS
     handoffs: state.handoffs,
     handoffsTotal: state.handoffsTotal,
     outstandingDeliveries: state.outstandingDeliveries,
+    receiptUpdates: state.receiptUpdates,
     patrols: configChangedInFlight ? latestWorkspace.patrols : state.patrols,
     recentPatrolRuns: state.recentPatrolRuns,
     patrolStats24h: state.patrolStats24h,
@@ -1472,17 +1475,37 @@ export function recordTaskChange(wid: string, id: string, task: Task | null): vo
   for (const read of syncState.snapshots) if (read.workspaceId === wid) read.tasks.set(id, task);
 }
 
+// Task details, recovery and timeline pagination may return a receipt after its
+// final WS update has left the workspace history page. No message bodies here.
+export function applyReceiptUpdate<T extends Delivery>(item: T, updates?: ReceiptUpdates): T {
+  const patch = updates?.get(item.id);
+  return patch && (patch.deliveryVersion ?? 0) > (item.deliveryVersion ?? 0)
+    ? { ...item, ...patch } : item;
+}
+
+function rememberReceipt(updates: ReceiptUpdates | undefined, item: HandoffEvent): ReceiptUpdates | undefined {
+  const { id, deliveryStatus, deliveryVersion, writePending, deliveredAt, deliveryError, error } = item;
+  if (deliveryVersion === undefined || (updates?.get(id)?.deliveryVersion ?? -1) >= deliveryVersion) return updates;
+  const next = new Map(updates);
+  next.delete(id);
+  next.set(id, { deliveryStatus, deliveryVersion, writePending, deliveredAt, deliveryError, error });
+  if (next.size > 256) next.delete(next.keys().next().value!);
+  return next;
+}
+
+type HandoffState = Pick<AppState, 'handoffs' | 'handoffsTotal' | 'outstandingDeliveries' | 'receiptUpdates'>;
+
 export function upsertHandoffState(
-  state: Pick<AppState, 'handoffs' | 'handoffsTotal' | 'outstandingDeliveries'>,
+  state: HandoffState,
   handoff: HandoffEvent,
   opts: { serverTotal?: number; isKnownNew?: boolean } = {},
-): Pick<AppState, 'handoffs' | 'handoffsTotal' | 'outstandingDeliveries'> {
+): HandoffState {
   const serverTotal =
     typeof opts.serverTotal === 'number' && Number.isFinite(opts.serverTotal) && opts.serverTotal >= 0
       ? opts.serverTotal
       : null;
   const current = state.handoffs.find(item => item.id === handoff.id);
-  const latest = current ? newerHandoff(current, handoff) : handoff;
+  const latest = applyReceiptUpdate(current ? newerHandoff(current, handoff) : handoff, state.receiptUpdates);
   // Old receipts still change live work, even when timeline paging must ignore them.
   const receiptUpdate = state.outstandingDeliveries && latest.taskId
     ? { outstandingDeliveries: outstandingReceipts([latest], state.outstandingDeliveries) } : {};
@@ -1502,7 +1525,8 @@ export function upsertHandoffState(
         : state.handoffsTotal !== null
           ? Math.max(state.handoffsTotal, handoffs.length)
           : null;
-    return { handoffs, handoffsTotal, ...receiptUpdate };
+    return { handoffs, handoffsTotal, ...receiptUpdate,
+      receiptUpdates: rememberReceipt(state.receiptUpdates, latest) };
   }
 
   // Delivery updates for older handoffs outside the currently loaded window must never
@@ -1526,12 +1550,13 @@ export function upsertHandoffState(
           ? Math.max(serverTotal, state.handoffs.length)
           : state.handoffsTotal;
       track();
-      return { handoffs: state.handoffs, handoffsTotal: nextTotal, ...receiptUpdate };
+      return { handoffs: state.handoffs, handoffsTotal: nextTotal, ...receiptUpdate,
+        receiptUpdates: rememberReceipt(state.receiptUpdates, latest) };
     }
   }
 
   track();
-  const handoffs = [handoff, ...state.handoffs];
+  const handoffs = [latest, ...state.handoffs];
   if (handoffs.length > 120) {
     const anchor = syncState.readingHistory.get(handoff.workspaceId);
     const start = anchor ? handoffs.findIndex(h => h.id === anchor) : -1;
@@ -1544,7 +1569,7 @@ export function upsertHandoffState(
       : state.handoffsTotal === null
         ? null
         : Math.max(state.handoffsTotal + 1, handoffs.length);
-  return { handoffs, handoffsTotal, ...receiptUpdate };
+  return { handoffs, handoffsTotal, ...receiptUpdate, receiptUpdates: state.receiptUpdates };
 }
 
 export function latestPatrolStats(current?: PatrolStats24h, received?: PatrolStats24h) {
@@ -1602,6 +1627,7 @@ export function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
     handoffs: [],
     handoffsTotal: null,
     outstandingDeliveries: undefined,
+    receiptUpdates: undefined,
     boardFilterPreset: null,
     patrols: [],
     recentPatrolRuns: [],
@@ -1780,7 +1806,7 @@ export function applyWorkspaceSnapshot(
   const panes = keepCurrentConfig
     ? mergeWorkspacePanes(workspace, new Map(runtimePanes.map((pane) => [pane.paneId, pane])))
     : runtimePanes;
-  const livePatrolState = isWorkspaceSwitch ? state.warmWorkspaceSnapshots[workspaceId] : state;
+  const liveWorkspaceState = isWorkspaceSwitch ? state.warmWorkspaceSnapshots[workspaceId] : state;
   if (changes.size) {
     const tasks = new Map(snap.tasks.map(t => [t.id, t]));
     for (const [id, task] of changes) {
@@ -1805,14 +1831,14 @@ export function applyWorkspaceSnapshot(
         else if (!snap.handoffs.length || h.createdAt >= snap.handoffs[snap.handoffs.length - 1]!.createdAt) added.push(h);
     }
     const handoffs = [...added.reverse(), ...entries.values()];
-    snap = { ...snap, handoffs, handoffTotal: Math.max(snap.handoffTotal ?? 0, livePatrolState?.handoffsTotal ?? 0, handoffs.length) };
+    snap = { ...snap, handoffs, handoffTotal: Math.max(snap.handoffTotal ?? 0, liveWorkspaceState?.handoffsTotal ?? 0, handoffs.length) };
   }
-  const patrolStats24h = snap.patrolStats24h && latestPatrolStats(livePatrolState?.patrolStats24h, snap.patrolStats24h);
+  const patrolStats24h = snap.patrolStats24h && latestPatrolStats(liveWorkspaceState?.patrolStats24h, snap.patrolStats24h);
   const livePatrolsAreNewer = patrolStats24h !== snap.patrolStats24h;
-  const patrols = livePatrolsAreNewer && livePatrolState ? livePatrolState.patrols
+  const patrols = livePatrolsAreNewer && liveWorkspaceState ? liveWorkspaceState.patrols
     : keepCurrentConfig ? workspace.patrols : snap.patrols;
-  const recentPatrolRuns = livePatrolsAreNewer && livePatrolState
-    ? livePatrolState.recentPatrolRuns : snap.recentPatrolRuns;
+  const recentPatrolRuns = livePatrolsAreNewer && liveWorkspaceState
+    ? liveWorkspaceState.recentPatrolRuns : snap.recentPatrolRuns;
 
   const now = Date.now();
   const paneStatusSince = { ...state.paneStatusSince };
@@ -1846,7 +1872,7 @@ export function applyWorkspaceSnapshot(
   }
   const existingWarm = prevWarmSnapshots[workspaceId];
   const summary = state.workspaceSummaries[workspaceId];
-  const snapshotAlerts = mergeHydratedWorkspaceAlerts(summary?.alerts ?? livePatrolState?.alerts ?? [], snap.alerts, startSeq);
+  const snapshotAlerts = mergeHydratedWorkspaceAlerts(summary?.alerts ?? liveWorkspaceState?.alerts ?? [], snap.alerts, startSeq);
   const paneSelection = workspacePaneSelection(
     state,
     workspace,
@@ -1862,6 +1888,13 @@ export function applyWorkspaceSnapshot(
     const rt = panes.find((p) => p.paneId === paneId);
     return rt?.status === 'done' || rt?.status === 'idle';
   });
+  const receiptUpdates = liveWorkspaceState?.receiptUpdates;
+  if (receiptUpdates?.size) {
+    snap = { ...snap,
+      handoffs: snap.handoffs.map(item => applyReceiptUpdate(item, receiptUpdates)),
+      outstandingDeliveries: snap.outstandingDeliveries?.map(item => applyReceiptUpdate(item, receiptUpdates)),
+    };
+  }
   const nextHandoffs = (() => {
     if (isWorkspaceSwitch || state.handoffs.length <= snap.handoffs.length) {
       return snap.handoffs;
@@ -1892,6 +1925,7 @@ export function applyWorkspaceSnapshot(
     tasks: snap.tasks,
     handoffs: nextHandoffs,
     outstandingDeliveries,
+    receiptUpdates,
     handoffsTotal: nextHandoffsTotal,
     patrols,
     recentPatrolRuns,
@@ -1936,6 +1970,7 @@ export function applyWorkspaceSnapshot(
     tasks: snap.tasks,
     handoffs: nextHandoffs,
     outstandingDeliveries,
+    receiptUpdates,
     handoffsTotal: nextHandoffsTotal,
     patrols,
     recentPatrolRuns,

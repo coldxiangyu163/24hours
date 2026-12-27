@@ -451,6 +451,26 @@ describe('workspace snapshot request ordering', () => {
     expect(useAppStore.getState()).toMatchObject({ handoffsTotal: 500, handoffs: a.handoffs, outstandingDeliveries: [] });
   });
 
+  it('keeps a newer write result when another client completes an old handoff during pagination', async () => {
+    const a = snapshot('A');
+    const old = { ...a.handoffs[0]!, id: 'old', taskId: a.tasks[0]!.id, deliveryStatus: 'delivered' as const,
+      writePending: true, deliveryVersion: 1, createdAt: '2000-01-01T00:00:00Z', message: 'Historical payload' };
+    await select('A').deliver({ ...a, handoffTotal: 200, outstandingDeliveries: [old] });
+    const response = nextResponse();
+    const more = useAppStore.getState().loadMoreHandoffs();
+    const event = { type: 'handoff:created', workspaceId: 'A', total: 200, ts: old.createdAt } as const;
+    useAppStore.getState().handleWsEvent({ ...event, handoff: { ...old, deliveryVersion: 2, writePending: undefined } });
+    useAppStore.getState().handleWsEvent({ ...event, handoff: old });
+    response.resolve(Response.json({ handoffs: [old], total: 200 }));
+    await more;
+    const state = useAppStore.getState();
+    expect(state.outstandingDeliveries).toEqual([]);
+    expect(state.handoffs).toEqual([...a.handoffs, { ...old, deliveryVersion: 2, writePending: undefined }]);
+    expect(state.receiptUpdates?.get('old')).not.toHaveProperty('message');
+    await select('B').deliver(snapshot('B'));
+    expect(useAppStore.getState().receiptUpdates).toBeUndefined();
+  });
+
   it('retains multiple real pending messages as activity scrolls off the end, including warm workspaces', async () => {
     const a = snapshot('A');
     const queued = { ...a.handoffs[0]!, taskId: a.tasks[0]!.id, deliveryStatus: 'queued' as const, deliveryVersion: 1 };

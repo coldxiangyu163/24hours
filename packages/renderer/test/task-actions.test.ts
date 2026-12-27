@@ -1214,6 +1214,28 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(activity.textContent?.match(/Inspect branch/g)).toHaveLength(1);
   });
 
+  it('updates an open activity without inserting an old receipt into the workspace history page', async () => {
+    const old = { id: 'old', workspaceId: source.id, taskId: inboxTask.id, toPaneId: 'dev', toRole: 'dev',
+      kind: 'human_note', createdAt: timestamp, deliveryStatus: 'queued', deliveryVersion: 1,
+      escalatedToAdvisor: false, respectDraftShield: true, message: 'Original note' } as const;
+    vi.mocked(apiClient.getTaskDetail).mockResolvedValueOnce({ task: inboxTask, events: [], handoffs: [old] });
+    const recent = { ...old, id: 'recent', createdAt: '2026-12-05T08:00:00Z', taskId: undefined, deliveryStatus: 'delivered' as const };
+    await act(() => useAppStore.setState({ handoffs: [recent], handoffsTotal: 160, outstandingDeliveries: [old] }));
+    await click(card(inboxTask));
+    await click('drawer-tab-activity');
+    const activity = byId('drawer-panel-activity');
+    expect(activity.textContent).toContain('Queued');
+    const event = { type: 'handoff:created', workspaceId: source.id, total: 160, ts: timestamp } as const;
+    const state = useAppStore.getState();
+    await act(() => state.handleWsEvent({ ...event, handoff: { ...old, deliveryStatus: 'cancelled',
+      deliveryVersion: 2, deliveryError: HANDOFF_WITHDRAWN_REASON } }));
+    await act(() => state.handleWsEvent({ ...event, handoff: old }));
+    expect(activity.textContent).toContain(translate('en', 'queue.withdrawn'));
+    expect(activity.textContent).not.toContain('Queued');
+    expect(activity.textContent?.match(/Original note/g)).toHaveLength(1);
+    expect(useAppStore.getState()).toMatchObject({ handoffs: [recent], handoffsTotal: 160, outstandingDeliveries: [] });
+  });
+
   it('guards TaskDetailDrawer Escape against IME composition and unsaved title/description/conclusion edits', async () => {
     const task = makeTask('esc-guard', source.id, 'active');
     await act(() => useAppStore.setState({ tasks: [task] }));

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { isPendingDelivery, isWithdrawn, type WorkspaceRecoveryResponse } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
+import { applyReceiptUpdate } from '../../store/syncRuntime';
 import { useAppStore } from '../../store/appStore';
 import { formatDurationMs, formatRelativeTime, getHandoffKindLabel, getPaneStatusLabel } from '../../utils/format';
 import { deliveryLabel, unresolvedDeliveries } from '../../utils/deliveries';
@@ -73,6 +74,7 @@ export function WorkspaceRecovery({ workspaceId, quality = false, onNavigate }: 
   const [expanded, setExpanded] = useState(false);
   const tasks = useAppStore(s => s.tasks);
   const handoffs = useAppStore(s => s.handoffs);
+  const updates = useAppStore(s => s.receiptUpdates);
   const panes = useAppStore(s => s.panes);
   const since = useAppStore(s => s.paneStatusSince);
   const navigate = useAppStore(s => s.handleNotificationTarget);
@@ -88,13 +90,13 @@ export function WorkspaceRecovery({ workspaceId, quality = false, onNavigate }: 
   const pending = useMemo(() => {
     if (!report) return;
     const current = new Map(tasks.map(task => [task.id, task]));
-    const deliveries = unresolvedDeliveries(handoffs, report.deliveries).filter(h => {
+    const deliveries = unresolvedDeliveries(handoffs, report.deliveries.map(item => applyReceiptUpdate(item, updates))).filter(h => {
       const task = current.get(h.taskId!);
       return task && !task.archived && task.status !== 'done';
     });
     const merges = report.merges.filter(m => !current.get(m.taskId)?.mergedSha);
     return { deliveries, merges };
-  }, [report, tasks, handoffs]);
+  }, [report, tasks, handoffs, updates]);
   const counts = report?.quality;
   const actions = pending && <RecoveryActions {...pending} workspaceId={workspaceId} onTask={taskId => {
     onNavigate?.();

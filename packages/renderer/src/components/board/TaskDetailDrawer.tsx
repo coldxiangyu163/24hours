@@ -60,7 +60,7 @@ import {
   type TranslationParams,
 } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { syncState, newerHandoff, mergeTaskUpdate } from '../../store/syncRuntime';
+import { applyReceiptUpdate, syncState, newerHandoff, mergeTaskUpdate } from '../../store/syncRuntime';
 import type { PendingMerge } from '@24hours/shared';
 import { BackToInbox } from '../common/BackToInbox';
 import { RecoveryActions } from '../common/WorkspaceRecovery';
@@ -635,14 +635,15 @@ export function TaskDetailDrawer({
     return () => { activityRequest.current += 1; };
   }, [loadDetail, task.updatedAt]);
 
-  // An update for a very old receipt can fall outside the paginated
-  // workspace history. Reconcile the task after inspecting its queue.
+  // A disconnected client can miss a settlement that is older than the
+  // workspace history window. The task record itself need not have changed.
   const queueOpen = useAppStore(s => s.paneQueueTarget !== null);
-  const wasInspecting = useRef(false);
+  const connected = useAppStore(s => s.wsStatus === 'connected');
+  const previous = useRef({ queueOpen, connected });
   useEffect(() => {
-    if (!queueOpen && wasInspecting.current) void loadDetail();
-    wasInspecting.current = queueOpen;
-  }, [queueOpen, loadDetail]);
+    if ((!queueOpen && previous.current.queueOpen) || (connected && !previous.current.connected)) void loadDetail();
+    previous.current = { queueOpen, connected };
+  }, [queueOpen, connected, loadDetail]);
 
   const feedback = useTaskFeedback(task, task.currentHeadSha ?? mergeSummary?.headSha, loadDetail);
 
@@ -739,14 +740,16 @@ export function TaskDetailDrawer({
 
   // Merge chronological timeline of events + handoffs
   const liveHandoffs = useAppStore(s => s.handoffs);
+  const updates = useAppStore(s => s.receiptUpdates);
   const { timeline, unresolved, pendingNotes } = useMemo(() => {
-    const byId = new Map(taskHandoffs.map(h => [h.id, h]));
+    const byId = new Map(taskHandoffs.map(h => [h.id, applyReceiptUpdate(h, updates)]));
     for (const h of liveHandoffs) {
       if (h.taskId !== task.id) continue;
       const historical = byId.get(h.id);
       byId.set(h.id, historical ? newerHandoff(historical, h) : h);
     }
-    const receipts = latestDeliveries(liveHandoffs.filter(h => h.taskId === task.id), [...taskHandoffs, ...olderReceipts]);
+    const receipts = latestDeliveries(liveHandoffs.filter(h => h.taskId === task.id),
+      [...taskHandoffs, ...olderReceipts].map(h => applyReceiptUpdate(h, updates)));
     const unresolved = receipts.filter(isOutstandingDelivery);
     const pendingNotes = unresolved.filter(h => h.kind === 'human_note' && isPendingDelivery(h));
     const timeline = [
@@ -776,7 +779,7 @@ export function TaskDetailDrawer({
       })),
   ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     return { timeline, unresolved, pendingNotes };
-  }, [events, taskHandoffs, olderReceipts, liveHandoffs, task.id, t, locale]);
+  }, [events, taskHandoffs, olderReceipts, liveHandoffs, updates, task.id, t, locale]);
 
   const conflict = (field: ReturnType<typeof useTaskText>, remote: string) => field.conflict && (
     <div role="status" className="my-2 rounded border border-amber-500/50 p-2 text-xs">

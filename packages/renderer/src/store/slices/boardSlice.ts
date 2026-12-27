@@ -3,6 +3,7 @@ import { apiClient, ApiClientError } from '../../api/client';
 import { translate } from '../../i18n/translate';
 import type { TranslationKey } from '../../i18n';
 import {
+  applyReceiptUpdate,
   buildHandoffDeliveryToast,
   displayedWorkspaceId,
   getErrorMessage,
@@ -115,7 +116,8 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       let totalAfter = res.total;
       set((state) => {
         const existingIds = new Set(state.handoffs.map((item) => item.id));
-        const appended = res.handoffs.filter((item) => !existingIds.has(item.id));
+        const appended = res.handoffs.filter((item) => !existingIds.has(item.id))
+          .map(item => applyReceiptUpdate(item, state.receiptUpdates));
         newlyAdded = appended.length;
         const merged = appended.length > 0 ? [...state.handoffs, ...appended] : state.handoffs;
         const nextTotal =

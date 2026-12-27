@@ -12,7 +12,7 @@ import {
 import { apiClient, ApiClientError } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { isDisplayedWorkspace, mergeTaskUpdate, syncState } from '../../store/syncRuntime';
+import { applyReceiptUpdate, isDisplayedWorkspace, mergeTaskUpdate, syncState } from '../../store/syncRuntime';
 import { formatExactTimestamp, formatRelativeTime, getPaneStatusLabel, shortSha } from '../../utils/format';
 import { CopyButton } from '../common/CopyButton';
 import { matchesRecipient, type Recipient } from './DispatchRecipient';
@@ -185,7 +185,9 @@ function FeedbackDelivery({ editor, pendingNotes }: { editor: Editor; pendingNot
   const target = choice ? targets.find(p => matchesRecipient(p, choice)) :
     targets.find(p => p.id === task.assignedPaneId) ?? targets.find(p => p.role === 'advisor') ?? targets[0];
   const pane = useAppStore(s => s.panes.find(p => p.paneId === target?.id));
-  const latest = useAppStore(s => receipt && s.handoffs.find(h => h.id === receipt.id)) ?? receipt;
+  const updates = useAppStore(s => s.receiptUpdates);
+  const activeReceipt = useAppStore(s => receipt && s.handoffs.find(h => h.id === receipt.id)) ?? receipt;
+  const latest = activeReceipt && applyReceiptUpdate(activeReceipt, updates);
   const waiting = pendingNotes.some(note => note.toPaneId === target?.id) ||
     (latest && latest.toPaneId === target?.id && isPendingDelivery(latest));
   const blocked = pane?.status === 'blocked' || pane?.status === 'waiting_input';
