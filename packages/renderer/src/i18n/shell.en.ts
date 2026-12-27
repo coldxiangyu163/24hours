@@ -6,6 +6,7 @@ export const SHELL_EN = {
   'common.delete': 'Delete',
   'common.confirm': 'Confirm',
   'common.refresh': 'Refresh',
+  'moduleLoad.failed': 'Could not load this view. Check your connection and retry.',
   'common.loading': 'Loading…',
 
   // Locale names

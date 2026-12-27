@@ -59,20 +59,7 @@ export default function WorkspaceInbox({ onClose, position }: {
     })) ?? [];
   }, [report]);
   const selected = workspaces.some(ws => ws.id === scope) ? scope : '';
-  const dismiss = () => {
-    onClose();
-    // A lazy dialog can mount after its opener became inert. On narrow
-    // screens the entire navigation drawer has closed by the time we exit.
-    requestAnimationFrame(() => {
-      if (document.activeElement !== document.body) return;
-      const desktop = window.matchMedia('(min-width: 48rem)').matches;
-      const trigger = desktop
-        ? document.querySelector<HTMLElement>('[data-testid="workspace-inbox-trigger"]') ??
-          document.querySelector<HTMLElement>('[data-testid="command-palette-trigger"]')
-        : document.querySelector<HTMLElement>('[data-testid="mobile-nav-toggle"]');
-      trigger?.focus({ preventScroll: true });
-    });
-  };
+  const dismiss = () => onClose();
   const rows = useMemo(() => {
     function reason(item: WorkspaceAttentionItem) {
       switch (item.kind) {

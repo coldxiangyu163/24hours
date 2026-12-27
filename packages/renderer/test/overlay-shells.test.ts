@@ -9,6 +9,7 @@ import type { Task, WorkspaceConfig } from '@24hours/shared';
 import { apiClient } from '../src/api/client';
 import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
 import { TransferTaskModal } from '../src/components/board/TransferTaskModal';
+import { deferredView } from '../src/components/common/deferredView';
 import { DrawerShell } from '../src/components/common/DrawerShell';
 import { ModalShell } from '../src/components/common/ModalShell';
 import { getOverlayStackDepth } from '../src/components/common/overlayStack';
@@ -109,6 +110,58 @@ describe('ModalShell, DrawerShell, overlayStack & unified focus-ring contract', 
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     expect(getOverlayStackDepth()).toBe(0);
+  });
+
+  it.each(['escape', 'button'])('cancels a loading dialog via %s without opening it later or stealing focus', async method => {
+    const render = vi.fn(() => createElement('div', null, 'Loaded'));
+    const first = Promise.withResolvers<typeof render>();
+    const loader = vi.fn(() => first.promise);
+    const Panel = deferredView(loader);
+    const dismissed = vi.fn();
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return createElement('div', null,
+        createElement('button', { onClick: () => setOpen(true) }, 'Open'),
+        open && createElement(Panel, { dismissLoading: (...args) => { dismissed(...args); setOpen(false); } }));
+    }
+    await act(async () => root.render(createElement(Harness)));
+    const trigger = host.querySelector('button')!;
+    trigger.focus();
+    await act(async () => trigger.click());
+    expect(host.querySelector('[data-testid="load-pending"]')).toBeTruthy();
+    expect(getOverlayStackDepth()).toBe(1);
+    if (method === 'escape') await fireKey(document.activeElement!, 'Escape');
+    else await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="load-close"]')!.click());
+    expect(dismissed).toHaveBeenCalledExactlyOnceWith();
+    expect(getOverlayStackDepth()).toBe(0);
+    await act(async () => first.resolve(render));
+    expect(render).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+    await act(async () => trigger.click());
+    expect(host.textContent).toContain('Loaded');
+    expect(loader).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares an in-flight import and retries only that feature after a network failure', async () => {
+    const View = ({ label }: { label: string }) => createElement('span', null, label);
+    const pending = Promise.withResolvers<typeof View>();
+    const load = vi.fn<() => Promise<typeof View>>().mockReturnValueOnce(pending.promise).mockResolvedValue(View);
+    const Panel = deferredView(load);
+    await act(async () => {
+      root.render(createElement('div', null,
+        createElement('input', { defaultValue: 'unsaved draft' }),
+        createElement(Panel, { label: 'Loaded' })));
+    });
+    const input = host.querySelector('input');
+    const shared = Panel.preload();
+    await act(async () => { pending.reject(new Error('Offline')); await shared; });
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[data-testid="load-error"]')).toBeTruthy();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="retry-module"]')!.click());
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toContain('Loaded');
+    expect(host.querySelector('input')).toBe(input);
+    expect(input?.value).toBe('unsaved draft');
   });
 
   it('closes only the topmost overlay on Escape, prevents penetration even when topmost is busy, and restores focus safely', async () => {

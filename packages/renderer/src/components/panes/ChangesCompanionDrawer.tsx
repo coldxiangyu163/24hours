@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -33,6 +31,7 @@ import {
 } from '@24hours/shared';
 import { apiClient, isTaskCheckoutError } from '../../api/client';
 import { wsClient } from '../../api/ws';
+import { deferredView } from '../common/deferredView';
 import { useI18n } from '../../i18n';
 import {
   selectWorkspaceConfig,
@@ -52,8 +51,8 @@ import {
 import { GitDiffFileList } from './GitDiffFileList';
 import { COMPANION_OVERLAY_QUERY, PANE_HEADER_HEIGHT_REM } from './splitLayout';
 import { COMPANION_SUBHEADER_STRIP_CLASS, WorkspaceCommitsPanel } from './WorkspaceCommitsPanel';
-const MergeGateCard = lazy(() => import('../board/MergeGateCard').then(m => ({ default: m.MergeGateCard })));
-const WorkspaceFilesPanel = lazy(() => import('./WorkspaceFilesPanel').then(m => ({ default: m.WorkspaceFilesPanel })));
+const MergeGateCard = deferredView(async () => (await import('../board/MergeGateCard')).MergeGateCard);
+const WorkspaceFilesPanel = deferredView(async () => (await import('./WorkspaceFilesPanel')).WorkspaceFilesPanel);
 
 export const COMPANION_DRAWER_WIDTH_STORAGE_KEY = '24hours:companionDrawerWidth';
 export const MIN_COMPANION_DRAWER_WIDTH = 360;
@@ -563,7 +562,7 @@ export function ChangesCompanionDrawer({
       const target = isFilesMode
         ? asideRef.current?.querySelector<HTMLElement>('[data-testid="workspace-file-back"]') ??
           asideRef.current?.querySelector<HTMLElement>('[data-testid="workspace-files-filter"]') ??
-          asideRef.current?.querySelector<HTMLElement>('[data-testid="changes-close-btn"]')
+          asideRef.current?.querySelector<HTMLElement>('[data-testid="changes-close-btn"], [data-testid="load-close"]')
         : tabListRef.current?.querySelector<HTMLButtonElement>(
             '[role="tab"][aria-selected="true"]',
           );
@@ -813,28 +812,27 @@ export function ChangesCompanionDrawer({
           {noCheckout}
         </>
       ) : isFilesMode ? (
-        <Suspense fallback={<p role="status" className="p-3 text-xs">{t('common.loading')}</p>}>
-          <WorkspaceFilesPanel
-            key={changesScope}
-            workspaceId={workspaceId}
-            paneId={paneId}
-            taskId={taskId}
-            scopeControl={scopeControl}
-            paneName={taskId ? undefined : focusedConfig?.name}
-            contextPath={contextPath}
-            initialFileOpen={
-              pendingFileOpen && pendingFileOpen.scope === changesScope
-                ? { path: pendingFileOpen.path, seq: pendingFileOpen.seq }
-                : null
-            }
-            onInitialFileOpenConsumed={(seq) => {
-              setPendingFileOpen((prev) => (prev?.seq === seq ? null : prev));
-            }}
-            onCloseDrawer={() => setChangesDrawerOpen(false)}
-            headerHeightRem={PANE_HEADER_HEIGHT_REM}
-            focusFilterOnOpen={isOverlayViewport && isViewVisible && !pendingFileOpen}
-          />
-        </Suspense>
+        <WorkspaceFilesPanel
+          closePanel={() => setChangesDrawerOpen(false)}
+          key={changesScope}
+          workspaceId={workspaceId}
+          paneId={paneId}
+          taskId={taskId}
+          scopeControl={scopeControl}
+          paneName={taskId ? undefined : focusedConfig?.name}
+          contextPath={contextPath}
+          initialFileOpen={
+            pendingFileOpen && pendingFileOpen.scope === changesScope
+              ? { path: pendingFileOpen.path, seq: pendingFileOpen.seq }
+              : null
+          }
+          onInitialFileOpenConsumed={(seq) => {
+            setPendingFileOpen((prev) => (prev?.seq === seq ? null : prev));
+          }}
+          onCloseDrawer={() => setChangesDrawerOpen(false)}
+          headerHeightRem={PANE_HEADER_HEIGHT_REM}
+          focusFilterOnOpen={isOverlayViewport && isViewVisible && !pendingFileOpen}
+        />
       ) : (
         <>
           <header
@@ -1107,27 +1105,25 @@ export function ChangesCompanionDrawer({
                     )}
                   </div>
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                    <Suspense fallback={<p role="status" className="p-3 text-xs">{t('common.loading')}</p>}>
-                      <MergeGateCard
-                        key={selectedTask.id}
-                        workspaceId={activeWorkspace.id}
-                        task={selectedTask}
-                        onMerged={() => void refreshActiveWorkspace()}
-                        onOpenPolicy={() => useAppStore.getState().openSettingsTab('policy')}
-                        onOpenAdvisor={paneId => {
-                          const state = useAppStore.getState();
-                          if (state.activeWorkspace?.id !== selectedTask.workspaceId) return;
-                          if (paneId) state.jumpToPane(paneId);
-                          else state.openSettingsTab('squad');
-                        }}
-                        onOpenFeedback={() => {
-                          const state = useAppStore.getState();
-                          if (state.activeWorkspace?.id !== selectedTask.workspaceId) return;
-                          state.setSelectedTaskId(selectedTask.id, 'feedback');
-                          setActiveView('board');
-                        }}
-                      />
-                    </Suspense>
+                    <MergeGateCard
+                      key={selectedTask.id}
+                      workspaceId={activeWorkspace.id}
+                      task={selectedTask}
+                      onMerged={() => void refreshActiveWorkspace()}
+                      onOpenPolicy={() => useAppStore.getState().openSettingsTab('policy')}
+                      onOpenAdvisor={paneId => {
+                        const state = useAppStore.getState();
+                        if (state.activeWorkspace?.id !== selectedTask.workspaceId) return;
+                        if (paneId) state.jumpToPane(paneId);
+                        else state.openSettingsTab('squad');
+                      }}
+                      onOpenFeedback={() => {
+                        const state = useAppStore.getState();
+                        if (state.activeWorkspace?.id !== selectedTask.workspaceId) return;
+                        state.setSelectedTaskId(selectedTask.id, 'feedback');
+                        setActiveView('board');
+                      }}
+                    />
                   </div>
                 </>
               ) : (

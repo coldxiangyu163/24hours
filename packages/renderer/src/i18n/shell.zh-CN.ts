@@ -8,6 +8,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'common.delete': '删除',
   'common.confirm': '确认',
   'common.refresh': '刷新',
+  'moduleLoad.failed': '暂时无法加载此界面。请检查连接后重试。',
   'common.loading': '加载中…',
 
   // Locale names
