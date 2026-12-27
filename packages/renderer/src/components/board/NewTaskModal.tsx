@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -9,7 +8,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import { ChevronRight, GitBranch, ListChecks, Send, Tag, X } from 'lucide-react';
+import { ChevronRight, GitBranch, ListChecks, Send, Tag, Trash2, X } from 'lucide-react';
 import {
   type Task,
   type TaskAttachment,
@@ -36,6 +35,9 @@ import {
   type BatchTaskRow,
 } from './BatchTaskChecklist';
 import { DispatchRecipient, taskDispatchPlan, type DispatchRole as DispatchTarget, type Recipient } from './DispatchRecipient';
+import { draftKey, useWindowDraft } from '../../store/windowDrafts';
+import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { readTaskDraft, recipientRef, remainingRows, restoreRows, submittingDrafts, type TaskDraft } from './taskDraft';
 import { runTaskHandoff } from './pendingTaskHandoffs';
 
 const dispatchTargets = ['advisor', 'dev', 'none'] as const;
@@ -56,6 +58,16 @@ interface NewTaskModalProps {
 }
 
 export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
+  const scope = useAppStore(state => draftKey(state));
+  if (!open) return null;
+  return <TaskComposer key={scope} scope={scope} onClose={onClose} />;
+}
+
+function TaskComposer({ scope, onClose }: { scope: string | null; onClose: () => void }) {
+  const [saved] = useState(() => readTaskDraft(scope));
+  const [recovered, setRecovered] = useState(Boolean(saved));
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [cursor, setCursor] = useState(saved?.cursor);
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const workspaces = useAppStore((s) => s.workspaces);
@@ -63,21 +75,21 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const handoffTask = useAppStore((s) => s.handoffTask);
 
   const openingWorkspaceId = activeWorkspace?.id;
-  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(saved?.destination ?? null);
   const targetWorkspaceId = selectedWorkspaceId ?? openingWorkspaceId;
   const runtimes = useAppStore(s => selectWorkspacePanes(s, targetWorkspaceId));
   const selectedWorkspace = targetWorkspaceId === openingWorkspaceId
     ? activeWorkspace
     : workspaces.find((workspace) => workspace.id === targetWorkspaceId);
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [priority, setPriority] = useState<TaskPriority>('medium');
-  const [labelsInput, setLabelsInput] = useState('');
-  const [branchName, setBranchName] = useState('');
-  const [attachments, setAttachments] = useState<TaskAttachment[]>([]);
+  const [title, setTitle] = useState(saved?.title ?? '');
+  const [description, setDescription] = useState(saved?.description ?? '');
+  const [priority, setPriority] = useState<TaskPriority>(saved?.priority ?? 'medium');
+  const [labelsInput, setLabelsInput] = useState(saved?.labelsInput ?? '');
+  const [branchName, setBranchName] = useState(saved?.branchName ?? '');
+  const [attachments, setAttachments] = useState<TaskAttachment[]>(saved?.attachments ?? []);
   const [dragOver, setDragOver] = useState(false);
-  const [dispatchTarget, setDispatchTarget] = useState<DispatchTarget | null>(null);
-  const [recipient, setRecipient] = useState<Recipient | null>(null);
+  const [dispatchTarget, setDispatchTarget] = useState<DispatchTarget | null>(saved?.route ?? null);
+  const [recipient, setRecipient] = useState<Recipient | null>(saved?.recipient ?? null);
   const plan = taskDispatchPlan(selectedWorkspace, dispatchTarget, recipient, runtimes, locale);
   const { advisorPane, devPane, routes, effectiveDispatchTarget, defaultDispatchTarget, missing, notice } = plan;
   const selectRoute = (role: DispatchTarget | null, pane = role ? routes[role].pane : undefined) => {
@@ -89,53 +101,76 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     setRecipient(null);
   };
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
-  const [batchRows, setBatchRows] = useState<BatchTaskRow[] | null>(null);
+  const [batchRows, setBatchRows] = useState<BatchTaskRow[] | null>(() => restoreRows(saved));
   const [submitting, setSubmitting] = useState(false);
   const [localUploadCount, setLocalUploadCount] = useState(0);
   const [stripUploading, setStripUploading] = useState(false);
   const [error, setError] = useState<'empty' | 'create' | null>(null);
-  const creation = useRef<{ signature: string; id: string } | null>(null);
+  const contentKey = () => JSON.stringify([targetWorkspaceId, title.trim(), description.trim(), priority,
+    labelsInput.trim(), branchName.trim(), attachments]);
+  const [creation, setCreation] = useState(() => saved?.requestId
+    ? { signature: contentKey(), id: saved.requestId } : null);
+  const snapshot = useMemo<TaskDraft | null>(() => {
+    if (!targetWorkspaceId) return null;
+    const rows = remainingRows(batchRows);
+    if (rows ? !rows.length : !title.trim() && !description.trim() && !labelsInput.trim() &&
+        !branchName.trim() && !attachments.length && priority === 'medium') return null;
+    // Freeze the visible destination. A different first pane after a restart
+    // must not silently receive a restored task.
+    const chosen = missing || !selectedWorkspace ? recipient : plan.activeRoute.pane;
+    return {
+      title, description: rows ? rows.map(r => r.title).join('\n') : description,
+      labelsInput, priority, branchName, attachments, destination: targetWorkspaceId, rows,
+      route: chosen ? chosen.role === 'advisor' ? 'advisor' : 'dev' : 'none', recipient: recipientRef(chosen),
+      ...(!rows && creation && creation.signature === contentKey() ? { requestId: creation.id } : {}),
+      cursor,
+    };
+  }, [targetWorkspaceId, selectedWorkspace, title, description, labelsInput, priority, branchName,
+    attachments, batchRows, recipient, plan.activeRoute.pane, missing, cursor, creation]);
+  const draft = useWindowDraft(scope, snapshot, submitting);
+  const hasDraft = Boolean(snapshot);
   const descriptionInput = useRef<HTMLTextAreaElement>(null);
   const titleInput = useRef<HTMLInputElement>(null);
   const session = useMemo(
     () => ({ active: false, submitting: false, uploadingCount: 0, stripUploading: false }),
-    [open, openingWorkspaceId],
+    [openingWorkspaceId],
   );
 
   useLayoutEffect(() => {
-    session.active = open;
-    setSubmitting(false);
-    setLocalUploadCount(0);
-    setStripUploading(false);
-    setMoreOptionsOpen(false);
-    return () => {
-      session.active = false;
-    };
-  }, [open, session]);
+    session.active = true;
+    if (saved?.cursor && descriptionInput.current) descriptionInput.current.setSelectionRange(...saved.cursor);
+    return () => { session.active = false; };
+  }, [session, saved]);
 
+  // Native selection changes include mouse, keyboard and touch handles, even
+  // when the browser does not dispatch React's synthetic selection event.
+  const isBatch = batchRows !== null;
   useLayoutEffect(() => {
-    setSelectedWorkspaceId(null);
-    selectRoute(null);
-    setBatchRows(null);
-  }, [openingWorkspaceId]);
+    const field = descriptionInput.current;
+    if (!field) return;
+    const remember = () => {
+      const { selectionStart, selectionEnd } = field;
+      setCursor(old => old?.[0] === selectionStart && old[1] === selectionEnd ? old : [selectionStart, selectionEnd]);
+    };
+    field.addEventListener('select', remember);
+    field.addEventListener('selectionchange', remember);
+    return () => {
+      field.removeEventListener('select', remember);
+      field.removeEventListener('selectionchange', remember);
+    };
+  }, [isBatch]);
 
   const targetWorkspaceUnavailable = Boolean(
-    open && !batchRows && selectedWorkspaceId && !selectedWorkspace,
+    !batchRows && selectedWorkspaceId && !selectedWorkspace,
   );
-
-  useEffect(() => {
-    if (!open || !openingWorkspaceId) return;
-    setError(null);
-    setDragOver(false);
-  }, [open, openingWorkspaceId]);
 
   useLayoutEffect(() => {
     if (targetWorkspaceUnavailable || missing) {
       setMoreOptionsOpen(true);
     }
-  }, [targetWorkspaceUnavailable, missing, open]);
+  }, [targetWorkspaceUnavailable, missing]);
 
-  if (!open || !activeWorkspace) return null;
+  if (!activeWorkspace) return null;
 
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
@@ -145,7 +180,12 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const hasContent = Boolean(title.trim() || description.trim() || (batchRows && batchRows.length > 0));
   const ownsDraft = () => session.active && useAppStore.getState().activeWorkspaceId === openingWorkspaceId;
   const resetDraft = () => {
-    creation.current = null;
+    draft.clear();
+    setRecovered(false);
+    setCursor(undefined);
+    setError(null);
+    setMoreOptionsOpen(false);
+    setCreation(null);
     setTitle('');
     setDescription('');
     setPriority('medium');
@@ -158,12 +198,6 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   };
   const closeModal = () => {
     if (session.submitting || submitting) return;
-    if (batchRows && batchRows.some((row) => row.status === 'created')) {
-      resetDraft();
-    } else if (!hasContent && !labelsInput.trim() && !branchName.trim() && !attachments.length && priority === 'medium') {
-      setSelectedWorkspaceId(null);
-      selectRoute(null);
-    }
     onClose();
   };
   const uploadingAttachments = localUploadCount > 0 || stripUploading;
@@ -204,6 +238,10 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     const routeSpec = routes[resolvedRoute];
     const resolvedTargetPane = routeSpec.pane;
     if ((missing && resolvedRoute !== 'none') || dispatchNotice(resolvedTargetPane, runtimes, locale)?.blocked) return;
+    // A retry, including one after a reload, must carry the action the
+    // user actually chose. The secondary Save to Inbox button overrides
+    // the currently selected recipient.
+    selectRoute(resolvedRoute, resolvedTargetPane);
     session.submitting = true;
     setError(null);
     setSubmitting(true);
@@ -226,12 +264,15 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         ...(attachments.length > 0 ? { attachments } : {}),
         branchName: branchName.trim() || undefined,
       };
-      const signature = JSON.stringify([submitWorkspaceId, payload]);
-      if (creation.current?.signature !== signature) creation.current = { signature, id: nextClientRequestId('task') };
-      requestId = creation.current.id;
+      const signature = contentKey();
+      requestId = creation?.signature === signature ? creation.id : nextClientRequestId('task');
+      setCreation({ signature, id: requestId });
+      submittingDrafts.add(requestId);
       created = await createTask({ ...payload, clientRequestId: requestId }, submitWorkspaceId);
     } catch {
       created = null;
+    } finally {
+      if (requestId) submittingDrafts.delete(requestId);
     }
 
     if (ownsDraft()) {
@@ -243,6 +284,10 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       }
       resetDraft();
       onClose();
+    } else if (created && requestId && readTaskDraft(scope)?.requestId === requestId) {
+      // The user left this workspace while the request was in flight.
+      // A newer composer at the same key owns its own request.
+      draft.clear();
     }
 
     // The handoff belongs to the saved task, even after its originating dialog has closed.
@@ -332,8 +377,9 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     .filter(Boolean);
 
   return (
+    <>
     <ModalShell
-      open={open}
+      open
       onClose={closeModal}
       closeDisabled={submitting}
       initialFocusRef={descriptionInput}
@@ -364,7 +410,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         }`}
       >
         <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-2.5 @[24rem]:px-5">
-          <div className="flex min-w-0 items-center gap-2 text-sm text-[var(--text-muted)]">
+          <div className="task-composer-identity flex min-w-0 items-center gap-2 text-sm text-[var(--text-muted)]">
             {selectedWorkspace ? (
               <span className="truncate text-[var(--text-secondary)]" title={selectedWorkspace.name}>
                 {selectedWorkspace.name}
@@ -378,9 +424,16 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               /
             </span>
             <h3 id="new-task-modal-title" className="shrink-0 font-semibold text-[var(--text-primary)]">
-              {t('board.newTask')}
+              {t(batchRows ? 'board.draft.batchTitle' : 'board.newTask')}
             </h3>
           </div>
+          {hasDraft && (
+            <button type="button" disabled={submitting} onClick={() => setConfirmDiscard(true)}
+              data-testid="discard-task-draft" aria-label={t('board.draft.discard')} title={t('board.draft.discard')}
+              className="focus-ring ml-auto inline-flex size-8 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-rose-700 dark:hover:text-rose-300 disabled:opacity-50 pointer-coarse:size-[44px]">
+              <Trash2 className="size-3.5" aria-hidden />
+            </button>
+          )}
           <button
             type="button"
             disabled={submitting}
@@ -392,6 +445,13 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
           </button>
         </header>
 
+        {hasDraft && (recovered || draft.volatileOnly) && (
+          <p data-testid="draft-status" role="status" className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-4 py-1.5 text-[0.6875rem] leading-snug text-[var(--text-secondary)]">
+            {draft.volatileOnly ? t('board.draft.volatile')
+              : batchRows ? t('board.draft.batch', { count: batchRows.length })
+              : t('board.draft.restored')}
+          </p>
+        )}
         {batchRows ? (
           <BatchTaskChecklistView
             rows={batchRows}
@@ -417,7 +477,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               onClose();
             }}
             onSwitchToSingle={() => {
-              if (!description.trim() && batchRows.length > 0) {
+              if (batchRows.length > 0 && JSON.stringify(parseBatchTaskLines(description)) !== JSON.stringify(batchRows.map(r => r.title))) {
                 setDescription(batchRows.map((row) => row.title).join('\n'));
               }
               setBatchRows(null);
@@ -706,7 +766,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 <span className="hidden @[26rem]:inline">{t('board.newTaskModal.closeHint')}</span>
               </span>
             )}
-            <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
+            <div className="task-composer-actions ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 data-testid="create-task-cancel"
@@ -714,7 +774,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 onClick={closeModal}
                 className="focus-ring min-h-9 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
-                {t('common.cancel')}
+                {t(hasDraft ? 'board.draft.later' : 'common.cancel')}
               </button>
               {(target || missing) && (
                 <button
@@ -761,5 +821,14 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         )}
       </div>
     </ModalShell>
+    <ConfirmDialog open={confirmDiscard} manageFocus title={t('board.draft.confirmTitle')}
+      description={t('board.draft.confirmDetail')} confirmLabel={t('board.draft.discard')}
+      cancelLabel={t('board.drawer.discardDialog.cancel')}
+      onCancel={() => setConfirmDiscard(false)} onConfirm={() => {
+        setConfirmDiscard(false);
+        resetDraft();
+        requestAnimationFrame(() => descriptionInput.current?.focus());
+      }} />
+    </>
   );
 }

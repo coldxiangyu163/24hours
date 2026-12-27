@@ -50,6 +50,7 @@ export interface WebAuthSessionManagerOptions {
 }
 
 interface SessionEntry {
+  draftScope: string;
   createdAt: number;
   expiresAt: number;
 }
@@ -108,6 +109,7 @@ export class WebAuthSessionManager {
     }
     const sessionId = randomBytes(32).toString('base64url');
     this.sessions.set(sessionId, {
+      draftScope: randomBytes(12).toString('hex'),
       createdAt: now,
       expiresAt: now + this.sessionTtlMs,
     });
@@ -123,6 +125,10 @@ export class WebAuthSessionManager {
       return false;
     }
     return true;
+  }
+
+  draftScope(sessionId: string): string | undefined {
+    return this.validateSession(sessionId) ? this.sessions.get(sessionId)?.draftScope : undefined;
   }
 
   revokeSession(sessionId: string | undefined): boolean {
@@ -654,14 +660,20 @@ const HOSTED_WEB_META_TAG = `<meta name="${HOSTED_WEB_META_NAME}" content="1" />
  * even behind standard-port loopback reverse proxies (`https://localhost`, `http://localhost`)
  * without adding any inline script or relaxing CSP.
  */
-export function injectHostedWebMeta(html: string): string {
-  if (/<meta\b[^>]*\bname\s*=\s*["']24hours-hosted["']/i.test(html)) {
-    return html;
+export function injectHostedWebMeta(html: string, draftScope?: string): string {
+  const markers: string[] = [];
+  if (!/<meta\b[^>]*\bname\s*=\s*["']24hours-hosted["']/i.test(html)) markers.push(HOSTED_WEB_META_TAG);
+  // Make the non-credential scope available before the first session probe.
+  // A late network response must not remount an editor while the user types.
+  if (draftScope && /^(?:[a-f0-9]{24}|anonymous)$/.test(draftScope)) {
+    markers.push(`<meta name="24hours-draft-scope" content="${draftScope}" />`);
   }
+  if (!markers.length) return html;
+  const content = markers.join('\n    ');
   if (/<head\b[^>]*>/i.test(html)) {
-    return html.replace(/<head\b[^>]*>/i, (match) => `${match}\n    ${HOSTED_WEB_META_TAG}`);
+    return html.replace(/<head\b[^>]*>/i, (match) => `${match}\n    ${content}`);
   }
-  return `${HOSTED_WEB_META_TAG}\n${html}`;
+  return `${content}\n${html}`;
 }
 
 /**

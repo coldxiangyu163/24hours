@@ -147,7 +147,7 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
     }
   },
 
-  createTask: async (payload, workspaceId) => {
+  createTask: async (payload, workspaceId, feedback) => {
     const openingWorkspaceId = displayedWorkspaceId(get());
     const wid = workspaceId ?? openingWorkspaceId;
     if (!wid) return null;
@@ -167,6 +167,7 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       if (!displayed || openingWorkspaceId !== wid) void get().refreshWorkspaceSummaries();
       // Implicit callers may chain a handoff onto the currently displayed workspace.
       if (!displayed && !workspaceId) return null;
+      if (feedback === 'inline') return task;
       get().pushToast({
         title: translate(get().locale, recovered ? 'toast.task.recovered' : 'toast.task.createdTitle'),
         description: task.title,
@@ -174,7 +175,7 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       });
       return task;
     } catch (err) {
-      if (targetSeq !== syncState.workspaceTargetSeq) return null;
+      if (targetSeq !== syncState.workspaceTargetSeq || feedback === 'inline') return null;
       get().pushToast({
         title: translate(get().locale, payload.clientRequestId && (!(err instanceof ApiClientError) ||
           err.status >= 500 || err.status === 408) ? 'toast.task.createUnknown' : 'toast.task.createFailed'),
@@ -328,7 +329,7 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
     return result;
   },
 
-  handoffTask: async (taskId, payload, workspaceId) => {
+  handoffTask: async (taskId, payload, workspaceId, feedback) => {
     const wid = workspaceId ?? displayedWorkspaceId(get());
     if (!wid) return false;
     const targetSeq = syncState.workspaceTargetSeq;
@@ -345,6 +346,9 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       } else if (!workspaceId) {
         return false;
       }
+      const accepted = handoff.deliveryStatus !== 'failed' && handoff.deliveryStatus !== 'cancelled' &&
+        handoff.deliveryStatus !== 'unconfirmed';
+      if (feedback === 'inline') return accepted;
       const toast = buildHandoffDeliveryToast(
         get().locale,
         handoff,
@@ -364,9 +368,9 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
               ? `escalation:${taskId}`
               : `handoff:${handoff.id}`,
       });
-      return handoff.deliveryStatus !== 'failed';
+      return accepted;
     } catch (err) {
-      if (targetSeq !== syncState.workspaceTargetSeq) return false;
+      if (targetSeq !== syncState.workspaceTargetSeq || feedback === 'inline') return false;
       get().pushToast({
         title: translate(get().locale, 'toast.task.handoffFailed'),
         description: err instanceof ApiClientError && err.code === 'TASK_ALREADY_ROUTED'

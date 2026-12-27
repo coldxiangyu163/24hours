@@ -185,6 +185,8 @@ export interface AuthLoginRequest {
 }
 
 export interface AuthSessionResponse {
+  /** Per-login, non-credential namespace for tab-local drafts. */
+  draftScope?: string;
   authRequired: boolean;
   authenticated: boolean;
   webUiEnabled: boolean;

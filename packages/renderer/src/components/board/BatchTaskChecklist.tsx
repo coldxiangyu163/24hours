@@ -142,6 +142,16 @@ export function BatchTaskChecklistView({
   ).length;
   const hasCreatedAny = createdCount > 0;
   const isRetryPhase = failedCount > 0;
+  const listRef = useRef<HTMLOListElement>(null);
+  const wasSubmitting = useRef(false);
+  useEffect(() => {
+    if (wasSubmitting.current && !submitting) {
+      const target = listRef.current?.querySelector<HTMLElement>('[data-problem="true"]');
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: 'nearest' });
+    }
+    wasSubmitting.current = submitting;
+  }, [submitting]);
   const totalCount = rows.length;
 
   const runRows = async (
@@ -213,6 +223,7 @@ export function BatchTaskChecklistView({
               ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
             },
             submitWorkspaceId,
+            'inline',
           );
         } catch (err) {
           created = null;
@@ -266,6 +277,7 @@ export function BatchTaskChecklistView({
                   ...dispatchPolicy(resolvedTargetPane),
                 },
                 saved.workspaceId,
+                'inline',
               );
               if (!delivered) {
                 handoffFailed = true;
@@ -286,11 +298,6 @@ export function BatchTaskChecklistView({
                 ),
               );
             }
-            useAppStore.getState().pushToast({
-              title: t('toast.task.handoffFailed'),
-              description: err instanceof Error ? err.message : undefined,
-              tone: 'error',
-            });
           }
         }
       }
@@ -303,6 +310,14 @@ export function BatchTaskChecklistView({
           return tracked !== 'created' && row.title.trim().length > 0;
         });
         if (!remainingIncomplete && !handoffFailed && rowsRef.current.length > 0) {
+          useAppStore.getState().pushToast({
+            title: t('board.batchCreate.saved', { count: rowsRef.current.filter(r => statusTracker.get(r.id) === 'created').length }),
+            description: resolvedTargetPane
+              ? t('board.batchCreate.receipts', { workspace: selectedWorkspace.name, name: resolvedTargetPane.name })
+              : t('board.batchCreate.inbox', { workspace: selectedWorkspace.name }),
+            tone: 'success',
+            dedupKey: 'batch:' + candidates[0].clientRequestId,
+          });
           onAllCreated();
         }
       }
@@ -331,25 +346,160 @@ export function BatchTaskChecklistView({
       className="task-composer-form flex min-h-0 flex-1 flex-col"
     >
       <div className="task-composer-fields min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3.5 @[24rem]:px-5">
-        {/* Verification bar: task count, target workspace, dispatch mode */}
+        <div hidden={!submitting && failedCount > 0} className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <div
+            data-testid="batch-task-count"
+            className="flex min-w-0 items-center gap-1.5 text-xs font-semibold tabular-nums text-[var(--text-primary)]"
+          >
+            <ListChecks className="h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
+            <span>{createdCount ? t('board.batchCreate.progress', { created: createdCount, total: totalCount })
+              : t('board.batchCreate.countLabel', { count: totalCount })}</span>
+          </div>
+          {onSwitchToSingle && !hasCreatedAny && !isRetryPhase && (
+            <button type="button" data-testid="batch-task-switch-single"
+              disabled={submitting || uploadingAttachments} onClick={onSwitchToSingle}
+              className="focus-ring min-h-6 rounded-sm text-[0.6875rem] font-medium text-[var(--accent-fg)] hover:underline disabled:opacity-50 pointer-coarse:min-h-9">
+              {t('board.batchCreate.backToSingle')}
+            </button>
+          )}
+        </div>
+        {!submitting && failedCount > 0 && (
+          <div
+            role="alert"
+            data-testid="batch-task-partial-banner"
+            className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="[overflow-wrap:anywhere]">
+              {t('board.batchCreate.partialSummary', {
+                created: createdCount,
+                total: totalCount,
+                failed: failedCount,
+              })}
+            </span>
+          </div>
+        )}
+
+        {/* Per-row checklist preview & results */}
+        <ol ref={listRef} data-testid="batch-task-list" className="space-y-1.5">
+          {rows.map((row, index) => {
+            const locked = submitting || row.status === 'created' || row.status === 'creating';
+            return (
+              <li
+                key={row.id}
+                data-testid={`batch-task-row-${index}`}
+                data-status={row.status}
+                tabIndex={row.status === 'failed' || row.handoffError ? -1 : undefined}
+                data-problem={row.status === 'failed' || row.handoffError ? 'true' : undefined}
+                className={`rounded-lg border px-2.5 py-2 transition-colors ${
+                  row.status === 'created'
+                    ? 'border-emerald-500/30 bg-emerald-500/[0.06]'
+                    : row.status === 'failed'
+                      ? 'border-rose-500/35 bg-rose-500/[0.06]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-app)]/60'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="font-mono-code tabular-nums inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[var(--bg-elevated)] text-[0.625rem] font-semibold text-[var(--text-secondary)]">
+                    {index + 1}
+                  </span>
+
+                  {row.status === 'created' ? (
+                    <span className="min-w-0 flex-1 text-xs font-medium [overflow-wrap:anywhere] text-[var(--text-primary)]">
+                      {row.title}
+                    </span>
+                  ) : (
+                    <textarea
+                      rows={1}
+                      data-testid={`batch-task-row-input-${index}`}
+                      aria-label={t('board.batchCreate.rowAria', { index: index + 1 })}
+                      value={row.title}
+                      disabled={locked}
+                      onChange={(e) => {
+                        const nextTitle = e.target.value.replace(/[\r\n\u2028\u2029]+/g, ' ');
+                        const clientRequestId = row.title.trim() !== nextTitle.trim()
+                          ? nextClientRequestId() : row.clientRequestId;
+                        onChangeRows((prev) =>
+                          prev.map((item) =>
+                            item.id === row.id ? { ...item, title: nextTitle, clientRequestId } : item,
+                          ),
+                        );
+                      }}
+                      className="focus-ring min-h-8 max-h-40 min-w-0 flex-1 resize-none rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs leading-snug [field-sizing:content] [overflow-wrap:anywhere] pointer-coarse:min-h-[44px] text-[var(--text-primary)] focus:border-[var(--accent-fg)] disabled:opacity-60"
+                    />
+                  )}
+
+                  {/* Row status chip */}
+                  {row.status === 'creating' && (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-[var(--text-muted)]">
+                      <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                      <span>{t('board.batchCreate.status.creating')}</span>
+                    </span>
+                  )}
+                  {row.status === 'created' && (
+                    <span
+                      data-testid={`batch-task-row-status-${index}`}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[0.65625rem] font-medium text-emerald-700 dark:text-emerald-300"
+                    >
+                      <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>
+                        {typeof row.createdTask?.seq === 'number'
+                          ? t('board.batchCreate.status.createdSeq', { seq: row.createdTask.seq })
+                          : t('board.batchCreate.status.created')}
+                      </span>
+                    </span>
+                  )}
+                  {row.status === 'failed' && (
+                    <span
+                      data-testid={`batch-task-row-status-${index}`}
+                      className="@max-[24rem]:sr-only inline-flex shrink-0 items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[0.65625rem] font-medium text-rose-700 dark:text-rose-300"
+                    >
+                      <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{t('board.batchCreate.status.failed')}</span>
+                    </span>
+                  )}
+
+                  {!locked && (
+                    <button
+                      type="button"
+                      data-testid={`batch-task-row-remove-${index}`}
+                      aria-label={t('board.batchCreate.removeRowAria', { index: index + 1 })}
+                      onClick={() => {
+                        onChangeRows((prev) => prev.filter((item) => item.id !== row.id));
+                      }}
+                      className="focus-ring inline-flex h-6 w-6 shrink-0 cursor-pointer pointer-coarse:size-[44px] items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-rose-600 dark:hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                {row.status === 'failed' && row.error && (
+                  <p
+                    role="alert"
+                    data-testid={`batch-task-row-error-${index}`}
+                    className="mt-1 pl-7 text-[0.6875rem] [overflow-wrap:anywhere] text-rose-700 dark:text-rose-300"
+                  >
+                    {row.error}
+                  </p>
+                )}
+                {row.status === 'created' && row.handoffError && (
+                  <p className="mt-1 pl-7 text-[0.6875rem] [overflow-wrap:anywhere] text-amber-700 dark:text-amber-300">
+                    {t('board.batchCreate.handoffWarning')}
+                    {typeof row.handoffError === 'string' && ` (${row.handoffError})`}
+                  </p>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+
+        {/* The destination also remains visible in the header and submit action. */}
         <div
           data-testid="batch-task-summary"
-          className="grid grid-cols-1 gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 p-3 @[26rem]:grid-cols-3"
+          className="grid grid-cols-1 gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 p-2.5 @[26rem]:grid-cols-2"
         >
-          <div className="min-w-0">
-            <div className="text-[0.65625rem] font-medium text-[var(--text-muted)]">
-              {t('board.batchCreate.modalTitle')}
-            </div>
-            <div
-              data-testid="batch-task-count"
-              className="mt-1 flex items-center gap-1.5 text-xs font-semibold tabular-nums text-[var(--text-primary)]"
-            >
-              <ListChecks className="h-3.5 w-3.5 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
-              <span>{t('board.batchCreate.countLabel', { count: totalCount })}</span>
-            </div>
-          </div>
-
-          <div className="min-w-0">
+          <div className="batch-destination min-w-0">
             <label
               htmlFor="batch-task-workspace-select"
               className="block text-[0.65625rem] font-medium text-[var(--text-muted)]"
@@ -384,7 +534,7 @@ export function BatchTaskChecklistView({
             </select>
           </div>
 
-          <div className="min-w-0">
+          <div className="batch-destination min-w-0">
             <label
               htmlFor="batch-task-dispatch-select"
               className="block text-[0.65625rem] font-medium text-[var(--text-muted)]"
@@ -427,135 +577,6 @@ export function BatchTaskChecklistView({
         <p className="text-[0.6875rem] text-[var(--text-muted)]">
           {notice?.hint ?? activeRoute.hint}
         </p>
-
-        {!submitting && failedCount > 0 && (
-          <div
-            role="alert"
-            data-testid="batch-task-partial-banner"
-            className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
-          >
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="[overflow-wrap:anywhere]">
-              {t('board.batchCreate.partialSummary', {
-                created: createdCount,
-                total: totalCount,
-                failed: failedCount,
-              })}
-            </span>
-          </div>
-        )}
-
-        {/* Per-row checklist preview & results */}
-        <ol data-testid="batch-task-list" className="space-y-1.5">
-          {rows.map((row, index) => {
-            const locked = submitting || row.status === 'created' || row.status === 'creating';
-            return (
-              <li
-                key={row.id}
-                data-testid={`batch-task-row-${index}`}
-                data-status={row.status}
-                className={`rounded-lg border px-2.5 py-2 transition-colors ${
-                  row.status === 'created'
-                    ? 'border-emerald-500/30 bg-emerald-500/[0.06]'
-                    : row.status === 'failed'
-                      ? 'border-rose-500/35 bg-rose-500/[0.06]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-app)]/60'
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <span className="font-mono-code tabular-nums inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[var(--bg-elevated)] text-[0.625rem] font-semibold text-[var(--text-secondary)]">
-                    {index + 1}
-                  </span>
-
-                  {row.status === 'created' ? (
-                    <span className="min-w-0 flex-1 truncate text-xs font-medium text-[var(--text-primary)]">
-                      {row.title}
-                    </span>
-                  ) : (
-                    <input
-                      type="text"
-                      data-testid={`batch-task-row-input-${index}`}
-                      aria-label={t('board.batchCreate.rowAria', { index: index + 1 })}
-                      value={row.title}
-                      disabled={locked}
-                      onChange={(e) => {
-                        const nextTitle = e.target.value;
-                        const clientRequestId = row.status === 'failed' && row.title.trim() !== nextTitle.trim()
-                          ? nextClientRequestId() : row.clientRequestId;
-                        onChangeRows((prev) =>
-                          prev.map((item) =>
-                            item.id === row.id ? { ...item, title: nextTitle, clientRequestId } : item,
-                          ),
-                        );
-                      }}
-                      className="focus-ring h-7 min-w-0 flex-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] disabled:opacity-60"
-                    />
-                  )}
-
-                  {/* Row status chip */}
-                  {row.status === 'creating' && (
-                    <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-[var(--text-muted)]">
-                      <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                      <span>{t('board.batchCreate.status.creating')}</span>
-                    </span>
-                  )}
-                  {row.status === 'created' && (
-                    <span
-                      data-testid={`batch-task-row-status-${index}`}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[0.65625rem] font-medium text-emerald-700 dark:text-emerald-300"
-                    >
-                      <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>
-                        {typeof row.createdTask?.seq === 'number'
-                          ? t('board.batchCreate.status.createdSeq', { seq: row.createdTask.seq })
-                          : t('board.batchCreate.status.created')}
-                      </span>
-                    </span>
-                  )}
-                  {row.status === 'failed' && (
-                    <span
-                      data-testid={`batch-task-row-status-${index}`}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-2 py-0.5 text-[0.65625rem] font-medium text-rose-700 dark:text-rose-300"
-                    >
-                      <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>{t('board.batchCreate.status.failed')}</span>
-                    </span>
-                  )}
-
-                  {!locked && (
-                    <button
-                      type="button"
-                      data-testid={`batch-task-row-remove-${index}`}
-                      aria-label={t('board.batchCreate.removeRowAria', { index: index + 1 })}
-                      onClick={() => {
-                        onChangeRows((prev) => prev.filter((item) => item.id !== row.id));
-                      }}
-                      className="focus-ring inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-rose-600 dark:hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-
-                {row.status === 'failed' && row.error && (
-                  <p
-                    role="alert"
-                    data-testid={`batch-task-row-error-${index}`}
-                    className="mt-1 pl-7 text-[0.6875rem] [overflow-wrap:anywhere] text-rose-700 dark:text-rose-300"
-                  >
-                    {row.error}
-                  </p>
-                )}
-                {row.status === 'created' && row.handoffError && (
-                  <p className="mt-1 pl-7 text-[0.6875rem] [overflow-wrap:anywhere] text-amber-700 dark:text-amber-300">
-                    {t('board.batchCreate.handoffWarning')}
-                    {typeof row.handoffError === 'string' && ` (${row.handoffError})`}
-                  </p>
-                )}
-              </li>
-            );
-          })}
-        </ol>
       </div>
 
       {/* Footer */}
@@ -569,19 +590,9 @@ export function BatchTaskChecklistView({
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
             <span className="truncate">{t('board.attachments.uploadingWaitHint')}</span>
           </span>
-        ) : onSwitchToSingle && !hasCreatedAny && !isRetryPhase ? (
-          <button
-            type="button"
-            data-testid="batch-task-switch-single"
-            disabled={submitting}
-            onClick={onSwitchToSingle}
-            className="focus-ring min-h-8 cursor-pointer rounded-md px-2 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
-          >
-            {t('board.batchCreate.backToSingle')}
-          </button>
         ) : null}
 
-        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+        <div className="task-composer-actions ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             data-testid="batch-task-cancel"
@@ -589,7 +600,7 @@ export function BatchTaskChecklistView({
             onClick={onCancel}
             className="focus-ring min-h-9 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
-            {hasCreatedAny ? t('board.batchCreate.doneClose') : t('common.cancel')}
+            {pendingValidCount || retryableFailedCount ? t('board.draft.later') : t(hasCreatedAny ? 'board.batchCreate.doneClose' : 'common.cancel')}
           </button>
 
           {isRetryPhase ? (

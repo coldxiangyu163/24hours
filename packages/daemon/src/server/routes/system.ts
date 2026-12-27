@@ -145,6 +145,7 @@ export async function handleSystemPreAuthRoutes(
     const payload: AuthSessionResponse = {
       authRequired: ctx.authEnabled,
       authenticated: authState.authenticated,
+      ...(authState.sessionId ? { draftScope: ctx.webAuth.draftScope(authState.sessionId) } : {}),
       webUiEnabled: ctx.enableWebUi,
     };
     sendJson(res, 200, payload, noStoreHeaders);

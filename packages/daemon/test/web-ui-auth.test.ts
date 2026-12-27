@@ -334,11 +334,20 @@ describe('Opt-in authenticated remote Web UI hosting, opaque sessions, WS ticket
     const sessionAfter = await fetch(`${daemon.url}${API_ROUTES.AUTH_SESSION}`, {
       headers: { Cookie: cookiePair },
     });
-    expect((await sessionAfter.json()) as AuthSessionResponse).toEqual({
+    const session = (await sessionAfter.json()) as AuthSessionResponse;
+    expect(session).toEqual({
       authRequired: true,
       authenticated: true,
       webUiEnabled: true,
+      draftScope: expect.stringMatching(/^[a-f0-9]{24}$/),
     });
+    expect(cookiePair).not.toContain(session.draftScope);
+    const again = await fetch(daemon.url + API_ROUTES.AUTH_SESSION, { headers: { Cookie: cookiePair } });
+    expect(await again.json()).toEqual(session);
+    const notACredential = await fetch(daemon.url + API_ROUTES.WORKSPACES, {
+      headers: { Authorization: 'Bearer ' + session.draftScope },
+    });
+    expect(notACredential.status).toBe(401);
 
     const apiOk = await fetch(`${daemon.url}${API_ROUTES.WORKSPACES}`, {
       headers: { Cookie: cookiePair },
@@ -350,7 +359,11 @@ describe('Opt-in authenticated remote Web UI hosting, opaque sessions, WS ticket
     expect(spaRoot.headers.get('cache-control')).toBe('no-store');
     expect(spaRoot.headers.get('content-security-policy')).toContain("script-src 'self'");
     expect(spaRoot.headers.get('x-frame-options')).toBe('DENY');
-    expect(await spaRoot.text()).toContain('24hours-spa-bundle');
+    const html = await spaRoot.text();
+    expect(html).toContain('24hours-spa-bundle');
+    expect(html).toContain(`<meta name="24hours-draft-scope" content="${session.draftScope}" />`);
+    expect(html).not.toContain(cookiePair.split('=')[1]);
+    expect(html).not.toContain(secret);
 
     const spaSubRoute = await fetch(`${daemon.url}/workspaces/ws-1/board`, {
       headers: { Cookie: cookiePair },

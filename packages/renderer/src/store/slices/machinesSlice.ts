@@ -1,6 +1,7 @@
 import { SQUAD_TEMPLATES, type ListWorkspacesResponse } from '@24hours/shared';
 import { apiClient, DaemonApiClient } from '../../api/client';
 import { wsClient } from '../../api/ws';
+import { clearWindowDrafts } from '../windowDrafts';
 import { translate } from '../../i18n/translate';
 import type { DaemonBridgeInfo } from '../../vite-env';
 import {
@@ -1098,6 +1099,7 @@ export function createMachinesSlice(
         const session = await apiClient.getAuthSession();
         if (targetSeq !== syncState.workspaceTargetSeq || get().webSessionExit) return null;
         if (session.authenticated) {
+          if (prevSession?.draftScope && prevSession.draftScope !== session.draftScope) clearWindowDrafts();
           syncState.sessionExpiryHandling = false;
         }
         set({ webAuthSession: session });
@@ -1130,6 +1132,7 @@ export function createMachinesSlice(
         return false;
       }
       syncState.sessionExpiryHandling = true;
+      clearWindowDrafts();
       wsClient.disconnect();
       set((prev) => ({
         webSessionExit: hostedOrigin ? 'expired' : null,
@@ -1153,6 +1156,7 @@ export function createMachinesSlice(
       const hosted = typeof window !== 'undefined' && !window.twentyFourHours && isHostedWebOrigin(window.location);
       const targetSeq = syncState.workspaceTargetSeq;
       syncState.sessionExpiryHandling = true;
+      clearWindowDrafts();
       wsClient.disconnect();
       if (hosted) set({ webSessionExit: 'pending' });
 

@@ -11,6 +11,7 @@ import {
   MoreHorizontal,
   Play,
   Plus,
+  SquarePen,
   RefreshCw,
   Search,
   Settings2,
@@ -27,6 +28,7 @@ import {
   type PaneRole,
   type PaneStatus,
 } from '@24hours/shared';
+import { draftKey, useHasWindowDraft } from '../../store/windowDrafts';
 import { isCandidateReady } from '../../utils/taskFeedback';
 import { useI18n, type TranslationKey } from '../../i18n';
 import {
@@ -192,6 +194,9 @@ export function TopBar({
 }: TopBarProps) {
   const { t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const newTaskKey = useAppStore(s => draftKey(s));
+  const hasDraft = useHasWindowDraft(newTaskKey);
+  const TaskIcon = hasDraft ? SquarePen : Plus;
   const workspaces = useAppStore((s) => s.workspaces);
   const railCollapsed = useAppStore((s) => s.railCollapsed);
   const windowFullScreen = useAppStore((s) => s.windowFullScreen);
@@ -350,6 +355,7 @@ export function TopBar({
   const platform = detectRendererPlatform();
   const paletteShortcut = getEffectiveShortcutLabel('command_palette', platform, shortcutOverrides);
   const newTaskShortcut = getEffectiveShortcutLabel('new_task', platform, shortcutOverrides);
+  const taskAction = t(hasDraft ? 'board.draft.resume' : 'topbar.newTaskTitle');
   const activeDrawerEntry =
     activeView === 'panes' && changesDrawerOpen
       ? companionDrawerTab === 'files'
@@ -993,20 +999,22 @@ export function TopBar({
             data-testid="topbar-new-task"
             data-emphasis={isPrimaryNewTaskView ? 'primary' : 'secondary'}
             onClick={onQuickNewTask}
-            title={newTaskShortcut ? `${t('topbar.newTaskTitle')} (${newTaskShortcut})` : t('topbar.newTaskTitle')}
+            title={newTaskShortcut ? `${taskAction} (${newTaskShortcut})` : taskAction}
+            data-has-draft={hasDraft || undefined}
+            aria-label={hasDraft ? taskAction : undefined}
             className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition ${MOBILE_ACTION_CLASS} sm:pl-2 sm:pr-2.5 ${
               isPrimaryNewTaskView
                 ? 'bg-[var(--accent)] text-white shadow-[var(--shadow-accent-btn)] hover:brightness-110'
                 : 'bg-[var(--bg-app)]/70 text-[var(--text-secondary)] ring-1 ring-inset ring-[var(--border-subtle)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] hover:ring-[var(--border-default)]'
             }`}
           >
-            <Plus
+            <TaskIcon
               aria-hidden="true"
               className={`h-3.5 w-3.5 ${
                 isPrimaryNewTaskView ? 'text-white/95' : 'text-[var(--text-muted)]'
               }`}
             />
-            <span className="sr-only sm:@[26rem]:not-sr-only">{t('topbar.task')}</span>
+            <span className="sr-only sm:@[26rem]:not-sr-only">{t(hasDraft ? 'board.draft.short' : 'topbar.task')}</span>
           </button>
         ) : (
           workspaces.length > 0 && (

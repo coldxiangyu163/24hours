@@ -298,3 +298,6 @@ export function stripAnsi(input: string): string {
   if (!input) return '';
   return input.replace(ANSI_ESCAPE_PATTERN, '');
 }
+
+/** Namespace shared by the sign-in document and the workbench. */
+export const WINDOW_DRAFT_PREFIX = '24hours:draft:v1:';

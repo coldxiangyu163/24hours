@@ -14,6 +14,7 @@ import type {
 } from '@24hours/shared';
 import { apiClient } from '../src/api/client';
 import { BoardView } from '../src/components/board/BoardView';
+import { clearWindowDrafts, draftKey, readWindowDraft } from '../src/store/windowDrafts';
 import { NewTaskModal } from '../src/components/board/NewTaskModal';
 import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
 import { TopBar } from '../src/components/layout/TopBar';
@@ -123,6 +124,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(() => root.unmount());
+  clearWindowDrafts();
   container.remove();
   useAppStore.setState(initialState, true);
   vi.restoreAllMocks();
@@ -580,6 +582,22 @@ describe('NewTaskModal', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
   });
 
+  it('retries an interrupted Save to Inbox without implicitly assigning the default recipient', async () => {
+    vi.mocked(apiClient.createTask).mockRejectedValueOnce(new Error('No confirmation'));
+    await openModal();
+    await fill(description(), 'Decide who should pick this up later');
+    await click(queueOnly());
+    expect(submit().textContent).toContain('Save to Inbox');
+    await click(cancel());
+    await openModal();
+    expect(submit().textContent).toContain('Save to Inbox');
+    await enter(description(), { ctrlKey: true });
+    const [[, first], [, retry]] = vi.mocked(apiClient.createTask).mock.calls;
+    expect(retry.clientRequestId).toBe(first.clientRequestId);
+    expect(handoffTask).not.toHaveBeenCalled();
+    expect(readWindowDraft(draftKey(useAppStore.getState()))).toBeNull();
+  });
+
   it('reopens a populated draft with its destination and queue-only choice intact', async () => {
     const target = makeWorkspace('second-workspace', ['advisor']);
     await act(() => useAppStore.setState({ workspaces: [workspace, target] }));
@@ -601,6 +619,62 @@ describe('NewTaskModal', () => {
     expect(handoffTask).not.toHaveBeenCalled();
   });
 
+  it('restores only the selected recipient reference and requires confirmation to clear a saved draft', async () => {
+    const team = makeWorkspace('same-role', ['dev', 'dev']);
+    const [first, second] = team.panes;
+    second.id = 'dev-original';
+    second.env = { EXAMPLE_VALUE: 'never-store-pane-env' };
+    second.command = 'never-store-pane-command';
+    await act(() => activate(team));
+    await openModal();
+    await fill(description(), 'Keep the selected recipient');
+    await openMoreOptions();
+    await fill(priority(), 'high');
+    await fill(byId<HTMLSelectElement>('new-task-recipient'), second.id);
+    await click(cancel());
+    const key = draftKey(useAppStore.getState());
+    expect(JSON.stringify(readWindowDraft(key))).not.toContain('never-store-pane');
+    expect(byId('topbar-new-task').getAttribute('data-has-draft')).toBe('true');
+    await act(() => activate({ ...team, panes: [first, { ...second, id: 'replacement' }] }));
+    await openModal();
+    expect(submit().disabled).toBe(true);
+    expect(description().value).toBe('Keep the selected recipient');
+    expect(priority().value).toBe('high');
+    await click(byId('discard-task-draft'));
+    await click(byId('confirm-dialog-cancel'));
+    expect(description().value).toBe('Keep the selected recipient');
+    await click(byId('discard-task-draft'));
+    await click(byId('confirm-dialog-confirm'));
+    expect(description().value).toBe('');
+    expect(readWindowDraft(key)).toBeNull();
+    expect(apiClient.createTask).not.toHaveBeenCalled();
+    await click(cancel());
+    await openModal();
+    expect(description().value).toBe('');
+  });
+
+  it('never restores one workspace’s text into another and clears it only on successful creation', async () => {
+    const other = makeWorkspace('different', ['dev']);
+    await openModal();
+    await fill(description(), 'Original private draft');
+    await click(cancel());
+    await act(() => activate(other));
+    await openModal();
+    expect(description().value).toBe('');
+    await fill(description(), 'Second draft');
+    await click(cancel());
+    await act(() => activate(workspace));
+    await openModal();
+    expect(description().value).toBe('Original private draft');
+    await click(queueOnly());
+    await openModal();
+    expect(description().value).toBe('');
+    await click(cancel());
+    await act(() => activate(other));
+    await openModal();
+    expect(description().value).toBe('Second draft');
+  });
+
   it('does not attach a file picked for a closed composer to the next submission', async () => {
     const pending = Promise.withResolvers<TaskAttachment[]>();
     vi.mocked(window.twentyFourHours!.pickAttachments).mockReturnValueOnce(pending.promise);
@@ -613,6 +687,36 @@ describe('NewTaskModal', () => {
     expect(byId('new-task-attachments-strip').textContent).not.toContain(attachment.name);
     await click(queueOnly());
     expect(vi.mocked(apiClient.createTask).mock.calls[0]?.[1].attachments).toBeUndefined();
+  });
+
+  it('finishes the original draft if its save completes while viewing another workspace', async () => {
+    const pending = Promise.withResolvers<TaskResponse>();
+    vi.mocked(apiClient.createTask).mockReturnValueOnce(pending.promise);
+    await openModal();
+    await fill(description(), 'Keep until saved');
+    const key = draftKey(useAppStore.getState());
+    await click(queueOnly());
+    await act(() => activate(makeWorkspace('different-workspace')));
+    await fill(description(), 'Keep this other draft');
+    expect(readWindowDraft(key)).toMatchObject({ description: 'Keep until saved' });
+    await act(() => pending.resolve({ task: makeTask(workspace.id, { title: 'Keep until saved' }) }));
+    expect(description().value).toBe('Keep this other draft');
+    expect(readWindowDraft(key)).toBeNull();
+    await act(() => activate(workspace));
+    expect(description().value).toBe('');
+    expect(handoffTask).not.toHaveBeenCalled();
+  });
+
+  it('does not revive a pending draft after logout, even on a late pagehide', async () => {
+    await openModal();
+    await fill(description(), 'Do not store after logout');
+    const key = draftKey(useAppStore.getState());
+    await act(() => {
+      clearWindowDrafts();
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    await click(cancel());
+    expect(readWindowDraft(key)).toBeNull();
   });
 
   it('keeps route and error on a same-workspace pane refresh and resets both on reopen or workspace change', async () => {
@@ -753,6 +857,43 @@ describe('BoardView toolbar and filtering', () => {
     expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
       toPaneId: first.id, expectedRecipient: { role: 'dev', adapterId: 'claude' },
     }), team.id);
+  });
+
+  it('restores only unfinished batch rows with their own request IDs and the original recipient', async () => {
+    const team = makeWorkspace('batch-draft', ['dev', 'dev']);
+    const second = team.panes[1];
+    second.id = 'selected';
+    second.name = 'Second Dev';
+    await act(() => activate(team));
+    vi.mocked(apiClient.createTask)
+      .mockResolvedValueOnce({ task: makeTask(team.id, { title: 'first task' }, 'one') })
+      .mockRejectedValueOnce(new Error('Interrupted'))
+      .mockResolvedValueOnce({ task: makeTask(team.id, { title: 'last task' }, 'three') })
+      .mockResolvedValueOnce({ task: makeTask(team.id, { title: 'middle task' }, 'two') });
+    await openModal();
+    await fill(description(), 'first task\nmiddle task\nlast task');
+    await click(byId('new-task-batch-preview-toggle'));
+    const recipient = () => byId<HTMLSelectElement>('batch-task-recipient');
+    await fill(recipient(), second.id);
+    await click(byId('batch-task-submit'));
+    expect(document.activeElement).toBe(byId('batch-task-row-1'));
+    await click(byId('batch-task-cancel'));
+    const key = draftKey(useAppStore.getState());
+    expect(readWindowDraft(key)).toMatchObject({ description: 'middle task', rows: [{ title: 'middle task' }] });
+    await openModal();
+    expect(recipient().value).toBe(second.id);
+    expect(byId('batch-task-list').children).toHaveLength(1);
+    expect(byId<HTMLTextAreaElement>('batch-task-row-input-0').value).toBe('middle task');
+    await click(byId('batch-task-submit'));
+    const ids = vi.mocked(apiClient.createTask).mock.calls.map(([, row]) => row.clientRequestId);
+    expect(ids).toHaveLength(4);
+    expect(ids[3]).toBe(ids[1]);
+    expect(new Set(ids).size).toBe(3);
+    expect(useAppStore.getState().tasks).toHaveLength(3);
+    expect(handoffTask.mock.calls.map(([id, body]) => [id, body.toPaneId])).toEqual([
+      ['one', second.id], ['three', second.id], ['two', second.id],
+    ]);
+    expect(readWindowDraft(key)).toBeNull();
   });
 
   it('keeps the original recipient on batch retry and pauses if that member disappears', async () => {

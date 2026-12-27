@@ -40,6 +40,7 @@ import {
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { useAppStore, type BoardSourceFilter, type BoardStatusFilter } from '../../store/appStore';
 import { apiClient } from '../../api/client';
+import { draftKey, useHasWindowDraft } from '../../store/windowDrafts';
 import { orderPanesByWorkspace } from '../../utils/attention';
 import { canReceiveTaskPrompt, dispatchPolicy, isPendingDelivery } from '../../utils/deliveries';
 import { computeMorningBriefingStats } from '../../utils/briefing';
@@ -289,6 +290,7 @@ function DeleteTaskDialog({
 export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardViewProps) {
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const hasDraft = useHasWindowDraft(useAppStore(s => draftKey(s)));
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const workspaces = useAppStore((s) => s.workspaces);
   const panes = useAppStore((s) => s.panes);
@@ -1730,7 +1732,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
               <button type="button" data-testid="board-empty-create" onClick={onNewTask}
                 className="focus-ring inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-medium text-white shadow-[var(--shadow-accent-btn)] hover:brightness-110 pointer-coarse:min-h-11">
-                <Plus className="size-3.5" aria-hidden="true" />{t('topbar.newTaskTitle')}
+                <Plus className="size-3.5" aria-hidden="true" />{t(hasDraft ? 'board.draft.resume' : 'topbar.newTaskTitle')}
               </button>
               {openExternalPrCount > 0 ? (
                 <button type="button" className="focus-ring min-h-9 rounded-md px-2 text-xs font-medium text-[var(--accent-fg)] hover:bg-[var(--bg-hover)]"

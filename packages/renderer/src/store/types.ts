@@ -421,11 +421,11 @@ export interface AppState {
   paneAction: (paneId: string, action: PaneLifecycleAction) => Promise<void>;
   sendPaneMessage: (paneId: string, payload: SendPaneMessageRequest) => Promise<HandoffEvent | null>;
 
-  createTask: (payload: CreateTaskRequest, workspaceId?: string) => Promise<Task | null>;
+  createTask: (payload: CreateTaskRequest, workspaceId?: string, feedback?: 'inline') => Promise<Task | null>;
   updateTask: (taskId: string, payload: UpdateTaskRequest) => Promise<Task | null>;
   deleteTask: (taskId: string) => Promise<void>;
   transferTask: (taskId: string, payload: TransferTaskRequest) => Promise<TransferTaskResponse>;
-  handoffTask: (taskId: string, payload: CreateHandoffRequest, workspaceId?: string) => Promise<boolean>;
+  handoffTask: (taskId: string, payload: CreateHandoffRequest, workspaceId?: string, feedback?: 'inline') => Promise<boolean>;
   recordReview: (taskId: string, payload: RecordReviewRequest) => Promise<boolean>;
 
   createPatrol: (payload: CreatePatrolRequest) => Promise<void>;

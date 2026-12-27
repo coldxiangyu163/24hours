@@ -823,7 +823,7 @@ function Workbench() {
         <PatrolModal open dismissLoading={() => setNewPatrolModalOpen(false)} onClose={() => setNewPatrolModalOpen(false)} />
       )}
       <AlertsPopover />
-      <ToastContainer />
+      {!taskDialogVisible && <ToastContainer />}
     </div>
   );
 }

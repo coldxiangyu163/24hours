@@ -508,7 +508,9 @@ export function handleWebUiRequest(
       );
       return;
     }
-    const servedHtml = injectHostedWebMeta(htmlText);
+    const draftScope = webAuthState.sessionId ? config.webAuth.draftScope(webAuthState.sessionId)
+      : !config.authEnabled ? 'anonymous' : undefined;
+    const servedHtml = injectHostedWebMeta(htmlText, draftScope);
     const inlineScriptHashes = computeInlineScriptCspHashes(servedHtml);
     const bodyBuf = Buffer.from(servedHtml, 'utf8');
     res.writeHead(200, {

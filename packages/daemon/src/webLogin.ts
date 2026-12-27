@@ -1,3 +1,5 @@
+import { WINDOW_DRAFT_PREFIX } from '@24hours/shared';
+
 // Served before authentication. Keep all styles, icons and behavior inside
 // the nonce-protected document so the renderer bundle stays private.
 const en = {
@@ -190,6 +192,14 @@ export function renderWebLoginHtml(nonce: string): string {
       const language = document.getElementById('language');
       const visibility = document.getElementById('visibility');
       const alert = document.getElementById('error-box');
+      // A direct reload may land here after an expired cookie, before the
+      // workbench gets a chance to clear its previous session.
+      try {
+        for (let n = sessionStorage.length - 1; n >= 0; n--) {
+          const name = sessionStorage.key(n);
+          if (name && name.startsWith(${JSON.stringify(WINDOW_DRAFT_PREFIX)})) sessionStorage.removeItem(name);
+        }
+      } catch {}
       const key = '24hours:locale';
       let preferred;
       try { preferred = localStorage.getItem(key); } catch {}

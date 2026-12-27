@@ -39,6 +39,7 @@ import {
 } from '@24hours/shared';
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { draftKey, useHasWindowDraft } from '../../store/windowDrafts';
 import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
 import { pendingRequirements } from '../../utils/taskFeedback';
 import { getTaskStatusLabel, PANE_STATUS_META } from '../../utils/format';
@@ -329,6 +330,7 @@ function CommandPaletteBody({
 }: CommandPaletteProps) {
   const { locale, setLocale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
+  const hasDraft = useHasWindowDraft(useAppStore(s => draftKey(s)));
   const workspaces = useAppStore((s) => s.workspaces);
   const workspaceSummaries = useAppStore((s) => s.workspaceSummaries);
   const panes = useAppStore((s) => s.panes);
@@ -496,9 +498,9 @@ function CommandPaletteBody({
         {
           id: 'action-new-task',
           category: createCategory,
-          title: t('palette.newTask'),
+          title: t(hasDraft ? 'board.draft.resume' : 'palette.newTask'),
           subtitle: activeWorkspace.name,
-          keywords: 'new task add ticket issue card 新建 任务',
+          keywords: 'new task add ticket issue card 新建 任务' + (hasDraft ? ' draft resume 草稿 继续' : ''),
           shortcut: shortcutFor('new_task'),
           icon: Plus,
           run: () => onNewTask(),
@@ -825,6 +827,7 @@ function CommandPaletteBody({
     return result;
   }, [
     activeWorkspace,
+    hasDraft,
     workspaces,
     workspaceSummaries,
     panes,
