@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 33 as const;
+export const LATEST_SCHEMA_VERSION = 34 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -816,6 +816,37 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       addColumnIfMissing(db, 'patrol_runs', 'held_reason', 'TEXT');
       db.exec(`CREATE INDEX IF NOT EXISTS idx_patrol_version_finished
         ON patrol_runs(patrol_id, probe_version, finished_at DESC) WHERE outcome <> 'skipped'`);
+    },
+  },
+  {
+    version: 34,
+    name: 'digest_event_window',
+    up: db => {
+      if (hasTable(db, 'task_events') && hasColumn(db, 'task_events', 'workspace_id')) {
+        db.exec('CREATE INDEX IF NOT EXISTS idx_task_events_by_window ON task_events(workspace_id, type, created_at DESC)');
+      }
+      if (hasTable(db, 'tasks') && hasColumn(db, 'tasks', 'last_review_verdict_json') && hasColumn(db, 'tasks', 'review_verdicts_json')) {
+        // Retain the newest embedded vote time independently of task updates. Old databases
+        // can contain out-of-order verdict arrays without any review_recorded events.
+        addColumnIfMissing(db, 'tasks', 'last_vote_at', 'TEXT');
+        const latest = (prefix: '' | 'NEW.') => `(SELECT max(coalesce(strftime('%Y-%m-%dT%H:%M:%fZ', stamp), '9999-12-31T23:59:59.999Z'))
+          FROM (SELECT json_extract(CASE WHEN type = 'object' THEN value END, '$.createdAt') AS stamp
+            FROM json_each(CASE WHEN json_valid(${prefix}review_verdicts_json) THEN ${prefix}review_verdicts_json ELSE '[]' END)
+            UNION ALL SELECT json_extract(CASE WHEN json_valid(${prefix}last_review_verdict_json)
+              THEN ${prefix}last_review_verdict_json END, '$.createdAt') WHERE ${prefix}last_review_verdict_json IS NOT NULL))`;
+        db.exec(`UPDATE tasks SET last_vote_at = ${latest('')}
+            WHERE last_review_verdict_json IS NOT NULL OR review_verdicts_json IS NOT NULL;
+          CREATE TRIGGER IF NOT EXISTS digest_vote_insert AFTER INSERT ON tasks
+          WHEN NEW.last_review_verdict_json IS NOT NULL OR NEW.review_verdicts_json IS NOT NULL BEGIN
+            UPDATE tasks SET last_vote_at = ${latest('NEW.')} WHERE id = NEW.id;
+          END;
+          CREATE TRIGGER IF NOT EXISTS digest_vote_update AFTER UPDATE OF last_review_verdict_json, review_verdicts_json ON tasks
+          WHEN OLD.last_review_verdict_json IS NOT NEW.last_review_verdict_json OR OLD.review_verdicts_json IS NOT NEW.review_verdicts_json BEGIN
+            UPDATE tasks SET last_vote_at = ${latest('NEW.')} WHERE id = NEW.id;
+          END;
+          CREATE INDEX IF NOT EXISTS idx_digest_vote_tasks ON tasks(workspace_id, last_vote_at)
+            WHERE last_vote_at IS NOT NULL;`);
+      }
     },
   },
 ];

@@ -782,6 +782,10 @@ export class DaemonStore {
 
   // --- Tasks & Task Events ---
 
+  digestTasks(workspaceId: string, since: string, until: string) {
+    return tasksHandoffs.digestTasks(this.ctx, workspaceId, since, until);
+  }
+
   listTasks(
     workspaceId: string,
     opts: tasksHandoffs.TaskQuery = {},

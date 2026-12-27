@@ -58,6 +58,23 @@ const compactColumns = `id, workspace_id, seq, title, conclusion, status, priori
     THEN json_object('decision', json_extract(review_verdicts_json, '$[#-1].decision'))
   END AS last_review_verdict_json`;
 
+// Keep the legacy per-task vote and mergedSha fallbacks. A recent event can belong to an
+// older, archived task. Unrelated descriptions, attachments and check output are never read.
+export function digestTasks(ctx: StoreContext, workspaceId: string, since: string, until: string) {
+  const rows = ctx.stmt(`SELECT id, workspace_id, seq, title, conclusion, status, archived, branch_name,
+      review_round, verified_sha, reviewed_sha, merged_sha, created_at, updated_at,
+      last_review_verdict_json, review_verdicts_json, CASE WHEN status = 'ready' THEN metadata_json END AS metadata_json
+    FROM tasks WHERE rowid IN (
+      SELECT rowid FROM tasks WHERE workspace_id = $ws AND status = 'ready' AND archived = 0
+      UNION SELECT rowid FROM tasks WHERE workspace_id = $ws AND status = 'done'
+        AND merged_sha IS NOT NULL AND updated_at >= date($since, '-1 day') AND updated_at < date($until, '+2 days')
+      UNION SELECT rowid FROM tasks WHERE workspace_id = $ws AND last_vote_at >= $since
+      UNION SELECT t.rowid FROM task_events e JOIN tasks t ON t.id = e.task_id AND t.workspace_id = e.workspace_id
+        WHERE e.workspace_id = $ws AND e.type = 'merged' AND e.created_at BETWEEN $since AND $until
+    ) ORDER BY updated_at DESC`).all({ $ws: workspaceId, $since: since, $until: until });
+  return rows.map(row => mapTask(row));
+}
+
 export function listTasks(
   ctx: StoreContext,
   workspaceId: string,

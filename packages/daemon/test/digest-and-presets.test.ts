@@ -11,7 +11,7 @@ import {
   type SendWorkspaceDigestResponse,
   type WorkspaceDigestResponse,
 } from '@24hours/shared';
-import { openDaemonDatabase } from '../src/db.js';
+import { openDaemonDatabase, runMigrations } from '../src/db.js';
 import { buildWorkspaceDigest } from '../src/digest.js';
 import { startDaemonServer, type DaemonServerHandle } from '../src/server.js';
 import { DaemonStore } from '../src/store.js';
@@ -94,6 +94,33 @@ describe('buildWorkspaceDigest time-window aggregation and empty boundaries', ()
         false,
       );
     }
+  });
+
+  it('backfills and tracks the latest embedded vote independently of card edits, array order and event history', () => {
+    const db = openDaemonDatabase(':memory:');
+    const store = new DaemonStore(db);
+    try {
+      const ws = store.createWorkspace({ name: 'Vote clock', repoPath: createTempDir('24h-votes-') });
+      const old = '2025-01-01T00:00:00.000Z';
+      const recent = '2026-12-07T12:00:00+08:00';
+      const task = store.createTask(ws.id, { title: 'Imported votes', description: 'must not be loaded' });
+      db.db.exec(`DROP TRIGGER digest_vote_insert; DROP TRIGGER digest_vote_update; DROP INDEX idx_digest_vote_tasks;
+        ALTER TABLE tasks DROP COLUMN last_vote_at; DELETE FROM schema_migrations WHERE version = 34;`);
+      const votes = [recent, old].map((createdAt, i) => ({ round: 1, decision: 'approved', createdAt, summary: 'ok', reviewerPaneId: 'p' + i }));
+      db.db.prepare('UPDATE tasks SET review_verdicts_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(votes), old, task.id);
+      runMigrations(db.db);
+      const digest = () => buildWorkspaceDigest(store, ws.id, { sinceHours: 4, nowMs: Date.parse('2026-12-07T08:00:00Z') })!;
+      expect(digest().reviews.approvedCount).toBe(1);
+      const rows = () => store.digestTasks(ws.id, '2026-12-07T04:00:00.000Z', '2026-12-07T08:00:00.000Z');
+      expect(rows()).toMatchObject([{ id: task.id, description: '' }]);
+      store.updateTask(ws.id, task.id, { archived: true, reviewVerdicts: [votes[1]!] });
+      expect(rows()).toHaveLength(0);
+      store.updateTask(ws.id, task.id, { lastReviewVerdict: votes[0]!, reviewVerdicts: [] });
+      expect(digest().reviews.approvedCount).toBe(1);
+      store.updateTask(ws.id, task.id, { lastReviewVerdict: null });
+      expect(digest().reviews.approvedCount).toBe(0);
+      expect(rows()).toHaveLength(0);
+    } finally { db.close(); }
   });
 
   it('produces clean zero-state summary for an empty workspace', () => {

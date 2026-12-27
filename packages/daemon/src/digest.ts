@@ -121,7 +121,7 @@ export function buildWorkspaceDigest(
   const windowEnd = new Date(nowMs).toISOString();
   const generatedAt = windowEnd;
 
-  const allTasks = store.listTasks(workspaceId, { includeArchived: true });
+  const allTasks = store.digestTasks(workspaceId, windowStart, windowEnd);
   const taskById = new Map<string, Task>();
   for (const task of allTasks) {
     taskById.set(task.id, task);
