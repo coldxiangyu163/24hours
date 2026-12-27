@@ -121,6 +121,7 @@ export async function handleReceiptCommand(ctx: CliCommandContext): Promise<numb
   printOutput(globals.json, {
     id, workspaceId, taskId, toPaneId, kind, createdAt, state: receiptState(handoff), deliveryStatus, deliveryVersion,
     ...(handoff.writePending ? { writePending: true } : { deliveredAt: handoff.deliveredAt }),
+    ...(handoff.deliveryCheckedAt ? { deliveryCheckedAt: handoff.deliveryCheckedAt } : {}),
     deliveryError: getHandoffDeliveryError(handoff) ?? null,
   }, stripAnsi(formatHandoffSummary(handoff)));
   return 0;

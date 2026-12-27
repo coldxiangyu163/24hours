@@ -320,6 +320,7 @@ export function formatHandoffSummary(
     `kind=${handoff.kind}`,
     `delivery=${receiptState(handoff)}`,
   ];
+  if (handoff.deliveryCheckedAt) parts.push(`checkedAt=${handoff.deliveryCheckedAt}`);
   if (handoff.round !== undefined && handoff.maxRounds !== undefined) {
     parts.push(`round=${handoff.round}/${handoff.maxRounds}`);
   }

@@ -7,11 +7,12 @@ import { useAppStore } from '../../store/appStore';
 import { formatDurationMs, formatRelativeTime, getHandoffKindLabel, getPaneStatusLabel } from '../../utils/format';
 import { deliveryLabel, unresolvedDeliveries } from '../../utils/deliveries';
 
-export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTask, onRetryReview }: WorkspaceRecoveryResponse & {
+export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTask, onRetryReview, onCheck }: WorkspaceRecoveryResponse & {
   workspaceId: string;
   onPane?: (id: string) => void;
   onTask: (id: string) => void;
   onRetryReview?: (paneId: string) => void;
+  onCheck?: (id: string) => void;
 }) {
   const { t, locale } = useI18n();
   const panes = useAppStore(s => s.activeWorkspace?.id === workspaceId ? s.activeWorkspace.panes : undefined);
@@ -39,6 +40,10 @@ export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTas
               {' · '}{pane?.name ?? h.toPaneId}{' · '}{getHandoffKindLabel(h.kind, locale)}
               <span className="ml-2 text-[0.6875rem] text-[var(--text-muted)]">{formatRelativeTime(h.createdAt, locale)}</span>
             </div>
+            {onCheck && h.deliveryStatus === 'unconfirmed' && h.deliveryVersion !== undefined && (
+              <button type="button" className={action} data-testid={`recovery-check-${h.id}`}
+                onClick={() => onCheck(h.id)}>{t('recovery.inspectReceipt')}</button>
+            )}
             {!h.writePending && isPendingDelivery(h) && pane && (
               <button type="button" className={action} id={`recovery-queue-${h.id}`} data-testid={`recovery-queue-${h.id}`}
                 onClick={() => useAppStore.getState().setPaneQueueTarget({ workspaceId, paneId: pane.id, handoffId: h.id })}>
@@ -52,7 +57,7 @@ export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTas
             )}
             {onPane ? pane && <button type="button" className={action} onClick={() => onPane(pane.id)}>{t('recovery.openPane')}</button>
               : h.taskId && <button type="button" className={action} onClick={() => onTask(h.taskId!)}>{t('recovery.openTask')}</button>}
-            {h.deliveryError && !isWithdrawn(h) && (
+            {h.deliveryError && !isWithdrawn(h) && !(onCheck && h.deliveryStatus === 'unconfirmed') && (
               <p className="w-full text-[0.6875rem] text-[var(--text-secondary)]" title={h.deliveryError}>
                 {idleTimeout ? t('board.delivery.timedOut') : h.deliveryError}
               </p>

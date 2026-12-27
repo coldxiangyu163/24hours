@@ -1484,11 +1484,11 @@ export function applyReceiptUpdate<T extends Delivery>(item: T, updates?: Receip
 }
 
 function rememberReceipt(updates: ReceiptUpdates | undefined, item: HandoffEvent): ReceiptUpdates | undefined {
-  const { id, deliveryStatus, deliveryVersion, writePending, deliveredAt, deliveryError, error } = item;
+  const { id, deliveryStatus, deliveryVersion, deliveryCheckedAt, writePending, deliveredAt, deliveryError, error } = item;
   if (deliveryVersion === undefined || (updates?.get(id)?.deliveryVersion ?? -1) >= deliveryVersion) return updates;
   const next = new Map(updates);
   next.delete(id);
-  next.set(id, { deliveryStatus, deliveryVersion, writePending, deliveredAt, deliveryError, error });
+  next.set(id, { deliveryStatus, deliveryVersion, deliveryCheckedAt, writePending, deliveredAt, deliveryError, error });
   if (next.size > 256) next.delete(next.keys().next().value!);
   return next;
 }

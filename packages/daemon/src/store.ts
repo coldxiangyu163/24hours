@@ -6,6 +6,7 @@ import type {
   CreatePaneRequest,
   CreatePatrolRequest,
   CollaborationPreferences,
+  CheckHandoffRequest,
   CreateTaskRequest,
   CreateWebhookRequest,
   CreateWorkspaceRequest,
@@ -385,6 +386,7 @@ export class DaemonStore {
       WHERE h.workspace_id = ? AND t.archived = 0 AND t.status <> 'done'
         ${opts.taskId ? 'AND h.task_id = ?' : ''}
         AND (h.delivery_status <> 'delivered' OR h.write_pending = 1)
+        AND (h.delivery_status <> 'unconfirmed' OR h.delivery_checked_at IS NULL)
         AND (${pending} (h.delivery_status IN ('failed', 'unconfirmed', 'cancelled')
           AND NOT EXISTS (SELECT 1 FROM handoffs n WHERE n.task_id = h.task_id AND n.kind = h.kind
             AND (n.to_pane_id = h.to_pane_id OR (h.kind = 'assign' AND h.delivery_status <> 'unconfirmed'))
@@ -934,6 +936,10 @@ export class DaemonStore {
 
   queuedHandoffs(workspaceId: string, paneId: string) {
     return tasksHandoffs.queuedHandoffs(this.ctx, workspaceId, paneId);
+  }
+
+  checkHandoff(workspaceId: string, id: string, request: CheckHandoffRequest) {
+    return tasksHandoffs.checkHandoff(this.ctx, workspaceId, id, request);
   }
 
   withdrawHandoff(workspaceId: string, paneId: string, id: string) {

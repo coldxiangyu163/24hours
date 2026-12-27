@@ -359,6 +359,36 @@ export async function handleWorkspacePanesRoutes(
   }
 
   // --- HANDOFFS ---
+  if (section === 'handoffs' && parts.length === 5 && method === 'PATCH') {
+    const body = await readJsonBody(req);
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+        !('taskId' in body) || typeof body.taskId !== 'string' || !body.taskId ||
+        !('expectedVersion' in body) || typeof body.expectedVersion !== 'number' ||
+        !Number.isSafeInteger(body.expectedVersion) || body.expectedVersion < 0 ||
+        !('checked' in body) || typeof body.checked !== 'boolean' || Object.keys(body).length !== 3) {
+      sendError(res, 400, 'VALIDATION_ERROR', 'Expected taskId, expectedVersion and checked.', undefined, corsHeaders);
+      return true;
+    }
+    const { taskId, checked, expectedVersion } = body;
+    const previous = ctx.store.getHandoff(parts[4]!);
+    if (!previous || previous.workspaceId !== workspaceId || previous.taskId !== taskId) {
+      sendError(res, 404, 'HANDOFF_NOT_FOUND', 'Handoff not found for this task.', undefined, corsHeaders);
+      return true;
+    }
+    if (previous.deliveryStatus === 'unconfirmed' && Boolean(previous.deliveryCheckedAt) === checked &&
+        (previous.deliveryVersion === expectedVersion || previous.deliveryVersion === expectedVersion + 1)) {
+      sendJson(res, 200, { handoff: previous }, corsHeaders);
+      return true;
+    }
+    const handoff = ctx.store.checkHandoff(workspaceId, previous.id, { taskId, checked, expectedVersion });
+    if (!handoff) {
+      sendError(res, 409, 'HANDOFF_CHANGED', 'Reopen this receipt to check its current state.', undefined, corsHeaders);
+      return true;
+    }
+    ctx.wsHub.broadcastHandoff(workspaceId, handoff);
+    sendJson(res, 200, { handoff }, corsHeaders);
+    return true;
+  }
   if (section === 'handoffs' && parts.length === 5 && method === 'GET') {
     res.setHeader('Cache-Control', 'no-store');
     const handoff = ctx.store.getHandoff(parts[4]!);

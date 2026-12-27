@@ -3,6 +3,7 @@ import {
   isSafeHttpUrl,
   isTaskStatus,
   type Alert,
+  type CheckHandoffRequest,
   type CreateTaskRequest,
   type HandoffDeliveryStatus,
   type HandoffEvent,
@@ -785,6 +786,18 @@ export function withdrawHandoff(ctx: StoreContext, workspaceId: string, paneId: 
     WHERE workspace_id = ? AND to_pane_id = ? AND id = ? AND write_pending = 0 AND delivered_at IS NULL
       AND delivery_status IN ('queued', 'waiting_draft_shield', 'waiting_idle') RETURNING *`)
     .get(HANDOFF_WITHDRAWN_REASON, HANDOFF_WITHDRAWN_REASON, workspaceId, paneId, id);
+  return row ? mapHandoff(row) : undefined;
+}
+
+// A check is a reversible reminder preference for this exact receipt. Never
+// change the delivery outcome, task state, review round or the terminal queue.
+export function checkHandoff(ctx: StoreContext, workspaceId: string, id: string, request: CheckHandoffRequest) {
+  const { taskId, expectedVersion, checked } = request;
+  const row = ctx.stmt(`UPDATE handoffs SET delivery_checked_at = ?, delivery_version = delivery_version + 1
+    WHERE workspace_id = ? AND id = ? AND task_id = ? AND delivery_version = ?
+      AND delivery_status = 'unconfirmed' AND write_pending = 0 AND (delivery_checked_at IS NULL) = ?
+      AND EXISTS (SELECT 1 FROM tasks WHERE tasks.id = handoffs.task_id AND tasks.workspace_id = handoffs.workspace_id)
+    RETURNING *`).get(checked ? new Date().toISOString() : null, workspaceId, id, taskId, expectedVersion, +checked);
   return row ? mapHandoff(row) : undefined;
 }
 

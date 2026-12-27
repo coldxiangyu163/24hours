@@ -88,6 +88,8 @@ import { DrawerShell } from '../common/DrawerShell';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import { ToastContainer } from '../layout/ToastContainer';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
+import { HandoffReceiptDialog } from './HandoffReceiptDialog';
+import { useTaskHandoffHistory } from './useTaskHandoffHistory';
 import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
 import { TaskFeedbackSection, useTaskFeedback } from './TaskFeedback';
 import { TaskPrBadge } from './TaskPrBadge';
@@ -439,7 +441,9 @@ export function TaskDetailDrawer({
   const [saving, setSaving] = useState(false);
 
   const [events, setEvents] = useState<TaskEvent[]>([]);
-  const [taskHandoffs, setTaskHandoffs] = useState<HandoffEvent[]>([]);
+  const history = useTaskHandoffHistory(task.workspaceId, task.id);
+  const { items: taskHandoffs, replace: replaceHistory } = history;
+  const [inspecting, setInspecting] = useState<string>();
   const [olderReceipts, setOlderReceipts] = useState<Delivery[]>([]);
   const [pendingMerge, setPendingMerge] = useState<PendingMerge>();
   const [activityStatus, setActivityStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -541,7 +545,7 @@ export function TaskDetailDrawer({
     setReviewSummary('');
     setAdvisorPrompt('');
     setEvents([]);
-    setTaskHandoffs([]);
+    setInspecting(undefined);
     setOlderReceipts([]);
     setFocusFeedback(false);
   }, [task.id]);
@@ -621,14 +625,14 @@ export function TaskDetailDrawer({
         }));
       }
       setEvents(detail.events ?? []);
-      setTaskHandoffs(detail.handoffs ?? []);
+      replaceHistory(detail);
       setOlderReceipts(detail.outstandingDeliveries ?? []);
       setPendingMerge(detail.pendingMerge);
       setActivityStatus('ready');
     } catch {
       if (activityRequest.current === request) setActivityStatus('error');
     }
-  }, [task.workspaceId, task.id]);
+  }, [task.workspaceId, task.id, replaceHistory]);
 
   useEffect(() => {
     void loadDetail();
@@ -764,6 +768,7 @@ export function TaskDetailDrawer({
         deliveryStatus: undefined as HandoffEvent['deliveryStatus'] | undefined,
         deliveryError: undefined as string | undefined,
         receiptLabel: undefined,
+        checkId: undefined,
       })),
       ...[...byId.values()].map((h) => ({
         id: `ho-${h.id}`,
@@ -776,6 +781,7 @@ export function TaskDetailDrawer({
         deliveryStatus: h.deliveryStatus,
         deliveryError: isWithdrawn(h) ? undefined : h.deliveryError || h.error || undefined,
         receiptLabel: deliveryLabel(h, undefined, locale),
+        checkId: h.deliveryStatus === 'unconfirmed' && h.deliveryVersion !== undefined ? h.id : undefined,
       })),
   ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     return { timeline, unresolved, pendingNotes };
@@ -1249,7 +1255,13 @@ export function TaskDetailDrawer({
       onBackdropPointerDown={holdConclusionSave}
       onBackdropMouseDown={holdConclusionSave}
       overlayChildren={
-        <ConfirmDialog
+        inspecting ? <HandoffReceiptDialog key={inspecting} id={inspecting} workspaceId={task.workspaceId} taskId={task.id}
+          onClose={() => {
+            setInspecting(undefined);
+            requestAnimationFrame(() => {
+              if (document.activeElement === document.body) tabRefs.current[activeTab]?.focus({ preventScroll: true });
+            });
+          }} /> : <ConfirmDialog
           open={discardAction !== null}
           manageFocus
           title={t('board.drawer.discardDialog.title')}
@@ -1542,7 +1554,7 @@ export function TaskDetailDrawer({
         <ToastContainer inDrawer />
         {(!task.archived && task.status !== 'done' || pendingMerge && !task.mergedSha) && (
           <RecoveryActions workspaceId={task.workspaceId} merges={pendingMerge && !task.mergedSha ? [pendingMerge] : []}
-            deliveries={unresolved} onPane={openTerminal} onTask={() => setActiveTab('changes')}
+            deliveries={unresolved} onCheck={setInspecting} onPane={openTerminal} onTask={() => setActiveTab('changes')}
             onRetryReview={task.status === 'review' && !externalPr && !escalated && !dispatching &&
               !feedback.pending.length && !shouldEscalateReview(task.reviewRound, task.maxReviewRounds)
               ? id => {
@@ -2406,7 +2418,7 @@ export function TaskDetailDrawer({
                       : 'bg-[var(--text-faint)] ring-[var(--border-subtle)]';
 
                   return (
-                    <li key={item.id} className="relative">
+                    <li key={item.id} id={`${tabIdPrefix}-${item.id}`} tabIndex={-1} className="focus-ring relative rounded-sm">
                       <span
                         aria-hidden="true"
                         className={`absolute -left-[calc(1.5rem+0.5px)] top-1.5 h-2 w-2 rounded-full ring-4 ring-[var(--bg-surface)] ${nodeClass}`}
@@ -2453,7 +2465,14 @@ export function TaskDetailDrawer({
                           {item.text}
                         </p>
                       )}
-                      {item.deliveryError && (
+                      {item.checkId && (
+                        <button type="button" data-testid={`activity-check-${item.checkId}`}
+                          onClick={() => setInspecting(item.checkId)}
+                          className="focus-ring min-h-7 rounded-sm text-xs font-medium text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-[44px]">
+                          {t('recovery.receiptTitle')}
+                        </button>
+                      )}
+                      {item.deliveryError && !item.checkId && (
                         <p className="mt-1 text-[0.6875rem] text-rose-600 dark:text-rose-400">
                           {item.deliveryError}
                         </p>
@@ -2462,6 +2481,26 @@ export function TaskDetailDrawer({
                   );
                 })}
               </ol>
+            )}
+            {history.more && (
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs">
+                {history.failed && <span role="alert">{t('recovery.earlierFailed')}</span>}
+                <button type="button" data-testid="drawer-earlier-handoffs" aria-disabled={history.loading}
+                  onClick={async event => {
+                    const trigger = event.currentTarget;
+                    const first = await history.loadEarlier();
+                    if (!first) return;
+                    requestAnimationFrame(() => {
+                      if (document.activeElement !== trigger && document.activeElement !== document.body) return;
+                      const row = document.getElementById(`${tabIdPrefix}-ho-${first}`);
+                      row?.focus({ preventScroll: true });
+                      row?.scrollIntoView?.({ block: 'nearest' });
+                    });
+                  }}
+                  className="focus-ring min-h-8 rounded-md px-2 font-medium text-[var(--accent-fg)] hover:bg-[var(--bg-hover)] aria-disabled:opacity-60 pointer-coarse:min-h-[44px]">
+                  {t(history.loading ? 'panes.handoff.loadingMore' : 'recovery.earlier')}
+                </button>
+              </div>
             )}
           </div>
         )}

@@ -243,7 +243,9 @@ export async function handleWorkspaceTasksRoutes(
           // Keep detail readable even if Git state is temporarily unavailable.
         }
       }
-      const handoffs = ctx.store.listHandoffs(workspaceId, { taskId });
+      const handoffs = ctx.store.listHandoffs(workspaceId, { taskId, limit: 101 });
+      const hasEarlierHandoffs = handoffs.length > 100;
+      if (hasEarlierHandoffs) handoffs.pop();
       const recent = new Set(handoffs.map(h => h.id));
       const outstandingDeliveries = ctx.store.recoveryDeliveries(workspaceId, { taskId, includePending: true })
         .filter(h => !recent.has(h.id));
@@ -254,6 +256,7 @@ export async function handleWorkspaceTasksRoutes(
           task: detailTask,
           events: ctx.store.listTaskEvents(taskId),
           handoffs,
+          ...(hasEarlierHandoffs ? { hasEarlierHandoffs } : {}),
           ...(outstandingDeliveries.length ? { outstandingDeliveries } : {}),
           pendingMerge: ctx.store.pendingMerges(workspaceId, taskId)[0],
         },

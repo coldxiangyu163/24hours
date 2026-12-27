@@ -129,7 +129,7 @@ export type PendingPaneActions = Partial<Record<string, PaneLifecycleAction>>;
 
 /** Versioned delivery fields only. Keep the history page and its cursor intact. */
 export type ReceiptUpdates = ReadonlyMap<string, Pick<HandoffEvent,
-  'deliveryStatus' | 'deliveryVersion' | 'writePending' | 'deliveredAt' | 'deliveryError' | 'error'>>;
+  'deliveryStatus' | 'deliveryVersion' | 'deliveryCheckedAt' | 'writePending' | 'deliveredAt' | 'deliveryError' | 'error'>>;
 
 export interface WarmWorkspaceStageSnapshot {
   workspace: WorkspaceConfig;

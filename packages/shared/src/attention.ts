@@ -33,6 +33,7 @@ export function isWithdrawn(item: Pick<Delivery, 'deliveryStatus' | 'deliveryErr
 
 /** A withdrawn assignment still needs a dispatch decision. A withdrawn note is complete. */
 export function isOutstandingDelivery(item: Delivery) {
+  if (item.deliveryStatus === 'unconfirmed' && item.deliveryCheckedAt) return false;
   return (item.writePending || item.deliveryStatus !== 'delivered') &&
     (!isWithdrawn(item) || item.kind === 'assign' || item.kind === 'review_request');
 }

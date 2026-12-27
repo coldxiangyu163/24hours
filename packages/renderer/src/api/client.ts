@@ -10,6 +10,7 @@ import {
   type AuthLogoutResponse,
   type AuthSessionResponse,
   type AuthWsTicketResponse,
+  type CheckHandoffRequest,
   type CliInstallStatusResponse,
   type CollaborationPreferencesResponse,
   type AddUserFeedbackRequest,
@@ -588,6 +589,17 @@ export class DaemonApiClient {
       throw new Error('Unexpected handoff receipt');
     }
     return result;
+  }
+
+  async checkHandoff(workspaceId: string, handoffId: string, payload: CheckHandoffRequest) {
+    const response = await this.request<SendPaneMessageResponse>(API_ROUTES.handoff(workspaceId, handoffId), {
+      method: 'PATCH', body: JSON.stringify(payload), signal: AbortSignal.timeout(8_000),
+    });
+    const item = response?.handoff;
+    if (item?.workspaceId !== workspaceId || item.id !== handoffId || item.taskId !== payload.taskId ||
+        item.deliveryStatus !== 'unconfirmed' || Boolean(item.deliveryCheckedAt) !== payload.checked ||
+        item.deliveryVersion !== payload.expectedVersion + 1) throw new Error('Unexpected handoff check result');
+    return response;
   }
 
   withdrawHandoff(workspaceId: string, paneId: string, handoffId: string): Promise<SendPaneMessageResponse> {

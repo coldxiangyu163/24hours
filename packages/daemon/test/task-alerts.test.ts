@@ -796,6 +796,57 @@ it('inspects the live queue outside the recent history window, scopes withdrawal
 });
 
 
+it('checks and restores one uncertain reminder without retrying it or rewriting the delivery result', async () => {
+  const { daemon, workspace, target, dev, reviewA, task, ws, send } = await fixture('single');
+  const { store } = daemon;
+  const original = task('active');
+  const add = (status: HandoffEvent['deliveryStatus'], pane = dev) => store.createHandoff({
+    workspaceId: workspace.id, taskId: original.id, kind: 'assign', toPaneId: pane.id, toRole: pane.role,
+    deliveryStatus: status, message: 'Please inspect this', deliveryError: 'Session interrupted',
+  });
+  const receipt = add('unconfirmed');
+  const route = API_ROUTES.handoff(workspace.id, receipt.id);
+  const patch = (checked: boolean, expectedVersion = receipt.deliveryVersion!) =>
+    send(route, 'PATCH', { taskId: original.id, checked, expectedVersion });
+  const body = { taskId: original.id, checked: true, expectedVersion: receipt.deliveryVersion };
+  const attention = async () => {
+    const res = await fetch(daemon.url + API_ROUTES.WORKSPACES_ATTENTION);
+    const report = await res.json() as WorkspacesAttentionResponse;
+    return report.workspaces.find(w => w.id === workspace.id)!.items;
+  };
+  expect((await send(route, 'PATCH', { ...body, expectedVersion: -1 })).status).toBe(400);
+  expect((await send(route, 'PATCH', { ...body, checked: 'true' })).status).toBe(400);
+  expect((await send(route, 'PATCH', { ...body, deliveryStatus: 'delivered' })).status).toBe(400);
+  expect((await send(route, 'PATCH', { ...body, taskId: 'other' })).status).toBe(404);
+  expect((await send(API_ROUTES.handoff(target.id, receipt.id), 'PATCH', body)).status).toBe(404);
+  expect(await attention()).toMatchObject([{ taskId: original.id, status: 'unconfirmed' }]);
+  const result = await patch(true);
+  expect(result.status).toBe(200);
+  const { handoff } = await result.json() as { handoff: HandoffEvent };
+  expect(handoff).toMatchObject({ id: receipt.id, deliveryCheckedAt: expect.any(String), deliveryStatus: 'unconfirmed',
+    deliveryError: receipt.deliveryError, message: receipt.message, deliveryVersion: receipt.deliveryVersion! + 1 });
+  expect(handoff.deliveredAt).toBeUndefined();
+  expect(await (await patch(true)).json()).toEqual({ handoff });
+  expect((await patch(false)).status).toBe(409);
+  expect(store.recoveryDeliveries(workspace.id, { includePending: true })).toEqual([]);
+  expect(await attention()).toEqual([]);
+  expect(store.historyCounts(workspace.id).unconfirmed).toBe(1);
+  expect((await patch(false, handoff.deliveryVersion)).status).toBe(200);
+  expect(store.getHandoff(receipt.id)?.deliveryCheckedAt).toBeUndefined();
+  expect((await patch(true)).status).toBe(409);
+  expect(await attention()).toMatchObject([{ taskId: original.id, status: 'unconfirmed' }]);
+  expect(store.getTask(original.id)).toEqual(original);
+  expect(store.countHandoffs(workspace.id)).toBe(1);
+  expect(daemon.ptyManager.hasPendingAutomatedDeliveries(dev.id)).toBe(false);
+  await ws.flush();
+  expect(ws.events.filter(e => e.type === 'handoff:created' && e.handoff.id === receipt.id)).toHaveLength(2);
+  for (const state of ['queued', 'delivered', 'cancelled', 'failed', 'waiting_idle'] as const) {
+    const other = add(state, reviewA);
+    expect((await send(API_ROUTES.handoff(workspace.id, other.id), 'PATCH', body)).status).toBe(409);
+    expect(store.getHandoff(other.id)).toEqual(other);
+  }
+});
+
 it('finds outstanding receipts beyond both recent history windows without transferring private content', async () => {
   const { daemon, workspace, target, dev, reviewA, reviewB, task } = await fixture('single');
   const { store } = daemon;
@@ -834,6 +885,7 @@ it('finds outstanding receipts beyond both recent history windows without transf
   expect(JSON.stringify(snapshot.outstandingDeliveries)).not.toMatch(/private|message|deliveryError/);
   const detail = await (await fetch(daemon.url + API_ROUTES.task(workspace.id, failed.id))).json() as TaskDetailResponse;
   expect(detail.handoffs).toHaveLength(100);
+  expect(detail.hasEarlierHandoffs).toBe(true);
   expect(detail.outstandingDeliveries).toMatchObject([
     { id: pending.id, deliveryStatus: 'queued' }, { id: oldest.id, deliveryStatus: 'unconfirmed' },
   ]);

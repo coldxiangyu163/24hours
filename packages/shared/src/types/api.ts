@@ -898,6 +898,7 @@ export interface TaskDetailResponse {
   task: Task;
   events: TaskEvent[];
   handoffs: HandoffEvent[];
+  hasEarlierHandoffs?: boolean;
   pendingMerge?: PendingMerge;
   /** Outstanding receipts may predate the task's activity window. */
   outstandingDeliveries?: WorkspaceRecoveryResponse['deliveries'];
@@ -1094,9 +1095,15 @@ export interface PendingMerge {
   applied: boolean;
 }
 
+export interface CheckHandoffRequest {
+  taskId: string;
+  expectedVersion: number;
+  checked: boolean;
+}
+
 export interface WorkspaceRecoveryResponse {
   merges: PendingMerge[];
-  deliveries: Pick<HandoffEvent, 'id' | 'taskId' | 'toPaneId' | 'kind' | 'deliveryStatus' | 'deliveryVersion' | 'writePending' | 'createdAt' | 'deliveryError'>[];
+  deliveries: Pick<HandoffEvent, 'id' | 'taskId' | 'toPaneId' | 'kind' | 'deliveryStatus' | 'deliveryVersion' | 'deliveryCheckedAt' | 'writePending' | 'createdAt' | 'deliveryError'>[];
   quality?: {
     failed: number;
     unconfirmed: number;

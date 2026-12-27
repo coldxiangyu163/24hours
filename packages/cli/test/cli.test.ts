@@ -4753,7 +4753,7 @@ it('reports daemon attention, live pane queues and single receipts using only re
   const receipt = {
     id: 'hof_123', workspaceId: 'ws-1', taskId: 'task-1', toPaneId: 'pane-dev-1', toRole: 'dev',
     kind: 'assign', createdAt: '2026-12-27T00:00:00Z', deliveryStatus: 'delivered', writePending: true,
-    deliveryVersion: 2, message: 'private message', attachments: [{ path: '/private' }], deliveryError: null as string | null,
+    deliveryVersion: 2, deliveryCheckedAt: undefined as string | undefined, message: 'private message', attachments: [{ path: '/private' }], deliveryError: null as string | null,
   };
   const run = async (...argv: string[]) => {
     const output: string[] = [];
@@ -4793,6 +4793,13 @@ it('reports daemon attention, live pane queues and single receipts using only re
   receipt.deliveryStatus = 'cancelled';
   receipt.deliveryError = HANDOFF_WITHDRAWN_REASON;
   expect(JSON.parse((await run('receipt', receipt.id, '--json')).text)).toMatchObject({ state: 'withdrawn' });
+  receipt.deliveryStatus = 'unconfirmed';
+  receipt.deliveryCheckedAt = '2026-12-27T00:01:00Z';
+  receipt.deliveryError = 'Interrupted';
+  expect(JSON.parse((await run('receipt', receipt.id, '--json')).text)).toMatchObject({
+    state: 'unconfirmed', deliveryCheckedAt: receipt.deliveryCheckedAt, deliveryError: 'Interrupted',
+  });
+  expect((await run('receipt', receipt.id)).text).toContain('delivery=unconfirmed | checkedAt=' + receipt.deliveryCheckedAt);
   expect((await run('receipt')).code).toBe(2);
   expect((await run('panes', 'queue')).code).toBe(2);
   expect(calls.every(call => call.startsWith('GET '))).toBe(true);

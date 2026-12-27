@@ -1214,6 +1214,47 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(activity.textContent?.match(/Inspect branch/g)).toHaveLength(1);
   });
 
+  it('checks only the inspected receipt, verifies a lost reply and undoes it from earlier activity', async () => {
+    const old = { id: 'old', workspaceId: source.id, taskId: inboxTask.id, toPaneId: 'dev', toRole: 'dev',
+      kind: 'assign', createdAt: timestamp, deliveryStatus: 'unconfirmed', deliveryVersion: 1,
+      escalatedToAdvisor: false, respectDraftShield: true, message: 'Inspect this saved request' } as const;
+    const recent = { ...old, id: 'recent', createdAt: '2026-12-05T08:00:00Z', deliveryStatus: 'delivered' as const,
+      toPaneId: 'other', message: 'Recent assignment' };
+    const checked = { ...old, deliveryVersion: 2, deliveryCheckedAt: '2026-12-06T08:00:00Z' };
+    const restored = { ...old, deliveryVersion: 3 };
+    await act(() => useAppStore.setState({ handoffs: [recent], handoffsTotal: 170, outstandingDeliveries: [old] }));
+    vi.mocked(apiClient.getTaskDetail).mockResolvedValueOnce({
+      task: inboxTask, events: [], handoffs: [recent], hasEarlierHandoffs: true, outstandingDeliveries: [old],
+    });
+    const get = vi.spyOn(apiClient, 'getHandoff').mockResolvedValueOnce({ handoff: old }).mockResolvedValue({ handoff: checked });
+    const patch = vi.spyOn(apiClient, 'checkHandoff').mockRejectedValueOnce(new Error('Reply lost')).mockResolvedValue({ handoff: restored });
+    const page = vi.spyOn(apiClient, 'listHandoffs').mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValue({ handoffs: [checked], hasMore: false });
+    const send = vi.spyOn(apiClient, 'sendPaneMessage');
+    await click(card(inboxTask));
+    await click('recovery-check-old');
+    expect(byId('handoff-receipt').textContent).toContain(old.message);
+    await click('receipt-check');
+    expect(patch).toHaveBeenCalledExactlyOnceWith(source.id, 'old', { taskId: inboxTask.id, expectedVersion: 1, checked: true });
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(byId('receipt-check').textContent).toBe('Undo check');
+    expect(query('recovery-check-old')).toBeNull();
+    await click('receipt-close');
+    await click('drawer-tab-activity');
+    await click('drawer-earlier-handoffs');
+    expect(byId('drawer-panel-activity').textContent).toContain('Could not load earlier handoffs');
+    await click('drawer-earlier-handoffs');
+    expect(page).toHaveBeenCalledWith(source.id, { taskId: inboxTask.id, beforeId: 'recent', limit: 50 });
+    expect(byId('drawer-panel-activity').textContent).toContain('Unconfirmed · Checked');
+    expect(query('drawer-earlier-handoffs')).toBeNull();
+    await click('activity-check-old');
+    await click('receipt-check');
+    expect(patch).toHaveBeenLastCalledWith(source.id, 'old', { taskId: inboxTask.id, expectedVersion: 2, checked: false });
+    expect(query('recovery-check-old')).not.toBeNull();
+    expect(useAppStore.getState().handoffsTotal).toBe(170);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('updates an open activity without inserting an old receipt into the workspace history page', async () => {
     const old = { id: 'old', workspaceId: source.id, taskId: inboxTask.id, toPaneId: 'dev', toRole: 'dev',
       kind: 'human_note', createdAt: timestamp, deliveryStatus: 'queued', deliveryVersion: 1,
