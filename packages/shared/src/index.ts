@@ -9,6 +9,7 @@ export * from './teamDraftApply.js';
 export * from './verifyCommands.js';
 export * from './shortcuts.js';
 export * from './mergeCommitMessage.js';
+export * from './mergeReceipt.js';
 export * from './validation.js';
 export * from './externalPr.js';
 export * from './taskDecision.js';

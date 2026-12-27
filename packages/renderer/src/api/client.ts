@@ -4,6 +4,8 @@ import {
   isPatrolDryRunResponse,
   feedbackIdForRequest,
   getTaskUserFeedback,
+  localMergeReceipt,
+  normalizeFullGitSha,
   type UserFeedbackEntry,
   type AdapterId,
   type AlertResponse,
@@ -879,15 +881,44 @@ export class DaemonApiClient {
     return 'diff' in res && res.diff ? res.diff : (res as TaskDiffResponse);
   }
 
-  mergeTask(
+  async mergeTask(
     workspaceId: string,
     taskId: string,
     payload: MergeTaskRequest,
   ): Promise<MergeTaskResponse> {
-    return this.request<MergeTaskResponse>(API_ROUTES.taskMerge(workspaceId, taskId), {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const { baseUrl, authToken } = this;
+    try {
+      const response = await this.request<MergeTaskResponse>(API_ROUTES.taskMerge(workspaceId, taskId), {
+        method: 'POST', body: JSON.stringify(payload),
+      });
+      if (response?.result?.taskId !== taskId || response.task?.id !== taskId || response.task.workspaceId !== workspaceId) {
+        throw new Error('Unexpected merge result');
+      }
+      return response;
+    } catch (error) {
+      if (baseUrl !== this.baseUrl || authToken !== this.authToken ||
+          (error instanceof ApiClientError && error.status < 500 && error.status !== 408)) throw error;
+      // A dropped reply does not authorize another merge. The recorded
+      // source, target, strategy and result must all match this operation.
+      const detail = await this.request<TaskDetailResponse>(API_ROUTES.task(workspaceId, taskId), {
+        cache: 'no-store', signal: AbortSignal.timeout(8_000),
+      }).catch(() => null);
+      if (baseUrl !== this.baseUrl || authToken !== this.authToken) throw error;
+      if (detail?.task?.id === taskId && detail.task.workspaceId === workspaceId) {
+        const receipt = detail.mergeReceipt ??
+          localMergeReceipt(detail.task, detail.events?.find(event => event.type === 'merged'));
+        if (receipt?.ok && receipt.taskId === taskId && receipt.pushed === false &&
+            detail.task.status === 'done' && normalizeFullGitSha(receipt.mergedSha) &&
+            receipt.mergedSha === detail.task.mergedSha && receipt.headSha === payload.expectedHeadSha &&
+            receipt.strategy === (payload.strategy ?? 'merge') &&
+            (!payload.expectedTargetBranch || receipt.targetBranch === payload.expectedTargetBranch) &&
+            (!payload.expectedTargetSha || receipt.targetBefore === payload.expectedTargetSha ||
+              receipt.mergedSha === payload.expectedTargetSha)) {
+          return { task: detail.task, result: receipt, recovered: true };
+        }
+      }
+      throw new ApiClientError(0, 'MERGE_RESULT_UNKNOWN', 'The local merge result could not be confirmed.');
+    }
   }
 
   getTaskPrPreview(

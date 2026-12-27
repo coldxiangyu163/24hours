@@ -38,6 +38,7 @@ import {
   type MergeAuthority,
   type MergeCommitMessageHintReason,
   type MergePreview,
+  type LocalMergeReceipt,
   type MergeStrategy,
   type PrPreview,
   type Task,
@@ -53,6 +54,8 @@ import {
   type TranslationParams,
 } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { isDisplayedWorkspace, mergeTaskUpdate, syncState } from '../../store/syncRuntime';
+import { CompletedMerge } from './CompletedMerge';
 import { feedbackState } from '../../utils/taskFeedback';
 import { shortSha } from '../../utils/format';
 import { useCopyFeedback } from '../common/CopyButton';
@@ -128,6 +131,7 @@ const SHA_STATUS_STYLES: Record<
 interface MergeGateCardProps {
   workspaceId: string;
   task: Task;
+  mergeReceipt?: LocalMergeReceipt;
   onMerged?: (updatedTask: Task) => void;
   onPrExported?: (updatedTask: Task) => void;
   onExternalPrUpdated?: (updatedTask: Task) => void;
@@ -394,6 +398,7 @@ export function MergeGateCard(props: MergeGateCardProps) {
 function LocalMergeGateCard({
   workspaceId,
   task,
+  mergeReceipt,
   onMerged,
   onPrExported,
   onPreviewSummary,
@@ -473,11 +478,15 @@ function LocalMergeGateCard({
     setVerifiedTaskOverride(null);
   }, [task.id, task.verifiedSha, task.reviewedSha, task.updatedAt]);
 
+  // Never let a late Verify result revive a preview for a merged task,
+  // whose worktree and source branch may already have been removed.
   const effectiveTask =
-    verifiedTaskOverride && verifiedTaskOverride.id === task.id ? verifiedTaskOverride : task;
+    !task.mergedSha && task.status !== 'done' && verifiedTaskOverride && verifiedTaskOverride.id === task.id &&
+    verifiedTaskOverride.workspaceId === workspaceId && verifiedTaskOverride.updatedAt >= task.updatedAt
+      ? verifiedTaskOverride : task;
   // Never pair a previous task's cached preview with the newly selected task's SHAs.
   const preview =
-    rawPreview &&
+    !effectiveTask.mergedSha && rawPreview &&
     rawPreview.taskId === effectiveTask.id &&
     rawPreview.workspaceId === workspaceId
       ? rawPreview
@@ -645,6 +654,7 @@ function LocalMergeGateCard({
     task.reviewedSha,
     task.lastVerifyResult?.id,
     task.lastReviewVerdict?.createdAt,
+    task.lastReviewVerdict?.revisionId,
     getTaskReviewDecision(task)?.recordedAt,
     task.status,
     task.branchName,
@@ -850,6 +860,7 @@ function LocalMergeGateCard({
   const handleConfirmMerge = async () => {
     if (!preview || !confirmOpen || !approvalEnabled || commitMessageError) return;
     const seq = previewSeqRef.current;
+    const target = syncState.workspaceTargetSeq;
     const resolvedCommitMessage =
       strategy === 'ff-only' || Boolean(preview.pendingFinalizationStrategy)
         ? undefined
@@ -868,9 +879,10 @@ function LocalMergeGateCard({
         allowUnverified: preview.verificationOptional ? undefined : allowUnverified,
         confirmHumanApproval: true,
       });
+      if (syncState.workspaceTargetSeq !== target || currentTaskIdRef.current !== task.id) return;
       if (res.result.ok) {
         pushToast({
-          title: t('board.merge.toast.mergedTitle'),
+          title: t(res.recovered ? 'board.merge.receipt.recovered' : 'board.merge.toast.mergedTitle'),
           description: `${preview.sourceBranch} → ${res.result.targetBranch} @ ${shortSha(res.result.mergedSha || res.result.headSha)}`,
           tone: 'success',
         });
@@ -886,10 +898,13 @@ function LocalMergeGateCard({
         if (mountedRef.current && seq === previewSeqRef.current) await loadPreview();
       }
     } catch (err) {
+      if (syncState.workspaceTargetSeq !== target || currentTaskIdRef.current !== task.id) return;
       if (mountedRef.current && seq === previewSeqRef.current &&
           err instanceof ApiClientError && (err.code === 'SHA_MISMATCH' || err.code === 'TARGET_CHANGED')) {
         setRevisionChanged(true);
         onDiffViewed?.(undefined);
+      } else if (err instanceof ApiClientError && err.code === 'MERGE_RESULT_UNKNOWN') {
+        pushToast({ title: t('board.merge.receipt.unknown'), tone: 'warning' });
       } else {
         pushToast({
           title: t('board.merge.toast.rejectedTitle'),
@@ -909,12 +924,14 @@ function LocalMergeGateCard({
     setConfirmOpen(false);
     setVerifying(true);
     try {
+      const target = syncState.workspaceTargetSeq;
+      const seq = previewSeqRef.current;
       const res = await apiClient.verifyTask(workspaceId, targetTaskId);
-      if (!mountedRef.current) return;
-      useAppStore.setState((s) => ({
-        tasks: s.tasks.map((item) => (item.id === res.task.id ? res.task : item)),
-      }));
-      if (currentTaskIdRef.current !== targetTaskId) return;
+      if (!mountedRef.current || target !== syncState.workspaceTargetSeq || res.task.id !== targetTaskId ||
+          res.task.workspaceId !== workspaceId || currentTaskIdRef.current !== targetTaskId) return;
+      const live = useAppStore.getState().tasks.find(item => item.workspaceId === workspaceId && item.id === targetTaskId);
+      if (live?.mergedSha || (live && live.updatedAt > res.task.updatedAt)) return;
+      useAppStore.setState(s => isDisplayedWorkspace(s, workspaceId) ? { tasks: mergeTaskUpdate(s.tasks, res.task) } : s);
       setVerifiedTaskOverride(res.task);
       const verifyNotConfigured = res.result.steps.length === 0 && !res.result.passed;
       pushToast({
@@ -933,7 +950,7 @@ function LocalMergeGateCard({
             }),
         tone: verifyNotConfigured ? 'warning' : res.result.passed ? 'success' : 'error',
       });
-      await loadPreview();
+      if (seq === previewSeqRef.current) await loadPreview();
     } catch (err) {
       if (!mountedRef.current || currentTaskIdRef.current !== targetTaskId) return;
       pushToast({
@@ -1246,7 +1263,11 @@ function LocalMergeGateCard({
       preview.filesChanged.every((f) => Boolean(expandedFiles[f.path]))
     : false;
 
-  const trustHeadSha = preview?.headSha || (isAlreadyMerged ? effectiveTask.mergedSha : undefined) || '';
+  if (isAlreadyMerged && mergeReceipt && mergeReceipt.taskId === task.id && mergeReceipt.mergedSha === task.mergedSha) {
+    return <CompletedMerge task={task} receipt={mergeReceipt} onOpenFeedback={onOpenFeedback} />;
+  }
+
+  const trustHeadSha = preview?.headSha ?? '';
   const verifyStatus = resolveShaBindingStatus({
     headSha: trustHeadSha,
     boundSha: preview?.verificationOptional && !adaptivePreview && !preview.shaMatchesVerification
@@ -1401,6 +1422,7 @@ function LocalMergeGateCard({
         )}
 
         {/* Keep the verdicts visible. Exact commit bindings are one disclosure away. */}
+        {!isAlreadyMerged && <>
         <div className="flex flex-wrap items-start justify-between gap-1.5">
           <button
             type="button"
@@ -1515,11 +1537,10 @@ function LocalMergeGateCard({
                         : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
                     }`}
                   >
-                    <CheckCircle2 className="h-3 w-3" />
-                    <span>
-                      {preview.shaMatchesReview
-                        ? t('board.merge.pill.reviewed')
-                        : t('board.merge.pill.reviewNotShaBound')}
+                    {preview.shaMatchesReview ? <CheckCircle2 className="h-3 w-3" /> : <Info className="h-3 w-3" />}
+                    <span data-testid="merge-review-status">
+                      {t(preview.shaMatchesReview ? 'board.merge.pill.reviewed'
+                        : reviewStatus === 'stale' ? 'board.merge.pill.reviewNotShaBound' : 'board.merge.pill.reviewPending')}
                     </span>
                   </span>
                 )}
@@ -1635,6 +1656,7 @@ function LocalMergeGateCard({
             </div>
           </div>
         </div>
+        </>}
       </div>
 
       {/* Independent Scrollable Content Area (per-file sticky headers stay strictly below the fixed header) */}

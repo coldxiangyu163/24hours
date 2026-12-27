@@ -533,6 +533,30 @@ describe('workspace snapshot request ordering', () => {
     expect(fetch).toHaveBeenCalledTimes(11);
   });
 
+  it('confirms a lost merge using the recorded candidate, target and result without repeating approval', async () => {
+    const client = new DaemonApiClient('http://first.invalid');
+    const task = { ...snapshot('A').tasks[0]!, status: 'done', mergedSha: 'b'.repeat(40) };
+    const payload = { expectedHeadSha: 'a'.repeat(40), expectedTargetBranch: 'main', expectedTargetSha: 'c'.repeat(40),
+      strategy: 'merge' as const, confirmHumanApproval: true as const };
+    const receipt = { ok: true, taskId: task.id, mergedSha: task.mergedSha, headSha: payload.expectedHeadSha,
+      sourceBranch: 'task/one', targetBranch: 'main', targetBefore: payload.expectedTargetSha,
+      strategy: 'merge', pushed: false, worktreeCleaned: true, mergedBy: 'human', mergedAt: task.updatedAt };
+    const lost = (record: object) => vi.mocked(fetch).mockRejectedValueOnce(new Error('Disconnected'))
+      .mockResolvedValueOnce(Response.json({ task, events: [], mergeReceipt: record }));
+    lost(receipt);
+    expect(await client.mergeTask('A', task.id, payload)).toMatchObject({ task, result: receipt, recovered: true });
+    for (const changed of [{ taskId: 'other' }, { targetBefore: 'e'.repeat(40) }, { targetBranch: 'other' },
+      { strategy: 'ff-only' }, { headSha: task.mergedSha }, { mergedSha: payload.expectedHeadSha }, { pushed: true }]) {
+      lost({ ...receipt, ...changed });
+      await expect(client.mergeTask('A', task.id, payload)).rejects.toMatchObject({ code: 'MERGE_RESULT_UNKNOWN' });
+    }
+    expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.method ?? 'GET'))
+      .toEqual(Array(8).fill(['POST', 'GET']).flat());
+    vi.mocked(fetch).mockClear().mockResolvedValueOnce(Response.json({ error: { code: 'TARGET_CHANGED' } }, { status: 409 }));
+    await expect(client.mergeTask('A', task.id, payload)).rejects.toMatchObject({ code: 'TARGET_CHANGED' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('looks up a lost task response once without repeating the POST or duplicating a live card', async () => {
     const a = snapshot('A');
     const existing = a.tasks[0]!;

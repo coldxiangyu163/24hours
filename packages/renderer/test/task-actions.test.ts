@@ -1570,14 +1570,14 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     const updatedTask: Task = {
       ...task,
       verifiedSha: headSha,
-      updatedAt: '2026-01-01T00:05:00.000Z',
+      updatedAt: '2026-11-27T00:05:00.000Z',
     };
     const verifyTask = vi.spyOn(apiClient, 'verifyTask').mockResolvedValue({
       task: updatedTask,
       result: {
         passed: true,
         headSha,
-        ranAt: '2026-01-01T00:05:00.000Z',
+        ranAt: '2026-11-27T00:05:00.000Z',
         totalDurationMs: 120,
         steps: [{ name: 'typecheck', command: 'pnpm typecheck', exitCode: 0, passed: true, durationMs: 120, outputTail: 'ok' }],
       },
@@ -1596,6 +1596,7 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(byId('merge-trust-verify').getAttribute('data-status')).toBe('stale');
     expect(byId('merge-trust-verify').textContent).toContain(oldSha.slice(0, 7));
     expect(byId('merge-trust-review').getAttribute('data-status')).toBe('missing');
+    expect(byId('merge-review-status').textContent).toBe(translate('en', 'board.merge.pill.reviewPending'));
 
     // Click inline Run Verify right inside MergeGateCard -> updates store + refreshes preview
     await act(async () => {
@@ -1618,6 +1619,20 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(scrollBody.contains(byId('diff-file-toggle-0'))).toBe(true);
     expect(header.contains(byId('merge-sha-trust-strip'))).toBe(true);
     expect(header.contains(byId('merge-run-verify-btn'))).toBe(true);
+
+    // A second verification returns after the merge finished in another
+    // window. Never resurrect the review state or preview the deleted branch.
+    const late = Promise.withResolvers<Awaited<ReturnType<typeof apiClient.verifyTask>>>();
+    verifyTask.mockReturnValueOnce(late.promise);
+    await click('merge-run-verify-btn');
+    const count = getPreview.mock.calls.length;
+    const done: Task = { ...updatedTask, status: 'done', mergedSha: '4'.repeat(40), updatedAt: '2026-11-27T00:06:00.000Z' };
+    await act(() => { useAppStore.setState({ tasks: [done] }); });
+    await act(async () => late.resolve({ task: updatedTask, result: (await verifyTask.mock.results[0]!.value).result }));
+    expect(getPreview).toHaveBeenCalledTimes(count);
+    expect(useAppStore.getState().tasks[0]?.mergedSha).toBe(done.mergedSha);
+    expect(query('merge-sha-trust-strip')).toBeNull();
+    expect(byId('merge-gate-merged-banner')).toBeTruthy();
   });
 
   it('clears stale MergeGate preview immediately when switching tasks before the next preview resolves', async () => {

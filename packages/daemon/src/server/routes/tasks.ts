@@ -3,6 +3,7 @@ import {
   PR_EXPORT_FORBIDDEN_IN_PANE_ERROR_CODE,
   PROTECTED_TASK_METADATA_KEYS,
   normalizeFullGitSha,
+  localMergeReceipt,
   getTaskExternalPr,
   getTaskWorkflowRequirements,
   isTaskStatus,
@@ -235,7 +236,7 @@ export async function handleWorkspaceTasksRoutes(
   if (parts.length === 5) {
     if (method === 'GET') {
       const detailTask = { ...task };
-      if (!externalPr) {
+      if (!externalPr && !detailTask.mergedSha) {
         try {
           const heads = await ctx.gitManager.resolveTaskDecisionHeads(workspace, detailTask);
           const headSha = normalizeFullGitSha(heads.headSha);
@@ -250,12 +251,17 @@ export async function handleWorkspaceTasksRoutes(
       const recent = new Set(handoffs.map(h => h.id));
       const outstandingDeliveries = ctx.store.recoveryDeliveries(workspaceId, { taskId, includePending: true })
         .filter(h => !recent.has(h.id));
+      const events = ctx.store.listTaskEvents(taskId);
+      const mergeReceipt = !externalPr && task.mergedSha
+        ? localMergeReceipt(task, events.find(event => event.type === 'merged') ?? ctx.store.getLatestTaskEvent(taskId, 'merged'))
+        : undefined;
       sendJson(
         res,
         200,
         {
           task: detailTask,
-          events: ctx.store.listTaskEvents(taskId),
+          events,
+          ...(mergeReceipt ? { mergeReceipt } : {}),
           handoffs,
           ...(hasEarlierHandoffs ? { hasEarlierHandoffs } : {}),
           ...(outstandingDeliveries.length ? { outstandingDeliveries } : {}),

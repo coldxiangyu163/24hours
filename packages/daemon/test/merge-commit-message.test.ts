@@ -8,6 +8,7 @@ import {
   MAX_MERGE_COMMIT_SUBJECT_LENGTH,
   type MergePreviewResponse,
   type MergeTaskResponse,
+  type TaskDetailResponse,
 } from '@24hours/shared';
 import { startDaemonServer, type DaemonServerHandle } from '../src/index.js';
 
@@ -148,6 +149,21 @@ describe('Merge Gate recommended & custom commit messages', () => {
     expect(actualCommitBody).toBe(preview.recommendedCommitMessage);
     expect(actualCommitBody).not.toContain('\n');
     expect(actualCommitBody).not.toContain(task.id);
+
+    // Merging a candidate is distinct from checking the resulting merge
+    // commit. Later events and workspace changes must not rewrite history.
+    for (let i = 0; i < 105; i++) daemon.store.addTaskEvent({
+      workspaceId: ws.id, taskId: task.id, type: 'comment', actor: 'user', summary: 'Follow-up ' + i,
+    });
+    daemon.store.updateWorkspace(ws.id, { verifyCommands: [{ id: 'new-check', name: 'New check', command: 'exit 1' }] });
+    const detail = await (await fetch(daemon.url + API_ROUTES.task(ws.id, task.id))).json() as TaskDetailResponse;
+    expect(detail.events.some(event => event.type === 'merged')).toBe(false);
+    expect(detail.mergeReceipt).toMatchObject({
+      headSha, mergedSha: merged.result.mergedSha, targetBranch: 'main', targetBefore: preview.targetSha,
+      sourceBranch: ensured.branchName, strategy: 'merge', pushed: false,
+      checks: { verification: 'not_configured', review: 'unrecorded', requirements: 0 },
+    });
+    expect(detail.mergeReceipt!.headSha).not.toBe(detail.mergeReceipt!.mergedSha);
   });
 
   it('preserves valid custom multi-line commitMessage on squash merge and leaves ff-only unaffected', async () => {
@@ -220,6 +236,8 @@ describe('Merge Gate recommended & custom commit messages', () => {
     const mergedB = (await mergeBRes.json()) as MergeTaskResponse;
     expect(mergedB.result.ok).toBe(true);
     expect(mergedB.result.mergedSha).toBe(headShaB);
+    const detail = await (await fetch(daemon.url + API_ROUTES.task(ws.id, taskB.id))).json() as TaskDetailResponse;
+    expect(detail.mergeReceipt).toMatchObject({ strategy: 'ff-only', headSha: headShaB, mergedSha: headShaB });
     expect(git(repoDir, ['log', '-1', '--format=%s'])).toBe('chore: fast-forward commit');
   });
 });

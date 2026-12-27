@@ -1,4 +1,5 @@
 import type { ExternalPrMergeStrategy, ExternalPrRemoteCompletion } from '../externalPr.js';
+import type { LocalMergeReceipt } from '../mergeReceipt.js';
 import type {
   AdapterId,
   AgentLanguage,
@@ -917,6 +918,7 @@ export interface UploadAttachmentResponse {
 
 export interface TaskDetailResponse {
   task: Task;
+  mergeReceipt?: LocalMergeReceipt;
   events: TaskEvent[];
   handoffs: HandoffEvent[];
   hasEarlierHandoffs?: boolean;
@@ -1037,6 +1039,7 @@ export type MergeTaskRequest = MergeRequest;
 export interface MergeTaskResponse {
   result: MergeResult;
   task: Task;
+  recovered?: boolean;
 }
 
 export interface PrPreviewResponse {

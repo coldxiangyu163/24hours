@@ -31,6 +31,7 @@ import {
   type InspectRepoResponse,
   type MergeGateBlocker,
   type MergePreview,
+  type MergeReceiptChecks,
   type MergeResult,
   type MergeStrategy,
   type MergeTaskRequest,
@@ -125,6 +126,7 @@ export interface MergeActorContext {
 
 interface CompletedGitMerge {
   targetBefore: string;
+  checks?: MergeReceiptChecks;
   applied: boolean;
   cleanupRequested: boolean;
   repoPath: string;
@@ -2167,6 +2169,18 @@ export class GitManager {
           (!initialAdaptiveGate.adaptive && !allowUnverified && latest.verifyCommands.length && !verifiedAt(latest, current, actualHeadSha))) {
         throw new DaemonHttpError(409, 'MERGE_POLICY_CHANGED', 'Task, merge authority or required checks changed. Refresh the preview.');
       }
+      // Capture what was true at publication. A later policy edit, a new
+      // target commit or a removed source branch cannot reconstruct it.
+      completed.checks = {
+        verification: verifiedAt(latest, current, actualHeadSha) ? 'passed'
+          : initialAdaptiveGate.verificationWaived ? 'waived'
+          : !latest.verifyCommands.length ? 'not_configured'
+          : allowUnverified ? 'skipped' : 'unrecorded',
+        review: initialAdaptiveGate.reviewWaived ? 'waived'
+          : (initialAdaptiveGate.adaptive ? initialAdaptiveGate.reviewSatisfied : current.reviewedSha === actualHeadSha)
+            ? 'approved' : 'unrecorded',
+        requirements: getTaskUserFeedback(current).filter(entry => entry.kind === 'requirement').length,
+      };
       this.assertNoMergeInProgress(gitDir);
     };
     const currentBranch = await this.getCurrentBranch(repoPath);
@@ -2466,6 +2480,7 @@ export class GitManager {
           summary: `Merged ${sourceBranch} (${headSha.slice(0, 8)}) into ${targetBranch} -> ${mergedSha.slice(0, 8)} by ${mergedBy}${mergedByPaneId ? ` (${mergedByPaneId})` : ''} (local only, not pushed)`,
           payload: {
             sourceBranch, targetBranch, headSha, mergedSha, strategy, pushed: result.pushed,
+            targetBefore: completed.targetBefore, checks: completed.checks,
             worktreeCleaned, mergedBy, ...(mergedByPaneId ? { mergedByPaneId } : {}),
           },
         });

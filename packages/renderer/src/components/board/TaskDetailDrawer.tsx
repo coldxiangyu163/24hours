@@ -42,6 +42,7 @@ import {
   preferredPaneForRole,
   shouldEscalateReview,
   type HandoffEvent,
+  type LocalMergeReceipt,
   type PaneRole,
   type ReviewVerdict,
   type Task,
@@ -465,6 +466,7 @@ function TaskEditor({
   const [inspecting, setInspecting] = useState<string>();
   const [olderReceipts, setOlderReceipts] = useState<Delivery[]>([]);
   const [pendingMerge, setPendingMerge] = useState<PendingMerge>();
+  const [mergeReceipt, setMergeReceipt] = useState<LocalMergeReceipt>();
   const [activityStatus, setActivityStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const activityRequest = useRef(0);
   const [verifying, setVerifying] = useState(false);
@@ -648,6 +650,7 @@ function TaskEditor({
       replaceHistory(detail);
       setOlderReceipts(detail.outstandingDeliveries ?? []);
       setPendingMerge(detail.pendingMerge);
+      setMergeReceipt(detail.mergeReceipt);
       setActivityStatus('ready');
     } catch {
       if (activityRequest.current === request) setActivityStatus('error');
@@ -2499,6 +2502,7 @@ function TaskEditor({
             <MergeGateCard
               workspaceId={activeWorkspace.id}
               task={task}
+              mergeReceipt={mergeReceipt}
               onPreviewSummary={setMergeSummary}
               onOpenFeedback={openFeedback}
               onOpenPolicy={() => requestLeave(() => {

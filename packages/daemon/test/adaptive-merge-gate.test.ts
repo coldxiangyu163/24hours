@@ -318,6 +318,11 @@ describe('Advisor adaptive task decisions and SHA-bound merge gate', () => {
     const merged = await merge(setup, task.id, headSha, { strategy: 'squash' });
     expect(merged.status).toBe(200);
     expect(merged.json.task.status).toBe('done');
+    const receipt = await fetch(setup.daemon.url + API_ROUTES.task(setup.ws.id, task.id));
+    expect(await receipt.json()).toMatchObject({ mergeReceipt: {
+      strategy: 'squash', headSha, mergedSha: merged.json.task.mergedSha,
+      checks: { verification: 'waived', review: 'waived', requirements: 0 },
+    } });
     expect(git(setup.repo, ['show', 'main:feature.txt'])).toBe('change');
     expect(git(setup.repo, ['log', '-1', '--format=%s', 'main'])).toContain('Direct waiver');
 
