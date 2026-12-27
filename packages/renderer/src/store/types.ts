@@ -133,6 +133,8 @@ export interface WarmWorkspaceStageSnapshot {
   tasks: Task[];
   handoffs: HandoffEvent[];
   handoffsTotal: number | null;
+  /** Complete active set, including updates that fall outside the history page. */
+  outstandingDeliveries?: WorkspaceSnapshotResponse['outstandingDeliveries'];
   patrols: PatrolConfig[];
   recentPatrolRuns: PatrolRun[];
   patrolStats24h?: PatrolStats24h;
@@ -243,6 +245,8 @@ export interface AppState {
   tasks: Task[];
   handoffs: HandoffEvent[];
   handoffsTotal: number | null;
+  /** Complete active set, including updates that fall outside the history page. */
+  outstandingDeliveries?: WorkspaceSnapshotResponse['outstandingDeliveries'];
   patrols: PatrolConfig[];
   recentPatrolRuns: PatrolRun[];
   patrolStats24h?: PatrolStats24h;

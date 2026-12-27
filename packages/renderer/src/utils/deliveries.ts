@@ -17,6 +17,7 @@ export function unresolvedDeliveries(live: readonly Delivery[], history: readonl
 }
 
 export function deliveryLabel(item: Delivery, status: PaneRuntimeState['status'] | undefined, locale: Locale) {
+  if (item.writePending) return translate(locale, 'fmt.handoffDelivery.writing');
   if (isWithdrawn(item)) return translate(locale, 'queue.withdrawn');
   return item.deliveryStatus === 'queued' && status === 'exited'
     ? translate(locale, 'board.delivery.awaitingStart')

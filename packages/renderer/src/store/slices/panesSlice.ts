@@ -309,7 +309,7 @@ export const createPanesSlice: AppSliceCreator<PanesSlice> = (set, get) => ({
       workspacePanes: state.activeWorkspace.panes,
       panes: state.panes,
       tasks: state.tasks,
-      handoffs: state.handoffs,
+      handoffs: state.outstandingDeliveries ?? state.handoffs,
       unseenCompletedPaneIds: state.unseenCompletedPaneIds,
     });
     const target = pickNextAttentionTarget({

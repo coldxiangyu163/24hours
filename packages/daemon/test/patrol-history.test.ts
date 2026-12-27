@@ -182,6 +182,29 @@ describe('patrol history', () => {
     });
   });
 
+  it('upgrades a v24 handoff history in place and removes finished writes from the pending index', () => {
+    const { db, store, workspaceId } = createHistoryFixture();
+    const task = store.createTask(workspaceId, { title: 'Delivery', status: 'active' })!;
+    const receipt = store.createHandoff({ workspaceId, taskId: task.id, kind: 'assign', toRole: 'dev',
+      toPaneId: 'pane', message: 'preserved', deliveryStatus: 'queued' });
+    store.markHandoffWriting(receipt.id, true);
+    const accepted = store.updateHandoff(receipt.id, { deliveryStatus: 'delivered', deliveredAt: isoAt(0) })!;
+    expect(accepted.writePending).toBe(true);
+    db.db.exec('DROP INDEX idx_handoffs_outstanding; DELETE FROM schema_migrations WHERE version = 25');
+    expect(runMigrations(db.db)).toBe(LATEST_SCHEMA_VERSION);
+    expect(runMigrations(db.db)).toBe(LATEST_SCHEMA_VERSION);
+    const reloaded = new DaemonStore(db);
+    expect(db.db.prepare("SELECT name FROM pragma_index_list('handoffs') WHERE partial = 1").all())
+      .toContainEqual({ name: 'idx_handoffs_outstanding' });
+    expect(reloaded.getHandoff(receipt.id)).toEqual(accepted);
+    expect(reloaded.recoveryDeliveries(workspaceId, { includePending: true })).toMatchObject([{ id: receipt.id, writePending: true }]);
+    const complete = reloaded.finishHandoffWrite(receipt.id)!;
+    expect(complete.deliveryVersion).toBe(accepted.deliveryVersion! + 1);
+    expect(complete.writePending).toBeUndefined();
+    expect(reloaded.finishHandoffWrite(receipt.id)).toBeUndefined();
+    expect(reloaded.recoveryDeliveries(workspaceId, { includePending: true })).toEqual([]);
+  });
+
   it('migrates v19 patrols with snapshot defaults and preserves seen rows when rerun', () => {
     const { db, store, workspaceId, patrolId } = createHistoryFixture();
     db.db.exec(`

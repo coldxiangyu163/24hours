@@ -56,6 +56,7 @@ export const COMMON_EN = {
   'recovery.since': 'Observed for {duration}',
   'recovery.unavailable': 'Unavailable',
   'recovery.refresh': 'Refresh',
+  'fmt.handoffDelivery.writing': 'Writing to terminal',
   'fmt.handoffDelivery.delivered': 'Delivered',
   'fmt.handoffDelivery.failed': 'Failed',
   'fmt.handoffDelivery.cancelled': 'Cancelled',

@@ -82,6 +82,7 @@ export {
   selectPaneRuntimeFromState,
   selectWorkspaceConfig,
   selectWorkspaceHandoffs,
+  selectWorkspaceDeliveries,
   selectWorkspaceHandoffsTotal,
   selectWorkspacePanes,
   selectWorkspacePendingPaneAction,

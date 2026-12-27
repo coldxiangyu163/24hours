@@ -406,6 +406,7 @@ export class DaemonApiClient {
       tasks: tasksRes.tasks,
       taskHistory: raw.taskHistory,
       handoffs: handoffsRes.handoffs,
+      outstandingDeliveries: raw.outstandingDeliveries,
       ...(typeof handoffsRes.total === 'number' ? { handoffTotal: handoffsRes.total } : {}),
       patrols: patrolsRes.patrols,
       recentPatrolRuns: patrolsRes.recentRuns,

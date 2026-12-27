@@ -338,8 +338,8 @@ export class DaemonStore {
     this.stmt("UPDATE handoffs SET delivery_status = 'writing', write_pending = ? WHERE id = ?").run(+deferred, id);
   }
 
-  finishHandoffWrite(id: string): void {
-    this.stmt('UPDATE handoffs SET write_pending = 0 WHERE id = ?').run(id);
+  finishHandoffWrite(id: string) {
+    return tasksHandoffs.finishHandoffWrite(this.ctx, id);
   }
 
   recoverInterruptedHandoffs(): void {
@@ -373,18 +373,26 @@ export class DaemonStore {
     workspaceId: string,
     opts: { taskId?: string; includePending?: boolean } = {},
   ): WorkspaceRecoveryResponse['deliveries'] {
-    const pending = opts.includePending ? ", 'queued', 'waiting_idle', 'waiting_draft_shield'" : '';
-    return this.stmt(`SELECT h.id, h.task_id AS taskId, h.to_pane_id AS toPaneId, h.kind,
-        h.delivery_status AS deliveryStatus, h.delivery_version AS deliveryVersion, h.created_at AS createdAt, h.delivery_error AS deliveryError
+    // Keep the predicate aligned with idx_handoffs_outstanding. A receipt
+    // waiting for its last chunk is live even after the first write succeeded.
+    const pending = opts.includePending
+      ? `h.delivery_status IN ('queued', 'waiting_idle', 'waiting_draft_shield')
+          OR (h.delivery_status = 'delivered' AND h.write_pending = 1) OR` : '';
+    const rows = this.stmt(`SELECT h.id, h.task_id AS taskId, h.to_pane_id AS toPaneId, h.kind,
+        h.delivery_status AS deliveryStatus, h.delivery_version AS deliveryVersion, h.created_at AS createdAt,
+        h.delivery_error AS deliveryError, h.write_pending AS writePending
       FROM handoffs h JOIN tasks t ON t.id = h.task_id AND t.workspace_id = h.workspace_id
       WHERE h.workspace_id = ? AND t.archived = 0 AND t.status <> 'done'
         ${opts.taskId ? 'AND h.task_id = ?' : ''}
-        AND h.delivery_status IN ('failed', 'unconfirmed', 'cancelled'${pending})
-        AND (h.delivery_status IN ('queued', 'waiting_idle', 'waiting_draft_shield')
-          OR NOT EXISTS (SELECT 1 FROM handoffs n WHERE n.task_id = h.task_id AND n.to_pane_id = h.to_pane_id
-            AND n.kind = h.kind AND (n.created_at, n.rowid) > (h.created_at, h.rowid)))
+        AND (h.delivery_status <> 'delivered' OR h.write_pending = 1)
+        AND (${pending} (h.delivery_status IN ('failed', 'unconfirmed', 'cancelled')
+          AND NOT EXISTS (SELECT 1 FROM handoffs n WHERE n.task_id = h.task_id AND n.to_pane_id = h.to_pane_id
+            AND n.kind = h.kind AND (n.created_at, n.rowid) > (h.created_at, h.rowid))))
       ORDER BY h.created_at DESC, h.rowid DESC`)
-      .all(workspaceId, ...(opts.taskId ? [opts.taskId] : [])) as WorkspaceRecoveryResponse['deliveries'];
+      .all(workspaceId, ...(opts.taskId ? [opts.taskId] : []));
+    return rows.map(({ writePending, ...row }) => ({
+      ...row, ...(writePending && row.deliveryStatus === 'delivered' ? { writePending: true } : {}),
+    })) as WorkspaceRecoveryResponse['deliveries'];
   }
 
   historyCounts(workspaceId: string) {
@@ -394,7 +402,7 @@ export class DaemonStore {
       .get(workspaceId, workspaceId)!;
     const repeats = this.stmt(`SELECT coalesce(sum(n - 1), 0) AS n FROM (
       SELECT count(*) AS n FROM patrol_runs p JOIN handoffs h ON h.id = p.triggered_handoff_id
-      WHERE p.workspace_id = ? AND h.delivery_status = 'delivered' AND coalesce(p.output_hash, '') <> ''
+      WHERE p.workspace_id = ? AND h.delivery_status = 'delivered' AND h.write_pending = 0 AND coalesce(p.output_hash, '') <> ''
       GROUP BY p.patrol_id, p.output_hash, h.to_pane_id)`).get(workspaceId)!;
     return { handoffs: Number(row.handoffs), events: Number(row.events), failed: Number(row.failed),
       unconfirmed: Number(row.unconfirmed), repeatedWakes: Number(repeats.n) };

@@ -1,8 +1,18 @@
 import { isExternalPrTask, isLocalTaskReadyForMerge } from './externalPr.js';
 import type { PaneRuntimeState, Task } from './types/domain.js';
-import type { WorkspaceRecoveryResponse } from './types/api.js';
+import type { WorkspaceAttentionItem, WorkspaceRecoveryResponse } from './types/api.js';
 import { getUnresolvedUserRequirementFeedback, type UserFeedbackEntry } from './userFeedback.js';
 import { shouldEscalateReview } from './validation.js';
+
+const attentionPriority = {
+  blocked: 0, waiting_input: 1, merge_recovery: 2, requirement: 3, delivery: 4, merge_ready: 5, escalated: 6,
+} satisfies Record<WorkspaceAttentionItem['kind'], number>;
+
+export function compareWorkspaceAttention(a: WorkspaceAttentionItem, b: WorkspaceAttentionItem) {
+  const waitingForStart = (item: WorkspaceAttentionItem) => Number(item.kind === 'delivery' && item.status === 'queued');
+  return attentionPriority[a.kind] - attentionPriority[b.kind] || waitingForStart(a) - waitingForStart(b) ||
+    ('updatedAt' in b ? b.updatedAt : '').localeCompare('updatedAt' in a ? a.updatedAt : '');
+}
 
 /** Only local, open tasks have a local merge decision to make. */
 export function pendingRequirements(task: Task): UserFeedbackEntry[] {
@@ -23,7 +33,7 @@ export function isWithdrawn(item: Pick<Delivery, 'deliveryStatus' | 'deliveryErr
 
 /** A withdrawn assignment still needs a dispatch decision. A withdrawn note is complete. */
 export function isOutstandingDelivery(item: Delivery) {
-  return item.deliveryStatus !== 'delivered' &&
+  return (item.writePending || item.deliveryStatus !== 'delivered') &&
     (!isWithdrawn(item) || item.kind === 'assign' || item.kind === 'review_request');
 }
 
@@ -49,8 +59,19 @@ export function latestDeliveries(live: readonly Delivery[], history: readonly De
   return [...byId.values()].filter(item => visible.has(item) || isPendingDelivery(item));
 }
 
+/** Keep actionable metadata independent of the paginated message bodies.
+ * Include the known withdrawal marker but never copy arbitrary error text. */
+export function outstandingReceipts(recent: readonly Delivery[], older: readonly Delivery[] = []): Delivery[] {
+  return latestDeliveries(recent, older).filter(isOutstandingDelivery).map(item => ({
+    id: item.id, taskId: item.taskId, kind: item.kind, toPaneId: item.toPaneId,
+    createdAt: item.createdAt, deliveryStatus: item.deliveryStatus, deliveryVersion: item.deliveryVersion,
+    ...(item.writePending ? { writePending: true } : {}),
+    ...(isWithdrawn(item) ? { deliveryError: HANDOFF_WITHDRAWN_REASON } : {}),
+  }));
+}
+
 export function isPendingDelivery(item: Delivery) {
-  return item.deliveryStatus === 'queued' || item.deliveryStatus === 'waiting_idle' ||
+  return item.writePending === true || item.deliveryStatus === 'queued' || item.deliveryStatus === 'waiting_idle' ||
     item.deliveryStatus === 'waiting_draft_shield';
 }
 

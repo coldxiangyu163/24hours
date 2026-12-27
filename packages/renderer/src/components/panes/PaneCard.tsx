@@ -191,7 +191,7 @@ export function PaneCard({
   );
   const queuedCount = useAppStore(s => runtime?.pendingHandoffCount ??
     selectWorkspaceHandoffs(s, resolvedWorkspaceId).reduce((count, handoff) =>
-      count + Number(handoff.toPaneId === config.id && isPendingDelivery(handoff)), 0));
+      count + Number(handoff.toPaneId === config.id && !handoff.writePending && isPendingDelivery(handoff)), 0));
   const openQueue = () => useAppStore.getState().setPaneQueueTarget({ workspaceId: resolvedWorkspaceId, paneId: config.id });
   const deferredByDraftShield = useAppStore((s) =>
     selectWorkspaceHandoffs(s, resolvedWorkspaceId).some(

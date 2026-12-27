@@ -52,7 +52,7 @@ function LiveAttention({ workspace, onClose, disabled }: {
   const displayedId = useAppStore(s => s.activeWorkspace?.id);
   const tasks = useAppStore(s => s.tasks);
   const panes = useAppStore(s => s.panes);
-  const handoffs = useAppStore(s => s.handoffs);
+  const handoffs = useAppStore(s => s.outstandingDeliveries ?? s.handoffs);
   const unseenCompletedPaneIds = useAppStore(s => s.unseenCompletedPaneIds);
   const [all, setAll] = useState(false);
   const queue = useMemo(() => buildAttentionQueue({

@@ -8,6 +8,7 @@ import {
   TeamDraftApplyError,
   buildTeamDraftCreatePayload,
   buildTeamDraftUpdatePlan,
+  outstandingReceipts,
   validateApplyTeamDraftRequest,
   validateCreatePaneRequest,
   validateCreateWorkspaceRequest,
@@ -688,6 +689,13 @@ export async function handleWorkspaceScopedRoutes(
         alerts: ctx.store.listAlerts(workspaceId, { limit: 100 }),
         unackedAlertCount: ctx.store.countUnacknowledgedAlerts(workspaceId),
       };
+      if (activeOnly) {
+        const recent = new Set(snapshot.handoffs.map(item => item.id));
+        snapshot.outstandingDeliveries = snapshot.handoffTotal! > recent.size
+          ? outstandingReceipts(ctx.store.recoveryDeliveries(workspaceId, { includePending: true }))
+              .filter(item => !recent.has(item.id))
+          : [];
+      }
       // Missing/offline repositories must not block loading the board.
       await ctx.gitManager.populateTaskHeads(workspace.repoPath, snapshot.tasks).catch(() => undefined);
       sendJson(res, 200, activeOnly ? { ...snapshot, patrols: undefined } : snapshot, corsHeaders);

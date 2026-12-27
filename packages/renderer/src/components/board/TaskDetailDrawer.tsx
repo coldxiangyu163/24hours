@@ -63,14 +63,13 @@ import { useAppStore } from '../../store/appStore';
 import { syncState, newerHandoff, mergeTaskUpdate } from '../../store/syncRuntime';
 import type { PendingMerge } from '@24hours/shared';
 import { RecoveryActions } from '../common/WorkspaceRecovery';
-import { dispatchPolicy, isPendingAssignment, isPendingDelivery, latestDeliveries, type Delivery } from '../../utils/deliveries';
+import { deliveryLabel, dispatchPolicy, isPendingAssignment, isPendingDelivery, latestDeliveries, type Delivery } from '../../utils/deliveries';
 import { isTaskEscalated } from '../../utils/briefing';
 import { isCandidateReady } from '../../utils/taskFeedback';
 import {
   formatDurationMs,
   formatPaneWithRole,
   formatRelativeTime,
-  getHandoffDeliveryLabel,
   getHandoffKindLabel,
   getPriorityLabel,
   getRoleLabel,
@@ -751,6 +750,7 @@ export function TaskDetailDrawer({
         positive: ev.type === 'merged' || ev.type === 'verify_passed',
         deliveryStatus: undefined as HandoffEvent['deliveryStatus'] | undefined,
         deliveryError: undefined as string | undefined,
+        receiptLabel: undefined,
       })),
       ...[...byId.values()].map((h) => ({
         id: `ho-${h.id}`,
@@ -762,7 +762,7 @@ export function TaskDetailDrawer({
         positive: h.kind === 'review_approved',
         deliveryStatus: h.deliveryStatus,
         deliveryError: isWithdrawn(h) ? undefined : h.deliveryError || h.error || undefined,
-        withdrawn: isWithdrawn(h),
+        receiptLabel: deliveryLabel(h, undefined, locale),
       })),
   ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     return { timeline, unresolved, pendingNotes };
@@ -2407,7 +2407,7 @@ export function TaskDetailDrawer({
                             <span
                               className={`rounded px-1.5 py-0.5 text-[0.625rem] font-medium ${HANDOFF_DELIVERY_META[item.deliveryStatus].className}`}
                             >
-                              {'withdrawn' in item && item.withdrawn ? t('queue.withdrawn') : getHandoffDeliveryLabel(item.deliveryStatus, locale)}
+                              {item.receiptLabel}
                             </span>
                           )}
                         </div>

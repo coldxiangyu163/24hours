@@ -661,6 +661,8 @@ export interface WorkspaceSnapshotResponse {
   taskHistory?: TaskHistoryEntry[];
   handoffs: HandoffEvent[];
   handoffTotal?: number;
+  /** Compact unresolved receipts outside the history page, for active snapshots. */
+  outstandingDeliveries?: WorkspaceRecoveryResponse['deliveries'];
   patrols: PatrolConfig[];
   recentPatrolRuns: PatrolRun[];
   patrolStats24h?: PatrolStats24h;
@@ -1090,7 +1092,7 @@ export interface PendingMerge {
 
 export interface WorkspaceRecoveryResponse {
   merges: PendingMerge[];
-  deliveries: Pick<HandoffEvent, 'id' | 'taskId' | 'toPaneId' | 'kind' | 'deliveryStatus' | 'deliveryVersion' | 'createdAt' | 'deliveryError'>[];
+  deliveries: Pick<HandoffEvent, 'id' | 'taskId' | 'toPaneId' | 'kind' | 'deliveryStatus' | 'deliveryVersion' | 'writePending' | 'createdAt' | 'deliveryError'>[];
   quality?: {
     failed: number;
     unconfirmed: number;

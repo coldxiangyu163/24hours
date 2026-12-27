@@ -769,7 +769,7 @@ export function queuedHandoffs(ctx: StoreContext, workspaceId: string, paneId: s
   const rows = ctx.stmt(`SELECT id, task_id AS taskId, from_role AS fromRole, kind,
       created_at AS createdAt, delivery_status AS deliveryStatus FROM handoffs
     WHERE workspace_id = ? AND to_pane_id = ? AND write_pending = 0
-      AND delivery_status IN ('queued', 'waiting_draft_shield', 'waiting_idle')
+      AND delivery_status <> 'delivered' AND delivery_status IN ('queued', 'waiting_draft_shield', 'waiting_idle')
     ORDER BY created_at, rowid`).all(workspaceId, paneId);
   return rows.map(row => ({
     id: String(row.id), taskId: asOptionalString(row.taskId),
@@ -788,6 +788,12 @@ export function withdrawHandoff(ctx: StoreContext, workspaceId: string, paneId: 
   return row ? mapHandoff(row) : undefined;
 }
 
+export function finishHandoffWrite(ctx: StoreContext, id: string) {
+  const row = ctx.stmt(`UPDATE handoffs SET write_pending = 0, delivery_version = delivery_version + 1
+    WHERE id = ? AND write_pending = 1 AND delivery_status = 'delivered' RETURNING *`).get(id);
+  return row ? mapHandoff(row) : undefined;
+}
+
 export function updateHandoff(
   ctx: StoreContext,
   id: string,
@@ -801,9 +807,10 @@ export function updateHandoff(
   const error = patch.deliveryError !== undefined ? patch.deliveryError : patch.error;
   const keepError = error === undefined && patch.deliveryStatus !== 'delivered';
   const row = ctx.stmt(`UPDATE handoffs SET delivery_version = delivery_version + 1, delivery_status = COALESCE(?, delivery_status),
+    write_pending = CASE WHEN ? IN ('failed', 'cancelled', 'unconfirmed') THEN 0 ELSE write_pending END,
     delivered_at = COALESCE(?, delivered_at), error = CASE WHEN ? THEN error ELSE ? END,
     delivery_error = CASE WHEN ? THEN delivery_error ELSE ? END WHERE id = ? RETURNING *`)
-    .get(patch.deliveryStatus ?? null, patch.deliveredAt ?? null, +keepError, error ?? null, +keepError, error ?? null, id) as Row | undefined;
+    .get(patch.deliveryStatus ?? null, patch.deliveryStatus ?? null, patch.deliveredAt ?? null, +keepError, error ?? null, +keepError, error ?? null, id) as Row | undefined;
   return row ? mapHandoff(row) : undefined;
 }
 

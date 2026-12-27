@@ -1,7 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type Ref } from 'react';
 import { CheckCircle2, ChevronDown, MessageSquarePlus, Send } from 'lucide-react';
 import {
-  isWithdrawn,
   getTaskUserFeedback,
   isExternalPrTask,
   type HandoffEvent,
@@ -13,10 +12,10 @@ import { apiClient, ApiClientError } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { isDisplayedWorkspace, mergeTaskUpdate, syncState } from '../../store/syncRuntime';
-import { formatExactTimestamp, formatRelativeTime, getHandoffDeliveryLabel, getPaneStatusLabel, shortSha } from '../../utils/format';
+import { formatExactTimestamp, formatRelativeTime, getPaneStatusLabel, shortSha } from '../../utils/format';
 import { CopyButton } from '../common/CopyButton';
 import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
-import { dispatchPolicy, isPendingDelivery, type Delivery } from '../../utils/deliveries';
+import { deliveryLabel, dispatchPolicy, isPendingDelivery, type Delivery } from '../../utils/deliveries';
 import { feedbackState } from '../../utils/taskFeedback';
 
 interface ResolutionDraft {
@@ -237,7 +236,7 @@ function FeedbackDelivery({ editor, pendingNotes }: { editor: Editor; pendingNot
       {blocked && <p>{t('board.feedback.busy', { name: target.name, status: getPaneStatusLabel(pane.status, locale) })}</p>}
       {latest && !pendingNotes.some(note => note.id === latest.id) && <p role="status" data-testid="feedback-delivery">
         {workspace?.panes.find(p => p.id === latest.toPaneId)?.name ?? latest.toPaneId}
-        {' · '}{isWithdrawn(latest) ? t('queue.withdrawn') : getHandoffDeliveryLabel(latest.deliveryStatus, locale)} · <FeedbackTime iso={latest.createdAt} />
+        {' · '}{deliveryLabel(latest, undefined, locale)} · <FeedbackTime iso={latest.createdAt} />
         {latest.deliveryError && <span className="block text-rose-700 dark:text-rose-300">{latest.deliveryError}</span>}
       </p>}
     </div>

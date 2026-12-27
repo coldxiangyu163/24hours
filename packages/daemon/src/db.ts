@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 24 as const;
+export const LATEST_SCHEMA_VERSION = 25 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -712,6 +712,16 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       }
       if (hasTable(db, 'panes')) {
         addColumnIfMissing(db, 'panes', 'prompt_mode', 'TEXT');
+      }
+    },
+  },
+  {
+    version: 25,
+    name: 'outstanding_handoffs',
+    up: (db) => {
+      if (hasTable(db, 'handoffs')) {
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_handoffs_outstanding
+          ON handoffs(workspace_id, created_at) WHERE delivery_status <> 'delivered' OR write_pending = 1`);
       }
     },
   },

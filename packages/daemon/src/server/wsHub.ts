@@ -407,7 +407,7 @@ export function createDaemonWsHub(options: DaemonWsHubOptions): DaemonWsHub {
       workspaceId,
       handoff,
       total: store.countHandoffs(workspaceId),
-      ...(handoff.kind === 'patrol_wake' && handoff.deliveryStatus === 'delivered'
+      ...(handoff.kind === 'patrol_wake' && handoff.deliveryStatus === 'delivered' && !handoff.writePending
         ? { patrolStats24h: store.getPatrolStats24h(workspaceId) } : {}),
       ts: new Date().toISOString(),
     });

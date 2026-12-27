@@ -38,7 +38,7 @@ export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTas
               {' · '}{pane?.name ?? h.toPaneId}{' · '}{getHandoffKindLabel(h.kind, locale)}
               <span className="ml-2 text-[0.6875rem] text-[var(--text-muted)]">{formatRelativeTime(h.createdAt, locale)}</span>
             </div>
-            {isPendingDelivery(h) && pane && (
+            {!h.writePending && isPendingDelivery(h) && pane && (
               <button type="button" className={action} id={`recovery-queue-${h.id}`} data-testid={`recovery-queue-${h.id}`}
                 onClick={() => useAppStore.getState().setPaneQueueTarget({ workspaceId, paneId: pane.id, handoffId: h.id })}>
                 {t('queue.inspect')}

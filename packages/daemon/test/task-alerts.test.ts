@@ -17,6 +17,7 @@ import {
   type HandoffKind,
   type HandoffEvent,
   type WorkspacesAttentionResponse,
+  type WorkspaceSnapshotResponse,
   type TaskDetailResponse,
   type PaneConfig,
   type RecordReviewRequest,
@@ -786,6 +787,11 @@ it('finds outstanding receipts beyond both recent history windows without transf
     expect.objectContaining({ kind: 'escalated', taskId: escalation.id }),
   ]));
   expect(report.workspaces.find(ws => ws.id === target.id)?.items).toMatchObject([{ taskId: other.id, kind: 'merge_ready' }]);
+  const snapshot = await (await fetch(daemon.url + API_ROUTES.workspace(workspace.id) + '?view=active')).json() as WorkspaceSnapshotResponse;
+  expect(snapshot.handoffs).toHaveLength(100);
+  expect(snapshot.outstandingDeliveries).toHaveLength(3);
+  expect(snapshot.outstandingDeliveries).toContainEqual(expect.objectContaining({ id: oldest.id, deliveryStatus: 'unconfirmed' }));
+  expect(JSON.stringify(snapshot.outstandingDeliveries)).not.toMatch(/private|message|deliveryError/);
   const detail = await (await fetch(daemon.url + API_ROUTES.task(workspace.id, failed.id))).json() as TaskDetailResponse;
   expect(detail.handoffs).toHaveLength(100);
   expect(detail.outstandingDeliveries).toMatchObject([

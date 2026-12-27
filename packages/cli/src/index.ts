@@ -22,6 +22,7 @@ import {
   handleHandoffCommand,
   handlePanesCommand,
   handleReadCommand,
+  handleReceiptCommand,
   handleSendCommand,
   handleStatusCommand,
 } from './commands/panes.js';
@@ -188,6 +189,8 @@ export async function runCli(
         return await handleStatusCommand(ctx);
       case 'panes':
         return await handlePanesCommand(ctx);
+      case 'receipt':
+        return await handleReceiptCommand(ctx);
       case 'read':
         return await handleReadCommand(ctx);
       case 'send':

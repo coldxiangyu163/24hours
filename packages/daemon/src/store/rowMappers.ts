@@ -431,6 +431,7 @@ export function mapHandoff(row: Row): HandoffEvent {
     escalatedToAdvisor: toBool(row.escalated_to_advisor),
     deliveryStatus: String(row.delivery_status) as HandoffDeliveryStatus,
     deliveryVersion: Number(row.delivery_version ?? 0),
+    ...(row.delivery_status === 'delivered' && toBool(row.write_pending) ? { writePending: true } : {}),
     respectDraftShield: toBool(row.respect_draft_shield),
     waitForIdle: toBool(row.wait_for_idle),
     deliveredAt: asOptionalString(row.delivered_at),

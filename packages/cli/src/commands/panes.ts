@@ -13,6 +13,7 @@ import {
   type PaneBufferReadMode,
   type PaneBufferResponse,
   type PaneRuntimeResponse,
+  type PaneQueueResponse,
   type PaneRuntimeState,
   type SendPaneMessageRequest,
   type SendPaneMessageResponse,
@@ -30,6 +31,8 @@ import {
   formatHandoffSummary,
   formatHumanReviewEscalation,
   formatPaneStatus,
+  formatPaneQueue,
+  receiptState,
   getHandoffDeliveryError,
 } from '../format.js';
 import { resolveCliAttachments, type CliCommandContext } from './context.js';
@@ -106,6 +109,23 @@ function emitHandoffResult<T extends { handoff: HandoffEvent }>(
   return 0;
 }
 
+// Reading a receipt does not retry delivery or dump the message and attachments.
+export async function handleReceiptCommand(ctx: CliCommandContext): Promise<number> {
+  const { client, globals, env, cwd, rest, printOutput } = ctx;
+  const id = rest[0]?.trim();
+  if (!id || rest.length !== 1) throw new CliUsageError('Usage: 24h receipt <handoff-id>');
+  const workspaceId = await client.resolveWorkspaceId(globals, env, cwd);
+  const { handoff } = await client.request<SendPaneMessageResponse>('GET', API_ROUTES.handoff(workspaceId, id));
+  if (handoff?.workspaceId !== workspaceId || handoff.id !== id) throw new Error('Unexpected handoff receipt.');
+  const { taskId, toPaneId, kind, deliveryStatus, deliveryVersion, createdAt } = handoff;
+  printOutput(globals.json, {
+    id, workspaceId, taskId, toPaneId, kind, createdAt, state: receiptState(handoff), deliveryStatus, deliveryVersion,
+    ...(handoff.writePending ? { writePending: true } : { deliveredAt: handoff.deliveredAt }),
+    deliveryError: getHandoffDeliveryError(handoff) ?? null,
+  }, stripAnsi(formatHandoffSummary(handoff)));
+  return 0;
+}
+
 // --- 24h status ---
 export async function handleStatusCommand(ctx: CliCommandContext): Promise<number> {
   const { client, globals, env, cwd, printOutput } = ctx;
@@ -124,6 +144,18 @@ export async function handlePanesCommand(ctx: CliCommandContext): Promise<number
   if (sub === 'list') {
     const panes = await client.listPanes(workspaceId);
     printOutput(globals.json, { workspaceId, panes }, formatPaneStatus(panes));
+    return 0;
+  }
+
+  if (sub === 'queue') {
+    const selector = rest[1];
+    if (!selector || rest.length !== 2) throw new CliUsageError('Usage: 24h panes queue <role-or-pane-id>');
+    const { paneId } = resolvePaneTarget(await client.listPanes(workspaceId), selector);
+    const data = await client.request<PaneQueueResponse>('GET', API_ROUTES.paneQueue(workspaceId, paneId));
+    if (data?.workspaceId !== workspaceId || data.paneId !== paneId || !Array.isArray(data.items)) {
+      throw new Error('Unexpected pane queue response.');
+    }
+    printOutput(globals.json, data, formatPaneQueue(data));
     return 0;
   }
 
@@ -189,7 +221,7 @@ export async function handlePanesCommand(ctx: CliCommandContext): Promise<number
   }
 
   throw new CliUsageError(
-    `Unknown panes subcommand "${sub}". Use: 24h panes [list | start <pane|all> | stop <pane|all> | restart <pane|all> | interrupt <pane>]`,
+    `Unknown panes subcommand "${sub}". Use: 24h panes [list | queue <pane> | start <pane|all> | stop <pane|all> | restart <pane|all> | interrupt <pane>]`,
   );
 }
 

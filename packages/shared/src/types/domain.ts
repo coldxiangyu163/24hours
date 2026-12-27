@@ -436,6 +436,8 @@ export interface HandoffEvent {
   escalatedToAdvisor: boolean;
   deliveryStatus: HandoffDeliveryStatus;
   deliveryVersion?: number;
+  /** Initial input accepted, with remaining chunks or the submit key still unwritten. */
+  writePending?: boolean;
   /** When true, delivery defers while human typing shield (`draftWaitMs`) is active. */
   respectDraftShield: boolean;
   waitForIdle?: boolean;

@@ -5,6 +5,8 @@ import {
   PATROL_RECENT_RUN_LIMIT,
   type AdapterId,
   type Alert,
+  outstandingReceipts,
+  isPendingDelivery,
   type HandoffEvent,
   type ListWorkspacesResponse,
   type PaneRuntimeState,
@@ -172,6 +174,13 @@ export function buildHandoffDeliveryToast(
     : translate(locale, 'toast.handoff.escalatedCapReached');
   const errDetail = handoff.deliveryError || handoff.error || undefined;
 
+  if (handoff.writePending) {
+    return {
+      title: translate(locale, 'fmt.handoffDelivery.writing'),
+      description: escalated ? escalationTitle : fallbackDescription,
+      tone: 'info',
+    };
+  }
   switch (handoff.deliveryStatus) {
     case 'delivered':
       return {
@@ -746,6 +755,7 @@ function captureDisplayedWorkspaceSnapshot(state: AppState): WarmWorkspaceStageS
     tasks: state.tasks,
     handoffs: state.handoffs,
     handoffsTotal: state.handoffsTotal,
+    outstandingDeliveries: state.outstandingDeliveries,
     patrols: configChangedInFlight ? latestWorkspace.patrols : state.patrols,
     recentPatrolRuns: state.recentPatrolRuns,
     patrolStats24h: state.patrolStats24h,
@@ -895,6 +905,12 @@ export function selectWorkspaceHandoffs(
     return state.handoffs;
   }
   return state.warmWorkspaceSnapshots[workspaceId]?.handoffs ?? EMPTY_HANDOFFS;
+}
+
+export function selectWorkspaceDeliveries(state: AppState, workspaceId?: string) {
+  const current = !workspaceId || state.activeWorkspace?.id === workspaceId
+    ? state : state.warmWorkspaceSnapshots[workspaceId];
+  return current?.outstandingDeliveries ?? selectWorkspaceHandoffs(state, workspaceId);
 }
 
 export function selectWorkspaceHandoffsTotal(
@@ -1432,8 +1448,7 @@ export function newerHandoff(current: HandoffEvent, received: HandoffEvent): Han
   if (current.deliveryVersion !== undefined && received.deliveryVersion !== undefined) {
     return current.deliveryVersion > received.deliveryVersion ? current : received;
   }
-  const pending = (h: HandoffEvent) => ['queued', 'waiting_idle', 'waiting_draft_shield'].includes(h.deliveryStatus);
-  return !pending(current) && pending(received) ? current : received;
+  return !isPendingDelivery(current) && isPendingDelivery(received) ? current : received;
 }
 
 export function retainTaskHead(previous: Task | undefined, task: Task): Task {
@@ -1458,16 +1473,19 @@ export function recordTaskChange(wid: string, id: string, task: Task | null): vo
 }
 
 export function upsertHandoffState(
-  state: Pick<AppState, 'handoffs' | 'handoffsTotal'>,
+  state: Pick<AppState, 'handoffs' | 'handoffsTotal' | 'outstandingDeliveries'>,
   handoff: HandoffEvent,
   opts: { serverTotal?: number; isKnownNew?: boolean } = {},
-): Pick<AppState, 'handoffs' | 'handoffsTotal'> {
+): Pick<AppState, 'handoffs' | 'handoffsTotal' | 'outstandingDeliveries'> {
   const serverTotal =
     typeof opts.serverTotal === 'number' && Number.isFinite(opts.serverTotal) && opts.serverTotal >= 0
       ? opts.serverTotal
       : null;
   const current = state.handoffs.find(item => item.id === handoff.id);
   const latest = current ? newerHandoff(current, handoff) : handoff;
+  // Old receipts still change live work, even when timeline paging must ignore them.
+  const receiptUpdate = state.outstandingDeliveries && latest.taskId
+    ? { outstandingDeliveries: outstandingReceipts([latest], state.outstandingDeliveries) } : {};
   const track = () => {
     for (const read of syncState.snapshots) {
       if (read.workspaceId !== handoff.workspaceId) continue;
@@ -1484,7 +1502,7 @@ export function upsertHandoffState(
         : state.handoffsTotal !== null
           ? Math.max(state.handoffsTotal, handoffs.length)
           : null;
-    return { handoffs, handoffsTotal };
+    return { handoffs, handoffsTotal, ...receiptUpdate };
   }
 
   // Delivery updates for older handoffs outside the currently loaded window must never
@@ -1507,7 +1525,8 @@ export function upsertHandoffState(
         serverTotal !== null
           ? Math.max(serverTotal, state.handoffs.length)
           : state.handoffsTotal;
-      return { handoffs: state.handoffs, handoffsTotal: nextTotal };
+      track();
+      return { handoffs: state.handoffs, handoffsTotal: nextTotal, ...receiptUpdate };
     }
   }
 
@@ -1525,7 +1544,7 @@ export function upsertHandoffState(
       : state.handoffsTotal === null
         ? null
         : Math.max(state.handoffsTotal + 1, handoffs.length);
-  return { handoffs, handoffsTotal };
+  return { handoffs, handoffsTotal, ...receiptUpdate };
 }
 
 export function latestPatrolStats(current?: PatrolStats24h, received?: PatrolStats24h) {
@@ -1582,6 +1601,7 @@ export function clearWorkspaceDisplay(state: AppState): Partial<AppState> {
     tasks: [],
     handoffs: [],
     handoffsTotal: null,
+    outstandingDeliveries: undefined,
     boardFilterPreset: null,
     patrols: [],
     recentPatrolRuns: [],
@@ -1850,6 +1870,9 @@ export function applyWorkspaceSnapshot(
     const olderLoaded = state.handoffs.filter((item) => !freshIds.has(item.id));
     return [...snap.handoffs, ...olderLoaded];
   })();
+  const outstandingDeliveries = snap.outstandingDeliveries
+    ? outstandingReceipts([...Array.from(deliveries.values()).reverse(), ...snap.handoffs], snap.outstandingDeliveries)
+    : undefined;
   const nextHandoffsTotal =
     typeof snap.handoffTotal === 'number'
       ? Math.max(snap.handoffTotal, nextHandoffs.length)
@@ -1868,6 +1891,7 @@ export function applyWorkspaceSnapshot(
     panes,
     tasks: snap.tasks,
     handoffs: nextHandoffs,
+    outstandingDeliveries,
     handoffsTotal: nextHandoffsTotal,
     patrols,
     recentPatrolRuns,
@@ -1911,6 +1935,7 @@ export function applyWorkspaceSnapshot(
     panes,
     tasks: snap.tasks,
     handoffs: nextHandoffs,
+    outstandingDeliveries,
     handoffsTotal: nextHandoffsTotal,
     patrols,
     recentPatrolRuns,

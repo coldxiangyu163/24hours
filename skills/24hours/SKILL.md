@@ -120,6 +120,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | --- | --- |
 | `24h health` | Daemon status, PID, uptime, SQLite/PTY health |
 | `24h adapters` | Detected local Agent CLIs & squad templates |
+| `24h workspaces attention` | Inspect actionable tasks and blocked or waiting panes across the connected daemon. Plain text puts blockers first. JSON groups items by workspace. The report excludes message bodies, full errors and terminal output. |
 | `24h workspaces [list]` | List workspaces with live running panes / open tasks |
 | `24h workspaces show [id-or-name]` | Show detailed workspace config (`reviewMode`, `mergeAuthority`, `panes`, `verifyCommands`) |
 | `24h workspaces create <name> <repoPath>` | Register repo (`--branch`, `--template`, `--no-worktree`, `--auto-start`) |
@@ -127,6 +128,8 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h workspaces delete <id-or-name> --yes` | Remove workspace from daemon DB (keeps Git files) |
 | `24h status` / `24h panes [list]` | Live pane status. `LAST ACTIVITY` uses the latest valid input, output or start time. When any pane has a nonblank session ID, `SESSION` shows the first 12 characters of each trimmed ID and `-` for unbound panes. |
 | `24h panes start\|stop\|restart <pane\|all>` | Start, stop, or restart one pane (by role/name/id) or `all` |
+| `24h panes queue <pane>` | Inspect waiting messages in creation order. Each entry has an ID and a short preview. The workbench can withdraw a single unwritten entry. Inspecting the queue does not launch the pane. |
+| `24h receipt <handoff-id> --json` | Read `state` for a single message without retrieving its body in the output. Exit 0 means the receipt was read. `writing` means chunks or Enter are still pending. `withdrawn` records a deliberate pre-delivery withdrawal. `delivered` describes terminal delivery only. Check pane history before retrying an `unconfirmed` delivery. |
 | `24h panes interrupt <pane>` | Send Ctrl+C (SIGINT) to a running pane |
 | `24h read <pane> [--lines 80] [--mode unwrapped\|recent\|visible\|raw] [--ansi]` | Read clean server-mirror output (default `unwrapped` joins soft wraps; `recent` keeps physical rows with history; `visible` reads the current viewport; `raw` / `--ansi` / `--raw` streams raw ANSI scrollback; falls back to `ScrollbackBuffer` when stopped) |
 | `24h send <pane> <msg...> [--task <id\|#N>] [--attach <path>] [--if-idle] [--force] [--no-submit] [--queue]` | Send text or local attachments to a pane with Draft Shield and `waiting_input`/`blocked` guard (`--force` sets `respectDraftShield: false` and `allowWhenBlocked: true`). An explicit `--task` must resolve in the target workspace before the message can be queued. |
@@ -156,6 +159,7 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 | `24h patrols run <id-or-name> [--dry-run]` | Dry run requires `capabilities.patrolDryRun` and **still executes the probe**, including command side effects. It skips recording and notifications. Other online commands reject `--dry-run`. |
 | `24h patrols enable\|disable <id-or-name>` | Toggle patrol schedule |
 | `24h patrols delete <id-or-name> --yes` | Delete a patrol |
+| Tracking a dispatch | Keep `handoff.id` from `send` or `handoff` JSON. With `handoff.writePending: true`, even `deliveryStatus: delivered` is provisional. Use `24h receipt <handoff-id>` to check again without sending a duplicate. |
 | `24h tasks show <id>` activity | Show the newest five handoffs and the last eight events, including long histories |
 | `24h alerts [list [--all]]` | Page through all unacknowledged alerts (or all with `--all`) |
 | `24h alerts ack <alertId\|all>` | Acknowledge one alert or use `all` for one workspace-wide update, including older pages |

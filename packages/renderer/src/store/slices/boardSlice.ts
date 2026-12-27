@@ -302,7 +302,7 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       tone: 'success',
       dedupKey: `task-transfer:${task.id}`,
     });
-    if (handoff && handoff.deliveryStatus !== 'delivered') {
+    if (handoff && (handoff.writePending || handoff.deliveryStatus !== 'delivered')) {
       get().pushToast(
         buildHandoffDeliveryToast(locale, handoff, task.title, { isTaskHandoff: true }),
       );
@@ -405,9 +405,11 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
                 res.handoff?.error ||
                 translate(locale, 'toast.review.paneMayBeStopped'),
             })
-          : notifyQueued
-            ? translate(locale, 'toast.review.notifyQueued', { status: queuedStatusLabel })
-            : res.verdict.summary.slice(0, 90),
+          : res.handoff?.writePending
+            ? translate(locale, 'fmt.handoffDelivery.writing')
+            : notifyQueued
+              ? translate(locale, 'toast.review.notifyQueued', { status: queuedStatusLabel })
+              : res.verdict.summary.slice(0, 90),
         tone: notifyFailed ? 'error' : res.escalated || notifyQueued ? 'warning' : 'success',
         dedupKey: res.escalated ? `escalation:${taskId}` : `review:${taskId}:${res.verdict.round}`,
       });

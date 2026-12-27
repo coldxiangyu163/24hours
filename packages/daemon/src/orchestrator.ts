@@ -413,10 +413,12 @@ export class Orchestrator {
       } : undefined,
       onWriteStart: (deferred) => this.store.markHandoffWriting(handoff.id, deferred),
       onWriteFinished: () => {
-        this.store.finishHandoffWrite(handoff.id);
-        // A deferred Enter or last chunk makes a previously pending wake count as delivered.
-        if (latest?.kind === 'patrol_wake' && latest.deliveryStatus === 'delivered') {
-          this.callbacks.onHandoffCreated?.(workspaceId, latest);
+        const finished = this.store.finishHandoffWrite(handoff.id);
+        // Publish a newer receipt after the actual last chunk or Enter, even
+        // if the original HTTP response has already returned.
+        if (finished) {
+          latest = finished;
+          this.callbacks.onHandoffCreated?.(workspaceId, finished);
         }
       },
       text: effectiveText,

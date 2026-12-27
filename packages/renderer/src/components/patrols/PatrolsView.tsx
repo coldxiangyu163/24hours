@@ -305,7 +305,7 @@ function WorkspacePatrols({
     let errorRuns = 0;
     let wakeCount = 0;
     let wakeAttempts = 0;
-    const delivered = new Set(handoffs.filter(h => h.deliveryStatus === 'delivered').map(h => h.id));
+    const delivered = new Set(handoffs.filter(h => h.deliveryStatus === 'delivered' && !h.writePending).map(h => h.id));
     for (const run of recentPatrolRuns) {
       const finished = Date.parse(run.finishedAt || run.startedAt);
       if (!(finished >= start && finished <= now)) continue;

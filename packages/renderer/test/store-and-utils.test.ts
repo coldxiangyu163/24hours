@@ -433,6 +433,44 @@ describe('workspace snapshot request ordering', () => {
     expect(useAppStore.getState().handoffs.map(h => h.id)).toEqual(['fresh', a.handoffs[0]!.id, 'older']);
   });
 
+  it('keeps action receipts outside the paginated timeline and reconciles a live completion against a late refresh', async () => {
+    const a = snapshot('A');
+    const old = { ...a.handoffs[0]!, id: 'old', taskId: a.tasks[0]!.id, deliveryStatus: 'failed' as const,
+      deliveryVersion: 1, createdAt: '2000-01-01T00:00:00.000Z', message: 'long historical text' };
+    const initial = { ...a, handoffTotal: 500, outstandingDeliveries: [old] };
+    await select('A').deliver(initial);
+    const state = useAppStore.getState();
+    expect(state.outstandingDeliveries).toMatchObject([{ id: 'old', deliveryStatus: 'failed' }]);
+    expect(state.outstandingDeliveries![0]).not.toHaveProperty('message');
+    expect(state.jumpToNextAttentionItem()).toMatchObject({ taskId: old.taskId, kind: 'delivery' });
+    const slow = refresh('A');
+    const event = { workspaceId: 'A', total: 500, type: 'handoff:created', ts: old.createdAt } as const;
+    state.handleWsEvent({ ...event, handoff: { ...old, deliveryStatus: 'delivered', deliveryVersion: 2 } });
+    expect(useAppStore.getState().outstandingDeliveries).toEqual([]);
+    await slow.deliver(initial);
+    expect(useAppStore.getState()).toMatchObject({ handoffsTotal: 500, handoffs: a.handoffs, outstandingDeliveries: [] });
+  });
+
+  it('retains multiple real pending messages as activity scrolls off the end, including warm workspaces', async () => {
+    const a = snapshot('A');
+    const queued = { ...a.handoffs[0]!, taskId: a.tasks[0]!.id, deliveryStatus: 'queued' as const, deliveryVersion: 1 };
+    await select('A').deliver({ ...a, handoffs: [queued], outstandingDeliveries: [], handoffTotal: 1 });
+    const event = { workspaceId: 'A', type: 'handoff:created', ts: queued.createdAt } as const;
+    const emit = useAppStore.getState().handleWsEvent;
+    emit({ ...event, handoff: { ...queued, id: 'also-waiting' }, total: 2 });
+    for (let i = 0; i < 130; i++) {
+      emit({ ...event, handoff: { ...a.handoffs[0]!, id: 'news-' + i }, total: i + 3 });
+    }
+    expect(useAppStore.getState().handoffs).toHaveLength(120);
+    expect(useAppStore.getState().outstandingDeliveries).toHaveLength(2);
+    await select('B').deliver(snapshot('B'));
+    emit({ ...event, handoff: { ...queued, deliveryStatus: 'delivered', deliveryVersion: 2 }, total: 132 });
+    const settled = useAppStore.getState();
+    expect(settled.warmWorkspaceSnapshots.A?.outstandingDeliveries).toMatchObject([{ id: 'also-waiting' }]);
+    expect(settled.warmWorkspaceSnapshots.A?.handoffs).toHaveLength(120);
+    expect(settled.outstandingDeliveries).toBeUndefined();
+  });
+
   it('retains live deletes, acknowledgements and deliveries across a single stale refresh', async () => {
     const a = snapshot('A');
     const queued = { ...a.handoffs[0]!, deliveryStatus: 'queued' as const, deliveryVersion: 0 };

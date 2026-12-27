@@ -1691,6 +1691,15 @@ describe('Task #43: PTY automated delivery chunking, FIFO serialization & silent
       },
     );
     expect(handoff.deliveryStatus).toBe('delivered');
+    expect(handoff.writePending).toBe(true);
+    await waitFor(() => wsEvents.filter(e => e.type === 'handoff:created' && e.handoff.id === handoff.id),
+      events => events.length >= 2, 2000);
+    const receipts = wsEvents.filter(e => e.type === 'handoff:created' && e.handoff.id === handoff.id);
+    expect(receipts.slice(0, 2)).toMatchObject([
+      { handoff: { writePending: true, deliveryVersion: handoff.deliveryVersion } },
+      { handoff: { deliveryStatus: 'delivered', deliveryVersion: handoff.deliveryVersion! + 1 } },
+    ]);
+    expect(receipts[1]).not.toHaveProperty('handoff.writePending');
 
     // Wait for primary submit -> 100ms verify -> 1x degraded fallback -> 100ms verify -> unacknowledged alert
     const unackAlert = await waitFor(

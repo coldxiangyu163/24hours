@@ -295,6 +295,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
   const paneStatusSince = useAppStore((s) => s.paneStatusSince);
   const tasks = useAppStore((s) => s.tasks);
   const handoffs = useAppStore((s) => s.handoffs);
+  const deliveries = useAppStore(s => s.outstandingDeliveries ?? s.handoffs);
   const alerts = useAppStore((s) => s.alerts);
   const selectedTaskId = useAppStore((s) => s.selectedTaskId);
   const setSelectedTaskId = useAppStore((s) => s.setSelectedTaskId);
@@ -672,8 +673,8 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
     [panes, activeWorkspace],
   );
   const boardAttention = useMemo(
-    () => computeMorningBriefingStats(scopedTasks, orderedPanes, handoffs),
-    [scopedTasks, orderedPanes, handoffs],
+    () => computeMorningBriefingStats(scopedTasks, orderedPanes, deliveries),
+    [scopedTasks, orderedPanes, deliveries],
   );
   const query = deferredSearch.trim().toLowerCase();
   const hasActiveFilter =

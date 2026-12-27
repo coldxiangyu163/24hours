@@ -1,5 +1,8 @@
 import {
+  compareWorkspaceAttention,
   getTaskUserFeedback,
+  isWithdrawn,
+  stripAnsi,
   maskSensitiveWebhookUrl,
   type Alert,
   type CliAdapterPreset,
@@ -24,6 +27,8 @@ import {
   type VerifyRunResult,
   type WebhookTarget,
   type WorkspaceConfig,
+  type WorkspacesAttentionResponse,
+  type PaneQueueResponse,
   type WorkspaceRuntimeSummary,
 } from '@24hours/shared';
 import type { InstallCliBinResult, InstallSkillResult } from './install.js';
@@ -267,7 +272,36 @@ export function formatHumanReviewEscalation(
   return parts.join(' | ');
 }
 
+export function receiptState(handoff: HandoffEvent) {
+  return handoff.writePending ? 'writing' : isWithdrawn(handoff) ? 'withdrawn' : handoff.deliveryStatus;
+}
+
+function singleLine(value: string) {
+  return stripAnsi(value).replace(/\s+/g, ' ').trim();
+}
+
+export function formatWorkspaceAttention(data: WorkspacesAttentionResponse): string {
+  const rows = data.workspaces.flatMap(ws => ws.items.map(item => ({ ws, item })))
+    .sort((a, b) => compareWorkspaceAttention(a.item, b.item));
+  if (!rows.length) return 'No pending items.';
+  return rows.map(({ ws, item }) => {
+    const label = 'paneId' in item ? item.name : (item.seq ? '#' + item.seq + ' ' : '') + item.title;
+    const reason = item.kind === 'delivery' ? `${item.withdrawn ? 'withdrawn' : item.status} -> ${item.recipient}`
+      : item.kind === 'requirement' ? `requirement (${item.reason})` : item.kind;
+    const id = 'paneId' in item ? item.paneId : item.taskId;
+    return singleLine(`${ws.name} (${ws.id}) | ${reason} | ${label} (${id})`);
+  }).join('\n');
+}
+
+export function formatPaneQueue({ items }: PaneQueueResponse): string {
+  if (!items.length) return 'No queued messages.';
+  return items.map(item => singleLine([
+    item.id, item.kind, item.taskId, item.canWithdraw ? item.deliveryStatus : 'in progress', item.preview,
+  ].filter(Boolean).join(' | '))).join('\n');
+}
+
 export function getHandoffDeliveryError(handoff: HandoffEvent): string | undefined {
+  if (isWithdrawn(handoff)) return undefined;
   const err = handoff.deliveryError ?? handoff.error;
   return typeof err === 'string' && err.trim().length > 0 ? err.trim() : undefined;
 }
@@ -284,7 +318,7 @@ export function formatHandoffSummary(
   const parts = [
     `Handoff ${handoff.id} -> ${handoff.toPaneId} (${handoff.toRole})`,
     `kind=${handoff.kind}`,
-    `delivery=${handoff.deliveryStatus}`,
+    `delivery=${receiptState(handoff)}`,
   ];
   if (handoff.round !== undefined && handoff.maxRounds !== undefined) {
     parts.push(`round=${handoff.round}/${handoff.maxRounds}`);
@@ -467,7 +501,7 @@ export function formatTaskDetail(
     for (const h of handoffs.slice(0, 5)) {
       const err = getHandoffDeliveryError(h);
       lines.push(
-        `  - [${h.createdAt}] ${h.fromPaneId ?? h.fromRole ?? 'unknown'} -> ${h.toPaneId} (${h.kind}, ${h.deliveryStatus}${err ? `: ${err}` : ''}): ${h.message}`,
+        `  - [${h.createdAt}] ${h.fromPaneId ?? h.fromRole ?? 'unknown'} -> ${h.toPaneId} (${h.kind}, ${receiptState(h)}${err ? `: ${err}` : ''}): ${h.message}`,
       );
     }
   }
@@ -603,7 +637,7 @@ export function formatReviewResult(
   handoff?: HandoffEvent,
 ): string {
   const escalation = task.metadata?.needsHumanReview ? 'HUMAN REVIEW REQUIRED'
-    : handoff?.deliveryStatus === 'delivered' ? 'ADVISOR NOTIFIED'
+    : handoff?.deliveryStatus === 'delivered' && !handoff.writePending ? 'ADVISOR NOTIFIED'
     : handoff?.deliveryStatus === 'failed' || handoff?.deliveryStatus === 'cancelled' ? 'ADVISOR NOTIFICATION FAILED'
     : 'ADVISOR NOTIFICATION PENDING';
   const lines = [

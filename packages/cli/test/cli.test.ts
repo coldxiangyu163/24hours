@@ -22,6 +22,7 @@ import { DaemonClient } from '../src/client.js';
 import { formatPaneStatus, formatReviewResult, formatTaskDetail, formatVerifyResult } from '../src/format.js';
 import {
   APP_VERSION,
+  HANDOFF_WITHDRAWN_REASON,
   CLI_ADAPTER_LIST,
   GH_CLI_NOT_FOUND_ERROR_CODE,
   HOOK_ENV_VARS,
@@ -4745,4 +4746,54 @@ it('distinguishes human intervention and Advisor delivery outcomes', () => {
   for (const [deliveryStatus, result] of [['failed', 'NOTIFICATION FAILED'], ['queued', 'NOTIFICATION PENDING'], ['delivered', 'NOTIFIED']] as const) {
     expect(formatReviewResult(verdict, task, true, { deliveryStatus } as import('@24hours/shared').HandoffEvent)).toContain('ADVISOR ' + result);
   }
+});
+
+it('reports daemon attention, live pane queues and single receipts using only read operations', async () => {
+  const calls: string[] = [];
+  const receipt = {
+    id: 'hof_123', workspaceId: 'ws-1', taskId: 'task-1', toPaneId: 'pane-dev-1', toRole: 'dev',
+    kind: 'assign', createdAt: '2026-12-27T00:00:00Z', deliveryStatus: 'delivered', writePending: true,
+    deliveryVersion: 2, message: 'private message', attachments: [{ path: '/private' }], deliveryError: null as string | null,
+  };
+  const run = async (...argv: string[]) => {
+    const output: string[] = [];
+    const code = await runCli(argv, {
+      env: { TWENTYFOUR_API_URL: 'http://daemon.invalid', TWENTYFOUR_WORKSPACE_ID: 'ws-1' },
+      stdout: line => output.push(line), stderr: line => output.push(line),
+      fetchImpl: async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        calls.push((init?.method ?? 'GET') + ' ' + path);
+        if (path === '/api/workspaces/attention') return Response.json({ workspaces: [
+          { id: 'ws-1', name: 'First', items: [{ kind: 'merge_ready', seq: 7, taskId: 'task-1', title: 'Release', updatedAt: receipt.createdAt }] },
+          { id: 'ws-2', name: 'Second', items: [{ kind: 'blocked', paneId: 'p2', name: 'Review' }] },
+        ] });
+        if (path === '/api/workspaces/ws-1/panes') return Response.json({ panes: [makePane()] });
+        if (path === '/api/workspaces/ws-1/panes/pane-dev-1/queue') return Response.json({
+          workspaceId: 'ws-1', paneId: 'pane-dev-1', items: [
+            { id: 'hof_456', kind: 'assign', deliveryStatus: 'waiting_idle', canWithdraw: true, preview: 'First\nline' },
+          ],
+        });
+        if (path === '/api/workspaces/ws-1/handoffs/hof_123') return Response.json({ handoff: receipt });
+        throw new Error('Unexpected endpoint ' + path);
+      },
+    });
+    return { code, text: output.join('\n') };
+  };
+  const help = await run('--help');
+  for (const command of ['workspaces attention', 'panes queue', 'receipt']) expect(help.text).toContain('24h ' + command);
+  expect((await run('workspaces', 'attention')).text.split('\n')).toMatchObject([
+    expect.stringContaining('Second (ws-2) | blocked'), expect.stringContaining('First (ws-1) | merge_ready | #7 Release'),
+  ]);
+  expect((await run('panes', 'queue', 'dev')).text).toBe('hof_456 | assign | waiting_idle | First line');
+  expect((await run('receipt', receipt.id)).text).toContain('delivery=writing');
+  const pending = await run('receipt', receipt.id, '--json');
+  expect(JSON.parse(pending.text)).toMatchObject({ state: 'writing', writePending: true, deliveryVersion: 2 });
+  expect(pending.text).not.toMatch(/private|message|attachments/);
+  receipt.writePending = false;
+  receipt.deliveryStatus = 'cancelled';
+  receipt.deliveryError = HANDOFF_WITHDRAWN_REASON;
+  expect(JSON.parse((await run('receipt', receipt.id, '--json')).text)).toMatchObject({ state: 'withdrawn' });
+  expect((await run('receipt')).code).toBe(2);
+  expect((await run('panes', 'queue')).code).toBe(2);
+  expect(calls.every(call => call.startsWith('GET '))).toBe(true);
 });

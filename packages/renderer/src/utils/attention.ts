@@ -1,4 +1,4 @@
-import type { HandoffEvent, PaneConfig, PaneRuntimeState, Task } from '@24hours/shared';
+import type { Delivery, PaneConfig, PaneRuntimeState, Task } from '@24hours/shared';
 import { computeMorningBriefingStats } from './briefing';
 
 export type AttentionTargetKind =
@@ -69,7 +69,7 @@ export function buildAttentionQueue(params: {
   workspacePanes?: readonly PaneConfig[];
   panes: readonly PaneRuntimeState[];
   tasks: readonly Task[];
-  handoffs?: readonly HandoffEvent[];
+  handoffs?: readonly Delivery[];
   unseenCompletedPaneIds: readonly string[];
 }): AttentionTarget[] {
   const orderedPanes = orderPanesByWorkspace(params.panes, params.workspacePanes);

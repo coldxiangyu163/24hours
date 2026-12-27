@@ -19,6 +19,7 @@ import { useI18n } from '../../i18n';
 import {
   selectWorkspaceConfig,
   selectWorkspaceHandoffs,
+  selectWorkspaceDeliveries,
   selectWorkspaceHandoffsTotal,
   selectWorkspacePanes,
   selectWorkspaceTasks,
@@ -27,11 +28,11 @@ import {
   useAppStore,
 } from '../../store/appStore';
 import { orderPanesByWorkspace, pickNextCyclingPaneId } from '../../utils/attention';
+import { deliveryLabel } from '../../utils/deliveries';
 import { computeMorningBriefingStats } from '../../utils/briefing';
 import { syncState } from '../../store/syncRuntime';
 import {
   formatRelativeTime,
-  getHandoffDeliveryLabel,
   getHandoffKindLabel,
   getPaneStatusLabel,
   getRoleLabel,
@@ -61,6 +62,7 @@ export function QuickHandoffBar({
     selectWorkspaceUnseenCompletedPaneIds(s, propWorkspaceId),
   );
   const handoffs = useAppStore((s) => selectWorkspaceHandoffs(s, propWorkspaceId));
+  const deliveries = useAppStore(s => selectWorkspaceDeliveries(s, propWorkspaceId));
   const handoffsTotal = useAppStore((s) => selectWorkspaceHandoffsTotal(s, propWorkspaceId));
   const loadMoreHandoffs = useAppStore((s) => s.loadMoreHandoffs);
   const tasks = useAppStore((s) => selectWorkspaceTasks(s, propWorkspaceId));
@@ -148,7 +150,7 @@ export function QuickHandoffBar({
   // Single pure-function rollup shared with BoardView (zero state divergence)
   const orderedRuntimes = orderPanesByWorkspace(paneRuntimes, panes);
   const runningCount = orderedRuntimes.filter((p) => p.status !== 'exited').length;
-  const briefingStats = computeMorningBriefingStats(tasks, orderedRuntimes, handoffs);
+  const briefingStats = computeMorningBriefingStats(tasks, orderedRuntimes, deliveries);
   const readyTasks = briefingStats.readyTasks;
   const blockedPanes = briefingStats.needsAttentionPanes.filter((p) => p.status === 'blocked');
   const waitingPanes = briefingStats.needsAttentionPanes.filter(
@@ -331,7 +333,7 @@ export function QuickHandoffBar({
                             <span
                               className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[0.625rem] ${deliveryMeta.className}`}
                             >
-                              {isWithdrawn(h) ? t('queue.withdrawn') : getHandoffDeliveryLabel(h.deliveryStatus, locale)}
+                              {deliveryLabel(h, undefined, locale)}
                             </span>
                           </div>
 
@@ -371,7 +373,7 @@ export function QuickHandoffBar({
 
                           {isItemExpanded && (linkedTask || targetPane) && (
                             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                              {targetPane && isPendingDelivery(h) && (
+                              {targetPane && !h.writePending && isPendingDelivery(h) && (
                                 <button type="button" className="focus-ring min-h-6 rounded px-1.5 font-medium text-[var(--accent-fg)] hover:underline"
                                   onClick={() => {
                                     setTimelineExpanded(false);

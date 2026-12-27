@@ -58,6 +58,7 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'recovery.since': '本次已观察 {duration}',
   'recovery.unavailable': '不可用',
   'recovery.refresh': '刷新',
+  'fmt.handoffDelivery.writing': '正在写入终端',
   'fmt.handoffDelivery.delivered': '已投递',
   'fmt.handoffDelivery.failed': '投递失败',
   'fmt.handoffDelivery.cancelled': '已取消',

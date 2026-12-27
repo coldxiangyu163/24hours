@@ -11,6 +11,7 @@ import {
   type ListWorkspacesResponse,
   type UpdateWorkspaceRequest,
   type WorkspaceResponse,
+  type WorkspacesAttentionResponse,
 } from '@24hours/shared';
 import {
   CliUsageError,
@@ -23,6 +24,7 @@ import {
   formatHealth,
   formatWorkspaceDetail,
   formatWorkspaces,
+  formatWorkspaceAttention,
   type EnrichedAdapter,
 } from '../format.js';
 import type { CliCommandContext } from './context.js';
@@ -96,6 +98,16 @@ export async function handleWorkspacesCommand(ctx: CliCommandContext): Promise<n
   if (sub === 'list') {
     const data = await client.request<ListWorkspacesResponse>('GET', API_ROUTES.WORKSPACES);
     printOutput(globals.json, data, formatWorkspaces(data.workspaces, data.summaries));
+    return 0;
+  }
+
+  if (sub === 'attention') {
+    if (rest.length !== 1) throw new CliUsageError('Usage: 24h workspaces attention');
+    const data = await client.request<WorkspacesAttentionResponse>('GET', API_ROUTES.WORKSPACES_ATTENTION);
+    if (!Array.isArray(data?.workspaces) || !data.workspaces.every(ws => Array.isArray(ws?.items))) {
+      throw new Error('Daemon returned an invalid workspace attention report.');
+    }
+    printOutput(globals.json, data, formatWorkspaceAttention(data));
     return 0;
   }
 
@@ -178,6 +190,6 @@ export async function handleWorkspacesCommand(ctx: CliCommandContext): Promise<n
   }
 
   throw new CliUsageError(
-    `Unknown workspaces subcommand "${sub}". Use: 24h workspaces [list | show [id-or-name] | create <name> <repoPath> | rename <id-or-name> <newName...> | delete <id-or-name> --yes]`,
+    `Unknown workspaces subcommand "${sub}". Use: 24h workspaces [list | attention | show [id-or-name] | create <name> <repoPath> | rename <id-or-name> <newName...> | delete <id-or-name> --yes]`,
   );
 }

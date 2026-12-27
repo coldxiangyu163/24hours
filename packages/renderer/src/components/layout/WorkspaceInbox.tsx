@@ -3,7 +3,7 @@ import {
   CheckCircle2, ChevronRight, CircleAlert, GitMerge, Inbox, MessageSquareText, RefreshCw,
   Search, Send, ShieldAlert, Terminal, X,
 } from 'lucide-react';
-import type { WorkspaceAttentionItem, WsServerEvent } from '@24hours/shared';
+import { compareWorkspaceAttention, type WorkspaceAttentionItem, type WsServerEvent } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useLiveReport } from '../common/useLiveReport';
 import { useI18n } from '../../i18n';
@@ -11,10 +11,6 @@ import { useAppStore } from '../../store/appStore';
 import { formatRelativeTime, getHandoffDeliveryLabel, getPaneStatusLabel } from '../../utils/format';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { ModalShell } from '../common/ModalShell';
-
-const priority = {
-  blocked: 0, waiting_input: 1, merge_recovery: 2, requirement: 3, delivery: 4, merge_ready: 5, escalated: 6,
-} satisfies Record<WorkspaceAttentionItem['kind'], number>;
 
 const icons = {
   blocked: CircleAlert, waiting_input: Terminal, merge_recovery: CircleAlert, requirement: MessageSquareText,
@@ -90,9 +86,7 @@ export default function WorkspaceInbox({ onClose }: { onClose: () => void }) {
     })).filter(row => {
       const text = [row.ws.name, row.label, row.subtitle].join(' ').toLowerCase();
       return terms.every(term => text.includes(term));
-    }).sort((a, b) => priority[a.item.kind] - priority[b.item.kind] ||
-      Number(a.item.kind === 'delivery' && a.item.status === 'queued') -
-      Number(b.item.kind === 'delivery' && b.item.status === 'queued') || b.time.localeCompare(a.time));
+    }).sort((a, b) => compareWorkspaceAttention(a.item, b.item));
   }, [workspaces, selected, query, locale, t]);
 
   const open = (workspaceId: string, item: WorkspaceAttentionItem) => {
