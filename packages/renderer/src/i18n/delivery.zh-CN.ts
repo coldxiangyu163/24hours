@@ -379,7 +379,7 @@ export const DELIVERY_ZH_CN: Record<keyof typeof DELIVERY_EN, string> = {
   // Acceptance conditions and recorded measurements
   'order.criterion.description': '请用 1 到 500 字填写此项检查应达到的结果。',
   'order.criterion.invalidKey': '指标名最多 120 个字符，请用英文字母或数字开头，例如 load_ms。',
-  'order.criterion.invalidTarget': '请输入有效数字，目标为零时请填写 0。',
+  'order.criterion.invalidTarget': '目标值需要能准确保存。请改用合适的单位，或减少小数位数。',
   'order.criterion.invalidUnit': '请填写 1 到 32 字的计量单位。',
   'order.criterion.overlap': '冻结的测试文件不能同时列入允许修改的文件。',
   'order.criterion.invalidFiles': '请逐行填写 1 到 12 个不重复的测试文件路径。测试文件需先提交。',

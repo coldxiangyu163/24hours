@@ -314,7 +314,7 @@ export function authenticateHttpRequest(
   return { authenticated: false, method: 'none' };
 }
 
-export async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+export async function readJsonBody(req: IncomingMessage, parse: (text: string) => unknown = JSON.parse): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
 
@@ -332,7 +332,7 @@ export async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   if (!raw) return {};
 
   try {
-    return JSON.parse(raw);
+    return parse(raw);
   } catch (err) {
     throw new DaemonHttpError(
       400,

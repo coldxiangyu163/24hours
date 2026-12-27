@@ -435,6 +435,11 @@ describe('bounded external work orders', () => {
       return JSON.parse(result.stdout);
     };
     expect(inspect(accepted, 0)).toMatchObject({ accepted: true, merged: false, evidenceGaps: [] });
+    const rounded = JSON.stringify(accepted).replace('"candidate":0', '"candidate":1e-400');
+    const lossy = spawnSync(process.execPath, [join(import.meta.dirname, '../../../examples/studio/check-receipt.mjs'),
+      file, f.ws.id, previous], { input: rounded, encoding: 'utf8' });
+    expect(lossy.status).toBe(1);
+    expect(lossy.stderr).toContain('Number changed during parsing');
     const conflict = structuredClone(accepted);
     conflict.delivery.id = undefined;
     conflict.artifacts[0]!.blob = undefined;
@@ -451,6 +456,7 @@ describe('bounded external work orders', () => {
   it.each([
     ['already passing', 'console.log("24H_METRIC incorrect 0")', 'ORDER_NOT_REPRODUCED'],
     ['no metric', 'console.error("24H_METRIC incorrect 1")', 'BASELINE_UNCONFIRMED'],
+    ['rounded control', 'console.log("24H_METRIC incorrect 1e-400")', 'BASELINE_UNCONFIRMED'],
     ['invalid exit', 'console.log("24H_METRIC incorrect 3");process.exitCode=9', 'BASELINE_UNCONFIRMED'],
     ['ambiguous', 'console.log("24H_METRIC incorrect 1");console.log("24H_METRIC incorrect 2")', 'BASELINE_UNCONFIRMED'],
     ['truncated', 'console.log("x".repeat(75000));console.log("24H_METRIC incorrect 1")', 'BASELINE_UNCONFIRMED'],
@@ -460,6 +466,27 @@ describe('bounded external work orders', () => {
     expect(first).toMatchObject({ delivery: { status: 'not_sent' }, accepted: false, actions: [], blockers: expect.arrayContaining([expected]) });
     expect((await f.intake()).data.attemptId).toBe(first.attemptId);
     expect(f.store.countHandoffs(f.ws.id, { taskId: first.taskId })).toBe(0);
+  });
+
+  it('rejects a rounded intake limit and never requests reviews for an imprecise result', async () => {
+    const f = await setup(false, `
+      const original = require('node:fs').readFileSync('text.txt', 'utf8') === 'initial';
+      console.log('24H_METRIC incorrect ' + (original ? '2' : '1.00000000000000001'));
+    `);
+    const raw = JSON.stringify(f.order).replace('"target":0', '"target":1e-400');
+    const response = await fetch(f.daemon.url + API_ROUTES.orders(f.ws.id), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: raw,
+    });
+    expect(response.status).toBe(400);
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(0);
+    f.order.acceptance[0]!.metric!.target = 1;
+    const initial = (await f.intake()).data;
+    const checkout = await f.receive(initial);
+    const headSha = commit(checkout, 'candidate');
+    const result = await f.action('submit', { attemptId: initial.attemptId, headSha, summary: 'Partial reduction', risks: [] }, f.first);
+    expect(result.data).toMatchObject({ status: 'unknown', accepted: false,
+      blockers: expect.arrayContaining(['MEASUREMENT_UNCONFIRMED']), measurements: [{ outcome: 'unknown' }] });
+    expect(f.store.countHandoffs(f.ws.id)).toBe(1);
   });
 
   it('distinguishes a control that writes uncommitted files from a moved input branch', async () => {

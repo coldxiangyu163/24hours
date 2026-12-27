@@ -1,4 +1,4 @@
-import { validOrderId, isRecord, onlyKeys, fullOrderSha } from '@24hours/shared';
+import { parseOrderJson, validOrderId, isRecord, onlyKeys, fullOrderSha } from '@24hours/shared';
 import { DaemonHttpError } from '../../errors.js';
 import { projectMemory, remember, reviewNote } from '../../orders/memory.js';
 import { reviewIntake } from '../../orders/intake.js';
@@ -15,7 +15,7 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
   const managed = ['x-pane-id', 'x-hook-token', 'x-patrol-id', 'x-24h-source'].some(key => key in req.headers);
   if (parts[3] === 'delivery' && method === 'POST' && parts.length === 5 && parts[4] === 'intake') {
     if (managed) throw new DaemonHttpError(403, 'ORDER_INTAKE_ONLY', 'Only external intake may import work.');
-    const result = await reviewIntake(ctx, workspace, await readJsonBody(req));
+    const result = await reviewIntake(ctx, workspace, await readJsonBody(req, parseOrderJson));
     sendJson(res, result.stage === 'imported' ? 201 : 200, result, noStoreHeaders);
     return true;
   }
@@ -106,7 +106,7 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
     if (method !== 'POST') return false;
     const preview = parts.length === 5 && id === 'check';
     if (managed && !preview) throw new DaemonHttpError(403, 'ORDER_INTAKE_ONLY', 'Only external intake can change work plans.');
-    const raw = await readJsonBody(req);
+    const raw = await readJsonBody(req, parseOrderJson);
     if (parts.length === 4 || preview) {
       const { receipt, created } = await plan.intake(workspace, raw, preview);
       sendJson(res, created ? 201 : 200, receipt, noStoreHeaders);
@@ -150,7 +150,7 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
       throw new DaemonHttpError(403, 'ORDER_INTAKE_ONLY', 'Only the external intake may dispatch or retry a work order.');
     }
     if (parts.length === 4) {
-      const { created, receipt } = await service.import(workspace, await readJsonBody(req));
+      const { created, receipt } = await service.import(workspace, await readJsonBody(req, parseOrderJson));
       sendJson(res, created ? 201 : 200, receipt, noStoreHeaders);
       return true;
     }

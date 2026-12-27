@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
-  API_ROUTES, PLAN_RECEIPT_SCHEMA, fullOrderSha, matchesStepPreview, parseWorkPlan, stripAnsi, summarizePlanEvidence, validOrderId,
+  API_ROUTES, PLAN_RECEIPT_SCHEMA, fullOrderSha, matchesStepPreview, parseOrderJson, parseWorkPlan, stripAnsi, summarizePlanEvidence, validOrderId,
   type PlanEvidence, type PlanReceipt, type PlanStepPreview,
 } from '@24hours/shared';
 import { CliUsageError, getStringOption } from '../args.js';
@@ -64,7 +64,7 @@ export async function handlePlansCommand({ client, globals, env, cwd, rest, opti
     const path = getStringOption(options, 'file');
     if (!path) throw new CliUsageError('Provide --file <plan.json>.');
     try {
-      const plan = parseWorkPlan(JSON.parse(await readFile(resolve(cwd, path), 'utf8')));
+      const plan = parseWorkPlan(parseOrderJson(await readFile(resolve(cwd, path), 'utf8')));
       expectedId = plan.externalId;
       body = plan;
     } catch (error) {

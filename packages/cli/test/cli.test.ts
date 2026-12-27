@@ -4889,6 +4889,11 @@ it('imports bounded orders, reports the separate milestones and never guesses an
     return { code, output: out.join('\n') };
   };
   try {
+    const metric = { key: 'errors', comparison: 'at_most', target: 0, unit: 'items', testFiles: ['checks.cjs'] };
+    const lossy = JSON.stringify({ ...input, acceptance: [{ ...input.acceptance[0], metric }] }).replace('"target":0', '"target":1e-400');
+    writeFileSync(join(dir, 'order.json'), lossy);
+    expect((await run('import', '--file', 'order.json')).code).toBe(2);
+    expect(calls).toHaveLength(0);
     writeFileSync(join(dir, 'order.json'), JSON.stringify(input));
     const help = (await run('--help')).output;
     for (const name of ['import', 'show', 'ack', 'start', 'submit', 'review', 'retry']) expect(help).toContain('24h orders ' + name);
@@ -4969,6 +4974,13 @@ it('checks a plan without importing, pins its next step and rejects missing or s
     return { code, text: output.join('\n') };
   };
   try {
+    const metric = { key: 'score', comparison: 'at_least', target: 1, unit: 'items', testFiles: ['check.cjs'] };
+    const step = input.steps[0]!;
+    const lossy = JSON.stringify({ ...input, steps: [{ ...step, acceptance: [{ ...step.acceptance[0], metric }] }] })
+      .replace('"target":1', '"target":0.99999999999999999');
+    writeFileSync(join(cwd, 'plan.json'), lossy);
+    expect((await run('check', '--file', 'plan.json')).code).toBe(2);
+    expect(calls).toHaveLength(0);
     writeFileSync(join(cwd, 'plan.json'), JSON.stringify(input));
     const path = '/api/workspaces/workspace/plans';
     expect(JSON.parse((await run('check', '--file', 'plan.json', '--json')).text).status).toBe('preview');

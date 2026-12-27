@@ -150,8 +150,8 @@ it('recovers the original single condition and refuses incomplete, truncated or 
   const metric = { enabled: true, key: 'count', comparison: 'at_most' as const, target: '0', unit: 'items', paths: 'control.ts' };
   const validate = (patch: Partial<typeof metric>) => criterionIssue([{ ...rows[0]!, metric: { ...metric, ...patch } }], checks, ['edit.ts']);
   expect(validate({})).toBeUndefined();
-  for (const target of ['', ' ', 'NaN', 'Infinity', '1e9999', '1e-999', '0x10']) expect(validate({ target })?.field).toBe('target');
-  for (const target of ['0', '0.2', '.1', '-0.1', '1e-3']) expect(validate({ target })).toBeUndefined();
+  for (const target of ['', ' ', 'NaN', 'Infinity', '1e9999', '1e-999', '1.00000000000000001', '0x10']) expect(validate({ target })?.field).toBe('target');
+  for (const target of ['0', '0.000', '0.2', '.1', '-0.1', '1e-3']) expect(validate({ target })).toBeUndefined();
   expect(validate({ key: 'too many spaces' })?.field).toBe('key');
   expect(validate({ unit: 'x'.repeat(33) })?.field).toBe('unit');
   expect(validate({ paths: 'edit.ts' })?.message).toBe('order.criterion.overlap');

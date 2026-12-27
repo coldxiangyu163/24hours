@@ -107,6 +107,8 @@ For a bug with a reproducible UI or performance symptom, add an optional metric 
 
 The mandatory workspace command must print one complete line such as `24H_METRIC incorrect_titles 4` on stdout. The daemon runs this check on the pristine task checkout before sending a prompt. It records a reproducible failure only with an observed number outside the target and exit 0 or 1. Keep stdout short. Duplicate markers, truncated output, timeouts, missing files and unrelated failures do not establish a baseline. A candidate must pass the same configured check and meet the limit. `at_least` reverses the comparison for throughput or coverage. The check itself determines the measurement method.
 
+Use numbers that round-trip through the JSON number format. A check can print `0.000` or `1.25e-3`. A nonzero observation such as `1e-400` cannot be stored as zero. A reading such as `1.00000000000000001` cannot be rounded down to a passing 1. Choose a different unit or precision in the measurement code. A lossy target is rejected during import. An unrepresentable observation holds the work for inspection. Older snapshots contain stored numbers only. Recovering discarded precision requires a new observation.
+
 The receipt includes each protected file's Git blob, both observed numbers and their commit IDs. The whole candidate history must stay within the allowed files. Protect the runner, assertions and input fixtures. A check can still be incomplete or misleading. Reviewers must independently inspect the behavior and remaining risks.
 
 ## Split a goal into bounded steps

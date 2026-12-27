@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
   auditPageQuery, matchesAuditPage, validAuditCursor,
-  API_ROUTES, fullOrderSha, isOrderBasePreview, parseWorkOrder, RECEIPT_SCHEMA, validOrderId, validOrderText, type DeliveryAudit, type OrderReceipt,
+  API_ROUTES, fullOrderSha, isOrderBasePreview, parseOrderJson, parseWorkOrder, RECEIPT_SCHEMA, validOrderId, validOrderText, type DeliveryAudit, type OrderReceipt,
 } from '@24hours/shared';
 import { CliUsageError, getBoolOption, getStringListOption, getStringOption } from '../args.js';
 import type { CliCommandContext } from './context.js';
@@ -65,7 +65,7 @@ export async function handleOrdersCommand(ctx: CliCommandContext) {
     const file = value('file');
     if (!file) throw new CliUsageError('Provide --file <order.json>.');
     try {
-      const contract = parseWorkOrder(JSON.parse(await readFile(resolve(cwd, file), 'utf8')));
+      const contract = parseWorkOrder(parseOrderJson(await readFile(resolve(cwd, file), 'utf8')));
       expectedId = contract.externalId;
       body = contract;
     } catch (error) {

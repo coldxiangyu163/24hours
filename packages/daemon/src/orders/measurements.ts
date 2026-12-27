@@ -1,4 +1,4 @@
-import type { OrderMeasurement, OrderMetric, VerifyRunResult, WorkOrder } from '@24hours/shared';
+import { metricNumber, type OrderMeasurement, type OrderMetric, type VerifyRunResult, type WorkOrder } from '@24hours/shared';
 import type { OrderRecord } from '../store/domains/orders.js';
 
 /** Only one complete measurement per key on stdout. Never infer a value from exit status or elapsed time. */
@@ -7,8 +7,7 @@ export function measurementValue(stdout: string, key: string): number | undefine
   if (lines.length !== 1) return;
   const match = /^24H_METRIC ([^\s]+) (-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?)$/.exec(lines[0]!);
   if (!match || match[1] !== key) return;
-  const value = Number(match[2]);
-  return Number.isFinite(value) ? value : undefined;
+  return metricNumber(match[2]!);
 }
 
 function meets(metric: OrderMetric, value: number) {

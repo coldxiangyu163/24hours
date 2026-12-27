@@ -1,5 +1,5 @@
 import {
-  MAX_ORDER_CRITERIA, MAX_ORDER_TEST_FILES, isRecord, validOrderId, validOrderPath, validOrderText,
+  MAX_ORDER_CRITERIA, MAX_ORDER_TEST_FILES, isRecord, metricNumber, validOrderId, validOrderPath, validOrderText,
   type OrderCriterion, type OrderMetric,
 } from '@24hours/shared';
 import type { TranslationKey } from '../../i18n';
@@ -59,9 +59,7 @@ export function criterionIssue(rows: CriterionFields[], checks: readonly { id: s
     const metric = row.metric;
     if (!metric?.enabled) continue;
     if (!validOrderId(metric.key.trim())) return { index, field: 'key', message: 'order.criterion.invalidKey' };
-    const target = Number(metric.target);
-    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(metric.target.trim()) || !Number.isFinite(target) ||
-        (target === 0 && /[1-9]/.test(metric.target.split(/e/i, 1)[0]!))) {
+    if (metricNumber(metric.target) === undefined) {
       return { index, field: 'target', message: 'order.criterion.invalidTarget' };
     }
     if (!validOrderText(metric.unit, 32) || /[\r\n]/.test(metric.unit)) return { index, field: 'unit', message: 'order.criterion.invalidUnit' };

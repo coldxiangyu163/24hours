@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { metricNumber, parseOrderJson } from '../src/metricNumbers.js';
 import { parseWorkPlan } from '../src/workPlans.js';
 import { parseWorkOrder, validOrderPath } from '../src/orders.js';
 
@@ -7,6 +8,25 @@ const order = {
   baseSha: 'a'.repeat(40), allowedPaths: ['app/main.ts', 'README.md'], developerPaneId: 'dev',
   reviewerPaneIds: ['B', 'A'], acceptance: [{ id: 'one', description: 'Checks pass', checkId: 'test' }],
 };
+
+describe('measurement precision', () => {
+  it('normalizes decimal spelling, including exact zero, without modifying quoted numbers', () => {
+    for (const value of ['0.000', '-0e99', '.500', '+1.0', '1e-6', '10.20e2', '-0.00120', '5e-324', '1e+28']) {
+      expect(metricNumber(value)).toBe(Number(value) || 0);
+    }
+    const goal = 'Keep "1e-999" and \\1.00000000000000001 as text';
+    expect(parseOrderJson(JSON.stringify({ goal, target: 1.25 }))).toEqual({ goal, target: 1.25 });
+    expect(parseOrderJson('{"target":12.300e-1}')).toEqual({ target: 1.23 });
+  });
+
+  it('rejects underflow and rounding across both sides of a target', () => {
+    for (const value of ['1e-400', '-1e-400', '1.00000000000000001', '0.99999999999999999',
+      '9007199254740993', '1e+400', '4e-324']) {
+      expect(metricNumber(value)).toBeUndefined();
+      expect(() => parseOrderJson('{"metric":{"target":' + value + '}}')).toThrow(/rounding/);
+    }
+  });
+});
 
 describe('external work order contract', () => {
   it('normalizes unordered fields without mutating intake', () => {

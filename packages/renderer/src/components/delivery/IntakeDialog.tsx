@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CircleCheck, FileJson, GitBranch, Save, Trash2, X } from 'lucide-react';
 import {
-  ORDER_SCHEMA, PLAN_SCHEMA, canReceiveTaskPrompt, isRecord, validOrderId, validOrderPath, parseWorkOrder, parseWorkPlan,
+  ORDER_SCHEMA, PLAN_SCHEMA, parseOrderJson, MetricPrecisionError, canReceiveTaskPrompt, isRecord, validOrderId, validOrderPath, parseWorkOrder, parseWorkPlan,
   type IntakeResult, type WorkspaceConfig, type ResourceReport,
 } from '@24hours/shared';
 import { apiClient, ApiClientError } from '../../api/client';
@@ -200,11 +200,15 @@ export function IntakeDialog({ workspace, headSha, initialMode = 'json', reposit
         doc = validated;
         if (new TextEncoder().encode(JSON.stringify(doc)).length > MAX_SIZE) { setProblem('order.intake.fileError'); return; }
       } else {
-        const raw = JSON.parse(text);
-        plan = raw?.schema === PLAN_SCHEMA;
+        const raw = parseOrderJson(text);
+        plan = isRecord(raw) && raw.schema === PLAN_SCHEMA;
         doc = plan ? parseWorkPlan(raw) : parseWorkOrder(raw);
       }
-    } catch { setProblem(plan ? 'order.intake.badPlan' : 'order.intake.malformed'); return; }
+    } catch (error) {
+      setProblem(error instanceof MetricPrecisionError ? 'order.criterion.invalidTarget' :
+        plan ? 'order.intake.badPlan' : 'order.intake.malformed');
+      return;
+    }
     const ticket = ++token.current;
     if (!active(ticket)) return;
     const stamp = pending ? undefined : result?.stamp;

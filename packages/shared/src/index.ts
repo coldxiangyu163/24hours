@@ -16,6 +16,7 @@ export * from './taskDecision.js';
 export * from './userFeedback.js';
 export * from './attention.js';
 export * from './orders.js';
+export * from './metricNumbers.js';
 export * from './workPlans.js';
 export * from './planEvidence.js';
 export * from './resources.js';

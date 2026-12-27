@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { stdin } from 'node:process';
 import { text } from 'node:stream/consumers';
 import { isDeepStrictEqual } from 'node:util';
-import { checkReceipt } from './check-receipt.mjs';
+import { checkReceipt, parseProofJson } from './check-receipt.mjs';
 
 const [file, workspaceId, branch, ...args] = process.argv.slice(2);
 const previousFile = args[0] && !args[0].startsWith('--') ? args.shift() : undefined;
@@ -126,10 +126,10 @@ function verify(input, bundle, prior) {
 }
 
 try {
-  const input = JSON.parse(readFileSync(file, 'utf8'));
-  const prior = previousFile ? JSON.parse(readFileSync(previousFile, 'utf8')) : undefined;
+  const input = parseProofJson(readFileSync(file, 'utf8'));
+  const prior = previousFile ? parseProofJson(readFileSync(previousFile, 'utf8')) : undefined;
   if (prior) verify(input, prior);
-  const evidence = JSON.parse(await text(stdin));
+  const evidence = parseProofJson(await text(stdin));
   const result = verify(input, evidence, prior);
   if (directory && result.verified) {
     const { checkRepository } = await import('./check-git.mjs');

@@ -377,7 +377,7 @@ export const DELIVERY_EN = {
   // Acceptance conditions and recorded measurements
   'order.criterion.description': 'Describe the expected result in 1 to 500 characters.',
   'order.criterion.invalidKey': 'Use up to 120 characters, starting with a letter or digit, such as load_ms.',
-  'order.criterion.invalidTarget': 'Enter a finite number, including zero if needed.',
+  'order.criterion.invalidTarget': 'Use a number that can be stored without rounding. Change units or use fewer decimal places.',
   'order.criterion.invalidUnit': 'Enter a unit of 1 to 32 characters.',
   'order.criterion.overlap': 'Protected tests cannot be included in the files a developer may change.',
   'order.criterion.invalidFiles': 'Enter 1 to 12 different paths to committed test files, one per line.',

@@ -6,6 +6,28 @@ import { stdin } from 'node:process';
 import { isDeepStrictEqual } from 'node:util';
 import { text } from 'node:stream/consumers';
 
+// Node 24 exposes the original numeric spelling. A lossy conversion can
+// turn a failing measurement into a pass before a comparison even runs.
+export function parseProofJson(text) {
+  const decimal = source => {
+    const [value, exponent = '0'] = source.split(/e/i);
+    const [integer, fraction = ''] = value.split('.');
+    const digits = (integer.replace('-', '') + fraction).replace(/^0+/, '');
+    if (!digits) return '0';
+    let end = digits.length;
+    while (digits[end - 1] === '0') end--;
+    return (source.startsWith('-') ? '-' : '') + digits.slice(0, end) + 'e' +
+      (Number(exponent) + digits.length - end - fraction.length);
+  };
+  return JSON.parse(text, (_key, value, context) => {
+    if (typeof value === 'number' && (!Number.isFinite(value) || !context?.source ||
+        decimal(context.source) !== decimal(String(value)))) {
+      throw new Error('Number changed during parsing. Check the original units and use Node 24.');
+    }
+    return value;
+  });
+}
+
 // Also used by check-plan.mjs. Importing performs no reads or writes.
 export function checkReceipt(order, workspaceId, r, prior, confirmedBase) {
   const sha = r.candidateSha;
@@ -177,9 +199,9 @@ if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fi
   if (!file || !workspaceId || confirmedBase === '' || args.length && (!directory || args.length !== 2)) {
     throw new Error('Use: node check-receipt.mjs <order.json> <workspace-id> [known-receipt.json] [--confirmed-base <SHA>] [--repo <local-checkout>] < receipt.json');
   }
-  const order = JSON.parse(readFileSync(file, 'utf8'));
-  const r = JSON.parse(await text(stdin));
-  const prior = previousFile ? JSON.parse(readFileSync(previousFile, 'utf8')) : undefined;
+  const order = parseProofJson(readFileSync(file, 'utf8'));
+  const r = parseProofJson(await text(stdin));
+  const prior = previousFile ? parseProofJson(readFileSync(previousFile, 'utf8')) : undefined;
   const summary = checkReceipt(order, workspaceId, r, prior, confirmedBase);
   if (directory && summary.accepted) {
     const { checkRepository } = await import('./check-git.mjs');
