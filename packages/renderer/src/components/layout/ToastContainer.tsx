@@ -3,7 +3,10 @@ import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 
-export function ToastContainer({ inDrawer = false }: { inDrawer?: boolean } = {}) {
+export function ToastContainer({ inDrawer = false, displayedReceipts }: {
+  inDrawer?: boolean;
+  displayedReceipts?: readonly { id: string }[];
+} = {}) {
   const { t } = useI18n();
   const toasts = useAppStore((s) => s.toasts);
   const dismissToast = useAppStore((s) => s.dismissToast);
@@ -19,12 +22,13 @@ export function ToastContainer({ inDrawer = false }: { inDrawer?: boolean } = {}
   if (inDrawer) {
     const latest = [...toasts].reverse().find(toast => !previous.has(toast.id) || toast.tone === 'error');
     if (!latest) return null;
+    const repeated = latest.receipt?.review && displayedReceipts?.some(item => item.id === latest.receipt?.id);
     return (
       <div data-testid="drawer-notice" role="status"
-        className="flex max-h-[min(18dvh,5rem)] shrink-0 items-start gap-2 overflow-y-auto border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1 text-xs">
+        className="task-inline-notice flex max-h-[min(18dvh,5rem)] shrink-0 items-start gap-2 overflow-y-auto border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1 text-xs">
         <div className="min-w-0 flex-1 py-1 [overflow-wrap:anywhere]">
           <span className={latest.tone === 'error' ? 'font-medium text-rose-800 dark:text-rose-300' : 'font-medium'}>{latest.title}</span>
-          {latest.description && latest.tone !== 'success' && <span className="text-[var(--text-secondary)]"> · {latest.description}</span>}
+          {latest.description && latest.tone !== 'success' && <span data-pending-review={repeated || undefined} className="text-[var(--text-secondary)]"> · {latest.description}</span>}
         </div>
         <button type="button" className="focus-ring rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
           aria-label={t('toast.dismissAria')} onClick={() => dismissToast(latest.id)}>

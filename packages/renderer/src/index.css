@@ -1397,8 +1397,46 @@ body,
     flex-shrink: 0;
   }
 
-  .task-detail-jump {
+  .task-detail-tools > button {
+    width: 36px;
+    height: 36px;
+    padding-inline: 0;
     justify-content: center;
+  }
+
+  .task-detail-controls select {
+    height: 36px;
+    padding-inline-end: 4px;
+    field-sizing: content;
+  }
+
+  .task-detail-controls > select {
+    padding-inline-start: 6px;
+  }
+
+  .task-inline-notice,
+  .task-detail-panel > .task-recovery-list {
+    padding: 2px 10px;
+    line-height: 1.3;
+  }
+
+  .task-inline-notice > div {
+    padding-block: 0;
+    align-self: center;
+  }
+
+  .task-detail-panel > .task-recovery-list > li > div {
+    flex-basis: 7rem;
+  }
+
+  .task-detail-panel > .task-recovery-list button {
+    min-height: 32px;
+  }
+
+  /* The live delivery immediately below already explains the queue. */
+  .task-inline-notice:has(+ .task-recovery-list) [data-pending-review],
+  .task-detail-panel .task-recovery-time {
+    display: none;
   }
 
   .task-detail-jump :is(span, svg:last-child),
@@ -1429,15 +1467,88 @@ body,
       flex-shrink: 1;
     }
 
+    .task-detail-controls > :is(div, select) {
+      max-width: none;
+    }
+
+    .task-detail-controls > div > span {
+      left: 6px;
+    }
+
+    .task-detail-controls > div > select {
+      padding-inline-start: 22px;
+    }
+
+    .task-detail-controls > .task-detail-rounds {
+      padding-inline: 3px;
+      flex-shrink: 0;
+    }
+
+    .task-detail-escalation {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
     .task-detail-controls :is(span > span, select) {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
   }
+
+  @container (420px <= width < 540px) {
+    /* Move the task number and review round into the spare space
+       next to the tabs, without displacing either menu or status. */
+    .task-detail-header[data-overview] {
+      position: relative;
+    }
+
+    .task-detail-header[data-overview] + [role="tablist"] {
+      padding-inline: 8px 148px;
+      column-gap: 10px;
+    }
+
+    .task-detail-header[data-overview] :is(.task-detail-reference, .task-detail-rounds) {
+      position: absolute;
+      top: calc(100% + var(--task-tab-height, 36px) / 2 + 1px);
+      transform: translateY(-50%);
+    }
+
+    .task-detail-header[data-overview] .task-detail-reference {
+      right: 82px;
+      max-width: 66px;
+    }
+
+    .task-detail-reference > span {
+      flex-shrink: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .task-detail-header[data-overview] .task-detail-rounds {
+      right: 6px;
+      max-width: 74px;
+    }
+
+    .task-detail-controls > .task-detail-saved {
+      position: absolute;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
 }
 
 @media (height < 28rem) and (pointer: coarse) {
+  .task-detail-header {
+    --task-tab-height: 44px;
+  }
+
+  .task-detail-controls select,
+  .task-detail-panel > .task-recovery-list button,
   .task-detail-tools > button, .task-detail-header + [role="tablist"] > button {
     min-height: 44px;
     min-width: 44px;

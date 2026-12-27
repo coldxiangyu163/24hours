@@ -1307,7 +1307,7 @@ function TaskEditor({
       trapFocus
       focusSyncKey={task.id}
       testId="task-detail-drawer"
-      panelClassName={`@container flex h-full min-w-0 flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl transition-[width] duration-200 ease-out ${
+      panelClassName={`task-detail-panel @container flex h-full min-w-0 flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl transition-[width] duration-200 ease-out ${
         isWide ? 'w-full sm:w-[920px] sm:max-w-[94vw]' : 'w-full sm:w-[680px] sm:max-w-[92vw]'
       }`}
       onBackdropPointerDown={holdConclusionSave}
@@ -1357,7 +1357,7 @@ function TaskEditor({
       }
     >
         {/* Sticky header */}
-        <header className="task-detail-header flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 @[24rem]:px-5">
+        <header data-overview={activeTab === 'overview' || undefined} className="task-detail-header flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 @[24rem]:px-5">
           <div className="task-detail-heading contents min-w-0 flex-wrap items-center gap-2 @[36rem]:flex">
             <BackToInbox workspaceId={task.workspaceId} itemId={task.id} beforeLeave={holdConclusionSave}
               onLeave={open => requestLeave(() => { closeDrawer(); open(); })} />
@@ -1366,10 +1366,11 @@ function TaskEditor({
                 {task.title}
               </h2>
             )}
-            <div className="inline-flex shrink-0 items-center gap-0.5">
+            <div className="task-detail-reference inline-flex shrink-0 items-center gap-0.5">
               {typeof task.seq === 'number' && (
                 <span
                   data-testid="drawer-task-seq"
+                  title={'#' + task.seq}
                   className="font-mono-code tabular-nums shrink-0 text-xs font-semibold text-[var(--text-muted)]"
                 >
                   #{task.seq}
@@ -1424,7 +1425,8 @@ function TaskEditor({
               {/* Review Round / Escalation Indicator */}
               <span
                 data-testid="drawer-review-rounds"
-                className={`font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium ${
+                title={escalated ? 'R' + task.reviewRound + '/' + task.maxReviewRounds + t('board.drawer.escalatedSuffix') : undefined}
+                className={`task-detail-rounds font-mono-code tabular-nums inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium ${
                   escalated
                     ? 'bg-rose-500/[0.10] text-rose-600 dark:text-rose-400'
                     : task.reviewRound > 0
@@ -1435,7 +1437,7 @@ function TaskEditor({
                 {escalated && <AlertTriangle className="h-3 w-3 shrink-0" />}
                 <span>
                   R{task.reviewRound}{!externalPr && `/${task.maxReviewRounds}`}
-                  {escalated ? t('board.drawer.escalatedSuffix') : ''}
+                  {escalated && <span className="task-detail-escalation">{t('board.drawer.escalatedSuffix')}</span>}
                 </span>
               </span>
 
@@ -1444,7 +1446,7 @@ function TaskEditor({
                   data-testid="drawer-inline-saved"
                   role="status"
                   aria-live="polite"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/[0.12] px-2 py-0.5 text-[0.6875rem] font-medium text-emerald-700 dark:text-emerald-300"
+                  className="task-detail-saved inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/[0.12] px-2 py-0.5 text-[0.6875rem] font-medium text-emerald-700 dark:text-emerald-300"
                 >
                   <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
                   <span>{t('board.drawer.inlineSaved')}</span>
@@ -1621,7 +1623,7 @@ function TaskEditor({
           </button>
         </nav>
 
-        <ToastContainer inDrawer />
+        <ToastContainer inDrawer displayedReceipts={unresolved} />
         {(!task.archived && task.status !== 'done' || pendingMerge && !task.mergedSha) && (
           <RecoveryActions workspaceId={task.workspaceId} merges={pendingMerge && !task.mergedSha ? [pendingMerge] : []}
             deliveries={unresolved} onCheck={setInspecting} onPane={openTerminal} onTask={() => setActiveTab('changes')}

@@ -20,7 +20,7 @@ export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTas
   if (!merges.length && !deliveries.length) return null;
   const action = 'focus-ring min-h-6 shrink-0 rounded-sm font-medium text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-9';
   return (
-    <ul data-testid="workspace-recovery" className="max-h-[min(22dvh,10rem)] shrink-0 space-y-2 overflow-y-auto border-b border-amber-500/30 bg-amber-500/5 px-4 py-1.5 text-xs leading-relaxed [overflow-wrap:anywhere]">
+    <ul data-testid="workspace-recovery" className="task-recovery-list max-h-[min(22dvh,10rem)] shrink-0 space-y-2 overflow-y-auto border-b border-amber-500/30 bg-amber-500/5 px-4 py-1.5 text-xs leading-relaxed [overflow-wrap:anywhere]">
       {merges.map(m => (
         <li key={m.taskId}>
           <div>{t(m.applied ? 'recovery.merge' : 'recovery.inspect')}</div>
@@ -38,7 +38,7 @@ export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTas
                 {deliveryLabel(h, runtime.find(rt => rt.paneId === h.toPaneId)?.status, locale)}
               </span>
               {' · '}{pane?.name ?? h.toPaneId}{' · '}{getHandoffKindLabel(h.kind, locale)}
-              <span className="ml-2 text-[0.6875rem] text-[var(--text-muted)]">{formatRelativeTime(h.createdAt, locale)}</span>
+              <span className="task-recovery-time ml-2 text-[0.6875rem] text-[var(--text-muted)]">{formatRelativeTime(h.createdAt, locale)}</span>
             </div>
             {onCheck && h.deliveryStatus === 'unconfirmed' && h.deliveryVersion !== undefined && (
               <button type="button" className={action} data-testid={`recovery-check-${h.id}`}
