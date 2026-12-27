@@ -51,6 +51,7 @@ export type MachinesSlice = Pick<
   | 'machineSwitching'
   | 'health'
   | 'webAuthSession'
+  | 'webSessionExit'
   | 'setDaemonInfo'
   | 'setDaemonTarget'
   | 'syncMachines'
@@ -87,6 +88,7 @@ export function createMachinesSlice(
     machineSwitching: false,
     health: null,
     webAuthSession: null,
+    webSessionExit: null,
 
     setDaemonInfo: (daemonInfo) => set({ daemonInfo }),
 
@@ -1085,6 +1087,7 @@ export function createMachinesSlice(
 
     fetchAuthSession: async () => {
       const state = get();
+      if (state.webSessionExit) return null;
       if (!state.daemonUrl.trim() || isDesktopMachineDisconnected(state)) {
         set({ webAuthSession: null });
         return null;
@@ -1093,7 +1096,7 @@ export function createMachinesSlice(
       try {
         const prevSession = get().webAuthSession;
         const session = await apiClient.getAuthSession();
-        if (targetSeq !== syncState.workspaceTargetSeq) return null;
+        if (targetSeq !== syncState.workspaceTargetSeq || get().webSessionExit) return null;
         if (session.authenticated) {
           syncState.sessionExpiryHandling = false;
         }
@@ -1129,6 +1132,7 @@ export function createMachinesSlice(
       syncState.sessionExpiryHandling = true;
       wsClient.disconnect();
       set((prev) => ({
+        webSessionExit: hostedOrigin ? 'expired' : null,
         webAuthSession: prev.webAuthSession
           ? { ...prev.webAuthSession, authenticated: false }
           : { authRequired: true, authenticated: false, webUiEnabled: true },
@@ -1145,31 +1149,35 @@ export function createMachinesSlice(
     },
 
     logoutWebSession: async (options) => {
+      if (get().webSessionExit === 'pending') return;
+      const hosted = typeof window !== 'undefined' && !window.twentyFourHours && isHostedWebOrigin(window.location);
+      const targetSeq = syncState.workspaceTargetSeq;
       syncState.sessionExpiryHandling = true;
       wsClient.disconnect();
+      if (hosted) set({ webSessionExit: 'pending' });
+
+      // A lost reply does not tell us whether the session cookie was revoked.
+      // Keep work hidden until the server confirms logout or the user retries.
+      let confirmed = false;
       try {
-        await apiClient.logout();
+        confirmed = (await apiClient.logout())?.ok === true;
       } catch {
-        // ignore logout transport failure so local state still clears
+        if (targetSeq !== syncState.workspaceTargetSeq) return;
+        const session = await apiClient.getAuthSession().catch(() => null);
+        confirmed = session?.authRequired === true && session.authenticated === false;
+      }
+      if (targetSeq !== syncState.workspaceTargetSeq) return;
+      if (hosted && !confirmed) {
+        set({ webSessionExit: 'unconfirmed' });
+        return;
       }
       set((state) => ({
+        webSessionExit: hosted ? 'signedOut' : null,
         webAuthSession: state.webAuthSession
           ? { ...state.webAuthSession, authenticated: false }
           : null,
       }));
-      const shouldReload = options?.reload ?? true;
-      if (
-        shouldReload &&
-        typeof window !== 'undefined' &&
-        !window.twentyFourHours &&
-        isHostedWebOrigin(window.location)
-      ) {
-        try {
-          window.location.reload();
-        } catch {
-          // ignore in non-browser test environments
-        }
-      }
+      if (hosted && (options?.reload ?? true)) window.location.reload();
     },
 
     fetchHealth: async () => {

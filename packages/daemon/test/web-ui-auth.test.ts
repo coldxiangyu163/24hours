@@ -252,6 +252,13 @@ describe('Opt-in authenticated remote Web UI hosting, opaque sessions, WS ticket
     expect(loginCsp).not.toContain("'unsafe-inline'");
     const loginHtml = await loginPageRes.text();
     expect(loginHtml).toContain('/api/auth/login');
+    expect(loginHtml).toContain('method="post" action="/api/auth/login"');
+    expect(loginHtml).toContain('type="password"');
+    expect(loginHtml).toContain('aria-describedby="error-box"');
+    expect(loginHtml).not.toContain(secret);
+    const nonce = /script-src 'nonce-([^']+)'/.exec(loginCsp)?.[1];
+    expect(loginHtml).toContain(`<script nonce="${nonce}">`);
+    expect(loginHtml).toContain(`<style nonce="${nonce}">`);
     expect(loginHtml).not.toContain('24hours-spa-bundle');
     expect(loginHtml).not.toContain('/assets/app-1234.js');
 

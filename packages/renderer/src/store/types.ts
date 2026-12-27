@@ -216,6 +216,7 @@ export interface AppState {
   machineSwitching: boolean;
   health: DaemonHealth | null;
   webAuthSession: AuthSessionResponse | null;
+  webSessionExit: 'pending' | 'unconfirmed' | 'signedOut' | 'expired' | null;
   wsStatus: WsConnectionStatus;
   /** Internal flag tracking whether WS disconnected/reconnected and needs a workspace resync on connect. */
   _wsNeedsResync: boolean;

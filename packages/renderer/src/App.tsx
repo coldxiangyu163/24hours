@@ -12,6 +12,7 @@ import { apiClient } from './api/client';
 import { wsClient } from './api/ws';
 import { LOCALE_STORAGE_KEY, normalizeLocale, useI18n, type TranslationKey } from './i18n';
 import { syncNativeWindowTheme, useAppStore, type SettingsTabId } from './store/appStore';
+import { BrandIcon } from './components/common/BrandIcon';
 import { ConfirmDialog } from './components/layout/ConfirmDialog';
 import { getThemePreset } from './theme/presets';
 import { hasOpenOverlay } from './components/common/overlayStack';
@@ -168,6 +169,34 @@ function hasVisibleModal(excludedContainer?: HTMLElement | null): boolean {
 }
 
 export function App() {
+  const { t } = useI18n();
+  const exit = useAppStore(s => s.webSessionExit);
+  const logout = useAppStore(s => s.logoutWebSession);
+  if (!exit) return <Workbench />;
+
+  // Unmount the workbench, including overlays and refresh subscriptions,
+  // before waiting for a remote sign-out response.
+  return (
+    <main className="grid h-full place-items-center overflow-auto bg-[var(--bg-app)] p-4 text-center text-[var(--text-primary)]">
+      <section data-testid="web-session-exit" className="max-w-sm space-y-3">
+        <BrandIcon className="mx-auto size-8" />
+        <h1 role="status" className="text-base font-semibold">{t(`sessionExit.${exit}`)}</h1>
+        {exit === 'unconfirmed' && (
+          <p className="text-sm text-[var(--text-secondary)]">{t('sessionExit.description')}</p>
+        )}
+        {exit !== 'pending' && (
+          <button type="button" autoFocus data-testid="session-exit-action"
+            className="focus-ring min-h-[44px] rounded-md bg-[var(--accent)] px-4 text-sm font-medium text-white"
+            onClick={() => exit === 'unconfirmed' ? void logout() : window.location.reload()}>
+            {t(exit === 'unconfirmed' ? 'sessionExit.retry' : 'sessionExit.login')}
+          </button>
+        )}
+      </section>
+    </main>
+  );
+}
+
+function Workbench() {
   const { t } = useI18n();
   const activeView = useAppStore((s) => s.activeView);
   const setActiveView = useAppStore((s) => s.setActiveView);

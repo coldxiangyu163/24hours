@@ -952,10 +952,10 @@ export function TopBar({
             type="button"
             data-testid="topbar-logout"
             disabled={loggingOut}
-            onClick={() => {
+            onClick={() => useAppStore.getState().requestSettingsNavigation(() => {
               setLoggingOut(true);
               void logoutWebSession().finally(() => setLoggingOut(false));
-            }}
+            })}
             title={t('topbar.logoutTitle')}
             aria-label={t('topbar.logout')}
             className={`shell-logout focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 ${MOBILE_ACTION_CLASS}`}

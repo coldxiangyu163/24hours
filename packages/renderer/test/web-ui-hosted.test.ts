@@ -13,6 +13,7 @@ import {
   type TaskDiffResponse,
   type WorkspaceConfig,
 } from '@24hours/shared';
+import { App } from '../src/App';
 import { apiClient, DaemonApiClient } from '../src/api/client';
 import { buildWsUrl, DaemonWsClient, wsClient } from '../src/api/ws';
 import { BoardView } from '../src/components/board/BoardView';
@@ -609,6 +610,42 @@ describe('Hosted remote Web UI renderer adaptation, WS ticket auth, logout & 390
     } finally {
       Object.defineProperty(window, 'innerWidth', { value: origWidth, configurable: true });
       Object.defineProperty(window, 'innerHeight', { value: origHeight, configurable: true });
+    }
+  });
+
+  it('hides work while signing out, rejects stale session reads, and reconciles a lost response on retry', async () => {
+    const original = window.location;
+    const reload = vi.fn();
+    Object.defineProperty(window, 'location', {
+      value: { protocol: 'https:', origin: 'https://workbench.invalid', hostname: 'workbench.invalid', port: '', reload },
+      configurable: true,
+    });
+    const session = { authRequired: true, authenticated: true, webUiEnabled: true };
+    const stale = Promise.withResolvers<typeof session>();
+    const first = Promise.withResolvers<{ ok: true }>();
+    const logout = vi.spyOn(apiClient, 'logout').mockReturnValueOnce(first.promise).mockRejectedValue(new Error('lost response'));
+    vi.spyOn(apiClient, 'getAuthSession').mockReturnValueOnce(stale.promise).mockResolvedValueOnce(session)
+      .mockResolvedValueOnce({ ...session, authenticated: false });
+    vi.spyOn(wsClient, 'disconnect').mockImplementation(() => {});
+    try {
+      useAppStore.setState({ webAuthSession: session, daemonUrl: window.location.origin, locale: 'en' });
+      const delayed = useAppStore.getState().fetchAuthSession();
+      const pending = useAppStore.getState().logoutWebSession();
+      await act(() => root.render(createElement(App)));
+      expect(byId('web-session-exit').textContent).toContain('Signing out');
+      expect(host.querySelector('[data-testid="app-shell"]')).toBeNull();
+      await act(async () => { first.reject(new Error('offline')); await pending; });
+      expect(byId('web-session-exit').textContent).toContain('Couldn’t confirm sign-out');
+      expect(reload).not.toHaveBeenCalled();
+      await act(async () => byId('session-exit-action').click());
+      await flush();
+      expect(logout).toHaveBeenCalledTimes(2);
+      expect(reload).toHaveBeenCalledTimes(1);
+      await act(async () => { stale.resolve(session); await delayed; });
+      expect(useAppStore.getState().webAuthSession?.authenticated).toBe(false);
+      expect(useAppStore.getState().webSessionExit).toBe('signedOut');
+    } finally {
+      Object.defineProperty(window, 'location', { value: original, configurable: true });
     }
   });
 

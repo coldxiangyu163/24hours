@@ -226,7 +226,7 @@ export class DaemonApiClient {
   // --- Health, Auth & Adapters ---
 
   getAuthSession(): Promise<AuthSessionResponse> {
-    return this.request<AuthSessionResponse>(API_ROUTES.AUTH_SESSION, { cache: 'no-store' });
+    return this.request<AuthSessionResponse>(API_ROUTES.AUTH_SESSION, { cache: 'no-store', signal: AbortSignal.timeout(5_000) });
   }
 
   login(token: string): Promise<AuthSessionResponse> {
@@ -239,6 +239,7 @@ export class DaemonApiClient {
   logout(): Promise<AuthLogoutResponse> {
     return this.request<AuthLogoutResponse>(API_ROUTES.AUTH_LOGOUT, {
       method: 'POST',
+      signal: AbortSignal.timeout(10_000),
       body: JSON.stringify({}),
     });
   }
