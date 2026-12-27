@@ -835,6 +835,48 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(byId('alerts-count').textContent).toBe('1');
   });
 
+  it('returns to the filtered inbox through the usual draft guard and focuses the next remaining result', async () => {
+    const first = makeTask('pending-one');
+    const second = makeTask('pending-two');
+    const entry = (task: Task) => ({ kind: 'escalated' as const, taskId: task.id, title: task.title, updatedAt: timestamp });
+    const report = (tasks: Task[]) => ({ workspaces: [
+      { id: source.id, name: source.name, items: tasks.map(entry) },
+      { id: advisorTarget.id, name: advisorTarget.name, items: [] },
+    ] });
+    vi.spyOn(apiClient, 'workspacesAttention').mockResolvedValueOnce(report([first, second])).mockResolvedValue(report([second]));
+    await act(() => useAppStore.setState({ tasks: [first, second] }));
+    await click('workspace-inbox-trigger');
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const inbox = byId('workspace-inbox');
+    const scope = inbox.querySelector('select')!;
+    const search = inbox.querySelector('input')!;
+    await act(() => {
+      scope.value = source.id;
+      scope.dispatchEvent(new Event('change', { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'pending-');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(() => inbox.querySelector<HTMLButtonElement>('li button')!.click());
+    const title = byId<HTMLTextAreaElement>('drawer-title-input');
+    await act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(title, 'Working draft');
+      title.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click('back-to-inbox');
+    await click('confirm-dialog-cancel');
+    expect(query('workspace-inbox')).toBeNull();
+    expect(title.value).toBe('Working draft');
+    await click('back-to-inbox');
+    await click('confirm-dialog-confirm');
+    const returned = byId('workspace-inbox');
+    expect(returned.querySelector('input')?.value).toBe('pending-');
+    expect(returned.querySelector('select')?.value).toBe(source.id);
+    expect(returned.querySelectorAll('li')).toHaveLength(1);
+    expect(document.activeElement).toBe(returned.querySelector('li button'));
+    expect(document.activeElement?.textContent).toContain(second.title);
+    expect(useAppStore.getState().selectedTaskId).toBeNull();
+  });
+
   it('keeps a queued review on Escape, withdraws only the selected receipt, then lets the user retry one reviewer', async () => {
     const workspace = makeWorkspace(source.id, true);
     const [one, two] = ['One', 'Two'].map(name => ({

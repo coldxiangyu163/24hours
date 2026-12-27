@@ -475,6 +475,7 @@ export function TopBar({
   return (<>
     <header
       data-testid="top-bar"
+      data-hosted-panes={showHostedLogout && activeWorkspace && activeView === 'panes' ? 'true' : undefined}
       data-mac-traffic-light-inset={
         titleBarLayout.topBarCollapsedInset
           ? 'collapsed-topbar'
@@ -503,7 +504,7 @@ export function TopBar({
     >
       {/* Left: Mobile drawer trigger + Workspace breadcrumb (only when rail is collapsed or mobile) */}
       <div
-        className={`flex min-w-[44px] flex-1 items-center gap-1.5 md:min-w-0 md:flex-initial ${
+        className={`shell-workspace-lead flex min-w-[68px] flex-1 items-center gap-1.5 md:min-w-0 md:flex-initial ${
           activeWorkspace && !railCollapsed ? 'md:hidden' : ''
         }`}
       >
@@ -511,18 +512,19 @@ export function TopBar({
           type="button"
           data-testid="mobile-nav-toggle"
           onClick={onOpenMobileNav}
-          aria-label={t('topbar.openNavMenu')}
-          className="mac-titlebar-no-drag focus-ring inline-flex size-11 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:hidden"
+          aria-label={activeWorkspace ? t('topbar.openNavMenu') + ' · ' + activeWorkspace.name : t('topbar.openNavMenu')}
+          title={activeWorkspace?.name ?? t('topbar.openNavMenu')}
+          className="shell-workspace-switch focus-ring mac-titlebar-no-drag inline-flex h-[44px] min-w-[44px] max-w-full items-center justify-center gap-1.5 px-1.5 rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:hidden"
         >
-          <Menu className="h-4 w-4" />
+          {loadingSnapshot ? <RefreshCw aria-label={t('topbar.refreshingWorkspace')} className="size-4 shrink-0 motion-safe:animate-spin" />
+            : <Menu className="size-4 shrink-0" />}
+          {activeWorkspace && <span data-testid="mobile-workspace-name" className="max-w-[160px] truncate text-[0.8125rem] font-medium text-[var(--text-primary)]">{activeWorkspace.name}</span>}
         </button>
 
         {activeWorkspace ? (
           <h1
             title={activeWorkspace.name}
-            className={`max-w-[116px] truncate pl-1 text-[0.8125rem] font-medium text-[var(--text-primary)] sm:max-w-[160px] ${
-              railCollapsed ? '' : 'md:hidden'
-            }`}
+            className={`hidden max-w-[160px] truncate pl-1 text-[0.8125rem] font-medium text-[var(--text-primary)] ${railCollapsed ? 'md:block' : ''}`}
           >
             {activeWorkspace.name}
           </h1>
@@ -535,7 +537,7 @@ export function TopBar({
 
       {/* Center / Main: Unified Role-Native Canvas Tab Strip (Terminal Tabs + Board Tab + Squad Menu) */}
       {activeWorkspace && (
-        <div className={`order-last flex w-full min-w-0 items-center gap-1 md:order-none md:w-auto md:flex-[1_1_8rem] ${activeDrawerEntry ? 'companion-pane-tabs' : ''}`}>
+        <div className={`shell-workspace-tabs order-last flex w-full min-w-0 items-center gap-1 md:order-none md:w-auto md:flex-[1_1_8rem] ${activeDrawerEntry ? 'companion-pane-tabs' : ''}`}>
           <div
             ref={tabStripRef}
             data-testid="top-pane-pills"
@@ -879,10 +881,10 @@ export function TopBar({
       )}
 
       {/* Right Utility Cluster: Companion Drawers + Command Palette + Quick New Task */}
-      <div className="mac-titlebar-no-drag ml-auto flex shrink-0 items-center gap-1 md:gap-1.5">
+      <div className="shell-tools mac-titlebar-no-drag ml-auto flex shrink-0 items-center gap-1 md:gap-1.5">
         {loadingSnapshot && (
           <RefreshCw
-            className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--text-muted)]"
+            className="hidden h-3.5 w-3.5 shrink-0 motion-safe:animate-spin text-[var(--text-muted)] md:block"
             aria-label={t('topbar.refreshingWorkspace')}
           />
         )}
@@ -956,7 +958,7 @@ export function TopBar({
             }}
             title={t('topbar.logoutTitle')}
             aria-label={t('topbar.logout')}
-            className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 ${MOBILE_ACTION_CLASS}`}
+            className={`shell-logout focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 ${MOBILE_ACTION_CLASS}`}
           >
             <LogOut aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             <span className="hidden xl:inline">{t('topbar.logout')}</span>

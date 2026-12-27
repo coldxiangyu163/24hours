@@ -405,6 +405,8 @@ export const SHELL_EN = {
   'briefing.cyclePaneTitle': 'Cycle to pane: {name} ({status})',
   'attention.noneToast': 'All clear — nothing needs attention right now.',
 
+  'inbox.back': 'Back to pending items',
+  'inbox.short': 'Pending',
   'inbox.title': 'Pending items',
   'inbox.subtitle': 'Review tasks and panes across all workspaces on this machine',
   'inbox.placeholder': 'Search pending items',

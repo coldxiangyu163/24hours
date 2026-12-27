@@ -1127,3 +1127,116 @@ body,
     padding-block: 0.125rem;
   }
 }
+
+/* A project switcher and five 44px controls fit on a phone without losing
+   the workspace name. Keep the OS-specific titlebar insets above intact. */
+@media (width < 48rem) {
+  .shell-titlebar-header {
+    column-gap: 0.25rem;
+  }
+
+  .shell-tools {
+    gap: 0;
+  }
+
+  .shell-tools > button {
+    padding-inline: 0.25rem;
+    height: 44px;
+  }
+}
+
+@media (width < 40rem) {
+  .shell-tools > button {
+    padding-inline: 0;
+    width: 44px;
+  }
+
+  .shell-workspace-switch {
+    padding-inline: 0;
+    gap: 4px;
+  }
+
+  .shell-workspace-switch > svg {
+    width: 18px;
+  }
+}
+
+/* Hosted phones have a sixth action. Put Sign Out at the end of the
+   workspace tab strip, away from the frequent search and create actions. */
+@media (width < 24rem) {
+  .shell-titlebar-header[data-hosted-panes] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) repeat(5, 44px);
+    column-gap: 0;
+  }
+
+  [data-hosted-panes] .shell-tools {
+    display: contents;
+  }
+
+  [data-hosted-panes] .shell-workspace-tabs {
+    grid-row: 2;
+    grid-column: 1 / -2;
+  }
+
+  [data-hosted-panes] .shell-logout {
+    grid-row: 2;
+    grid-column: -2 / -1;
+  }
+}
+
+@media (width < 48rem) and (height < 28rem) {
+  @container (width >= 440px) {
+    .shell-workspace-lead {
+      flex: 0 1 min(122px, 21cqw);
+    }
+
+    .shell-workspace-tabs {
+      order: initial;
+      flex: 1 1 0%;
+      width: auto;
+    }
+  }
+}
+
+.handoff-bar {
+  container: handoff / inline-size;
+}
+
+.handoff-summary {
+  display: var(--summary-display, none);
+  margin-inline-end: auto;
+}
+
+.handoff-status-items {
+  order: var(--status-order, 0);
+  flex-basis: var(--status-basis, 0%);
+  max-height: min(38dvh, 10rem);
+  overflow-y: auto;
+}
+
+.handoff-status[data-expanded='false'] .handoff-status-items {
+  display: var(--status-collapsed, flex);
+}
+
+@container handoff (width < 38rem) {
+  .handoff-status[data-groups='multiple'] {
+    --summary-display: inline-flex;
+    --status-collapsed: none;
+    --status-order: 1;
+    --status-basis: 100%;
+  }
+
+  .handoff-status[data-groups='one'] .handoff-status-items > span {
+    display: none;
+  }
+}
+
+@container handoff (width < 62rem) {
+  .handoff-status[data-groups='many'] {
+    --summary-display: inline-flex;
+    --status-collapsed: none;
+    --status-order: 1;
+    --status-basis: 100%;
+  }
+}

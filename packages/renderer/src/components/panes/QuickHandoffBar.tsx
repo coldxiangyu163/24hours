@@ -71,6 +71,9 @@ export function QuickHandoffBar({
 
   const panes = activeWorkspace?.panes ?? [];
   const [timelineExpanded, setTimelineExpanded] = useState(false);
+  const [showAttention, setShowAttention] = useState(false);
+  const attentionToggle = useRef<HTMLButtonElement>(null);
+  const attentionId = useId();
   const [visibleCount, setVisibleCount] = useState(HANDOFF_PAGE_SIZE);
   const [expandedErrorIds, setExpandedErrorIds] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedItemIds, setExpandedItemIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -145,6 +148,8 @@ export function QuickHandoffBar({
     };
   }, [timelineExpanded, isViewVisible]);
 
+  useEffect(() => { setShowAttention(false); }, [workspaceId, isViewVisible, focusedPaneId]);
+
   if (!activeWorkspace || panes.length === 0) return null;
 
   // Single pure-function rollup shared with BoardView (zero state divergence)
@@ -179,14 +184,10 @@ export function QuickHandoffBar({
   const nextBlockedPane = blockedPanes.find((p) => p.paneId === nextBlockedPaneId) ?? blockedPanes[0];
   const nextWaitingPane = waitingPanes.find((p) => p.paneId === nextWaitingPaneId) ?? waitingPanes[0];
   const nextUnseenPane = unseenDonePanes.find((p) => p.paneId === nextUnseenPaneId) ?? unseenDonePanes[0];
-  const hasAttentionAlerts =
-    briefingStats.requirementTasks.length > 0 ||
-    briefingStats.deliveryTasks.length > 0 ||
-    readyTasks.length > 0 ||
-    blockedPanes.length > 0 ||
-    waitingPanes.length > 0 ||
-    escalatedTasks.length > 0 ||
-    unseenDonePanes.length > 0;
+  const groups = [blockedPanes, waitingPanes, briefingStats.requirementTasks, briefingStats.deliveryTasks,
+    readyTasks, escalatedTasks, unseenDonePanes].filter(group => group.length);
+  const hasAttentionAlerts = groups.length > 0;
+  const attentionCount = groups.reduce((total, group) => total + group.length, 0);
   const isSlimQuietBar = !timelineExpanded && !hasAttentionAlerts;
 
   const totalHandoffCount = Math.max(handoffs.length, handoffsTotal ?? 0);
@@ -510,7 +511,7 @@ export function QuickHandoffBar({
     <div
       ref={barRef}
       data-testid="quick-handoff-bar"
-      className={`relative z-40 shrink-0 border-t transition-colors ${
+      className={`handoff-bar relative z-40 shrink-0 border-t transition-colors ${
         isSlimQuietBar
           ? 'border-[var(--border-subtle)]/50 bg-[var(--bg-app)]'
           : 'border-[var(--border-subtle)] bg-[var(--bg-rail)]'
@@ -518,14 +519,37 @@ export function QuickHandoffBar({
     >
       <div
         data-testid="panes-status-bar"
-        className={`flex min-h-7 items-center justify-between gap-2 px-2.5 ${
+        data-groups={groups.length > 3 ? 'many' : groups.length > 1 ? 'multiple' : groups.length ? 'one' : 'none'}
+        data-expanded={showAttention}
+        onKeyDown={event => {
+          if (!showAttention || event.key !== 'Escape' || event.defaultPrevented || isImeComposingEvent(event.nativeEvent)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setShowAttention(false);
+          attentionToggle.current?.focus();
+        }}
+        className={`handoff-status flex min-h-7 flex-wrap items-center justify-between gap-x-2 px-2.5 ${
           isSlimQuietBar
             ? 'text-[0.625rem] text-[var(--text-faint)]'
             : 'text-[0.6875rem] text-[var(--text-muted)]'
         }`}
       >
         {/* Left: Attention Exceptions first (Blocked → Waiting → Requirements → Ready → Escalated → Unseen Done), then quiet Branch + Running Ratio */}
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 py-0.5">
+        {groups.length > 1 && (
+          <button type="button" data-testid="status-toggle-attention" ref={attentionToggle}
+            aria-controls={attentionId} aria-expanded={showAttention}
+            aria-label={t('briefing.attentionSummaryMany', { count: attentionCount })}
+            onClick={() => { setTimelineExpanded(false); setShowAttention(open => !open); }}
+            className={`handoff-summary focus-ring min-h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 font-medium hover:bg-[var(--bg-hover)] pointer-coarse:min-h-[44px] ${blockedPanes.length
+              ? 'text-rose-700 dark:text-rose-300' : waitingPanes.length || briefingStats.requirementTasks.length || briefingStats.deliveryTasks.length
+              ? 'text-amber-800 dark:text-amber-300' : 'text-[var(--text-secondary)]'}`}>
+            <Activity className="size-3.5 shrink-0" aria-hidden />
+            <span className="truncate">{t('briefing.actionCount', { count: attentionCount })}</span>
+            {showAttention ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronUp className="size-3.5 shrink-0" />}
+          </button>
+        )}
+        <div id={attentionId}
+          className="handoff-status-items flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 py-0.5">
           {blockedPanes.length > 0 && nextBlockedPane && (
             <button
               type="button"
@@ -626,7 +650,7 @@ export function QuickHandoffBar({
             data-testid="toggle-handoff-timeline"
             aria-expanded={timelineExpanded}
             aria-controls={timelineExpanded ? timelineId : undefined}
-            onClick={() => setTimelineExpanded((expanded) => !expanded)}
+            onClick={() => { setShowAttention(false); setTimelineExpanded((expanded) => !expanded); }}
             title={t('panes.handoff.activityToggleTitle')}
             className={`focus-ring inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[0.6875rem] font-medium transition-colors ${
               timelineExpanded

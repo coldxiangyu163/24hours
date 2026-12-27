@@ -124,6 +124,26 @@ describe('terminal status bar', () => {
     expect(timeline()).toBeNull();
   });
 
+  it('discloses all attention groups, returns keyboard focus, and closes after navigation', async () => {
+    const toggle = byId('status-toggle-attention');
+    expect(toggle.getAttribute('aria-label')).toBe('4 items need attention');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const waiting = byId('status-waiting-panes');
+    expect(document.getElementById(toggle.getAttribute('aria-controls')!)?.contains(waiting)).toBe(true);
+    await act(() => {
+      waiting.focus();
+      waiting.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await act(() => toggle.click());
+    await act(() => waiting.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(useAppStore.getState().focusedPaneId).toBe(advisor.id);
+  });
+
   it('shows branch, worktree, and running panes and jumps from each attention badge', async () => {
     const status = byId('panes-status-bar');
     expect(status.textContent).toContain('release');

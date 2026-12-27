@@ -62,6 +62,7 @@ import {
 import { useAppStore } from '../../store/appStore';
 import { syncState, newerHandoff, mergeTaskUpdate } from '../../store/syncRuntime';
 import type { PendingMerge } from '@24hours/shared';
+import { BackToInbox } from '../common/BackToInbox';
 import { RecoveryActions } from '../common/WorkspaceRecovery';
 import { deliveryLabel, dispatchPolicy, isPendingAssignment, isPendingDelivery, latestDeliveries, type Delivery } from '../../utils/deliveries';
 import { isTaskEscalated } from '../../utils/briefing';
@@ -1259,6 +1260,8 @@ export function TaskDetailDrawer({
         {/* Sticky header */}
         <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 @[24rem]:px-5">
           <div className="contents min-w-0 flex-wrap items-center gap-2 @[36rem]:flex">
+            <BackToInbox workspaceId={task.workspaceId} itemId={task.id} beforeLeave={holdConclusionSave}
+              onLeave={open => requestLeave(() => { closeDrawer(); open(); })} />
             {activeTab !== 'overview' && (
               <h2 title={task.title} className="min-w-0 flex-1 truncate text-[0.8125rem] font-semibold text-[var(--text-primary)] @[36rem]:max-w-52 @[36rem]:flex-auto @[36rem]:text-sm">
                 {task.title}

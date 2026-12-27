@@ -15,6 +15,7 @@ import { syncNativeWindowTheme, useAppStore, type SettingsTabId } from './store/
 import { ConfirmDialog } from './components/layout/ConfirmDialog';
 import { getThemePreset } from './theme/presets';
 import { hasOpenOverlay } from './components/common/overlayStack';
+import { InboxReturnContext, type InboxPosition } from './components/common/BackToInbox';
 import { SidebarRail } from './components/layout/SidebarRail';
 import {
   clampSidebarWidth,
@@ -223,7 +224,14 @@ export function App() {
   const mobileNavOpen = navigationDialog === 'drawer';
   const commandPaletteOpen = navigationDialog === 'palette';
   const inboxOpen = navigationDialog === 'inbox';
-  const openInbox = useCallback(() => setNavigationDialog('inbox'), []);
+  const [inboxPosition, setInboxPosition] = useState<InboxPosition | null>(null);
+  const openInbox = useCallback(() => {
+    setInboxPosition(null);
+    setNavigationDialog('inbox');
+  }, []);
+  const inboxReturn = useMemo(() => inboxPosition
+    ? { position: inboxPosition, open: () => setNavigationDialog('inbox') }
+    : null, [inboxPosition]);
   const closeNavigationDialog = useCallback(() => setNavigationDialog(null), []);
   const canOpenCommandPalette = useCallback(() => !hasVisibleModal(sidebarRef.current), []);
   const hasTaskWorkspace = activeWorkspace !== null && activeWorkspace.id === activeWorkspaceId;
@@ -240,6 +248,7 @@ export function App() {
   const machine = useAppStore(s => s.activeMachineId);
   const daemonUrl = useAppStore(s => s.daemonUrl);
   useEffect(() => {
+    setInboxPosition(null);
     setNavigationDialog(open => open === 'inbox' ? null : open);
   }, [machine, daemonUrl]);
 
@@ -690,49 +699,51 @@ export function App() {
         <UntrustedRepoConfigBanner />
         <DesktopUpdateNotice />
 
-        <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {mountedWorkspaceIds.map((wsId) => {
-            const isStageVisible = activeView === 'panes' && displayedWorkspaceId === wsId;
-            return (
-              <div
-                key={wsId}
-                data-testid={`workspace-stage-${wsId}`}
-                data-stage-visible={isStageVisible ? 'true' : 'false'}
-                inert={!isStageVisible}
-                aria-hidden={!isStageVisible ? true : undefined}
-                className="absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden"
-                style={
-                  isStageVisible
-                    ? { zIndex: 0 }
-                    : { visibility: 'hidden', pointerEvents: 'none', zIndex: -1 }
-                }
-              >
-                <Suspense fallback={<p role="status" className="m-auto p-3 text-xs text-[var(--text-muted)]">{t('common.loading')}</p>}>
-                  <PanesView workspaceId={wsId} isVisible={isStageVisible} />
-                </Suspense>
-              </div>
-            );
-          })}
+        <InboxReturnContext.Provider value={inboxReturn}>
+          <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {mountedWorkspaceIds.map((wsId) => {
+              const isStageVisible = activeView === 'panes' && displayedWorkspaceId === wsId;
+              return (
+                <div
+                  key={wsId}
+                  data-testid={`workspace-stage-${wsId}`}
+                  data-stage-visible={isStageVisible ? 'true' : 'false'}
+                  inert={!isStageVisible}
+                  aria-hidden={!isStageVisible ? true : undefined}
+                  className="absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden"
+                  style={
+                    isStageVisible
+                      ? { zIndex: 0 }
+                      : { visibility: 'hidden', pointerEvents: 'none', zIndex: -1 }
+                  }
+                >
+                  <Suspense fallback={<p role="status" className="m-auto p-3 text-xs text-[var(--text-muted)]">{t('common.loading')}</p>}>
+                    <PanesView workspaceId={wsId} isVisible={isStageVisible} />
+                  </Suspense>
+                </div>
+              );
+            })}
 
-          {!activeWorkspace && activeView !== 'settings' ? (
-            <WorkspaceLanding />
-          ) : (
-            <Suspense fallback={<p role="status" className="p-3 text-xs">{t('common.loading')}</p>}>
-              {activeView === 'board' && (
-                <BoardView newTaskModalOpen={newTaskModalOpen} onNewTask={openNewTask} onOpenDigest={openDigest} />
-              )}
+            {!activeWorkspace && activeView !== 'settings' ? (
+              <WorkspaceLanding />
+            ) : (
+              <Suspense fallback={<p role="status" className="p-3 text-xs">{t('common.loading')}</p>}>
+                {activeView === 'board' && (
+                  <BoardView newTaskModalOpen={newTaskModalOpen} onNewTask={openNewTask} onOpenDigest={openDigest} />
+                )}
 
-              {activeView === 'patrols' && (
-                <PatrolsView
-                  newPatrolModalOpen={newPatrolModalOpen}
-                  setNewPatrolModalOpen={setNewPatrolModalOpen}
-                />
-              )}
+                {activeView === 'patrols' && (
+                  <PatrolsView
+                    newPatrolModalOpen={newPatrolModalOpen}
+                    setNewPatrolModalOpen={setNewPatrolModalOpen}
+                  />
+                )}
 
-              {activeView === 'settings' && <SettingsView suppressNavigationGuardDialog />}
-            </Suspense>
-          )}
-        </main>
+                {activeView === 'settings' && <SettingsView suppressNavigationGuardDialog />}
+              </Suspense>
+            )}
+          </main>
+        </InboxReturnContext.Provider>
       </div>
 
       {/* Global Modals & Overlays */}
@@ -756,7 +767,10 @@ export function App() {
       )}
       {inboxOpen && (
         <Suspense fallback={<p role="status" className="m-auto p-3 text-xs">{t('common.loading')}</p>}>
-          <WorkspaceInbox onClose={closeNavigationDialog} />
+          <WorkspaceInbox position={inboxPosition} onClose={position => {
+            setInboxPosition(position ?? null);
+            closeNavigationDialog();
+          }} />
         </Suspense>
       )}
       {digestOpen && activeWorkspace && (

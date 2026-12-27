@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   CheckCircle2, ChevronRight, CircleAlert, GitMerge, Inbox, MessageSquareText, RefreshCw,
   Search, Send, ShieldAlert, Terminal, X,
@@ -11,6 +11,7 @@ import { useAppStore } from '../../store/appStore';
 import { formatRelativeTime, getHandoffDeliveryLabel, getPaneStatusLabel } from '../../utils/format';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { ModalShell } from '../common/ModalShell';
+import type { InboxPosition } from '../common/BackToInbox';
 
 const icons = {
   blocked: CircleAlert, waiting_input: Terminal, merge_recovery: CircleAlert, requirement: MessageSquareText,
@@ -19,7 +20,14 @@ const icons = {
 
 const loadInbox = (signal: AbortSignal) => apiClient.workspacesAttention(signal);
 
-export default function WorkspaceInbox({ onClose }: { onClose: () => void }) {
+function targetId(item: WorkspaceAttentionItem) {
+  return 'taskId' in item ? item.taskId : item.paneId;
+}
+
+export default function WorkspaceInbox({ onClose, position }: {
+  onClose: (position?: InboxPosition) => void;
+  position: InboxPosition | null;
+}) {
   const { t, locale } = useI18n();
   const navigate = useAppStore(s => s.handleNotificationTarget);
   const relevant = useMemo(() => {
@@ -36,8 +44,9 @@ export default function WorkspaceInbox({ onClose }: { onClose: () => void }) {
   const { report, busy, failed, refresh } = useLiveReport(loadInbox, relevant);
   const search = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLUListElement>(null);
-  const [query, setQuery] = useState('');
-  const [scope, setScope] = useState('');
+  const [query, setQuery] = useState(position?.query ?? '');
+  const [scope, setScope] = useState(position?.scope ?? '');
+  const restored = useRef(false);
   const workspaces = useMemo(() => {
     const names = new Set<string>();
     const duplicates = new Set<string>();
@@ -89,8 +98,23 @@ export default function WorkspaceInbox({ onClose }: { onClose: () => void }) {
     }).sort((a, b) => compareWorkspaceAttention(a.item, b.item));
   }, [workspaces, selected, query, locale, t]);
 
-  const open = (workspaceId: string, item: WorkspaceAttentionItem) => {
-    onClose();
+  // Restore only once after a fresh read. If the item is resolved, stay at
+  // its former position without activating the next task automatically.
+  useLayoutEffect(() => {
+    if (!position || !report || restored.current) return;
+    restored.current = true;
+    if (query !== position.query || scope !== position.scope || !results.current) return;
+    const current = rows.findIndex(row => row.ws.id === position.workspaceId && targetId(row.item) === position.itemId);
+    const next = current < 0 ? Math.min(position.index, rows.length - 1) : current;
+    const button = results.current.querySelectorAll('button')[next];
+    if (results.current.parentElement) results.current.parentElement.scrollTop = position.scrollTop;
+    button?.focus({ preventScroll: true });
+    button?.scrollIntoView?.({ block: 'nearest' });
+  }, [position, report, query, scope, rows]);
+
+  const open = (workspaceId: string, item: WorkspaceAttentionItem, index: number) => {
+    onClose({ workspaceId, itemId: targetId(item), query, scope: selected, index,
+      scrollTop: results.current?.parentElement?.scrollTop ?? 0 });
     void navigate({ workspaceId, attentionKind: item.kind,
       ...('paneId' in item ? { paneId: item.paneId } : { taskId: item.taskId }) });
   };
@@ -149,15 +173,15 @@ export default function WorkspaceInbox({ onClose }: { onClose: () => void }) {
       <div className="max-h-[min(65dvh,30rem)] min-h-0 overflow-y-auto overscroll-contain text-xs">
         {rows.length ? (
           <ul ref={results} className="divide-y divide-[var(--border-subtle)] px-2">
-            {rows.map(({ ws, item, label, subtitle, time }) => {
+            {rows.map(({ ws, item, label, subtitle, time }, index) => {
               const Icon = icons[item.kind];
               const tone = item.kind === 'merge_ready' ? 'text-emerald-700 dark:text-emerald-400'
                 : item.kind === 'blocked' || item.kind === 'merge_recovery' ? 'text-red-700 dark:text-red-400'
                 : 'text-amber-700 dark:text-amber-400';
               return (
-                <li key={ws.id + '/' + ('taskId' in item ? item.taskId : item.paneId)} className="py-1">
-                  <button type="button" onClick={() => open(ws.id, item)} title={label}
-                    className="focus-ring group flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-[var(--bg-hover)]">
+                <li key={ws.id + '/' + targetId(item)} className="py-1">
+                  <button type="button" onClick={() => open(ws.id, item, index)} title={label}
+                    className="focus-ring group flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-hover)]">
                     <Icon className={`size-4 shrink-0 ${tone}`} />
                     <span className="min-w-0 flex-1">
                       <span className="line-clamp-2 text-[0.8125rem] font-medium [overflow-wrap:anywhere]">{label}</span>

@@ -396,6 +396,8 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'briefing.cyclePaneTitle': '切换至终端：{name}（{status}）',
   'attention.noneToast': '当前一切正常，暂无待介入项。',
 
+  'inbox.back': '返回全部待处理',
+  'inbox.short': '待办',
   'inbox.title': '全部待处理',
   'inbox.subtitle': '查看这台机器上所有工作区待处理的任务和终端',
   'inbox.placeholder': '搜索待办',

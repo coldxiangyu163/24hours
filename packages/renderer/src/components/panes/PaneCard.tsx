@@ -28,6 +28,7 @@ import {
   useAppStore,
 } from '../../store/appStore';
 import { getPaneStatusLabel, getRoleLabel, PANE_STATUS_META } from '../../utils/format';
+import { BackToInbox } from '../common/BackToInbox';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { PANE_HEADER_HEIGHT_REM, PANE_STATUS_DETAIL_HEIGHT_REM } from './splitLayout';
 import { TerminalView } from './TerminalView';
@@ -332,6 +333,7 @@ export function PaneCard({
         }`}
         style={{ height: `${PANE_HEADER_HEIGHT_REM}rem` }}
       >
+        {isFocused && <BackToInbox workspaceId={resolvedWorkspaceId} itemId={config.id} />}
         {/* Left: Status dot + Name + Quiet adapter/model + Optional Lock + Wide-only dir */}
         <div className="flex min-w-[min(4.5rem,42%)] flex-1 items-center gap-1 overflow-hidden @[9rem]:gap-1.5">
           <span
