@@ -2,11 +2,11 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**Local-first autonomous multi-agent engineering governance workbench** — heterogeneous single/dual review, Advisor synthesis, SHA-bound local Merge Gate, hard `git push` isolation, 0-token patrols, Advisor Watchdog, and Draft Shield.
+**Give a task to a persistent development team and come back to the decisions that need you.** 24hours runs on your computer or a host you control. Follow each task from its recipient and Git worktree to the feedback and reviews for a specific commit.
 
 [MIT License](LICENSE) · [CI](.github/workflows/ci.yml) · [Release](.github/workflows/release.yml) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
-**Linux (x64): Verified** · **macOS (arm64) & Windows (x64): CI-verified with prebuilt releases**
+Desktop targets include Linux x64, macOS arm64 and Windows x64. A self-hosted web interface is optional.
 
 ---
 
@@ -33,33 +33,24 @@ English | [简体中文](README.zh-CN.md)
 
 ## Why 24hours?
 
-Most multi-agent coding tools fall into two camps:
-- **Parallel session cockpits** (e.g. Orca, Herdr, T3 Code) — great for running and switching across many concurrent sessions manually.
-- **Push-first PR fleets** (e.g. Orchestrator.inc and cloud PR runners) — great for spawning ephemeral per-task workers that push feature branches straight to GitHub and iterate via remote PR/CI loops.
+Suppose you assign a developer to restore unsent drafts after a disconnect. Later you add one requirement. Restoring the draft should also restore the cursor position. When you come back, open that requirement in **Pending items**, check the evidence against the reviewed commit, and decide whether to merge locally.
 
-**24hours** takes a deliberately different, **zero-cloud, zero-account, local-first governance** approach: keep a **persistent role-isolated squad** running on your own machine or private SSH host, block remote `git push` unconditionally for every agent, verify and dual-review changes locally against the exact HEAD SHA, and let a human stay in sole control of pushing upstream.
-
-| Dimension | Parallel Session Cockpits (e.g. Orca / Herdr / T3 Code) | Push-First PR Fleets (e.g. Orchestrator.inc) | 24hours Governance Workbench |
-| --- | --- | --- | --- |
-| Primary model | Concurrent sessions & fast manual switching | Ephemeral per-task workers driving remote GitHub PR / CI loops | **Persistent role squad** (`Dev` / `Review A` / `Review B` / `Advisor`) in a local governance loop (`inbox` → `active` → `review` → `ready` → `done`) |
-| Accounts, cloud & remote dependency | Local-first or optional sync | Account/relay for mobile, remote hosts & cloud agents; GitHub PR-centric | **100% zero-account, zero-cloud, zero-telemetry**; works fully offline or on air-gapped/private repos (optional self-hosted SSH & Cookie Web UI) |
-| Merge & push safety | Operator or agent runs Git commands directly | Workers push branches and open/update remote PRs | **Hard `git push` isolation** (PATH shim) + SHA-bound **local Merge Gate**; `git push` & `24h tasks pr` permanently blocked in managed panes |
-| Review & arbitration | Operator inspects sessions manually | Automated PR reviewer comments & CI fix loops | Deterministic **heterogeneous single/dual review** (`single`, `dual_consensus`, `advisor_synthesizes`), bounded rounds, Advisor escalation & **Draft Shield** (15 s typing guard) |
-| Scope & background supervision | Coding sessions & manual prompts | Software PR pipelines & webhook reactions | **Code + non-coding workflows** (docs, editorial, research via [`.24hours/workspace.json`](examples/README.md)) + **0-Token Patrols** + **Morning Digest** |
-
----
+| What do you need to know? | Where to look |
+| --- | --- |
+| Which project needs me? | Open **Pending items** in the sidebar when you have multiple workspaces, or use the command palette. Open a task or terminal and return to your filters and reading position. |
+| Who got the message? | Choose a recipient when creating a task. Open the terminal’s queue count to inspect and withdraw a message before writing starts. Other messages and the worktree stay in place. |
+| Which checkout am I reading? | Choose a task worktree in the companion panel. Files, search, changes and commit history share that directory. Select **Follow** to use the current terminal’s directory again. |
+| Did this commit address my request? | In **Overview**, compare the original requirement with its resolution and evidence. Suggestions are separate. A different candidate commit requires a fresh check. |
+| What happened while I was away? | Open **Morning Digest** from the board, patrols or command palette for merges, reviews and patrol activity during a chosen time window. |
 
 ## Core Capabilities
 
-- **Pick up work after a break.** Open Morning Digest from the board or command palette. Jump from a pending requirement, delivery issue or input request to the relevant task or terminal. The report also covers merges, review activity and patrols for the selected time window.
-- **Follow up on the original task.** Add a requirement or a suggestion in Overview. You can send saved feedback to Advisor or Dev. A requirement needs a conclusion and evidence for the current commit before local merge. Adaptive review shows the Advisor’s rationale and the commit it covers.
-- **Heterogeneous Multi-CLI Squads with Auto-Recommendation.** Combine different coding CLIs and models by role in the same workspace: `claude`, `codex`, `gemini`, `opencode`, `agy`, `omp`, `pi`, and configurable `shell` (8 built-in adapters). Pick from 4 squad templates (`squad-3pane`, `squad-4pane-dual-review`, `squad-2pane`, `squad-solo`), with automatic heterogeneous CLI pairing when creating a new workspace based on detected local tools.
-- **Persistent PTY Panes & Companion Workbench.** Daemon-owned `node-pty` sessions survive renderer reloads and preserve stable dimensions across restarts, backed by `@xterm/headless` snapshot replay. Inspect work beside the terminal in **Changes**, **Files** (cross-platform verified browsing), and **Merge Gate**. Choose from **11 built-in themes** (9 dark: `everforest-dark`, `tokyo-night`, `catppuccin-mocha`, `nord`, `gruvbox-dark`, `graphite`, `moss`, `dark`, `obsidian`; 2 light: `light`, `everforest-light`) with independent UI/terminal font sizing and symmetric English / Simplified Chinese (`en` / `zh-CN`) localization.
-- **SHA-Bound Local Merge Gate & Clean Commit Messages.** Isolated Git worktrees keep your main checkout clean. Verification, review verdicts, and merge approvals bind to the exact branch HEAD SHA. Merge Gate automatically generates a concise single-line technical merge commit subject (with a non-blocking hint if a task title is overlong, multi-line, or colloquial) and lets you edit inline or reset before executing a local-only `merge`, `squash`, or `ff-only` merge.
-- **Hard `git push` Isolation & Human-Only GitHub PR Export.** Managed panes — including Dev, Review, and Advisor — are permanently blocked from `git push` (`blockGitPush` defaults to `true`) and from `24h tasks pr` at both CLI and daemon API layers. When you are ready to publish, trigger explicit human-only GitHub PR export from the desktop Merge Gate or an external terminal via `24h tasks pr --confirm-push`.
-- **Declarative `.24hours/workspace.json` Blueprints (`repoConfigTrusted`).** Store repeatable squad topology, `verifyCommands`, and `patrols` in `<repo>/.24hours/workspace.json` (see [`examples/`](examples/README.md)). Cloning an untrusted repository fails closed (`repoConfigTrusted: false`): safe layout metadata loads immediately, while executable or privileged overrides remain paused until you explicitly approve and trust the config.
-- **0-Token Patrols, Advisor Watchdog, Webhooks & Morning Digest.** Run 9 built-in background patrol presets, including GitHub Issue Label Poll, alert-only GitHub Issue and PR Radars, read-only PR triage with `agent-review`, CI failure and Git working tree watches, script probes, HTTP checks, and TODO checks. Unchanged polls consume zero model tokens. Configure outbound webhook alerts (`generic`, `slack`, `discord`, `feishu`, `telegram`), let the guarded **Advisor Watchdog** nudge stalled squads without interrupting live typing (**Draft Shield**), and review overnight output with `24h digest`.
-- **Built-In SSH Remote Machines & Opt-In Hosted Web UI.** Connect the desktop app to local or 24/7 remote daemons via built-in machine management (importing `~/.ssh/config` hosts and managing SSH port-forwarding tunnels automatically), or opt in to a hardened browser/mobile Web UI (`TWENTYFOUR_ENABLE_WEB_UI=1` with mandatory `TWENTYFOUR_AUTH_TOKEN`).
+- **Persistent teams.** Combine Dev, Review and Advisor roles with `claude`, `codex`, `gemini`, `opencode`, `agy`, `omp`, `pi` or an interactive `shell`. Choose from four templates and assign different clients and models by role.
+- **Local review and merge.** Choose single review, dual consensus, Advisor synthesis or adaptive review. Check the commit SHA, verification and feedback evidence before a local `merge`, `squash` or `ff-only` merge. Managed terminals block `git push` by default. Exporting a GitHub PR is a separate action requiring human confirmation.
+- **Session continuity.** The daemon keeps terminals alive across renderer reloads. Draft Shield defers automated input while you type. Choose from 11 themes, English or Simplified Chinese, with independent interface and terminal font sizes.
+- **Repository settings.** [Workspace blueprints](examples/README.md) define teams, checks and patrols. For unfamiliar code, create the workspace with executable settings paused and use **Review** to check the file before applying them.
+- **Background checks.** Nine built-in patrol presets cover GitHub issues and PRs, CI, Git working trees, scripts, HTTP and TODOs. Unchanged checks require no model calls. Advisor Watchdog and outbound webhooks are optional.
+- **Remote access.** Connect through SSH or directly to a daemon on your host. The web UI is off by default. The workbench requires no cloud account. Your chosen agent clients and integrations may need their own accounts and network access.
 
 ---
 
@@ -109,9 +100,10 @@ pnpm build
 pnpm start
 ```
 
-1. Click **New Workspace**, enter a **Workspace Name**, and select your **Git Repository Path**.
-2. Review the **Squad Template** and auto-recommended heterogeneous CLI assignments (or pick **Solo Dev Pane** + **Interactive Shell** to start minimal). If the repo contains `.24hours/workspace.json`, inspect and optionally trust it before launching.
-3. Enable **Launch Panes Immediately**, click **Create & Launch Squad**, and add your first task via **+ Task**.
+1. Enter the Git repository path on the connected host. Check the detected branch. If inspection fails, choose **Check again** to retry with your entries intact.
+2. Review the team and its clients. If no coding CLI is available, choose **Use one terminal** for manual work. Rescan after installing a CLI. The board keeps generated instructions out of interactive shells.
+3. Create the workspace and select **+ Task**. Describe the goal and acceptance criteria. Pick a recipient or **Save to Inbox**. If a role has multiple members, choose one under **More options**.
+4. Return through **Pending items**. For an uncertain handoff, inspect the terminal before choosing **Mark as checked**. That clears the reminder across this host. To undo, open the receipt in task activity.
 
 For hot-reload development, run `pnpm dev`. To run the built app detached in the background on Linux/macOS, run `pnpm app:start` (`bash scripts/24hours.sh start`).
 
@@ -134,6 +126,11 @@ Managed panes automatically receive a `24h` shim on `PATH` plus scoped variables
 24h adapters
 24h read dev --lines 80
 
+# Inspect pending work, a specific queue and one receipt. Replace hof_... with an actual handoff ID.
+24h workspaces attention
+24h panes queue dev
+24h receipt hof_... --json
+
 # Compact task inspection (token-friendly on busy boards)
 24h tasks list --limit 20 --compact
 24h tasks show '#1'
@@ -152,6 +149,8 @@ Managed panes automatically receive a `24h` shim on `PATH` plus scoped variables
 24h digest --since 12 --send
 24h webhooks list
 ```
+
+Use the pane ID when several terminals share a role. A receipt shows `writing` while text or Enter is still pending and `delivered` once the terminal write completes. Task completion and review have separate records. Check terminal history before retrying an `unconfirmed` message. The optional `deliveryCheckedAt` field records a manual check.
 
 See [skills/24hours/SKILL.md](skills/24hours/SKILL.md) for the complete command reference.
 

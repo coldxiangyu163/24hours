@@ -8,12 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Search pending work across workspaces on the connected host. Return from a task or terminal to the previous search, scroll position and keyboard focus.
+- Pin a task checkout across files, search, working tree changes and commit history.
+- Inspect queues, withdraw one unwritten message, and check or restore an uncertain reminder from task activity. The three read-only CLI commands are `24h workspaces attention`, `24h panes queue <role-or-pane-id>` and `24h receipt <handoff-id>`.
+- Review paused repository settings and inspect the current file before applying its exact revision.
 - Follow pending user requirements and delivery issues from the board, terminal status bar, keyboard navigation and Morning Digest. Select a specific task when several need attention.
 - Send saved feedback explicitly to an agent and review the outcome against a specific commit. Keep separate drafts while editing different requirements.
 - Inspect the Advisor’s decision, rationale, evidence and corrective actions in the local Merge Gate.
 
 ### Changed
 
+- Choose a specific developer or advisor during creation and batch retries. Feedback follows the assigned developer. Shell-only teams can save work and copy instructions manually.
+- Combine multiple status prompts on narrow screens and keep the terminal readable in landscape. The hosted sign-in page supports both languages and verifies login and logout outcomes.
 - Start with a task from the empty board. Show stopped or busy recipients before dispatch and retain saved cards after a failed batch handoff.
 - Keep commit messages and PR text when visiting another task detail tab. Refresh the preview and require a new confirmation on return.
 - Prioritize changed files on small screens, collapse repeated details and explain changed commits before retrying a merge.
@@ -22,6 +28,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Keep unresolved handoffs visible across history pagination. Reconcile delayed responses with newer delivery versions, including the last input chunk and submit key.
+- Stop workspace creation after a failed inspection. Recheck a changed configuration before allowing a new trust decision.
+- Let the user dismiss pending dialogs and retry a failed view download without reloading the workbench.
 - Start the idle timer when a queued handoff reaches a running pane. Reject stale queued messages after the recipient changes role or client.
 - Keep navigation focus inside a dialog while a terminal loads. Selecting a terminal tab dismisses an overlapping companion panel and preserves a docked panel.
 

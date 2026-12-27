@@ -2,11 +2,11 @@
 
 [English](README.md) | 简体中文
 
-**本地优先（Local-First）的自治多 Agent 研发小队治理工作台** —— 异构单/双审、Advisor 汇总裁决、SHA 绑定本地 Merge Gate、硬禁 `git push`、0-Token 巡检、Advisor Watchdog 与 Draft Shield。
+**把任务交给常驻的开发和评审终端，回来时直接处理需要你决定的事。** 24hours 在本机或自有主机上运行。每项任务都能追溯到接收人、工作树、反馈和评审过的提交。
 
 [MIT 许可证](LICENSE) · [CI](.github/workflows/ci.yml) · [发布流水线](.github/workflows/release.yml) · [变更日志](CHANGELOG.md) · [安全策略](SECURITY.md) · [参与贡献](CONTRIBUTING.md)
 
-**Linux (x64)：已验证** · **macOS (arm64) 与 Windows (x64)：CI 验证通过并提供预编译安装包**
+桌面平台覆盖 Linux x64、macOS arm64 和 Windows x64，另可按需开启自托管 Web 界面。
 
 ---
 
@@ -33,33 +33,24 @@
 
 ## 为什么选择 24hours？
 
-目前主流的多 Agent 编程工具大致分为两类：
-- **平行会话驾驶舱**（如 Orca、Herdr、T3 Code）：擅长在同一界面内并发启动、监控并手动切换多个交互会话。
-- **Push-first PR 车队平台**（如 Orchestrator.inc 与各类云端 PR 执行器）：擅长按任务拉起一次性 Worker，直接 `git push` 开 PR 并依托远端 GitHub CI / PR 评论完成迭代。
+假设你让一个开发成员修复断线后丢失草稿的问题，随后又补了一条要求，恢复内容时也要恢复光标位置。离开一段时间后，你可以从「全部待处理」打开这条要求，核对实现和评审对应的提交，再决定是否本地合并。
 
-**24hours** 刻意选择了另一条**零账号、零云中继、纯本地优先（Local-First）**的治理路线：在你的本机或私有 SSH 主机上维持一支**常驻分权小队**，环境级硬禁所有 Agent 推送远端，在本地完成确定性校验、异构双审与精确 SHA 合并门禁，把 `git push` 永久留给人类亲自确认。
-
-| 对比维度 | 平行会话驾驶舱（如 Orca / Herdr / T3 Code） | Push-first PR 车队（如 Orchestrator.inc） | 24hours 研发小队治理工作台 |
-| --- | --- | --- | --- |
-| 核心模型 | 多会话并发与人工快速切换 | 按任务拉起一次性 Worker，围绕远端 GitHub PR / CI 闭环 | **常驻固定角色小队**（`Dev` / `Review A` / `Review B` / `Advisor`）持续保留上下文并走本地状态机（`inbox` → `active` → `review` → `ready` → `done`） |
-| 账号、云与远端依赖 | 本地优先或可选云同步 | 移动端、远程主机与云端 Worker 依赖账号/中继；强绑定 GitHub PR 流程 | **100% 零账号、零云中继、零遥测**；无需 GitHub 远端亦可完整离线/内网运转（可选自托管 SSH 与 Cookie Web UI） |
-| 合并与推送安全边界 | 由人或 Agent 直接执行 Git 操作 | Worker 直接推送分支并创建/更新远端 PR | **环境级硬禁 `git push`**（PATH shim）+ SHA 绑定**本地 Merge Gate**；所有受管窗格双层永久禁 `git push` 与 `24h tasks pr` |
-| 评审与裁决机制 | 主要依赖人工逐个检查会话结果 | 自动化 PR Reviewer 评论与 CI 失败回流 | 确定性**异构单/双审**（`single`、`dual_consensus`、`advisor_synthesizes`）、有界轮次、Advisor 升级仲裁与 **Draft Shield**（15 秒人工输入保护） |
-| 适用场景与后台巡检 | 编程会话与人工触发 | 软件 PR 流水线与事件回流 | **编程 + 非编程多角色流水线通吃**（文档、编辑审校、研究等，经由 [`.24hours/workspace.json`](examples/README.md) 声明）+ **0-Token 巡检** + **Morning Digest** |
-
----
+| 你想知道什么 | 在哪里看 |
+| --- | --- |
+| 哪个项目需要我？ | 多个工作区共用一个侧栏入口「全部待处理」。也可在命令面板搜索「待办」。点入任务或终端后，用返回按钮继续刚才的筛选和阅读位置。 |
+| 消息发给谁、送到了吗？ | 创建时可选具体成员。终端上的队列数字可打开「投递队列」。尚未开始写入的单条消息可以撤回，其他消息和工作树会保留。 |
+| 看到的是哪份代码？ | 在伴读栏选择任务工作树。文件、搜索、变更和提交历史使用同一目录。选择「跟随」可以回到终端所在目录。 |
+| 这次提交满足追加要求了吗？ | 打开任务「概览」查看原话、结论和证据。要求和建议分开记录。候选提交变了，先前的要求需要重新核对。 |
+| 这段时间发生了什么？ | 从看板、巡检页或命令面板打开「自治战报」，查看所选时段的合并、评审和巡检活动。 |
 
 ## 核心能力
 
-- **离开后接手工作**。从任务看板或命令面板打开「自治战报」，先查看当前需要输入、核对要求或检查交接的事项，再看指定时段内的合并和巡检记录。点击事项可回到对应任务或终端。
-- **在原任务上跟进反馈**。在「概览」中追加必须满足的要求或普通建议。保存后可选择转交给顾问或开发成员。每条要求的结论和证据绑定到具体提交，候选提交更新后须重新核对。自适应评审还会展示顾问的裁决理由和适用提交。
-- **异构多 CLI 研发小队与自动搭配推荐**：在同一工作区按角色混搭不同编码 CLI 与模型，内置 **8 种适配器**（`claude`、`codex`、`gemini`、`opencode`、`agy`、`omp`、`pi` 及可配置 `shell`）与 **4 套团队模板**（`squad-3pane`、`squad-4pane-dual-review`、`squad-2pane`、`squad-solo`）；新建工作区时会自动探测本机已安装 CLI，为 Dev / Review / Advisor 推荐异构组合。
-- **常驻 PTY 窗格与并排伴读工作台**：由 Daemon 持有长生命周期 `node-pty` 会话，刷新或重启 UI 不丢上下文，并借助 `@xterm/headless` 快照按尺寸精准回放；在终端旁随时打开**变更**、**文件**（三端路径校验浏览）与**合并门禁**。内置 **11 套主题**（9 套深色：`everforest-dark`、`tokyo-night`、`catppuccin-mocha`、`nord`、`gruvbox-dark`、`graphite`、`moss`、`dark`、`obsidian`；2 套浅色：`light`、`everforest-light`），支持界面/终端字号独立调节与中英双语（`en` / `zh-CN`）对称切换。
-- **SHA 绑定本地 Merge Gate 与精简合并提交信息**：每个任务在独立 Git Worktree 中隔离开发；校验结果、评审结论与合并批准全部绑定到精确分支 HEAD SHA。Merge Gate 自动生成精简、单行、技术型的推荐合并提交信息（当任务标题过长、包含多行或偏口语化时给出非阻塞提示），并支持合并前直接内联编辑或一键重置，再执行仅本地的 `merge` / `squash` / `ff-only` 合并。
-- **硬禁 `git push` 与人工显式 GitHub PR 导出**：所有受管窗格（包括 Dev、Review 与 Advisor）默认硬禁 `git push`（`blockGitPush` 默认 `true`），并在 CLI 与 Daemon API 双层永久禁止调用 `24h tasks pr`。需要推送远端提 PR 时，由人工在桌面端 Merge Gate 或外部终端显式执行 `24h tasks pr --confirm-push`。
-- **声明式 `.24hours/workspace.json` 蓝图与 `repoConfigTrusted` 安全审核**：将团队拓扑、`verifyCommands` 与 `patrols` 沉淀在仓库 `<repo>/.24hours/workspace.json` 中（可直接复制 [`examples/`](examples/README.md) 模板）。克隆陌生仓库时默认 fail-closed（`repoConfigTrusted: false`）：仅读取安全布局元数据，任何可执行命令、提示词覆盖、放宽 `blockGitPush` 或后台巡检均保持暂停，直到人工确认信任后才生效。
-- **0-Token 巡检、Advisor Watchdog、出站 Webhook 与 Morning Digest 战报**。内置 **9 套 0-Token 巡检预设**，覆盖 GitHub Issue 标签巡检、仅告警的 GitHub 新 Issue 和新 PR 雷达、基于 `agent-review` 的 PR 只读初审、CI 失败监控、Git 工作树监控、脚本探针、HTTP 探针与 TODO 检查。巡检状态无变化时消耗零模型 token。支持 5 种出站 Webhook 模板（`generic`、`slack`、`discord`、`feishu`、`telegram`）、守护式 **Advisor Watchdog** 与 **Draft Shield**，以及一键生成并推送过夜交付战报的 `24h digest`。
-- **内置 SSH 远程主机管理与 Opt-in 远程 Web UI**：桌面端内置远程主机管理（支持导入 `~/.ssh/config` 主机并自动维护 SSH 端口转发隧道，或直连远端 Daemon URL），也支持显式开启安全加固的远程/移动端 Web UI（`TWENTYFOUR_ENABLE_WEB_UI=1` + 强制 `TWENTYFOUR_AUTH_TOKEN`）。
+- **常驻团队。** 在同一工作区组合 Dev、Review、Advisor。支持 `claude`、`codex`、`gemini`、`opencode`、`agy`、`omp`、`pi` 和交互式 `shell`。内置四种团队模板，可在不同角色之间混用 CLI 和模型。
+- **本地评审与合并。** 支持单审、双审共识、顾问汇总与自适应评审。核对提交 SHA、校验结果及反馈证据后，使用 `merge`、`squash` 或 `ff-only` 在本地合并。受管终端默认启用 `git push` 保护。导出 GitHub PR 需要单独的人工作业和推送确认。
+- **连续工作。** 后台服务持有终端会话，刷新界面后可以继续工作。输入保护会推迟自动交接。支持 11 套主题、中英双语和独立的界面、终端字号。
+- **仓库配置。** [工作区蓝图](examples/README.md)可以复用团队、校验和巡检设置。对陌生仓库，可以先创建工作区，保留可执行设置的暂停状态，再通过「查看配置」核对文件。
+- **后台巡检。** 9 种内置预设覆盖 GitHub Issue 和 PR、CI、Git 工作树、命令、HTTP 与 TODO。未发生变化时无需调用模型。可按需启用顾问自动唤醒和 Webhook 通知。
+- **远程访问。** 桌面端支持 SSH 隧道和直连自有主机。Web 界面默认关闭。工作台本身无需云账号，所选择的编码客户端或外部集成可能需要自己的账号和网络连接。
 
 ---
 
@@ -109,9 +100,10 @@ pnpm build
 pnpm start
 ```
 
-1. 点击**新建工作区**，填写**工作区名称**与目标 **Git 仓库路径**。
-2. 确认**团队模板**与自动推荐的异构 CLI 分配（若只需单个终端体验，可选**单 Dev 终端** + **交互式 Shell**）；若仓库带有 `.24hours/workspace.json`，按需审阅并确认信任。
-3. 勾选**立即启动终端**，点击**创建并启动团队**，通过顶栏 **+ 任务**创建首个任务。
+1. 首次打开时输入本机或当前主机上的 Git 仓库路径。检查识别出的分支。若检查失败，可「重新检查」，已填内容会保留。
+2. 核对团队模板与终端列表。未检测到编码 CLI 时，可以「只用一个终端」手动工作，安装 CLI 后再「重新检测」。Shell 不会自动接收看板生成的任务文字。
+3. 创建工作区后，点击顶栏「+ 任务」，写下目标和验收条件。选择接收人，或「仅保存到待分配」。同一角色有多名成员时，在「更多选项」中指定接收人。
+4. 回来时打开「全部待处理」。如果投递结果不明，先检查终端记录，再选择「标为已核对」。这只会移除该主机上的这条提醒。可从任务「动态记录」打开回执并撤销核对。
 
 开发调试运行 `pnpm dev`；在 Linux/macOS 后台启动已构建应用可运行 `pnpm app:start`（`bash scripts/24hours.sh start`）。
 
@@ -134,6 +126,11 @@ pnpm install:skill
 24h adapters
 24h read dev --lines 80
 
+# 只读检查待办、指定终端的队列和单条回执。将 hof_... 换成实际交接 ID。
+24h workspaces attention
+24h panes queue dev
+24h receipt hof_... --json
+
 # 精简查看任务看板（在多任务场景下大幅节省 Agent token）
 24h tasks list --limit 20 --compact
 24h tasks show '#1'
@@ -152,6 +149,8 @@ pnpm install:skill
 24h digest --since 12 --send
 24h webhooks list
 ```
+
+同一角色有多个终端时，使用具体的终端 ID 查询队列。`writing` 表示仍在写入文字或回车，`delivered` 表示终端写入完成，任务进度和评审结论另行记录。`unconfirmed` 需要先检查终端，避免重复发送。`deliveryCheckedAt` 记录人工核对时间。
 
 完整命令与参数说明见 [skills/24hours/SKILL.md](skills/24hours/SKILL.md)。
 

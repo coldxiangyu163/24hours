@@ -31,7 +31,17 @@ If Git succeeds and saving the merge fails, reopen or refresh Merge Gate while t
 
 **+ Task** in the top bar opens a dialog with a target workspace selector. **Transfer to another workspace** in the card or task details menu moves the task and its attachments to the destination inbox. Worktree changes, nonempty submodule directories, unmerged commits, terminal occupancy, and in-flight task operations can block transfer. Cleanup preserves checkouts and Git metadata referenced by task or handoff attachments. Deleting or transferring a task retires its number in the source workspace.
 
-Interactive creation saves a task to the inbox first. Assignment to Dev advances the card through the daemon. Agent handoffs from the board request draft protection, idle delivery and queueing for stopped recipients. A queued receipt indicates work left to deliver. Selecting a pending card can reveal the target terminal without starting it. The renderer does not enable stopped-pane queueing for shell adapters.
+Interactive creation saves a task to the inbox first. Assignment to Dev advances the card through the daemon. Agent handoffs from the board request draft protection, idle delivery and queueing for stopped recipients. A queued receipt indicates work left to deliver. Selecting a pending card can reveal the target terminal without starting it. The renderer reserves Shell adapters for manual task handling. The actual PTY write also checks whether a generated prompt would reach a command interpreter. Direct terminal input has a separate path. A recipient selected for a batch keeps its workspace, pane ID, role and adapter through retries. The daemon checks the selected role and client before and after worktree preparation.
+
+### Repository configuration review
+
+An inspection failure keeps the workspace creation form open. A revision conflict reloads the preview and clears trust and recommended-check selections. The user must submit a fresh decision. Workspace creation and trust application each check the configuration revision again when reading the values to apply.
+
+For an existing workspace, the authenticated `GET /api/workspaces/:id/trust-config` returns the current revision, source location and categories of settings. The summary counts explicit auto-approval requests separately. Only an explicit `?source=<revision>` read includes file contents. It uses the workspace file reader, a fixed relative path and a 1 MiB cap. A partial read or revision mismatch cannot be shown as the reviewed file. The UI sends `repoConfigRevision` with its trust request. The optional field preserves compatibility with older API clients. A caller that omits it does not get this version comparison.
+
+### Directory selection
+
+The companion panel follows a pane or pins a task. A read request can specify one of `paneId` and `taskId`. For a task, the daemon checks the workspace, worktree registration, repository and branch before resolving the directory. The renderer checks the response scope too. A response from an old server that ignored the requested task cannot replace the pinned view.
 
 ## Terminal sessions and message delivery
 
@@ -39,9 +49,15 @@ The daemon owns the long-lived `node-pty` sessions, so renderer reloads keep the
 
 On pane startup, messages queued while it was stopped are delivered in their original order ahead of later submissions. An automated send waits for the preceding paste’s Enter before writing the next payload. Stopping the pane cancels messages waiting behind that submission.
 
+The queue endpoint reads live pending writes. Its entries contain previews. Full messages are read by handoff ID. A withdrawal can remove a single unwritten entry, preserving other recipients and the durable task record. Once terminal input or directory alignment begins, withdrawal is unavailable. After a lost response the renderer checks the original receipt once without sending another mutation.
+
+SQLite migration 25 indexes outstanding deliveries. Migration 26 adds `delivery_checked_at`. History remains paginated, while active workspace snapshots carry compact outstanding receipts beyond the current page. Newer `deliveryVersion` values take precedence during refresh, including updates for receipts already outside the current page. The renderer retains a bounded set of recent delivery fields to reconcile delayed history pages.
+
+The CLI reports `writing` until the final chunk and optional submit key complete. A restart cancels queued messages and leaves interrupted writes unconfirmed. A versioned `PATCH` to a task handoff can set or clear its manual check timestamp. This changes reminders across clients on the same daemon. The recorded delivery outcome, review round and task state stay intact.
+
 ## Sidebar, appearance, and pane models
 
-The sidebar lists agents under their workspaces and remembers each workspace’s expansion state. A diamond marks a blocked agent, a ring marks one waiting for input, and a filled circle marks one working. The sidebar shows the most urgent status for each workspace, using the same shapes on avatars in the 48px rail. The terminal status bar shows the workspace branch, running pane count, and items that need attention. **Activity** shows recent handoffs.
+The sidebar lists agents under their workspaces and remembers each workspace’s expansion state. A diamond marks a blocked agent, a ring marks one waiting for input, and a filled circle marks one working. The sidebar shows the most urgent status for each workspace, using the same shapes on avatars in the 48px rail. The terminal status bar shows the workspace branch, running pane count, and items that need attention. **Activity** shows recent handoffs. **Pending items** requests a compact list across the connected daemon when opened. The list excludes bodies, terminal output and full errors. While open it coalesces relevant WebSocket events and refreshes on focus or reconnect. The return action restores the filter, scroll and focus. It is scoped to the current machine.
 
 **Runtimes & Config → General** previews a theme’s workspace and terminal colors together. The sidebar theme menu and command palette apply the same presets to open terminals. Search for `ghostty` to select Everforest Dark. The light/dark toggle recalls the last preset used for each appearance.
 
@@ -49,7 +65,7 @@ When creating a workspace or editing a pane in squad settings, search for a mode
 
 ## Loading and terminal delivery
 
-The hosted renderer and desktop shell share the bundle groups in [rendererChunks.ts](../packages/renderer/rendererChunks.ts). The terminal module loads on the first workspace mount. Changing views preserves mounted terminals. Setup without a workspace does not load xterm. A terminal that finishes loading after a modal opens must leave keyboard focus inside that modal.
+The hosted renderer and desktop shell share the bundle groups in [rendererChunks.ts](../packages/renderer/rendererChunks.ts). The terminal module loads on the first workspace mount. Changing views preserves mounted terminals. Setup without a workspace does not load xterm. A terminal that finishes loading after a modal opens must leave keyboard focus inside that modal. [Deferred views](../packages/renderer/src/components/common/deferredView.tsx) share in-flight imports, keep successful loads and let failed downloads retry in place. A pending dialog uses the standard overlay stack so Escape still works before its implementation arrives.
 
 A stopped client can hold a pending delivery. Waiting for a running client to become idle has a separate deadline. A client or role change invalidates the queued recipient. The daemon still rechecks the task and checkout before writing. A closing task, a changed checkout or an unresolved prompt can prevent delivery. On daemon restart, inspect the receipt before retrying.
 
@@ -70,6 +86,8 @@ Authentication and browser hardening:
 - **No `?token=` query parameters**: URL query token auth is rejected on both `/api/*` and `/ws`. Desktop and CLI callers use `Authorization: Bearer <token>`; browser clients on cross-origin connections exchange Bearer for a 30-second single-use ticket via `POST /api/auth/ws-ticket` and transmit it via `Sec-WebSocket-Protocol: 24h-ws-ticket.<ticket>`.
 - **Opaque session cookies & CSRF**: `POST /api/auth/login` verifies `Origin`/`Sec-Fetch-Site`, enforces per-IP login failure rate limits, compares `authToken` in constant time, and sets an opaque random `24h_session` cookie (`HttpOnly; SameSite=Strict; Path=/`; `Secure` on HTTPS). Never stores `authToken` in cookies. Cookie-authenticated write requests require a matching same-origin `Origin` or `Sec-Fetch-Site: same-origin` header.
 - **Static isolation & headers**: Unauthenticated HTML requests receive a minimal self-contained login page without exposing renderer JS assets; `/assets/*` requires authentication. Static file resolution canonicalizes via `realpath`, blocks traversal (`..`, `\`, NUL, dotfiles, and symlink escapes), and emits strict `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on HTML and auth routes.
+
+The hosted login page supports both locales and displays the current host. It checks the session after login. On sign-out the renderer hides the workbench immediately. A lost response triggers a session check and exposes a retry if sign-out cannot be confirmed.
 
 ## Verified toolchain and ABI matrix
 
