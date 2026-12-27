@@ -34,6 +34,7 @@ export interface OrderRecord {
   contract: WorkOrder;
   plan?: OrderReceipt['plan'];
   reviewers: OrderMember[];
+  advisor?: OrderMember;
   /** Server-only fingerprints of the actual clients authorized for this order. */
   memberSignatures: Record<string, string>;
   targetBranch: string;

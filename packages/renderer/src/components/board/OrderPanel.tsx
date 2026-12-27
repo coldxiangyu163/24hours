@@ -74,7 +74,7 @@ function OrderActions({ state, receipt, panes, onChanges, onFeedback }: Pick<Pro
   const draft = useWindowDraft(key, snapshot);
   const devs = panes.filter(p => p.role === 'dev' && canReceiveTaskPrompt(p));
   const current = devs.find(p => p.id === (selected?.id ?? owner.paneId) && p.adapterId === (selected?.adapterId ?? owner.adapterId));
-  const missing = receipt.reviewers.filter(v => v.canRedeliver && v.delivery.id);
+  const missing = (receipt.synthesis ? [...receipt.reviewers, receipt.synthesis] : receipt.reviewers).filter(v => v.canRedeliver && v.delivery.id);
   const disabled = state.loading || state.saving;
   const maySend = typeof form === 'object' ? missing.some(v => v.delivery.id === form.handoffId) : form && actions.includes(form);
   if (form && maySend) return (
@@ -186,7 +186,8 @@ function Evidence({ receipt }: { receipt: OrderReceipt }) {
         <h4 className={row + ' font-medium text-[var(--text-primary)]'}>
           {t('order.review')}{earlier && <span className={amber}>{t('order.priorVersion')}</span>}<span className={'ml-auto tabular-nums ' + quiet}>{reviews}/{receipt.reviewers.length}</span>
         </h4>
-        {receipt.reviewers.map(v => <div key={v.member.paneId} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5">
+        {(receipt.synthesis ? [...receipt.reviewers, receipt.synthesis] : receipt.reviewers).map(v => <div key={v.member.paneId} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5">
+          {receipt.synthesis === v && <h4 className="col-span-full mb-1 border-t border-[var(--border-subtle)] pt-3 font-medium text-[var(--text-primary)]">{t('order.synthesis')}</h4>}
           <div className={row}><span className="font-medium">{v.member.name}</span>
             <span className={earlier ? quiet : v.decision === 'approved' ? green : v.decision ? amber : quiet}>
               {t(v.decision === 'approved' ? 'order.verdictApproved' : v.decision === 'changes_requested' ? 'order.changesRequested' :
@@ -231,7 +232,7 @@ function Evidence({ receipt }: { receipt: OrderReceipt }) {
         {receipt.history.map(h => <div className="space-y-1 pb-3" key={h.attemptId}>
           <p className={caption}>{t('order.history', { number: h.attempt, owner: h.owner })}{h.headSha && ' · ' + h.headSha.slice(0, 8)}</p>
           {h.verification?.steps.filter(s => !s.passed).map(s => <p key={s.id} className={amber}>{t('order.failedCheck', { name: s.name })}</p>)}
-          {h.reviewers.filter(v => v.summary && v.decision !== 'approved').map(v => <p key={v.member.paneId}>{v.member.name} · {v.summary}</p>)}
+          {(h.synthesis ? [...h.reviewers, h.synthesis] : h.reviewers).filter(v => v.summary && v.decision !== 'approved').map(v => <p key={v.member.paneId}>{v.member.name} · {v.summary}</p>)}
           <p>{h.reason}</p>
         </div>)}
       </details>}

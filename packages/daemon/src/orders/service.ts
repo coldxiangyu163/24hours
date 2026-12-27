@@ -8,7 +8,7 @@ import { verificationPolicy } from '../gitManager.js';
 import type { DaemonRouteContext } from '../server/context.js';
 import { matchOrder, type OrderAttempt, type OrderRecord } from '../store/domains/orders.js';
 import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
-import { orderMemberMatches, orderPolicyCurrent, orderTransport, reviewKey } from './evidence.js';
+import { orderMemberMatches, orderPolicyCurrent, orderTransport, orderVotes, reviewKey } from './evidence.js';
 import { rulesForOrder } from './memory.js';
 import { candidateMeasurements, measurementsPassed } from './measurements.js';
 import { readOrderReceipt } from './receipt.js';
@@ -19,7 +19,7 @@ type Actor = { paneId: string; hookToken: string };
 function invalid(message: string): never { throw new DaemonHttpError(400, 'INVALID_ORDER', message); }
 function conflict(code: string, message: string): never { throw new DaemonHttpError(409, code, message); }
 
-function member(ws: WorkspaceConfig, id: string, role: 'dev' | 'review'): OrderMember {
+function member(ws: WorkspaceConfig, id: string, role: 'dev' | 'review' | 'advisor'): OrderMember {
   const pane = ws.panes.find(p => p.id === id && p.role === role && canReceiveTaskPrompt(p));
   if (!pane) return invalid('The selected ' + role + ' must be an agent pane in this workspace.');
   return { paneId: pane.id, adapterId: pane.adapterId, name: pane.name };
@@ -64,7 +64,7 @@ export class WorkOrderService {
     if (task) this.ctx.wsHub.broadcastBoardUpdated(order.workspaceId, 'task_updated', task);
   }
 
-  private assertActor(ws: WorkspaceConfig, who: Actor, assigned: OrderMember, role: 'dev' | 'review') {
+  private assertActor(ws: WorkspaceConfig, who: Actor, assigned: OrderMember, role: 'dev' | 'review' | 'advisor') {
     if (who.paneId !== assigned.paneId ||
         !this.ctx.ptyManager.verifyHookToken(ws.id, who.paneId, who.hookToken) ||
         !ws.panes.some(p => p.id === who.paneId && p.role === role && p.adapterId === assigned.adapterId)) {
@@ -91,15 +91,18 @@ export class WorkOrderService {
     if (ws.reviewMode === 'dual_consensus' && (reviewers.length < 2 || seats.length !== reviewers.length)) {
       return invalid('Dual consensus requires all configured review panes.');
     }
-    if (ws.reviewMode === 'advisor_synthesizes' && seats.length > 1) {
-      return invalid('Select single or dual consensus for direct independent acceptance.');
+    const needsSynthesis = ws.reviewMode === 'advisor_synthesizes' && seats.length > 1;
+    if (needsSynthesis && (reviewers.length !== seats.length || !contract.advisorPaneId)) {
+      return invalid('Advisor synthesis requires every independent review pane and an explicit advisorPaneId.');
     }
+    if (!needsSynthesis && contract.advisorPaneId) return invalid('The workspace does not require a synthesis Advisor.');
+    const advisor = contract.advisorPaneId ? member(ws, contract.advisorPaneId, 'advisor') : undefined;
     const ids = new Set(ws.verifyCommands.map(c => c.id));
     if (ids.size !== ws.verifyCommands.length || contract.acceptance.some(c =>
       !ws.verifyCommands.some(check => check.id === c.checkId && !check.optional))) {
       return invalid('Each checkId must identify a unique mandatory workspace check.');
     }
-    return { owner, reviewers };
+    return { owner, reviewers, advisor };
   }
 
   async import(ws: WorkspaceConfig, raw: unknown, plan?: OrderRecord['plan']) {
@@ -111,16 +114,17 @@ export class WorkOrderService {
       matchOrder(previous, ws.id, contract);
       return { created: false, receipt: await this.receipt(ws, contract.externalId) };
     }
-    const { owner, reviewers } = this.assignment(ws, contract);
+    const { owner, reviewers, advisor } = this.assignment(ws, contract);
     await this.assertBase(ws, contract.baseSha);
     if (this.ctx.store.getWorkspace(ws.id)?.updatedAt !== ws.updatedAt) {
       conflict('ORDER_WORKSPACE_CHANGED', 'Read the current workspace before importing.');
     }
     const members = new Set([owner.paneId, ...reviewers.map(p => p.paneId)]);
+    if (advisor) members.add(advisor.paneId);
     const memberSignatures = Object.fromEntries(ws.panes.filter(p => members.has(p.id))
       .map(p => [p.id, computePaneStartupConfigSignature(p)]));
     const created = this.ctx.store.createOrder({
-      memberSignatures,
+      memberSignatures, advisor,
       workspaceId: ws.id, contract, plan, reviewers, targetBranch: ws.defaultBranch, policy: verificationPolicy(ws),
       repoPath: ws.repoPath, reviewMode: ws.reviewMode ?? 'single', maxAttempts: ws.maxReviewRounds, current: newAttempt(owner),
     });
@@ -157,7 +161,8 @@ export class WorkOrderService {
       if (action !== 'retry' && !orderMemberMatches(order, live, current.owner, 'dev')) {
         conflict('ORDER_OWNER_CHANGED', 'The developer configuration changed.');
       }
-      if (order.reviewers.some(p => !orderMemberMatches(order, live, p, 'review'))) {
+      if (order.advisor && !orderMemberMatches(order, live, order.advisor, 'advisor') ||
+          order.reviewers.some(p => !orderMemberMatches(order, live, p, 'review'))) {
         conflict('ORDER_REVIEWER_CHANGED', 'A reviewer configuration changed.');
       }
       if (action === 'retry-review') {
@@ -165,7 +170,7 @@ export class WorkOrderService {
         const previousId = raw.handoffId;
         if (Object.values(current.previousDeliveries ?? {}).some(entries => entries.some(entry => entry.id === previousId))) return;
         const receipt = await this.receipt(live, id);
-        const failed = receipt.reviewers.find(r => r.delivery.id === previousId && r.canRedeliver);
+        const failed = (receipt.synthesis ? [...receipt.reviewers, receipt.synthesis] : receipt.reviewers).find(r => r.delivery.id === previousId && r.canRedeliver);
         if (!failed || !current.submission) conflict('ORDER_REPLAY_UNSAFE', 'Only a known undelivered review request can be replaced.');
         await this.ctx.gitManager.orderFiles(live, task, order.contract.baseSha, current.submission.headSha);
         await this.requestReview(live, order, failed.member);
@@ -358,15 +363,29 @@ export class WorkOrderService {
   private async requestReview(ws: WorkspaceConfig, order: OrderRecord, reviewer: OrderMember) {
     const { current, contract } = order;
     const headSha = current.submission!.headSha;
+    const synthesis = reviewer.paneId === order.advisor?.paneId;
     const live = this.ctx.store.getWorkspace(ws.id);
     if (!live || !orderPolicyCurrent(order, live, verificationPolicy(live)) || live.defaultBranch !== order.targetBranch ||
-        !orderMemberMatches(order, live, reviewer, 'review')) {
+        !orderMemberMatches(order, live, reviewer, synthesis ? 'advisor' : 'review')) {
       conflict('ORDER_REVIEWER_CHANGED', 'The workspace or assigned reviewer changed.');
     }
     const previous = current.requests[reviewer.paneId];
     current.sendingReviewTo = reviewer.paneId;
     this.save(order);
-    const { handoff } = await this.ctx.orchestrator.handoffTask(ws.id, order.taskId, {
+    const handoff = synthesis ? await this.ctx.orchestrator.sendToPane(ws.id, reviewer.paneId, {
+      kind: 'advisor_report', taskId: order.taskId,
+      expectedRecipient: { role: 'advisor', adapterId: reviewer.adapterId },
+      respectDraftShield: true, waitForIdle: true, queueIfStopped: true,
+      text: [
+        'Synthesize independent reviews for ' + contract.externalId + ' / ' + current.id + ' at ' + headSha,
+        contract.goal,
+        ...orderVotes(this.ctx.store, order, this.ctx.store.getTask(order.taskId)).filter(v => v.decision)
+          .map(v => JSON.stringify({ reviewer: v.member.name, decision: v.decision, summary: v.summary, headSha: v.headSha })),
+        'Inspect remaining risks and requirements. Do not edit, dispatch or merge. Report only this decision:',
+        '24h orders review ' + contract.externalId + ' <approved|changes_requested> --attempt ' +
+          current.id + ' --sha ' + headSha + ' --message <synthesis and evidence>',
+      ].join('\n'),
+    }) : (await this.ctx.orchestrator.handoffTask(ws.id, order.taskId, {
       kind: 'review_request', toPaneId: reviewer.paneId, fromPaneId: current.owner.paneId,
       expectedRecipient: { role: 'review', adapterId: reviewer.adapterId },
       respectDraftShield: true, waitForIdle: true, queueIfStopped: true,
@@ -379,7 +398,7 @@ export class WorkOrderService {
         '24h orders review ' + contract.externalId + ' <approved|changes_requested> --attempt ' +
           current.id + ' --sha ' + headSha + ' --message <evidence or specific reason>',
       ].join('\n'),
-    });
+    })).handoff;
     if (previous) {
       const history = current.previousDeliveries ??= {};
       (history[reviewer.paneId] ??= []).push(orderTransport(this.ctx.store, order, reviewer, previous));
@@ -391,9 +410,16 @@ export class WorkOrderService {
 
   private async review(ws: WorkspaceConfig, order: OrderRecord, task: Task, data: OrderReview, actor: Actor) {
     const { current } = order;
-    const reviewer = order.reviewers.find(r => r.paneId === actor.paneId);
+    const synthesis = order.advisor?.paneId === actor.paneId;
+    const reviewer = synthesis ? order.advisor : order.reviewers.find(r => r.paneId === actor.paneId);
+    const role = synthesis ? 'advisor' : 'review';
     if (!reviewer) throw new DaemonHttpError(403, 'ORDER_ACTOR_MISMATCH', 'The assigned reviewer must report their own decision.');
-    this.assertActor(ws, actor, reviewer, 'review');
+    this.assertActor(ws, actor, reviewer, role);
+    const approved = (t: Task) => order.reviewers.every(m => {
+      const vote = this.ctx.store.getReviewReceipt(t, reviewKey(current.id, m.paneId))?.verdict;
+      return vote?.decision === 'approved' && vote.headSha === data.headSha && vote.reviewerPaneId === m.paneId;
+    });
+    if (synthesis && !approved(task)) conflict('ORDER_REVIEWS_PENDING', 'Every independent reviewer must approve this candidate first.');
     this.assertDelivered(order, reviewer, current.requests[reviewer.paneId]);
     if (!current.submission || current.submission.headSha !== data.headSha) conflict('ORDER_HEAD_CHANGED', 'Check the submitted commit.');
     const clientRequestId = reviewKey(current.id, reviewer.paneId);
@@ -407,10 +433,14 @@ export class WorkOrderService {
       conflict('ORDER_REVIEW_CLOSED', 'This candidate is not awaiting review.');
     }
     await this.ctx.gitManager.orderFiles(ws, task, order.contract.baseSha, data.headSha);
-    const { verdict } = await this.ctx.orchestrator.recordLockedReview(ws, task, {
-      clientRequestId, reviewerPaneId: reviewer.paneId, expectedReviewer: { role: 'review', adapterId: reviewer.adapterId },
+    const { verdict, task: reviewed } = await this.ctx.orchestrator.recordLockedReview(ws, task, {
+      clientRequestId, reviewerPaneId: reviewer.paneId, expectedReviewer: { role, adapterId: reviewer.adapterId },
       decision: data.decision, summary: data.summary, headSha: data.headSha, requireCurrentHead: true,
     });
+    if (verdict.decision === 'approved' && !synthesis && order.advisor && approved(reviewed) && !current.requests[order.advisor.paneId]) {
+      await this.requestReview(ws, order, order.advisor);
+      return;
+    }
     if (verdict.decision !== 'approved') {
       current.phase = 'rework';
       current.reason = 'ORDER_CHANGES_REQUESTED';
@@ -448,7 +478,7 @@ export class WorkOrderService {
       headSha: current.submission?.headSha, reason: data.reason.trim(),
       outcome: current.reason ?? receipt.delivery.status, treeSha: current.treeSha,
       ...(current.verification ? { verification: current.verification } : {}),
-      reviewers: receipt.reviewers, measurements: current.measurements, appliedRules: current.appliedRules,
+      reviewers: receipt.reviewers, synthesis: receipt.synthesis, measurements: current.measurements, appliedRules: current.appliedRules,
       completedAt: current.submission?.completedAt, summary: current.submission?.summary, risks: current.submission?.risks,
     });
     if (owner.paneId === current.owner.paneId && !orderMemberMatches(order, ws, owner, 'dev')) {

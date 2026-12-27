@@ -1,5 +1,5 @@
 import {
-  getUnresolvedUserRequirementFeedback, latestReviewerVerdict, orderId,
+  getUnresolvedUserRequirementFeedback, getTaskReviewDecision, latestReviewerVerdict, orderId,
   type OrderMember, type OrderTransport, type OrderVote, type Task, type WorkspaceConfig,
 } from '@24hours/shared';
 import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
@@ -7,7 +7,7 @@ import { measurementsPassed } from './measurements.js';
 import type { DaemonStore } from '../store.js';
 import type { OrderRecord } from '../store/domains/orders.js';
 
-export function orderMemberMatches(record: OrderRecord, workspace: WorkspaceConfig, member: OrderMember, role: 'dev' | 'review') {
+export function orderMemberMatches(record: OrderRecord, workspace: WorkspaceConfig, member: OrderMember, role: 'dev' | 'review' | 'advisor') {
   const pane = workspace.panes.find(p => p.id === member.paneId && p.role === role &&
     p.adapterId === member.adapterId && p.adapterId !== 'shell');
   return !!pane && record.memberSignatures?.[pane.id] === computePaneStartupConfigSignature(pane);
@@ -16,7 +16,7 @@ export function orderMemberMatches(record: OrderRecord, workspace: WorkspaceConf
 export function orderPolicyCurrent(record: OrderRecord, ws: WorkspaceConfig, policy: string) {
   if (record.reviewMode !== (ws.reviewMode ?? 'single') || record.repoPath !== ws.repoPath ||
       record.policy !== policy || !ws.worktreeEnabled || ws.repoConfigTrusted === false) return false;
-  if (record.reviewMode === 'dual_consensus') {
+  if (record.reviewMode === 'dual_consensus' || record.reviewMode === 'advisor_synthesizes') {
     const seats = ws.panes.filter(p => p.role === 'review');
     return seats.length === record.reviewers.length && seats.every(p => record.reviewers.some(r =>
       p.id === r.paneId && p.adapterId === r.adapterId));
@@ -38,7 +38,7 @@ export function orderTransport(store: DaemonStore, record: OrderRecord, member: 
 
 export function orderVotes(store: DaemonStore, record: OrderRecord, task?: Task): OrderVote[] {
   const attempt = record.current;
-  return record.reviewers.map(member => {
+  return (record.advisor ? [...record.reviewers, record.advisor] : record.reviewers).map(member => {
     const id = attempt.requests[member.paneId];
     const vote = task && store.getReviewReceipt(task, reviewKey(attempt.id, member.paneId))?.verdict;
     return {
@@ -79,13 +79,20 @@ export function orderBlockers(
       contract.acceptance.some(item => !run.steps.some(step => step.id === item.checkId && step.passed))) {
     blockers.add('ORDER_CHECKS_REQUIRED');
   }
-  for (const member of order.reviewers) {
+  if (order.reviewMode === 'adaptive') {
+    const decision = getTaskReviewDecision(task);
+    if (!decision || decision.headSha !== head) blockers.add('ORDER_DECISION_REQUIRED');
+    else if (decision.scope === 'dual' && order.reviewers.length < 2) blockers.add('ORDER_DUAL_REQUIRED');
+  }
+  if (order.reviewMode === 'advisor_synthesizes' && order.reviewers.length > 1 && !order.advisor) blockers.add('ORDER_ADVISOR_REQUIRED');
+  for (const member of order.advisor ? [...order.reviewers, order.advisor] : order.reviewers) {
+    const synthesis = member === order.advisor;
     const vote = store.getReviewReceipt(task, reviewKey(current.id, member.paneId))?.verdict;
-    if (!orderMemberMatches(order, workspace, member, 'review') || member.paneId === current.owner.paneId) blockers.add('ORDER_REVIEWER_CHANGED');
+    if (!orderMemberMatches(order, workspace, member, synthesis ? 'advisor' : 'review') || member.paneId === current.owner.paneId) blockers.add('ORDER_REVIEWER_CHANGED');
     if (orderTransport(store, order, member, current.requests[member.paneId]).status !== 'delivered' ||
         !vote?.revisionId || vote.reviewerPaneId !== member.paneId || vote.decision !== 'approved' || vote.headSha !== head ||
         latestReviewerVerdict(task, member.paneId)?.revisionId !== vote.revisionId) {
-      blockers.add('ORDER_REVIEW_REQUIRED');
+      blockers.add(synthesis ? 'ORDER_ADVISOR_REQUIRED' : 'ORDER_REVIEW_REQUIRED');
     }
   }
   if (getUnresolvedUserRequirementFeedback(task, head).length) blockers.add('UNRESOLVED_USER_REQUIREMENT');

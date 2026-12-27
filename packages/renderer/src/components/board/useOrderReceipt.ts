@@ -16,6 +16,7 @@ export function matchesOrder(value: OrderReceipt | undefined, workspaceId: strin
     (value.status !== 'accepted' || value.accepted && !value.merged) && (value.status !== 'merged' || value.merged) &&
     (!value.accepted || !!(fullOrderSha(value.candidateSha) && value.execution?.headSha === value.candidateSha &&
       value.verification?.passed && value.verification.headSha === value.candidateSha && !value.blockers.length &&
+      (!value.synthesis || value.synthesis.decision === 'approved' && value.synthesis.headSha === value.candidateSha) &&
       value.reviewers.length > 0 && value.reviewers.every(r => r.decision === 'approved' && r.headSha === value.candidateSha) &&
       (value.merged ? value.mergeReceipt?.headSha === value.candidateSha : value.currentHeadSha === value.candidateSha)));
 }
@@ -115,7 +116,7 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
     ? latest.attemptId !== interrupted.attemptId && latest.history.at(-1)?.attemptId === interrupted.attemptId &&
       latest.history.at(-1)?.reason === interrupted.reason && latest.owner.paneId === interrupted.developerPaneId
     : latest.attemptId === interrupted.attemptId && (interrupted.action === 'start' ? !!latest.delivery.id :
-      latest.reviewers.some(v => v.previousDeliveries?.some(d => d.id === interrupted.handoffId))));
+      (latest.synthesis ? [...latest.reviewers, latest.synthesis] : latest.reviewers).some(v => v.previousDeliveries?.some(d => d.id === interrupted.handoffId))));
   useEffect(() => {
     if (!matched || !latest) return;
     setConfirmedAttempt(latest.attemptId);

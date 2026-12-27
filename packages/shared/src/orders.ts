@@ -46,6 +46,8 @@ export interface WorkOrder {
   acceptance: OrderCriterion[];
   developerPaneId: string;
   reviewerPaneIds: string[];
+  /** Explicitly authorized only in workspaces with a multi-seat Advisor synthesis policy. */
+  advisorPaneId?: string;
 }
 
 export interface OrderMember {
@@ -126,6 +128,7 @@ export interface OrderReceipt {
   execution?: { headSha: string; completedAt: string; summary: string };
   verification?: OrderVerification;
   reviewers: OrderVote[];
+  synthesis?: OrderVote;
   acceptance: (OrderCriterion & { outcome: 'passed' | 'failed' | 'unknown' })[];
   measurements: OrderMeasurement[];
   appliedRules?: AppliedRule[];
@@ -141,7 +144,7 @@ export interface OrderReceipt {
   mergeReceipt?: LocalMergeReceipt;
   history: {
     attemptId: string; attempt: number; owner: string; headSha?: string; reason: string;
-    outcome: string; treeSha?: string; verification?: OrderVerification; reviewers: OrderVote[]; measurements?: OrderMeasurement[];
+    outcome: string; treeSha?: string; verification?: OrderVerification; reviewers: OrderVote[]; synthesis?: OrderVote; measurements?: OrderMeasurement[];
     appliedRules?: AppliedRule[]; completedAt?: string; summary?: string; risks?: string[];
   }[];
 }
@@ -209,7 +212,7 @@ function parseMetric(raw: unknown, allowed: string[]): OrderMetric {
 export function parseWorkOrder(raw: unknown): WorkOrder {
   if (!isRecord(raw) || raw.schema !== ORDER_SCHEMA || raw.executor !== '24hours' || !validOrderId(raw.externalId) ||
       !validOrderText(raw.goal, 1500) || !fullOrderSha(raw.baseSha) || !validOrderId(raw.developerPaneId) ||
-      !onlyKeys(raw, ['schema', 'executor', 'externalId', 'goal', 'baseSha', 'allowedPaths', 'acceptance', 'developerPaneId', 'reviewerPaneIds'])) {
+      !onlyKeys(raw, ['schema', 'executor', 'externalId', 'goal', 'baseSha', 'allowedPaths', 'acceptance', 'developerPaneId', 'reviewerPaneIds', 'advisorPaneId'])) {
     throw new Error('Expected a 24hours.order.v1 with a business ID, executor 24hours, goal, base commit and developer pane.');
   }
   const { allowedPaths, reviewerPaneIds, acceptance } = raw;
@@ -221,6 +224,10 @@ export function parseWorkOrder(raw: unknown): WorkOrder {
       !reviewerPaneIds.every(validOrderId) || reviewerPaneIds.includes(raw.developerPaneId) ||
       new Set(reviewerPaneIds).size !== reviewerPaneIds.length) {
     throw new Error('Select 1–10 distinct reviewers other than the developer.');
+  }
+  if (raw.advisorPaneId !== undefined && (!validOrderId(raw.advisorPaneId) ||
+      reviewerPaneIds.includes(raw.advisorPaneId) || raw.developerPaneId === raw.advisorPaneId)) {
+    throw new Error('The synthesis Advisor must be a separate pane.');
   }
   if (!Array.isArray(acceptance) || !acceptance.length || acceptance.length > 30) {
     throw new Error('Provide 1–30 acceptance criteria.');
@@ -239,5 +246,6 @@ export function parseWorkOrder(raw: unknown): WorkOrder {
     schema: ORDER_SCHEMA, executor: '24hours', externalId: raw.externalId, goal: raw.goal.trim(),
     baseSha: raw.baseSha, allowedPaths: [...allowedPaths].sort(), acceptance: criteria,
     developerPaneId: raw.developerPaneId, reviewerPaneIds: [...reviewerPaneIds].sort(),
+    ...(raw.advisorPaneId ? { advisorPaneId: raw.advisorPaneId } : {}),
   };
 }

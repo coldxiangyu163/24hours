@@ -37,7 +37,9 @@ function classify(
   if (blockers.includes('ORDER_HEAD_CHANGED') || blockers.includes('WORKTREE_DIRTY')) return ['blocked', 'inspect_candidate'];
   if (blockers.includes('UNRESOLVED_USER_REQUIREMENT')) return ['blocked', 'resolve_requirements'];
   if (reviewers.some(v => v.delivery.status === 'failed' || v.delivery.status === 'cancelled')) return ['blocked', 'check_review_delivery'];
-  if (reviewers.some(v => !v.decision)) return ['review', 'await_independent_review'];
+  if (reviewers.some(v => !v.decision && v.member.paneId !== record.advisor?.paneId)) return ['review', 'await_independent_review'];
+  if (record.advisor && reviewers.some(v => !v.decision)) return ['review', 'await_advisor'];
+  if (blockers.includes('ORDER_DECISION_REQUIRED') || blockers.includes('ORDER_DUAL_REQUIRED')) return ['blocked', 'review_policy'];
   return ['blocked', 'resolve_blocker'];
 }
 
@@ -50,6 +52,8 @@ export async function readOrderReceipt(
   const task = store.getTask(taskId);
   const delivery = orderTransport(store, record, current.owner, current.assignment);
   const reviewers = orderVotes(store, record, task);
+  const independent = record.advisor ? reviewers.slice(0, -1) : reviewers;
+  const synthesis = record.advisor ? reviewers.at(-1) : undefined;
   const candidate = current.submission?.headSha;
   const blockers = new Set<string>();
   let currentHeadSha: string | undefined;
@@ -62,7 +66,8 @@ export async function readOrderReceipt(
   else if (!merged) {
     if (task.archived || task.status === 'done') blockers.add('ORDER_CLOSED');
     if (!orderMemberMatches(record, workspace, current.owner, 'dev')) blockers.add('ORDER_OWNER_CHANGED');
-    if (record.reviewers.some(m => !orderMemberMatches(record, workspace, m, 'review'))) blockers.add('ORDER_REVIEWER_CHANGED');
+    if (record.advisor && !orderMemberMatches(record, workspace, record.advisor, 'advisor') ||
+        record.reviewers.some(m => !orderMemberMatches(record, workspace, m, 'review'))) blockers.add('ORDER_REVIEWER_CHANGED');
     if (!orderPolicyCurrent(record, workspace, verificationPolicy(workspace))) blockers.add('ORDER_POLICY_CHANGED');
     if (current.phase === 'waiting') {
       try {
@@ -74,7 +79,8 @@ export async function readOrderReceipt(
     if (current.phase === 'dispatching') blockers.add('DISPATCH_UNCONFIRMED');
     if (current.phase === 'baseline' && !store.runningOrderChecks.has(current.id)) blockers.add('BASELINE_UNCONFIRMED');
     if (current.phase === 'checking' && !store.runningOrderChecks.has(current.id)) blockers.add('CHECK_UNCONFIRMED');
-    if (current.sendingReviewTo || (current.phase === 'review' && reviewers.some(r => r.delivery.status === 'not_sent'))) {
+    if (current.sendingReviewTo || (current.phase === 'review' && (independent.some(r => r.delivery.status === 'not_sent') ||
+        synthesis?.delivery.status === 'not_sent' && independent.every(v => v.decision === 'approved')))) {
       blockers.add('REVIEW_DISPATCH_UNCONFIRMED');
     }
     if (current.reason && (current.phase === 'rework' || current.phase === 'blocked')) blockers.add(current.reason);
@@ -155,7 +161,7 @@ export async function readOrderReceipt(
     goal: contract.goal, executor: '24hours', owner: current.owner, attemptId: current.id,
     attempt: record.history.length + 1, maxAttempts: record.maxAttempts,
     baseSha: contract.baseSha, targetBranch, currentHeadSha, candidateSha: candidate, allowedPaths: contract.allowedPaths,
-    ...state, status, next, receivedAt: current.receivedAt, acceptedAt,
+    ...state, reviewers: independent, synthesis, status, next, receivedAt: current.receivedAt, acceptedAt,
     execution: current.submission && { headSha: current.submission.headSha, completedAt: current.submission.completedAt, summary: current.submission.summary },
     verification: current.verification, measurements: current.measurements ?? record.baseline ?? [], requirements, acceptance: contract.acceptance.map(item => {
       const check = current.verification?.steps.find(step => step.id === item.checkId);

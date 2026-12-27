@@ -2454,7 +2454,9 @@ export class Orchestrator {
       : resolveEffectiveReviewMode(configuredReviewMode, task, resolvedHeadSha);
     const reviewPanes = allPanes.filter((p) => p.role === 'review');
     const isMultiReview = reviewMode !== 'single' && reviewPanes.length >= 2;
-    const advisorPane = preferredPaneForRole(allPanes, 'advisor');
+    // A work order owns its synthesis request and escalation policy. Never send a second prompt through generic routing.
+    const managedOrder = orderId(task);
+    const advisorPane = managedOrder ? undefined : preferredPaneForRole(allPanes, 'advisor');
     const advisorRework = reviewerPane.role === 'advisor' && req.decision === 'changes_requested';
     const advisorRulingAtCap = advisorRework && shouldEscalateReview(task.reviewRound, maxRounds);
 
@@ -2705,6 +2707,12 @@ export class Orchestrator {
 
     if (!isApproval && task.status !== 'done' && verdictRound >= requestRound) nextReviewedSha = undefined;
     if (appliesApproval) {
+      if (managedOrder && consensusReached) {
+        const record = this.store.getOrder(managedOrder);
+        consensusReached = !!record && record.taskId === task.id &&
+          record.reviewers.every(r => votesByPane.get(r.paneId)?.decision === 'approved') &&
+          (!record.advisor || record.advisor.paneId === reviewerPane.id);
+      }
       let adaptivePromotionBlocked = false;
       if (consensusReached && adaptiveConfigured) {
         const escalationFlagsPresent = Boolean(

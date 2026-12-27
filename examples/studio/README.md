@@ -42,7 +42,7 @@ The pane CLI supplies its own pane ID and hook credential. Never copy a develope
 - After a timeout, query the original ID. Inspect `status`, `next`, `actions` and `blockers`. An outcome of `unknown` requires reconciliation. Never relaunch the same work on another system because a response was lost. A missing task leaves a retired record while its workspace remains.
 - Each repair has a new attempt ID. Keep receipts from earlier attempts for diagnosis. Only the live attempt on the checked revision can pass. At the workspace round limit, return the decision to the owner.
 - Re-check the current target and source in the existing Merge Gate. A passing receipt grants no additional merge authority. The local merge is a separate explicit operation. A pending finalization must be inspected before attempting anything else.
-- The direct flow supports single review and dual consensus. A multi-seat Advisor synthesis workspace needs a separate Advisor decision and currently declines direct intake. Adaptive review still requires its existing per-commit decision.
+- Single and dual modes require every reviewer named in the order. In a multi-seat Advisor synthesis workspace, name all independent reviewers and the separate `advisorPaneId`. Only after both independent approvals will the Advisor receive a synthesis request. Its delivery and decision appear in `synthesis`. Adaptive review still requires the workspace's existing per-commit decision. Supply enough independent reviewers to satisfy that policy.
 
 ## Measured regression
 

@@ -619,3 +619,70 @@ describe('workspace-scoped decision memory', () => {
     expect(f.store.getHandoff(result.delivery.id!)!.message).not.toContain(note.text);
   });
 });
+
+describe('separate synthesis and review roles', () => {
+  async function team() {
+    const f = await setup(true);
+    f.store.updateWorkspace(f.ws.id, { reviewMode: 'advisor_synthesizes' });
+    const advisor = f.store.createPane(f.ws.id, { role: 'advisor', name: 'Synthesis', adapterId: 'pi' })!;
+    f.daemon.ptyManager.getPaneState(advisor);
+    const unassigned = await f.intake();
+    expect(unassigned.status).toBe(400);
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(0);
+    const first = (await f.intake({ ...f.order, advisorPaneId: advisor.id })).data;
+    const checkout = await f.receive(first);
+    const headSha = commit(checkout, 'fixed');
+    const submitted = (await f.action('submit', { attemptId: first.attemptId, headSha, summary: 'Code ready', risks: [] }, f.first)).data;
+    for (const reviewer of submitted.reviewers) f.deliver(reviewer.delivery.id);
+    const review = (id: string, decision = 'approved') => f.action('review',
+      { attemptId: first.attemptId, headSha, decision, summary: 'Evidence ' + id }, id);
+    return { ...f, advisor, headSha, submitted, review };
+  }
+
+  it('requires both exact independent approvals, then one explicitly designated Advisor receipt', async () => {
+    const f = await team();
+    const [a, b] = f.order.reviewerPaneIds;
+    expect((await f.review(f.advisor.id)).data.error?.code).toBe('ORDER_REVIEWS_PENDING');
+    expect(f.submitted.synthesis?.delivery.status).toBe('not_sent');
+    expect((await f.review(a!)).data).toMatchObject({ status: 'review', accepted: false, next: 'await_independent_review' });
+    const second = await f.review(b!);
+    expect(second.data).toMatchObject({ status: 'review', accepted: false, next: 'await_advisor',
+      reviewers: [{ decision: 'approved' }, { decision: 'approved' }],
+      synthesis: { member: { paneId: f.advisor.id }, delivery: { status: 'queued' } } });
+    expect((await f.review(b!)).data.synthesis?.delivery.id).toBe(second.data.synthesis?.delivery.id);
+    const prompt = f.store.getHandoff(second.data.synthesis!.delivery.id!)!;
+    expect(prompt.message).toContain('orders review ' + f.order.externalId);
+    expect(prompt.message).toContain('Evidence ' + a);
+    expect(prompt.message).toContain('Evidence ' + b);
+    expect(f.store.countHandoffs(f.ws.id, { taskId: f.submitted.taskId })).toBe(4);
+    expect((await f.review(f.advisor.id)).status).toBe(409);
+    f.deliver(prompt.id);
+    const approved = (await f.review(f.advisor.id)).data;
+    expect(approved).toMatchObject({ accepted: true, status: 'accepted', merged: false,
+      synthesis: { decision: 'approved', headSha: f.headSha } });
+  });
+
+  it('routes a negative independent vote to repair without a generic Advisor wake or override', async () => {
+    const f = await team();
+    const result = (await f.review(f.reviewer, 'changes_requested')).data;
+    expect(result).toMatchObject({ status: 'rework', accepted: false, synthesis: { delivery: { status: 'not_sent' } } });
+    expect((await f.review(f.advisor.id)).status).toBe(409);
+    expect(f.store.countHandoffs(f.ws.id, { taskId: f.submitted.taskId })).toBe(3);
+  });
+
+  it('does not publish a premature ready alert for a single-policy workspace with two required votes', async () => {
+    const f = await setup(true);
+    f.store.updateWorkspace(f.ws.id, { reviewMode: 'single' });
+    const first = (await f.intake()).data;
+    const checkout = await f.receive(first);
+    const headSha = commit(checkout, 'fixed');
+    const submitted = (await f.action('submit', { attemptId: first.attemptId, headSha, summary: 'Fix', risks: [] }, f.first)).data;
+    for (const r of submitted.reviewers) f.deliver(r.delivery.id);
+    const vote = { attemptId: first.attemptId, headSha, decision: 'approved', summary: 'OK' };
+    const firstVerdict = await f.action('review', vote, submitted.reviewers[0]!.member.paneId);
+    expect(firstVerdict.data.accepted).toBe(false);
+    expect(f.store.getTask(first.taskId)!.status).toBe('review');
+    expect(f.store.listAlerts(f.ws.id).some(a => a.kind === 'merge_ready')).toBe(false);
+    expect((await f.action('review', vote, submitted.reviewers[1]!.member.paneId)).data.accepted).toBe(true);
+  });
+});

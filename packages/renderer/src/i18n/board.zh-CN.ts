@@ -278,6 +278,11 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
 
   'order.blocker.ORDER_NO_PROGRESS': '本轮提交与之前的文件内容相同。请在本轮完成实际修改后重新提交。',
 
+  'order.synthesis': '顾问汇总',
+  'order.next.await_advisor': '独立评审已全部批准，等待指定顾问汇总。',
+  'order.next.review_policy': '当前版本需要顾问决策，请在变更页核对评审要求。',
+  'order.blocker.ORDER_DUAL_REQUIRED': '当前版本需要双人独立评审，委托指定的人数不足。',
+
   // BoardView toolbar & filters
   'board.search.placeholder': '搜索任务或反馈…',
   'board.search.aria': '筛选任务',

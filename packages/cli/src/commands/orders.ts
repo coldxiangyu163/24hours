@@ -23,9 +23,10 @@ function summary(order: OrderReceipt) {
       ' ' + m.metric.target + ', ' + m.outcome + ')'),
     ...(order.verification?.steps ?? []).map(s => 'Check: ' + s.name + ' ' +
       (s.timedOut ? 'timeout' : s.passed ? 'passed' : 'failed') + ' ' + s.durationMs + 'ms'),
-    ...order.reviewers.map(v => 'Review: ' + v.member.name + ' ' + (v.decision ?? v.delivery.status) +
+    ...(order.synthesis ? [...order.reviewers, order.synthesis] : order.reviewers).map(v =>
+      (order.synthesis === v ? 'Advisor synthesis: ' : 'Review: ') + v.member.name + ' ' + (v.decision ?? v.delivery.status) +
       (v.headSha ? ' @ ' + v.headSha : '') + (v.summary ? ' — ' + v.summary : '')),
-    ...order.reviewers.filter(v => v.canRedeliver).map(v => 'Undelivered request: ' + v.delivery.id + ' (' + v.member.name + ')'),
+    ...(order.synthesis ? [...order.reviewers, order.synthesis] : order.reviewers).filter(v => v.canRedeliver).map(v => 'Undelivered request: ' + v.delivery.id + ' (' + v.member.name + ')'),
     ...(order.appliedRules ?? []).map(rule => 'Rule: ' + rule.id + ' v' + rule.revision + ' @ ' + rule.confirmedSha + ' — ' + rule.text),
     ...order.requirements.map(r => r.kind + ' [' + (r.covered ? 'covered' : 'open') + '] ' +
       r.text + (r.evidence ? ' — ' + r.evidence : '')),

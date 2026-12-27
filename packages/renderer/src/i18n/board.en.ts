@@ -276,6 +276,11 @@ export const BOARD_EN = {
 
   'order.blocker.ORDER_NO_PROGRESS': 'This submission has the same files as a previous attempt. Make a substantive change before resubmitting in this attempt.',
 
+  'order.synthesis': 'Advisor synthesis',
+  'order.next.await_advisor': 'All independent reviewers approved. Waiting for the designated Advisor to synthesize their findings.',
+  'order.next.review_policy': 'An Advisor decision is required for this version. Check the review policy in Changes.',
+  'order.blocker.ORDER_DUAL_REQUIRED': 'This version requires two independent reviewers. The order names fewer than two.',
+
   // BoardView toolbar & filters
   'board.search.placeholder': 'Find tasks or feedback…',
   'board.search.aria': 'Filter tasks',

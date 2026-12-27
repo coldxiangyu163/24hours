@@ -60,15 +60,16 @@ export function parseWorkPlan(raw: unknown): WorkPlan {
   const byId = new Map<string, PlanStep>();
   for (const item of raw.steps) {
     if (!isRecord(item) || !onlyKeys(item, ['externalId', 'goal', 'allowedPaths', 'acceptance', 'dependsOn',
-      'developerPaneId', 'reviewerPaneIds']) || !Array.isArray(item.dependsOn) ||
+      'developerPaneId', 'reviewerPaneIds', 'advisorPaneId']) || !Array.isArray(item.dependsOn) ||
         !item.dependsOn.every(validOrderId) || new Set(item.dependsOn).size !== item.dependsOn.length) {
       throw new Error('Each step needs a distinct list of predecessor IDs. Use [] for an initial step.');
     }
     const { dependsOn, ...fields } = item;
-    const { externalId, goal, developerPaneId, reviewerPaneIds, allowedPaths, acceptance } =
+    const { externalId, goal, developerPaneId, reviewerPaneIds, advisorPaneId, allowedPaths, acceptance } =
       parseWorkOrder({ ...fields, schema: ORDER_SCHEMA, baseSha, executor: '24hours' });
     if (raw.externalId === externalId || byId.has(externalId)) throw new Error('Duplicate plan or step ID: ' + externalId);
-    byId.set(externalId, { externalId, goal, developerPaneId, reviewerPaneIds, allowedPaths, acceptance, dependsOn: [...dependsOn].sort() });
+    byId.set(externalId, { externalId, goal, developerPaneId, reviewerPaneIds, ...(advisorPaneId ? { advisorPaneId } : {}),
+      allowedPaths, acceptance, dependsOn: [...dependsOn].sort() });
   }
   const steps: PlanStep[] = [];
   const predecessors = new Map<string, Set<string>>();

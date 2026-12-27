@@ -34,6 +34,8 @@ const accepted = Boolean((current || local) && r.accepted === true && r.accepted
     c.metric.testFiles.every(path => m.tests.some(t => t.path === path && /^[0-9a-f]{40}$/.test(t.blob))))) &&
   order.reviewerPaneIds.length && order.reviewerPaneIds.every(pane => pane !== r.owner.paneId &&
     r.reviewers.some(v => v.member.paneId === pane && v.headSha === sha && v.decision === 'approved')) &&
+  (order.advisorPaneId ? r.synthesis?.member?.paneId === order.advisorPaneId && r.synthesis.decision === 'approved' &&
+    r.synthesis.headSha === sha && r.synthesis.delivery?.status === 'delivered' : !r.synthesis) &&
   r.artifacts.length && r.artifacts.every(f => order.allowedPaths.includes(f.path)) && !r.scopeViolations?.length &&
   r.requirements.every(q => q.kind !== 'requirement' || (q.covered && q.headSha === sha && q.evidence)));
 console.log(JSON.stringify({
