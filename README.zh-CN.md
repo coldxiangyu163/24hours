@@ -176,6 +176,7 @@ pnpm install:skill
 ```sh
 24h orders show "$ORDER_ID" --json -w "$WORKSPACE_ID"
 24h delivery --since 168 --json -w "$WORKSPACE_ID"
+24h delivery --since 168 --issues --json -w "$WORKSPACE_ID"
 ```
 
 七天查询仅汇总已记录的事件。结合 `partialWindow`、未覆盖风险和未知结果核对实际情况，不据此判定已连续七天无人值守。

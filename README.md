@@ -176,6 +176,7 @@ Set `ORDER_ID` to the external business ID and `WORKSPACE_ID` to its workspace, 
 ```sh
 24h orders show "$ORDER_ID" --json -w "$WORKSPACE_ID"
 24h delivery --since 168 --json -w "$WORKSPACE_ID"
+24h delivery --since 168 --issues --json -w "$WORKSPACE_ID"
 ```
 
 A seven-day query reports observed events. It cannot establish continuous uptime or hands-off operation. Read `partialWindow`, outstanding risks and any unknown outcomes before drawing conclusions.
