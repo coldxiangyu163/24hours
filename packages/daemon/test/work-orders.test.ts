@@ -1,9 +1,10 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_ROUTES, ORDER_SCHEMA, summarizePlanEvidence, type PlanEvidence, type DeliveryAudit, type DeliveryOverview, type DeliveryRecords, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder, type PlanStepPreview, type WorkspacesAttentionResponse } from '@24hours/shared';
+import { execFileCapture } from '../src/execUtil.js';
 import { resourceReport } from '../src/orders/resources.js';
 import { startDaemonServer } from '../src/server.js';
 
@@ -200,6 +201,7 @@ describe('bounded external work orders', () => {
     const accepted = await f.attention();
     expect(accepted).toMatchObject([{ kind: 'order', status: 'accepted', next: 'confirm_local_merge' }]);
     expect(JSON.stringify(accepted)).not.toMatch(/Windows not exercised|Repaired|text.txt|Checked the fixture/);
+    git(f.repo, 'config', 'status.showUntrackedFiles', 'no');
     writeFileSync(join(f.repo, 'unexpected.txt'), 'never leak this');
     expect(await f.attention()).toMatchObject([{ kind: 'order', status: 'blocked', blockers: expect.arrayContaining(['ORDER_TARGET_DIRTY']) }]);
     rmSync(join(f.repo, 'unexpected.txt'));
@@ -565,6 +567,12 @@ describe('reconfirming an untouched order after the target advances', () => {
     ], { input: JSON.stringify(receipt), encoding: 'utf8' });
     expect(check(final).status).toBe(1);
     expect(check(final, '--confirmed-base', first).status).toBe(1);
+    const objects = check(final, '--confirmed-base', target, '--repo', f.repo);
+    expect(objects.status, objects.stderr || objects.stdout).toBe(0);
+    expect(JSON.parse(objects.stdout).repository).toMatchObject({ current: true, verified: true, steps: [{ files: 1, tests: 1 }] });
+    const other = structuredClone(final);
+    other.measurements[0]!.tests[0]!.blob = 'f'.repeat(40);
+    expect(check(other, '--confirmed-base', target, '--repo', f.repo).status).toBe(2);
     const verified = check(final, '--confirmed-base', target);
     expect(verified.status, verified.stdout || verified.stderr).toBe(0);
     expect(check({ ...final, baseChanges: [] }, '--confirmed-base', target).status).toBe(1);
@@ -683,6 +691,58 @@ describe('work plan intake and advancement', () => {
     expect(f.store.listTasks(f.ws.id)).toHaveLength(2);
   });
 
+  it.each(['checkout', 'prepared'] as const)('rejects extra staged content during %s and never advances the next step', async phase => {
+    const f = await setupPlan(true);
+    await f.call(f.collection, f.plan);
+    const { headSha, taskId } = await f.approve();
+    const { gitManager } = f.daemon;
+    let injected = false;
+    gitManager.setGitRunner(async (cwd, args, timeoutMs) => {
+      const r = await execFileCapture('git', args, { cwd, timeoutMs });
+      // Simulate a local checkout hook or tool changing the temporary index.
+      const path = phase === 'checkout' && args[0] === 'worktree' && args[1] === 'add' && args[2] === '--detach'
+        ? args[3] : phase === 'prepared' && args[0] === 'merge' && args.includes('--no-commit') ? cwd : undefined;
+      if (r.exitCode === 0 && path && !injected) {
+        injected = true;
+        writeFileSync(join(path, 'generated.txt'), 'not in the approved tree');
+        git(path, 'add', '--', 'generated.txt');
+      }
+      return r;
+    });
+    const result = await f.call(API_ROUTES.taskMerge(f.ws.id, taskId), {
+      strategy: 'squash', expectedHeadSha: headSha, expectedTargetBranch: 'main', expectedTargetSha: f.order.baseSha,
+      confirmHumanApproval: true,
+    });
+    gitManager.setGitRunner();
+    expect(injected).toBe(true);
+    expect(result).toMatchObject({ status: 409, data: { error: { code: 'MERGE_TREE_CHANGED' } } });
+    expect(git(f.repo, 'rev-parse', 'main')).toBe(f.order.baseSha);
+    expect(git(f.repo, 'status', '--porcelain')).toBe('');
+    expect(f.store.pendingMerges(f.ws.id)).toHaveLength(0);
+    expect(f.store.getOrder(f.finish.externalId)).toBeUndefined();
+    expect(await f.show()).toMatchObject({ status: 'accepted', merged: false });
+  });
+
+  it('checks a legacy integration against the original tree and retains the merge fact on a mismatch', async () => {
+    const f = await setupPlan();
+    await f.call(f.collection, f.plan);
+    const approved = await f.approve();
+    const merge = await f.merge(approved);
+    const tree = git(f.repo, 'rev-parse', merge + '^{tree}');
+    expect(await f.show()).toMatchObject({ candidateTreeSha: tree, mergeReceipt: { checks: { treeSha: tree } } });
+    const db = f.daemon.database.db;
+    db.prepare("UPDATE task_events SET payload_json = json_remove(payload_json, '$.checks.treeSha') WHERE type='merged' AND task_id = ?").run(approved.taskId);
+    expect(await f.show()).toMatchObject({ merged: true, accepted: true, mergeReceipt: { checks: { treeSha: tree } } });
+    const read = vi.spyOn(f.daemon.gitManager, 'getHeadSha');
+    read.mockRejectedValueOnce(new Error('Unavailable'));
+    expect(await f.show()).toMatchObject({ merged: true, accepted: false, blockers: ['ORDER_TREE_UNKNOWN'] });
+    read.mockResolvedValueOnce(git(f.repo, 'rev-parse', f.order.baseSha + '^{tree}'));
+    expect(await f.show()).toMatchObject({ merged: true, accepted: false, blockers: ['ORDER_TREE_MISMATCH'] });
+    read.mockResolvedValueOnce(git(f.repo, 'rev-parse', f.order.baseSha + '^{tree}'));
+    expect((await f.call(f.path)).data).toMatchObject({ status: 'blocked', blockers: expect.arrayContaining(['ORDER_TREE_MISMATCH']) });
+    expect(f.store.getOrder(f.finish.externalId)).toBeUndefined();
+  });
+
   it('exports one independently checkable local result and keeps a later target separate', async () => {
     const f = await setupPlan();
     const original = { ...f.plan, steps: [f.plan.steps[1]!] };
@@ -693,8 +753,8 @@ describe('work plan intake and advancement', () => {
       expect(result.status).toBe(200);
       return result.data;
     };
-    const check = (value: PlanEvidence) => spawnSync(process.execPath, [
-      join(import.meta.dirname, '../../../examples/studio/check-plan.mjs'), source, f.ws.id, 'main',
+    const check = (value: PlanEvidence, ...args: string[]) => spawnSync(process.execPath, [
+      join(import.meta.dirname, '../../../examples/studio/check-plan.mjs'), source, f.ws.id, 'main', ...args,
     ], { encoding: 'utf8', input: JSON.stringify(value) });
     await f.call(f.collection, original);
     const approved = await f.approve();
@@ -709,6 +769,20 @@ describe('work plan intake and advancement', () => {
     });
     expect(JSON.stringify(capture)).not.toMatch(/git grep|hookToken|repoPath|verifyCommands|worktreePath/);
     expect(capture.orders[0]).toMatchObject({ delivery: { status: 'delivered' }, reviewers: [{ delivery: { status: 'delivered' } }] });
+    const checked = check(capture, '--repo', f.repo);
+    expect(checked.status, checked.stdout || checked.stderr).toBe(0);
+    expect(JSON.parse(checked.stdout).repository).toMatchObject({ verified: true, current: true, state: 'aligned' });
+    const inputBlob = git(f.repo, 'rev-parse', original.baseSha + ':text.txt');
+    const objectPath = join(f.repo, '.git', 'objects', inputBlob.slice(0, 2), inputBlob.slice(2));
+    const saved = join(f.daemon.dataDir, 'input-object');
+    renameSync(objectPath, saved);
+    try {
+      const partial = check(capture, '--repo', f.repo);
+      expect(partial.status).toBe(2);
+      expect(JSON.parse(partial.stdout).repository).toMatchObject({ verified: false, state: 'unknown' });
+    } finally {
+      renameSync(saved, objectPath);
+    }
     const confirmed = check(capture);
     expect(confirmed.status, confirmed.stderr || confirmed.stdout).toBe(0);
     expect(JSON.parse(confirmed.stdout)).toMatchObject({ verified: true, currentAtCapture: true, resultSha: merged });
@@ -721,7 +795,11 @@ describe('work plan intake and advancement', () => {
     expect(summarizePlanEvidence(wrong, f.ws.id, original.externalId)).toBeUndefined();
     expect(check(wrong).status).toBe(2);
     expect(check({ ...capture, orders: [] }).status).toBe(1);
+    git(f.repo, 'config', 'status.showUntrackedFiles', 'no');
     writeFileSync(join(f.repo, 'notes.txt'), 'new work');
+    const dirty = check(capture, '--repo', f.repo);
+    expect(dirty.status).toBe(2);
+    expect(JSON.parse(dirty.stdout).repository).toMatchObject({ verified: true, current: false, state: 'dirty' });
     expect(summarizePlanEvidence(await read(), f.ws.id, original.externalId)?.target).toBe('dirty');
     const probe = f.daemon.gitManager.hasWorkingTreeChanges.bind(f.daemon.gitManager);
     const reads = vi.spyOn(f.daemon.gitManager, 'hasWorkingTreeChanges').mockImplementationOnce(async path => {
@@ -734,6 +812,14 @@ describe('work plan intake and advancement', () => {
     const moved = commit(f.repo, 'unreviewed change', 'notes.txt');
     const latest = await read();
     expect(latest.target.sha).toBe(moved);
+    const replaced = structuredClone(capture);
+    replaced.orders[0]!.mergeReceipt!.mergedSha = moved;
+    replaced.plan.expectedBaseSha = replaced.plan.steps[0]!.mergedSha = replaced.target.sha = moved;
+    // This replacement is internally consistent. Only an independent repository distinguishes the trees.
+    expect(check(replaced).status).toBe(0);
+    const compared = check(replaced, '--repo', f.repo);
+    expect(compared.status).toBe(2);
+    expect(JSON.parse(compared.stdout)).toMatchObject({ verified: false, repository: { issue: 'integrated_tree' } });
     expect(summarizePlanEvidence(latest, f.ws.id, original.externalId)).toMatchObject({ resultSha: merged, target: 'moved' });
     const archived = check(latest);
     expect(archived.status).toBe(2);

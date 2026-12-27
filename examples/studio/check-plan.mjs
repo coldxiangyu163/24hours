@@ -5,9 +5,11 @@ import { text } from 'node:stream/consumers';
 import { isDeepStrictEqual } from 'node:util';
 import { checkReceipt } from './check-receipt.mjs';
 
-const [file, workspaceId, branch, previousFile, extra] = process.argv.slice(2);
-if (!file || !workspaceId || !branch || extra) {
-  throw new Error('Use: node check-plan.mjs <plan.json> <workspace-id> <target-branch> [prior.json] < evidence.json');
+const [file, workspaceId, branch, ...args] = process.argv.slice(2);
+const previousFile = args[0] && !args[0].startsWith('--') ? args.shift() : undefined;
+const directory = args[0] === '--repo' ? args[1] : undefined;
+if (!file || !workspaceId || !branch || args.length && (!directory || args.length !== 2)) {
+  throw new Error('Use: node check-plan.mjs <plan.json> <workspace-id> <target-branch> [prior.json] [--repo <local-checkout>] < evidence.json');
 }
 const fail = message => { throw new Error(message); };
 const commit = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
@@ -127,9 +129,20 @@ try {
   const input = JSON.parse(readFileSync(file, 'utf8'));
   const prior = previousFile ? JSON.parse(readFileSync(previousFile, 'utf8')) : undefined;
   if (prior) verify(input, prior);
-  const result = verify(input, JSON.parse(await text(stdin)), prior);
+  const evidence = JSON.parse(await text(stdin));
+  const result = verify(input, evidence, prior);
+  if (directory && result.verified) {
+    const { checkRepository } = await import('./check-git.mjs');
+    result.repository = checkRepository(directory, branch, evidence.orders);
+    if (!result.repository.verified) {
+      result.status = 'unknown';
+      result.verified = false;
+      result.currentAtCapture = false;
+      delete result.resultSha;
+    }
+  }
   console.log(JSON.stringify(result, null, 2));
-  if (!result.currentAtCapture) process.exitCode = 2;
+  if (!result.currentAtCapture || directory && !result.repository?.current) process.exitCode = 2;
 } catch (error) {
   console.error(JSON.stringify({ status: 'unknown', verified: false, error: error.message }));
   process.exitCode = 1;

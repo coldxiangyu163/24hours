@@ -479,7 +479,9 @@ export class GitManager {
   }
 
   async hasWorkingTreeChanges(dir: string): Promise<boolean> {
-    const res = await this.git(dir, ['status', '--porcelain']);
+    // Personal display settings can hide an entire class of local edits. The
+    // merge gate and its evidence must answer the same question on every host.
+    const res = await this.git(dir, ['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
     if (res.exitCode !== 0) {
       throw new DaemonHttpError(
         409,
@@ -2318,7 +2320,13 @@ export class GitManager {
             ),
           });
 
-    const mergedSha = await this.buildMerge(repoPath, strategy, targetBefore, actualHeadSha, commitMessage);
+    const managedId = orderId(task);
+    const reviewedTree = managedId ? this.store.getOrder(managedId)?.current.treeSha : undefined;
+    if (managedId && (!fullOrderSha(reviewedTree) ||
+        reviewedTree !== await this.getHeadSha(repoPath, actualHeadSha + '^{tree}'))) {
+      throw new DaemonHttpError(409, 'MERGE_TREE_CHANGED', 'The reviewed tree could not be confirmed. Target left unchanged.');
+    }
+    const mergedSha = await this.buildMerge(repoPath, strategy, targetBefore, actualHeadSha, commitMessage, reviewedTree);
     const completed: CompletedGitMerge = {
       repoPath, worktreePath, sourceBranch, targetBefore, applied: false,
       cleanupRequested: Boolean(req.cleanupWorktree && worktreePath !== repoPath),
@@ -2369,6 +2377,7 @@ export class GitManager {
           : (initialAdaptiveGate.adaptive ? initialAdaptiveGate.reviewSatisfied : current.reviewedSha === actualHeadSha)
             ? 'approved' : 'unrecorded',
         requirements: getTaskUserFeedback(current).filter(entry => entry.kind === 'requirement').length,
+        ...(reviewedTree ? { treeSha: reviewedTree } : {}),
       };
       this.assertNoMergeInProgress(gitDir);
     };
@@ -2483,7 +2492,7 @@ export class GitManager {
     }
   }
 
-  private async buildMerge(repo: string, strategy: MergeStrategy, base: string, head: string, message: string): Promise<string> {
+  private async buildMerge(repo: string, strategy: MergeStrategy, base: string, head: string, message: string, reviewedTree?: string): Promise<string> {
     if (base === head || (await this.git(repo, ['merge-base', '--is-ancestor', head, base])).exitCode === 0) {
       throw new DaemonHttpError(409, 'MERGE_FAILED', 'No new commits to merge.');
     }
@@ -2499,11 +2508,22 @@ export class GitManager {
       throw new DaemonHttpError(409, 'CHECKOUT_FAILED', add.stderr.trim());
     }
     try {
+      // A post-checkout hook may have added unrelated files to this new index.
+      // Never allow them into a merge, even when Git could apply it cleanly.
+      const staged = await this.gitRead(path, ['diff-index', '--cached', '--quiet', '--ignore-submodules=none', base, '--']);
+      if (staged.exitCode !== 0) {
+        throw new DaemonHttpError(409, 'MERGE_TREE_CHANGED', 'Checkout preparation changed the index. Target left unchanged.');
+      }
       const mode = strategy === 'squash' ? '--squash' : '--no-ff';
       const merge = await this.git(path, ['merge', mode, '--no-commit', head]);
       if (merge.exitCode !== 0) throw new DaemonHttpError(409, 'MERGE_CONFLICT', merge.stderr.trim() || merge.stdout.trim());
       const tree = await this.git(path, ['write-tree']);
       if (tree.exitCode !== 0) throw new DaemonHttpError(409, 'MERGE_FAILED', tree.stderr.trim());
+      // A scoped order was verified on this exact base. Its integrated files
+      // must match the candidate, including paths, modes and deletions.
+      if (reviewedTree && tree.stdout.trim() !== reviewedTree) {
+        throw new DaemonHttpError(409, 'MERGE_TREE_CHANGED', 'The merge differs from the reviewed files. Target left unchanged.');
+      }
       const commit = await this.git(path, ['commit', '-m', message]);
       if (commit.exitCode !== 0) throw new DaemonHttpError(409, 'COMMIT_FAILED', commit.stderr.trim() || commit.stdout.trim());
       const result = await this.git(path, ['show', '-s', '--format=%H %T %P', 'HEAD']);

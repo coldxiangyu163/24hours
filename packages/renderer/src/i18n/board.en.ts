@@ -799,6 +799,7 @@ export const BOARD_EN = {
   'board.decision.details': 'Decision details',
   'board.decision.verificationRequired': 'Required',
   'board.decision.verificationOptional': 'Not required by the Advisor',
+  'board.merge.treeRejected': 'The prepared files differ from the reviewed version. The target branch was left unchanged. Check Git hooks and generated files before retrying.',
   'board.merge.revisionRejected': 'Merge stopped because a branch changed. Review the refreshed diff for {sha} before confirming again.',
   'board.alerts.previous': 'Previous escalation',
   'board.alerts.next': 'Next escalation',

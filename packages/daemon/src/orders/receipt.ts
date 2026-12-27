@@ -84,6 +84,22 @@ export async function readOrderReceipt(
   const merge = task?.mergedSha ? localMergeReceipt(task, store.getLatestTaskEvent(taskId, 'merged')) : undefined;
   const merged = Boolean(merge && candidate && merge.headSha === candidate && merge.targetBranch === targetBranch &&
     merge.targetBefore === contract.baseSha);
+  let candidateTreeSha = current.treeSha;
+  if (merged && merge?.checks) {
+    // Older local receipts predate the publication fence. Recover only from
+    // immutable objects in the original checkout, never the current branch tip.
+    const readTree = async (sha: string) => {
+      if (workspace.repoPath !== record.repoPath || workspace.repoConfigTrusted === false || !fullOrderSha(sha)) return;
+      return git.getHeadSha(workspace.repoPath, sha + '^{tree}').catch(() => undefined);
+    };
+    candidateTreeSha ??= await readTree(candidate!);
+    const actual = merge.checks.treeSha ?? await readTree(merge.mergedSha);
+    if (!fullOrderSha(candidateTreeSha) || !fullOrderSha(actual)) blockers.add('ORDER_TREE_UNKNOWN');
+    else {
+      merge.checks.treeSha = actual;
+      if (candidateTreeSha !== actual) blockers.add('ORDER_TREE_MISMATCH');
+    }
+  }
   if (!task || task.workspaceId !== workspaceId ||
       task.archived && record.decisions?.at(-1)?.decision === 'archive') blockers.add('ORDER_RETIRED');
   else if (task.mergedSha && !merged) blockers.add('MERGE_UNCONFIRMED');
@@ -223,7 +239,7 @@ export async function readOrderReceipt(
     externalId: contract.externalId, plan: record.plan, taskId, taskNumber: record.taskNumber, workspaceId,
     goal: contract.goal, executor: '24hours', owner: current.owner, attemptId: current.id,
     attempt: record.history.length + 1, maxAttempts: record.maxAttempts,
-    baseSha: contract.baseSha, targetBranch, currentHeadSha, candidateSha: candidate, allowedPaths: contract.allowedPaths,
+    baseSha: contract.baseSha, targetBranch, currentHeadSha, candidateSha: candidate, candidateTreeSha, allowedPaths: contract.allowedPaths,
     ...state, reviewers: independent, synthesis, status, next, receivedAt: current.receivedAt, acceptedAt,
     execution: current.submission && { headSha: current.submission.headSha, completedAt: current.submission.completedAt, summary: current.submission.summary },
     verification: current.verification, measurements: current.measurements ?? record.baseline ?? [], requirements, acceptance: contract.acceptance.map(item => {

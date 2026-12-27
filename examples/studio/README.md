@@ -158,6 +158,19 @@ Use the first command only for an eligible step. It never starts work. After app
 
 Keep `check-plan.mjs` and `check-receipt.mjs` together. They require only Node. To reject stale results, pass a previously retained raw evidence file as the fourth argument after the target branch. Exit 0 requires every step and the checkout at capture to match. Exit 2 means work is incomplete, proof is insufficient or the checkout could not be confirmed. Exit 1 signals invalid or inconsistent input. `verified` refers to the recorded integration. `currentAtCapture` additionally requires a clean checkout of the expected branch at the resulting commit. The offline check cannot authenticate a file or detect changes made after capture.
 
+### Compare with a local checkout
+
+Matching fields in a snapshot do not establish what Git actually integrated. Keep `check-git.mjs` alongside the consumers and point `--repo` at a trusted local checkout. Both consumers support this option.
+
+```sh
+node examples/studio/check-plan.mjs plan.json "$WORKSPACE_ID" main --repo "$CHECKOUT" < evidence.json
+node examples/studio/check-receipt.mjs order.json "$WORKSPACE_ID" --repo "$CHECKOUT" < receipt.json
+```
+
+The check reads input, candidate and integration objects. It compares the full file diff and intermediate history to the declared scope, verifies protected test blobs, and checks file trees and parents for each merge strategy. Put `--repo` last. A single order with a confirmed input change still requires an independently supplied `--confirmed-base`.
+
+`repository.verified` indicates a match to the available objects. `repository.current` additionally requires the expected branch to be checked out, clean and at the resulting commit. With `--repo`, exit 0 requires a current, merged result. Inspect `dirty`, `other_branch`, `moved` or `unknown` before continuing. A copy containing only the target branch may lack the original candidate after a squash. The checker does not fetch objects, switch branches, rerun project tests or write to the checkout. It cannot establish who performed the reviews.
+
 ## Read local team capacity
 
 `24h resources --skill-tag ui --skill-tag typescript --channel personal --json` filters advice by all requested skills and the explicitly named billing boundary. An omitted channel means the report can show members from multiple channels. It does not authorize switching. No candidate is recommended when none qualifies.

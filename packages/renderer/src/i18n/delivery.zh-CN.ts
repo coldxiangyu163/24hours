@@ -130,6 +130,8 @@ export const DELIVERY_ZH_CN: Record<keyof typeof DELIVERY_EN, string> = {
   'order.blocker.ORDER_REVIEWER_CHANGED': '评审成员或客户端已变更。',
   'order.blocker.ORDER_OWNER_CHANGED': '开发成员或客户端已变更。',
   'order.blocker.ORDER_CLOSED': '任务已关闭。',
+  'order.blocker.ORDER_TREE_MISMATCH': '合入的文件与已批准的候选版本不同，请先核对合并结果。',
+  'order.blocker.ORDER_TREE_UNKNOWN': '暂时无法核对当时合入的文件，请检查本地提交记录。',
   'order.blocker.ORDER_ACCEPTANCE_UNCONFIRMED': '已本地合并，但验收记录不完整。请核对交接、检查和评审凭据。',
   'order.blocker.ORDER_GIT_UNKNOWN': '暂时无法核对工作树。',
   'order.blocker.ORDER_TARGET_DIRTY': '主仓库有未提交的改动或未跟踪文件。请先核对，再刷新回执。',

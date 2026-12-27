@@ -787,6 +787,7 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.decision.details': '裁决详情',
   'board.decision.verificationRequired': '必须运行',
   'board.decision.verificationOptional': '顾问未要求',
+  'board.merge.treeRejected': '合并准备中的文件与已核对的版本不同，目标分支未改动。请检查 Git 钩子和自动生成的文件，再决定是否重试。',
   'board.merge.revisionRejected': '分支发生变化，已停止合并。请核对 {sha} 的最新差异后重新确认。',
   'board.alerts.previous': '上一条升级提醒',
   'board.alerts.next': '下一条升级提醒',

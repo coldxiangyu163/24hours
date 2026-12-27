@@ -5,6 +5,8 @@ export interface MergeReceiptChecks {
   verification: 'passed' | 'waived' | 'skipped' | 'not_configured' | 'unrecorded';
   review: 'approved' | 'waived' | 'unrecorded';
   requirements: number;
+  /** Set only when the integration matched the reviewed work order tree. */
+  treeSha?: string;
 }
 
 export interface LocalMergeReceipt extends MergeResult {
@@ -22,7 +24,8 @@ function readChecks(raw: unknown): MergeReceiptChecks | undefined {
   if (!verification || !['passed', 'waived', 'skipped', 'not_configured', 'unrecorded'].includes(verification) ||
       !review || !['approved', 'waived', 'unrecorded'].includes(review) ||
       typeof requirements !== 'number' || !Number.isSafeInteger(requirements) || requirements < 0) return;
-  return { verification, review, requirements };
+  const treeSha = normalizeFullGitSha((raw as Partial<MergeReceiptChecks>).treeSha);
+  return { verification, review, requirements, ...(treeSha ? { treeSha } : {}) };
 }
 
 /** A merge commit (or a squash) can have a different ID from the commit

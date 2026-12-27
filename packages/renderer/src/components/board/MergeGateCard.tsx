@@ -433,7 +433,7 @@ function LocalMergeGateCard({
   const approvalRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const revisionRef = useRef<HTMLDivElement>(null);
-  const [revisionChanged, setRevisionChanged] = useState(false);
+  const [lastRejection, setLastRejection] = useState<'revision' | 'tree'>();
   const footerRef = useRef<HTMLDivElement>(null);
   const [messageOpen, setMessageOpen] = useState(false);
   const [checksOpen, setChecksOpen] = useState(false);
@@ -538,7 +538,7 @@ function LocalMergeGateCard({
     setCommitMessage('');
     setMessageOpen(false);
     setChecksOpen(false);
-    setRevisionChanged(false);
+    setLastRejection(undefined);
     commitMessageDirtyRef.current = false;
     setCleanupWorktree(true);
     setUnverifiedHead(null);
@@ -679,11 +679,11 @@ function LocalMergeGateCard({
   }, [preview?.headSha, task.id]);
 
   useEffect(() => {
-    if (visible && revisionChanged && preview) {
+    if (visible && lastRejection && preview) {
       revisionRef.current?.focus({ preventScroll: true });
       revisionRef.current?.scrollIntoView?.({ block: 'nearest' });
     }
-  }, [visible, revisionChanged, preview]);
+  }, [visible, lastRejection, preview]);
 
   useEffect(() => {
     const changed = task.currentHeadSha && previousCandidate.current !== task.currentHeadSha;
@@ -902,8 +902,8 @@ function LocalMergeGateCard({
     } catch (err) {
       if (syncState.workspaceTargetSeq !== target || currentTaskIdRef.current !== task.id) return;
       if (mountedRef.current && seq === previewSeqRef.current &&
-          err instanceof ApiClientError && (err.code === 'SHA_MISMATCH' || err.code === 'TARGET_CHANGED')) {
-        setRevisionChanged(true);
+          err instanceof ApiClientError && ['SHA_MISMATCH', 'TARGET_CHANGED', 'MERGE_TREE_CHANGED'].includes(err.code)) {
+        setLastRejection(err.code === 'MERGE_TREE_CHANGED' ? 'tree' : 'revision');
         onDiffViewed?.(undefined);
       } else if (err instanceof ApiClientError && err.code === 'MERGE_RESULT_UNKNOWN') {
         pushToast({ title: t('board.merge.receipt.unknown'), tone: 'warning' });
@@ -1695,10 +1695,10 @@ function LocalMergeGateCard({
           </div>
         )}
 
-        {revisionChanged && preview && (
+        {lastRejection && preview && (
           <div role="alert" tabIndex={-1} ref={revisionRef} data-testid="merge-revision-changed"
             className="focus-ring-inset border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-800 @[34rem]:px-5 dark:text-amber-300">
-            {t('board.merge.revisionRejected', { sha: shortSha(preview.headSha) })}
+            {lastRejection === 'tree' ? t('board.merge.treeRejected') : t('board.merge.revisionRejected', { sha: shortSha(preview.headSha) })}
           </div>
         )}
 
@@ -2199,7 +2199,7 @@ function LocalMergeGateCard({
                   onClick={() => {
                     setOptionsOpen(false);
                     setMessageOpen(false);
-                    setRevisionChanged(false);
+                    setLastRejection(undefined);
                     setPrPanelOpen(false);
                     setConfirmOpen(true);
                   }}

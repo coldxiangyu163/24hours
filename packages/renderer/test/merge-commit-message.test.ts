@@ -4,7 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MergePreview, Task, WorkspaceConfig } from '@24hours/shared';
-import { apiClient } from '../src/api/client';
+import { apiClient, ApiClientError } from '../src/api/client';
 import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
 import { MergeGateCard } from '../src/components/board/MergeGateCard';
 import { translate } from '../src/i18n';
@@ -187,6 +187,24 @@ describe('MergeGateCard recommended merge commit message UX', () => {
     expect(byTestId<HTMLTextAreaElement>('merge-commit-message-input').value).toBe('Restore selection');
     await act(() => byTestId<HTMLButtonElement>('close-task-drawer').click());
     expect(byTestId('confirm-dialog')).toBeTruthy();
+  });
+
+  it('keeps a changed merge tree rejection in view without submitting again', async () => {
+    const task = makeTask();
+    vi.spyOn(apiClient, 'getMergePreview').mockResolvedValue({ preview: makeMergePreview() });
+    const attempt = vi.spyOn(apiClient, 'mergeTask').mockRejectedValue(new ApiClientError(409, 'MERGE_TREE_CHANGED', 'internal'));
+    const onMerged = vi.fn();
+    await act(async () => root.render(createElement(MergeGateCard, { workspaceId: task.workspaceId, task, onMerged })));
+    await flush();
+    await act(() => byTestId<HTMLButtonElement>('merge-approve-start').click());
+    await act(() => byTestId<HTMLButtonElement>('confirm-merge-button').click());
+    await flush();
+    const error = byTestId('merge-revision-changed');
+    expect(error.textContent).toBe(translate('en', 'board.merge.treeRejected'));
+    expect(document.activeElement).toBe(error);
+    expect(queryTestId('merge-confirm-box')).toBeNull();
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(onMerged).not.toHaveBeenCalled();
   });
 
   it('prefills recommendedCommitMessage, shows non-blocking hint, supports inline edit & reset, and submits edited message', async () => {

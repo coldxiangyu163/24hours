@@ -122,6 +122,9 @@ export function checkReceipt(order, workspaceId, r, prior, confirmedBase) {
     requireProof('revision', (current || local) && r.accepted === true && Array.isArray(r.blockers) && !r.blockers.length &&
       Number.isSafeInteger(r.maxAttempts) && r.attempt <= r.maxAttempts &&
       !r.history.some(h => h.headSha === sha) && !r.repeatedCandidate && sha !== baseSha);
+    if (r.candidateTreeSha !== undefined || merge?.checks?.treeSha !== undefined) {
+      requireProof('tree', commit(r.candidateTreeSha) && (!merge || merge.checks?.treeSha === r.candidateTreeSha));
+    }
     requireProof('assignment', delivered(r.delivery) && sequence(r.delivery.at, r.receivedAt, r.execution?.completedAt));
     requireProof('submission', r.execution?.headSha === sha && nonempty(r.execution?.summary) &&
       Array.isArray(r.risks) && r.risks.every(nonempty));
@@ -169,13 +172,25 @@ export function checkReceipt(order, workspaceId, r, prior, confirmedBase) {
 if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
   const [file, workspaceId, ...args] = process.argv.slice(2);
   const previousFile = args[0] && !args[0].startsWith('--') ? args.shift() : undefined;
-  if (!file || !workspaceId || (args.length && (args.length !== 2 || args[0] !== '--confirmed-base'))) {
-    throw new Error('Use: node check-receipt.mjs <order.json> <workspace-id> [known-receipt.json] [--confirmed-base <SHA>] < receipt.json');
+  const confirmedBase = args[0] === '--confirmed-base' ? args.splice(0, 2)[1] ?? '' : undefined;
+  const directory = args[0] === '--repo' ? args[1] : undefined;
+  if (!file || !workspaceId || confirmedBase === '' || args.length && (!directory || args.length !== 2)) {
+    throw new Error('Use: node check-receipt.mjs <order.json> <workspace-id> [known-receipt.json] [--confirmed-base <SHA>] [--repo <local-checkout>] < receipt.json');
   }
   const order = JSON.parse(readFileSync(file, 'utf8'));
   const r = JSON.parse(await text(stdin));
   const prior = previousFile ? JSON.parse(readFileSync(previousFile, 'utf8')) : undefined;
-  const summary = checkReceipt(order, workspaceId, r, prior, args[1]);
+  const summary = checkReceipt(order, workspaceId, r, prior, confirmedBase);
+  if (directory && summary.accepted) {
+    const { checkRepository } = await import('./check-git.mjs');
+    summary.repository = checkRepository(directory, r.targetBranch, [r]);
+    if (!summary.repository.verified) {
+      summary.accepted = false;
+      summary.status = 'unknown';
+      summary.next = 'inspect_without_resending';
+      summary.evidenceGaps.push('repository');
+    }
+  }
   console.log(JSON.stringify(summary, null, 2));
-  if (!summary.accepted) process.exitCode = 2;
+  if (!summary.accepted || directory && !summary.repository?.current) process.exitCode = 2;
 }

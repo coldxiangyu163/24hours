@@ -124,6 +124,19 @@ node examples/studio/check-plan.mjs plan.json "$WORKSPACE_ID" main < evidence.js
 
 核验脚本与同目录的 `check-receipt.mjs` 一同使用，只依赖 Node。若有上次保存的原始证据文件，可把它作为目标分支后的第四个参数，检查是否收到旧结果。退出码 0 表示逐步验收、合并记录和导出时主仓状态均吻合。2 表示仍有未完成步骤、证据不足或主仓状态无法对齐。1 表示输入不合法或记录相互矛盾。只有 `verified` 表示历史交付已核验，`currentAtCapture` 还要求导出时目标分支、检出分支、提交和工作区状态吻合。离线检查不能证明文件来源可信，也不能判断导出后仓库有没有继续变化。
 
+### 用本地仓库核实合入内容
+
+回执中的字段彼此吻合，仍不能证明其中的文件确实合入了仓库。保留 `check-git.mjs`，并把可信的本地工作区根目录传给 `--repo`。普通委托和整份计划都支持。
+
+```sh
+node examples/studio/check-plan.mjs plan.json "$WORKSPACE_ID" main --repo "$CHECKOUT" < evidence.json
+node examples/studio/check-receipt.mjs order.json "$WORKSPACE_ID" --repo "$CHECKOUT" < receipt.json
+```
+
+核验器读取输入、候选和实际合并提交，核对中间提交是否超出授权范围、文件增删改是否与交付清单一致、冻结测试文件是否吻合，并按合并策略检查文件树和父提交。组装参数时把 `--repo` 放在末尾。需要手动确认起点的单项委托，仍须独立提供 `--confirmed-base`。
+
+`repository.verified` 表示所需的本地对象和内容已经核对。`repository.current` 还要求当前检出目标分支、提交吻合且工作区干净。使用 `--repo` 时，只有已合并且当前一致的结果才能返回 0。输出为 `dirty`、`other_branch`、`moved` 或 `unknown` 时，请保留原证据并检查当前仓库。压缩合并后，若原候选对象被清理，只有主分支的副本可能不足以复核。核验器不会拉取缺失对象、切换分支、重跑项目测试或写入仓库。它不能认证评审者的真实身份。
+
 ## 设置可测量的通过条件
 
 在单项委托或任一步中选择「添加通过条件」。每项都要关联项目里已有的必需检查。需要数值对照时，勾选「比较修复前后的实测值」，填写指标名、单位、目标值、比较方式和 1 至 12 个已提交的测试文件。测试逻辑及样例应包含在内，且不能与本步允许修改的文件重叠。

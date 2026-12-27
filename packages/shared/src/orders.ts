@@ -171,6 +171,7 @@ export interface OrderReceipt {
   baseSha: string;
   targetBranch: string;
   candidateSha?: string;
+  candidateTreeSha?: string;
   repeatedCandidate?: { headSha: string; previousAttemptId: string; detectedAt: string };
   currentHeadSha?: string;
   allowedPaths: string[];
@@ -236,7 +237,10 @@ export function matchesOrder(value: OrderReceipt | undefined, workspaceId: strin
       value.verification?.passed && value.verification.headSha === value.candidateSha && !value.blockers.length &&
       (!value.synthesis || value.synthesis.decision === 'approved' && value.synthesis.headSha === value.candidateSha) &&
       value.reviewers.length > 0 && value.reviewers.every(r => r.decision === 'approved' && r.headSha === value.candidateSha) &&
-      (value.merged ? value.mergeReceipt?.headSha === value.candidateSha : value.currentHeadSha === value.candidateSha)));
+      (value.merged ? value.mergeReceipt?.headSha === value.candidateSha &&
+        (value.candidateTreeSha === undefined && value.mergeReceipt.checks?.treeSha === undefined ||
+          fullOrderSha(value.candidateTreeSha) && value.mergeReceipt.checks?.treeSha === value.candidateTreeSha)
+        : value.currentHeadSha === value.candidateSha)));
 }
 
 export function orderId(task: Pick<Task, 'metadata'>): string | undefined {

@@ -128,6 +128,8 @@ export const DELIVERY_EN = {
   'order.blocker.ORDER_REVIEWER_CHANGED': 'The reviewer or their client changed.',
   'order.blocker.ORDER_OWNER_CHANGED': 'The assigned developer or their client changed.',
   'order.blocker.ORDER_CLOSED': 'This task is closed.',
+  'order.blocker.ORDER_TREE_MISMATCH': 'The integrated files differ from the approved candidate. Inspect the merge before continuing.',
+  'order.blocker.ORDER_TREE_UNKNOWN': 'The original merge contents cannot be verified. Inspect the local history.',
   'order.blocker.ORDER_ACCEPTANCE_UNCONFIRMED': 'Merged locally. Acceptance evidence is incomplete. Inspect the deliveries, checks and reviews.',
   'order.blocker.ORDER_GIT_UNKNOWN': 'The checkout could not be verified.',
   'order.blocker.ORDER_TARGET_DIRTY': 'The main checkout has uncommitted or untracked files. Inspect them, then refresh the receipt.',
