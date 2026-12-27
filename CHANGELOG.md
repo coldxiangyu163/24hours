@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Update visible delivery notices in place when a newer receipt arrives. Keep saved review decisions visible even if the notification fails.
 - Keep unresolved handoffs visible across history pagination. Reconcile delayed responses with newer delivery versions, including the last input chunk and submit key.
 - Stop workspace creation after a failed inspection. Recheck a changed configuration before allowing a new trust decision.
 - Let the user dismiss pending dialogs and retry a failed view download without reloading the workbench.
