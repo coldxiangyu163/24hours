@@ -506,6 +506,35 @@ describe('workspace snapshot request ordering', () => {
       description: 'Verdict saved, but pane notification failed: Stopped' }]);
   });
 
+  it('looks up a lost task response once without repeating the POST or duplicating a live card', async () => {
+    const a = snapshot('A');
+    const existing = a.tasks[0]!;
+    const updated = { ...existing, title: 'Edited elsewhere', updatedAt: '2030-01-01T00:00:00Z' };
+    await select('A').deliver({ ...a, tasks: [updated] });
+    vi.mocked(fetch).mockClear().mockRejectedValueOnce(new Error('Reply lost'))
+      .mockResolvedValueOnce(Response.json({ task: existing, recovered: true }));
+    const result = await useAppStore.getState().createTask({ title: existing.title, clientRequestId: 'once' }, 'A');
+    expect(result).toEqual(updated);
+    expect(useAppStore.getState().tasks).toEqual([updated]);
+    expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['POST', 'GET']);
+    expectRequest('GET', API_ROUTES.taskCreation('A'));
+    for (const [, init] of vi.mocked(fetch).mock.calls) expect(new Headers(init?.headers).get('idempotency-key')).toBe('once');
+  });
+
+  it('never retries a rejected create or follows a changed daemon to resolve its result', async () => {
+    const client = new DaemonApiClient('http://first.invalid');
+    const input = { title: 'Draft', clientRequestId: 'safe-key' };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: { code: 'VALIDATION_ERROR' } }, { status: 400 }));
+    await expect(client.createTask('A', input)).rejects.toMatchObject({ status: 400 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const lost = nextResponse();
+    const active = client.createTask('A', input);
+    client.setConfig('http://second.invalid');
+    lost.reject(new Error('Disconnected'));
+    await expect(active).rejects.toThrow('Disconnected');
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the live total when paging an older handoff snapshot', async () => {
     const a = snapshot('A');
     await select('A').deliver({ ...a, handoffTotal: 200 });

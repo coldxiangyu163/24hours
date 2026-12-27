@@ -151,10 +151,14 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
     const openingWorkspaceId = displayedWorkspaceId(get());
     const wid = workspaceId ?? openingWorkspaceId;
     if (!wid) return null;
+    const targetSeq = syncState.workspaceTargetSeq;
     try {
-      const { task } = await apiClient.createTask(wid, payload);
-      recordTaskChange(wid, task.id, task);
+      const { task: saved, recovered } = await apiClient.createTask(wid, payload);
+      if (targetSeq !== syncState.workspaceTargetSeq || saved.workspaceId !== wid) return null;
       const displayed = isDisplayedWorkspace(get(), wid);
+      const live = displayed && get().tasks.find(task => task.id === saved.id);
+      const task = live && live.updatedAt > saved.updatedAt ? live : saved;
+      recordTaskChange(wid, task.id, task);
       if (displayed) {
         set((state) => ({
           tasks: [task, ...state.tasks.filter((t) => t.id !== task.id)],
@@ -164,14 +168,16 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       // Implicit callers may chain a handoff onto the currently displayed workspace.
       if (!displayed && !workspaceId) return null;
       get().pushToast({
-        title: translate(get().locale, 'toast.task.createdTitle'),
+        title: translate(get().locale, recovered ? 'toast.task.recovered' : 'toast.task.createdTitle'),
         description: task.title,
         tone: 'success',
       });
       return task;
     } catch (err) {
+      if (targetSeq !== syncState.workspaceTargetSeq) return null;
       get().pushToast({
-        title: translate(get().locale, 'toast.task.createFailed'),
+        title: translate(get().locale, payload.clientRequestId && (!(err instanceof ApiClientError) ||
+          err.status >= 500 || err.status === 408) ? 'toast.task.createUnknown' : 'toast.task.createFailed'),
         description: getErrorMessage(err),
         tone: 'error',
       });
@@ -363,7 +369,9 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       if (targetSeq !== syncState.workspaceTargetSeq) return false;
       get().pushToast({
         title: translate(get().locale, 'toast.task.handoffFailed'),
-        description: err instanceof ApiClientError && (err.code === 'PANE_TARGET_CHANGED' || err.code === 'PANE_NOT_FOUND')
+        description: err instanceof ApiClientError && err.code === 'TASK_ALREADY_ROUTED'
+          ? translate(get().locale, 'toast.task.routedAlready')
+          : err instanceof ApiClientError && (err.code === 'PANE_TARGET_CHANGED' || err.code === 'PANE_NOT_FOUND')
           ? translate(get().locale, 'board.delivery.recipientChanged') : getErrorMessage(err),
         tone: 'error',
       });

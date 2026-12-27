@@ -73,6 +73,7 @@ import {
   type TaskDetailResponse,
   type TaskDiffResponse,
   type TaskResponse,
+  type TaskCreationResponse,
   type TestWebhookResponse,
   type TransferTaskRequest,
   type TransferTaskResponse,
@@ -653,14 +654,39 @@ export class DaemonApiClient {
     return this.request<ListTasksResponse>(`${API_ROUTES.tasks(workspaceId)}${qs}`);
   }
 
-  createTask(workspaceId: string, payload: CreateTaskRequest): Promise<TaskResponse> {
-    return this.request<TaskResponse>(API_ROUTES.tasks(workspaceId), {
-      method: 'POST',
-      ...(payload.clientRequestId
-        ? { headers: { 'Idempotency-Key': payload.clientRequestId } }
-        : {}),
-      body: JSON.stringify(payload),
+  async createTask(workspaceId: string, payload: CreateTaskRequest): Promise<TaskCreationResponse> {
+    const { clientRequestId } = payload;
+    const { baseUrl, authToken } = this;
+    const valid = (result: TaskCreationResponse) => result?.task?.workspaceId === workspaceId && Boolean(result.task.id);
+    try {
+      const result = await this.request<TaskCreationResponse>(API_ROUTES.tasks(workspaceId), {
+        method: 'POST',
+        ...(clientRequestId ? { headers: { 'Idempotency-Key': clientRequestId }, signal: AbortSignal.timeout(15_000) } : {}),
+        body: JSON.stringify(payload),
+      });
+      if (!valid(result)) throw new Error('Unexpected create task result');
+      return result;
+    } catch (reason) {
+      if (!clientRequestId || this.baseUrl !== baseUrl || this.authToken !== authToken ||
+          (reason instanceof ApiClientError && reason.status < 500 && reason.status !== 408)) throw reason;
+      // The daemon may have committed the task before the connection failed.
+      // Read once, without another create or a search by ambiguous title.
+      const saved = await this.findCreatedTask(workspaceId, clientRequestId).catch(() => null);
+      if (!saved || !valid(saved)) throw reason;
+      return saved;
+    }
+  }
+
+  async findCreatedTask(workspaceId: string, key: string, signal?: AbortSignal): Promise<TaskCreationResponse> {
+    const timeout = AbortSignal.timeout(5_000);
+    const result = await this.request<TaskCreationResponse>(API_ROUTES.taskCreation(workspaceId), {
+      headers: { 'Idempotency-Key': key }, cache: 'no-store',
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
+    if (result?.recovered !== true || result.task?.workspaceId !== workspaceId || !result.task.id) {
+      throw new Error('Unexpected task creation receipt');
+    }
+    return result;
   }
 
   scheduleExternalPrReview(

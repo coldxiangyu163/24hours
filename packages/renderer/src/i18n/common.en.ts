@@ -210,6 +210,9 @@ export const COMMON_EN = {
   'toast.handoff.cancelledPane': 'Message delivery cancelled',
 
   // Toasts — Tasks & Reviews (appStore.ts)
+  'toast.task.createUnknown': 'Could not confirm task creation',
+  'toast.task.recovered': 'Found the saved task',
+  'toast.task.routedAlready': 'This task already changed. Check its handoffs before assigning it again.',
   'toast.task.createdTitle': 'Task created',
   'toast.task.createFailed': 'Failed to create task',
   'toast.task.updateFailed': 'Failed to update task',

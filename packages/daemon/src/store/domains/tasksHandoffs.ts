@@ -218,15 +218,29 @@ export function findExternalPrTask(
   return row ? mapTask(row) : undefined;
 }
 
-export function createTask(
+export function getTaskByCreationRequest(ctx: StoreContext, workspaceId: string, requestId: string) {
+  const row = ctx.stmt('SELECT * FROM tasks WHERE workspace_id = ? AND creation_request_id = ?')
+    .get(workspaceId, requestId.trim()) as Row | undefined;
+  return row ? mapTask(row) : undefined;
+}
+
+export function createTaskOnce(
   ctx: StoreContext,
   workspaceId: string,
   req: CreateTaskRequest,
   actor = 'user',
-): Task | undefined {
+): { task: Task; recovered: boolean } | undefined {
   const workspace = ctx.getWorkspace(workspaceId);
   if (!workspace) return undefined;
-  return ctx.runInTransaction(() => insertTask(ctx, workspace, req.title.trim(), req, actor));
+  return ctx.runInTransaction(() => {
+    // Check and allocate a sequence in the same write transaction. Storing
+    // the key on the card survives restarts and releases it on deletion.
+    if (req.clientRequestId) {
+      const task = getTaskByCreationRequest(ctx, workspaceId, req.clientRequestId);
+      if (task) return { task, recovered: true };
+    }
+    return { task: insertTask(ctx, workspace, req.title.trim(), req, actor), recovered: false };
+  });
 }
 
 function insertTask(
@@ -267,8 +281,8 @@ function insertTask(
         id, workspace_id, seq, title, description, conclusion, status, priority, source, source_ref,
         labels_json, attachments_json, archived, assigned_pane_id, branch_name, worktree_path,
         review_round, max_review_rounds, review_verdicts_json, fingerprint, metadata_json,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, 0, ?, NULL, ?, ?, ?, ?)`,
+        created_at, updated_at, creation_request_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, NULL, 0, ?, NULL, ?, ?, ?, ?, ?)`,
     )
     .run(
       id,
@@ -290,6 +304,7 @@ function insertTask(
       Object.keys(metadata).length > 0 ? JSON.stringify(metadata) : null,
       now,
       now,
+      req.clientRequestId?.trim() || null,
     );
 
   addTaskEvent(ctx, {

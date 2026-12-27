@@ -38,13 +38,13 @@ export function parseBatchTaskLines(rawText: string): string[] {
 
 let batchRowCounter = 0;
 
-function nextClientRequestId(): string {
+export function nextClientRequestId(prefix: 'task' | 'batch' = 'batch'): string {
   batchRowCounter += 1;
   const randomPart =
     typeof globalThis.crypto?.randomUUID === 'function'
       ? globalThis.crypto.randomUUID().replace(/-/g, '')
       : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-  return `batch_${randomPart}_${batchRowCounter}`;
+  return `${prefix}_${randomPart}_${batchRowCounter}`;
 }
 
 export function createBatchTaskRows(lines: readonly string[]): BatchTaskRow[] {
@@ -259,6 +259,7 @@ export function BatchTaskChecklistView({
                 saved.id,
                 {
                   toPaneId: resolvedTargetPane.id,
+                  creationRequestId: currentRow.clientRequestId,
                   kind: 'assign',
                   message,
                   ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
@@ -479,9 +480,11 @@ export function BatchTaskChecklistView({
                       disabled={locked}
                       onChange={(e) => {
                         const nextTitle = e.target.value;
+                        const clientRequestId = row.status === 'failed' && row.title.trim() !== nextTitle.trim()
+                          ? nextClientRequestId() : row.clientRequestId;
                         onChangeRows((prev) =>
                           prev.map((item) =>
-                            item.id === row.id ? { ...item, title: nextTitle } : item,
+                            item.id === row.id ? { ...item, title: nextTitle, clientRequestId } : item,
                           ),
                         );
                       }}

@@ -31,6 +31,7 @@ import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import {
   BatchTaskChecklistView,
   createBatchTaskRows,
+  nextClientRequestId,
   parseBatchTaskLines,
   type BatchTaskRow,
 } from './BatchTaskChecklist';
@@ -93,6 +94,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const [localUploadCount, setLocalUploadCount] = useState(0);
   const [stripUploading, setStripUploading] = useState(false);
   const [error, setError] = useState<'empty' | 'create' | null>(null);
+  const creation = useRef<{ signature: string; id: string } | null>(null);
   const descriptionInput = useRef<HTMLTextAreaElement>(null);
   const titleInput = useRef<HTMLInputElement>(null);
   const session = useMemo(
@@ -143,6 +145,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const hasContent = Boolean(title.trim() || description.trim() || (batchRows && batchRows.length > 0));
   const ownsDraft = () => session.active && useAppStore.getState().activeWorkspaceId === openingWorkspaceId;
   const resetDraft = () => {
+    creation.current = null;
     setTitle('');
     setDescription('');
     setPriority('medium');
@@ -205,23 +208,28 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     setError(null);
     setSubmitting(true);
     let created: Task | null;
+    let requestId: string | undefined;
     try {
       const labels = labelsInput
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
 
-      created = await createTask({
-        source: 'manual',
+      const payload = {
+        source: 'manual' as const,
         title: deriveTaskTitle(title, description),
         description: description.trim(),
         priority,
         // Only a successful assignment can advance the new card to active.
-        status: 'inbox',
+        status: 'inbox' as const,
         labels,
         ...(attachments.length > 0 ? { attachments } : {}),
         branchName: branchName.trim() || undefined,
-      }, submitWorkspaceId);
+      };
+      const signature = JSON.stringify([submitWorkspaceId, payload]);
+      if (creation.current?.signature !== signature) creation.current = { signature, id: nextClientRequestId('task') };
+      requestId = creation.current.id;
+      created = await createTask({ ...payload, clientRequestId: requestId }, submitWorkspaceId);
     } catch {
       created = null;
     }
@@ -233,25 +241,19 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         setError('create');
         return;
       }
-      setTitle('');
-      setDescription('');
-      setPriority('medium');
-      setLabelsInput('');
-      setBranchName('');
-      setAttachments([]);
-      setSelectedWorkspaceId(null);
-      selectRoute(null);
+      resetDraft();
       onClose();
     }
 
     // The handoff belongs to the saved task, even after its originating dialog has closed.
-    if (!created || created.workspaceId !== submitWorkspaceId || !resolvedTargetPane) return;
+    if (!created || created.workspaceId !== submitWorkspaceId || !resolvedTargetPane || !requestId) return;
     const message = resolvedRoute === 'advisor'
       ? `New incoming task [${created.title}]: ${created.description || 'Please inspect the board and codebase, triage/split if needed, and assign Dev via `24h handoff dev ... --kind assign`.'}`
       : `Task [${created.title}]: ${created.description || 'Please inspect and implement according to repo conventions.'}`;
     try {
       await runTaskHandoff(created, (saved) => handoffTask(saved.id, {
         toPaneId: resolvedTargetPane.id,
+        creationRequestId: requestId,
         kind: 'assign',
         message,
         ...(attachments.length > 0 ? { attachments } : {}),

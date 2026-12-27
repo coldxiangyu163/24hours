@@ -829,7 +829,15 @@ export class DaemonStore {
   }
 
   createTask(workspaceId: string, req: CreateTaskRequest, actor = 'user'): Task | undefined {
-    return tasksHandoffs.createTask(this.ctx, workspaceId, req, actor);
+    return tasksHandoffs.createTaskOnce(this.ctx, workspaceId, req, actor)?.task;
+  }
+
+  createTaskOnce(workspaceId: string, req: CreateTaskRequest) {
+    return tasksHandoffs.createTaskOnce(this.ctx, workspaceId, req);
+  }
+
+  getTaskByCreationRequest(workspaceId: string, requestId: string) {
+    return tasksHandoffs.getTaskByCreationRequest(this.ctx, workspaceId, requestId);
   }
 
   transferTask(

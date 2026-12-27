@@ -555,6 +555,10 @@ describe('NewTaskModal', () => {
 
     await click(submit());
     expect(apiClient.createTask).toHaveBeenCalledTimes(2);
+    const [initial, retry] = vi.mocked(apiClient.createTask).mock.calls;
+    expect(initial[1].clientRequestId).toBeTruthy();
+    expect(retry[1].clientRequestId).toBe(initial[1].clientRequestId);
+    expect(handoffTask.mock.calls[0]![1].creationRequestId).toBe(initial[1].clientRequestId);
     expect(apiClient.createTask).toHaveBeenLastCalledWith(workspace.id, expect.objectContaining({
       title: 'Investigate', description: 'Details', priority: 'high', labels: ['triage', 'ui'],
       branchName: 'fix/board', status: 'inbox', source: 'manual', attachments: [attachment],

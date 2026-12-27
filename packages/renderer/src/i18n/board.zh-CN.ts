@@ -190,7 +190,7 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.newTaskModal.targetWorkspace': '目标工作区',
   'board.newTaskModal.targetUnavailable': '工作区已不可用',
   'board.newTaskModal.emptyContent': '请填写任务描述或标题。',
-  'board.newTaskModal.createFailed': '创建失败，已保留填写内容，请重试。',
+  'board.newTaskModal.createFailed': '已保留填写内容。保持内容不变重试，可核对原来的建卡请求。',
   'board.newTaskModal.closeHint': '关闭',
   'board.newTaskModal.dispatchedStartsActive': '指派给开发成员后，任务进入「进行中」。',
   'board.newTaskModal.advisorStartsInbox': '交给 Advisor 后进入「待分配」等待分拣。',

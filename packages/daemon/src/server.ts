@@ -30,7 +30,6 @@ import {
 } from './webUi.js';
 import { WebhookNotifier, type WebhookDnsLookup } from './webhookNotifier.js';
 import {
-  createTaskIdempotencyCache,
   createTeamDraftCache,
   type ApiRequestContext,
   type DaemonRouteContext,
@@ -252,7 +251,6 @@ export async function startDaemonServer(
     extraAllowedOrigins,
   });
 
-  const taskIdempotencyCache = createTaskIdempotencyCache(store);
   const teamDraftCache = createTeamDraftCache();
 
   // 退出后会不会自动重启：运行后退出和终端就绪前退出的告警共用这段说明
@@ -467,7 +465,6 @@ export async function startDaemonServer(
     advisorWatchdog,
     webhookNotifier,
     wsHub,
-    taskIdempotencyCache,
     teamDraftCache,
   };
 
@@ -664,7 +661,6 @@ export async function startDaemonServer(
       ptyManager.stopAll();
       shortTmpDirManager.cleanupAll();
       wsHub.terminateAllClients();
-      taskIdempotencyCache.clear();
       teamDraftCache.clear();
 
       await new Promise<void>((resolveClose) => {

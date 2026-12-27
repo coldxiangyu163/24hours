@@ -709,6 +709,47 @@ it('returns and broadcasts the live Git head on a priority-only patch', async ()
   }));
 });
 
+it('recovers a saved task by request and accepts only its initial dispatch once', async () => {
+  const { daemon, workspace, target, send, dev, ws } = await fixture('single');
+  const data = { title: 'One card', clientRequestId: 'same-attempt' };
+  const receipt = (id: string, key = data.clientRequestId) => fetch(daemon.url + API_ROUTES.taskCreation(id), {
+    headers: { 'Idempotency-Key': key },
+  });
+  expect((await receipt(workspace.id)).status).toBe(404);
+  expect((await receipt(workspace.id, 'bad key')).status).toBe(400);
+  const results = await Promise.all(Array.from({ length: 8 }, () => send(API_ROUTES.tasks(workspace.id), 'POST', data)));
+  expect(results.filter(r => r.status === 201)).toHaveLength(1);
+  expect(results.filter(r => r.status === 200)).toHaveLength(7);
+  const saved = await receipt(workspace.id);
+  expect(saved.headers.get('cache-control')).toBe('no-store');
+  const { task, recovered } = await saved.json() as { task: Task; recovered: boolean };
+  expect(recovered).toBe(true);
+  expect(task).toMatchObject({ title: 'One card', seq: 1 });
+  expect(JSON.stringify(task)).not.toContain('same-attempt');
+  expect((await receipt(target.id)).status).toBe(404);
+  expect(daemon.store.listTaskEvents(task.id).filter(e => e.type === 'created')).toHaveLength(1);
+  await ws.flush();
+  expect(ws.events.filter(e => e.type === 'board:updated' && e.reason === 'task_created')).toHaveLength(1);
+  const url = API_ROUTES.taskHandoff(workspace.id, task.id);
+  const payload = { kind: 'assign', toPaneId: dev.id, message: 'Try once', queueIfStopped: true, creationRequestId: data.clientRequestId };
+  expect((await send(url, 'POST', { ...payload, creationRequestId: 'another' })).status).toBe(409);
+  expect((await send(url, 'POST', { ...payload, kind: 'review_request' })).status).toBe(400);
+  daemon.store.updateWorkspace(workspace.id, { worktreeEnabled: true });
+  const probe = vi.spyOn(daemon.gitManager, 'isGitRepo').mockImplementation(async () => {
+    await new Promise(resolve => setTimeout(resolve, 25));
+    return false;
+  });
+  const pair = await Promise.all([send(url, 'POST', payload), send(url, 'POST', payload)]);
+  expect(pair.map(r => r.status).sort()).toEqual([200, 409]);
+  expect(probe).toHaveBeenCalledTimes(1);
+  const replay = pair.find(r => r.status === 409)!;
+  expect(await replay.json()).toMatchObject({ error: { code: 'TASK_ALREADY_ROUTED' } });
+  expect(daemon.store.countHandoffs(workspace.id)).toBe(1);
+  expect(await (await receipt(workspace.id)).json()).toMatchObject({ task: { id: task.id, status: 'active' } });
+  const second = await send(API_ROUTES.tasks(workspace.id), 'POST', { ...data, clientRequestId: 'separate-attempt' });
+  expect(await second.json()).toMatchObject({ task: { title: data.title, seq: 2 } });
+});
+
 it('rejects a changed recipient before dispatch and after the worktree check without advancing the task', async () => {
   const { daemon, workspace, task, send, dev } = await fixture('single');
   const target = task('inbox');

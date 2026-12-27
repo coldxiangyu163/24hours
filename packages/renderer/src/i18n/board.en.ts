@@ -189,7 +189,7 @@ export const BOARD_EN = {
   'board.newTaskModal.targetWorkspace': 'Target workspace',
   'board.newTaskModal.targetUnavailable': 'Workspace no longer available',
   'board.newTaskModal.emptyContent': 'Enter a prompt/description or optional title.',
-  'board.newTaskModal.createFailed': 'Couldn’t create the task. Try again.',
+  'board.newTaskModal.createFailed': 'Your entries are still here. Retry with the same details to check the original request.',
   'board.newTaskModal.closeHint': 'to close',
   'board.newTaskModal.dispatchedStartsActive': 'Assigning to a developer moves the task to In Progress.',
   'board.newTaskModal.advisorStartsInbox': 'Routing to Advisor queues triage in Inbox.',

@@ -1202,7 +1202,10 @@ export class Orchestrator {
       throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
     }
 
-    return this.runTaskOperation(workspaceId, taskId, (task) => this.performHandoff(workspace, task, req));
+    const dispatch = (task: Task) => this.performHandoff(workspace, task, req);
+    return req.creationRequestId
+      ? this.runTaskExclusive(workspaceId, taskId, dispatch)
+      : this.runTaskOperation(workspaceId, taskId, dispatch);
   }
 
   private async performHandoff(
@@ -1212,6 +1215,19 @@ export class Orchestrator {
   ): Promise<CreateHandoffResponse> {
     const workspaceId = workspace.id;
     assertDispatchOpen(task, req.kind);
+    const original = task;
+    const checkInitialAssignment = () => {
+      if (!req.creationRequestId) return;
+      // Preparing a checkout can change timestamps, but must not redirect or
+      // submit a request another client edited or already dispatched.
+      if (this.store.getTaskByCreationRequest(workspaceId, req.creationRequestId)?.id !== task.id ||
+          original.updatedAt !== original.createdAt || task.status !== 'inbox' || task.assignedPaneId ||
+          task.title !== original.title || task.description !== original.description ||
+          this.store.countHandoffs(workspaceId, { taskId: task.id }) > 0) {
+        throw new DaemonHttpError(409, 'TASK_ALREADY_ROUTED', 'Check the existing task before assigning it again.');
+      }
+    };
+    checkInitialAssignment();
 
     const requestedTarget = this.store.getPaneInWorkspace(workspaceId, req.toPaneId);
     if (!requestedTarget) {
@@ -1417,6 +1433,7 @@ export class Orchestrator {
       }
       task = this.requireTask(workspaceId, task.id);
       assertDispatchOpen(task, req.kind);
+      checkInitialAssignment();
     }
 
     assertRecipient(this.store.getPaneInWorkspace(workspaceId, effectiveTarget.id), effectiveTarget);

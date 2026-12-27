@@ -210,6 +210,9 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'toast.handoff.cancelledPane': '消息发送已取消',
 
   // Toasts — Tasks & Reviews (appStore.ts)
+  'toast.task.createUnknown': '未能确认任务是否创建',
+  'toast.task.recovered': '已找回保存的任务',
+  'toast.task.routedAlready': '任务状态或交接已变化，请先核对原任务再决定是否改派。',
   'toast.task.createdTitle': '任务已创建',
   'toast.task.createFailed': '创建任务失败',
   'toast.task.updateFailed': '更新任务失败',

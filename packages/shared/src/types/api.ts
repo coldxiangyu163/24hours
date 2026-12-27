@@ -115,6 +115,7 @@ export const API_ROUTES = {
   paneStatus: (workspaceId: string, paneId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/panes/${encodeURIComponent(paneId)}/status`,
   tasks: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks`,
+  taskCreation: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/creation`,
   externalPrReview: (workspaceId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/external-prs/review`,
   task: (workspaceId: string, taskId: string) =>
@@ -898,6 +899,12 @@ export interface ListTasksResponse {
   truncated?: boolean;
 }
 
+export interface TaskCreationResponse {
+  task: Task;
+  /** Recovered by its request ID, including after an interrupted response. */
+  recovered?: boolean;
+}
+
 export interface TaskResponse {
   task: Task;
 }
@@ -928,6 +935,8 @@ export interface TransferTaskResponse {
 }
 
 export interface CreateHandoffRequest {
+  /** Only the initial assignment following this specific task creation. */
+  creationRequestId?: string;
   /** Reject stale UI choices if the pane has since changed roles or clients. */
   expectedRecipient?: Pick<PaneConfig, 'role' | 'adapterId'>;
   fromPaneId?: string;

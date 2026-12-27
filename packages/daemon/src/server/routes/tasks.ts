@@ -6,6 +6,8 @@ import {
   getTaskExternalPr,
   getTaskWorkflowRequirements,
   isTaskStatus,
+  isClientRequestId,
+  MAX_CLIENT_REQUEST_ID_LENGTH,
   validateCreateHandoffRequest,
   validateAddUserFeedbackRequest,
   validateCreateTaskRequest,
@@ -21,7 +23,6 @@ import {
 } from '@24hours/shared';
 import { updateTaskWithAlerts } from '../../taskAlerts.js';
 import {
-  TASK_IDEMPOTENCY_KEY_MAX_LEN,
   parsePositiveIntQueryParam,
   type DaemonRouteContext,
   type WorkspaceRouteContext,
@@ -123,6 +124,19 @@ export async function handleWorkspaceTasksRoutes(
     return false;
   }
 
+  if (parts.length === 5 && parts[4] === 'creation' && method === 'GET') {
+    res.setHeader('Cache-Control', 'no-store');
+    const key = requestHeaderValue(req, 'idempotency-key');
+    if (!isClientRequestId(key)) {
+      sendError(res, 400, 'VALIDATION_ERROR', 'A valid Idempotency-Key is required.', undefined, corsHeaders);
+      return true;
+    }
+    const task = ctx.store.getTaskByCreationRequest(workspaceId, key);
+    if (!task) sendError(res, 404, 'TASK_CREATION_NOT_FOUND', 'No saved task for this request.', undefined, corsHeaders);
+    else sendJson(res, 200, { task, recovered: true }, corsHeaders);
+    return true;
+  }
+
   if (parts.length === 4) {
     if (method === 'GET') {
       const includeArchived = url.searchParams.get('includeArchived') === 'true';
@@ -161,17 +175,12 @@ export async function handleWorkspaceTasksRoutes(
       const rawHeaderKey = req.headers['idempotency-key'];
       const headerKeyStr = Array.isArray(rawHeaderKey) ? rawHeaderKey[0] : rawHeaderKey;
       const trimmedHeaderKey = typeof headerKeyStr === 'string' ? headerKeyStr.trim() : undefined;
-      if (
-        headerKeyStr !== undefined &&
-        (!trimmedHeaderKey ||
-          trimmedHeaderKey.length > TASK_IDEMPOTENCY_KEY_MAX_LEN ||
-          /[\p{C}\s]/u.test(trimmedHeaderKey))
-      ) {
+      if (rawHeaderKey !== undefined && !isClientRequestId(trimmedHeaderKey)) {
         sendError(
           res,
           400,
           'VALIDATION_ERROR',
-          `Idempotency-Key header must be a non-empty token of at most ${TASK_IDEMPOTENCY_KEY_MAX_LEN} characters without whitespace.`,
+          `Idempotency-Key header must be a non-empty token of at most ${MAX_CLIENT_REQUEST_ID_LENGTH} characters without whitespace.`,
           undefined,
           corsHeaders,
         );
@@ -190,15 +199,8 @@ export async function handleWorkspaceTasksRoutes(
         return true;
       }
       const idempotencyKey = trimmedHeaderKey || bodyKey;
-      if (idempotencyKey) {
-        const existingTask = ctx.taskIdempotencyCache.lookup(workspaceId, idempotencyKey);
-        if (existingTask) {
-          sendJson(res, 200, { task: existingTask }, corsHeaders);
-          return true;
-        }
-      }
-      const task = ctx.store.createTask(workspaceId, validated.data);
-      if (!task) {
+      const result = ctx.store.createTaskOnce(workspaceId, { ...validated.data, clientRequestId: idempotencyKey });
+      if (!result) {
         sendError(
           res,
           404,
@@ -209,11 +211,9 @@ export async function handleWorkspaceTasksRoutes(
         );
         return true;
       }
-      if (idempotencyKey) {
-        ctx.taskIdempotencyCache.record(workspaceId, idempotencyKey, task.id);
-      }
-      ctx.wsHub.broadcastBoardUpdated(workspaceId, 'task_created', task);
-      sendJson(res, 201, { task }, corsHeaders);
+      const { task, recovered } = result;
+      if (!recovered) ctx.wsHub.broadcastBoardUpdated(workspaceId, 'task_created', task);
+      sendJson(res, recovered ? 200 : 201, recovered ? { task, recovered } : { task }, corsHeaders);
       return true;
     }
   }

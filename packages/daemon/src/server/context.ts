@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { InspectCliAndSkillsOptions } from '@24hours/cli/install';
 import type {
-  Task,
   TeamDraftBinding,
   TeamDraftGeneratorInfo,
   WorkspaceConfig,
@@ -19,70 +18,6 @@ import type { DaemonStore } from '../store.js';
 import type { WebAuthSessionManager } from '../webUi.js';
 import type { WebhookNotifier } from '../webhookNotifier.js';
 import type { DaemonWsHub } from './wsHub.js';
-
-export const TASK_IDEMPOTENCY_KEY_MAX_LEN = 128;
-
-const TASK_IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
-const TASK_IDEMPOTENCY_MAX_ENTRIES = 1_000;
-
-export interface TaskIdempotencyCache {
-  lookup(workspaceId: string, key: string): Task | null;
-  record(workspaceId: string, key: string, taskId: string): void;
-  clear(): void;
-}
-
-/**
- * Lightweight bounded in-memory idempotency cache for POST /api/workspaces/:id/tasks
- * so client retries after a dropped response never create duplicate cards (no DB migration).
- */
-export function createTaskIdempotencyCache(store: DaemonStore): TaskIdempotencyCache {
-  const entries = new Map<string, { taskId: string; expiresAt: number }>();
-
-  const prune = (now: number): void => {
-    for (const [cacheKey, entry] of entries) {
-      if (entry.expiresAt <= now) {
-        entries.delete(cacheKey);
-      }
-    }
-  };
-
-  return {
-    lookup(workspaceId: string, key: string): Task | null {
-      const cacheKey = `${workspaceId}\0${key}`;
-      const entry = entries.get(cacheKey);
-      if (!entry) return null;
-      const now = Date.now();
-      if (entry.expiresAt <= now) {
-        entries.delete(cacheKey);
-        return null;
-      }
-      const existing = store.getTask(entry.taskId);
-      if (!existing || existing.workspaceId !== workspaceId) {
-        entries.delete(cacheKey);
-        return null;
-      }
-      return existing;
-    },
-    record(workspaceId: string, key: string, taskId: string): void {
-      const now = Date.now();
-      prune(now);
-      const cacheKey = `${workspaceId}\0${key}`;
-      entries.delete(cacheKey);
-      while (entries.size >= TASK_IDEMPOTENCY_MAX_ENTRIES) {
-        const oldestKey = entries.keys().next().value;
-        if (oldestKey === undefined) break;
-        entries.delete(oldestKey);
-      }
-      entries.set(cacheKey, {
-        taskId,
-        expiresAt: now + TASK_IDEMPOTENCY_TTL_MS,
-      });
-    },
-    clear(): void {
-      entries.clear();
-    },
-  };
-}
 
 export interface TeamDraftPendingRecord {
   draftId: string;
@@ -164,7 +99,6 @@ export interface DaemonRouteContext {
   readonly advisorWatchdog: AdvisorWatchdog;
   readonly webhookNotifier: WebhookNotifier;
   readonly wsHub: DaemonWsHub;
-  readonly taskIdempotencyCache: TaskIdempotencyCache;
   readonly teamDraftCache: TeamDraftCache;
 }
 
