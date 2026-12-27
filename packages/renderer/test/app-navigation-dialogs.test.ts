@@ -188,6 +188,7 @@ describe('app navigation dialogs on mobile', () => {
     const response = (id: string, hours: 24 | 168): DeliveryOverview => ({
       workspaceId: id, observedAt: '2026-01-01T00:00:00Z', sinceHours: hours,
       resources: { workspaceId: id, observedAt: '2026-01-01T00:00:00Z', skills: [], members: [], recommended: {} },
+      memory: { workspaceId: id, targetBranch: 'main', notes: [] }, recentFailures: [],
       plans: [], plansTruncated: false, orders: [], ordersTruncated: false,
       digest: {
         mergedCount: 1, mergedTasks: [{ id: 'merged', title: 'Result for ' + id, mergedAt: '2026-01-01T00:00:00Z' }],

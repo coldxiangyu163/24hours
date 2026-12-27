@@ -1,5 +1,6 @@
 import { validOrderId, isRecord, onlyKeys, fullOrderSha } from '@24hours/shared';
 import { DaemonHttpError } from '../../errors.js';
+import { projectMemory, remember, reviewNote } from '../../orders/memory.js';
 import { deliveryOverview } from '../../orders/overview.js';
 import { editResource, resourceReport } from '../../orders/resources.js';
 import { WorkPlanService } from '../../orders/plans.js';
@@ -15,8 +16,25 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
     sendJson(res, 200, await deliveryOverview(ctx, workspace, hours === '24' ? 24 : 168), noStoreHeaders);
     return true;
   }
-  if (parts[3] !== 'orders' && parts[3] !== 'plans' && parts[3] !== 'resources') return false;
+  if (parts[3] !== 'orders' && parts[3] !== 'plans' && parts[3] !== 'resources' && parts[3] !== 'memory') return false;
   const managed = ['x-pane-id', 'x-hook-token', 'x-patrol-id', 'x-24h-source'].some(key => key in req.headers);
+  if (parts[3] === 'memory') {
+    if (method === 'GET' && parts.length === 4) {
+      sendJson(res, 200, await projectMemory(ctx, workspace, request.url.searchParams.get('archived') === 'true'), noStoreHeaders);
+      return true;
+    }
+    if (method !== 'POST') return false;
+    if (managed) throw new DaemonHttpError(403, 'ORDER_INTAKE_ONLY', 'Only external intake can authorize project notes.');
+    if (parts.length === 4) {
+      sendJson(res, 200, await remember(ctx, workspace, await readJsonBody(req)), noStoreHeaders);
+      return true;
+    }
+    if (parts.length === 6 && validOrderId(parts[4]) && (parts[5] === 'confirm' || parts[5] === 'archive')) {
+      sendJson(res, 200, await reviewNote(ctx, workspace, parts[4], parts[5], await readJsonBody(req)), noStoreHeaders);
+      return true;
+    }
+    return false;
+  }
   if (parts[3] === 'resources') {
     if (method === 'GET' && parts.length === 4) {
       const values = request.url.searchParams;

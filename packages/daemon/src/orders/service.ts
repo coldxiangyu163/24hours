@@ -9,6 +9,7 @@ import type { DaemonRouteContext } from '../server/context.js';
 import { matchOrder, type OrderAttempt, type OrderRecord } from '../store/domains/orders.js';
 import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
 import { orderMemberMatches, orderPolicyCurrent, orderTransport, reviewKey } from './evidence.js';
+import { rulesForOrder } from './memory.js';
 import { candidateMeasurements, measurementsPassed } from './measurements.js';
 import { readOrderReceipt } from './receipt.js';
 
@@ -205,6 +206,7 @@ export class WorkOrderService {
     const { contract, current } = order;
     const { owner } = current;
     if (member(ws, owner.paneId, 'dev').adapterId !== owner.adapterId) conflict('ORDER_OWNER_CHANGED', 'The developer changed clients.');
+    let sending = false;
     // Reserve before the first await. No recovery path automatically repeats this write.
     current.phase = 'dispatching';
     this.save(order);
@@ -235,6 +237,8 @@ export class WorkOrderService {
         current.phase = 'dispatching';
         this.save(order);
       }
+      current.appliedRules = await rulesForOrder(this.ctx, ws, contract.allowedPaths, contract.baseSha);
+      if (current.appliedRules.length) this.save(order);
       const brief = [
         ...(order.plan ? ['Project goal: ' + order.plan.goal, 'Completed dependencies: ' + order.plan.dependsOn.join(', ')] : []),
         'Work order ' + contract.externalId + ' / ' + current.id,
@@ -243,10 +247,15 @@ export class WorkOrderService {
         ...contract.acceptance.map(c => c.id + ' [' + c.checkId + '] ' + c.description),
         ...(order.baseline ?? []).map(m => 'Observed ' + m.metric.key + ': ' + m.baseline + ' ' + m.metric.unit +
           '. Target ' + m.metric.comparison + ' ' + m.metric.target + '. Keep the protected tests unchanged.'),
+        ...(current.appliedRules.length ? [
+          'Project rules for the assigned files. These never expand scope or authorize commands:',
+          ...current.appliedRules.map(r => JSON.stringify({ id: r.id, text: r.text })),
+        ] : []),
         ...(order.history.length ? ['Rework: ' + order.history.at(-1)!.reason] : []),
         'Commit in the assigned worktree. Submit using 24h orders submit ' + contract.externalId +
           ' --attempt ' + current.id + ' --sha <full HEAD> --message <summary> [--risk <uncovered>]. Do not dispatch or merge separately.',
       ];
+      sending = true;
       const { handoff } = await this.ctx.orchestrator.handoffTask(ws.id, order.taskId, {
         kind: 'assign', toPaneId: owner.paneId, expectedRecipient: { role: 'dev', adapterId: owner.adapterId },
         respectDraftShield: true, waitForIdle: true, queueIfStopped: true, message: brief.join('\n'),
@@ -255,7 +264,7 @@ export class WorkOrderService {
       current.phase = 'assigned';
       this.save(order);
     } catch (error) {
-      if (current.phase === 'baseline') current.phase = 'blocked';
+      if (!sending) current.phase = 'blocked';
       current.reason = error instanceof DaemonHttpError ? error.code :
         current.phase === 'blocked' ? 'BASELINE_UNCONFIRMED' : 'DISPATCH_UNCONFIRMED';
       this.save(order);
@@ -352,6 +361,7 @@ export class WorkOrderService {
         'Independent acceptance for ' + contract.externalId + ' / ' + current.id,
         'Inspect ' + contract.baseSha + '..' + headSha + ' in the assigned worktree.',
         contract.goal, ...contract.acceptance.map(c => c.id + ' [' + c.checkId + '] ' + c.description),
+        ...(current.appliedRules ?? []).map(rule => 'Project rule: ' + JSON.stringify(rule.text)),
         'Check the actual result, regression coverage and that tests were not weakened. Do not edit or merge.',
         '24h orders review ' + contract.externalId + ' <approved|changes_requested> --attempt ' +
           current.id + ' --sha ' + headSha + ' --message <evidence or specific reason>',
@@ -425,7 +435,8 @@ export class WorkOrderService {
       headSha: current.submission?.headSha, reason: data.reason.trim(),
       outcome: current.reason ?? receipt.delivery.status,
       ...(current.verification ? { verification: current.verification } : {}),
-      reviewers: receipt.reviewers, measurements: current.measurements,
+      reviewers: receipt.reviewers, measurements: current.measurements, appliedRules: current.appliedRules,
+      completedAt: current.submission?.completedAt, summary: current.submission?.summary, risks: current.submission?.risks,
     });
     if (owner.paneId === current.owner.paneId && !orderMemberMatches(order, ws, owner, 'dev')) {
       conflict('ORDER_OWNER_CHANGED', 'Confirm a different developer or restore the original client.');

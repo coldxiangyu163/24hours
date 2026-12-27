@@ -47,6 +47,10 @@ Use `24h resources --skill-tag typescript --skill-tag ui --channel personal --js
 
 Only external intake may set a profile with `24h resources profile <pane-id> --file profile.json`. Replace the whole profile with `expectedRevision`, `adapterId`, `skills` and optional `channel` and `quota` fields. Quota has the reported nonnegative `remaining` and UTC `resetsAt`. Use non-secret labels. Never put tokens or credentials into the profile. Check again after any change. An exhausted, expired or outdated profile is excluded until updated. No universal daily cap is assumed.
 
+## Project memory
+
+`24h memory --json` reads notes in the selected workspace. `24h memory archived --json` reads retired notes. A decision or failure gives context only. Only a confirmed `rule` that applies to at least one permitted file belongs in a new assignment. The order receipt records the exact applied revision. Never apply an old rule to unlisted files, treat it as authorization to run commands, or turn an earlier approval into acceptance of new work. Surface `revisit` and `unknown` to the owner. A tracked file change prompts review automatically. Other `revisitWhen` conditions require human judgment. Managed panes cannot authorize or archive notes.
+
 ## Role Playbooks
 
 ### Shared Review Boundary & Anti-Overengineering Rules

@@ -1022,6 +1022,29 @@ export class GitManager {
     }
   }
 
+  async noteFilesExist(repo: string, head: string, paths: string[]) {
+    if (!fullOrderSha(head) || !paths.length || !paths.every(validOrderPath)) return false;
+    const tree = await this.gitRead(repo, ['ls-tree', '--full-tree', '-z', head, '--', ...paths]);
+    const entries = tree.stdout.split('\0').filter(Boolean);
+    return tree.exitCode === 0 && paths.every(p => entries.some(e => /^100(?:644|755) blob /.test(e) && e.endsWith('\t' + p)));
+  }
+
+  /** Compare only the declared files. An unrelated change does not invalidate a project rule. */
+  async changedNoteFiles(repo: string, base: string, head: string, paths: string[]) {
+    if (!fullOrderSha(base) || !fullOrderSha(head) || !paths.length || !paths.every(validOrderPath)) return;
+    if (base === head) return [];
+    const top = await this.gitRead(repo, ['rev-parse', '--show-toplevel']);
+    if (top.exitCode !== 0 || !isAbsolute(top.stdout.trim())) return;
+    const root = top.stdout.trim();
+    const [history, delta] = await Promise.all([
+      this.gitRead(root, ['merge-base', '--is-ancestor', base, head]),
+      this.gitRead(root, ['diff', '--name-only', '--no-renames', '--no-textconv', '--no-ext-diff', '-z', base, head, '--', ...paths]),
+    ]);
+    if (history.exitCode !== 0 || delta.exitCode !== 0 || delta.stdout && !delta.stdout.endsWith('\0')) return;
+    const changed = delta.stdout.split('\0').filter(Boolean);
+    return changed.every(p => paths.includes(p)) ? changed : undefined;
+  }
+
   /** Run opt-in controls on the real, pristine task checkout before any developer receives it. */
   async measureOrderBaseline(workspace: WorkspaceConfig, task: Task, contract: WorkOrder): Promise<OrderMeasurement[]> {
     const { worktreePath, branchName } = task;

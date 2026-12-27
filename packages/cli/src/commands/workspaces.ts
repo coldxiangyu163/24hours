@@ -11,6 +11,7 @@ import {
   type ListWorkspacesResponse,
   type UpdateWorkspaceRequest,
   type WorkspaceResponse,
+  type ProjectMemory,
   type WorkspacesAttentionResponse,
 } from '@24hours/shared';
 import {
@@ -192,4 +193,22 @@ export async function handleWorkspacesCommand(ctx: CliCommandContext): Promise<n
   throw new CliUsageError(
     `Unknown workspaces subcommand "${sub}". Use: 24h workspaces [list | attention | show [id-or-name] | create <name> <repoPath> | rename <id-or-name> <newName...> | delete <id-or-name> --yes]`,
   );
+}
+
+export async function handleMemoryCommand({ client, globals, env, cwd, rest, options, printOutput }: CliCommandContext) {
+  if (Object.keys(options).length || rest.length > 1 || (rest.length && rest[0] !== 'archived')) {
+    throw new CliUsageError('Use 24h memory [archived] [--json]. Review and change notes in Delivery.');
+  }
+  const id = await client.resolveWorkspaceId(globals, env, cwd);
+  const memory = await client.request<ProjectMemory>('GET', API_ROUTES.memory(id) + (rest[0] ? '?archived=true' : ''));
+  if (memory?.workspaceId !== id || !Array.isArray(memory.notes)) throw new Error('Project memory unavailable.');
+  const rows = memory.notes.map(n => [
+    '[' + n.state + '] ' + n.kind + ' ' + n.id + ' · v' + n.revision + ' @ ' + (n.confirmations.at(-1)?.headSha ?? n.baseSha),
+    n.text, 'Files: ' + n.files.join(', '), 'Revisit: ' + n.revisitWhen,
+    ...(n.changedFiles.length ? ['Changed: ' + n.changedFiles.join(', ')] : []),
+  ].join('\n'));
+  printOutput(globals.json, memory, [
+    memory.targetBranch + ' @ ' + (memory.headSha ?? 'unknown') + ' · ' + rows.length + ' notes', ...rows,
+  ].join('\n\n').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ' '));
+  return 0;
 }

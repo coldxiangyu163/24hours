@@ -37,6 +37,7 @@ import {
   handleAdaptersCommand,
   handleHealthCommand,
   handleHookCommand,
+  handleMemoryCommand,
   handleWorkspacesCommand,
 } from './commands/workspaces.js';
 
@@ -202,6 +203,8 @@ export async function runCli(
         return await handleHandoffCommand(ctx);
       case 'escalate':
         return await handleEscalateCommand(ctx);
+      case 'memory':
+        return await handleMemoryCommand(ctx);
       case 'resources':
         return await handleResourcesCommand(ctx);
       case 'plans':

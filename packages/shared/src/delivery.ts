@@ -1,3 +1,4 @@
+import type { ProjectMemory } from './projectMemory.js';
 import type { OrderReceipt } from './orders.js';
 import type { ResourceReport } from './resources.js';
 import type { WorkspaceDigest } from './types/api.js';
@@ -18,6 +19,16 @@ export type DeliveryPlan = Pick<PlanReceipt,
   'externalId' | 'goal' | 'status' | 'expectedBaseSha' | 'nextStepId' | 'activeStepId' | 'blockers' |
   'autoAdvanceOnMerge' | 'paused'> & { completed: number; total: number; taskId?: string };
 
+export interface DeliveryFailure {
+  externalId: string;
+  taskId: string;
+  goal: string;
+  attemptId: string;
+  headSha: string;
+  reason: string;
+  files: string[];
+}
+
 export interface DeliveryOverview {
   workspaceId: string;
   observedAt: string;
@@ -27,5 +38,7 @@ export interface DeliveryOverview {
   plans: DeliveryPlan[];
   plansTruncated: boolean;
   resources: ResourceReport;
+  memory: ProjectMemory;
+  recentFailures: DeliveryFailure[];
   digest: Pick<WorkspaceDigest, 'mergedTasks' | 'mergedCount' | 'externalMergedCount' | 'patrols' | 'reviews'>;
 }

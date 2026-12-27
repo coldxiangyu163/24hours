@@ -26,6 +26,7 @@ export function useDelivery(workspaceId: string, hours: 24 | 168) {
         const result = await apiClient.getDelivery(workspaceId, hours, controller.signal);
         if (!active) return;
         if (result?.workspaceId !== workspaceId || result.sinceHours !== hours ||
+            result.memory?.workspaceId !== workspaceId || !Array.isArray(result.memory.notes) || !Array.isArray(result.recentFailures) ||
             result.resources?.workspaceId !== workspaceId || !Array.isArray(result.resources.members) ||
             !Array.isArray(result.digest?.mergedTasks) || !Array.isArray(result.orders) || !Array.isArray(result.plans)) {
           throw new Error('DELIVERY_UNAVAILABLE');

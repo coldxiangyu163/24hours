@@ -917,6 +917,27 @@ export class DaemonStore {
     return tasksHandoffs.addTaskEvent(this.ctx, input);
   }
 
+  getProjectNote(ws: string, id: string): import('@24hours/shared').ProjectNote | undefined {
+    const row = this.stmt('SELECT record_json FROM project_notes WHERE workspace_id = ? AND note_id = ?').get(ws, id);
+    return row && JSON.parse(String(row.record_json));
+  }
+
+  listProjectNotes(ws: string, archived = false): import('@24hours/shared').ProjectNote[] {
+    return this.stmt(`SELECT record_json FROM project_notes WHERE workspace_id = ? AND archived = ?
+      ORDER BY updated_at DESC, note_id ASC`).all(ws, +archived).map(row => JSON.parse(String(row.record_json)));
+  }
+
+  saveProjectNote(note: import('@24hours/shared').ProjectNote) {
+    const saved = this.stmt(`INSERT INTO project_notes(workspace_id, note_id, revision, updated_at, archived, record_json)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(workspace_id, note_id) DO UPDATE SET
+      revision = excluded.revision, updated_at = excluded.updated_at, archived = excluded.archived, record_json = excluded.record_json
+      WHERE project_notes.revision + 1 = excluded.revision AND project_notes.archived = 0`)
+      .run(note.workspaceId, note.id, note.revision, note.archivedAt ?? note.confirmations.at(-1)?.at ?? note.createdAt,
+        Number(!!note.archivedAt), JSON.stringify(note));
+    if (!saved.changes) throw new DaemonHttpError(409, 'NOTE_CHANGED', 'Reload the latest project note before changing it.');
+    return note;
+  }
+
   getResourceProfile(paneId: string, signature: string): import('@24hours/shared').ResourceProfile {
     const row = this.stmt('SELECT signature, profile_json FROM delivery_profiles WHERE pane_id = ?').get(paneId);
     if (!row) return { revision: 0, skills: [] };

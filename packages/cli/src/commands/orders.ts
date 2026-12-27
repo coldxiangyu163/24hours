@@ -26,6 +26,7 @@ function summary(order: OrderReceipt) {
     ...order.reviewers.map(v => 'Review: ' + v.member.name + ' ' + (v.decision ?? v.delivery.status) +
       (v.headSha ? ' @ ' + v.headSha : '') + (v.summary ? ' — ' + v.summary : '')),
     ...order.reviewers.filter(v => v.canRedeliver).map(v => 'Undelivered request: ' + v.delivery.id + ' (' + v.member.name + ')'),
+    ...(order.appliedRules ?? []).map(rule => 'Rule: ' + rule.id + ' v' + rule.revision + ' @ ' + rule.confirmedSha + ' — ' + rule.text),
     ...order.requirements.map(r => r.kind + ' [' + (r.covered ? 'covered' : 'open') + '] ' +
       r.text + (r.evidence ? ' — ' + r.evidence : '')),
     ...order.artifacts.map(f => f.change + ' ' + f.path + (f.blob ? ' ' + f.blob : '')),

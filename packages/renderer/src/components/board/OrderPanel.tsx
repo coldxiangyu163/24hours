@@ -203,6 +203,12 @@ function Evidence({ receipt }: { receipt: OrderReceipt }) {
           <span className={'ml-auto tabular-nums ' + quiet}>{receipt.artifacts.length}</span>
         </summary>
         <div className="space-y-2 pb-3">
+          {!!receipt.appliedRules?.length && <div>
+            <p className={caption}>{t('order.memory.applied')}</p>
+            {receipt.appliedRules.map(rule => <p key={rule.id}>
+              <code title={rule.confirmedSha} className={quiet}>{rule.confirmedSha.slice(0, 8)}</code> · {rule.text}
+            </p>)}
+          </div>}
           <p className={caption}>{t('order.metric.version')} <code>{receipt.baseSha}</code></p>
           {receipt.measurements?.map(m => <div key={m.criterionId}>
             <p className={caption}>{t('order.metric.controls')} · {m.metric.key}</p>

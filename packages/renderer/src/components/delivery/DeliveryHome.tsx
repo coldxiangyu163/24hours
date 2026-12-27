@@ -12,6 +12,7 @@ import { formatRelativeTime } from '../../utils/format';
 import { orderNext } from '../board/OrderPanel';
 import { TaskDetailDrawer } from '../board/TaskDetailDrawer';
 import { TeamPanel } from './TeamPanel';
+import { MemoryPanel } from './MemoryPanel';
 import { PlanPanel } from './PlanPanel';
 import { useDelivery } from './useDelivery';
 import { amber, button, green, heading, outline, panel, row, small, soft } from './styles';
@@ -108,8 +109,17 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const others = tasks.filter(task => !orderId(task) && !task.archived && (task.status === 'active' || task.status === 'review') &&
     !attention.some(i => 'taskId' in i && i.taskId === task.id));
   const showOrder = (order: DeliveryItem) => <OrderRow key={order.taskId} order={order} open={() => void openTask(order.taskId)} />;
+  const revisit = data?.memory?.notes.filter(note => note.state !== 'current').length ?? 0;
   const decisions = [
     ...issues.map(showOrder),
+    ...(revisit ? [<button type="button" key="review-memory" className={row} data-testid="delivery-revisit" onClick={() => {
+      const section = document.getElementById('delivery-memory');
+      section?.focus({ preventScroll: true }); section?.scrollIntoView({ block: 'start' });
+    }}>
+      <CircleAlert aria-hidden className={'size-4 shrink-0 ' + amber} />
+      <span className="min-w-0 flex-1 text-[0.8125rem] font-medium">{t('order.memory.pending', { n: revisit })}</span>
+      <ChevronRight aria-hidden className="size-4 shrink-0 text-[var(--text-muted)]" />
+    </button>] : []),
     ...attention.map(item => {
       const target = 'paneId' in item ? item.paneId : item.taskId;
       return <button type="button" className={row} key={item.kind + target} data-testid={'delivery-attention-' + target}
@@ -245,6 +255,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
                 </h3>
                 {work.length ? <Rows>{work}</Rows> : <p className={small + ' px-4 pb-4'}>{t('order.home.emptyWork')}</p>}
               </section>
+              {data.memory && <MemoryPanel memory={data.memory} failures={data.recentFailures} refresh={refresh} openTask={openTask} />}
             </div>
             <div className="min-w-0 space-y-4">
               {data.plans.length > 0 && <PlanPanel workspaceId={workspace.id} plans={data.plans} refresh={refresh} openTask={openTask} />}

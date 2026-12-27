@@ -16,6 +16,7 @@ export interface OrderAttempt {
   files?: OrderFile[];
   verification?: OrderVerification;
   measurements?: OrderMeasurement[];
+  appliedRules?: OrderReceipt['appliedRules'];
   requests: Record<string, string>;
   sendingReviewTo?: string;
   previousDeliveries?: Record<string, OrderTransport[]>;

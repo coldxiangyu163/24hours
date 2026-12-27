@@ -3,6 +3,8 @@ import {
   type OrderReceipt,
   type DeliveryOverview,
   type PlanReceipt,
+  type ProjectNote,
+  type ProjectNoteInput,
   type ResourceReport,
   type ResourceProfile,
   type ResourceUpdate,
@@ -719,6 +721,16 @@ export class DaemonApiClient {
 
   syncExternalPrStatus(workspaceId: string, taskId: string): Promise<SyncExternalPrStatusResponse> {
     return this.request<SyncExternalPrStatusResponse>(API_ROUTES.taskExternalPrSync(workspaceId, taskId), { method: 'POST' });
+  }
+
+  saveProjectNote(workspaceId: string, input: ProjectNoteInput): Promise<ProjectNote> {
+    return this.request(API_ROUTES.memory(workspaceId), { method: 'POST', body: JSON.stringify(input) });
+  }
+
+  reviewProjectNote(workspaceId: string, id: string, action: 'confirm' | 'archive', expectedRevision: number, headSha?: string): Promise<ProjectNote> {
+    return this.request(API_ROUTES.note(workspaceId, id) + '/' + action, {
+      method: 'POST', body: JSON.stringify({ expectedRevision, headSha }),
+    });
   }
 
   getDelivery(workspaceId: string, hours: 24 | 168, signal?: AbortSignal): Promise<DeliveryOverview> {

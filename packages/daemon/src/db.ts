@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 31 as const;
+export const LATEST_SCHEMA_VERSION = 32 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -793,6 +793,20 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       signature TEXT NOT NULL,
       profile_json TEXT NOT NULL
     ) WITHOUT ROWID;`),
+  },
+  {
+    version: 32,
+    name: 'project_memory',
+    up: db => db.exec(`CREATE TABLE IF NOT EXISTS project_notes (
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      note_id TEXT NOT NULL,
+      revision INTEGER NOT NULL,
+      updated_at TEXT NOT NULL,
+      archived INTEGER NOT NULL DEFAULT 0,
+      record_json TEXT NOT NULL,
+      PRIMARY KEY (workspace_id, note_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS idx_project_notes ON project_notes(workspace_id, archived, updated_at DESC);`),
   },
 ];
 

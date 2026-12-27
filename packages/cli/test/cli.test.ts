@@ -4963,3 +4963,26 @@ it('reads staffing advice with repeated skills and edits only the specified prof
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+it('reads project memory separately from archived records without promoting decisions', async () => {
+  const paths: string[] = [];
+  const output: string[] = [];
+  const run = (...args: string[]) => runCli(['memory', ...args], {
+    env: { TWENTYFOUR_API_URL: 'http://daemon.invalid', TWENTYFOUR_WORKSPACE_ID: 'ws' },
+    stdout: line => output.push(line), stderr: line => output.push(line),
+    fetchImpl: async (url, opts) => {
+      paths.push(opts?.method + ' ' + new URL(String(url)).pathname + new URL(String(url)).search);
+      return Response.json({ workspaceId: 'ws', targetBranch: 'main', headSha: 'a'.repeat(40), notes: [{
+        id: 'one', text: 'Keep version numbers', revision: 2, confirmations: [], baseSha: 'b'.repeat(40),
+        kind: 'decision', state: 'revisit', files: ['types.ts'], changedFiles: ['types.ts'], revisitWhen: 'When the parser changes',
+      }] });
+    },
+  });
+  expect(await run()).toBe(0);
+  expect(output[0]).toContain('[revisit] decision one');
+  expect(output[0]).toContain('Changed: types.ts');
+  expect(await run('archived', '--json')).toBe(0);
+  expect(JSON.parse(output[1]!).notes[0].revision).toBe(2);
+  expect(await run('approve')).toBe(2);
+  expect(paths).toEqual(['GET /api/workspaces/ws/memory', 'GET /api/workspaces/ws/memory?archived=true']);
+});

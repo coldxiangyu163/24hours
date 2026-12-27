@@ -1,3 +1,4 @@
+import type { AppliedRule } from './projectMemory.js';
 import type { LocalMergeReceipt } from './mergeReceipt.js';
 import type { HandoffDeliveryStatus, Task } from './types/domain.js';
 import type { UserFeedbackKind } from './userFeedback.js';
@@ -126,6 +127,7 @@ export interface OrderReceipt {
   reviewers: OrderVote[];
   acceptance: (OrderCriterion & { outcome: 'passed' | 'failed' | 'unknown' })[];
   measurements: OrderMeasurement[];
+  appliedRules?: AppliedRule[];
   requirements: { id: string; kind: UserFeedbackKind; text: string; covered: boolean; headSha?: string; evidence?: string }[];
   artifacts: OrderFile[];
   scopeViolations?: string[];
@@ -139,6 +141,7 @@ export interface OrderReceipt {
   history: {
     attemptId: string; attempt: number; owner: string; headSha?: string; reason: string;
     outcome: string; verification?: OrderVerification; reviewers: OrderVote[]; measurements?: OrderMeasurement[];
+    appliedRules?: AppliedRule[]; completedAt?: string; summary?: string; risks?: string[];
   }[];
 }
 

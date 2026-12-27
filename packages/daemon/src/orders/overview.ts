@@ -1,6 +1,7 @@
 import type { DeliveryItem, DeliveryOverview, DeliveryPlan, WorkspaceConfig } from '@24hours/shared';
 import { buildWorkspaceDigest } from '../digest.js';
 import { DaemonHttpError } from '../errors.js';
+import { projectMemory } from './memory.js';
 import { WorkPlanService } from './plans.js';
 import { resourceReport } from './resources.js';
 import { WorkOrderService, type Services } from './service.js';
@@ -38,11 +39,19 @@ export async function deliveryOverview(ctx: Services, ws: WorkspaceConfig, since
       taskId: plan.steps.find(s => s.externalId === plan.activeStepId)?.taskId,
     };
   });
+  const memory = await projectMemory(ctx, ws);
+  const recentFailures = ctx.store.recentOrders(ws.id, 50).flatMap(order =>
+    [...order.history].reverse().filter(item => item.headSha &&
+      ['ORDER_CHECK_FAILED', 'ORDER_SCOPE', 'ORDER_METRIC_FAILED', 'ORDER_CHANGES_REQUESTED'].includes(item.outcome))
+      .map(item => ({
+        externalId: order.contract.externalId, taskId: order.taskId, goal: order.contract.goal,
+        attemptId: item.attemptId, headSha: item.headSha!, reason: item.reason, files: order.contract.allowedPaths,
+      }))).slice(0, 6);
   const digest = buildWorkspaceDigest(ctx.store, ws.id, { sinceHours });
   if (!digest) throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', 'Workspace not found.');
   const { mergedTasks, mergedCount, externalMergedCount, patrols, reviews } = digest;
   return {
-    workspaceId: ws.id, observedAt: digest.generatedAt, sinceHours, resources: resourceReport(ctx, ws),
+    workspaceId: ws.id, observedAt: digest.generatedAt, sinceHours, memory, recentFailures, resources: resourceReport(ctx, ws),
     orders: open.filter(o => o.status !== 'merged' && o.status !== 'retired'), ordersTruncated: ids.length > 40,
     plans: summaries, plansTruncated: recentPlans.length > 8,
     digest: { mergedTasks: mergedTasks.slice(0, 40), mergedCount, externalMergedCount, patrols, reviews },

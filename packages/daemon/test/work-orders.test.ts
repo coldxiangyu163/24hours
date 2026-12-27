@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_ROUTES, ORDER_SCHEMA, type DeliveryOverview, type OrderReceipt, type ResourceReport, type WorkOrder } from '@24hours/shared';
+import { API_ROUTES, ORDER_SCHEMA, type DeliveryOverview, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder } from '@24hours/shared';
 import { resourceReport } from '../src/orders/resources.js';
 import { startDaemonServer } from '../src/server.js';
 
@@ -554,5 +554,58 @@ describe('team and capacity advice', () => {
     expect(res.status).toBe(409);
     expect(res.data.error?.code).toBe('ORDER_OWNER_CHANGED');
     expect(await f.show()).toMatchObject({ status: 'blocked', accepted: false });
+  });
+});
+
+describe('workspace-scoped decision memory', () => {
+  it('pins a reviewed rule to its files, excludes stale versions, and records only the rules used by this attempt', async () => {
+    const f = await setup();
+    const notes = API_ROUTES.memory(f.ws.id);
+    const view = async () => (await f.call<ProjectMemory>(notes)).data;
+    const rule = { id: 'rule-7', kind: 'rule', files: ['text.txt'], text: 'Keep version strings',
+      revisitWhen: 'Recheck after editing the parser', baseSha: f.order.baseSha };
+    const note = API_ROUTES.note(f.ws.id, rule.id);
+    expect((await f.call(notes, rule, f.first)).status).toBe(403);
+    expect((await f.call(notes, { ...rule, files: ['../outside'] })).status).toBe(400);
+    expect((await f.call(notes, { ...rule, files: ['missing.js'] })).status).toBe(409);
+    const saved = await Promise.all([f.call<ProjectNote>(notes, rule), f.call<ProjectNote>(notes, rule)]);
+    expect(saved[0].data).toEqual(saved[1].data);
+    expect((await f.call(notes, { ...rule, text: 'Changed' })).status).toBe(409);
+    expect((await view()).notes).toMatchObject([{ state: 'current', revision: 1 }]);
+    commit(f.repo, 'unrelated', 'unrelated.txt');
+    expect((await view()).notes[0]!.state).toBe('current');
+    const changed = commit(f.repo, 'changed');
+    expect((await view()).notes).toMatchObject([{ state: 'revisit', changedFiles: ['text.txt'] }]);
+    expect((await f.call(note + '/confirm', { expectedRevision: 1, headSha: f.order.baseSha })).status).toBe(409);
+    const confirm = { expectedRevision: 1, headSha: changed };
+    expect((await f.call(note + '/confirm', confirm, f.reviewer)).status).toBe(403);
+    expect((await f.call(note + '/confirm', confirm)).data).toMatchObject({ revision: 2, confirmations: [{ headSha: changed }] });
+    expect((await f.call(note + '/confirm', confirm)).data).toMatchObject({ revision: 2 });
+    await f.call(notes, { ...rule, id: 'record', kind: 'failure', baseSha: changed, text: 'Only historical' });
+    await f.call(notes, { ...rule, id: 'elsewhere', files: ['unrelated.txt'], baseSha: changed, text: 'Other component' });
+    const accepted = (await f.intake({ ...f.order, baseSha: changed })).data;
+    expect(accepted.appliedRules).toEqual([{ id: rule.id, revision: 2, text: rule.text, confirmedSha: changed }]);
+    const handoff = f.store.getHandoff(accepted.delivery.id!)!;
+    expect(handoff.message).toContain(rule.text);
+    expect(handoff.message).not.toMatch(/Only historical|Other component/);
+    expect((await f.call(note + '/archive', { expectedRevision: 1 })).status).toBe(409);
+    await f.call(note + '/archive', { expectedRevision: 2 });
+    expect((await view()).notes.every(n => n.id !== rule.id)).toBe(true);
+    expect((await f.call<ProjectMemory>(notes + '?archived=true')).data.notes).toMatchObject([{ id: rule.id, state: 'archived' }]);
+    expect((await f.show()).appliedRules).toEqual(accepted.appliedRules);
+  });
+
+  it('never injects a rule from another workspace or an invalidated file into a new assignment', async () => {
+    const f = await setup();
+    const notes = API_ROUTES.memory(f.ws.id);
+    const note = { id: 'private', kind: 'rule', files: ['text.txt'], text: 'Old constraint',
+      revisitWhen: 'Policy change', baseSha: f.order.baseSha };
+    await f.call(notes, note);
+    const other = f.store.createWorkspace({ name: 'Other', repoPath: f.repo, panes: [], defaultBranch: 'main' });
+    expect((await f.call<ProjectMemory>(API_ROUTES.memory(other.id))).data.notes).toHaveLength(0);
+    const baseSha = commit(f.repo, 'new file format');
+    const result = (await f.intake({ ...f.order, baseSha })).data;
+    expect(result.appliedRules).toEqual([]);
+    expect(f.store.getHandoff(result.delivery.id!)!.message).not.toContain(note.text);
   });
 });

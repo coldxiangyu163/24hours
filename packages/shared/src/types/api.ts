@@ -117,6 +117,9 @@ export const API_ROUTES = {
     `/api/workspaces/${encodeURIComponent(workspaceId)}/panes/${encodeURIComponent(paneId)}/status`,
   tasks: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks`,
   taskCreation: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/tasks/creation`,
+  memory: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/memory`,
+  note: (workspaceId: string, noteId: string) =>
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/memory/${encodeURIComponent(noteId)}`,
   delivery: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/delivery`,
   resources: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/resources`,
   resource: (workspaceId: string, paneId: string) =>
